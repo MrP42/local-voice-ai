@@ -28,19 +28,44 @@ final class PhoneLibrary: ObservableObject {
         self.root = root ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Library")
         try? FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true,
                                                  attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        reload()
-        // Nachrüstung: ältere Stände legten Hörbücher ins iCloud-Backup.
-        for book in books { Self.excludeFromBackup(audioDir(book)) }
+        PhoneDiagnostics.measure("Bibliothek laden") { reload() }
+        // Nachrüstung: ältere Stände legten Hörbücher ins iCloud-Backup. Gemerkt wird ein Buch erst, wenn sein
+        // Hörbuchordner existiert und ausgeschlossen ist; sonst prüft der nächste Start erneut. Vorher bei jedem Start
+        // je Buch ein Ausschluss vor dem ersten Bild. Spätere Neuanlagen pflegen den Merker selbst (`excludeAudioFromBackup`).
+        let retrofit = Self.backupExcludedKey
+        var excluded = Set(UserDefaults.standard.stringArray(forKey: retrofit) ?? [])
+        let known = excluded.count
+        for book in books where !excluded.contains(book.id) {
+            let audio = audioDir(book)
+            if FileManager.default.fileExists(atPath: audio.path), Self.excludeFromBackup(audio) { excluded.insert(book.id) }
+        }
+        if excluded.count != known { UserDefaults.standard.set(Array(excluded), forKey: retrofit) }
     }
 
     /// Hörbücher gehören nicht ins iCloud-Backup: sie liegen im Konto oder
     /// stammen vom Nutzer und machen das Backup sonst mehrere GB groß.
     /// Gilt für den Ordner und alles darin.
-    static func excludeFromBackup(_ url: URL) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+    /// Merker der Nachrüstung: Buch-IDs, deren Hörbuchordner existiert und ausgeschlossen ist.
+    static let backupExcludedKey = "lva.library.backupExcluded.v2"
+
+    /// Hörbuchordner eines Buchs ausschließen und den Merker pflegen: gesetzt nur bei vorhandenem, ausgeschlossenem
+    /// Ordner, sonst entfernt, damit der nächste Start es erneut versucht (Ordner fehlt noch oder Ausschluss scheitert).
+    @discardableResult
+    static func excludeAudioFromBackup(bookId: String, _ url: URL) -> Bool {
+        let ok = FileManager.default.fileExists(atPath: url.path) && excludeFromBackup(url)
+        var marked = Set(UserDefaults.standard.stringArray(forKey: backupExcludedKey) ?? [])
+        let changed = ok ? marked.insert(bookId).inserted : marked.remove(bookId) != nil
+        if changed { UserDefaults.standard.set(Array(marked), forKey: backupExcludedKey) }
+        return ok
+    }
+
+    /// `true`, wenn der Ordner ausgeschlossen ist oder (noch) nicht existiert; `false` bei einem Fehler.
+    @discardableResult
+    static func excludeFromBackup(_ url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         var target = url
-        try? target.setResourceValues(values)
+        do { try target.setResourceValues(values); return true } catch { return false }
     }
 
     // MARK: Lesen
@@ -670,17 +695,25 @@ final class PhoneLibrary: ObservableObject {
     func historiesForSync() -> [SyncedReadingHistory] {
         var histories: [String: SyncedReadingHistory] = [:]
         var owners: [String: String] = [:]
+        // Erstes Öffnen der Bibliothek hing 890 ms (Release-Profil 27.11.): Hier entstanden je Buch UND je
+        // Fortschrittsschlüssel die Fassungen neu (Encode/Decode) und `progressKeys` wurde je Buch neu gefiltert.
+        // Jetzt: Schlüssel einmal nach Einheit ordnen, Fassungen je Buch aus `shelfEntry`. Gleiche Zuordnung:
+        // Das letzte passende Buch gewinnt, wie vorher.
+        let keys = progressKeys
+        var keysByUnit: [String: [String]] = [:]
+        for key in keys {
+            guard let unit = key.split(separator: ":").dropFirst().first.map(String.init) else { continue }
+            keysByUnit[unit, default: []].append(key)
+        }
         for book in books {
-            for key in allProgressKeys(book) { owners[key] = readingBookId(book) ?? book.id }
-            let kurzbuchIds = Set(kurzbuecher(book).compactMap { ref in
-                ref.language.map { kurzbuchEntryId(book.id, ref, $0) }
-            })
-            for key in progressKeys {
-                guard let unit = key.split(separator: ":").dropFirst().first.map(String.init) else { continue }
-                if unit == book.id || kurzbuchIds.contains(unit) || BookEditions(book: book).editions.contains(where: { $0.text?.pageId == unit }) || unit == book.text?.pageId {
-                    owners[key] = readingBookId(book) ?? book.id
-                }
-            }
+            let owner = readingBookId(book) ?? book.id
+            let editions = shelfEntry(book).editions
+            for key in allProgressKeys(book, editions: editions) { owners[key] = owner }
+            var units: Set<String> = [book.id]
+            if let page = book.text?.pageId { units.insert(page) }
+            for edition in editions.editions { if let page = edition.text?.pageId { units.insert(page) } }
+            for ref in kurzbuecher(book) { if let language = ref.language { units.insert(kurzbuchEntryId(book.id, ref, language)) } }
+            for unit in units { for key in keysByUnit[unit] ?? [] { owners[key] = owner } }
         }
         for history in readingHistories {
             for (key, record) in history.records {
@@ -690,7 +723,7 @@ final class PhoneLibrary: ObservableObject {
                 histories[owner] = histories[owner]?.merging(next) ?? next
             }
         }
-        for key in progressKeys {
+        for key in keys {
             guard let record = record(key) else { continue }
             let hasHistory = !record.readingLog.isEmpty || record.extra["coordinate_history"] != nil
             guard hasHistory || owners[key].flatMap({ histories[$0]?.records[key] }) != nil else { continue }
@@ -741,9 +774,9 @@ final class PhoneLibrary: ObservableObject {
     }
 
     /// Alle Fortschrittsschlüssel des Buchs, über alle Fassungen (zum Löschen).
-    func allProgressKeys(_ book: LibraryBook) -> [String] {
+    func allProgressKeys(_ book: LibraryBook, editions known: BookEditions? = nil) -> [String] {
         var keys = [textKey(book), LibraryProgress.audioKey(bookId: book.id), audioKey(book), "reading:\(book.id)"]
-        for e in BookEditions(book: book).editions {
+        for e in (known ?? editions(book)).editions {
             keys.append(e.audioKey)
             if let t = e.textKey { keys.append(t) }
         }
@@ -1028,7 +1061,7 @@ final class PhoneLibrary: ObservableObject {
         } else {
             try FileManager.default.moveItem(at: staging, to: audioDir)
         }
-        Self.excludeFromBackup(audioDir)
+        Self.excludeAudioFromBackup(bookId: book.id, audioDir)
         // Angaben aus den Dateien (M4B/M4A-Atome, ID3): Titel, Personen, Cover, Kapitel.
         var fileInfos: [AudiobookFileInfo] = []
         var artwork: Data?
