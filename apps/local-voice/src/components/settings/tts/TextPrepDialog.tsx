@@ -31,6 +31,13 @@ interface TextPrepDialogProps {
   /** `key`: Ziel der KI-Schritte, dem zugestimmt wurde (`tts_prep_target`). */
   onRun(steps: PrepStep[], key: string): void;
   onCancel(): void;
+  /**
+   * Der Text ist ein Buch der Bibliothek (lva#976). Dann entfällt der KI-Schritt
+   * „Seitenzahlen und unnötige Zeichen“: Er schriebe das ganze Buch auf einmal um,
+   * der Kern lehnt das ab. Stattdessen führt ein Knopf in den Buchmodus.
+   */
+  buch?: boolean;
+  onOpenBook?(): void;
 }
 
 /**
@@ -45,6 +52,8 @@ export const TextPrepDialog: React.FC<TextPrepDialogProps> = ({
   starting = false,
   onRun,
   onCancel,
+  buch = false,
+  onOpenBook,
 }) => {
   const { t } = useTranslation();
   // Beide KI-Schritte laufen über das Vorlese-Modell. Ist das ein externer
@@ -80,7 +89,9 @@ export const TextPrepDialog: React.FC<TextPrepDialogProps> = ({
   // Auch zwischen Knopfdruck und erstem Schritt beschäftigt, damit Schließen
   // und Abbrechen den angeforderten Lauf stoppen (lva#783, Codex-Review).
   const busy = running !== null || starting;
-  const usesAi = steps.some((s) => s !== "rules");
+  const angeboten = buch ? PREP_STEPS.filter((s) => s !== "layout") : PREP_STEPS;
+  const gewaehlt = steps.filter((s) => angeboten.includes(s));
+  const usesAi = gewaehlt.some((s) => s !== "rules");
   // Ohne bekanntes Ziel gilt es als extern: lieber einmal zu viel fragen.
   const remote = usesAi && !(target?.local ?? false);
   const blocked = remote && (!consent || !target);
@@ -106,8 +117,8 @@ export const TextPrepDialog: React.FC<TextPrepDialogProps> = ({
           <Button
             className="min-h-[44px]"
             variant="primary"
-            disabled={busy || steps.length === 0 || blocked}
-            onClick={() => onRun(steps, target?.key ?? "")}
+            disabled={busy || gewaehlt.length === 0 || blocked}
+            onClick={() => onRun(gewaehlt, target?.key ?? "")}
             data-testid="tts-prep-run"
           >
             {busy ? t("tts.prep.running") : t("tts.prep.run")}
@@ -126,8 +137,31 @@ export const TextPrepDialog: React.FC<TextPrepDialogProps> = ({
         </div>
       }
     >
+      {buch && (
+        <div
+          className="mb-2 flex flex-col gap-2 rounded-md border border-logo-primary/40 bg-logo-primary/10 px-3 py-2 text-sm"
+          data-testid="tts-prep-buch"
+        >
+          <p className="font-medium">{t("tts.prep.bookTitle")}</p>
+          <p>{t("tts.prep.bookHint")}</p>
+          {onOpenBook && (
+            <Button
+              className="min-h-[44px] self-start"
+              variant="primary"
+              disabled={busy}
+              onClick={() => {
+                onOpenChange(false);
+                onOpenBook();
+              }}
+              data-testid="tts-prep-buch-open"
+            >
+              {t("tts.prep.bookOpen")}
+            </Button>
+          )}
+        </div>
+      )}
       <ul className="flex flex-col gap-1" data-testid="tts-prep-steps">
-        {PREP_STEPS.map((step) => {
+        {angeboten.map((step) => {
           const done =
             running !== null &&
             PREP_STEPS.indexOf(step) < PREP_STEPS.indexOf(running);

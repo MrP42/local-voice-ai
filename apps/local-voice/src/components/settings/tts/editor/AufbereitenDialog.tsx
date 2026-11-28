@@ -5,6 +5,7 @@ import { commands } from "@/bindings";
 import type { Aufbereitung, Dokument } from "@/bindings";
 import { Button } from "../../../ui/Button";
 import { Dialog } from "../../../ui/Dialog";
+import { BuchKiBereich } from "./BuchKiBereich";
 import {
   anzeigeText,
   ergebnisText,
@@ -44,6 +45,14 @@ const FEHLER = [
   "invalid_changes",
   "storage",
 ] as const;
+/** Buchregeln (lva#976): laufen nur für Bücher, zusätzlich zu den Formatregeln. */
+const BUCH_REGELN = [
+  "buch_seitenzahl",
+  "buch_kopfzeile",
+  "buch_wasserzeichen",
+  "buch_silbentrennung",
+  "buch_umbruch",
+] as const;
 const PRO_SEITE = 20;
 const TEXT_SEITE = 8000;
 
@@ -66,6 +75,23 @@ const AnzeigeText: React.FC<{ text: string }> = ({ text }) => {
     </span>
   );
 };
+
+type KiAenderung = Aufbereitung["aenderungen"][number];
+
+/** KI-Vorschläge je Gruppe (Reihenfolge des ersten Treffers), Status gemeinsam. */
+function kiGruppieren(liste: readonly KiAenderung[]) {
+  const gruppen = new Map<string, KiAenderung[]>();
+  for (const a of liste) {
+    const k = a.gruppe ?? a.id;
+    gruppen.set(k, [...(gruppen.get(k) ?? []), a]);
+  }
+  return [...gruppen].map(([gruppe, aenderungen]) => {
+    const status = aenderungen.every((a) => a.status === aenderungen[0].status)
+      ? aenderungen[0].status
+      : "gemischt";
+    return { gruppe, aenderungen, status };
+  });
+}
 
 /** Jede Öffnung beginnt mit allen Regeln und einem eigenen Entwurf. */
 export const AufbereitenDialog: React.FC<AufbereitenDialogProps> = (props) => {
@@ -103,11 +129,17 @@ const AufbereitenSitzung: React.FC<
   open,
   onOpenChange,
   dokument,
+  text,
   onApply,
   readOnly = false,
   aktuell,
 }) => {
   const { t } = useTranslation();
+  // Bücher: Buchregeln statt Regelauswahl, dazu die kapitelweise KI-Korrektur.
+  const buch = dokument.art === "buch";
+  // true: Entwurf aus den Vorschlägen des KI-Jobs statt nur aus den Regeln.
+  const [ausJob, setAusJob] = useState(false);
+  const [kiSeite, setKiSeite] = useState(0);
   const [regeln, setRegeln] = useState<string[]>([...REGELN]);
   const [entwurf, setEntwurf] = useState<Aufbereitung | null>(null);
   const [basis, setBasis] = useState("");
@@ -161,13 +193,20 @@ const AufbereitenSitzung: React.FC<
       setBereiche([]);
       setVeraltet(false);
       setSeite(0);
+      setKiSeite(0);
       const vorher = aktuell.current.text;
       try {
-        const result = await commands.aufbereitungEntwurfAnlegen(
-          dokumentRef.current,
-          vorher,
-          regeln,
-        );
+        const result = ausJob
+          ? await commands.aufbereitungBuchEntwurfAusJob(
+              dokumentRef.current,
+              vorher,
+            )
+          : await commands.aufbereitungEntwurfAnlegen(
+              dokumentRef.current,
+              vorher,
+              // null: der Kern wählt für Bücher Buch- und Formatregeln.
+              buch ? null : regeln,
+            );
         if (!aktiv) return;
         if (result.status === "error") {
           setFehler(result.error);
@@ -199,7 +238,7 @@ const AufbereitenSitzung: React.FC<
     return () => {
       aktiv = false;
     };
-  }, [aktuell, regeln, revision]);
+  }, [aktuell, regeln, revision, ausJob, buch]);
 
   const aenderungen = entwurf?.aenderungen;
   const gruppen = useMemo(
@@ -228,6 +267,15 @@ const AufbereitenSitzung: React.FC<
     ),
   );
   const aktuelleSeite = Math.min(seite, seiten - 1);
+  const kiVorschlaege = useMemo(
+    () => (aenderungen ?? []).filter((a) => a.art === "sprache"),
+    [aenderungen],
+  );
+  // Der Kern fasst die Änderungen einer Zeile zu einer Gruppe zusammen und
+  // entscheidet je Gruppe: Sie werden gemeinsam gezeigt und entschieden.
+  const kiGruppen = useMemo(() => kiGruppieren(kiVorschlaege), [kiVorschlaege]);
+  const kiSeiten = Math.max(1, Math.ceil(kiGruppen.length / PRO_SEITE));
+  const aktuelleKiSeite = Math.min(kiSeite, kiSeiten - 1);
   const gesperrt = busy || readOnly;
 
   const fehlermeldung = (code: string) => {
@@ -256,6 +304,33 @@ const AufbereitenSitzung: React.FC<
         return;
       }
       setEntwurf(result.data);
+    } catch {
+      if (lebt.current) setFehler("general");
+    } finally {
+      sperre.current = false;
+      if (lebt.current) setBusy(false);
+    }
+  };
+
+  /** Einen KI-Vorschlag (eine Gruppe) einzeln annehmen oder ablehnen. */
+  const entscheidenGruppe = async (
+    gruppe: string,
+    entscheidung: "angenommen" | "abgelehnt",
+  ) => {
+    if (sperre.current || readOnly || !entwurf || veraltet) return;
+    sperre.current = true;
+    setBusy(true);
+    setFehler(null);
+    try {
+      const result = await commands.aufbereitungEntscheiden(
+        dokument,
+        entwurf.id,
+        gruppe,
+        entscheidung,
+      );
+      if (!lebt.current) return;
+      if (result.status === "error") setFehler(result.error);
+      else setEntwurf(result.data);
     } catch {
       if (lebt.current) setFehler("general");
     } finally {
@@ -411,8 +486,10 @@ const AufbereitenSitzung: React.FC<
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title={t("tts.editorMenu.aufbereiten")}
-      description={t("tts.editorMenu.aufbereitenHint")}
+      title={t(buch ? "tts.aufbereiten.buch.titel" : "tts.editorMenu.aufbereiten")}
+      description={t(
+        buch ? "tts.aufbereiten.buch.beschreibung" : "tts.editorMenu.aufbereitenHint",
+      )}
       closeLabel={t("tts.aufbereiten.close")}
       className="w-full h-full max-w-4xl sm:h-auto"
       contentClassName="overflow-y-auto sm:max-h-[65vh]"
@@ -442,6 +519,7 @@ const AufbereitenSitzung: React.FC<
           <Button
             className="min-h-[44px]"
             variant="secondary"
+            data-testid="aufbereiten-schliessen"
             onClick={() => onOpenChange(false)}
           >
             {t("tts.aufbereiten.close")}
@@ -450,6 +528,34 @@ const AufbereitenSitzung: React.FC<
       }
     >
       <div className="flex flex-col gap-3" data-testid="aufbereiten-dialog">
+        {buch && !readOnly && (
+          <BuchKiBereich
+            dokument={dokument}
+            text={text}
+            gesperrt={busy}
+            onPruefen={() => {
+              if (ausJob) setRevision((n) => n + 1);
+              else setAusJob(true);
+            }}
+          />
+        )}
+        {buch ? (
+          <div data-testid="aufbereiten-buchregeln">
+            <p className="text-sm font-medium">
+              {t("tts.aufbereiten.buch.regelnTitel")}
+            </p>
+            <p className="text-sm text-text-muted">
+              {BUCH_REGELN.map((r) => t(`tts.aufbereiten.rules.${r}`)).join(" · ")}
+              {" · "}
+              {t("tts.aufbereiten.buch.plusFormat")}
+            </p>
+            {ausJob && (
+              <p className="text-sm" role="status" data-testid="aufbereiten-mit-ki">
+                {t("tts.aufbereiten.buch.mitKi")}
+              </p>
+            )}
+          </div>
+        ) : (
         <fieldset disabled={gesperrt}>
           <legend className="text-sm font-medium">
             {t("tts.aufbereiten.rulesLabel")}
@@ -473,6 +579,7 @@ const AufbereitenSitzung: React.FC<
             ))}
           </div>
         </fieldset>
+        )}
         {busy && <p role="status">{t("tts.aufbereiten.busy")}</p>}
         {fehler && (
           <p role="alert" className="text-sm">
@@ -584,6 +691,102 @@ const AufbereitenSitzung: React.FC<
                 </li>
               ))}
             </ul>
+            {kiVorschlaege.length > 0 && (
+              <section
+                className="flex flex-col gap-2 rounded-md border border-mid-gray/20 p-2"
+                data-testid="aufbereiten-ki-liste"
+                aria-label={t("tts.aufbereiten.buch.kiListe")}
+              >
+                <p className="text-sm font-medium">
+                  {t("tts.aufbereiten.buch.kiListe")}{" · "}
+                  {t("tts.aufbereiten.buch.vorschlaege", {
+                    count: kiGruppen.length,
+                  })}
+                </p>
+                <ul className="flex flex-col gap-2">
+                  {kiGruppen
+                    .slice(
+                      aktuelleKiSeite * PRO_SEITE,
+                      (aktuelleKiSeite + 1) * PRO_SEITE,
+                    )
+                    .map((g) => (
+                      <li
+                        key={g.gruppe}
+                        className="flex flex-wrap items-center gap-2"
+                        data-testid="aufbereiten-ki-vorschlag"
+                      >
+                        <span className="min-w-0 flex-1 break-words text-sm">
+                          {g.aenderungen.length > 1 && (
+                            <span className="block text-text-muted">
+                              {t("tts.aufbereiten.buch.gruppe", {
+                                count: g.aenderungen.length,
+                              })}
+                            </span>
+                          )}
+                          {g.aenderungen.map((a) => (
+                            <span key={a.id} className="mr-3 inline-block">
+                              <del className="text-red-700 dark:text-red-300">
+                                <span className="sr-only">
+                                  {t("tts.aufbereiten.removed")}{" "}
+                                </span>
+                                <AnzeigeText text={a.alt} />
+                              </del>{" "}
+                              <ins className="text-green-700 dark:text-green-300">
+                                <span className="sr-only">
+                                  {t("tts.aufbereiten.inserted")}{" "}
+                                </span>
+                                <AnzeigeText text={a.neu} />
+                              </ins>
+                            </span>
+                          ))}
+                          <span className="text-text-muted">
+                            {t(`tts.aufbereiten.status.${g.status}`)}
+                          </span>
+                        </span>
+                        {(["angenommen", "abgelehnt"] as const).map((st) => (
+                          <Button
+                            key={st}
+                            className="min-h-[44px]"
+                            variant="secondary"
+                            disabled={gesperrt || veraltet || g.status === st}
+                            onClick={() => void entscheidenGruppe(g.gruppe, st)}
+                          >
+                            {t(st === "angenommen"
+                              ? "tts.aufbereiten.accept"
+                              : "tts.aufbereiten.reject")}
+                          </Button>
+                        ))}
+                      </li>
+                    ))}
+                </ul>
+                {kiSeiten > 1 && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      className="min-h-[44px]"
+                      variant="secondary"
+                      disabled={aktuelleKiSeite === 0}
+                      onClick={() => setKiSeite(aktuelleKiSeite - 1)}
+                    >
+                      {t("tts.aufbereiten.previous")}
+                    </Button>
+                    <span>
+                      {t("tts.aufbereiten.page", {
+                        page: aktuelleKiSeite + 1,
+                        total: kiSeiten,
+                      })}
+                    </span>
+                    <Button
+                      className="min-h-[44px]"
+                      variant="secondary"
+                      disabled={aktuelleKiSeite + 1 >= kiSeiten}
+                      onClick={() => setKiSeite(aktuelleKiSeite + 1)}
+                    >
+                      {t("tts.aufbereiten.next")}
+                    </Button>
+                  </div>
+                )}
+              </section>
+            )}
             <div className="flex flex-wrap gap-2">
               {(["vergleich", "vorher", "nachher"] as const).map((wert) => (
                 <Button

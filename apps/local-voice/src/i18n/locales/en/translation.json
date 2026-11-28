@@ -695,6 +695,65 @@
     "pageRescuedHeld": "An older, unsaved text of the page “{{title}}” could not be secured as a version. It only exists in memory and is lost when the app quits.",
     "pageUnsavedCopyTitle": "Unsaved state",
     "aufbereiten": {
+      "buch": {
+        "titel": "Prepare book",
+        "beschreibung": "Review the book rules without AI and the chapter-wise AI correction. The original is kept.",
+        "regelnTitel": "Book rules without AI",
+        "plusFormat": "plus the format rules",
+        "mitKi": "The AI correction's suggestions are listed below as well.",
+        "kiTitel": "AI correction chapter by chapter",
+        "kiHinweis": "The AI checks the book chapter by chapter and only suggests changes. You decide on each suggestion afterwards. The run continues when you close this dialog.",
+        "umfang": "{{kapitel}} chapters, {{anfragen}} requests, {{zeichen}} characters.",
+        "zielLokal": "Runs on the local model.",
+        "zielCloud": "Runs through an external provider.",
+        "gross": "Large book: the AI correction may take a long time. You can pause at any time and resume later.",
+        "zustimmung": "I want to start the AI correction for this whole book.",
+        "zustimmungCloud": "I agree: the book text is sent chapter by chapter to the external provider.",
+        "fortschritt": "Progress of the AI correction",
+        "kapitel": "Chapter {{fertig}} of {{gesamt}} ({{prozent}} %)",
+        "vorschlaege_one": "{{count}} suggestion",
+        "vorschlaege_other": "{{count}} suggestions",
+        "start": "Start AI correction",
+        "pause": "Pause",
+        "fortsetzen": "Resume",
+        "stopp": "Stop",
+        "pruefen_one": "Review {{count}} suggestion",
+        "pruefen_other": "Review {{count}} suggestions",
+        "gruppe_one": "One line, {{count}} change, decided together:",
+        "gruppe_other": "One line, {{count}} changes, decided together:",
+        "kiListe": "AI suggestions",
+        "phase": {
+          "laeuft": "Running",
+          "pausiert": "Paused",
+          "gestoppt": "Stopped",
+          "fertig": "Done",
+          "fehler": "Error"
+        },
+        "angefordert": {
+          "pause": "pauses after the current section",
+          "stopp": "stops after the current section"
+        },
+        "rest": {
+          "sekunden_one": "about {{count}} second left",
+          "sekunden_other": "about {{count}} seconds left",
+          "minuten_one": "about {{count}} minute left",
+          "minuten_other": "about {{count}} minutes left",
+          "stunden_one": "about {{count}} hour left",
+          "stunden_other": "about {{count}} hours left"
+        },
+        "fehler": {
+          "text_too_large": "The book is too large for the AI correction.",
+          "ziel_gewechselt": "The AI model was changed. Please reopen the dialog.",
+          "ki_opt_in_required": "Please agree to the AI correction first.",
+          "job_running": "The AI correction is already running.",
+          "job_exists": "There is already a run for this text. Resume it or review the suggestions.",
+          "job_not_found": "No run found for this book.",
+          "basis_geaendert": "The text changed since the start. The suggestions no longer fit.",
+          "unsupported_document": "The chapter-wise AI correction is only available for library books.",
+          "storage": "The state could not be saved.",
+          "general": "The AI correction is not available right now."
+        }
+      },
       "close": "Close",
       "rulesLabel": "Active rules",
       "busy": "Calculating changes…",
@@ -733,6 +792,11 @@
         "gemischt": "Mixed"
       },
       "rules": {
+        "buch_seitenzahl": "Page numbers",
+        "buch_kopfzeile": "Headers and footers",
+        "buch_wasserzeichen": "Watermarks",
+        "buch_silbentrennung": "Hyphenation",
+        "buch_umbruch": "Hard line breaks",
         "nfc": "Normalize Unicode",
         "ligaturen": "Expand ligatures",
         "weiche_trennstriche": "Remove soft hyphens",
@@ -2518,6 +2582,9 @@
     "tidying": "Cleaning up …",
     "tidyDone": "Text cleaned up.",
     "prep": {
+      "bookTitle": "Book detected",
+      "bookHint": "For books, “Prepare text” in the editor menu removes page numbers, headers and hyphenation without AI and corrects chapter by chapter with progress, pause and stop.",
+      "bookOpen": "Prepare book …",
       "title": "Clean up text",
       "description": "Choose what should happen. The text is replaced, “Undo” brings the original back.",
       "close": "Close",
