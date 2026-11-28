@@ -4089,6 +4089,9 @@ export const TtsSettings = () => {
       }
       // Seitenmarken nimmt nur die KI-Aufbereitung heraus (das Modell hielte
       // sie nicht sicher); Regeln und Korrektur lassen sie stehen.
+      // Quelle vor dem Entfernen der Seitenmarken bestimmen: sonst erkennt das
+      // Backend ein Buch nicht mehr und liesse Ganztext-Umschreiben zu.
+      const quelle = stripPageMarks(text) !== text ? "buch" : null;
       const input = steps.includes("layout") ? stripPageMarks(text) : text;
       result = await prepareText(input, steps, {
         cancelled: () => prepRun.current !== run,
@@ -4096,7 +4099,7 @@ export const TtsSettings = () => {
           if (prepRun.current === run) setPrepStep(step);
         },
         tidy: async (input) =>
-          unwrap(await commands.ttsPrepTidy(input, key, backendRun, null)),
+          unwrap(await commands.ttsPrepTidy(input, key, backendRun, quelle)),
         grammar: async (prompt) =>
           unwrap(await commands.ttsPrepSpelling(prompt, key, backendRun)),
       });
