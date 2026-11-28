@@ -8274,9 +8274,9 @@ async ttsPrepSpelling(lines: string, key: string, run: number) : Promise<Result<
  * Wie [`tts_tidy_text`], mit derselben Prüfung wie [`tts_prep_spelling`];
  * vor jedem Block wird die Laufnummer erneut verglichen.
  */
-async ttsPrepTidy(text: string, key: string, run: number) : Promise<Result<string, string>> {
+async ttsPrepTidy(text: string, key: string, run: number, quelle: AufbereitungQuelle | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_prep_tidy", { text, key, run }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_prep_tidy", { text, key, run, quelle }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8291,6 +8291,78 @@ async ttsPrepTidy(text: string, key: string, run: number) : Promise<Result<strin
 async textRegelnVorschlagen(text: string, regeln: string[] | null) : Promise<Result<Aenderung[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("text_regeln_vorschlagen", { text, regeln }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchRegeln(text: string) : Promise<Result<Aenderung[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_regeln", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungQuelleErkennen(text: string, art: DokumentArt | null) : Promise<Result<AufbereitungQuelle, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_quelle_erkennen", { text, art }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchUmfang(text: string) : Promise<Result<BuchUmfang, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_umfang", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchStart(dokument: Dokument, text: string, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_start", { dokument, text, ziel, kiFreigegeben }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchFortsetzen(dokument: Dokument, text: string, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_fortsetzen", { dokument, text, ziel, kiFreigegeben }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchPausieren(dokument: Dokument) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_pausieren", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchStoppen(dokument: Dokument) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_stoppen", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchStatus(dokument: Dokument) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_status", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchEntwurfAusJob(dokument: Dokument, text: string) : Promise<Result<Aufbereitung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_entwurf_aus_job", { dokument, text }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -11247,6 +11319,7 @@ export type AuditEntry = { id: number; ts: number; caller: string; integration_i
 outcome: string; detail_json: string | null }
 export type Aufbereitung = { id: string; dokument: Dokument; basis: Basis; vorgaenger_aktiv: string | null; schritte: Schritt[]; modell: ModellArt | null; status: AufbereitungStatus; fortschritt: Fortschritt; aenderungen: Aenderung[]; erstellt: number; geaendert: number }
 export type AufbereitungEntscheidung = "angenommen" | "abgelehnt" | "offen"
+export type AufbereitungQuelle = "buch" | "seite" | "transkript"
 export type AufbereitungStatus = "laeuft" | "entwurf" | "aktiv" | "abgeloest" | "verworfen" | "veraltet" | "abgebrochen"
 /**
  * Ein Stück des Sprechtexts: unveränderter Text oder die Aussprache eines Treffers. Dieselbe Form
@@ -11690,6 +11763,10 @@ thread_id: string | null }
  * Das Hauptfenster soll den Brief zu diesem Termin oeffnen.
  */
 export type BriefRequestEvent = { event_key: string }
+export type BuchJobPhase = "laeuft" | "pausiert" | "gestoppt" | "fertig" | "fehler"
+export type BuchJobStatus = { id: string; phase: BuchJobPhase; kapitel_fertig: number; kapitel_gesamt: number; prozent: number; rest_sekunden: number | null; aenderungen: Aenderung[]; fehler: string | null }
+export type BuchKapitelVorschlaege = { id: string; kapitel: number; aenderungen: Aenderung[] }
+export type BuchUmfang = { zeichen: number; kapitel: number; anfragen: number; ziel: string; cloud: boolean; ki_explizit_noetig: boolean }
 /**
  * Budgetstand einer Verbindung im laufenden Kalendermonat.
  */
