@@ -31,7 +31,9 @@ def meeting_guard(meetings):
     assert "PhoneDiagnostics.note(\"verarbeitung fehler" in worker
     assert "Self.failureKind(error)" in worker
     # Keine Meldungstexte ins Protokoll: sie können Inhalte enthalten.
-    assert "localizedDescription" not in section(meetings, "static func failureKind(", "static func failureMessage(")
+    kind = section(meetings, "static func failureKind(", "static func failureMessage(")
+    assert "localizedDescription" not in kind
+    assert 'if case ModelFailure.provider(let kind) = error { return "provider.\\(kind.rawValue)" }' in kind
     assert "error.localizedDescription" not in worker
 
 

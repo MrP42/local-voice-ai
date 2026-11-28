@@ -82,11 +82,29 @@ struct LocalModelProvider: ModelProvider {
     /// Apple Foundation Models nach Art abbilden statt pauschal „unbrauchbar“ (lva#960). Im Hintergrund drosselt
     /// iOS das Modell (`rateLimited`); das ist vorübergehend und läuft im Vordergrund weiter.
     static func failure(_ error: LanguageModelSession.GenerationError) -> ModelFailure {
+        // Diagnose 28.11.: im Protokoll stand nur „provider(rateLimited)“; ob Drossel oder parallele Anfrage, war offen.
+        PhoneDiagnostics.note("apple-modell fehler \(kind(error))")
         switch error {
         case .rateLimited, .concurrentRequests: return .provider(.rateLimited)
         case .exceededContextWindowSize: return .contextExceeded
         case .assetsUnavailable, .unsupportedLanguageOrLocale: return .unavailable
         default: return .provider(.invalidResponse)
+        }
+    }
+
+    /// Name der Fehlerart ohne Kontext (`debugDescription` kann Eingaben enthalten).
+    static func kind(_ error: LanguageModelSession.GenerationError) -> String {
+        switch error {
+        case .rateLimited: return "rateLimited"
+        case .concurrentRequests: return "concurrentRequests"
+        case .exceededContextWindowSize: return "exceededContextWindowSize"
+        case .assetsUnavailable: return "assetsUnavailable"
+        case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
+        case .guardrailViolation: return "guardrailViolation"
+        case .decodingFailure: return "decodingFailure"
+        case .unsupportedGuide: return "unsupportedGuide"
+        case .refusal: return "refusal"
+        @unknown default: return "unbekannt"
         }
     }
 
