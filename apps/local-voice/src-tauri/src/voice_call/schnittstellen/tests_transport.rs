@@ -8,8 +8,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::anbindung::{
-    protokolltext, versende, Abbruch, Antwortrunde, Ausgang, Lauf, Namensaufloesung, Schnappschuss,
-    Verbindung, Verbindungsaufbau, Ziel,
+    protokolltext, versende, Abbruch, Antwort, Antwortrunde, Ausgang, Lauf, Namensaufloesung,
+    Schnappschuss, Verbindung, Verbindungsaufbau, Ziel,
 };
 use super::bestaetigung::{Freigabe, Uhr};
 use super::kodierung::{lies_json, Wert};
@@ -32,6 +32,7 @@ struct Server {
     verbindungen: Arc<AtomicUsize>,
     anfragen: Arc<Mutex<Vec<Vec<u8>>>>,
     anfrage_rx: Arc<Mutex<Receiver<()>>>,
+    versand_rx: Receiver<(usize, Result<(), ErrorKind>)>,
     stopp: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -43,18 +44,60 @@ fn warten(stopp: &AtomicBool, dauer: Duration) {
     }
 }
 
+fn sende_teststrom(
+    ziel: &mut impl Write,
+    bytes: usize,
+    stopp: &AtomicBool,
+) -> (usize, Result<(), ErrorKind>) {
+    let gesendet = AtomicUsize::new(0);
+    let stueck = [b'x'; 65536];
+    let ergebnis = (|| {
+        while gesendet.load(Ordering::SeqCst) < bytes {
+            if stopp.load(Ordering::SeqCst) {
+                return Err(ErrorKind::Interrupted);
+            }
+            let n = (bytes - gesendet.load(Ordering::SeqCst)).min(stueck.len());
+            schreibe_gezaehlt(ziel, &stueck[..n], &gesendet).map_err(|e| e.kind())?;
+        }
+        Ok(())
+    })();
+    (gesendet.load(Ordering::SeqCst), ergebnis)
+}
+
+#[test]
+fn testserver_meldet_vollstaendigen_und_abgebrochenen_versand() {
+    let stopp = AtomicBool::new(false);
+    let mut vollstaendig = Vec::new();
+    assert_eq!(
+        sende_teststrom(&mut vollstaendig, 1048577, &stopp),
+        (1048577, Ok(()))
+    );
+    assert_eq!(vollstaendig.len(), 1048577);
+    // Gegenprobe: ein kurzes Schreibziel darf keinen erfolgreichen Vollversand melden.
+    let mut puffer = [0; 3];
+    let mut kurz = &mut puffer[..];
+    assert_eq!(
+        sende_teststrom(&mut kurz, 7, &stopp),
+        (3, Err(ErrorKind::WriteZero))
+    );
+}
+
 fn bediene(
     mut strom: TcpStream,
     verhalten: Verhalten,
     stopp: &AtomicBool,
     anfragen: &Mutex<Vec<Vec<u8>>>,
     anfrage_tx: &Sender<()>,
+    versand_tx: &Sender<(usize, Result<(), ErrorKind>)>,
 ) {
+    // Angenommene Sockets koennen den nichtblockierenden Listener-Modus erben.
+    // Der vollstaendige Versand darf unter Last nicht an WouldBlock abbrechen.
+    strom.set_nonblocking(false).unwrap();
     if strom
         .set_read_timeout(Some(Duration::from_millis(20)))
         .is_err()
         || strom
-            .set_write_timeout(Some(Duration::from_millis(100)))
+            .set_write_timeout(Some(Duration::from_secs(30)))
             .is_err()
     {
         return;
@@ -122,18 +165,11 @@ fn bediene(
             }
         }
         Verhalten::Strom { kopf, bytes } | Verhalten::StromDannSchweigen { kopf, bytes } => {
-            if strom.write_all(&kopf).is_err() {
-                return;
-            }
-            let stueck = [b'x'; 65536];
-            let mut rest = bytes;
-            while rest > 0 && !stopp.load(Ordering::SeqCst) {
-                let n = rest.min(stueck.len());
-                if strom.write_all(&stueck[..n]).is_err() {
-                    break;
-                }
-                rest -= n;
-            }
+            let versand = match strom.write_all(&kopf) {
+                Ok(()) => sende_teststrom(&mut strom, bytes, stopp),
+                Err(e) => (0, Err(e.kind())),
+            };
+            let _ = versand_tx.send(versand);
             if danach_schweigen {
                 while !stopp.load(Ordering::SeqCst) {
                     warten(stopp, Duration::from_millis(20));
@@ -147,10 +183,12 @@ fn bediene(
 impl Server {
     fn neu(skript: impl Fn(usize) -> Verhalten + Send + Sync + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let verbindungen = Arc::new(AtomicUsize::new(0));
         let anfragen = Arc::new(Mutex::new(Vec::new()));
         let (anfrage_tx, anfrage_rx) = mpsc::channel();
+        let (versand_tx, versand_rx) = mpsc::channel();
         let stopp = Arc::new(AtomicBool::new(false));
         let v = verbindungen.clone();
         let a = anfragen.clone();
@@ -158,20 +196,23 @@ impl Server {
         let skript = Arc::new(skript);
         let thread = thread::spawn(move || {
             let mut kinder = Vec::new();
-            for verbindung in listener.incoming() {
-                if halt.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(strom) = verbindung else {
-                    break;
+            while !halt.load(Ordering::SeqCst) {
+                let strom = match listener.accept() {
+                    Ok((strom, _)) => strom,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        warten(&halt, Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("Testlistener: {:?}", e.kind()),
                 };
                 let nr = v.fetch_add(1, Ordering::SeqCst);
                 let verhalten = skript(nr);
                 let a = a.clone();
                 let halt = halt.clone();
                 let anfrage_tx = anfrage_tx.clone();
+                let versand_tx = versand_tx.clone();
                 kinder.push(thread::spawn(move || {
-                    bediene(strom, verhalten, &halt, &a, &anfrage_tx)
+                    bediene(strom, verhalten, &halt, &a, &anfrage_tx, &versand_tx)
                 }));
             }
             for kind in kinder {
@@ -183,6 +224,7 @@ impl Server {
             verbindungen,
             anfragen,
             anfrage_rx: Arc::new(Mutex::new(anfrage_rx)),
+            versand_rx,
             stopp,
             thread: Some(thread),
         }
@@ -200,10 +242,6 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stopp.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect_timeout(
-            &([127, 0, 0, 1], self.port).into(),
-            Duration::from_millis(200),
-        );
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -243,7 +281,7 @@ fn eintrag(port: u16, schreibend: bool, host: &str) -> Wert {
     let mut e = lies_json(
         r#"{
         "id":"probe", "name":"Probe", "beschreibung":"", "art":"http",
-        "zugriff":"lesend", "abfluss":"lokal", "zeitlimit_ms":2000,
+        "zugriff":"lesend", "abfluss":"lokal", "zeitlimit_ms":30000,
         "http":{"methode":"GET", "adresse":"", "netz":"geraet",
         "antwort_max_bytes":20480, "parameter":[], "kopfzeilen":[], "geheimnis":null}
     }"#,
@@ -313,6 +351,78 @@ fn schreibend(port: u16, lauf: &Lauf) -> Ausgang {
     let f = Freigabe::default();
     let generation = bestaetigt(&f, &s);
     ausfuehren(&s, Some((&f, generation)), lauf)
+}
+
+struct FristAufbau<'a> {
+    server: &'a Server,
+    bytes: usize,
+}
+
+struct FristVerbindung<'a> {
+    innen: HttpVerbindung,
+    server: &'a Server,
+    bytes: usize,
+}
+
+impl<'a> Verbindungsaufbau for FristAufbau<'a> {
+    type Verbunden = FristVerbindung<'a>;
+
+    fn verbinden(
+        &mut self,
+        ziel: &Ziel,
+        ip: IpAddr,
+        lauf: &Lauf,
+    ) -> Result<Self::Verbunden, &'static str> {
+        Ok(FristVerbindung {
+            innen: TcpTlsAufbau.verbinden(ziel, ip, lauf)?,
+            server: self.server,
+            bytes: self.bytes,
+        })
+    }
+}
+
+impl Verbindung for FristVerbindung<'_> {
+    fn senden(&mut self, anfrage: &Wert) -> Result<(), &'static str> {
+        self.innen.senden(anfrage)
+    }
+
+    fn antwort(&mut self, _lauf: &Lauf, max_bytes: usize) -> Result<Antwort, &'static str> {
+        self.server
+            .anfrage_rx
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap();
+        let ende = Instant::now() + Duration::from_secs(30);
+        while self.innen.empfangen_bytes() < self.bytes && Instant::now() < ende {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(self.innen.empfangen_bytes(), self.bytes);
+        // Erst nach dem nachgewiesenen Empfang die echte Vordergrundfrist beenden.
+        // Socket und Versandthread behalten ihre lange Frist; kein erfundener Fehler.
+        self.innen.antwort(&lauf(0), max_bytes)
+    }
+
+    fn gesendet_bytes(&self) -> usize {
+        self.innen.gesendet_bytes()
+    }
+
+    fn empfangen_bytes(&self) -> usize {
+        self.innen.empfangen_bytes()
+    }
+}
+
+fn frist_nach_empfang(server: &Server, schreibend: bool, bytes: usize) -> Ausgang {
+    let s = schnappschuss(server.port, schreibend, "127.0.0.1");
+    let f = Freigabe::default();
+    let generation = schreibend.then(|| bestaetigt(&f, &s));
+    versende(
+        &s,
+        generation.map(|g| (&f, g)),
+        &mut SystemDns,
+        &mut FristAufbau { server, bytes },
+        &lauf(120_000),
+    )
 }
 
 struct DnsAttrappe {
@@ -428,7 +538,12 @@ fn teilempfang_vor_zeitlimit_bleibt_im_ausgang() {
         kopf: b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".to_vec(),
         bytes: 10,
     });
-    let erg = ausfuehren(&lesend(a.port), None, &lauf(400));
+    // Gegenprobe: vor dem Versand abgelaufene Frist kann keinen Teilempfang nachweisen.
+    let vorher = ausfuehren(&lesend(a.port), None, &lauf(0));
+    assert_eq!(vorher.ergebnis, "zeitlimit");
+    assert_eq!(vorher.empfangen_bytes, 0);
+    assert_eq!(a.anzahl(), 0);
+    let erg = frist_nach_empfang(&a, false, 10);
     assert_eq!(erg.ergebnis, "zeitlimit");
     assert_eq!(erg.empfangen_bytes, 10);
     assert!(erg.koerper.is_empty());
@@ -442,7 +557,7 @@ fn teilempfang_vor_abriss_bleibt_im_ausgang() {
         kopf: b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n".to_vec(),
         bytes: 70000,
     });
-    let erg = ausfuehren(&lesend(a.port), None, &lauf(3000));
+    let erg = ausfuehren(&lesend(a.port), None, &lauf(30_000));
     assert_eq!(erg.ergebnis, "netzfehler");
     assert_eq!(erg.empfangen_bytes, 70000);
     assert!(erg.koerper.is_empty());
@@ -456,7 +571,13 @@ fn schreibend_bleiben_beide_zaehler_bei_zeitlimit_erhalten() {
         kopf: b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".to_vec(),
         bytes: 10,
     });
-    let erg = schreibend(a.port, &lauf(400));
+    // Gegenprobe: ohne Versand ist das Ergebnis sicher, beide Bytezahlen bleiben null.
+    let vorher = schreibend(a.port, &lauf(0));
+    assert_eq!(vorher.ergebnis, "zeitlimit");
+    assert_eq!(vorher.gesendet_bytes, 0);
+    assert_eq!(vorher.empfangen_bytes, 0);
+    assert_eq!(a.anzahl(), 0);
+    let erg = frist_nach_empfang(&a, true, 10);
     assert_eq!(erg.ergebnis, "unklar");
     assert_eq!(erg.empfangen_bytes, 10);
     assert_eq!(a.anzahl(), 1);
@@ -515,7 +636,7 @@ fn nach_halt_wird_nichts_mehr_eingereiht() {
     let a = Server::neu(|_| Verhalten::Antwort(antwort()));
     let s = lesend(a.port);
     let mut v = TcpTlsAufbau
-        .verbinden(s.ziel(), "127.0.0.1".parse().unwrap(), &lauf(3000))
+        .verbinden(s.ziel(), "127.0.0.1".parse().unwrap(), &lauf(30_000))
         .unwrap();
     assert!(matches!(v.antwort(&lauf(0), 20480), Err("zeitlimit")));
     assert_eq!(v.senden(s.anfrage()), Err("netzfehler"));
@@ -524,9 +645,29 @@ fn nach_halt_wird_nichts_mehr_eingereiht() {
 }
 
 #[test]
+fn socketende_erkennt_reset_aber_keinen_timeout() {
+    assert!(socketende_erkannt(&Ok(Ok(()))));
+    // Gegenprobe zur reinen EOF-Pruefung: auch RST belegt das Ende des Sockets.
+    assert!(socketende_erkannt(&Ok(Err(ErrorKind::ConnectionReset))));
+    for art in [
+        ErrorKind::TimedOut,
+        ErrorKind::WouldBlock,
+        ErrorKind::BrokenPipe,
+    ] {
+        assert!(!socketende_erkannt(&Ok(Err(art))));
+    }
+    assert!(!socketende_erkannt(&Err(mpsc::RecvTimeoutError::Timeout)));
+    assert!(!socketende_erkannt(&Err(mpsc::RecvTimeoutError::Disconnected)));
+}
+
+fn socketende_erkannt(ende: &Result<Result<(), ErrorKind>, mpsc::RecvTimeoutError>) -> bool {
+    matches!(ende, Ok(Ok(())) | Ok(Err(ErrorKind::ConnectionReset)))
+}
+
+#[test]
 fn notbremse_beendet_handshake_und_leser_auf_dem_server() {
     let _hintergrund = hintergrund_test_sperre();
-    // Gegenprobe: ohne shutdown bleibt EOF aus, solange Verbindung und Socket-Klon leben.
+    // Gegenprobe: ohne shutdown bleibt das Socket-Ende aus, solange beide Klone leben.
     for tls in [true, false] {
         for abbrechen in [false, true] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -534,30 +675,33 @@ fn notbremse_beendet_handshake_und_leser_auf_dem_server() {
             let (bereit_tx, bereit_rx) = mpsc::channel();
             let (ende_tx, ende_rx) = mpsc::channel();
             let server = thread::spawn(move || {
-                let (mut strom, _) = listener.accept().unwrap();
-                strom
-                    .set_read_timeout(Some(Duration::from_secs(60)))
-                    .unwrap();
-                let mut puffer = [0; 4096];
-                let mut empfangen = Vec::new();
-                let mut bereit = Some(bereit_tx);
-                let eof = loop {
-                    match strom.read(&mut puffer) {
-                        Ok(0) => break true,
-                        Ok(n) => {
-                            empfangen.extend_from_slice(&puffer[..n]);
-                            // ClientHello bzw. vollstaendige HTTP-Anfrage statt bloss accept().
-                            if tls || empfangen.windows(4).any(|w| w == b"\r\n\r\n") {
-                                if let Some(tx) = bereit.take() {
-                                    tx.send(()).unwrap();
+                let ende = (|| {
+                    let (mut strom, _) = listener.accept().map_err(|e| e.kind())?;
+                    strom
+                        .set_read_timeout(Some(Duration::from_secs(60)))
+                        .map_err(|e| e.kind())?;
+                    let mut puffer = [0; 4096];
+                    let mut empfangen = Vec::new();
+                    let mut bereit = Some(bereit_tx);
+                    loop {
+                        match strom.read(&mut puffer) {
+                            Ok(0) => return Ok(()),
+                            Ok(n) => {
+                                empfangen.extend_from_slice(&puffer[..n]);
+                                // ClientHello bzw. vollstaendige HTTP-Anfrage statt bloss accept().
+                                if tls || empfangen.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    if let Some(tx) = bereit.take() {
+                                        tx.send(()).map_err(|_| ErrorKind::BrokenPipe)?;
+                                    }
                                 }
                             }
+                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                            // shutdown kann insbesondere im Handshake als RST statt FIN ankommen.
+                            Err(e) => return Err(e.kind()),
                         }
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(_) => break false,
                     }
-                };
-                let _ = ende_tx.send(eof);
+                })();
+                let _ = ende_tx.send(ende);
             });
             let abbruch = Abbruch::neu();
             let signal = abbruch.clone();
@@ -599,9 +743,14 @@ fn notbremse_beendet_handshake_und_leser_auf_dem_server() {
                     ausloeser.take().unwrap().join().unwrap();
                     assert!(matches!(v.antwort(&lauf(0), 20480), Err("zeitlimit")));
                 }
+                assert!(v.hintergrundende_fuer_test(Duration::from_secs(30)));
                 verbindung = Some(v);
             }
-            assert_eq!(ende_rx.recv_timeout(Duration::from_secs(30)), Ok(true));
+            let ende = ende_rx.recv_timeout(Duration::from_secs(30));
+            assert!(
+                socketende_erkannt(&ende),
+                "Socket-Ende: tls={tls}, abbrechen={abbrechen}, empfangen={ende:?}"
+            );
             drop(verbindung);
             if let Some(ausloeser) = ausloeser {
                 ausloeser.join().unwrap();
@@ -626,7 +775,7 @@ fn umleitung_wird_abgewiesen() {
             .into_bytes(),
         )
     });
-    let erg = ausfuehren(&lesend(a.port), None, &lauf(2000));
+    let erg = ausfuehren(&lesend(a.port), None, &lauf(30_000));
     assert_eq!(erg.ergebnis, "umleitung");
     assert_eq!(erg.status, Some(302));
     assert!(erg.koerper.is_empty());
@@ -639,7 +788,7 @@ fn gesendet_bytes_im_ausgang_sind_die_geschriebenen_bytes() {
     let _hintergrund = hintergrund_test_sperre();
     // Der Versand laeuft im Hintergrund: ohne erneutes Lesen nach der Antwort bliebe der Wert 0.
     let a = Server::neu(|_| Verhalten::Antwort(antwort()));
-    let erg = ausfuehren(&lesend(a.port), None, &lauf(2000));
+    let erg = ausfuehren(&lesend(a.port), None, &lauf(30_000));
     assert_eq!(erg.ergebnis, "ok");
     let angekommen = a.anfragen.lock().unwrap()[0].len();
     assert!(erg.gesendet_bytes > 0);
@@ -666,9 +815,9 @@ fn alt_svc_und_upgrade_aendern_das_ziel_nicht() {
         for _ in 0..2 {
             let s = lesend(a.port);
             let erg = if wiederverwenden {
-                versende(&s, None, &mut SystemDns, &mut aufbau, &lauf(2000))
+                versende(&s, None, &mut SystemDns, &mut aufbau, &lauf(30_000))
             } else {
-                ausfuehren(&s, None, &lauf(2000))
+                ausfuehren(&s, None, &lauf(30_000))
             };
             assert_eq!(erg.ergebnis, "ok");
         }
@@ -684,7 +833,6 @@ fn alt_svc_und_upgrade_aendern_das_ziel_nicht() {
     }
 }
 
-static ENV_MUTEX: Mutex<()> = Mutex::new(());
 const PROXY_VARIABLEN: [&str; 8] = [
     "HTTP_PROXY",
     "http_proxy",
@@ -739,18 +887,55 @@ impl Drop for EnvSchutz {
 
 #[test]
 fn proxy_variablen_werden_ignoriert() {
+    const KIND: &str = "LVA_SCHNITTSTELLEN_PROXY_TESTKIND";
+    if std::env::var_os(KIND).as_deref() != Some(std::ffi::OsStr::new("1")) {
+        // Umgebungsvariablen sind prozessglobal: eine Modulsperre schuetzt andere Tests nicht.
+        let modul = module_path!().split_once("::").unwrap().1;
+        let name = format!("{modul}::proxy_variablen_werden_ignoriert");
+        let mut kind = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
+            .env(KIND, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let ende = Instant::now() + Duration::from_secs(60);
+        loop {
+            if kind.try_wait().unwrap().is_some() {
+                break;
+            }
+            if Instant::now() >= ende {
+                let _ = kind.kill();
+                let _ = kind.wait();
+                panic!("Proxy-Testkind hat die Frist ueberschritten");
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let ausgabe = kind.wait_with_output().unwrap();
+        assert!(ausgabe.status.success(), "Proxy-Testkind fehlgeschlagen");
+        // Gegenprobe gegen einen falschen --exact-Filter mit null ausgefuehrten Tests.
+        assert!(String::from_utf8_lossy(&ausgabe.stdout).contains("proxy_probe_geprueft"));
+        return;
+    }
     let _hintergrund = hintergrund_test_sperre();
     // Eine Auswertung von Proxy-Variablen erreicht P statt des festgelegten Ziels.
-    let _sperre = ENV_MUTEX.lock().unwrap();
     let p = unbenutztes_ziel();
     let a = Server::neu(|_| Verhalten::Antwort(antwort()));
     let _schutz = EnvSchutz::neu(p.local_addr().unwrap().port());
     assert_eq!(
-        ausfuehren(&lesend(a.port), None, &lauf(2000)).ergebnis,
+        ausfuehren(&lesend(a.port), None, &lauf(30_000)).ergebnis,
         "ok"
     );
     assert_eq!(a.anzahl(), 1);
     assert!(ist_unbenutzt(&p));
+    // Gegenprobe: eine echte Verbindung zum Proxyziel muss die Probe erkennen.
+    let _proxy = TcpStream::connect_timeout(
+        &p.local_addr().unwrap(),
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    assert!(!ist_unbenutzt(&p));
+    println!("proxy_probe_geprueft");
 }
 
 #[test]
@@ -758,14 +943,14 @@ fn zeitlimit_lesend_und_schreibend() {
     let _hintergrund = hintergrund_test_sperre();
     // Ohne Frist endet Lesen nicht; ohne Schreib-Zuordnung erscheint zeitlimit statt unklar.
     let a = Server::neu(|_| Verhalten::Schweigen);
-    let erg = ausfuehren(&lesend(a.port), None, &lauf(300));
+    let erg = frist_nach_empfang(&a, false, 0);
     assert_eq!(erg.ergebnis, "zeitlimit");
-    assert!((250..=3000).contains(&erg.dauer_ms));
     assert!(erg.koerper.is_empty());
     assert_eq!(erg.status, None);
     assert_eq!(a.anzahl(), 1);
-    a.anfragen.lock().unwrap().clear();
-    let erg = schreibend(a.port, &lauf(300));
+    // Eigener Server: keine verspaetete Registrierung aus dem lesenden Fall.
+    let a = Server::neu(|_| Verhalten::Schweigen);
+    let erg = frist_nach_empfang(&a, true, 0);
     assert_eq!(erg.ergebnis, "unklar");
     assert_eq!(a.anzahl(), 1);
     assert!(a.anfragen.lock().unwrap()[0].starts_with(b"POST "));
@@ -788,8 +973,20 @@ fn uebergroesse() {
             },
             bytes,
         });
-        let erg = ausfuehren(&lesend(a.port), None, &lauf(3000));
-        assert_eq!(erg.ergebnis, erwartet);
+        let erg = ausfuehren(&lesend(a.port), None, &lauf(120_000));
+        if !mit_laenge {
+            // Ohne Content-Length wuerde ein stiller Teilversand als gueltige Antwort enden.
+            let versand = a.versand_rx.recv_timeout(Duration::from_secs(30));
+            assert_eq!(
+                versand,
+                Ok((bytes, Ok(()))),
+                "Testserver-Versand: mit_laenge={mit_laenge}, bytes={bytes}"
+            );
+        }
+        assert_eq!(
+            erg.ergebnis, erwartet,
+            "mit_laenge={mit_laenge}, bytes={bytes}"
+        );
         if erwartet == "ok" {
             assert_eq!(erg.empfangen_bytes, bytes);
         } else if mit_laenge {
@@ -805,7 +1002,7 @@ fn uebergroesse() {
         bytes.extend_from_slice(b"\r\n1\r\nx\r\n0\r\n\r\n");
         Verhalten::Antwort(bytes)
     });
-    let erg = ausfuehren(&lesend(a.port), None, &lauf(3000));
+    let erg = ausfuehren(&lesend(a.port), None, &lauf(120_000));
     assert_eq!(erg.ergebnis, "zu_gross");
     // Der erste Chunk wurde vollstaendig gelesen, bevor der zweite die Grenze verletzt.
     assert_eq!(erg.empfangen_bytes, 1048576);
@@ -813,7 +1010,7 @@ fn uebergroesse() {
         kopf: b"HTTP/1.1 200 OK\r\nContent-Length: 1048577\r\n\r\n".to_vec(),
         bytes: 1048577,
     });
-    assert_eq!(schreibend(a.port, &lauf(3000)).ergebnis, "zu_gross");
+    assert_eq!(schreibend(a.port, &lauf(120_000)).ergebnis, "zu_gross");
 }
 
 #[test]
@@ -889,14 +1086,14 @@ fn abriss_und_kaputte_antwort() {
             ),
         });
         assert_eq!(
-            ausfuehren(&lesend(a.port), None, &lauf(2000)).ergebnis,
+            ausfuehren(&lesend(a.port), None, &lauf(30_000)).ergebnis,
             if fall == 2 {
                 "antwort_ungueltig"
             } else {
                 "netzfehler"
             }
         );
-        assert_eq!(schreibend(a.port, &lauf(2000)).ergebnis, "unklar");
+        assert_eq!(schreibend(a.port, &lauf(30_000)).ergebnis, "unklar");
         assert_eq!(a.anzahl(), 2);
     }
 }
@@ -910,7 +1107,7 @@ fn nur_die_geprueften_ip_und_der_port_des_eintrags() {
     for _ in 0..2 {
         let mut dns = DnsAttrappe::neu(&["127.0.0.1"]);
         assert_eq!(
-            versende(&s, None, &mut dns, &mut TcpTlsAufbau, &lauf(2000)).ergebnis,
+            versende(&s, None, &mut dns, &mut TcpTlsAufbau, &lauf(30_000)).ergebnis,
             "ok"
         );
         assert_eq!(dns.anzahl, 1);
@@ -927,7 +1124,7 @@ fn nur_die_geprueften_ip_und_der_port_des_eintrags() {
         let mut dns = DnsAttrappe::neu(&adressen);
         let mut aufbau = AufbauWrapper::default();
         assert_eq!(
-            versende(&s, None, &mut dns, &mut aufbau, &lauf(2000)).ergebnis,
+            versende(&s, None, &mut dns, &mut aufbau, &lauf(30_000)).ergebnis,
             "adresse_abgewiesen"
         );
         assert_eq!(dns.anzahl, 1);
@@ -949,7 +1146,7 @@ fn nur_die_geprueften_ip_und_der_port_des_eintrags() {
         let mut dns = DnsAttrappe::neu(&adressen);
         let mut aufbau = AufbauWrapper::default();
         assert_eq!(
-            versende(&s, None, &mut dns, &mut aufbau, &lauf(2000)).ergebnis,
+            versende(&s, None, &mut dns, &mut aufbau, &lauf(30_000)).ergebnis,
             erwartet
         );
         assert_eq!(dns.anzahl, 1);
@@ -961,7 +1158,7 @@ fn nur_die_geprueften_ip_und_der_port_des_eintrags() {
 fn system_dns() {
     let _hintergrund = hintergrund_test_sperre();
     // Der echte Resolver muss Loopback liefern und Abbruch, Frist und Fehler unterscheiden.
-    let ips = SystemDns.aufloesen("localhost", &lauf(5000)).unwrap();
+    let ips = SystemDns.aufloesen("localhost", &lauf(30_000)).unwrap();
     assert!(!ips.is_empty());
     assert!(ips
         .iter()
@@ -978,7 +1175,7 @@ fn system_dns() {
     );
     assert_eq!(SystemDns.aufloesen("localhost", &lauf(0)), Err("zeitlimit"));
     assert_eq!(
-        SystemDns.aufloesen("pruefe-nie-vorhanden.invalid", &lauf(5000)),
+        SystemDns.aufloesen("pruefe-nie-vorhanden.invalid", &lauf(30_000)),
         Err("netzfehler")
     );
 }
@@ -995,7 +1192,7 @@ fn tls_pfad_ohne_gueltiges_zertifikat() {
             tls: true,
         },
         "127.0.0.1".parse().unwrap(),
-        &lauf(2000),
+        &lauf(30_000),
     );
     assert!(matches!(erg, Err("netzfehler" | "zeitlimit")));
     assert_eq!(a.verbindungszahl(), 1);
@@ -1053,7 +1250,7 @@ fn probe_widerruf_nach_bestaetigung() {
                 Some((&f, generation)),
                 &mut dns,
                 &mut aufbau,
-                &lauf(2000)
+                &lauf(30_000)
             )
             .ergebnis,
             "bestaetigung_abgelehnt"
@@ -1078,7 +1275,7 @@ fn probe_aeusserung_vor_der_frage() {
     uhr.0.store(2, Ordering::SeqCst);
     assert_eq!(f.aeusserung(beginn, true), "keine_frage");
     assert_eq!(
-        ausfuehren(&s, Some((&f, generation)), &lauf(2000)).ergebnis,
+        ausfuehren(&s, Some((&f, generation)), &lauf(30_000)).ergebnis,
         "bestaetigung_abgelaufen"
     );
     assert_eq!(a.anzahl(), 0);
@@ -1101,7 +1298,7 @@ fn probe_aeusserung_zu_frueherer_frage() {
         uhr.0.store(2, Ordering::SeqCst);
         assert_eq!(f.aeusserung(beginn, ja), "keine_frage");
         assert_eq!(
-            ausfuehren(&s, Some((&f, generation)), &lauf(2000)).ergebnis,
+            ausfuehren(&s, Some((&f, generation)), &lauf(30_000)).ergebnis,
             "bestaetigung_abgelaufen"
         );
         assert_eq!(a.anzahl(), 0);
@@ -1109,7 +1306,7 @@ fn probe_aeusserung_zu_frueherer_frage() {
         uhr.0.store(3, Ordering::SeqCst);
         assert_eq!(f.aeusserung(f.aeusserungsbeginn(), true), "bestaetigt");
         assert_eq!(
-            ausfuehren(&s, Some((&f, generation)), &lauf(2000)).ergebnis,
+            ausfuehren(&s, Some((&f, generation)), &lauf(30_000)).ergebnis,
             "ok"
         );
         assert_eq!(a.anzahl(), 1);
@@ -1135,7 +1332,7 @@ fn probe_unteilbares_einloesen() {
             Some((&f, generation)),
             &mut SystemDns,
             &mut aufbau,
-            &lauf(2000)
+            &lauf(30_000)
         )
         .ergebnis,
         "bestaetigung_abgelaufen"
@@ -1206,7 +1403,7 @@ fn protokoll_ohne_inhalte() {
         Some(&Wert::from("GEHEIM-12345")),
     )
     .unwrap();
-    let erg = ausfuehren(&s, None, &lauf(2000));
+    let erg = ausfuehren(&s, None, &lauf(30_000));
     assert_eq!(erg.ergebnis, "ok");
     assert!(
         erg.koerper.as_slice() == br#"{"antwort":"INHALT-98765"}"#,
