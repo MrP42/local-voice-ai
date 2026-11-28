@@ -4096,7 +4096,7 @@ export const TtsSettings = () => {
           if (prepRun.current === run) setPrepStep(step);
         },
         tidy: async (input) =>
-          unwrap(await commands.ttsPrepTidy(input, key, backendRun)),
+          unwrap(await commands.ttsPrepTidy(input, key, backendRun, null)),
         grammar: async (prompt) =>
           unwrap(await commands.ttsPrepSpelling(prompt, key, backendRun)),
       });
