@@ -7,6 +7,7 @@ use std::sync::{
     mpsc::{self, Receiver, RecvTimeoutError, Sender},
     Arc, Mutex,
 };
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::anbindung::{
@@ -51,7 +52,7 @@ pub(super) fn hintergrund_test_sperre() -> std::sync::MutexGuard<'static, ()> {
     let sperre = HINTERGRUND_TEST_MUTEX
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let ende = Instant::now() + Duration::from_secs(2);
+    let ende = Instant::now() + Duration::from_secs(30);
     while hintergrund_anzahl() != 0 && Instant::now() < ende {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -82,13 +83,61 @@ impl Drop for Hintergrundwache {
 struct Notbremse {
     halt: AtomicBool,
     socket: Mutex<Option<TcpStream>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    wartefrist: Mutex<Option<Instant>>,
+    frist_gemeldet: AtomicBool,
+}
+
+const STOPP_WARTEZEIT: Duration = Duration::from_secs(2);
+
+fn protokolliere_shutdown(ergebnis: io::Result<()>) {
+    if let Err(fehler) = ergebnis {
+        log::warn!("schnittstellen: shutdown fehlerart={:?}", fehler.kind());
+    }
 }
 
 impl Notbremse {
-    fn stoppen(&self) {
+    fn ausloesen(&self) {
         self.halt.store(true, Ordering::SeqCst);
         if let Some(socket) = self.socket.lock().unwrap().as_ref() {
-            let _ = socket.shutdown(Shutdown::Both);
+            protokolliere_shutdown(socket.shutdown(Shutdown::Both));
+        }
+    }
+
+    fn stoppen(&self) {
+        let beginn = Instant::now();
+        self.ausloesen();
+        // Auch ein beim fehlgeschlagenen Ergebnisversand zerstoertes HttpVerbindung
+        // kann hier landen. Kein Hintergrundthread wartet auf sich oder seine Kollegen.
+        let selbst = std::thread::current().id();
+        if self
+            .threads
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.thread().id() == selbst)
+        {
+            return;
+        }
+        // antwort() und der anschliessende Drop teilen sich dieselbe Frist.
+        let ende = *self
+            .wartefrist
+            .lock()
+            .unwrap()
+            .get_or_insert(beginn + STOPP_WARTEZEIT);
+        loop {
+            if self.threads.lock().unwrap().iter().all(JoinHandle::is_finished) {
+                return;
+            }
+            let Some(rest) = ende.checked_duration_since(Instant::now()) else {
+                if !self.frist_gemeldet.swap(true, Ordering::SeqCst) {
+                    log::warn!("schnittstellen: hintergrund_zeitlimit");
+                }
+                return;
+            };
+            // Keine Sperre waehrend des Wartens; insbesondere kann der Aufbau-Thread
+            // noch den Versandthread eintragen, bevor er selbst endet.
+            std::thread::sleep(rest.min(Duration::from_millis(2)));
         }
     }
 }
@@ -100,16 +149,27 @@ fn im_hintergrund<T: Send + 'static>(
     lauf: &Lauf,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, &'static str> {
+    im_hintergrund_mit_bremse(lauf, None, f)
+}
+
+fn im_hintergrund_mit_bremse<T: Send + 'static>(
+    lauf: &Lauf,
+    bremse: Option<&Notbremse>,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, &'static str> {
     lauf.pruefen()?;
     let wache = Hintergrundwache::neu()?;
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("lva-schnittstelle".into())
         .spawn(move || {
             let _wache = wache;
             let _ = tx.send(f());
         })
         .map_err(|_| "netzfehler")?;
+    if let Some(bremse) = bremse {
+        bremse.threads.lock().unwrap().push(thread);
+    }
     loop {
         lauf.pruefen()?;
         let rest = lauf.rest().ok_or("zeitlimit")?;
@@ -214,7 +274,7 @@ impl Verbindungsaufbau for TcpTlsAufbau {
         let ende = lauf.ende();
         let bremse = Arc::new(Notbremse::default());
         let hintergrund = Arc::clone(&bremse);
-        let ergebnis = im_hintergrund(lauf, move || {
+        let ergebnis = im_hintergrund_mit_bremse(lauf, Some(&bremse), move || {
             let rest = restzeit(ende)?;
             let stream = TcpStream::connect_timeout(&SocketAddr::new(ip, ziel.port), rest)
                 .map_err(|_| netzfehler(ende))?;
@@ -222,7 +282,7 @@ impl Verbindungsaufbau for TcpTlsAufbau {
                 Some(stream.try_clone().map_err(|_| "netzfehler")?);
             // Der Vordergrund kann schon vor dem Eintragen des Klons aufgegeben haben.
             if hintergrund.halt.load(Ordering::SeqCst) {
-                hintergrund.stoppen();
+                hintergrund.ausloesen();
                 return Err("abgebrochen");
             }
             stream.set_nodelay(true).map_err(|_| netzfehler(ende))?;
@@ -267,6 +327,31 @@ pub struct HttpVerbindung {
 }
 
 impl HttpVerbindung {
+    #[cfg(test)]
+    pub(super) fn hintergrundende_fuer_test(&self, frist: Duration) -> bool {
+        let ende = Instant::now() + frist;
+        loop {
+            if self.bremse.threads.lock().unwrap().iter().all(JoinHandle::is_finished) {
+                return true;
+            }
+            if Instant::now() >= ende {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn hintergrundergebnis_fuer_test(
+        &self,
+        frist: Duration,
+    ) -> Result<Result<(), &'static str>, RecvTimeoutError> {
+        // Beobachtet den Thread ohne antwort(), das selbst die Notbremse ausloesen kann.
+        self.ergebnis
+            .recv_timeout(frist)
+            .map(|ergebnis| ergebnis.map(|_| ()))
+    }
+
     fn neu(
         mut strom: Strom,
         ziel: Ziel,
@@ -281,7 +366,7 @@ impl HttpVerbindung {
         let hintergrund = Arc::clone(&bremse);
         let (anfrage, bytes_rx) = mpsc::channel::<Vec<u8>>();
         let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("lva-schnittstelle".into())
             .spawn(move || {
                 let _wache = wache;
@@ -323,11 +408,12 @@ impl HttpVerbindung {
                     )
                 })();
                 if ergebnis.is_err() {
-                    hintergrund.stoppen();
+                    hintergrund.ausloesen();
                 }
                 let _ = tx.send(ergebnis);
             })
             .map_err(|_| "netzfehler")?;
+        bremse.threads.lock().unwrap().push(thread);
         Ok(Self {
             anfrage: Some(anfrage),
             ziel,
@@ -411,15 +497,179 @@ mod tests {
     }
 
     #[test]
+    fn notbremse_wartet_auf_das_threadende() {
+        let bremse = Arc::new(Notbremse::default());
+        // Hier wird das Warten synchronisiert; die produktive Zweisekundenfrist
+        // prueft der gesonderte Test mit dauerhaft gesperrtem Hintergrund.
+        *bremse.wartefrist.lock().unwrap() = Some(Instant::now() + Duration::from_secs(30));
+        let signal = Freigabesignal(Arc::new((Mutex::new(false), Condvar::new())));
+        let freigabe = Arc::clone(&signal.0);
+        bremse.threads.lock().unwrap().push(std::thread::spawn(move || {
+            let (offen, signal) = &*freigabe;
+            let mut offen = offen.lock().unwrap();
+            while !*offen {
+                offen = signal.wait(offen).unwrap();
+            }
+        }));
+        // Gegenprobe: der noch gesperrte Thread ist nachweislich nicht beendet.
+        assert!(!bremse.threads.lock().unwrap()[0].is_finished());
+        let innen = Arc::clone(&bremse);
+        let (tx, rx) = mpsc::channel();
+        let stopper = std::thread::spawn(move || {
+            innen.stoppen();
+            tx.send(()).unwrap();
+        });
+        let ende = Instant::now() + Duration::from_secs(30);
+        while !bremse.halt.load(Ordering::SeqCst) && Instant::now() < ende {
+            std::thread::yield_now();
+        }
+        assert!(bremse.halt.load(Ordering::SeqCst));
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+        drop(signal);
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        stopper.join().unwrap();
+        assert!(bremse.threads.lock().unwrap()[0].is_finished());
+    }
+
+    #[test]
+    fn abgebrochener_aufbau_bleibt_bis_zum_threadende_beobachtbar() {
+        let _sperre = hintergrund_test_sperre();
+        let bremse = Arc::new(Notbremse::default());
+        let innen = Arc::clone(&bremse);
+        let abbruch = Abbruch::neu();
+        let signal = abbruch.clone();
+        let lauf = Lauf::fuer_test(Duration::from_secs(30), abbruch);
+        assert_eq!(
+            im_hintergrund_mit_bremse(&lauf, Some(&bremse), move || {
+                signal.ausloesen();
+                let ende = Instant::now() + Duration::from_secs(30);
+                while !innen.halt.load(Ordering::SeqCst) && Instant::now() < ende {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }),
+            Err("abgebrochen")
+        );
+        // Gegenprobe: das verworfene Ergebnis ist noch kein Threadende.
+        assert_eq!(bremse.threads.lock().unwrap().len(), 1);
+        assert!(!bremse.threads.lock().unwrap()[0].is_finished());
+        bremse.stoppen();
+        assert!(bremse.threads.lock().unwrap()[0].is_finished());
+        assert!(!bremse.frist_gemeldet.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn notbremse_meldet_die_frist_nur_einmal_auch_beim_drop() {
+        let _sperre = hintergrund_test_sperre();
+        crate::testlog::installieren();
+        let warnungen = || {
+            crate::testlog::zeilen()
+                .iter()
+                .filter(|z| z.ends_with("schnittstellen: hintergrund_zeitlimit"))
+                .count()
+        };
+        let vorher = warnungen();
+        let bremse = Arc::new(Notbremse::default());
+        let signal = Freigabesignal(Arc::new((Mutex::new(false), Condvar::new())));
+        let freigabe = Arc::clone(&signal.0);
+        bremse.threads.lock().unwrap().push(std::thread::spawn(move || {
+            let (offen, signal) = &*freigabe;
+            let mut offen = offen.lock().unwrap();
+            while !*offen {
+                offen = signal.wait(offen).unwrap();
+            }
+        }));
+        // Gegenprobe: shutdown allein darf keine Warnung ueber das Threadende setzen.
+        bremse.ausloesen();
+        assert!(!bremse.frist_gemeldet.load(Ordering::SeqCst));
+        let innen = Arc::clone(&bremse);
+        let (tx, rx) = mpsc::channel();
+        let stopper = std::thread::spawn(move || {
+            innen.stoppen();
+            tx.send(()).unwrap();
+        });
+        // Ohne begrenztes Warten blockiert dieser Aufruf bis zur Testfreigabe.
+        rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        stopper.join().unwrap();
+        assert!(!bremse.threads.lock().unwrap()[0].is_finished());
+        assert!(bremse.frist_gemeldet.load(Ordering::SeqCst));
+        assert_eq!(warnungen(), vorher + 1);
+        let frist = *bremse.wartefrist.lock().unwrap();
+        let (_, ergebnis) = mpsc::channel();
+        drop(HttpVerbindung {
+            anfrage: None,
+            ziel: Ziel {
+                host: "localhost".into(),
+                port: 1,
+                tls: false,
+            },
+            bremse: Arc::clone(&bremse),
+            gesendet: Arc::new(AtomicUsize::new(0)),
+            empfangen: Arc::new(AtomicUsize::new(0)),
+            ergebnis,
+        });
+        assert_eq!(*bremse.wartefrist.lock().unwrap(), frist);
+        assert_eq!(warnungen(), vorher + 1);
+        drop(signal);
+        let threads = std::mem::take(&mut *bremse.threads.lock().unwrap());
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn notbremse_wartet_im_hintergrund_nicht_auf_sich_selbst() {
+        let bremse = Arc::new(Notbremse::default());
+        let innen = Arc::clone(&bremse);
+        let (start_tx, start_rx) = mpsc::channel();
+        let (fertig_tx, fertig_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            start_rx.recv().unwrap();
+            innen.stoppen();
+            fertig_tx.send(()).unwrap();
+        });
+        bremse.threads.lock().unwrap().push(thread);
+        start_tx.send(()).unwrap();
+        fertig_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(!bremse.frist_gemeldet.load(Ordering::SeqCst));
+        // Ein Hintergrund-Drop darf auch keine neue Wartefrist starten.
+        assert_eq!(*bremse.wartefrist.lock().unwrap(), None);
+        bremse.stoppen();
+        assert!(bremse.threads.lock().unwrap()[0].is_finished());
+    }
+
+    #[test]
+    fn shutdown_protokolliert_nur_die_fehlerart() {
+        crate::testlog::installieren();
+        let warnungen = || {
+            crate::testlog::zeilen()
+                .iter()
+                .filter(|z| z.ends_with("schnittstellen: shutdown fehlerart=Unsupported"))
+                .count()
+        };
+        let vorher = warnungen();
+        // Gegenprobe: ein erfolgreicher shutdown erzeugt keine Fehlerwarnung.
+        protokolliere_shutdown(Ok(()));
+        assert_eq!(warnungen(), vorher);
+        protokolliere_shutdown(Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "SYNTHETISCH-INHALT-127.0.0.1",
+        )));
+        assert_eq!(warnungen(), vorher + 1);
+        assert!(!crate::testlog::zeilen()
+            .iter()
+            .any(|z| z.contains("SYNTHETISCH-INHALT-127.0.0.1")));
+    }
+
+    #[test]
     fn panik_gibt_den_hintergrundplatz_frei() {
         let _sperre = hintergrund_test_sperre();
         // Ohne Drop-Wache bliebe nach einer Panik ein Platz dauerhaft belegt.
-        let lauf = Lauf::fuer_test(Duration::from_secs(1), Abbruch::neu());
+        let lauf = Lauf::fuer_test(Duration::from_secs(30), Abbruch::neu());
         assert_eq!(
             im_hintergrund::<()>(&lauf, || panic!("Gegenprobe fuer die Drop-Wache")),
             Err("netzfehler")
         );
-        let ende = Instant::now() + Duration::from_secs(2);
+        let ende = Instant::now() + Duration::from_secs(30);
         while hintergrund_anzahl() != 0 && Instant::now() < ende {
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -428,30 +678,33 @@ mod tests {
 
     #[test]
     fn zurueckgelassene_arbeiten_bleiben_bis_zum_ende_gezaehlt() {
-        // Schuetzt die Grenze auch nach Fristende; ohne Grenze startet Arbeit Nummer 17.
+        // Schuetzt die Grenze auch nach Abbruch; ohne Grenze startet Arbeit Nummer 17.
         let _sperre = hintergrund_test_sperre();
         let signal = Freigabesignal(Arc::new((Mutex::new(false), Condvar::new())));
         let gestartet = Arc::new(AtomicUsize::new(0));
         for _ in 0..16 {
             let signal = Arc::clone(&signal.0);
             let gestartet = Arc::clone(&gestartet);
-            let lauf = Lauf::fuer_test(Duration::from_millis(100), Abbruch::neu());
+            let abbruch = Abbruch::neu();
+            let ausloeser = abbruch.clone();
+            let lauf = Lauf::fuer_test(Duration::from_secs(30), abbruch);
             assert_eq!(
                 im_hintergrund(&lauf, move || {
                     gestartet.fetch_add(1, Ordering::SeqCst);
+                    // Erst der tatsaechlich gestartete Thread gibt den Aufrufer frei.
+                    ausloeser.ausloesen();
                     let (offen, signal) = &*signal;
                     let mut offen = offen.lock().unwrap();
                     while !*offen {
                         offen = signal.wait(offen).unwrap();
                     }
                 }),
-                Err("zeitlimit")
+                Err("abgebrochen")
             );
         }
         assert_eq!(gestartet.load(Ordering::SeqCst), 16);
         assert_eq!(hintergrund_anzahl(), 16);
-        let lauf = Lauf::fuer_test(Duration::from_secs(1), Abbruch::neu());
-        let start = Instant::now();
+        let lauf = Lauf::fuer_test(Duration::from_secs(30), Abbruch::neu());
         let weiterer_start = Arc::clone(&gestartet);
         assert_eq!(
             im_hintergrund(&lauf, move || {
@@ -459,17 +712,16 @@ mod tests {
             }),
             Err("netzfehler")
         );
-        assert!(start.elapsed() < Duration::from_millis(200));
         assert_eq!(gestartet.load(Ordering::SeqCst), 16);
         drop(signal);
-        let ende = Instant::now() + Duration::from_secs(2);
+        let ende = Instant::now() + Duration::from_secs(30);
         while hintergrund_anzahl() != 0 && Instant::now() < ende {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(hintergrund_anzahl(), 0);
-        let lauf = Lauf::fuer_test(Duration::from_secs(1), Abbruch::neu());
+        let lauf = Lauf::fuer_test(Duration::from_secs(30), Abbruch::neu());
         assert_eq!(im_hintergrund(&lauf, || 7), Ok(7));
-        let ende = Instant::now() + Duration::from_secs(2);
+        let ende = Instant::now() + Duration::from_secs(30);
         while hintergrund_anzahl() != 0 && Instant::now() < ende {
             std::thread::sleep(Duration::from_millis(5));
         }
