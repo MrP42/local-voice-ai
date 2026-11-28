@@ -29,6 +29,11 @@ final class MeetingLibrary: ObservableObject {
     private var retryTasks: [UUID: Task<Void, Never>] = [:]
     /// Vorübergehend gescheitert: beim nächsten Öffnen der App sofort wieder aufnehmen (Apple-Modell drosselt im Hintergrund).
     private var transientFailures = Set<UUID>()
+    /// Lokales Modell im Hintergrund gedrosselt (Diagnose 28.11.: 64 Abbrüche, fast alle im Hintergrund): Versuche
+    /// dort sind zwecklos und verbrauchten das Budget. Diese setzen beim nächsten Öffnen immer fort, ohne Budget.
+    private var waitingForForeground = Set<UUID>()
+    /// Die laufende Auswertung nutzt ein lokales Modell.
+    private var minutesLocal = false
     static let retryDelays: [UInt64] = [60, 5 * 60, 15 * 60]
     /// Gerade gelöschte Besprechungen: der Worker nimmt sie nicht mehr auf.
     private var deleting = Set<UUID>()
@@ -266,7 +271,7 @@ final class MeetingLibrary: ObservableObject {
     func retry() {
         failed.removeAll(); error = nil
         for task in retryTasks.values { task.cancel() }
-        retryTasks.removeAll(); retryAttempts.removeAll(); transientFailures.removeAll()
+        retryTasks.removeAll(); retryAttempts.removeAll(); transientFailures.removeAll(); waitingForForeground.removeAll()
         start(userInitiated: true)
     }
 
@@ -284,7 +289,8 @@ final class MeetingLibrary: ObservableObject {
     /// Beim Öffnen der App: den geplanten Versuch sofort statt nach Ablauf des Zeitgebers. Das Budget (3 je
     /// Fehlerepisode, bis Erfolg oder „Erneut versuchen“) zählt scheduleRetry; das Öffnen zählt nichts dazu.
     private func resumeTransientFailures() {
-        guard !transientFailures.isEmpty else { return }
+        for id in waitingForForeground { failed.remove(id); transientFailures.remove(id) }
+        waitingForForeground.removeAll()
         for id in transientFailures {
             // Nur ein schon geplanter (und beim Planen gezählter) Versuch wird vorgezogen; ohne ihn ist das Budget aufgebraucht.
             guard let pending = retryTasks.removeValue(forKey: id) else { continue }
@@ -314,16 +320,29 @@ final class MeetingLibrary: ObservableObject {
         return delay
     }
 
-    /// Verständliche Meldung: was fehlt, was gesichert ist und wie es weitergeht (lva#960).
+    /// Drossel des Modells (lokal: iOS bremst das Apple-Modell im Hintergrund).
+    static func isThrottled(_ error: Error) -> Bool {
+        if case ModelFailure.provider(.rateLimited) = error { return true }
+        return false
+    }
+
     /// Fehlerart fürs Diagnoseprotokoll, ohne Meldungstext.
     static func failureKind(_ error: Error) -> String {
-        if let failure = error as? ModelFailure { return "ModelFailure.\(String(describing: failure).prefix(40))" }
+        // Vorher nach 40 Zeichen abgeschnitten: der Modulname fraß den Fall („…ModelProviderError.r“).
+        if case ModelFailure.provider(let kind) = error { return "provider.\(kind.rawValue)" }
+        if let failure = error as? ModelFailure { return "ModelFailure.\(String(describing: failure).prefix(60))" }
         if error is CancellationError { return "abgebrochen" }
         let ns = error as NSError
         return "\(ns.domain)#\(ns.code)"
     }
 
-    static func failureMessage(_ error: Error, transcribed: Bool, retryIn delay: UInt64?) -> String {
+    /// Verständliche Meldung: was fehlt, was gesichert ist und wie es weitergeht (lva#960).
+    static func failureMessage(_ error: Error, transcribed: Bool, retryIn delay: UInt64?, untilForeground: Bool = false) -> String {
+        let kept = transcribed ? " Aufnahme und Transkript sind gespeichert." : " Aufnahme und Fortschritt sind gespeichert."
+        if untilForeground {
+            return "Das Protokoll wartet: iOS bremst das Apple-Modell, solange die App im Hintergrund ist."
+                + kept + " Es geht beim nächsten Öffnen der App automatisch weiter."
+        }
         let what: String
         if let failure = error as? ModelFailure {
             switch failure {
@@ -337,7 +356,6 @@ final class MeetingLibrary: ObservableObject {
         } else {
             what = "Die Verarbeitung auf dem iPhone ist nicht abgeschlossen."
         }
-        let kept = transcribed ? " Aufnahme und Transkript sind gespeichert." : " Aufnahme und Fortschritt sind gespeichert."
         let next: String
         if let delay {
             let minutes = max(1, Int(delay / 60))
@@ -445,7 +463,7 @@ final class MeetingLibrary: ObservableObject {
         }
         do {
             try await archive.delete(id)
-            failed.remove(id); localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
+            failed.remove(id); localMinutesAvailable.remove(id); localMinutesRequested.remove(id); waitingForForeground.remove(id)
             retryTasks.removeValue(forKey: id)?.cancel(); retryAttempts[id] = nil; transientFailures.remove(id)
             loadedModelConsents.remove(id)
             if consentRequest?.id == id { consentRequest = nil }
@@ -476,7 +494,7 @@ final class MeetingLibrary: ObservableObject {
         background.update(phase: "Besprechung verarbeiten", subtitle: MeetingListing.title(doc),
                           document: doc.id, units: MeetingProcessing.transcription(offset: doc.nextOffset, duration: doc.duration))
         worker = Task {
-            let cancellation = InferenceCancellation(); token = cancellation; running = doc.id
+            let cancellation = InferenceCancellation(); token = cancellation; running = doc.id; minutesLocal = false
             let began = ContinuousClock.now
             PhoneDiagnostics.note("verarbeitung beginnt \(PhoneDiagnostics.short(doc.id))")
             do {
@@ -490,13 +508,19 @@ final class MeetingLibrary: ObservableObject {
                     + " abbruch=\(Task.isCancelled) \(PhoneDiagnostics.ms(since: began))ms")
                 if !Task.isCancelled {
                     failed.insert(doc.id)
-                    let delay = scheduleRetry(doc.id, after: error)
+                    let waits = !foreground && minutesLocal && Self.isThrottled(error)
+                    if waits {
+                        waitingForForeground.insert(doc.id)
+                        PhoneDiagnostics.note("verarbeitung wartet auf vordergrund \(PhoneDiagnostics.short(doc.id))")
+                    }
+                    let delay = waits ? nil : scheduleRetry(doc.id, after: error)
                     if Self.isTransient(error) { transientFailures.insert(doc.id) } else { transientFailures.remove(doc.id) }
                     if error is ModelFailure {
                         localMinutesAvailable.insert(doc.id)
                         if case ModelFailure.consentMissing = error { await prepareConsentRequest(doc) }
                     }
-                    self.error = Self.failureMessage(error, transcribed: doc.nextOffset >= doc.duration, retryIn: delay)
+                    self.error = Self.failureMessage(error, transcribed: doc.nextOffset >= doc.duration, retryIn: delay,
+                                                     untilForeground: waits)
                 }
                 status = "gespeichert – Verarbeitung folgt"
             }
@@ -614,6 +638,7 @@ final class MeetingLibrary: ObservableObject {
             let provider = try modelCatalog.provider(for: choice)
             try Task.checkCancellation()
             status = "Auswerten · \(choice.label)"
+            minutesLocal = choice.route.isLocal
             PhoneDiagnostics.note("auswertung beginnt \(PhoneDiagnostics.short(id)) route=\(choice.route.isLocal ? "lokal" : "api")")
             background.update(phase: "Auswerten", subtitle: MeetingListing.title(doc), document: doc.id, units: 800)
             let startTime = ContinuousClock.now

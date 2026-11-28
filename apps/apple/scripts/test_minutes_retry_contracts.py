@@ -18,8 +18,11 @@ def section(source, start, end):
 
 def library_guard(source):
     failure = section(source, "if !Task.isCancelled {\n                    failed.insert(doc.id)", "status = \"gespeichert")
-    assert "let delay = scheduleRetry(doc.id, after: error)" in failure
-    assert "Self.failureMessage(error, transcribed: doc.nextOffset >= doc.duration, retryIn: delay)" in failure
+    assert "let delay = waits ? nil : scheduleRetry(doc.id, after: error)" in failure
+    assert "Self.failureMessage(error, transcribed: doc.nextOffset >= doc.duration, retryIn: delay,\n" in failure
+    # Gedrosselt im Hintergrund: kein Budget verbrauchen, beim Öffnen immer fortsetzen (Diagnose 28.11.).
+    assert "let waits = !foreground && minutesLocal && Self.isThrottled(error)" in failure
+    assert "untilForeground: waits" in failure and "waitingForForeground.insert(doc.id)" in failure
     schedule = section(source, "private func scheduleRetry(", "static func failureMessage(")
     assert "retryTasks.removeValue(forKey: id)?.cancel()" in schedule
     assert schedule.index("retryTasks.removeValue(forKey: id)?.cancel()") < schedule.index("guard Self.isTransient(error)")
@@ -30,6 +33,8 @@ def library_guard(source):
     assert "retryAttempts[id] = nil" not in resume
     assert "retryAttempts" not in resume
     assert "guard let pending = retryTasks.removeValue(forKey: id) else { continue }" in resume
+    assert "for id in waitingForForeground { failed.remove(id); transientFailures.remove(id) }" in resume
+    assert "minutesLocal = choice.route.isLocal" in source and "running = doc.id; minutesLocal = false" in source
     assert "retryAttempts[doc.id] = nil; transientFailures.remove(doc.id)" in source
     transient = section(source, "static func isTransient(", "private func scheduleRetry(")
     assert "case .unavailable, .timeout, .stateChanged: return true" in transient
@@ -51,7 +56,10 @@ class MinutesRetryTests(unittest.TestCase):
     def test_library_retries_transient_failures(self):
         source = read("iPhone/MeetingLibrary.swift")
         library_guard(source)
-        for old, new in [("let delay = scheduleRetry(doc.id, after: error)", "let delay: UInt64? = nil"),
+        for old, new in [("let delay = waits ? nil : scheduleRetry(doc.id, after: error)", "let delay: UInt64? = nil"),
+                         ("let waits = !foreground && minutesLocal && Self.isThrottled(error)", "let waits = false"),
+                         ("for id in waitingForForeground { failed.remove(id); transientFailures.remove(id) }", ""),
+                         ("running = doc.id; minutesLocal = false", "running = doc.id"),
                          ("guard self.failed.remove(id) != nil else { return }", ""),
                          ("        retryTasks.removeValue(forKey: id)?.cancel()\n        let attempt", "        let attempt"),
                          ("default: return false", "default: return true"),
