@@ -240,7 +240,9 @@ pub async fn sprache_job(
                 "cloud"
             },
         });
-        if let Ok(Some(eintrag)) = eingabe.cache.lesen(&schluessel) {
+        // Alte leere Eintraege mit Verwerfungen sind keine erfolgreich geprueften Antworten.
+        if let Some(eintrag) = eingabe.cache.lesen(&schluessel).ok().flatten()
+            .filter(|e| !e.korrekturen.is_empty() || e.zaehler().summe() == 0) {
             if abbruch.ist_abgebrochen() {
                 bericht.abgebrochen = true;
                 break;
@@ -359,12 +361,17 @@ pub async fn sprache_job(
             }
             neue_korrekturen.push(ZeilenKorrektur { nr, text: neu_roh });
         }
+        bericht.verworfen.addieren(&zaehler);
+        if neue_korrekturen.is_empty() && zaehler.summe() > 0 {
+            // Vollstaendig verworfen ist kein OK: Abschnitt beim Fortsetzen erneut anfragen.
+            bericht.teilfehler += 1;
+            continue;
+        }
         let eintrag = CacheEintrag::aus_zaehler(neue_korrekturen, &zaehler);
         // Nur modellseitig vollständig geprüfte Korrekturen cachen. Regeln gehören nicht zum
         // Schlüssel; Regelkonflikte und Gesamtprüfung werden bei jedem Lauf neu entschieden.
         // Cachefehler verhindern keine geprüften Gruppen; Buchjobs werten sie separat aus.
         bericht.cache_schreibfehler |= eingabe.cache.schreiben(&schluessel, &eintrag).is_err();
-        bericht.verworfen.addieren(&zaehler);
         for korrektur in eintrag.korrekturen {
             korrekturen.insert(korrektur.nr, korrektur.text);
         }
@@ -595,6 +602,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vollstaendig_verworfene_antworten_bleiben_ohne_cache_wiederholbar() {
+        // Gegenprobe: Ein leerer Erfolgseintrag verhindert die zweite Modellanfrage.
+        for rueckgabe in ["", "Neuer Ganztext.", "1|Die Anzahl ist 2."] {
+            let text = "Die Anzahl ist 1.";
+            let stand = Textstand::aus_text(text);
+            let temp = tempfile::tempdir().unwrap();
+            let cache = SprachCache::neu(temp.path());
+            let mock = Arc::new(MockVersender::skript(vec![
+                Ok(antwort(rueckgabe)), Ok(antwort("OK")),
+            ]));
+            let versand = test_versand(test_einstellungen(), mock.clone());
+            let e = eingabe(text, &stand, &cache);
+            let erster = lauf(&e, &versand, &Abbruch::neu()).await;
+            assert!(erster.gruppen.is_empty());
+            assert!(erster.bericht.verworfen.summe() > 0);
+            assert_eq!(erster.bericht.teilfehler, 1);
+            assert_eq!(erster.bericht.abschnitte_fertig, 0);
+            assert_eq!(cache.anzahl(), 0);
+            let weiter = lauf(&e, &versand, &Abbruch::neu()).await;
+            assert_eq!(weiter.bericht.aus_cache, 0);
+            assert_eq!(weiter.bericht.teilfehler, 0);
+            assert_eq!(weiter.bericht.abschnitte_fertig, 1);
+            assert_eq!(mock.anzahl(), 2);
+            assert_eq!(cache.anzahl(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn unveraenderte_antworten_sind_zaehlerfrei_und_werden_gecacht() {
         for rueckgabe in ["OK", "1|Ä🙂e\u{301}ß bleibt."] {
             let text = "Ä🙂e\u{301}ß bleibt.";
@@ -663,17 +698,18 @@ mod tests {
             let stand = Textstand::aus_text(text);
             let temp = tempfile::tempdir().unwrap();
             let cache = SprachCache::neu(temp.path());
-            let mock = Arc::new(MockVersender::skript(vec![Ok(antwort(rueckgabe))]));
+            let mock = Arc::new(MockVersender::antworter(move |_, _| Ok(antwort(rueckgabe))));
             let versand = test_versand(test_einstellungen(), mock.clone());
             let mut e = eingabe(text, &stand, &cache);
             e.grenzen.max_zeilen = 10;
-            for aus_cache in [0, 1] {
+            for lauf_nr in [0, 1] {
                 let ergebnis = lauf(&e, &versand, &Abbruch::neu()).await;
                 assert_eq!(
                     ergebnis.gruppen.iter().map(|g| g.zeile).collect::<Vec<_>>(),
                     erlaubt
                 );
-                assert_eq!(ergebnis.bericht.aus_cache, aus_cache);
+                assert_eq!(ergebnis.bericht.aus_cache, if erlaubt.is_empty() { 0 } else { lauf_nr });
+                assert_eq!(ergebnis.bericht.teilfehler, usize::from(erlaubt.is_empty()));
                 assert_eq!(
                     ergebnis
                         .bericht
@@ -683,8 +719,8 @@ mod tests {
                 );
                 assert_eq!(ergebnis.bericht.verworfen.summe(), 1);
             }
-            assert_eq!(mock.anzahl(), 1);
-            assert_eq!(cache.anzahl(), 1);
+            assert_eq!(mock.anzahl(), if erlaubt.is_empty() { 2 } else { 1 });
+            assert_eq!(cache.anzahl(), usize::from(!erlaubt.is_empty()));
         }
     }
 
@@ -755,6 +791,7 @@ mod tests {
             let mock = Arc::new(MockVersender::skript(vec![
                 Ok(antwort(rueckgabe)),
                 Ok(antwort("OK")),
+                Ok(antwort(rueckgabe)),
             ]));
             let versand = test_versand(test_einstellungen(), mock.clone());
             let e = eingabe(text, &stand, &cache);
@@ -762,10 +799,14 @@ mod tests {
             assert!(ergebnis.gruppen.is_empty());
             assert_eq!(ergebnis.bericht.verworfen.get(grund), 1);
             assert_eq!(ergebnis.bericht.verworfen.summe(), 1);
+            assert_eq!(ergebnis.bericht.abschnitte_fertig, 1);
+            assert_eq!(ergebnis.bericht.teilfehler, 1);
             let wieder = lauf(&e, &versand, &Abbruch::neu()).await;
             assert_eq!(wieder.bericht.verworfen, ergebnis.bericht.verworfen);
-            assert_eq!(wieder.bericht.aus_cache, 2);
-            assert_eq!(mock.anzahl(), 2);
+            assert_eq!(wieder.bericht.aus_cache, 1);
+            assert_eq!(wieder.bericht.abschnitte_fertig, 1);
+            assert_eq!(wieder.bericht.teilfehler, 1);
+            assert_eq!(mock.anzahl(), 3);
         }
     }
 
@@ -946,8 +987,9 @@ mod tests {
         let ergebnis = lauf(&eingabe(text, &stand, &cache), &versand, &Abbruch::neu()).await;
         assert!(ergebnis.gruppen.is_empty());
         assert_eq!(ergebnis.bericht.verworfen.get(GrundCode::AntwortZuLang), 1);
-        assert_eq!(ergebnis.bericht.teilfehler, 0);
-        assert_eq!(cache.anzahl(), 1);
+        assert_eq!(ergebnis.bericht.teilfehler, 1);
+        assert_eq!(ergebnis.bericht.abschnitte_fertig, 0);
+        assert_eq!(cache.anzahl(), 0);
     }
 
     #[tokio::test]
@@ -1640,14 +1682,18 @@ mod tests {
             modell: wahl.modell(),
             ziel_art: "lokal",
         });
-        let eintrag = cache.lesen(&schluessel).unwrap().unwrap();
-        assert!(eintrag.korrekturen.is_empty());
-        assert_eq!(eintrag.zaehler().get(GrundCode::GeschuetztBeruehrt), 1);
+        assert!(cache.lesen(&schluessel).unwrap().is_none());
+        assert_eq!(ergebnis.bericht.abschnitte_fertig, 0);
+        assert_eq!(ergebnis.bericht.teilfehler, 1);
+        // Gegenprobe: Auch ein alter leerer Cache mit Verwerfungen darf keinen Erfolg vortaeuschen.
+        cache.schreiben(&schluessel, &CacheEintrag::aus_zaehler(Vec::new(), &ergebnis.bericht.verworfen)).unwrap();
         let wieder = lauf(&e, &versand, &Abbruch::neu()).await;
         assert!(wieder.gruppen.is_empty());
-        assert_eq!(wieder.bericht.aus_cache, 1);
+        assert_eq!(wieder.bericht.aus_cache, 0);
+        assert_eq!(wieder.bericht.abschnitte_fertig, 0);
+        assert_eq!(wieder.bericht.teilfehler, 1);
         assert_eq!(wieder.bericht.verworfen, ergebnis.bericht.verworfen);
-        assert_eq!(mock.anzahl(), 1);
+        assert_eq!(mock.anzahl(), 2);
         // Ohne Einfügung an der Grenze bleibt dieselbe Tippfehlerkorrektur zulässig.
         let temp = tempfile::tempdir().unwrap();
         let cache = SprachCache::neu(temp.path());

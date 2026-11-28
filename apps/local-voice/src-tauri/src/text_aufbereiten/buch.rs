@@ -79,14 +79,16 @@ pub fn regeln(text: &str) -> Vec<Aenderung> {
     let seite = |pos| marken.partition_point(|m| m.start() <= pos);
     let markenzeilen: Vec<_> = zeilen.iter().enumerate().filter_map(|(i, z)|
         SEITENMARKE.is_match(zeilen_text(text, z)).then_some(i)).collect();
+    let am_rand = |i: usize| {
+        let p = markenzeilen.partition_point(|&m| m <= i);
+        p > 0 && i - markenzeilen[p - 1] <= 3
+            || markenzeilen.get(p).is_some_and(|&m| m - i <= 3)
+    };
     // Nur kurze Einzelzeilen kommen als Lauftitel infrage. Ganze Absaetze bleiben stehen.
     for (i, z) in zeilen.iter().enumerate() {
         let l = zeilen_text(text, z).trim();
-        let p = markenzeilen.partition_point(|&m| m <= i);
-        let am_rand = p > 0 && i - markenzeilen[p - 1] <= 3
-            || markenzeilen.get(p).is_some_and(|&m| m - i <= 3);
         let wasserzeichen = l.eq_ignore_ascii_case("OceanofPDF.com");
-        if (am_rand || wasserzeichen) && l.len() <= 160
+        if am_rand(i) && l.len() <= 160
             && (wasserzeichen || !l.ends_with(['.', '!', '?', ':', '-'])) && !l.starts_with('#')
             && !SEITENMARKE.is_match(l) {
             let key = normalisiert(l);
@@ -116,7 +118,7 @@ pub fn regeln(text: &str) -> Vec<Aenderung> {
     for (i, z) in zeilen.iter().enumerate() {
         let l = zeilen_text(text, z).trim();
         if l.is_empty() || SEITENMARKE.is_match(l) { continue; }
-        let wiederholt = marken.len() >= 5 && vorkommen.get(&normalisiert(l))
+        let wiederholt = am_rand(i) && marken.len() >= 5 && vorkommen.get(&normalisiert(l))
             .is_some_and(|p| p.len() * 5 >= marken.len());
         let position = nichtleer.partition_point(|&j| j < i);
         let neben_marke = [position.checked_sub(1), Some(position + 1)].into_iter().flatten()
@@ -214,6 +216,21 @@ mod tests {
             }).collect();
             let a = regeln(&text);
             assert_eq!(a.iter().filter(|a| a.grund_code == "buch_kopfzeile").count(), if zweite_seite { 3 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn wiederholte_randtitel_lassen_gleiche_und_normalisierte_inhaltszeilen_stehen() {
+        // Gegenprobe: Ohne Randpruefung in der Loeschschleife verschwinden auch diese Inhaltszeilen.
+        for titel in ["Randtitel", "Abschnitt 1"] {
+            let inhalt = if titel == "Randtitel" { "Randtitel\n" } else { "Abschnitt 1\n\nAbschnitt 2\n" };
+            let text: String = (1..=5).map(|n| format!(
+                "{{{{S. {n}}}}}\n{titel}\n\nKontrolle.\n\n\n{inhalt}\n\nKontrolle.\n\n\n"
+            )).collect();
+            let a = regeln(&text);
+            assert_eq!(a.iter().filter(|a| a.grund_code == "buch_kopfzeile").count(), 5);
+            let neu = anwenden(&text, &a);
+            assert_eq!(neu.matches(inhalt).count(), 5);
         }
     }
 

@@ -90,7 +90,7 @@ fn pruefe_start(text: &str, wahl: &Wahl, ziel_key: &str, ki_freigegeben: bool) -
 
 fn pruefe_neuen_stand(alt: &Stand, text: &str, aktiv: bool) -> Result<(), String> {
     if aktiv && alt.status.phase == BuchJobPhase::Laeuft { return Err("job_running".into()); }
-    if alt.text == text { return Err("job_exists".into()); }
+    if alt.text == text && alt.status.phase != BuchJobPhase::Fehler { return Err("job_exists".into()); }
     Ok(())
 }
 
@@ -220,7 +220,7 @@ pub fn starten(app: tauri::AppHandle, dokument: String, text: String, ziel_key: 
     let root = ordner(&app)?;
     let lauf = if fortsetzen { holen(&root, &dokument)? } else {
         let mut jobs = sperre(&JOBS);
-        // Gleiche Basis wird fortgesetzt; nur ein ausdruecklicher Start mit neuer Basis ersetzt den Stand.
+        // Gleiche Basis wird fortgesetzt; nach Fehler ist auch ein ausdruecklicher Neustart erlaubt.
         let key = id(&dokument);
         if let Some(alt) = jobs.get(&key) {
             pruefe_neuen_stand(&sperre(&alt.stand), &text, true)?;
@@ -394,19 +394,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unnummerierte_ganztextantwort_wird_nicht_zum_vorschlag() {
-        // Gegenprobe: Ein permissiver Parser wuerde die komplette Modellantwort uebernehmen.
+    async fn ungueltige_antwort_meldet_kapitelfehler_und_bleibt_wiederholbar() {
+        // Gegenprobe: Ein leerer Erfolgscache meldet Fertig und ueberspringt das Kapitel beim Fortsetzen.
         let temp = tempfile::tempdir().unwrap();
-        let job = lauf("{{S. 1}} Ein Feler bleibt.", "parser-test");
-        let mock = Arc::new(MockVersender::antworter(|_, _| Ok(ModellAntwort {
-            text: "Ein komplett neu geschriebenes Buch.".into(), abgeschnitten: false,
-        })));
-        let versand = test_versand(einstellungen(true, false), mock);
+        let dokument = temp.path().to_string_lossy().to_string();
+        let text = "## Eins\nEin Feler bleibt.\n\n## Zwei\nEin weiterer Feler bleibt.";
+        // Kein Negationswort wie "noch": Auch die gueltige Wiederholungsantwort muss pruefbar sein.
+        let zweiter_satz = text.lines().last().unwrap();
+        assert!(super::super::sprache::pruefung::pruefe_zeile(
+            zweiter_satz, &zweiter_satz.replace("Feler", "Fehler")).is_ok());
+        let job = lauf(text, &dokument);
+        let mock = Arc::new(MockVersender::antworter(|a, nr| {
+            if nr == 1 { Ok(ModellAntwort {
+                text: "Ein komplett neu geschriebenes Buch.".into(), abgeschnitten: false,
+            }) } else { Ok(antwort(a)) }
+        }));
+        let versand = test_versand(einstellungen(true, false), mock.clone());
         let wahl = versand.vorschau().unwrap();
         ausfuehren(temp.path().into(), job.clone(), versand, wahl, |_, _| {}).await;
-        let s = sperre(&job.stand);
-        assert!(s.status.aenderungen.is_empty());
-        assert_eq!(s.text, "{{S. 1}} Ein Feler bleibt.");
+        {
+            let s = sperre(&job.stand);
+            assert!(s.status.phase == BuchJobPhase::Fehler);
+            assert_eq!(s.status.fehler.as_deref(), Some("chapter_incomplete"));
+            assert_eq!(s.status.kapitel_fertig, 1);
+            assert_eq!(s.status.aenderungen.len(), 1);
+            assert_eq!(s.text, text);
+            // Gegenprobe: Die bisherige Gleichtext-Sperre verhindert einen ausdruecklichen Neustart.
+            for aktiv in [false, true] { assert!(pruefe_neuen_stand(&s, text, aktiv).is_ok()); }
+        }
+        let cache = SprachCache::neu(temp.path().join(id(&dokument)));
+        assert_eq!(cache.anzahl(), 1);
+        let wieder = holen(temp.path(), &dokument).unwrap();
+        let versand = test_versand(einstellungen(true, false), mock.clone());
+        let wahl = versand.vorschau().unwrap();
+        let gemeldet = Mutex::new(Vec::new());
+        ausfuehren(temp.path().into(), wieder.clone(), versand, wahl, |_, kapitel| {
+            if let Some((n, _)) = kapitel { sperre(&gemeldet).push(n); }
+        }).await;
+        assert_eq!(*sperre(&gemeldet), vec![2]);
+        assert_eq!(mock.anzahl(), 3);
+        assert_eq!(cache.anzahl(), 2);
+        let s = sperre(&wieder.stand);
+        assert!(s.status.phase == BuchJobPhase::Fertig);
+        assert!(s.status.fehler.is_none());
+        assert_eq!(s.status.kapitel_fertig, 2);
+        assert_eq!(s.status.aenderungen.len(), 2);
     }
 
     #[tokio::test]
