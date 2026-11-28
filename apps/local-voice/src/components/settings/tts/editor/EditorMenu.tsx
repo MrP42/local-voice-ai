@@ -93,6 +93,13 @@ interface EditorMenuProps {
   /** Zähler: jede Erhöhung öffnet den Dialog „Letzte Einfügungen“ (Aktion im
    *  Hinweis „Rohfassungen voll“ des Editors). */
   pasteLogRequest?: number;
+  /**
+   * Dialog „Text aufbereiten“ öffnen (z. B. aus dem Zauberstab für Bücher). Ein
+   * Merker statt Zähler: Das Menü wird beim Wechsel aus der Leseansicht erst neu
+   * eingehängt und soll die Anfrage dann noch sehen.
+   */
+  aufbereitenAnfrage?: boolean;
+  onAufbereitenAnfrage?(): void;
   /** Protokoll ändern (löschen); gesichert und mit anderen Schreibvorgängen
    *  der Seite nacheinander. `true`, wenn es gesichert wurde. */
   onPasteLogChange?(
@@ -152,6 +159,8 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
   pasteLog = [],
   pasteChecking = false,
   pasteLogRequest = 0,
+  aufbereitenAnfrage = false,
+  onAufbereitenAnfrage,
   onPasteLogChange,
   onTidy,
   tidying = false,
@@ -170,6 +179,11 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
     seenPasteLogRequest.current = pasteLogRequest;
     setPasteLogOpen(true);
   }, [pasteLogRequest]);
+  useEffect(() => {
+    if (!aufbereitenAnfrage || !dokument) return;
+    setAufbereitenOpen(true);
+    onAufbereitenAnfrage?.();
+  }, [aufbereitenAnfrage, dokument, onAufbereitenAnfrage]);
   const [busy, setBusy] = useState<AssistTask | null>(null);
   const [progress, setProgress] = useState<{
     done: number;

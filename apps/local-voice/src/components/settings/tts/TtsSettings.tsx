@@ -616,6 +616,8 @@ export const TtsSettings = () => {
   const shownLogRef = useRef<PasteLogEntry[]>([]);
   /** Zähler: jede Erhöhung öffnet den Dialog „Letzte Einfügungen“ (Hinweis „voll“). */
   const [pasteLogRequest, setPasteLogRequest] = useState(0);
+  const [aufbereitenAnfrage, setAufbereitenAnfrage] = useState(false);
+  const aufbereitenErledigt = useCallback(() => setAufbereitenAnfrage(false), []);
   /** Die Prüfsummen des gezeigten Protokolls sind noch nicht gegen die
    *  Rohfassungen gehalten: Wiederherstellen und Kopieren bleiben gesperrt. */
   const [pasteChecking, setPasteChecking] = useState(false);
@@ -4100,7 +4102,9 @@ export const TtsSettings = () => {
       // sie nicht sicher); Regeln und Korrektur lassen sie stehen.
       // Quelle vor dem Entfernen der Seitenmarken bestimmen: sonst erkennt das
       // Backend ein Buch nicht mehr und liesse Ganztext-Umschreiben zu.
-      const quelle = stripPageMarks(text) !== text ? "buch" : null;
+      // Gehört die Seite zu einem Buch, ist sie ein Buch, auch ohne Seitenmarken.
+      const quelle =
+        lexikonBuch || stripPageMarks(text) !== text ? "buch" : null;
       const input = steps.includes("layout") ? stripPageMarks(text) : text;
       result = await prepareText(input, steps, {
         cancelled: () => prepRun.current !== run,
@@ -5207,7 +5211,10 @@ export const TtsSettings = () => {
                 apiRef={editorApiRef}
                 dokument={
                   activePage && tab === "original"
-                    ? { art: "seite", id: activePage, fassung_id: null }
+                    ? lexikonBuch
+                      ? // Buch der Bibliothek: Buchregeln und KI-Korrektur kapitelweise (lva#976).
+                        { art: "buch", id: lexikonBuch, fassung_id: null }
+                      : { art: "seite", id: activePage, fassung_id: null }
                     : undefined
                 }
                 spellCheck={spellStored === "1"}
@@ -5216,6 +5223,8 @@ export const TtsSettings = () => {
                 pasteLog={pasteLog}
                 pasteChecking={pasteChecking}
                 pasteLogRequest={pasteLogRequest}
+                aufbereitenAnfrage={aufbereitenAnfrage}
+                onAufbereitenAnfrage={aufbereitenErledigt}
                 onPasteLogChange={(change) =>
                   activePage
                     ? writePasteLog(activePage, change)
@@ -5800,6 +5809,13 @@ export const TtsSettings = () => {
             starting={tidying && prepStep === null}
             onRun={(steps, key) => void tidyText(steps, key)}
             onCancel={cancelPrep}
+            buch={lexikonBuch !== null}
+            onOpenBook={() => {
+              // Der Dialog hängt am Editor des Originals, nicht an der Leseansicht.
+              setTab("original");
+              setModeNow("edit");
+              setAufbereitenAnfrage(true);
+            }}
           />
           <SpeechConfirmDialog
             open={speechConfirmOpen}
