@@ -38,6 +38,11 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
   // Pause/Stopp greifen nach der laufenden Anfrage; bis dahin bleibt die Phase „läuft“.
   const [angefordert, setAngefordert] = useState<"pause" | "stopp" | null>(null);
   const jobId = useRef<string | null>(null);
+  // Letzter Stand je Job aus den Events, auch bevor die Job-ID bekannt ist: Ein
+  // schneller Lauf (Abschnitts-Cache) kann fertig melden, bevor der Start antwortet.
+  const letzte = useRef(new Map<string, BuchJobStatus>());
+  // Start und Fortsetzen erst, wenn der Listener steht; sonst gehen Events verloren.
+  const [hoertZu, setHoertZu] = useState(false);
   const dokumentRef = useRef(dokument);
   dokumentRef.current = dokument;
 
@@ -72,12 +77,15 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
     let aus: (() => void) | null = null;
     let lebt = true;
     void listen<BuchJobStatus>("aufbereitung-buch-fortschritt", (e) => {
+      letzte.current.set(e.payload.id, e.payload);
       if (jobId.current === null || e.payload.id !== jobId.current) return;
       setStatus(e.payload);
       if (e.payload.phase !== "laeuft") setAngefordert(null);
     }).then((f) => {
-      if (lebt) aus = f;
-      else f();
+      if (lebt) {
+        aus = f;
+        setHoertZu(true);
+      } else f();
     });
     return () => {
       lebt = false;
@@ -91,16 +99,22 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
 
   const ausfuehren = async (
     befehl: () => Promise<{ status: "ok"; data: BuchJobStatus } | { status: "error"; error: string }>,
+    start = false,
   ) => {
     if (aktion) return;
     setAktion(true);
     setFehler(null);
+    // Ältere Events eines früheren Laufs zählen nicht für diesen Start.
+    if (start) letzte.current.clear();
     try {
       const r = await befehl();
-      if (r.status === "ok" && r.data.phase !== "laeuft") setAngefordert(null);
       if (r.status === "ok") {
         jobId.current = r.data.id;
-        setStatus(r.data);
+        // Beim Start ist das letzte Event der neueste Stand: Der Kern meldet den
+        // Start selbst als erstes Event, alles danach ist jünger als die Antwort.
+        const stand = (start && letzte.current.get(r.data.id)) || r.data;
+        setStatus(stand);
+        if (stand.phase !== "laeuft") setAngefordert(null);
         return;
       }
       setAngefordert(null);
@@ -115,16 +129,19 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
 
   const starten = (fortsetzen: boolean) => {
     if (!umfang) return;
-    void ausfuehren(() =>
-      fortsetzen
-        ? commands.aufbereitungBuchFortsetzen(dokument, text, umfang.ziel, freigegeben)
-        : commands.aufbereitungBuchStart(dokument, text, umfang.ziel, freigegeben),
+    void ausfuehren(
+      () =>
+        fortsetzen
+          ? commands.aufbereitungBuchFortsetzen(dokument, text, umfang.ziel, freigegeben)
+          : commands.aufbereitungBuchStart(dokument, text, umfang.ziel, freigegeben),
+      true,
     );
   };
 
   const prozent = Math.round(status?.prozent ?? 0);
   const rest = buchRestzeit(status?.rest_sekunden ?? null);
-  const anzahl = status?.aenderungen.length ?? 0;
+  // Vorschläge zählen wie in der Prüfung: je Gruppe (eine Zeile) einer.
+  const anzahl = new Set((status?.aenderungen ?? []).map((a) => a.gruppe ?? a.id)).size;
   const aus = gesperrt || aktion;
 
   return (
@@ -152,7 +169,8 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
           {t("tts.aufbereiten.buch.gross")}
         </p>
       )}
-      {zustimmungNoetig && schritte.starten && (
+      {/* Auch beim Fortsetzen: nach dem Wiederöffnen ist die Zustimmung neu einzuholen. */}
+      {zustimmungNoetig && (schritte.starten || schritte.fortsetzen) && (
         <label className="flex min-h-[44px] items-center gap-2 text-sm">
           <input
             type="checkbox"
@@ -219,7 +237,7 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
           <Button
             className="min-h-[44px]"
             variant="primary"
-            disabled={aus || !umfang || !freigegeben}
+            disabled={aus || !umfang || !freigegeben || !hoertZu}
             data-testid="buch-ki-start"
             onClick={() => starten(false)}
           >
@@ -246,7 +264,7 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
           <Button
             className="min-h-[44px]"
             variant="primary"
-            disabled={aus || !umfang || !freigegeben}
+            disabled={aus || !umfang || !freigegeben || !hoertZu}
             data-testid="buch-ki-fortsetzen"
             onClick={() => starten(true)}
           >

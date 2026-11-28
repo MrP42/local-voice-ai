@@ -719,6 +719,8 @@
         "stopp": "Stoppen",
         "pruefen_one": "{{count}} Vorschlag prüfen",
         "pruefen_other": "{{count}} Vorschläge prüfen",
+        "gruppe_one": "Eine Zeile, {{count}} Änderung, nur gemeinsam:",
+        "gruppe_other": "Eine Zeile, {{count}} Änderungen, nur gemeinsam:",
         "kiListe": "Vorschläge der KI",
         "phase": {
           "laeuft": "Läuft",

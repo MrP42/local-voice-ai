@@ -719,6 +719,8 @@
         "stopp": "Stop",
         "pruefen_one": "Review {{count}} suggestion",
         "pruefen_other": "Review {{count}} suggestions",
+        "gruppe_one": "One line, {{count}} change, decided together:",
+        "gruppe_other": "One line, {{count}} changes, decided together:",
         "kiListe": "AI suggestions",
         "phase": {
           "laeuft": "Running",

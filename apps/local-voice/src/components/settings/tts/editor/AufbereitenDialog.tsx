@@ -76,6 +76,23 @@ const AnzeigeText: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
+type KiAenderung = Aufbereitung["aenderungen"][number];
+
+/** KI-Vorschläge je Gruppe (Reihenfolge des ersten Treffers), Status gemeinsam. */
+function kiGruppieren(liste: readonly KiAenderung[]) {
+  const gruppen = new Map<string, KiAenderung[]>();
+  for (const a of liste) {
+    const k = a.gruppe ?? a.id;
+    gruppen.set(k, [...(gruppen.get(k) ?? []), a]);
+  }
+  return [...gruppen].map(([gruppe, aenderungen]) => {
+    const status = aenderungen.every((a) => a.status === aenderungen[0].status)
+      ? aenderungen[0].status
+      : "gemischt";
+    return { gruppe, aenderungen, status };
+  });
+}
+
 /** Jede Öffnung beginnt mit allen Regeln und einem eigenen Entwurf. */
 export const AufbereitenDialog: React.FC<AufbereitenDialogProps> = (props) => {
   // Die Toast-Aktion lebt länger als die geöffnete Sitzung.
@@ -254,7 +271,10 @@ const AufbereitenSitzung: React.FC<
     () => (aenderungen ?? []).filter((a) => a.art === "sprache"),
     [aenderungen],
   );
-  const kiSeiten = Math.max(1, Math.ceil(kiVorschlaege.length / PRO_SEITE));
+  // Der Kern fasst die Änderungen einer Zeile zu einer Gruppe zusammen und
+  // entscheidet je Gruppe: Sie werden gemeinsam gezeigt und entschieden.
+  const kiGruppen = useMemo(() => kiGruppieren(kiVorschlaege), [kiVorschlaege]);
+  const kiSeiten = Math.max(1, Math.ceil(kiGruppen.length / PRO_SEITE));
   const aktuelleKiSeite = Math.min(kiSeite, kiSeiten - 1);
   const gesperrt = busy || readOnly;
 
@@ -499,6 +519,7 @@ const AufbereitenSitzung: React.FC<
           <Button
             className="min-h-[44px]"
             variant="secondary"
+            data-testid="aufbereiten-schliessen"
             onClick={() => onOpenChange(false)}
           >
             {t("tts.aufbereiten.close")}
@@ -679,37 +700,47 @@ const AufbereitenSitzung: React.FC<
                 <p className="text-sm font-medium">
                   {t("tts.aufbereiten.buch.kiListe")}{" · "}
                   {t("tts.aufbereiten.buch.vorschlaege", {
-                    count: kiVorschlaege.length,
+                    count: kiGruppen.length,
                   })}
                 </p>
                 <ul className="flex flex-col gap-2">
-                  {kiVorschlaege
+                  {kiGruppen
                     .slice(
                       aktuelleKiSeite * PRO_SEITE,
                       (aktuelleKiSeite + 1) * PRO_SEITE,
                     )
-                    .map((a) => (
+                    .map((g) => (
                       <li
-                        key={a.id}
+                        key={g.gruppe}
                         className="flex flex-wrap items-center gap-2"
                         data-testid="aufbereiten-ki-vorschlag"
                       >
                         <span className="min-w-0 flex-1 break-words text-sm">
-                          <del className="text-red-700 dark:text-red-300">
-                            <span className="sr-only">
-                              {t("tts.aufbereiten.removed")}{" "}
+                          {g.aenderungen.length > 1 && (
+                            <span className="block text-text-muted">
+                              {t("tts.aufbereiten.buch.gruppe", {
+                                count: g.aenderungen.length,
+                              })}
                             </span>
-                            <AnzeigeText text={a.alt} />
-                          </del>{" "}
-                          <ins className="text-green-700 dark:text-green-300">
-                            <span className="sr-only">
-                              {t("tts.aufbereiten.inserted")}{" "}
+                          )}
+                          {g.aenderungen.map((a) => (
+                            <span key={a.id} className="mr-3 inline-block">
+                              <del className="text-red-700 dark:text-red-300">
+                                <span className="sr-only">
+                                  {t("tts.aufbereiten.removed")}{" "}
+                                </span>
+                                <AnzeigeText text={a.alt} />
+                              </del>{" "}
+                              <ins className="text-green-700 dark:text-green-300">
+                                <span className="sr-only">
+                                  {t("tts.aufbereiten.inserted")}{" "}
+                                </span>
+                                <AnzeigeText text={a.neu} />
+                              </ins>
                             </span>
-                            <AnzeigeText text={a.neu} />
-                          </ins>
+                          ))}
                           <span className="text-text-muted">
-                            {" · "}
-                            {t(`tts.aufbereiten.status.${a.status}`)}
+                            {t(`tts.aufbereiten.status.${g.status}`)}
                           </span>
                         </span>
                         {(["angenommen", "abgelehnt"] as const).map((st) => (
@@ -717,10 +748,8 @@ const AufbereitenSitzung: React.FC<
                             key={st}
                             className="min-h-[44px]"
                             variant="secondary"
-                            disabled={gesperrt || veraltet || a.status === st}
-                            onClick={() =>
-                              void entscheidenGruppe(a.gruppe ?? a.id, st)
-                            }
+                            disabled={gesperrt || veraltet || g.status === st}
+                            onClick={() => void entscheidenGruppe(g.gruppe, st)}
                           >
                             {t(st === "angenommen"
                               ? "tts.aufbereiten.accept"

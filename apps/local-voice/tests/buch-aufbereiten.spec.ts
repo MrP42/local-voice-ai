@@ -6,7 +6,7 @@ import { installLibraryTranscriptionMock } from "./libraryTranscriptionMock";
 // lva#976: Buchmodus von „Text aufbereiten“ (Buchregeln, KI kapitelweise mit
 // Fortschritt, Pause, Fortsetzen, Stopp). Nur erfundene Inhalte.
 const TEXT =
-  "{{S. 1}}\nFiktivas Idee\n\nEin Feler steht im ersten Kapitel.\n\n{{S. 2}}\n17\n\nDas zweite Kapitel endet hier.";
+  "{{S. 1}}\nFiktivas Idee\n\nEin Feler steht im ersten Kapitl.\n\n{{S. 2}}\n17\n\nDas zweite Kapitel endet hier.";
 const SHOTS = process.env.BUCH_SHOTS === "1";
 const SHOT_DIR = process.env.LV_SHOT_DIR ?? "docs/vorschau/buch-aufbereiten";
 type Theme = "light" | "dark";
@@ -14,6 +14,7 @@ type Buch = {
   calls: string[];
   regeln: unknown[];
   cloud: boolean;
+  schnell: boolean;
   starts: { ki_freigegeben: boolean; fortsetzen: boolean }[];
   steuerung: string[];
 };
@@ -44,7 +45,8 @@ async function bruecke(page: Page, theme: Theme = "light") {
       const regelnArgs: unknown[] = [];
       const starts: { ki_freigegeben: boolean; fortsetzen: boolean }[] = [];
       const steuerung: string[] = [];
-      const buchZustand = { cloud: false };
+      // schnell: Der Lauf meldet „fertig“, bevor der Start antwortet (Cache).
+      const buchZustand = { cloud: false, schnell: false };
       type Job = {
         id: string;
         phase: string;
@@ -64,20 +66,25 @@ async function bruecke(page: Page, theme: Theme = "light") {
         enc.encode(basisText.slice(0, start)).length,
         enc.encode(basisText.slice(0, ende)).length,
       ];
-      const kiVorschlag = () => {
-        const start = basisText.indexOf("Feler");
-        return {
-          id: "ki-1",
-          art: "sprache",
-          bereich: byteBereich(start, start + 5),
-          alt: "Feler",
-          neu: "Fehler",
-          grund_code: "rechtschreibung",
-          zaehler: null,
-          gruppe: "ki-gruppe-1",
-          status: "offen",
-        };
-      };
+      // Zwei Änderungen einer Zeile: der Kern fasst sie zu einer Gruppe zusammen.
+      const kiVorschlaege = () =>
+        [
+          ["Feler", "Fehler"],
+          ["Kapitl", "Kapitel"],
+        ].map(([alt, neu], i) => {
+          const start = basisText.indexOf(alt);
+          return {
+            id: `ki-${i}`,
+            art: "sprache",
+            bereich: byteBereich(start, start + alt.length),
+            alt,
+            neu,
+            grund_code: "rechtschreibung",
+            zaehler: null,
+            gruppe: "ki-gruppe-1",
+            status: "offen",
+          };
+        });
       const regelEntwurf = (mitKi: boolean) => {
         const start = basisText.indexOf("17\n");
         const aenderungen: Record<string, unknown>[] = [
@@ -93,7 +100,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
             status: "offen",
           },
         ];
-        if (mitKi) aenderungen.unshift(kiVorschlag());
+        if (mitKi) aenderungen.unshift(...kiVorschlaege());
         return {
           id: mitKi ? "entwurf-ki" : "entwurf-regeln",
           dokument: { art: "buch", id: "b1", fassung_id: null },
@@ -192,6 +199,12 @@ async function bruecke(page: Page, theme: Theme = "light") {
           set cloud(v: boolean) {
             buchZustand.cloud = v;
           },
+          get schnell() {
+            return buchZustand.schnell;
+          },
+          set schnell(v: boolean) {
+            buchZustand.schnell = v;
+          },
           emit,
           // Kapitel abschließen: Fortschritt wie im Kern (ein Event je Kapitel).
           kapitel: (fertig: number, phase = "laeuft") => {
@@ -202,7 +215,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
               kapitel_fertig: fertig,
               prozent: (fertig * 100) / job.kapitel_gesamt,
               rest_sekunden: phase === "laeuft" ? 90 : null,
-              aenderungen: fertig >= 1 ? [kiVorschlag()] : [],
+              aenderungen: fertig >= 1 ? kiVorschlaege() : [],
             };
             emit("aufbereitung-buch-fortschritt", structuredClone(job));
           },
@@ -361,8 +374,35 @@ async function bruecke(page: Page, theme: Theme = "light") {
                   aenderungen: job?.aenderungen ?? [],
                   fehler: null,
                 };
+                const antwort = structuredClone(job);
                 emit("aufbereitung-buch-fortschritt", structuredClone(job));
-                return structuredClone(job);
+                if (buchZustand.schnell) {
+                  basisText = String(args?.text);
+                  job = {
+                    ...job,
+                    phase: "fertig",
+                    kapitel_fertig: 2,
+                    prozent: 100,
+                    aenderungen: kiVorschlaege(),
+                  };
+                  emit("aufbereitung-buch-fortschritt", structuredClone(job));
+                }
+                return antwort;
+              }
+              case "aufbereitung_uebernehmen": {
+                const bereiche = utf16();
+                let neu = basisText;
+                const liste = entwurf?.aenderungen ?? [];
+                for (let i = liste.length - 1; i >= 0; i--) {
+                  if (liste[i].status !== "angenommen") continue;
+                  const [a, e] = bereiche[i];
+                  neu = neu.slice(0, a) + String(liste[i].neu) + neu.slice(e);
+                }
+                return {
+                  text: neu,
+                  aufbereitung: { ...structuredClone(entwurf), status: "aktiv" },
+                  warnung: null,
+                };
               }
               case "aufbereitung_buch_pausieren":
               case "aufbereitung_buch_stoppen":
@@ -447,6 +487,7 @@ const buch = (page: Page) =>
       calls: [...b.calls],
       regeln: [...b.regeln],
       cloud: b.cloud,
+      schnell: b.schnell,
       starts: [...b.starts],
       steuerung: [...b.steuerung],
     };
@@ -551,7 +592,7 @@ test("Externer Anbieter: Start erst nach Zustimmung", async ({ page }) => {
   ]);
 });
 
-test("Vorschläge prüfen: KI-Vorschlag einzeln annehmen und übernehmen", async ({
+test("Vorschläge prüfen: eine Gruppe gemeinsam annehmen und übernehmen", async ({
   page,
 }) => {
   await bruecke(page);
@@ -563,12 +604,68 @@ test("Vorschläge prüfen: KI-Vorschlag einzeln annehmen und übernehmen", async
   await page.getByTestId("buch-ki-pruefen").click();
   const liste = page.getByTestId("aufbereiten-ki-liste");
   await expect(liste).toContainText("Vorschläge der KI · 1 Vorschlag");
+  // Beide Änderungen der Zeile stehen in EINEM Eintrag und gelten nur gemeinsam.
   const zeile = liste.getByTestId("aufbereiten-ki-vorschlag");
+  await expect(zeile).toHaveCount(1);
+  await expect(zeile).toContainText("Eine Zeile, 2 Änderungen, nur gemeinsam");
   await expect(zeile).toContainText("Feler");
-  await expect(zeile).toContainText("Fehler");
+  await expect(zeile).toContainText("Kapitl");
   await zeile.getByRole("button", { name: "Annehmen" }).click();
   await expect(zeile).toContainText("Angenommen");
   expect((await buch(page)).calls).toContain("aufbereitung_buch_entwurf_aus_job");
+  await page.getByTestId("aufbereiten-uebernehmen").click();
+  await expect(page.getByTestId("aufbereiten-dialog")).toBeHidden();
+  const editor = page.locator("textarea").first();
+  await expect(editor).toHaveValue(/Ein Fehler steht im ersten Kapitel\./);
+  // Die Seitenzahl wurde nicht angenommen und bleibt stehen.
+  await expect(editor).toHaveValue(/\n17\n/);
+});
+
+test("Wiederöffnen: pausierter externer Lauf fragt die Zustimmung erneut", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __buch: Buch }).__buch.cloud = true;
+  });
+  await openEditor(page);
+  await oeffnen(page);
+  await page.getByTestId("buch-ki-zustimmung").check();
+  await page.getByTestId("buch-ki-start").click();
+  await page.getByTestId("buch-ki-pause").click();
+  await kapitel(page, 1, "pausiert");
+  await expect(page.getByTestId("buch-ki-stand")).toContainText("Pausiert");
+  await page.getByTestId("aufbereiten-schliessen").click();
+  await expect(page.getByTestId("aufbereiten-dialog")).toBeHidden();
+  await oeffnen(page);
+  await expect(page.getByTestId("buch-ki-stand")).toContainText(
+    "Pausiert · Kapitel 1 von 2",
+  );
+  await expect(page.getByTestId("buch-ki-fortsetzen")).toBeDisabled();
+  await page.getByTestId("buch-ki-zustimmung").check();
+  await page.getByTestId("buch-ki-fortsetzen").click();
+  await expect(page.getByTestId("buch-ki-stand")).toContainText("Läuft");
+  expect((await buch(page)).starts.at(-1)).toEqual({
+    ki_freigegeben: true,
+    fortsetzen: true,
+  });
+});
+
+test("Früher Abschluss: Fertig-Event vor der Startantwort bleibt sichtbar", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    (window as unknown as { __buch: Buch }).__buch.schnell = true;
+  });
+  await openEditor(page);
+  await oeffnen(page);
+  await page.getByTestId("buch-ki-start").click();
+  await expect(page.getByTestId("buch-ki-stand")).toContainText(
+    "Fertig · Kapitel 2 von 2 (100 %)",
+  );
+  await expect(page.getByTestId("buch-ki-pruefen")).toBeVisible();
+  await expect(page.getByTestId("buch-ki-pause")).toHaveCount(0);
 });
 
 test("Zauberstab: Buch bietet den Buchmodus statt des Ganztext-Schritts", async ({
