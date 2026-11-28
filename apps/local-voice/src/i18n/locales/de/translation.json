@@ -695,6 +695,65 @@
     "pageRescuedHeld": "Ein älterer, nicht gespeicherter Text der Seite „{{title}}“ konnte nicht als Fassung gesichert werden. Er liegt nur im Speicher und geht beim Beenden der App verloren.",
     "pageUnsavedCopyTitle": "Nicht gespeicherter Stand",
     "aufbereiten": {
+      "buch": {
+        "titel": "Buch aufbereiten",
+        "beschreibung": "Buchregeln ohne KI und die KI-Korrektur kapitelweise prüfen. Das Original bleibt erhalten.",
+        "regelnTitel": "Buchregeln ohne KI",
+        "plusFormat": "dazu die Formatregeln",
+        "mitKi": "Die Vorschläge der KI-Korrektur sind unten mit aufgeführt.",
+        "kiTitel": "KI-Korrektur kapitelweise",
+        "kiHinweis": "Die KI prüft das Buch Kapitel für Kapitel und schlägt nur Änderungen vor. Du entscheidest danach über jeden Vorschlag. Der Lauf geht weiter, wenn du den Dialog schließt.",
+        "umfang": "{{kapitel}} Kapitel, {{anfragen}} Anfragen, {{zeichen}} Zeichen.",
+        "zielLokal": "Läuft mit dem lokalen Modell.",
+        "zielCloud": "Läuft über einen externen Anbieter.",
+        "gross": "Großes Buch: Die KI-Korrektur kann lange dauern. Du kannst jederzeit pausieren und später fortsetzen.",
+        "zustimmung": "Ich möchte die KI-Korrektur für dieses ganze Buch starten.",
+        "zustimmungCloud": "Einverstanden: Der Buchtext geht kapitelweise an den externen Anbieter.",
+        "fortschritt": "Fortschritt der KI-Korrektur",
+        "kapitel": "Kapitel {{fertig}} von {{gesamt}} ({{prozent}} %)",
+        "vorschlaege_one": "{{count}} Vorschlag",
+        "vorschlaege_other": "{{count}} Vorschläge",
+        "start": "KI-Korrektur starten",
+        "pause": "Pausieren",
+        "fortsetzen": "Fortsetzen",
+        "stopp": "Stoppen",
+        "pruefen_one": "{{count}} Vorschlag prüfen",
+        "pruefen_other": "{{count}} Vorschläge prüfen",
+        "gruppe_one": "Eine Zeile, {{count}} Änderung, nur gemeinsam:",
+        "gruppe_other": "Eine Zeile, {{count}} Änderungen, nur gemeinsam:",
+        "kiListe": "Vorschläge der KI",
+        "phase": {
+          "laeuft": "Läuft",
+          "pausiert": "Pausiert",
+          "gestoppt": "Gestoppt",
+          "fertig": "Fertig",
+          "fehler": "Fehler"
+        },
+        "angefordert": {
+          "pause": "hält nach dem aktuellen Abschnitt an",
+          "stopp": "stoppt nach dem aktuellen Abschnitt"
+        },
+        "rest": {
+          "sekunden_one": "noch etwa {{count}} Sekunde",
+          "sekunden_other": "noch etwa {{count}} Sekunden",
+          "minuten_one": "noch etwa {{count}} Minute",
+          "minuten_other": "noch etwa {{count}} Minuten",
+          "stunden_one": "noch etwa {{count}} Stunde",
+          "stunden_other": "noch etwa {{count}} Stunden"
+        },
+        "fehler": {
+          "text_too_large": "Das Buch ist zu groß für die KI-Korrektur.",
+          "ziel_gewechselt": "Das KI-Modell wurde gewechselt. Bitte den Dialog neu öffnen.",
+          "ki_opt_in_required": "Bitte erst der KI-Korrektur zustimmen.",
+          "job_running": "Die KI-Korrektur läuft bereits.",
+          "job_exists": "Für diesen Text gibt es schon einen Lauf. Bitte fortsetzen oder die Vorschläge prüfen.",
+          "job_not_found": "Kein Lauf für dieses Buch gefunden.",
+          "basis_geaendert": "Der Text wurde seit dem Start geändert. Die Vorschläge passen nicht mehr.",
+          "unsupported_document": "Die KI-Korrektur kapitelweise gibt es nur für Bücher der Bibliothek.",
+          "storage": "Der Stand konnte nicht gespeichert werden.",
+          "general": "Die KI-Korrektur ist gerade nicht verfügbar."
+        }
+      },
       "close": "Schließen",
       "rulesLabel": "Aktive Regeln",
       "busy": "Änderungen werden berechnet…",
@@ -733,6 +792,11 @@
         "gemischt": "Gemischt"
       },
       "rules": {
+        "buch_seitenzahl": "Seitenzahlen",
+        "buch_kopfzeile": "Kopf- und Fußzeilen",
+        "buch_wasserzeichen": "Wasserzeichen",
+        "buch_silbentrennung": "Silbentrennung",
+        "buch_umbruch": "Harte Umbrüche",
         "nfc": "Unicode normalisieren",
         "ligaturen": "Ligaturen auflösen",
         "weiche_trennstriche": "Weiche Trennstriche entfernen",
@@ -2518,6 +2582,9 @@
     "tidying": "Bereite auf …",
     "tidyDone": "Text aufbereitet.",
     "prep": {
+      "bookTitle": "Buch erkannt",
+      "bookHint": "Bei Büchern entfernt „Text aufbereiten“ im Editor-Menü Seitenzahlen, Kopfzeilen und Trennungen ohne KI und korrigiert kapitelweise mit Fortschritt, Pause und Stopp.",
+      "bookOpen": "Buch aufbereiten …",
       "title": "Text aufbereiten",
       "description": "Wähle, was passieren soll. Der Text wird ersetzt, „Rückgängig“ holt das Original zurück.",
       "close": "Schließen",
