@@ -6,6 +6,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
@@ -101,6 +102,8 @@ import { ProgressLine } from "./ProgressLine";
 import { isAskKey } from "./ask/useAskFloat";
 import { useSectionActive } from "../../shell/KeepAlive";
 import { audioTranscriptPlayer } from "./transcriptPlayer";
+import { createPlayback, segmentAt } from "./playback";
+import { PlayDock } from "./PlayDock";
 import { useMeetingParts } from "./parts/useMeetingParts";
 import { AppendNotice, PartsDialog, PartsTrigger } from "./parts/PartsChip";
 import { PartDivider, partStartsBySegment } from "./parts/PartDivider";
@@ -157,7 +160,23 @@ export interface MeetingDetailSlots {
   controls: HTMLElement | null;
   /** Notizen und KI-Notizen (Reiter rechts unten). */
   notes: HTMLElement | null;
+  /** lva#1026: Platz der schwebenden Wiedergabe-Leiste. */
+  dock?: HTMLElement | null;
 }
+
+/**
+ * lva#1026: so lange wartet ein Klick auf eine Transkriptzeile, bevor er abspielt. Ein
+ * Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen Sprung aus.
+ */
+const ROW_CLICK_DELAY_MS = 250;
+
+/** Steht eine Textauswahl (nicht nur ein Cursor) in `el`? */
+const selectsIn = (el: Element): boolean => {
+  const selection = window.getSelection();
+  return (
+    !!selection && !selection.isCollapsed && selection.containsNode(el, true)
+  );
+};
 
 interface MeetingDetailProps {
   meeting: Meeting;
@@ -382,8 +401,25 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const [epochKey, setEpochKey] = useState(0);
   // Sprungmarken: Kanal 1 (Gegenseite) liegt in der Systemaufnahme, alles
   // andere (Mikrofon, Import als Mischkanal) im Mikrofon-/Import-Player.
-  const micPlayerRef = useRef<AudioPlayerHandle>(null);
-  const systemPlayerRef = useRef<AudioPlayerHandle>(null);
+  const micPlayerRef = useRef<AudioPlayerHandle | null>(null);
+  const systemPlayerRef = useRef<AudioPlayerHandle | null>(null);
+  // lva#1026: ein Wiedergabezustand für Spur-Player, Wiedergabe-Leiste und die
+  // laufende Transkriptzeile (dieselben <audio>, keine zweite Quelle).
+  const playback = useMemo(() => createPlayback(), []);
+  const micControl = useCallback(
+    (handle: AudioPlayerHandle | null) => {
+      micPlayerRef.current = handle;
+      playback.attach("mic", handle);
+    },
+    [playback],
+  );
+  const systemControl = useCallback(
+    (handle: AudioPlayerHandle | null) => {
+      systemPlayerRef.current = handle;
+      playback.attach("system", handle);
+    },
+    [playback],
+  );
   const hasAudio = Boolean(
     meeting?.mic_audio_path || meeting?.system_audio_path,
   );
@@ -411,6 +447,54 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     const id = slideAt(slidesRef.current, seconds * 1000);
     setActiveSlideId((prev) => (prev === id ? prev : id));
   }, []);
+  // Die Zeitmarken im Protokoll lesen den Player beim Klick, nicht beim Zeichnen.
+  const playerRef = useRef(player);
+  playerRef.current = player;
+  // lva#1026: die Zeile, die gerade klingt (nur solange die Leiste offen ist). Die Seite
+  // zeichnet nur neu, wenn die Zeile wechselt, nicht bei jedem Zeitschritt.
+  const playingIndex = useSyncExternalStore(playback.subscribe, () => {
+    const state = playback.get();
+    return state.open
+      ? segmentAt(segments, state.time * 1000, state.track)
+      : null;
+  });
+  const rowClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (rowClickTimer.current) clearTimeout(rowClickTimer.current);
+    },
+    [],
+  );
+  /**
+   * lva#1026: Klick in eine Transkriptzeile spielt ab ihrem Anfang. Bedienelemente in der
+   * Zeile (Zeitmarke, Sprecher, Bearbeiten) behalten ihren Klick; eine Textauswahl
+   * (Ziehen, Doppel- und Dreifachklick) springt nicht.
+   */
+  const onRowClick = (
+    event: React.MouseEvent<HTMLDivElement>,
+    segment: StoredSegment,
+  ) => {
+    if (rowClickTimer.current) clearTimeout(rowClickTimer.current);
+    rowClickTimer.current = null;
+    if (!player.canSeek || editingIndex === segment.segment_index) return;
+    if (event.detail > 1) return;
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest(
+        "button, a, input, textarea, select, [role='button'], [contenteditable='true']",
+      )
+    ) {
+      return;
+    }
+    const row = event.currentTarget;
+    if (selectsIn(row)) return;
+    rowClickTimer.current = setTimeout(() => {
+      rowClickTimer.current = null;
+      if (selectsIn(row)) return;
+      playerRef.current.seek(segment.start_ms, segment.channel);
+    }, ROW_CLICK_DELAY_MS);
+  };
   const slideMarksBySegment = useMemo(
     () => marksBySegment(segments, slideMarks(slides)),
     [segments, slides],
@@ -1105,6 +1189,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     }
     // Der Player und der Reiter werden beim Ausloesen gelesen, nicht beobachtet.
   }, [slideJump, slides, slidesState.loaded]);
+  const canSeek = player.canSeek;
   const slideRefs = useMemo<SlideRefs>(
     () => ({
       known: (number) => slideByNumber(slides, number) !== null,
@@ -1112,8 +1197,10 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         const slide = slideByNumber(slides, number);
         if (slide) setSlideJump({ id: slide.id });
       },
+      // lva#1026: Zeitmarke im Protokoll spielt ab dieser Stelle (öffnet die Leiste).
+      onTime: canSeek ? (ms) => playerRef.current.seek(ms) : undefined,
     }),
-    [slides],
+    [slides, canSeek],
   );
   const slideStartMsOf = (number: number): number | null => {
     const slide = slideByNumber(slides, number);
@@ -1433,11 +1520,17 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                       ? "true"
                       : undefined
                   }
+                  data-playing={
+                    playingIndex === segment.segment_index ? "true" : undefined
+                  }
+                  onClick={(event) => onRowClick(event, segment)}
                   className={`flex gap-2 items-start text-sm group rounded-md px-1 -mx-1 transition-colors ${
                     highlightIndex === segment.segment_index
                       ? "bg-logo-primary/25 ring-1 ring-logo-primary/50"
-                      : ""
-                  }`}
+                      : playingIndex === segment.segment_index
+                        ? "bg-logo-primary/15"
+                        : ""
+                  } ${player.canSeek && editingIndex !== segment.segment_index ? "cursor-pointer" : ""}`}
                 >
                   {player.canSeek ? (
                     <button
@@ -1514,7 +1607,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                     </div>
                   ) : (
                     <>
-                      <p className="text-text/90 break-words flex-1">
+                      {/* lva#1026: der Text lässt sich auswählen (die App sperrt das
+                          sonst); eine Auswahl springt nicht (`onRowClick`). */}
+                      <p className="text-text/90 break-words flex-1 select-text">
                         {segment.text}
                       </p>
                       {!live && (
@@ -1827,7 +1922,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                       : t("meetings.live.me")
                     : undefined
                 }
-                controlRef={micPlayerRef}
+                controlRef={micControl}
                 onTimeChange={onPlayTime}
                 src={convertFileSrc(meeting.mic_audio_path, "asset")}
                 className="w-full"
@@ -1841,7 +1936,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                 label={
                   meeting.mic_audio_path ? t("meetings.live.remote") : undefined
                 }
-                controlRef={systemPlayerRef}
+                controlRef={systemControl}
                 src={convertFileSrc(meeting.system_audio_path, "asset")}
                 className="w-full"
               />
@@ -1868,6 +1963,20 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       {slots.content && createPortal(contentPart, slots.content)}
       {slots.controls && createPortal(controlsPart, slots.controls)}
       {slots.notes && createPortal(notesPart, slots.notes)}
+      {slots.dock &&
+        createPortal(
+          <PlayDock
+            playback={playback}
+            labels={{
+              mic:
+                meeting.source === "import"
+                  ? t("meetings.meta.audioImport")
+                  : t("meetings.live.me"),
+              system: t("meetings.live.remote"),
+            }}
+          />,
+          slots.dock,
+        )}
       <SlideViewer
         slides={viewerSlides}
         total={slides.length}

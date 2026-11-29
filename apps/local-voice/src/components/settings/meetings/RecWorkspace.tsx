@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -27,6 +27,11 @@ export interface RecSlotRefs {
   controls: (el: HTMLDivElement | null) => void;
   /** Notizen und KI-Notizen (Reiter rechts unten). */
   notes: (el: HTMLDivElement | null) => void;
+  /**
+   * lva#1026: Platz der schwebenden Wiedergabe-Leiste. Breit unten mittig über der
+   * Arbeitsfläche, schmal direkt über der Statuszeile.
+   */
+  dock?: (el: HTMLDivElement | null) => void;
 }
 
 const ICON_BUTTON =
@@ -196,6 +201,62 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   const chatSlot = useStableSlot("flex min-h-0 min-w-0 flex-1 flex-col");
   const askOpen = detailActive && ask?.open === true;
 
+  // lva#1026: die Wiedergabe-Leiste und das Fragen-Feld liegen nie übereinander. Das
+  // Feld rückt um den Abstand der Leiste vom unteren Rand seiner Fläche nach oben
+  // (`askLift`); breit bekommt der Inhalt unten so viel Luft, dass die letzte Zeile
+  // nicht unter der Leiste verschwindet (`dockPad`). Leer hat der Platz keine Höhe.
+  const [dockHost, setDockHost] = useState<HTMLDivElement | null>(null);
+  const askAreaRef = useRef<HTMLDivElement | null>(null);
+  const [workspaceEl, setWorkspaceEl] = useState<HTMLDivElement | null>(null);
+  const hostWorkspace = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      containerRef(el);
+      setWorkspaceEl(el);
+    },
+    [containerRef],
+  );
+  const [askLift, setAskLift] = useState(0);
+  const [dockPad, setDockPad] = useState(0);
+  const dockRef = slotRefs.dock;
+  const hostDock = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      setDockHost(el);
+      dockRef?.(el);
+    },
+    [dockRef],
+  );
+  useLayoutEffect(() => {
+    const frame = narrow ? workspaceEl : askAreaRef.current;
+    if (!dockHost || !frame) {
+      setAskLift(0);
+      setDockPad(0);
+      return;
+    }
+    const measure = () => {
+      const height = dockHost.offsetHeight;
+      if (height === 0) {
+        setAskLift(0);
+        setDockPad(0);
+        return;
+      }
+      const lift = Math.max(
+        0,
+        Math.round(
+          frame.getBoundingClientRect().bottom -
+            dockHost.getBoundingClientRect().top,
+        ),
+      );
+      setAskLift(lift);
+      setDockPad(narrow ? 0 : lift + 8);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(dockHost);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [dockHost, narrow, workspaceEl]);
+
   // Nach einer Groessenaenderung kann die Schublade ueberfluessig werden.
   useEffect(() => {
     if (sessionsColumn) setDrawerOpen(false);
@@ -222,14 +283,22 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
     if (rightTab === "chat" || askOpen) setChatSeen(true);
   }, [rightTab, askOpen]);
 
+  // Das Feld selbst bleibt unverändert; es steht in einer Fläche, die über der
+  // Wiedergabe-Leiste endet (nur das Feld nimmt Zeigereingaben an).
   const askFloat =
     askOpen && ask ? (
-      <AskFloat
-        size={ask.size}
-        onClose={ask.onClose}
-        host={chatSlot.host}
-        narrow={narrow}
-      />
+      <div
+        data-testid="ask-float-area"
+        className="pointer-events-none absolute inset-x-0 top-0 [&>*]:pointer-events-auto"
+        style={{ bottom: askLift }}
+      >
+        <AskFloat
+          size={ask.size}
+          onClose={ask.onClose}
+          host={chatSlot.host}
+          narrow={narrow}
+        />
+      </div>
     ) : null;
 
   const sessionsColumnEl = (
@@ -324,7 +393,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
           nicht (Video gross, Fenster klein), scrollt die Flaeche als Ganzes.
           Das schwebende Fragen-Feld liegt ueber diesem Platz, nicht ueber der
           Statuszeile darunter. */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div ref={askAreaRef} className="relative flex min-h-0 flex-1 flex-col">
         <div
           data-testid="rec-content-scroll"
           className="min-h-0 flex-1 overflow-y-auto"
@@ -333,11 +402,19 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             <div
               ref={slotRefs.content}
               className="flex h-full min-h-0 flex-col gap-2 px-4 py-3"
+              style={dockPad ? { paddingBottom: dockPad } : undefined}
             />
           ) : (
             idleContent
           )}
         </div>
+        {detailActive && !narrow && (
+          <div
+            ref={hostDock}
+            data-testid="play-dock-area"
+            className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center"
+          />
+        )}
         {!narrow && askFloat}
       </div>
       {/* Schmal steht die Statuszeile am Fuß des unteren Bereichs (s. u.), damit
@@ -492,7 +569,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   return (
     <>
       <div
-        ref={containerRef}
+        ref={hostWorkspace}
         data-mode={mode}
         className={`rec-workspace relative flex h-full min-h-0 w-full items-stretch ${
           narrow ? "flex-col gap-2" : "gap-4"
@@ -595,6 +672,13 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
                         : "flex min-h-0 flex-1 flex-col"
                   }
                 />
+                {detailActive && (
+                  <div
+                    ref={hostDock}
+                    data-testid="play-dock-area"
+                    className="flex shrink-0 justify-center pt-2 empty:hidden"
+                  />
+                )}
                 {detailActive && statusLine}
               </div>
             </div>
