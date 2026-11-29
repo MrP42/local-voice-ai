@@ -10668,7 +10668,7 @@ compliance_profile?: ComplianceProfile;
  * fuer Teams, Webex und neutral, Nachweis, Pflicht vor Aufnahmebeginn).
  * Standard: an, nicht Pflicht.
  */
-meeting_notice?: MeetingNoticeSettings;
+meeting_notice?: MeetingNoticeSettings; 
 /**
  * Effort fuer Abo-Modelle ueber die CLI, wenn das Modell keinen eigenen
  * hat (`low` … `max`). Vorgabe `medium`.
@@ -14191,29 +14191,29 @@ export type MeetingNotes = { meeting_id: string; blocks: NoteBlock[]; revision: 
 export type MeetingNotesEvent = { kind: "progress"; meeting_id: string; step: number; total: number } | { kind: "done"; meeting_id: string; document_id: string } | { kind: "failed"; meeting_id: string; code: string }
 /**
  * Einstellungen des Hinweises (`AppSettings::meeting_notice`).
- *
+ * 
  * Standard des persoenlichen Profils: an, nicht Pflicht. Die Pflicht gehoert
  * zum Regelwerk (Einstellungen > Regeln) und wirkt nur bei eingeschalteter
  * Funktion.
  */
-export type MeetingNoticeSettings = { enabled: boolean;
+export type MeetingNoticeSettings = { enabled: boolean; 
 /**
  * Die Aufnahme startet erst nach einem bereitgestellten Hinweis oder der
  * Bestaetigung "muendlich informiert".
  */
-required: boolean;
+required: boolean; 
 /**
  * Eine Zeile im Protokollexport.
  */
-export_line: boolean; default_app: NoticeApp; default_lang: NoticeLang;
+export_line: boolean; default_app: NoticeApp; default_lang: NoticeLang; 
 /**
  * Wert fuer `{purpose}`; leer = Standard der Sprache.
  */
-purpose: string;
+purpose: string; 
 /**
  * Wert fuer `{retention}`; leer = der Satz entfaellt.
  */
-retention: string;
+retention: string; 
 /**
  * Angepasste Textbausteine (je App und Sprache hoechstens einer).
  */
@@ -14604,31 +14604,31 @@ export type NoticeApp = "teams" | "webex" | "neutral"
  * ABSICHTLICH in der Zwischenablage (damit der Nutzer selbst einfuegen kann);
  * die Meldung der Oberflaeche sagt das.
  */
-export type NoticeFallback =
+export type NoticeFallback = 
 /**
  * Kein anderes Fenster im Vordergrund gefunden.
  */
-"no_target" |
+"no_target" | 
 /**
  * Im Vordergrund stand diese App selbst.
  */
-"own_window" |
+"own_window" | 
 /**
  * Im Vordergrund stand keine Besprechungs-App und kein Browser.
  */
-"not_meeting_app" |
+"not_meeting_app" | 
 /**
  * Der Fokus wechselte vor oder waehrend des Einfuegens.
  */
-"focus_changed" |
+"focus_changed" | 
 /**
  * Das Zielfenster laeuft mit hoeheren Rechten.
  */
-"target_elevated" |
+"target_elevated" | 
 /**
  * Der Tastendruck selbst scheiterte.
  */
-"injection_failed" |
+"injection_failed" | 
 /**
  * macOS: keine Berechtigung fuer Tastendruecke.
  */
@@ -14637,7 +14637,7 @@ export type NoticeLang = "de" | "en"
 /**
  * Ergebnis von Kopieren, Einfuegen und "muendlich informiert".
  */
-export type NoticeOutcome = { record: NoticeRecord;
+export type NoticeOutcome = { record: NoticeRecord; 
 /**
  * Gesetzt, wenn aus dem Einfuegen nur ein Kopieren wurde.
  */
@@ -14645,20 +14645,20 @@ fallback: NoticeFallback | null }
 /**
  * Ein Nachweis: wann, welcher Text, auf welchem Weg.
  */
-export type NoticeRecord = {
+export type NoticeRecord = { 
 /**
  * Unix-Sekunden.
  */
-at: number; way: NoticeWay; app: NoticeApp; lang: NoticeLang;
+at: number; way: NoticeWay; app: NoticeApp; lang: NoticeLang; 
 /**
  * Der verwendete Text (bei `oral` leer).
  */
-text: string;
+text: string; 
 /**
  * Kommt die Zeile in den Protokollexport? Entschieden beim Anlegen
  * (Einstellung `export_line`).
  */
-in_export: boolean;
+in_export: boolean; 
 /**
  * Nur bei `paste`: die Besprechungs-App bzw. der Browser, in dem das
  * Einfuegen ausgeloest wurde (Name aus dem Katalog, nie ein
@@ -14668,11 +14668,11 @@ target: string | null }
 /**
  * Stand fuer die Oberflaeche.
  */
-export type NoticeStatus = {
+export type NoticeStatus = { 
 /**
  * Nachweise der Besprechung bzw. die geltenden des Startdialogs (aelteste zuerst).
  */
-records: NoticeRecord[];
+records: NoticeRecord[]; 
 /**
  * Kann diese Plattform in ein fremdes Fenster einfuegen? (Nur Windows kann
  * pruefen, dass der Fokus im Zielfenster blieb.)
@@ -14686,15 +14686,15 @@ export type NoticeTemplate = { app: NoticeApp; lang: NoticeLang; text: string }
  * Auf welchem Weg der Hinweis die Teilnehmenden erreichen soll (oder
  * erreicht hat).
  */
-export type NoticeWay =
+export type NoticeWay = 
 /**
  * Text in die Zwischenablage gelegt; Einfuegen und Senden macht der Nutzer.
  */
-"clipboard" |
+"clipboard" | 
 /**
  * Text auf Knopfdruck in das fokussierte Chatfeld eingefuegt (nie gesendet).
  */
-"paste" |
+"paste" | 
 /**
  * Der Nutzer bestaetigt, die Teilnehmenden muendlich informiert zu haben.
  */
