@@ -20,6 +20,7 @@ import { initials, orderParticipants } from "@/lib/meetingPeople";
 import { Button } from "../../ui/Button";
 import { IconAction } from "../../ui/IconAction";
 import { TooltipTrigger } from "../../ui/TooltipTrigger";
+import { MARK_BUTTON, MARK_ICON } from "./headerMark";
 import { metadataErrorKey } from "./meetingErrors";
 import { PersonNameField } from "./PersonNameField";
 import type { PersonRef } from "./people/PersonPopover";
@@ -48,6 +49,8 @@ interface ParticipantsPopoverProps {
   onFilter: (person: PersonRef) => void;
   onAsk: (person: PersonRef) => void;
   onManage: () => void;
+  /** lva#1023: „Sprecher benennen …“ (Dialog mit allen Sprechern); fehlt: kein Knopf. */
+  onNameSpeakers?: () => void;
 }
 
 /**
@@ -68,6 +71,7 @@ export const ParticipantsPopover: React.FC<ParticipantsPopoverProps> = ({
   onFilter,
   onAsk,
   onManage,
+  onNameSpeakers,
 }) => {
   const { t } = useTranslation();
   const tip = `${useId()}-tip`;
@@ -245,7 +249,7 @@ export const ParticipantsPopover: React.FC<ParticipantsPopoverProps> = ({
     <>
       <TooltipTrigger
         tooltipId={tip}
-        className="inline-flex min-w-0 shrink"
+        className="inline-flex min-w-0 max-w-full shrink"
         content={
           <>
             <div className="text-sm font-semibold">
@@ -274,21 +278,21 @@ export const ParticipantsPopover: React.FC<ParticipantsPopoverProps> = ({
           aria-describedby={tip}
           data-testid="participants-chip"
           data-count={participants.length}
-          className={`inline-flex h-6 min-w-0 shrink cursor-pointer items-center gap-1 rounded-full border px-2 text-xs transition-colors focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-logo-primary ${
-            open
-              ? "border-logo-primary bg-logo-primary/15 text-text"
-              : "border-mid-gray/30 text-text/80 hover:border-logo-primary"
+          className={`${MARK_BUTTON} min-w-0 max-w-full shrink ${
+            open ? "!border-logo-primary bg-logo-primary/15 text-text" : ""
           }`}
         >
           <Users
-            width={12}
-            height={12}
+            width={MARK_ICON}
+            height={MARK_ICON}
             aria-hidden="true"
-            className="shrink-0"
+            className="shrink-0 text-text/70"
           />
           {participants.length > 0 ? (
             <>
-              <span className="shrink-0 whitespace-nowrap">
+              {/* lva#1023: sichtbar nur die Namen (ruhiger Kopf); die Zahl steht für
+                  Hilfsmittel im Namen und im Tooltip. */}
+              <span className="sr-only">
                 {t("meetings.header.participants", {
                   count: participants.length,
                 })}
@@ -520,6 +524,17 @@ export const ParticipantsPopover: React.FC<ParticipantsPopoverProps> = ({
                 >
                   {t("meetings.people.popover.manage")}
                 </Button>
+                {onNameSpeakers && speakers.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    onClick={() => run(onNameSpeakers)}
+                    data-testid="participants-name-speakers"
+                  >
+                    {t("meetings.actions.speakers")}
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   type="submit"

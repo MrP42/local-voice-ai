@@ -70,6 +70,9 @@
 
 use super::account::{self, SyncConfig};
 
+#[path = "model_chat.rs"]
+pub mod model_chat;
+
 /// Abo-Relay (iPhone -> PC-CLI): nur fuer gekoppelte Geraete DESSELBEN Kontos.
 /// Erzwungen durch (1) Geraeteliste des Hubs desselben Benutzers (`device_listed`),
 /// (2) je iPhone ein eigener Relay-Schluessel mit MAC (Einrichtungscode am
@@ -476,6 +479,9 @@ pub struct DeviceGrant {
     pub key_b64: String,
     pub functions: Vec<String>,
     pub model_ids: Vec<String>,
+    /// Eigene Modellrechte der Funktion model_chat; alte Kopplungen bleiben AUS.
+    #[serde(default)]
+    pub model_chat_models: Vec<String>,
     pub created_at_ms: i64,
     /// Ablauf der Freigabe (90 Tage), getrennt vom Ablauf des Codes.
     pub expires_at_ms: i64,
@@ -735,6 +741,7 @@ pub fn new_grant(device_id: &str, name: &str, model_ids: Vec<String>, now_ms: i6
         key_b64: B64.encode(key),
         functions: vec![FUNCTION.to_string()],
         model_ids,
+        model_chat_models: Vec::new(),
         created_at_ms: now_ms,
         expires_at_ms: now_ms + GRANT_DAYS * DAY_MS,
         activated: false,
@@ -1488,6 +1495,7 @@ struct LoopState {
 /// Hintergrundschleife; vom Sync-Start aus gestartet. Beobachtet die
 /// Einstellung, veroeffentlicht die Modellliste und beantwortet Anfragen.
 pub fn start(app: AppHandle) {
+    model_chat::start(app.clone());
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(8)).await;
         let mut st = LoopState::default();
@@ -1858,6 +1866,7 @@ fn still_authorized(path: &Path, device_id: &str, key_id: &str) -> bool {
 
 /// Eine Anfrage beantworten: Modell isoliert aufrufen, den Text jede Sekunde
 /// zurueckschreiben, am Ende `done`, `resp` zum Loeschen vormerken.
+#[allow(deprecated)]
 async fn process(
     ctx: &Arc<Ctx>,
     settings: &AppSettings,
@@ -1867,8 +1876,8 @@ async fn process(
     key: &[u8],
 ) {
     use crate::llm_client::{
-        send_chat_completion_stream, CliMeta, StreamMessage, CLI_CANCEL, CLI_MAX_TOKENS, CLI_META,
-        CLI_PREVIEW, CLI_PREVIEW_SWITCH, CLI_REQUIRE_USAGE, CLI_TIMEOUT,
+        CliMeta, StreamMessage, CLI_CANCEL, CLI_MAX_TOKENS, CLI_META, CLI_PREVIEW,
+        CLI_PREVIEW_SWITCH, CLI_REQUIRE_USAGE, CLI_TIMEOUT,
     };
     let mut progress = Progress::new(&req.request_id, &req.device_id, key);
     // Das Abbruchsignal gehoert dieser Anfrage; verlassen wir `process` auf
@@ -1973,7 +1982,7 @@ async fn process(
     };
     let meta = Arc::new(Mutex::new(CliMeta::default()));
     // Dasselbe Gesamtbudget und dieselbe Pruefung wie am Desktop: die Vorab-
-    // Pruefung und die Nutzungsangabe erzwingt `cli::call_with_options`, der
+    // Pruefung und die Nutzungsangabe erzwingt `llm_versand::transport::cli` (`call_with_options`), der
     // Text kommt erst nach der Pruefung in den Puffer.
     let llm = CLI_PREVIEW_SWITCH.scope(
         ctx.preview_switch.clone(),
@@ -1989,7 +1998,7 @@ async fn process(
                             cancel.clone(),
                             CLI_MAX_TOKENS.scope(
                                 req.max_tokens,
-                                send_chat_completion_stream(
+                                crate::llm_versand::uebergang::send_chat_completion_stream(
                                     crate::managers::usage::Purpose::Chat,
                                     &provider,
                                     api_key,
@@ -2012,7 +2021,7 @@ async fn process(
             r = &mut guarded => break r,
             _ = ticker.tick() => {
                 // Vorschau waehrend der Anfrage ausgeschaltet: Prozessbaum beenden
-                // (Signal, `cli::call_with_options` beobachtet den Schalter auch
+                // (Signal, `llm_versand::transport::cli` beobachtet den Schalter auch
                 // selbst), Ergebnis verwerfen, dem iPhone nur den Fehler melden.
                 if !ctx.preview_switch.is_on() {
                     cancel.store(true, Ordering::SeqCst);
@@ -2157,6 +2166,7 @@ pub struct RelayGrantInfo {
     pub name: String,
     pub key_id: String,
     pub model_ids: Vec<String>,
+    pub model_chat_models: Vec<String>,
     pub created_at_ms: f64,
     /// Ablauf der Freigabe (90 Tage).
     pub expires_at_ms: f64,
@@ -2197,6 +2207,7 @@ pub fn booktalk_relay_grants(app: AppHandle) -> Result<Vec<RelayGrantInfo>, Stri
             name: g.name.clone(),
             key_id: g.key_id.clone(),
             model_ids: g.model_ids.clone(),
+            model_chat_models: g.model_chat_models.clone(),
             created_at_ms: g.created_at_ms as f64,
             expires_at_ms: g.expires_at_ms as f64,
             pending: g.pending(now),

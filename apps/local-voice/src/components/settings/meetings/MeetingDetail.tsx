@@ -1,3 +1,4 @@
+import { discardNotesDraft } from "./notes/useNotesAutosave";
 import React, {
   useCallback,
   useEffect,
@@ -5,10 +6,17 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
-import { ArrowDown, Pencil } from "lucide-react";
+import {
+  ArrowDown,
+  LayoutTemplate,
+  Library,
+  Pencil,
+  Sparkles,
+} from "lucide-react";
 import { toast } from "sonner";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -22,7 +30,10 @@ import {
   type Participant,
   type StoredSegment,
 } from "@/bindings";
+import { ActionMenu } from "../../ui/ActionMenu";
+import { Alert } from "../../ui/Alert";
 import { Button } from "../../ui/Button";
+import { openSettingsTab } from "@/lib/openSettingsTab";
 import { Dialog } from "../../ui/Dialog";
 import { Textarea } from "../../ui/Textarea";
 import {
@@ -44,15 +55,17 @@ import { MeetingHeader } from "./MeetingHeader";
 import { EmptyStartCard } from "./EmptyStartCard";
 import { isEmptyEntry } from "./emptyEntry";
 import { RetranscribeDialog } from "./RetranscribeDialog";
+import { TrimAudioDialog } from "./TrimAudioDialog";
 import { SpeakerPopover } from "./SpeakerPopover";
 import { SpeakerNamesDialog } from "./SpeakerNamesDialog";
 import { SpeakerSharesTable } from "./SpeakerSharesTable";
 import { SpeakerSuggestionHints } from "./SpeakerSuggestionHints";
 import { useNameSuggestions } from "./useNameSuggestions";
 import { useSettings } from "@/hooks/useSettings";
-import { translateMeetingError } from "./meetingErrors";
+import { deleteErrorText, translateMeetingError } from "./meetingErrors";
 import { enhanceErrorText, SOURCE_HIGHLIGHT_MS } from "@/lib/meetingNotes";
 import { minutesErrorCode, minutesErrorDetail } from "@/lib/meetingMinutes";
+import { onOpenMeetingAiRelease } from "@/lib/meetingAiRelease";
 import { notifyMeetingsChanged } from "@/lib/meetingsBus";
 import {
   isCenterTab,
@@ -74,6 +87,8 @@ import {
 } from "@/lib/meetingSlides";
 import { FollowupDialog } from "./FollowupDialog";
 import { DocumentsPanel } from "./documents/DocumentsPanel";
+import { PROTOCOL_KEY, readDocType } from "./documents/docTypes";
+import type { DocActions, PendingDocAction } from "./docActions";
 import { MeetingExportDialog } from "./MeetingExportDialog";
 import { PeopleDialog } from "./people/PeopleDialog";
 import type { PersonRef } from "./people/PersonPopover";
@@ -83,7 +98,12 @@ import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { JobPanel } from "./JobProgress";
 import { QueuePanel } from "./QueueStatus";
+import { ProgressLine } from "./ProgressLine";
+import { isAskKey } from "./ask/useAskFloat";
+import { useSectionActive } from "../../shell/KeepAlive";
 import { audioTranscriptPlayer } from "./transcriptPlayer";
+import { createPlayback, segmentAt } from "./playback";
+import { PlayDock } from "./PlayDock";
 import { useMeetingParts } from "./parts/useMeetingParts";
 import { AppendNotice, PartsDialog, PartsTrigger } from "./parts/PartsChip";
 import { PartDivider, partStartsBySegment } from "./parts/PartDivider";
@@ -93,7 +113,7 @@ import { SlideViewer } from "./slides/SlideViewer";
 import { SlidesPanel } from "./slides/SlidesPanel";
 import { startSlideDetection } from "./slides/useSlidesBackground";
 import { useMeetingSlides } from "./slides/useMeetingSlides";
-import { useYoutubeSource } from "./youtube/useYoutubeSource";
+import { useYoutubeSource, YOUTUBE_SOURCE } from "./youtube/useYoutubeSource";
 import { CompareView } from "./variants/CompareView";
 import { ProvenanceArea } from "./variants/ProvenanceArea";
 import { VariantChip } from "./variants/VariantChip";
@@ -119,12 +139,16 @@ const formatMmSs = (ms: number) => {
   return `${minutes}:${seconds.toString().padStart(2, "0")}`;
 };
 
-const channelLabelKey = (channel: number) => {
+const channelLabelKey = (channel: number, source: string) => {
   switch (channel) {
     case 0:
       return "meetings.live.me";
+    // #537: bei einer YouTube-Besprechung ist der Systemton die ganze Aufnahme,
+    // keine "Gegenseite".
     case 1:
-      return "meetings.live.remote";
+      return source === "youtube"
+        ? "meetings.live.mixed"
+        : "meetings.live.remote";
     default:
       return "meetings.live.mixed";
   }
@@ -136,7 +160,23 @@ export interface MeetingDetailSlots {
   controls: HTMLElement | null;
   /** Notizen und KI-Notizen (Reiter rechts unten). */
   notes: HTMLElement | null;
+  /** lva#1026: Platz der schwebenden Wiedergabe-Leiste. */
+  dock?: HTMLElement | null;
 }
+
+/**
+ * lva#1026: so lange wartet ein Klick auf eine Transkriptzeile, bevor er abspielt. Ein
+ * Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen Sprung aus.
+ */
+const ROW_CLICK_DELAY_MS = 250;
+
+/** Steht eine Textauswahl (nicht nur ein Cursor) in `el`? */
+const selectsIn = (el: Element): boolean => {
+  const selection = window.getSelection();
+  return (
+    !!selection && !selection.isCollapsed && selection.containsNode(el, true)
+  );
+};
 
 interface MeetingDetailProps {
   meeting: Meeting;
@@ -213,7 +253,13 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const meetingTitle = meeting.title;
   // Dialoge und Anfragen aus Menue und Kopf.
   const [detailsOpen, setDetailsOpen] = useState(false);
+  useEffect(
+    () => onOpenMeetingAiRelease(meetingId, () => setDetailsOpen(true)),
+    [meetingId],
+  );
   const [retranscribeOpen, setRetranscribeOpen] = useState(false);
+  // lva#522: Aufnahme zuschneiden.
+  const [trimOpen, setTrimOpen] = useState(false);
   // G5: Vorbelegung des Neu-Transkribierens (aus dem Sprach-Chip) und die Uebersetzung.
   const [retranscribeInitial, setRetranscribeInitial] = useState<{
     language: string;
@@ -336,6 +382,8 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       jobProgress.phase !== "slides");
   // Das Transkript waechst gerade: Aufnahme oder Verarbeitung.
   const growing = live || transcribing;
+  // lva#688: Ende ohne einen einzigen Abschnitt (Ereignis `no_speech`).
+  const [noSpeech, setNoSpeech] = useState(false);
   // Automatisch mitscrollen: Schalter (gemerkt) und "folgt gerade". Blaettert
   // der Nutzer hoch, pausiert das Mitscrollen, bis er wieder ans Ende scrollt
   // oder den Schalter benutzt.
@@ -353,8 +401,25 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const [epochKey, setEpochKey] = useState(0);
   // Sprungmarken: Kanal 1 (Gegenseite) liegt in der Systemaufnahme, alles
   // andere (Mikrofon, Import als Mischkanal) im Mikrofon-/Import-Player.
-  const micPlayerRef = useRef<AudioPlayerHandle>(null);
-  const systemPlayerRef = useRef<AudioPlayerHandle>(null);
+  const micPlayerRef = useRef<AudioPlayerHandle | null>(null);
+  const systemPlayerRef = useRef<AudioPlayerHandle | null>(null);
+  // lva#1026: ein Wiedergabezustand für Spur-Player, Wiedergabe-Leiste und die
+  // laufende Transkriptzeile (dieselben <audio>, keine zweite Quelle).
+  const playback = useMemo(() => createPlayback(), []);
+  const micControl = useCallback(
+    (handle: AudioPlayerHandle | null) => {
+      micPlayerRef.current = handle;
+      playback.attach("mic", handle);
+    },
+    [playback],
+  );
+  const systemControl = useCallback(
+    (handle: AudioPlayerHandle | null) => {
+      systemPlayerRef.current = handle;
+      playback.attach("system", handle);
+    },
+    [playback],
+  );
   const hasAudio = Boolean(
     meeting?.mic_audio_path || meeting?.system_audio_path,
   );
@@ -363,15 +428,73 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   // Umsetzung ein, das Transkript bleibt unveraendert.
   // Eine YouTube-Besprechung hat statt des Audios den YouTube-Player (#66).
   const youtube = useYoutubeSource(meeting);
+  // #537/lva#538: hat die YouTube-Besprechung eine eigene Aufnahme (Mitschnitt beim
+  // Abspielen), liegen die Zeitmarken auf der Zeitachse DER AUFNAHME, nicht der
+  // Videozeit: Pausen, Werbung und Suchsprünge verschieben beide gegeneinander. Ein
+  // Sprung in den YouTube-Player träfe dann die falsche Stelle; die Zeitmarken spielen
+  // deshalb die Aufnahme ab (solange sie läuft, gibt es noch nichts zu spielen).
+  const recordedFromPlayback = youtube.source !== null && hasAudio;
   const player =
-    youtube.player ??
-    audioTranscriptPlayer(micPlayerRef, systemPlayerRef, hasAudio);
+    (!recordedFromPlayback && youtube.player) ||
+    audioTranscriptPlayer(
+      micPlayerRef,
+      systemPlayerRef,
+      hasAudio && !(recordedFromPlayback && live),
+    );
   // D4: die aktuelle Folie folgt der Abspielzeit des Audios; der Zustand springt
   // nur bei einem Folienwechsel um, nicht bei jedem Zeitschritt.
   const onPlayTime = useCallback((seconds: number) => {
     const id = slideAt(slidesRef.current, seconds * 1000);
     setActiveSlideId((prev) => (prev === id ? prev : id));
   }, []);
+  // Die Zeitmarken im Protokoll lesen den Player beim Klick, nicht beim Zeichnen.
+  const playerRef = useRef(player);
+  playerRef.current = player;
+  // lva#1026: die Zeile, die gerade klingt (nur solange die Leiste offen ist). Die Seite
+  // zeichnet nur neu, wenn die Zeile wechselt, nicht bei jedem Zeitschritt.
+  const playingIndex = useSyncExternalStore(playback.subscribe, () => {
+    const state = playback.get();
+    return state.open
+      ? segmentAt(segments, state.time * 1000, state.track)
+      : null;
+  });
+  const rowClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (rowClickTimer.current) clearTimeout(rowClickTimer.current);
+    },
+    [],
+  );
+  /**
+   * lva#1026: Klick in eine Transkriptzeile spielt ab ihrem Anfang. Bedienelemente in der
+   * Zeile (Zeitmarke, Sprecher, Bearbeiten) behalten ihren Klick; eine Textauswahl
+   * (Ziehen, Doppel- und Dreifachklick) springt nicht.
+   */
+  const onRowClick = (
+    event: React.MouseEvent<HTMLDivElement>,
+    segment: StoredSegment,
+  ) => {
+    if (rowClickTimer.current) clearTimeout(rowClickTimer.current);
+    rowClickTimer.current = null;
+    if (!player.canSeek || editingIndex === segment.segment_index) return;
+    if (event.detail > 1) return;
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest(
+        "button, a, input, textarea, select, [role='button'], [contenteditable='true']",
+      )
+    ) {
+      return;
+    }
+    const row = event.currentTarget;
+    if (selectsIn(row)) return;
+    rowClickTimer.current = setTimeout(() => {
+      rowClickTimer.current = null;
+      if (selectsIn(row)) return;
+      playerRef.current.seek(segment.start_ms, segment.channel);
+    }, ROW_CLICK_DELAY_MS);
+  };
   const slideMarksBySegment = useMemo(
     () => marksBySegment(segments, slideMarks(slides)),
     [segments, slides],
@@ -459,21 +582,20 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     nonce: number;
   } | null>(null);
 
+  // lva#1025: Strg+J (macOS ⌘J) schaltet das schwebende Fragen-Feld; nur solange
+  // diese Seite sichtbar ist (KeepAlive) und kein modaler Dialog offen ist. Die
+  // Taste fuegt nichts ein, ein Textfeld behaelt seinen Inhalt.
+  const sectionActive = useSectionActive();
   useEffect(() => {
+    if (!sectionActive) return;
     const onKey = (e: KeyboardEvent) => {
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === "j"
-      ) {
-        e.preventDefault();
-        onChatToggle();
-      }
+      if (!isAskKey(e)) return;
+      e.preventDefault();
+      onChatToggle();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onChatToggle]);
+  }, [onChatToggle, sectionActive]);
 
   /**
    * Beleg aus dem Chat: Transkript-Stelle wie eine KI-Notizen-Quelle
@@ -538,6 +660,18 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const [loading, setLoading] = useState(true);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [copied, setCopied] = useState<"meta" | "plain" | null>(null);
+  // lva#1023: Handlungen des Dokuments im Reiter Protokoll für die Menüs im Kopf; ein
+  // Eintrag bei geschlossenem Reiter öffnet ihn und wartet, bis das Dokument gelesen ist.
+  const [docActions, setDocActions] = useState<DocActions | null>(null);
+  const [pendingDoc, setPendingDoc] = useState<PendingDocAction | null>(null);
+  useEffect(() => setPendingDoc(null), [meetingId]);
+  useEffect(() => {
+    if (!pendingDoc || !docActions) return;
+    setPendingDoc(null);
+    if (!docActions.hasDoc || docActions.editing) return;
+    if (pendingDoc === "copy") docActions.copy();
+    else docActions.save();
+  }, [pendingDoc, docActions]);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [saving, setSaving] = useState(false);
@@ -639,19 +773,72 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   // dazwischen entsteht, geht so weder beim Laden noch beim Zuhoeren verloren.
   const onMeetingChangeRef = useRef(onMeetingChange);
   onMeetingChangeRef.current = onMeetingChange;
+  // lva#522: Zuschneiden ersetzt die WAV-Dateien. Unter Windows laesst sich eine Datei
+  // nicht loeschen, solange der Player sie offen haelt: die Player werden vor dem
+  // Befehl abgebaut (`playersParked`), danach mit den neuen Pfaden wieder aufgebaut.
+  const [playersParked, setPlayersParked] = useState(false);
+  const releasePlayers = useCallback(async () => {
+    micPlayerRef.current?.stop();
+    systemPlayerRef.current?.stop();
+    setPlayersParked(true);
+    // Der Abbau gibt die Dateien beim naechsten Render frei; das WebView braucht
+    // einen Augenblick, bis die Medienpipeline sie wirklich schliesst.
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
+  }, []);
+  const restorePlayers = useCallback(() => setPlayersParked(false), []);
+  // Anderer Datensatz: die Player gehören dem neuen.
   useEffect(() => {
+    setPlayersParked(false);
+  }, [meetingId]);
+  // Nach dem Zuschneiden stehen Audiopfade, Dauer und Transkript neu in der Datenbank:
+  // Segmente laden und genau diesen Datensatz holen (nicht die ganze Liste). Nur mit dem
+  // frischen Datensatz kommen die Player zurück; scheitert das Laden, bleiben sie
+  // abgebaut (die alten Pfade gibt es nicht mehr), und ein Hinweis bietet "Erneut laden".
+  const reloadAfterTrim = useCallback(async (): Promise<boolean> => {
+    void loadSegmentsRef.current();
+    try {
+      const r = await commands.meetingsGet(meetingId);
+      if (r.status === "ok" && r.data) {
+        onMeetingChangeRef.current(r.data);
+        setPlayersParked(false);
+        return true;
+      }
+    } catch {
+      // wie ein Fehlerergebnis behandeln
+    }
+    return false;
+  }, [meetingId]);
+  const onTrimmed = useCallback(async () => {
+    const attempt = async (): Promise<void> => {
+      if (await reloadAfterTrim()) return;
+      toast.error(t("meetings.trim.reloadFailed"), {
+        duration: 30_000,
+        action: {
+          label: t("meetings.trim.reload"),
+          onClick: () => void attempt(),
+        },
+      });
+    };
+    await attempt();
+  }, [reloadAfterTrim, t]);
+  useEffect(() => {
+    setNoSpeech(false);
     let cancelled = false;
     let unlisten: (() => void) | null = null;
     const listening = events.meetingEvent.listen((e) => {
       const payload = e.payload;
       if (payload.kind === "levels" || payload.meeting_id !== meetingId) return;
-      if (payload.kind === "reset") {
+      if (payload.kind === "no_speech") {
+        setNoSpeech(true);
+      } else if (payload.kind === "reset") {
+        setNoSpeech(false);
         loadSeq.current += 1;
         liveBuffer.current = null;
         setLoading(false);
         setSegments([]);
         setEpochKey((k) => k + 1);
       } else if (payload.kind === "segments") {
+        setNoSpeech(false);
         liveBuffer.current?.push(...payload.appended);
         setSegments((prev) => mergeSegments(prev, payload.appended));
       } else if (payload.kind === "state") {
@@ -808,9 +995,10 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     setDeleteOpen(false);
     const result = await commands.meetingsDelete(meetingId);
     if (result.status === "error") {
-      toast.error(t("meetings.errors.deleteFailed"));
+      toast.error(deleteErrorText(result.error, t));
       return;
     }
+    discardNotesDraft(meetingId);
     notifyMeetingsChanged();
     onDeleted?.(meetingId);
   };
@@ -887,7 +1075,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     if (whole?.display_name) return whole.display_name;
     return channel === 0 && selfName !== ""
       ? selfName
-      : t(channelLabelKey(channel));
+      : t(channelLabelKey(channel, meeting.source));
   };
   const whoLabel = (segment: StoredSegment) =>
     speakerOf(segment)?.label ?? channelLabel(segment.channel);
@@ -1001,6 +1189,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     }
     // Der Player und der Reiter werden beim Ausloesen gelesen, nicht beobachtet.
   }, [slideJump, slides, slidesState.loaded]);
+  const canSeek = player.canSeek;
   const slideRefs = useMemo<SlideRefs>(
     () => ({
       known: (number) => slideByNumber(slides, number) !== null,
@@ -1008,8 +1197,10 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         const slide = slideByNumber(slides, number);
         if (slide) setSlideJump({ id: slide.id });
       },
+      // lva#1026: Zeitmarke im Protokoll spielt ab dieser Stelle (öffnet die Leiste).
+      onTime: canSeek ? (ms) => playerRef.current.seek(ms) : undefined,
     }),
-    [slides],
+    [slides, canSeek],
   );
   const slideStartMsOf = (number: number): number | null => {
     const slide = slideByNumber(slides, number);
@@ -1024,7 +1215,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     .filter((s) => !s.hidden || s.id === slideViewerId)
     .sort((a, b) => a.number - b.number);
 
-  /** Symbolzeile (Bedienspalte) oder Menue im Kopf (schmal: mit allen Aktionen). */
+  /** Symbolzeile (Bedienspalte) oder die Menues im Kopf (schmal: mit allen Aktionen). */
   const actions = (mode: "toolbar" | "menu" | "menu-all") => (
     <MeetingActions
       mode={mode}
@@ -1042,6 +1233,15 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         jobProgress !== undefined
       }
       live={live}
+      doc={docActions}
+      onCompare={
+        variants.length >= 2 ? () => setCenterTab("compare") : undefined
+      }
+      onDocPending={(action) => {
+        setPendingDoc(action);
+        setCenterTab("minutes");
+      }}
+      docIsMinutes={readDocType() === PROTOCOL_KEY}
       chatOpen={chatOpen}
       copied={copied === "meta"}
       onExport={() => setExportOpen(true)}
@@ -1053,6 +1253,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         setRetranscribeInitial(null);
         setRetranscribeOpen(true);
       }}
+      onTrim={() => setTrimOpen(true)}
       onTranslate={() => setTranslateOpen(true)}
       onRegenNotes={() => regenerateNotes()}
       onRegenMinutes={() => void regenerateMinutes()}
@@ -1066,6 +1267,53 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       onExportTranscript={() => void exportTranscript()}
       onDetails={() => setDetailsOpen(true)}
       onDelete={() => setDeleteOpen(true)}
+    />
+  );
+
+  // lva#1023: die Vorlage steht im Reiter Protokoll als Umschalter (vorher Chip im Kopf);
+  // wählen, verwalten und neu erzeugen sind dieselben Dialoge wie im Menü „Mehr“.
+  const templateSwitch = (
+    <ActionMenu
+      labeled={{ labelClassName: "max-w-[16rem] truncate", size: "sm" }}
+      trigger={{
+        icon: LayoutTemplate,
+        label: templateInfo.templateName
+          ? t("meetings.header.template", { name: templateInfo.templateName })
+          : t("meetings.header.templateMenu"),
+        description: t("meetings.header.templateHint"),
+        testId: "template-chip",
+      }}
+      menuLabel={t("meetings.header.templateMenu")}
+      widthClass="w-72"
+      items={[
+        {
+          id: "choose",
+          label: t("meetings.actions.template"),
+          icon: LayoutTemplate,
+          onSelect: () => setTemplateOpen(true),
+          testId: "minutes-template-choose",
+        },
+        {
+          id: "manage",
+          label: t("meetings.templates.manage"),
+          icon: Library,
+          onSelect: () => setManagerOpen(true),
+          testId: "minutes-template-manage",
+        },
+        {
+          id: "regen",
+          label: t("meetings.actions.regenWithTemplate"),
+          icon: Sparkles,
+          onSelect: () => setRegenOpen(true),
+          disabled:
+            segments.length === 0 ||
+            live ||
+            meeting.status === "processing" ||
+            meeting.status === "queued" ||
+            jobProgress !== undefined,
+          testId: "minutes-template-regen",
+        },
+      ]}
     />
   );
 
@@ -1099,6 +1347,22 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const showChip =
     variants.length > 1 || (youtube.source !== null && variants.length > 0);
 
+  /**
+   * Leeres Transkript: die Zeitangabe der Live-Ansicht gilt nur, solange wirklich
+   * aufgenommen wird. Eine YouTube-Besprechung ohne Aufnahme verweist auf das
+   * Mitschreiben beim Abspielen (#537); alles andere bekommt einen Text ohne
+   * Zeitversprechen.
+   */
+  const emptyTranscriptText = emptyEntry
+    ? t("meetings.empty.transcriptEmpty")
+    : live
+      ? t("meetings.live.empty")
+      : meeting.source === YOUTUBE_SOURCE && !growing && !hasAudio
+        ? t("meetings.live.emptyYoutube")
+        : transcribing
+          ? t("meetings.live.emptyProcessing")
+          : t("meetings.live.emptyNeutral");
+
   /** Fassungs-Chip: gilt fuer Transkript und Vergleich, deshalb ueber beiden Reitern. */
   const variantRow = showChip && (
     <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1124,7 +1388,15 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         <YoutubeTranscriptTools
           meetingId={meetingId}
           busy={growing}
+          hasTranscript={segments.length > 0}
+          hasAudio={hasAudio}
           onChanged={() => loadSegments()}
+          onCaptureStarted={(started) => {
+            // Der Eintrag ist jetzt eine laufende Aufnahme: die Seite zeigt sie
+            // sofort (Status, Live-Ansicht), ohne auf die Liste zu warten.
+            onMeetingChange(started);
+            return youtube.playFromStart();
+          }}
         />
       )}
       {growing && (
@@ -1186,12 +1458,26 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         <p className="text-sm text-text/60 text-center py-3">
           {t("meetings.list.loading")}
         </p>
+      ) : segments.length === 0 &&
+        !growing &&
+        !emptyEntry &&
+        (noSpeech ||
+          ((meeting.source === "live" || meeting.source === "import") &&
+            meeting.status === "ready" &&
+            hasAudio)) ? (
+        <div className="space-y-2" data-testid="no-speech">
+          <Alert variant="info">{t("meetings.noSpeech.text")}</Alert>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid="no-speech-choose-mic"
+            onClick={() => openSettingsTab("input", "microphone")}
+          >
+            {t("meetings.record.health.chooseMic")}
+          </Button>
+        </div>
       ) : segments.length === 0 ? (
-        <p className="text-sm text-text/60">
-          {emptyEntry
-            ? t("meetings.empty.transcriptEmpty")
-            : t("meetings.live.empty")}
-        </p>
+        <p className="text-sm text-text/60">{emptyTranscriptText}</p>
       ) : (
         <ProvenanceArea
           subject={{
@@ -1234,11 +1520,17 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                       ? "true"
                       : undefined
                   }
+                  data-playing={
+                    playingIndex === segment.segment_index ? "true" : undefined
+                  }
+                  onClick={(event) => onRowClick(event, segment)}
                   className={`flex gap-2 items-start text-sm group rounded-md px-1 -mx-1 transition-colors ${
                     highlightIndex === segment.segment_index
                       ? "bg-logo-primary/25 ring-1 ring-logo-primary/50"
-                      : ""
-                  }`}
+                      : playingIndex === segment.segment_index
+                        ? "bg-logo-primary/15"
+                        : ""
+                  } ${player.canSeek && editingIndex !== segment.segment_index ? "cursor-pointer" : ""}`}
                 >
                   {player.canSeek ? (
                     <button
@@ -1315,7 +1607,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                     </div>
                   ) : (
                     <>
-                      <p className="text-text/90 break-words flex-1">
+                      {/* lva#1026: der Text lässt sich auswählen (die App sperrt das
+                          sonst); eine Auswahl springt nicht (`onRowClick`). */}
+                      <p className="text-text/90 break-words flex-1 select-text">
                         {segment.text}
                       </p>
                       {!live && (
@@ -1379,6 +1673,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             onFilter={(person) => onPersonFilter?.(person)}
             onAsk={(person) => onPersonAsk?.(person)}
             onManage={() => setPeopleOpen(true)}
+            onNameSpeakers={
+              hasDiarizedSpeakers ? () => setSpeakersOpen(true) : undefined
+            }
           />
         }
         languageSlot={
@@ -1396,8 +1693,6 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             onTranslate={() => setTranslateOpen(true)}
           />
         }
-        templateName={templateInfo.templateName}
-        onOpenTemplate={() => setTemplateOpen(true)}
         projectNames={projectNames}
         onRename={renameTo}
         renameNonce={renameNonce}
@@ -1409,7 +1704,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           if (isCenterTab(id)) setCenterTab(id);
         }}
         tabsLabel={t("meetings.layout.contentTabs")}
-        menu={actions(compact ? "menu-all" : "menu")}
+        actions={actions(compact ? "menu-all" : "menu")}
         partsSlot={
           <PartsTrigger
             info={partsInfo}
@@ -1419,6 +1714,14 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         }
         autoEdit={autoRename}
         onAutoEditStarted={onAutoRenameStarted}
+      />
+      {/* lva#1025: unter dem Reiterband, nur solange etwas läuft oder wartet. */}
+      <ProgressLine
+        meetingId={meetingId}
+        progress={jobProgress}
+        place={queuePosition}
+        heldForRecording={held}
+        queue={importQueue}
       />
 
       <PartsTrigger
@@ -1522,6 +1825,8 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             slideRefs={slideRefs}
             onOpenSlide={(id) => setSlideJump({ id })}
             onFollowup={() => setFollowupOpen(true)}
+            onDocActions={setDocActions}
+            templateSwitch={templateSwitch}
             speakerTable={
               <SpeakerSharesTable
                 meetingId={meetingId}
@@ -1604,7 +1909,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   /** Wiedergabe, Fortschritt und Symbolzeile (rechts oben, unter der Aufnahmezeile). */
   const controlsPart = (
     <>
-      {hasAudio && !live && (
+      {hasAudio && !live && !playersParked && (
         <AudioPlayerGroup>
           {meeting.mic_audio_path && (
             <div data-testid="rec-player">
@@ -1617,7 +1922,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                       : t("meetings.live.me")
                     : undefined
                 }
-                controlRef={micPlayerRef}
+                controlRef={micControl}
                 onTimeChange={onPlayTime}
                 src={convertFileSrc(meeting.mic_audio_path, "asset")}
                 className="w-full"
@@ -1631,7 +1936,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                 label={
                   meeting.mic_audio_path ? t("meetings.live.remote") : undefined
                 }
-                controlRef={systemPlayerRef}
+                controlRef={systemControl}
                 src={convertFileSrc(meeting.system_audio_path, "asset")}
                 className="w-full"
               />
@@ -1658,6 +1963,20 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       {slots.content && createPortal(contentPart, slots.content)}
       {slots.controls && createPortal(controlsPart, slots.controls)}
       {slots.notes && createPortal(notesPart, slots.notes)}
+      {slots.dock &&
+        createPortal(
+          <PlayDock
+            playback={playback}
+            labels={{
+              mic:
+                meeting.source === "import"
+                  ? t("meetings.meta.audioImport")
+                  : t("meetings.live.me"),
+              system: t("meetings.live.remote"),
+            }}
+          />,
+          slots.dock,
+        )}
       <SlideViewer
         slides={viewerSlides}
         total={slides.length}
@@ -1727,6 +2046,14 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         meeting={meeting}
         onFinished={loadSegments}
         initial={retranscribeInitial}
+      />
+      <TrimAudioDialog
+        open={trimOpen}
+        onOpenChange={setTrimOpen}
+        meeting={meeting}
+        onWillTrim={releasePlayers}
+        onTrimFailed={restorePlayers}
+        onTrimmed={onTrimmed}
       />
       <TranslateDialog
         open={translateOpen}

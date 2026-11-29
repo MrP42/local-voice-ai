@@ -48,10 +48,8 @@ import {
 } from "./BookFolder";
 import { editionsOf, readingEdition } from "@/lib/library/editions";
 import {
-  FOLDER_BOOKS,
-  FOLDER_TEXTS,
+  FOLDER_ALL,
   bookFolderKey,
-  showsBooks,
   type BookFolder as FolderEntry,
 } from "@/lib/reader/folders";
 import { ResizeHandle } from "../../ui/ResizeHandle";
@@ -72,6 +70,7 @@ import {
   type ChipEditorFinding,
   type ChipEditorInsertApi,
   type ChipEditorSuggestion,
+  type PasteRecordResult,
 } from "./editor/TtsChipEditor";
 import { ScriptCheckPanel } from "./editor/ScriptCheckPanel";
 import { EditorMenu } from "./editor/EditorMenu";
@@ -108,6 +107,14 @@ import {
   type LibraryKiDocRequest,
 } from "@/lib/library/books";
 import { ReaderDrop } from "@/components/library/ReaderDrop";
+import {
+  getReaderOrigin,
+  originCovers,
+  publishReaderNowPlaying,
+  requestLibraryBook,
+  setReaderOrigin,
+  useReaderOrigin,
+} from "@/lib/library/readerOrigin";
 import { ReaderLanguage } from "@/components/library/ReaderLanguage";
 import { ExportDialog } from "@/components/library/ExportDialog";
 import {
@@ -130,6 +137,7 @@ import {
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import { registerPageHelp } from "../../help/pageHelp";
 import { useSectionActive } from "../../shell/KeepAlive";
+import { useReadingSession } from "@/lib/library/useReadingSession";
 import { useDebouncedValue } from "../../../hooks/useDebouncedValue";
 import {
   TTS_TARGET_LANGS,
@@ -154,6 +162,7 @@ import { VoiceTryButton } from "./providers/VoiceTryButton";
 import { sentenceAfterProgress, shownSentenceNumber } from "./sentenceCounter";
 import {
   endReaderSession,
+  startReaderReading,
   ensureReaderSessionListeners,
   readerSession,
   sentencePieceStarted,
@@ -168,6 +177,14 @@ import {
   type ReaderViewApi,
 } from "./reader/ReaderView";
 import { ReaderPlayerBar } from "./reader/ReaderPlayerBar";
+import {
+  LIVE_LANGS,
+  ReaderLiveCaption,
+  liveLangName,
+} from "./reader/ReaderLiveCaption";
+import { useReaderLive } from "./reader/useReaderLive";
+import { ReaderVoiceList, groupVoices } from "./reader/ReaderVoiceList";
+import { paragraphTarget } from "@/lib/reader/paragraphs";
 import { ReaderBookmarks } from "./reader/ReaderBookmarks";
 import { ReaderContents } from "./reader/ReaderContents";
 import { ReaderSearch } from "./reader/ReaderSearch";
@@ -214,7 +231,15 @@ import {
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { IsbnDialog } from "./reader/IsbnDialog";
 import { applyBookTitle, findIsbn } from "@/lib/reader/isbn";
+import {
+  markUnverifiable,
+  parsePasteLog,
+  verifyPasteLog,
+  type PasteLogEntry,
+} from "@/lib/reader/pasteLog";
 import type { IsbnBook, LibraryBook, TranslateJob } from "@/bindings";
+import { bindPageStateLive, getPageStateStore } from "@/lib/reader/pageStore";
+import { PageSaveError } from "@/lib/reader/pageState";
 import {
   READER_FONTS,
   READER_THEMES,
@@ -225,6 +250,14 @@ import { InfoPopover } from "./reader/InfoPopover";
 import { useKeepAwake } from "./reader/useKeepAwake";
 import { parseReaderDoc } from "@/lib/reader/readerDoc";
 import { stripPageMarks, toSpokenScript } from "@/lib/reader/spokenScript";
+import {
+  prepareText,
+  type PrepResult,
+  type PrepStep,
+} from "@/lib/reader/textPrep";
+import { TextPrepDialog } from "./TextPrepDialog";
+import { AusspracheDialog } from "./AusspracheDialog";
+import { wortAusMarkierung } from "@/lib/reader/lexikon";
 import {
   addChunk,
   emptyStream,
@@ -373,10 +406,22 @@ export const TtsSettings = () => {
     string | null
   >(null);
   const [pages, setPages] = useState<PageInfo[]>([]);
+  /** Immer die Seitenliste des letzten Renders (Hinweise aus Rückrufen nennen die Seite). */
+  const pagesRef = useRef<PageInfo[]>([]);
+  pagesRef.current = pages;
   const [activePage, setActivePage] = usePersistentState<string>(
     "tts.activePage",
     "",
   );
+  // lva#1011: Buch aus der Bibliothek. Wechselt die Seite aus dem Buch heraus,
+  // gilt der Leser wieder als Vorlesen (nur auf Seitenwechsel reagieren, nicht
+  // auf das Setzen des Buchs, das kurz vor dem neuen activePage kommt).
+  const readerOrigin = useReaderOrigin();
+  useEffect(() => {
+    const origin = getReaderOrigin();
+    if (origin && activePage && !originCovers(origin, activePage))
+      setReaderOrigin(null);
+  }, [activePage]);
   // Vorlesen bleibt beim Bereichswechsel erhalten (KeepAlive, Patrick 03.11.).
   // Öffnet die Bibliothek ein anderes Buch, steht es nur im Speicher: beim
   // Sichtbarwerden übernehmen.
@@ -440,6 +485,9 @@ export const TtsSettings = () => {
   const pageLoaded = useRef(false);
   /** Zählt fertig geladene Seiten (Buchteile: Weiterlesen nach dem Laden). */
   const [pageLoadTick, setPageLoadTick] = useState(0);
+  /** Zählt Rettungsstände, die beim Laden noch nicht in der Datei standen:
+   *  erzwingt den Lade-Autosave, der sie schreibt. */
+  const [rescueTick, setRescueTick] = useState(0);
   /** Zu welchem Reiter die laufende Sprechsitzung gehoert. Fortsetzen und
    *  Satzspruenge gelten nur fuer sie — ein anderer Reiter startet neu. */
   const sessionTab = SESSION_TAB;
@@ -501,8 +549,15 @@ export const TtsSettings = () => {
     if (!page) return;
     // Gebündeltes Sichern abwarten nicht nötig: jetzt sichern, damit der
     // Export den Stand von eben sieht (Text, Übersetzungen).
-    if (pageLoaded.current)
-      await commands.pageStateSave(page, pageStateJson()).catch(() => null);
+    if (pageLoaded.current) {
+      try {
+        await savePageState(page, pageStateJson());
+      } catch {
+        // Ohne gesicherten Stand sähe der Export einen alten Text.
+        toast.error(t("tts.pageSaveFailed"));
+        return;
+      }
+    }
     const list = await commands.libraryList().catch(() => null);
     const books = list && list.status === "ok" ? list.data : [];
     const book = books.find((b) => b.text?.page_id === page);
@@ -529,6 +584,7 @@ export const TtsSettings = () => {
         editions: [],
         edition_tombstones: [],
         alignments: [],
+        aussprache_lexikon: [],
         cover_path: null,
         audio_path: null,
       },
@@ -554,6 +610,9 @@ export const TtsSettings = () => {
   const [voicesChosen, setVoicesChosen] = useState<Record<string, true>>({});
   /** Sprache des Originaltexts, im Arbeitsstand der Seite gespeichert. */
   const [pageLang, setPageLang] = useState<string | null>(null);
+  /** Zielsprache der Live-Übersetzung (`en`), `null`: aus (lva#782). */
+  const [liveLang, setLiveLang] = useState<string | null>(null);
+  useEffect(() => setLiveLang(null), [activePage]);
   /** Seite, für die die Erkennung gelaufen ist: erst dann stellt die
       Buchsprache Stimmen um. */
   const [langCheckedFor, setLangCheckedFor] = useState<string | null>(null);
@@ -567,10 +626,81 @@ export const TtsSettings = () => {
   const [translatedLangs, setTranslatedLangs] = useState<string[]>([]);
   const addTranslatedLang = (lang: string) =>
     setTranslatedLangs((cur) => (cur.includes(lang) ? cur : [...cur, lang]));
+  /** Gezeigte Rohfassungen eingefügter Texte der offenen Seite. NUR Anzeige,
+   *  aus dem gesicherten Protokoll des Stores abgeleitet und nie Quelle für ein
+   *  Schreiben (state.json `einfuegungen`, älteste zuerst). */
+  const [pasteLog, setPasteLogState] = useState<PasteLogEntry[]>([]);
+  const shownLogRef = useRef<PasteLogEntry[]>([]);
+  /** Zähler: jede Erhöhung öffnet den Dialog „Letzte Einfügungen“ (Hinweis „voll“). */
+  const [pasteLogRequest, setPasteLogRequest] = useState(0);
+  const [aufbereitenAnfrage, setAufbereitenAnfrage] = useState(false);
+  const aufbereitenErledigt = useCallback(() => setAufbereitenAnfrage(false), []);
+  /** Die Prüfsummen des gezeigten Protokolls sind noch nicht gegen die
+   *  Rohfassungen gehalten: Wiederherstellen und Kopieren bleiben gesperrt. */
+  const [pasteChecking, setPasteChecking] = useState(false);
+  const publishLog = (next: PasteLogEntry[]) => {
+    shownLogRef.current = next;
+    setPasteLogState(next);
+    setPasteChecking(next.some((e) => e.roh !== undefined));
+    // Prüfsummen gegen die Rohfassung: Beschädigtes wird nur angezeigt, nicht gespeichert.
+    // Ein überholtes Ergebnis (neuer Stand, andere Seite) setzt nichts.
+    // Scheitert die Prüfung, bleibt sie nicht hängen: die Einträge gelten dann
+    // als nicht prüfbar (Wiederherstellen gesperrt, Grund im Dialog).
+    void verifyPasteLog(next)
+      .catch(() => markUnverifiable(next))
+      .then((checked) => {
+        if (shownLogRef.current !== next) return;
+        setPasteLogState(checked);
+        setPasteChecking(false);
+      });
+  };
   // lva#236: eine Übersetzung aus der Bibliothek ist fertig. Ohne das
   // überschriebe ein offenes Vorlesen die Sprachliste beim nächsten Speichern.
   const activePageForEvents = useRef<string>("");
   activePageForEvents.current = activePage ?? "";
+  /** Der eine Schreibpfad für state.json (siehe lib/reader/pageState.ts): das
+   *  Programm hat genau einen Store, auch Bibliothek, Fassungen und „Sprecher
+   *  ersetzen“ schreiben darüber. Hier hängt sich die offene Seite ein. */
+  const store = getPageStateStore();
+  /** Aktuelle Übersetzungsfunktion für die einmal angehängte Rettungsmeldung. */
+  const tRef = useRef(t);
+  tRef.current = t;
+  useLayoutEffect(
+    () =>
+      bindPageStateLive(
+        {
+          isLive: (page) =>
+            activePageForEvents.current === page && pageLoaded.current,
+          build: () => pageStateJsonRef.current(),
+        },
+        (page, entries) => {
+          if (activePageForEvents.current === page) publishLog(entries);
+        },
+        // Ein älterer, nicht gespeicherter Stand wurde verdrängt: als Fassung
+        // gesichert oder nur im Speicher gehalten. Der Nutzer erfährt es.
+        (page, kind) => {
+          const tr = tRef.current;
+          const title =
+            pagesRef.current.find((p) => p.id === page)?.title ?? page;
+          // Eine gelungene Kopie ersetzt keine Warnung über weiter nur im
+          // Speicher gehaltene Texte derselben Seite: Status nach dem Bestand.
+          if (kind === "copy" && store.held(page).length === 0)
+            toast.info(
+              tr("tts.pageRescuedCopy", {
+                title,
+                copy: tr("tts.pageUnsavedCopyTitle"),
+              }),
+              { id: `page-rescued:${page}`, duration: 15000 },
+            );
+          else
+            toast.error(tr("tts.pageRescuedHeld", { title }), {
+              id: `page-rescued:${page}`,
+              duration: 20000,
+            });
+        },
+      ),
+    [],
+  );
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<{ page: string; lang: string }>).detail;
@@ -1050,10 +1180,14 @@ export const TtsSettings = () => {
     async (title: string, text: string): Promise<string | null> => {
       const created = await commands.pagesCreate(title);
       if (created.status !== "ok") return null;
-      await commands.pageStateSave(
-        created.data.id,
-        JSON.stringify({ text, summary: "", sourceUrl: "", tab: "original" }),
-      );
+      try {
+        await store.save(
+          created.data.id,
+          JSON.stringify({ text, summary: "", sourceUrl: "", tab: "original" }),
+        );
+      } catch {
+        return null;
+      }
       await reloadPages();
       setActivePage(created.data.id);
       return created.data.id;
@@ -1068,11 +1202,22 @@ export const TtsSettings = () => {
     if (!activePage) return;
     pageLoaded.current = false;
     setLangCheckedFor(null);
-    void commands.pageStateLoad(activePage).then((result) => {
-      if (result.status !== "ok") return;
-      if (result.data) {
+    // Das Laden läuft über die Kette der Seitenzustände: es wartet auf alle
+    // bereits eingereihten Schreibvorgänge dieser Seite (Rohfassung, Autosave der
+    // eben verlassenen Seite) und sieht so den Stand danach, nie einen älteren.
+    // Marke der Anzeige vor dem Lesen: hat danach ein Protokollschreiben die
+    // Anzeige neu gesetzt, zeigt diese Antwort einen älteren Stand.
+    // Ein überholter Ladevorgang (Seitenwechsel) setzt nichts mehr.
+    let stale = false;
+    void store.read(activePage).then((read) => {
+      if (stale || read === null) return;
+      const showFileLog = (entries: PasteLogEntry[]) => {
+        if (!store.changedSince(activePage, read.mark)) publishLog(entries);
+      };
+      const data = read.text;
+      if (data) {
         try {
-          const state = JSON.parse(result.data) as {
+          const state = JSON.parse(data) as {
             text?: string;
             summary?: string;
             kiDoc?: string | null;
@@ -1083,10 +1228,14 @@ export const TtsSettings = () => {
             lang?: string;
             translatedLangs?: string[];
             autoTag?: AutoTagOptions;
+            einfuegungen?: unknown;
           };
           setTranslatedLangs(
             Array.isArray(state.translatedLangs) ? state.translatedLangs : [],
           );
+          // Die Anzeige kommt aus dem gelesenen Dateistand, außer ein
+          // Protokollschreiben war inzwischen schneller (neuerer Stand).
+          showFileLog(parsePasteLog(state.einfuegungen));
           setText(state.text ?? "");
           openModeRef.current?.(state.tab === "summary" ? "" : (state.text ?? ""));
           setAutoTagOptions(state.autoTag ?? null);
@@ -1129,8 +1278,9 @@ export const TtsSettings = () => {
                 : "original"),
           );
         } catch {
-          setText(result.data);
-          openModeRef.current?.(result.data);
+          setText(data);
+          openModeRef.current?.(data);
+          showFileLog([]);
         }
       } else {
         // Einmalige Uebernahme der Werte aus der Zeit vor den Seiten — und
@@ -1160,12 +1310,30 @@ export const TtsSettings = () => {
         setVoicesChosen({});
         setPageLang(null);
         setTranslatedLangs([]);
+        showFileLog([]);
         setTab("original");
       }
       setTranslation(null);
       pageLoaded.current = true;
       setPageLoadTick((n) => n + 1);
+      // Ein Rettungsstand steht noch nicht in der Datei: Lade-Autosave jetzt
+      // auslösen (auch wenn sich kein Wert gegenüber der vorigen Seite ändert),
+      // der Snapshot im Store fällt erst nach dem gelungenen Schreiben weg.
+      if (read.unsaved) {
+        setRescueTick((n) => n + 1);
+        toast.info(
+          t("tts.pageRestoredUnsaved", {
+            title:
+              pagesRef.current.find((p) => p.id === activePage)?.title ??
+              activePage,
+          }),
+          { id: `page-restored:${activePage}`, duration: 12000 },
+        );
+      }
     });
+    return () => {
+      stale = true;
+    };
   }, [activePage]);
 
   // Ein anderes Geraet hat Seiten geschickt: Liste neu laden.
@@ -1192,29 +1360,99 @@ export const TtsSettings = () => {
       lang: pageLang ?? undefined,
       translatedLangs,
       autoTag: autoTagOptions ?? undefined,
+      // `einfuegungen` setzt der Store beim Schreiben aus der Datei ein.
     });
+
+  /** Immer die Funktion des letzten Renders: ein wartender Schreibvorgang
+   *  sichert so den aktuellen Text, nicht den vom Einfügen. */
+  const pageStateJsonRef = useRef(pageStateJson);
+  pageStateJsonRef.current = pageStateJson;
+
+  /** Rohfassungen der Seite `page` ändern und sichern (`true`, wenn gesichert). */
+  const writePasteLog = (
+    page: string,
+    change: (log: PasteLogEntry[]) => PasteLogEntry[],
+  ): Promise<boolean> => store.commitLog(page, change);
+
+  /** Seitenstand sichern; Fehler gehen an den Aufrufer (abhängige Aktionen brechen ab). */
+  const savePageState = (page: string, json: string): Promise<void> =>
+    store.save(page, json);
+
+  /**
+   * Rohfassung einer Einfügung in state.json sichern, bevor der Editor den Text
+   * bereinigt. `failed`, wenn das Schreiben scheitert, `full`, wenn die Grenze
+   * erreicht ist (nichts wird verdrängt): der Editor fügt dann den Rohtext
+   * unverändert ein. Das Prüfen auf Platz geschieht atomar mit dem Hinzufügen
+   * in der Schreibkette der Datei. Wird mit der Seite des Einfügens aufgerufen,
+   * auch wenn die Ansicht währenddessen wechselt.
+   */
+  const recordPaste = async (
+    entry: PasteLogEntry,
+  ): Promise<PasteRecordResult> => {
+    if (!activePage) return "failed";
+    const outcome = await store.addLogEntry(activePage, entry);
+    if (outcome === "saved" || outcome === "full") return outcome;
+    return "failed";
+  };
 
   /** Ein Sichern des Seitenstands steht noch aus (siehe unten). */
   const savePending = useRef(false);
   // Arbeitsstand sichern — gebuendelt, eine halbe Sekunde nach der letzten
   // Aenderung. Jeder Tastendruck einzeln waere ein Schreibzugriff zu viel.
+  /** Ausstehendes Sichern der zuletzt bearbeiteten Seite (innerhalb der halben Sekunde). */
+  const pendingSave = useRef<{ page: string; run: () => void } | null>(null);
   useEffect(() => {
+    // Seitenwechsel innerhalb der Wartezeit: der Stand der verlassenen Seite
+    // (mit dem Text, der gerade eingefügt wurde) wird sofort gesichert, mit dem
+    // Zustand DIESES Renders (also der alten Seite), statt zu verfallen.
+    const pending = pendingSave.current;
+    if (pending && pending.page !== activePage) {
+      pendingSave.current = null;
+      pending.run();
+    }
     if (!activePage || !pageLoaded.current) return;
     savePending.current = true;
-    const handle = window.setTimeout(() => {
-      void commands
-        .pageStateSave(activePage, pageStateJson())
+    const run = () => {
+      pendingSave.current = null;
+      void savePageState(activePage, pageStateJson())
         .finally(() => {
-          savePending.current = false;
+          if (activePage === activePageRef.current) savePending.current = false;
         })
         // Die Seitenliste zeigt Vorschau und Zeitpunkt — die stammen aus
         // genau dieser Datei und sollen nicht erst beim naechsten Start
         // stimmen. Und der Geraete-Sync soll die Aenderung zeitnah sehen.
-        .then(() => {
-          void reloadPages();
-          void commands.syncTouch();
-        });
-    }, 500);
+        .then(
+          () => {
+            void reloadPages();
+            void commands.syncTouch();
+          },
+          // Ein Hinweis, kein Stapel: derselbe ersetzt den vorigen. Eine
+          // verlassene Seite wird genannt; ihr Stand bleibt im Store und wird
+          // beim nächsten Öffnen der Seite erneut gesichert.
+          (error: unknown) =>
+            activePage === activePageRef.current
+              ? toast.error(t("tts.pageSaveFailed"), {
+                  id: "page-save-failed",
+                })
+              : toast.error(
+                  // Die Zusage „wird erneut versucht“ nur, wenn der Store den
+                  // Stand dieses Auftrags tatsächlich als Snapshot hält.
+                  t(
+                    error instanceof PageSaveError && error.kept
+                      ? "tts.pageSaveFailedLeft"
+                      : "tts.pageSaveFailedLost",
+                    {
+                      title:
+                        pagesRef.current.find((p) => p.id === activePage)
+                          ?.title ?? activePage,
+                    },
+                  ),
+                  { id: `page-save-failed:${activePage}` },
+                ),
+        );
+    };
+    pendingSave.current = { page: activePage, run };
+    const handle = window.setTimeout(run, 500);
     return () => window.clearTimeout(handle);
   }, [
     activePage,
@@ -1228,6 +1466,7 @@ export const TtsSettings = () => {
     pageLang,
     translatedLangs,
     autoTagOptions,
+    rescueTick,
   ]);
 
   // Sekundenzähler nur während des Serverstarts.
@@ -1300,6 +1539,9 @@ export const TtsSettings = () => {
 
   /** Ab dem Satz an der Rechtsklick-Stelle vorlesen -- oder nur diesen. */
   const speakFrom = async (charOffset: number, onlyOne: boolean) => {
+    // Jede neue Lesestelle verwirft den Absatz-Merker; ein Absatzsprung setzt
+    // ihn direkt nach diesem Aufruf wieder (lva#781, Codex-Review #793).
+    paragraphPendingRef.current = null;
     setLastError(null);
     setSpeakProgress(null);
     setCurrentIndex(null);
@@ -1328,6 +1570,11 @@ export const TtsSettings = () => {
     readerSession.rangeStart = charOffset;
     // „Nur diesen Satz“ verschiebt die gemerkte Stelle nicht.
     sessionResumeKey.current = onlyOne ? null : resumeKeyRef.current;
+    startReaderReading(
+      voiceOwner && !voiceOwner.startsWith("page_") ? voiceOwner : null,
+      `${activePage}:${tab}:${contentLang ?? "original"}:${openDocIdRef.current ?? ""}`,
+      kurzbuch ? "kurzbuch" : "audio", readerBlocks, charOffset,
+    );
     const canon = canonicalizeTagsAt(script, scriptOffset);
     // „Nur diesen Satz“ liest nie im nächsten Teil weiter.
     if (onlyOne) partSession.current = null;
@@ -1337,7 +1584,13 @@ export const TtsSettings = () => {
       !onlyOne && tab === "translation" && translatingRef.current
         ? spokenText.length
         : null;
-    const result = await commands.ttsSpeakTextFrom(
+    // Lexikon-Kontext (Buch/Seite) muss stehen, bevor synthetisiert wird (lva#943).
+    const kontextOk = await lexikonKontextAbwarten();
+    // Während des Wartens gestoppt oder neu gestartet: dieser Start entfällt.
+    if (speakToken.current !== token) return;
+    const result = !kontextOk
+      ? lexikonKontextFehler()
+      : await commands.ttsSpeakTextFrom(
       canon.text,
       canon.offset,
       onlyOne,
@@ -1413,7 +1666,11 @@ export const TtsSettings = () => {
   const startPrewarm = async () => {
     setLastError(null);
     setPrewarm({ done: 0, total: 0 });
-    const result = await commands.ttsPrewarm(
+    // Lexikon-Kontext (Buch/Seite) muss stehen, bevor synthetisiert wird (lva#943).
+    const kontextOk = await lexikonKontextAbwarten();
+    const result = !kontextOk
+      ? lexikonKontextFehler()
+      : await commands.ttsPrewarm(
       canonicalizeTags(toSpokenScript(spokenText)),
     );
     if (result.status === "error") {
@@ -1445,11 +1702,22 @@ export const TtsSettings = () => {
     readerSession.active = true;
     readerSession.rangeStart = null;
     sessionResumeKey.current = resumeKeyRef.current;
+    startReaderReading(
+      voiceOwner && !voiceOwner.startsWith("page_") ? voiceOwner : null,
+      `${activePage}:${tab}:${contentLang ?? "original"}:${openDocIdRef.current ?? ""}`,
+      kurzbuch ? "kurzbuch" : "audio", readerBlocks, 0,
+    );
     const session = startPartSession();
     const token = ++speakToken.current;
     const followFrom =
       tab === "translation" && translatingRef.current ? spokenText.length : null;
-    const result = await commands.ttsSpeakText(
+    // Lexikon-Kontext (Buch/Seite) muss stehen, bevor synthetisiert wird (lva#943).
+    const kontextOk = await lexikonKontextAbwarten();
+    // Während des Wartens gestoppt oder neu gestartet: dieser Start entfällt.
+    if (speakToken.current !== token) return;
+    const result = !kontextOk
+      ? lexikonKontextFehler()
+      : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(spokenText)),
     );
     if (result.status === "error") {
@@ -1596,7 +1864,11 @@ export const TtsSettings = () => {
     exportPerSentence.current = null;
     exportTick.current = { time: performance.now(), position: 0 };
     // Returns at once; the run reports itself through tts-export-progress.
-    const result = await commands.ttsSpeakToFile(
+    // Lexikon-Kontext (Buch/Seite) muss stehen, bevor synthetisiert wird (lva#943).
+    const kontextOk = await lexikonKontextAbwarten();
+    const result = !kontextOk
+      ? lexikonKontextFehler()
+      : await commands.ttsSpeakToFile(
       canonicalizeTags(toSpokenScript(spokenText)),
       target,
     );
@@ -1714,7 +1986,7 @@ export const TtsSettings = () => {
       .then((r) =>
         done(
           r.status === "ok"
-            ? r.data.find((b) => b.text?.page_id === page)?.id
+            ? r.data.find((b) => b.text?.page_id === page || b.editions?.some((e) => e.text?.page_id === page))?.id
             : null,
         ),
       )
@@ -1725,6 +1997,73 @@ export const TtsSettings = () => {
   }, [activePage]);
   const voiceOwner =
     pageOwner && pageOwner.page === activePage ? pageOwner.owner : null;
+  // Aussprache-Lexikon (lva#943): welches Buch bzw. welche Seite gerade vorgelesen wird.
+  // Das Backend rät nichts aus dem Text; ohne Kontext gilt nur das globale Lexikon.
+  const lexikonBuch =
+    voiceOwner && !voiceOwner.startsWith("page_") ? voiceOwner : null;
+  const lexikonBereit = !activePage || voiceOwner !== null;
+  // Vorlesen, Vorpuffern und Export warten auf den gesetzten Kontext. Steht die
+  // Zugehörigkeit zum Buch noch aus, hängt ein offenes Versprechen daran, das der
+  // spätere Aufruf erfüllt; eine Obergrenze verhindert, dass Vorlesen je hängt.
+  const lexikonKontext = useRef<{
+    promise: Promise<boolean>;
+    aufloesen?: (p: Promise<boolean>) => void;
+  }>({ promise: Promise.resolve(true) });
+  useEffect(() => {
+    if (!lexikonBereit) {
+      if (!lexikonKontext.current.aufloesen) {
+        let aufloesen: (p: Promise<boolean>) => void = () => {};
+        const promise = new Promise<boolean>((r) => {
+          aufloesen = (p) => r(p);
+        });
+        lexikonKontext.current = { promise, aufloesen };
+      }
+      return;
+    }
+    const p = commands
+      .lexikonKontext({ buch_id: lexikonBuch, seite_id: activePage || null })
+      .then((r) => {
+        if (r.status !== "ok") throw new Error(r.error);
+        return true;
+      })
+      .catch((e: unknown) => {
+        toast.error(t("tts.lexikon.kontextFehler"), {
+          description: e instanceof Error ? e.message : String(e),
+        });
+        return false;
+      });
+    const offen = lexikonKontext.current.aufloesen;
+    lexikonKontext.current = { promise: p };
+    offen?.(p);
+  }, [lexikonBereit, lexikonBuch, activePage, t]);
+  // Darf synthetisiert werden? Ist der Kontext nach 3 s nicht gesetzt oder schlug er
+  // fehl, wird er auf „nur global“ zurückgesetzt, damit nie die Regeln eines anderen
+  // Buchs gelten. Gelingt auch das nicht, startet nichts (Codex #990).
+  const lexikonKontextAbwarten = async (): Promise<boolean> => {
+    const ergebnis = await Promise.race([
+      lexikonKontext.current.promise,
+      new Promise<"zeit">((r) => setTimeout(() => r("zeit"), 3000)),
+    ]);
+    if (ergebnis === true) return true;
+    const r = await commands
+      .lexikonKontext({ buch_id: null, seite_id: null })
+      .catch(() => null);
+    if (r && r.status === "ok") {
+      if (ergebnis === "zeit") toast(t("tts.lexikon.kontextZeit"));
+      return true;
+    }
+    return false;
+  };
+  const lexikonKontextFehler = () => ({
+    status: "error" as const,
+    error: t("tts.lexikon.kontextGesperrt"),
+  });
+  const [lexikonOffen, setLexikonOffen] = useState(false);
+  const [lexikonStartWort, setLexikonStartWort] = useState("");
+  const lexikonOeffnen = () => {
+    setLexikonStartWort(wortAusMarkierung(window.getSelection()?.toString()));
+    setLexikonOffen(true);
+  };
   const prefLang = voiceOwner ? prefLanguage(contentLang) : null;
   const [prefsTick, setPrefsTick] = useState(0);
   useEffect(() => {
@@ -2127,6 +2466,8 @@ export const TtsSettings = () => {
     [viewMode, startApplies, spokenText, readPreface],
   );
   const textStartRef = useRef(0);
+  /** Letztes Ziel eines Absatzsprungs (lva#781), für schnelle Folgeklicks. */
+  const paragraphPendingRef = useRef<{ at: number; t: number } | null>(null);
   textStartRef.current = textStart.offset;
   const chooseViewMode = (mode: "read" | "edit") => {
     setViewMode(mode);
@@ -2150,6 +2491,11 @@ export const TtsSettings = () => {
   // Rechtschreibprüfung im Editor (Editor-Menü), Standard an.
   const [spellStored, setSpellStored] = usePersistentState<"1" | "0">(
     "tts.editor.spell",
+    "1",
+  );
+  // Beim Einfügen bereinigen (Editor-Menü > Bereinigen), gerätelokal, Standard an.
+  const [pasteStored, setPasteStored] = usePersistentState<"1" | "0">(
+    "paste.cleanup",
     "1",
   );
   const [fontFamily, setFontFamily] = usePersistentState<ReaderFont>(
@@ -2856,11 +3202,18 @@ export const TtsSettings = () => {
     void reloadPages();
     const page = activePage;
     if (!page || !pageLoaded.current || storedActivePage() !== page) return;
-    void commands.pageStateLoad(page).then((result) => {
-      if (result.status !== "ok" || !result.data) return;
+    void store.read(page).then((read) => {
+      if (!read || !read.text) return;
       if (savePending.current || storedActivePage() !== page) return;
+      // Ein wiederhergestellter, noch nicht gespeicherter Stand behält Vorrang:
+      // die Oberfläche hält ihn schon, die Datei ist älter. Nichts übernehmen,
+      // das Sichern erneut anstoßen.
+      if (read.unsaved) {
+        setRescueTick((n) => n + 1);
+        return;
+      }
       try {
-        const state = JSON.parse(result.data) as { text?: unknown };
+        const state = JSON.parse(read.text) as { text?: unknown };
         if (typeof state.text === "string" && state.text !== textRef.current)
           setText(state.text);
       } catch {
@@ -2933,19 +3286,19 @@ export const TtsSettings = () => {
             setOpenDocId(r.data.id);
           return;
         }
-        // Inzwischen auf einer anderen Seite: dort den alten Text direkt
-        // austragen. Ein zweiter Import bliebe ohnehin folgenlos (der Kern
-        // erkennt denselben Text wieder).
-        const loaded = await commands.pageStateLoad(legacy.page);
-        if (loaded.status !== "ok" || !loaded.data) return;
-        try {
-          const state = JSON.parse(loaded.data) as Record<string, unknown>;
-          if (state.summary !== legacy.text) return;
-          state.summary = "";
-          await commands.pageStateSave(legacy.page, JSON.stringify(state));
-        } catch {
-          /* roh gespeicherte Seite: hat keine Zusammenfassung */
-        }
+        // Inzwischen auf einer anderen Seite: dort den alten Text austragen,
+        // in der Kette (frisch lesen, Feld ändern, schreiben): Rohfassungen
+        // bleiben, wie sie gesichert sind. Ein zweiter Import bliebe ohnehin
+        // folgenlos (der Kern erkennt denselben Text wieder).
+        await store.mutate(
+          legacy.page,
+          (state) => {
+            if (state.summary !== legacy.text) return false;
+            state.summary = "";
+            return true;
+          },
+          { refuseOpen: true },
+        );
       });
   }, [activePage, legacySummary, pageLoadTick]);
 
@@ -2968,10 +3321,17 @@ export const TtsSettings = () => {
     // Der Kern liest den Buchtext aus state.json; die Sicherung dort läuft
     // gebündelt. Vorher den aktuellen Stand schreiben, damit Bereichsgrenzen
     // zum Text passen.
-    void commands
-      .pageStateSave(page, pageStateJson())
-      .then(() => kiDocs.create(source, label, template, targetLang))
+    void savePageState(page, pageStateJson())
+      .then(
+        () => kiDocs.create(source, label, template, targetLang),
+        () => {
+          // Ohne gesicherten Stand stimmen die Bereichsgrenzen nicht: abbrechen.
+          toast.error(t("tts.pageSaveFailed"));
+          return null;
+        },
+      )
       .then((r) => {
+      if (!r) return;
       if ("error" in r) {
         if (r.error === "book_ai:cancelled")
           toast.info(kiErrorText(r.error, t));
@@ -2994,12 +3354,55 @@ export const TtsSettings = () => {
     ? (kiDocs.docs.find((d) => d.id === openDocId) ?? null)
     : null;
   const activePageTitle = pages.find((p) => p.id === activePage)?.title ?? "";
+  // lva#1011: Wiedergabeleiste der Bibliothek. Gemeldet wird nur, solange ein
+  // Buch aus der Bibliothek liest oder angehalten ist; Play/Pause läuft über die
+  // Bedienung dieser Seite, damit Sitzung und Fortschritt stimmig bleiben.
+  const playingPage = lastSessionPage.current ?? activePage;
+  const libraryPlaying =
+    readerOrigin &&
+    readerSession.active &&
+    (speaking || canResume) &&
+    originCovers(readerOrigin, playingPage)
+      ? {
+          bookId: readerOrigin.bookId,
+          title: readerOrigin.title,
+          speaking,
+          detail: sentenceCounter
+            ? t("tts.reader.sentenceOf", {
+                position: sentenceCounter.position,
+                count: sentenceCounter.total,
+              })
+            : null,
+        }
+      : null;
+  // Die Leiste bedient die laufende Sitzung, egal welcher Reiter gerade offen
+  // ist: Fortsetzen nimmt die angehaltene Sitzung wieder auf und startet nie
+  // den geöffneten Text (Codex-Review #1021).
+  const libraryToggle = useRef<() => void>(() => {});
+  libraryToggle.current = speaking
+    ? pauseSpeaking
+    : () => {
+        if (canResume) void resumeSpeaking();
+      };
+  useEffect(() => {
+    publishReaderNowPlaying(libraryPlaying, () => libraryToggle.current());
+  });
+  useEffect(() => () => publishReaderNowPlaying(null, null), []);
   const kurzbuch = useMemo(
     () =>
       tab === "summary" && openDoc?.template_id === KURZBUCH_TEMPLATE_ID
         ? parseKurzbuch(spokenText)
         : null,
     [tab, openDoc?.template_id, spokenText],
+  );
+  const readingPosition = pageInfo ? readerApiRef.current?.offsetOfPage(pageInfo.currentPage ?? pageInfo.page) ?? 0 : 0;
+  useReadingSession(
+    voiceOwner && !voiceOwner.startsWith("page_") ? voiceOwner : null,
+    `${activePage}:${tab}:${contentLang ?? "original"}:${openDocId ?? ""}`,
+    kurzbuch ? "kurzbuch" : "text",
+    "chars",
+    !speaking && sectionActive && viewMode === "read",
+    readingPosition,
   );
   // Bearbeitungshistorie je Seite und Reiter (Uebersetzung: je Sprache): Rueckgaengig/Wiederherstellen
   // ueber Knoepfe und Strg+Z/Strg+Y -- auch fuer programmatische
@@ -3216,7 +3619,11 @@ export const TtsSettings = () => {
       general: t("tts.terms.generalSpoken"),
       none: t("tts.terms.fromBookNone"),
     });
-    const result = await commands.ttsSpeakText(
+    // Lexikon-Kontext (Buch/Seite) muss stehen, bevor synthetisiert wird (lva#943).
+    const kontextOk = await lexikonKontextAbwarten();
+    const result = !kontextOk
+      ? lexikonKontextFehler()
+      : await commands.ttsSpeakText(
       canonicalizeTags(toSpokenScript(script)),
     );
     if (result.status === "error") setLastError(result.error);
@@ -3706,24 +4113,83 @@ export const TtsSettings = () => {
   };
 
   /**
-   * Text aufbereiten: Seitenzahlen, Kopf-/Fusszeilen, Trennungen und harte
-   * Umbrueche raus, Absaetze zusammensetzen -- ohne Inhalt zu verlieren. Fuer
-   * Dokumente und Zwischenablage, die nie fuers Vorlesen gedacht waren. Der
-   * alte Text bleibt hinter "Rueckgaengig" im Toast.
+   * Text aufbereiten (lva#783): Regeln ohne KI, dann Seitenzahlen, Kopf-/
+   * Fußzeilen, Trennungen und harte Umbrüche raus (KI), zuletzt Rechtschreibung
+   * und Grammatik (KI). Welche Schritte laufen, wählt der Dialog. Der alte
+   * Text bleibt hinter „Rückgängig“ im Toast.
    */
-  const tidyText = async () => {
+  const [prepOpen, setPrepOpen] = useState(false);
+  const [prepStep, setPrepStep] = useState<PrepStep | null>(null);
+  const prepRun = useRef(0);
+  const cancelPrep = () => {
+    prepRun.current += 1;
+    setPrepStep(null);
+    setTidying(false);
+    // Laufgebunden: das Backend schickt danach keinen Block mehr hinaus.
+    void commands.ttsPrepCancel().catch(() => {});
+  };
+  const tidyText = async (steps: PrepStep[], key: string) => {
     if (!text.trim() || tidying || speeching) return;
     setLastError(null);
     setTidying(true);
+    const run = ++prepRun.current;
     const previousText = text;
-    const result = await commands.ttsTidyText(stripPageMarks(text));
+    const unwrap = (r: { status: "ok"; data: string } | { status: "error"; error: string }) => {
+      if (r.status === "error") throw new Error(r.error);
+      return r.data ?? "";
+    };
+    let result: PrepResult;
+    try {
+      const backendRun = steps.some((s) => s !== "rules")
+        ? await commands.ttsPrepBegin()
+        : 0;
+      if (prepRun.current !== run) {
+        // Während des Starts abgebrochen: den eben begonnenen Lauf im
+        // Backend sofort beenden, nichts geht hinaus.
+        if (backendRun) void commands.ttsPrepCancel().catch(() => {});
+        return;
+      }
+      // Seitenmarken nimmt nur die KI-Aufbereitung heraus (das Modell hielte
+      // sie nicht sicher); Regeln und Korrektur lassen sie stehen.
+      // Quelle vor dem Entfernen der Seitenmarken bestimmen: sonst erkennt das
+      // Backend ein Buch nicht mehr und liesse Ganztext-Umschreiben zu.
+      // Gehört die Seite zu einem Buch, ist sie ein Buch, auch ohne Seitenmarken.
+      const quelle =
+        lexikonBuch || stripPageMarks(text) !== text ? "buch" : null;
+      const input = steps.includes("layout") ? stripPageMarks(text) : text;
+      result = await prepareText(input, steps, {
+        cancelled: () => prepRun.current !== run,
+        onStep: (step) => {
+          if (prepRun.current === run) setPrepStep(step);
+        },
+        tidy: async (input) =>
+          unwrap(await commands.ttsPrepTidy(input, key, backendRun, quelle)),
+        grammar: async (prompt) =>
+          unwrap(await commands.ttsPrepSpelling(prompt, key, backendRun)),
+      });
+    } catch (e) {
+      if (prepRun.current !== run) return;
+      setPrepStep(null);
+      setTidying(false);
+      const message = e instanceof Error ? e.message : String(e);
+      if (!/abgebrochen|cancel/i.test(message)) setLastError(message);
+      return;
+    }
+    if (prepRun.current !== run) return;
+    setPrepStep(null);
     setTidying(false);
-    if (result.status === "error") {
-      setLastError(result.error);
+    setPrepOpen(false);
+    // Während des Laufs weitergeschrieben: nichts überschreiben.
+    if (textRef.current !== previousText) {
+      setLastError(t("tts.speechStale"));
+      return;
+    }
+    if (result.changed.length === 0) {
+      toast(t("tts.prep.nothing"));
       return;
     }
     setTab("original");
-    setText(result.data);
+    setText(result.text);
     toast(t("tts.tidyDone"), {
       action: {
         label: t("tts.tidyUndo"),
@@ -3803,7 +4269,70 @@ export const TtsSettings = () => {
   // Kein Hover-Hinweis mehr an der Stimmenauswahl (Patrick 01.11.: die Blase
   // verdeckte beim Scrollen die Liste); der Hinweis bleibt als Beschreibung
   // des Felds für Screenreader.
-  const voicePickerOf = (compact = false) => (
+  const openVoiceSettings = () => {
+    window.localStorage.setItem("lva.ui.settings.tab", "output");
+    window.dispatchEvent(
+      new CustomEvent("lv-navigate", { detail: { section: "settings" } }),
+    );
+  };
+  const pickVoice = (value: string) => {
+    applyVoiceValue(value);
+    rememberVoice(value);
+    markVoiceChosen(voiceKey);
+    setTabVoices((current) => ({ ...current, [voiceKey]: value }));
+  };
+  const voiceSample = (value: string, label: string) => {
+    const sample = sampleOf(value);
+    if (sample)
+      return (
+        <SamplePlayButton
+          inline
+          path={sample.path}
+          name={sample.name}
+          testId={`voice-sample-${value}`}
+        />
+      );
+    const target = tryOf(value);
+    return target ? (
+      <VoiceTryButton
+        target={target}
+        name={label}
+        testId={`voice-sample-${value}`}
+      />
+    ) : null;
+  };
+  const voicePickerOf = (
+    compact = false,
+    /** Leseleiste: eigene Liste statt Auswahlfeld, nach der Wahl schließen. */
+    popover?: { onPicked: () => void },
+  ) =>
+    popover ? (
+      <ReaderVoiceList
+        groups={groupVoices(
+          shownVoiceOptions.filter((o) => o.value !== VOICE_MANAGE),
+          voiceLanguageOf,
+          langName,
+          t("tts.voices.fishGroup"),
+        )}
+        value={voiceValue}
+        label={t("tts.voices.title")}
+        header={
+          voiceFilterChips || voiceScopeRow ? (
+            <>
+              {voiceFilterChips}
+              {voiceScopeRow}
+            </>
+          ) : undefined
+        }
+        sample={(option) => voiceSample(option.value, option.label)}
+        manageLabel={t("tts.voices.manage")}
+        onManage={openVoiceSettings}
+        onPick={(value) => {
+          pickVoice(value);
+          popover.onPicked();
+        }}
+      />
+    ) : (
         <div
           className="w-full"
           role="group"
@@ -3952,13 +4481,7 @@ export const TtsSettings = () => {
                 );
                 return;
               }
-              applyVoiceValue(value);
-              rememberVoice(value);
-              markVoiceChosen(voiceKey);
-              setTabVoices((current) => ({
-                ...current,
-                [voiceKey]: value,
-              }));
+              pickVoice(value);
             }}
             isClearable={false}
           />
@@ -4035,6 +4558,113 @@ export const TtsSettings = () => {
         fussPlatz,
       )
     : null;
+  // Fenster „Sprache“ der Wiedergabeleiste (lva#781): Original und fertige
+  // Übersetzungen wählen, Buchfassung wechseln, neu übersetzen.
+  const languageName = (lang: string) =>
+    TTS_TARGET_LANGS.find((l) => l.value === lang)?.label ?? lang;
+  // Live-Übersetzung beim Lesen des Originals (lva#782 A2a, Patrick
+  // 26.11.2026: „wie in der iOS-App“): nur Arbeitsspeicher, lokales Modell.
+  const liveOn = liveLang !== null && tab === "original" && !!activePage;
+  const liveOffset = readRange?.start ?? resumeAt ?? 0;
+  const live = useReaderLive({
+    pageId: liveOn ? activePage : null,
+    text: liveOn ? spokenText : "",
+    target: liveOn ? liveLang : null,
+    offset: liveOffset,
+    rate: getSetting("tts_speed") ?? 1.0,
+  });
+  const liveLangs = LIVE_LANGS.filter((code) => code !== pageLang);
+  const languageMenu = (close: () => void) => (
+    <div
+      className="reader-popover__scroll grid gap-0.5"
+      data-testid="reader-language-menu"
+    >
+      <div className="reader-popover__head">{t("tts.reader.languageRead")}</div>
+      <button
+        type="button"
+        aria-pressed={tab === "original"}
+        className="reader-popover__item"
+        onClick={() => setTab("original")}
+        data-testid="reader-language-original"
+      >
+        {t("tts.reader.languageOriginal")}
+      </button>
+      {translatedLangs.map((lang) => {
+        const active = tab === "translation" && lang === targetLang;
+        return (
+          <button
+            key={lang}
+            type="button"
+            aria-pressed={active}
+            className="reader-popover__item"
+            onClick={() => {
+              void updateSetting("tts_translate_lang", lang);
+              setTab("translation");
+            }}
+            data-testid={`reader-language-${lang}`}
+          >
+            {languageName(lang)}
+          </button>
+        );
+      })}
+      {tab === "original" && activePage && (
+        <>
+          <div className="reader-popover__head" id="reader-live-head">
+            {t("tts.reader.live.menuHead")}
+          </div>
+          <div
+            role="group"
+            aria-labelledby="reader-live-head"
+            className="grid grid-cols-2 gap-0.5"
+            data-testid="reader-live-langs"
+          >
+            {liveLangs.map((code) => (
+              <button
+                key={code}
+                type="button"
+                aria-pressed={liveLang === code}
+                className="reader-popover__item"
+                onClick={() => {
+                  setLiveLang(liveLang === code ? null : code);
+                  close();
+                }}
+                data-testid={`reader-live-${code}`}
+              >
+                {liveLangName(code, uiLang)}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {tab === "original" && activePage && (
+        <div className="px-2 py-1">
+          <ReaderLanguage
+            page={activePage}
+            text={spokenText}
+            getOffset={() =>
+              readRangeRef.current?.start ??
+              loadResumePoint(`${activePage}:original`, spokenText) ??
+              0
+            }
+            onOpen={setActivePage}
+          />
+        </div>
+      )}
+      <button
+        type="button"
+        className="reader-popover__item"
+        disabled={translating || !text.trim()}
+        onClick={() => void translateText()}
+        data-testid="reader-language-translate"
+      >
+        {translating
+          ? t("tts.reader.languageTranslating")
+          : t("tts.reader.languageTranslate", {
+              lang: languageName(targetLang),
+            })}
+      </button>
+    </div>
+  );
   const readAloudActions = (compact: boolean) => (
       <ReadAloudActions
         compact={compact}
@@ -4059,9 +4689,10 @@ export const TtsSettings = () => {
         onOpenWorkshop={() => setWorkshopOpen(true)}
         onExport={() => void openExport()}
         tidying={tidying}
-        onTidy={() => void tidyText()}
+        onTidy={() => setPrepOpen(true)}
         speeching={speeching}
         onSpeech={() => setSpeechConfirmOpen(true)}
+        onPronunciation={lexikonOeffnen}
         errorCount={errorCount}
         onCheckScript={runScriptCheck}
         autoTagBlockedReason={
@@ -4134,10 +4765,19 @@ export const TtsSettings = () => {
       </>
     ) : null;
   const tocRightVisible = !talkShown && filesCollapsed !== "1";
+  // lva#1011: aus der Bibliothek geöffnet und noch im selben Buch → Teil der
+  // Bibliothek (keine Seitenliste, zurück zum Buch).
+  const inLibrary = originCovers(readerOrigin, activePage);
+  const backToLibrary = () => {
+    requestLibraryBook(readerOrigin?.bookId ?? null);
+    window.dispatchEvent(
+      new CustomEvent("lv-navigate", { detail: { section: "library" } }),
+    );
+  };
 
   return (
     <PageShell
-      title={t("tts.title")}
+      title={inLibrary ? t("library.title") : t("tts.title")}
       /* Ohne Untertitel (Patrick 01.11.): der Weg steht in der Hilfe. */
       fill
       // Welches Buch ist offen? Mitte der Titelleiste (Patrick 03.11.).
@@ -4175,99 +4815,104 @@ export const TtsSettings = () => {
         Text, Dateien/Hilfe ganz rechts. Nur die Spalten scrollen, der Kopf
         und der Rahmen stehen (Entscheidung Patrick 14.09. abends). */}
       <ReaderDrop onDocument={loadDocument} />
+      {inLibrary && (
+        <div className="reader-library-bar" data-testid="reader-library-bar">
+          <Button
+            variant="ghost"
+            icon={<ArrowLeft size={16} aria-hidden="true" />}
+            onClick={backToLibrary}
+            data-testid="reader-library-back"
+          >
+            {t("library.back")}
+          </Button>
+        </div>
+      )}
       <div
         ref={ws.ref}
-        className="tts-workspace tts-workspace--fill w-full flex gap-4 items-stretch"
+        className={`tts-workspace tts-workspace--fill w-full flex gap-4 items-stretch${
+          inLibrary ? " tts-workspace--in-library" : ""
+        }`}
       >
-        <PagesSidebar
-          pages={pages}
-          activeId={activePage}
-          collapsed={pagesCollapsed === "1" && !narrow}
-          onToggle={() => setPagesCollapsed(pagesCollapsed === "1" ? "0" : "1")}
-          onSelect={setActivePage}
-          onChanged={() => void reloadPages()}
-          onReplaceSpeaker={() => setReplaceSpeaker({})}
-          onOpened={() => setMobileLevel("reader")}
-          mobileLevel={mobileLevel}
-          onBack={() => setMobileLevel("folders")}
-          editionNote={
-            readerFolders.book
-              ? editionNotes(
-                  readerFolders.book,
-                  t("tts.folders.mainEdition"),
-                  t("tts.folders.unknownLang"),
-                )
-              : undefined
-          }
-          emptyLabel={
-            readerFolders.visibleIds.length === 0
-              ? readerFolders.selection === FOLDER_TEXTS
-                ? t("tts.folders.noLoose")
-                : readerFolders.selection === FOLDER_BOOKS &&
-                    readerFolders.booksReady
-                  ? t("tts.folders.noBooks")
+        {!inLibrary && (
+          <PagesSidebar
+            pages={pages}
+            activeId={activePage}
+            collapsed={pagesCollapsed === "1" && !narrow}
+            onToggle={() => setPagesCollapsed(pagesCollapsed === "1" ? "0" : "1")}
+            onSelect={setActivePage}
+            onChanged={() => void reloadPages()}
+            onReplaceSpeaker={() => setReplaceSpeaker({})}
+            onOpened={() => setMobileLevel("reader")}
+            mobileLevel={mobileLevel}
+            onBack={() => setMobileLevel("folders")}
+            editionNote={
+              readerFolders.book
+                ? editionNotes(
+                    readerFolders.book,
+                    t("tts.folders.mainEdition"),
+                    t("tts.folders.unknownLang"),
+                  )
+                : undefined
+            }
+            emptyLabel={
+              readerFolders.visibleIds.length === 0
+                ? readerFolders.selection === FOLDER_ALL
+                  ? t("tts.folders.noLoose")
                   : undefined
-              : undefined
-          }
-          bookFolder={
-            readerFolders.book && folderEntry
-              ? {
-                  head: (
-                    <BookFolderHead
-                      book={readerFolders.book}
-                      onContinue={continueBook}
-                    />
-                  ),
-                  missing: editionsOf(readerFolders.book)
-                    .filter(
-                      (e) => e.text?.page_id && !pageIdSet.has(e.text.page_id),
-                    )
-                    .map((e) => <MissingEdition key={e.id} edition={e} />),
-                  after: (
-                    <BookFolderGroups
-                      book={readerFolders.book}
-                      pageIds={pageIdSet}
-                      kiDocs={bookKiDocs}
-                      activeDoc={
-                        tab === "summary" && openDocId && activePage
-                          ? { page: activePage, id: openDocId }
-                          : null
-                      }
-                      onOpenPage={openFolderPage}
-                      onOpenDoc={openBookKiDoc}
-                    />
-                  ),
-                }
-              : undefined
-          }
-          width={ws.pages.width}
-          contents={tocRightVisible ? null : tocElement}
-          visibleIds={readerFolders.visibleIds}
-          langOf={readerFolders.langOf}
-          folders={
-            <>
-              <ReaderFolders
-                folders={readerFolders.folders}
-                books={readerFolders.books}
-                total={readerFolders.total}
-                booksReady={readerFolders.booksReady}
-                selection={readerFolders.selection}
-                onSelect={(key) => {
-                  // lva#435: „Bücher“ klappt zuerst nur die Bücher auf (mobil
-                  // bleibt die Ordner-Ebene, die offene Seite bleibt offen);
-                  // erst die zweite Wahl (oder ein Buch) führt zur Liste.
-                  const stay =
-                    key === FOLDER_BOOKS && !showsBooks(readerFolders.selection);
-                  readerFolders.select(key, setActivePage, !stay);
-                  if (!stay) setMobileLevel("list");
-                }}
-                onAddBook={() => void loadDocument()}
-              />
-              <ProjekteGruppe />
-            </>
-          }
-        />
-        {pagesCollapsed !== "1" && (
+                : undefined
+            }
+            bookFolder={
+              readerFolders.book && folderEntry
+                ? {
+                    head: (
+                      <BookFolderHead
+                        book={readerFolders.book}
+                        onContinue={continueBook}
+                      />
+                    ),
+                    missing: editionsOf(readerFolders.book)
+                      .filter(
+                        (e) => e.text?.page_id && !pageIdSet.has(e.text.page_id),
+                      )
+                      .map((e) => <MissingEdition key={e.id} edition={e} />),
+                    after: (
+                      <BookFolderGroups
+                        book={readerFolders.book}
+                        pageIds={pageIdSet}
+                        kiDocs={bookKiDocs}
+                        activeDoc={
+                          tab === "summary" && openDocId && activePage
+                            ? { page: activePage, id: openDocId }
+                            : null
+                        }
+                        onOpenPage={openFolderPage}
+                        onOpenDoc={openBookKiDoc}
+                      />
+                    ),
+                  }
+                : undefined
+            }
+            width={ws.pages.width}
+            contents={tocRightVisible ? null : tocElement}
+            visibleIds={readerFolders.visibleIds}
+            langOf={readerFolders.langOf}
+            folders={
+              <>
+                <ReaderFolders
+                  folders={readerFolders.folders}
+                  books={readerFolders.books}
+                  selection={readerFolders.selection}
+                  onSelect={(key) => {
+                    readerFolders.select(key, setActivePage, true);
+                    setMobileLevel("list");
+                  }}
+                />
+                <ProjekteGruppe />
+              </>
+            }
+          />
+        )}
+        {pagesCollapsed !== "1" && !inLibrary && (
           <ResizeHandle
             testId="resize-pages"
             label={t("tts.layout.resizePages")}
@@ -4640,9 +5285,33 @@ export const TtsSettings = () => {
                 }}
                 readOnly={tab === "translation" && streaming}
                 apiRef={editorApiRef}
+                dokument={
+                  activePage && tab === "original"
+                    ? lexikonBuch
+                      ? // Buch der Bibliothek: Buchregeln und KI-Korrektur kapitelweise (lva#976).
+                        { art: "buch", id: lexikonBuch, fassung_id: null }
+                      : { art: "seite", id: activePage, fassung_id: null }
+                    : undefined
+                }
                 spellCheck={spellStored === "1"}
                 onSpellCheck={(on) => setSpellStored(on ? "1" : "0")}
-                onTidy={tab === "original" ? () => void tidyText() : undefined}
+                pasteCleanup={pasteStored === "1"}
+                pasteLog={pasteLog}
+                pasteChecking={pasteChecking}
+                pasteLogRequest={pasteLogRequest}
+                aufbereitenAnfrage={aufbereitenAnfrage}
+                onAufbereitenAnfrage={aufbereitenErledigt}
+                onPasteLogChange={(change) =>
+                  activePage
+                    ? writePasteLog(activePage, change)
+                    : Promise.resolve(false)
+                }
+                onPasteCleanup={
+                  tab === "original"
+                    ? (on) => setPasteStored(on ? "1" : "0")
+                    : undefined
+                }
+                onTidy={tab === "original" ? () => setPrepOpen(true) : undefined}
                 tidying={tidying}
               />
               <div className="tts-editor__fill flex-1 min-h-[160px]">
@@ -4655,6 +5324,10 @@ export const TtsSettings = () => {
                     pausesOnly={pausesOnly}
                     engineLabel={engineCaps.providerLabel ?? undefined}
                     spellCheck={spellStored === "1"}
+                    cleanPaste={pasteStored === "1"}
+                    onPasteRecord={recordPaste}
+                    onOpenPasteLog={() => setPasteLogRequest((n) => n + 1)}
+                    docKey={activePage}
                     placeholder={t("tts.inputPlaceholder")}
                     className="w-full"
                     suggestions={tagSuggestions}
@@ -4718,6 +5391,25 @@ export const TtsSettings = () => {
               </div>
               </>
               )}
+              {liveOn && liveLang && (
+                <ReaderLiveCaption
+                  target={liveLang}
+                  state={live.state}
+                  units={live.units}
+                  text={spokenText}
+                  offset={liveOffset}
+                  endOffset={readRange?.end}
+                  onOpenExisting={() => {
+                    const value = TTS_TARGET_LANGS.find(
+                      (l) => l.code === liveLang,
+                    )?.value;
+                    if (value) void updateSetting("tts_translate_lang", value);
+                    setLiveLang(null);
+                    setTab("translation");
+                  }}
+                  onClose={() => setLiveLang(null)}
+                />
+              )}
               <ReaderPlayerBar
                 speaking={speaking}
                 canPlay={spokenText.trim().length > 0}
@@ -4727,7 +5419,44 @@ export const TtsSettings = () => {
                   setFollow(true);
                   seekSentence(delta);
                 }}
+                onParagraph={(delta) => {
+                  // Absatzsprung (lva#781): ab dem Absatzanfang vorlesen.
+                  // Schnelle Folgeklicks zählen vom zuletzt angesteuerten
+                  // Absatz weiter, nicht von der noch alten Lesestelle.
+                  const pending = paragraphPendingRef.current;
+                  const at =
+                    pending && Date.now() - pending.t < 1500
+                      ? pending.at
+                      : (readRangeRef.current?.start ??
+                        resumeAt ??
+                        textStartRef.current);
+                  const target = paragraphTarget(spokenText, at, delta);
+                  if (target === null) return;
+                  setFollow(true);
+                  void speakFrom(target, false);
+                  paragraphPendingRef.current = { at: target, t: Date.now() };
+                }}
                 onStop={stopSpeaking}
+                voiceName={voiceLabel}
+                voice={(close) => (
+                  <div className="grid gap-2" data-testid="reader-voice-picker">
+                    {voicePickerOf(false, { onPicked: close })}
+                    {selectedVoiceNotSetUp && (
+                      <button
+                        type="button"
+                        className="reader-popover__item text-amber-700 dark:text-amber-400"
+                        onClick={() => openModelsArea("voices")}
+                        data-testid="reader-voice-setup"
+                      >
+                        <TriangleAlert width={14} height={14} aria-hidden="true" />
+                        {noVoiceSetUp
+                          ? t("tts.voices.noEngineHint")
+                          : t("tts.voices.notSetUpHint")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                language={languageMenu}
                 speed={getSetting("tts_speed") ?? 1.0}
                 speeds={SPEEDS}
                 speedLabel={speedLabel}
@@ -5140,6 +5869,29 @@ export const TtsSettings = () => {
             activePageId={activePage}
             onCreatePage={createPageWithText}
             onPagesChanged={() => void reloadPages()}
+          />
+          <AusspracheDialog
+            open={lexikonOffen}
+            onOpenChange={setLexikonOffen}
+            buchId={lexikonBuch}
+            seiteId={activePage || null}
+            dokumentText={text}
+            startWort={lexikonStartWort || undefined}
+          />
+          <TextPrepDialog
+            open={prepOpen}
+            onOpenChange={setPrepOpen}
+            running={prepStep}
+            starting={tidying && prepStep === null}
+            onRun={(steps, key) => void tidyText(steps, key)}
+            onCancel={cancelPrep}
+            buch={lexikonBuch !== null}
+            onOpenBook={() => {
+              // Der Dialog hängt am Editor des Originals, nicht an der Leseansicht.
+              setTab("original");
+              setModeNow("edit");
+              setAufbereitenAnfrage(true);
+            }}
           />
           <SpeechConfirmDialog
             open={speechConfirmOpen}

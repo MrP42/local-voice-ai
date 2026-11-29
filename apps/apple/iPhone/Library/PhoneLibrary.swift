@@ -10,7 +10,10 @@ import UniformTypeIdentifiers
 final class PhoneLibrary: ObservableObject {
     static let shared = PhoneLibrary()
 
-    @Published private(set) var books: [LibraryBook] = []
+    @Published private(set) var books: [LibraryBook] = [] {
+        // Regalwerte gelten je Stand der Bücherliste (Scrollen ruckelte, Time Profiler 27.11.).
+        didSet { shelfEntries.removeAll(); shelfAudio.removeAll() }
+    }
     /// Für die Legende im Regal; wird beim Neuladen bestimmt, nicht bei jedem Zeichnen.
     @Published private(set) var anyAudioDownloaded = false
     @Published private(set) var progress: [String: String] = [:]
@@ -25,19 +28,44 @@ final class PhoneLibrary: ObservableObject {
         self.root = root ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Library")
         try? FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true,
                                                  attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        reload()
-        // Nachrüstung: ältere Stände legten Hörbücher ins iCloud-Backup.
-        for book in books { Self.excludeFromBackup(audioDir(book)) }
+        PhoneDiagnostics.measure("Bibliothek laden") { reload() }
+        // Nachrüstung: ältere Stände legten Hörbücher ins iCloud-Backup. Gemerkt wird ein Buch erst, wenn sein
+        // Hörbuchordner existiert und ausgeschlossen ist; sonst prüft der nächste Start erneut. Vorher bei jedem Start
+        // je Buch ein Ausschluss vor dem ersten Bild. Spätere Neuanlagen pflegen den Merker selbst (`excludeAudioFromBackup`).
+        let retrofit = Self.backupExcludedKey
+        var excluded = Set(UserDefaults.standard.stringArray(forKey: retrofit) ?? [])
+        let known = excluded.count
+        for book in books where !excluded.contains(book.id) {
+            let audio = audioDir(book)
+            if FileManager.default.fileExists(atPath: audio.path), Self.excludeFromBackup(audio) { excluded.insert(book.id) }
+        }
+        if excluded.count != known { UserDefaults.standard.set(Array(excluded), forKey: retrofit) }
     }
 
     /// Hörbücher gehören nicht ins iCloud-Backup: sie liegen im Konto oder
     /// stammen vom Nutzer und machen das Backup sonst mehrere GB groß.
     /// Gilt für den Ordner und alles darin.
-    static func excludeFromBackup(_ url: URL) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+    /// Merker der Nachrüstung: Buch-IDs, deren Hörbuchordner existiert und ausgeschlossen ist.
+    static let backupExcludedKey = "lva.library.backupExcluded.v2"
+
+    /// Hörbuchordner eines Buchs ausschließen und den Merker pflegen: gesetzt nur bei vorhandenem, ausgeschlossenem
+    /// Ordner, sonst entfernt, damit der nächste Start es erneut versucht (Ordner fehlt noch oder Ausschluss scheitert).
+    @discardableResult
+    static func excludeAudioFromBackup(bookId: String, _ url: URL) -> Bool {
+        let ok = FileManager.default.fileExists(atPath: url.path) && excludeFromBackup(url)
+        var marked = Set(UserDefaults.standard.stringArray(forKey: backupExcludedKey) ?? [])
+        let changed = ok ? marked.insert(bookId).inserted : marked.remove(bookId) != nil
+        if changed { UserDefaults.standard.set(Array(marked), forKey: backupExcludedKey) }
+        return ok
+    }
+
+    /// `true`, wenn der Ordner ausgeschlossen ist oder (noch) nicht existiert; `false` bei einem Fehler.
+    @discardableResult
+    static func excludeFromBackup(_ url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         var target = url
-        try? target.setResourceValues(values)
+        do { try target.setResourceValues(values); return true } catch { return false }
     }
 
     // MARK: Lesen
@@ -45,6 +73,7 @@ final class PhoneLibrary: ObservableObject {
     func reload() {
         // Ausstehenden Fortschritt erst sichern, sonst überschreibt das Neuladen ihn.
         if saveTask != nil { flush() }
+        invalidateDerived()
         let fm = FileManager.default
         let dirs = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         var list: [LibraryBook] = []
@@ -80,7 +109,7 @@ final class PhoneLibrary: ObservableObject {
     /// Fassung, der die flachen Dateien (`text.txt`, `files.text/cover/audio`) gehören: die Hauptfassung des Senders
     /// (`sync.json`), ohne Vermerk die des Buchs.
     func flatEditionId(_ book: LibraryBook, meta known: SyncMeta? = nil) -> String? {
-        (known ?? meta(book)).flatEdition ?? BookEditions(book: book).primaryId
+        (known ?? meta(book)).flatEdition ?? editions(book).primaryId
     }
     func editionTextURL(_ book: LibraryBook, _ editionId: String) -> URL {
         dir(book).appendingPathComponent("editions", isDirectory: true).appendingPathComponent(editionId, isDirectory: true)
@@ -171,6 +200,7 @@ final class PhoneLibrary: ObservableObject {
         var entry = LibraryBook(id: kurzbuchEntryId(book.id, ref, language), title: "\(book.title) · Kurzbuch", addedMs: book.addedMs)
         // Sprache des Kurzbuchs: wählt die Vorlesestimme (lva#352).
         entry.language = language
+        kurzbuchParents[entry.id] = book.id
         // Eine echte Buch-Kennung könnte zufällig gleich aussehen: nie in deren Ordner schreiben.
         guard !isRealBookFolder(dir(entry)) else { return nil }
         try? FileManager.default.createDirectory(at: dir(entry), withIntermediateDirectories: true)
@@ -249,7 +279,7 @@ final class PhoneLibrary: ObservableObject {
     /// Sicht auf die Fassung, zu der die flachen Dateien (`files.audio`) gehören; das Buch selbst ohne Fassungen.
     func flatView(_ book: LibraryBook) -> LibraryBook {
         guard book.editionId == nil, (book.editions?.arrayValue?.count ?? 0) > 1, let flat = flatEditionId(book),
-              flat != BookEditions(book: book).primaryId else { return book }
+              flat != editions(book).primaryId else { return book }
         return view(book, editionId: flat)
     }
 
@@ -270,6 +300,7 @@ final class PhoneLibrary: ObservableObject {
         }
         try? fm.removeItem(at: audioDir(book).appendingPathComponent(AudioDownload.stagingFolder))
         forgetLocalAudio(bookId: book.id, files: Array(names))
+        invalidateAudioState()
         // Leere Hülle entfernen, damit „nichts lokal“ gilt.
         if ((try? fm.contentsOfDirectory(atPath: audioDir(book).path)) ?? ["x"]).isEmpty { try? fm.removeItem(at: audioDir(book)) }
         return freed
@@ -289,15 +320,23 @@ final class PhoneLibrary: ObservableObject {
             guard let size = LibrarySync.fileSize(file) else { continue }
             if !AudioDownload.isCurrent([part], sizes: [size], blobs: m.localAudio ?? [:]) { try? FileManager.default.removeItem(at: file) }
         }
+        invalidateAudioState()
     }
 
     // MARK: Sync-Metadaten je Buch (`<id>/sync.json`): Dateiverweise im Konto, Stand.
 
     typealias SyncMeta = LibrarySyncMeta
 
+    /// `sync.json` wird nur über `setMeta` geschrieben; gelesen wird darum aus dem Speicher. Das Regal fragt das je
+    /// Kachel und Zeichnen mehrfach ab (Hörbuch geladen? im Konto? Text?), vorher jedes Mal Datei lesen und dekodieren.
     func meta(_ book: LibraryBook) -> SyncMeta {
+        if let hit = metaCache[book.id] { return hit ?? SyncMeta(updated: book.addedMs) }
         guard let data = try? Data(contentsOf: dir(book).appendingPathComponent("sync.json")),
-              let m = try? JSONDecoder().decode(SyncMeta.self, from: data) else { return SyncMeta(updated: book.addedMs) }
+              let m = try? JSONDecoder().decode(SyncMeta.self, from: data) else {
+            metaCache[book.id] = .some(nil)
+            return SyncMeta(updated: book.addedMs)
+        }
+        metaCache[book.id] = .some(m)
         return m
     }
 
@@ -308,7 +347,11 @@ final class PhoneLibrary: ObservableObject {
 
     func setMeta(_ book: LibraryBook, _ meta: SyncMeta) {
         try? FileManager.default.createDirectory(at: dir(book), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(meta).write(to: dir(book).appendingPathComponent("sync.json"), options: .atomic)
+        // Erst vergessen, dann schreiben: Schlägt das Schreiben fehl, liest der nächste Aufruf die Datei.
+        metaCache[book.id] = nil
+        invalidateAudioState()
+        guard (try? JSONEncoder().encode(meta).write(to: dir(book).appendingPathComponent("sync.json"), options: .atomic)) != nil else { return }
+        metaCache[book.id] = .some(meta)
     }
 
     /// Eigene Änderung am Buch: Stand für den Abgleich erhöhen.
@@ -347,7 +390,7 @@ final class PhoneLibrary: ObservableObject {
     /// Sicht auf die Fassung `editionId`; ohne Sprachfassungen oder bei unbekannter Kennung das Buch selbst.
     func view(_ book: LibraryBook, editionId: String?) -> LibraryBook {
         guard let editionId, book.editions != nil else { return book }
-        let editions = BookEditions(book: book)
+        let editions = self.editions(book)
         guard !editions.synthesized, editions.hasLanguages, let e = editions.edition(editionId) else { return book }
         return editionView(book, edition: e)
     }
@@ -356,10 +399,95 @@ final class PhoneLibrary: ObservableObject {
     /// Sprachfassungen ist es das Buch selbst. Billig, solange das Buch nur eine Fassung hat.
     func activeView(_ book: LibraryBook) -> LibraryBook {
         guard (book.editions?.arrayValue?.count ?? 0) > 1 else { return book }
-        let editions = BookEditions(book: book)
-        guard editions.hasLanguages, let e = editions.readingEdition else { return book }
-        return editionView(book, edition: e)
+        let key = Self.derivedKey(book)
+        if let hit = activeViews[key], hit.book == book { return hit.view }
+        let editions = self.editions(book)
+        let view = editions.hasLanguages ? editions.readingEdition.map { editionView(book, edition: $0) } ?? book : book
+        activeViews[key] = (book, view)
+        return view
     }
+
+    // MARK: Abgeleitete Werte je Buch (Regal zeichnet beim Hören laufend neu; Time Profiler 26.11.)
+
+    /// Fassungen eines Buchs. `BookEditions(book:)` dekodiert jede Fassung neu; das kostete im Regal je Zeichnen
+    /// und Buch ein Encode/Decode auf dem Hauptthread. Gültig, solange das Buch (bzw. die Sicht) gleich ist.
+    func editions(_ book: LibraryBook) -> BookEditions {
+        let key = Self.derivedKey(book)
+        if let hit = editionsByBook[key], hit.book == book { return hit.editions }
+        let editions = BookEditions(book: book)
+        if editionsByBook.count > 4096 { editionsByBook.removeAll() }
+        editionsByBook[key] = (book, editions)
+        return editions
+    }
+
+    private var editionsByBook: [String: (book: LibraryBook, editions: BookEditions)] = [:]
+    /// `sync.json` je Buch-ID; `.some(nil)` = keine Datei.
+    private var metaCache: [String: SyncMeta?] = [:]
+    /// Regalwerte je Buch-ID, gültig für den aktuellen Stand von `books` (wird bei jeder Änderung geleert).
+    private var shelfEntries: [String: ShelfEntry] = [:]
+    /// „Hörbuch geladen/im Konto“ und „Text da“ je Sicht fürs Regal, mit Zeitpunkt (siehe `shelfAudioLifetime`).
+    private var shelfAudio: [String: (at: Date, state: ShelfFiles)] = [:]
+    private var activeViews: [String: (book: LibraryBook, view: LibraryBook)] = [:]
+    /// Dekodierte Fortschrittsdatensätze je Rohtext; der Rohtext ändert sich mit jedem Schreiben.
+    private var decodedRecords: [String: ProgressRecord] = [:]
+
+    private static func derivedKey(_ book: LibraryBook) -> String { book.id + "\u{1F}" + (book.editionId ?? "") }
+
+    private func invalidateDerived() {
+        editionsByBook.removeAll()
+        activeViews.removeAll()
+        decodedRecords.removeAll()
+        metaCache.removeAll()
+        shelfEntries.removeAll()
+        shelfAudio.removeAll()
+    }
+
+    // MARK: Regal (Scrollen ruckelte beim Hören, Time Profiler 27.11.: `visible` → `audioKey` → `editions` mit
+    // vollem `LibraryBook`-Vergleich über PassthroughJSON, je Buch und Sortiervergleich)
+
+    /// Was das Regal je Buch braucht, einmal je Stand von `books` berechnet.
+    struct ShelfEntry {
+        let view: LibraryBook
+        let editions: BookEditions
+        let textKey: String
+        let audioKey: String
+    }
+
+    /// Nur für Bücher aus `books`: Der Eintrag gilt ohne Vergleich, weil jede Änderung an `books` alle Einträge leert.
+    func shelfEntry(_ book: LibraryBook) -> ShelfEntry {
+        if let hit = shelfEntries[book.id] { return hit }
+        let view = activeView(book)
+        let entry = ShelfEntry(view: view, editions: editions(book), textKey: textKey(view), audioKey: audioKey(view))
+        shelfEntries[book.id] = entry
+        return entry
+    }
+
+    /// Höchstens so lange gilt „Hörbuch geladen“ im Regal ohne Neuprüfung (Dateien ändern sich auch an Stellen,
+    /// die `invalidateAudioState` nicht kennen); Downloads, Löschen und `sync.json` leeren sofort.
+    static let shelfAudioLifetime: TimeInterval = 10
+
+    struct ShelfFiles: Equatable {
+        /// `hasAudio`
+        let audio: Bool
+        /// `audioInAccount`
+        let audioInAccount: Bool
+        /// `hasText`
+        let text: Bool
+    }
+
+    /// `hasAudio`/`audioInAccount`/`hasText` fürs Regal: dort je Kachel und Zeichnen gefragt, sonst Dateisystem je
+    /// Hörbuchteil. Für Bücher und Sichten; der Schlüssel ist ID plus Fassung.
+    func shelfFiles(_ view: LibraryBook) -> ShelfFiles {
+        let key = Self.derivedKey(view), now = Date()
+        if let hit = shelfAudio[key], now.timeIntervalSince(hit.at) < Self.shelfAudioLifetime, now >= hit.at { return hit.state }
+        let audio = hasAudio(view)
+        let state = ShelfFiles(audio: audio, audioInAccount: !audio && !accountAudio(view).isEmpty, text: hasText(view))
+        shelfAudio[key] = (now, state)
+        return state
+    }
+
+    /// Hörbuchdateien haben sich geändert (Download, Löschen, Abgleich).
+    func invalidateAudioState() { shelfAudio.removeAll() }
 
     /// Liegt etwas zum Hören oder Lesen auf dem iPhone?
     func isPlayable(_ view: LibraryBook) -> Bool { hasText(view) || hasAudio(view) }
@@ -369,7 +497,7 @@ final class PhoneLibrary: ObservableObject {
     func playableView(_ book: LibraryBook) -> LibraryBook {
         let preferred = activeView(book)
         guard preferred.editionId != nil, !isPlayable(preferred) else { return preferred }
-        let editions = BookEditions(book: book)
+        let editions = self.editions(book)
         var order = editions.editions
         if let primary = editions.primary { order.insert(primary, at: 0) }
         for e in order {
@@ -384,9 +512,15 @@ final class PhoneLibrary: ObservableObject {
     /// `text:<seite>:original`, nie unter der Buchkennung. Liefert das Buch (Regal-Stand) oder `nil`, wenn die
     /// Fassung nicht lebt. Gehörte und gelesene Bereiche bleiben; die Stelle zählt nicht als gehört.
     @discardableResult
-    func writeSwitch(bookId: String, plan: SwitchPlan, length: Double) -> LibraryBook? {
+    /// `stamp`: Quellhash und -fassung des Zieltexts. Die Stelle steht im normalisierten Text; jeder Schreibweg mit
+    /// solchen Koordinaten stempelt (`ProgressRecord.stamped`), sonst würde sie beim Öffnen als Rohtext gelesen.
+    func writeSwitch(bookId: String, plan: SwitchPlan, length: Double, stamp: (hash: String, edition: String?)? = nil) -> LibraryBook? {
         guard let raw = rawBook(bookId) else { return nil }
         let now = Self.nowMs()
+        // Die Stelle zählt im normalisierten Text der Zielfassung: im Register ausweisen (`source_hash`), damit
+        // andere Geräte sie beim Heben nicht als Rohzeichen lesen.
+        var plan = plan
+        if plan.toMedium == .text, let stamp { plan.position.sourceHash = stamp.hash }
         guard let changed = raw.settingReading(edition: plan.to, position: plan.position, device: Self.deviceTag, now: now),
               (try? write(changed)) != nil else { return nil }
         var rec = record(plan.position.key) ?? ProgressRecord(offset: 0, length: 0, updated: 0)
@@ -396,6 +530,12 @@ final class PhoneLibrary: ObservableObject {
         rec.anchor = nil
         rec.finished = nil  // eine als fertig markierte Zielfassung beginnt an der Zielstelle
         rec.updated = now
+        if plan.toMedium == .text, let stamp {
+            // Ein Datensatz in fremden Koordinaten (zwischenzeitlich eingespielt) darf seine Bereiche nicht unter
+            // den eigenen Stempel mitnehmen.
+            if rec.sourceHash != stamp.hash { rec.heard = []; rec.read = []; rec.frontier = nil }
+            rec = rec.stamped(hash: stamp.hash, edition: stamp.edition)
+        }
         put(plan.position.key, rec)
         touch(changed)
         return changed
@@ -496,25 +636,33 @@ final class PhoneLibrary: ObservableObject {
 
     /// Buch aus dem Abgleich übernehmen (ohne eigenen Stand zu erhöhen).
     func storeRemote(_ book: LibraryBook, meta: SyncMeta) throws {
-        let local = rawBook(book.id)
-        let flat = BookEditions.senderPrimary(local: local, incoming: book)
-        if let local { adoptEditionFiles(from: local, to: book, oldFlat: flatEditionId(local), newFlat: flat) }
-        try write(book)
-        var merged = meta
-        merged.flatEdition = flat
-        merged.sentEditions = self.meta(book).sentEditions
-        merged.localAudio = self.meta(book).localAudio  // Lokale Angabe, kommt nicht aus dem Konto.
-        setMeta(book, merged)
+        // Assistent (Klasse B): Die Textdateien der Fassungen wechseln (`adoptEditionFiles`), bevor `books` das veröffentlicht, und
+        // `sync.json` (`flatEdition`) bestimmt, aus welcher Fassung der Text kommt.
+        try AssistantContentWatch.shared.around {
+            let local = rawBook(book.id)
+            let flat = BookEditions.senderPrimary(local: local, incoming: book)
+            if let local { adoptEditionFiles(from: local, to: book, oldFlat: flatEditionId(local), newFlat: flat) }
+            try write(book)
+            var merged = meta
+            merged.flatEdition = flat
+            merged.sentEditions = self.meta(book).sentEditions
+            merged.localAudio = self.meta(book).localAudio  // Lokale Angabe, kommt nicht aus dem Konto.
+            setMeta(book, merged)
+        }
     }
 
     func removeRemote(id: String) {
         guard let book = books.first(where: { $0.id == id }) else { return }
-        removeKurzbuchEntries(bookId: id)
-        try? FileManager.default.removeItem(at: dir(book))
-        BookTalkHistoryStore(directory: BookTalkHistoryStore.standardDirectory()).clear(bookId: book.id)
-        for key in allProgressKeys(book) { progress[Self.storageKey(key)] = nil }
-        writeProgress()
-        reload()
+        // Assistent (Klasse B): wie `delete`, die Dateien gehen vor der Veröffentlichung in `books`.
+        AssistantContentWatch.shared.around {
+            removeKurzbuchEntries(bookId: id)
+            try? FileManager.default.removeItem(at: dir(book))
+            metaCache[book.id] = nil
+            BookTalkHistoryStore(directory: BookTalkHistoryStore.standardDirectory()).clear(bookId: book.id)
+            for key in allProgressKeys(book) { progress[Self.storageKey(key)] = nil }
+            writeProgress()
+            reload()
+        }
     }
 
     /// Fortschritt aus dem Abgleich: mit dem eigenen Stand zusammenführen.
@@ -526,12 +674,78 @@ final class PhoneLibrary: ObservableObject {
     /// Alle Fortschrittsschlüssel ohne `progress.`-Präfix.
     var progressKeys: [String] { progress.keys.filter { $0.hasPrefix("progress.") }.map { String($0.dropFirst("progress.".count)) } }
 
+    /// Separater lokaler Spiegel erhält auch Historien, deren Buch noch nicht angekommen ist.
+    var readingHistories: [SyncedReadingHistory] {
+        progress.filter { $0.key.hasPrefix("reading_history.") }.values.compactMap {
+            try? JSONDecoder().decode(SyncedReadingHistory.self, from: Data($0.utf8))
+        }
+    }
+
+    func mergeReadingHistory(_ history: SyncedReadingHistory) throws {
+        let old = readingHistories.first { $0.book == history.book }
+        let merged = old?.merging(history) ?? history
+        progress["reading_history." + history.book] = String(decoding: try JSONEncoder().encode(merged), as: UTF8.self)
+        for (key, record) in merged.records { mergeRemote(key, record) }
+        // Erst nach dauerhaftem Schreiben darf der Abgleich Revision und
+        // Migrationsmarke übernehmen; Schreibfehler gehen an den Pull zurück.
+        try writeProgressDurably()
+        saveTask?.cancel(); saveTask = nil
+    }
+
+    func historiesForSync() -> [SyncedReadingHistory] {
+        var histories: [String: SyncedReadingHistory] = [:]
+        var owners: [String: String] = [:]
+        // Erstes Öffnen der Bibliothek hing 890 ms (Release-Profil 27.11.): Hier entstanden je Buch UND je
+        // Fortschrittsschlüssel die Fassungen neu (Encode/Decode) und `progressKeys` wurde je Buch neu gefiltert.
+        // Jetzt: Schlüssel einmal nach Einheit ordnen, Fassungen je Buch aus `shelfEntry`. Gleiche Zuordnung:
+        // Das letzte passende Buch gewinnt, wie vorher.
+        let keys = progressKeys
+        var keysByUnit: [String: [String]] = [:]
+        for key in keys {
+            guard let unit = key.split(separator: ":").dropFirst().first.map(String.init) else { continue }
+            keysByUnit[unit, default: []].append(key)
+        }
+        for book in books {
+            let owner = readingBookId(book) ?? book.id
+            let editions = shelfEntry(book).editions
+            for key in allProgressKeys(book, editions: editions) { owners[key] = owner }
+            var units: Set<String> = [book.id]
+            if let page = book.text?.pageId { units.insert(page) }
+            for edition in editions.editions { if let page = edition.text?.pageId { units.insert(page) } }
+            for ref in kurzbuecher(book) { if let language = ref.language { units.insert(kurzbuchEntryId(book.id, ref, language)) } }
+            for unit in units { for key in keysByUnit[unit] ?? [] { owners[key] = owner } }
+        }
+        for history in readingHistories {
+            for (key, record) in history.records {
+                let owner = owners[key] ?? history.book
+                owners[key] = owner
+                let next = SyncedReadingHistory(book: owner, records: [key: record])
+                histories[owner] = histories[owner]?.merging(next) ?? next
+            }
+        }
+        for key in keys {
+            guard let record = record(key) else { continue }
+            let hasHistory = !record.readingLog.isEmpty || record.extra["coordinate_history"] != nil
+            guard hasHistory || owners[key].flatMap({ histories[$0]?.records[key] }) != nil else { continue }
+            // Lose Seiten behalten ihre eigene Einheit, bis die Buchzuordnung bekannt ist.
+            guard let book = owners[key] ?? key.split(separator: ":").dropFirst().first.map(String.init) else { continue }
+            let next = SyncedReadingHistory(book: book, records: [key: record])
+            histories[book] = histories[book]?.merging(next) ?? next
+        }
+        return histories.values.sorted { $0.book < $1.book }
+    }
+
     /// Schlüssel in `fortschritt.json` wie am Desktop (`progress.<schlüssel>`, progress.ts).
     static func storageKey(_ key: String) -> String { "progress." + key }
 
     func record(_ key: String) -> ProgressRecord? {
+        if key.hasPrefix(ReadingPagePlaybackSource.progressPrefix) { return ReadingPageLocalProgress.record(key) }
         guard let raw = progress[Self.storageKey(key)] else { return nil }
-        return try? JSONDecoder().decode(ProgressRecord.self, from: Data(raw.utf8))
+        if let hit = decodedRecords[raw] { return hit }
+        guard let rec = try? JSONDecoder().decode(ProgressRecord.self, from: Data(raw.utf8)) else { return nil }
+        if decodedRecords.count > 8192 { decodedRecords.removeAll() }
+        decodedRecords[raw] = rec
+        return rec
     }
 
     // MARK: Stimme je Buchsprache (lva#352)
@@ -545,19 +759,24 @@ final class PhoneLibrary: ObservableObject {
         scheduleSave()
     }
 
-    func textKey(_ book: LibraryBook) -> String { LibraryProgress.textKey(pageId: book.text?.pageId ?? book.id) }
+    func textKey(_ book: LibraryBook) -> String {
+        if book.id.hasPrefix("page:"), ReadingPage.validID(String(book.id.dropFirst(5))) {
+            return ReadingPagePlaybackSource.progressPrefix + String(book.id.dropFirst(5))
+        }
+        return LibraryProgress.textKey(pageId: book.text?.pageId ?? book.id)
+    }
     /// Fortschrittsschlüssel des Hörbuchs: der der Fassung, die dieses Buch (bzw. diese Sicht) darstellt, und nie
     /// aus der Buchkennung abgeleitet, wenn Fassungen da sind (`edition.audio_key`, Spezifikation §4).
     func audioKey(_ book: LibraryBook) -> String {
         guard book.editions != nil else { return LibraryProgress.audioKey(bookId: book.id) }
-        let editions = BookEditions(book: book)
+        let editions = self.editions(book)
         return (editions.edition(book.editionId) ?? editions.primary)?.audioKey ?? LibraryProgress.audioKey(bookId: book.id)
     }
 
     /// Alle Fortschrittsschlüssel des Buchs, über alle Fassungen (zum Löschen).
-    func allProgressKeys(_ book: LibraryBook) -> [String] {
-        var keys = [textKey(book), LibraryProgress.audioKey(bookId: book.id), audioKey(book)]
-        for e in BookEditions(book: book).editions {
+    func allProgressKeys(_ book: LibraryBook, editions known: BookEditions? = nil) -> [String] {
+        var keys = [textKey(book), LibraryProgress.audioKey(bookId: book.id), audioKey(book), "reading:\(book.id)"]
+        for e in (known ?? editions(book)).editions {
             keys.append(e.audioKey)
             if let t = e.textKey { keys.append(t) }
         }
@@ -566,10 +785,41 @@ final class PhoneLibrary: ObservableObject {
 
     // MARK: Schreiben
 
+    private var kurzbuchParents: [String: String] = [:]
+
+    func readingBookId(_ book: LibraryBook) -> String? {
+        if book.id.hasPrefix("page:") { return nil }
+        return kurzbuchParents[book.id] ?? book.id
+    }
+
+    func isKurzbuch(_ book: LibraryBook) -> Bool { kurzbuchParents[book.id] != nil }
+
+    /// Gerätekennung bleibt auch ohne Konto stabil; keine Hardwarekennung und kein Anzeigename.
+    var readingDevice: String {
+        let defaults = UserDefaults.standard
+        let key = "lva.reading.device"
+        if let known = defaults.string(forKey: key) { return known }
+        let id = UUID().uuidString.lowercased(); defaults.set(id, forKey: key); return id
+    }
+
+    func noteReading(_ entry: ReadingLogEntry, bookId: String) {
+        let key = "reading:\(bookId)"
+        var rec = record(key) ?? ProgressRecord(offset: 0, length: 0, updated: 0)
+        rec.readingLog = ReadingLogEntry.union(rec.readingLog + [entry])
+        rec.updated = max(rec.updated, entry.endMs)
+        put(key, rec)
+    }
+
     /// Eigener Stand dieses Geräts: überschreibt wie `saveProgress` am Desktop.
     /// Zusammengeführt wird nur beim Abgleich mit anderen Geräten (Sync).
     func put(_ key: String, _ rec: ProgressRecord) {
-        guard let data = try? JSONEncoder().encode(rec), let text = String(data: data, encoding: .utf8) else { return }
+        if key.hasPrefix(ReadingPagePlaybackSource.progressPrefix) {
+            ReadingPageLocalProgress.put(key, rec)
+            return
+        }
+        var saved = record(key).map { LibraryProgress.merge(rec, $0) } ?? rec
+        if rec.finished == false { saved.finished = false }
+        guard let data = try? JSONEncoder().encode(saved), let text = String(data: data, encoding: .utf8) else { return }
         progress[Self.storageKey(key)] = text
         scheduleSave()
     }
@@ -617,8 +867,12 @@ final class PhoneLibrary: ObservableObject {
     }
 
     private func writeProgress() {
-        guard let data = try? JSONEncoder().encode(progress) else { return }
-        try? data.write(to: progressURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try? writeProgressDurably()
+    }
+
+    private func writeProgressDurably() throws {
+        let data = try JSONEncoder().encode(progress)
+        try data.write(to: progressURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     func write(_ book: LibraryBook) throws {
@@ -638,12 +892,16 @@ final class PhoneLibrary: ObservableObject {
     }
 
     func delete(_ book: LibraryBook) {
-        removeKurzbuchEntries(bookId: book.id)
-        try? FileManager.default.removeItem(at: dir(book))
-        BookTalkHistoryStore(directory: BookTalkHistoryStore.standardDirectory()).clear(bookId: book.id)
-        for key in allProgressKeys(book) { progress[Self.storageKey(key)] = nil }
-        writeProgress()
-        reload()
+        // Assistent (Klasse B): Die Dateien verschwinden vor der Veröffentlichung in `books`; die Meldung kommt deshalb vorher.
+        AssistantContentWatch.shared.around {
+            removeKurzbuchEntries(bookId: book.id)
+            try? FileManager.default.removeItem(at: dir(book))
+            metaCache[book.id] = nil
+            BookTalkHistoryStore(directory: BookTalkHistoryStore.standardDirectory()).clear(bookId: book.id)
+            for key in allProgressKeys(book) { progress[Self.storageKey(key)] = nil }
+            writeProgress()
+            reload()
+        }
     }
 
     // MARK: Import
@@ -674,7 +932,11 @@ final class PhoneLibrary: ObservableObject {
         for url in urls {
             switch Self.kind(of: url) {
             case .text:
-                do { try await importText(url) } catch { problems.append(url.lastPathComponent) }
+                do { try await importText(url) }
+                catch is CancellationError { return }
+                catch ScanImportError.tooManyPages(let n) { problems.append("\(url.lastPathComponent) (\(n) Seiten ohne Text, höchstens \(ImageTextReader.maxScannedPages) per Texterkennung)") }
+                catch ScanImportError.reviewBusy { problems.append("\(url.lastPathComponent) (Scan: erst den offenen Text vorlesen oder verwerfen)") }
+                catch { problems.append(url.lastPathComponent) }
             case .audio: audio.append(url)
             case .drm: problems.append("\(url.lastPathComponent) (DRM-geschützt, z. B. Audible AAX)")
             case .unknown: problems.append("\(url.lastPathComponent) (Format unbekannt)")
@@ -697,38 +959,77 @@ final class PhoneLibrary: ObservableObject {
         let ext = url.pathExtension.lowercased()
         let data: Data = try access(url) { try Data(contentsOf: url) }
         // Entpacken und Text gewinnen abseits des Haupt-Threads.
-        let extracted: ExtractedBook = try await Task.detached(priority: .userInitiated) { () throws -> ExtractedBook in
+        let extraction = Task.detached(priority: .userInitiated) {
+            () throws -> (ExtractedBook, Bool) in
+            try Task.checkCancellation()
             switch ext {
-            case "epub": return try BookText.epub(data)
+            case "epub": return (try BookText.epub(data), false)
             case "pdf":
                 guard let pdf = PDFDocument(data: data) else { throw BookTextError.corrupt("PDF") }
-                let pages = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                // Seiten ohne Textschicht (Scan, auch einzelne Seiten in gemischten PDFs) lokal per
+                // Texterkennung lesen (Apple Vision, kein Netz). Obergrenze vorab, nicht still gekürzt.
+                let layers = try (0..<pdf.pageCount).map { i -> String in
+                    try Task.checkCancellation()
+                    return pdf.page(at: i)?.string?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                }
+                let missing = layers.filter(\.isEmpty).count
+                guard missing <= ImageTextReader.maxScannedPages else { throw ScanImportError.tooManyPages(missing) }
+                let pages = try layers.enumerated().compactMap { i, layer -> String? in
+                    try Task.checkCancellation()
+                    guard layer.isEmpty else { return layer }
+                    guard let page = pdf.page(at: i) else { return nil }
+                    let text = try ImageTextReader.text(ofScannedPage: page)
+                    return text.isEmpty ? nil : text
+                }
                 guard !pages.isEmpty else { throw BookTextError.empty }
                 let attrs = pdf.documentAttributes
                 // Erste Seite als Titelbild; PDFs tragen kein eigenes Cover.
                 let first = pdf.page(at: 0)?.thumbnail(of: CGSize(width: 900, height: 1300), for: .mediaBox).jpegData(compressionQuality: 0.85)
-                return ExtractedBook(title: attrs?[PDFDocumentAttribute.titleAttribute] as? String,
-                                     authors: (attrs?[PDFDocumentAttribute.authorAttribute] as? String).map { [$0] } ?? [], language: nil,
-                                     text: pages.joined(separator: "\n\n"), cover: first)
-            default: return ExtractedBook(title: nil, authors: [], language: nil, text: try BookText.plain(data))
+                return (ExtractedBook(title: attrs?[PDFDocumentAttribute.titleAttribute] as? String,
+                                      authors: (attrs?[PDFDocumentAttribute.authorAttribute] as? String).map { [$0] } ?? [], language: nil,
+                                      text: pages.joined(separator: "\n\n"), cover: first), missing > 0)
+            default: return (ExtractedBook(title: nil, authors: [], language: nil, text: try BookText.plain(data)), false)
             }
-        }.value
+        }
+        // Ein abgebrochener Import muss auch den abseits laufenden PDF-Durchgang abbrechen.
+        let (extracted, scanned) = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let result = try await extraction.value
+            try Task.checkCancellation()
+            return result
+        } onCancel: {
+            extraction.cancel()
+        }
+        // Erkannter Text (Scan) geht wie Fotos erst ins Prüfblatt; „Vorlesen“ legt ihn dort an.
+        if scanned {
+            let title = extracted.title?.isEmpty == false ? extracted.title! : url.deletingPathExtension().lastPathComponent
+            guard TextIntakeModel.shared.openReview(title: title, text: extracted.text, source: "\(url.lastPathComponent) (Texterkennung)") else {
+                throw ScanImportError.reviewBusy
+            }
+            return
+        }
         let title = (extracted.title?.isEmpty == false ? extracted.title! : url.deletingPathExtension().lastPathComponent)
         var book = match(title: title) ?? LibraryBook(id: Self.newId(), title: title, authors: extracted.authors,
                                                        coverSource: "generated", addedMs: Self.nowMs())
         if book.authors.isEmpty { book.authors = extracted.authors }
         if book.language == nil { book.language = extracted.language }
+        if book.description?.isEmpty != false { book.description = extracted.description }
         book.text = LibraryTextVersion(pageId: "ios_\(book.id)", origin: "document", sourceName: url.lastPathComponent)
-        // Cover aus dem EPUB wie am Desktop; ein vorhandenes echtes Cover bleibt.
-        var newCover = false
-        if let cover = extracted.cover, coverURL(book) == nil || book.coverSource == "generated" {
+        // Assistent (Klasse B): Ein gleichnamiges Buch bekommt hier einen neuen Text (`match`): Die Meldung kommt VOR dem ersten
+        // Schreiben (`buch.json`, Text, Angaben) und endet danach; `books` sieht der Durchgang der Indexierung erst nach dem Text.
+        try AssistantContentWatch.shared.around {
+            // Cover aus dem EPUB wie am Desktop; ein vorhandenes echtes Cover bleibt.
+            var newCover = false
+            if let cover = extracted.cover, coverURL(book) == nil || book.coverSource == "generated" {
+                try write(book)
+                storeCover(cover, for: book)
+                if coverURL(book) != nil { book.coverSource = "file"; newCover = true }
+            }
             try write(book)
-            storeCover(cover, for: book)
-            if coverURL(book) != nil { book.coverSource = "file"; newCover = true }
+            try extracted.text.write(to: textURL(book), atomically: true, encoding: .utf8)
+            var m = meta(book); m.files.text = nil; if newCover { m.files.cover = nil }; m.updated = Self.nowMs(); setMeta(book, m)
         }
-        try write(book)
-        try extracted.text.write(to: textURL(book), atomically: true, encoding: .utf8)
-        var m = meta(book); m.files.text = nil; if newCover { m.files.cover = nil }; m.updated = Self.nowMs(); setMeta(book, m)
     }
 
     private func importAudio(_ urls: [URL]) async throws {
@@ -760,7 +1061,7 @@ final class PhoneLibrary: ObservableObject {
         } else {
             try FileManager.default.moveItem(at: staging, to: audioDir)
         }
-        Self.excludeFromBackup(audioDir)
+        Self.excludeAudioFromBackup(bookId: book.id, audioDir)
         // Angaben aus den Dateien (M4B/M4A-Atome, ID3): Titel, Personen, Cover, Kapitel.
         var fileInfos: [AudiobookFileInfo] = []
         var artwork: Data?

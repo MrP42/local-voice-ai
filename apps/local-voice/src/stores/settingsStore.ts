@@ -15,6 +15,9 @@ import type {
   MeetingNoticeSettings,
 } from "@/bindings";
 import { commands } from "@/bindings";
+import { toast } from "sonner";
+import i18n from "@/i18n";
+import { richtlinienText } from "@/lib/firmenrichtlinie";
 
 interface SettingsStore {
   settings: Settings | null;
@@ -229,6 +232,8 @@ const settingUpdaters: {
     commands.changeLazyStreamCloseSetting(value as boolean),
   local_update_dir: (value) =>
     commands.changeLocalUpdateDirSetting((value as string | null) ?? null),
+  download_proxy: (value) =>
+    commands.changeDownloadProxySetting((value as string | null) ?? null),
   overlay_style: (value) => commands.changeOverlayStyleSetting(value as string),
   vad_enabled: (value) => commands.changeVadEnabledSetting(value as boolean),
   show_tray_icon: (value) =>
@@ -249,6 +254,8 @@ const settingUpdaters: {
     commands.changeMeetingLanguageSetting(value as string),
   meeting_model: (value) =>
     commands.changeMeetingModelSetting((value as string | null) ?? null),
+  accurate_model: (value) =>
+    commands.changeAccurateModelSetting((value as string | null) ?? null),
   // M1-P1f
   meeting_capture_system: (value) =>
     commands.changeMeetingCaptureSystemSetting(value as boolean),
@@ -291,6 +298,8 @@ const settingUpdaters: {
   // U7
   meeting_import_parallel: (value) =>
     commands.changeMeetingImportParallelSetting(value as number),
+  audiobook_tempo: (value) =>
+    commands.changeAudiobookTempoSetting(value as "gentle" | "balanced" | "fast"),
   // M3-P3c
   meeting_diarization: (value) =>
     commands.changeMeetingDiarizationSetting((value as string) || "auto"),
@@ -328,6 +337,10 @@ const settingUpdaters: {
     commands.changeMeetingMcpEnabledSetting(value as boolean),
   meeting_mcp_include_transcript: (value) =>
     commands.changeMeetingMcpIncludeTranscriptSetting(value as boolean),
+  // G9a-2 (lva#578): „Eigene Domänen“ speichert MeetingAiReleaseSettings selbst (Rückgabe der
+  // abgelehnten Einträge); hier nur der Schalter.
+  meeting_cloud_with_externals: (value) =>
+    commands.changeMeetingCloudWithExternalsSetting(value as boolean),
   // Sprachgespräch Stufe 2
   // lva#485: Ein Fehler des Kerns muss werfen, sonst bliebe der nicht gespeicherte Wert sichtbar
   // (und „Zugriff auf alle Inhalte“ meldete Erfolg).
@@ -503,7 +516,23 @@ export const useSettingsStore = create<SettingsStore>()(
 
         const updater = settingUpdaters[key];
         if (updater) {
-          await updater(value);
+          const ergebnis = await updater(value);
+          // Firmenrichtlinie (lva#882): eine gesperrte Einstellung lehnt das
+          // Backend mit `richtlinie:<schalter>: …` ab. Dann den alten Wert
+          // zeigen und sagen, warum; andere Fehler bleiben wie bisher.
+          const fehler =
+            ergebnis &&
+            typeof ergebnis === "object" &&
+            "status" in ergebnis &&
+            ergebnis.status === "error" &&
+            "error" in ergebnis
+              ? ergebnis.error
+              : null;
+          const meldung = richtlinienText((k) => i18n.t(k), fehler);
+          if (meldung) {
+            toast.warning(meldung);
+            throw new Error(meldung);
+          }
         } else if (key !== "bindings" && key !== "selected_model") {
           console.warn(`No handler for setting: ${String(key)}`);
         }

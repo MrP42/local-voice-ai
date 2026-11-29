@@ -340,6 +340,34 @@ const withMinutes = (page: Page, edited = false) =>
 const editor = (page: Page) =>
   page.getByTestId("minutes-editor").locator("textarea");
 
+/**
+ * Y1 (#1023): Bearbeiten und Neu erzeugen stehen im Menue "Mehr", Kopieren und
+ * Speichern des Protokolls im Menue "Kopieren" des Kopfes.
+ */
+const openMenu = async (page: Page, trigger: string) => {
+  await page.getByTestId(trigger).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+};
+const choose = async (page: Page, trigger: string, item: string) => {
+  await openMenu(page, trigger);
+  await page.getByTestId(item).evaluate((el) => (el as HTMLElement).click());
+};
+const startEdit = (page: Page) => choose(page, "meeting-menu", "menu-doc-edit");
+const regenerate = (page: Page) =>
+  choose(page, "meeting-menu", "menu-regen-minutes");
+const expectItem = async (
+  page: Page,
+  trigger: string,
+  item: string,
+  enabled: boolean,
+) => {
+  await openMenu(page, trigger);
+  if (enabled) await expect(page.getByTestId(item)).toBeEnabled();
+  else await expect(page.getByTestId(item)).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+};
+
 test.describe("Protokoll bearbeiten: Logik", () => {
   test("angeklickter Block wird im Markdown gefunden", () => {
     const at = locateInMarkdown(
@@ -372,14 +400,14 @@ test.describe("Protokoll bearbeiten", () => {
     await withMinutes(page);
     await openMinutes(page);
     await expect(page.getByTestId("minutes-doc")).toContainText("Indilarco");
-    await page.getByTestId("minutes-edit").click();
+    await startEdit(page);
 
     await expect(page.getByTestId("minutes-editor")).toBeVisible();
     await expect(page.getByTestId("editor-menu")).toBeVisible();
     await expect(page.getByTestId("editor-menu-format-bold")).toBeVisible();
     await expect(editor(page)).toHaveValue(BODY);
     // Neu erzeugen ist waehrend des Bearbeitens gesperrt.
-    await expect(page.getByTestId("minutes-generate")).toBeDisabled();
+    await expectItem(page, "meeting-menu", "menu-regen-minutes", false);
 
     // Suchen und Ersetzen: alle "Indilarco" -> "Enelaco".
     await page.getByTestId("editor-menu-find").click();
@@ -410,8 +438,8 @@ test.describe("Protokoll bearbeiten", () => {
     );
     await expect(page.getByTestId("minutes-edited")).toBeVisible();
 
-    // Herunterladen nutzt dasselbe (gespeicherte) Dokument.
-    await page.getByTestId("minutes-export").click();
+    // Speichern (Menue Kopieren) nutzt dasselbe (gespeicherte) Dokument.
+    await choose(page, "meeting-copy-menu", "copy-menu-minutes-save");
     // Der Speichern-Dialog der Attrappe liefert null: kein Export, kein Fehler.
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
@@ -501,7 +529,7 @@ test.describe("Protokoll bearbeiten", () => {
   }) => {
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-edit").click();
+    await startEdit(page);
     await editor(page).fill(BODY + "\n- Nachtrag");
     await page.getByTestId("minutes-edit-cancel").click();
     await expect(page.getByTestId("minutes-edit-discard")).toBeVisible();
@@ -511,7 +539,7 @@ test.describe("Protokoll bearbeiten", () => {
     await expect(page.getByTestId("minutes-doc")).toContainText("Nachtrag");
 
     // Ohne Aenderung schliesst Abbrechen sofort.
-    await page.getByTestId("minutes-edit").click();
+    await startEdit(page);
     await page.getByTestId("minutes-edit-cancel").click();
     await expect(page.getByTestId("minutes-editor")).toHaveCount(0);
   });
@@ -521,11 +549,17 @@ test.describe("Protokoll bearbeiten", () => {
   }) => {
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-edit").click();
+    await startEdit(page);
     await editor(page).fill(BODY + "\n- Entwurf");
-    // Kopieren, Herunterladen und Vorlesen sind waehrend des Bearbeitens gesperrt.
-    await expect(page.getByTestId("minutes-copy")).toBeDisabled();
-    await expect(page.getByTestId("minutes-export")).toBeDisabled();
+    // Kopieren, Speichern und Vorlesen sind waehrend des Bearbeitens gesperrt.
+    await expectItem(page, "meeting-copy-menu", "copy-menu-minutes", false);
+    await expectItem(
+      page,
+      "meeting-copy-menu",
+      "copy-menu-minutes-save",
+      false,
+    );
+    await expectItem(page, "meeting-menu", "menu-doc-readaloud", false);
 
     // Ein Lauf (z. B. aus dem Menue) legt Version 2 an und meldet "done".
     await page.evaluate(() => {
@@ -555,7 +589,7 @@ test.describe("Protokoll bearbeiten", () => {
       (window as any).__stale = true;
     });
     await openMinutes(page);
-    await page.getByTestId("minutes-edit").click();
+    await startEdit(page);
     await editor(page).fill(BODY + "\n- Meine Korrektur");
     await page.getByTestId("minutes-edit-save").click();
     await expect(page.getByTestId("minutes-edit-error")).toContainText(
@@ -571,13 +605,13 @@ test.describe("Protokoll bearbeiten", () => {
     await openMinutes(page);
     await expect(page.getByTestId("minutes-edited")).toBeVisible();
 
-    await page.getByTestId("minutes-generate").click();
+    await regenerate(page);
     await expect(page.getByTestId("regenerate-edited-dialog")).toBeVisible();
     await page.getByTestId("regenerate-edited-cancel").click();
     await expect(page.getByTestId("regenerate-edited-dialog")).toHaveCount(0);
     expect(await calls(page, "meetings_generate_minutes")).toHaveLength(0);
 
-    await page.getByTestId("minutes-generate").click();
+    await regenerate(page);
     await page.getByTestId("regenerate-edited-go").click();
     await expect
       .poll(async () => (await calls(page, "meetings_generate_minutes")).length)
@@ -726,7 +760,7 @@ test.describe("Protokoll bearbeiten: Vorschau", () => {
 
         await page.getByTestId("replace-all").click();
         await page.getByTestId("minutes-edit-save").click();
-        await page.getByTestId("minutes-generate").click();
+        await regenerate(page);
         await expect(
           page.getByTestId("regenerate-edited-dialog"),
         ).toBeVisible();

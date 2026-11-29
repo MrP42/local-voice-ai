@@ -11,6 +11,7 @@ import { Input } from "../../ui/Input";
 import { Select } from "../../ui/Select";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
 import { ParticipantNotice } from "./ParticipantNotice";
+import { useFirmenrichtlinie } from "../../../hooks/useFirmenrichtlinie";
 import { TemplatePicker } from "./notes/TemplatePicker";
 
 /** Auswahlwert für "Kein Projekt". */
@@ -110,6 +111,7 @@ export const StartRecordingDialog: React.FC<StartRecordingDialogProps> = ({
   const noticeBlocks =
     noticeIsRequired(noticeSettingsOf(getSetting("meeting_notice"))) &&
     noticeCount === 0;
+  const systemtonGesperrt = useFirmenrichtlinie().gesperrt("kein_systemton");
   const projectOptions = [
     { value: NO_PROJECT, label: t("meetings.startDialog.projectNone") },
     ...folders.map((f) => ({ value: f.id, label: f.name })),
@@ -231,10 +233,16 @@ export const StartRecordingDialog: React.FC<StartRecordingDialogProps> = ({
           aria-label={t("meetings.startDialog.options")}
         >
           <ToggleSwitch
-            checked={captureSystem}
+            checked={captureSystem && !systemtonGesperrt}
             onChange={onCaptureSystemChange}
             label={t("meetings.record.captureSystem")}
-            description={t("meetings.record.captureSystemHint")}
+            description={
+              systemtonGesperrt
+                ? t("firmenrichtlinie.gesperrt.kein_systemton")
+                : t("meetings.record.captureSystemHint")
+            }
+            descriptionMode={systemtonGesperrt ? "inline" : "tooltip"}
+            disabled={systemtonGesperrt}
             testId="capture-system"
           />
           {captureSystem && (

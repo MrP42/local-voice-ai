@@ -121,14 +121,16 @@ test.describe("Sprach-Chip", () => {
     await shoot(page, "g5-sprach-chip");
   });
 
-  test("der Kopf bleibt mit dem Chip kompakt (nicht hoeher als 120 px)", async ({
+  // lva#1023 („ruhiger Kopf“): Marken sind 30 px hoch und brechen in der schmalen Mitte
+  // (1366, mit Bedienspalte) um; die fruehere Grenze von 120 px galt der kleinen Chipzeile.
+  test("der Kopf bleibt mit dem Chip begrenzt; die Sprachmarke ist eine 30-px-Marke", async ({
     page,
   }) => {
     await setup(page);
     const box = await page.getByTestId("rec-detail-head").boundingBox();
-    expect(box!.height).toBeLessThanOrEqual(120);
-    const row = await page.getByTestId("rec-detail-chips-main").boundingBox();
-    expect(row!.height).toBeLessThanOrEqual(26);
+    expect(box!.height).toBeLessThanOrEqual(270);
+    const mark = await chip(page).boundingBox();
+    expect(Math.round(mark!.height)).toBe(30);
   });
 
   test("schmal steht nur der Code, der Name bleibt im Namen fuer Hilfsmittel", async ({
@@ -195,6 +197,7 @@ test.describe("Sprach-Chip", () => {
       meetingId: "m2",
       modelId: "qwen3-asr-1.7b",
       language: "fr",
+      range: null,
     });
   });
 
@@ -689,7 +692,7 @@ test.describe("Grundlage und Ausgabesprache", () => {
     );
     await shoot(page, "g5-protokoll-kopf");
     // Info-Dialog: Grundlage des Protokolls.
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     await expect(page.getByTestId("minutes-basis")).toHaveText(
       "Grundlage: Übersetzung (Deutsch) · Protokoll auf Englisch",
     );
@@ -711,7 +714,7 @@ test.describe("Grundlage und Ausgabesprache", () => {
     await dialog.getByTestId("regen-notes-go").click();
     await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
     await expect(page.getByTestId("enhanced-basis")).toHaveCount(0);
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     await expect(page.getByTestId("notes-basis")).toHaveText(
       "Grundlage: Übersetzung (Deutsch) · KI-Notizen auf Deutsch",
     );

@@ -155,25 +155,21 @@ fn map_fallback(reason: PasteFallback) -> Result<NoticeFallback, String> {
 /// Name der Programmdatei zu einem Prozess (`ms-teams.exe`), nie ein
 /// Fenstertitel (Titel koennen Personendaten enthalten). `None`, wenn der
 /// Prozess nicht lesbar ist; der Aufrufer behandelt das als unbekanntes Ziel.
-/// Laeuft im eigenen Prozess (kein Kindprozess) und liest nur diesen einen Eintrag.
+/// Die Windows-Momentaufnahme oeffnet keinen Prozess (lva#873); nur dessen
+/// Dateiname wird verwendet. Andere Plattformen bieten ausschliesslich Kopieren.
+#[cfg(target_os = "windows")]
 fn process_name(pid: u32) -> Option<String> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let pid = Pid::from_u32(pid);
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
-    );
-    let process = system.process(pid)?;
-    let name = process.name().to_string_lossy().trim().to_string();
-    if !name.is_empty() {
-        return Some(name);
-    }
-    process
-        .exe()
-        .and_then(|exe| exe.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
+    crate::prozessliste::snapshot()
+        .ok()?
+        .into_iter()
+        .find(|entry| entry.pid == pid)
+        .map(|entry| entry.name.to_string_lossy().trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_name(_pid: u32) -> Option<String> {
+    None
 }
 
 /// Der Startdialog oeffnet: gibt ihm ein neues, zufaelliges Token. Nachweise vor

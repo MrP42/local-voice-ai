@@ -14,6 +14,7 @@ import { RecordingRetentionPeriodSelector } from "../RecordingRetentionPeriod";
 import { UpdateChecksToggle } from "../UpdateChecksToggle";
 import { ShowWhatsNewOnUpdate } from "../ShowWhatsNewOnUpdate";
 import { LocalUpdateDirectory } from "../LocalUpdateDirectory";
+import { DownloadProxy } from "../DownloadProxy";
 import { AppDataDirectory } from "../AppDataDirectory";
 import { LibraryLayoutSettings } from "../LibraryLayoutSettings";
 import { openSettingsTab } from "@/lib/openSettingsTab";
@@ -22,6 +23,8 @@ import { ExperimentalToggle } from "../ExperimentalToggle";
 import { KeyboardImplementationSelector } from "../debug/KeyboardImplementationSelector";
 import { AccelerationSelector } from "../AccelerationSelector";
 import { LazyStreamClose } from "../LazyStreamClose";
+import { MemoryGuardSettings } from "../MemoryGuardSettings";
+import { SPEICHERSCHUTZ_ANKER } from "@/lib/meldungenEinrichten";
 import { useSettings } from "../../../hooks/useSettings";
 
 /**
@@ -63,6 +66,16 @@ export const AppTab: React.FC = () => {
         <LogDirectory grouped={true} />
       </SettingsGroup>
 
+      {/* Speicherschutz (lva#654): auch hier, nicht nur im Speicher-Popover
+          der Fußleiste; Ziel von „Grenze ändern“ in den Meldungen. */}
+      <SettingsGroup
+        title={t("memoryGuard.title")}
+        description={t("memoryGuard.groupDescription")}
+        anchor={SPEICHERSCHUTZ_ANKER}
+      >
+        <MemoryGuardSettings descriptionMode="tooltip" grouped={true} />
+      </SettingsGroup>
+
       {/* Buch-Ordner (lva#365): Neu ordnen, alte Ordnung, Sicherungen. */}
       <SettingsGroup
         title={t("settings.app.groups.library")}
@@ -86,6 +99,7 @@ export const AppTab: React.FC = () => {
       <SettingsGroup title={t("settings.app.groups.updates")}>
         <UpdateChecksToggle descriptionMode="tooltip" grouped={true} />
         <LocalUpdateDirectory descriptionMode="tooltip" grouped={true} />
+        <DownloadProxy descriptionMode="tooltip" grouped={true} />
         <ShowWhatsNewOnUpdate descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
 

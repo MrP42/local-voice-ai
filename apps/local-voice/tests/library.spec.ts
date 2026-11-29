@@ -2,6 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import { oeffneProfilmenue } from "./profilmenue";
+import { installLibraryTranscriptionMock } from "./libraryTranscriptionMock";
 
 // Bibliothek (lva#152): ein Buch = ein Eintrag, Raster mit Weiterhören,
 // Produktseite, Hinzufügen mit Dublettenerkennung, dauerhafter Fortschritt.
@@ -73,6 +74,7 @@ const BOOKS = [
 ];
 
 test.beforeEach(async ({ page }) => {
+  await installLibraryTranscriptionMock(page);
   page.on("pageerror", (error) => {
     throw error;
   });
@@ -170,6 +172,8 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "tts_extract_document")
             return (w as { __extracted?: string }).__extracted ?? "# Ein Buch\n\nText.";
           if (cmd === "library_list") return list;
+          if (cmd.startsWith("library_transcription_"))
+            return (w as any).__libraryTranscriptionMock(cmd, args);
           // Kurzbuch (lva#205): Dokumente und Text aus window.__kidocs / __docText.
           if (cmd === "book_ai_documents") return (w as { __kidocs?: unknown[] }).__kidocs ?? [];
           if (cmd === "book_ai_document_text") return (w as { __docText?: string }).__docText ?? "";
@@ -227,6 +231,13 @@ test.beforeEach(async ({ page }) => {
           }
           if (cmd === "meetings_get_segments")
             return (w.__segments as Record<string, unknown[]>)[String(args?.meetingId)] ?? [];
+          if (cmd === "meetings_continue") {
+            const id = String(args?.meetingId);
+            const error = (w as { __continueError?: string }).__continueError;
+            if (error) throw error;
+            (w.__jobStatus as Record<string, string>)[id] = "queued";
+            return null;
+          }
           if (cmd === "plugin:dialog|open")
             return (w as { __pick?: string }).__pick ?? null;
           if (cmd === "library_find_duplicate") {
@@ -432,6 +443,112 @@ const calls = (page: Page, cmd: string) =>
     cmd,
   );
 
+for (const unavailable of ["null", "unknown", "rejected"] as const) {
+  test(`Fehlender Steuerungsstatus (${unavailable}): Bibliothek bleibt ohne Steuerknopfe bedienbar`, async ({ page }) => {
+    await page.addInitScript((mode) => {
+      const w = window as any;
+      const original = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: unknown) => {
+        if (cmd === "library_transcription_status") {
+          w.__calls.push([cmd, args]);
+          if (mode === "rejected") throw "synthetic unsupported command";
+          return mode === "null" ? null : { state: "future", generations: [] };
+        }
+        return original(cmd, args);
+      };
+    }, unavailable);
+    await page.goto("/");
+    await expect(page.getByTestId("library-card")).toHaveCount(3);
+    await expect.poll(async () => (await calls(page, "library_transcription_status")).length).toBeGreaterThan(0);
+    await expect(page.getByTestId("transcription-toggle")).toHaveCount(0);
+    await expect(page.getByTestId("transcription-cancel")).toHaveCount(0);
+    expect((await calls(page, "library_transcription_status")).every((a) => a.bookId === "book_2")).toBe(true);
+    await page.getByTestId("library-filter-noAudio").click();
+    await expect(page.getByTestId("library-card")).toHaveCount(1);
+  });
+}
+
+test("Transkriptionskarte: Pause und Fortsetzen steuern dasselbe Buch", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/");
+  const row = page.locator(".library-job").filter({ hasText: "Der Schimmelreiter" });
+  const toggle = row.getByTestId("transcription-toggle");
+  await expect(toggle).toHaveAccessibleName("Anhalten");
+  await toggle.click();
+  await expect.poll(() => calls(page, "library_transcription_pause")).toEqual([{ bookId: "book_2" }]);
+  await page.clock.runFor(5100);
+  await expect(toggle).toHaveAccessibleName("Fortsetzen");
+  await expect(row).toContainText("Pausiert");
+  await toggle.click();
+  await expect.poll(() => calls(page, "library_transcription_resume")).toEqual([{ bookId: "book_2" }]);
+  await page.clock.runFor(5100);
+  await expect(toggle).toHaveAccessibleName("Anhalten");
+});
+
+for (const keepPartial of [true, false]) {
+  test(`Transkriptionskarte: Abbrechen mit ${keepPartial ? "Behalten" : "Verwerfen"}`, async ({ page }) => {
+    await page.clock.install();
+    await page.goto("/");
+    const row = page.locator(".library-job").filter({ hasText: "Der Schimmelreiter" });
+    await row.getByTestId("transcription-cancel").click();
+    await expect(row.getByTestId("transcription-cancel-keep")).toBeFocused();
+    await row.getByTestId(keepPartial ? "transcription-cancel-keep" : "transcription-cancel-discard").click();
+    await expect.poll(() => calls(page, "library_transcription_cancel")).toEqual([{ bookId: "book_2", keepPartial }]);
+    await page.clock.runFor(5100);
+    await expect(row).toContainText("Abgebrochen");
+    await expect(row.getByTestId("transcription-toggle")).toHaveAccessibleName("Fortsetzen");
+    // Abgebrochen: statt „Abbrechen“ steht „Entfernen“ da (Patrick 26.11.2026).
+    await expect(row.getByTestId("transcription-cancel")).toHaveCount(0);
+    await expect(row.getByTestId("transcription-remove")).toBeEnabled();
+  });
+}
+
+test("Transkriptionskarte: fehlgeschlagen zeigt Erneut versuchen und Entfernen statt Anhalten", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as any;
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: unknown) => {
+      const result = await original(cmd, args);
+      if (cmd === "meetings_list" && w.__failM1)
+        return (result as { id: string }[]).map((m) => (m.id === "m1" ? { ...m, status: "failed" } : m));
+      return result;
+    };
+  });
+  await page.clock.install();
+  await page.goto("/");
+  const row = page.locator(".library-job").filter({ hasText: "Der Schimmelreiter" });
+  await expect(row.getByTestId("transcription-toggle")).toHaveAccessibleName("Anhalten");
+  await page.evaluate(() => {
+    (window as unknown as { __failM1: boolean }).__failM1 = true;
+  });
+  await page.clock.runFor(5100);
+  await expect(row.getByTestId("transcription-toggle")).toHaveCount(0);
+  await expect(row.getByTestId("transcription-cancel")).toHaveCount(0);
+  await expect(row.getByTestId("transcription-retry")).toHaveAccessibleName("Erneut versuchen");
+  await row.getByTestId("transcription-remove").click();
+  await expect(row.getByTestId("transcription-remove-confirm")).toBeFocused();
+  await row.getByTestId("transcription-remove-confirm").click();
+  await expect.poll(() => calls(page, "library_transcription_cancel")).toEqual([{ bookId: "book_2", keepPartial: false }]);
+  // Entfernen nimmt den Auftrag wirklich heraus (Codex zu #944): keine Verweise mehr, keine Zeile.
+  await expect(page.locator(".library-job").filter({ hasText: "Der Schimmelreiter" })).toHaveCount(0);
+  const saved = await page.evaluate(
+    () => (window as unknown as { __books: { id: string; audio: { transcript_job: string | null } | null }[] }).__books.find((b) => b.id === "book_2")?.audio?.transcript_job,
+  );
+  expect(saved).toBeNull();
+});
+
+test("Transkriptionskarte: Escape schliesst nur die Abbruchfrage", async ({ page }) => {
+  await page.goto("/");
+  const row = page.locator(".library-job").filter({ hasText: "Der Schimmelreiter" });
+  await row.getByTestId("transcription-cancel").click();
+  await expect(row.getByTestId("transcription-cancel-keep")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(row.getByTestId("transcription-cancel-keep")).toHaveCount(0);
+  await expect(row.getByTestId("transcription-cancel")).toBeFocused();
+  expect(await calls(page, "library_transcription_cancel")).toHaveLength(0);
+  await expect(row.getByTestId("transcription-toggle")).toHaveAccessibleName("Anhalten");
+});
+
 test("Raster: ein Eintrag je Buch mit Text-/Audio-Kennzeichen und Fortschritt", async ({
   page,
 }) => {
@@ -491,6 +608,26 @@ test("Klick aufs Cover öffnet die Produktseite, Lesen springt ins Vorlesen", as
   await expect
     .poll(() => page.evaluate(() => window.localStorage.getItem("lva.ui.section")))
     .toBe("tts");
+  // lva#1011: Der Leser gehört zur Bibliothek – Navigation bleibt auf
+  // „Bibliothek“, keine Vorlesen-Seitenliste, „Bibliothek“ führt zum Buch zurück.
+  const nav = page.getByRole("navigation", { name: /Navigation|Hauptnavigation/ }).first();
+  await expect(page.locator('[aria-current="page"]').first()).toContainText("Bibliothek");
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+  await expect(page.getByTestId("pages-expand")).toHaveCount(0);
+  await page.screenshot({ path: shot("bibliothek-leser-1440.png") });
+  // Die Zurück-Leiste kürzt die Arbeitsfläche, statt sie unten herausragen zu
+  // lassen – auch bei hohen Fenstern (Codex-Review #1021).
+  await page.setViewportSize({ width: 1440, height: 1300 });
+  const box = await page.locator(".tts-workspace--fill").boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(1300);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId("reader-library-back").click();
+  await expect(page.getByTestId("library-detail")).toBeVisible();
+  await expect(page.getByTestId("library-detail").getByRole("heading", { name: "Effi Briest" })).toBeVisible();
+  // „Vorlesen“ in der Navigation: lose Seiten, die Seitenliste ist wieder da.
+  await nav.getByText("Vorlesen", { exact: true }).click();
+  await expect(page.getByTestId("reader-library-bar")).toHaveCount(0);
+  await expect(page.locator('[aria-current="page"]').first()).toContainText("Vorlesen");
 });
 
 test("Play auf der Karte startet sofort: Vorlesen mit Autostart", async ({ page }) => {
@@ -513,6 +650,65 @@ test("Play auf der Karte startet sofort: Vorlesen mit Autostart", async ({ page 
   expect(
     await page.evaluate(() => window.sessionStorage.getItem("lva.library.autoplay")),
   ).toBeNull();
+});
+
+test("Wiedergabeleiste: Vorlesen läuft weiter, auch wenn man in der Bibliothek blättert (lva#1011)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page
+    .getByTestId("library-card")
+    .filter({ hasText: "Die Verwandlung" })
+    .getByTestId("library-play")
+    .click();
+  await expect
+    .poll(async () =>
+      (await calls(page, "tts_speak_text")).length +
+      (await calls(page, "tts_speak_resume")).length,
+    )
+    .toBeGreaterThan(0);
+  await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+  await emit(page, "tts-speak-progress", { position: 2, total: 12 });
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+  // Ein anderer Reiter im Leser darf die Leiste nicht auf einen anderen Text
+  // umlenken (Codex-Review #1021).
+  await page.getByRole("tab", { name: "Übersetzung" }).first().click();
+  await page.getByTestId("reader-library-back").click();
+  // „← Bibliothek“ führt zur Buchseite des gelesenen Buchs.
+  await expect(
+    page.getByTestId("library-detail").getByRole("heading", { name: "Die Verwandlung" }),
+  ).toBeVisible();
+  const player = page.getByTestId("library-reader-player");
+  await expect(player).toBeVisible();
+  await expect(player).toContainText("Die Verwandlung");
+  await expect(page.getByTestId("library-reader-player-sub")).toContainText("Wird vorgelesen");
+  await expect(player.getByRole("status")).toHaveText("Wird vorgelesen");
+  await page.screenshot({ path: shot("bibliothek-wiedergabeleiste-1440.png") });
+  // Pause aus der Leiste hält den Leser an.
+  const before =
+    (await calls(page, "tts_cancel")).length + (await calls(page, "tts_speak_pause")).length;
+  await page.getByTestId("library-reader-player-toggle").click();
+  await expect
+    .poll(
+      async () =>
+        (await calls(page, "tts_cancel")).length +
+        (await calls(page, "tts_speak_pause")).length,
+    )
+    .toBeGreaterThan(before);
+  await emit(page, "tts-state-changed", { phase: "stopped", message: null });
+  await expect(player.getByRole("status")).toHaveText("Angehalten");
+  // Fortsetzen nimmt die angehaltene Sitzung auf, statt neu zu starten.
+  const starts = (await calls(page, "tts_speak_text")).length;
+  await page.getByTestId("library-reader-player-toggle").click();
+  await expect.poll(async () => (await calls(page, "tts_speak_resume")).length).toBeGreaterThan(0);
+  expect((await calls(page, "tts_speak_text")).length).toBe(starts);
+  // „Zum Leser“ führt zurück ins Buch.
+  await page.getByTestId("library-reader-player-open").click();
+  await expect
+    .poll(() => page.evaluate(() => window.localStorage.getItem("lva.ui.section")))
+    .toBe("tts");
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
 });
 
 test("Hörbuch zu vorhandenem Buch: wird angehängt, kein zweiter Eintrag", async ({
@@ -2630,118 +2826,145 @@ test("In Arbeit: Stand „12 von 36“ nennt, wie viele parallel laufen", async 
   await expect(card).toContainText("Transkription 12 von 36 · 4 parallel");
 });
 
-test("Fortsetzen: nur der fehlgeschlagene Abschnitt wird neu gestartet", async ({ page }) => {
-  const parts = [
-    sectionPart("m51", 0, 62_000, 0, 60_000),
-    sectionPart("m52", 58_000, 122_000, 60_000, 120_000),
-    sectionPart("m53", 118_000, 182_000, 120_000, 180_000),
-    sectionPart("m54", 178_000, 300_000, 180_000, null),
-  ];
-  await addBooks(page, [sectioned("book_r", "Das Schloss", parts, 240_000)]);
-  await page.addInitScript(() => {
-    const w = window as unknown as Record<string, any>;
-    w.__jobs.push("m51", "m52", "m53", "m54");
-    w.__jobStatus["m51"] = "ready";
-    w.__jobStatus["m52"] = "failed";
-    w.__jobStatus["m53"] = "queued";
-    w.__jobStatus["m54"] = "ready";
+for (const restart of [false, true]) {
+  test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung neu gestartet" : "am Cursor fortgesetzt"}`, async ({ page }) => {
+    const parts = [
+      sectionPart("m51", 0, 62_000, 0, 60_000),
+      sectionPart("m52", 58_000, 122_000, 60_000, 120_000),
+      sectionPart("m53", 118_000, 182_000, 120_000, 180_000),
+      sectionPart("m54", 178_000, 300_000, 180_000, null),
+    ];
+    await addBooks(page, [sectioned("book_r", "Das Schloss", parts, 240_000)]);
+    await page.addInitScript((restart) => {
+      const w = window as unknown as Record<string, any>;
+      w.__jobs.push("m51", "m52", "m53", "m54");
+      w.__jobStatus["m51"] = "ready";
+      w.__jobStatus["m52"] = "failed";
+      w.__jobStatus["m53"] = "queued";
+      w.__jobStatus["m54"] = "ready";
+      if (restart) w.__continueError = "audio_missing";
+    }, restart);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
+    const detail = page.getByTestId("library-detail");
+    await detail.getByRole("tab", { name: "Fassungen" }).click();
+    await expect(detail).toContainText("Transkription 2 von 4 · 1 fehlgeschlagen");
+    await detail.getByRole("button", { name: "Fehlende Teile transkribieren" }).click();
+    await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m52" }]);
+    if (!restart) {
+      expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+      expect(await calls(page, "meetings_delete")).toHaveLength(0);
+      expect(await calls(page, "library_save")).toHaveLength(0);
+      return;
+    }
+    await expect
+      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
+      .toBe(1);
+    const [restarted] = await calls(page, "meetings_import_audiobook_part");
+    expect(restarted).toEqual({
+      path: "C:/lib/book_r/audio/teil_001.wav",
+      startMs: 58_000,
+      endMs: 122_000,
+    });
+    await expect
+      .poll(async () => {
+        const saves = await calls(page, "library_save");
+        const last = saves[saves.length - 1]?.book as {
+          audio: { tracks: { transcript_jobs: { job: string }[] }[] };
+        };
+        return last?.audio.tracks[0].transcript_jobs.map((p) => p.job);
+      })
+      .toEqual(["m51", "m2", "m53", "m54"]);
+    await expect
+      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId))
+      .toEqual(["m52"]);
   });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
-  const detail = page.getByTestId("library-detail");
-  await detail.getByRole("tab", { name: "Fassungen" }).click();
-  await expect(detail).toContainText("Transkription 2 von 4 · 1 fehlgeschlagen");
-  await detail.getByRole("button", { name: "Fehlende Teile transkribieren" }).click();
-  await expect
-    .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-    .toBe(1);
-  const [restarted] = await calls(page, "meetings_import_audiobook_part");
-  expect(restarted).toEqual({
-    path: "C:/lib/book_r/audio/teil_001.wav",
-    startMs: 58_000,
-    endMs: 122_000,
-  });
-  await expect
-    .poll(async () => {
-      const saves = await calls(page, "library_save");
-      const last = saves[saves.length - 1]?.book as {
-        audio: { tracks: { transcript_jobs: { job: string }[] }[] };
-      };
-      return last?.audio.tracks[0].transcript_jobs.map((p) => p.job);
-    })
-    .toEqual(["m51", "m2", "m53", "m54"]);
-  await expect
-    .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId))
-    .toEqual(["m52"]);
-});
 
-// Patrick 07.11.: gescheiterte Transkription auf der Übersicht wiederholen,
-// Fortschritt der Transkription sichtbar.
-test("Transkription unterbrochen: Kurzbuch-Karte bietet „Fortsetzen“, nur Fehlendes startet neu", async ({
-  page,
-}) => {
-  const parts = [
-    sectionPart("m51", 0, 62_000, 0, 60_000),
-    sectionPart("m52", 58_000, 122_000, 60_000, 120_000),
-    sectionPart("m53", 118_000, 182_000, 120_000, 180_000),
-    sectionPart("m54", 178_000, 300_000, 180_000, null),
-  ];
-  await addBooks(page, [sectioned("book_f", "Das Schloss", parts, 240_000)]);
-  await page.addInitScript(() => {
-    const w = window as unknown as Record<string, any>;
-    w.__jobs.push("m51", "m52", "m53", "m54");
-    w.__jobStatus["m51"] = "ready";
-    w.__jobStatus["m52"] = "failed";
-    w.__jobStatus["m53"] = "cancelled";
-    w.__jobStatus["m54"] = "ready";
+  // Patrick 07.11.: gescheiterte Transkription auf der Übersicht wiederholen,
+  // Fortschritt der Transkription sichtbar.
+  test(`Transkription unterbrochen: „Fortsetzen“ ${restart ? "startet bei Ablehnung nur Fehlendes neu" : "setzt vorhandene Aufträge fort"}`, async ({
+    page,
+  }) => {
+    const parts = [
+      sectionPart("m51", 0, 62_000, 0, 60_000),
+      sectionPart("m52", 58_000, 122_000, 60_000, 120_000),
+      sectionPart("m53", 118_000, 182_000, 120_000, 180_000),
+      sectionPart("m54", 178_000, 300_000, 180_000, null),
+    ];
+    await addBooks(page, [sectioned("book_f", "Das Schloss", parts, 240_000)]);
+    await page.addInitScript((restart) => {
+      const w = window as unknown as Record<string, any>;
+      w.__jobs.push("m51", "m52", "m53", "m54");
+      w.__jobStatus["m51"] = "ready";
+      w.__jobStatus["m52"] = "failed";
+      w.__jobStatus["m53"] = "cancelled";
+      w.__jobStatus["m54"] = "ready";
+      if (restart) w.__continueError = "import_source_missing";
+    }, restart);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
+    const card = page.getByRole("region", { name: "Kurzbuch" });
+    await expect(card).toContainText("Die Transkription ist unterbrochen.");
+    await expect(card).not.toContainText("wird transkribiert");
+    await card.getByRole("button", { name: "Fortsetzen" }).click();
+    await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m52" }, { meetingId: "m53" }]);
+    if (!restart) {
+      expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+      expect(await calls(page, "meetings_delete")).toHaveLength(0);
+      return;
+    }
+    await expect
+      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
+      .toBe(2);
+    await expect
+      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort())
+      .toEqual(["m52", "m53"]);
   });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
-  const card = page.getByRole("region", { name: "Kurzbuch" });
-  await expect(card).toContainText("Die Transkription ist unterbrochen.");
-  await expect(card).not.toContainText("wird transkribiert");
-  await card.getByRole("button", { name: "Fortsetzen" }).click();
-  await expect
-    .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-    .toBe(2);
-  await expect
-    .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort())
-    .toEqual(["m52", "m53"]);
-});
 
-test("Transkription komplett fehlgeschlagen: „Erneut versuchen“ startet sie neu", async ({
-  page,
-}) => {
-  const parts = [
-    sectionPart("m61", 0, 62_000, 0, 60_000),
-    sectionPart("m62", 58_000, 122_000, 60_000, null),
-  ];
-  await addBooks(page, [sectioned("book_g", "Der Prozess", parts, 120_000)]);
-  await page.addInitScript(() => {
-    const w = window as unknown as Record<string, any>;
-    w.__jobs.push("m61", "m62");
-    w.__jobStatus["m61"] = "failed";
-    w.__jobStatus["m62"] = "failed";
+  test(`Transkription komplett fehlgeschlagen: „Erneut versuchen“ ${restart ? "startet bei Ablehnung neu" : "setzt vorhandene Aufträge fort"}`, async ({
+    page,
+  }) => {
+    const parts = [
+      sectionPart("m61", 0, 62_000, 0, 60_000),
+      sectionPart("m62", 58_000, 122_000, 60_000, null),
+    ];
+    await addBooks(page, [sectioned("book_g", "Der Prozess", parts, 120_000)]);
+    await page.addInitScript((restart) => {
+      const w = window as unknown as Record<string, any>;
+      w.__jobs.push("m61", "m62");
+      w.__jobStatus["m61"] = "failed";
+      w.__jobStatus["m62"] = "failed";
+      if (restart) w.__continueError = "not_cancelled";
+    }, restart);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "„Der Prozess“: Details öffnen" }).click();
+    const card = page.getByRole("region", { name: "Kurzbuch" });
+    await expect(card).toContainText("Die Transkription ist fehlgeschlagen.");
+    const retry = card.getByRole("button", { name: "Erneut versuchen" });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const box = (await retry.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    await retry.dblclick();
+    // Doppelklick setzt jeden Auftrag nur einmal fort.
+    await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m61" }, { meetingId: "m62" }]);
+    if (!restart) {
+      await page.waitForTimeout(500);
+      expect(await calls(page, "meetings_continue")).toHaveLength(2);
+      expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+      expect(await calls(page, "meetings_delete")).toHaveLength(0);
+      return;
+    }
+    await expect
+      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
+      .toBe(2);
+    await page.waitForTimeout(500);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(2);
+    await expect.poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort()).toEqual(["m61", "m62"]);
   });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "„Der Prozess“: Details öffnen" }).click();
-  const card = page.getByRole("region", { name: "Kurzbuch" });
-  await expect(card).toContainText("Die Transkription ist fehlgeschlagen.");
-  const retry = card.getByRole("button", { name: "Erneut versuchen" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  const box = (await retry.boundingBox())!;
-  expect(box.height).toBeGreaterThanOrEqual(44);
-  await retry.dblclick();
-  // Doppelklick startet nur einmal neu.
-  await expect
-    .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-    .toBe(2);
-  await page.waitForTimeout(500);
-  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(2);
-});
+}
 
 test("Fortschritt: laufender Abschnitt zählt anteilig, Karte und Produktseite zeigen Prozent und Balken", async ({
   page,
@@ -3053,6 +3276,134 @@ test("Zusammenführen von Hand: Teile mit Transkript werden ein Text mit Zeitach
   await expect
     .poll(async () => (await calls(page, "pages_delete")).map((a) => a.id))
     .toEqual(["page_book_t2"]);
+});
+
+/**
+ * lva#568: Ein Teil, dessen Transkriptseite sich nicht lesen lässt (Lesefehler,
+ * Ablehnung des Aufrufs, kaputtes oder fremdes JSON, Rohtext, leerer Zustand),
+ * bricht das Zusammenführen ab, bevor etwas geändert wird. Früher fiel der Teil
+ * still aus dem Text, danach wurde seine Seite gelöscht.
+ */
+const MERGE_TITLES = [2, 1].map(
+  (n) => `Robert Kiyosaki - Rich Dad Poor Dad Disc 3 - ${pad(n)} - Track ${pad(n)}`,
+);
+
+/** Was `page_state_load` für die Seite des zweiten Teils liefert (`none` = der Mock). */
+const BROKEN_PAGES = {
+  none: null,
+  "Fehlerstatus": { throws: "Seite nicht lesbar" },
+  "abgelehnter Aufruf (Error)": { rejects: "Seite nicht lesbar" },
+  "kaputtes JSON": { returns: "{kaputt" },
+  "Array als JSON": { returns: "[]" },
+  "null als JSON": { returns: "null" },
+  "Zahl als JSON": { returns: "42" },
+  "Rohtext (Altformat)": { returns: "Nur Rohtext ohne JSON." },
+  "leerer Zustand": { returns: "" },
+} as const;
+type Broken = keyof typeof BROKEN_PAGES;
+
+/** Bücher und Seitentexte des Mocks, vollständig, zum Vergleichen vorher/nachher. */
+const mergeSnapshot = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    return JSON.stringify({ books: w.__books, pages: w.__pageText });
+  });
+
+async function startManualMerge(page: Page, broken: Broken) {
+  await addBooks(page, [
+    partWithTranscript("book_t2", MERGE_TITLES[0], 60_000),
+    partWithTranscript("book_t1", MERGE_TITLES[1], 30_000),
+  ]);
+  await page.addInitScript(
+    ([titles, fault]) => {
+      const w = window as unknown as Record<string, any>;
+      w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
+      w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
+      const internals = w.__TAURI_INTERNALS__;
+      const orig = internals.invoke;
+      internals.invoke = async (cmd: string, args: Record<string, any>) => {
+        if (cmd === "page_state_load" && args.id === "page_book_t2" && fault) {
+          if ("throws" in fault) throw fault.throws;
+          if ("rejects" in fault) throw new Error(fault.rejects);
+          return fault.returns;
+        }
+        return orig(cmd, args);
+      };
+    },
+    [MERGE_TITLES, BROKEN_PAGES[broken]] as const,
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-select-start").click();
+  for (const id of ["book_t1", "book_t2"])
+    await page.locator(`[data-drop-book="${id}"] [data-testid="library-select"]`).check();
+  await page.getByTestId("library-select-merge").click();
+  const before = await mergeSnapshot(page);
+  await page.getByTestId("library-merge-confirm").click();
+  return before;
+}
+
+for (const broken of Object.keys(BROKEN_PAGES).filter((b) => b !== "none") as Broken[])
+  test(`Zusammenführen: ${broken} der Transkriptseite eines Teils bricht ab, nichts wird verändert`, async ({
+    page,
+  }) => {
+    const before = await startManualMerge(page, broken);
+    const toast = page.locator("[data-sonner-toast]").first();
+    await expect(toast).toContainText("Das Transkript von „");
+    await expect(toast).toContainText(MERGE_TITLES[0]);
+    await expect(toast).toContainText("lässt sich nicht lesen");
+    await expect(toast).toContainText("Das Zusammenführen wurde abgebrochen");
+    await expect(toast).toContainText("Es wurde nichts verändert");
+    await expect(
+      page.locator('[data-drop-book="book_t1"], [data-drop-book="book_t2"]'),
+    ).toHaveCount(2);
+    // Nichts wurde gespeichert, zusammengeführt oder gelöscht.
+    for (const cmd of [
+      "library_save",
+      "library_merge_audio",
+      "pages_delete",
+      "meetings_delete",
+      "page_state_save",
+      "pages_create",
+    ])
+      expect(await calls(page, cmd), cmd).toEqual([]);
+    // Alle Bücher und Seitentexte bleiben vollständig, wie sie waren.
+    expect(JSON.parse(await mergeSnapshot(page))).toEqual(JSON.parse(before));
+  });
+
+test("Zusammenführen ohne Lesefehler läuft wie bisher: Audio zusammen, Seite des zweiten Teils weg, gemeinsamer Text mit Zeitachse, kein Fehler", async ({
+  page,
+}) => {
+  await startManualMerge(page, "none");
+  await expect
+    .poll(async () => await calls(page, "library_merge_audio"))
+    .toEqual([{ targetId: "book_t1", sourceIds: ["book_t2"], replace: false }]);
+  await expect
+    .poll(async () => (await calls(page, "pages_delete")).map((a) => a.id))
+    .toEqual(["page_book_t2"]);
+  await expect(page.locator('[data-drop-book="book_t2"]')).toHaveCount(0);
+  await expect(page.locator('[data-drop-book="book_t1"]')).toHaveCount(1);
+  await expect(
+    page
+      .locator("[data-sonner-toast]")
+      .filter({ hasText: "lässt sich nicht lesen" }),
+  ).toHaveCount(0);
+  // Vollständiger Zieltext in der Seite des ersten Teils, Zeitachse mit Versatz 30 s.
+  const saves = (await calls(page, "page_state_save")).filter((a) => a.id === "page_book_t1");
+  expect(saves).toHaveLength(1);
+  const text = JSON.parse(String(saves[0].state)).text as string;
+  expect(text).toBe(
+    "# Rich Dad Poor Dad\n\nvon Robert Kiyosaki\n\n## Teil 1\n\nAnfang des Buchs.\n\n## Teil 2\n\nZweiter Teil.",
+  );
+  const last = (await calls(page, "library_save")).at(-1)!.book as {
+    text: { page_id: string };
+    audio: { sync: { chars: number; ms: number }[] };
+  };
+  expect(last.text.page_id).toBe("page_book_t1");
+  expect(last.audio.sync).toEqual([
+    { chars: text.indexOf("Anfang des Buchs."), ms: 0 },
+    { chars: text.indexOf("Zweiter Teil."), ms: 30_000 },
+  ]);
 });
 
 test("Titel bereinigen: Hinweis, alt → neu, Speichern ohne ASIN und Format", async ({ page }) => {
@@ -3947,4 +4298,223 @@ test("Erhaltenes Vorlesen übernimmt still einen in der Bibliothek geänderten T
   });
   await nav(page, "Vorlesen").click();
   await expect(page.getByTestId("reader-book")).toContainText("Zusammengeführt aus der Bibliothek");
+});
+
+/**
+ * Vorbestehend, nicht Teil von lva#530 (Codex Runde 6, Fälle 4 und 5): Texte, die
+ * ein Fremdschreiber zwischendurch an der Seite ändert, gehen beim Zurückrollen
+ * eines Anhängens (4) bzw. beim Zusammenführen (5) verloren, weil beide mit
+ * einem früher gelesenen Stand arbeiten. Die Tests beschreiben das gewünschte
+ * Verhalten (die Änderung bleibt) und sind als erwarteter Fehlschlag markiert;
+ * auf origin/main schlagen sie genauso fehl. Siehe lva#546.
+ */
+test("Anhängen scheitert und rollt zurück: eine zwischendurch geänderte Seite behält ihren Text", async ({
+  page,
+}) => {
+  test.fail(true, "vorbestehend auf main (Text bei fremden Schreibern), lva#546");
+  const { text, sync } = followText();
+  await addBooks(page, [
+    baseBook("book_m", "Der Prozess", {
+      authors: ["Franz Kafka"],
+      text: { page_id: "page_m", origin: "transcript", source_name: null },
+      ...multiAudio(
+        "book_m",
+        [
+          track(1, "Teil 1", 10_000),
+          track(2, "Teil 2", 20_000),
+          track(3, "Teil 3", 15_000, "m31"),
+        ],
+        sync,
+      ),
+    }),
+  ]);
+  await page.addInitScript(
+    ([t]) => {
+      const w = window as unknown as Record<string, any>;
+      w.__pageText["page_m"] = t;
+      w.__jobs.push("m31");
+      w.__jobStatus["m31"] = "ready";
+      w.__segments["m31"] = [
+        { segment_index: 0, text: "Neu.", start_ms: 2000, end_ms: 3000, channel: 0, speaker_index: null },
+      ];
+      // Zustand der Seiten wie im Kern; beim Speichern des Buchs (scheitert einmal)
+      // ändert ein Fremdschreiber zwischendurch den Text der Seite.
+      const internals = w.__TAURI_INTERNALS__;
+      const orig = internals.invoke;
+      const store: Record<string, string> = {};
+      let saves = 0;
+      let failed = false;
+      internals.invoke = async (cmd: string, args: Record<string, any>) => {
+        if (cmd === "page_state_load" && store[args.id]) {
+          await orig(cmd, args);
+          return store[args.id];
+        }
+        if (cmd === "page_state_save") {
+          const result = await orig(cmd, args);
+          store[args.id] = args.state;
+          if (++saves === 2) w.__nachRollback = args.state;
+          return result;
+        }
+        if (cmd === "library_save" && !failed) {
+          failed = true;
+          store["page_m"] = JSON.stringify({
+            ...JSON.parse(store["page_m"]),
+            text: "Fremd geändert.",
+          });
+          throw "Platte voll";
+        }
+        return orig(cmd, args);
+      };
+    },
+    [text],
+  );
+  await page.goto("/");
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => (window as unknown as { __nachRollback?: string }).__nachRollback ?? null),
+      { timeout: 15_000 },
+    )
+    .not.toBeNull();
+  const after = await page.evaluate(
+    () => (window as unknown as { __nachRollback: string }).__nachRollback,
+  );
+  expect(JSON.parse(after).text).toBe("Fremd geändert.");
+});
+
+test("Zusammenführen: eine zwischendurch geänderte Seite des Ziels behält ihren Text", async ({
+  page,
+}) => {
+  test.fail(true, "vorbestehend auf main (Text bei fremden Schreibern), lva#546");
+  const titles = [2, 1].map(
+    (n) => `Robert Kiyosaki - Rich Dad Poor Dad Disc 3 - ${pad(n)} - Track ${pad(n)}`,
+  );
+  await addBooks(page, [
+    partWithTranscript("book_t2", titles[0], 60_000),
+    partWithTranscript("book_t1", titles[1], 30_000),
+  ]);
+  await page.addInitScript((titles) => {
+    const w = window as unknown as Record<string, any>;
+    w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
+    w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
+    // Zustand der Seiten wie im Kern; nachdem die Texte gelesen sind (beim
+    // Zusammenführen der Hörbücher), ändert ein Fremdschreiber die Seite des Ziels.
+    const internals = w.__TAURI_INTERNALS__;
+    const orig = internals.invoke;
+    const store: Record<string, string> = {};
+    internals.invoke = async (cmd: string, args: Record<string, any>) => {
+      if (cmd === "page_state_load" && store[args.id]) {
+        await orig(cmd, args);
+        return store[args.id];
+      }
+      if (cmd === "page_state_save") {
+        const result = await orig(cmd, args);
+        store[args.id] = args.state;
+        if (args.id === "page_book_t1") w.__gespeichert = args.state;
+        return result;
+      }
+      if (cmd === "library_merge_audio")
+        store["page_book_t1"] = JSON.stringify({
+          text: "Fremd geändert.",
+          tab: "original",
+        });
+      return orig(cmd, args);
+    };
+  }, titles);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-select-start").click();
+  for (const id of ["book_t1", "book_t2"])
+    await page.locator(`[data-drop-book="${id}"] [data-testid="library-select"]`).check();
+  await page.getByTestId("library-select-merge").click();
+  await page.getByTestId("library-merge-confirm").click();
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => (window as unknown as { __gespeichert?: string }).__gespeichert ?? null),
+      { timeout: 15_000 },
+    )
+    .not.toBeNull();
+  const saved = await page.evaluate(
+    () => (window as unknown as { __gespeichert: string }).__gespeichert,
+  );
+  expect(JSON.parse(saved).text).toContain("Fremd geändert.");
+});
+
+/**
+ * lva#530: Das Zurückrollen eines gescheiterten Anhängens stellt den Text wie
+ * bisher auf den Stand von vorher, dreht aber gesicherte Rohfassungen
+ * (`einfuegungen`) nicht zurück, die inzwischen an der Seite hängen.
+ */
+test("Anhängen scheitert und rollt zurück: gesicherte Rohfassungen der Seite bleiben", async ({
+  page,
+}) => {
+  const { text, sync } = followText();
+  await addBooks(page, [
+    baseBook("book_m", "Der Prozess", {
+      authors: ["Franz Kafka"],
+      text: { page_id: "page_m", origin: "transcript", source_name: null },
+      ...multiAudio(
+        "book_m",
+        [
+          track(1, "Teil 1", 10_000),
+          track(2, "Teil 2", 20_000),
+          track(3, "Teil 3", 15_000, "m31"),
+        ],
+        sync,
+      ),
+    }),
+  ]);
+  await page.addInitScript(
+    ([t]) => {
+      const w = window as unknown as Record<string, any>;
+      w.__pageText["page_m"] = t;
+      w.__jobs.push("m31");
+      w.__jobStatus["m31"] = "ready";
+      w.__segments["m31"] = [
+        { segment_index: 0, text: "Neu.", start_ms: 2000, end_ms: 3000, channel: 0, speaker_index: null },
+      ];
+      const internals = w.__TAURI_INTERNALS__;
+      const orig = internals.invoke;
+      const store: Record<string, string> = {};
+      let saves = 0;
+      let failed = false;
+      internals.invoke = async (cmd: string, args: Record<string, any>) => {
+        if (cmd === "page_state_load" && store[args.id]) {
+          await orig(cmd, args);
+          return store[args.id];
+        }
+        if (cmd === "page_state_save") {
+          const result = await orig(cmd, args);
+          store[args.id] = args.state;
+          if (++saves === 2) w.__nachRollback = args.state;
+          return result;
+        }
+        if (cmd === "library_save" && !failed) {
+          failed = true;
+          // Zwischendurch wird eine Rohfassung an der Seite gesichert.
+          store["page_m"] = JSON.stringify({
+            ...JSON.parse(store["page_m"]),
+            einfuegungen: [{ zeit: "2026-01-01T00:00:00.000Z", roh: "Roh" }],
+          });
+          throw "Platte voll";
+        }
+        return orig(cmd, args);
+      };
+    },
+    [text],
+  );
+  await page.goto("/");
+  await expect
+    .poll(
+      async () =>
+        page.evaluate(() => (window as unknown as { __nachRollback?: string }).__nachRollback ?? null),
+      { timeout: 15_000 },
+    )
+    .not.toBeNull();
+  const after = JSON.parse(
+    await page.evaluate(() => (window as unknown as { __nachRollback: string }).__nachRollback),
+  ) as { text: string; einfuegungen?: { roh: string }[] };
+  expect(after.text).toBe(text);
+  expect(after.einfuegungen?.map((e) => e.roh)).toEqual(["Roh"]);
 });

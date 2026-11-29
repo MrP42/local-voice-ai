@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { installLibraryTranscriptionMock } from "./libraryTranscriptionMock";
 
 // Buchsprache und Stimmen (Patrick 01.11. 23:08). Attrappe aus
 // readaloud-provider-speakers.spec.ts, ergänzt um englische Phonon-Stimmen.
@@ -28,6 +29,7 @@ type Cfg = {
 };
 
 async function setup(page: Page, cfg: Cfg) {
+  await installLibraryTranscriptionMock(page);
   page.on("pageerror", (error) => {
     throw error;
   });
@@ -227,6 +229,8 @@ async function setup(page: Page, cfg: Cfg) {
           if (cmd === "page_state_load" && args?.id === "p1")
             return cfg.state ?? null;
           if (cmd === "library_list") return [];
+          if (cmd.startsWith("library_transcription_"))
+            return (window as any).__libraryTranscriptionMock(cmd, args);
           if (cmd === "page_state_load")
             return args?.id === "p2"
               ? JSON.stringify({
@@ -540,4 +544,32 @@ test("„Nur dieses Buch“: eigene Stimme fürs Buch, Sprache bleibt", async ({
     .poll(async () => (await pref(page, "tts.voice.book.page_p1.en"))?.desktop)
     .toBeUndefined();
   await expect.poll(async () => (await selectedVoices(page)).at(-1)).toBe("en:Mark");
+});
+
+test("Leseleiste: Stimmenliste mit Sprachfilter, gruppiert, ohne zweites Auswahlfeld", async ({ page }) => {
+  await setup(page, {
+    engine: "provider:phonon",
+    state: JSON.stringify({ text: ENGLISH, tab: "original", voices: {} }),
+  });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("lva.ui.tts.view", "read");
+    window.localStorage.setItem("lva.ui.tts.rightHidden", "1");
+  });
+  await gotoReadAloud(page);
+  const bar = page.getByTestId("reader-player");
+  await bar.getByTestId("reader-voice").click();
+  const panel = page.getByTestId("reader-voice-panel");
+  const list = panel.getByTestId("reader-voice-list");
+  await expect(list).toBeVisible();
+  await expect(panel.locator(".app-select__control")).toHaveCount(0);
+  await expect(list.getByTestId("voice-lang-filter-auto")).toHaveAttribute("aria-pressed", "true");
+  await expect(list.locator(".reader-voices__group", { hasText: "Phonon" })).toBeVisible();
+  await expect(list.getByRole("radio", { name: /Zoey/ })).toBeVisible();
+  await expect(list.getByRole("radio", { name: /Nele/ })).toHaveCount(0);
+  await list.getByTestId("voice-lang-filter-all").click();
+  await expect(list.getByRole("radio", { name: /Nele/ })).toHaveCount(1);
+  if (process.env.LVA_VORSCHAU) await panel.screenshot({ path: process.env.LVA_VORSCHAU });
+  await list.getByRole("radio", { name: /Nele/ }).click();
+  await expect(list).toHaveCount(0);
+  await expect(bar.getByTestId("reader-voice")).toHaveAttribute("title", /Nele/);
 });

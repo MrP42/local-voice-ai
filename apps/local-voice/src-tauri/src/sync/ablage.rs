@@ -197,6 +197,9 @@ impl Rueck {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Zustand {
+    /// Unbrauchbare Stimmstände je Fingerabdruck: weder erneut herunterladen noch begraben.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub phonon_verworfen: BTreeSet<String>,
     #[serde(default)]
     pub v: u32,
     /// Benutzer und Schlüsselkennung: ein anderes Konto beginnt mit leerem Zustand.
@@ -209,6 +212,9 @@ pub struct Zustand {
     /// Abgewiesene Objekte: bis wann sie ruhen (ohne erneute Reservierung).
     #[serde(default)]
     pub rueck: BTreeMap<String, Rueck>,
+    /// Nicht übertragbare Objekt-Hashes (`too_large`): erst nach Änderung erneut versuchen.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub zu_gross: BTreeMap<String, String>,
     /// „Zu viele Ablagen“ (Blob-Anzahl am Hub): Hochladen ruht bis dahin.
     #[serde(default)]
     pub zu_viele: Option<Rueck>,
@@ -234,6 +240,12 @@ pub struct Zustand {
 
 fn schluessel(collection: &str, id: &str) -> String {
     format!("{collection}/{id}")
+}
+
+fn log_kennung(id: &str) -> &str {
+    if crate::ablage::system::ist_datei(id) || crate::ablage::system::ist_ordner(id) {
+        "Systemobjekt"
+    } else { id }
 }
 
 impl Zustand {
@@ -508,6 +520,7 @@ fn wert_ordner(o: &Ordner) -> Value {
 fn wert_datei(d: &Datei) -> Value {
     let mut d = d.clone();
     d.blob_refs = zf::blob_refs_aus(&d.fassungen);
+    zf::phonon_emb_begrenzen(&mut d, zf::PHONON_MAX_PLAINTEXT);
     serde_json::to_value(&d).unwrap_or(Value::Null)
 }
 
@@ -691,7 +704,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                         self.bericht.geaendert = true;
                     }
                     for id in &e.verworfen {
-                        log::warn!("ablage-sync: {coll}/{id} ungültig, übersprungen");
+                        log::warn!("ablage-sync: {coll}/{} ungültig, übersprungen", log_kennung(id));
                     }
                 }
                 for (k, o) in buch {
@@ -768,7 +781,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 } else {
                     log::warn!(
                         "ablage-sync: {coll}/{} Grabstein ohne Siegel, angehalten",
-                        r.object_id
+                        log_kennung(&r.object_id)
                     );
                     self.warnen("Ablage: ein Grabstein ohne gültiges Siegel wurde ignoriert");
                 }
@@ -779,7 +792,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 // Fremder Schlüssel: ruht wie unlesbar (nie überschreiben), der Pull geht weiter.
                 log::warn!(
                     "ablage-sync: {coll}/{} fremder Schlüssel, angehalten",
-                    r.object_id
+                    log_kennung(&r.object_id)
                 );
                 fremd = true;
                 buch.push((
@@ -802,7 +815,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                     h
                 }
                 None => {
-                    log::warn!("ablage-sync: {coll}/{} unlesbar, angehalten", r.object_id);
+                    log::warn!("ablage-sync: {coll}/{} unlesbar, angehalten", log_kennung(&r.object_id));
                     self.warnen("Ablage: ein Eintrag vom Hub ist hier nicht lesbar und ruht");
                     String::new()
                 }
@@ -865,10 +878,10 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
             {
                 continue;
             }
-            match self.ablage.fassungen_aufraeumen(&d.id, jetzt) {
+            match self.ablage.sync_fassungen_aufraeumen(&d.id, jetzt) {
                 Ok(n) if n > 0 => self.bericht.geaendert = true,
                 Ok(_) => {}
-                Err(e) => log::warn!("ablage-sync: Aufbewahrung {}: {}", d.id, e.code),
+                Err(e) => log::warn!("ablage-sync: Aufbewahrung {}: {}", log_kennung(&d.id), e.code),
             }
         }
         Ok(())
@@ -889,6 +902,17 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 || t.get(&d.id) == Some(&Teilnahme::Halten)
             {
                 continue;
+            }
+            let system = crate::ablage::system::ist_datei(&d.id)
+                || crate::ablage::system::ist_ordner(&d.ordner.wert);
+            if system {
+                use crate::managers::tts::phonon_voices::{sync_datei_gueltig, sync_fingerprint};
+                let fingerprint = sync_fingerprint(d);
+                if self.z.phonon_verworfen.contains(&fingerprint) { continue; }
+                if !sync_datei_gueltig(d, self.konto.key, None) {
+                    self.z.phonon_verworfen.insert(fingerprint);
+                    continue;
+                }
             }
             for f in &d.fassungen {
                 for t in f
@@ -944,6 +968,15 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 Ok(_) => {
                     erste = false;
                     budget = budget.saturating_sub(size);
+                    if crate::ablage::system::ist_datei(&dat) {
+                        use crate::managers::tts::phonon_voices::{sync_datei_gueltig, sync_fingerprint};
+                        let bytes = std::fs::read(&ziel).unwrap_or_default();
+                        if !sync_datei_gueltig(d, self.konto.key, Some(&bytes)) {
+                            self.z.phonon_verworfen.insert(sync_fingerprint(d));
+                            let _ = std::fs::remove_file(&ziel);
+                            continue;
+                        }
+                    }
                     let gelegt = if art == 0 {
                         let bytes = std::fs::read(&ziel).unwrap_or_default();
                         let _ = std::fs::remove_file(&ziel);
@@ -955,7 +988,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                         Ok(true) => self.bericht.geaendert = true,
                         Ok(false) => {}
                         Err(e) => {
-                            log::warn!("ablage-sync: {dat}/{fas} nicht abgelegt: {}", e.code);
+                            log::warn!("ablage-sync: {} nicht abgelegt: {}", log_kennung(&dat), e.code);
                             self.warnen("Ablage: eine Datei vom Hub passte nicht");
                         }
                     }
@@ -964,9 +997,18 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                     let _ = std::fs::remove_file(&ziel);
                     return Err(HubError::Unauthorized);
                 }
-                Err(_) => {
+                Err(e) => {
                     let _ = std::fs::remove_file(&ziel);
-                    log::warn!("ablage-sync: Download für {dat}/{fas} noch nicht möglich");
+                    if crate::ablage::system::ist_datei(&dat) {
+                        // Die Blob-Schicht unterscheidet Netz- und Inhaltsfehler bisher nur am Code-Text.
+                        // Nur ihre festen Prüffehler dauerhaft merken, niemals Transportfehler.
+                        if matches!(&e, HubError::Other(s) if matches!(s.as_str(),
+                            "Stück zu kurz" | "Stückantwort zu groß" | "Stück lässt sich nicht entschlüsseln (falscher Schlüssel oder manipuliert)"
+                            | "Datei größer als angekündigt" | "Heruntergeladene Datei passt nicht zur Kennung")) {
+                            self.z.phonon_verworfen.insert(crate::managers::tts::phonon_voices::sync_fingerprint(d));
+                        }
+                    }
+                    log::warn!("ablage-sync: Download für {} noch nicht möglich", log_kennung(&dat));
                 }
             }
         }
@@ -1131,6 +1173,14 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 }
             }
         }
+        aus.retain(|k| {
+            if self.z.zu_gross.get(&schluessel(k.collection, &k.id)) == Some(&k.hash) {
+                ausstehend += 1;
+                false
+            } else {
+                true
+            }
+        });
         self.bericht.ausstehend += ausstehend;
         aus
     }
@@ -1145,7 +1195,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 Ok(false)
             }
             _ => {
-                log::warn!("ablage-sync: {was} für {id} noch nicht möglich");
+                log::warn!("ablage-sync: {was} für {} noch nicht möglich", log_kennung(id));
                 Ok(false)
             }
         }
@@ -1287,7 +1337,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                     return Ok(false);
                 }
                 Err(_) => {
-                    log::warn!("ablage-sync: Hochladen für {} fehlgeschlagen", k.id);
+                    log::warn!("ablage-sync: Hochladen für {} fehlgeschlagen", log_kennung(&k.id));
                     return Ok(false);
                 }
             }
@@ -1323,40 +1373,55 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
             bereit.sort_by_key(|k| (k.collection == SAMMLUNG_DATEI, k.id.clone()));
             let mut nochmal = false;
             for stapel in bereit.chunks(PUSH_STAPEL) {
-                // Unmittelbar vor dem Push frisch prüfen (unter der Ablage-Sperre): was nicht mehr
-                // synchron ist, fällt heraus; die Momentaufnahme der Ablage hat es festgehalten.
-                let staende: Vec<String> = stapel
-                    .iter()
-                    .filter(|k| k.art == Art::Stand)
-                    .map(|k| k.id.clone())
-                    .collect();
-                let noch = self
-                    .ablage
-                    .sync_noch_synchron(&staende)
-                    .map_err(ablage_fehler)?;
-                let stapel: Vec<Kandidat> = stapel
-                    .iter()
-                    .filter(|k| k.art != Art::Stand || noch.contains(&k.id))
-                    .cloned()
-                    .collect();
-                if stapel.is_empty() {
-                    continue;
-                }
-                let objekte: Vec<PushObject> = stapel
-                    .iter()
-                    .map(|k| self.push_objekt(k))
-                    .collect::<Result<_, _>>()?;
-                let ergebnisse = self.hub.push(self.konto.device_id, &objekte).await?;
-                for r in ergebnisse {
-                    let Some(k) = stapel
+                // Ein 413 kann den ganzen Stapel betreffen. Halbieren bis zum Einzelobjekt;
+                // nur dessen unveränderten Hash sperren, alle anderen weiter übertragen.
+                let mut teile = vec![stapel.to_vec()];
+                while let Some(mut teil) = teile.pop() {
+                    // Vor jedem Versuch frisch prüfen (unter der Ablage-Sperre), auch nach 413:
+                    // was nicht mehr synchron ist, fällt aus der Momentaufnahme heraus.
+                    let staende: Vec<String> = teil
                         .iter()
-                        .find(|k| k.collection == r.collection && k.id == r.object_id)
-                    else {
+                        .filter(|k| k.art == Art::Stand)
+                        .map(|k| k.id.clone())
+                        .collect();
+                    let noch = self
+                        .ablage
+                        .sync_noch_synchron(&staende)
+                        .map_err(ablage_fehler)?;
+                    teil.retain(|k| k.art != Art::Stand || noch.contains(&k.id));
+                    if teil.is_empty() {
                         continue;
+                    }
+                    let objekte: Vec<PushObject> = teil
+                        .iter()
+                        .map(|k| self.push_objekt(k))
+                        .collect::<Result<_, _>>()?;
+                    let ergebnisse = match self.hub.push(self.konto.device_id, &objekte).await {
+                        Ok(r) => r,
+                        Err(HubError::Other(e)) if e == "HTTP 413" => {
+                            if teil.len() > 1 {
+                                let rechts = teil.split_off(teil.len() / 2);
+                                teile.push(rechts);
+                                teile.push(teil);
+                            } else {
+                                self.zu_gross_merken(&teil[0], objekte[0].payload.len());
+                                self.z.speichern(self.ablage)?;
+                            }
+                            continue;
+                        }
+                        Err(e) => return Err(e),
                     };
-                    nochmal |= self.ergebnis(k, &r)?;
+                    for r in ergebnisse {
+                        let Some(k) = teil
+                            .iter()
+                            .find(|k| k.collection == r.collection && k.id == r.object_id)
+                        else {
+                            continue;
+                        };
+                        nochmal |= self.ergebnis(k, &r)?;
+                    }
+                    self.z.speichern(self.ablage)?;
                 }
-                self.z.speichern(self.ablage)?;
             }
             if !nochmal {
                 return Ok(());
@@ -1366,6 +1431,14 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
             }
         }
         Ok(())
+    }
+
+    fn zu_gross_merken(&mut self, k: &Kandidat, payload_bytes: usize) {
+        self.z.zu_gross.insert(schluessel(k.collection, &k.id), k.hash.clone());
+        log::warn!("ablage-sync: {}/{} too_large (Klartext {} Bytes, Nutzlast {} Bytes)",
+            k.collection, log_kennung(&k.id), k.plain.len(), payload_bytes);
+        self.bericht.ausstehend += 1;
+        self.warnen("Ablage: ein Eintrag ist zu groß für den Hub");
     }
 
     fn push_objekt(&self, k: &Kandidat) -> Result<PushObject, HubError> {
@@ -1416,6 +1489,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
         match (r.outcome.as_str(), r.reason.as_deref()) {
             ("accepted", _) => {
                 let grab = k.art != Art::Stand;
+                self.z.zu_gross.remove(&schl);
                 self.z.rueck.remove(&schl);
                 if k.collection == SAMMLUNG_DATEI && !grab {
                     self.z.zu_viele = None;
@@ -1541,7 +1615,7 @@ impl<H: AblageHub + ?Sized> Lauf<'_, H> {
                 log::warn!(
                     "ablage-sync: {}/{} abgewiesen ({})",
                     k.collection,
-                    k.id,
+                    log_kennung(&k.id),
                     grund.unwrap_or("ohne Grund")
                 );
                 // Rückstellung mit wachsendem Abstand; bis dahin keine neue Reservierung.
@@ -1685,6 +1759,9 @@ pub async fn lauf_app(
         log::warn!("ablage-sync: Rückweg lokal → sync: {}", e.code);
     }
     let bericht = lauf(&client, &ablage, &konto).await?;
+    if bericht.vollstaendig {
+        super::phonon::abgleichen_app(app, &ablage, &konto);
+    }
     if bericht.geaendert {
         let a = ablage.clone();
         let _ = tauri::async_runtime::spawn_blocking(move || index_nachziehen(&a)).await;
@@ -1736,6 +1813,11 @@ pub fn zustaende(b: &SyncBestand, z: &Zustand) -> Vec<AblageSyncEintrag> {
     let mut aus = Vec::new();
     for o in b.ordner.values() {
         let zustand = match t.get(&o.id) {
+            _ if z.zu_gross.get(&schluessel(SAMMLUNG_ORDNER, &o.id))
+                .is_some_and(|hash| hash == &hash_ordner(o)) =>
+            {
+                AblageSyncZustand::Angehalten
+            }
             _ if z
                 .objekt(SAMMLUNG_ORDNER, &o.id)
                 .is_some_and(|s| s.angehalten) =>
@@ -1762,6 +1844,11 @@ pub fn zustaende(b: &SyncBestand, z: &Zustand) -> Vec<AblageSyncEintrag> {
     }
     for d in b.dateien.values() {
         let zustand = match t.get(&d.id) {
+            _ if z.zu_gross.get(&schluessel(SAMMLUNG_DATEI, &d.id))
+                .is_some_and(|hash| hash == &hash_datei(d)) =>
+            {
+                AblageSyncZustand::Angehalten
+            }
             _ if z
                 .objekt(SAMMLUNG_DATEI, &d.id)
                 .is_some_and(|s| s.angehalten) =>
@@ -1863,6 +1950,7 @@ pub fn stand(
         z = Zustand::default();
     }
     let b = ablage.sync_bestand()?;
+    let sichtbar = ablage.dokument_kennungen()?;
     Ok(AblageSyncStand {
         verbunden,
         letzter_lauf_ms: z.letzter_lauf_ms.map(|m| m as f64),
@@ -1870,7 +1958,7 @@ pub fn stand(
         kontingent_voll: z.kontingent_voll,
         belegt: z.verbrauch.map(|v| v.used as f64),
         kontingent: z.verbrauch.map(|v| v.quota as f64),
-        eintraege: zustaende(&b, &z),
+        eintraege: zustaende(&b, &z).into_iter().filter(|e| sichtbar.contains(&e.id)).collect(),
     })
 }
 

@@ -6,6 +6,7 @@ import {
   installGespraechMock,
   installProjekteKontextMock,
 } from "./projekteMock";
+import { raumOeffnen, zuDenProjekten } from "./projektRaumHelfer";
 
 // lva#365 P4c-2: Gespräch im Projekt (Chat und Sprache über das Versandtor). Die Regeln des Kerns
 // (Kontrolltext, Widerruf, Register, Budget, Injektion) prüfen die Rust-Tests in
@@ -58,6 +59,7 @@ const setup = async (
 };
 
 const geheZu = async (page: Page, name: string) => {
+  if (name === "Projekte") return zuDenProjekten(page);
   const nav = page.getByRole("button", { name, exact: true });
   if (!(await nav.isVisible())) {
     const toggle = page.getByRole("button", { name: /Menü/ }).first();
@@ -73,11 +75,7 @@ const aufrufe = (page: Page, cmd: string) =>
   );
 
 const waehleProjekt = async (page: Page, titel: string) => {
-  await page
-    .getByTestId("projekt-zeile")
-    .filter({ hasText: titel })
-    .first()
-    .click();
+  await raumOeffnen(page, titel);
 };
 
 /** Öffnet „Projekte“, wählt das Projekt und beginnt das Gespräch im Projekt. */
@@ -334,7 +332,7 @@ test.describe("Gespräch im Projekt", () => {
     ).toHaveLength(0);
   });
 
-  test("Ohne Projekt bleibt die Vorlage bei einem Fehler (Gegenprobe)", async ({
+  test("Ohne Projekt zeigt die Hinweisleiste den Fehler statt der Vorlage (Gegenprobe)", async ({
     page,
   }) => {
     await setup(page);
@@ -349,14 +347,16 @@ test.describe("Gespräch im Projekt", () => {
       page
         .getByRole("log")
         .getByText("Das kann ich gerade nicht sicher beantworten."),
-    ).toBeVisible();
-    await expect(hinweis(page)).toHaveCount(0);
-    // Ohne Projekt wird die Vorlage wie bisher als Antwort gespeichert (die Probe misst also etwas).
-    await expect
-      .poll(async () =>
-        JSON.stringify(await aufrufe(page, "conversation_append_entry")),
-      )
-      .toContain("sicher beantworten");
+    ).toHaveCount(0);
+    await expect(hinweis(page)).toHaveAttribute(
+      "data-code", "voiceCall.fehler.unbekannt",
+    );
+    // Auch ohne Projekt wird die Vorlage nicht als Antwort gespeichert.
+    const gespeichert = await aufrufe(page, "conversation_append_entry");
+    expect(JSON.stringify(gespeichert)).not.toContain("sicher beantworten");
+    expect(
+      gespeichert.filter((c: any) => c.args.entry?.role === "assistant"),
+    ).toHaveLength(0);
   });
 
   test("Stand veraltet: Auswahl übernehmen holt den aktuellen Stand", async ({
@@ -546,7 +546,7 @@ test.describe("Gespräch im Projekt", () => {
     ).toHaveLength(0);
   });
 
-  test("Ohne Projekt gilt die feste Frist weiter: Vorlage nach 30 s, Lebenszeichen ändern nichts (Gegenprobe)", async ({
+  test("Ohne Projekt gilt die feste Frist weiter: Hinweis nach 30 s, Lebenszeichen ändern nichts (Gegenprobe)", async ({
     page,
   }) => {
     await page.clock.install();
@@ -562,9 +562,14 @@ test.describe("Gespräch im Projekt", () => {
     );
     await page.clock.fastForward(20_000);
     await laeuft(page, id);
-    await page.clock.fastForward(11_000);
-    await expect(page.getByRole("log").getByText(vorlageText)).toBeVisible();
+    await page.clock.fastForward(9_000);
     await expect(hinweis(page)).toHaveCount(0);
+    expect(await aufrufe(page, "voice_call_cancel")).toHaveLength(0);
+    await page.clock.fastForward(1_001);
+    await expect(page.getByRole("log").getByText(vorlageText)).toHaveCount(0);
+    await expect(hinweis(page)).toHaveAttribute(
+      "data-code", "voiceCall.fehler.zeitueberschreitung",
+    );
     expect(await aufrufe(page, "voice_call_cancel")).toHaveLength(1);
   });
 

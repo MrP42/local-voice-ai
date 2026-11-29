@@ -38,22 +38,16 @@ interface ReadAloudButtonProps {
 }
 
 /**
- * "Vorlesen" und "Audio speichern" für erzeugte Inhalte der Aufnahmen (Protokoll,
- * Dokumente, KI-Notizen, Projektprotokoll). Keine eigene Sprachausgabe: dieselben Befehle
- * wie auf der Vorlesen-Seite (`tts_speak_text`, `tts_speak_to_file`), mit der dort
- * gewählten Stimme. Ein Klick auf "Vorlesen" ersetzt den Knopf IN DERSELBEN Zeile durch
- * die Steuerung (`ReadAloudControls`: Satz zurück, Pause/Weiter, Satz vor, Stopp, Zähler,
- * Stimme); sie bleibt, solange eine Sitzung besteht -- auch pausiert, auch nach einem
- * Wechsel der Aufnahme oder des Reiters (der pausiert nur). Erst Stopp oder das Ende
- * blendet sie aus. "Audio speichern" steht immer dahinter.
+ * Die Handlungen hinter "Vorlesen" und "Audio speichern" (lva#1023: auch für Menüeinträge,
+ * z. B. „Mehr“ im Kopf der Besprechung). Ohne den Inhalt (Wechsel von Protokoll zu
+ * Transkript, andere Aufnahme) verstummt die Stimme: sie PAUSIERT, die Sitzung bleibt --
+ * zurück am selben Inhalt geht es mit Weiter an derselben Stelle weiter.
  */
-export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
+export const useReadAloudActions = ({
   speakKey,
   getMarkdown,
-  testId,
-  disabled,
   fileStem,
-}) => {
+}: Pick<ReadAloudButtonProps, "speakKey" | "getMarkdown" | "fileStem">) => {
   const { t } = useTranslation();
   const { getSetting } = useSettings();
   const session = useSyncExternalStore(subscribeReadAloud, getReadAloudSession);
@@ -61,13 +55,9 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
     subscribeReadAloud,
     getReadAloudExport,
   );
-  const view = useReadAloudView(speakKey);
   const speaking = session?.key === speakKey;
   const saving = exporting?.key === speakKey ? exporting : null;
 
-  // Ohne den Reiter (Wechsel von Protokoll zu Transkript, andere Aufnahme) verstummt die
-  // Stimme: sie PAUSIERT, die Sitzung bleibt -- zurück am selben Inhalt geht es mit Weiter
-  // an derselben Stelle weiter.
   useEffect(() => () => suspendReadingIfOwner(speakKey), [speakKey]);
 
   // Eine Kürzung an der Zeichengrenze muss man hören UND wissen.
@@ -87,12 +77,13 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
     return text;
   };
 
-  const onClick = async () => {
+  const speak = async () => {
     const text = await spokenText();
     if (text) startReading(speakKey, text);
   };
 
-  const onSave = async () => {
+  /** Audio speichern; läuft schon ein Export dieses Inhalts, bricht der Aufruf ihn ab. */
+  const saveAudio = async () => {
     if (saving) {
       cancelExport();
       return;
@@ -116,6 +107,69 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
     await startExport(speakKey, text, target);
   };
 
+  return { speak, saveAudio, saving };
+};
+
+/** Knopf "Audio speichern" bzw. während des Exports "Abbrechen" mit Fortschritt. */
+const SaveAudioButton: React.FC<{
+  testId: string;
+  disabled?: boolean;
+  saving: ReturnType<typeof useReadAloudActions>["saving"];
+  onClick: () => void;
+}> = ({ testId, disabled, saving, onClick }) => {
+  const { t } = useTranslation();
+  return (
+    <IconAction
+      size="sm"
+      icon={saving ? X : FileAudio}
+      label={
+        saving
+          ? saving.total > 0
+            ? t("meetings.readAloud.saveCancelProgress", {
+                position: saving.position,
+                total: saving.total,
+              })
+            : t("meetings.readAloud.saveCancel")
+          : t("meetings.readAloud.save")
+      }
+      description={
+        saving
+          ? t("meetings.readAloud.saveCancelHint")
+          : t("meetings.readAloud.saveHint")
+      }
+      testId={`${testId}-save`}
+      disabled={disabled && !saving}
+      aria-busy={saving !== null}
+      onClick={onClick}
+    />
+  );
+};
+
+/**
+ * "Vorlesen" und "Audio speichern" für erzeugte Inhalte der Aufnahmen (Protokoll,
+ * Dokumente, KI-Notizen, Projektprotokoll). Keine eigene Sprachausgabe: dieselben Befehle
+ * wie auf der Vorlesen-Seite (`tts_speak_text`, `tts_speak_to_file`), mit der dort
+ * gewählten Stimme. Ein Klick auf "Vorlesen" ersetzt den Knopf IN DERSELBEN Zeile durch
+ * die Steuerung (`ReadAloudControls`: Satz zurück, Pause/Weiter, Satz vor, Stopp, Zähler,
+ * Stimme); sie bleibt, solange eine Sitzung besteht -- auch pausiert, auch nach einem
+ * Wechsel der Aufnahme oder des Reiters (der pausiert nur). Erst Stopp oder das Ende
+ * blendet sie aus. "Audio speichern" steht immer dahinter.
+ */
+export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
+  speakKey,
+  getMarkdown,
+  testId,
+  disabled,
+  fileStem,
+}) => {
+  const { t } = useTranslation();
+  const { speak, saveAudio, saving } = useReadAloudActions({
+    speakKey,
+    getMarkdown,
+    fileStem,
+  });
+  const view = useReadAloudView(speakKey);
+
   return (
     <>
       {view ? (
@@ -128,33 +182,45 @@ export const ReadAloudButton: React.FC<ReadAloudButtonProps> = ({
           description={t("meetings.readAloud.speakHint")}
           testId={testId}
           disabled={disabled}
-          onClick={() => void onClick()}
+          onClick={() => void speak()}
         />
       )}
-      <IconAction
-        size="sm"
-        icon={saving ? X : FileAudio}
-        label={
-          saving
-            ? saving.total > 0
-              ? t("meetings.readAloud.saveCancelProgress", {
-                  position: saving.position,
-                  total: saving.total,
-                })
-              : t("meetings.readAloud.saveCancel")
-            : t("meetings.readAloud.save")
-        }
-        description={
-          saving
-            ? t("meetings.readAloud.saveCancelHint")
-            : t("meetings.readAloud.saveHint")
-        }
-        testId={`${testId}-save`}
-        disabled={disabled && !saving}
-        aria-busy={saving !== null}
-        onClick={() => void onSave()}
+      <SaveAudioButton
+        testId={testId}
+        disabled={disabled}
+        saving={saving}
+        onClick={() => void saveAudio()}
       />
       {/* Die Stimme steht zuletzt und nimmt den Rest der Zeile. */}
+      <ReadAloudVoice speakKey={speakKey} testId={testId} />
+    </>
+  );
+};
+
+/**
+ * lva#1023 (Protokoll): Vorlesen und Audio speichern stehen als Einträge im Menü „Mehr“
+ * (`useReadAloudActions`); in der Zeile erscheint nur, was gerade läuft -- die Steuerung
+ * samt Stimme und, während des Exports, "Abbrechen" mit Fortschritt.
+ */
+export const ReadAloudStatus: React.FC<{
+  speakKey: string;
+  testId: string;
+}> = ({ speakKey, testId }) => {
+  const exporting = useSyncExternalStore(
+    subscribeReadAloud,
+    getReadAloudExport,
+  );
+  const saving = exporting?.key === speakKey ? exporting : null;
+  return (
+    <>
+      <ReadAloudControls speakKey={speakKey} testId={testId} />
+      {saving && (
+        <SaveAudioButton
+          testId={testId}
+          saving={saving}
+          onClick={cancelExport}
+        />
+      )}
       <ReadAloudVoice speakKey={speakKey} testId={testId} />
     </>
   );

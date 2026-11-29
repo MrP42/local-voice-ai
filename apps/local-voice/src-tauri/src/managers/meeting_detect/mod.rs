@@ -130,6 +130,7 @@ impl From<&DetectEvent> for MeetingDetectEvent {
 // Prozessliste (Leichen-Pruefung)
 // ---------------------------------------------------------------------------
 
+#[cfg(not(windows))]
 fn norm_path(p: &Path) -> String {
     p.to_string_lossy()
         .trim_start_matches(r"\\?\")
@@ -140,7 +141,14 @@ fn norm_path(p: &Path) -> String {
 /// Laeuft zu einem Pfad ein Prozess? Die Liste wird nur gelesen, wenn jemand
 /// fragt, und hoechstens einmal je Sekunde.
 pub struct LiveProcesses {
+    #[cfg(not(windows))]
     sys: RefCell<sysinfo::System>,
+    #[cfg(windows)]
+    processes: RefCell<Vec<crate::prozessliste::Entry>>,
+    #[cfg(windows)]
+    attempted: Cell<Option<Instant>>,
+    #[cfg(windows)]
+    failed: Cell<bool>,
     refreshed: Cell<Option<Instant>>,
 }
 
@@ -153,12 +161,55 @@ impl Default for LiveProcesses {
 impl LiveProcesses {
     pub fn new() -> Self {
         Self {
+            #[cfg(not(windows))]
             sys: RefCell::new(sysinfo::System::new()),
+            #[cfg(windows)]
+            processes: RefCell::new(Vec::new()),
+            #[cfg(windows)]
+            attempted: Cell::new(None),
+            #[cfg(windows)]
+            failed: Cell::new(false),
             refreshed: Cell::new(None),
         }
     }
 
-    pub fn alive(&self, path: &Path) -> bool {
+    #[cfg(windows)]
+    pub fn alive(&self, path: &Path) -> Option<bool> {
+        self.alive_with(path, crate::prozessliste::snapshot)
+    }
+
+    #[cfg(windows)]
+    fn alive_with(
+        &self,
+        path: &Path,
+        snapshot: impl FnOnce() -> windows::core::Result<Vec<crate::prozessliste::Entry>>,
+    ) -> Option<bool> {
+        if self.attempted.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            self.attempted.set(Some(Instant::now()));
+            let rows = match snapshot() {
+                Ok(rows) => {
+                    self.failed.set(false);
+                    rows
+                }
+                Err(_) => {
+                    if !self.failed.replace(true) {
+                        log::warn!("Prozessliste fuer Besprechungserkennung nicht verfuegbar");
+                    }
+                    // Unbekannt: keine alte Liste als aktuellen Befund ausgeben.
+                    return None;
+                }
+            };
+            *self.processes.borrow_mut() = rows;
+            self.refreshed.set(Some(Instant::now()));
+        }
+        if self.failed.get() {
+            return None;
+        }
+        Some(crate::prozessliste::path_alive(&self.processes.borrow(), path))
+    }
+
+    #[cfg(not(windows))]
+    pub fn alive(&self, path: &Path) -> Option<bool> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
         if self
             .refreshed
@@ -177,7 +228,7 @@ impl LiveProcesses {
             .file_name()
             .map(|n| n.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        self.sys
+        Some(self.sys
             .borrow()
             .processes()
             .values()
@@ -185,7 +236,7 @@ impl LiveProcesses {
                 Some(exe) => norm_path(exe) == want,
                 // Geschuetzter Prozess ohne lesbaren Pfad: der Name muss genuegen.
                 None => p.name().to_string_lossy().to_ascii_lowercase() == file,
-            })
+            }))
     }
 }
 
@@ -233,12 +284,13 @@ fn recording_now(app: &tauri::AppHandle) -> bool {
 /// Startet den Watcher-Thread (einmal, beim Start der App). Unter anderen
 /// Systemen als Windows startet er nicht.
 pub fn start(app: &tauri::AppHandle) {
+    start_mit(crate::richtlinie::aktuell(), cfg!(windows), || start_freigegeben(app));
+}
+
+fn start_freigegeben(app: &tauri::AppHandle) {
     use tauri::Manager;
     use tauri_specta::Event;
 
-    if !cfg!(windows) {
-        return;
-    }
     app.manage(DetectState::default());
     let app = app.clone();
     let spawned = std::thread::Builder::new()
@@ -296,6 +348,25 @@ pub fn start(app: &tauri::AppHandle) {
     }
 }
 
+fn start_mit(p: &crate::richtlinie::Richtlinie, windows: bool, starten: impl FnOnce()) {
+    if windows && crate::richtlinie::pruefen(p, crate::richtlinie::Vorgang::Prozessabfrage).is_ok() {
+        starten();
+    }
+}
+
+#[cfg(test)]
+mod richtlinie_eintritt_tests {
+    #[test]
+    fn watcher_startkern_verhindert_thread_start() {
+        for (gesperrt, windows, erwartet) in [(true, true, 0), (false, true, 1), (false, false, 0)] {
+            let p = crate::richtlinie::Richtlinie { keine_besprechungserkennung: gesperrt, ..Default::default() };
+            let mut starts = 0;
+            super::start_mit(&p, windows, || starts += 1);
+            assert_eq!(starts, erwartet);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // --detect-mic
 // ---------------------------------------------------------------------------
@@ -309,7 +380,7 @@ fn class_of(app_key: &str) -> &'static str {
 /// eigene EXE ist ausgenommen.
 pub fn run_loop(
     source: &mut dyn MicUsageSource,
-    alive: &dyn Fn(&Path) -> bool,
+    alive: &dyn Fn(&Path) -> Option<bool>,
     mode: DetectMode,
     duration: Duration,
     poll: Duration,
@@ -413,6 +484,9 @@ pub fn format_table(payload: &Value) -> String {
 /// Einstiegspunkt fuer `--detect-mic --seconds N [--all-apps]`.
 /// Exit 0 beobachtet, 1 Registry nicht lesbar, 2 falscher Aufruf.
 pub fn run_cli(seconds: u64, all_apps: bool, poll: Duration) -> (i32, Value) {
+    if let Err(e) = crate::richtlinie::erlauben(crate::richtlinie::Vorgang::Prozessabfrage) {
+        return (2, json!({"mode": "detect_mic", "error": e}));
+    }
     if seconds == 0 || seconds > 3600 {
         return (
             2,
@@ -457,7 +531,7 @@ mod tests {
         };
         let (code, payload) = run_loop(
             &mut src,
-            &|_| true,
+            &|_| Some(true),
             DetectMode::MeetingApps,
             Duration::from_millis(30),
             Duration::from_millis(10),
@@ -488,7 +562,7 @@ mod tests {
         };
         let (_, payload) = run_loop(
             &mut src,
-            &|_| true,
+            &|_| Some(true),
             DetectMode::AllApps,
             Duration::from_millis(10),
             Duration::from_millis(5),
@@ -505,7 +579,7 @@ mod tests {
         };
         let (code, payload) = run_loop(
             &mut src,
-            &|_| true,
+            &|_| Some(true),
             DetectMode::MeetingApps,
             Duration::from_millis(10),
             Duration::from_millis(5),
@@ -541,10 +615,43 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn snapshot_failure_is_unknown_and_retried_without_using_old_rows() {
+        crate::testlog::installieren();
+        let warnings = || crate::testlog::zeilen().iter().filter(|line|
+            line.contains("Prozessliste fuer Besprechungserkennung nicht verfuegbar")
+        ).count();
+        let before = warnings();
+        let procs = LiveProcesses::new();
+        let path = Path::new("C:\\synthetic\\meeting.exe");
+        let old = Instant::now() - Duration::from_secs(20);
+        procs.refreshed.set(Some(old));
+        procs.processes.borrow_mut().push(crate::prozessliste::Entry {
+            pid: 0, ppid: 0, name: "meeting.exe".into(),
+        });
+        assert_eq!(procs.alive_with(path, || Err(windows::core::Error::from_win32())), None);
+        assert_eq!(procs.refreshed.get(), Some(old));
+        assert_eq!(procs.processes.borrow().len(), 1);
+        assert_eq!(procs.alive_with(path, || panic!("Fehlversuch hat einen Versuchstakt")), None);
+        procs.attempted.set(Some(old));
+        assert_eq!(procs.alive_with(path, || Err(windows::core::Error::from_win32())), None);
+        assert_eq!(warnings(), before + 1, "Dauerfehler nur einmal warnen");
+        procs.attempted.set(Some(old));
+        assert_eq!(procs.alive_with(path, || Ok(Vec::new())), Some(false));
+        assert!(procs.processes.borrow().is_empty());
+        assert!(procs.refreshed.get().unwrap() > old);
+        assert_eq!(procs.alive_with(path, || panic!("frische Liste")), Some(false));
+        procs.attempted.set(Some(old));
+        assert_eq!(procs.alive_with(path, || Err(windows::core::Error::from_win32())), None);
+        assert_eq!(procs.alive_with(path, || panic!("erneuter Ausfall")), None);
+        assert_eq!(warnings(), before + 2, "nach Erholung erneut warnen");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn live_processes_finds_the_test_executable_and_not_a_ghost() {
         let procs = LiveProcesses::new();
         let me = std::env::current_exe().unwrap();
-        assert!(procs.alive(&me), "{}", me.display());
-        assert!(!procs.alive(Path::new("C:\\gibt\\es\\nicht\\geist-1234.exe")));
+        assert_eq!(procs.alive(&me), Some(true), "{}", me.display());
+        assert_eq!(procs.alive(Path::new("C:\\gibt\\es\\nicht\\geist-1234.exe")), Some(false));
     }
 }

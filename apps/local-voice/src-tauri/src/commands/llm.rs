@@ -9,6 +9,8 @@
 use tauri::AppHandle;
 
 use crate::managers::llm::cli::{self, Cli};
+use crate::managers::llm::cli_netz;
+use crate::managers::llm::cli_install::{self, InstallFehler, InstallFortschritt};
 use crate::managers::llm::updates::{self, ModelUpdate};
 use crate::settings::{self, AppSettings, LlmConnection, LlmModelConfig, PostProcessProvider};
 
@@ -142,6 +144,7 @@ pub fn llm_set_active_model(app: AppHandle, id: Option<String>) -> Result<(), St
 /// Die Modelle, die ein Anbieter ueber seine Verbindung anbietet -- zum
 /// Freigeben. Spricht die Vorlage der Verbindung an, aber mit deren Adresse
 /// und Schluessel, damit zwei Konten derselben Art getrennt bleiben.
+#[allow(deprecated)]
 pub(crate) async fn offered_models(
     s: &AppSettings,
     connection: &LlmConnection,
@@ -162,7 +165,7 @@ pub(crate) async fn offered_models(
         .get(&connection.id)
         .cloned()
         .unwrap_or_default();
-    crate::llm_client::fetch_models(&provider, api_key).await
+    crate::llm_versand::uebergang::fetch_models(&provider, api_key).await
 }
 
 #[tauri::command]
@@ -389,37 +392,181 @@ pub fn llm_answer_model_updates(
 /// Ist die CLI einer Abo-Verbindung installiert und angemeldet?
 #[tauri::command]
 #[specta::specta]
-pub async fn llm_cli_status(kind: String) -> Result<cli::CliStatus, String> {
+pub async fn llm_cli_status(app: AppHandle, kind: String) -> Result<cli::CliStatus, String> {
+    let _ = settings::get_settings(&app);
     let cli = Cli::from_kind(&kind).ok_or_else(|| format!("Keine CLI-Vorlage: {kind}"))?;
+    cli::forget_installed();
     tokio::task::spawn_blocking(move || cli::status(cli))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// Verbindungen, die auf diesem Rechner nicht laufen (Abo ohne installierte
+/// CLI), und das Modell, das die App stattdessen nutzt (`None`: kein Ersatz).
+#[derive(serde::Serialize, specta::Type)]
+pub struct LlmAvailability {
+    pub unavailable_connection_ids: Vec<String>,
+    pub fallback_model_id: Option<String>,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn llm_availability(app: AppHandle) -> LlmAvailability {
+    cli::forget_installed();
+    tokio::task::spawn_blocking(move || {
+        let s = settings::get_settings(&app);
+        LlmAvailability {
+            unavailable_connection_ids: s
+                .llm_connections
+                .iter()
+                .filter(|c| !settings::connection_usable(c))
+                .map(|c| c.id.clone())
+                .collect(),
+            fallback_model_id: s.fallback_llm_model().map(|(_, m)| m.id.clone()),
+        }
+    })
+    .await
+    .unwrap_or(LlmAvailability {
+        unavailable_connection_ids: Vec::new(),
+        fallback_model_id: None,
+    })
 }
 
 /// Oeffnet die Anmeldung der CLI (`claude auth login`, `codex login`) in einem
 /// eigenen Fenster. Zugangsdaten bleiben bei der CLI.
 #[tauri::command]
 #[specta::specta]
-pub fn llm_cli_login(kind: String) -> Result<(), String> {
+pub async fn llm_cli_login(app: AppHandle, kind: String) -> Result<(), String> {
+    let _ = settings::get_settings(&app);
     let cli = Cli::from_kind(&kind).ok_or_else(|| format!("Keine CLI-Vorlage: {kind}"))?;
-    cli::open_login(cli)
+    tauri::async_runtime::spawn_blocking(move || cli::open_login(cli))
+        .await
+        .map_err(|e| format!("cli_failed: {e}"))?
 }
 
-/// Fehlt die CLI: oeffnet ein Fenster, das sie ueber den offiziellen Installer
-/// laedt und danach ihre Anmeldung startet.
+/// Fehlt die CLI: oeffnet die offizielle Installationsanleitung des Anbieters im Browser (lva#739).
+/// Alternative zum ausdruecklich gestarteten Direktdownload.
 #[tauri::command]
 #[specta::specta]
-pub fn llm_cli_setup(kind: String) -> Result<(), String> {
+pub fn llm_cli_setup(app: AppHandle, kind: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
     let cli = Cli::from_kind(&kind).ok_or_else(|| format!("Keine CLI-Vorlage: {kind}"))?;
-    cli::open_setup(cli)
+    app.opener()
+        .open_url(cli_netz::docs_url(cli), None::<&str>)
+        .map_err(|e| format!("cli_failed: {e}"))
 }
 
+/// Erkennung der CLI ohne Prozessstart: gefunden/nicht installiert und die Adresse
+/// der offiziellen Anleitung.
+#[tauri::command]
+#[specta::specta]
+pub fn llm_cli_install_info(app: AppHandle, kind: String) -> Result<cli_netz::CliInstallInfo, String> {
+    let cli = Cli::from_kind(&kind).ok_or_else(|| format!("Keine CLI-Vorlage: {kind}"))?;
+    let s = settings::get_settings(&app);
+    let mut info = cli_netz::install_info(cli);
+    info.download_disabled |= s.cli_download_disabled;
+    Ok(info)
+}
+
+/// Nur nach ausdruecklichem Klick. Pruefen, laden, verifizieren, atomar ablegen, anmelden.
+#[tauri::command]
+#[specta::specta]
+pub async fn llm_cli_download(app: AppHandle, kind: String) -> Result<(), InstallFehler> {
+    use tauri::Emitter;
+    crate::richtlinie::erlauben(crate::richtlinie::Vorgang::ProgrammDownload)
+        .map_err(|meldung| InstallFehler::Firmenrichtlinie { meldung })?;
+    let cli = Cli::from_kind(&kind).ok_or(InstallFehler::Ungueltig)?;
+    if settings::get_settings(&app).cli_download_disabled { return Err(InstallFehler::Richtlinie); }
+    let job = cli_install::Auftrag::begin(cli)?;
+    let target = cli_install::ziel(cli)?;
+    let emit = |phase: &str, received, total| {
+        let _ = app.emit("llm-cli-install-progress", InstallFortschritt {
+            kind: kind.clone(), phase: phase.to_string(), received, total,
+            error: None,
+        });
+    };
+    let result = async {
+        let verified = cli_install::download(cli, &target, &job.cancel,
+            || settings::get_settings(&app).cli_download_disabled, &emit).await?;
+        // Auch bei PATH-Altlasten wird anschliessend genau das heruntergeladene Programm genutzt.
+        settings::update_settings_gesperrt(&app, |s| {
+            s.llm_cli_paths.insert(kind.clone(), target.to_string_lossy().into_owned());
+        });
+        cli::forget_installed();
+        if job.cancel.cancelled() { return Err(InstallFehler::Abgebrochen); }
+        emit("anmelden", 0, None);
+        let cancel = job.cancel.clone();
+        let login_target = target.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let result = cli::open_download_login(cli, &login_target, &cancel);
+            // Die Sperren ueberleben auch die Wartezeit vor spawn_blocking und den Prozessstart.
+            drop(verified);
+            result
+        }).await.map_err(|_| InstallFehler::Anmelden)?
+    }.await;
+    // Guard vor dem Endereignis freigeben: eine neue Ansicht liest dann den aktuellen Zustand.
+    drop(job);
+    let _ = app.emit("llm-cli-install-progress", InstallFortschritt {
+        kind, phase: "fertig".to_string(), received: 0, total: None,
+        error: result.as_ref().err().cloned(),
+    });
+    result
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn llm_cli_cancel_download(kind: String) -> Result<(), InstallFehler> {
+    let cli = Cli::from_kind(&kind).ok_or(InstallFehler::Ungueltig)?;
+    cli_install::abbrechen(cli);
+    Ok(())
+}
+
+/// None entfernt die Auswahl; keine Ausfuehrung beim Auswaehlen.
+#[tauri::command]
+#[specta::specta]
+pub fn llm_cli_set_path(app: AppHandle, kind: String, path: Option<String>) -> Result<(), InstallFehler> {
+    let cli = Cli::from_kind(&kind).ok_or(InstallFehler::Ungueltig)?;
+    if cli_install::aktiv(cli) { return Err(InstallFehler::Beschaeftigt); }
+    if let Some(path) = &path { cli_install::valid_path(cli, std::path::Path::new(path))?; }
+    settings::update_settings_gesperrt(&app, |s| {
+        match path {
+            Some(path) => { s.llm_cli_paths.insert(kind, path); }
+            None => { s.llm_cli_paths.remove(&kind); }
+        }
+    });
+    let _ = settings::get_settings(&app);
+    cli::forget_installed();
+    Ok(())
+}
+
+/// Nutzt denselben gesperrten Schreibpfad wie das Firmen-Kundenprofil.
+#[tauri::command]
+#[specta::specta]
+pub fn llm_cli_set_download_policy(app: AppHandle, disabled: bool) -> Result<(), InstallFehler> {
+    if !disabled {
+        crate::richtlinie::erlauben(crate::richtlinie::Vorgang::ProgrammDownload)
+            .map_err(|meldung| InstallFehler::Firmenrichtlinie { meldung })?;
+    }
+    settings::richtlinie_aendern(&app, |s| s.cli_download_disabled = disabled)
+        .map_err(|_| InstallFehler::Richtlinie)?;
+    if disabled {
+        cli_install::abbrechen(Cli::Claude);
+        cli_install::abbrechen(Cli::Codex);
+    }
+    Ok(())
+}
+
+/// Veraltet (lva#745): ohne Wirkung, die App aktualisiert keine CLI.
 #[tauri::command]
 #[specta::specta]
 pub fn llm_set_cli_auto_update(app: AppHandle, enabled: bool) -> Result<(), String> {
+    if enabled { crate::richtlinie::erlauben(crate::richtlinie::Vorgang::Selbstupdate)?; }
+    let _ = enabled;
     let mut s = settings::get_settings(&app);
-    s.cli_auto_update = enabled;
-    settings::write_settings(&app, s);
+    if s.cli_auto_update {
+        s.cli_auto_update = false;
+        settings::write_settings(&app, s);
+    }
     Ok(())
 }
 

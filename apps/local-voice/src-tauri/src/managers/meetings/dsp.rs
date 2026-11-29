@@ -48,7 +48,7 @@ use super::echo::{self, AlignEvent, Aligner, EchoCanceller, Pulled, FRAME_SAMPLE
 use super::hallucination::{self, BlockFacts, Reason};
 use super::recorder::MeetingEvent;
 use super::segmenter::{Segment, SegmenterConfig, SegmenterStats, VadSegmenter};
-use super::signal_watch::{BlockStats, HealthState, SignalWatch, WatchConfig};
+use super::signal_watch::{BlockStats, HealthState, QuietMicGate, SignalWatch, WatchConfig};
 use super::store::{MeetingStore, StoredSegment, TranscriptDelta};
 use crate::audio_toolkit::audio::StreamingWavWriter;
 use crate::audio_toolkit::VoiceActivityDetector;
@@ -175,6 +175,18 @@ impl DspConfig {
 
     pub fn with_echo(mut self, echo: EchoSetup) -> Self {
         self.echo = Some(echo);
+        self
+    }
+
+    /// #537: Mitschnitt des Systemtons ohne Mikrofon. Kanal 0 bekommt nie einen
+    /// Block, sein Waechter ist aus (sonst Dauer-Alarm `NoData` nach 8 s), der
+    /// Systemton-Waechter fragt bei Stille nach. Keine Echo-Unterdrueckung: ohne
+    /// Mikrofon gibt es kein Echo, und ohne `echo` entstehen weder `mic_aec.wav`
+    /// noch das Sicherheitsnetz.
+    pub fn playback_only(mut self) -> Self {
+        self.echo = None;
+        self.watch_mic = WatchConfig::off();
+        self.watch_loopback = WatchConfig::playback();
         self
     }
 }
@@ -1206,6 +1218,24 @@ fn report_health(cfg: &DspConfig, channel: u8, state: HealthState) {
     (cfg.notice)(DspNotice::Health { channel, state });
 }
 
+/// #848: Meldungen des Mikrofons laufen durch das Stille-Tor (Systemton liefert
+/// Signal = keine Stille-Warnung), die des Systemtons unveraendert.
+fn report_channel_health(
+    cfg: &DspConfig,
+    gate: &mut QuietMicGate,
+    channel: u8,
+    state: HealthState,
+) {
+    let state = if channel == 0 {
+        gate.on_mic_report(state)
+    } else {
+        Some(state)
+    };
+    if let Some(state) = state {
+        report_health(cfg, channel, state);
+    }
+}
+
 fn dsp_main(
     rx: Receiver<DspMsg>,
     mut cfg: DspConfig,
@@ -1230,6 +1260,9 @@ fn dsp_main(
         SignalWatch::new(cfg.watch_mic.clone(), 0),
         SignalWatch::new(cfg.watch_loopback.clone(), 0),
     ];
+    // #848: ein stummes Mikrofon ist kein Fehler, solange der Systemton Signal
+    // liefert; erst wenn ALLE Quellen still sind, geht die Meldung raus.
+    let mut quiet_gate = QuietMicGate::new();
 
     // Ende ohne `Shutdown` (alle Sender weg) flusht ebenfalls: nichts verlieren.
     loop {
@@ -1240,7 +1273,7 @@ fn dsp_main(
                 let now = wall_ms();
                 for (ch, watch) in watches.iter_mut().enumerate() {
                     if let Some(state) = watch.on_tick(now) {
-                        report_health(&cfg, ch as u8, state);
+                        report_channel_health(&cfg, &mut quiet_gate, ch as u8, state);
                     }
                 }
                 continue;
@@ -1317,12 +1350,23 @@ fn dsp_main(
             );
             lane_pos[ch] += gap;
         }
-        let health = match &samples {
-            Some((samples, _)) => watches[ch].on_block(wall_ms(), &BlockStats::of(samples)),
+        let block = samples.as_ref().map(|(samples, _)| BlockStats::of(samples));
+        if let (0, Some(block)) = (ch, block.as_ref()) {
+            quiet_gate.on_mic_block(block);
+        }
+        let health = match block.as_ref() {
+            Some(block) => watches[ch].on_block(wall_ms(), block),
             None => watches[ch].on_pause(),
         };
         if let Some(state) = health {
-            report_health(&cfg, channel, state);
+            report_channel_health(&cfg, &mut quiet_gate, channel, state);
+        }
+        let gated = match (ch, block.as_ref()) {
+            (1, Some(block)) => quiet_gate.on_system_block(block),
+            _ => quiet_gate.settle(),
+        };
+        if let Some(state) = gated {
+            report_health(&cfg, 0, state);
         }
         match samples {
             Some((samples, qpc)) => match (ch, echo.as_mut()) {
@@ -1705,19 +1749,301 @@ impl EchoNet {
     }
 }
 
+const DELTA_ATTEMPTS: usize = 3;
+const MAX_PENDING_DELTA_BYTES: usize = 1024 * 1024;
+
+/// Ein leeres Modellergebnis ist kein Widerruf; ein nicht pruefbares Tor auch nicht.
+pub enum LiveBlock {
+    Segments(Vec<TimedSegment>),
+    Refused,
+    GateUnavailable,
+}
+
+impl From<Vec<TimedSegment>> for LiveBlock {
+    fn from(segments: Vec<TimedSegment>) -> Self {
+        Self::Segments(segments)
+    }
+}
+
+/// Auch erweiterte SQLite-Codes und Fehler mit anyhow-Kontext erkennen.
+fn is_busy_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(code, _))
+                if matches!(code.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    })
+}
+
+struct PendingDelta {
+    delta: TranscriptDelta,
+    bytes: usize,
+    attempts: usize,
+    retry_at: Option<Instant>,
+    retry_delay: Duration,
+    parked: bool,
+}
+
+/// Nur Text behalten, nie Audio. Beiseitegelegte Bloecke bleiben im selben Budget.
+#[derive(Default)]
+struct PendingDeltas {
+    blocks: VecDeque<PendingDelta>,
+    bytes: usize,
+    next_index: u32,
+    notice: bool,
+    lost: Option<(u64, u64)>,
+    reported_lost: Option<(u64, u64)>,
+}
+
+impl PendingDeltas {
+    fn revoke(&mut self) {
+        self.blocks.clear();
+        self.bytes = 0;
+        self.notice = false;
+        self.lost = None;
+        self.reported_lost = None;
+    }
+
+    fn report_loss(&mut self, meeting_id: &str, emit: &mut dyn FnMut(MeetingEvent)) {
+        if self.lost != self.reported_lost {
+            if let Some((start, end)) = self.lost {
+                emit(MeetingEvent::Error {
+                    meeting_id: meeting_id.to_string(),
+                    message: format!("delta_store_lost:{start}:{end}"),
+                });
+                self.reported_lost = self.lost;
+            }
+        }
+    }
+
+    fn mark_lost(&mut self, delta: &TranscriptDelta) {
+        for s in &delta.new_segments {
+            self.lost = Some(match self.lost {
+                Some((start, end)) => (start.min(s.start_ms), end.max(s.end_ms)),
+                None => (s.start_ms, s.end_ms),
+            });
+        }
+    }
+
+    fn push(&mut self, delta: TranscriptDelta) {
+        let bytes = std::mem::size_of::<PendingDelta>()
+            + delta.new_segments.capacity() * std::mem::size_of::<StoredSegment>()
+            + delta
+                .new_segments
+                .iter()
+                .map(|s| {
+                    s.text.capacity()
+                        + s.words.as_ref().map_or(0, |words| {
+                            words.capacity() * std::mem::size_of::<WordTime>()
+                                + words.iter().map(|w| w.text.capacity()).sum::<usize>()
+                        })
+                })
+                .sum::<usize>();
+        while bytes <= MAX_PENDING_DELTA_BYTES
+            && bytes > MAX_PENDING_DELTA_BYTES.saturating_sub(self.bytes)
+        {
+            let Some(index) = self.blocks.iter().position(|block| block.parked) else {
+                break;
+            };
+            let block = self.blocks.remove(index).unwrap();
+            self.bytes -= block.bytes;
+            self.mark_lost(&block.delta);
+        }
+        if bytes > MAX_PENDING_DELTA_BYTES.saturating_sub(self.bytes) {
+            self.mark_lost(&delta);
+            return;
+        }
+        self.bytes += bytes;
+        self.blocks.push_back(PendingDelta {
+            delta,
+            bytes,
+            attempts: 0,
+            retry_at: None,
+            retry_delay: Duration::from_millis(250),
+            parked: false,
+        });
+    }
+
+    fn flush(
+        &mut self,
+        meeting_id: &str,
+        final_attempt: bool,
+        discard: &AtomicBool,
+        append: &mut dyn FnMut(&TranscriptDelta) -> anyhow::Result<u64>,
+        emit: &mut dyn FnMut(MeetingEvent),
+    ) {
+        self.flush_at(meeting_id, final_attempt, Instant::now(), discard, append, emit);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush_at(
+        &mut self,
+        meeting_id: &str,
+        final_attempt: bool,
+        now: Instant,
+        discard: &AtomicBool,
+        append: &mut dyn FnMut(&TranscriptDelta) -> anyhow::Result<u64>,
+        emit: &mut dyn FnMut(MeetingEvent),
+    ) {
+        // Budgetverluste vor dem naechsten Datenbankzugriff melden.
+        if !discard.load(Ordering::Acquire) {
+            self.report_loss(meeting_id, emit);
+        }
+        loop {
+            if discard.load(Ordering::Acquire) {
+                self.blocks.clear();
+                self.bytes = 0;
+                self.lost = None;
+                self.reported_lost = None;
+                self.notice = false;
+                return;
+            }
+            let Some(index) = self.blocks.iter().position(|block| final_attempt || !block.parked) else {
+                break;
+            };
+            let block = &mut self.blocks[index];
+            if !final_attempt && block.retry_at.is_some_and(|due| now < due) {
+                break;
+            }
+            for (i, s) in block.delta.new_segments.iter_mut().enumerate() {
+                s.segment_index = self.next_index + i as u32;
+            }
+            match append(&block.delta) {
+                Ok(_) => {
+                    // Erst beim Erfolg vergeben: geparkte Bloecke duerfen spaeter
+                    // kommen, ihre Kennung kollidiert nie mit gespeicherten Segmenten.
+                    let block = self.blocks.remove(index).unwrap();
+                    self.bytes -= block.bytes;
+                    self.next_index += block.delta.new_segments.len() as u32;
+                    self.notice = false;
+                    emit(MeetingEvent::Segments {
+                        meeting_id: meeting_id.to_string(),
+                        appended: block.delta.new_segments,
+                    });
+                }
+                Err(e)
+                    if e.chain().any(|cause| {
+                        let code = cause.to_string();
+                        crate::managers::planning::ist_ablehnung(&code)
+                            && code != "nur_notizen: tor_nicht_pruefbar"
+                    }) =>
+                {
+                    // Widerruf ist kein Speicherverlust. Auch wartende Texte nicht mehr schreiben.
+                    self.revoke();
+                    emit(MeetingEvent::Error {
+                        meeting_id: meeting_id.to_string(),
+                        message: "nur_notizen".to_string(),
+                    });
+                    break;
+                }
+                Err(e) => {
+                    // Ein nicht pruefbares Tor gibt nichts zum Schreiben frei,
+                    // ist aber kein Widerruf: nach DB-Sperren erneut pruefen.
+                    let busy = is_busy_error(&e) || e.chain().any(|cause| {
+                        cause.to_string() == "nur_notizen: tor_nicht_pruefbar"
+                    });
+                    let sqlite_code = e
+                        .chain()
+                        .find_map(|cause| match cause.downcast_ref::<rusqlite::Error>() {
+                            Some(rusqlite::Error::SqliteFailure(code, _)) => Some(code.extended_code),
+                            _ => None,
+                        })
+                        .unwrap_or(0);
+                    if !busy {
+                        block.attempts += 1;
+                    }
+                    warn!(
+                        "meetings: delta_store_failed sqlite={} busy={} permanent_attempts={}",
+                        sqlite_code,
+                        u8::from(busy),
+                        block.attempts
+                    );
+                    if final_attempt {
+                        let block = self.blocks.remove(index).unwrap();
+                        self.bytes -= block.bytes;
+                        self.mark_lost(&block.delta);
+                    } else {
+                        if !self.notice {
+                            self.notice = true;
+                            emit(MeetingEvent::Error {
+                                meeting_id: meeting_id.to_string(),
+                                message: "delta_store_failed".to_string(),
+                            });
+                        }
+                        if !busy && block.attempts >= DELTA_ATTEMPTS {
+                            block.parked = true;
+                            continue;
+                        }
+                        block.retry_at = Some(now + block.retry_delay);
+                        block.retry_delay = (block.retry_delay * 2).min(Duration::from_secs(5));
+                        break;
+                    }
+                }
+            }
+        }
+        // Sofort kumuliert melden, auch waehrend der Aufnahme; am Ende nicht doppeln.
+        if !discard.load(Ordering::Acquire) {
+            self.report_loss(meeting_id, emit);
+        }
+    }
+}
+
 /// Die Schleife des Transkriptions-Worker (ein Thread je Besprechung, FIFO).
 /// Ein gescheiterter Block beendet die Besprechung nicht.
-fn run_worker(
+///
+/// lva#538: `discard` (gesetzt von [`LivePipeline::abort`] und beim Fallenlassen der
+/// Pipeline) macht aus dem Rest der Warteschlange einen Abwurf: kein Block wird mehr
+/// transkribiert, nichts gespeichert, kein Ereignis gesendet. Geprueft wird vor der
+/// Transkription UND danach, unmittelbar vor dem Speichern: ein Block, der beim Abbruch
+/// schon in der Engine war, schreibt sein Ergebnis nicht mehr.
+// Jeder Parameter ist eine eigene Abhaengigkeit des Worker-Threads (Kanal, Ziel, Zaehler,
+// Abbruchflag, Echo-Netz, Engine, Ereignis-Senke); ein Sammelstruct brachte nur Umwege.
+#[allow(clippy::too_many_arguments)]
+fn run_worker<T: Into<LiveBlock>>(
     rx: Receiver<WorkItem>,
     meeting_id: &str,
     store: &MeetingStore,
     stats: &DspStats,
-    mut echo_net: Option<EchoNet>,
-    transcribe: &mut dyn FnMut(&Chunk) -> Vec<TimedSegment>,
+    discard: &AtomicBool,
+    echo_net: Option<EchoNet>,
+    transcribe: &mut dyn FnMut(&Chunk) -> T,
     emit: &mut dyn FnMut(MeetingEvent),
 ) {
-    let mut next_index: u32 = 0;
-    while let Ok(item) = rx.recv() {
+    // lva#544: dieser Thread schickt Ton der Besprechung durch das Modell und speichert das
+    // Ergebnis: jeder Modellaufruf braucht diesen Abschnitt (`planning::modell_lauf`), und jedes
+    // `append_delta` prueft das Einwilligungs-Tor beim Schreiben (`planning::schreibschutz`).
+    let _arbeit = crate::managers::planning::Modellarbeit::beginnen(meeting_id);
+    // Eigene Verbindungen ohne den allgemeinen 30-s-busy_timeout, auch am Tor.
+    // Der Worker plant Wiederholungen selbst und behaelt inzwischen den Text.
+    let store = store.nonblocking();
+    let mut append = |delta: &TranscriptDelta| store.append_delta(meeting_id, delta);
+    run_worker_with_append(
+        rx, meeting_id, stats, discard, echo_net, transcribe, &mut append, emit,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_worker_with_append<T: Into<LiveBlock>>(
+    rx: Receiver<WorkItem>,
+    meeting_id: &str,
+    stats: &DspStats,
+    discard: &AtomicBool,
+    mut echo_net: Option<EchoNet>,
+    transcribe: &mut dyn FnMut(&Chunk) -> T,
+    append: &mut dyn FnMut(&TranscriptDelta) -> anyhow::Result<u64>,
+    emit: &mut dyn FnMut(MeetingEvent),
+) {
+    let mut pending = PendingDeltas::default();
+    loop {
+        let item = match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(item) => item,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                pending.flush(meeting_id, false, discard, append, emit);
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         let (channel, chunk, meta) = match item {
             WorkItem::Chunk(channel, chunk) => (channel, chunk, None),
             WorkItem::Segment(channel, chunk, meta) => (channel, chunk, Some(meta)),
@@ -1728,9 +2054,23 @@ fn run_worker(
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_sub(1))
             });
+        if discard.load(Ordering::Acquire) {
+            continue;
+        }
 
-        let timed = transcribe(&chunk);
-        let mut index = next_index;
+        pending.flush(meeting_id, false, discard, append, emit);
+        let timed = match transcribe(&chunk).into() {
+            LiveBlock::Segments(segments) => segments,
+            LiveBlock::Refused => {
+                pending.revoke();
+                continue;
+            }
+            LiveBlock::GateUnavailable => continue,
+        };
+        if discard.load(Ordering::Acquire) {
+            continue;
+        }
+        let mut index = 0;
         let appended = live_segments(timed, &chunk, channel, meta, &mut index, stats);
         if appended.is_empty() {
             continue;
@@ -1749,23 +2089,425 @@ fn run_worker(
             }
         }
         let delta = TranscriptDelta {
-            new_segments: appended.clone(),
+            new_segments: appended,
         };
-        if let Err(e) = store.append_delta(meeting_id, &delta) {
-            error!("meetings: delta not stored: {e}");
-            emit(MeetingEvent::Error {
-                meeting_id: meeting_id.to_string(),
-                message: "delta_store_failed".to_string(),
-            });
+        if discard.load(Ordering::Acquire) {
             continue;
         }
-        next_index = index;
-        emit(MeetingEvent::Segments {
-            meeting_id: meeting_id.to_string(),
-            appended,
-        });
+        pending.push(delta);
+        pending.flush(meeting_id, false, discard, append, emit);
     }
-    debug!("meetings: worker for {meeting_id} finished");
+    pending.flush(meeting_id, true, discard, append, emit);
+    debug!("meetings: worker_finished");
+}
+
+#[cfg(test)]
+mod delta_retry_tests {
+    use super::*;
+
+    #[test]
+    fn model_refusal_drops_parked_text_before_consent_returns() {
+        for refusal in [Some("nur_notizen: abgelehnt"), Some("nur_notizen: tor_nicht_pruefbar"), None] {
+            let (tx, rx) = mpsc::channel();
+            let send = |offset_ms| tx.send(WorkItem::Chunk(0, Chunk {
+                offset_ms, samples: vec![0.1; 16000],
+            })).unwrap();
+            send(0);
+            let mut attempts = 0;
+            let mut stored = Vec::new();
+            let told = AtomicBool::new(false);
+            let mut transcribe = |chunk: &Chunk| {
+                super::super::recorder::live_block_gated("test", &told, || {
+                    if chunk.offset_ms == 1000 {
+                        send(2000);
+                        tx.send(WorkItem::Shutdown).unwrap();
+                        if let Some(code) = refusal {
+                            return Err(code.into());
+                        }
+                        // Gegenprobe: eine Ablehnung als leere Segmente verschlucken.
+                        return Ok(Vec::new());
+                    }
+                    Ok(vec![TimedSegment { text: "synthetic".into(), start_ms: 0, end_ms: 1000, words: None }])
+                }, || {})
+            };
+            run_worker_with_append(
+                rx, "test", &DspStats::default(), &AtomicBool::new(false), None,
+                &mut transcribe,
+                &mut |delta| {
+                    let start = delta.new_segments[0].start_ms;
+                    if start == 0 && attempts < 3 {
+                        attempts += 1;
+                        if attempts == 3 { send(1000); }
+                        return Err(anyhow::anyhow!("synthetic"));
+                    }
+                    stored.push(start);
+                    Ok(0)
+                }, &mut |_| {},
+            );
+            assert_eq!(attempts, 3, "A wurde vor dem Widerruf geparkt");
+            if refusal == Some("nur_notizen: abgelehnt") {
+                assert_eq!(stored, vec![2000], "A darf auch nach erneuter Zustimmung nicht gespeichert werden");
+            } else {
+                assert_eq!(stored, vec![2000, 0], "Ohne Widerruf bleibt A fuer den Abschluss erhalten");
+            }
+        }
+    }
+
+    #[test]
+    fn ten_busy_failures_recover_during_recording_with_capped_backoff() {
+        for code in [5, 6, 517, 262] {
+            let mut pending = PendingDeltas::default();
+            pending.push(delta(0));
+            pending.push(delta(1000));
+            let mut now = Instant::now();
+            let mut calls = 0;
+            let mut stored = Vec::new();
+            let mut append = |d: &TranscriptDelta| {
+                calls += 1;
+                if calls <= 10 {
+                    Err(anyhow::Error::new(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(code), None,
+                    )))
+                } else {
+                    stored.extend(d.new_segments.iter().map(|s| (s.segment_index, s.start_ms)));
+                    Ok(0)
+                }
+            };
+            for delay in [250, 500, 1000, 2000, 4000, 5000, 5000, 5000, 5000, 5000] {
+                pending.flush_at("test", false, now, &AtomicBool::new(false), &mut append, &mut |_| {});
+                assert_eq!(pending.blocks.front().unwrap().retry_at, Some(now + Duration::from_millis(delay)));
+                now += Duration::from_millis(delay);
+                // Neue Arbeit und 250-ms-Ticks duerfen die Wartezeit nicht umgehen.
+                pending.flush_at("test", false, now - Duration::from_millis(1), &AtomicBool::new(false), &mut append, &mut |_| {});
+                assert_eq!(pending.blocks.len(), 2);
+            }
+            pending.flush_at("test", false, now, &AtomicBool::new(false), &mut append, &mut |_| {});
+            assert_eq!(stored, vec![(0, 0), (1, 1000)]);
+            assert_eq!(calls, 12);
+            assert!(pending.blocks.is_empty());
+        }
+    }
+
+    #[test]
+    fn permanent_block_is_parked_and_followers_save_before_final_retry() {
+        for code in [19, 13, 10, 8] { // CONSTRAINT, FULL, IOERR, READONLY
+            let mut pending = PendingDeltas::default();
+            pending.push(delta(0));
+            pending.push(delta(1000));
+            let mut failures = 0;
+            let mut stored = Vec::new();
+            let mut events = Vec::new();
+            let mut append = |d: &TranscriptDelta| {
+                if d.new_segments[0].start_ms == 0 && failures < 3 {
+                    failures += 1;
+                    Err(anyhow::Error::new(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(code), None,
+                    )))
+                } else {
+                    stored.push((d.new_segments[0].segment_index, d.new_segments[0].start_ms));
+                    Ok(0)
+                }
+            };
+            let now = Instant::now();
+            for seconds in 0..10 {
+                pending.flush_at("test", false, now + Duration::from_secs(seconds), &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+            }
+            assert_eq!(pending.blocks.len(), 1);
+            assert!(pending.blocks[0].parked);
+            assert!(!pending.notice, "Erfolg nimmt den Speicherhinweis zurueck");
+            assert!(matches!(events.last(), Some(MeetingEvent::Segments { .. })));
+            pending.flush_at("test", true, now, &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+            assert_eq!(failures, 3);
+            assert_eq!(stored, vec![(0, 1000), (1, 0)]);
+            assert_eq!(pending.bytes, 0);
+        }
+    }
+
+    #[test]
+    fn budget_evicts_oldest_parked_block_and_reports_cumulative_loss_immediately() {
+        let mut pending = PendingDeltas::default();
+        for start in [0, 1000] {
+            let mut block = delta(start);
+            block.new_segments[0].text = "x".repeat(MAX_PENDING_DELTA_BYTES / 3);
+            pending.push(block);
+        }
+        let now = Instant::now();
+        for seconds in 0..10 {
+            pending.flush_at("test", false, now + Duration::from_secs(seconds), &AtomicBool::new(false), &mut |_| Err(anyhow::anyhow!("synthetic")), &mut |_| {});
+        }
+        assert!(pending.blocks.iter().all(|block| block.parked));
+        let mut events = Vec::new();
+        for (start, range) in [(2000, "delta_store_lost:0:1000"), (3000, "delta_store_lost:0:2000")] {
+            let mut block = delta(start);
+            block.new_segments[0].text = "x".repeat(MAX_PENDING_DELTA_BYTES / 3);
+            pending.push(block);
+            assert_eq!(pending.blocks.len(), 2);
+            assert!(pending.bytes <= MAX_PENDING_DELTA_BYTES);
+            // Neue Bloecke bleiben wegen Busy wartend; Verluste trotzdem sofort melden.
+            pending.flush_at("test", false, now, &AtomicBool::new(false), &mut |_| Err(anyhow::Error::new(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None))), &mut |e| events.push(e));
+            assert!(matches!(events.last(), Some(MeetingEvent::Error { message, .. }) if message == range));
+        }
+        assert_eq!(pending.blocks[0].delta.new_segments[0].start_ms, 2000);
+        pending.flush_at("test", true, now, &AtomicBool::new(false), &mut |_| Ok(0), &mut |e| events.push(e));
+        assert_eq!(events.iter().filter(|e| matches!(e, MeetingEvent::Error { message, .. } if message.starts_with("delta_store_lost:"))).count(), 2);
+    }
+
+    #[test]
+    fn unavailable_consent_gate_retries_without_losing_pending_text() {
+        let mut pending = PendingDeltas::default();
+        pending.push(delta(0));
+        pending.push(delta(1000));
+        let now = Instant::now();
+        let mut events = Vec::new();
+        pending.flush_at("test", false, now, &AtomicBool::new(false), &mut |_| Err(anyhow::anyhow!("nur_notizen: tor_nicht_pruefbar").context("synthetic")), &mut |e| events.push(e));
+        assert_eq!(pending.blocks.len(), 2);
+        let mut stored = Vec::new();
+        pending.flush_at("test", false, now + Duration::from_millis(250), &AtomicBool::new(false), &mut |d| {
+            stored.push(d.new_segments[0].segment_index);
+            Ok(0)
+        }, &mut |e| events.push(e));
+        assert_eq!(stored, vec![0, 1]);
+        assert!(!pending.notice);
+        assert!(matches!(events.last(), Some(MeetingEvent::Segments { .. })));
+    }
+
+    #[test]
+    fn worker_does_not_wait_for_sqlite_busy_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
+        let meeting = store.create_meeting("synthetic", super::super::store::MeetingSource::Live, Some(1)).unwrap();
+        let lock = store.get_connection().unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(WorkItem::Chunk(0, Chunk { offset_ms: 0, samples: vec![0.1; 16000] })).unwrap();
+        tx.send(WorkItem::Shutdown).unwrap();
+        let mut events = Vec::new();
+        let started = Instant::now();
+        run_worker(
+            rx, &meeting.id, &store, &DspStats::default(), &AtomicBool::new(false), None,
+            &mut |_| vec![TimedSegment { text: "synthetic words".into(), start_ms: 0, end_ms: 1000, words: None }],
+            &mut |e| events.push(e),
+        );
+        let elapsed = started.elapsed();
+        lock.execute_batch("ROLLBACK").unwrap();
+        // Gegenprobe: ohne store.nonblocking() wartet jeder Append bis zu 30 s.
+        assert!(elapsed < Duration::from_secs(5), "Worker wartet auf SQLite: {elapsed:?}");
+        assert!(matches!(events.last(), Some(MeetingEvent::Error { message, .. }) if message == "delta_store_lost:0:1000"));
+        assert!(store.get_segments(&meeting.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn worker_retries_and_flushes_before_shutdown_or_disconnect() {
+        for shutdown in [true, false] {
+            for permanent in [true, false] {
+                let (tx, rx) = mpsc::channel();
+                for offset_ms in [60000, 61000] {
+                    tx.send(WorkItem::Chunk(0, Chunk {
+                        offset_ms, samples: vec![0.1; 16000],
+                    })).unwrap();
+                }
+                if shutdown {
+                    tx.send(WorkItem::Shutdown).unwrap();
+                }
+                drop(tx);
+                let mut calls = 0;
+                let mut stored = Vec::new();
+                let mut events = Vec::new();
+                run_worker_with_append(
+                    rx, "test", &DspStats::default(), &AtomicBool::new(false), None,
+                    &mut |_| vec![TimedSegment { text: "synthetic words".into(), start_ms: 0, end_ms: 1000, words: None }],
+                    &mut |d| {
+                        calls += 1;
+                        if permanent {
+                            Err(anyhow::anyhow!("synthetic"))
+                        } else if calls == 1 {
+                            Err(anyhow::Error::new(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None)))
+                        } else {
+                            stored.extend(d.new_segments.iter().map(|s| (s.segment_index, s.start_ms)));
+                            Ok(0)
+                        }
+                    },
+                    &mut |e| events.push(e),
+                );
+                if permanent {
+                    assert!(stored.is_empty());
+                    assert_eq!(calls, 3);
+                    assert!(matches!(events.last().unwrap(), MeetingEvent::Error { message, .. } if message == "delta_store_lost:60000:62000"));
+                } else {
+                    assert_eq!(stored, vec![(0, 60000), (1, 61000)]);
+                    assert_eq!(calls, 3);
+                    assert!(matches!(events.last().unwrap(), MeetingEvent::Segments { .. }));
+                }
+            }
+        }
+    }
+
+    fn delta(start_ms: u64) -> TranscriptDelta {
+        TranscriptDelta { new_segments: vec![StoredSegment {
+            segment_index: 99, text: "synthetic".into(), start_ms,
+            end_ms: start_ms + 1000, channel: 0, speaker_index: None, words: None,
+        }] }
+    }
+
+    #[test]
+    fn busy_then_success_preserves_fifo_and_indices() {
+        for code in [5, 6, 517, 262] {
+            let mut pending = PendingDeltas::default();
+            pending.push(delta(0));
+            pending.push(delta(1000));
+            let mut calls = 0;
+            let mut stored = Vec::new();
+            let mut events = Vec::new();
+            let mut append = |d: &TranscriptDelta| {
+                calls += 1;
+                if calls == 1 {
+                    Err(anyhow::Error::new(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(code), Some("synthetic".into()),
+                    )).context("synthetic context"))
+                } else {
+                    stored.extend(d.new_segments.iter().map(|s| s.segment_index));
+                    Ok(0)
+                }
+            };
+            let now = Instant::now();
+            pending.flush_at("test", false, now, &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+            assert_eq!(pending.blocks.len(), 2);
+            pending.flush_at("test", false, now + Duration::from_millis(250), &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+            assert_eq!(stored, vec![0, 1]);
+            assert!(pending.blocks.is_empty());
+            assert!(matches!(events[0], MeetingEvent::Error { .. }));
+            assert!(matches!(events.last().unwrap(), MeetingEvent::Segments { .. }));
+        }
+    }
+
+    #[test]
+    fn permanent_failure_is_retained_until_end_with_one_loss_range() {
+        let mut pending = PendingDeltas::default();
+        pending.push(delta(60000));
+        pending.push(delta(61000));
+        let mut calls = 0;
+        let mut events = Vec::new();
+        let mut append = |_: &TranscriptDelta| { calls += 1; Err(anyhow::anyhow!("synthetic")) };
+        let now = Instant::now();
+        for seconds in 0..10 {
+            pending.flush_at("test", false, now + Duration::from_secs(seconds), &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+        }
+        assert_eq!(pending.blocks.len(), 2);
+        pending.flush("test", true, &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+        assert_eq!(calls, 2 * (DELTA_ATTEMPTS + 1));
+        assert!(pending.blocks.is_empty());
+        assert_eq!(events.iter().filter(|e| matches!(e, MeetingEvent::Error { message, .. } if message.starts_with("delta_store_lost:"))).count(), 1);
+        assert!(matches!(events.last().unwrap(), MeetingEvent::Error { message, .. } if message == "delta_store_lost:60000:62000"));
+    }
+
+    #[test]
+    fn final_busy_attempt_ignores_backoff() {
+        let mut pending = PendingDeltas::default();
+        pending.push(delta(0));
+        let mut calls = 0;
+        let mut events = Vec::new();
+        let mut append = |_: &TranscriptDelta| {
+            calls += 1;
+            if calls == 1 { Err(anyhow::Error::new(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None))) } else { Ok(0) }
+        };
+        let now = Instant::now();
+        for _ in 0..10 {
+            pending.flush_at("test", false, now, &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+        }
+        assert_eq!(pending.blocks.len(), 1);
+        pending.flush("test", true, &AtomicBool::new(false), &mut append, &mut |e| events.push(e));
+        assert_eq!(calls, 2);
+        assert!(matches!(events.last().unwrap(), MeetingEvent::Segments { .. }));
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn consent_refusal_is_not_a_storage_failure_and_abort_writes_nothing() {
+        for discard in [false, true] {
+            let mut pending = PendingDeltas::default();
+            pending.push(delta(0));
+            let mut calls = 0;
+            let mut events = Vec::new();
+            pending.flush("test", true, &AtomicBool::new(discard), &mut |_| {
+                calls += 1;
+                Err(anyhow::anyhow!("nur_notizen: abgelehnt").context("synthetic context"))
+            }, &mut |e| events.push(e));
+            assert_eq!(calls, usize::from(!discard));
+            assert!(!events.iter().any(|e| matches!(e, MeetingEvent::Error { message, .. } if message.starts_with("delta_store_"))));
+            assert!(pending.blocks.is_empty());
+        }
+    }
+
+    #[test]
+    fn pending_memory_is_bounded_and_overflow_is_reported() {
+        let mut pending = PendingDeltas::default();
+        let mut large = delta(0);
+        large.new_segments[0].text = "x".repeat(MAX_PENDING_DELTA_BYTES + 1);
+        pending.push(large);
+        assert_eq!(pending.bytes, 0);
+        assert!(pending.blocks.is_empty());
+        let mut events = Vec::new();
+        pending.flush("test", false, &AtomicBool::new(false), &mut |_| panic!("overflow must not be stored"), &mut |e| events.push(e));
+        assert!(matches!(&events[0], MeetingEvent::Error { message, .. } if message == "delta_store_lost:0:1000"));
+        pending.flush("test", true, &AtomicBool::new(false), &mut |_| panic!("overflow must not be stored"), &mut |e| events.push(e));
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn budget_loss_is_emitted_before_the_next_database_attempt() {
+        let mut pending = PendingDeltas::default();
+        pending.push(delta(0));
+        let mut oversized = delta(1000);
+        oversized.new_segments[0].text = "x".repeat(MAX_PENDING_DELTA_BYTES + 1);
+        pending.push(oversized);
+        let order = std::cell::RefCell::new(Vec::new());
+        pending.flush("test", false, &AtomicBool::new(false), &mut |_| {
+            order.borrow_mut().push("append");
+            Ok(0)
+        }, &mut |event| {
+            order.borrow_mut().push(match event {
+                MeetingEvent::Error { message, .. } if message == "delta_store_lost:1000:2000" => "lost",
+                MeetingEvent::Segments { .. } => "stored",
+                _ => panic!("unexpected event"),
+            });
+        });
+        assert_eq!(*order.borrow(), vec!["lost", "append", "stored"]);
+    }
+
+    #[test]
+    fn cumulative_limit_keeps_oldest_block_and_counts_word_storage() {
+        let mut pending = PendingDeltas::default();
+        for start in [0, 1000] {
+            let mut block = delta(start);
+            block.new_segments[0].words = Some(vec![WordTime {
+                text: "x".repeat(MAX_PENDING_DELTA_BYTES / 2), start_ms: start, end_ms: start + 1000,
+            }]);
+            pending.push(block);
+        }
+        assert_eq!(pending.blocks.len(), 1);
+        assert!(pending.bytes <= MAX_PENDING_DELTA_BYTES);
+        assert_eq!(pending.blocks[0].delta.new_segments[0].start_ms, 0);
+        assert_eq!(pending.lost, Some((1000, 2000)));
+    }
+
+    #[test]
+    fn failed_final_block_does_not_advance_index_of_next_stored_block() {
+        let mut pending = PendingDeltas::default();
+        pending.push(delta(0));
+        pending.push(delta(1000));
+        let mut stored = Vec::new();
+        let mut events = Vec::new();
+        pending.flush("test", true, &AtomicBool::new(false), &mut |d| {
+            if d.new_segments[0].start_ms == 0 {
+                Err(anyhow::anyhow!("synthetic"))
+            } else {
+                stored.push(d.new_segments[0].segment_index);
+                Ok(0)
+            }
+        }, &mut |e| events.push(e));
+        assert_eq!(stored, vec![0]);
+        assert!(matches!(events.last().unwrap(), MeetingEvent::Error { message, .. } if message == "delta_store_lost:0:1000"));
+    }
 }
 
 /// DSP-Thread + Worker einer Besprechung als Einheit.
@@ -1774,14 +2516,16 @@ pub struct LivePipeline {
     work_tx: Sender<WorkItem>,
     worker: Option<JoinHandle<()>>,
     stats: Arc<DspStats>,
+    /// lva#538: der Worker wirft ab, statt zu speichern (siehe [`run_worker`]).
+    discard: Arc<AtomicBool>,
 }
 
 impl LivePipeline {
-    pub fn start(
+    pub fn start<T: Into<LiveBlock>>(
         meeting_id: String,
         store: Arc<MeetingStore>,
         cfg: DspConfig,
-        mut transcribe: impl FnMut(&Chunk) -> Vec<TimedSegment> + Send + 'static,
+        mut transcribe: impl FnMut(&Chunk) -> T + Send + 'static,
         mut emit: impl FnMut(MeetingEvent) + Send + 'static,
     ) -> Result<Self, String> {
         let (work_tx, work_rx) = mpsc::channel::<WorkItem>();
@@ -1792,6 +2536,8 @@ impl LivePipeline {
             .map_err(|e| format!("dsp_thread_failed: {e}"))?;
         let stats = dsp.stats();
         let worker_stats = Arc::clone(&stats);
+        let discard = Arc::new(AtomicBool::new(false));
+        let worker_discard = Arc::clone(&discard);
         let worker = std::thread::Builder::new()
             .name("meeting-transcribe".to_string())
             .spawn(move || {
@@ -1800,6 +2546,7 @@ impl LivePipeline {
                     &meeting_id,
                     &store,
                     &worker_stats,
+                    &worker_discard,
                     echo_net,
                     &mut transcribe,
                     &mut emit,
@@ -1811,6 +2558,7 @@ impl LivePipeline {
             work_tx,
             worker: Some(worker),
             stats,
+            discard,
         })
     }
 
@@ -1831,21 +2579,57 @@ impl LivePipeline {
     /// Ende der Aufnahme. Voraussetzung: die Captures sind gestoppt (kein
     /// Callback ruft `ChannelFeed::push` mehr). Reihenfolge: DSP leeren und
     /// Segmentierer flushen, dann Worker beenden. Wenn das hier zurueckkehrt,
-    /// sind alle Segmente gespeichert und alle `Segments`-Events gesendet.
+    /// sind alle Schreibversuche beendet und alle `Segments`- bzw. Verlustmeldungen gesendet.
     pub fn drain(mut self) -> Arc<DspStats> {
+        // FIFO: alles, was der DSP-Thread eben abgeliefert hat, wird vor dem Shutdown
+        // transkribiert.
+        self.join_all();
+        info!("meetings: live pipeline drained ({})", self.stats.summary());
+        Arc::clone(&self.stats)
+    }
+
+    /// lva#538: Abbruch statt Ende (ein Start, der nicht zustande kam; eine Aufnahme, deren
+    /// Besprechung geloescht wird). Voraussetzung wie bei `drain`: die Captures sind
+    /// gestoppt. Der DSP-Thread wird beendet und GEJOINT, der Worker wirft den Rest der
+    /// Warteschlange ab und wird GEJOINT. Wenn das zurueckkehrt, laeuft nichts mehr, und
+    /// es kommt nichts mehr: kein Segment in der Datenbank, kein `Segments`-Ereignis.
+    /// Erst danach darf der Aufrufer die Zeile zuruecksetzen und Dateien loeschen. Ein
+    /// Block, der beim Abbruch schon in der Engine ist, wird abgewartet (Sekunden).
+    pub fn abort(mut self) {
+        self.discard.store(true, Ordering::Release);
+        self.join_all();
+        info!("meetings: live pipeline aborted ({})", self.stats.summary());
+    }
+
+    /// Test: das Abbruchflag (gesetzt von `abort` BEVOR es den Worker joint), damit ein Test die
+    /// Reihenfolge "Abbruch gesetzt, Engine noch im Block" beobachten kann, ohne zu schlafen.
+    #[cfg(test)]
+    pub(crate) fn discard_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.discard)
+    }
+
+    fn join_all(&mut self) {
         if let Some(dsp) = self.dsp.take() {
             dsp.finish();
         }
-        // FIFO: alles, was der DSP-Thread eben abgeliefert hat, wird vor diesem
-        // Shutdown transkribiert.
         let _ = self.work_tx.send(WorkItem::Shutdown);
         if let Some(worker) = self.worker.take() {
             if worker.join().is_err() {
                 error!("meetings: Transkriptions-Worker ist abgestuerzt");
             }
         }
-        info!("meetings: live pipeline drained ({})", self.stats.summary());
-        Arc::clone(&self.stats)
+    }
+}
+
+/// Eine Pipeline, die ohne `drain` oder `abort` faellt (Panik, vergessener Weg), speichert
+/// nichts mehr: der Worker wirft ab (nicht blockierend, ein Join im `Drop` koennte haengen).
+/// Garantiert ist "danach nichts mehr" nur nach `abort`.
+impl Drop for LivePipeline {
+    fn drop(&mut self) {
+        if self.worker.is_some() {
+            self.discard.store(true, Ordering::Release);
+            let _ = self.work_tx.send(WorkItem::Shutdown);
+        }
     }
 }
 
@@ -2067,6 +2851,31 @@ mod tests {
         );
     }
 
+    /// #848: Die Nutzerin hoert nur zu (Mikrofon stumm), die Gegenseite spricht:
+    /// keine Warnung "digitale Stille" am Mikrofon.
+    #[test]
+    fn a_muted_mic_is_no_warning_while_the_system_audio_carries_speech() {
+        let (h, _rx, log) = dsp_only(Some(energy_factory()));
+        let mut sys = h.feed(1);
+        let mut mic = h.feed(0);
+        feed_blocks(&mut sys, &loud(2_000));
+        feed_blocks(&mut mic, &zeros(12_000));
+        h.finish();
+        assert!(health_of(&log).is_empty(), "{:?}", health_of(&log));
+    }
+
+    /// #848: Beide Quellen liefern nur digitale Stille: das Mikrofon warnt wie bisher.
+    #[test]
+    fn a_muted_mic_warns_when_the_system_audio_is_silent_too() {
+        let (h, _rx, log) = dsp_only(Some(energy_factory()));
+        let mut sys = h.feed(1);
+        let mut mic = h.feed(0);
+        feed_blocks(&mut sys, &zeros(2_000));
+        feed_blocks(&mut mic, &zeros(12_000));
+        h.finish();
+        assert_eq!(health_of(&log), vec![(0, HealthState::DigitalZero)]);
+    }
+
     #[test]
     fn the_loopback_channel_reports_no_signal_health() {
         // Stille der Gegenseite ist normal: Kanal 1 meldet trotz 40 s Nullen nichts.
@@ -2128,6 +2937,114 @@ mod tests {
         }
         h.finish();
         assert_eq!(health_of(&log), vec![(0, HealthState::QueueOverflow)]);
+    }
+
+    // ---- #537: Mitschnitt des Systemtons ohne Mikrofon ----------------------
+
+    fn playback_dsp() -> (DspHandle, Receiver<WorkItem>, Arc<Mutex<Vec<DspNotice>>>) {
+        let (notice, log) = notices();
+        let (tx, rx) = mpsc::channel();
+        let cfg = DspConfig::new(Some(energy_factory()), notice).playback_only();
+        (DspHandle::spawn(cfg, tx, QUEUE_CAPACITY).unwrap(), rx, log)
+    }
+
+    #[test]
+    fn the_playback_config_switches_the_mic_watch_and_the_echo_stage_off() {
+        let (notice, _) = notices();
+        let cfg = DspConfig::new(None, notice).playback_only();
+        assert!(cfg.echo.is_none());
+        let mic = &cfg.watch_mic;
+        assert!(mic.no_data_ms.is_none() && mic.digital_zero_ms.is_none());
+        assert!(mic.silent_ms.is_none() && mic.clip_window_ms.is_none());
+        assert_eq!(cfg.watch_loopback.silent_ms, Some(30_000));
+        assert_eq!(cfg.watch_loopback.no_data_ms, Some(30_000));
+    }
+
+    /// Nur Kanal 1 liefert: Segmente kommen von Kanal 1 mit der Zeitachse des
+    /// Systemtons, der Schluss (`finish`) kehrt ohne Warten auf den nie
+    /// beschickten Kanal 0 zurueck, und es entsteht keine Mikrofon-Meldung.
+    #[test]
+    fn a_system_only_feed_segments_on_channel_one_and_finishes_without_the_mic() {
+        let (h, rx, log) = playback_dsp();
+        let mut sys = h.feed(1);
+        feed_blocks(&mut sys, &cat(&[quiet(2_000), loud(2_000), quiet(2_000)]));
+        let started = std::time::Instant::now();
+        h.finish();
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "finish() wartete auf den Mikrofonkanal"
+        );
+        let got = seg_offsets(&items(&rx));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].0, 1, "der Systemton ist Kanal 1");
+        // Sprache ab 2 s, dazu der Vorlauf des Segmentierers (30-ms-Raster).
+        assert!((1_650..=1_720).contains(&got[0].1), "offset {}", got[0].1);
+        assert!(
+            health_of(&log).iter().all(|(channel, _)| *channel == 1),
+            "{:?}",
+            health_of(&log)
+        );
+    }
+
+    #[test]
+    fn the_open_segment_of_a_system_only_capture_is_flushed_at_the_end() {
+        let (h, rx, _) = playback_dsp();
+        let mut sys = h.feed(1);
+        // Die Aufnahme endet mitten im Satz (Stopp): nichts geht verloren.
+        feed_blocks(&mut sys, &cat(&[quiet(1_000), loud(1_500)]));
+        h.finish();
+        let got = items(&rx);
+        assert_eq!(got.len(), 1);
+        assert!(matches!(&got[0], WorkItem::Segment(1, _, _)));
+    }
+
+    /// Stille am Systemton wird nach 30 s gemeldet (die Nutzerin hat das Video
+    /// vermutlich noch nicht gestartet) und mit dem ersten hoerbaren Ton wieder
+    /// zurueckgenommen: digitale Null, Uebergang auf "still", dann "erholt".
+    #[test]
+    fn a_silent_system_channel_asks_after_thirty_seconds_in_a_playback_capture() {
+        let (h, _rx, log) = playback_dsp();
+        let mut sys = h.feed(1);
+        feed_blocks(&mut sys, &cat(&[loud(1_000), zeros(31_000), loud(1_500)]));
+        h.finish();
+        assert_eq!(
+            health_of(&log),
+            vec![
+                (1, HealthState::DigitalZero),
+                (1, HealthState::Silent),
+                (1, HealthState::Recovered)
+            ]
+        );
+    }
+
+    /// WASAPI-Loopback liefert bei Stille GAR KEINE Pakete (Messung auf Windows: nach
+    /// drei Sekunden null Bloecke, kein Fehler). Der Waechter des Systemtons darf
+    /// deshalb nicht an Paketen haengen: der Wanduhr-Takt des DSP-Threads meldet
+    /// `NoData`, auch wenn nie ein Block ankam, und nimmt es mit dem ersten Ton
+    /// zurueck. Die Fristen sind hier verkuerzt (echt: 30 s plus Anlaufzeit).
+    #[test]
+    fn a_playback_capture_without_a_single_packet_asks_by_the_wall_clock() {
+        let (notice, log) = notices();
+        let (tx, _rx) = mpsc::channel();
+        let mut cfg = DspConfig::new(Some(energy_factory()), notice).playback_only();
+        cfg.watch_loopback.no_data_ms = Some(200);
+        cfg.watch_loopback.start_grace_ms = 0;
+        cfg.watch_tick = Duration::from_millis(20);
+        let h = DspHandle::spawn(cfg, tx, QUEUE_CAPACITY).unwrap();
+        let mut sys = h.feed(1);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(
+            health_of(&log),
+            vec![(1, HealthState::NoData)],
+            "Stille ohne Paket muss ohne Paket auffallen; der Mikrofonkanal schweigt"
+        );
+        // Der Ton kommt (Video laeuft): die Meldung geht zurueck.
+        feed_blocks(&mut sys, &loud(1_500));
+        h.finish();
+        assert_eq!(
+            health_of(&log),
+            vec![(1, HealthState::NoData), (1, HealthState::Recovered)]
+        );
     }
 
     #[test]
@@ -2551,6 +3468,305 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("Worker-Thread lebt nach dem Drop weiter");
+    }
+
+    // ---- lva#538: Abbruch als Barriere --------------------------------------------------
+
+    /// Haelt die Engine ohne jede Zeitannahme im Block fest: sie meldet ihren Eintritt auf
+    /// `entered` und wartet dann auf `release` (oder darauf, dass der Sender wegfaellt; das
+    /// gibt auch alle spaeteren Bloecke frei). Die 60 s sind nur das Netz gegen ein
+    /// haengendes Testprogramm, nie eine Annahme ueber Laufzeiten.
+    struct EngineGate {
+        entered: Receiver<()>,
+        release: Option<Sender<()>>,
+    }
+
+    impl EngineGate {
+        fn wait_entered(&self) {
+            self.entered
+                .recv_timeout(Duration::from_secs(60))
+                .expect("Voraussetzung: die Engine arbeitet");
+        }
+
+        fn open(&mut self) {
+            self.release.take();
+        }
+    }
+
+    /// Wartet auf eine Bedingung, die ein anderer Thread herstellt, ohne zu schlafen.
+    fn spin_until(what: &str, cond: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !cond() {
+            assert!(Instant::now() < deadline, "nicht eingetreten: {what}");
+            std::thread::yield_now();
+        }
+    }
+
+    /// Eine Pipeline mit einer langsamen oder festgehaltenen Engine fuer die Abbruch-Tests: der
+    /// Zeuge ist ein Arc, den die Worker-Closure haelt (weg = Worker beendet und gejoint),
+    /// `entered` meldet den Eintritt in die Engine, `calls` zaehlt die Engine-Aufrufe.
+    struct AbortRig {
+        pipeline: Option<LivePipeline>,
+        store: Arc<MeetingStore>,
+        meeting_id: String,
+        events: Arc<Mutex<Vec<MeetingEvent>>>,
+        witness: Arc<()>,
+        entered: Arc<std::sync::atomic::AtomicBool>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        gate: Option<EngineGate>,
+    }
+
+    fn abort_rig(engine_delay: Duration) -> AbortRig {
+        abort_rig_with(engine_delay, false)
+    }
+
+    /// Mit `gated` haelt die Engine in jedem Block, bis `gate.open()` aufgerufen wird.
+    fn abort_rig_with(engine_delay: Duration, gated: bool) -> AbortRig {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let gate = gated.then_some(EngineGate {
+            entered: entered_rx,
+            release: Some(release_tx),
+        });
+        let held_gate = gated.then_some((entered_tx, release_rx));
+        let witness = Arc::new(());
+        let held = Arc::clone(&witness);
+        let entered = Arc::new(AtomicBool::new(false));
+        let entered_flag = Arc::clone(&entered);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let call_count = Arc::clone(&calls);
+        let store = store();
+        let meeting = store
+            .create_meeting("Abbruch", MeetingSource::Live, Some(1))
+            .unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let (notice, _) = notices();
+        let pipeline = LivePipeline::start(
+            meeting.id.clone(),
+            Arc::clone(&store),
+            DspConfig::new(Some(energy_factory()), notice),
+            move |chunk: &Chunk| {
+                let _keep = &held;
+                call_count.fetch_add(1, Ordering::SeqCst);
+                entered_flag.store(true, Ordering::SeqCst);
+                if let Some((entered, release)) = &held_gate {
+                    let _ = entered.send(());
+                    let _ = release.recv_timeout(Duration::from_secs(60));
+                }
+                std::thread::sleep(engine_delay);
+                // Ein Wort je Sekunde Audio, damit weder Dichte noch Wiederholung greift.
+                let secs = (chunk.samples.len() / 16_000).max(1);
+                let text = (0..secs)
+                    .map(|i| format!("wort{}", i as u64 + chunk.offset_ms))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                vec![TimedSegment {
+                    text,
+                    start_ms: 0,
+                    end_ms: chunk.samples.len() as u64 / 16,
+                    words: None,
+                }]
+            },
+            move |e| sink.lock().unwrap().push(e),
+        )
+        .unwrap();
+        AbortRig {
+            pipeline: Some(pipeline),
+            store,
+            meeting_id: meeting.id,
+            events,
+            witness,
+            entered,
+            calls,
+            gate,
+        }
+    }
+
+    fn wait_entered(rig: &AbortRig) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !rig.entered.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            rig.entered.load(Ordering::SeqCst),
+            "Voraussetzung: die Engine arbeitet"
+        );
+    }
+
+    fn segment_events(rig: &AbortRig) -> usize {
+        rig.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, MeetingEvent::Segments { .. }))
+            .count()
+    }
+
+    /// Befund 3: ein Block, der beim Abbruch schon in der Engine ist, schreibt sein Ergebnis
+    /// nicht mehr, und `abort` kehrt erst zurueck, wenn der Worker beendet und gejoint ist.
+    /// Danach kommt nichts mehr: kein Segment in der Datenbank, kein Ereignis. Ohne Zeitannahme:
+    /// die Engine steht an der Barriere, der Abbruch wird gesetzt (am Flag beobachtet), und erst
+    /// dann gibt der Test die Engine frei.
+    #[test]
+    fn an_abort_returns_only_when_the_worker_is_done_and_nothing_is_stored_after_it() {
+        let mut r = abort_rig_with(Duration::ZERO, true);
+        let discard = r.pipeline.as_ref().unwrap().discard_handle();
+        let mut mic = r.pipeline.as_ref().unwrap().feed(0).unwrap();
+        feed_blocks(&mut mic, &cat(&[loud(1_500), quiet(1_000)]));
+        r.gate.as_ref().unwrap().wait_entered();
+        assert_eq!(
+            Arc::strong_count(&r.witness),
+            2,
+            "Voraussetzung: Worker lebt"
+        );
+
+        let pipeline = r.pipeline.take().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let aborter = std::thread::spawn(move || {
+            pipeline.abort();
+            let _ = done_tx.send(());
+        });
+        spin_until("Abbruchflag gesetzt", || discard.load(Ordering::Acquire));
+        assert!(
+            done_rx.try_recv().is_err(),
+            "abort kehrte zurueck, waehrend die Engine noch im Block stand"
+        );
+        assert_eq!(
+            Arc::strong_count(&r.witness),
+            2,
+            "der Worker war schon weg, bevor die Engine frei war"
+        );
+
+        r.gate.as_mut().unwrap().open();
+        aborter.join().unwrap();
+
+        assert!(done_rx.try_recv().is_ok());
+        assert_eq!(
+            Arc::strong_count(&r.witness),
+            1,
+            "abort kehrte zurueck, bevor der Worker gejoint war"
+        );
+        // Der Worker ist beendet und gejoint: kein Nachzuegler kann spaeter noch schreiben.
+        assert!(r.store.get_segments(&r.meeting_id).unwrap().is_empty());
+        assert_eq!(segment_events(&r), 0);
+    }
+
+    /// Das Gegenstueck: `drain` speichert denselben Block. Sonst bewiese der Test oben nichts.
+    #[test]
+    fn the_same_block_is_stored_when_the_pipeline_is_drained_not_aborted() {
+        let mut r = abort_rig(Duration::from_millis(50));
+        let mut mic = r.pipeline.as_ref().unwrap().feed(0).unwrap();
+        feed_blocks(&mut mic, &cat(&[loud(1_500), quiet(1_000)]));
+        wait_entered(&r);
+        r.pipeline.take().unwrap().drain();
+        assert_eq!(r.store.get_segments(&r.meeting_id).unwrap().len(), 1);
+        assert_eq!(segment_events(&r), 1);
+    }
+
+    /// Der Rest der Warteschlange wird abgeworfen, nicht mehr transkribiert (auch das, was der
+    /// DSP-Thread beim Beenden noch aus dem offenen Segment flusht). Die Voraussetzung wird
+    /// gezaehlt, nicht erschlafen: der erste Block steht in der Engine, der zweite ist
+    /// nachweislich schon in die Warteschlange gelegt.
+    #[test]
+    fn an_abort_drops_the_queue_without_transcribing_it() {
+        let mut r = abort_rig_with(Duration::ZERO, true);
+        let pipeline_ref = r.pipeline.as_ref().unwrap();
+        let discard = pipeline_ref.discard_handle();
+        let stats = pipeline_ref.stats();
+        let mut mic = pipeline_ref.feed(0).unwrap();
+        feed_blocks(
+            &mut mic,
+            &cat(&[
+                loud(1_500),
+                quiet(1_000),
+                loud(1_500),
+                quiet(1_000),
+                loud(1_500),
+            ]),
+        );
+        r.gate.as_ref().unwrap().wait_entered();
+        spin_until("zweiter Block in der Warteschlange", || {
+            stats.segments_emitted.load(Ordering::Acquire) >= 2
+        });
+
+        let pipeline = r.pipeline.take().unwrap();
+        let aborter = std::thread::spawn(move || pipeline.abort());
+        spin_until("Abbruchflag gesetzt", || discard.load(Ordering::Acquire));
+        r.gate.as_mut().unwrap().open();
+        aborter.join().unwrap();
+
+        assert_eq!(
+            r.calls.load(Ordering::SeqCst),
+            1,
+            "nach dem Abbruch wurde noch ein Block transkribiert"
+        );
+        assert!(r.store.get_segments(&r.meeting_id).unwrap().is_empty());
+        assert_eq!(segment_events(&r), 0);
+    }
+
+    /// Eine Pipeline, die nie etwas bekam, wird sauber beendet und gejoint (kein haengender Thread,
+    /// auch ohne Warten auf einen Block).
+    #[test]
+    fn aborting_an_idle_pipeline_joins_both_threads() {
+        let mut r = abort_rig(Duration::from_millis(1));
+        assert_eq!(Arc::strong_count(&r.witness), 2);
+        r.pipeline.take().unwrap().abort();
+        assert_eq!(Arc::strong_count(&r.witness), 1);
+        assert_eq!(r.calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// Absturz eines Kindthreads: stirbt der Worker (die Engine paniert), haengt weder `abort`
+    /// noch `drain`: der DSP-Thread meldet den toten Worker, der Join kehrt zurueck. Die
+    /// Barriere gilt auch dann (nichts laeuft mehr), der Absturz steht im Log.
+    #[test]
+    fn a_crashed_worker_does_not_hang_abort_or_drain() {
+        for abort in [true, false] {
+            let store = store();
+            let meeting = store
+                .create_meeting("Absturz", MeetingSource::Live, Some(1))
+                .unwrap();
+            let (notice, _) = notices();
+            let witness = Arc::new(());
+            let held = Arc::clone(&witness);
+            let pipeline = LivePipeline::start(
+                meeting.id.clone(),
+                Arc::clone(&store),
+                DspConfig::new(Some(energy_factory()), notice),
+                move |_chunk: &Chunk| -> Vec<TimedSegment> {
+                    let _keep = &held;
+                    panic!("Engine abgestuerzt")
+                },
+                |_e| {},
+            )
+            .unwrap();
+            let mut mic = pipeline.feed(0).unwrap();
+            feed_blocks(
+                &mut mic,
+                &cat(&[loud(1_500), quiet(1_000), loud(1_500), quiet(1_000)]),
+            );
+            // Der Worker ist wirklich tot, wenn seine Closure (und mit ihr der Zeuge) freigegeben
+            // ist; erst dann beginnt der Abschluss.
+            spin_until("Worker durch den Absturz beendet", || {
+                Arc::strong_count(&witness) == 1
+            });
+            let (done_tx, done_rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                if abort {
+                    pipeline.abort();
+                } else {
+                    pipeline.drain();
+                }
+                let _ = done_tx.send(());
+            });
+            assert!(
+                done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "{} hing nach dem Absturz des Workers",
+                if abort { "abort" } else { "drain" }
+            );
+            assert!(store.get_segments(&meeting.id).unwrap().is_empty());
+        }
     }
 
     #[test]
@@ -3098,6 +4314,7 @@ mod tests {
             &meeting.id,
             &store,
             stats,
+            &AtomicBool::new(false),
             Some(EchoNet::new()),
             &mut transcribe,
             &mut |_e| {},

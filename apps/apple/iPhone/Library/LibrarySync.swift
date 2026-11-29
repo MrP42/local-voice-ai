@@ -48,6 +48,7 @@ final class LibrarySync: ObservableObject {
     @Published private(set) var running = false
     @Published private(set) var status = "Nicht angemeldet"
     @Published private(set) var lastSync: Date?
+    @Published var deletionError: String?
     @Published var error: String? {
         didSet {
             #if DEBUG
@@ -68,6 +69,23 @@ final class LibrarySync: ObservableObject {
     private var ledger = SyncLedger()
     private let monitor = NWPathMonitor()
     private var again = false
+    private var readingStore: ReadingPageStore?
+
+    /// S2 nutzt denselben App-Gruppen-Speicher wie der Abgleich.
+    func readingPageStore() throws -> ReadingPageStore {
+        if let readingStore { return readingStore }
+        guard let root = ReadingPageStore.sharedRoot() else { throw ReadingPageError.unavailable }
+        let store = try ReadingPageStore(root: root)
+        readingStore = store
+        store.willApplyRemote = { try ReadingPagesModel.shared.prepareForRemote() }
+        return store
+    }
+
+    private func readingPageStore(_ acc: Account) throws -> ReadingPageStore {
+        let store = try readingPageStore()
+        store.useAccount(acc.url + "/" + String(acc.userId))
+        return store
+    }
 
     init(library: PhoneLibrary? = nil) {
         self.library = library ?? .shared
@@ -116,6 +134,7 @@ final class LibrarySync: ObservableObject {
             let acc = Account(url: base, email: mail, userId: uid, token: token, key: Data(key),
                               deviceId: id.map { String(format: "%02x", $0) }.joined(), deviceName: deviceName)
             guard Keychain.save(acc) else { throw SyncError.http(0, "Das Konto konnte nicht im Schlüsselbund gespeichert werden.") }
+            RelayModelStore.shared.invalidate()
             account = acc
             ledger = SyncLedger(); saveLedger()
             status = "Angemeldet als \(mail)"
@@ -129,6 +148,7 @@ final class LibrarySync: ObservableObject {
 
     /// Konto aus der Geräte-Kopplung übernehmen: wie `login`, nur ohne Passwort.
     func adopt(_ paired: PairedAccount) throws {
+        RelayModelStore.shared.invalidate()
         guard account == nil else { throw PairingError.adoptFailed("Dieses iPhone ist schon angemeldet.") }
         var id = [UInt8](repeating: 0, count: 16)
         guard SecRandomCopyBytes(kSecRandomDefault, 16, &id) == errSecSuccess else { throw PairingError.adoptFailed("Zufallszahlen nicht verfügbar.") }
@@ -144,9 +164,11 @@ final class LibrarySync: ObservableObject {
     }
 
     func logout() async {
+        RelayModelStore.shared.setAccountAvailable(false)
         if let acc = account { _ = try? await Self.send(acc.url + "/api/v1/voice/auth/logout", method: "POST", token: acc.token, body: Data("{}".utf8)) }
         Keychain.delete()
         account = nil
+        RelayModelStore.shared.setAccountAvailable(true)
         ledger = SyncLedger(); saveLedger()
         // Erst jetzt (das Konto ist weg, neue Läufe starten nicht mehr): laufende Ablage-Arbeit abbrechen, abwarten, dann löschen.
         await AblageSync.shared.kontoVerlassen()
@@ -155,19 +177,30 @@ final class LibrarySync: ObservableObject {
 
     // MARK: Abgleich
 
+    /// Beim Erscheinen des Regals: nicht bei jedem Moduswechsel neu abgleichen (Trägheit 26.11.).
+    /// Ziehen zum Aktualisieren und „Jetzt abgleichen“ laufen weiter sofort.
+    func runIfStale(_ interval: TimeInterval = 120) async {
+        if let last = lastSync, Date().timeIntervalSince(last) < interval { return }
+        await run()
+    }
+
     /// Ein Lauf: holen, anwenden, eigene Änderungen hochladen und senden.
     func run() async {
         guard let acc = account else { return }
         if running { again = true; return }
-        running = true; error = nil
+        running = true; error = deletionError
         defer {
+            reloadTouchedReadingPages()
             running = false
             if again { again = false; Task { await self.run() } }
         }
         do {
             status = "Abgleich …"
             try await pull(acc)
+            try await pushPages(acc)
+            try await deletePendingBooks(acc)
             try await pushBooks(acc)
+            try await pushReadingHistory(acc)
             try await pushProgress(acc)
             try await pushVoicePrefs(acc)
             saveLedger()
@@ -177,10 +210,12 @@ final class LibrarySync: ObservableObject {
             status = "Synchronisiert"
         } catch SyncError.http(401, _) {
             error = "Die Anmeldung ist abgelaufen oder wurde widerrufen. Bitte neu anmelden."
+            if (try? bookDeletions(acc).isEmpty) == false { deletionError = error }
             status = "Abgemeldet"
         } catch {
             saveLedger()
             self.error = error.localizedDescription
+            if (try? bookDeletions(acc).isEmpty) == false { deletionError = self.error }
             status = "Abgleich unterbrochen"
         }
         // Die Ablage hängt am selben Konto: nach jedem Bibliothek-Abgleich anstoßen (in eigener Aufgabe, damit dieser Lauf nicht auf
@@ -189,26 +224,76 @@ final class LibrarySync: ObservableObject {
     }
 
     private func pull(_ acc: Account) async throws {
+        // Alte iPhones haben `page` ignoriert und den gemeinsamen Cursor dennoch
+        // weitergesetzt. Erst nach einem vollständigen erfolgreichen Pull markieren.
+        let needsPages = !UserDefaults.standard.bool(forKey: "sync.readingPagesGeholt")
+        let needsHistory = ledger.prepareReadingHistoryPull()
+        if needsPages || needsHistory { ledger.cursor = 0 }
         // Einmalig alles neu holen: Ältere App-Fassungen haben Kurzbücher beim Lesen verworfen.
         if !UserDefaults.standard.bool(forKey: "sync.kurzbuecherGeholt") {
             ledger.cursor = 0
             UserDefaults.standard.set(true, forKey: "sync.kurzbuecherGeholt")
         }
-        var more = true, restarted = false
+        var more = true, restarted = false, heldPage = false
+        var nextCursor = ledger.cursor
         while more {
-            let (code, data) = try await Self.send(acc.url + "/api/v1/voice/sync/pull?since=\(ledger.cursor)&limit=100", method: "GET", token: acc.token)
-            if code == 410 && !restarted { ledger.cursor = 0; restarted = true; continue }
+            let (code, data) = try await Self.send(acc.url + "/api/v1/voice/sync/pull?since=\(nextCursor)&limit=50", method: "GET", token: acc.token)
+            if code == 410 && !restarted { ledger.cursor = 0; nextCursor = 0; restarted = true; continue }
             guard code == 200 else { throw Self.httpError(code, data) }
             let page = try JSONDecoder().decode(HubPullResponse.self, from: data)
-            for remote in page.objects { try apply(remote, acc) }
-            if page.cursor <= ledger.cursor && page.more { break }
-            ledger.cursor = page.cursor
+            for remote in page.objects {
+                do { try apply(remote, acc) }
+                catch {
+                    guard remote.collection == ReadingPage.collection else { throw error }
+                    if case SyncError.wrongKey = error { throw error }
+                    // Die übrigen Objekte anwenden; Cursor bleibt bei einem Fehler
+                    // stehen, damit die zurückgehaltene Seite erneut ankommt.
+                    heldPage = true
+                }
+            }
+            // Vor der nächsten Netzwerkanfrage: Das Modell muss den eben angewendeten Stand kennen, sonst prüft der
+            // offene Editor seine Eingaben gegen eine veraltete Basis und überschreibt den Remote-Text.
+            reloadTouchedReadingPages()
+            if page.cursor <= nextCursor && page.more { throw ReadingPageError.invalid }
+            nextCursor = page.cursor
+            if !heldPage { ledger.cursor = page.cursor }
             more = page.more
+        }
+        if heldPage { error = ReadingPageError.invalid.localizedDescription }
+        else {
+            if needsPages { UserDefaults.standard.set(true, forKey: "sync.readingPagesGeholt") }
+            if needsHistory { ledger.readingHistoryPulled = true }
         }
     }
 
+    /// Im laufenden Abgleich wurde mindestens eine Vorlese-Seite angewendet.
+    private var readingPagesTouched = false
+
+    /// Einmal je Pull-Seite statt je Objekt: Seiten neu laden, falls welche angewendet wurden.
+    private func reloadTouchedReadingPages() {
+        guard readingPagesTouched else { return }
+        readingPagesTouched = false
+        ReadingPagesModel.shared.reload()
+    }
+
     private func apply(_ remote: HubRemoteObject, _ acc: Account) throws {
-        let collections = [LibrarySyncFormat.collectionBook, LibrarySyncFormat.collectionProgress, LibrarySyncFormat.collectionBookmark]
+        if remote.collection == ReadingPage.collection {
+            let store = try readingPageStore(acc)
+            // Nicht je Objekt alle Seiten laden und tief vergleichen (Watchdog-Hänger 26.11.):
+            // nur vormerken, die Ansicht lädt einmal am Ende des Laufs neu.
+            readingPagesTouched = true
+            var plain: Data?
+            if !remote.deleted {
+                guard remote.keyId == acc.keyId else { throw SyncError.wrongKey }
+                guard remote.payload.utf8.count <= ReadingPage.hubMaxPayload else { throw ReadingPageError.tooLarge }
+                plain = Data(try SyncCrypto.open(key: [UInt8](acc.key),
+                    aad: SyncCrypto.aad(userId: acc.userId, collection: ReadingPage.collection, objectId: remote.objectId),
+                    sealedBase64: remote.payload))
+            }
+            try store.apply(id: remote.objectId, json: plain, revision: remote.revision, deviceName: acc.deviceName)
+            return
+        }
+        let collections = [LibrarySyncFormat.collectionBook, LibrarySyncFormat.collectionProgress, LibrarySyncFormat.collectionBookmark, LibrarySyncFormat.collectionReadingHistory]
         guard collections.contains(remote.collection) else { return }
         if remote.deleted {
             if remote.collection == LibrarySyncFormat.collectionBook, let local = library.books.first(where: { $0.id == remote.objectId }) {
@@ -276,9 +361,13 @@ final class LibrarySync: ObservableObject {
             let p = try JSONDecoder().decode(SyncedProgress.self, from: plain)
             library.mergeRemote(p.key, p.record)
             // Unverändert gegenüber dem Konto: lokale Schreibweise merken, sonst neu senden lassen.
-            if let merged = library.record(p.key), merged == p.record {
-                hash = LibrarySyncFormat.canonicalHash(try JSONEncoder().encode(SyncedProgress(key: p.key, record: merged)))
+            if let merged = library.record(p.key), LibrarySyncFormat.progressWireRecord(merged) == p.record {
+                hash = LibrarySyncFormat.canonicalHash(try JSONEncoder().encode(SyncedProgress(key: p.key, record: LibrarySyncFormat.progressWireRecord(merged))))
             }
+        case LibrarySyncFormat.collectionReadingHistory:
+            let history = try JSONDecoder().decode(SyncedReadingHistory.self, from: plain)
+            guard history.book == remote.objectId else { throw SyncError.corrupt("reading_history") }
+            try library.mergeReadingHistory(history)
         case LibrarySyncFormat.collectionBookmark:
             // Nur die Stimmen je Buchsprache (lva#352); Lesezeichen kennt das iPhone noch nicht.
             let entry = try JSONDecoder().decode(SyncedVoicePref.self, from: plain)
@@ -304,11 +393,37 @@ final class LibrarySync: ObservableObject {
         return true
     }
 
+    private func pushPages(_ acc: Account) async throws {
+        let store = try readingPageStore(acc)
+        for pending in try store.pending() {
+            let object: HubPushObject
+            if let json = pending.json {
+                object = try sealObject(ReadingPage.collection, pending.id, json, base: pending.baseRevision, acc)
+                guard object.payload.utf8.count <= ReadingPage.hubMaxPayload else {
+                    try store.reject(pending)
+                    error = ReadingPageError.tooLarge.localizedDescription
+                    continue
+                }
+            } else {
+                object = HubPushObject(collection: ReadingPage.collection, objectId: pending.id,
+                    baseRevision: pending.baseRevision, payload: "", keyId: acc.keyId, deleted: true)
+            }
+            // Ein großes page-Objekt bleibt allein in der Anfrage. Die bestehende
+            // Hülle und XChaCha20-Poly1305/AAD gelten unverändert auch für Seiten.
+            try await push([(object, pending.hash)], acc)
+        }
+        if try !store.oversizedIDs().isEmpty { error = ReadingPageError.tooLarge.localizedDescription }
+    }
+
     private func pushBooks(_ acc: Account) async throws {
         // Texte sind klein: bei jedem Lauf fehlende nachladen (überlebt Abbrüche).
         for book in library.books {
+            // Je Buch den Hauptthread freigeben: Bei großen Bibliotheken darf der Lauf die Oberfläche nicht blockieren.
+            await Task.yield()
+            if try bookDeletions(acc).contains(book.id) { continue }
             if let ref = library.meta(book).files.text, !library.hasText(book) {
-                try await downloadBlob(ref, acc, to: library.textURL(book)) { _ in }
+                // Assistent (Klasse B): Mit dem Ablegen steht der Text des Buchs im Speicher (`announce`: Meldung davor).
+                try await downloadBlob(ref, acc, to: library.textURL(book), announce: true) { _ in }
             }
             // Texte weiterer Sprachfassungen (lva#344) sind ebenso klein: je Fassung unter `editions/<fassung>/`.
             // Hörbuchteile weiterer Fassungen lädt `AudioDownloads` erst bei Bedarf.
@@ -350,6 +465,8 @@ final class LibrarySync: ObservableObject {
         var objects: [(HubPushObject, String)] = []
         var fingerprints: [String: String] = [:]
         for book in library.books {
+            await Task.yield()
+            if try bookDeletions(acc).contains(book.id) { continue }
             var meta = library.meta(book)
             // Eigene Dateien zuerst hochladen (Reihenfolge laut Spezifikation).
             if meta.files.text == nil, library.hasText(book) {
@@ -376,10 +493,11 @@ final class LibrarySync: ObservableObject {
                 library.setMeta(book, meta)
             }
             // Während der Uploads kann sich der Stand geändert haben (z. B. ein Stern).
+            if try bookDeletions(acc).contains(book.id) { continue }
             let current = library.books.first { $0.id == book.id } ?? book
             meta = library.meta(current)
-            let value = try SyncedBook(book: current, files: meta.files, updated: meta.updated).json()
-            let hash = LibrarySyncFormat.canonicalHash(value)
+            // Kodieren und kanonisch hashen abseits des Hauptthreads (bei langen Texten teuer).
+            let (value, hash) = try await Self.encodeBook(current, meta)
             let entry = ledger[LibrarySyncFormat.collectionBook, book.id]
             if entry?.hash == hash || ledger.dead[SyncLedger.key(LibrarySyncFormat.collectionBook, book.id)] == hash { continue }
             if value.count > LibrarySyncFormat.maxPlaintext { markDead(LibrarySyncFormat.collectionBook, book.id, hash, "„\(book.title)“ ist zu groß für den Abgleich."); continue }
@@ -399,6 +517,13 @@ final class LibrarySync: ObservableObject {
         }
     }
 
+    private nonisolated static func encodeBook(_ book: LibraryBook, _ meta: PhoneLibrary.SyncMeta) async throws -> (Data, String) {
+        try await Task.detached(priority: .utility) {
+            let value = try SyncedBook(book: book, files: meta.files, updated: meta.updated).json()
+            return (value, LibrarySyncFormat.canonicalHash(value))
+        }.value
+    }
+
     private func localHash(_ book: LibraryBook) throws -> String {
         let meta = library.meta(book)
         return LibrarySyncFormat.canonicalHash(try SyncedBook(book: book, files: meta.files, updated: meta.updated).json())
@@ -416,12 +541,29 @@ final class LibrarySync: ObservableObject {
         for key in library.progressKeys {
             guard let rec = library.record(key) else { continue }
             let id = LibrarySyncFormat.progressObjectId(key)
-            let value = try JSONEncoder().encode(SyncedProgress(key: key, record: rec))
+            let value = try JSONEncoder().encode(SyncedProgress(key: key, record: LibrarySyncFormat.progressWireRecord(rec)))
             let hash = LibrarySyncFormat.canonicalHash(value)
             let entry = ledger[LibrarySyncFormat.collectionProgress, id]
             if entry?.hash == hash || ledger.dead[SyncLedger.key(LibrarySyncFormat.collectionProgress, id)] == hash { continue }
             if value.count > LibrarySyncFormat.maxPlaintext { markDead(LibrarySyncFormat.collectionProgress, id, hash, "Ein Fortschritt ist zu groß für den Abgleich."); continue }
             objects.append((try sealObject(LibrarySyncFormat.collectionProgress, id, value, base: entry?.revision ?? 0, acc), hash))
+        }
+        try await push(objects, acc)
+    }
+
+    private func pushReadingHistory(_ acc: Account) async throws {
+        var objects: [(HubPushObject, String)] = []
+        for history in library.historiesForSync() {
+            let collection = LibrarySyncFormat.collectionReadingHistory
+            let value = try JSONEncoder().encode(history)
+            let hash = LibrarySyncFormat.canonicalHash(value)
+            let entry = ledger[collection, history.book]
+            if entry?.hash == hash || ledger.dead[SyncLedger.key(collection, history.book)] == hash { continue }
+            if ledger.holdOversizedReadingHistory(history.book, hash: hash, bytes: value.count) {
+                markDead(collection, history.book, hash, "Eine Lesehistorie ist zu groß für den Abgleich (too_large).")
+                continue
+            }
+            objects.append((try sealObject(collection, history.book, value, base: entry?.revision ?? 0, acc), hash))
         }
         try await push(objects, acc)
     }
@@ -469,13 +611,36 @@ final class LibrarySync: ObservableObject {
                 guard let sent = batch.first(where: { $0.0.collection == r.collection && $0.0.objectId == r.objectId }) else { continue }
                 switch r.outcome {
                 case "accepted":
-                    ledger[sent.0.collection, sent.0.objectId] = .init(revision: r.revision ?? 0, hash: sent.1, deleted: sent.0.deleted)
+                    if sent.0.collection == ReadingPage.collection {
+                        guard let revision = r.revision, revision > 0 else { throw ReadingPageError.invalid }
+                        try readingPageStore(acc).acknowledge(id: sent.0.objectId, hash: sent.1, deleted: sent.0.deleted, revision: revision)
+                    } else {
+                        ledger[sent.0.collection, sent.0.objectId] = .init(revision: r.revision ?? 0, hash: sent.1, deleted: sent.0.deleted)
+                    }
                 case "superseded":
-                    if let current = r.current { try apply(current, acc) }
-                    else { ledger[sent.0.collection, sent.0.objectId] = nil }
-                    again = true
+                    if sent.0.collection == ReadingPage.collection {
+                        if let current = r.current {
+                            guard current.collection == sent.0.collection, current.objectId == sent.0.objectId,
+                                  current.revision > sent.0.baseRevision else { throw ReadingPageError.invalid }
+                            try apply(current, acc)
+                            again = true
+                        } else {
+                            // Ohne Serverstand beim nächsten regulären Lauf ab 0
+                            // versuchen, keine unmittelbare superseded-Schleife.
+                            try readingPageStore(acc).resetRevision(sent.0.objectId)
+                        }
+                    } else {
+                        if let current = r.current { try apply(current, acc) }
+                        else { ledger[sent.0.collection, sent.0.objectId] = nil }
+                        if !sent.0.deleted { again = true }
+                    }
                 case "rejected":
-                    markDead(sent.0.collection, sent.0.objectId, sent.1, "Der Server lehnt ein Objekt ab (\(r.reason ?? "unbekannt")).")
+                    if sent.0.collection == ReadingPage.collection {
+                        try readingPageStore(acc).reject(id: sent.0.objectId, hash: sent.1)
+                        error = "Der Server lehnt eine Vorlese-Seite ab."
+                    } else {
+                        markDead(sent.0.collection, sent.0.objectId, sent.1, "Der Server lehnt ein Objekt ab (\(r.reason ?? "unbekannt")).")
+                    }
                 default: break
                 }
             }
@@ -488,16 +653,92 @@ final class LibrarySync: ObservableObject {
         error = message
     }
 
-    /// Buch auf allen Geräten löschen: Grabstein senden, dann lokal entfernen.
-    func deleteEverywhere(_ book: LibraryBook) async {
-        if let acc = account, let entry = ledger[LibrarySyncFormat.collectionBook, book.id], !entry.deleted {
-            let tomb = HubPushObject(collection: LibrarySyncFormat.collectionBook, objectId: book.id, baseRevision: entry.revision,
-                                     payload: "", keyId: acc.keyId, deleted: true)
-            do { try await push([(tomb, "")], acc); ledger[LibrarySyncFormat.collectionBook, book.id]?.deleted = true; saveLedger() }
-            catch { self.error = "Löschen im Konto fehlgeschlagen: \(error.localizedDescription)"; return }
+    private func bookDeletionsURL(_ acc: Account) -> URL {
+        let scope = SHA256.hash(data: Data((acc.url + "/" + String(acc.userId)).utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        return library.root.appendingPathComponent("sync-book-deletions-\(scope).json")
+    }
+
+    /// Nur dieser Abgleich schreibt die Datei; je Buch abgefragt, deshalb im Speicher gehalten (Time Profiler 26.11.).
+    private var bookDeletionsCache: (path: String, value: Set<String>)?
+
+    private func bookDeletions(_ acc: Account) throws -> Set<String> {
+        let url = bookDeletionsURL(acc)
+        if let hit = bookDeletionsCache, hit.path == url.path { return hit.value }
+        let value: Set<String>
+        if FileManager.default.fileExists(atPath: url.path) {
+            value = try JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: url))
+        } else { value = [] }
+        bookDeletionsCache = (url.path, value)
+        return value
+    }
+
+    private func saveBookDeletions(_ pending: Set<String>, _ acc: Account) throws {
+        let url = bookDeletionsURL(acc)
+        bookDeletionsCache = nil
+        try JSONEncoder().encode(pending).write(to: url, options: .atomic)
+        bookDeletionsCache = (url.path, pending)
+    }
+
+    /// Kontogebunden sichern; fremde und alte Aufträge ohne Kontozuordnung bleiben unberührt.
+    func queueBookDeletion(_ book: LibraryBook) throws {
+        guard let acc = account else { throw SyncError.notLoggedIn }
+        var pending = try bookDeletions(acc)
+        pending.insert(book.id)
+        try saveBookDeletions(pending, acc)
+        if error == deletionError { error = nil }
+        deletionError = nil
+        if running { again = true }
+    }
+
+    /// Abschluss nur nach bestätigtem Grabstein; sonst bleibt der Auftrag für den nächsten Abgleich.
+    func deleteEverywhere(_ book: LibraryBook) async -> Bool {
+        do {
+            guard let acc = account else { throw SyncError.notLoggedIn }
+            try queueBookDeletion(book)
+            await run()
+            guard account?.userId == acc.userId, account?.url == acc.url else { return false }
+            return !(try bookDeletions(acc)).contains(book.id)
+        } catch {
+            deletionError = "Löschen im Konto fehlgeschlagen: \(error.localizedDescription)"
+            self.error = deletionError
+            return false
         }
-        AudioDownloads.shared.discard(book.id)
-        library.delete(book)
+    }
+
+    private func deletePendingBooks(_ acc: Account) async throws {
+        do {
+            for id in try bookDeletions(acc).sorted() {
+                guard account?.userId == acc.userId, account?.url == acc.url else { throw SyncError.notLoggedIn }
+                let entry = ledger[LibrarySyncFormat.collectionBook, id]
+                if entry?.deleted != true {
+                    let base = entry?.revision ?? 0
+                    let tomb = HubPushObject(collection: LibrarySyncFormat.collectionBook, objectId: id, baseRevision: base,
+                                             payload: "", keyId: acc.keyId, deleted: true)
+                    try await push([(tomb, "")], acc)
+                    guard account?.userId == acc.userId, account?.url == acc.url else { throw SyncError.notLoggedIn }
+                    guard let confirmed = ledger[LibrarySyncFormat.collectionBook, id],
+                          confirmed.deleted, confirmed.revision > base else {
+                        throw SyncError.http(0, "Der Grabstein wurde nicht bestätigt. Bitte erneut abgleichen.")
+                    }
+                    saveLedger()
+                }
+                AudioDownloads.shared.discard(id)
+                if let book = library.books.first(where: { $0.id == id }) { library.delete(book) }
+                guard !library.books.contains(where: { $0.id == id }) else {
+                    throw SyncError.http(0, "Das Buch konnte nicht vom iPhone entfernt werden. Bitte erneut abgleichen.")
+                }
+                // Während der Anfrage können weitere Löschaufträge hinzugekommen sein.
+                var pending = try bookDeletions(acc)
+                pending.remove(id)
+                try saveBookDeletions(pending, acc)
+            }
+            if error == deletionError { error = nil }
+            deletionError = nil
+        } catch {
+            deletionError = "Löschen im Konto fehlgeschlagen: \(error.localizedDescription)"
+            throw error
+        }
     }
 
     /// Kennt das Konto dieses Buch?
@@ -550,15 +791,16 @@ final class LibrarySync: ObservableObject {
     /// Blob Stück für Stück laden, prüfen, entschlüsseln und in `<ziel>.part`
     /// schreiben; erst vollständig wird umbenannt. Ein Abbruch setzt beim
     /// nächsten Mal am ersten fehlenden Stück wieder an. Nie die ganze Datei im Speicher.
-    private func downloadBlob(_ ref: BlobRef, _ acc: Account, to target: URL, progress: (Int) -> Void) async throws {
-        try await fetchBlob(ref, acc, to: target, bulk: wifiOnly, progress: progress)
+    private func downloadBlob(_ ref: BlobRef, _ acc: Account, to target: URL, announce: Bool = false, progress: (Int) -> Void) async throws {
+        try await fetchBlob(ref, acc, to: target, bulk: wifiOnly, announce: announce, progress: progress)
         // Vollständig aus dem Konto geladen: dort also vollständig vorhanden.
         ledger.uploaded.insert(ref.blob); saveLedger()
     }
 
     /// Der Kern von `downloadBlob` ohne das Buchführen im Bibliothek-Ledger (auch für die Dokumentenablage, deren Blobs
-    /// dort nichts verloren haben). `bulk`: Dateiverkehr unter „nur im WLAN“.
-    func fetchBlob(_ ref: BlobRef, _ acc: Account, to target: URL, bulk: Bool, progress: (Int) -> Void) async throws {
+    /// dort nichts verloren haben). `bulk`: Dateiverkehr unter „nur im WLAN“. `announce`: Das Ablegen am Ziel ändert eine Quelle
+    /// des Assistenten (Text eines Buchs, Klasse B); die Meldung kommt VOR dem Ersetzen, das Laden selbst ist nicht eingeklammert.
+    func fetchBlob(_ ref: BlobRef, _ acc: Account, to target: URL, bulk: Bool, announce: Bool = false, progress: (Int) -> Void) async throws {
         let part = target.appendingPathExtension("part")
         let fm = FileManager.default
         if !fm.fileExists(atPath: part.path) {
@@ -590,8 +832,11 @@ final class LibrarySync: ObservableObject {
         guard Self.fileSize(part) == ref.size else {
             try? fm.removeItem(at: part); throw SyncError.corrupt("Größe")
         }
-        _ = try? fm.removeItem(at: target)
-        try fm.moveItem(at: part, to: target)
+        func place() throws {
+            _ = try? fm.removeItem(at: target)
+            try fm.moveItem(at: part, to: target)
+        }
+        if announce { try AssistantContentWatch.shared.around { try place() } } else { try place() }
     }
 
     /// Cover laden (klein, meist ein Stück), als JPEG ablegen und merken,

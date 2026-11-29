@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { listen } from "@tauri-apps/api/event";
@@ -10,6 +11,11 @@ import { Dialog } from "../ui/Dialog";
 import { MarkdownContent } from "../whats-new/MarkdownContent";
 import { useSettings } from "../../hooks/useSettings";
 import { commands, type LocalUpdate } from "../../bindings";
+import { useFirmenrichtlinie } from "../../hooks/useFirmenrichtlinie";
+import { RELEASE_SEITE } from "../../lib/firmenrichtlinie";
+import { useUpdatePolling } from "./useUpdatePolling";
+import { beginUpdateInstallation } from "./updateInstallation";
+import { promptDue } from "./updatePolicy";
 
 /** Wunsch aus dem Profilmenü ▸ Hilfe: jetzt nach Updates suchen. */
 export const UPDATE_CHECK_EVENT = "lv-update-check";
@@ -58,9 +64,17 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
+  /** Abschnitt der Online-Installation für die Fußleiste (lva#869 H3). */
+  const [installPhase, setInstallPhase] = useState<
+    "laden" | "warten" | "installieren"
+  >("laden");
   const [showUpToDate, setShowUpToDate] = useState(false);
   const [showPortableUpdateDialog, setShowPortableUpdateDialog] =
     useState(false);
+  // Firmenprofil (lva#882): kein Selbstupdate. Die neue Version wird nur
+  // angezeigt; installiert wird ueber die Release-Seite bzw. durch die IT.
+  const selbstupdateGesperrt =
+    useFirmenrichtlinie().gesperrt("kein_selbstupdate");
   // A newer installer in the configured local folder (see
   // LocalUpdateDirectory). Independent of the GitHub check: no network, no
   // signature, works for acceptance builds that never get published.
@@ -75,8 +89,15 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const [githubNotes, setGithubNotes] = useState<string | null>(null);
   /** Fenster „neue Version installieren?“. */
   const [dialogOpen, setDialogOpen] = useState(false);
-  /** Das Fenster erscheint von selbst hoechstens einmal je Programmlauf. */
-  const promptedRef = useRef(false);
+  /** Automatische Nachfrage einmal je Version und Programmlauf. */
+  const promptedRef = useRef(new Set<string>());
+  const [gateBelegt, setGateBelegt] = useState(true);
+  const [verlauf, setVerlauf] = useState<Awaited<ReturnType<typeof commands.updateVerlauf>> | null>(null);
+  const [aktualisiertAuf, setAktualisiertAuf] = useState<string | null>(null);
+  const [aufschubRevision, setAufschubRevision] = useState(0);
+  const installAbort = useRef(new AbortController());
+  const checkingRef = useRef(false);
+  const lastCheckRef = useRef(0);
   const localUpdate =
     localUpdateFound &&
     (githubVersion === null ||
@@ -94,6 +115,34 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const contentLengthRef = useRef(0);
 
   useEffect(() => {
+    installAbort.current = new AbortController();
+    let alive = true;
+    let revision = 0;
+    const unlisten = listen<{ belegt: boolean }>("lv-update-gate", ({ payload }) => {
+      revision++;
+      if (alive) setGateBelegt(payload.belegt);
+    });
+    void unlisten.then(async () => {
+      const seen = revision;
+      const status = await commands.updateGateStatus().catch(() => null);
+      if (alive && seen === revision) setGateBelegt(status?.status !== "ok" || (status.data?.belegt ?? true));
+    });
+    void commands.updateVerlauf().then((result) => {
+      if (!alive) return;
+      setVerlauf(result);
+      if (result.status === "ok" && result.data.aktualisiert_auf) {
+        setAktualisiertAuf(result.data.aktualisiert_auf);
+        window.dispatchEvent(new CustomEvent("lv-update-installed", { detail: { version: result.data.aktualisiert_auf } }));
+      }
+    }).catch(() => setVerlauf(null));
+    return () => {
+      alive = false;
+      installAbort.current.abort();
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
     // Wait for settings to load before doing anything
     if (!settingsLoaded) return;
 
@@ -108,14 +157,12 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       // consulted when online checks are off.
       void checkLocalUpdate();
       const localUnlisten = listen("check-for-updates", () => {
-        void checkLocalUpdate();
+        void versionClickRef.current();
       });
       return () => {
         localUnlisten.then((fn) => fn());
       };
     }
-
-    checkForUpdates();
 
     // Listen for update check events
     const updateUnlisten = listen("check-for-updates", () => {
@@ -135,13 +182,9 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       const result = await commands.localUpdateCheck();
       const found = result.status === "ok" ? result.data : null;
       setLocalUpdateFound(found);
-      if (found && !promptedRef.current) {
-        promptedRef.current = true;
-        setDialogOpen(true);
-      }
       return found !== null;
-    } catch (error) {
-      console.error("Failed to check local update folder:", error);
+    } catch {
+      console.error("update_local_check_failed");
       setLocalUpdateFound(null);
       return false;
     }
@@ -149,17 +192,23 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
 
   // Update checking functions
   const checkForUpdates = async () => {
-    if (!updateChecksEnabled || isChecking) return;
+    if (!updateChecksEnabled || checkingRef.current || isInstalling) return;
+    checkingRef.current = true;
+    lastCheckRef.current = Date.now();
 
     try {
       setIsChecking(true);
       // GitHub and the local folder are checked side by side; a failing
       // GitHub check (offline, unsigned release) must not hide a local one.
       const [update, hasLocal] = await Promise.all([
-        check().catch((error) => {
-          console.error("Failed to check for updates:", error);
-          return null;
-        }),
+        commands
+          .updateProxy()
+          .catch(() => null)
+          .then((proxy) => check(proxy ? { proxy } : undefined))
+          .catch(() => {
+            console.error("Failed to check for updates");
+            return null;
+          }),
         checkLocalUpdate(),
       ]);
 
@@ -168,13 +217,15 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
         setGithubVersion(update.version);
         setGithubNotes(update.body ?? null);
         setShowUpToDate(false);
-        if (!promptedRef.current || isManualCheckRef.current) {
-          promptedRef.current = true;
+        if (isManualCheckRef.current) {
           setDialogOpen(true);
         }
+        await update.close();
       } else {
         setUpdateAvailable(false);
         setGithubVersion(null);
+
+        if (isManualCheckRef.current && hasLocal) setDialogOpen(true);
 
         if (isManualCheckRef.current && !hasLocal) {
           setShowUpToDate(true);
@@ -186,13 +237,16 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
           }, 3000);
         }
       }
-    } catch (error) {
-      console.error("Failed to check for updates:", error);
+    } catch {
+      console.error("Failed to check for updates");
     } finally {
+      checkingRef.current = false;
       setIsChecking(false);
       isManualCheckRef.current = false;
     }
   };
+
+  useUpdatePolling(settingsLoaded && updateChecksEnabled, checkForUpdates, lastCheckRef);
 
   const handleManualUpdateCheck = () => {
     if (!updateChecksEnabled) return;
@@ -234,43 +288,61 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   };
 
   const installLocalUpdate = async () => {
-    if (!localUpdate) return;
+    if (!localUpdate || selbstupdateGesperrt) return;
+    let ownsGate = false;
     try {
       setIsInstalling(true);
+      await beginUpdateInstallation(localUpdate.version, installAbort.current.signal);
+      ownsGate = true;
+      if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       const result = await commands.localUpdateInstall(localUpdate.path);
       if (result.status === "error") {
-        console.error("Failed to start local installer:", result.error);
-        setIsInstalling(false);
+        console.error("update_local_install_failed");
       }
-      // On success the installer takes over and the app exits.
-    } catch (error) {
-      console.error("Failed to start local installer:", error);
+      // Der lokale Weg zeigt nur den Ordner; er beendet die App nicht.
+    } catch {
+      console.error("update_local_install_failed");
+    } finally {
+      if (ownsGate) await commands.updateInstallAbort();
       setIsInstalling(false);
     }
   };
 
-  const installUpdate = async () => {
+  const installUpdate = async (confirmedVersion: string) => {
     if (!updateChecksEnabled) return;
 
     const portable = await commands.isPortable();
-    if (portable) {
+    if (portable || selbstupdateGesperrt) {
       setShowPortableUpdateDialog(true);
       return;
     }
 
+    let ownsGate = false;
+    let candidate: Awaited<ReturnType<typeof check>> = null;
     try {
       setIsInstalling(true);
+      setInstallPhase("laden");
       setDownloadProgress(0);
       downloadedBytesRef.current = 0;
       contentLengthRef.current = 0;
-      const update = await check();
+      const proxy = await commands.updateProxy().catch(() => null);
+      const update = await check(proxy ? { proxy } : undefined);
+      candidate = update;
 
       if (!update) {
         console.log("No update available during install attempt");
         return;
       }
+      // Nur die Version installieren, die im Fenster bestätigt wurde. Ist inzwischen
+      // eine andere erschienen, zuerst deren Änderungen zeigen (lva#869).
+      if (update.version !== confirmedVersion) {
+        setGithubVersion(update.version);
+        setGithubNotes(update.body ?? null);
+        setDialogOpen(true);
+        return;
+      }
 
-      await update.downloadAndInstall((event) => {
+      await update.download((event) => {
         switch (event.event) {
           case "Started":
             downloadedBytesRef.current = 0;
@@ -278,6 +350,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
             break;
           case "Progress":
             downloadedBytesRef.current += event.data.chunkLength;
+            if (contentLengthRef.current <= 0) {
+              // Neu zeichnen, damit „Wird heruntergeladen …“ erscheint.
+              setDownloadProgress((p) => (p === 0 ? 0.5 : p));
+              break;
+            }
             const progress =
               contentLengthRef.current > 0
                 ? Math.round(
@@ -289,10 +366,22 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
             break;
         }
       });
+      // Herunterladen darf während einer Aufnahme laufen, Installieren beendet
+      // die App: erst nach dem Ende der Aufnahme (lva#869).
+      setInstallPhase("warten");
+      await beginUpdateInstallation(update.version, installAbort.current.signal);
+      ownsGate = true;
+      setInstallPhase("installieren");
+      if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
+      const committed = await commands.updateInstallCommit(update.version);
+      if (committed.status === "error") throw new Error(committed.error.code);
+      await update.install();
       await relaunch();
-    } catch (error) {
-      console.error("Failed to install update:", error);
+    } catch {
+      if (ownsGate) await commands.updateInstallAbort();
+      console.error("Failed to install update");
     } finally {
+      await candidate?.close().catch(() => console.error("update_resource_failed"));
       setIsInstalling(false);
       setDownloadProgress(0);
       downloadedBytesRef.current = 0;
@@ -304,13 +393,19 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const getUpdateStatusText = (): string | null => {
     if (isInstalling && localUpdate) return t("footer.localInstalling");
     if (isInstalling) {
+      if (installPhase === "installieren") return t("footer.installing");
+      if (installPhase === "warten")
+        return gateBelegt
+          ? t("footer.waitingForRecording")
+          : t("footer.installing");
+      // Ohne Content-Length gibt es keinen Prozentwert: dann ohne Zahl.
+      if (downloadedBytesRef.current > 0 && contentLengthRef.current <= 0)
+        return t("footer.downloadingNoProgress");
       return downloadProgress > 0 && downloadProgress < 100
         ? t("footer.downloading", {
             progress: downloadProgress.toString().padStart(3),
           })
-        : downloadProgress === 100
-          ? t("footer.installing")
-          : t("footer.preparing");
+        : t("footer.preparing");
     }
     if (isChecking) return t("footer.checkingUpdates");
     if (showUpToDate) return t("footer.upToDate");
@@ -322,6 +417,44 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     : updateAvailable && githubVersion
       ? { version: githubVersion, notes: githubNotes }
       : null;
+  const offeredVersion = offered?.version ?? null;
+  /** Patch ≥ 1 ist per Definition ein Hotfix (lva#869). */
+  const istHotfix =
+    !!offeredVersion &&
+    /^\d+\.\d+\.[1-9]\d*$/.test(offeredVersion.replace(/^v/, ""));
+
+  // „Aktualisiert auf X“ einmal nach dem Neustart melden (lva#869 H3).
+  useEffect(() => {
+    if (!aktualisiertAuf) return;
+    toast.success(t("footer.updatedTo.title", { version: aktualisiertAuf }), {
+      id: "lv-update-installed",
+      description: t("footer.updatedTo.description"),
+    });
+  }, [aktualisiertAuf, t]);
+  useEffect(() => {
+    if (!offeredVersion || gateBelegt || isChecking || isInstalling || dialogOpen || verlauf?.status !== "ok") return;
+    const spaeter = verlauf.data.spaeter;
+    if (spaeter?.version === offeredVersion && spaeter.bis > Date.now()) {
+      // Nach einem Neustart weckt kein Online-Polling den lokalen Aufschub.
+      const timer = setTimeout(() => {
+        setAufschubRevision((revision) => revision + 1);
+      }, Math.min(spaeter.bis - Date.now(), 2_147_483_647));
+      return () => clearTimeout(timer);
+    }
+    if (!promptDue(offeredVersion, gateBelegt, promptedRef.current, spaeter, Date.now())) return;
+    promptedRef.current.add(offeredVersion);
+    setDialogOpen(true);
+  }, [offeredVersion, gateBelegt, isChecking, isInstalling, dialogOpen, verlauf, aufschubRevision]);
+
+  const spaeter = () => {
+    setDialogOpen(false);
+    if (!offeredVersion) return;
+    const aufschub = { version: offeredVersion, bis: Date.now() + 4 * 60 * 60_000 };
+    setVerlauf((alt) => alt?.status === "ok" ? { status: "ok", data: { ...alt.data, spaeter: aufschub } } : alt);
+    void commands.updateSpaeter(aufschub.version, aufschub.bis).then((result) => {
+      if (result.status === "error") console.error("update_speichern_failed");
+    }).catch(() => console.error("update_speichern_failed"));
+  };
   versionClickRef.current = onVersionClick;
   const status = getUpdateStatusText();
   const versionSichtbar =
@@ -339,7 +472,9 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
               {t("footer.portableUpdateTitle")}
             </h2>
             <p className="text-sm text-text/70">
-              {t("footer.portableUpdateMessage")}
+              {selbstupdateGesperrt
+                ? t("firmenrichtlinie.gesperrt.kein_selbstupdate")
+                : t("footer.portableUpdateMessage")}
             </p>
             <div className="flex gap-2 justify-end">
               <button
@@ -366,8 +501,13 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       {offered && (
         <Dialog
           open={dialogOpen}
-          onOpenChange={setDialogOpen}
-          title={t("footer.updateDialog.title", { version: offered.version })}
+          onOpenChange={(open) => { if (open) setDialogOpen(true); else spaeter(); }}
+          title={t(
+            istHotfix
+              ? "footer.updateDialog.titleHotfix"
+              : "footer.updateDialog.title",
+            { version: offered.version },
+          )}
           description={t("footer.updateDialog.description", {
             current: version,
             version: offered.version,
@@ -375,21 +515,49 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
           closeLabel={t("footer.updateDialog.later")}
           footer={
             <>
-              <Button variant="secondary" onClick={() => setDialogOpen(false)}>
+              <Button variant="secondary" onClick={spaeter}>
                 {t("footer.updateDialog.later")}
               </Button>
-              <Button
-                onClick={() => {
-                  setDialogOpen(false);
-                  void (localUpdate ? installLocalUpdate() : installUpdate());
-                }}
-                data-testid="update-install"
-              >
-                {t("footer.updateDialog.install")}
-              </Button>
+              {selbstupdateGesperrt ? (
+                <Button
+                  onClick={() => {
+                    setDialogOpen(false);
+                    void openUrl(RELEASE_SEITE);
+                  }}
+                  data-testid="update-release-seite"
+                >
+                  {t("footer.portableUpdateButton")}
+                </Button>
+              ) : (
+                <Button
+                  onClick={() => {
+                    setDialogOpen(false);
+                    void (localUpdate ? installLocalUpdate() : installUpdate(offered.version));
+                  }}
+                  data-testid="update-install"
+                >
+                  {t("footer.updateDialog.install")}
+                </Button>
+              )}
             </>
           }
         >
+          {selbstupdateGesperrt && (
+            <p className="mb-3 text-sm" data-testid="update-richtlinie">
+              {t("firmenrichtlinie.gesperrt.kein_selbstupdate")}
+            </p>
+          )}
+          {gateBelegt && !selbstupdateGesperrt && (
+            <p
+              className="mb-3 rounded-md bg-mid-gray/10 px-3 py-2 text-sm text-text/80"
+              data-testid="update-wartet"
+            >
+              {t("footer.updateDialog.recordingActive")}
+            </p>
+          )}
+          <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-text/60">
+            {t("footer.updateDialog.changes")}
+          </h3>
           <div
             className="max-h-[50vh] overflow-y-auto text-sm"
             data-testid="update-notes"
@@ -402,9 +570,21 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
           </div>
         </Dialog>
       )}
-      <div className={`flex items-center gap-2 ${className}`}>
-        {status && <span className="text-text/60 tabular-nums">{status}</span>}
-        {isInstalling && downloadProgress > 0 && downloadProgress < 100 && (
+      <div className={`flex items-center gap-2 ${className}`} data-aktualisiert-auf={aktualisiertAuf ?? undefined}>
+        {status && (
+          <span
+            className="text-text/60 tabular-nums"
+            role="status"
+            aria-live="polite"
+          >
+            {status}
+          </span>
+        )}
+        {isInstalling &&
+          installPhase === "laden" &&
+          contentLengthRef.current > 0 &&
+          downloadProgress > 0 &&
+          downloadProgress < 100 && (
           <ProgressBar
             progress={[
               {

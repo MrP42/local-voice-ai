@@ -2,6 +2,8 @@ import { useEffect, useState, useRef, type ReactNode } from "react";
 import { toast, Toaster } from "sonner";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+import { connectDeepLinks, deepLinkTarget } from "./lib/deepLink";
 import { platform } from "@tauri-apps/plugin-os";
 import {
   checkAccessibilityPermission,
@@ -42,10 +44,13 @@ import {
 import { useIntroTourStore } from "./stores/introTourStore";
 import { KopplungsDialog } from "./components/integrations/KopplungsDialog";
 import { FreigabeWaechter } from "./components/projekte/FreigabeWaechter";
+import { PROJEKT_AUSWAHL_KEY } from "./lib/projekteBus";
+import { useProjektRaum } from "./lib/projektRaum";
 import { useSettings } from "./hooks/useSettings";
 import { usePersistentState } from "./hooks/usePersistentState";
 import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
+import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
@@ -53,6 +58,11 @@ import {
   releaseBackground,
   releaseBackgroundSoon,
 } from "@/fluent/releaseBackground";
+import { meldungenEinrichten } from "@/lib/meldungenEinrichten";
+import { setReaderOrigin, useReaderOrigin } from "@/lib/library/readerOrigin";
+
+// Gleiche Fehler bündeln, Speicherschutz mit „Grenze ändern“ (lva#654).
+meldungenEinrichten();
 
 type OnboardingStep = "accessibility" | "model" | "done";
 
@@ -66,6 +76,7 @@ const renderSettingsContent = (section: SidebarSection) => {
 };
 
 function App() {
+  useEffect(() => connectDeepLinks(listen, () => invoke("deep_link_ready")), []);
   const { t, i18n } = useTranslation();
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(
     null,
@@ -77,10 +88,25 @@ function App() {
     usePersistentState<SidebarSection>("section", "home", isSidebarSection);
   // lva#394: Der Chat ist die Startseite. Alte Sprungziele „voice“ landen dort;
   // bis der Effekt umgestellt hat, gilt für das Layout schon „home“ (kein Flackern).
+  // lva#826: Der frühere Bereich „Projekte“ ist jetzt der Projektraum im Chat.
+  const readerOrigin = useReaderOrigin();
   const shownSection: SidebarSection =
-    currentSection === "voice" ? "home" : currentSection;
+    currentSection === "voice" || currentSection === "projekte"
+      ? "home"
+      : currentSection;
   useEffect(() => {
     if (currentSection === "voice") setCurrentSection("home");
+    if (currentSection === "projekte") {
+      const id = (() => {
+        try {
+          return window.localStorage.getItem(PROJEKT_AUSWAHL_KEY);
+        } catch {
+          return null;
+        }
+      })();
+      if (id) useProjektRaum.getState().oeffnen(id);
+      setCurrentSection("home");
+    }
   }, [currentSection, setCurrentSection]);
   // Einmal besuchte erhaltene Module (KeepAlive) bleiben eingehängt.
   const [visited, setVisited] = useState<SidebarSection[]>([]);
@@ -193,7 +219,7 @@ function App() {
       hasCompletedPostOnboardingInit.current = true;
       Promise.all([
         commands.initializeEnigo(),
-        commands.initializeShortcuts(),
+        initializeShortcutsWithNotice(),
       ]).catch((e) => {
         console.warn("Failed to initialize:", e);
       });
@@ -227,6 +253,17 @@ function App() {
     };
   }, [settings?.debug_mode, updateSetting]);
 
+  // Speicher knapp, Modell trotzdem geladen (memory_guard): sichtbar machen,
+  // samt Knopf „Grenze ändern“ (kommt über meldungenEinrichten).
+  useEffect(() => {
+    const unlisten = listen<string>("memory-guard-warning", (event) => {
+      if (typeof event.payload === "string") toast.warning(event.payload);
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
+
   // Listen for recording errors from the backend and show a toast
   useEffect(() => {
     const unlisten = listen<RecordingErrorEvent>("recording-error", (event) => {
@@ -259,13 +296,31 @@ function App() {
   // Absender vorher in localStorage, wie es der Start-Bereich schon tut.
   useEffect(() => {
     const handler = (event: Event) => {
-      const section = (event as CustomEvent<{ section?: string }>).detail
-        ?.section;
+      const detail = (
+        event as CustomEvent<{ section?: string; projektId?: string }>
+      ).detail;
+      const section = detail?.section;
+      // lva#826: ein Sprung in den früheren Bereich „Projekte“ öffnet den Raum des genannten Projekts.
+      if (section === "projekte") {
+        if (detail?.projektId)
+          useProjektRaum.getState().oeffnen(detail.projektId);
+        setCurrentSection("home");
+        return;
+      }
       if (section && isSidebarSection(section)) setCurrentSection(section);
     };
     window.addEventListener("lv-navigate", handler);
     return () => window.removeEventListener("lv-navigate", handler);
   }, [setCurrentSection]);
+
+  // lva#845: Ein Link aus der Zusammenfassungsmail öffnet die Planung; die Seite zeigt die Umfrage.
+  useEffect(
+    () =>
+      deepLinkTarget.subscribe(() => {
+        if (deepLinkTarget.getSnapshot()?.ziel === "terminfindung") setCurrentSection("planung");
+      }),
+    [setCurrentSection],
+  );
 
   // Hauptgespräch per Tastenkürzel: läuft im Hauptfenster, auch wenn es verborgen ist.
   useEffect(() => installMainCallBridge(), []);
@@ -472,6 +527,11 @@ function App() {
       // Deutlich über der Statusleiste (≈ 26 px), nicht dahinter:
       // ≥ 44 px Luft dazwischen (Codex-Abnahme lva#200).
       offset={{ bottom: 72, right: 16 }}
+      // Mehrere Meldungen untereinander statt übereinander (lva#654);
+      // gleiche fasst meldungenEinrichten zu einer mit Zähler zusammen.
+      expand
+      visibleToasts={5}
+      gap={8}
       mobileOffset={{ bottom: 72 }}
       toastOptions={{
         unstyled: true,
@@ -573,8 +633,15 @@ function App() {
         </header>
         <div className="workspace-shell flex-1 flex overflow-hidden">
           <Sidebar
-            activeSection={currentSection}
-            onSectionChange={setCurrentSection}
+            activeSection={
+              // lva#1011: ein Buch im Leser gehört zur Bibliothek.
+              currentSection === "tts" && readerOrigin ? "library" : currentSection
+            }
+            onSectionChange={(section) => {
+              // „Vorlesen“ gewählt: lose Seiten, nicht mehr das Buch.
+              if (section === "tts") setReaderOrigin(null);
+              setCurrentSection(section);
+            }}
             collapsed={navCollapsed}
             narrow={narrow}
             drawerOpen={navDrawerOpen}
@@ -626,7 +693,9 @@ function App() {
                   currentSection === "tts" ||
                   currentSection === "meetings" ||
                   shownSection === "home" ||
-                  currentSection === "projekte"
+                  currentSection === "projekte" ||
+                  // Planung: Liste, Formular und Prüfung nebeneinander (lva#534 P2).
+                  currentSection === "planung"
                     ? ""
                     : "max-w-5xl"
                 }`}

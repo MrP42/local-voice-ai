@@ -24,6 +24,29 @@ enum LibraryFormat {
     }
 }
 
+/// Cover einer Regalkachel: Das kleine Bild wird abseits des Hauptthreads dekodiert (Scrollen ruckelte beim ersten
+/// Erscheinen jeder Kachel). Bis es da ist, steht der erzeugte Titel-Umschlag.
+struct ShelfCover: View {
+    let book: LibraryBook
+    /// `coverRevision` vom Elternteil, der die Bibliothek beobachtet: neues Cover → neu laden.
+    let revision: Int
+    var titleTopInset: CGFloat = 0
+    @State private var loaded: (key: String, image: UIImage?)?
+
+    var body: some View {
+        let library = PhoneLibrary.shared
+        let key = "\(book.id)#\(revision)"
+        let cached = library.cachedCoverThumbnail(book)
+        let image: UIImage? = cached ?? (loaded?.key == key ? loaded?.image : nil)
+        LibraryCover(title: book.title, image: image, titleTopInset: titleTopInset)
+            .task(id: key) {
+                guard cached == nil else { return }
+                let thumb = await library.loadCoverThumbnail(book)
+                loaded = (key, thumb)
+            }
+    }
+}
+
 /// Erzeugtes Cover aus Titel (wie am Desktop ohne Netz).
 struct LibraryCover: View {
     let title: String
@@ -76,10 +99,15 @@ enum ShelfFilter: String, CaseIterable, Identifiable {
 struct LibraryTab: View {
     @ObservedObject var library = PhoneLibrary.shared
     @ObservedObject var playback = LibraryPlayback.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack { LibraryShelf() }
             .onAppear { playback.warmUp() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { VoiceCatalog.shared.refresh() }
+            }
+            .overlay(alignment: .top) { VoiceNoticeBar() }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: 0) {
                     if !playback.presented { LanguageNoticeBar() }
@@ -87,7 +115,7 @@ struct LibraryTab: View {
                 }
                 .animation(.easeInOut(duration: 0.2), value: playback.languageNotice?.id)
             }
-            .fullScreenCover(isPresented: $playback.presented) { LibraryPlayerScreen() }
+            // Der Vollbild-Player hängt an der Tab-Leiste (VoiceApp): Seiten im Reiter „Vorlesen“ nutzen ihn auch.
             #if DEBUG
             .task {
                 // Diagnose-Startargumente für Simulator-Bilder, kein Produktpfad.
@@ -154,16 +182,21 @@ struct LibraryShelf: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var importing = false
     @State private var showSync = false
+    /// Text einfügen, aus Fotos oder per Scan lesen (TextIntakeViews.swift).
+    @State private var pickingPhotos = false
+    @State private var scanning = false
+    @ObservedObject var intake = TextIntakeModel.shared
     @ObservedObject var sync = LibrarySync.shared
 
     // Fortschritt des Buchs = Fortschritt der zuletzt aktiven Sprachfassung (lva#344).
-    private func textFraction(_ b: LibraryBook) -> Double { LibraryProgress.fraction(library.record(library.textKey(library.activeView(b)))) }
-    private func audioFraction(_ b: LibraryBook) -> Double { LibraryProgress.fraction(library.record(library.audioKey(library.activeView(b)))) }
+    // Schlüssel aus `shelfEntry`: einmal je Stand der Bücherliste statt je Buch, Zeichnen und Sortiervergleich.
+    private func textFraction(_ b: LibraryBook) -> Double { LibraryProgress.fraction(library.record(library.shelfEntry(b).textKey)) }
+    private func audioFraction(_ b: LibraryBook) -> Double { LibraryProgress.fraction(library.record(library.shelfEntry(b).audioKey)) }
 
     /// Jüngster Fortschrittsstempel der aktiven Fassung (Text oder Hörbuch) für „Zuletzt gehört“.
     private func lastUsed(_ b: LibraryBook) -> Double {
-        let v = library.activeView(b)
-        return max(library.record(library.textKey(v))?.updated ?? 0, library.record(library.audioKey(v))?.updated ?? 0)
+        let e = library.shelfEntry(b)
+        return max(library.record(e.textKey)?.updated ?? 0, library.record(e.audioKey)?.updated ?? 0)
     }
 
     private var visible: [LibraryBook] {
@@ -191,7 +224,7 @@ struct LibraryShelf: View {
     private func resumeFacts(_ book: LibraryBook, _ rec: ProgressRecord, isAudio: Bool) -> [String] {
         // Stelle und Rest aus demselben Wert: Gehörte Bereiche können weiter reichen als die aktuelle Stelle.
         let left = max(0, rec.length - rec.offset), percent = LibraryFormat.percent(rec.length > 0 ? min(1, rec.offset / rec.length) : 0)
-        let load = library.hasAudio(book) ? "geladen" : "im Konto"
+        let load = library.shelfFiles(book).audio ? "geladen" : "im Konto"
         guard isAudio else {
             var facts = ["Text · \(percent)", "Vorlesen: noch ca. \(LibraryFormat.remaining(LibraryText.listenMilliseconds(chars: left))) bei Normaltempo"]
             if book.audio != nil {
@@ -212,8 +245,8 @@ struct LibraryShelf: View {
     private var resume: (LibraryBook, ProgressRecord, Bool)? {
         var best: (LibraryBook, ProgressRecord, Bool)?
         for raw in library.books where !raw.finished {
-            let b = library.activeView(raw)
-            for (key, isAudio) in [(library.audioKey(b), true), (library.textKey(b), false)] {
+            let e = library.shelfEntry(raw), b = e.view
+            for (key, isAudio) in [(e.audioKey, true), (e.textKey, false)] {
                 guard let r = library.record(key), r.offset > 0, r.finished != true else { continue }
                 if best == nil || r.updated > best!.1.updated { best = (b, r, isAudio) }
             }
@@ -250,7 +283,7 @@ struct LibraryShelf: View {
                     Text(isAudio ? "WEITERHÖREN" : "WEITERLESEN").font(.caption.weight(.semibold)).tracking(0.6).foregroundStyle(VoicePalette.secondaryText)
                     NavigationLink { LibraryBookDetail(bookId: book.id) } label: {
                         resumeLayout {
-                            LibraryCover(title: book.title, image: library.coverThumbnail(book)).frame(width: 64, height: 96)
+                            ShelfCover(book: book, revision: library.coverRevision).frame(width: 64, height: 96)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(book.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                                 if !book.authors.isEmpty { Text(book.authors.joined(separator: ", ")).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).fixedSize(horizontal: false, vertical: true) }
@@ -284,8 +317,11 @@ struct LibraryShelf: View {
                     ContentUnavailableView {
                         Label("Noch keine Bücher", systemImage: "books.vertical")
                     } description: {
-                        Text("Füge EPUB, PDF, TXT oder ein Hörbuch (MP3, M4A, M4B) aus der Dateien-App hinzu. Mehrere Audiodateien zusammen werden ein Hörbuch mit Teilen.")
-                    } actions: { Button("Buch hinzufügen") { importing = true }.buttonStyle(.borderedProminent) }
+                        Text("Füge EPUB, PDF, TXT oder ein Hörbuch (MP3, M4A, M4B) aus der Dateien-App hinzu. Mehrere Audiodateien zusammen werden ein Hörbuch mit Teilen. Text kannst du auch einfügen oder aus Fotos und Scans lesen lassen.")
+                    } actions: {
+                        Button("Buch hinzufügen") { importing = true }.buttonStyle(.borderedProminent)
+                        Button("Text einfügen") { intake.startEmpty() }.buttonStyle(.bordered)
+                    }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 100), spacing: 12, alignment: .top)], alignment: .leading, spacing: 16) {
                     ForEach(shown) { book in
@@ -296,6 +332,7 @@ struct LibraryShelf: View {
                 }
                 if library.importing { ProgressView("Importiere …") }
                 if let error = library.error { Text(error).font(.footnote).foregroundStyle(.red) }
+                if intake.draft == nil, let error = intake.error { Text(error).font(.footnote).foregroundStyle(VoicePalette.danger) }
             }.padding(16)
         }
         .modifier(MiniPlayerClearance())
@@ -303,7 +340,13 @@ struct LibraryShelf: View {
         .navigationTitle("Bibliothek")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Buch oder Hörbuch hinzufügen", systemImage: "plus") { importing = true }.accessibilityIdentifier("libraryAdd")
+                Menu {
+                    TextIntakeMenuItems(importingFiles: $importing, pickingPhotos: $pickingPhotos, scanning: $scanning)
+                } label: {
+                    Label("Hinzufügen", systemImage: "plus")
+                }
+                .accessibilityLabel("Buch, Hörbuch oder Text hinzufügen")
+                .accessibilityIdentifier("libraryAdd")
             }
             ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
             ToolbarItem(placement: .topBarLeading) {
@@ -312,11 +355,20 @@ struct LibraryShelf: View {
                 }.accessibilityLabel("Konto und Sync: \(sync.status)")
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: PhoneLibrary.importTypes, allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { Task { await library.importFiles(urls); await sync.run(); if await library.fillMissingCovers() { await sync.run() } } }
+        .fileImporter(isPresented: $importing, allowedContentTypes: PhoneLibrary.importTypes + [.image], allowsMultipleSelection: true) { result in
+            guard case .success(let all) = result else { return }
+            // Bilder gehen in die Texterkennung und danach ins Prüfblatt; alles andere wie bisher in die Bibliothek.
+            let images = all.filter(TextIntakeModel.isImage), urls = all.filter { !TextIntakeModel.isImage($0) }
+            if !images.isEmpty {
+                let ticket = intake.ticket()
+                Task { await intake.recognize(images.map { .file($0, scoped: true) }, source: "Bilddatei (Texterkennung)", ticket: ticket) }
+            }
+            if !urls.isEmpty { Task { await library.importFiles(urls); await sync.run(); if await library.fillMissingCovers() { await sync.run() } } }
         }
+        .modifier(TextIntakeSources(pickingPhotos: $pickingPhotos, scanning: $scanning))
         .refreshable { await sync.run(); library.reload(); if await library.fillMissingCovers() { await sync.run() } }
-        .task { await sync.run(); if await library.fillMissingCovers() { await sync.run() } }
+        .task { await sync.runIfStale(); if await library.fillMissingCovers() { await sync.run() } }
+        .task { await library.prefetchCoverThumbnails(visible.prefix(24)) }
         .sheet(isPresented: $showSync) { LibrarySyncSheet() }
     }
 }
@@ -330,24 +382,26 @@ struct ShelfItem: View {
     @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 16
     var body: some View {
         // Sprachfassungen (lva#344): Stand und Hörbuch der zuletzt aktiven Fassung, dazu die Sprachkürzel.
-        let active = library.activeView(book)
-        let audio = library.hasAudio(active)
-        let rec = audio || library.audioInAccount(active) ? library.record(library.audioKey(active)) : library.record(library.textKey(active))
+        // Alles aus Zwischenspeichern: Diese Kachel zeichnet beim Hören laufend neu (Time Profiler 27.11.).
+        let entry = library.shelfEntry(book)
+        let files = library.shelfFiles(entry.view)
+        let audio = files.audio
+        let isAudio = audio || files.audioInAccount
+        let rec = library.record(isAudio ? entry.audioKey : entry.textKey)
         VStack(alignment: .leading, spacing: 5) {
-            LibraryCover(title: book.title, image: library.coverThumbnail(book), titleTopInset: 24).aspectRatio(2/3, contentMode: .fit)
+            ShelfCover(book: book, revision: library.coverRevision, titleTopInset: 24).aspectRatio(2/3, contentMode: .fit)
             if downloads.jobs[book.id] != nil {
                 ShelfDownloadStatus(book: book)
             } else {
             ProgressView(value: book.finished ? 1 : LibraryProgress.fraction(rec)).tint(VoicePalette.accent)
             // Statuszeile einzeilig (lva#421): Stand links, Sprachkürzel und Download-Symbol rechts.
             // Schrift überall gleich groß; reicht der Platz nicht, wird der Text kürzer, nicht kleiner.
-            let isAudio = audio || library.audioInAccount(active)
             let stand = rec == nil && isAudio ? "neu" : LibraryFormat.percent(LibraryProgress.fraction(rec))
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(isAudio ? "Hörbuch" : "Text") · \(stand)").font(.caption).foregroundStyle(VoicePalette.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                    LanguageBadges(book: book, compact: true)
+                    LanguageBadges(book: book, compact: true, editions: entry.editions)
                     if audio { DownloadedMark() }
                 }
             } else {
@@ -360,7 +414,7 @@ struct ShelfItem: View {
                     .font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Alle Sprachkürzel, klein und rechtsbündig vor dem Download-Symbol.
-                    LanguageBadges(book: book, compact: true).fixedSize()
+                    LanguageBadges(book: book, compact: true, editions: entry.editions).fixedSize()
                     if audio { DownloadedMark().fixedSize() }
                 }
                 // Feste Höhe: jede Kachel einer Reihe exakt gleich hoch, mit oder ohne Symbol und Kürzel.
@@ -369,14 +423,14 @@ struct ShelfItem: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(spokenLabel(audio: audio))
+        .accessibilityLabel(spokenLabel(audio: audio, editions: entry.editions))
         .accessibilityValue(downloads.jobs[book.id] != nil ? ShelfDownloadStatus.line(book, downloads) : "")
     }
 
-    private func spokenLabel(audio: Bool) -> String {
+    private func spokenLabel(audio: Bool, editions: BookEditions) -> String {
         var parts: [String] = [book.title]
         parts.append(contentsOf: book.authors)
-        if let languages = LanguageBadges.spoken(book) { parts.append(languages) }
+        if let languages = LanguageBadges.spoken(editions) { parts.append(languages) }
         if audio { parts.append("Hörbuch heruntergeladen, offline verfügbar") }
         return parts.joined(separator: ", ")
     }
@@ -479,7 +533,8 @@ struct ShelfPlayButton: View {
     @ObservedObject var library = PhoneLibrary.shared
 
     var body: some View {
-        if library.hasAudio(book) || library.hasText(book) { ShelfPlayControl(book: book) }
+        let files = library.shelfFiles(book)
+        if files.audio || files.text { ShelfPlayControl(book: book) }
     }
 }
 
@@ -537,29 +592,50 @@ struct LibraryBookDetail: View {
     @State private var offloadBlocked: AudioOffload.Verdict?
     @State private var removingAudio = false
     @State private var removeBytes = 0
+    @State private var confirmConvert = false
+    @State private var convertFailed = false
     @ObservedObject var sync = LibrarySync.shared
+    @ObservedObject var pages = ReadingPagesModel.shared
     @ObservedObject var downloads = AudioDownloads.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        if let book = library.books.first(where: { $0.id == bookId }) { content(book) }
-        else { ContentUnavailableView("Buch nicht mehr vorhanden", systemImage: "book.closed") }
+        Group {
+            if let book = library.books.first(where: { $0.id == bookId }) { content(book) }
+            else { ContentUnavailableView("Buch nicht mehr vorhanden", systemImage: "book.closed") }
+        }
+        .onChange(of: library.books.contains(where: { $0.id == bookId })) { _, exists in
+            if !exists { dismiss() }
+        }
     }
 
     /// `raw` ist das Buch im Regal (für alles, was es ändert), `book` die Sicht auf die zuletzt aktive Sprachfassung
     /// (für alles, was angezeigt wird, lva#344).
+    /// Aufgeteilt in Inhalt, Menü und Dialoge, damit der Typprüfer den Ausdruck in vertretbarer Zeit schafft (lva#919).
     @ViewBuilder private func content(_ raw: LibraryBook) -> some View {
         let book = library.activeView(raw)
+        dialogs(detail(raw, book: book).toolbar { moreMenu(raw, book: book) }, raw: raw, book: book)
+    }
+
+    @ViewBuilder private func detail(_ raw: LibraryBook, book: LibraryBook) -> some View {
         let hasText = library.hasText(book), hasAudio = library.hasAudio(book), inAccount = library.audioInAccount(book)
         let audioRec = library.record(library.audioKey(book)), textRec = library.record(library.textKey(book))
         let tracks = book.audio?.allTracks ?? []
         let total = book.audio?.totalDurationMs ?? 0
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(alignment: .top, spacing: 16) {
+                // Bei Bedienungshilfen-Schrift Cover über dem Text, damit Titel und Angaben die volle Breite haben.
+                let headLayout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+                headLayout {
                     LibraryCover(title: book.title, image: library.coverImage(book)).frame(width: 96, height: 144)
+                        // Der Covertitel ist Bild, nicht Lesetext: begrenzt skalieren, sonst wird er gekürzt.
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(book.title).font(.title2.bold())
                         if !book.authors.isEmpty { Text(book.authors.joined(separator: ", ")).font(.body) }
+                        if let meta = Self.metaLine(book) { Text(meta).font(.footnote).foregroundStyle(VoicePalette.secondaryText) }
                         if hasText { Text("Text: \(book.text?.sourceName ?? "vorhanden")").font(.footnote).foregroundStyle(VoicePalette.secondaryText) }
                         if hasAudio { Text("Hörbuch: \(LibraryFormat.clock(total)) · \(tracks.count) \(tracks.count == 1 ? "Teil" : "Teile")").font(.footnote).foregroundStyle(VoicePalette.secondaryText) }
                         if !inAccount, hasText || hasAudio {
@@ -586,25 +662,18 @@ struct LibraryBookDetail: View {
                     AudioDownloadCard(book: book, onRemove: { _ in askRemoveAudio(raw) })
                 }
 
-                if hasAudio || hasText {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if hasAudio {
-                            progressRow("Hörbuch", value: LibraryProgress.fraction(audioRec),
-                                        detail: audioRec.map { r in
-                                            let pos = LibraryTracks.position(of: r.offset, in: tracks)
-                                            return "Teil \(pos.index + 1) · \(LibraryFormat.clock(r.offset)) von \(LibraryFormat.clock(total))"
-                                        } ?? "noch nicht gehört", when: audioRec?.updated)
-                        }
-                        if hasText {
-                            progressRow("Text", value: LibraryProgress.fraction(textRec),
-                                        detail: "\(LibraryFormat.percent(LibraryProgress.fraction(textRec))) gelesen", when: textRec?.updated)
-                        }
-                    }.voiceCard()
-                }
+                let versions = BookVersions.rows(raw, active: book, library: library)
+                BookVersionsSection(rows: versions, multiLanguage: Set(versions.map(\.language)).count > 1)
 
                 ForEach(library.kurzbuecher(book), id: \.blob) { ref in
                     KurzbuchRow(book: book, ref: ref, showLanguage: library.kurzbuecher(book).count > 1)
                 }
+
+                if let blurb = book.description?.trimmingCharacters(in: .whitespacesAndNewlines), !blurb.isEmpty {
+                    BookBlurbSection(text: blurb, language: book.language)
+                }
+
+                if hasText { BookContentsSection(view: book, record: textRec) }
 
                 if tracks.count > 1 {
                     Text("HÖRBUCH-TEILE").font(.caption.weight(.semibold)).tracking(0.6).foregroundStyle(VoicePalette.secondaryText)
@@ -624,27 +693,38 @@ struct LibraryBookDetail: View {
                         Divider()
                     }
                 }
+
+                BookHistorySection(rows: versions)
             }.padding(16)
         }
         .modifier(MiniPlayerClearance())
         .background(VoicePalette.background)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu("Mehr", systemImage: "ellipsis.circle") {
-                    Button(raw.finished ? "Als nicht fertig markieren" : "Als fertig markieren", systemImage: "checkmark.circle") { library.setFinished(raw, !raw.finished) }
-                    if library.hasLocalAudio(raw) {
-                        Button("Hörbuch vom iPhone entfernen", systemImage: "icloud.and.arrow.down") { askRemoveAudio(raw) }
-                            .disabled(removingAudio)
-                    }
-                    if sync.isSynced(book) {
-                        Button("Auf allen Geräten löschen", systemImage: "trash", role: .destructive) { confirmDelete = true }
-                    } else {
-                        Button("Vom iPhone entfernen", systemImage: "trash", role: .destructive) { confirmDelete = true }
-                    }
+    }
+
+    @ToolbarContentBuilder private func moreMenu(_ raw: LibraryBook, book: LibraryBook) -> some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu("Mehr", systemImage: "ellipsis.circle") {
+                Button(raw.finished ? "Als nicht fertig markieren" : "Als fertig markieren", systemImage: "checkmark.circle") { library.setFinished(raw, !raw.finished) }
+                if pages.canConvert(raw) {
+                    Button("In Vorlese-Seite umwandeln", systemImage: "doc.plaintext") { confirmConvert = true }
+                        .accessibilityIdentifier("convertToReadingPage")
+                }
+                if library.hasLocalAudio(raw) {
+                    Button("Hörbuch vom iPhone entfernen", systemImage: "icloud.and.arrow.down") { askRemoveAudio(raw) }
+                        .disabled(removingAudio)
+                }
+                if sync.isSynced(book) {
+                    Button("Auf allen Geräten löschen", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                } else {
+                    Button("Vom iPhone entfernen", systemImage: "trash", role: .destructive) { confirmDelete = true }
                 }
             }
         }
+    }
+
+    private func dialogs<Content: View>(_ view: Content, raw: LibraryBook, book: LibraryBook) -> some View {
+        view
         .confirmationDialog("Hörbuch von diesem iPhone entfernen?", isPresented: $confirmRemoveAudio, titleVisibility: .visible) {
             Button("\(ByteCountFormatter.string(fromByteCount: Int64(removeBytes), countStyle: .file)) freigeben", role: .destructive) {
                 removingAudio = true
@@ -667,7 +747,7 @@ struct LibraryBookDetail: View {
                             isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Löschen", role: .destructive) {
                 if playback.book?.id == book.id { playback.stop() }
-                if sync.isSynced(raw) { Task { await sync.deleteEverywhere(raw); dismiss() } }
+                if sync.isSynced(raw) { Task { if await sync.deleteEverywhere(raw) { dismiss() } } }
                 else { library.delete(raw); dismiss() }
             }
         } message: {
@@ -675,6 +755,35 @@ struct LibraryBookDetail: View {
                  ? "Das Buch verschwindet aus dem Konto, vom PC und von allen Geräten."
                  : "Text, Hörbuch und Fortschritt auf diesem iPhone werden gelöscht.")
         }
+        // Alert statt confirmationDialog: Auf iOS 26 fehlt dort sonst der Abbrechen-Knopf.
+        .alert("In Vorlese-Seite umwandeln?", isPresented: $confirmConvert) {
+            Button("Umwandeln") { convert(raw) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text(sync.isSynced(raw)
+                 ? "Text, Titel und Lesestand werden zu einer Seite im Reiter „Vorlesen“, die du bearbeiten und aufbereiten kannst. Das Buch verschwindet danach aus der Bibliothek, auch auf dem PC und deinen anderen Geräten."
+                 : "Text, Titel und Lesestand werden zu einer Seite im Reiter „Vorlesen“, die du bearbeiten und aufbereiten kannst. Das Buch verschwindet danach aus der Bibliothek.")
+        }
+        .alert("Umwandeln nicht möglich", isPresented: Binding(
+            get: { pages.error != nil && convertFailed }, set: { if !$0 { pages.error = nil; convertFailed = false } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            if let message = pages.error { Text(message) }
+        }
+        .alert("Löschen im Konto ausstehend", isPresented: Binding(
+            get: { sync.deletionError != nil }, set: { if !$0 { sync.deletionError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            if let message = sync.deletionError { Text(message) }
+        }
+    }
+
+    /// Die Seite liegt zuerst sicher im Speicher; das Buch verschwindet erst danach (ohne Konto sofort, sonst nach dem Grabstein).
+    private func convert(_ raw: LibraryBook) {
+        if playback.book?.id == raw.id { playback.stop() }
+        guard let page = pages.convert(book: raw) else { convertFailed = true; return }
+        dismiss()
+        TextIntakeModel.shared.openPageID = page.id
     }
 
     private func askRemoveAudio(_ book: LibraryBook) {
@@ -687,12 +796,14 @@ struct LibraryBookDetail: View {
         }
     }
 
-    private func progressRow(_ title: String, value: Double, detail: String, when: Double?) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack { Text(title).fontWeight(.semibold); Spacer(); Text(detail).foregroundStyle(VoicePalette.secondaryText) }.font(.subheadline)
-            ProgressView(value: value).tint(VoicePalette.accent)
-            if let when, when > 0 { Text("Zuletzt auf diesem iPhone \(LibraryFormat.when(when))").font(.caption).foregroundStyle(VoicePalette.secondaryText) }
-        }
+    /// Sprache · Verlag · Jahr · Seiten, soweit bekannt.
+    static func metaLine(_ book: LibraryBook) -> String? {
+        var parts: [String] = []
+        if let lang = book.language, !lang.isEmpty { parts.append(BookEditions.languageName(lang)) }
+        if let p = book.publisher, !p.isEmpty { parts.append(p) }
+        if let d = book.publishDate, d.count >= 4 { parts.append(String(d.prefix(4))) }
+        if let n = book.pages, n > 0 { parts.append("\(n) Seiten") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
 
@@ -849,6 +960,8 @@ struct LibraryMiniPlayer: View {
                         .frame(width: 32, height: 44)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(playback.title).font(.subheadline.weight(.semibold)).lineLimit(1).foregroundStyle(.white)
+                        // Übersetzter Text ist immer gekennzeichnet (Spez §6).
+                        if playback.mode == .readAloud, playback.liveTarget != nil { LiveBadge() }
                         if !playback.preparing, let sentence = playback.currentSentence {
                             SentenceParts(text: sentence).accessibilityHidden(true)
                         } else {
@@ -857,7 +970,9 @@ struct LibraryMiniPlayer: View {
                     }
                     Spacer(minLength: 0)
                 }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("\(playback.title), zum Player")
+            }.buttonStyle(.plain)
+            .accessibilityLabel(playback.liveTarget.map { "\(playback.title), live übersetzt in \(LiveLanguages.name($0)) auf dem iPhone, zum Player" }
+                                ?? "\(playback.title), zum Player")
             Button { playback.toggle() } label: {
                 Group {
                     if playback.preparing { ProgressView().tint(VoicePalette.ink) }
@@ -879,31 +994,96 @@ struct LibraryPlayerScreen: View {
     @ObservedObject var playback = LibraryPlayback.shared
     var body: some View {
         BookPlayerScreen()
+            .overlay(alignment: .top) { VoiceNoticeBar() }
     }
 }
 
 /// Text mit markiertem Absatz. Scrollt der Nutzer selbst, folgt der Text nicht mehr, bis er
 /// „Zur aktuellen Stelle“ tippt (wie Audible): kein Zurückspringen mitten im Lesen.
+/// Scrollauftrag an `FollowText`: jeder neue `token` scrollt zum Absatz.
+struct BookReveal: Equatable {
+    var token: Int
+    var paragraph: Int
+}
+
+/// Markiert im Text die gelesene Stelle (Wort, sonst Satz), damit ihre Lage im Textlayout gemessen werden kann (lva#799).
+struct ReadingSpotAttribute: TextAttribute {}
+
+/// Gemessene Lage der gelesenen Stelle: Mitte ihrer Zeile im Absatz (pt von oben) und Höhe des Absatzes.
+struct ReadingSpotGeometry: Equatable {
+    var paragraph: Int
+    var lineY: CGFloat
+    var height: CGFloat
+}
+
+/// Meldet die Lage der gelesenen Stelle aus der Zeile des aktuellen Absatzes an `FollowText`.
+struct ReadingSpotKey: PreferenceKey {
+    static let defaultValue: ReadingSpotGeometry? = nil
+    static func reduce(value: inout ReadingSpotGeometry?, nextValue: () -> ReadingSpotGeometry?) {
+        if value == nil { value = nextValue() }
+    }
+
+    /// Sucht im Textlayout den Lauf mit `ReadingSpotAttribute` und liefert die Mitte seiner Zeile im Koordinatenraum
+    /// von `geo` (der Absatzzeile samt Innenabstand).
+    static func measure(_ layouts: [Text.LayoutKey.AnchoredLayout], in geo: GeometryProxy, paragraph: Int) -> ReadingSpotGeometry? {
+        for anchored in layouts {
+            let origin = geo[anchored.origin]
+            for line in anchored.layout {
+                for run in line where run[ReadingSpotAttribute.self] != nil {
+                    return ReadingSpotGeometry(paragraph: paragraph, lineY: origin.y + run.typographicBounds.rect.midY,
+                                               height: geo.size.height)
+                }
+            }
+        }
+        return nil
+    }
+}
+
 struct FollowText<Row: View>: View {
     let paragraphs: [TextParagraph]
     let current: Int
     /// Aus: kein Mitscrollen (Ansicht „Lesen“), die Stelle bleibt, wo der Nutzer liest.
     var follow = true
     let row: (Int, TextParagraph) -> Row
+    /// Scrollauftrag von außen (Inhalt und Suche, lva#476): gilt auch ohne Mitscrollen.
+    var reveal: BookReveal? = nil
     /// Nutzer hat selbst gescrollt: kein Mitscrollen, Knopf „Zur aktuellen Stelle“ sichtbar.
     @State private var detached = false
+    /// Sichtbare Absätze: Pfeil des Rückkehrknopfs zeigt zur Stelle, nach oben oder unten (lva#816).
+    @State private var visible: [Int] = []
 
-    init(paragraphs: [TextParagraph], current: Int, follow: Bool = true, @ViewBuilder row: @escaping (Int, TextParagraph) -> Row) {
-        self.paragraphs = paragraphs; self.current = current; self.follow = follow; self.row = row
+    init(paragraphs: [TextParagraph], current: Int, follow: Bool = true, reveal: BookReveal? = nil,
+         @ViewBuilder row: @escaping (Int, TextParagraph) -> Row) {
+        self.paragraphs = paragraphs; self.current = current; self.follow = follow; self.reveal = reveal; self.row = row
     }
+
+    /// Gemessene Lage der gelesenen Zeile im aktuellen Absatz (`ReadingSpotKey`, aus dem Textlayout) und Höhe der Fläche.
+    @State private var spot: ReadingSpotGeometry?
+    @State private var viewportHeight: CGFloat = 0
+
+    /// Gestufte Ausrichtung im Absatz, der höher als die Fläche ist; `nil`, wenn er passt oder nichts gemessen ist (mittig).
+    private var step: Double? {
+        guard let spot, spot.paragraph == current else { return nil }
+        return FollowScroll.anchor(lineY: Double(spot.lineY), paragraphHeight: Double(spot.height),
+                                   viewportHeight: Double(viewportHeight))
+    }
+
+    /// Kurzer Absatz mittig; langer so, dass die gelesene Stelle im Bild bleibt.
+    private var anchor: UnitPoint { step.map { UnitPoint(x: 0.5, y: $0) } ?? .center }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(paragraphs.indices, id: \.self) { i in row(i, paragraphs[i]).id(i) }
-                }.padding(.horizontal, 12).padding(.top, 20).padding(.bottom, follow ? 76 : 56)  // Platz unter dem Rückkehrknopf
+                }.scrollTargetLayout()
+                .padding(.horizontal, 12).padding(.top, 20).padding(.bottom, 56)
             }
+            // Niedrige Schwelle: auch ein Absatz, der höher als der Bildschirm ist, zählt als sichtbar. Leere Meldungen
+            // behalten den letzten Stand, sonst zeigte der Pfeil fälschlich nach unten (lva#816).
+            .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.01) { ids in if !ids.isEmpty { visible = ids } }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+            .onPreferenceChange(ReadingSpotKey.self) { spot = $0 }
             // Weiche Kanten oben und unten: keine halb abgeschnittene Zeile an der Kopfzeile oder am Hinweis.
             // Die Innenabstände machen jede Zeile vollständig erreichbar.
             .mask {
@@ -918,14 +1098,17 @@ struct FollowText<Row: View>: View {
             .onScrollPhaseChange { _, phase in
                 if follow, phase == .interacting { detached = true }
             }
-            .overlay(alignment: .bottomTrailing) {
+            // Eigene Leiste unter dem Text statt Überlagerung: der Knopf verdeckt keine Zeile (lva#816).
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if follow && detached {
+                    let symbol = FollowDirection.of(current: current, visible: visible) == .up
+                        ? "arrow.up.to.line" : "arrow.down.to.line"
                     // Nur Symbol, feste Größe: wächst bei großer Schrift nicht über den Text.
                     Button {
                         detached = false
-                        withAnimation { proxy.scrollTo(current, anchor: .center) }
+                        proxy.scrollTo(current, anchor: anchor)
                     } label: {
-                        Image(systemName: "arrow.down.to.line").font(.system(size: 18, weight: .semibold))
+                        Image(systemName: symbol).font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(VoicePalette.brand)
                             .frame(width: 48, height: 48).background(VoicePalette.ink, in: Circle())
                             .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
@@ -933,15 +1116,27 @@ struct FollowText<Row: View>: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Zur aktuellen Stelle")
                     .accessibilityHint("Der Text folgt wieder der Wiedergabe")
-                    .accessibilityShowsLargeContentViewer { Label("Zur aktuellen Stelle", systemImage: "arrow.down.to.line") }
-                    .padding(12)
+                    .accessibilityShowsLargeContentViewer { Label("Zur aktuellen Stelle", systemImage: symbol) }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
-            .onAppear { proxy.scrollTo(current, anchor: .center) }  // ohne Animation: sonst baut die Liste jede Zeile bis dorthin
+            // Ohne Scrollauftrag an die Stelle im Absatz; sind die Höhen gemessen, zieht `step` nach.
+            .onAppear { proxy.scrollTo(reveal?.paragraph ?? current, anchor: reveal == nil ? anchor : .center) }  // ohne Animation: sonst baut die Liste jede Zeile bis dorthin
+            .onChange(of: reveal) { _, value in
+                guard let value else { return }
+                detached = false
+                proxy.scrollTo(value.paragraph, anchor: .top)
+            }
             .onChange(of: current) { old, value in
                 guard follow, !detached else { return }
-                if abs(value - old) > 3 { proxy.scrollTo(value, anchor: .center) }
-                else { withAnimation { proxy.scrollTo(value, anchor: .center) } }
+                if abs(value - old) > 3 { proxy.scrollTo(value, anchor: anchor) }
+                else { withAnimation { proxy.scrollTo(value, anchor: anchor) } }
+            }
+            // Innerhalb eines langen Absatzes: bei jeder neuen Stufe nachziehen, sonst läuft die Stelle aus dem Bild.
+            .onChange(of: step) { _, value in
+                guard follow, !detached, value != nil else { return }
+                withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(current, anchor: anchor) }
             }
         }
     }
@@ -950,10 +1145,12 @@ struct FollowText<Row: View>: View {
 struct ControlButton: View {
     /// `title` ist der VoiceOver-Name; `caption` die kurze sichtbare Beschriftung (Standard: `title`).
     let title: String; let systemImage: String; var caption: String? = nil; let action: () -> Void
+    /// Feste Höhe des Symbols, damit Nachbarn (Tempo) auf derselben Grundlinie stehen.
+    static let iconHeight: CGFloat = 28
     var body: some View {
         Button(action: action) {
             VStack(spacing: 2) {
-                Image(systemName: systemImage).font(.title2)
+                Image(systemName: systemImage).font(.title2).frame(height: Self.iconHeight)
                 // Große Schrift: Beschriftung schrumpft statt mit dem Nachbarn zu kollidieren.
                 Text(caption ?? title).font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
             }.frame(minWidth: 56, minHeight: 44).contentShape(Rectangle())
@@ -969,7 +1166,14 @@ struct PlayerHeader: View {
             Button { playback.presented = false } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44) }
                 .accessibilityLabel("Player schließen")
             Spacer()
-            VStack(spacing: 1) { Text(title).font(.subheadline.weight(.semibold)).lineLimit(1); Text(subtitle).font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(1) }
+            // Langer Titel: zwei Zeilen statt früh gekürzt (lva#816).
+            VStack(spacing: 1) {
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.center)
+                    .minimumScaleFactor(0.9).fixedSize(horizontal: false, vertical: true)
+                // Stimme und Zustand nicht abschneiden: notfalls zwei Zeilen (lva#966).
+                Text(subtitle).font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(2)
+                    .multilineTextAlignment(.center).minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
+            }.layoutPriority(1)
             Spacer()
             trailing ?? AnyView(Color.clear.frame(width: 44, height: 44))
         }.padding(.horizontal, 8)
@@ -993,7 +1197,12 @@ struct RateMenu: View {
                 }
             }
         } label: {
-            VStack(spacing: 2) { Text(String(format: "%.1f×", playback.rate).replacingOccurrences(of: ".", with: ",")).font(.headline); Text("Tempo").font(.caption2) }
+            // Gleiche Höhe des oberen Teils wie `ControlButton`: Beschriftungen stehen auf einer Linie (lva#816).
+            VStack(spacing: 2) {
+                Text(String(format: "%.1f×", playback.rate).replacingOccurrences(of: ".", with: ",")).font(.headline)
+                    .frame(height: ControlButton.iconHeight)
+                Text("Tempo").font(.caption2)
+            }
                 .frame(minWidth: 56, minHeight: 44)
         }.buttonStyle(.plain).accessibilityLabel("Tempo und Sprachfluss")
         .sheet(isPresented: $flowShown) { SpeechFlowSheet().presentationDetents([.medium]) }
@@ -1053,67 +1262,315 @@ struct PlayButton: View {
 }
 
 struct VoiceList: View {
-    @ObservedObject var playback = LibraryPlayback.shared
-    @ObservedObject var phonon = PhononEngine.shared
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
-            List {
-                // Wofür die Wahl gilt (lva#352): alle Bücher der Sprache oder nur dieses Buch.
-                if let lang = playback.voiceLanguage {
-                    let name = Locale.current.localizedString(forLanguageCode: lang) ?? lang
-                    Section {
-                        Toggle("Nur für dieses Buch", isOn: Binding(
-                            get: { playback.voiceScope == .book },
-                            set: { playback.setBookOnlyVoice($0) }))
-                        .frame(minHeight: 44)
-                    } footer: {
-                        Text(playback.voiceScope != .book ? "Standardstimme für Bücher auf \(name)."
-                             : playback.bookVoiceMissing
-                             ? "Die eigene Stimme dieses Buchs fehlt auf dem iPhone. Es liest die Standardstimme für \(name)."
-                             : "Eigene Stimme für dieses Buch (\(name)).")
-                    }
-                }
-                ForEach(PhononEngine.languages, id: \.self) { language in
-                    if let names = phonon.voices[language] {
-                        Section {
-                            ForEach(names, id: \.self) { name in
-                                let id = PhononEngine.identifier(language: language, voice: name)
-                                Button { playback.chooseVoice(id); dismiss() } label: {
-                                    HStack {
-                                        Text(name)
-                                        Spacer()
-                                        if id == playback.voiceIdentifier { Image(systemName: "checkmark") }
-                                    }.frame(minHeight: 44).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                            }
-                        } header: { Text(PhononEngine.sectionTitle(language)) } footer: {
-                            Text("Läuft auf dem iPhone. Markiert wird der Satz statt des Worts. Die erste Nutzung einer Sprache dauert einige Sekunden.")
-                        }
-                    }
-                }
+            VoiceListContent()
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+        }
+    }
+}
+
+/// Stimmenwahl, vorgefiltert nach der Lesesprache (Buchsprache bzw. Live-Zielsprache): oben die Stimmen dieser
+/// Sprache, Stimmen anderer Sprachen eingeklappt darunter. Auch im Blatt „Sprache“ (Globus) eingebettet.
+struct VoiceListContent: View {
+    @ObservedObject var playback = LibraryPlayback.shared
+    @ObservedObject var phonon = PhononEngine.shared
+    /// Nach einer Wahl: als eigenes Blatt schließen, im Blatt „Sprache“ zurück (dieselbe Umgebung).
+    @Environment(\.dismiss) private var dismiss
+    @State private var othersShown = false
+    @State private var downloadShown = false
+
+    private var lang: String? { playback.voiceLanguage }
+    private var ownPhonon: [String] { PhononEngine.languages.filter { lang == nil || $0 == lang } }
+    private var otherPhonon: [String] { lang == nil ? [] : PhononEngine.languages.filter { $0 != lang } }
+    private var otherSystem: [VoiceLanguageGrouping.Group<CatalogVoice>] {
+        let own = Set(playback.systemVoices.map(\.identifier))
+        return VoiceLanguageGrouping.group(
+            voices: playback.allSystemVoices.filter { !own.contains($0.identifier) },
+            readingLanguage: lang ?? "de", locale: .current, language: { $0.language }
+        )
+    }
+
+    var body: some View {
+        List {
+            // Wofür die Wahl gilt (lva#352): alle Bücher der Sprache oder nur dieses Buch.
+            if let lang {
+                let name = Locale.current.localizedString(forLanguageCode: lang) ?? lang
                 Section {
-                    ForEach(playback.systemVoices, id: \.identifier) { v in
-                        Button {
-                            playback.chooseVoice(v.identifier); dismiss()
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(v.name)
-                                    Text(v.quality == .premium ? "Premium" : v.quality == .enhanced ? "Erweitert" : "Standard").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if v.identifier == playback.voiceIdentifier { Image(systemName: "checkmark") }
-                            }.frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
+                    Toggle("Nur für dieses Buch", isOn: Binding(
+                        get: { playback.voiceScope == .book },
+                        set: { playback.setBookOnlyVoice($0) }))
+                    .frame(minHeight: 44)
+                } header: {
+                    Text("Stimmen für \(name)")
                 } footer: {
+                    Text(playback.voiceLanguageMissing ? "Für \(name) ist auf dem iPhone keine Stimme installiert. Es liest eine Stimme einer anderen Sprache."
+                         : playback.voiceScope != .book ? "Standardstimme für Bücher auf \(name). Ohne eigene Wahl nimmt das iPhone automatisch eine Stimme dieser Sprache."
+                         : playback.bookVoiceMissing
+                         ? "Die eigene Stimme dieses Buchs fehlt auf dem iPhone. Es liest die Standardstimme für \(name)."
+                         : "Eigene Stimme für dieses Buch (\(name)).")
+                }
+            }
+            ForEach(ownPhonon, id: \.self) { language in phononSection(language) }
+            personalSection
+            Section {
+                ForEach(playback.systemVoices, id: \.identifier) { v in systemRow(v) }
+                Button { downloadShown = true } label: {
+                    Label("Bessere Stimme laden", systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+            } header: {
+                Text("Systemstimmen")
+            } footer: {
+                if playback.betterVoiceDownloadable, let lang {
+                    let name = Locale.current.localizedString(forLanguageCode: lang) ?? lang
+                    // Warnfarbe nur am Symbol: oranger Fließtext ist auf hellem Grund zu schwach (lva#816).
+                    Label {
+                        Text("Für \(name) ist nur die einfache Systemstimme geladen. Eine deutlich bessere Stimme (Erweitert oder Premium) gibt es kostenlos, siehe „Bessere Stimme laden“. Ohne eigene Wahl nimmt die App sie danach automatisch.")
+                            .foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            .accessibilityHidden(true)
+                    }
+                } else {
                     Text("Bessere Stimmen (Premium) lädst du kostenlos unter Einstellungen › Bedienungshilfen › Gesprochene Inhalte › Stimmen.")
                 }
             }
-            .navigationTitle("Stimme").navigationBarTitleDisplayMode(.inline)
-            .task { await phonon.refresh() }
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+            if !otherPhonon.isEmpty || !otherSystem.isEmpty {
+                Section {
+                    DisclosureGroup("Stimmen anderer Sprachen", isExpanded: $othersShown) {
+                        ForEach(otherPhonon, id: \.self) { language in
+                            ForEach(phonon.voices[language] ?? [], id: \.self) { name in
+                                phononRow(language, name, caption: phonon.ownVoices[language]?.contains(name) == true
+                                          ? PhononEngine.ownSectionTitle(language) : PhononEngine.sectionTitle(language))
+                            }
+                        }
+                        ForEach(otherSystem, id: \.code) { group in
+                            Text(group.name).font(.subheadline.weight(.semibold))
+                            ForEach(group.voices, id: \.identifier) { voice in
+                                systemRow(voice, caption: group.name)
+                            }
+                        }
+                    }
+                    .frame(minHeight: 44)
+                } footer: {
+                    Text("Eine Stimme einer anderen Sprache liest den Text mit fremder Aussprache.")
+                }
+            }
+        }
+        .navigationTitle("Stimme").navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .top) { VoiceNoticeBar() }
+        .sheet(isPresented: $downloadShown) {
+            VoiceDownloadSheet(language: lang ?? "de")
+        }
+        .task { await phonon.refresh() }
+        .onDisappear { playback.stopVoicePreview() }
+        .onAppear {
+            // Liest gerade eine Phonon-Stimme einer anderen Sprache, den Block mit dem Haken aufklappen.
+            if let current = PhononEngine.voiceName(playback.voiceIdentifier),
+               otherPhonon.contains(where: { current.hasPrefix($0 + ":") }) { othersShown = true }
+            if otherSystem.contains(where: { group in
+                group.voices.contains { $0.identifier == playback.voiceIdentifier }
+            }) { othersShown = true }
+        }
+    }
+
+    /// „Eigene Stimme“ (Apple Personal Voice): nur auf Tipp freigeben, dann die Stimmen der Lesesprache.
+    @ViewBuilder private var personalSection: some View {
+        let own = playback.personalVoices.filter { lang == nil || $0.language.hasPrefix(lang!) }
+        let others = playback.personalVoices.filter { v in own.allSatisfy { $0.identifier != v.identifier } }
+        Section {
+            switch playback.personalVoiceStatus {
+            case .notDetermined:
+                Button("Eigene Stimme verwenden") { playback.requestPersonalVoice() }
+                    .frame(minHeight: 44)
+                    .accessibilityHint("Fragt einmal, ob die App deine eigene Stimme nutzen darf")
+            case .authorized:
+                // Alle eigenen Stimmen, auch in anderer Sprache (Patrick 10.11.): die Wahl bleibt, die Aussprache ist fremd.
+                ForEach(own + others, id: \.identifier) { v in
+                    systemRow(v, caption: own.contains(v) ? "Eigene Stimme"
+                              : "Eigene Stimme · \(Locale.current.localizedString(forIdentifier: v.language) ?? v.language)")
+                }
+            default:
+                EmptyView()
+            }
+        } header: {
+            Text("Eigene Stimme")
+        } footer: {
+            switch playback.personalVoiceStatus {
+            case .notDetermined:
+                Text("Liest mit der Stimme, die du unter Einstellungen › Bedienungshilfen › Eigene Stimme aufgenommen hast. Sie bleibt auf dem iPhone.")
+            case .denied:
+                Text("Nicht freigegeben. Einschalten unter Einstellungen › Bedienungshilfen › Eigene Stimme › Apps erlauben, Verwendung anzufordern.")
+            case .unsupported:
+                Text("Auf diesem iPhone nicht verfügbar.")
+            default:
+                if own.isEmpty, let first = others.first {
+                    let name = Locale.current.localizedString(forIdentifier: first.language) ?? first.language
+                    Text("Deine eigene Stimme ist auf \(name) aufgenommen. Andere Sprachen liest sie mit dieser Aussprache. Die App wählt sie nie von selbst.")
+                } else if own.isEmpty, others.isEmpty {
+                    Text("Keine eigene Stimme gefunden. Aufnehmen unter Einstellungen › Bedienungshilfen › Eigene Stimme.")
+                } else {
+                    Text("Siri-Stimmen gibt Apple für Apps nicht frei.")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func phononSection(_ language: String) -> some View {
+        if let names = phonon.voices[language] {
+            let mine = phonon.ownVoices[language] ?? []
+            let model = names.filter { !mine.contains($0) }
+            let own = names.filter { mine.contains($0) }
+            if !model.isEmpty {
+                Section {
+                    ForEach(model, id: \.self) { name in phononRow(language, name, caption: nil) }
+                } header: { Text(PhononEngine.sectionTitle(language)) } footer: {
+                    Text("Läuft auf dem iPhone. Markiert wird der Satz statt des Worts. Die erste Nutzung einer Sprache dauert einige Sekunden.")
+                }
+            }
+            if !own.isEmpty {
+                Section {
+                    ForEach(own, id: \.self) { name in phononRow(language, name, caption: nil) }
+                } header: { Text(PhononEngine.ownSectionTitle(language)) } footer: {
+                    Text("Deine Stimmen aus Local Voice am PC, abgeglichen über die Ablage. Neue Stimmen legst du am PC an und benennst sie dort auch um.")
+                }
+            }
+        }
+    }
+
+    private func phononRow(_ language: String, _ name: String, caption: String?) -> some View {
+        let id = PhononEngine.identifier(language: language, voice: name)
+        return HStack {
+            Button { playback.chooseVoice(id); dismiss() } label: {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(name)
+                        if let caption { Text(caption).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    if id == playback.voiceIdentifier {
+                        Image(systemName: "checkmark").accessibilityHidden(true)
+                    }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(
+                id == playback.voiceIdentifier ? [.isButton, .isSelected] : .isButton
+            )
+            previewButton(id, name: name, language: language)
+        }
+    }
+
+    private func systemRow(_ v: CatalogVoice, caption: String? = nil) -> some View {
+        HStack {
+            Button { playback.chooseVoice(v.identifier); dismiss() } label: {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(v.name)
+                        Text(caption ?? (v.quality == .premium ? "Premium"
+                             : v.quality == .enhanced ? "Erweitert" : "Standard"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if v.identifier == playback.voiceIdentifier {
+                        Image(systemName: "checkmark").accessibilityHidden(true)
+                    }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(
+                v.identifier == playback.voiceIdentifier ? [.isButton, .isSelected] : .isButton
+            )
+            previewButton(v.identifier, name: v.name, language: v.language)
+        }
+    }
+
+    private func previewButton(_ id: String, name: String, language: String) -> some View {
+        let active = playback.previewState.active?.identifier == id
+        return Button { playback.previewVoice(id, language: language) } label: {
+            Image(systemName: active ? "stop.fill" : "play.fill")
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(active ? "Probehören stoppen" : "Probehören"): \(name)")
+    }
+}
+
+/// Der öffentliche Einstellungslink führt zur App; den Weg zu den Stimmen erklärt das Blatt.
+private struct VoiceDownloadSheet: View {
+    let language: String
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let name = Locale.current.localizedString(forLanguageCode: language) ?? language
+        NavigationStack {
+            List {
+                Section {
+                    Text("Öffne die Einstellungen und gehe zu:")
+                    Text("Bedienungshilfen › Gesprochene Inhalte › Stimmen › \(name)")
+                    Text("Wähle eine Stimme mit „Erweitert“ oder „Premium“ "
+                         + "und lade sie vollständig.")
+                    Text("Kehre danach zur App zurück. Ohne eigene Stimmenwahl wird "
+                         + "automatisch die beste verfügbare Stimme verwendet.")
+                }
+                Section {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(url)
+                        }
+                    } label: {
+                        Text("Einstellungen öffnen")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    #if LV_DIRECT_SETTINGS_LINK
+                    Button { VoiceSettingsLink.open() } label: {
+                        Text("Direkt zu den Stimmen-Einstellungen")
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    #endif
+                } footer: {
+                    #if LV_DIRECT_SETTINGS_LINK
+                    Text("„Einstellungen öffnen“ zeigt die Seite dieser App. „Direkt zu den Stimmen-Einstellungen“ "
+                         + "springt zu „Gesprochene Inhalte“. Landet das iPhone woanders, folge dem Weg oben.")
+                    #else
+                    Text("Der Knopf öffnet die Seite dieser App in den Einstellungen. Tippe dort oben links auf "
+                         + "„Einstellungen“ und folge dem Weg oben.")
+                    #endif
+                }
+            }
+            .navigationTitle("Bessere Stimme laden")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { dismiss() } label: {
+                        Text("Fertig").frame(minWidth: 44, minHeight: 44)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct VoiceNoticeBar: View {
+    @ObservedObject var playback = LibraryPlayback.shared
+
+    var body: some View {
+        if let notice = playback.voiceNotice {
+            Button { playback.hideVoiceNotice() } label: {
+                Text(notice)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(VoicePalette.ink, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(notice)
+            .accessibilityHint("Tippen blendet den Hinweis aus")
+            .padding(12)
         }
     }
 }

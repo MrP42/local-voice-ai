@@ -5,6 +5,7 @@ import { commands } from "@/bindings";
 import { useNow } from "@/hooks/useMeetingJobs";
 import {
   JOB_ERROR_KEYS,
+  announceJobGone,
   countsAudio,
   etaText,
   formatClock,
@@ -20,7 +21,7 @@ import { Dialog } from "../../ui/Dialog";
 import { IconAction } from "../../ui/IconAction";
 
 /** Text der Restdauer; `null` zeigt nichts (pausiert). */
-const useEtaLabel = (progress: LiveProgress, now: number) => {
+export const useEtaLabel = (progress: LiveProgress, now: number) => {
   const { t } = useTranslation();
   if (progress.state === "paused") return null;
   const eta = liveEtaMs(progress, now);
@@ -46,7 +47,7 @@ const useEtaLabel = (progress: LiveProgress, now: number) => {
 };
 
 /** Der Balken selbst: Prozent, oder unbestimmt (pulsierend) ohne Groesse. */
-const Bar: React.FC<{ progress: LiveProgress; thin?: boolean }> = ({
+export const Bar: React.FC<{ progress: LiveProgress; thin?: boolean }> = ({
   progress,
   thin = false,
 }) => {
@@ -129,6 +130,110 @@ export const JobBar: React.FC<{
   );
 };
 
+/**
+ * Pausieren / Fortsetzen und Stoppen eines laufenden Auftrags (P8a). Ein Weg fuer die
+ * Bedienspalte (`JobPanel`) und die Fortschrittszeile unter dem Reiterband (lva#1025):
+ * dieselben Befehle, derselbe Umgang mit Fehlern und mit einem verschwundenen Auftrag.
+ */
+export const useJobControls = (progress: LiveProgress) => {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const meetingId = progress.meeting_id;
+
+  const describe = (code: string) => {
+    const head = code.split(":")[0].trim();
+    const key = JOB_ERROR_KEYS[head];
+    return key ? t(key) : code;
+  };
+
+  const run = async (
+    call: () => Promise<{ status: "ok" | "error"; error?: unknown }>,
+  ) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await call();
+      if (result.status === "error") {
+        // lva#675: das Backend kennt keinen Auftrag mehr -> Geister-Karte sofort entfernen.
+        if (String(result.error).split(":")[0].trim() === "no_job") {
+          announceJobGone(meetingId);
+        } else {
+          setError(describe(String(result.error)));
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const holding = progress.state === "pausing" || progress.state === "paused";
+  const stopping = progress.state === "stopping";
+  return {
+    busy,
+    error,
+    holding,
+    stopping,
+    pauseDisabled: busy || stopping || (!holding && !progress.pausable),
+    togglePause: () =>
+      void run(() =>
+        holding
+          ? commands.meetingsJobResume(meetingId)
+          : commands.meetingsJobPause(meetingId),
+      ),
+    stop: () => void run(() => commands.meetingsJobStop(meetingId)),
+  };
+};
+
+/** Rueckfrage vor dem Stoppen; der Text haengt von der Phase ab. */
+export const JobStopDialog: React.FC<{
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  phase: LiveProgress["phase"];
+  onConfirm: () => void;
+}> = ({ open, onOpenChange, phase, onConfirm }) => {
+  const { t } = useTranslation();
+  const generating =
+    phase === "notes" || phase === "minutes" || phase === "translation";
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("meetings.progress.stopTitle")}
+      closeLabel={t("meetings.progress.stopCancel")}
+      footer={
+        <>
+          <Button
+            variant="secondary"
+            data-testid="job-stop-cancel"
+            onClick={() => onOpenChange(false)}
+          >
+            {t("meetings.progress.stopCancel")}
+          </Button>
+          <Button
+            variant="danger"
+            data-testid="job-stop-confirm"
+            onClick={() => {
+              onOpenChange(false);
+              onConfirm();
+            }}
+          >
+            {t("meetings.progress.stopConfirm")}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-sm text-text/80">
+        {phase === "slides"
+          ? t("meetings.progress.stopBodySlides")
+          : generating
+            ? t("meetings.progress.stopBodyGenerate")
+            : t("meetings.progress.stopBody")}
+      </p>
+    </Dialog>
+  );
+};
+
 interface JobPanelProps {
   progress: LiveProgress;
   /** U7: die Warteschlange hat den Import wegen einer Aufnahme angehalten. */
@@ -152,36 +257,8 @@ export const JobPanel: React.FC<JobPanelProps> = ({
   const percent = percentOf(progress);
   const indeterminate = isIndeterminate(progress);
   const [confirmStop, setConfirmStop] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const meetingId = progress.meeting_id;
-
-  const describe = (code: string) => {
-    const head = code.split(":")[0].trim();
-    const key = JOB_ERROR_KEYS[head];
-    return key ? t(key) : code;
-  };
-
-  const run = async (
-    call: () => Promise<{ status: "ok" | "error"; error?: unknown }>,
-  ) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await call();
-      if (result.status === "error") setError(describe(String(result.error)));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const holding = progress.state === "pausing" || progress.state === "paused";
-  const stopping = progress.state === "stopping";
-  const pauseDisabled = busy || stopping || (!holding && !progress.pausable);
-  const generating =
-    progress.phase === "notes" ||
-    progress.phase === "minutes" ||
-    progress.phase === "translation";
+  const { busy, error, holding, stopping, pauseDisabled, togglePause, stop } =
+    useJobControls(progress);
 
   const statusText =
     progress.state === "running"
@@ -240,13 +317,7 @@ export const JobPanel: React.FC<JobPanelProps> = ({
           }
           testId={holding ? "job-resume" : "job-pause"}
           disabled={pauseDisabled}
-          onClick={() =>
-            void run(() =>
-              holding
-                ? commands.meetingsJobResume(meetingId)
-                : commands.meetingsJobPause(meetingId),
-            )
-          }
+          onClick={togglePause}
         />
         <IconAction
           icon={Square}
@@ -292,41 +363,12 @@ export const JobPanel: React.FC<JobPanelProps> = ({
           <Alert variant="error">{error}</Alert>
         </div>
       )}
-      <Dialog
+      <JobStopDialog
         open={confirmStop}
         onOpenChange={setConfirmStop}
-        title={t("meetings.progress.stopTitle")}
-        closeLabel={t("meetings.progress.stopCancel")}
-        footer={
-          <>
-            <Button
-              variant="secondary"
-              data-testid="job-stop-cancel"
-              onClick={() => setConfirmStop(false)}
-            >
-              {t("meetings.progress.stopCancel")}
-            </Button>
-            <Button
-              variant="danger"
-              data-testid="job-stop-confirm"
-              onClick={() => {
-                setConfirmStop(false);
-                void run(() => commands.meetingsJobStop(meetingId));
-              }}
-            >
-              {t("meetings.progress.stopConfirm")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-text/80">
-          {progress.phase === "slides"
-            ? t("meetings.progress.stopBodySlides")
-            : generating
-              ? t("meetings.progress.stopBodyGenerate")
-              : t("meetings.progress.stopBody")}
-        </p>
-      </Dialog>
+        phase={progress.phase}
+        onConfirm={stop}
+      />
     </div>
   );
 };

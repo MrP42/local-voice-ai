@@ -332,7 +332,11 @@ test("Datei importieren fuellt denselben Eintrag (Titel ersetzt, solange er der 
   await expect(page.getByTestId("meeting-title")).toHaveText("Montag Runde");
   await expect(page.getByTestId("empty-start")).toHaveCount(0);
   await expect(rowOf(page, FIRST)).toContainText("Montag Runde");
-  await expect(page.getByTestId("source-chip")).toContainText("Import");
+  // Seit Y1 (#1023) traegt die Datumsmarke die Quelle (Hinweis und Details).
+  await expect(page.getByTestId("date-chip")).toHaveAttribute(
+    "data-source",
+    "import",
+  );
   await expect(page.getByTestId("project-chip")).toContainText(
     "Kunde Stadtwerke",
   );
@@ -415,7 +419,10 @@ test("Link einfuegen fuellt denselben Eintrag (Dialog nennt ihn, fragt kein Proj
   await expect(page.getByTestId("meeting-title")).toHaveText(
     "Lastgang verstehen: Spitzen glätten",
   );
-  await expect(page.getByTestId("source-chip")).toContainText("YouTube");
+  await expect(page.getByTestId("date-chip")).toHaveAttribute(
+    "data-source",
+    "youtube",
+  );
   await expect(page.getByTestId("project-chip")).toContainText(
     "Kunde Stadtwerke",
   );

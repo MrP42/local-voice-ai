@@ -162,8 +162,8 @@ pub struct Ordner {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-/// Unbekannte Felder vereinigen; bei gleichem Schlüssel gewinnt der (als JSON) größere Wert, damit das
-/// Ergebnis nicht von der Reihenfolge abhängt.
+/// Unbekannte Felder vereinigen; bei gleichem Schlüssel gewinnt der (als JSON) größere Wert.
+/// Phonon-Projektionen ordnen nach Quellrang, Quellhash, Revision und Dateihash.
 pub fn extra_vereinigen(
     a: &BTreeMap<String, serde_json::Value>,
     b: &BTreeMap<String, serde_json::Value>,
@@ -171,13 +171,38 @@ pub fn extra_vereinigen(
     let mut aus = a.clone();
     for (k, v) in b {
         match aus.get(k) {
-            Some(alt) if alt.to_string() >= v.to_string() => {}
+            Some(alt) if extra_rang(k, alt) >= extra_rang(k, v) => {}
             _ => {
                 aus.insert(k.clone(), v.clone());
             }
         }
     }
     aus
+}
+
+fn extra_rang(k: &str, v: &serde_json::Value) -> (String, String, String, String, String) {
+    if k.starts_with("phonon_emb_") {
+        // Gleiche Quellbytes: Revision und Dateihash statt Base64-JSON entscheiden.
+        let s = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+        return (s(&v[0]), s(&v[1]), s(&v[2]["revision"]), s(&v[2]["sha256"]), v.to_string());
+    }
+    (String::new(), String::new(), String::new(), String::new(), v.to_string())
+}
+
+/// Stimmobjekte bleiben unter der IONOS-Anfragegrenze, auch nach Verschlüsselung/Base64.
+/// Nur optionale emb-Zusätze werden gekappt; ein größerer Kern bleibt immer erhalten.
+pub const PHONON_MAX_PLAINTEXT: usize = 1_000_000;
+/// iOS nutzt diese Modelle; Deutsch hat bei Platzmangel Vorrang vor Englisch.
+pub const PHONON_EMB_MODELLE: [&str; 2] = ["phonon-40m-de", "phonon-31m-en"];
+
+/// Optionale Projektionen in fester Modellreihenfolge kappen; der Kern bleibt erhalten.
+pub fn phonon_emb_begrenzen(d: &mut Datei, limit: usize) {
+    d.extra.retain(|k, _| k.strip_prefix("phonon_emb_")
+        .is_none_or(|id| PHONON_EMB_MODELLE.contains(&id)));
+    for id in PHONON_EMB_MODELLE.into_iter().rev() {
+        if serde_json::to_vec(d).is_ok_and(|b| b.len() <= limit) { break; }
+        d.extra.remove(&format!("phonon_emb_{id}"));
+    }
 }
 
 /// Blob-Kennungen aller lebenden Fassungen und Texte (sichtbares Steuerfeld), sortiert und eindeutig.
@@ -204,7 +229,12 @@ fn vereinigt<T: Ord + Clone>(a: &[T], b: &[T]) -> Vec<T> {
 
 /// Fassung gleicher `fas`: unveränderliche Felder bleiben, `texte` werden vereinigt (nach `textrev`).
 fn fassung_vereinigen(a: &Fassung, b: &Fassung) -> Fassung {
-    let mut basis = if a >= b { a.clone() } else { b.clone() };
+    // Wie Swift AblageZusammenfuehren.fassungVereinigen: lexikografisch nach
+    // (ist_lvstimme, Stimmzeit sonst 0, vollstaendige Ordnung). Der Typvorrang
+    // verhindert Zyklen bei gemischten Typen; neuere Stimmen gewinnen vor SHA (#898).
+    let rang_a = (a.typ == "lvstimme", if a.typ == "lvstimme" { a.zeit } else { 0 }, a);
+    let rang_b = (b.typ == "lvstimme", if b.typ == "lvstimme" { b.zeit } else { 0 }, b);
+    let mut basis = if rang_a >= rang_b { a.clone() } else { b.clone() };
     let mut je_rev: BTreeMap<String, Text> = BTreeMap::new();
     for t in a.texte.iter().chain(b.texte.iter()) {
         let e = je_rev.entry(t.textrev.clone()).or_insert_with(|| t.clone());
@@ -696,6 +726,55 @@ pub fn naechster_zaehler(
 mod tests {
     use super::*;
 
+    #[test]
+    fn phonon_revision_und_hash_gewinnen_ohne_neuen_rang() {
+        let feld = "phonon_emb_modell".to_string();
+        let emb = |rev, sha| serde_json::json!(["00000000000000000001", "quelle", {
+            "data": sha, "revision": rev, "sha256": sha
+        }]);
+        let a = BTreeMap::from([(feld.clone(), emb("a", "z"))]);
+        let b = BTreeMap::from([(feld.clone(), emb("b", "a"))]);
+        // Gegenprobe: die bisherige JSON-Ordnung bevorzugt data vor revision.
+        assert!(a[&feld].to_string() > b[&feld].to_string());
+        assert_eq!(extra_vereinigen(&a, &b), b);
+        assert_eq!(extra_vereinigen(&b, &a), b);
+        let mut wert = emb("b", "z");
+        wert[2]["data"] = serde_json::json!("0");
+        let c = BTreeMap::from([(feld, wert)]);
+        assert!(b.values().next().unwrap().to_string() > c.values().next().unwrap().to_string());
+        assert_eq!(extra_vereinigen(&b, &c), c);
+        assert_eq!(extra_vereinigen(&c, &b), c);
+    }
+
+    #[test]
+    fn phonon_merge_kappt_zusaetze_deterministisch_auf_objektlimit() {
+        let mut a = datei(vec![], vec![]);
+        a.extra.insert("phonon_voice".into(), serde_json::json!(["kern"]));
+        let mut b = a.clone();
+        // Jeder Zusatz passt einzeln, beide zusammen überschreiten die Stimmgrenze.
+        let data = "A".repeat(600_000);
+        a.extra.insert("phonon_emb_phonon-40m-de".into(), serde_json::json!([data]));
+        b.extra.insert("phonon_emb_phonon-31m-en".into(), serde_json::json!([data]));
+        let limit = 1_000_000;
+        assert!(serde_json::to_vec(&a).unwrap().len() < limit);
+        assert!(serde_json::to_vec(&b).unwrap().len() < limit);
+        let mut m = zusammenfuehren_datei(&a, &b);
+        // Gegenprobe: jeder Einzelstand passt, die ungekappte Vereinigung nicht.
+        assert!(serde_json::to_vec(&m).unwrap().len() > limit);
+        phonon_emb_begrenzen(&mut m, limit);
+        assert!(serde_json::to_vec(&m).unwrap().len() <= limit);
+        assert!(m.extra.contains_key("phonon_emb_phonon-40m-de"));
+        assert!(!m.extra.contains_key("phonon_emb_phonon-31m-en"));
+        let mut rueck = zusammenfuehren_datei(&b, &a);
+        phonon_emb_begrenzen(&mut rueck, limit);
+        assert_eq!(m, rueck);
+        let mut erneut = zusammenfuehren_datei(&m, &b);
+        phonon_emb_begrenzen(&mut erneut, limit);
+        assert_eq!(m, erneut, "Wiedereinmischen aendert den sendbaren Stand nicht");
+        phonon_emb_begrenzen(&mut m, 1);
+        assert_eq!(m.extra, BTreeMap::from([("phonon_voice".into(), serde_json::json!(["kern"]))]));
+    }
+
     fn fas(id: &str, vorgaenger: Option<&str>, zeit: i64) -> Fassung {
         Fassung {
             fas: id.into(),
@@ -811,6 +890,80 @@ mod tests {
         assert_eq!(m.fassungen.len(), 2);
         assert_eq!(m.blob_refs, ["blob-f1"]);
         assert!(konflikt(&m));
+    }
+
+    #[test]
+    fn lvstimme_neuere_zeit_gewinnt_vor_sha_ordnung() {
+        let mut alt = fas("f1", None, 1);
+        alt.typ = "lvstimme".into();
+        alt.original_sha256 = "f".repeat(64);
+        let mut neu = alt.clone();
+        neu.zeit = 2;
+        neu.original_sha256 = "0".repeat(64);
+        // Gegenprobe: ohne lvstimme-Sonderfall gewinnt die alte, groessere SHA.
+        assert!(alt > neu);
+        for (a, b) in [(&alt, &neu), (&neu, &alt)] {
+            let m = zusammenfuehren_datei(
+                &datei(vec![a.clone()], vec![]),
+                &datei(vec![b.clone()], vec![]),
+            );
+            assert_eq!(m.fassungen, vec![neu.clone()]);
+        }
+    }
+
+    #[test]
+    fn lvstimme_gleiche_zeit_behaelt_bisherige_ordnung() {
+        let mut a = fas("f1", None, 2);
+        a.typ = "lvstimme".into();
+        a.original_sha256 = "f".repeat(64);
+        let mut b = a.clone();
+        b.original_sha256 = "0".repeat(64);
+        assert!(a > b);
+        assert_eq!(fassung_vereinigen(&a, &b), a);
+        assert_eq!(fassung_vereinigen(&b, &a), a);
+    }
+
+    #[test]
+    fn andere_typen_behalten_ordnung_gemischte_bevorzugen_lvstimme() {
+        for (typ_a, typ_b) in [("pdf", "pdf"), ("lvstimme", "pdf"), ("pdf", "lvstimme")] {
+            let mut alt = fas("f1", None, 1);
+            alt.typ = typ_a.into();
+            alt.original_sha256 = "f".repeat(64);
+            let mut neu = alt.clone();
+            neu.typ = typ_b.into();
+            neu.zeit = 2;
+            neu.original_sha256 = "0".repeat(64);
+            assert!(alt > neu);
+            let erwartet = if typ_b == "lvstimme" { &neu } else { &alt };
+            assert_eq!(&fassung_vereinigen(&alt, &neu), erwartet);
+            assert_eq!(&fassung_vereinigen(&neu, &alt), erwartet);
+        }
+    }
+
+    #[test]
+    fn lvstimme_gemischte_typen_konvergieren_in_allen_reihenfolgen() {
+        let mut a = fas("f1", None, 1);
+        a.typ = "lvstimme".into();
+        a.blob = "f".repeat(64);
+        a.original_sha256 = a.blob.clone();
+        let mut b = a.clone();
+        b.zeit = 2;
+        b.blob = "0".repeat(64);
+        b.original_sha256 = b.blob.clone();
+        let mut c = a.clone();
+        c.typ = "pdf".into();
+        c.zeit = 0;
+        c.blob = "8".repeat(64);
+        c.original_sha256 = c.blob.clone();
+        // Gegenprobe: der alte paarweise Sonderfall bildet den Zyklus B > A > C > B.
+        assert!(a > c && c > b);
+        let m = unabhaengig(&[
+            datei(vec![a], vec![]),
+            datei(vec![b.clone()], vec![]),
+            datei(vec![c], vec![]),
+        ]);
+        assert_eq!(m.fassungen, vec![b]);
+        assert_eq!(m.blob_refs, vec!["0".repeat(64)]);
     }
 
     #[test]

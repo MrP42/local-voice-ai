@@ -5,6 +5,12 @@
 
 
 export const commands = {
+async richtlinieLesen() : Promise<RichtlinienAusgabe> {
+    return await TAURI_INVOKE("richtlinie_lesen");
+},
+async deepLinkReady() : Promise<void> {
+    await TAURI_INVOKE("deep_link_ready");
+},
 async changeBinding(id: string, binding: string) : Promise<Result<BindingResponse, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_binding", { id, binding }) };
@@ -338,6 +344,9 @@ async llmCliStatus(kind: string) : Promise<Result<CliStatus, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async llmAvailability() : Promise<LlmAvailability> {
+    return await TAURI_INVOKE("llm_availability");
+},
 /**
  * Oeffnet die Anmeldung der CLI (`claude auth login`, `codex login`) in einem
  * eigenen Fenster. Zugangsdaten bleiben bei der CLI.
@@ -351,8 +360,8 @@ async llmCliLogin(kind: string) : Promise<Result<null, string>> {
 }
 },
 /**
- * Fehlt die CLI: oeffnet ein Fenster, das sie ueber den offiziellen Installer
- * laedt und danach ihre Anmeldung startet.
+ * Fehlt die CLI: oeffnet die offizielle Installationsanleitung des Anbieters im Browser (lva#739).
+ * Alternative zum ausdruecklich gestarteten Direktdownload.
  */
 async llmCliSetup(kind: string) : Promise<Result<null, string>> {
     try {
@@ -362,6 +371,62 @@ async llmCliSetup(kind: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Nur nach ausdruecklichem Klick. Pruefen, laden, verifizieren, atomar ablegen, anmelden.
+ */
+async llmCliDownload(kind: string) : Promise<Result<null, InstallFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("llm_cli_download", { kind }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async llmCliCancelDownload(kind: string) : Promise<Result<null, InstallFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("llm_cli_cancel_download", { kind }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * None entfernt die Auswahl; keine Ausfuehrung beim Auswaehlen.
+ */
+async llmCliSetPath(kind: string, path: string | null) : Promise<Result<null, InstallFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("llm_cli_set_path", { kind, path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Nutzt denselben gesperrten Schreibpfad wie das Firmen-Kundenprofil.
+ */
+async llmCliSetDownloadPolicy(disabled: boolean) : Promise<Result<null, InstallFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("llm_cli_set_download_policy", { disabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Erkennung der CLI ohne Prozessstart: gefunden/nicht installiert und die Adresse
+ * der offiziellen Anleitung.
+ */
+async llmCliInstallInfo(kind: string) : Promise<Result<CliInstallInfo, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("llm_cli_install_info", { kind }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Veraltet (lva#745): ohne Wirkung, die App aktualisiert keine CLI.
+ */
 async llmSetCliAutoUpdate(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("llm_set_cli_auto_update", { enabled }) };
@@ -748,6 +813,13 @@ async changeMemoryGuardPercentSetting(percent: number) : Promise<Result<null, st
 }
 },
 /**
+ * „Trotzdem laden“ (lva#654): erlaubt dem Ladevorgang, den der Nutzer gerade angestossen hat,
+ * die Grenze zu uebergehen (zwei Minuten gueltig). Der Speicherschutz bleibt eingeschaltet.
+ */
+async memoryGuardAllowOnce() : Promise<void> {
+    await TAURI_INVOKE("memory_guard_allow_once");
+},
+/**
  * Passt das Modell in den Speicher? Prognose gegen das freie Budget der
  * dedizierten Grafikkarte -- oder gegen den RAM, wenn keine messbar ist;
  * dann ist das Urteil "unbekannt", nicht "passt".
@@ -827,6 +899,28 @@ async syncLogin(email: string, password: string, deviceName: string, url: string
 async changeBookTalkRelaySetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_book_talk_relay_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kopplung bleibt dieselbe; diese Funktion ist je Kopplung zunaechst AUS.
+ */
+async modelChatRelayAuthorize(deviceKey: string, modelIds: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("model_chat_relay_authorize", { deviceKey, modelIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Neue Kopplung auch fuer PCs ohne Abo-CLI; Einrichtungscode wie bei BookTalk.
+ */
+async modelChatRelayPair(deviceKey: string, name: string, modelIds: string[]) : Promise<Result<RelayPairing, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("model_chat_relay_pair", { deviceKey, name, modelIds }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1610,6 +1704,17 @@ async projektKontextUebersicht(suiteId: string) : Promise<Result<KontextUebersic
 }
 },
 /**
+ * Quellenraum ohne Inhalte: Zustand, Auswahl und lokale Quellenversionen.
+ */
+async projektQuellenraum(suiteId: string) : Promise<Result<QuellenraumSicht, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_quellenraum", { suiteId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Die KI schreibt aus dem Kontext des Projekts ein Dokument und legt es als Entwurf in der Ablage ab
  * (Ablauf und Regeln: `dokument.rs`). Kontext, Klassen und Modell bestimmt das Versandtor; der Befehl
  * nimmt bewusst **keine** Mindestklasse und keine Quellen entgegen, die Oberflaeche kann die Klasse des
@@ -2257,6 +2362,35 @@ async changeLocalUpdateDirSetting(dir: string | null) : Promise<Result<null, str
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * lva#573: Proxy für Modell-Downloads setzen (leer = wie Windows).
+ */
+async changeDownloadProxySetting(proxy: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_download_proxy_setting", { proxy }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Liefert den Proxy für das Update-Manifest, ohne ihn zu protokollieren.
+ */
+async updateProxy() : Promise<string | null> {
+    return await TAURI_INVOKE("update_proxy");
+},
+/**
+ * Zieladressen der App fuer die IT-Freigabe (lva#739), je Funktion mit Port und Zweck.
+ */
+async netzZiele() : Promise<NetzZiel[]> {
+    return await TAURI_INVOKE("netz_ziele");
+},
+/**
+ * Dieselbe Liste als Klartext zum Kopieren.
+ */
+async netzZieleText() : Promise<string> {
+    return await TAURI_INVOKE("netz_ziele_text");
+},
 async localUpdateCheck() : Promise<Result<LocalUpdate | null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_update_check") };
@@ -2266,13 +2400,83 @@ async localUpdateCheck() : Promise<Result<LocalUpdate | null, string>> {
 }
 },
 /**
- * Startet den Installer aus dem eingestellten Ordner und beendet die App,
- * damit der Installer die Dateien ersetzen kann. Nur Dateien, die direkt im
- * eingestellten Ordner liegen und wie ein Installer heissen, werden gestartet.
+ * Startet NICHTS (lva#746: signierter Update-Helfer folgt): gibt den geprueften
+ * Installerpfad zurueck und oeffnet dessen Ordner. Der Nutzer beendet die App
+ * und startet den Installer selbst sichtbar.
  */
-async localUpdateInstall(path: string) : Promise<Result<null, string>> {
+async localUpdateInstall(path: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("local_update_install", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateGateStatus() : Promise<Result<UpdateGateStatus, UpdateGateFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_gate_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateInstallBegin(version: string) : Promise<Result<null, UpdateGateFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_install_begin", { version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Unmittelbar vor plugin-updater.install: ab hier keine automatische Freigabe.
+ */
+async updateInstallCommit(version: string) : Promise<Result<null, UpdateGateFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_install_commit", { version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateInstallAbort() : Promise<Result<null, UpdateGateFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_install_abort") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateCallBegin() : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_call_begin") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateCallEnd(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_call_end", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Eigene Schluessel im Einstellungsspeicher; kein Rueckschreiben alter AppSettings.
+ */
+async updateVerlauf() : Promise<Result<UpdateVerlauf, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_verlauf") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async updateSpaeter(version: string, bis: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("update_spaeter", { version, bis }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2429,6 +2633,17 @@ async changeMeetingLanguageSetting(language: string) : Promise<Result<null, stri
 async changeMeetingModelSetting(model: string | null) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_meeting_model_setting", { model }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Genaues Modell fuer schwierige Aufnahmen (`accurate_model`); leer = keines.
+ */
+async changeAccurateModelSetting(model: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_accurate_model_setting", { model }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -2891,6 +3106,21 @@ async retryHistoryEntryTranscription(id: number) : Promise<Result<null, string>>
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Wie [`retry_history_entry_transcription`], aber mit dem genauen Modell
+ * (`accurate_model`). Der Lauf rechnet mit einer eigenen Engine; das Diktatmodell
+ * bleibt, wie es ist. Fehlercodes: `accurate_model_unset`, die Codes aus
+ * `managers::accurate_run` (`accurate_model_live`, `_busy`, `_missing`, `_memory`,
+ * `_load_failed`), `accurate_post_process_failed`, `retry_busy`, `entry_changed`.
+ */
+async retryHistoryEntryWithAccurateModel(id: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("retry_history_entry_with_accurate_model", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async updateHistoryLimit(limit: number) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("update_history_limit", { limit }) };
@@ -2942,6 +3172,51 @@ async meetingsCreateEmpty(title: string, folderId: string | null) : Promise<Resu
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * #537: "Beim Abspielen mitschreiben". Nimmt NUR den Systemton (Loopback, kein
+ * Mikrofon) in die vorhandene YouTube-Besprechung `meeting_id` auf, waehrend der
+ * Nutzer das Video im eingebetteten Player abspielt; Live-Transkript, Stopp
+ * (`meetings_stop`) und Enddurchlauf wie bei jeder Aufnahme. Kein Download, der
+ * Player bleibt unveraendert. Eigener Befehl statt eines Parameters an
+ * `meetings_start`: dort ist das Ziel ein LEERER Eintrag und es gibt einen Titel,
+ * ein Mikrofon und einen Systemton-Schalter; hier ist das Ziel ein YouTube-Eintrag
+ * ohne Transkript, und es gibt nichts davon zu waehlen.
+ * 
+ * Die Einwilligung (`consent_confirmed`) gilt zuerst. Fehler (Codes, die die
+ * Oberflaeche uebersetzt): `consent_required`, `already_recording`,
+ * `dictation_active`, `meeting_not_found`, `target_not_empty` (kein YouTube-Eintrag
+ * ohne Transkript und Aufnahme), `playback_capture_failed`,
+ * `playback_capture_timeout` (der Systemton liess sich nicht oeffnen; der Eintrag
+ * ist danach wie vorher), `start_cancelled` (ein Abbruch oder Stopp kam dazwischen).
+ * 
+ * lva#538: `op_id` ist die Vorgangs-Id, die die Oberflaeche fuer diesen Start erzeugt. Mit
+ * ihr adressiert `meetings_cancel_start` genau diesen Start, auch wenn der Abbruch-Befehl den
+ * Start-Befehl ueberholt (der Abbruch wird vermerkt, der Start endet bei seiner
+ * Registrierung mit `start_cancelled`). Fehlt sie, erzeugt der Recorder eine eigene.
+ */
+async meetingsStartPlaybackCapture(meetingId: string, consentConfirmed: boolean, opId: string | null) : Promise<Result<Meeting, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_start_playback_capture", { meetingId, consentConfirmed, opId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * lva#538: "Start abbrechen" fuer genau den Start mit der Vorgangs-Id `op_id`. Geht nie
+ * verloren: kommt der Befehl vor der Registrierung des Starts, wird die Id vermerkt und der
+ * Start endet mit `start_cancelled`; laeuft er, kehrt der Befehl zurueck, wenn er aufgeraeumt
+ * hat (`start_busy`, wenn er in einem Treiber haengt); hat er schon veroeffentlicht, ist es
+ * ein Stopp dieser Aufnahme.
+ */
+async meetingsCancelStart(opId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_cancel_start", { opId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingsPause() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meetings_pause") };
@@ -2970,6 +3245,18 @@ async meetingsStop() : Promise<Result<string, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Stoppt nur die erwartete laufende Besprechung (auch pausiert).
+ * Fehlercodes: `anderer_lauf` bei fremder Aufnahme, `kein_lauf` ohne Aufnahme.
+ */
+async meetingsStopErwartet(meetingId: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_stop_erwartet", { meetingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingsIsRecording() : Promise<Result<boolean, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meetings_is_recording") };
@@ -2981,6 +3268,18 @@ async meetingsIsRecording() : Promise<Result<boolean, string>> {
 async meetingsList(offset: number, limit: number) : Promise<Result<Meeting[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meetings_list", { offset, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * One meeting by id (`None` when it does not exist or is deleted) — for views that
+ * only need to refresh the single record (lva#522: after a trim) instead of paging the list.
+ */
+async meetingsGet(meetingId: string) : Promise<Result<Meeting | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_get", { meetingId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3018,10 +3317,30 @@ async meetingsRename(meetingId: string, title: string) : Promise<Result<null, st
  * Re-runs the transcription of a finished meeting from its stored audio,
  * optionally with a different model and language (G5; `auto`/`None`: detect). The old
  * transcript stays as a version — see `retranscribe_meeting`.
+ * 
+ * lva#522: `range` (ms) transcribes only that part of the recording; the segments keep the
+ * absolute times of the recording. An invalid range is `invalid_range`.
  */
-async meetingsRetranscribe(meetingId: string, modelId: string | null, language: string | null) : Promise<Result<null, string>> {
+async meetingsRetranscribe(meetingId: string, modelId: string | null, language: string | null, range: TimeRange | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("meetings_retranscribe", { meetingId, modelId, language }) };
+    return { status: "ok", data: await TAURI_INVOKE("meetings_retranscribe", { meetingId, modelId, language, range }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * lva#522: cuts the recording of a meeting down to `[start_ms, end_ms)` — destructive:
+ * the audio outside is deleted for good, transcripts (all versions), speaker turns, notes
+ * and parts move with it, the time axis starts at 0:00 afterwards. Returns the new
+ * duration in ms and the number of old files that could not be deleted yet (locked; the
+ * app retries at start). Error codes: `meeting_busy`, `no_audio`, `audio_missing`,
+ * `invalid_range`, `nothing_to_trim`, `trim_changed`, `store_failed`, `wav_*` — see
+ * `managers::meetings::trim`.
+ */
+async meetingsTrimAudio(meetingId: string, startMs: number, endMs: number) : Promise<Result<TrimResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_trim_audio", { meetingId, startMs, endMs }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3047,6 +3366,70 @@ async meetingsProgressList() : Promise<Result<JobProgress[], string>> {
 async meetingsJobPause(meetingId: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meetings_job_pause", { meetingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryTranscriptionPause(bookId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_pause", { bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryTranscriptionResume(bookId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_resume", { bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryTranscriptionCancel(bookId: string, keepPartial: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_cancel", { bookId, keepPartial }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryTranscriptionFinish(book: LibraryBook, token: string) : Promise<Result<LibraryBook, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_finish", { book, token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryTranscriptionClaim(bookId: string, generations: ([string, number])[]) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_claim", { bookId, generations }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryTranscriptionRelease(bookId: string, token: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_release", { bookId, token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryTranscriptionStatus(bookId: string) : Promise<Result<LibraryTranscriptionControl, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_status", { bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeAudiobookTempoSetting(value: AudiobookTempo) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_audiobook_tempo_setting", { value }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3100,6 +3483,15 @@ async meetingsGetDocuments(meetingId: string) : Promise<Result<MeetingDocument[]
 /**
  * Soft-deletes the meeting, then hard-deletes its audio files from disk
  * (Spec A2 — a tombstoned meeting must never leave an orphaned WAV behind).
+ * 
+ * lva#538: zuerst reserviert das Loeschen die Besprechung und bringt den Recorder in einen
+ * Zustand, in dem ihre Dateien weg duerfen: ein laufender Start in sie endet mit
+ * `meeting_not_found` und hat aufgeraeumt, die laufende Aufnahme ist beendet (ohne
+ * Enddurchlauf), ein laufender Stopp samt Abschluss ist abgewartet. Die Reservierung haelt bis
+ * zum Ende dieses Befehls, also NACH dem Tombstone und dem Entfernen der Dateien: bis dahin
+ * nimmt kein Start mehr in diese Besprechung auf. Faellt das Warten aus (`recording_busy`) oder
+ * laeuft schon ein Loeschen (`delete_in_progress`), wird NICHTS geloescht: ein Fehler, nie ein
+ * stiller Erfolg.
  */
 async meetingsDelete(meetingId: string) : Promise<Result<null, string>> {
     try {
@@ -4513,11 +4905,23 @@ async voiceCallChat(requestId: string, messages: VoiceCallMessage[], context: Sp
 }
 },
 /**
+ * Meldet die abgelaufene Frist vor dem Abbruch; kein Inhalt und kein zusätzlicher Fehlereintrag.
+ */
+async voiceCallFrist(requestId: string) : Promise<void> {
+    await TAURI_INVOKE("voice_call_frist", { requestId });
+},
+/**
+ * Schließt die inhaltsfreie Sammeldiagnose des logischen Gesprächs-Turns.
+ */
+async voiceCallDiagnoseEnde(requestId: string) : Promise<void> {
+    await TAURI_INVOKE("voice_call_diagnose_ende", { requestId });
+},
+/**
  * Ein Durchgang eines Modells als roher Textstrom (Ereignisse `delta`, am Ende `usage`).
  */
-async voiceCallTurn(requestId: string, messages: VoiceCallMessage[], modelId: string, stufe: string, forFunction: string | null, conversationId: string | null, expectedStand: string | null) : Promise<Result<string, string>> {
+async voiceCallTurn(requestId: string, messages: VoiceCallMessage[], modelId: string, stufe: string, forFunction: string | null, conversationId: string | null, expectedStand: string | null, nurSprecher: boolean | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_call_turn", { requestId, messages, modelId, stufe, forFunction, conversationId, expectedStand }) };
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_turn", { requestId, messages, modelId, stufe, forFunction, conversationId, expectedStand, nurSprecher }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -4525,16 +4929,161 @@ async voiceCallTurn(requestId: string, messages: VoiceCallMessage[], modelId: st
 },
 /**
  * Bricht eine laufende Antwort ab (Unterbrechen durch den Sprecher).
+ * 
+ * Ohne laufenden Durchgang (`CANCELS`) und ohne laufende Synthese wird der Abbruch vorgemerkt: er
+ * gilt dem Start, der noch folgt (`voice_call_chat`, `voice_call_turn`, `voice_call_synthesize`).
  */
 async voiceCallCancel(requestId: string) : Promise<boolean> {
     return await TAURI_INVOKE("voice_call_cancel", { requestId });
 },
+async voiceCallVadOpen() : Promise<Result<string, VadFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_vad_open") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async voiceCallVadPush(sessionId: string, pcm16B64: string) : Promise<Result<number[], VadFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_vad_push", { sessionId, pcm16B64 }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async voiceCallVadClose(sessionId: string) : Promise<Result<null, VadFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_vad_close", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async voiceCallInterfaceBegin(conversationId: string, answerId: string, modelRequestId: string) : Promise<Result<null, InterfaceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_interface_begin", { conversationId, answerId, modelRequestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async voiceCallInterfaceCall(conversationId: string, answerId: string, modelRequestId: string, callId: string, toolName: string, argumentsJson: string) : Promise<Result<CallResult, InterfaceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_interface_call", { conversationId, answerId, modelRequestId, callId, toolName, argumentsJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async voiceCallInterfaceEnd(conversationId: string) : Promise<Result<null, InterfaceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_interface_end", { conversationId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async voiceCallInterfaceUtterance(conversationId: string, answerId: string, modelRequestId: string, questionId: string, utteranceId: string, input: UtteranceInput) : Promise<Result<Decision, InterfaceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_interface_utterance", { conversationId, answerId, modelRequestId, questionId, utteranceId, input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Ein Häppchen mit der eingestellten Stimme zu WAV (Base64).
+ * 
+ * `teile`: optional der Text in Stücken, `ersetzt: true` für die vom Frontend nach den Aussprache-Regeln
+ * eingesetzten Stücke. Diese bleiben in der Aufbereitung unangetastet (keine Abkürzungs-, Datums-,
+ * Lexikon- oder Punktregel); Marken wie `[lachen]` werden auch über Stückgrenzen hinweg erkannt und
+ * gehen vor. Fehlt `teile`, läuft der Text wie bisher durch die gewöhnliche Aufbereitung.
+ * Mit `teile` gelten Grenzen (höchstens 4096 Stücke, höchstens 64 KiB Text); eine Überschreitung ist ein Fehler
+ * ohne Textinhalt, noch vor Anmeldung und Synthese.
  */
-async voiceCallSynthesize(text: string, requestId: string | null) : Promise<Result<string, string>> {
+async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId }) };
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Alle Dateien der eigenen Assistenten mit Text und aktiver Auswahl in einem Zug.
+ */
+async voiceAssistantsList() : Promise<Result<AssistentenListe, AssistentenFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_assistants_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Eine Datei nach Id (`None`, wenn es sie für den Speicher nicht gibt).
+ */
+async voiceAssistantRead(id: string) : Promise<Result<AssistentenDatei | null, AssistentenFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_assistant_read", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Speichert den Text eines eigenen Assistenten atomar. `ersetzt`: der Text, den die Oberfläche geprüft hat
+ * und der überschrieben werden soll (`null` = neue Datei).
+ */
+async voiceAssistantSave(id: string, inhalt: string, ersetzt: string | null) : Promise<Result<null, AssistentenFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_assistant_save", { id, inhalt, ersetzt }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Löscht einen eigenen Assistenten, wenn die Datei noch genau `erwartet` enthält.
+ */
+async voiceAssistantDelete(id: string, erwartet: string) : Promise<Result<null, AssistentenFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_assistant_delete", { id, erwartet }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Die aktive Auswahl (`aktiv.json`).
+ */
+async voiceAssistantActiveGet() : Promise<Result<AssistentenAktiv, AssistentenFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_assistant_active_get") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Wählt einen Assistenten als aktiv (nur `aktiv.json` wird geschrieben).
+ */
+async voiceAssistantActiveSet(id: string) : Promise<Result<null, AssistentenFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_assistant_active_set", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Schreibt einen Assistenten als Datei an den Ort, den die Person im Speichern-Dialog gewählt hat (Export). Die
+ * Bytes liefert die Oberfläche (`kodiereProfil`); es wird nichts im Verzeichnis der Assistenten verändert.
+ */
+async voiceAssistantExport(path: string, inhalt: string) : Promise<Result<null, AssistentenFehler>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_assistant_export", { path, inhalt }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -4850,9 +5399,11 @@ async meetingDiarizationModelStatus() : Promise<Result<DiarizationModelStatus, s
 }
 },
 /**
- * Laedt das Modell, nur auf Knopfdruck (oder `--provision`). Fortschritt
- * ueber `model-download-progress`, Ende ueber `model-download-complete`.
- * Wirkt ab der naechsten Sprechertrennung (Stopp, Import, Neu-Transkription).
+ * Laedt das Standardmodell (Sortformer), nur auf Knopfdruck (oder
+ * `--provision`). Eine vorhandene Datei wird vorher nach Groesse und SHA-256
+ * geprueft und bei Abweichung ersetzt. Fortschritt ueber
+ * `model-download-progress`, Ende ueber `model-download-complete`. Wirkt ab der
+ * naechsten Sprechertrennung (Stopp, Import, Neu-Transkription).
  */
 async meetingDiarizationModelDownload() : Promise<Result<null, string>> {
     try {
@@ -5038,6 +5589,276 @@ async meetingFollowupOpen(draft: MailDraft, mode: FollowupMode, path: string | n
 async changeMeetingSelfEmailsSetting(emails: string[]) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_meeting_self_emails_setting", { emails }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async besprechungsplanungAnlegen(input: PlanInput) : Promise<Result<Plan, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_anlegen", { input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async besprechungsplanungAendern(id: string, input: PlanInput) : Promise<Result<Plan, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_aendern", { id, input }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async besprechungsplanungLaden(id: string) : Promise<Result<Plan | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_laden", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async besprechungsplanungListe() : Promise<Result<Plan[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_liste") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Weiches Loeschen (Papierkorb).
+ */
+async besprechungsplanungLoeschen(id: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_loeschen", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Status von Hand setzen. `verknuepft`, `verschoben` und `abgesagt` setzt nur der Abgleich mit
+ * dem Kalender (`status_nur_durch_abgleich`).
+ */
+async besprechungsplanungStatusSetzen(id: string, status: PlanStatus) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_status_setzen", { id, status }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Einladungstext (HTML und Text, Marke `lva-plan:<id>`) der gespeicherten Planung und Vermerk der
+ * Uebergabe an Outlook: die Planung wird `uebergeben`, der Abgleich sucht danach die Marke im
+ * Kalender. Ohne `gestaltung` gilt die neutrale.
+ */
+async besprechungsplanungEinladung(id: string, gestaltung: Gestaltung | null) : Promise<Result<Einladung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_einladung", { id, gestaltung }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Regelpruefung (P2, lva#534) einer Eingabe, ohne zu speichern: die Hinweise der Oberflaeche
+ * (Titel, Dauer, Agenda gegen Dauer, Zeitrahmen). `beginn` ist die lokale Uhrzeit des Termins,
+ * sofern bekannt; ohne sie entfallen die Zeitregeln. Nur `Stufe::Fehler` verhindert das
+ * Speichern bzw. die Uebergabe; es gelten dieselben Regeln wie beim Anlegen.
+ */
+async besprechungsplanungPruefen(input: PlanInput, beginn: LokaleZeit | null) : Promise<Hinweis[]> {
+    return await TAURI_INVOKE("besprechungsplanung_pruefen", { input, beginn });
+},
+/**
+ * Vorschau des Einladungstexts (HTML und Text) einer Eingabe. Anders als
+ * `besprechungsplanung_einladung` speichert sie nichts und uebergibt nichts an Outlook: kein
+ * Statuswechsel, keine Verknuepfung. `id` ist die Id einer gespeicherten Planung (fuer die Marke);
+ * ohne sie steht eine Platzhalter-Kennung darin. Ohne `gestaltung` gilt die neutrale.
+ */
+async besprechungsplanungVorschau(input: PlanInput, id: string | null, gestaltung: Gestaltung | null) : Promise<Einladung> {
+    return await TAURI_INVOKE("besprechungsplanung_vorschau", { input, id, gestaltung });
+},
+/**
+ * Die Verknuepfung der Planung mit ihrem Termin (`None`, solange nichts uebergeben wurde).
+ */
+async besprechungsplanungVerknuepfung(id: string) : Promise<Result<PlanLink | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_verknuepfung", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Einwilligung einer Person setzen (Zustimmung und Ablehnung nur mit Zeitpunkt und Kanal).
+ */
+async besprechungsplanungEinwilligungSetzen(einwilligung: Consent) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_einwilligung_setzen", { einwilligung }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async besprechungsplanungEinwilligungen(id: string) : Promise<Result<Consent[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_einwilligungen", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Verlauf der Einwilligungen (aelteste zuerst), als Nachweis.
+ */
+async besprechungsplanungEinwilligungsVerlauf(id: string) : Promise<Result<EinwilligungsEintrag[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_einwilligungs_verlauf", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Wie die Besprechung startet: mit Transkription nur, wenn sie geplant ist und alle Anwesenden
+ * nachweislich zugestimmt haben; sonst nur Notizen (mit den offenen und abgelehnten Personen).
+ */
+async besprechungsplanungStartModus(id: string, anwesende: string[]) : Promise<Result<StartModus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_start_modus", { id, anwesende }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Notizen-Start einer Planung (P4): legt einen leeren Eintrag an (Notizblock ohne Aufnahme) und
+ * verknuepft ihn mit der Planung. Fehler: `plan_nicht_gefunden`, `title_empty`, `title_too_long`.
+ */
+async besprechungsplanungNotizenStarten(id: string, title: string) : Promise<Result<Meeting, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_notizen_starten", { id, title }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Ergaenzt Anwesende der geplanten Besprechung fuer das Einwilligungs-Tor (P4).
+ * Fehler: `besprechung_ohne_planung`, `person_ungueltig`.
+ */
+async besprechungsplanungAnwesendeErgaenzen(meetingId: string, id: string, personen: string[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_anwesende_ergaenzen", { meetingId, id, personen }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Die Verschiebung zur Kenntnis genommen: der Merker faellt, `verschoben` wird `verknuepft`.
+ */
+async besprechungsplanungVerschiebungBestaetigen(id: string) : Promise<Result<PlanLink, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_verschiebung_bestaetigen", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Loest die Bindung an den bisherigen Termin (nur auf ausdrueckliche Auswahl der Nutzerin bzw. des
+ * Nutzers): der naechste Abgleich verknuepft ueber die Marke neu.
+ */
+async besprechungsplanungIdentitaetLoesen(id: string) : Promise<Result<PlanLink, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_identitaet_loesen", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Bestaetigte Auswahl eines Termins aus dem Kalender-Cache (`event_key`): fuer mehrdeutige
+ * Marken (Serien) und den Wechsel des Termins. Der Termin muss die Marke der Planung tragen.
+ */
+async besprechungsplanungTerminWaehlen(id: string, eventKey: string) : Promise<Result<Ereignis[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_termin_waehlen", { id, eventKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Gleicht alle offenen Planungen jetzt mit dem Kalender-Cache ab (sonst nach jedem Abruf).
+ */
+async besprechungsplanungAbgleichen() : Promise<Result<AbgleichBericht, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_abgleichen") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Stand des Protokolls einer Planung (Besprechung, Fassung, "Ziel erreicht", Freigabe).
+ */
+async besprechungsplanungProtokollStand(id: string) : Promise<Result<ProtokollStand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_protokoll_stand", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Legt die Protokollvorlage aus der Agenda an und ordnet sie der Besprechung zu. Das Protokoll
+ * selbst erzeugt danach `meetings_generate_minutes` mit dieser Vorlage (Einwilligungs-Tor inklusive).
+ * Fehler: `plan_nicht_gefunden`, `besprechung_fehlt`, `template_invalid:...`.
+ */
+async besprechungsplanungProtokollvorlage(id: string) : Promise<Result<VorlageErgebnis, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_protokollvorlage", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * "Ziel erreicht" von Hand setzen (`None` nimmt die Bewertung zurueck); das Protokollkopf-Feld
+ * wird nachgeschrieben. Ein Modell setzt es nie.
+ */
+async besprechungsplanungErreichtSetzen(id: string, erreicht: Erreicht | null) : Promise<Result<ProtokollStand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_erreicht_setzen", { id, erreicht }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Gibt das juengste Protokoll frei (Mensch). Danach darf der Entwurf entstehen; jede Aenderung
+ * des Textes hebt die Freigabe auf.
+ */
+async besprechungsplanungProtokollFreigeben(id: string) : Promise<Result<ProtokollStand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_protokoll_freigeben", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Entwurf an die Teilnehmenden aus dem freigegebenen Protokoll (ohne Transkript, ohne Modell).
+ * Ausgegeben wird er ueber `meeting_followup_open` (Kopieren, `mailto:`, `.eml`); versendet wird
+ * nie automatisch. Die eigenen Adressen (`meeting_self_emails`) stehen nicht im An-Feld.
+ */
+async besprechungsplanungProtokollEntwurf(id: string) : Promise<Result<ProtokollEntwurf, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("besprechungsplanung_protokoll_entwurf", { id }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -5340,6 +6161,94 @@ async m365EventNote(integrationId: string, eventKey: string, note: string) : Pro
     else return { status: "error", error: e  as any };
 }
 },
+async pollCreate(integrationId: string, poll: PollDefinition) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_create", { integrationId, poll }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollUpdate(id: string, poll: PollDefinition) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_update", { id, poll }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollRank(id: string) : Promise<Result<Rang[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_rank", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollGet(id: string) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_get", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollList() : Promise<Result<PollDefinition[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollAvailability(id: string, window: ScheduleWindow) : Promise<Result<PersonAvailability[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_availability", { id, window }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollSend(id: string) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_send", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollAnswerConfirm(id: string, answerId: number) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_answer_confirm", { id, answerId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollAnswerSet(id: string, person: string, values: AntwortWert[]) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_answer_set", { id, person, values }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollClose(id: string, decided: boolean) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_close", { id, decided }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async pollDecide(id: string, nr: number) : Promise<Result<PollView, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("poll_decide", { id, nr }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * „Lokaler MCP-Server (nur lesend)“ ein- oder ausschalten. Wirkt sofort auch in
  * einer laufenden Sitzung: der Server liest die Einstellung bei jedem Aufruf.
@@ -5366,6 +6275,79 @@ async changeMeetingMcpIncludeTranscriptSetting(enabled: boolean) : Promise<Resul
 async meetingMcpInfo() : Promise<Result<McpInfo, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meeting_mcp_info") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Stand der Freigabe einer Besprechung fuer KI-Clients (Einstufung, Bestaetigung, Entscheidung).
+ */
+async meetingAiReleaseStatus(meetingId: string) : Promise<Result<KiFreigabeStand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_ai_release_status", { meetingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Bestaetigt die Einstufung fuer GENAU diese Besprechung und diese Teilnehmerliste. Fehler
+ * `ki_freigabe_veraltet` (Liste oder Domaenen haben sich geaendert, neu laden),
+ * `ki_freigabe_nicht_intern` (die Liste ist nicht intern), `ki_freigabe_ohne_information`,
+ * `ki_freigabe_ohne_rechtsgrundlage`, `ki_freigabe_ohne_einwilligung` (Nachweis nach ADR-0031
+ * E2 Nr. 7 unvollstaendig) oder `ki_freigabe_richtlinie_fehlt`. Wird sofort gespeichert.
+ */
+async meetingAiReleaseConfirm(meetingId: string, einstufung: Einstufung, fingerabdruck: string, nachweis: Freigabenachweis) : Promise<Result<KiFreigabeStand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_ai_release_confirm", { meetingId, einstufung, fingerabdruck, nachweis }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Nimmt die Freigabe zurueck; KI-Clients sehen die Besprechung ab dem naechsten Abruf nicht mehr.
+ */
+async meetingAiReleaseRevoke(meetingId: string) : Promise<Result<KiFreigabeStand, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_ai_release_revoke", { meetingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * „Eigene Domänen“ speichern: nur die wirksamen Eintraege; die abgelehnten gehen zur Anzeige
+ * zurueck. Erst der Richtlinienspiegel (eine Schreibtransaktion, die bei geaenderten Domaenen
+ * ALLE Bestaetigungen loescht), dann die Einstellungsdatei. Schlaegt der Spiegel fehl, bleibt
+ * alles beim Alten (Fehler an die Oberflaeche); dazwischen gibt der MCP-Server nichts aus.
+ */
+async changeMeetingOwnDomainsSetting(domains: string[]) : Promise<Result<EigeneDomaenenBereinigt, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_meeting_own_domains_setting", { domains }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Vorschlag aus „Meine E-Mail-Adressen“; wird nie ohne Bestaetigung des Nutzers uebernommen.
+ */
+async meetingOwnDomainsSuggestion() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meeting_own_domains_suggestion") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * „Cloud-Modelle in Besprechungen mit Externen“ (Standard aus).
+ */
+async changeMeetingCloudWithExternalsSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_meeting_cloud_with_externals_setting", { enabled }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -5438,11 +6420,12 @@ async agentBridgeStatus() : Promise<BridgeStatus> {
     return await TAURI_INVOKE("agent_bridge_status");
 },
 /**
- * Die lesenden Werkzeuge, die das Sprachgespräch jetzt benutzen darf (nach den Bereichen).
+ * Die lesenden Werkzeuge, die das Sprachgespräch jetzt benutzen darf (nach den Bereichen). `grenze`: die Bereiche
+ * des gewählten Assistenten (nur schneiden, nie öffnen), `None` ohne Begrenzung.
  */
-async voiceToolsList() : Promise<Result<VoiceToolInfo[], string>> {
+async voiceToolsList(grenze: string[] | null) : Promise<Result<VoiceToolInfo[], string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_tools_list") };
+    return { status: "ok", data: await TAURI_INVOKE("voice_tools_list", { grenze }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -5499,11 +6482,11 @@ async voiceNotebookOutline() : Promise<Result<NotebookOutline[], string>> {
  * Ruft ein lesendes Werkzeug (Bereich frei, Audit über das Tor). `args` ist ein JSON-Objekt als
  * Text, `conversation_id` das laufende Gespräch (es bleibt den Gesprächswerkzeugen verborgen). Die
  * Antwort ist der JSON-Text des Ergebnisses; eine zu lange Antwort wird nie still gekürzt, sondern
- * abgelehnt.
+ * abgelehnt. `grenze`: wie bei `voice_tools_list` (ein Werkzeug außerhalb der Begrenzung ist „nicht freigegeben“).
  */
-async voiceToolCall(name: string, args: string, conversationId: string | null) : Promise<Result<string, string>> {
+async voiceToolCall(name: string, args: string, conversationId: string | null, grenze: string[] | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_tool_call", { name, args, conversationId }) };
+    return { status: "ok", data: await TAURI_INVOKE("voice_tool_call", { name, args, conversationId, grenze }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -6111,6 +7094,57 @@ async ttsSpeakText(text: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Hoerprobe der Umschreibung mit aktueller Stimme. WAV-Bytes fuer die Wiedergabe
+ * wie bei `tts_seed_preview`; nichts wird als Lexikonregel gespeichert.
+ */
+async ttsWortProbe(text: string) : Promise<Result<number[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_wort_probe", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async lexikonLaden(ziel: LexikonZiel) : Promise<Result<LexikonEintrag[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("lexikon_laden", { ziel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Speichert nur ausdruecklich angenommene Eintraege. Vorschlaege schreiben niemals hierhin.
+ */
+async lexikonSpeichern(ziel: LexikonZiel, eintraege: LexikonEintrag[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("lexikon_speichern", { ziel, eintraege }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Vor einem Vorlese-/Vorpuffer-/Exportauftrag setzen; leer bedeutet ausschliesslich global.
+ * Kein Erraten anhand des Textes, keine dauerhafte Einstellung in der App-Konfiguration.
+ */
+async lexikonKontext(kontext: LexikonKontext) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("lexikon_kontext", { kontext }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async lexikonVorschlaege(dokument: string) : Promise<Result<LexikonVorschlaege, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("lexikon_vorschlaege", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async ttsSpeakClipboard() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_speak_clipboard") };
@@ -6170,6 +7204,50 @@ async ttsTranslateJob(text: string, targetLang: string) : Promise<TranslateJob |
  */
 async ttsCachedTranslation(text: string, targetLang: string) : Promise<string | null> {
     return await TAURI_INVOKE("tts_cached_translation", { text, targetLang });
+},
+/**
+ * Bestellt nur die aktuelle Stelle plus Vorlauf. Vor invoke auf das Satzereignis hören.
+ * Der Future endet nach dem Fenster; eine neuere Epoche bricht ihn sofort ab.
+ */
+async readerLiveTranslate(request: LiveRequest) : Promise<Result<LiveResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("reader_live_translate", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async readerLiveCancel(sessionId: string, epoch: number) : Promise<boolean> {
+    return await TAURI_INVOKE("reader_live_cancel", { sessionId, epoch });
+},
+/**
+ * Live-Zieltext sprechen; wartet bei fehlenden Sätzen. A2b wählt vorher die Zielstimme.
+ * Der Aufruf endet am Quellende oder bei Abbruch. Offsets: UTF-16 im Original.
+ */
+async ttsLiveSpeak(request: LiveSpeechRequest) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_live_speak", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Nach A1-Epochenprüfung durch den Reader mit der aktuellen SPRECH-Epoche liefern.
+ */
+async ttsLivePush(sessionId: string, sessionGeneration: number, epoch: number, sentences: LiveSpeechSentence[]) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_live_push", { sessionId, sessionGeneration, epoch, sentences }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Nur die passende Sitzung abbrechen; epoch muss neuer als die Sprech-Epoche sein.
+ */
+async ttsLiveCancel(sessionId: string, sessionGeneration: number, epoch: number) : Promise<boolean> {
+    return await TAURI_INVOKE("tts_live_cancel", { sessionId, sessionGeneration, epoch });
 },
 /**
  * Den aktuellen Stimm-Seed unter einem Namen als Stimme sichern.
@@ -6586,6 +7664,27 @@ async changeVoiceGlobalContextEnabledSetting(enabled: boolean) : Promise<Result<
 }
 },
 /**
+ * Der Inhaltszugriff samt Berechtigungsversion (lva#509): Hauptschalter, Bereiche, Transkripte.
+ * Version und Werte werden unter derselben Sperre gelesen, die jeder Schreiber hält.
+ */
+async voiceCallInhaltszugriffLesen() : Promise<Inhaltszugriff> {
+    return await TAURI_INVOKE("voice_call_inhaltszugriff_lesen");
+},
+/**
+ * Gibt den Inhaltszugriff in EINEM Schritt frei oder zurück: nur wenn `erwartete_version` noch die
+ * aktuelle ist, werden Hauptschalter, Bereiche und Transkripte zusammen geschrieben und die Version
+ * erhöht; sonst wird nichts geschrieben (`konflikt`) und die Oberfläche liest neu. Ein Widerruf
+ * zwischen Lesen und Setzen gewinnt damit immer.
+ */
+async voiceCallInhaltszugriffSetzen(erwarteteVersion: number, enabled: boolean, areas: string[], readTranscripts: boolean) : Promise<Result<Setzen, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_inhaltszugriff_setzen", { erwarteteVersion, enabled, areas, readTranscripts }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Eine Textfassung exportieren. Das Format ergibt sich aus der Endung
  * (`epub`, `pdf`, `docx`, `md`, `txt`). Rückgabe: der geschriebene Pfad.
  */
@@ -6914,9 +8013,7 @@ async pageFileAdd(id: string, source: string) : Promise<Result<string, string>> 
 }
 },
 /**
- * Datei mit ihrer Standardanwendung öffnen. Über `explorer`, weil das
- * opener-Plugin beliebige Pfade nur mit erweiterten Berechtigungen öffnet —
- * und der Pfad hier ohnehin aus dem eigenen Seitenordner stammt.
+ * Datei aus dem eigenen Seitenordner mit ihrer Standardanwendung öffnen.
  */
 async pageFileOpen(id: string, name: string) : Promise<Result<null, string>> {
     try {
@@ -7284,6 +8381,198 @@ async ttsTextAssist(task: string, lines: string) : Promise<Result<string, string
     else return { status: "error", error: e  as any };
 }
 },
+async ttsPrepTarget() : Promise<PrepTarget> {
+    return await TAURI_INVOKE("tts_prep_target");
+},
+/**
+ * Neuen Lauf beginnen; die Nummer reist mit jedem KI-Aufruf.
+ */
+async ttsPrepBegin() : Promise<number> {
+    return await TAURI_INVOKE("tts_prep_begin");
+},
+/**
+ * Laufenden Lauf abbrechen: kein weiterer Block geht hinaus.
+ */
+async ttsPrepCancel() : Promise<void> {
+    await TAURI_INVOKE("tts_prep_cancel");
+},
+/**
+ * Rechtschreibung und Grammatik für „Text aufbereiten“: wie
+ * `tts_text_assist("grammar")`, aber über das Vorlese-Modell, damit beide
+ * KI-Schritte dasselbe Ziel haben und eine Zustimmung für beide gilt.
+ * `key` ist der zugestimmte Schlüssel aus [`tts_prep_target`], `run` die
+ * Laufnummer aus [`tts_prep_begin`]; weicht eins ab, geht nichts hinaus.
+ */
+async ttsPrepSpelling(lines: string, key: string, run: number) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_prep_spelling", { lines, key, run }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Wie [`tts_tidy_text`], mit derselben Prüfung wie [`tts_prep_spelling`];
+ * vor jedem Block wird die Laufnummer erneut verglichen.
+ */
+async ttsPrepTidy(text: string, key: string, run: number, quelle: AufbereitungQuelle | null) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_prep_tidy", { text, key, run, quelle }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Formatregeln (ohne KI) als Aenderungsvorschlaege fuer `text`. `regeln` = Regel-IDs
+ * (`nfc`, `ligaturen`, `weiche_trennstriche`, `anfuehrungszeichen`, `gedankenstrich`,
+ * `auslassung`, `leerzeichen`, `listen`); ohne Angabe laufen alle. Fehlercodes: `text_too_large`,
+ * `unknown_rule`.
+ */
+async textRegelnVorschlagen(text: string, regeln: string[] | null) : Promise<Result<Aenderung[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("text_regeln_vorschlagen", { text, regeln }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchRegeln(text: string) : Promise<Result<Aenderung[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_regeln", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungQuelleErkennen(text: string, art: DokumentArt | null) : Promise<Result<AufbereitungQuelle, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_quelle_erkennen", { text, art }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchUmfang(text: string) : Promise<Result<BuchUmfang, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_umfang", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchStart(dokument: Dokument, text: string, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_start", { dokument, text, ziel, kiFreigegeben }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchFortsetzen(dokument: Dokument, text: string, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_fortsetzen", { dokument, text, ziel, kiFreigegeben }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchPausieren(dokument: Dokument) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_pausieren", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchStoppen(dokument: Dokument) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_stoppen", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchStatus(dokument: Dokument) : Promise<Result<BuchJobStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_status", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungBuchEntwurfAusJob(dokument: Dokument, text: string) : Promise<Result<Aufbereitung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_entwurf_aus_job", { dokument, text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungEntwurfAnlegen(dokument: Dokument, text: string, regeln: string[] | null) : Promise<Result<Aufbereitung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_entwurf_anlegen", { dokument, text, regeln }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungEntscheiden(dokument: Dokument, id: string, gruppe: string, entscheidung: AufbereitungEntscheidung) : Promise<Result<Aufbereitung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_entscheiden", { dokument, id, gruppe, entscheidung }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungEntscheidenRegel(dokument: Dokument, id: string, regel: string | null, entscheidung: AufbereitungEntscheidung) : Promise<Result<Aufbereitung, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_entscheiden_regel", { dokument, id, regel, entscheidung }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungUebernehmen(dokument: Dokument, id: string, aktuellerText: string) : Promise<Result<Uebernahme, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_uebernehmen", { dokument, id, aktuellerText }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungRueckgaengig(dokument: Dokument, id: string) : Promise<Result<Rueckgaengig, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_rueckgaengig", { dokument, id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungListe(dokument: Dokument) : Promise<Result<Aufbereitung[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_liste", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungOriginal(dokument: Dokument) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_original", { dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async aufbereitungUtf16Bereiche(id: string, dokument: Dokument) : Promise<Result<([number, number])[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("aufbereitung_utf16_bereiche", { id, dokument }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Sprechfassung: den Text so umsetzen, dass eine Vorlesestimme ohne
  * Betonungs-Steuerung (Phonon, Piper) ihn richtig betont — Satzzeichen,
@@ -7525,6 +8814,17 @@ async libraryMetadataSearch(title: string, author: string, isbn: string | null) 
 async libraryDescription(workKey: string) : Promise<Result<string | null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_description", { workKey }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Klappentext unabhängig vom Cover lesen: auch EPUBs ohne Bild haben Metadaten.
+ */
+async libraryEpubDescription(path: string) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_epub_description", { path }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8594,12 +9894,95 @@ async phononVoiceClone(request: CloneRequest) : Promise<Result<OwnVoice, PhononV
 async phononVoiceCloneCancel() : Promise<void> {
     await TAURI_INVOKE("phonon_voice_clone_cancel");
 },
+async medienUebersetzungStarten(datei: string, zielSprache: string) : Promise<Result<StartAntwort, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("medien_uebersetzung_starten", { datei, zielSprache }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async medienUebersetzungSpulen(sessionId: string, positionMs: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("medien_uebersetzung_spulen", { sessionId, positionMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async medienUebersetzungAbspielen(sessionId: string, spielt: boolean, positionMs: number) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("medien_uebersetzung_abspielen", { sessionId, spielt, positionMs }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async medienUebersetzungStoppen(sessionId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("medien_uebersetzung_stoppen", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async medienUebersetzungStatus(sessionId: string) : Promise<Result<Status, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("medien_uebersetzung_status", { sessionId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async medienUebersetzungSatzText(sessionId: string, satzId: string) : Promise<Result<SatzInhalt | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("medien_uebersetzung_satz_text", { sessionId, satzId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Ist ein Gradium-Schlüssel gespeichert (nie der Schlüssel selbst)?
  */
 async phononGradiumKeyStatus() : Promise<Result<KeyStatus, PhononVoiceError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("phonon_gradium_key_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async bildBeschreibungStatus() : Promise<BildBeschreibungStatus> {
+    return await TAURI_INVOKE("bild_beschreibung_status");
+},
+async bildAuswerten(auftragId: string, pfad: string, beschreiben: boolean) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("bild_auswerten", { auftragId, pfad, beschreiben }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async bildAbbrechen(auftragId: string) : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("bild_abbrechen", { auftragId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async bildTempAblegen(daten: number[], endung: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("bild_temp_ablegen", { daten, endung }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async bildTempLoeschen(pfad: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("bild_temp_loeschen", { pfad }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8685,7 +10068,9 @@ meetingNotesEvent: MeetingNotesEvent,
 meetingPromptEvent: MeetingPromptEvent,
 meetingSlidesEvent: MeetingSlidesEvent,
 minutesEvent: MinutesEvent,
+pollUpdated: PollUpdated,
 projectMinutesEvent: ProjectMinutesEvent,
+readerLiveSentence: ReaderLiveSentence,
 speakersChanged: SpeakersChanged,
 streamPhaseEvent: StreamPhaseEvent,
 streamTextEvent: StreamTextEvent,
@@ -8706,7 +10091,9 @@ meetingNotesEvent: "meeting-notes-event",
 meetingPromptEvent: "meeting-prompt-event",
 meetingSlidesEvent: "meeting-slides-event",
 minutesEvent: "minutes-event",
+pollUpdated: "poll-updated",
 projectMinutesEvent: "project-minutes-event",
+readerLiveSentence: "reader-live-sentence",
 speakersChanged: "speakers-changed",
 streamPhaseEvent: "stream-phase-event",
 streamTextEvent: "stream-text-event",
@@ -8720,6 +10107,26 @@ ttsProviderVoiceSample: "tts-provider-voice-sample"
 
 /** user-defined types **/
 
+/**
+ * Ergebnis eines Abgleich-Laufs. Enthaelt nur Ids, Codes und Zahlen, keine Inhalte.
+ */
+export type AbgleichBericht = { 
+/**
+ * Offene Verknuepfungen dieses Adapters.
+ */
+geprueft: number; 
+/**
+ * Planungen, bei denen sich etwas geaendert hat (gespeichert).
+ */
+geaendert: number; ereignisse: PlanEreignis[]; 
+/**
+ * Die Marke steht auf mehreren Terminen: nichts verknuepft, Auswahl noetig.
+ */
+mehrdeutig: string[]; 
+/**
+ * Termin nicht im Cache, aber ohne Aussage dazu (ausserhalb des Fensters, Quelle weg).
+ */
+uebersprungen: number; fehler: PlanFehler[] }
 /**
  * Eine Anbieterart für Cloud-Ausnahmen (D7-Rest): konfigurierte Verbindung, gefiltert nach Regelwerk und
  * Datenklasse.
@@ -9024,6 +10431,27 @@ abgetastet: number;
  * Unterordner (sortiert), auch leere; nur Pfade relativ zum verknüpften Ordner.
  */
 unterordner: AblageUnterordner[] }
+/**
+ * Warum eine Datei nicht als Text geliefert wird. Die Namen entsprechen den Fehlercodes der Profilprüfung
+ * (`json`, `laenge`, `zu_viele`, `wert`); der Pfad ist immer `""`.
+ */
+export type Abweisung = 
+/**
+ * Kein Text: Symlink, FIFO, Socket, Gerät, nicht lesbar oder kein gültiges UTF-8.
+ */
+"json" | 
+/**
+ * Größer als 256 KiB (nicht gelesen).
+ */
+"laenge" | 
+/**
+ * Jenseits der ersten 200 Namen (nicht gelesen).
+ */
+"zu_viele" | 
+/**
+ * Nur für `aktiv.json`: belegt, also kein Auswahldokument.
+ */
+"wert"
 export type AccountState = "not_configured" | "no_capabilities" | "needs_sign_in" | "needs_consent" | "ready"
 /**
  * Eine Aufgabe (Zeile in `action_items`). `assignee_label` ist Freitext, die
@@ -9059,6 +10487,37 @@ export type ActorKind =
  */
 "auto" | "workflow" | "agent_external" | "agent_local"
 /**
+ * Ueber welchen Weg der Termin mit Outlook verbunden ist (Konzept 3.3).
+ */
+export type AdapterKind = 
+/**
+ * A: Microsoft Graph.
+ */
+"graph" | 
+/**
+ * B: Outlook lokal ueber COM (Windows).
+ */
+"outlook_com" | 
+/**
+ * C: Text ueber die Zwischenablage, Zuordnung ueber die Marke im ICS-Feed.
+ */
+"ics_marker"
+export type Aenderung = { id: string; art: AenderungArt; 
+/**
+ * Halboffener Byte-Bereich in der eingefrorenen Basis.
+ */
+bereich: [number, number]; alt: string; neu: string; grund_code: string; zaehler: number | null; gruppe: string | null; status: AenderungStatus }
+export type AenderungArt = { regel: string } | "sprache" | "glaetten"
+export type AenderungStatus = "offen" | "angenommen" | "abgelehnt"
+/**
+ * Ein Agendapunkt mit Zeitbox.
+ */
+export type AgendaItem = { minutes: number; topic: string; 
+/**
+ * Verantwortliche Person (Anzeigename), frei.
+ */
+owner?: string | null }
+/**
  * Ein Zugang (ohne Token).
  */
 export type AgentClient = { id: string; label: string; 
@@ -9081,7 +10540,17 @@ export type AnmeldeErgebnis = { status: SyncStatus;
  */
 entscheidung: Entscheidung | null }
 export type AnmeldeWahl = "zusammenfuehren" | "getrennt_halten" | "entfernen"
+export type Antwort = { 
+/**
+ * Normalisierte E-Mail-Adresse; kein Anzeigename.
+ */
+person: string; vorschlag_nr: number; wert: Wert; quelle: Quelle; 
+/**
+ * Bei Freitext erst nach ausdruecklicher Bestaetigung setzen.
+ */
+sicher: boolean; eingegangen: number }
 export type AntwortSicht = { text: string; citations: number[]; unsupported: boolean }
+export type AntwortWert = { vorschlag_nr: number; wert: Wert }
 /**
  * Anfrage an den Abruf.
  */
@@ -9097,7 +10566,13 @@ conversation_id: string | null;
 /**
  * Bücher (Seiten-Ids) mit ausdrücklicher Ganzes-Buch-Freigabe.
  */
-whole_books?: string[] }
+whole_books?: string[]; 
+/**
+ * Begrenzung der Bereiche für diese Anfrage (Schlüssel wie `voice_call_knowledge`, vom gewählten Assistenten,
+ * lva#556). Sie schneidet nur: die Freigabe der Einstellungen gilt weiter, die Begrenzung öffnet nie mehr.
+ * `None`: nicht begrenzt.
+ */
+area_cap?: string[] | null }
 /**
  * Zustand für die Oberfläche (Infozeile, Einstellungen).
  */
@@ -9137,7 +10612,12 @@ bindings?: Partial<{ [key in string]: ShortcutBinding }>; push_to_talk?: boolean
  * Ordner, in dem die App nach neueren Installern sucht (lokale
  * Abnahmestaende ohne GitHub-Signatur). `None` = aus.
  */
-local_update_dir?: string | null; show_whats_new_on_update?: boolean; 
+local_update_dir?: string | null; 
+/**
+ * lva#573: Proxy für Modell-Downloads (`host:port`, `http://host:port`
+ * oder `direkt`). `None` = wie Windows (PAC/Auto-Erkennung, Systemproxy).
+ */
+download_proxy?: string | null; show_whats_new_on_update?: boolean; 
 /**
  * The app version whose What's New the user has already seen. Fresh installs
  * default to the current version (nothing is "new" to them). Existing users
@@ -9153,7 +10633,12 @@ memory_guard_enabled?: boolean;
 /**
  * Grenze fuer den gesamten Arbeitsspeicher in Prozent (60 bis 98).
  */
-memory_guard_percent?: number; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; 
+memory_guard_percent?: number; 
+/**
+ * lva#654: einmalige Umstellung des Altstandards 90 % auf 98 % ist erfolgt. Ein vom Nutzer
+ * bewusst gesetzter anderer Wert bleibt unberuehrt; neue Installationen starten mit `true`.
+ */
+memory_guard_percent_98_migriert?: boolean; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; 
 /**
  * Sprachmodell-Verbindungen und freigegebene Modelle (Schema 2). Die
  * aelteren Felder `post_process_provider_id` / `post_process_models`
@@ -9196,11 +10681,18 @@ llm_default_effort?: string;
  */
 llm_auto_update_models?: string; 
 /**
- * Die App darf die Codex-CLI selbst aktualisieren (`npm i -g`), wenn der
- * Server ein Modell von der installierten Version ablehnt
- * (`managers::llm::cli_update`). Standard an.
+ * Veraltet (lva#745): ohne Wirkung, die App aktualisiert keine CLI.
+ * Standard aus; Schema 7 setzt ein altes true einmalig auf false.
  */
 cli_auto_update?: boolean; 
+/**
+ * Firmenrichtlinie (lva#831): Direktdownloads der Abo-Programme sperren.
+ */
+cli_download_disabled?: boolean; 
+/**
+ * Explizit gewaehlte lokale Programme, nach Vorlagenkennung.
+ */
+llm_cli_paths?: Partial<{ [key in string]: string }>; 
 /**
  * Erkennungsverlauf der Modelle, siehe [`LlmModelSeen`].
  */
@@ -9220,7 +10712,15 @@ dictation_audio_duck_percent?: number; append_trailing_space?: boolean; app_lang
  * Oberfläche prüft und normalisiert den Inhalt; `theme` bleibt der
  * Spiegel des Farbschemas für Fensterrahmen und Nebenfenster.
  */
-appearance?: string | null; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation; show_tray_icon?: boolean; paste_delay_ms?: number; paste_delay_after_ms?: number; typing_tool?: TypingTool; external_script_path?: string | null; custom_filler_words?: string[] | null; transcribe_accelerator?: TranscribeAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; transcribe_gpu_device?: number; extra_recording_buffer_ms?: number; vad_enabled?: boolean; 
+appearance?: string | null; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation; 
+/**
+ * lva#874: bewusste Backend-Wahl oder Bestandsschutz eines eigenen Altkuerzels.
+ */
+keyboard_hooks_explicitly_enabled?: boolean; 
+/**
+ * lva#874: nur bis zur ersten Registrierung eines migrierten Wunschkuerzels.
+ */
+keyboard_hooks_migration_pending?: boolean; show_tray_icon?: boolean; paste_delay_ms?: number; paste_delay_after_ms?: number; typing_tool?: TypingTool; external_script_path?: string | null; custom_filler_words?: string[] | null; transcribe_accelerator?: TranscribeAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; transcribe_gpu_device?: number; extra_recording_buffer_ms?: number; vad_enabled?: boolean; 
 /**
  * Emit each spoken sentence as soon as the speaker pauses, instead of
  * pasting the whole dictation in one block when recording stops.
@@ -9474,6 +10974,12 @@ meeting_language?: string;
  */
 meeting_model?: string | null; 
 /**
+ * Genaues Modell fuer schwierige Aufnahmen: damit laesst sich ein einzelner
+ * Verlaufseintrag erneut transkribieren, waehrend das Diktatmodell
+ * (`selected_model`) geladen bleibt. None/leer = nicht eingerichtet.
+ */
+accurate_model?: string | null; 
+/**
  * M1-P1f: Systemton (Loopback) ist beim Start einer Besprechung
  * vorangehakt. Die Oberflaeche merkt sich die letzte Wahl hier; ohne den
  * Schluessel (aeltere settings.json) gilt `true`.
@@ -9581,6 +11087,10 @@ meeting_diarization?: string;
  */
 meeting_import_parallel?: number; 
 /**
+ * lva#806: Hoerbuchbudget, am naechsten Audioblock wirksam.
+ */
+audiobook_tempo?: AudiobookTempo; 
+/**
  * M5-P5c (F16): Ad-hoc-Erkennung laufender Besprechungen ueber die
  * Mikrofonnutzung: `off` | `meeting_apps` (Standard) | `all_apps`. Nur ein
  * Hinweis, nie ein automatischer Start.
@@ -9630,6 +11140,17 @@ meeting_mcp_enabled?: boolean;
  * Treffer aus dem Transkript)? Nur wirksam mit `meeting_mcp_enabled`.
  */
 meeting_mcp_include_transcript?: boolean; 
+/**
+ * G9a-2 (lva#578, ADR-0031 E2.6): Eigene Domänen. `example.org` gilt genau,
+ * `*.example.org` auch für Subdomänen. Ohne Eintrag ist keine Besprechung intern, KI-Clients
+ * (MCP, Agentenbrücke) sehen dann nur Besprechungen, die als extern bestätigt sind und nur
+ * mit `meeting_cloud_with_externals`. Der MCP-Server liest den Schlüssel selbst.
+ */
+meeting_own_domains?: string[]; 
+/**
+ * G9a-2: „Cloud-Modelle in Besprechungen mit Externen“. Standard AUS.
+ */
+meeting_cloud_with_externals?: boolean; 
 /**
  * ADR-0028 A2 (E4): Ansagen und S0-Vorlagen der Oberflaeche (lokale Einstufung S0-S3).
  * Standard AN. Steuert NUR die Oberflaeche; das Tor vor dem Modellaufruf (Rust,
@@ -9736,6 +11257,89 @@ reasons: string[];
  * Woher die Angaben stammen (URL) und wann sie geprueft wurden.
  */
 sources: string[]; checked: string | null }
+/**
+ * Ergebnis von [`pruefen`].
+ */
+export type AssistentEntscheidung = { ergebnis: "erlaubt"; einstufung: Einstufung } | { ergebnis: "gesperrt"; gruende: Sperrgrund[] }
+/**
+ * Die aktive Auswahl allein.
+ */
+export type AssistentenAktiv = { id: string | null; belegt: boolean }
+/**
+ * Eine Datei des Verzeichnisses: der Text (unverändert, nicht kodiert) oder der Grund, warum es keinen gibt.
+ */
+export type AssistentenDatei = { 
+/**
+ * Dateiname mit Endung (`eigen-abc.json`).
+ */
+name: string; 
+/**
+ * Der Text der Datei, wenn sie gelesen wurde.
+ */
+inhalt: string | null; 
+/**
+ * Der Grund, wenn nicht.
+ */
+abgewiesen: Abweisung | null }
+/**
+ * Fehler der Befehle. Ein Fehler ändert nie etwas am Verzeichnis.
+ */
+export type AssistentenFehler = 
+/**
+ * Die Id verletzt das Muster oder ist ein Windows-Gerätename.
+ */
+"invalid_id" | 
+/**
+ * Vorbehaltene Id (`alles`, `aktiv`, `vorlage-…`): nicht zu speichern, zu löschen oder als Datei zu lesen.
+ */
+"reserved_id" | 
+/**
+ * Es gibt die Datei (für den Speicher) nicht.
+ */
+"not_found" | 
+/**
+ * Der Text ist größer als 256 KiB.
+ */
+"too_large" | 
+/**
+ * Schon 200 Dateien im Verzeichnis.
+ */
+"too_many" | 
+/**
+ * Unter dieser Id liegt etwas, das nicht der erwartete eigene Stand ist (abgewiesene Datei, fremde
+ * Änderung, jenseits der Auswahl, belegte `aktiv.json`). Es wird nichts verändert.
+ */
+"occupied" | 
+/**
+ * Schreiben oder Löschen ist fehlgeschlagen (Datenträger voll, gesperrt, kein Zugriff). Der alte
+ * Stand bleibt.
+ */
+"write_failed" | 
+/**
+ * Das Verzeichnis ließ sich nicht lesen.
+ */
+"read_failed" | 
+/**
+ * Das Verzeichnis der Assistenten ist ein Link (Symlink, unter Windows Junction oder anderer Reparse-Punkt):
+ * nichts wird gelesen, geschrieben oder gelöscht, auch nicht außerhalb.
+ */
+"unsafe_path"
+/**
+ * Alles, was im Verzeichnis liegt, in einem Zug (unter der Sperre, also ein stimmiger Stand).
+ */
+export type AssistentenListe = { 
+/**
+ * Die Dateien, nach Bytes des Namens sortiert; eine belegte `aktiv.json` (kein Verzeichnis) steht am Ende.
+ */
+dateien: AssistentenDatei[]; 
+/**
+ * Die Id in `aktiv.json`, wenn sie ein Auswahldokument ist (ob es das Profil gibt, prüft TypeScript).
+ */
+aktiv_id: string | null; 
+/**
+ * `aktiv.json` ist belegt (kein Auswahldokument): `voice_assistant_active_set` meldet `occupied`.
+ */
+aktiv_belegt: boolean }
 export type Attendee = { 
 /**
  * Klein geschrieben, ohne `mailto:`; `None`, wenn die Quelle keine
@@ -9862,6 +11466,7 @@ tracks?: AudioTrack[];
  * Zeitachse Text ↔ Audio aus dem Transkript (Absatzbeginn → Gesamt-ms).
  */
 sync?: SyncPoint[] }
+export type AudiobookTempo = "gentle" | "balanced" | "fast"
 /**
  * Ein Eintrag des Audit-Logs.
  */
@@ -9870,6 +11475,15 @@ export type AuditEntry = { id: number; ts: number; caller: string; integration_i
  * `ok`, `denied`, `error` oder `pending`.
  */
 outcome: string; detail_json: string | null }
+export type Aufbereitung = { id: string; dokument: Dokument; basis: Basis; vorgaenger_aktiv: string | null; schritte: Schritt[]; modell: ModellArt | null; status: AufbereitungStatus; fortschritt: Fortschritt; aenderungen: Aenderung[]; erstellt: number; geaendert: number }
+export type AufbereitungEntscheidung = "angenommen" | "abgelehnt" | "offen"
+export type AufbereitungQuelle = "buch" | "seite" | "transkript"
+export type AufbereitungStatus = "laeuft" | "entwurf" | "aktiv" | "abgeloest" | "verworfen" | "veraltet" | "abgebrochen"
+/**
+ * Ein Stück des Sprechtexts: unveränderter Text oder die Aussprache eines Treffers. Dieselbe Form
+ * liefert `zerlegeAussprache` im Frontend.
+ */
+export type AusspracheTeil = { text: string; ersetzt: boolean }
 /**
  * Wie sich der Dienst anmeldet. Das Geheimnis steht immer im Fach `token`.
  */
@@ -9948,12 +11562,29 @@ export type AutoTagPreset = { name: string; options: AutoTagOptions }
  * Was die UI zeigt: "Automatisch: <Titel>".
  */
 export type AutoTemplateInfo = { template_id: string; title: string; reason: string; outcome: AutoOutcome }
+export type Availability = "free" | "tentative" | "busy" | "oof" | "workingElsewhere" | "unknown"
 export type AvailableAccelerators = { transcribe: string[]; ort: string[]; gpu_devices: GpuDeviceOption[] }
 /**
  * Avatarquelle einer Stimme: ein hochgeladenes Bild oder ein Icon-Name aus
  * dem eingebauten Satz.
  */
 export type Avatar = { kind: "image"; file: string } | { kind: "icon"; name: string }
+export type Basis = { sha256: string; laenge: number }
+export type Bereich = { von_ms: number; bis_ms: number }
+/**
+ * Bestätigung der Einstufung durch den Nutzer beim Start oder nach einem Wechsel.
+ */
+export type Bestaetigung = { 
+/**
+ * Vom Nutzer bestätigte Einstufung; zählt nur, wenn sie nicht lockerer ist als die
+ * berechnete.
+ */
+einstufung: Einstufung; 
+/**
+ * Fingerabdruck der Teilnehmerliste zum Zeitpunkt der Bestätigung.
+ */
+fingerabdruck: string }
+export type BildBeschreibungStatus = { verfuegbar: boolean; code: string }
 export type BindingResponse = { success: boolean; binding: ShortcutBinding | null; error: string | null }
 /**
  * Warum die Vorschau (noch) nicht freigegeben ist.
@@ -10290,6 +11921,10 @@ thread_id: string | null }
  * Das Hauptfenster soll den Brief zu diesem Termin oeffnen.
  */
 export type BriefRequestEvent = { event_key: string }
+export type BuchJobPhase = "laeuft" | "pausiert" | "gestoppt" | "fertig" | "fehler"
+export type BuchJobStatus = { id: string; phase: BuchJobPhase; kapitel_fertig: number; kapitel_gesamt: number; prozent: number; rest_sekunden: number | null; aenderungen: Aenderung[]; fehler: string | null }
+export type BuchKapitelVorschlaege = { id: string; kapitel: number; aenderungen: Aenderung[] }
+export type BuchUmfang = { zeichen: number; kapitel: number; anfragen: number; ziel: string; cloud: boolean; ki_explizit_noetig: boolean }
 /**
  * Budgetstand einer Verbindung im laufenden Kalendermonat.
  */
@@ -10349,6 +11984,7 @@ export type CalendarSource = { id: string; kind: CalendarKind; label: string; ac
  * Ergebnis eines Abrufs fuer die Oberflaeche (`CalendarSyncEvent`).
  */
 export type CalendarSyncEvent = { source_id: string; ok: boolean; count: number }
+export type CallResult = { Completed: { outcome: string } }
 /**
  * Wer eine Faehigkeit benutzt. `User` ist der Nutzer in der Oberflaeche; er
  * braucht keine Freigabe und hat keine Zeile in `integration_grants`.
@@ -10421,7 +12057,7 @@ export type CandidateSource =
  * Eine Faehigkeit, fuer die es je Integration und Aufrufer ein Recht gibt.
  * Die Schreibweise mit Punkt ist die der Oberflaeche und des Audit-Logs.
  */
-export type Capability = "calendar.read" | "calendar.write" | "mail.send" | "files.read" | "files.write" | "knowledge.search" | "knowledge.read" | "vault.write" | 
+export type Capability = "calendar.availability" | "mail.answers" | "calendar.read" | "calendar.write" | "mail.send" | "files.read" | "files.write" | "knowledge.search" | "knowledge.read" | "vault.write" | 
 /**
  * YouTube-Datei holen (externes Werkzeug, Schalter „privat“, E1).
  */
@@ -10563,6 +12199,23 @@ export type Citation = { n: number; meeting_id: string; meeting_title: string; s
  */
 quote: string }
 /**
+ * Was die Oberflaeche ueber die CLI eines Anbieters wissen muss (lva#739):
+ * gefunden oder nicht, und wohin die offizielle Anleitung fuehrt.
+ */
+export type CliInstallInfo = { 
+/**
+ * Vorlagenkennung der Verbindung (`claude_cli`, `codex_cli`).
+ */
+kind: string; found: boolean; 
+/**
+ * Fundort der Programmdatei (nur wenn gefunden).
+ */
+path: string | null; 
+/**
+ * Offizielle Installationsanleitung des Anbieters (nur https).
+ */
+docs_url: string; configured_path: string | null; configured_path_invalid: boolean; download_disabled: boolean; downloading: boolean }
+/**
  * Zustand einer CLI auf diesem Rechner, fuer die Verbindungsseite.
  */
 export type CliStatus = { installed: boolean; 
@@ -10640,6 +12293,19 @@ export type ComplianceProfile =
  */
 "none"
 /**
+ * Einwilligung einer Person. `person` ist die normalisierte E-Mail-Adresse
+ * (klein, ohne `mailto:`) oder, ohne Adresse, die Personen-Id der App.
+ */
+export type Consent = { plan_id: string; person: string; state: ConsentState; channel: ConsentChannel | null; recorded_at: number | null }
+/**
+ * Auf welchem Weg eine Einwilligung kam.
+ */
+export type ConsentChannel = "einladung" | "muendlich_bei_start" | "mail"
+/**
+ * Einwilligung einer Person zur Transkription, je Planung.
+ */
+export type ConsentState = "offen" | "zugestimmt" | "abgelehnt"
+/**
  * Ein Treffer für Prompt und Verlauf.
  */
 export type ContextHit = { 
@@ -10677,7 +12343,17 @@ epoch: number;
  * Fingerabdruck der Frage, zu der abgerufen wurde: das Backend gibt den
  * Kontext nur zu genau dieser Frage weiter (Codex M5 Must-fix 6).
  */
-question_hash?: string }
+question_hash?: string; 
+/**
+ * Berechtigungsversion beim Start des Abrufs (`berechtigung`): ändert sich der Inhaltszugriff,
+ * bevor die Auszüge ins Modell gehen, ist das Ergebnis ungültig (lva#509). `0` heißt unbekannt
+ * und passt nie.
+ */
+berechtigung?: number; 
+/**
+ * Marker: der Inhaltszugriff hat sich während des Abrufs geändert; deshalb gibt es keine Auszüge.
+ */
+berechtigung_geaendert?: boolean }
 /**
  * Verknüpfte Quelle (Vertrag `ContextSource`).
  */
@@ -10750,7 +12426,12 @@ export type ConversationSummary = { id: string; title: string; updated_at: strin
 /**
  * Anfang des jüngsten Beitrags, höchstens 120 Zeichen, einzeilig.
  */
-last_text: string }
+last_text: string; 
+/**
+ * Projekt des Gesprächs (`scope.project_id`, nur wenn es ein Text ist); `None` außerhalb eines
+ * Projekts. Nur für die Einordnung in der Seitenleiste (lva#826), keine Freigabe.
+ */
+project_id?: string | null }
 /**
  * Ein Cover-Vorschlag für die Auswahl „Cover ändern“.
  */
@@ -10801,6 +12482,32 @@ dropped_citations: number;
  */
 cpu_limited: boolean }
 export type CustomSounds = { start: boolean; stop: boolean }
+export type Decision = "Wartet" | "Rueckfrage" | "Freigegeben" | "Abgelehnt" | "Abgelaufen" | "Ungueltig"
+/**
+ * lva#684: eine zurueckgestellte Datei (kein Speicher fuer eine eigene Engine) und
+ * wie oft das schon geschah. Nur ID und Zaehler, keine Inhalte.
+ */
+export type DeferInfo = { meeting_id: string; reason: DeferReason; 
+/**
+ * Bisherige Zurueckstellungen (ab 1).
+ */
+tries: number; 
+/**
+ * Danach nimmt die Datei nur noch den gemeinsamen Platz (`MAX_DEFERS`).
+ */
+max: number }
+/**
+ * lva#684: warum eine Datei zurueckgestellt wurde.
+ */
+export type DeferReason = 
+/**
+ * Die eigene Engine liess sich nicht laden (Speicher).
+ */
+"memory" | 
+/**
+ * Ein genauer Lauf haelt den Extra-Platz: "wartet auf freien Platz".
+ */
+"slot"
 /**
  * Einstellung `meeting_detect_mode`.
  */
@@ -10908,6 +12615,8 @@ output_language: string | null }
  * Ereignis eines Dokumentlaufs; `doc_type` ist der Schluessel des Katalogs.
  */
 export type DocumentEvent = { kind: "progress"; meeting_id: string; doc_type: string; phase: MinutesPhase; done: number; total: number } | { kind: "done"; meeting_id: string; doc_type: string; document_id: string } | { kind: "failed"; meeting_id: string; doc_type: string; code: string }
+export type Dokument = { art: DokumentArt; id: string; fassung_id: string | null }
+export type DokumentArt = "buch" | "seite" | "gespraech"
 /**
  * Ergebnis für die Oberfläche. Name und Ordner sind die der Ablage (die Person hat sie selbst
  * angegeben); der Inhalt des Dokuments ist nicht dabei.
@@ -10963,6 +12672,45 @@ audio_paths: string[] }
  */
 export type EditionTombstone = { id: string; removed_ms: number }
 /**
+ * Ergebnis von [`eigene_domaenen_bereinigen`].
+ */
+export type EigeneDomaenenBereinigt = { 
+/**
+ * Wirksame Einträge, normalisiert (`example.org`, `*.example.org`), sortiert, ohne Doppelte.
+ */
+gueltig: string[]; 
+/**
+ * Eingaben, die nie als eigen gelten (ungültig, öffentliche Mail-/Hosting-Domäne,
+ * Länder-Suffix), unverändert zum Anzeigen.
+ */
+abgelehnt: string[] }
+/**
+ * Der fertige Einladungstext.
+ */
+export type Einladung = { html: string; text: string; 
+/**
+ * Pruefsumme des Blocks (aus `text`), fuer `meeting_plan_links.body_hash`.
+ */
+block_hash: string }
+/**
+ * Einstufung einer Besprechung nach ihren Teilnehmenden. Die Reihenfolge der Varianten
+ * ist die Strenge: ein größerer Wert ist strenger.
+ */
+export type Einstufung = 
+/**
+ * Alle Teilnehmenden haben eine Adresse aus den eigenen Domänen (laut Einladung).
+ */
+"intern" | 
+/**
+ * Mindestens eine Person ohne verwertbare Adresse, Liste nicht aus einem Termin
+ * (Ad-hoc), leere Liste oder keine eigenen Domänen hinterlegt.
+ */
+"unbekannt" | 
+/**
+ * Mindestens eine Adresse außerhalb der eigenen Domänen.
+ */
+"extern"
+/**
  * Ergebnis der Einstufung (Vertragstyp `Einstufung` des Kerns).
  */
 export type EinstufungDto = { stufe: StufeDto; 
@@ -10979,6 +12727,26 @@ ansage: string | null;
  */
 antwort: string | null }
 /**
+ * Ergebnis von [`einstufen`].
+ */
+export type EinstufungsErgebnis = { einstufung: Einstufung; 
+/**
+ * Adressen außerhalb der eigenen Domänen (normalisiert, ohne Doppelte).
+ */
+externe: string[]; 
+/**
+ * Zahl der Teilnehmenden ohne verwertbare Adresse.
+ */
+ohne_adresse: number; 
+/**
+ * Liste stammt aus einem Termin (sonst Ad-hoc: nie belegt intern).
+ */
+aus_termin: boolean; 
+/**
+ * Fingerabdruck der Teilnehmerliste, an den eine Bestätigung gebunden wird.
+ */
+fingerabdruck: string }
+/**
  * Eintrag des Projektordners. Ohne Leserecht fehlen `title` und `subtitle` (`available` = false).
  */
 export type EintragSicht = { id: string; kind: string; title: string | null; subtitle: string | null; originApp: string | null; dataClass: string | null; available: boolean; assignedAt: string | null; 
@@ -10990,6 +12758,14 @@ assignedBy: string | null;
  * Verweis auf die Herkunft (`wai://lva/...`), nur bei lesbaren Eintraegen.
  */
 link: string | null }
+/**
+ * Eine Zeile im Verlauf der Einwilligungen: der damalige Stand und wann er festgehalten wurde.
+ */
+export type EinwilligungsEintrag = { einwilligung: Consent; 
+/**
+ * Zeitpunkt des Eintrags in ms (Nachweis; `recorded_at` der Einwilligung ist der der Zusage).
+ */
+festgehalten_am: number }
 export type EngineType = 
 /**
  * Any GGML/GGUF model loaded through transcribe-cpp (Whisper, Parakeet,
@@ -11050,6 +12826,31 @@ vorher_konto: string | null; seiten: number; buecher: number; fortschritte: numb
  */
 sicherung_bytes: number; kollisionen: Kollision[] }
 /**
+ * Was sich beim Abgleich ergeben hat (fuer Liste, Hinweise und Audit).
+ */
+export type Ereignis = { art: "verknuepft" } | { art: "verschoben"; alt_beginn: number | null; neu_beginn: number } | { art: "ort_geaendert" } | { art: "abgesagt" } | { art: "wiederhergestellt" } | { art: "konflikt" } | { art: "konflikt_aufgeloest" } | { art: "verwaist" } | 
+/**
+ * Ein verwaister Termin ist wieder auffindbar.
+ */
+{ art: "wiederverknuepft" } | 
+/**
+ * Die Beobachtung gehoert zu einem anderen Termin bzw. einer anderen Instanz
+ * der Serie und wurde verworfen. Entsteht einmal je Abweichung; erst eine
+ * passende Beobachtung setzt den Merker zurueck.
+ */
+{ art: "anderer_termin"; erwartet: number | null; gesehen: number | null }
+export type Ergebnis = { art: ErgebnisArt; werte: AntwortWert[]; quelle: Quelle | null; sicher: boolean; 
+/**
+ * Fester Hinweis ohne Mailinhalt oder personenbezogene Daten.
+ */
+grund: string }
+export type ErgebnisArt = "antwort" | "ignorieren" | "pruefen"
+/**
+ * Bewertung "Ziel erreicht", von Hand gesetzt. Ein Modell darf vorschlagen, entscheiden
+ * kann nur ein Mensch; ohne Eintrag gilt das Ziel als nicht bewertet.
+ */
+export type Erreicht = "ja" | "teilweise" | "nein"
+/**
  * Welche Teile in den Export kommen (`meetings_export`, Zwischenablage).
  * Fehlende Felder gelten als „an“: ein Aufruf ohne Auswahl exportiert alles.
  */
@@ -11108,6 +12909,7 @@ suggestions: number;
  * Paare, die dadurch (automatisch) übernommen wurden.
  */
 adopted: number }
+export type FehlerCode = "KeinLokalesModell" | "Quelle" | "Uebersetzung"
 /**
  * Wo in OneDrive geschrieben wird.
  */
@@ -11180,6 +12982,12 @@ export type FollowupMode =
  * Als .eml-Datei speichern (`path`).
  */
 "eml"
+export type Fortschritt = { abschnitte_fertig: number; abschnitte_gesamt: number }
+export type FreiBelegt = { eintraege: KalenderWert[]; 
+/**
+ * Nur sicher bekannte Kernzeiten der einladenden Person (+1 pro Vorschlag).
+ */
+kernzeit_vorschlaege: number[] }
 export type FreigabeAktion = 
 /**
  * Die ausgewaehlten Anfragen senden.
@@ -11209,6 +13017,22 @@ export type FreigabeZeile = { id: string; text: string;
  */
 hintClass: string | null }
 /**
+ * Was der Nutzer mit der Bestätigung erklärt (ADR-0031 E2 Nr. 7).
+ */
+export type Freigabenachweis = { 
+/**
+ * Die Teilnehmenden sind über Zweck, Empfänger, Cloud-Nutzung und Speicherdauer informiert.
+ */
+informiert: boolean; 
+/**
+ * Die geprüfte Rechtsgrundlage; ohne sie keine Freigabe.
+ */
+rechtsgrundlage: Rechtsgrundlage | null; 
+/**
+ * Bei Einwilligung: Sie liegt von allen Teilnehmenden vor (ein Hinweis ersetzt sie nicht).
+ */
+einwilligungen_liegen_vor: boolean }
+/**
  * Modell einer Funktion (Modelle je Funktion, Vorschlag E1, 01.11.2026). Leere
  * `model_id` = das Standardmodell (`llm_active_model_id`) gilt.
  */
@@ -11231,6 +13055,23 @@ export type GenerateOptions = { book_id: string | null; template_id: string; pro
  */
 character_names: string[] }
 export type GeneratedScript = { title: string; script: string; memory: MemoryProposal }
+/**
+ * Erscheinungsbild der Einladung. Die App fuellt es aus dem gewaehlten Briefkopf
+ * (Vorgabe `neutral`); das Crate kennt keine Marken oder Organisationen.
+ */
+export type Gestaltung = { 
+/**
+ * Name der einladenden Organisationseinheit, optional.
+ */
+absender: string | null; 
+/**
+ * Akzentfarbe `#RRGGBB`; ungueltige Werte fallen auf [`AKZENT_NEUTRAL`] zurueck.
+ */
+akzentfarbe: string }
+/**
+ * Art des Ziels einer Besprechung. Bestimmt den Satzanfang des Zielsatzes.
+ */
+export type GoalType = "klaeren" | "feedback" | "entscheiden" | "information"
 export type GpuDeviceOption = { id: number; name: string; total_vram_mb: number }
 export type GpuMemory = { name: string; 
 /**
@@ -11254,12 +13095,14 @@ shared: boolean }
  * „das Strengste gewinnt“ zu `min`.
  */
 export type GrantMode = "off" | "ask" | "allow"
+export type Grund = "Diktat" | "Besprechung" | "Vorlesen" | "Anruf"
 /**
  * Ein Kanalzustand fuer die Oberflaeche (`MeetingEvent::Health`).
  * `Recovered` nimmt die Bedingung des Kanals zurueck; `VadUnavailable` und
  * `LoopbackDied` sind einmalige Meldungen des Recorders und bleiben stehen.
  */
 export type HealthState = "no_data" | "digital_zero" | "silent" | "clipping" | "queue_overflow" | "vad_unavailable" | "loopback_died" | "recovered"
+export type Herkunft = "keine" | "datei" | "datei_fehlerhaft"
 /**
  * Ergebnis der Zugangsprüfung.
  */
@@ -11300,6 +13143,22 @@ export type HfAccessStatus = { present: boolean; source: HfAccessSource | null;
  * Ein abgelegter Zugang ist nicht lesbar (anderes Konto, beschädigt).
  */
 problem: string | null }
+/**
+ * Hinweise im Fuss der Einladung.
+ */
+export type Hints = { 
+/**
+ * Darf die Einladung weitergeleitet werden?
+ */
+weiterleiten_erlaubt?: boolean | null; barrierefreiheit?: string | null; 
+/**
+ * Bis wann das Ergebnis vorliegt, frei.
+ */
+ergebnisfrist?: string | null; ablageort?: string | null }
+/**
+ * Ein Ergebnis der Pruefung. `code` ist stabil (Tests, Uebersetzung), `text` deutsch.
+ */
+export type Hinweis = { code: string; stufe: Stufe; text: string }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean }
 export type HistoryUpdatePayload = { action: "added"; entry: HistoryEntry } | { action: "updated"; entry: HistoryEntry } | { action: "deleted"; id: number } | { action: "toggled"; id: number }
 export type HubDevice = { device: string; last_push?: string | null }
@@ -11349,6 +13208,12 @@ server_running: boolean;
  */
 last_error: string | null }
 /**
+ * Der gelesene Stand für die Oberfläche (`voice_call_inhaltszugriff_lesen`).
+ */
+export type Inhaltszugriff = { version: number; enabled: boolean; areas: string[]; read_transcripts: boolean }
+export type InstallFehler = { code: "netz_gesperrt"; ziel: string } | { code: "blockiert" } | { code: "pruefsumme" } | { code: "speicher" } | { code: "abgebrochen" } | { code: "richtlinie" } | { code: "firmenrichtlinie"; meldung: string } | { code: "pfad" } | { code: "ungueltig" } | { code: "beschaeftigt" } | { code: "anmelden" }
+export type InstallFortschritt = { kind: string; phase: string; received: number; total: number | null; error: InstallFehler | null }
+/**
  * Eine Integration, wie Oberflaeche und Dump sie sehen. Enthaelt kein Geheimnis.
  */
 export type Integration = { id: string; kind: Kind; label: string; enabled: boolean; direction: Direction; 
@@ -11376,6 +13241,7 @@ calendar_managed: boolean;
  * Offene Freigaben zu dieser Integration.
  */
 pending_approvals: number }
+export type InterfaceError = "KennungUngueltig" | "Widerspruch" | "ZuViele" | "Beendet" | "Verweigert"
 /**
  * Was Open Library zu einer ISBN weiß, so weit es die App braucht.
  */
@@ -11481,6 +13347,11 @@ export type Jump = { kind: SourceKind; id: string;
  * UTF-16-Offset im Original (Bücher) bzw. Zeichenoffset (sonst).
  */
 offset: number; page: number | null; book_id: string | null }
+export type KalenderWert = { person: string; vorschlag_nr: number; 
+/**
+ * Fuer das ganze Zeitfenster aggregiert, nicht nur dessen Beginn.
+ */
+wert: Verfuegbarkeit }
 /**
  * Zustand des Schlüssels für die Oberfläche; nie der Schlüssel selbst.
  */
@@ -11513,6 +13384,14 @@ usage?: KiUsage | null;
  * Dokumenten und Importen.
  */
 language?: string | null }
+/**
+ * Stand der Freigabe für die Oberfläche.
+ */
+export type KiFreigabeStand = { ergebnis: EinstufungsErgebnis; bestaetigung: Bestaetigung | null; 
+/**
+ * Entscheidung für KI-Clients mit den aktuellen Einstellungen.
+ */
+entscheidung: AssistentEntscheidung }
 export type KiStufe = "an" | "aus" | "gesperrt"
 /**
  * Warum die Freigabe unklar ist.
@@ -11702,6 +13581,14 @@ export type Letterhead = { schema: string; id: string; name: string;
  * Laden eigener Profile immer auf `false` gesetzt, ein Wert aus der Datei zaehlt nie.
  */
 builtin?: boolean; firma: Firma; logo?: Logo | null; farben: Farben; fusszeile: Fusszeile }
+export type LexikonEintrag = { wort: string; aussprache: string; gross_klein: boolean }
+export type LexikonKontext = { buch_id: string | null; seite_id: string | null }
+export type LexikonVorschlaege = { vorschlaege: LexikonEintrag[]; 
+/**
+ * Ohne bereitgestellte lokale Wortliste laufen nur die Heuristiken.
+ */
+woerterbuch_verfuegbar: boolean }
+export type LexikonZiel = { art: "global" } | { art: "buch"; id: string } | { art: "seite"; id: string }
 /**
  * Eine Sicherung unter `sicherungen/`.
  */
@@ -11740,6 +13627,10 @@ export type LibraryBackupRestore = { dateien: number;
  */
 papierkorb: string | null }
 export type LibraryBook = { 
+/**
+ * Aussprache-Regeln des Buchs (lva#943), vor dem globalen Lexikon.
+ */
+aussprache_lexikon: LexikonEintrag[]; 
 /**
  * Leer beim Anlegen; das Backend vergibt `book_<ms>`.
  */
@@ -11891,6 +13782,11 @@ ergebnis: string;
  * Bei `fehler`: die Ursache.
  */
 meldung: string | null }
+export type LibraryTranscriptionControl = { book_id: string; 
+/**
+ * `running`, `pausing`, `paused`, `stopping`, `cancelled`.
+ */
+state: string; generations: ([string, number])[] }
 /**
  * Zustimmung des Nutzers zu den Lizenzangaben eines Anbieters. Gilt nur,
  * solange `fingerprint` dem aktuellen Stand entspricht (siehe
@@ -11924,6 +13820,51 @@ weights: string; non_commercial: boolean; verified: boolean; source_url: string;
  * Datum der Prüfung (`JJJJ-MM-TT`), nur zusammen mit `verified`.
  */
 verified_on: string | null; note: string }
+export type LiveRequest = { 
+/**
+ * Vom Reader vergebene Sitzungskennung; bei einem neuen Reader neu vergeben.
+ */
+session_id: string; 
+/**
+ * Ab 1 streng steigend je neuer session_id, appweit; innerhalb der Sitzung fest.
+ */
+session_generation: number; page_id: string; 
+/**
+ * Exakt der angezeigte Originaltext, ohne Normalisierung der Quellkoordinaten.
+ */
+text: string; target_lang: string; 
+/**
+ * UTF-16 im Original. Ein Wechsel nach dem aktuellen Satz übergibt dessen Ende.
+ */
+source_offset: number; 
+/**
+ * Streng steigend je Sitzung, auch bei Vorlauf-Nachbestellungen und Abbruch.
+ */
+epoch: number; rate: number }
+export type LiveResult = 
+/**
+ * Vorrang vor Live; keine Zuordnung zu einzelnen Originalsätzen behaupten.
+ */
+{ kind: "existing"; translation: string } | { kind: "window"; sentences: number }
+export type LiveSpeechRequest = { session_id: string; 
+/**
+ * Appweit aufsteigende Reader-Sitzung, wie bei A1.
+ */
+session_generation: number; page_id: string; 
+/**
+ * Unveränderter Originaltext; alle Offsets sind UTF-16.
+ */
+text: string; target_lang: string; source_offset: number; 
+/**
+ * Sprech-Epoche: nur bei Sprung/Wechsel/Abbruch erhöhen, nicht beim Vorlauf.
+ */
+epoch: number }
+export type LiveSpeechSentence = { source_start: number; source_end: number; translation: string }
+/**
+ * Verbindungen, die auf diesem Rechner nicht laufen (Abo ohne installierte
+ * CLI), und das Modell, das die App stattdessen nutzt (`None`: kein Ersatz).
+ */
+export type LlmAvailability = { unavailable_connection_ids: string[]; fallback_model_id: string | null }
 /**
  * Eine konfigurierte Verbindung zu einem Sprachmodell-Anbieter.
  * 
@@ -12051,6 +13992,11 @@ breite_mm: number; position: LogoPosition }
  */
 export type LogoPosition = "links" | "rechts"
 /**
+ * Uhrzeit in der Ortszeit der Nutzerin bzw. des Nutzers. Die App rechnet sie aus
+ * dem geplanten Beginn aus; das Crate kennt keine Zeitzonen.
+ */
+export type LokaleZeit = { stunde: number; minute: number }
+/**
  * Ergebnis einer Aktion fuer die Oberflaeche: `ok`, sonst ein Fehlercode
  * (`m365_*` oder `m365_gate|<grund>`), dazu ein Hinweis (z. B. der Ablageort).
  */
@@ -12070,6 +14016,14 @@ secret: string; signing_in: boolean }
  * hinter einer alten HTML-Fassung zurückbleiben.
  */
 export type MailDraft = { to: string[]; subject: string; body_text: string; body_html: string }
+/**
+ * Eine Unterlage, als Link (Datenminimierung: Links statt Anhaenge).
+ */
+export type Material = { label: string; url?: string | null; 
+/**
+ * Bis wann lesen, `YYYY-MM-DD` (frei, nur angezeigt).
+ */
+due_date?: string | null }
 /**
  * Angaben fuer die Konfig-Schnipsel (`claude mcp add ...`, Claude Desktop, Codex).
  */
@@ -12196,7 +14150,14 @@ export type MeetingEvent = { kind: "state"; meeting_id: string; status: string; 
  * gescheitert): eine Ansicht, die beim Ende nicht offen war, laedt ihr
  * Ergebnis daraufhin neu und nimmt den Laufzustand zurueck.
  */
-{ kind: "job_ended"; meeting_id: string; phase: JobPhase; stopped: boolean }
+{ kind: "job_ended"; meeting_id: string; phase: JobPhase; stopped: boolean } | 
+/**
+ * lva#688: die Transkription ist fertig, aber ohne einen einzigen Abschnitt (stilles
+ * Signal oder keine Sprache erkannt). Eigener Endzustand statt einer Besprechung, die
+ * scheinbar weiter "vorbereitet"; die Oberflaeche zeigt "Keine Sprache erkannt" mit dem
+ * Knopf "Mikrofon waehlen", keine Fehlerkarte. Kommt VOR `JobEnded` und `TranscriptFinal`.
+ */
+{ kind: "no_speech"; meeting_id: string }
 /**
  * Filter der Listensuche. `source` ist die HERKUNFT der Besprechung
  * (`live` | `import` | `subtitle`), nicht die Chunk-Quelle.
@@ -12292,7 +14253,11 @@ app_label: string | null;
  * `meetings_start*`: die Aufnahme startet erst, wenn der Ablauf nach der Freigabe
  * weiterlaeuft.
  */
-workflow?: PromptWorkflow | null }
+workflow?: PromptWorkflow | null; 
+/**
+ * Planungen des Termins mit Einwilligungsstand (P4); leer ohne Planung.
+ */
+plaene?: PlanZumTermin[] }
 export type MeetingSearchItem = { meeting: Meeting; 
 /**
  * HTML-sicher: alles ausser den Treffermarkierungen `<mark>...</mark>` ist maskiert.
@@ -12588,6 +14553,7 @@ replaces: string | null; replaces_remote_id: string | null;
  * Das zu ersetzende Modell ist gerade das aktive.
  */
 replaces_active: boolean }
+export type ModellArt = { funktion: Schritt; ziel_art: ZielArt }
 /**
  * Eine Belegstelle: der Satz, in dem die Person angesprochen wird.
  */
@@ -12604,6 +14570,7 @@ export type NameSuggestion = { channel: number; speaker_index: number; name: str
  * 0.5 bis 1.0.
  */
 confidence: number; evidence: NameEvidence[] }
+export type NetzZiel = { funktion: string; host: string; port: number; zweck: string }
 /**
  * Ergebnis von `create`: der Zugang und sein Token (nur dieses eine Mal sichtbar).
  */
@@ -12803,6 +14770,20 @@ api_key_env: string | null;
 license: LicenseConfig | null }
 export type Origin = "user" | "ai"
 export type OrtAcceleratorSetting = "auto" | "cpu" | "cuda" | "directml" | "rocm"
+/**
+ * Lokale Anzeigezeit des Vorschlags, vom Adapter in der Umfrage-Zeitzone
+ * berechnet und gegen UTC geprueft. Ohne diese Angabe raet der Parser keine
+ * Zeitzone aus UTC. Der Versatz gilt je Vorschlag (Sommer-/Winterzeit).
+ */
+export type Ortszeit = { jahr: number; monat: number; tag: number; 
+/**
+ * ISO-Wochentag, Montag = 1, Sonntag = 7.
+ */
+wochentag: number; stunde: number; minute: number; 
+/**
+ * Ortszeit minus UTC in Minuten. Pflichtangabe, kein stiller UTC-Default.
+ */
+utc_versatz_min: number }
 export type OverlayPosition = "top" | "bottom"
 /**
  * Which recording overlay to display. `Minimal` and `Live` share one base
@@ -12897,6 +14878,10 @@ modified_ms?: number;
  * Feld, bleibt die Vorschau leer.
  */
 preview?: string; 
+/**
+ * Quellenhinweis aus `state.source`; unbekannte Quellen bleiben unsichtbar.
+ */
+source?: string; 
 /**
  * Buch, in dessen Ordner die Seite liegt (`library/<buch>/fassungen/<id>`,
  * lva#365). Leer: die Seite liegt unter `projects/<id>`. Fehlt in älteren
@@ -13048,6 +15033,8 @@ export type PendingApproval = { approval: Approval; integration_label: string | 
  */
 export type PendingPart = { meeting_id: string; title: string; status: string; position: number }
 export type PermissionAccess = "allowed" | "denied" | "unknown"
+export type Person = { adresse: string; name: string; intern: boolean; pflicht: boolean }
+export type PersonAvailability = { address: string; intervals: Availability[] }
 /**
  * Eine Person mit allem fuer das Popover.
  */
@@ -13120,7 +15107,100 @@ export type PhononVoiceErrorKind = "consent_required" | "no_key" | "key_store" |
  * Wohin der Export kam (Pfad relativ zum Ordner).
  */
 export type PlacedInfo = { rel: string; bytes: number }
+/**
+ * Eine Planung, wie Oberflaeche und Befehle sie sehen.
+ */
+export type Plan = { 
+/**
+ * ULID/UUID der App; zugleich die Marke im Termin (`lva-plan:<id>`).
+ */
+id: string; 
+/**
+ * Die Besprechung (leerer Eintrag), sobald angelegt.
+ */
+meeting_id: string | null; title: string; goal_type: GoalType; goal_text: string; expected_result: string | null; duration_min: number; classification: string; agenda: AgendaItem[]; roles: Roles; materials: Material[]; hints: Hints; transcription_planned: boolean; minutes_template_id: string | null; status: PlanStatus; created_at: number; updated_at: number }
+/**
+ * Ein Ereignis des Abgleichs, einer Planung zugeordnet (fuer Meldungen der Oberflaeche).
+ */
+export type PlanEreignis = { plan_id: string; ereignis: Ereignis }
+/**
+ * Eine Planung, deren Abgleich scheiterte (Code des Crates oder `sql: ...`); nichts davon ist
+ * geschrieben.
+ */
+export type PlanFehler = { plan_id: string; code: string }
+/**
+ * Was die Oberflaeche zum Anlegen oder Aendern schickt (ohne Status und Zeiten).
+ */
+export type PlanInput = { title: string; goal_type: GoalType; goal_text: string; expected_result?: string | null; duration_min: number; classification?: string; agenda?: AgendaItem[]; roles?: Roles; materials?: Material[]; hints?: Hints; transcription_planned?: boolean; minutes_template_id?: string | null }
+/**
+ * Was das Hinweisfenster von einer Planung zeigt (ohne Unterlagen und Hinweise, Datenminimierung).
+ */
+export type PlanKurz = { id: string; title: string; goal_type: GoalType; goal_text: string; expected_result: string | null; duration_min: number; agenda: AgendaItem[]; roles: Roles; transcription_planned: boolean }
+/**
+ * Die Verknuepfung einer Planung mit einem Kalendertermin.
+ */
+export type PlanLink = { plan_id: string; adapter: AdapterKind; 
+/**
+ * Kalenderquelle der App (`calendar_sources.id`), falls ueber den Feed gefunden.
+ */
+source_id: string | null; 
+/**
+ * Graph ImmutableId bzw. COM GlobalAppointmentID.
+ */
+remote_id: string | null; ical_uid: string | null; change_key: string | null; starts_at: number | null; ends_at: number | null; location: string | null; join_url: string | null; 
+/**
+ * Pruefsumme des Blocks, den die App zuletzt geschrieben hat.
+ */
+body_hash: string | null; last_seen_at: number | null; last_change_at: number | null; 
+/**
+ * Verdichteter Zustand fuer Liste und Status (Vorrang siehe `sync`).
+ */
+sync_state: SyncState; 
+/**
+ * Eine Verschiebung ist noch nicht bestaetigt. Getrennt vom `sync_state`
+ * gefuehrt, damit sie unter Konflikt oder Absage nicht verloren geht.
+ */
+verschiebung_offen?: boolean; 
+/**
+ * Der App-Block weicht von der zuletzt geschriebenen Fassung ab.
+ */
+block_konflikt?: boolean; 
+/**
+ * Der Termin ist abgesagt (bleibt auch unter `verwaist` erhalten).
+ */
+abgesagt?: boolean; 
+/**
+ * Serientermin: urspruenglicher Beginn der Instanz (UTC-ms), sonst `None`.
+ */
+instanz?: number | null; 
+/**
+ * Zuletzt wurde ein anderer Termin bzw. eine andere Instanz beobachtet und
+ * verworfen. Merker, damit die Meldung nur einmal entsteht.
+ */
+fremd_beobachtet?: boolean }
+/**
+ * Lebenslauf einer Planung. Die Reihenfolge ist die des Ablaufs; `Verschoben`
+ * und `Abgesagt` setzt nur der Abgleich mit dem Kalender.
+ */
+export type PlanStatus = "entwurf" | "uebergeben" | "verknuepft" | "verschoben" | "abgesagt" | "durchgefuehrt" | "protokolliert" | "versendet"
+/**
+ * Eine Planung zu einem Termin samt Einwilligungsstand (Hinweisfenster, P4).
+ */
+export type PlanZumTermin = { plan: PlanKurz; einwilligungen: Consent[] }
+export type PollDefinition = { id: string; plan_id: string | null; titel: string; titel_an_externe: boolean; dauer_min: number; frist: number; status: PollStatus; entschieden_nr?: number | null; vorschlaege: Vorschlag[]; teilnehmende: Person[] }
+export type PollDelivery = { address: string; state: string }
+export type PollHistory = { id: number; sender: string; person: string | null; received_at: number; result: Ergebnis; confirmed: boolean }
+export type PollStatus = "entwurf" | "offen" | "entschieden" | "abgebrochen"
+export type PollUpdated = { poll_id: string | null }
+export type PollView = { poll: PollDefinition; answers: Antwort[]; history: PollHistory[]; deliveries: PollDelivery[] }
 export type PostProcessProvider = { id: string; label: string; base_url: string; allow_base_url_edit?: boolean; models_endpoint?: string | null; supports_structured_output?: boolean }
+/**
+ * Wohin „Text aufbereiten“ (lva#783) den Text schickt: das Vorlese-Modell,
+ * wie es `tts_tidy_text` und `tts_prep_spelling` nutzen. `key` benennt
+ * Verbindung, Adresse und Modell; die Oberfläche holt die Zustimmung für
+ * genau diesen Schlüssel und prüft ihn vor jedem KI-Aufruf erneut.
+ */
+export type PrepTarget = { local: boolean; label: string; key: string }
 /**
  * Das Tupel, an das die Freigabe gebunden ist. Aendert sich eines der Felder,
  * ist die Freigabe ungueltig und muss erneut bestaetigt werden.
@@ -13276,6 +15356,50 @@ title: string | null;
  */
 agent?: boolean }
 /**
+ * Der Entwurf samt Hinweisen fuer die Oberflaeche.
+ */
+export type ProtokollEntwurf = { entwurf: MailDraft; 
+/**
+ * Teilnehmende ohne brauchbare E-Mail-Adresse (stehen nicht im An-Feld).
+ */
+ohne_adresse: number; 
+/**
+ * Der Termin war im Kalender-Cache; sonst stammen die Adressen aus dem Stand beim Start.
+ */
+termin_gefunden: boolean }
+/**
+ * Stand des Protokolls einer Planung, wie die Oberflaeche ihn braucht.
+ */
+export type ProtokollStand = { plan_id: string; 
+/**
+ * Die Besprechung der Planung; `None`, solange es keine gibt.
+ */
+meeting_id: string | null; 
+/**
+ * Die Vorlage aus der Agenda, falls schon angelegt.
+ */
+vorlage_id: string | null; 
+/**
+ * Das juengste Protokoll der Besprechung.
+ */
+dokument_id: string | null; dokument_version: number | null; 
+/**
+ * "Ziel erreicht", von Hand gesetzt.
+ */
+erreicht: Erreicht | null; 
+/**
+ * Das Protokoll traegt keine Zeile "Ziel erreicht" (vor P5 erzeugt oder von Hand entfernt).
+ */
+kopf_fehlt: boolean; 
+/**
+ * Das juengste Protokoll ist freigegeben und seither unveraendert.
+ */
+freigegeben: boolean; freigegeben_am: number | null; 
+/**
+ * Es war freigegeben, der Text wurde seither geaendert oder neu erzeugt: erneut freigeben.
+ */
+geaendert_seit_freigabe: boolean }
+/**
  * Ein Eintrag, wie die Oberflaeche ihn zeigt.
  */
 export type ProvenanceEntry = { id: string; subject_kind: SubjectKind; subject_id: string; subject_revision: number | null; 
@@ -13414,11 +15538,17 @@ voice_switching: boolean; voice: VoiceDescriptor }
  * Hörprobe einer Stimme; `wav_path` fehlt, solange sie noch entsteht.
  */
 export type ProviderVoiceSample = { voice_id: string; wav_path: string | null }
+export type Pufferzustand = "Fuellend" | "Bereit" | "Leer"
+export type Quelle = "knopf" | "auswahl" | "freitext" | "kalender"
 export type QuelleSicht = { index: number; title: string; url: string; retrievedAt: string; excerpt: string; 
 /**
  * Code: official, scholarly, press, forum, unknown (die Oberflaeche uebersetzt).
  */
 sourceType: string }
+export type QuellenArt = "buch" | "aufnahme" | "ablage" | "text" | "datei" | "recherche" | "sonstige"
+export type QuellenZeile = { id: string; kind: string; art: QuellenArt; title: string | null; link: string | null; state: QuellenZustand; selected: boolean; form: KontextForm | null; version: number | null; versionCount: number; versionHash: string | null; tokens: number | null }
+export type QuellenZustand = "bereit" | "kein_text" | "nicht_verfuegbar"
+export type QuellenraumSicht = { sources: QuellenZeile[]; selectedCount: number; total: number; stand: string; reset: boolean }
 /**
  * Stand der Warteschlange. Reihenfolge = Reihenfolge der Abarbeitung; die
  * Position einer wartenden Datei ist ihr Platz in `waiting` (ab 1).
@@ -13444,7 +15574,20 @@ limit: number;
  * Warum die wartenden nicht beginnen; `None`, wenn nichts wartet oder der
  * naechste gleich beginnt.
  */
-blocked: WaitReason | null }
+blocked: WaitReason | null; 
+/**
+ * lva#684: wartende Dateien, die auf einem Extra-Platz zurueckgestellt wurden.
+ */
+deferred: DeferInfo[] }
+export type Rang = { nr: number; punkte: number; ausgeschlossen: boolean; begruendung: string }
+/**
+ * Ereignis `reader-live-sentence`: genau ein fertiger Satz, keine Token-Deltas.
+ */
+export type ReaderLiveSentence = { session_id: string; page_id: string; epoch: number; target_lang: string; source_start: number; 
+/**
+ * Ausschließlich; beide Offsets beziehen sich auf UTF-16 der Quellfassung.
+ */
+source_end: number; translation: string }
 /**
  * Fortschritt eines Dokuments — Persistenz-Eintrag und Event-Payload.
  */
@@ -13468,7 +15611,11 @@ key: string;
 /**
  * `ms` oder `chars`.
  */
-unit: string; offset: number }
+unit: string; offset: number; 
+/**
+ * Hash des normalisierten Texts; ohne Hash gilt die Rohtextkoordinate.
+ */
+source_hash?: string | null }
 /**
  * Zuletzt gewählte Sprachfassung, geräteübergreifend, samt Stelle.
  */
@@ -13511,6 +15658,35 @@ searxngUrl: string | null;
  */
 canConfigure: boolean }
 /**
+ * Rechtsgrundlage der Weitergabe an KI-Clients (ADR-0031 E2 Nr. 7). Die App prüft sie nicht
+ * rechtlich; sie hält fest, auf welche geprüfte Grundlage der Nutzer die Freigabe stützt.
+ */
+export type Rechtsgrundlage = 
+/**
+ * Art. 6 Abs. 1 lit. a DSGVO; nur mit [`Freigabenachweis::einwilligungen_liegen_vor`].
+ */
+"einwilligung" | 
+/**
+ * Art. 6 Abs. 1 lit. b DSGVO.
+ */
+"vertrag" | 
+/**
+ * Art. 6 Abs. 1 lit. c DSGVO.
+ */
+"rechtliche_pflicht" | 
+/**
+ * Art. 6 Abs. 1 lit. e DSGVO (öffentliche Aufgabe).
+ */
+"oeffentliche_aufgabe" | 
+/**
+ * Art. 6 Abs. 1 lit. f DSGVO.
+ */
+"berechtigtes_interesse" | 
+/**
+ * Dienst- oder Betriebsvereinbarung (Beschäftigte, LDSG BW bzw. § 26 BDSG).
+ */
+"kollektivvereinbarung"
+/**
  * Aufruf eines Recipes: ID (`builtin:<key>` oder eigene) und Werte der
  * Variablen nach Name. Werte fuer `folder` sind Ordner-IDs, fuer `meeting`
  * Besprechungs-IDs, fuer `date_*` `JJJJ-MM-TT`.
@@ -13551,7 +15727,7 @@ export type ReferenceAnalysis = { quiet: boolean; suggested_tags: string[] }
 /**
  * Eine Freigabe, wie die Oberflaeche sie zeigt (ohne Schluessel).
  */
-export type RelayGrantInfo = { device_key: string; name: string; key_id: string; model_ids: string[]; created_at_ms: number; 
+export type RelayGrantInfo = { device_key: string; name: string; key_id: string; model_ids: string[]; model_chat_models: string[]; created_at_ms: number; 
 /**
  * Ablauf der Freigabe (90 Tage).
  */
@@ -13572,6 +15748,12 @@ export type RelayModelInfo = { id: string; label: string; provider: string }
  * Einrichtungscode zum Anzeigen: Text (Rueckfall), QR-Bild (SVG) und Fristen.
  */
 export type RelayPairing = { code: string; qr_svg: string; code_expires_at_ms: number; grant_expires_at_ms: number }
+export type RichtlinienAusgabe = ({ keine_programm_downloads: boolean; kein_selbstupdate: boolean; kein_autostart: boolean; keine_tastatur_hooks: boolean; keine_besprechungserkennung: boolean; kein_systemton: boolean }) & { herkunft: Herkunft; durchgesetzt: string[] }
+/**
+ * Rollen in der Besprechung (frei, Anzeigenamen).
+ */
+export type Roles = { moderation?: string | null; ergebnissicherung?: string | null; entscheidung?: string | null }
+export type Rueckgaengig = { text: string; original: boolean; warnung: string | null }
 /**
  * Zustand eines Laufs (Spalte `workflow_runs.state`, CHECK in der Migration).
  */
@@ -13604,6 +15786,13 @@ ready: boolean;
  * Fehlende Dateien (leer, wenn bereit oder nicht unterstuetzt).
  */
 missing: string[] }
+export type SatzInhalt = { original: string; uebersetzung: string; zeiten: Bereich; guete: ZeitGuete }
+/**
+ * Lokale ISO-Zeitpunkte und IANA-/Windows-Zone der App; keine implizite UTC-
+ * Umdeutung. Der Aufrufer liefert die Zone wie bei der Auswahl im Raster.
+ */
+export type ScheduleWindow = { start: string; end: string; time_zone: string }
+export type Schritt = "struktur" | "format" | "sprache" | "glaetten"
 /**
  * Eingrenzung fuer Chat und Suche ueber viele Besprechungen (M4 §6). Alle
  * gesetzten Felder gelten zugleich (UND).
@@ -13670,6 +15859,18 @@ matched_percent: number; pairs: LearnedPair[] }
  * Der Vorlesetext, einmal als Sätze (zum Anzeigen) und einmal am Stück (zum Vergleichen).
  */
 export type SetupText = { sentences: string[]; text: string }
+/**
+ * Antwort von `voice_call_inhaltszugriff_setzen`.
+ */
+export type Setzen = 
+/**
+ * Geschrieben; `version` ist die neue Version.
+ */
+{ status: "ok"; version: number } | 
+/**
+ * Nichts geschrieben: die erwartete Version war nicht mehr die aktuelle.
+ */
+{ status: "konflikt"; version: number }
 /**
  * Ein Pruefpunkt der Schild-Erklaerung. `id` wird in der Oberflaeche
  * uebersetzt, `detail` traegt Namen und Zahlen.
@@ -13806,6 +16007,19 @@ undoable: boolean }
  */
 export type SpeakersChanged = { meeting_id: string }
 /**
+ * Warum eine Verarbeitung gesperrt ist. Die App zeigt alle Gründe, nicht nur den ersten.
+ */
+export type Sperrgrund = "assistent_aus" | "aufbewahrung_offen" | "freigabe_offen" | "freigabe_abgelehnt" | 
+/**
+ * Freigabe für eine frühere Runde erteilt (Person hinzu, entfernt, ersetzt oder später
+ * eingetreten): Pause bis zur erneuten Freigabe, auch lokal.
+ */
+"freigabe_veraltet" | "kundenprofil_nur_lokal" | "profil_nur_lokal" | "anbieter_nicht_freigegeben" | "cloud_nicht_gewaehlt" | "einstufung_unbestaetigt" | "einstufung_veraltet" | "teilnehmende_unbekannt" | 
+/**
+ * Liste nicht aus einem Termin (Ad-hoc): braucht eine passende Bestätigung.
+ */
+"liste_ohne_termin" | "teilnehmende_extern" | "teilnehmerinfo_unvollstaendig" | "teilnehmerinfo_veraltet" | "teilnehmerinfo_unbekannt"
+/**
  * Eine Kopplungsanfrage, die auf die Bestätigung wartet.
  */
 export type SprachKopplung = { id: string; 
@@ -13839,6 +16053,12 @@ endpunkt: string | null; fehler: string | null }
  * lexikografisch: das größere Tripel gewinnt auf jedem Gerät gleich.
  */
 export type Stamp = { edition: string; updated: number; device?: string }
+export type StartAntwort = { session_id: string; dauer_ms: number; hat_ton: boolean; hat_video: boolean }
+/**
+ * Wie die Besprechung startet.
+ */
+export type StartModus = { modus: "mit_transkription" } | { modus: "nur_notizen"; nicht_geplant: boolean; offen: string[]; abgelehnt: string[] }
+export type Status = { epoch: number; position_ms: number; bereit: Bereich; puffer: Pufferzustand; laeuft: boolean; fehler: FehlerCode | null }
 /**
  * Zustand eines Schrittversuchs (Spalte `workflow_run_steps.state`).
  */
@@ -13953,6 +16173,22 @@ export type Strength =
  * Für hörbar verrauschte Aufnahmen. Kann die Stimme etwas verfärben.
  */
 "strong"
+/**
+ * Wie schwer ein Hinweis wiegt.
+ */
+export type Stufe = 
+/**
+ * Uebergabe nicht moeglich.
+ */
+"fehler" | 
+/**
+ * Abweichung von der Empfehlung, Uebergabe trotzdem moeglich.
+ */
+"warnung" | 
+/**
+ * Nur zur Information.
+ */
+"info"
 /**
  * Stufe der Einstufung, wie sie die Oberflaeche sieht.
  */
@@ -14070,6 +16306,18 @@ entfernt: number }
  * Hörbuch bei `ms` (Millisekunden ab Beginn des ersten Teils).
  */
 export type SyncPoint = { chars: number; ms: number }
+/**
+ * Zustand der Verknuepfung Planung <-> Termin.
+ */
+export type SyncState = "ok" | "verschoben" | "abgesagt" | 
+/**
+ * Der App-Block wurde in Outlook geaendert; die App schreibt nicht mehr.
+ */
+"konflikt" | 
+/**
+ * Termin geloescht oder Marke entfernt.
+ */
+"verwaist"
 export type SyncStatus = { connected: boolean; user_email: string | null; device_name: string | null; hub_url: string | null; running: boolean; last_success_ms: number | null; last_error: string | null; 
 /**
  * Objekte, die lokal geändert und noch nicht bestätigt sind.
@@ -14241,6 +16489,10 @@ source_name: string | null }
  */
 export type Theme = "system" | "light" | "dark"
 /**
+ * Ein Bereich der Aufnahme in Millisekunden, `[start_ms, end_ms)`.
+ */
+export type TimeRange = { start_ms: number; end_ms: number }
+/**
  * Token-Zahlen eines Laufs, geschätzt oder gemessen.
  */
 export type TokenFigures = { input_tokens: number; output_tokens: number; 
@@ -14393,6 +16645,14 @@ removed_ms: number;
  * Belegter Platz des Buchordners (Bytes).
  */
 bytes: number }
+/**
+ * Ergebnis von [`trim_meeting`].
+ */
+export type TrimResult = { 
+/**
+ * Neue Dauer der Aufnahme in ms.
+ */
+duration_ms: number }
 export type TtsDownloadInfo = { id: string; kind: TtsDownloadKind; name: string; description: string; 
 /**
  * Primary language of a voice ("de", "en", …); `None` for the runtime.
@@ -14605,6 +16865,11 @@ export type TtsStatus = { phase: TtsPhase; owns_server: boolean; message: string
  */
 server_up: boolean }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
+export type Uebernahme = { text: string | null; aufbereitung: Aufbereitung; warnung: string | null }
+export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | { code: "nicht_verfuegbar" }
+export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null }
+export type UpdateSpaeter = { version: string; bis: number }
+export type UpdateVerlauf = { spaeter: UpdateSpaeter | null; aktualisiert_auf: string | null }
 /**
  * Eine Zeile der Auswertung: Summen je Modell, je Zweck oder je Tag.
  */
@@ -14627,6 +16892,8 @@ export type UsageSummary = { range: UsageRange; calls: number; failed: number; p
  * Je Kalendertag (lokale Zeit), Schluessel `JJJJ-MM-TT`, aufsteigend.
  */
 by_day: UsageBucket[] }
+export type UtteranceInput = "Started" | { Final: { text: string } }
+export type VadFehler = "ZuGross" | "ZuViele" | "ModellFehlt" | "Unbekannt" | "Beschaeftigt" | "UngueltigesAudio" | "Verarbeitung"
 /**
  * Ergebnis von „in Obsidian ablegen“.
  */
@@ -14644,6 +16911,7 @@ export type Verdict = "allowed" |
  * Erlaubt, aber mit einer Bedingung oder Unsicherheit (Schild gelb).
  */
 "conditional" | "blocked"
+export type Verfuegbarkeit = "frei" | "vorlaeufig" | "belegt" | "abwesend" | "anderswo" | "unbekannt"
 export type VoiceCallMessage = { 
 /**
  * `system` | `user` | `assistant`
@@ -14817,6 +17085,11 @@ export type VoiceprintStatus = { enabled: boolean; model_ready: boolean; downloa
  */
 size_mb: number }
 /**
+ * Ergebnis von [`vorlage_anlegen`].
+ */
+export type VorlageErgebnis = { template_id: string; meeting_id: string; abschnitte: number }
+export type Vorschlag = { nr: number; start: number; ende: number; ortszeit?: Ortszeit | null }
+/**
  * Warum die wartenden Dateien nicht beginnen.
  */
 export type WaitReason = 
@@ -14837,6 +17110,7 @@ export type WaitReason =
  * Weg der Antwort (Messpunkt E9).
  */
 export type WegDto = "lokal" | "relay"
+export type Wert = "passt" | "notfalls" | "passt_nicht" | "offen"
 export type WiderspruchSicht = { statement: string; sourceIndices: number[] }
 export type WiederherstellBericht = { zurueck: number; zusaetzlich: number; gleich: number; 
 /**
@@ -15041,6 +17315,8 @@ url: string; title: string; channel: string; channel_url: string | null; thumbna
  * Startzeit aus dem Link in Sekunden.
  */
 start_s: number | null }
+export type ZeitGuete = "Wort" | "Satz" | "Grob"
+export type ZielArt = "lokal" | "cloud"
 
 /** tauri-specta globals **/
 

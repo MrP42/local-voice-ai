@@ -160,7 +160,14 @@ impl RecordingControl for AppRecording {
         // dies nur ueber eine eingeloeste Freigabe (`RunCtx::approved`). Ohne Token fuer
         // den Hinweis an Teilnehmende (G2, #497): ein Ablauf hat keinen Startdialog, bei
         // Pflicht scheitert der Start mit `notice_required`.
-        let meeting = recorder.start_into(plan.title.clone(), true, capture_system, None, None)?;
+        let meeting = recorder.start_for_event(
+            plan.title.clone(),
+            true,
+            capture_system,
+            None,
+            plan.event.as_ref(),
+            None,
+        )?;
         let now = chrono::Utc::now().timestamp_millis();
         for problem in finish_start(&store, &meeting.id, &plan, "auto", now) {
             log::warn!("workflows: Aufnahme gestartet, aber: {problem}");
@@ -267,6 +274,8 @@ impl WorkflowHub {
 
     /// Beendet die Arbeiter (siehe Moduldoku). Mehrfaches Rufen ist harmlos.
     pub fn shutdown(&self) {
+        // Ein laufender Ordner-Scan hasht nicht weiter: das Hashen fragt den Abbruch vor jedem Block.
+        self.folders.abbrechen();
         let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             if handle.stop_within(SHUTDOWN_WAIT) {
