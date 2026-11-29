@@ -283,8 +283,28 @@ const openMinutes = async (page: Page) => {
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
 };
 
-const generateButton = (page: Page) =>
-  page.getByRole("button", { name: /^(Erzeugen|Neu erzeugen)$/ });
+/**
+ * Y1 (#1023): "Neu erzeugen" steht nicht mehr als Symbol ueber dem Protokoll,
+ * sondern im Menue "Mehr" (bei offenem Protokoll erzeugt es die Ansicht selbst).
+ */
+const openMore = async (page: Page) => {
+  await page.getByTestId("meeting-menu").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+};
+const generate = async (page: Page) => {
+  await openMore(page);
+  await page
+    .getByTestId("menu-regen-minutes")
+    .evaluate((el) => (el as HTMLElement).click());
+};
+const expectGenerate = async (page: Page, enabled: boolean) => {
+  await openMore(page);
+  const item = page.getByTestId("menu-regen-minutes");
+  if (enabled) await expect(item).toBeEnabled();
+  else await expect(item).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+};
 
 /**
  * G4: die Vorlagenwahl steht nicht mehr im Reiter Protokoll, sondern im Menue
@@ -379,7 +399,7 @@ test("Protokoll: Vorlagenwahl (Menue) bietet die Vorlagen und Automatisch, Erzeu
   );
 
   // Erzeugt wird mit der gemerkten Wahl der Besprechung (templateId null).
-  await generateButton(page).click();
+  await generate(page);
   await expect
     .poll(async () => (await calls(page, "meetings_generate_minutes")).length)
     .toBe(1);
@@ -390,7 +410,7 @@ test("Protokoll: Vorlagenwahl (Menue) bietet die Vorlagen und Automatisch, Erzeu
     basis: { variant_id: null, output_language: "de" },
   });
   await expect(page.getByText("Fertig.")).toBeVisible();
-  await expect(generateButton(page)).toBeEnabled();
+  await expectGenerate(page, true);
 });
 
 test("Protokoll: die gemerkte Wahl der Besprechung steht im Kopf-Chip und schon im Waehler", async ({
@@ -410,7 +430,7 @@ test("Protokoll: die gemerkte Wahl der Besprechung steht im Kopf-Chip und schon 
   // Eine Nutzerwahl braucht keine Automatik: kein Hinweis "Automatisch".
   await expect(page.getByTestId("template-auto-note")).toHaveCount(0);
   await closeTemplateDialog(page);
-  await generateButton(page).click();
+  await generate(page);
   await expect
     .poll(async () => (await calls(page, "meetings_generate_minutes")).length)
     .toBe(1);
@@ -458,7 +478,7 @@ test("Protokoll: Automatisch zeigt nach dem Erzeugen, welche Vorlage gewählt wu
       chunks_split: 0,
     };
   });
-  await generateButton(page).click();
+  await generate(page);
   await expect
     .poll(async () => (await calls(page, "meetings_generate_minutes")).length)
     .toBe(1);
@@ -475,7 +495,7 @@ test("Protokoll: Automatisch zeigt nach dem Erzeugen, welche Vorlage gewählt wu
   await expect(page.getByTestId("template-chip")).toHaveText(
     "Vorlage: Kundengespräch / Vertrieb (automatisch)",
   );
-  await page.getByTestId("meeting-details-open").click();
+  await page.getByTestId("date-chip").click();
   await expect(page.getByTestId("minutes-created-with")).toHaveText(
     "Erzeugt mit der Vorlage: Kundengespräch / Vertrieb (automatisch gewählt)",
   );
@@ -531,9 +551,9 @@ test("Protokoll: Reiterwechsel waehrend des Laufs behaelt Sperre und Fortschritt
     (window as any).__generate = "pending";
   });
   await openMinutes(page);
-  await generateButton(page).click();
+  await generate(page);
   await expect(page.getByTestId("minutes-running")).toBeVisible();
-  await expect(generateButton(page)).toBeDisabled();
+  await expectGenerate(page, false);
   await expect(
     page.getByRole("progressbar", { name: "Fortschritt des Protokolls" }),
   ).toBeVisible();
@@ -543,7 +563,7 @@ test("Protokoll: Reiterwechsel waehrend des Laufs behaelt Sperre und Fortschritt
   await expect(page.getByTestId("minutes-running")).toHaveCount(0);
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
   await expect(page.getByTestId("minutes-running")).toBeVisible();
-  await expect(generateButton(page)).toBeDisabled();
+  await expectGenerate(page, false);
   // Der Zustand kam vom Backend, mit dem Stand des Laufs: Schritt 1 von 4 = 25 %.
   await expect(page.getByTestId("minutes-percent")).toContainText("25 %");
   await expect(page.getByTestId("minutes-phase")).toHaveText(
@@ -599,7 +619,7 @@ test("Protokoll: Reiterwechsel waehrend des Laufs behaelt Sperre und Fortschritt
   });
   await expect(page.getByTestId("minutes-running")).toHaveCount(0);
   await expect(page.getByText("Fertig.")).toBeVisible();
-  await expect(generateButton(page)).toBeEnabled();
+  await expectGenerate(page, true);
 });
 
 test("Protokoll: ein Lauf, der schon besteht, sperrt den Knopf beim Öffnen", async ({
@@ -614,7 +634,7 @@ test("Protokoll: ein Lauf, der schon besteht, sperrt den Knopf beim Öffnen", as
     };
   });
   await openMinutes(page);
-  await expect(generateButton(page)).toBeDisabled();
+  await expectGenerate(page, false);
   await expect(page.getByTestId("minutes-running")).toBeVisible();
   // Unbestimmt (Vorlagenwahl): kein Prozentwert, aber die Phase.
   await expect(page.getByTestId("minutes-phase")).toHaveText(
@@ -647,9 +667,9 @@ test("Protokoll: ein abgewiesener zweiter Start ist kein Fehler, der laufende La
       started_at: 1790001000,
     };
   });
-  await generateButton(page).click();
+  await generate(page);
   await expect(page.getByTestId("minutes-running")).toBeVisible();
-  await expect(generateButton(page)).toBeDisabled();
+  await expectGenerate(page, false);
   await expect(page.getByTestId("minutes-percent")).toContainText("50 %");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(page.getByText("wird schon ein Protokoll erzeugt")).toHaveCount(
@@ -664,13 +684,13 @@ test("Protokoll: Fehlercodes erscheinen als verständlicher Text, der Knopf ist 
     (window as any).__generate = "no_provider: Kein LLM-Provider konfiguriert";
   });
   await openMinutes(page);
-  await generateButton(page).click();
+  await generate(page);
   await expect(
     page.getByText(
       "Kein Sprachmodell eingerichtet (Einstellungen → Nachbearbeitung).",
     ),
   ).toBeVisible();
-  await expect(generateButton(page)).toBeEnabled();
+  await expectGenerate(page, true);
   await expect(page.getByTestId("minutes-running")).toHaveCount(0);
 
   // Ereignis eines fehlgeschlagenen Laufs aus einem anderen Reiter.
@@ -696,7 +716,7 @@ test("Protokoll: ohne Transkript steht ein Hinweis statt eines Fehlers, der Knop
     (window as any).__generate = "no_transcript";
   });
   await openMinutes(page);
-  await generateButton(page).click();
+  await generate(page);
   const hint = page.getByTestId("minutes-no-transcript");
   await expect(hint).toHaveText(
     "Für ein Protokoll braucht es zuerst ein Transkript. Im Reiter „Transkript“ eine Aufnahme starten oder das Video mitschreiben.",
@@ -704,7 +724,7 @@ test("Protokoll: ohne Transkript steht ein Hinweis statt eines Fehlers, der Knop
   // Ein Hinweis in der Farbe der Information, kein roter Fehler.
   await expect(hint.locator("xpath=..")).toHaveClass(/text-blue-400/);
   await expect(hint.locator("xpath=..")).not.toHaveClass(/text-red-400/);
-  await expect(generateButton(page)).toBeEnabled();
+  await expectGenerate(page, true);
   await expect(page.getByTestId("minutes-running")).toHaveCount(0);
 
   // Ein anderer Fehler (Ereignis aus einem anderen Reiter) loest den Hinweis ab ...
@@ -756,7 +776,7 @@ test("Protokoll: fehlende Teile des Transkripts stehen als sichtbare Warnung da"
   await expect(page.getByTestId("mid-panel-minutes")).not.toContainText(
     "Erzeugt mit der Vorlage",
   );
-  await page.getByTestId("meeting-details-open").click();
+  await page.getByTestId("date-chip").click();
   await expect(page.getByTestId("minutes-created-with")).toHaveText(
     "Erzeugt mit der Vorlage: Allgemein",
   );

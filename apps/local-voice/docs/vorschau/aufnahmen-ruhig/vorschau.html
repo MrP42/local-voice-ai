@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aufnahmen – ruhige Ansicht (Entwurf)</title>
+<style>
+:root{
+  --bg:#ffffff; --chrome:#f5f5f5; --pane:#fafafa; --card:#f5f5f5; --ink:#242424; --heading:#1b1b1b;
+  --written:#424242; --muted:#616161; --line:#e0e0e0; --hover:rgba(0,0,0,.05); --sel:#ebf3fc;
+  --accent:#0f6cbd; --accent-ink:#ffffff; --accent-soft:#ebf3fc; --accent-text:#0f548c;
+  --float:#ffffff; --shadow:0 16px 48px rgba(0,0,0,.14),0 2px 8px rgba(0,0,0,.08);
+  --pill:#1f1f1f; --pill-ink:#ffffff; --live:#107c10; --danger:#c50f1f; --mark:#fff4ce;
+  --p1:#0f6cbd; --p2:#0e7a6d; --p3:#8a6100; --p4:#8b3a9c;
+}
+[data-theme=dark]{
+  --bg:#1f1f1f; --chrome:#141414; --pane:#1a1a1a; --card:#292929; --ink:#f0f0f0; --heading:#ffffff;
+  --written:#d6d6d6; --muted:#adadad; --line:#3d3d3d; --hover:rgba(255,255,255,.06); --sel:#0c3b5e;
+  --accent:#479ef5; --accent-ink:#0a0a0a; --accent-soft:#0c2c45; --accent-text:#77b7f7;
+  --float:#292929; --shadow:0 18px 48px rgba(0,0,0,.55),0 2px 8px rgba(0,0,0,.35);
+  --pill:#0a0a0a; --pill-ink:#ffffff; --live:#54b054; --danger:#f1707b; --mark:#4a3d00;
+  --p1:#479ef5; --p2:#4cc2b1; --p3:#e2b93b; --p4:#c98ad6;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;background:var(--chrome);color:var(--ink);overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+svg{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+kbd{font:11px "Segoe UI",sans-serif;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 5px;background:var(--bg)}
+.app{display:grid;grid-template-rows:40px 1fr 28px;height:100vh}
+.titlebar{display:flex;align-items:center;gap:10px;padding:0 14px;font-weight:600}
+.titlebar .logo{width:18px;height:18px;border-radius:5px;background:#111;display:grid;place-items:center}
+.titlebar .logo i{display:block;width:10px;height:8px;background:linear-gradient(90deg,#fd0 2px,transparent 2px 4px,#fd0 4px 6px,transparent 6px 8px,#fd0 8px)}
+.body{display:grid;grid-template-columns:200px 252px 1fr;min-height:0}
+.nav{padding:8px 6px;display:flex;flex-direction:column;gap:2px}
+.nav a{display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:6px;color:var(--ink);text-decoration:none}
+.nav a.on{background:var(--hover);font-weight:600;box-shadow:inset 3px 0 0 var(--accent)}
+.footer{display:flex;align-items:center;gap:16px;padding:0 14px;color:var(--muted);font-size:12px}
+
+/* Modulleiste */
+.pane{background:var(--pane);border:1px solid var(--line);border-right:0;border-radius:10px 0 0 10px;padding:12px 8px;display:flex;flex-direction:column;gap:2px;min-height:0}
+.search{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;margin:0 2px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted)}
+.search span{flex:1}
+.row{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:6px;color:var(--ink)}
+.row:hover{background:var(--hover)} .row.on{background:var(--hover);font-weight:600}
+.row .n{margin-left:auto;font-size:12px;color:var(--muted);font-weight:400}
+.label{font-size:12px;color:var(--muted);padding:16px 10px 6px}
+.row.sub{color:var(--muted)}
+.recent{height:auto;padding:6px 10px;display:block}
+.recent b{display:block;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recent small{color:var(--muted);font-size:12px}
+.recent.on{background:var(--sel)} .recent.on b{font-weight:600}
+.grow{flex:1}
+
+/* Arbeitsfläche */
+.main{position:relative;background:var(--bg);border:1px solid var(--line);border-radius:0 10px 10px 0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.crumb{display:flex;align-items:center;gap:8px;height:40px;padding:0 14px;border-bottom:1px solid var(--line);color:var(--muted);font-size:13px;flex:none}
+.crumb b{color:var(--ink);font-weight:600}
+.crumb .sp{flex:1}
+.ib{width:28px;height:28px;border-radius:6px;display:grid;place-items:center;color:var(--muted)} .ib:hover{background:var(--hover);color:var(--ink)}
+.scroll{flex:1;overflow:auto;min-height:0}
+.note{max-width:820px;margin:0 auto;padding:36px 40px 120px}
+h1{font:600 28px/1.2 "Segoe UI Variable Display","Segoe UI",sans-serif;margin:0 0 14px;color:var(--heading);letter-spacing:-.01em}
+.head{display:flex;align-items:flex-start;gap:8px}.head h1{margin-bottom:14px}.head .sp{flex:1}.btn,.crumb b,.chip{white-space:nowrap}
+.meta{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:6px;color:var(--written);background:var(--bg)}
+.chip:hover{background:var(--hover)}
+.chip svg{color:var(--muted)}
+.meta .sp{flex:1}
+.btn{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 12px;border-radius:6px;border:1px solid var(--line);background:var(--bg);font-weight:600}
+.btn.ghost{border-color:transparent;font-weight:400;color:var(--written)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.tabs{display:flex;gap:26px;margin-top:22px;border-bottom:1px solid var(--line)}
+.tabs button{padding:8px 2px 9px;color:var(--muted);position:relative}
+.tabs button.on{color:var(--ink);font-weight:600}
+.tabs button.on:after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:2px;background:var(--accent)}
+.tabs .sp{flex:1}
+.tabs .tool{display:flex;gap:2px;align-items:center}
+.doc h2{font:600 17px/1.3 "Segoe UI",sans-serif;margin:26px 0 6px;color:var(--heading)}
+.doc p,.doc li{color:var(--written);font-size:15px;line-height:1.6}
+.doc p{margin:0 0 4px} .doc ul{margin:0;padding-left:20px} .doc li{margin:4px 0}
+.doc li b{color:var(--ink)}
+.ref{font-size:11px;color:var(--accent-text);background:var(--accent-soft);border-radius:4px;padding:1px 5px;margin-left:4px;vertical-align:1px}
+.mine{border-left:2px solid var(--line);padding-left:12px;margin-top:6px}
+/* Transkript */
+.find{display:flex;align-items:center;gap:8px;height:32px;margin-top:14px;padding:0 10px;border:1px solid var(--accent);border-radius:6px}
+.find input{flex:1;border:0;outline:0;background:none;font:inherit;color:var(--ink)}
+.find small{color:var(--muted)}
+.turn{display:grid;grid-template-columns:46px 1fr;gap:10px;padding:9px 8px;border-radius:8px;margin:2px -8px}
+.turn:hover{background:var(--hover)}
+.turn.play{background:var(--accent-soft)}
+.turn time{font-size:12px;color:var(--muted);padding-top:3px;font-variant-numeric:tabular-nums}
+.who{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;margin-bottom:1px}
+.dot{width:8px;height:8px;border-radius:50%}
+.turn p{margin:0;color:var(--written);font-size:15px;line-height:1.55}
+.turn.partial p{color:var(--muted)}
+mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
+/* Status + Fragen */
+.status{display:flex;align-items:center;gap:8px;height:44px;padding:0 14px 0 20px;border-top:1px solid var(--line);color:var(--muted);font-size:12px;flex:none}
+.status .sp{flex:1}
+.ask{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font-weight:600;font-size:13px}
+/* Wiedergabe-Dock */
+.dock{position:absolute;left:50%;bottom:58px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;height:44px;padding:0 14px 0 8px;border-radius:22px;background:var(--float);border:1px solid var(--line);box-shadow:var(--shadow);width:min(560px,calc(100% - 48px))}
+.dock .pl{width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--accent-ink);display:grid;place-items:center}
+.dock .bar{flex:1;height:4px;border-radius:2px;background:var(--line);position:relative}
+.dock .bar i{position:absolute;left:0;top:0;bottom:0;width:38%;background:var(--accent);border-radius:2px}
+.dock .bar b{position:absolute;left:38%;top:-4px;width:12px;height:12px;margin-left:-6px;border-radius:50%;background:var(--accent)}
+.dock time{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+/* Aufnahme-Kapsel */
+.pillbar{position:absolute;left:50%;bottom:58px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;height:46px;padding:0 8px 0 16px;border-radius:23px;background:var(--pill);color:var(--pill-ink);box-shadow:var(--shadow)}
+.bars{display:flex;align-items:center;gap:3px;height:18px}
+.bars i{width:3px;border-radius:2px;background:#6cc070}
+.pillbar time{font-variant-numeric:tabular-nums;font-weight:600}
+.pillbar .t{font-size:12px;opacity:.7}
+.pillbar .pb{height:30px;padding:0 12px;border-radius:15px;display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.12);color:#fff;font-weight:600;font-size:13px}
+.pillbar .stop{background:#fff;color:#111}
+.livehint{display:flex;align-items:center;gap:8px;color:var(--live);font-size:13px;font-weight:600;margin-top:16px}
+.livehint i{width:8px;height:8px;border-radius:50%;background:var(--live)}
+.latest{position:absolute;left:50%;bottom:118px;transform:translateX(-50%);height:28px;padding:0 12px;border-radius:14px;background:var(--float);border:1px solid var(--line);box-shadow:var(--shadow);font-size:12px;display:flex;align-items:center;gap:6px}
+/* Übersicht */
+.next{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin:8px 0 8px}
+.card{border:1px solid var(--line);border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px}
+.card .when{font-size:12px;color:var(--accent-text);font-weight:600}
+.card b{font-size:15px}
+.card small{color:var(--muted)}
+.card .acts{display:flex;gap:8px;margin-top:8px}
+.day{font-size:12px;color:var(--muted);padding:22px 0 6px;border-bottom:1px solid var(--line)}
+.mrow{display:grid;grid-template-columns:1fr auto auto;gap:16px;align-items:center;padding:11px 8px;margin:0 -8px;border-radius:8px}
+.mrow:hover{background:var(--hover)}
+.mrow b{font-weight:600;display:block}
+.mrow small{color:var(--muted)}
+.mrow .tag{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+.mrow time{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+/* Schwebende Flächen */
+.scrim{position:absolute;inset:0;background:rgba(0,0,0,.18)}
+.palette{position:absolute;left:50%;top:84px;transform:translateX(-50%);width:min(620px,calc(100% - 48px));background:var(--float);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.palette .in{display:flex;align-items:center;gap:10px;height:50px;padding:0 16px;border-bottom:1px solid var(--line);font-size:16px}
+.palette .in span{flex:1}
+.palette .in span:after{content:"";display:inline-block;width:1px;height:18px;background:var(--accent);vertical-align:-3px;margin-left:1px}
+.palette .grp{font-size:12px;color:var(--muted);padding:10px 16px 4px}
+.pi{display:grid;grid-template-columns:20px 1fr auto;gap:10px;align-items:center;padding:8px 16px}
+.pi.on{background:var(--accent-soft)}
+.pi small{color:var(--muted);display:block}
+.pi .k{color:var(--muted);font-size:12px}
+.panel{position:absolute;right:16px;bottom:56px;width:min(420px,calc(100% - 32px));max-height:calc(100% - 110px);background:var(--float);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);display:flex;flex-direction:column}
+.panel header{display:flex;align-items:center;gap:4px;padding:10px 8px 6px 16px;font-weight:600}
+.panel header span{flex:1}
+.panel .talk{padding:6px 16px 10px;display:flex;flex-direction:column;gap:12px}
+.q{align-self:flex-end;background:var(--card);border-radius:14px;padding:7px 12px;max-width:85%}
+.a p{margin:0 0 6px;font-size:15px;color:var(--ink)}
+.a u{text-decoration:underline dotted var(--accent);text-underline-offset:4px}
+.a .src{display:flex;gap:10px;align-items:center;color:var(--muted);font-size:12px;margin-top:8px}
+.panel .scope{display:flex;gap:6px;padding:0 16px 8px}
+.scope span{font-size:12px;padding:3px 9px;border-radius:12px;border:1px solid var(--line);color:var(--muted)}
+.scope span.on{background:var(--accent-soft);color:var(--accent-text);border-color:transparent}
+.panel .box{margin:0 12px 12px;border:1px solid var(--line);border-radius:10px;height:40px;display:flex;align-items:center;padding:0 6px 0 12px;color:var(--muted)}
+.panel .box span{flex:1}
+.toast{position:absolute;left:50%;bottom:58px;transform:translateX(-50%);display:flex;align-items:center;gap:14px;height:42px;padding:0 8px 0 16px;border-radius:8px;background:var(--pill);color:var(--pill-ink);box-shadow:var(--shadow)}
+.toast button{color:#8ec5ff;font-weight:600;padding:6px 10px}
+body[data-screen="1"] [data-s]:not([data-s~="1"]){display:none!important}
+body[data-screen="2"] [data-s]:not([data-s~="2"]){display:none!important}
+body[data-screen="3"] [data-s]:not([data-s~="3"]){display:none!important}
+body[data-screen="4"] [data-s]:not([data-s~="4"]){display:none!important}
+body[data-screen="5"] [data-s]:not([data-s~="5"]){display:none!important}
+body[data-screen="6"] [data-s]:not([data-s~="6"]){display:none!important}
+@media (max-width:900px){.body{grid-template-columns:1fr}.nav,.pane{display:none}.main{border-radius:10px}.note{padding:22px 18px 120px}h1{font-size:22px}.tabs{gap:18px}.tabs .tool{display:none}.crumb .wide{display:none}.status .wide{display:none}.btn .wide{display:none}.mrow{grid-template-columns:1fr auto}.mrow .tag{display:none}.crumb .btn.primary{padding:0 10px}}
+.switch{position:fixed;right:10px;top:6px;display:flex;gap:4px;z-index:9}
+.switch button{font-size:12px;padding:3px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+body.shot .switch{display:none}
+</style>
+</head>
+<body data-screen="1">
+<svg style="display:none">
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
+  <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M6.5 8h3M6.5 10.5h3"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 16 16"><path d="M2.5 8a5.5 5.5 0 1 1 2.4 4.5L2.5 13l.6-2.3A5.4 5.4 0 0 1 2.5 8z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.5 8.5h6l.5-8.5"/></symbol>
+  <symbol id="i-cal" viewBox="0 0 16 16"><rect x="2.5" y="3.5" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M5.5 2v3M10.5 2v3"/></symbol>
+  <symbol id="i-people" viewBox="0 0 16 16"><circle cx="6" cy="6" r="2.2"/><path d="M2 13c.3-2.2 1.8-3.5 4-3.5s3.700 1.300 4 3.500M10.500 4a2 2 0 0 1 0 4M12 10c1.200.500 1.800 1.500 2 3"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.500 8h11M8 2.500c2 2 2 9 0 11M8 2.500c-2 2-2 9 0 11"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="7.500" rx="2"/><path d="M3.500 8a4.500 4.500 0 0 0 9 0M8 12.500V14"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.500" y="5.500" width="8" height="8" rx="1.500"/><path d="M10.500 5.500v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="m4.500 6.500 3.500 3.500 3.500-3.500"/></symbol>
+  <symbol id="i-more" viewBox="0 0 16 16"><circle cx="3.500" cy="8" r=".6"/><circle cx="8" cy="8" r=".6"/><circle cx="12.500" cy="8" r=".6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 16 16"><path d="m9.500 3.500-4.500 4.500 4.500 4.500"/></symbol>
+  <symbol id="i-fwd" viewBox="0 0 16 16"><path d="m6.500 3.500 4.500 4.500-4.500 4.500"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5.500 3.500v9l7-4.500z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.500 3.500v9M10.500 3.500v9" stroke-width="2"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.500" y="4.500" width="7" height="7" rx="1" fill="currentColor"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3.500" y="7" width="9" height="6.500" rx="1.500"/><path d="M5.500 7V5.500a2.500 2.500 0 0 1 5 0V7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 16 16"><path d="M9.500 3h3.500v3.500M13 3 9 7M6.500 13H3V9.500M3 13l4-4"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.500-3.500M13 3v2.500h-2.500"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 16 16"><path d="m3 13 .6-2.700 7-7 2.100 2.100-7 7zM9.500 4.500l2 2"/></symbol>
+  <symbol id="i-send" viewBox="0 0 16 16"><path d="M8 13V3.500M4 7l4-4 4 4"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 3v9.500M4 9l4 4 4-4"/></symbol>
+  <symbol id="i-home" viewBox="0 0 16 16"><path d="M2.500 7.500 8 3l5.500 4.500V13h-11z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.500"/><path d="M8 5v3l2 1.500"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 16 16"><path d="M2.500 6.500h2.500l3-2.500v8l-3-2.500h-2.500zM11 6a3 3 0 0 1 0 4"/></symbol>
+  <symbol id="i-lib" viewBox="0 0 16 16"><path d="M3 3v10M6 3v10M9 3.500l3 9.500"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 16 16"><path d="M3.500 2.500h2.500l1 3-1.500 1a7 7 0 0 0 4 4l1-1.500 3 1v2.500c-6 .500-10.500-4-10-10z"/></symbol>
+</svg>
+
+<div class="switch">
+  <button onclick="go(1)">1 Protokoll</button><button onclick="go(2)">2 Transkript</button><button onclick="go(3)">3 Aufnahme</button><button onclick="go(4)">4 Übersicht</button><button onclick="go(5)">5 Suche</button><button onclick="go(6)">6 Fragen</button><button onclick="tg()">Hell/Dunkel</button>
+</div>
+
+<div class="app">
+  <div class="titlebar"><span class="logo"><i></i></span>Local Voice AI</div>
+  <div class="body">
+    <nav class="nav">
+      <a><svg><use href="#i-home"/></svg>Start</a>
+      <a><svg><use href="#i-clock"/></svg>Verlauf</a>
+      <a class="on"><svg><use href="#i-people"/></svg>Aufnahmen</a>
+      <a><svg><use href="#i-vol"/></svg>Vorlesen</a>
+      <a><svg><use href="#i-lib"/></svg>Bibliothek</a>
+      <a><svg><use href="#i-phone"/></svg>Sprachgespräch</a>
+    </nav>
+
+    <aside class="pane">
+      <div class="search"><svg><use href="#i-search"/></svg><span>Suchen</span><kbd>Strg K</kbd></div>
+      <div class="row" id="r-all"><svg><use href="#i-doc"/></svg>Alle Aufnahmen<span class="n">38</span></div>
+      <div class="row"><svg><use href="#i-chat"/></svg>Fragen</div>
+      <div class="label">Projekte</div>
+      <div class="row"><svg style="color:var(--p1)"><use href="#i-folder"/></svg>Einführung Dokumentenablage<span class="n">9</span></div>
+      <div class="row"><svg style="color:var(--p2)"><use href="#i-folder"/></svg>Bewerbungsgespräche<span class="n">4</span></div>
+      <div class="row"><svg style="color:var(--p3)"><use href="#i-folder"/></svg>Kundentermine<span class="n">12</span></div>
+      <div class="row"><svg style="color:var(--p4)"><use href="#i-folder"/></svg>Lenkungskreis<span class="n">6</span></div>
+      <div class="row sub"><svg><use href="#i-plus"/></svg>Neues Projekt</div>
+      <div class="label">Zuletzt</div>
+      <div class="row recent on" id="r-cur"><b>Abstimmung Pilotstart</b><small>Heute · 10:00 · 42 Min.</small></div>
+      <div class="row recent"><b>Lenkungskreis November</b><small>Gestern · 14:30 · 58 Min.</small></div>
+      <div class="row recent"><b>Erstgespräch Muster GmbH</b><small>Do 26.11. · 09:15 · 31 Min.</small></div>
+      <div class="grow"></div>
+      <div class="row sub"><svg><use href="#i-trash"/></svg>Papierkorb<span class="n">2</span></div>
+    </aside>
+
+    <section class="main">
+      <div class="crumb">
+        <button class="ib" title="Zurück"><svg><use href="#i-back"/></svg></button>
+        <button class="ib" title="Vor"><svg><use href="#i-fwd"/></svg></button>
+        <span class="wide" data-s="1 2 3 6">Einführung Dokumentenablage ›</span><b data-s="1 2 3 6">Abstimmung Pilotstart</b>
+        <b data-s="4 5">Alle Aufnahmen</b>
+        <span class="sp"></span>
+        <button class="btn primary" data-s="4 5"><svg><use href="#i-mic"/></svg>Neue Aufnahme</button>
+        <button class="ib" title="Mehr"><svg><use href="#i-more"/></svg></button>
+      </div>
+
+      <div class="scroll">
+        <!-- Besprechung -->
+        <div class="note" data-s="1 2 3 6">
+          <div class="head"><h1>Abstimmung Pilotstart</h1><span class="sp"></span>
+            <button class="btn" data-s="1 2 6"><svg><use href="#i-mic"/></svg><span class="wide">Aufnahme fortsetzen</span></button>
+            <button class="btn ghost"><svg><use href="#i-copy"/></svg><span class="wide">Kopieren</span><svg><use href="#i-chev"/></svg></button>
+          </div>
+          
+          <div class="meta">
+            <button class="chip"><svg><use href="#i-cal"/></svg>Heute, 10:00</button>
+            <button class="chip"><svg><use href="#i-people"/></svg>Jana, Erik + 2</button>
+            <button class="chip"><svg style="color:var(--p1)"><use href="#i-folder"/></svg>Einführung Dokumentenablage</button>
+            <button class="chip"><svg><use href="#i-globe"/></svg>Deutsch</button>
+            </div>
+          <div class="tabs">
+            <button id="t-tr">Transkript</button><button id="t-no">Meine Notizen</button><button id="t-pr">Protokoll</button>
+            <span class="sp"></span>
+            <span class="tool"><button class="ib" title="Im Transkript suchen (Strg F)"><svg><use href="#i-search"/></svg></button><button class="ib" title="Protokoll neu schreiben"><svg><use href="#i-refresh"/></svg></button><button class="ib" title="Bearbeiten"><svg><use href="#i-pen"/></svg></button></span>
+          </div>
+
+          <div class="doc" data-s="1 6">
+            <h2>Ergebnis</h2>
+            <p>Der Pilot startet am 7. Dezember mit zwei Fachbereichen. Die Schulung findet in der Woche davor statt.<span class="ref">12:40</span></p>
+            <h2>Beschlüsse</h2>
+            <ul>
+              <li>Pilotbereiche sind Personal und Finanzen.<span class="ref">08:15</span></li>
+              <li>Die Ablagestruktur wird vor dem Start nicht mehr geändert.<span class="ref">21:02</span></li>
+            </ul>
+            <h2>Nächste Schritte</h2>
+            <ul>
+              <li><b>Jana:</b> Schulungstermine bis Freitag verschicken.</li>
+              <li><b>Erik:</b> Berechtigungen für die Pilotgruppen bis 3. Dezember einrichten.</li>
+              <li><b>Ich:</b> Rückmeldebogen entwerfen und im Lenkungskreis vorstellen.</li>
+            </ul>
+            <h2>Meine Merkpunkte</h2>
+            <ul class="mine"><li>Für die Schulung einen zweiten Raum reservieren.</li></ul>
+          </div>
+
+          <div data-s="2">
+            <div class="find"><svg><use href="#i-search"/></svg><input value="Schulung"><small>2 von 5</small><button class="ib"><svg><use href="#i-back" transform="rotate(90 8 8)"/></svg></button><button class="ib"><svg><use href="#i-fwd" transform="rotate(90 8 8)"/></svg></button><button class="ib"><svg><use href="#i-x"/></svg></button></div>
+            <div style="height:10px"></div>
+            <div class="turn"><time>12:18</time><div><div class="who"><i class="dot" style="background:var(--p2)"></i>Jana</div><p>Dann halten wir den 7. Dezember fest. Ich brauche vorher noch die Liste der Teilnehmenden für die <mark>Schulung</mark>.</p></div></div>
+            <div class="turn play"><time>12:40</time><div><div class="who"><i class="dot" style="background:var(--p1)"></i>Ich</div><p>Einverstanden. Die <mark>Schulung</mark> legen wir in die Woche davor, zwei Termine mit je neunzig Minuten.</p></div></div>
+            <div class="turn"><time>13:05</time><div><div class="who"><i class="dot" style="background:var(--p3)"></i>Erik</div><p>Die Berechtigungen kann ich bis zum Dritten einrichten, wenn die Gruppen bis Montag feststehen.</p></div></div>
+            <div class="turn"><time>13:31</time><div><div class="who"><i class="dot" style="background:var(--p2)"></i>Jana</div><p>Die Gruppen schicke ich heute noch. Sollen die Führungskräfte eine eigene <mark>Schulung</mark> bekommen?</p></div></div>
+            <div class="turn"><time>13:52</time><div><div class="who"><i class="dot" style="background:var(--p1)"></i>Ich</div><p>Eine kurze, dreißig Minuten reichen. Den Rückmeldebogen entwerfe ich bis zum Lenkungskreis.</p></div></div>
+          </div>
+
+          <div data-s="3">
+            <div class="livehint"><i></i>Aufnahme läuft, das Transkript entsteht mit</div>
+            <div style="height:6px"></div>
+            <div class="turn"><time>00:41</time><div><div class="who"><i class="dot" style="background:var(--p2)"></i>Jana</div><p>Guten Morgen zusammen. Heute geht es um den Starttermin und um die Schulungen.</p></div></div>
+            <div class="turn"><time>00:58</time><div><div class="who"><i class="dot" style="background:var(--p1)"></i>Ich</div><p>Aus meiner Sicht ist der 7. Dezember realistisch, wenn die Berechtigungen stehen.</p></div></div>
+            <div class="turn partial"><time>01:12</time><div><div class="who"><i class="dot" style="background:var(--p3)"></i>Erik</div><p>Das bekomme ich hin, sofern die Gruppen bis …</p></div></div>
+          </div>
+        </div>
+
+        <!-- Übersicht -->
+        <div class="note" data-s="4 5">
+          <h1>Aufnahmen</h1>
+          <div class="label" style="padding-left:0">Als Nächstes</div>
+          <div class="next">
+            <div class="card"><span class="when">Beginnt in 12 Min.</span><b>Jour fixe Dokumentenablage</b><small>11:00–11:30 · Jana, Erik</small><div class="acts"><button class="btn primary"><svg><use href="#i-mic"/></svg>Mitschreiben</button><button class="btn">Beitreten</button></div></div>
+            <div class="card"><span class="when" style="color:var(--muted)">14:00</span><b>Erstgespräch Beispiel AG</b><small>14:00–14:45 · 3 Personen</small><div class="acts"><button class="btn">Vorbereiten</button></div></div>
+          </div>
+          <div class="day">Heute</div>
+          <div class="mrow"><div><b>Abstimmung Pilotstart</b><small>Jana, Erik + 2</small></div><span class="tag"><svg style="color:var(--p1)"><use href="#i-folder"/></svg>Einführung Dokumentenablage</span><time>10:00 · 42 Min.</time></div>
+          <div class="day">Gestern</div>
+          <div class="mrow"><div><b>Lenkungskreis November</b><small>6 Personen</small></div><span class="tag"><svg style="color:var(--p4)"><use href="#i-folder"/></svg>Lenkungskreis</span><time>14:30 · 58 Min.</time></div>
+          <div class="mrow"><div><b>Rückfrage Lieferant</b><small>Telefonat · Protokoll fehlt noch</small></div><span class="tag"></span><time>09:05 · 7 Min.</time></div>
+          <div class="day">Donnerstag, 26. November</div>
+          <div class="mrow"><div><b>Erstgespräch Muster GmbH</b><small>Tom, Mira</small></div><span class="tag"><svg style="color:var(--p3)"><use href="#i-folder"/></svg>Kundentermine</span><time>09:15 · 31 Min.</time></div>
+          <div class="mrow"><div><b>Bewerbungsgespräch Sachbearbeitung</b><small>3 Personen</small></div><span class="tag"><svg style="color:var(--p2)"><use href="#i-folder"/></svg>Bewerbungsgespräche</span><time>13:00 · 49 Min.</time></div>
+        </div>
+      </div>
+
+      <div class="status">
+        <svg><use href="#i-lock"/></svg><span>Auf diesem Gerät gespeichert</span><span class="wide" data-s="1 2 3 6">· 42 Min. · KI-Texte können Fehler enthalten</span><span class="wide" data-s="4 5">· 38 Aufnahmen</span>
+        <span class="sp"></span>
+        <button class="ask"><svg><use href="#i-chat"/></svg>Fragen <kbd>Strg J</kbd></button>
+      </div>
+
+      <div class="dock" data-s="2"><button class="pl"><svg><use href="#i-pause"/></svg></button><time>12:44</time><div class="bar"><i></i><b></b></div><time>42:10</time><button class="btn ghost" style="padding:0 6px">1×</button><button class="ib"><svg><use href="#i-x"/></svg></button></div>
+
+      <div class="latest" data-s="3"><svg><use href="#i-down"/></svg>Zum Neuesten</div>
+      <div class="pillbar" data-s="3"><span class="bars"><i style="height:6px"></i><i style="height:14px"></i><i style="height:9px"></i><i style="height:17px"></i><i style="height:7px"></i></span><time>01:14</time><span class="t">Mikrofon + Systemton</span><button class="pb"><svg><use href="#i-pause"/></svg>Pause</button><button class="pb stop"><svg><use href="#i-stop"/></svg>Beenden</button></div>
+
+      <div data-s="5">
+        <div class="scrim"></div>
+        <div class="palette">
+          <div class="in"><svg><use href="#i-search"/></svg><span>pilot</span><kbd>Esc</kbd></div>
+          <div class="grp">Aufnahmen</div>
+          <div class="pi on"><svg><use href="#i-doc"/></svg><div>Abstimmung <b>Pilot</b>start<small>Heute · „Der <b>Pilot</b> startet am 7. Dezember mit zwei Fachbereichen.“</small></div><span class="k">↵ Öffnen</span></div>
+          <div class="pi"><svg><use href="#i-doc"/></svg><div>Lenkungskreis November<small>Gestern · Transkript 31:20 · „… den <b>Pilot</b>bereich Finanzen vorziehen …“</small></div><span class="k"></span></div>
+          <div class="grp">Befehle</div>
+          <div class="pi"><svg><use href="#i-mic"/></svg><div>Neue Aufnahme starten</div><span class="k">Strg N</span></div>
+          <div class="pi"><svg><use href="#i-chat"/></svg><div>„pilot“ in allen Aufnahmen fragen</div><span class="k">Strg J</span></div>
+          <div class="pi"><svg><use href="#i-folder"/></svg><div>Gehe zu Projekt …</div><span class="k"></span></div>
+          <div style="height:8px"></div>
+        </div>
+      </div>
+
+      <div class="panel" data-s="6">
+        <header><span>Fragen</span><button class="ib"><svg><use href="#i-more"/></svg></button><button class="ib"><svg><use href="#i-expand"/></svg></button><button class="ib"><svg><use href="#i-x"/></svg></button></header>
+        <div class="scope"><span class="on">Diese Aufnahme</span><span>Projekt</span><span>Alle Aufnahmen</span></div>
+        <div class="talk">
+          <div class="q">Wann startet der Pilot?</div>
+          <div class="a"><p>Am 7. Dezember, mit Personal und Finanzen.</p><p><u>Die Schulung liegt in der Woche davor.</u></p>
+            <div class="src"><svg><use href="#i-copy"/></svg>Kopieren<span>· Quelle: Transkript 12:18 und 12:40</span></div></div>
+        </div>
+        <div class="box"><span>Frage stellen …</span><button class="ib" style="background:var(--accent);color:var(--accent-ink);border-radius:50%"><svg><use href="#i-send"/></svg></button></div>
+      </div>
+    </section>
+  </div>
+  <div class="footer"><span>Sprachmodell: lokal</span><span>Transkription: lokal</span></div>
+</div>
+<script>
+const q=new URLSearchParams(location.search);
+function go(n){document.body.dataset.screen=n;
+  for(const [id,on] of [['t-tr',n==2||n==3],['t-no',false],['t-pr',n==1||n==6]])document.getElementById(id).classList.toggle('on',on);
+  document.getElementById('r-cur').classList.toggle('on',n!=4&&n!=5);document.getElementById('r-all').classList.toggle('on',n==4||n==5);}
+function tg(){const d=document.documentElement;d.dataset.theme=d.dataset.theme==='dark'?'light':'dark'}
+if(q.get('t'))document.documentElement.dataset.theme=q.get('t');
+if(q.get('shot'))document.body.classList.add('shot');
+go(+(q.get('s')||1));
+</script>
+</body>
+</html>

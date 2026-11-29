@@ -56,21 +56,32 @@ const PARTICIPANTS = [
 // AK5: Kopf
 // ---------------------------------------------------------------------------
 
+// lva#1023 („ruhiger Kopf“): der Titel ist groß (28 px, schmal 24 px, höchstens zwei
+// Zeilen), die Marken haben 30 px und brechen um. Die frühere Grenze von 120 px galt für
+// die kleine Chipzeile; die neue Obergrenze deckt zwei Titelzeilen und zwei Markenzeilen
+// ab (in der dreispaltigen Ansicht ist die Mitte bis Y2 schmal).
+const HEAD_MAX = { "1920": 200, "1366": 200, "480": 200 } as const;
+
 test.describe("Detailkopf", () => {
   for (const label of ["1920", "1366", "480"] as const) {
-    test(`AK5: Kopf vom Anfang bis zur Unterkante der Reiter <= 120 px (${label})`, async ({
+    test(`AK5: Kopf vom Anfang bis zur Unterkante der Reiter <= ${HEAD_MAX[label]} px (${label})`, async ({
       page,
     }) => {
       const vp = VIEWPORTS[label];
       await openM2(page, vp.width, vp.height);
       const box = (await head(page).boundingBox())!;
       const tabs = (await head(page).getByRole("tablist").boundingBox())!;
-      expect(tabs.y + tabs.height - box.y, label).toBeLessThanOrEqual(120);
-      expect(box.height, label).toBeLessThanOrEqual(120);
+      expect(tabs.y + tabs.height - box.y, label).toBeLessThanOrEqual(
+        HEAD_MAX[label],
+      );
+      expect(box.height, label).toBeLessThanOrEqual(HEAD_MAX[label]);
     });
   }
 
-  test("AK5: auch mit Teilnehmenden, Projekten und laufender Verarbeitung bleibt der Kopf <= 120 px", async ({
+  // lva#1023: bei 1366 ist die Mitte neben Liste und Bedienspalte nur ~400 px breit, die
+  // 30-px-Marken (Status, Datum, Teilnehmende, Projekt) stehen dort je in einer Zeile.
+  // Mit Y2 (Bedienspalte entfaellt) wird die Mitte breit und die Marken ruecken zusammen.
+  test("AK5: auch mit Teilnehmenden, Projekten und laufender Verarbeitung bleibt der Kopf begrenzt (1366: <= 270 px)", async ({
     page,
   }) => {
     await page.addInitScript((list) => {
@@ -88,7 +99,7 @@ test.describe("Detailkopf", () => {
     await expect(chip).toContainText("5 Teilnehmende");
     await expect(head(page)).toContainText("+2");
     const box = (await head(page).boundingBox())!;
-    expect(box.height).toBeLessThanOrEqual(120);
+    expect(box.height).toBeLessThanOrEqual(270);
     await chip.click();
     const rows = page.getByTestId("participant-row");
     await expect(rows).toHaveCount(5);
@@ -107,10 +118,15 @@ test.describe("Detailkopf", () => {
     ).toBeVisible();
     // Fertig ist der Normalfall: kein Status-Chip im Kopf.
     await expect(page.getByTestId("status-chip")).toHaveCount(0);
-    await expect(page.getByTestId("source-chip")).toHaveAttribute(
-      "title",
-      "Datei-Import",
+    // lva#1023: die Quelle steht nicht mehr als eigene Marke, sondern im Tooltip
+    // der Datumsmarke (und im Details-Dialog).
+    await expect(page.getByTestId("source-chip")).toHaveCount(0);
+    await expect(page.getByTestId("date-chip")).toHaveAttribute(
+      "data-source",
+      "import",
     );
+    await page.getByTestId("date-chip").hover();
+    await expect(page.getByRole("tooltip")).toContainText("Datei-Import");
     await expect(page.getByTestId("duration-chip")).toHaveText("59 Min.");
     await expect(page.getByTestId("project-chip")).toContainText(
       "Geschäftlich",
@@ -189,7 +205,7 @@ test.describe("Detailkopf", () => {
     page,
   }) => {
     await openM2(page);
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     const dialog = page.getByRole("dialog", { name: "Details" });
     await expect(dialog).toBeVisible();
     const row = (key: string) => dialog.getByTestId(`details-${key}`);
@@ -276,25 +292,31 @@ test.describe("Symbolzeile und Menue", () => {
       "aria-keyshortcuts",
       "Control+J",
     );
-    // G4: das Menue steht im Kopf neben "Details", nicht mehr in der Symbolzeile.
+    // lva#1023: „Mehr“ steht im Kopf rechts neben „Kopieren“, nicht in der Symbolzeile.
     await expect(toolbar.getByTestId("meeting-menu")).toHaveCount(0);
     const menu = head(page).getByTestId("meeting-menu");
-    await expect(menu).toHaveAttribute("aria-label", "Menü");
+    await expect(menu).toHaveAttribute("aria-label", "Mehr");
     await expect(menu).toHaveAttribute("aria-haspopup", "menu");
     const m = (await menu.boundingBox())!;
-    const info = (await head(page)
-      .getByTestId("meeting-details-open")
+    const copy = (await head(page)
+      .getByTestId("meeting-copy-menu")
       .boundingBox())!;
     expect(Math.round(m.width)).toBe(36);
-    expect(m.x).toBeGreaterThan(info.x);
-    expect(Math.abs(m.y - info.y)).toBeLessThan(2);
+    expect(m.x).toBeGreaterThan(copy.x);
+    expect(
+      Math.abs(m.y + m.height / 2 - (copy.y + copy.height / 2)),
+    ).toBeLessThan(2);
   });
 
   test("AK5: Tooltips mit Maus - Name und Kurzerklaerung, verbunden per aria-describedby", async ({
     page,
   }) => {
     await openM2(page);
-    for (const [id, name] of [...ICONS, ["meeting-menu", "Menü"] as const]) {
+    for (const [id, name] of [
+      ...ICONS,
+      ["meeting-copy-menu", "Kopieren"] as const,
+      ["meeting-menu", "Mehr"] as const,
+    ]) {
       const button = page.getByTestId(id);
       await button.hover();
       const tip = page.getByRole("tooltip");
@@ -330,19 +352,25 @@ test.describe("Symbolzeile und Menue", () => {
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
 
-  test("Titel und Info-Symbol haben ebenfalls ein Tooltip (Maus und Tastatur)", async ({
+  test("Titel, Menüs und Datumsmarke haben ebenfalls ein Tooltip (Maus und Tastatur)", async ({
     page,
   }) => {
     await openM2(page);
-    await page.getByTestId("meeting-details-open").focus();
+    // lva#1023: „Kopieren“ und „Mehr“ statt Info-Symbol und Menü.
+    await page.getByTestId("meeting-copy-menu").focus();
     await expect(page.getByRole("tooltip").locator("strong")).toHaveText(
-      "Details",
+      "Kopieren",
     );
-    // Tab: weiter zum Menue neben dem Info-Symbol, mit sofortigem Tooltip.
     await page.keyboard.press("Tab");
     await expect(page.getByTestId("meeting-menu")).toBeFocused();
     await expect(page.getByRole("tooltip").locator("strong")).toHaveText(
-      "Menü",
+      "Mehr",
+    );
+    // Tab: weiter zur Datumsmarke, die die Details öffnet.
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("date-chip")).toBeFocused();
+    await expect(page.getByRole("tooltip").locator("strong")).toHaveText(
+      "Datum und Uhrzeit",
     );
     await page.keyboard.press("Escape");
     await page.getByTestId("meeting-title").hover();
@@ -361,7 +389,9 @@ test.describe("Symbolzeile und Menue", () => {
     await openM2(page);
     await page.getByTestId("meeting-menu").click();
     const items = page.getByRole("menuitem");
-    await expect(items).toHaveCount(16);
+    // lva#1023: „Nur Text kopieren“ und „Transkript als Datei …“ stehen jetzt unter
+    // „Kopieren“ (Test „Kopieren-Menü“ in meeting-quiet-header.spec.ts).
+    await expect(items).toHaveCount(14);
     const labels = (await items.allTextContents()).map((t) => t.trim());
     expect(labels).toEqual([
       "Neu transkribieren …",
@@ -376,8 +406,6 @@ test.describe("Symbolzeile und Menue", () => {
       "Sprecher benennen …",
       "UmbenennenF2",
       "In Projekt verschieben …",
-      "Nur Text kopieren",
-      "Transkript als Datei …",
       "Details …",
       "Besprechung löschen …",
     ]);
@@ -457,7 +485,12 @@ test.describe("Symbolzeile und Menue", () => {
         origin: baseURL,
       });
     await openM2(page);
-    await chooseMenu(page, "menu-copy-plain");
+    // Seit Y1 (#1023) liegt "Nur Text kopieren" im Menue "Kopieren".
+    await page.getByTestId("meeting-copy-menu").click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page
+      .getByTestId("menu-copy-plain")
+      .evaluate((el) => (el as HTMLElement).click());
     const text = await page.evaluate(() => navigator.clipboard.readText());
     expect(text.startsWith("Guten Morgen zusammen")).toBe(true);
     expect(text).not.toContain("[0:04]");

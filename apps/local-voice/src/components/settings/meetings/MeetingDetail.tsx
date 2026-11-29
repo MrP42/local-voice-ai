@@ -9,7 +9,13 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
-import { ArrowDown, Pencil } from "lucide-react";
+import {
+  ArrowDown,
+  LayoutTemplate,
+  Library,
+  Pencil,
+  Sparkles,
+} from "lucide-react";
 import { toast } from "sonner";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -23,6 +29,7 @@ import {
   type Participant,
   type StoredSegment,
 } from "@/bindings";
+import { ActionMenu } from "../../ui/ActionMenu";
 import { Alert } from "../../ui/Alert";
 import { Button } from "../../ui/Button";
 import { openSettingsTab } from "@/lib/openSettingsTab";
@@ -79,6 +86,8 @@ import {
 } from "@/lib/meetingSlides";
 import { FollowupDialog } from "./FollowupDialog";
 import { DocumentsPanel } from "./documents/DocumentsPanel";
+import { PROTOCOL_KEY, readDocType } from "./documents/docTypes";
+import type { DocActions, PendingDocAction } from "./docActions";
 import { MeetingExportDialog } from "./MeetingExportDialog";
 import { PeopleDialog } from "./people/PeopleDialog";
 import type { PersonRef } from "./people/PersonPopover";
@@ -565,6 +574,18 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const [loading, setLoading] = useState(true);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [copied, setCopied] = useState<"meta" | "plain" | null>(null);
+  // lva#1023: Handlungen des Dokuments im Reiter Protokoll für die Menüs im Kopf; ein
+  // Eintrag bei geschlossenem Reiter öffnet ihn und wartet, bis das Dokument gelesen ist.
+  const [docActions, setDocActions] = useState<DocActions | null>(null);
+  const [pendingDoc, setPendingDoc] = useState<PendingDocAction | null>(null);
+  useEffect(() => setPendingDoc(null), [meetingId]);
+  useEffect(() => {
+    if (!pendingDoc || !docActions) return;
+    setPendingDoc(null);
+    if (!docActions.hasDoc || docActions.editing) return;
+    if (pendingDoc === "copy") docActions.copy();
+    else docActions.save();
+  }, [pendingDoc, docActions]);
   const [transcriptError, setTranscriptError] = useState<string | null>(null);
   const [editText, setEditText] = useState("");
   const [saving, setSaving] = useState(false);
@@ -1105,7 +1126,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     .filter((s) => !s.hidden || s.id === slideViewerId)
     .sort((a, b) => a.number - b.number);
 
-  /** Symbolzeile (Bedienspalte) oder Menue im Kopf (schmal: mit allen Aktionen). */
+  /** Symbolzeile (Bedienspalte) oder die Menues im Kopf (schmal: mit allen Aktionen). */
   const actions = (mode: "toolbar" | "menu" | "menu-all") => (
     <MeetingActions
       mode={mode}
@@ -1123,6 +1144,15 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         jobProgress !== undefined
       }
       live={live}
+      doc={docActions}
+      onCompare={
+        variants.length >= 2 ? () => setCenterTab("compare") : undefined
+      }
+      onDocPending={(action) => {
+        setPendingDoc(action);
+        setCenterTab("minutes");
+      }}
+      docIsMinutes={readDocType() === PROTOCOL_KEY}
       chatOpen={chatOpen}
       copied={copied === "meta"}
       onExport={() => setExportOpen(true)}
@@ -1148,6 +1178,53 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       onExportTranscript={() => void exportTranscript()}
       onDetails={() => setDetailsOpen(true)}
       onDelete={() => setDeleteOpen(true)}
+    />
+  );
+
+  // lva#1023: die Vorlage steht im Reiter Protokoll als Umschalter (vorher Chip im Kopf);
+  // wählen, verwalten und neu erzeugen sind dieselben Dialoge wie im Menü „Mehr“.
+  const templateSwitch = (
+    <ActionMenu
+      labeled={{ labelClassName: "max-w-[16rem] truncate", size: "sm" }}
+      trigger={{
+        icon: LayoutTemplate,
+        label: templateInfo.templateName
+          ? t("meetings.header.template", { name: templateInfo.templateName })
+          : t("meetings.header.templateMenu"),
+        description: t("meetings.header.templateHint"),
+        testId: "template-chip",
+      }}
+      menuLabel={t("meetings.header.templateMenu")}
+      widthClass="w-72"
+      items={[
+        {
+          id: "choose",
+          label: t("meetings.actions.template"),
+          icon: LayoutTemplate,
+          onSelect: () => setTemplateOpen(true),
+          testId: "minutes-template-choose",
+        },
+        {
+          id: "manage",
+          label: t("meetings.templates.manage"),
+          icon: Library,
+          onSelect: () => setManagerOpen(true),
+          testId: "minutes-template-manage",
+        },
+        {
+          id: "regen",
+          label: t("meetings.actions.regenWithTemplate"),
+          icon: Sparkles,
+          onSelect: () => setRegenOpen(true),
+          disabled:
+            segments.length === 0 ||
+            live ||
+            meeting.status === "processing" ||
+            meeting.status === "queued" ||
+            jobProgress !== undefined,
+          testId: "minutes-template-regen",
+        },
+      ]}
     />
   );
 
@@ -1499,6 +1576,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             onFilter={(person) => onPersonFilter?.(person)}
             onAsk={(person) => onPersonAsk?.(person)}
             onManage={() => setPeopleOpen(true)}
+            onNameSpeakers={
+              hasDiarizedSpeakers ? () => setSpeakersOpen(true) : undefined
+            }
           />
         }
         languageSlot={
@@ -1516,8 +1596,6 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             onTranslate={() => setTranslateOpen(true)}
           />
         }
-        templateName={templateInfo.templateName}
-        onOpenTemplate={() => setTemplateOpen(true)}
         projectNames={projectNames}
         onRename={renameTo}
         renameNonce={renameNonce}
@@ -1529,7 +1607,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           if (isCenterTab(id)) setCenterTab(id);
         }}
         tabsLabel={t("meetings.layout.contentTabs")}
-        menu={actions(compact ? "menu-all" : "menu")}
+        actions={actions(compact ? "menu-all" : "menu")}
         partsSlot={
           <PartsTrigger
             info={partsInfo}
@@ -1642,6 +1720,8 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             slideRefs={slideRefs}
             onOpenSlide={(id) => setSlideJump({ id })}
             onFollowup={() => setFollowupOpen(true)}
+            onDocActions={setDocActions}
+            templateSwitch={templateSwitch}
             speakerTable={
               <SpeakerSharesTable
                 meetingId={meetingId}

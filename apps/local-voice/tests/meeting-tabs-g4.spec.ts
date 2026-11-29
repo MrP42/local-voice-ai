@@ -565,8 +565,9 @@ test.describe("Teilnehmende", () => {
     await expect(tip).toContainText(
       "Anna Berg, Ben Koch, Cem Aydin, Dora Lang, Emil Roth",
     );
-    // Der Kopf bleibt hoechstens 120 px hoch.
-    expect((await head(page).boundingBox())!.height).toBeLessThanOrEqual(120);
+    // Der Kopf bleibt begrenzt. lva#1023: 30-px-Marken in der schmalen Mitte (1366, mit
+    // Bedienspalte) je eine Zeile; die fruehere Grenze von 120 px galt der kleinen Chipzeile.
+    expect((await head(page).boundingBox())!.height).toBeLessThanOrEqual(270);
   });
 
   test("Popover: Person entfernen speichert ueber meetings_update_metadata", async ({
@@ -684,8 +685,9 @@ test("Datum: mit Jahr, im Kopf mit Wochentag, in der Liste kompakt", async ({
   await setup(page);
   await openM2(page);
   // m2 beginnt am 25.09.2026 um 16:13 (Europe/Berlin).
+  // lva#1023: die Datumsmarke traegt zusaetzlich die Dauer.
   await expect(page.getByTestId("date-chip")).toHaveText(
-    "Fr 25.09.2026, 16:13",
+    /^Fr 25\.09\.2026, 16:13\s*·\s*\d+ Min\.$/,
   );
   await expect(page.locator('[data-meeting-id="m2"]')).toContainText(
     "25.09.2026 \u00b7 16:13",
@@ -697,7 +699,7 @@ test("Datum: mit Jahr, im Kopf mit Wochentag, in der Liste kompakt", async ({
     );
   }
   // Der Info-Dialog nutzt dieselbe Form.
-  await page.getByTestId("meeting-details-open").click();
+  await page.getByTestId("date-chip").click();
   await expect(page.getByTestId("details-started")).toHaveText(
     "Fr 25.09.2026, 16:13",
   );
@@ -708,7 +710,7 @@ test("Datum: mit Jahr, im Kopf mit Wochentag, in der Liste kompakt", async ({
 // ---------------------------------------------------------------------------
 
 test.describe("Protokoll und KI-Notizen kompakt", () => {
-  test("Protokoll: Werkzeugzeile mit Symbolen, keine Vorlagenwahl und keine Pfadzeilen im Reiter", async ({
+  test("Protokoll: ruhige Werkzeugzeile, Aktionen in Kopieren und Mehr, keine Vorlagenwahl und keine Pfadzeilen im Reiter", async ({
     page,
   }) => {
     await setup(page);
@@ -717,21 +719,33 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
     const panel = page.getByTestId("mid-panel-minutes");
     const toolbar = panel.getByTestId("minutes-toolbar");
     await expect(toolbar).toBeVisible();
+    // lva#1023: keine Symbolreihe mehr ueber dem Protokoll ...
+    for (const id of [
+      "minutes-generate",
+      "minutes-copy",
+      "minutes-export",
+      "minutes-edit",
+      "minutes-readaloud",
+    ])
+      await expect(toolbar.getByTestId(id)).toHaveCount(0);
+    // ... die Aktionen stehen beschriftet in den Menues des Kopfes.
+    await head(page).getByTestId("meeting-copy-menu").click();
+    await expect(page.getByTestId("copy-menu-minutes")).toHaveText(
+      "Protokoll kopieren",
+    );
+    await expect(page.getByTestId("copy-menu-minutes-save")).toContainText(
+      "Protokoll speichern …",
+    );
+    await page.keyboard.press("Escape");
+    await head(page).getByTestId("meeting-menu").click();
     for (const [id, name] of [
-      ["minutes-generate", "Neu erzeugen"],
-      ["minutes-copy", "Protokoll kopieren"],
-      ["minutes-export", "Herunterladen"],
-    ] as const) {
-      const button = toolbar.getByTestId(id);
-      await expect(button).toHaveAttribute("aria-label", name);
-      const b = (await button.boundingBox())!;
-      expect([Math.round(b.width), Math.round(b.height)]).toEqual([28, 28]);
-    }
-    // Tooltip: Name und Kurzerklaerung.
-    await toolbar.getByTestId("minutes-copy").hover();
-    const tip = page.getByRole("tooltip");
-    await expect(tip.locator("strong")).toHaveText("Protokoll kopieren");
-    await expect(tip.locator("div.text-xs")).not.toHaveText("");
+      ["menu-doc-readaloud", "Protokoll vorlesen"],
+      ["menu-doc-readaloud-save", "Protokoll als Audio speichern"],
+      ["menu-doc-edit", "Protokoll bearbeiten"],
+      ["menu-regen-minutes", "Protokoll neu erzeugen"],
+    ] as const)
+      await expect(page.getByTestId(id)).toContainText(name);
+    await page.keyboard.press("Escape");
     // Was die Hoehe kostete, ist weg.
     await expect(panel.locator(".app-select__control")).toHaveCount(0);
     await expect(panel.getByText("Vorlagen verwalten")).toHaveCount(0);
@@ -765,11 +779,11 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
   }) => {
     await setup(page);
     await openM2(page);
-    // Das Menue steht im Kopf neben dem Info-Symbol.
+    // lva#1023: das Menue „Mehr“ steht im Kopf rechts neben „Kopieren“.
     const menu = head(page).getByTestId("meeting-menu");
-    const info = head(page).getByTestId("meeting-details-open");
+    const copy = head(page).getByTestId("meeting-copy-menu");
     expect((await menu.boundingBox())!.x).toBeGreaterThan(
-      (await info.boundingBox())!.x,
+      (await copy.boundingBox())!.x,
     );
     await page.getByTestId("meeting-menu").click();
     for (const name of [
@@ -824,7 +838,7 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
   }) => {
     await setup(page);
     await openM2(page);
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     const dialog = page.getByRole("dialog", { name: "Details" });
     await expect(dialog.getByTestId("details-minutes-file")).toContainText(
       "C:/Users/patrick/Protokolle/SWK-Lastgang.docx",
@@ -837,14 +851,21 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
     );
   });
 
-  test("Kopf: der Chip Vorlage zeigt die Wahl, ein Klick oeffnet die Vorlagenwahl", async ({
+  test("Reiter Protokoll: der Umschalter Vorlage zeigt die Wahl und oeffnet die Vorlagenwahl", async ({
     page,
   }) => {
     await setup(page);
     await openM2(page);
+    // lva#1023: die Vorlage steht im Reiter Protokoll (Umschalter), nicht mehr im Kopf.
+    await expect(page.getByTestId("template-chip")).toHaveCount(0);
+    await centerTab(page, "Protokoll").click();
     const chip = page.getByTestId("template-chip");
     await expect(chip).toHaveText("Vorlage: Kundengespräch / Vertrieb");
     await chip.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page
+      .getByTestId("minutes-template-choose")
+      .evaluate((el) => (el as HTMLElement).click());
     await expect(page.getByTestId("template-dialog")).toBeVisible();
   });
 

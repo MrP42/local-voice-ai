@@ -341,6 +341,33 @@ const openMinutes = async (page: Page) => {
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
 };
 
+/**
+ * Y1 (#1023): "Vorlesen" und "Audio speichern" stehen nicht mehr als Symbole ueber dem
+ * Protokoll, sondern im Menue "Mehr" des Kopfes. Die Steuerung erscheint beim Vorlesen
+ * (und der Abbrechen-Knopf beim Speichern) weiter in der Zeile ueber dem Dokument.
+ */
+const openMore = async (page: Page) => {
+  await page.getByTestId("meeting-menu").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+};
+const chooseMore = async (page: Page, testId: string) => {
+  await openMore(page);
+  await page.getByTestId(testId).evaluate((el) => (el as HTMLElement).click());
+  await expect(page.getByRole("menu")).toHaveCount(0);
+};
+const readAloud = (page: Page) => chooseMore(page, "menu-doc-readaloud");
+const saveAudio = (page: Page) => chooseMore(page, "menu-doc-readaloud-save");
+/** Steht "Protokoll vorlesen" im Menue "Mehr" bereit (oder gesperrt)? */
+const expectReadAloud = async (page: Page, enabled: boolean) => {
+  await openMore(page);
+  const item = page.getByTestId("menu-doc-readaloud");
+  await expect(item).toHaveText("Protokoll vorlesen");
+  if (enabled) await expect(item).toBeEnabled();
+  else await expect(item).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+};
+
 test.describe("Vorlesen in den Aufnahmen", () => {
   test("Markdown wird zu Klartext: ohne Zeichen, Belege und Tabellenstriche", () => {
     expect(markdownToSpeech(MINUTES)).toBe(SPOKEN);
@@ -397,7 +424,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       w.__documents = [w.__minutesDoc(1, body)];
     }, `${MINUTES}\n\n## Sprecher & Redeanteile\n\n| Sprecher | Redezeit | Anteil |\n|---|---|---|\n| Anna | 10:00 | 60,0 % |\n| Ben | 06:40 | 40,0 % |\n`);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect
       .poll(async () => (await calls(page, "tts_speak_text")).length)
       .toBe(1);
@@ -405,7 +432,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       text: SPOKEN,
     });
     await page.getByTestId("minutes-readaloud-bar-stop").click();
-    await page.getByTestId("minutes-readaloud-save").click();
+    await saveAudio(page);
     await expect
       .poll(async () => (await calls(page, "tts_speak_to_file")).length)
       .toBe(1);
@@ -415,17 +442,18 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
   });
 
-  test("Vorlesen-Knopf blendet die Steuerung in der Werkzeugzeile ein, Stopp blendet sie aus", async ({
+  test("Vorlesen (Menue Mehr) blendet die Steuerung in der Werkzeugzeile ein, Stopp blendet sie aus", async ({
     page,
   }) => {
     await withMinutes(page);
     await openMinutes(page);
-    const speak = page.getByTestId("minutes-readaloud");
     const bar = page.getByTestId("minutes-readaloud-bar");
-    await expect(speak).toHaveAttribute("aria-label", "Vorlesen");
+    // Ueber dem Protokoll steht kein Vorlese-Symbol mehr (Y1, #1023).
+    await expect(page.getByTestId("minutes-readaloud")).toHaveCount(0);
     await expect(bar).toHaveCount(0);
+    await expectReadAloud(page, true);
 
-    await speak.click();
+    await readAloud(page);
     // Der vorhandene Vorlese-Befehl bekommt den angezeigten Text als Klartext.
     await expect
       .poll(async () => (await calls(page, "tts_speak_text")).length)
@@ -435,19 +463,13 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
 
     // Die Steuerung steht IN der Werkzeugzeile (keine zweite Zeile darunter):
-    // gleiche Mittellinie wie "Neu erzeugen", "Kopieren", Stimmenmenue und "Audio speichern".
+    // gleiche Mittellinie wie das Stimmenmenue.
     await expect(bar).toBeVisible();
-    await expect(speak).toHaveCount(0);
     await expect(
       page.getByTestId("minutes-toolbar").getByTestId("minutes-readaloud-bar"),
     ).toBeVisible();
-    const row = (await center(page, "minutes-generate")).y;
-    for (const id of [
-      "minutes-copy",
-      "minutes-readaloud-bar",
-      "minutes-readaloud-bar-voice-menu",
-      "minutes-readaloud-save",
-    ]) {
+    const row = (await center(page, "minutes-readaloud-bar")).y;
+    for (const id of ["minutes-readaloud-bar-voice-menu"]) {
       expect(Math.abs((await center(page, id)).y - row)).toBeLessThan(4);
     }
     const toolbar = await page.getByTestId("minutes-toolbar").boundingBox();
@@ -455,22 +477,21 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     expect(document!.y).toBeGreaterThan(toolbar!.y + toolbar!.height - 1);
     expect(toolbar!.height).toBeLessThan(44);
 
-    // Stopp: Steuerung weg, Knopf zurueck auf Vorlesen.
+    // Stopp: Steuerung weg, Vorlesen steht wieder bereit.
     await page.getByTestId("minutes-readaloud-bar-stop").click();
     await expect
       .poll(async () => (await calls(page, "tts_cancel")).length)
       .toBe(1);
     await expect(bar).toHaveCount(0);
-    await expect(speak).toHaveAttribute("aria-label", "Vorlesen");
+    await expectReadAloud(page, true);
     // Kein Fehler-Toast nach eigenem Stopp.
     await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
 
     // Zweiter Lauf, diesmal bis zum Ende: die Steuerung verschwindet von selbst.
-    await speak.click();
+    await readAloud(page);
     await expect(bar).toBeVisible();
     await page.evaluate(() => (window as any).__speakEnd());
     await expect(bar).toHaveCount(0);
-    await expect(speak).toHaveAttribute("aria-label", "Vorlesen");
     expect((await calls(page, "tts_speak_text")).length).toBe(2);
   });
 
@@ -479,7 +500,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
   }) => {
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     const bar = page.getByTestId("minutes-readaloud-bar");
     await expect(bar).toBeVisible();
     await page.evaluate(() => {
@@ -526,7 +547,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     await page.evaluate(() => {
       (window as any).__speakError = "Der Sprachserver läuft nicht";
     });
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await page.evaluate(() => (window as any).__speakEnd());
     await expect(page.locator("[data-sonner-toast]")).toContainText(
       "Vorlesen fehlgeschlagen: Der Sprachserver läuft nicht",
@@ -547,7 +568,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
     };
 
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect(bar).toBeVisible();
     await page.evaluate(() => {
       const w = window as any;
@@ -565,7 +586,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     await expect
       .poll(async () => (await calls(page, "tts_cancel")).length)
       .toBe(1);
-    await expect(page.getByTestId("minutes-readaloud")).toBeVisible();
+    await expectReadAloud(page, true);
     await expect(bar).toHaveCount(0);
 
     // Zurueck: dieselbe Sitzung, "Weiter" setzt fort -- ohne Neustart.
@@ -577,7 +598,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
 
     // Wieder weg, und dort eine NEUE Wiedergabe: sie ersetzt die globale Sitzung.
     await openRecording("Zweiter Termin Schulz");
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect
       .poll(async () => (await calls(page, "tts_speak_text")).length)
       .toBe(2);
@@ -608,18 +629,19 @@ test.describe("Vorlesen in den Aufnahmen", () => {
 
     // Eine gemerkte Stelle laesst sich verwerfen: Stopp blendet die Steuerung aus.
     await openRecording("Zweiter Termin Schulz");
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await openRecording("Kundentermin Meyer");
     await expect(bar).toHaveAttribute("data-view", "saved");
     await page.getByTestId("minutes-readaloud-bar-stop").click();
     await expect(bar).toHaveCount(0);
-    await expect(page.getByTestId("minutes-readaloud")).toBeVisible();
+    await expectReadAloud(page, true);
   });
 
-  test("ohne Protokoll gibt es keinen Vorlesen-Knopf", async ({ page }) => {
+  test("ohne Protokoll ist Vorlesen im Menue gesperrt", async ({ page }) => {
     await openMinutes(page);
     await expect(page.getByTestId("minutes-empty")).toBeVisible();
-    await expect(page.getByTestId("minutes-readaloud")).toHaveCount(0);
+    await expectReadAloud(page, false);
+    await expect(page.getByTestId("minutes-readaloud-bar")).toHaveCount(0);
   });
 
   test("Wiedergabeleiste: Pause/Weiter, Satzsprung, Stopp, Satzanzeige", async ({
@@ -631,7 +653,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     // Ohne Vorlesen keine Leiste.
     await expect(bar).toHaveCount(0);
 
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect(bar).toBeVisible();
     await page.evaluate(() => {
       const w = window as any;
@@ -682,13 +704,10 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     ).toEqual([1, -1]);
     await expect(toggle).toHaveAttribute("aria-label", "Pause");
 
-    // Stopp: Leiste weg, Knopf zurueck auf Vorlesen.
+    // Stopp: Leiste weg, Vorlesen steht wieder bereit.
     await page.getByTestId("minutes-readaloud-bar-stop").click();
     await expect(bar).toHaveCount(0);
-    await expect(page.getByTestId("minutes-readaloud")).toHaveAttribute(
-      "aria-label",
-      "Vorlesen",
-    );
+    await expectReadAloud(page, true);
     await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
   });
 
@@ -698,7 +717,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     await withMinutes(page);
     await openMinutes(page);
     const bar = page.getByTestId("minutes-readaloud-bar");
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect(bar).toBeVisible();
     // Von aussen angehalten (Vorlesen-Seite): nicht am Ende, also Weiter moeglich.
     await page.evaluate(() => {
@@ -730,7 +749,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     const voice = page.getByTestId("minutes-readaloud-bar-voice");
     await expect(voice).toBeVisible();
     // Dezent: kein Dropdown-Feld, nur ein kleiner Pfeil-Knopf und daneben klein der Name.
@@ -777,7 +796,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     const toggle = page.getByTestId("minutes-readaloud-bar-toggle");
     await expect(toggle).toHaveAttribute("aria-label", "Pause");
     await page.evaluate(() =>
@@ -827,7 +846,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await page.getByTestId("minutes-readaloud-bar-voice-menu").click();
     await page.getByRole("menuitem", { name: /^anna\b/ }).click();
     await page.evaluate(() =>
@@ -848,7 +867,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     // (Start, Weiter, Satzsprung) die Startposition.
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     const position = page.getByTestId("minutes-readaloud-bar-position");
     // Noch keine Meldung: die Gesamtzahl ist unbekannt, also kein Zaehler.
     await expect(position).toHaveCount(0);
@@ -920,7 +939,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect(page.getByTestId("minutes-readaloud-bar")).toBeVisible();
     await page.evaluate(() =>
       (window as any).__emit("tts-speak-progress", { position: 2, total: 6 }),
@@ -962,9 +981,10 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
     await withMinutes(page);
     await openMinutes(page);
+    // Vor dem Start steht kein Speicher-Symbol in der Zeile, nur der Menue-Eintrag.
     const save = page.getByTestId("minutes-readaloud-save");
-    await expect(save).toHaveAttribute("aria-label", "Audio speichern");
-    await save.click();
+    await expect(save).toHaveCount(0);
+    await saveAudio(page);
 
     await expect
       .poll(async () => (await calls(page, "tts_speak_to_file")).length)
@@ -982,7 +1002,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     // Lesen ist dafuer nicht noetig: keine Wiedergabe gestartet.
     expect((await calls(page, "tts_speak_text")).length).toBe(0);
 
-    // Fortschritt im Knopf, Klick bricht ab.
+    // Fortschritt im Abbrechen-Knopf der Zeile (und im Menue), Klick bricht ab.
     await page.evaluate(() =>
       (window as any).__emit("tts-export-progress", {
         position: 2,
@@ -994,6 +1014,11 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       "aria-label",
       "Speichern abbrechen (2 von 6 Sätzen)",
     );
+    await openMore(page);
+    await expect(page.getByTestId("menu-doc-readaloud-save")).toHaveText(
+      "Speichern abbrechen",
+    );
+    await page.keyboard.press("Escape");
     await save.click();
     await expect
       .poll(async () => (await calls(page, "tts_export_cancel")).length)
@@ -1005,11 +1030,11 @@ test.describe("Vorlesen in den Aufnahmen", () => {
         cancelled: true,
       }),
     );
-    await expect(save).toHaveAttribute("aria-label", "Audio speichern");
+    await expect(save).toHaveCount(0);
     await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
 
     // Zweiter Lauf bis zum Ende: Meldung mit dem Pfad.
-    await save.click();
+    await saveAudio(page);
     await expect
       .poll(async () => (await calls(page, "tts_speak_to_file")).length)
       .toBe(2);
@@ -1023,7 +1048,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     await expect(page.locator("[data-sonner-toast]")).toContainText(
       "C:\\Audio\\protokoll.wav",
     );
-    await expect(save).toHaveAttribute("aria-label", "Audio speichern");
+    await expect(save).toHaveCount(0);
   });
 
   test("Audio speichern: ohne Auswahl im Dialog passiert nichts", async ({
@@ -1031,7 +1056,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
   }) => {
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud-save").click();
+    await saveAudio(page);
     await expect
       .poll(async () => (await calls(page, "plugin:dialog|save")).length)
       .toBe(1);
@@ -1048,9 +1073,9 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     });
     await withMinutes(page);
     await openMinutes(page);
-    await expect(page.getByTestId("minutes-readaloud")).toBeVisible();
+    await expectReadAloud(page, true);
     await page.screenshot({ path: `${dir}/einzeiler-aus.png` });
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect(page.getByTestId("minutes-readaloud-bar")).toBeVisible();
     await page.evaluate(() => {
       const w = window as any;
@@ -1110,7 +1135,7 @@ test.describe("Hervorhebung beim Vorlesen des Protokolls", () => {
   }) => {
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await speakSentence(page, 2, "Angebot bis Freitag senden.");
     const sizes = () =>
       page.evaluate(() =>
@@ -1132,7 +1157,9 @@ test.describe("Hervorhebung beim Vorlesen des Protokolls", () => {
       )
       .toEqual([]);
     const narrow = await sizes();
-    expect(narrow.length).toBeGreaterThanOrEqual(8);
+    // Seit Y1 (#1023) stehen nur noch die Wiedergabe-Steuerung und das Stimmenmenue
+    // in der Zeile (Neu erzeugen, Bearbeiten, Kopieren, Speichern im Kopf).
+    expect(narrow.length).toBeGreaterThanOrEqual(5);
     // Kein waagerechtes Scrollen durch die groesseren Knoepfe.
     expect(
       await page.evaluate(
@@ -1153,7 +1180,7 @@ test.describe("Hervorhebung beim Vorlesen des Protokolls", () => {
   }) => {
     await withMinutes(page);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await expect(page.getByTestId("minutes-readaloud-bar")).toBeVisible();
     expect(await highlighted(page)).toBeNull();
 
@@ -1207,7 +1234,7 @@ test.describe("Hervorhebung beim Vorlesen des Protokolls", () => {
       ];
     });
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     const section = () =>
       page.evaluate(() => {
         const h = (CSS as any).highlights.get("readaloud-cur");
@@ -1240,7 +1267,7 @@ test.describe("Hervorhebung beim Vorlesen des Protokolls", () => {
       w.__documents = [w.__minutesDoc(1, "- Januar beginnt.\n- Ja.")];
     });
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await speakSentence(page, 1, "Ja.");
     await expect.poll(() => highlighted(page)).toEqual(["Ja."]);
   });
@@ -1255,7 +1282,7 @@ test.describe("Hervorhebung beim Vorlesen des Protokolls", () => {
       w.__documents = [w.__minutesDoc(1, body)];
     }, body);
     await openMinutes(page);
-    await page.getByTestId("minutes-readaloud").click();
+    await readAloud(page);
     await speakSentence(page, 69, "Punkt Nummer 70 der Besprechung.");
     await expect
       .poll(async () => (await highlighted(page))?.join(""))
@@ -1343,8 +1370,8 @@ test.describe("Status nur bei Laufendem und Fehlern", () => {
     await expect(page.getByTestId("rec-detail-head")).not.toContainText(
       "Fertig",
     );
-    // Die anderen Chips bleiben.
-    await expect(page.getByTestId("source-chip")).toBeVisible();
+    // Die anderen Marken bleiben (Quelle seit Y1 im Hinweis der Datumsmarke).
+    await expect(page.getByTestId("date-chip")).toBeVisible();
     await expect(page.getByTestId("duration-chip")).toBeVisible();
 
     await page.getByText("Fehlerhafte Aufnahme", { exact: true }).click();

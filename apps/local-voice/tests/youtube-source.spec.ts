@@ -92,7 +92,11 @@ test.describe("Link einfügen", () => {
 
     // Die neue Besprechung ist gewaehlt: Titel, Quelle YouTube, Kanal.
     await expect(page.getByTestId("meeting-title")).toHaveText(YT_TITLE);
-    await expect(page.getByTestId("rec-detail-head")).toContainText("YouTube");
+    // lva#1023: die Quelle steht im Hinweis der Datumsmarke (und im Details-Dialog).
+    await expect(page.getByTestId("date-chip")).toHaveAttribute(
+      "data-source",
+      "youtube",
+    );
     await expect(page.getByTestId("yt-panel")).toBeVisible();
     await expect(page.getByTestId("yt-channel")).toHaveText(YT_CHANNEL);
     // Sie steht in der Liste.

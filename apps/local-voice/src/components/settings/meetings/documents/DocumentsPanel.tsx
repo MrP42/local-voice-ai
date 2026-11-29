@@ -12,6 +12,7 @@ import { PresenterSendDialog } from "./PresenterSendDialog";
 import { ActionMenu, type ActionMenuItem } from "../../../ui/ActionMenu";
 import type { SlideRefs } from "../../../whats-new/MarkdownContent";
 import { MinutesView } from "../MinutesView";
+import type { DocActions } from "../docActions";
 import { ProvenanceArea } from "../variants/ProvenanceArea";
 import {
   PROTOCOL_KEY,
@@ -29,6 +30,10 @@ interface DocumentsPanelProps {
   onFollowup: () => void;
   /** #242: bedienbare Tabelle "Sprecher & Redeanteile" im Protokoll. */
   speakerTable?: React.ReactNode;
+  /** lva#1023: Handlungen des angezeigten Dokuments für die Menüs im Kopf. */
+  onDocActions?: (actions: DocActions | null) => void;
+  /** lva#1023: Umschalter „Vorlage ▾“ (wählen, verwalten, neu erzeugen); nur beim Protokoll. */
+  templateSwitch?: React.ReactNode;
 }
 
 /**
@@ -44,6 +49,8 @@ export const DocumentsPanel: React.FC<DocumentsPanelProps> = ({
   onOpenSlide,
   onFollowup,
   speakerTable,
+  onDocActions,
+  templateSwitch,
 }) => {
   const { t } = useTranslation();
   const [types, setTypes] = useState<DocTypeInfo[]>([]);
@@ -152,6 +159,7 @@ export const DocumentsPanel: React.FC<DocumentsPanelProps> = ({
           onClick={() => setSendOpen(true)}
         />
       )}
+      {activeKey === PROTOCOL_KEY && templateSwitch}
       {types.length > 0 && (
         <ActionMenu
           trigger={{
@@ -204,6 +212,7 @@ export const DocumentsPanel: React.FC<DocumentsPanelProps> = ({
           docType={active && active.engine === "document" ? active : undefined}
           toolbarLead={bar}
           speakerTable={speakerTable}
+          onActions={onDocActions}
         />
       </ProvenanceArea>
     </div>

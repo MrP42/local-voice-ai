@@ -10,9 +10,7 @@ import { Select } from "../../../ui/Select";
 import { translateMeetingError } from "../meetingErrors";
 import { translateVariantError } from "../variants/useVariants";
 import { languageName, languageOptions } from "./languages";
-
-const CHIP =
-  "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-mid-gray/30 px-2 text-xs text-text/80";
+import { MARK_BUTTON, MARK_ICON } from "../headerMark";
 
 export interface LanguageRetranscribeRequest {
   /** Die gewählte Sprache. */
@@ -128,15 +126,13 @@ export const LanguageChip: React.FC<LanguageChipProps> = ({
         }
         title={sourceText}
         onClick={() => setOpen(true)}
-        className={`${CHIP} cursor-pointer hover:border-logo-primary focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-logo-primary ${
-          warn ? "border-yellow-500/60" : ""
-        }`}
+        className={`${MARK_BUTTON} ${warn ? "border-yellow-500/60" : ""}`}
       >
         <Languages
-          width={12}
-          height={12}
+          width={MARK_ICON}
+          height={MARK_ICON}
           aria-hidden="true"
-          className="shrink-0"
+          className="shrink-0 text-text/70"
         />
         {/* Schmal nur der Code; der volle Name steht im Namen für Hilfsmittel. */}
         <span aria-hidden="true" className="@[34rem]:hidden">
@@ -147,8 +143,8 @@ export const LanguageChip: React.FC<LanguageChipProps> = ({
         </span>
         {warn && (
           <AlertTriangle
-            width={12}
-            height={12}
+            width={MARK_ICON}
+            height={MARK_ICON}
             aria-hidden="true"
             className="shrink-0 text-yellow-500"
           />
