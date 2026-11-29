@@ -16,6 +16,8 @@ import { TabList } from "../../ui/TabList";
 import type { LowerTab } from "@/lib/meetingTabs";
 import type { RecLayout } from "./useRecLayout";
 import { useStableSlot } from "./useStableSlot";
+import { AskFloat } from "./ask/AskFloat";
+import type { AskSize } from "./ask/useAskFloat";
 
 /** Die Stellen, an denen die Detailansicht ihre Teile einhaengt. */
 export interface RecSlotRefs {
@@ -124,6 +126,18 @@ interface RecWorkspaceProps {
    * einklappbar. Ohne Wirkung in den anderen Breiten.
    */
   flow?: boolean;
+  /** lva#1025: Statuszeile am Fuss der Arbeitsflaeche (nur bei geoeffneter Aufnahme). */
+  statusLine?: React.ReactNode;
+  /**
+   * lva#1025: das schwebende Fragen-Feld. Offen zieht der Chat (derselbe Knoten,
+   * derselbe Zustand) aus dem Reiter "Fragen" in das Feld; der Reiter zeigt solange
+   * einen Hinweis.
+   */
+  ask?: {
+    open: boolean;
+    size: AskSize;
+    onClose: () => void;
+  };
 }
 
 /**
@@ -158,6 +172,8 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   chatBody,
   dropOverlay,
   flow = false,
+  statusLine,
+  ask,
 }) => {
   const { t } = useTranslation();
   const { mode, sessions, right, split, sessionsColumn } = layout;
@@ -175,6 +191,10 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
     "rec-controls-area",
   );
   const lowerSlot = useStableSlot("flex min-h-0 min-w-0 flex-1 flex-col");
+  // lva#1025: der Chat in einem festen Knoten; er haengt im Reiter "Fragen" oder im
+  // schwebenden Feld, ohne neu gebaut zu werden.
+  const chatSlot = useStableSlot("flex min-h-0 min-w-0 flex-1 flex-col");
+  const askOpen = detailActive && ask?.open === true;
 
   // Nach einer Groessenaenderung kann die Schublade ueberfluessig werden.
   useEffect(() => {
@@ -197,9 +217,20 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   // Zeichen -- beides ginge beim Reiterwechsel verloren.
   // Den Chat gibt es erst nach dem ersten Oeffnen (er laedt beim Einhaengen).
   const [chatSeen, setChatSeen] = useState(rightTab === "chat");
+  const chatMounted = chatSeen || rightTab === "chat" || askOpen;
   useEffect(() => {
-    if (rightTab === "chat") setChatSeen(true);
-  }, [rightTab]);
+    if (rightTab === "chat" || askOpen) setChatSeen(true);
+  }, [rightTab, askOpen]);
+
+  const askFloat =
+    askOpen && ask ? (
+      <AskFloat
+        size={ask.size}
+        onClose={ask.onClose}
+        host={chatSlot.host}
+        narrow={narrow}
+      />
+    ) : null;
 
   const sessionsColumnEl = (
     <div
@@ -290,20 +321,28 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
     >
       {/* Der Platz haelt genau die Hoehe der Flaeche: das Transkript fuellt den
           Rest und scrollt in sich. Reicht die Hoehe auch fuer die Mindesthoehen
-          nicht (Video gross, Fenster klein), scrollt die Flaeche als Ganzes. */}
-      <div
-        data-testid="rec-content-scroll"
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        {detailActive ? (
-          <div
-            ref={slotRefs.content}
-            className="flex h-full min-h-0 flex-col gap-2 px-4 py-3"
-          />
-        ) : (
-          idleContent
-        )}
+          nicht (Video gross, Fenster klein), scrollt die Flaeche als Ganzes.
+          Das schwebende Fragen-Feld liegt ueber diesem Platz, nicht ueber der
+          Statuszeile darunter. */}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          data-testid="rec-content-scroll"
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          {detailActive ? (
+            <div
+              ref={slotRefs.content}
+              className="flex h-full min-h-0 flex-col gap-2 px-4 py-3"
+            />
+          ) : (
+            idleContent
+          )}
+        </div>
+        {!narrow && askFloat}
       </div>
+      {/* Schmal steht die Statuszeile am Fuß des unteren Bereichs (s. u.), damit
+          die geteilte Inhaltskarte ihre Höhe behält. */}
+      {detailActive && !narrow && statusLine}
       {dropOverlay}
     </div>
   );
@@ -350,7 +389,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
           idleNotes
         )}
       </div>
-      {(chatSeen || rightTab === "chat") && (
+      {chatMounted && (
         <div
           role="tabpanel"
           hidden={rightTab !== "chat"}
@@ -359,7 +398,23 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
           }
           data-testid="rec-chat"
         >
-          {chatBody}
+          {askOpen ? (
+            <div
+              data-testid="rec-chat-floating"
+              className="space-y-2 p-3 text-sm text-text/70"
+            >
+              <p>{t("meetings.ask.floating")}</p>
+              <button
+                type="button"
+                onClick={ask?.onClose}
+                className="rounded-md border border-mid-gray/30 px-2 py-1 text-xs font-medium text-text hover:bg-mid-gray/10 cursor-pointer"
+              >
+                {t("meetings.ask.dock")}
+              </button>
+            </div>
+          ) : (
+            <div ref={chatSlot.host} className="flex min-h-0 flex-1 flex-col" />
+          )}
         </div>
       )}
     </div>
@@ -540,6 +595,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
                         : "flex min-h-0 flex-1 flex-col"
                   }
                 />
+                {detailActive && statusLine}
               </div>
             </div>
           </div>
@@ -561,10 +617,12 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             {right.collapsed ? rightRail : rightColumn}
           </>
         )}
+        {narrow && askFloat}
       </div>
       {createPortal(contentCard, contentSlot.el)}
       {createPortal(controlsPiece, controlsSlot.el)}
       {createPortal(lowerCard, lowerSlot.el)}
+      {chatMounted && createPortal(chatBody, chatSlot.el)}
     </>
   );
 };

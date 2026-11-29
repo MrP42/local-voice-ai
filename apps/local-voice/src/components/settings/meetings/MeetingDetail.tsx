@@ -97,6 +97,9 @@ import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { JobPanel } from "./JobProgress";
 import { QueuePanel } from "./QueueStatus";
+import { ProgressLine } from "./ProgressLine";
+import { isAskKey } from "./ask/useAskFloat";
+import { useSectionActive } from "../../shell/KeepAlive";
 import { audioTranscriptPlayer } from "./transcriptPlayer";
 import { useMeetingParts } from "./parts/useMeetingParts";
 import { AppendNotice, PartsDialog, PartsTrigger } from "./parts/PartsChip";
@@ -495,21 +498,20 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     nonce: number;
   } | null>(null);
 
+  // lva#1025: Strg+J (macOS ⌘J) schaltet das schwebende Fragen-Feld; nur solange
+  // diese Seite sichtbar ist (KeepAlive) und kein modaler Dialog offen ist. Die
+  // Taste fuegt nichts ein, ein Textfeld behaelt seinen Inhalt.
+  const sectionActive = useSectionActive();
   useEffect(() => {
+    if (!sectionActive) return;
     const onKey = (e: KeyboardEvent) => {
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === "j"
-      ) {
-        e.preventDefault();
-        onChatToggle();
-      }
+      if (!isAskKey(e)) return;
+      e.preventDefault();
+      onChatToggle();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onChatToggle]);
+  }, [onChatToggle, sectionActive]);
 
   /**
    * Beleg aus dem Chat: Transkript-Stelle wie eine KI-Notizen-Quelle
@@ -1617,6 +1619,14 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         }
         autoEdit={autoRename}
         onAutoEditStarted={onAutoRenameStarted}
+      />
+      {/* lva#1025: unter dem Reiterband, nur solange etwas läuft oder wartet. */}
+      <ProgressLine
+        meetingId={meetingId}
+        progress={jobProgress}
+        place={queuePosition}
+        heldForRecording={held}
+        queue={importQueue}
       />
 
       <PartsTrigger
