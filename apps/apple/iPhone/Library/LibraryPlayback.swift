@@ -231,13 +231,21 @@ final class LibraryPlayback: NSObject, ObservableObject {
             }
         }
         sessionObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init) == .began
-            MainActor.assumeIsolated { if began, self?.busy == true { self?.pause() } }
+            let info = note.userInfo
+            let type = (info?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            let suspended = (info?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init) == .appWasSuspended
+            let options = AVAudioSession.InterruptionOptions(rawValue: info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            MainActor.assumeIsolated { self?.audioInterruption(type, appWasSuspended: suspended, shouldResume: options.contains(.shouldResume)) }
         })
         sessionObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             // Kopfhörer abgezogen: anhalten statt über den Lautsprecher weiterzuspielen.
-            MainActor.assumeIsolated { if reason == .oldDeviceUnavailable, self?.busy == true { self?.pause() } }
+            // Auch eine vorgemerkte Fortsetzung nach einer Unterbrechung verfällt (lva#1012).
+            MainActor.assumeIsolated {
+                guard reason == .oldDeviceUnavailable else { return }
+                self?.interruption.routeLost()
+                if self?.busy == true { self?.pause() }
+            }
         })
     }
 
@@ -409,6 +417,20 @@ final class LibraryPlayback: NSObject, ObservableObject {
         UserDefaults.standard.set(next.rawValue, forKey: Self.surfaceKey(book.id))
     }
     private var resumeAfterReading = false
+    /// Nach einer Navi-Ansage, Siri oder einem Anruf von selbst weiter (lva#1012).
+    private var interruption = InterruptionResume()
+
+    private func audioInterruption(_ type: AVAudioSession.InterruptionType?, appWasSuspended: Bool, shouldResume: Bool) {
+        switch type {
+        case .began:
+            let wasPlaying = busy
+            if wasPlaying { pause() }
+            interruption.began(at: Date(), wasPlaying: wasPlaying, appWasSuspended: appWasSuspended)
+        case .ended:
+            if interruption.ended(shouldResume: shouldResume), mode != nil, !busy { play() }
+        default: break
+        }
+    }
 
     private var readingSession: ReadingSession?
     private var readingSessionBook: String?
@@ -1832,6 +1854,7 @@ final class LibraryPlayback: NSObject, ObservableObject {
     // MARK: Gemeinsam
 
     func play() {
+        interruption.userActed()
         stopVoicePreview()
         leaveReadingForPlayback()
         activateSession()
@@ -1848,6 +1871,7 @@ final class LibraryPlayback: NSObject, ObservableObject {
     }
 
     func pause() {
+        interruption.userActed()
         if previewState.active != nil { stopVoicePreview(); return }
         checkpointReadingSession(ending: true)
         switch mode {
@@ -1880,6 +1904,7 @@ final class LibraryPlayback: NSObject, ObservableObject {
     func toggle() { busy ? pause() : play() }
 
     func stop() {
+        interruption.userActed()
         checkpointReadingSession(ending: true)
         stopVoicePreview()
         if mode == .audiobook { player?.pause(); saveAudio() }
