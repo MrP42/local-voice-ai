@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-clipboard",
+  "description": "Native clipboard fallback for copying meeting documents",
+  "windows": ["main"],
+  "permissions": ["clipboard-manager:allow-write-text"]
+}

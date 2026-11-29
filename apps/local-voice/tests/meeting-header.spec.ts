@@ -108,6 +108,30 @@ test.describe("Detailkopf", () => {
     );
   });
 
+  test("AK5: mit eingeklappter Bedienung bleibt der vollständige Kopf <= 200 px", async ({
+    page,
+  }) => {
+    await page.addInitScript((list) => {
+      (window as any).__participants = { m2: list };
+    }, PARTICIPANTS);
+    await openM2(page);
+    await emitMeeting(page, { ...PROGRESS, meeting_id: "m2" });
+    await expect(page.getByTestId("status-chip")).toHaveAttribute(
+      "data-state",
+      "processing",
+    );
+    await expect(page.getByTestId("participants-chip")).toContainText(
+      "5 Teilnehmende",
+    );
+    await expect(page.getByTestId("project-chip")).toBeVisible();
+    await page.getByTestId("right-collapse").click();
+    await expect(page.getByTestId("right-expand")).toBeVisible();
+    const box = (await head(page).boundingBox())!;
+    const tabs = (await head(page).getByRole("tablist").boundingBox())!;
+    expect(box.height).toBeLessThanOrEqual(200);
+    expect(tabs.y + tabs.height - box.y).toBeLessThanOrEqual(200);
+  });
+
   test("Kopf: Titel, Chips und Reiter; der grosse Statusblock und der Neu-transkribieren-Kasten entfallen", async ({
     page,
   }) => {
