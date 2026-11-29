@@ -80,6 +80,17 @@ export function useTranscriptFind({ lines, active, showTranscript }: Options) {
     setWanted(true);
     setFocusNonce((n) => n + 1);
   }, [store]);
+  // lva#1029: von außen mit einem Suchtext öffnen (Suche und Befehle); die
+  // Suchzeile übernimmt ihn, auch wenn sie schon offen ist.
+  const [seed, setSeed] = useState(0);
+  const openFindWith = useCallback(
+    (text: string) => {
+      lastQuery.current = text;
+      setSeed((n) => n + 1);
+      openFind();
+    },
+    [openFind],
+  );
   const closeFind = useCallback(() => setWanted(false), []);
   const toggleFind = useCallback(() => {
     if (openRef.current) closeFind();
@@ -135,7 +146,9 @@ export function useTranscriptFind({ lines, active, showTranscript }: Options) {
     store,
     lastQuery,
     focusNonce,
+    seed,
     openFind,
+    openFindWith,
     closeFind,
     toggleFind,
   };
