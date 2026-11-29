@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "history": {"collection":"reading_history","object_id":"book_1","book":"book_1","key":"reading:book_1","merge_case":"sitzungsunion"},
+  "keys": [
+    {"id":"altbuch-text","kind":"text","page":"page_1","tab":"original","key":"text:page_1:original","collection":"progress","object_id":"p_1cc895be08627dc3d835af135b172cec19b27a52"},
+    {"id":"reiter","kind":"text","page":"page_1","tab":"translation:en","key":"text:page_1:translation:en","collection":"progress","object_id":"p_ddce254c6c478f8575088417a8eee694b052766e"},
+    {"id":"altbuch-audio","kind":"audio","book":"book_1","key":"audio:book_1","collection":"progress","object_id":"p_a2c1ca2437fb704a1b98a055edf73fe3a02b095e"},
+    {"id":"fassung-audio","kind":"edition_audio","book":"book_1","edition":"ed_en","audio_key":"audio:book_1:ed_en","key":"audio:book_1:ed_en","collection":"progress","object_id":"p_27a2d08f6bd166a5db1e9a60a55708bb4f40fc49"},
+    {"id":"fassung-text","kind":"text","page":"page_en","tab":"original","key":"text:page_en:original","collection":"progress","object_id":"p_e44367344da2232e87503b28306cab198195c539"},
+    {"id":"sitzungen","kind":"reading","book":"book_1","key":"reading:book_1","collection":"progress","object_id":"p_ce3ff1331c1a7e5fb59248c480d0ce437972d04e"},
+    {"id":"resume","kind":"bookmark","key":"tts.resume.page_1:original","collection":"bookmark","object_id":"b_cd9f93c4b86c47e2bc3e34aca61d5630d1c52648"},
+    {"id":"lesezeichen","kind":"bookmark","key":"tts.bookmarks.page_1:original","collection":"bookmark","object_id":"b_6f6a4baffed82571e20085b2b6120df0ae54c290"}
+  ],
+  "merges": [
+    {"id":"ruecksprung-chars","a":{"offset":80,"length":100,"updated":1,"unit":"chars","heard":[[0,40]],"read":[[60,80]]},"b":{"offset":20,"length":100,"updated":2,"unit":"chars","heard":[[30,60]],"read":[[80,90]]},"expected":{"offset":20,"unit":"chars","frontier":90,"heard":[[0,60]],"read":[[60,90]]}},
+    {"id":"audio-ms","a":{"offset":120000,"length":300000,"updated":1,"unit":"ms","heard":[[0,120000]]},"b":{"offset":3000,"length":300000,"updated":2,"unit":"ms","heard":[[120000,121000]]},"expected":{"offset":3000,"unit":"ms","frontier":121000,"heard":[[0,121000]]}},
+    {"id":"altstand-ohne-grenze","a":{"offset":80,"updated":1},"b":{"offset":20,"updated":2},"expected":{"offset":20,"frontier":80}},
+    {"id":"roh-gegen-normalisiert","a":{"offset":8,"length":12,"updated":1,"unit":"chars","read":[[0,8]]},"b":{"offset":5,"length":9,"updated":2,"unit":"chars","source_hash":"synthetic-hash","source_edition":"ed_en","read":[[0,5]]},"expected":{"offset":5,"source_hash":"synthetic-hash","read":[[0,5]]},"history":{"coordinate":"raw","offset":8,"read":[[0,8]]}},
+    {"id":"hashwechsel","a":{"offset":8,"updated":1,"source_hash":"synthetic-old","heard":[[0,8]]},"b":{"offset":2,"updated":2,"source_hash":"synthetic-new","heard":[[0,2]]},"expected":{"offset":2,"source_hash":"synthetic-new","heard":[[0,2]]},"history":{"coordinate":"hash:synthetic-old","offset":8,"heard":[[0,8]]}},
+    {"id":"sitzungsunion","a":{"offset":0,"updated":1,"reading_log":[{"device":"synthetic-a","start_ms":1,"end_ms":30001,"edition":"ed_en","medium":"text","from":0,"to":8,"unit":"chars"}]},"b":{"offset":0,"updated":2,"reading_log":[{"device":"synthetic-a","start_ms":1,"end_ms":40001,"edition":"ed_en","medium":"text","from":0,"to":5,"unit":"chars"}]},"expected":{"offset":0,"reading_log":[{"device":"synthetic-a","start_ms":1,"end_ms":40001,"edition":"ed_en","medium":"text","from":0,"to":8,"unit":"chars"}]}},
+    {"id":"gleichstand","pending":"B2f","a":{"offset":80,"updated":10,"origin":{"device":"synthetic-a","event_id":"1"}},"b":{"offset":20,"updated":10,"origin":{"device":"synthetic-z","event_id":"1"}},"expected":{"offset":20,"origin":{"device":"synthetic-z","event_id":"1"}}},
+    {"id":"herkunft-nicht-erben","pending":"B2f","a":{"offset":80,"updated":1,"origin":{"device":"synthetic-a","event_id":"1"}},"b":{"offset":20,"updated":2},"expected":{"offset":20,"origin":null}}
+  ],
+  "coordinates": {"raw":"A\r\n😀é\rB","normalized":"A\n😀é\nB\n","raw_utf16":9,"normalized_utf16":8,"pending":"B2d"},
+  "pending_keys": [
+    {"id":"iphone-reiter-verbrauch","package":"B2d","current":"text:page_1:original","expected":"text:page_1:translation:en"},
+    {"id":"leerer-audioschluessel-ts","package":"B2e","current":"audio:book_1","expected":"audio:book_1:ed_en"},
+    {"id":"kurzbuch-desktop","package":"B2e","book":"book_1","page":"page_1","doc":"doc_7","language":"de","blob":"abcdef0123450000000000000000000000000000000000000000000000000000","current":"doc:page_1:doc_7","expected":"kurzbuch:v1:book_1:de:abcdef0123450000000000000000000000000000000000000000000000000000"},
+    {"id":"kurzbuch-iphone","package":"B2e","current":"text:book_1_kurzbuch_de_abcdef012345:original","expected":"kurzbuch:v1:book_1:de:abcdef0123450000000000000000000000000000000000000000000000000000"},
+    {"id":"kurzbuch-neue-version","package":"B2e","current":"doc:page_1:doc_7","expected":"kurzbuch:v1:book_1:de:abcdef0123451111111111111111111111111111111111111111111111111111"},
+    {"id":"kurzbuch-andere-sprache","package":"B2e","current":"doc:page_1:doc_7","expected":"kurzbuch:v1:book_1:en:abcdef0123450000000000000000000000000000000000000000000000000000"}
+  ]
+}
