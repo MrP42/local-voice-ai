@@ -103,3 +103,30 @@ const getPlaying = () => nowPlaying;
 export function useReaderNowPlaying(): ReaderNowPlaying | null {
   return useSyncExternalStore(subscribePlaying, getPlaying, getPlaying);
 }
+
+/**
+ * „← Bibliothek“ im Leser (lva#1011, Codex-Review #1021): die Bibliothek soll
+ * die Buchseite des gelesenen Buchs zeigen, nicht die Übersicht oder ein
+ * zuvor geöffnetes anderes Buch. Der Wunsch bleibt stehen, bis die
+ * Bibliothek ihn abholt – auch wenn sie erst danach eingehängt wird.
+ */
+let pendingBook: string | null = null;
+const pendingListeners = new Set<() => void>();
+
+export function requestLibraryBook(bookId: string | null): void {
+  if (pendingBook === bookId) return;
+  pendingBook = bookId;
+  for (const listener of pendingListeners) listener();
+}
+
+const subscribePending = (listener: () => void) => {
+  pendingListeners.add(listener);
+  return () => {
+    pendingListeners.delete(listener);
+  };
+};
+const getPending = () => pendingBook;
+
+export function usePendingLibraryBook(): string | null {
+  return useSyncExternalStore(subscribePending, getPending, getPending);
+}

@@ -111,6 +111,7 @@ import {
   getReaderOrigin,
   originCovers,
   publishReaderNowPlaying,
+  requestLibraryBook,
   setReaderOrigin,
   useReaderOrigin,
 } from "@/lib/library/readerOrigin";
@@ -3374,11 +3375,19 @@ export const TtsSettings = () => {
             : null,
         }
       : null;
+  // Die Leiste bedient die laufende Sitzung, egal welcher Reiter gerade offen
+  // ist: Fortsetzen nimmt die angehaltene Sitzung wieder auf und startet nie
+  // den geöffneten Text (Codex-Review #1021).
   const libraryToggle = useRef<() => void>(() => {});
-  libraryToggle.current = speaking ? pauseSpeaking : () => void speak();
+  libraryToggle.current = speaking
+    ? pauseSpeaking
+    : () => {
+        if (canResume) void resumeSpeaking();
+      };
   useEffect(() => {
     publishReaderNowPlaying(libraryPlaying, () => libraryToggle.current());
   });
+  useEffect(() => () => publishReaderNowPlaying(null, null), []);
   const kurzbuch = useMemo(
     () =>
       tab === "summary" && openDoc?.template_id === KURZBUCH_TEMPLATE_ID
@@ -4759,10 +4768,12 @@ export const TtsSettings = () => {
   // lva#1011: aus der Bibliothek geöffnet und noch im selben Buch → Teil der
   // Bibliothek (keine Seitenliste, zurück zum Buch).
   const inLibrary = originCovers(readerOrigin, activePage);
-  const backToLibrary = () =>
+  const backToLibrary = () => {
+    requestLibraryBook(readerOrigin?.bookId ?? null);
     window.dispatchEvent(
       new CustomEvent("lv-navigate", { detail: { section: "library" } }),
     );
+  };
 
   return (
     <PageShell
@@ -4818,7 +4829,9 @@ export const TtsSettings = () => {
       )}
       <div
         ref={ws.ref}
-        className="tts-workspace tts-workspace--fill w-full flex gap-4 items-stretch"
+        className={`tts-workspace tts-workspace--fill w-full flex gap-4 items-stretch${
+          inLibrary ? " tts-workspace--in-library" : ""
+        }`}
       >
         {!inLibrary && (
           <PagesSidebar

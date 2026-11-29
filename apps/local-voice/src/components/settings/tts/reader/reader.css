@@ -1138,8 +1138,16 @@
 }
 
 /* lva#1011: Leser als Teil der Bibliothek – Zurück-Leiste wie auf der Buchseite. */
+/* lva#1011: Zurück-Leiste über dem Leser. Feste Höhe, damit die Arbeitsfläche
+   darunter genau um sie kürzer wird und unten nichts abgeschnitten wird
+   (Codex-Review #1021). */
 .reader-library-bar {
+  --reader-library-bar-h: 36px;
   display: flex;
   align-items: center;
-  margin-bottom: -8px;
+  height: var(--reader-library-bar-h);
+  overflow: hidden;
+}
+.tts-workspace--fill.tts-workspace--in-library {
+  height: calc(100% - 36px);
 }

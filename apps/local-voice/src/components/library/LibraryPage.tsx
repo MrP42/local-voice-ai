@@ -36,6 +36,11 @@ import { BookDetail } from "./BookDetail";
 import { AddBookDialog } from "./AddBookDialog";
 import { AudioBar } from "./AudioBar";
 import { ReaderNowPlayingBar } from "./ReaderNowPlayingBar";
+import {
+  requestLibraryBook,
+  usePendingLibraryBook,
+  useReaderNowPlaying,
+} from "@/lib/library/readerOrigin";
 import { AlignDialog } from "./AlignDialog";
 import { LangBadges } from "./LangBadges";
 import {
@@ -653,6 +658,20 @@ export const LibraryPage: React.FC = () => {
     reload,
     openAlign: (bookId, pair) => setAligning({ bookId, pair }),
   });
+  // lva#1011, Codex-Review #1021: „← Bibliothek“ im Leser öffnet die Buchseite
+  // des gelesenen Buchs, sobald die Bücher geladen sind.
+  const pendingBook = usePendingLibraryBook();
+  useEffect(() => {
+    if (!pendingBook || !books) return;
+    if (books.some((b) => b.id === pendingBook)) setOpenId(pendingBook);
+    requestLibraryBook(null);
+  }, [pendingBook, books]);
+  // Nur ein Mini-Player: liest der Leser vor, räumt ein (beim Wechsel
+  // angehaltenes) Hörbuch seine Leiste, statt die Vorlesesteuerung zu verdecken.
+  const readerSpeaking = useReaderNowPlaying()?.speaking ?? false;
+  useEffect(() => {
+    if (readerSpeaking) setListening((l) => (l && !l.pending ? null : l));
+  }, [readerSpeaking]);
   const counts = useMemo(
     () =>
       Object.fromEntries(

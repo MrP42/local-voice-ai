@@ -39,9 +39,13 @@ export function ReaderNowPlayingBar({
             {playing.title}
           </div>
           <div className="library-meta" data-testid="library-reader-player-sub">
-            {playing.speaking
-              ? t("library.nowPlaying.speaking")
-              : t("library.nowPlaying.paused")}
+            {/* Angekündigt werden nur Wechsel zwischen Vorlesen und Pause,
+                nicht jeder Satz (Codex-Review #1021). */}
+            <span role="status" aria-live="polite">
+              {playing.speaking
+                ? t("library.nowPlaying.speaking")
+                : t("library.nowPlaying.paused")}
+            </span>
             {playing.detail ? ` · ${playing.detail}` : ""}
           </div>
         </div>
