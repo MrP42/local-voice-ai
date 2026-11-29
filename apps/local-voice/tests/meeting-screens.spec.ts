@@ -189,7 +189,7 @@ for (const label of ["1366", "480"] as const) {
     await expect(page.getByRole("menu")).toBeVisible();
     await shoot(page, `menue-${label}`);
     await page.keyboard.press("Escape");
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
     await shoot(page, `details-dialog-${label}`);
     await page.keyboard.press("Escape");

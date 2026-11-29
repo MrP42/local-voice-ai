@@ -6,9 +6,10 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, type LucideIcon } from "lucide-react";
 import { IconAction, type IconActionProps } from "./IconAction";
 import { useDialogPortalTarget } from "./Dialog";
+import { TooltipTrigger } from "./TooltipTrigger";
 
 // Menü und Popover an einem Symbol-Knopf. Beide werden per Portal nach
 // document.body gehängt und mit position: fixed aus dem Rechteck des Knopfes
@@ -64,6 +65,12 @@ interface ActionMenuProps {
   align?: "start" | "end";
   /** Tailwind-Breite, Standard w-64. */
   widthClass?: string;
+  /**
+   * Beschrifteter Menüknopf (Symbol, Name, ▾) statt des Symbolknopfs, z. B.
+   * „Kopieren ▾“ im Kopf einer Besprechung. `labelClassName` steuert den Namen
+   * (schmal ausblenden: er bleibt im aria-label). `size: "sm"` für Leisten im Inhalt.
+   */
+  labeled?: { labelClassName?: string; size?: "sm" };
 }
 
 /** Schließen bei Klick daneben (mousedown, damit ein Klick auf einen
@@ -212,12 +219,14 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
   menuLabel,
   align = "start",
   widthClass = "w-64",
+  labeled,
 }) => {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const tooltipId = `${useId()}-tip`;
   // In einem Dialog oder Seitenblatt (modal) gehoert das Menue in dessen Flaeche, sonst liegt es dahinter.
   const portalTarget = useDialogPortalTarget() ?? document.body;
 
@@ -292,29 +301,85 @@ export const ActionMenu: React.FC<ActionMenuProps> = ({
     }
   };
 
+  const onTriggerKeyDown = (event: React.KeyboardEvent) => {
+    // Pfeil nach unten/oben öffnet wie bei jedem Menüknopf.
+    if (!open && event.key === "ArrowDown") {
+      event.preventDefault();
+      focusTarget.current = "first";
+      setOpen(true);
+    } else if (!open && event.key === "ArrowUp") {
+      event.preventDefault();
+      focusTarget.current = "last";
+      setOpen(true);
+    }
+  };
+  const TriggerIcon = trigger.icon;
+
   return (
     <div ref={wrapRef} className="relative" onKeyDown={onKeyDown}>
-      <IconAction
-        ref={buttonRef}
-        {...trigger}
-        suppressTooltip={open}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen((o) => !o)}
-        onKeyDown={(event) => {
-          // Pfeil nach unten/oben öffnet wie bei jedem Menüknopf.
-          if (!open && event.key === "ArrowDown") {
-            event.preventDefault();
-            focusTarget.current = "first";
-            setOpen(true);
-          } else if (!open && event.key === "ArrowUp") {
-            event.preventDefault();
-            focusTarget.current = "last";
-            setOpen(true);
+      {labeled ? (
+        <TooltipTrigger
+          tooltipId={tooltipId}
+          suppressed={open}
+          testId={trigger.wrapperTestId}
+          content={
+            <>
+              <div className="text-sm font-semibold">
+                <strong>{trigger.label}</strong>
+              </div>
+              <div className="text-xs text-text/70">{trigger.description}</div>
+            </>
           }
-        }}
-      />
+        >
+          <button
+            ref={buttonRef}
+            type="button"
+            aria-label={trigger.label}
+            aria-describedby={tooltipId}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            aria-controls={open ? menuId : undefined}
+            data-testid={trigger.testId}
+            disabled={trigger.disabled}
+            onClick={() => setOpen((o) => !o)}
+            onKeyDown={onTriggerKeyDown}
+            className={`inline-flex shrink-0 cursor-pointer items-center rounded-md border border-transparent text-text ${
+              labeled.size === "sm"
+                ? "h-7 gap-1 px-2 text-xs"
+                : "h-9 gap-1.5 px-2.5 text-sm"
+            } transition-colors hover:bg-mid-gray/15 focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-logo-primary disabled:cursor-not-allowed disabled:opacity-50 ${
+              open ? "bg-mid-gray/15" : ""
+            }`}
+          >
+            <TriggerIcon
+              width={labeled.size === "sm" ? 14 : 16}
+              height={labeled.size === "sm" ? 14 : 16}
+              aria-hidden="true"
+              className={trigger.iconClassName}
+            />
+            <span aria-hidden="true" className={labeled.labelClassName}>
+              {trigger.label}
+            </span>
+            <ChevronDown
+              width={14}
+              height={14}
+              aria-hidden="true"
+              className="text-text/70"
+            />
+          </button>
+        </TooltipTrigger>
+      ) : (
+        <IconAction
+          ref={buttonRef}
+          {...trigger}
+          suppressTooltip={open}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-controls={open ? menuId : undefined}
+          onClick={() => setOpen((o) => !o)}
+          onKeyDown={onTriggerKeyDown}
+        />
+      )}
       {open &&
         createPortal(
           <div
