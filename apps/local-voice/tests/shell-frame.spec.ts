@@ -661,6 +661,34 @@ for (const fail of [false, true]) {
   });
 }
 
+// 29.11.2026: Fenster per Klick auf die Version geöffnet (nicht automatisch gefragt), Gate frei.
+// Der erste Klick auf „Jetzt installieren“ schloss das Fenster, die automatische Nachfrage
+// öffnete es sofort wieder. Ein Doppelklick darf nur eine Installation starten.
+test("Update: Jetzt installieren schließt das Fenster beim ersten Klick, Doppelklick ohne Folgen", async ({ page }) => {
+  await setup(page, "light");
+  await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_REC: true }); });
+  await page.goto("/");
+  const version = page.getByTestId("footer-version");
+  await expect(version).toContainText("↑");
+  await expect(page.getByTestId("update-install")).toHaveCount(0);
+  await version.click();
+  await expect(page.getByTestId("update-install")).toBeVisible();
+  await page.evaluate(() => {
+    const state = window as unknown as { __LV_REC: boolean; __lvEmit: (event: string, payload: unknown) => void };
+    state.__LV_REC = false;
+    state.__lvEmit("lv-update-gate", { belegt: false });
+  });
+  await page.waitForTimeout(300);
+  await page.getByTestId("update-install").dblclick();
+  await expect(page.getByTestId("update-install")).toHaveCount(0);
+  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("update-install")).toHaveCount(0);
+  const calls = (await callsOf(page)).map(([c]) => c);
+  expect(calls.filter((c) => c === "plugin:updater|download")).toHaveLength(1);
+  expect(calls.filter((c) => c === "plugin:updater|install")).toHaveLength(1);
+});
+
 test("Update H3: geaenderte Version verlangt neue Bestaetigung", async ({ page }) => {
   await setup(page, "light");
   await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0" }); });
