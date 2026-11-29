@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Search, X } from "lucide-react";
 import { Input } from "../../../ui/Input";
+import { snippetParts } from "../command/commandModel";
 
 /** Entprellung der Suche: erst nach dieser Tipp-Pause geht EIN Aufruf raus. */
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -70,31 +71,6 @@ export const SearchBar: React.FC<SearchBarProps> = ({
       )}
     </div>
   );
-};
-
-type SnippetPart = { text: string; marked: boolean };
-
-const ENTITIES: Record<string, string> = {
-  "&amp;": "&",
-  "&lt;": "<",
-  "&gt;": ">",
-  "&quot;": '"',
-};
-
-const unescape = (s: string) =>
-  s.replace(/&(amp|lt|gt|quot);/g, (m) => ENTITIES[m] ?? m);
-
-/** Zerlegt das Snippet des Stores (maskiertes HTML, nur `<mark>` echt) in
- *  Textteile. Gerendert wird als React-Text, nie als HTML. */
-const snippetParts = (snippet: string): SnippetPart[] => {
-  const parts: SnippetPart[] = [];
-  let marked = false;
-  for (const piece of snippet.split(/(<mark>|<\/mark>)/)) {
-    if (piece === "<mark>") marked = true;
-    else if (piece === "</mark>") marked = false;
-    else if (piece !== "") parts.push({ text: unescape(piece), marked });
-  }
-  return parts;
 };
 
 export const SearchSnippet: React.FC<{ snippet: string }> = ({ snippet }) => (

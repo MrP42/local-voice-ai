@@ -206,6 +206,12 @@ interface MeetingDetailProps {
   onDeleted?: (id: string) => void;
   /** M4-P4e: Sprung aus einem Chat ausserhalb (global); `nonce` je Klick neu. */
   jumpRequest?: { citation: Citation; nonce: number } | null;
+  /**
+   * lva#1029: aus „Suche und Befehle“ die Suche im Transkript mit diesem Text
+   * öffnen (Reiter Transkript, erster Treffer im Blick, keine Wiedergabe); `nonce` je
+   * Auswahl neu.
+   */
+  findRequest?: { meetingId: string; query: string; nonce: number } | null;
   /** M5-P5d: Popover einer Person -> Liste auf ihre Besprechungen eingrenzen. */
   onPersonFilter?: (person: PersonRef) => void;
   /** M5-P5d: Popover einer Person -> Chat ueber alle Besprechungen mit ihr. */
@@ -243,6 +249,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   onMeetingChange,
   onDeleted,
   jumpRequest,
+  findRequest,
   onPersonFilter,
   onPersonAsk,
   live = false,
@@ -781,6 +788,21 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     jumpToCitation(jumpRequest.citation);
     // jumpToCitation liest den aktuellen Stand; ausloesen nur je Anfrage.
   }, [jumpRequest?.nonce, loading, meetingId]);
+
+  // lva#1029: Transkriptstelle aus „Suche und Befehle“, erst wenn die Segmente da sind.
+  const handledFind = useRef<number | null>(null);
+  const openFindWith = find.openFindWith;
+  useEffect(() => {
+    if (
+      !findRequest ||
+      loading ||
+      handledFind.current === findRequest.nonce ||
+      findRequest.meetingId !== meetingId
+    )
+      return;
+    handledFind.current = findRequest.nonce;
+    openFindWith(findRequest.query);
+  }, [findRequest, loading, meetingId, openFindWith]);
 
   // Live mitlesen: Import, Aufnahme und Neu-Transkription schreiben Block
   // fuer Block und melden jeden ueber `meetingEvent`. Ohne diesen Hoerer

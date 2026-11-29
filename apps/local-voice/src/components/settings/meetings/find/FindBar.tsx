@@ -34,6 +34,10 @@ export const FindBar: React.FC<{
   // Getippter Text bleibt hier; markiert wird erst nach einer kurzen Pause (entprellt),
   // auch bei tausenden Zeilen also eine Suche je Tippfolge. Leeren wirkt sofort.
   const [query, setQuery] = useState(() => lastQuery.current);
+  // lva#1029: ein von außen gesetzter Suchtext (Suche und Befehle) ersetzt die Eingabe.
+  useEffect(() => {
+    if (find.seed > 0) setQuery(lastQuery.current);
+  }, [find.seed, lastQuery]);
   useEffect(() => {
     lastQuery.current = query;
     if (query.trim() === "") {
