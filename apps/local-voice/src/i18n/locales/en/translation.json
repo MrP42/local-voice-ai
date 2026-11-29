@@ -4364,6 +4364,35 @@
     "unavailable": "Microphone level unavailable — access denied or no device."
   },
   "meetings": {
+    "statusLine": {
+      "local": "Stored on this device",
+      "aiHint": "AI text can contain errors"
+    },
+    "ask": {
+      "button": "Ask",
+      "key": "Ctrl+J",
+      "dialogLabel": "Ask a question",
+      "enlarge": "Enlarge",
+      "shrink": "Make smaller",
+      "floating": "Ask is open as a floating panel over the content.",
+      "dock": "Show it here",
+      "scope": {
+        "label": "Scope",
+        "meeting": "This recording",
+        "project": "Project",
+        "all": "All"
+      }
+    },
+    "progressLine": {
+      "label": "Processing",
+      "queue": "Queue ({{count}})",
+      "queueList": "Waiting files",
+      "toFront": "Move up",
+      "remove": "Remove",
+      "toFrontNamed": "Move “{{title}}” up",
+      "removeNamed": "Remove “{{title}}” from the queue",
+      "unknownTitle": "Untitled"
+    },
     "parts": {
       "orderLabel": "Order of the parts",
       "moveUp": "Move “{{name}}” up",

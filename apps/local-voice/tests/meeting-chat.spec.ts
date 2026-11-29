@@ -933,7 +933,11 @@ test.describe("Chat in der Besprechung", () => {
     );
     await questionBox(page).fill("Preis?");
     await questionBox(page).press("Enter");
-    const dialog = page.getByRole("dialog");
+    // lva#1025: Strg+J oeffnet das schwebende Fragen-Feld (selbst ein Dialog);
+    // die Rueckfrage ist der Dialog mit ihrem Titel.
+    const dialog = page.getByRole("dialog", {
+      name: "Ausschnitte an OpenAI senden?",
+    });
     await expect(dialog).toContainText("Ausschnitte an OpenAI senden?");
     expect(await calls(page, "meeting_chat_ask")).toHaveLength(0);
     await dialog.getByRole("button", { name: "Senden" }).click();
@@ -943,7 +947,7 @@ test.describe("Chat in der Besprechung", () => {
     await questionBox(page).fill("Noch eine");
     await questionBox(page).press("Enter");
     await pendingRequest(page);
-    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(dialog).toHaveCount(0);
     expect(await calls(page, "meeting_chat_ask")).toHaveLength(2);
   });
 
