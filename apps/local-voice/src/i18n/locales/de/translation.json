@@ -4391,6 +4391,47 @@
       "prev": "Vorheriger Treffer",
       "close": "Suche schließen"
     },
+    "command": {
+      "trigger": "Suchen und Befehle",
+      "key": "Strg+K",
+      "dialog": "Suchen und Befehle",
+      "input": "Suchen oder Befehl eingeben",
+      "placeholder": "Suchen oder Befehl eingeben …",
+      "projectInput": "Projekt suchen",
+      "projectPlaceholder": "Projekt suchen …",
+      "results": "Ergebnisse",
+      "back": "Zurück",
+      "esc": "Esc",
+      "open": "Öffnen",
+      "loading": "Suche läuft …",
+      "none": "Keine Treffer",
+      "noneFor": "Keine Treffer für „{{query}}“",
+      "count_one": "{{count}} Treffer",
+      "count_other": "{{count}} Treffer",
+      "error": "Die Suche hat nicht geklappt. Bitte versuche es noch einmal.",
+      "goToProject": "Gehe zu Projekt …",
+      "goToProjectNamed": "Gehe zu Projekt „{{name}}“",
+      "quoteOpen": "„",
+      "quoteClose": "“",
+      "separator": " · ",
+      "groups": {
+        "title": "Titel",
+        "notes": "Notizen",
+        "transcript": "Transkript",
+        "slides": "Folien",
+        "commands": "Befehle",
+        "recent": "Zuletzt",
+        "projects": "Projekte"
+      },
+      "actions": {
+        "record": "Neue Aufnahme",
+        "recordBusy": "Es läuft schon eine Aufnahme.",
+        "import": "Datei importieren",
+        "importBusy": "Ein Import läuft gerade.",
+        "link": "Link einfügen",
+        "askAll": "Frage an alle Aufnahmen"
+      }
+    },
     "statusLine": {
       "local": "Auf diesem Gerät gespeichert",
       "aiHint": "KI-Texte können Fehler enthalten"

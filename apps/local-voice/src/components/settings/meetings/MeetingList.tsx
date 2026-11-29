@@ -157,6 +157,8 @@ interface MeetingListProps {
   onOpenSuiteProject?: (folderId: string) => void;
   /** Was die Arbeitsflaeche gerade als Projekt-Protokoll zeigt. */
   activeProjectMinutes?: OpenProjectMinutes | null;
+  /** lva#1029: Knopf „Suche und Befehle“ neben dem Suchfeld. */
+  commandSearch?: React.ReactNode;
 }
 
 /**
@@ -184,6 +186,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   onOpenSuiteProject,
   onOpenProjectRun,
   activeProjectMinutes = null,
+  commandSearch,
 }) => {
   const { t, i18n } = useTranslation();
   // P8a: laufende Verarbeitungen (Fortschritt, Restdauer) statt nur "Wird verarbeitet".
@@ -881,6 +884,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             name: selectionName,
           })}
         />
+        {commandSearch}
         <ProjectFilter value={filter} onChange={setFilter} />
       </div>
 
