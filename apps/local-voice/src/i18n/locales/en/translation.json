@@ -5324,7 +5324,37 @@
       "participantAdd": "Add",
       "participantRemoveHint": "Remove from the participants of this meeting",
       "template": "Template: {{name}}",
-      "templateHint": "Click to change the template"
+      "templateHint": "Click to change the template",
+      "compareVariants": "Compare versions",
+      "templateMenu": "Template",
+      "dateName": "Date and time",
+      "dateHint": "Click to open the details with date, duration and source ({{source}})",
+      "copyMenu": {
+        "button": "Copy",
+        "hint": "Copy, save, export or email the minutes or transcript",
+        "label": "Copy and share",
+        "transcript": "Copy transcript",
+        "transcriptHint": "With speakers and timestamps",
+        "minutesSave": "Save minutes …",
+        "documentSave": "Save document …",
+        "minutesSaveHint": "As Word, PDF, PowerPoint, text or Markdown",
+        "transcriptSave": "Save transcript …",
+        "transcriptSaveHint": "As Word, text or Markdown",
+        "export": "Export …",
+        "email": "By email …"
+      },
+      "more": {
+        "button": "More",
+        "hint": "Read aloud, re-transcribe, trim, translate, template, details, delete …"
+      },
+      "doc": {
+        "minutes": "Minutes",
+        "readAloud": "Read {{title}} aloud",
+        "saveAudio": "Save {{title}} as audio",
+        "edit": "Edit {{title}}",
+        "regenerate": "Regenerate {{title}}",
+        "generate": "Generate {{title}}"
+      }
     },
     "detailsDialog": {
       "title": "Details",

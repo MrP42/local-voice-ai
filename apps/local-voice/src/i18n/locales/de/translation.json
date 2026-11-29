@@ -5324,7 +5324,37 @@
       "participantAdd": "Hinzufügen",
       "participantRemoveHint": "Aus den Teilnehmenden dieser Besprechung entfernen",
       "template": "Vorlage: {{name}}",
-      "templateHint": "Klicken, um die Vorlage zu wechseln"
+      "templateHint": "Klicken, um die Vorlage zu wechseln",
+      "compareVariants": "Fassungen vergleichen",
+      "templateMenu": "Vorlage",
+      "dateName": "Datum und Uhrzeit",
+      "dateHint": "Klicken öffnet die Details mit Datum, Dauer und Quelle ({{source}})",
+      "copyMenu": {
+        "button": "Kopieren",
+        "hint": "Protokoll oder Transkript kopieren, speichern, exportieren oder per E-Mail senden",
+        "label": "Kopieren und weitergeben",
+        "transcript": "Transkript kopieren",
+        "transcriptHint": "Mit Sprechern und Zeitmarken",
+        "minutesSave": "Protokoll speichern …",
+        "documentSave": "Dokument speichern …",
+        "minutesSaveHint": "Als Word, PDF, PowerPoint, Text oder Markdown",
+        "transcriptSave": "Transkript speichern …",
+        "transcriptSaveHint": "Als Word, Text oder Markdown",
+        "export": "Exportieren …",
+        "email": "Per E-Mail …"
+      },
+      "more": {
+        "button": "Mehr",
+        "hint": "Vorlesen, Neu transkribieren, Zuschneiden, Übersetzen, Vorlage, Details, Löschen …"
+      },
+      "doc": {
+        "minutes": "Protokoll",
+        "readAloud": "{{title}} vorlesen",
+        "saveAudio": "{{title}} als Audio speichern",
+        "edit": "{{title}} bearbeiten",
+        "regenerate": "{{title}} neu erzeugen",
+        "generate": "{{title}} erzeugen"
+      }
     },
     "detailsDialog": {
       "title": "Details",

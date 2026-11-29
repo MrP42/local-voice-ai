@@ -229,7 +229,7 @@ test.describe("Freigabe einer Besprechung in den Details", () => {
   const open = async (page: Page) => {
     await openRecordings(page, 1366, 900);
     await pickMeeting(page, "m2");
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     await expect(dialog(page)).toBeVisible();
   };
 
@@ -361,7 +361,7 @@ test.describe("Freigabe einer Besprechung in den Details", () => {
     await page.keyboard.press("Escape");
     await expect(dialog(page)).toHaveCount(0);
     await pickMeeting(page, "m1");
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     const row = dialog(page).getByTestId("details-ai-release");
     await expect(row.getByTestId("ai-release-status")).toHaveText("Gesperrt");
     await page.evaluate(() => (window as any).__weiter());
@@ -412,7 +412,7 @@ test.describe("Freigabe einer Besprechung in den Details", () => {
     await expect(dialog(page)).toHaveCount(0);
     // Andere Besprechung: eigener, noch gesperrter Stand; Häkchen nicht übernommen.
     await pickMeeting(page, "m1");
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     const other = dialog(page).getByTestId("details-ai-release");
     await expect(other.getByTestId("ai-release-status")).toHaveText("Gesperrt");
     await expect(
@@ -441,7 +441,7 @@ test.describe("Release in English", () => {
     await page.getByRole("button", { name: "Recordings", exact: true }).click();
     await page.getByTestId("rec-content").waitFor();
     await pickMeeting(page, "m2");
-    await page.getByTestId("meeting-details-open").click();
+    await page.getByTestId("date-chip").click();
     const row = dialog(page).getByTestId("details-ai-release");
     await expect(row.getByTestId("ai-release-status")).toHaveText("Blocked");
     const confirm = row.getByTestId("ai-release-confirm-intern");

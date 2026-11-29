@@ -46,7 +46,7 @@ const NEW_DESCRIPTION =
 const dialogOf = (page: Page) => page.getByRole("dialog", { name: "Details" });
 
 const openDetails = async (page: Page) => {
-  await page.getByTestId("meeting-details-open").click();
+  await page.getByTestId("date-chip").click();
   await expect(dialogOf(page)).toBeVisible();
 };
 
