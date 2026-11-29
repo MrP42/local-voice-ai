@@ -13,7 +13,7 @@ import {
   askFilterFor,
   askProjectOf,
   askScopeOf,
-} from "../src/components/settings/meetings/ask/askScope";
+} from "../src/components/settings/meetings/ask/askScopeModel";
 
 // lva#1025 (Y3): Statuszeile am Fuß der Arbeitsfläche, schwebendes Fragen-Feld
 // (Knopf und Strg+J, derselbe Chat wie im Reiter „Fragen“) und die Fortschrittszeile
@@ -182,7 +182,7 @@ const noHorizontalOverflow = (page: Page) =>
       document.documentElement.clientWidth,
   );
 
-test.describe("askScope.ts (rein)", () => {
+test.describe("askScopeModel.ts (rein)", () => {
   test("Umfang aus der Eingrenzung und zurück", () => {
     expect(askScopeOf(null, "f2")).toBe("meeting");
     expect(askScopeOf(EMPTY_FILTER, "f2")).toBe("all");

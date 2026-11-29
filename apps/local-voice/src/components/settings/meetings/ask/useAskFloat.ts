@@ -18,16 +18,17 @@ export const useAskKeyLabel = () => {
 /**
  * Ist das ein Druck auf Strg+J (macOS ⌘J)? Nicht bei gedrückter Umschalt- oder
  * Alt-Taste, nicht beim Halten (Wiederholung) und nicht mitten in einer
- * IME-Eingabe; nie, solange ein modaler Dialog den Fokus hat.
+ * IME-Eingabe (auch `keyCode` 229, das manche IME ohne `isComposing` melden);
+ * nie, solange ein modaler Dialog offen ist, egal wo der Fokus gerade liegt
+ * (er kann bei offenem Modal kurz auf `<body>` fallen).
  */
 export const isAskKey = (event: KeyboardEvent): boolean => {
-  if (event.isComposing || event.repeat) return false;
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return false;
   if (event.shiftKey || event.altKey) return false;
   if (!(IS_MAC ? event.metaKey : event.ctrlKey)) return false;
   if (event.key.toLowerCase() !== "j") return false;
-  const target = event.target;
-  return !(
-    target instanceof Element && target.closest('[aria-modal="true"]') !== null
+  return !Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+    (modal) => modal.getClientRects().length > 0,
   );
 };
 

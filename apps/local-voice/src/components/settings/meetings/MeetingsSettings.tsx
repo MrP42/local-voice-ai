@@ -71,7 +71,7 @@ import {
   askProjectOf,
   askScopeOf,
   type AskScopeKind,
-} from "./ask/askScope";
+} from "./ask/askScopeModel";
 
 type JumpRequest = { citation: Citation; nonce: number };
 
