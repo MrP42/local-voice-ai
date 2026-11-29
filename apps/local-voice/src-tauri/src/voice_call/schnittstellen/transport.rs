@@ -79,6 +79,30 @@ impl Drop for Hintergrundwache {
     }
 }
 
+#[cfg(test)]
+type NotbremsenProtokoll = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[cfg(test)]
+std::thread_local! {
+    static NOTBREMSEN_PROTOKOLL: std::cell::RefCell<Option<NotbremsenProtokoll>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn mit_notbremsen_protokoll_fuer_test<T>(
+    protokoll: NotbremsenProtokoll,
+    f: impl FnOnce() -> T,
+) -> T {
+    struct Wiederherstellen(Option<NotbremsenProtokoll>);
+    impl Drop for Wiederherstellen {
+        fn drop(&mut self) {
+            NOTBREMSEN_PROTOKOLL.with(|p| p.replace(self.0.take()));
+        }
+    }
+    let _schutz = Wiederherstellen(NOTBREMSEN_PROTOKOLL.with(|p| p.replace(Some(protokoll))));
+    f()
+}
+
 #[derive(Default)]
 struct Notbremse {
     halt: AtomicBool,
@@ -86,6 +110,10 @@ struct Notbremse {
     threads: Mutex<Vec<JoinHandle<()>>>,
     wartefrist: Mutex<Option<Instant>>,
     frist_gemeldet: AtomicBool,
+    #[cfg(test)]
+    protokoll: Option<NotbremsenProtokoll>,
+    #[cfg(test)]
+    shutdown_not_connected: AtomicBool,
 }
 
 const STOPP_WARTEZEIT: Duration = Duration::from_secs(2);
@@ -97,16 +125,59 @@ fn protokolliere_shutdown(ergebnis: io::Result<()>) {
 }
 
 impl Notbremse {
+    #[cfg(test)]
+    fn protokolliere_ports(&self, punkt: &str, socket: &TcpStream) {
+        if let Some(protokoll) = &self.protokoll {
+            protokoll(&format!(
+                "{punkt}: local_addr-Port={:?}, peer_addr-Port={:?}",
+                socket.local_addr().map(|a| a.port()).map_err(|e| e.kind()),
+                socket.peer_addr().map(|a| a.port()).map_err(|e| e.kind())
+            ));
+        }
+    }
+
     fn ausloesen(&self) {
         self.halt.store(true, Ordering::SeqCst);
-        if let Some(socket) = self.socket.lock().unwrap().as_ref() {
-            protokolliere_shutdown(socket.shutdown(Shutdown::Both));
+        // Auch bei WSAENOTCONN den Klon freigeben: sonst haelt er nach dem
+        // Ende des Originalbesitzers die Verbindung weiter offen.
+        if let Some(socket) = self.socket.lock().unwrap().take() {
+            #[cfg(test)]
+            self.protokolliere_ports("ausloesen()/shutdown TCP-Klon", &socket);
+            #[cfg(test)]
+            let ergebnis: io::Result<()> = if self.shutdown_not_connected.load(Ordering::SeqCst) {
+                Err(io::ErrorKind::NotConnected.into())
+            } else {
+                socket.shutdown(Shutdown::Both)
+            };
+            #[cfg(not(test))]
+            let ergebnis = socket.shutdown(Shutdown::Both);
+            #[cfg(test)]
+            if let Some(protokoll) = &self.protokoll {
+                protokoll(&format!(
+                    "ausloesen()/shutdown Ergebnis: {:?}",
+                    ergebnis.as_ref().map_err(|e| (e.kind(), e.raw_os_error()))
+                ));
+            }
+            protokolliere_shutdown(ergebnis);
+        } else {
+            #[cfg(test)]
+            if let Some(protokoll) = &self.protokoll {
+                protokoll("ausloesen()/shutdown: kein TCP-Klon registriert");
+            }
         }
     }
 
     fn stoppen(&self) {
         let beginn = Instant::now();
+        #[cfg(test)]
+        if let Some(protokoll) = &self.protokoll {
+            protokoll("stoppen() aufgerufen; Hintergrund-Warten Start (Frist 2 s, kein blockierender Join)");
+        }
         self.ausloesen();
+        #[cfg(test)]
+        if let Some(protokoll) = &self.protokoll {
+            protokoll("stoppen(): ausloesen()/shutdown zurueck");
+        }
         // Auch ein beim fehlgeschlagenen Ergebnisversand zerstoertes HttpVerbindung
         // kann hier landen. Kein Hintergrundthread wartet auf sich oder seine Kollegen.
         let selbst = std::thread::current().id();
@@ -117,6 +188,13 @@ impl Notbremse {
             .iter()
             .any(|t| t.thread().id() == selbst)
         {
+            #[cfg(test)]
+            if let Some(protokoll) = &self.protokoll {
+                protokoll(&format!(
+                    "Hintergrund-Warten Ende: eigener Thread, Dauer {:?}",
+                    beginn.elapsed()
+                ));
+            }
             return;
         }
         // antwort() und der anschliessende Drop teilen sich dieselbe Frist.
@@ -127,9 +205,23 @@ impl Notbremse {
             .get_or_insert(beginn + STOPP_WARTEZEIT);
         loop {
             if self.threads.lock().unwrap().iter().all(JoinHandle::is_finished) {
+                #[cfg(test)]
+                if let Some(protokoll) = &self.protokoll {
+                    protokoll(&format!(
+                        "Hintergrund-Warten Ende: alle beendet, Dauer {:?}",
+                        beginn.elapsed()
+                    ));
+                }
                 return;
             }
             let Some(rest) = ende.checked_duration_since(Instant::now()) else {
+                #[cfg(test)]
+                if let Some(protokoll) = &self.protokoll {
+                    protokoll(&format!(
+                        "Hintergrund-Warten Ende: Fristablauf, Dauer {:?}",
+                        beginn.elapsed()
+                    ));
+                }
                 if !self.frist_gemeldet.swap(true, Ordering::SeqCst) {
                     log::warn!("schnittstellen: hintergrund_zeitlimit");
                 }
@@ -218,15 +310,52 @@ impl Namensaufloesung for SystemDns {
     }
 }
 
+struct KlarStrom {
+    socket: TcpStream,
+    ende: Instant,
+    bremse: Arc<Notbremse>,
+}
+
+impl KlarStrom {
+    fn neu(socket: TcpStream, ende: Instant, bremse: Arc<Notbremse>) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            socket,
+            ende,
+            bremse,
+        })
+    }
+
+    fn ausfuehren<T>(&mut self, mut io: impl FnMut(&mut TcpStream) -> io::Result<T>) -> io::Result<T> {
+        loop {
+            if self.bremse.halt.load(Ordering::SeqCst) {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            let rest = self
+                .ende
+                .checked_duration_since(Instant::now())
+                .filter(|rest| !rest.is_zero())
+                .ok_or(io::ErrorKind::TimedOut)?;
+            match io(&mut self.socket) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(rest.min(Duration::from_millis(20)));
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                ergebnis => return ergebnis,
+            }
+        }
+    }
+}
+
 enum Strom {
-    Klar(TcpStream),
+    Klar(KlarStrom),
     Tls(Box<native_tls::TlsStream<TcpStream>>),
 }
 
 impl Strom {
     fn tcp(&self) -> &TcpStream {
         match self {
-            Self::Klar(strom) => strom,
+            Self::Klar(strom) => &strom.socket,
             Self::Tls(strom) => strom.get_ref(),
         }
     }
@@ -235,7 +364,7 @@ impl Strom {
 impl Read for Strom {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         match self {
-            Self::Klar(strom) => strom.read(bytes),
+            Self::Klar(strom) => strom.ausfuehren(|socket| socket.read(bytes)),
             Self::Tls(strom) => strom.read(bytes),
         }
     }
@@ -244,14 +373,14 @@ impl Read for Strom {
 impl Write for Strom {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         match self {
-            Self::Klar(strom) => strom.write(bytes),
+            Self::Klar(strom) => strom.ausfuehren(|socket| socket.write(bytes)),
             Self::Tls(strom) => strom.write(bytes),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
-            Self::Klar(strom) => strom.flush(),
+            Self::Klar(strom) => strom.ausfuehren(Write::flush),
             Self::Tls(strom) => strom.flush(),
         }
     }
@@ -260,6 +389,43 @@ impl Write for Strom {
 /// Verbindet ausschliesslich zur geprueften IP, TLS verwendet den Zielhost.
 #[derive(Default, Clone, Copy)]
 pub struct TcpTlsAufbau;
+
+fn verbinde_tls(
+    stream: TcpStream,
+    host: &str,
+    ende: Instant,
+    bremse: &Notbremse,
+) -> Result<native_tls::TlsStream<TcpStream>, &'static str> {
+    let connector = native_tls::TlsConnector::builder()
+        .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        .build()
+        .map_err(|_| netzfehler(ende))?;
+    // Nicht auf shutdown eines Windows-Klons angewiesen sein: bei WouldBlock
+    // behalten wir den Handshake und pruefen Abbruch/Frist vor dem Fortsetzen.
+    stream
+        .set_nonblocking(true)
+        .map_err(|_| netzfehler(ende))?;
+    let mut ergebnis = connector.connect(host, stream);
+    loop {
+        if bremse.halt.load(Ordering::SeqCst) {
+            return Err("abgebrochen");
+        }
+        let rest = restzeit(ende)?;
+        match ergebnis {
+            Ok(tls) => {
+                tls.get_ref()
+                    .set_nonblocking(false)
+                    .map_err(|_| netzfehler(ende))?;
+                return Ok(tls);
+            }
+            Err(native_tls::HandshakeError::WouldBlock(handshake)) => {
+                std::thread::sleep(rest.min(Duration::from_millis(20)));
+                ergebnis = handshake.handshake();
+            }
+            Err(native_tls::HandshakeError::Failure(_)) => return Err(netzfehler(ende)),
+        }
+    }
+}
 
 impl Verbindungsaufbau for TcpTlsAufbau {
     type Verbunden = HttpVerbindung;
@@ -272,17 +438,17 @@ impl Verbindungsaufbau for TcpTlsAufbau {
     ) -> Result<Self::Verbunden, &'static str> {
         let ziel = ziel.clone();
         let ende = lauf.ende();
-        let bremse = Arc::new(Notbremse::default());
+        let bremse = Arc::new(Notbremse {
+            #[cfg(test)]
+            protokoll: NOTBREMSEN_PROTOKOLL.with(|p| p.borrow().clone()),
+            ..Notbremse::default()
+        });
         let hintergrund = Arc::clone(&bremse);
         let ergebnis = im_hintergrund_mit_bremse(lauf, Some(&bremse), move || {
             let rest = restzeit(ende)?;
             let stream = TcpStream::connect_timeout(&SocketAddr::new(ip, ziel.port), rest)
                 .map_err(|_| netzfehler(ende))?;
-            *hintergrund.socket.lock().unwrap() =
-                Some(stream.try_clone().map_err(|_| "netzfehler")?);
-            // Der Vordergrund kann schon vor dem Eintragen des Klons aufgegeben haben.
             if hintergrund.halt.load(Ordering::SeqCst) {
-                hintergrund.ausloesen();
                 return Err("abgebrochen");
             }
             stream.set_nodelay(true).map_err(|_| netzfehler(ende))?;
@@ -294,17 +460,29 @@ impl Verbindungsaufbau for TcpTlsAufbau {
                 .set_write_timeout(Some(rest))
                 .map_err(|_| netzfehler(ende))?;
             let strom = if ziel.tls {
-                let connector = native_tls::TlsConnector::builder()
-                    .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
-                    .build()
-                    .map_err(|_| netzfehler(ende))?;
-                let tls = connector
-                    .connect(&ziel.host, stream)
-                    .map_err(|_| netzfehler(ende))?;
+                let tls = verbinde_tls(stream, &ziel.host, ende, &hintergrund)?;
                 Strom::Tls(Box::new(tls))
             } else {
-                Strom::Klar(stream)
+                Strom::Klar(
+                    KlarStrom::neu(stream, ende, Arc::clone(&hintergrund))
+                        .map_err(|_| "netzfehler")?,
+                )
             };
+            // Waehrend des Handshakes beendet der Aufbau selbst seinen Originalsocket.
+            // Den Klon erst fuer die anschliessenden HTTP-Operationen registrieren.
+            let peer = strom.tcp().peer_addr().map_err(|_| "netzfehler")?;
+            let klon = strom.tcp().try_clone().map_err(|_| "netzfehler")?;
+            if klon.peer_addr().map_err(|_| "netzfehler")? != peer {
+                return Err("netzfehler");
+            }
+            #[cfg(test)]
+            hintergrund.protokolliere_ports("verbinden() gepruefter TCP-Klon", &klon);
+            *hintergrund.socket.lock().unwrap() = Some(klon);
+            // Der Vordergrund kann schon vor dem Eintragen des Klons aufgegeben haben.
+            if hintergrund.halt.load(Ordering::SeqCst) {
+                hintergrund.ausloesen();
+                return Err("abgebrochen");
+            }
             restzeit(ende)?;
             HttpVerbindung::neu(strom, ziel, ende, hintergrund)
         })
@@ -393,6 +571,8 @@ impl HttpVerbindung {
                         .tcp()
                         .set_write_timeout(Some(rest))
                         .map_err(|_| "netzfehler")?;
+                    #[cfg(test)]
+                    hintergrund.protokolliere_ports("senden() Schreibstrom", strom.tcp());
                     schreibe_gezaehlt(&mut strom, &bytes, &zaehler).map_err(|_| "netzfehler")?;
                     let rest = restzeit(ende)?;
                     strom
@@ -400,6 +580,8 @@ impl HttpVerbindung {
                         .set_read_timeout(Some(rest.min(Duration::from_millis(100))))
                         .map_err(|_| "netzfehler")?;
                     warten()?;
+                    #[cfg(test)]
+                    hintergrund.protokolliere_ports("antwort() Lesestrom", strom.tcp());
                     lies_antwort_gezaehlt(
                         &mut strom,
                         MAX_ANTWORT_BYTES,
@@ -409,7 +591,11 @@ impl HttpVerbindung {
                 })();
                 if ergebnis.is_err() {
                     hintergrund.ausloesen();
+                    // Der Besitzer beendet den Originalsocket selbst, auch wenn
+                    // shutdown auf dem Klon mit NotConnected fehlgeschlagen ist.
+                    protokolliere_shutdown(strom.tcp().shutdown(Shutdown::Both));
                 }
+                drop(strom);
                 let _ = tx.send(ergebnis);
             })
             .map_err(|_| "netzfehler")?;
@@ -484,7 +670,197 @@ impl Verbindung for HttpVerbindung {
 mod tests {
     use super::super::anbindung::Abbruch;
     use super::*;
+    use std::net::TcpListener;
     use std::sync::Condvar;
+
+    #[test]
+    fn klartext_wiederholt_wouldblock_und_prueft_halt_und_frist() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect_timeout(
+            &listener.local_addr().unwrap(),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let (_server, _) = listener.accept().unwrap();
+        let bremse = Arc::new(Notbremse::default());
+        let mut strom = KlarStrom::neu(
+            socket,
+            Instant::now() + Duration::from_secs(30),
+            Arc::clone(&bremse),
+        )
+        .unwrap();
+        // Synthetischer Schreibstau: WouldBlock ist kein Versandfehler.
+        // Gegenprobe: ohne Wiederholung bleiben der zweite Versuch und Ok(3) aus.
+        let mut versuche = 0;
+        let ergebnis = strom.ausfuehren(|_| {
+            versuche += 1;
+            if versuche == 1 {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(3)
+            }
+        });
+        assert_eq!(ergebnis.unwrap(), 3);
+        assert_eq!(versuche, 2);
+        versuche = 0;
+        let ergebnis = strom.ausfuehren::<usize>(|_| {
+            versuche += 1;
+            if versuche == 1 {
+                bremse.halt.store(true, Ordering::SeqCst);
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(3)
+            }
+        });
+        assert_eq!(ergebnis.unwrap_err().kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(versuche, 1);
+        bremse.halt.store(false, Ordering::SeqCst);
+        strom.ende = Instant::now();
+        // Ohne Fristpruefung wuerde die Operation trotz abgelaufener Frist laufen.
+        let ergebnis = strom.ausfuehren(|_| Ok(3));
+        assert_eq!(ergebnis.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn http_abbruch_beendet_original_und_klon_bei_not_connected() {
+        let _sperre = hintergrund_test_sperre();
+        for abbrechen in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let abbruch = Abbruch::neu();
+            let lauf = Lauf::fuer_test(Duration::from_secs(30), abbruch.clone());
+            let ziel = Ziel {
+                host: "localhost".into(),
+                port,
+                tls: false,
+            };
+            let mut v = TcpTlsAufbau
+                .verbinden(&ziel, "127.0.0.1".parse().unwrap(), &lauf)
+                .unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            // Ein gueltiger, offener Klon haelt den Socket am Leben, auch wenn
+            // der Originalbesitzer endet. Nur shutdown scheitert synthetisch.
+            assert!(v
+                .bremse
+                .socket
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .peer_addr()
+                .is_ok());
+            v.bremse
+                .shutdown_not_connected
+                .store(true, Ordering::SeqCst);
+            let anfrage = Wert::Objekt(std::collections::BTreeMap::from([
+                ("methode".into(), Wert::from("GET")),
+                ("adresse".into(), Wert::from(format!("http://localhost:{port}/"))),
+                ("kopfzeilen".into(), Wert::Liste(Vec::new())),
+                ("koerper".into(), Wert::Null),
+            ]));
+            v.senden(&anfrage).unwrap();
+            let mut kopf = Vec::new();
+            let mut byte = [0];
+            while !kopf.ends_with(b"\r\n\r\n") {
+                assert_eq!(server.read(&mut byte).unwrap(), 1);
+                kopf.push(byte[0]);
+            }
+            // Gegenprobe: die Anfrage ist angekommen, die Antwort fehlt noch.
+            assert!(matches!(
+                v.ergebnis.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            let ergebnis = if abbrechen {
+                abbruch.ausloesen();
+                v.antwort(&lauf, 20480)
+            } else {
+                v.antwort(&Lauf::fuer_test(Duration::ZERO, Abbruch::neu()), 20480)
+            };
+            let beendet = v.hintergrundende_fuer_test(Duration::from_secs(2));
+            let socketende = server.read(&mut byte);
+            let klon_frei = v.bremse.socket.lock().unwrap().is_none();
+            // Auch ohne Fix den Server freigeben, bevor eine Assertion fehlschlaegt.
+            let _ = server.shutdown(Shutdown::Both);
+            drop(v);
+            let erwartet = if abbrechen { "abgebrochen" } else { "zeitlimit" };
+            assert!(matches!(ergebnis, Err(e) if e == erwartet));
+            assert!(beendet);
+            assert!(klon_frei);
+            // Ohne Freigabe/Shutdown durch die Besitzer bleibt dies ein Timeout
+            // trotz Threadende. v lebte noch waehrend der EOF-Pruefung.
+            assert!(
+                matches!(socketende, Ok(0))
+                    || matches!(socketende, Err(ref e) if e.kind() == io::ErrorKind::ConnectionReset)
+            );
+        }
+    }
+
+    #[test]
+    fn tls_abbruch_beendet_den_originalsocket_ohne_shutdown_klon() {
+        let _sperre = hintergrund_test_sperre();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect_timeout(
+            &listener.local_addr().unwrap(),
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        // Ein fehlender Klon bildet die Wirkung des WSAENOTCONN-Falls nach:
+        // ausloesen() setzt halt, kann den Originalsocket aber nicht herunterfahren.
+        let bremse = Arc::new(Notbremse::default());
+        let innen = Arc::clone(&bremse);
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let ergebnis = verbinde_tls(
+                stream,
+                "localhost",
+                Instant::now() + Duration::from_secs(30),
+                &innen,
+            );
+            let _ = tx.send(ergebnis.map(|_| ()));
+        });
+        let mut puffer = [0; 4096];
+        let gelesen = server.read(&mut puffer);
+        // Gegenprobe: der Server hat ClientHello empfangen, antwortet aber nicht;
+        // der Handshake muss noch leben. Ohne abbrechbaren Handshake bleibt er
+        // nach ausloesen() bis zur langen Socket-Frist blockiert.
+        let wartet = matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+        bremse.ausloesen();
+        let ergebnis = rx.recv_timeout(Duration::from_secs(2));
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let socketende = if ergebnis.is_ok() {
+            loop {
+                match server.read(&mut puffer) {
+                    Ok(n) if n > 0 => continue,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    ende => break Some(ende),
+                }
+            }
+        } else {
+            None
+        };
+        // Auch die rote Gegenprobe gibt den wartenden Thread vor der Assertion frei.
+        let _ = server.shutdown(Shutdown::Both);
+        thread.join().unwrap();
+        assert!(matches!(gelesen, Ok(n) if n > 0));
+        assert!(wartet);
+        assert_eq!(ergebnis, Ok(Err("abgebrochen")));
+        assert!(
+            matches!(socketende, Some(Ok(0)))
+                || matches!(socketende, Some(Err(ref e)) if e.kind() == io::ErrorKind::ConnectionReset)
+        );
+    }
 
     struct Freigabesignal(Arc<(Mutex<bool>, Condvar)>);
 
@@ -755,7 +1131,9 @@ mod tests {
     }
 
     fn mit_tls_pruefung(code: &str) -> bool {
-        code.contains("min_protocol_version") && code.contains("connect(&ziel.host")
+        code.contains("min_protocol_version")
+            && code.contains("verbinde_tls(stream, &ziel.host")
+            && code.contains("connector.connect(host, stream)")
     }
 
     fn einmal_gepruefte_ip(code: &str) -> bool {
@@ -793,7 +1171,13 @@ mod tests {
             &code.replace("min_protocol_version", "entfernt")
         ));
         assert!(!mit_tls_pruefung(
-            &code.replace("connect(&ziel.host", "connect(&ip")
+            &code.replace("verbinde_tls(stream, &ziel.host", "verbinde_tls(stream, &ip")
+        ));
+        assert!(!mit_tls_pruefung(
+            &code.replace(
+                "connector.connect(host, stream)",
+                "connector.connect(\"falsch.invalid\", stream)",
+            )
         ));
     }
 

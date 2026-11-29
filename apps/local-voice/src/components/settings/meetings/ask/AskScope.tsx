@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import type { AskScopeKind } from "./askScope";
+import type { AskScopeKind } from "./askScopeModel";
 
 interface AskScopeProps {
   value: AskScopeKind | null;
