@@ -240,7 +240,12 @@ final class LibraryPlayback: NSObject, ObservableObject {
         sessionObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             // Kopfhörer abgezogen: anhalten statt über den Lautsprecher weiterzuspielen.
-            MainActor.assumeIsolated { if reason == .oldDeviceUnavailable, self?.busy == true { self?.pause() } }
+            // Auch eine vorgemerkte Fortsetzung nach einer Unterbrechung verfällt (lva#1012).
+            MainActor.assumeIsolated {
+                guard reason == .oldDeviceUnavailable else { return }
+                self?.interruption.routeLost()
+                if self?.busy == true { self?.pause() }
+            }
         })
     }
 
@@ -422,7 +427,7 @@ final class LibraryPlayback: NSObject, ObservableObject {
             if wasPlaying { pause() }
             interruption.began(at: Date(), wasPlaying: wasPlaying, appWasSuspended: appWasSuspended)
         case .ended:
-            if interruption.ended(at: Date(), shouldResume: shouldResume), mode != nil, !busy { play() }
+            if interruption.ended(shouldResume: shouldResume), mode != nil, !busy { play() }
         default: break
         }
     }

@@ -4,13 +4,10 @@ import Foundation
 ///
 /// Navi-Apps wie Google Maps aktivieren ihre Sitzung mit `.interruptSpokenAudioAndMixWithOthers`: Gesprochenes Audio
 /// (Modus `.spokenAudio`) wird dann angehalten statt geduckt. Nach der Ansage soll die Wiedergabe sofort von selbst
-/// weiterlaufen. Die Entscheidung steht hier ohne AVFoundation, damit sie unter Linux und macOS testbar ist.
+/// weiterlaufen, aber nur mit `.shouldResume` (Apple-Vorgabe für Medien-Apps; Codex-Entscheid r1013): Die Dauer
+/// unterscheidet eine Ansage nicht von einem bewussten Wechsel zu einer anderen Audio-App.
+/// Die Entscheidung steht hier ohne AVFoundation, damit sie unter Linux und macOS testbar ist.
 public struct InterruptionResume: Equatable, Sendable {
-    /// Ohne `.shouldResume` nur so kurze Unterbrechungen fortsetzen: Manche Navi-Apps deaktivieren ihre Sitzung ohne
-    /// `notifyOthersOnDeactivation`, eine Ansage dauert aber nur wenige Sekunden. Länger heißt: etwas anderes hat
-    /// übernommen, dann nicht ungefragt losspielen.
-    public static let shortLimit: TimeInterval = 20
-
     /// Beginn einer Unterbrechung, während die eigene Wiedergabe lief.
     public private(set) var since: Date?
 
@@ -27,12 +24,13 @@ public struct InterruptionResume: Equatable, Sendable {
     /// Eigene Bedienung (Weiter, Pause, Stopp, Buchwechsel) hebt das Fortsetzen auf.
     public mutating func userActed() { since = nil }
 
+    /// Kopfhörer oder anderes Ausgabegerät weg: nie danach über den Lautsprecher weiterspielen.
+    public mutating func routeLost() { since = nil }
+
     /// Ende: `true`, wenn jetzt fortgesetzt werden soll. Verbraucht die Merkmarke in jedem Fall.
-    public mutating func ended(at now: Date, shouldResume: Bool) -> Bool {
-        guard let start = since else { return false }
+    public mutating func ended(shouldResume: Bool) -> Bool {
+        guard since != nil else { return false }
         since = nil
-        if shouldResume { return true }
-        let took = now.timeIntervalSince(start)
-        return took >= 0 && took <= Self.shortLimit
+        return shouldResume
     }
 }
