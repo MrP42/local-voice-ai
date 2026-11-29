@@ -4378,6 +4378,19 @@
       "close": "Close playback",
       "timeRef": "Play from {{time}}"
     },
+    "find": {
+      "open": "Search transcript",
+      "key": "Ctrl+F",
+      "region": "Search in transcript",
+      "input": "Search term",
+      "placeholder": "Search transcript",
+      "hint": "Enter: next match, Shift+Enter: previous match, Esc: close search",
+      "position": "{{n}} of {{total}}",
+      "none": "No matches",
+      "next": "Next match",
+      "prev": "Previous match",
+      "close": "Close search"
+    },
     "statusLine": {
       "local": "Stored on this device",
       "aiHint": "AI text can contain errors"

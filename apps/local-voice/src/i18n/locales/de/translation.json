@@ -4378,6 +4378,19 @@
       "close": "Wiedergabe schließen",
       "timeRef": "Ab {{time}} abspielen"
     },
+    "find": {
+      "open": "Im Transkript suchen",
+      "key": "Strg+F",
+      "region": "Suche im Transkript",
+      "input": "Suchbegriff",
+      "placeholder": "Im Transkript suchen",
+      "hint": "Enter: nächster Treffer, Umschalt+Enter: vorheriger Treffer, Esc: Suche schließen",
+      "position": "{{n}} von {{total}}",
+      "none": "Keine Treffer",
+      "next": "Nächster Treffer",
+      "prev": "Vorheriger Treffer",
+      "close": "Suche schließen"
+    },
     "statusLine": {
       "local": "Auf diesem Gerät gespeichert",
       "aiHint": "KI-Texte können Fehler enthalten"

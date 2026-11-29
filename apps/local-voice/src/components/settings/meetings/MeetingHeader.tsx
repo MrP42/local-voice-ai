@@ -177,6 +177,8 @@ interface MeetingHeaderProps {
   tab: string;
   onTab: (id: string) => void;
   tabsLabel: string;
+  /** lva#1030: Symbole rechts im Reiterband (Suche im Transkript). */
+  tabsEnd?: React.ReactNode;
   /** lva#1023: die Aktionen rechts neben dem Titel („Kopieren ▾“ und „Mehr“). */
   actions?: React.ReactNode;
   /** Mehrere Audiodateien: Marke "N Teile" (fehlt: keine Marke). */
@@ -211,6 +213,7 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
   tab,
   onTab,
   tabsLabel,
+  tabsEnd,
   actions,
   partsSlot,
   autoEdit = false,
@@ -464,14 +467,26 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
         {partsSlot}
       </div>
 
-      <TabList
-        compact
-        tabs={tabs}
-        value={tab}
-        onChange={onTab}
-        ariaLabel={tabsLabel}
-        className="border-b border-mid-gray/20"
-      />
+      {/* Die Unterlinie gehört zu den Reitern und läuft unter den Symbolen weiter; die
+          Symbole sind nicht höher als die Reiter (das Band behält seine Höhe). */}
+      <div className="flex">
+        <TabList
+          compact
+          tabs={tabs}
+          value={tab}
+          onChange={onTab}
+          ariaLabel={tabsLabel}
+          className="min-w-0 flex-1 border-b border-mid-gray/20"
+        />
+        {tabsEnd && (
+          <div
+            data-testid="rec-tabs-end"
+            className="flex shrink-0 items-center gap-1 border-b border-mid-gray/20 ps-2"
+          >
+            {tabsEnd}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

@@ -104,6 +104,14 @@ import { useSectionActive } from "../../shell/KeepAlive";
 import { audioTranscriptPlayer } from "./transcriptPlayer";
 import { createPlayback, segmentAt } from "./playback";
 import { PlayDock } from "./PlayDock";
+import { FindBar, FindToggle } from "./find/FindBar";
+import { FindMarks } from "./find/FindMarks";
+import { FIND_KEY_ARIA } from "./find/transcriptFind";
+import {
+  FIND_TRIGGER_TESTID,
+  useFindKeyLabel,
+  useTranscriptFind,
+} from "./find/useTranscriptFind";
 import { useMeetingParts } from "./parts/useMeetingParts";
 import { AppendNotice, PartsDialog, PartsTrigger } from "./parts/PartsChip";
 import { PartDivider, partStartsBySegment } from "./parts/PartDivider";
@@ -596,6 +604,15 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [onChatToggle, sectionActive]);
+
+  // lva#1030: Suche im Transkript (Strg+F, macOS ⌘F; Symbol rechts im Reiterband).
+  // Treffer kommen aus den Daten der Zeilen; der aktuelle rollt in den Blick.
+  const find = useTranscriptFind({
+    lines: segments,
+    active: sectionActive && Boolean(slots.content) && segments.length > 0,
+    showTranscript: () => setCenterTab("transcript"),
+  });
+  const findKeyLabel = useFindKeyLabel();
 
   /**
    * Beleg aus dem Chat: Transkript-Stelle wie eine KI-Notizen-Quelle
@@ -1610,7 +1627,11 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                       {/* lva#1026: der Text lässt sich auswählen (die App sperrt das
                           sonst); eine Auswahl springt nicht (`onRowClick`). */}
                       <p className="text-text/90 break-words flex-1 select-text">
-                        {segment.text}
+                        <FindMarks
+                          store={find.store}
+                          segment={segment.segment_index}
+                          text={segment.text}
+                        />
                       </p>
                       {!live && (
                         <button
@@ -1704,6 +1725,17 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           if (isCenterTab(id)) setCenterTab(id);
         }}
         tabsLabel={t("meetings.layout.contentTabs")}
+        tabsEnd={
+          segments.length > 0 ? (
+            <FindToggle
+              open={find.open}
+              onToggle={find.toggleFind}
+              keyLabel={findKeyLabel}
+              keyAria={FIND_KEY_ARIA}
+              testId={FIND_TRIGGER_TESTID}
+            />
+          ) : undefined
+        }
         actions={actions(compact ? "menu-all" : "menu")}
         partsSlot={
           <PartsTrigger
@@ -1811,6 +1843,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             : "hidden"
         }
       >
+        {find.open && <FindBar find={find} scrollRef={transcriptRef} />}
         {transcriptPart}
       </div>
       {centerTab === "minutes" && (
