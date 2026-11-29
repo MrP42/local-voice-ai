@@ -666,97 +666,207 @@ fn socketende_erkannt(ende: &Result<Result<(), ErrorKind>, mpsc::RecvTimeoutErro
 
 #[test]
 fn notbremse_beendet_handshake_und_leser_auf_dem_server() {
-    let _hintergrund = hintergrund_test_sperre();
-    // Gegenprobe: ohne shutdown bleibt das Socket-Ende aus, solange beide Klone leben.
-    for tls in [true, false] {
-        for abbrechen in [false, true] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let (bereit_tx, bereit_rx) = mpsc::channel();
-            let (ende_tx, ende_rx) = mpsc::channel();
-            let server = thread::spawn(move || {
-                let ende = (|| {
-                    let (mut strom, _) = listener.accept().map_err(|e| e.kind())?;
-                    strom
-                        .set_read_timeout(Some(Duration::from_secs(60)))
-                        .map_err(|e| e.kind())?;
-                    let mut puffer = [0; 4096];
-                    let mut empfangen = Vec::new();
-                    let mut bereit = Some(bereit_tx);
-                    loop {
-                        match strom.read(&mut puffer) {
-                            Ok(0) => return Ok(()),
-                            Ok(n) => {
-                                empfangen.extend_from_slice(&puffer[..n]);
-                                // ClientHello bzw. vollstaendige HTTP-Anfrage statt bloss accept().
-                                if tls || empfangen.windows(4).any(|w| w == b"\r\n\r\n") {
-                                    if let Some(tx) = bereit.take() {
-                                        tx.send(()).map_err(|_| ErrorKind::BrokenPipe)?;
+    let teststart = Instant::now();
+    let protokoll = Arc::new(Mutex::new(Vec::<String>::new()));
+    let eintrag = {
+        let protokoll = Arc::clone(&protokoll);
+        move |text: &str| {
+            let thread = thread::current();
+            let mut zeilen = protokoll.lock().unwrap_or_else(|e| e.into_inner());
+            zeilen.push(format!(
+                "{:?} [{} {:?}] {text}",
+                teststart.elapsed(),
+                thread.name().unwrap_or("unbenannt"),
+                thread.id()
+            ));
+        }
+    };
+    // Auch fruehe Assertions/unwraps sollen die bis dahin beobachteten Ereignisse zeigen.
+    let probe = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _hintergrund = hintergrund_test_sperre();
+        // Gegenprobe: ohne shutdown (HTTP) bzw. abbrechbaren Handshake (TLS)
+        // bleibt das Socket-Ende bis zur langen Socket-Frist aus.
+        for tls in [true, false] {
+            for abbrechen in [false, true] {
+                let eintrag = {
+                    let eintrag = eintrag.clone();
+                    move |text: &str| eintrag(&format!("tls={tls}, abbrechen={abbrechen}: {text}"))
+                };
+                eintrag("Fall Start");
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let (bereit_tx, bereit_rx) = mpsc::channel();
+                let (ende_tx, ende_rx) = mpsc::channel();
+                let server_eintrag = eintrag.clone();
+                let server = thread::spawn(move || {
+                    let ende = (|| {
+                        server_eintrag("Server accept Start");
+                        let (mut strom, peer) = listener.accept().map_err(|e| e.kind())?;
+                        server_eintrag(&format!("Server accept Ende: Ok, peer_addr-Port={}", peer.port()));
+                        strom
+                            .set_read_timeout(Some(Duration::from_secs(60)))
+                            .map_err(|e| e.kind())?;
+                        let mut puffer = [0; 4096];
+                        let mut empfangen = Vec::new();
+                        let mut bereit = Some(bereit_tx);
+                        server_eintrag("Server erster Read Start (Socket-Timeout 60 s)");
+                        loop {
+                            let gelesen = strom.read(&mut puffer);
+                            server_eintrag(&match &gelesen {
+                                Ok(0) => "Server Read Ende: EOF".into(),
+                                Ok(n) => format!("Server Read Ende: {n} Bytes"),
+                                Err(e) => format!(
+                                    "Server Read Ende: Fehlerart {:?}, Timeout={}",
+                                    e.kind(),
+                                    matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+                                ),
+                            });
+                            match gelesen {
+                                Ok(0) => return Ok(()),
+                                Ok(n) => {
+                                    empfangen.extend_from_slice(&puffer[..n]);
+                                    // ClientHello bzw. vollstaendige HTTP-Anfrage statt bloss accept().
+                                    if tls || empfangen.windows(4).any(|w| w == b"\r\n\r\n") {
+                                        if let Some(tx) = bereit.take() {
+                                            server_eintrag("Server bereit senden");
+                                            tx.send(()).map_err(|_| ErrorKind::BrokenPipe)?;
+                                        }
                                     }
                                 }
+                                Err(e) if e.kind() == ErrorKind::Interrupted => {
+                                    server_eintrag("Server Read Start (nach Interrupted)");
+                                    continue;
+                                }
+                                // shutdown kann insbesondere im Handshake als RST statt FIN ankommen.
+                                Err(e) => return Err(e.kind()),
                             }
-                            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                            // shutdown kann insbesondere im Handshake als RST statt FIN ankommen.
-                            Err(e) => return Err(e.kind()),
+                            server_eintrag("Server Read Start");
                         }
+                    })();
+                    server_eintrag(&format!("Server Ende: {ende:?}"));
+                    let _ = ende_tx.send(ende);
+                    server_eintrag("Server Socket-Ende versandt; Thread Ende");
+                });
+                let abbruch = Abbruch::neu();
+                let signal = abbruch.clone();
+                let ausloeser_eintrag = eintrag.clone();
+                let mut ausloeser = Some(thread::spawn(move || {
+                    ausloeser_eintrag("Ausloeser wartet auf bereit (Frist 60 s)");
+                    let bereit = bereit_rx.recv_timeout(Duration::from_secs(60));
+                    ausloeser_eintrag(&format!("Ausloeser bereit empfangen: {bereit:?}"));
+                    bereit.unwrap();
+                    if abbrechen {
+                        ausloeser_eintrag("Ausloeser: Abbruch ausloesen Start");
+                        signal.ausloesen();
+                        ausloeser_eintrag("Ausloeser: Abbruch ausloesen Ende");
                     }
-                })();
-                let _ = ende_tx.send(ende);
-            });
-            let abbruch = Abbruch::neu();
-            let signal = abbruch.clone();
-            let mut ausloeser = Some(thread::spawn(move || {
-                bereit_rx.recv_timeout(Duration::from_secs(60)).unwrap();
-                if abbrechen {
-                    signal.ausloesen();
-                }
-            }));
-            // Abbruch muss vor dem nativen Socket-Timeout wirken. Nur der TLS-Fristfall
-            // braucht eine echte Frist, da verbinden den Lauf bis zum Handshake behaelt.
-            let durchlauf = Lauf::fuer_test(
-                Duration::from_secs(if abbrechen || !tls { 120 } else { 30 }),
-                abbruch,
-            );
-            let ziel = Ziel {
-                host: "localhost".into(),
-                port,
-                tls,
-            };
-            let ergebnis = TcpTlsAufbau.verbinden(&ziel, "127.0.0.1".parse().unwrap(), &durchlauf);
-            let erwartet = if abbrechen {
-                "abgebrochen"
-            } else {
-                "zeitlimit"
-            };
-            // Bei HTTP bleibt v bis nach der EOF-Pruefung leben: Drop darf nicht helfen.
-            let mut verbindung = None;
-            if tls {
-                assert!(matches!(ergebnis, Err(e) if e == erwartet));
-            } else {
-                let mut v = ergebnis.unwrap();
-                v.senden(lesend(port).anfrage()).unwrap();
-                if abbrechen {
-                    assert!(matches!(v.antwort(&durchlauf, 20480), Err(e) if e == erwartet));
+                    ausloeser_eintrag("Ausloeser Thread Ende");
+                }));
+                // Abbruch muss vor dem nativen Socket-Timeout wirken. Nur der TLS-Fristfall
+                // braucht eine echte Frist, da verbinden den Lauf bis zum Handshake behaelt.
+                let durchlauf = Lauf::fuer_test(
+                    Duration::from_secs(if abbrechen || !tls { 120 } else { 30 }),
+                    abbruch,
+                );
+                let ziel = Ziel {
+                    host: "localhost".into(),
+                    port,
+                    tls,
+                };
+                eintrag(&format!(
+                    "Client verbinden Start; Lauf-Frist bei {:?} seit Teststart (TLS-Zeitlimit-Ausloeser)",
+                    durchlauf.ende().saturating_duration_since(teststart)
+                ));
+                let ergebnis = super::transport::mit_notbremsen_protokoll_fuer_test(
+                    Arc::new(eintrag.clone()),
+                    || TcpTlsAufbau.verbinden(&ziel, "127.0.0.1".parse().unwrap(), &durchlauf),
+                );
+                eintrag(&format!("Client verbinden Ende: {:?}", ergebnis.as_ref().map(|_| ())));
+                let erwartet = if abbrechen {
+                    "abgebrochen"
                 } else {
-                    // Erst nach der Anfrage die Vordergrundfrist ablaufen lassen;
-                    // der Versandthread behaelt seine lange Socket-Frist.
-                    ausloeser.take().unwrap().join().unwrap();
-                    assert!(matches!(v.antwort(&lauf(0), 20480), Err("zeitlimit")));
+                    "zeitlimit"
+                };
+                // Bei HTTP bleibt v bis nach der EOF-Pruefung leben: Drop darf nicht helfen.
+                let mut verbindung = None;
+                if tls {
+                    assert!(matches!(ergebnis, Err(e) if e == erwartet));
+                } else {
+                    let mut v = ergebnis.unwrap();
+                    eintrag("Client senden Start");
+                    let versand = v.senden(lesend(port).anfrage());
+                    eintrag(&format!("Client senden Ende: {versand:?}"));
+                    versand.unwrap();
+                    if abbrechen {
+                        eintrag("Client antwort Start");
+                        let antwort = v.antwort(&durchlauf, 20480);
+                        eintrag(&format!("Client antwort Ende: {:?}", antwort.as_ref().map(|_| ())));
+                        assert!(matches!(antwort, Err(e) if e == erwartet));
+                    } else {
+                        // Erst nach der Anfrage die Vordergrundfrist ablaufen lassen;
+                        // der Versandthread behaelt seine lange Socket-Frist.
+                        let beginn = Instant::now();
+                        eintrag("Ausloeser Join Start (keine Frist)");
+                        let beendet = ausloeser.take().unwrap().join();
+                        eintrag(&format!("Ausloeser Join Ende: ok={}, Dauer {:?}", beendet.is_ok(), beginn.elapsed()));
+                        beendet.unwrap();
+                        eintrag("Ausloeser: Vordergrundfrist lauf(0); Client antwort Start");
+                        let antwort = v.antwort(&lauf(0), 20480);
+                        eintrag(&format!("Client antwort Ende: {:?}", antwort.as_ref().map(|_| ())));
+                        assert!(matches!(antwort, Err("zeitlimit")));
+                    }
+                    let beginn = Instant::now();
+                    eintrag("Client Hintergrundende warten Start (Frist 30 s)");
+                    let beendet = v.hintergrundende_fuer_test(Duration::from_secs(30));
+                    eintrag(&format!("Client Hintergrundende warten Ende: beendet={beendet}, Fristablauf={}, Dauer {:?}", !beendet, beginn.elapsed()));
+                    assert!(beendet);
+                    verbindung = Some(v);
                 }
-                assert!(v.hintergrundende_fuer_test(Duration::from_secs(30)));
-                verbindung = Some(v);
+                eintrag("Client Socket-Ende empfangen Start (Frist 30 s)");
+                let ende = ende_rx.recv_timeout(Duration::from_secs(30));
+                eintrag(&format!("Client Socket-Ende empfangen Ende: {ende:?}"));
+                assert!(
+                    socketende_erkannt(&ende),
+                    "Socket-Ende: tls={tls}, abbrechen={abbrechen}, empfangen={ende:?}"
+                );
+                eintrag("Client drop(verbindung) Start");
+                drop(verbindung);
+                eintrag("Client drop(verbindung) Ende");
+                if let Some(ausloeser) = ausloeser {
+                    let beginn = Instant::now();
+                    eintrag("Ausloeser Join Start (keine Frist)");
+                    let beendet = ausloeser.join();
+                    eintrag(&format!("Ausloeser Join Ende: ok={}, Dauer {:?}", beendet.is_ok(), beginn.elapsed()));
+                    beendet.unwrap();
+                }
+                let beginn = Instant::now();
+                eintrag("Server Join Start (keine Frist)");
+                let beendet = server.join();
+                eintrag(&format!("Server Join Ende: ok={}, Dauer {:?}", beendet.is_ok(), beginn.elapsed()));
+                beendet.unwrap();
             }
-            let ende = ende_rx.recv_timeout(Duration::from_secs(30));
-            assert!(
-                socketende_erkannt(&ende),
-                "Socket-Ende: tls={tls}, abbrechen={abbrechen}, empfangen={ende:?}"
-            );
-            drop(verbindung);
-            if let Some(ausloeser) = ausloeser {
-                ausloeser.join().unwrap();
-            }
-            server.join().unwrap();
         }
+    }));
+    if let Err(fehler) = probe {
+        let meldung = fehler
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| fehler.downcast_ref::<&str>().copied())
+            .unwrap_or("Panic ohne Text");
+        panic!(
+            "{meldung}\nZeitprotokoll:\n{}",
+            protokoll.lock().unwrap_or_else(|e| e.into_inner()).join("\n")
+        );
+    }
+}
+
+#[test]
+#[ignore = "60 Wiederholungen der Notbremsen-Diagnose; mindestens 30 Minuten"]
+fn notbremse_handshake_und_leser_lastpruefung() {
+    // WSAENOTCONN ist nicht deterministisch erzwingbar; der gemeldete rote Lauf
+    // trat in 5 von 60 Durchlaeufen auf. Jede Runde prueft auch den Fristfall.
+    for _ in 0..60 {
+        notbremse_beendet_handshake_und_leser_auf_dem_server();
     }
 }
 
