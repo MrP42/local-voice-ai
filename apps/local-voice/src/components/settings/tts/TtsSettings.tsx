@@ -107,6 +107,14 @@ import {
   type LibraryKiDocRequest,
 } from "@/lib/library/books";
 import { ReaderDrop } from "@/components/library/ReaderDrop";
+import {
+  getReaderOrigin,
+  originCovers,
+  publishReaderNowPlaying,
+  requestLibraryBook,
+  setReaderOrigin,
+  useReaderOrigin,
+} from "@/lib/library/readerOrigin";
 import { ReaderLanguage } from "@/components/library/ReaderLanguage";
 import { ExportDialog } from "@/components/library/ExportDialog";
 import {
@@ -403,6 +411,15 @@ export const TtsSettings = () => {
     "tts.activePage",
     "",
   );
+  // lva#1011: Buch aus der Bibliothek. Wechselt die Seite aus dem Buch heraus,
+  // gilt der Leser wieder als Vorlesen (nur auf Seitenwechsel reagieren, nicht
+  // auf das Setzen des Buchs, das kurz vor dem neuen activePage kommt).
+  const readerOrigin = useReaderOrigin();
+  useEffect(() => {
+    const origin = getReaderOrigin();
+    if (origin && activePage && !originCovers(origin, activePage))
+      setReaderOrigin(null);
+  }, [activePage]);
   // Vorlesen bleibt beim Bereichswechsel erhalten (KeepAlive, Patrick 03.11.).
   // Öffnet die Bibliothek ein anderes Buch, steht es nur im Speicher: beim
   // Sichtbarwerden übernehmen.
@@ -3325,6 +3342,40 @@ export const TtsSettings = () => {
     ? (kiDocs.docs.find((d) => d.id === openDocId) ?? null)
     : null;
   const activePageTitle = pages.find((p) => p.id === activePage)?.title ?? "";
+  // lva#1011: Wiedergabeleiste der Bibliothek. Gemeldet wird nur, solange ein
+  // Buch aus der Bibliothek liest oder angehalten ist; Play/Pause läuft über die
+  // Bedienung dieser Seite, damit Sitzung und Fortschritt stimmig bleiben.
+  const playingPage = lastSessionPage.current ?? activePage;
+  const libraryPlaying =
+    readerOrigin &&
+    readerSession.active &&
+    (speaking || canResume) &&
+    originCovers(readerOrigin, playingPage)
+      ? {
+          bookId: readerOrigin.bookId,
+          title: readerOrigin.title,
+          speaking,
+          detail: sentenceCounter
+            ? t("tts.reader.sentenceOf", {
+                position: sentenceCounter.position,
+                count: sentenceCounter.total,
+              })
+            : null,
+        }
+      : null;
+  // Die Leiste bedient die laufende Sitzung, egal welcher Reiter gerade offen
+  // ist: Fortsetzen nimmt die angehaltene Sitzung wieder auf und startet nie
+  // den geöffneten Text (Codex-Review #1021).
+  const libraryToggle = useRef<() => void>(() => {});
+  libraryToggle.current = speaking
+    ? pauseSpeaking
+    : () => {
+        if (canResume) void resumeSpeaking();
+      };
+  useEffect(() => {
+    publishReaderNowPlaying(libraryPlaying, () => libraryToggle.current());
+  });
+  useEffect(() => () => publishReaderNowPlaying(null, null), []);
   const kurzbuch = useMemo(
     () =>
       tab === "summary" && openDoc?.template_id === KURZBUCH_TEMPLATE_ID
@@ -4693,10 +4744,19 @@ export const TtsSettings = () => {
       </>
     ) : null;
   const tocRightVisible = !talkShown && filesCollapsed !== "1";
+  // lva#1011: aus der Bibliothek geöffnet und noch im selben Buch → Teil der
+  // Bibliothek (keine Seitenliste, zurück zum Buch).
+  const inLibrary = originCovers(readerOrigin, activePage);
+  const backToLibrary = () => {
+    requestLibraryBook(readerOrigin?.bookId ?? null);
+    window.dispatchEvent(
+      new CustomEvent("lv-navigate", { detail: { section: "library" } }),
+    );
+  };
 
   return (
     <PageShell
-      title={t("tts.title")}
+      title={inLibrary ? t("library.title") : t("tts.title")}
       /* Ohne Untertitel (Patrick 01.11.): der Weg steht in der Hilfe. */
       fill
       // Welches Buch ist offen? Mitte der Titelleiste (Patrick 03.11.).
@@ -4734,88 +4794,104 @@ export const TtsSettings = () => {
         Text, Dateien/Hilfe ganz rechts. Nur die Spalten scrollen, der Kopf
         und der Rahmen stehen (Entscheidung Patrick 14.09. abends). */}
       <ReaderDrop onDocument={loadDocument} />
+      {inLibrary && (
+        <div className="reader-library-bar" data-testid="reader-library-bar">
+          <Button
+            variant="ghost"
+            icon={<ArrowLeft size={16} aria-hidden="true" />}
+            onClick={backToLibrary}
+            data-testid="reader-library-back"
+          >
+            {t("library.back")}
+          </Button>
+        </div>
+      )}
       <div
         ref={ws.ref}
-        className="tts-workspace tts-workspace--fill w-full flex gap-4 items-stretch"
+        className={`tts-workspace tts-workspace--fill w-full flex gap-4 items-stretch${
+          inLibrary ? " tts-workspace--in-library" : ""
+        }`}
       >
-        <PagesSidebar
-          pages={pages}
-          activeId={activePage}
-          collapsed={pagesCollapsed === "1" && !narrow}
-          onToggle={() => setPagesCollapsed(pagesCollapsed === "1" ? "0" : "1")}
-          onSelect={setActivePage}
-          onChanged={() => void reloadPages()}
-          onReplaceSpeaker={() => setReplaceSpeaker({})}
-          onOpened={() => setMobileLevel("reader")}
-          mobileLevel={mobileLevel}
-          onBack={() => setMobileLevel("folders")}
-          editionNote={
-            readerFolders.book
-              ? editionNotes(
-                  readerFolders.book,
-                  t("tts.folders.mainEdition"),
-                  t("tts.folders.unknownLang"),
-                )
-              : undefined
-          }
-          emptyLabel={
-            readerFolders.visibleIds.length === 0
-              ? readerFolders.selection === FOLDER_ALL
-                ? t("tts.folders.noLoose")
+        {!inLibrary && (
+          <PagesSidebar
+            pages={pages}
+            activeId={activePage}
+            collapsed={pagesCollapsed === "1" && !narrow}
+            onToggle={() => setPagesCollapsed(pagesCollapsed === "1" ? "0" : "1")}
+            onSelect={setActivePage}
+            onChanged={() => void reloadPages()}
+            onReplaceSpeaker={() => setReplaceSpeaker({})}
+            onOpened={() => setMobileLevel("reader")}
+            mobileLevel={mobileLevel}
+            onBack={() => setMobileLevel("folders")}
+            editionNote={
+              readerFolders.book
+                ? editionNotes(
+                    readerFolders.book,
+                    t("tts.folders.mainEdition"),
+                    t("tts.folders.unknownLang"),
+                  )
                 : undefined
-              : undefined
-          }
-          bookFolder={
-            readerFolders.book && folderEntry
-              ? {
-                  head: (
-                    <BookFolderHead
-                      book={readerFolders.book}
-                      onContinue={continueBook}
-                    />
-                  ),
-                  missing: editionsOf(readerFolders.book)
-                    .filter(
-                      (e) => e.text?.page_id && !pageIdSet.has(e.text.page_id),
-                    )
-                    .map((e) => <MissingEdition key={e.id} edition={e} />),
-                  after: (
-                    <BookFolderGroups
-                      book={readerFolders.book}
-                      pageIds={pageIdSet}
-                      kiDocs={bookKiDocs}
-                      activeDoc={
-                        tab === "summary" && openDocId && activePage
-                          ? { page: activePage, id: openDocId }
-                          : null
-                      }
-                      onOpenPage={openFolderPage}
-                      onOpenDoc={openBookKiDoc}
-                    />
-                  ),
-                }
-              : undefined
-          }
-          width={ws.pages.width}
-          contents={tocRightVisible ? null : tocElement}
-          visibleIds={readerFolders.visibleIds}
-          langOf={readerFolders.langOf}
-          folders={
-            <>
-              <ReaderFolders
-                folders={readerFolders.folders}
-                books={readerFolders.books}
-                selection={readerFolders.selection}
-                onSelect={(key) => {
-                  readerFolders.select(key, setActivePage, true);
-                  setMobileLevel("list");
-                }}
-              />
-              <ProjekteGruppe />
-            </>
-          }
-        />
-        {pagesCollapsed !== "1" && (
+            }
+            emptyLabel={
+              readerFolders.visibleIds.length === 0
+                ? readerFolders.selection === FOLDER_ALL
+                  ? t("tts.folders.noLoose")
+                  : undefined
+                : undefined
+            }
+            bookFolder={
+              readerFolders.book && folderEntry
+                ? {
+                    head: (
+                      <BookFolderHead
+                        book={readerFolders.book}
+                        onContinue={continueBook}
+                      />
+                    ),
+                    missing: editionsOf(readerFolders.book)
+                      .filter(
+                        (e) => e.text?.page_id && !pageIdSet.has(e.text.page_id),
+                      )
+                      .map((e) => <MissingEdition key={e.id} edition={e} />),
+                    after: (
+                      <BookFolderGroups
+                        book={readerFolders.book}
+                        pageIds={pageIdSet}
+                        kiDocs={bookKiDocs}
+                        activeDoc={
+                          tab === "summary" && openDocId && activePage
+                            ? { page: activePage, id: openDocId }
+                            : null
+                        }
+                        onOpenPage={openFolderPage}
+                        onOpenDoc={openBookKiDoc}
+                      />
+                    ),
+                  }
+                : undefined
+            }
+            width={ws.pages.width}
+            contents={tocRightVisible ? null : tocElement}
+            visibleIds={readerFolders.visibleIds}
+            langOf={readerFolders.langOf}
+            folders={
+              <>
+                <ReaderFolders
+                  folders={readerFolders.folders}
+                  books={readerFolders.books}
+                  selection={readerFolders.selection}
+                  onSelect={(key) => {
+                    readerFolders.select(key, setActivePage, true);
+                    setMobileLevel("list");
+                  }}
+                />
+                <ProjekteGruppe />
+              </>
+            }
+          />
+        )}
+        {pagesCollapsed !== "1" && !inLibrary && (
           <ResizeHandle
             testId="resize-pages"
             label={t("tts.layout.resizePages")}

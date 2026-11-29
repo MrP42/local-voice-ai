@@ -3,6 +3,7 @@ import type { AudioVersion, Edition, LibraryBook } from "@/bindings";
 import { audioKeyOf, editionBook, readingEdition } from "./editions";
 import { guessFromFileName, tracksOf } from "./names.ts";
 import { jobsOfTrack } from "./sections.ts";
+import { setReaderOrigin } from "./readerOrigin";
 import {
   audioProgressKey,
   loadProgress,
@@ -311,8 +312,33 @@ export function formatDuration(ms: number): string {
   return m ? `${h} h ${m} min` : `${h} h`;
 }
 
-/** Vorlesen öffnen: Seite aktiv setzen, optional sofort lesen. */
-export function openInReader(pageId: string, autoplay: boolean): void {
+/**
+ * Vorlesen öffnen: Seite aktiv setzen, optional sofort lesen. Mit `book`
+ * öffnet der Leser als Teil der Bibliothek (lva#1011): Seitenleiste bleibt auf
+ * „Bibliothek“, „Zurück“ führt zum Buch.
+ */
+export function openInReader(
+  pageId: string,
+  autoplay: boolean,
+  book?: Pick<LibraryBook, "id" | "title" | "text" | "editions">,
+): void {
+  setReaderOrigin(
+    book
+      ? {
+          bookId: book.id,
+          title: book.title,
+          pageIds: [
+            ...new Set(
+              [
+                pageId,
+                book.text?.page_id,
+                ...(book.editions ?? []).map((e) => e.text?.page_id),
+              ].filter((id): id is string => !!id),
+            ),
+          ],
+        }
+      : null,
+  );
   try {
     window.localStorage.setItem("lva.ui.tts.activePage", pageId);
     if (autoplay) window.sessionStorage.setItem(AUTOPLAY_KEY, pageId);

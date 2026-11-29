@@ -608,6 +608,26 @@ test("Klick aufs Cover öffnet die Produktseite, Lesen springt ins Vorlesen", as
   await expect
     .poll(() => page.evaluate(() => window.localStorage.getItem("lva.ui.section")))
     .toBe("tts");
+  // lva#1011: Der Leser gehört zur Bibliothek – Navigation bleibt auf
+  // „Bibliothek“, keine Vorlesen-Seitenliste, „Bibliothek“ führt zum Buch zurück.
+  const nav = page.getByRole("navigation", { name: /Navigation|Hauptnavigation/ }).first();
+  await expect(page.locator('[aria-current="page"]').first()).toContainText("Bibliothek");
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+  await expect(page.getByTestId("pages-expand")).toHaveCount(0);
+  await page.screenshot({ path: shot("bibliothek-leser-1440.png") });
+  // Die Zurück-Leiste kürzt die Arbeitsfläche, statt sie unten herausragen zu
+  // lassen – auch bei hohen Fenstern (Codex-Review #1021).
+  await page.setViewportSize({ width: 1440, height: 1300 });
+  const box = await page.locator(".tts-workspace--fill").boundingBox();
+  expect(box!.y + box!.height).toBeLessThanOrEqual(1300);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByTestId("reader-library-back").click();
+  await expect(page.getByTestId("library-detail")).toBeVisible();
+  await expect(page.getByTestId("library-detail").getByRole("heading", { name: "Effi Briest" })).toBeVisible();
+  // „Vorlesen“ in der Navigation: lose Seiten, die Seitenliste ist wieder da.
+  await nav.getByText("Vorlesen", { exact: true }).click();
+  await expect(page.getByTestId("reader-library-bar")).toHaveCount(0);
+  await expect(page.locator('[aria-current="page"]').first()).toContainText("Vorlesen");
 });
 
 test("Play auf der Karte startet sofort: Vorlesen mit Autostart", async ({ page }) => {
@@ -630,6 +650,65 @@ test("Play auf der Karte startet sofort: Vorlesen mit Autostart", async ({ page 
   expect(
     await page.evaluate(() => window.sessionStorage.getItem("lva.library.autoplay")),
   ).toBeNull();
+});
+
+test("Wiedergabeleiste: Vorlesen läuft weiter, auch wenn man in der Bibliothek blättert (lva#1011)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page
+    .getByTestId("library-card")
+    .filter({ hasText: "Die Verwandlung" })
+    .getByTestId("library-play")
+    .click();
+  await expect
+    .poll(async () =>
+      (await calls(page, "tts_speak_text")).length +
+      (await calls(page, "tts_speak_resume")).length,
+    )
+    .toBeGreaterThan(0);
+  await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+  await emit(page, "tts-speak-progress", { position: 2, total: 12 });
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+  // Ein anderer Reiter im Leser darf die Leiste nicht auf einen anderen Text
+  // umlenken (Codex-Review #1021).
+  await page.getByRole("tab", { name: "Übersetzung" }).first().click();
+  await page.getByTestId("reader-library-back").click();
+  // „← Bibliothek“ führt zur Buchseite des gelesenen Buchs.
+  await expect(
+    page.getByTestId("library-detail").getByRole("heading", { name: "Die Verwandlung" }),
+  ).toBeVisible();
+  const player = page.getByTestId("library-reader-player");
+  await expect(player).toBeVisible();
+  await expect(player).toContainText("Die Verwandlung");
+  await expect(page.getByTestId("library-reader-player-sub")).toContainText("Wird vorgelesen");
+  await expect(player.getByRole("status")).toHaveText("Wird vorgelesen");
+  await page.screenshot({ path: shot("bibliothek-wiedergabeleiste-1440.png") });
+  // Pause aus der Leiste hält den Leser an.
+  const before =
+    (await calls(page, "tts_cancel")).length + (await calls(page, "tts_speak_pause")).length;
+  await page.getByTestId("library-reader-player-toggle").click();
+  await expect
+    .poll(
+      async () =>
+        (await calls(page, "tts_cancel")).length +
+        (await calls(page, "tts_speak_pause")).length,
+    )
+    .toBeGreaterThan(before);
+  await emit(page, "tts-state-changed", { phase: "stopped", message: null });
+  await expect(player.getByRole("status")).toHaveText("Angehalten");
+  // Fortsetzen nimmt die angehaltene Sitzung auf, statt neu zu starten.
+  const starts = (await calls(page, "tts_speak_text")).length;
+  await page.getByTestId("library-reader-player-toggle").click();
+  await expect.poll(async () => (await calls(page, "tts_speak_resume")).length).toBeGreaterThan(0);
+  expect((await calls(page, "tts_speak_text")).length).toBe(starts);
+  // „Zum Leser“ führt zurück ins Buch.
+  await page.getByTestId("library-reader-player-open").click();
+  await expect
+    .poll(() => page.evaluate(() => window.localStorage.getItem("lva.ui.section")))
+    .toBe("tts");
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
 });
 
 test("Hörbuch zu vorhandenem Buch: wird angehängt, kein zweiter Eintrag", async ({

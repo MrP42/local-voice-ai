@@ -1968,3 +1968,9 @@
     white-space: normal;
   }
 }
+
+/* lva#1011: Wiedergabeleiste für vorgelesene Bücher. */
+.library-nowplaying__text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
