@@ -119,6 +119,10 @@ interface ChatPanelProps {
   /** Fuellt die Hoehe des Elternelements (Reiter "Fragen" der Aufnahmen-Seite)
       statt einer eigenen Mindest-/Maximalhoehe; nur die Nachrichten scrollen. */
   fill?: boolean;
+  /** lva#1025: weitere Knoepfe im Kopf vor "Schliessen" (schwebendes Feld: Vergroessern). */
+  headerActions?: React.ReactNode;
+  /** lva#1025: Zeile unter dem Kopf (schwebendes Feld: Umfang). */
+  scopeBar?: React.ReactNode;
 }
 
 /**
@@ -135,6 +139,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   autoRecipe,
   openThread: openThreadRequest,
   fill = false,
+  headerActions,
+  scopeBar,
 }) => {
   const { t } = useTranslation();
   const global = mode === "global";
@@ -565,18 +571,23 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           {t("meetings.chat.ask")}
           <span className="font-normal text-text/60">· {scopeLabel}</span>
         </h2>
-        {onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t("meetings.chat.close")}
-            title={t("meetings.chat.close")}
-            className="rounded-md p-1 text-text/60 hover:bg-mid-gray/15 hover:text-text cursor-pointer"
-          >
-            <X width={14} height={14} />
-          </button>
-        )}
+        <div className="flex shrink-0 items-center gap-0.5">
+          {headerActions}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("meetings.chat.close")}
+              title={t("meetings.chat.close")}
+              className="rounded-md p-1 text-text/60 hover:bg-mid-gray/15 hover:text-text cursor-pointer"
+            >
+              <X width={14} height={14} />
+            </button>
+          )}
+        </div>
       </header>
+
+      {scopeBar}
 
       {global && scope.kind === "global" && (
         <ScopeChips

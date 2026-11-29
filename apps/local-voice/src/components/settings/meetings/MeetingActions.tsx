@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { ActionMenu, type ActionMenuItem } from "../../ui/ActionMenu";
 import { IconAction } from "../../ui/IconAction";
+import { ASK_KEY_ARIA } from "./ask/useAskFloat";
 import type { DocActions, PendingDocAction } from "./docActions";
 
 /** Tastenkürzel für "Umbenennen" (siehe MeetingDetail). */
@@ -554,7 +555,7 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
         description={t("meetings.chat.askTitle")}
         testId="chat-toggle"
         aria-pressed={chatOpen}
-        aria-keyshortcuts="Control+J"
+        aria-keyshortcuts={ASK_KEY_ARIA}
         className={chatOpen ? "border-logo-primary bg-logo-primary/20" : ""}
         onClick={onChatToggle}
       />

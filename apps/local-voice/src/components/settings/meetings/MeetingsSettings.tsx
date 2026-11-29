@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { PanelLeftOpen } from "lucide-react";
+import { Maximize2, Minimize2, PanelLeftOpen } from "lucide-react";
 import { toast } from "sonner";
 import { IconButton } from "../../ui/IconButton";
 import { PageShell } from "../../ui/PageShell";
@@ -63,6 +63,15 @@ import {
   ProjectMinutesView,
   type OpenProjectMinutes,
 } from "./projectMinutes/ProjectMinutesView";
+import { StatusLine } from "./StatusLine";
+import { useAskFloat } from "./ask/useAskFloat";
+import { AskScope } from "./ask/AskScope";
+import {
+  askFilterFor,
+  askProjectOf,
+  askScopeOf,
+  type AskScopeKind,
+} from "./ask/askScopeModel";
 
 type JumpRequest = { citation: Citation; nonce: number };
 
@@ -634,16 +643,69 @@ export const MeetingsSettings: React.FC = () => {
     )
   ) : null;
 
-  const chatOpen = rightTab === "chat" && globalFilter === null;
-  const toggleChat = useCallback(() => {
-    if (chatOpen) {
-      setRightTab(notesTabRef.current);
-      return;
-    }
-    // Ein globaler Chat weicht dem Chat dieser Besprechung.
-    openGlobal(null);
-    setRightTab("chat");
-  }, [chatOpen, openGlobal, setRightTab]);
+  // lva#1025 (Y3): Fragen als schwebendes Feld (Strg+J, Statuszeile, Knopf und Menue
+  // "Fragen"). Es zeigt denselben Chat wie der Reiter "Fragen" (eine Instanz, die nur
+  // umzieht); der Umfang bleibt beim Oeffnen, wie er war.
+  const ask = useAskFloat(selected !== null);
+  const chatOpen = ask.open;
+  const toggleChat = ask.toggleAsk;
+
+  // Das Projekt der Besprechung fuer den Umfang "Projekt".
+  const [askFolderIds, setAskFolderIds] = useState<string[]>([]);
+  const selectedIdForAsk = selected?.id ?? null;
+  useEffect(() => {
+    setAskFolderIds([]);
+    if (!ask.open || !selectedIdForAsk) return;
+    let cancelled = false;
+    void commands.meetingsGetFolders(selectedIdForAsk).then((result) => {
+      if (!cancelled && result.status === "ok") {
+        setAskFolderIds(result.data ?? []);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ask.open, selectedIdForAsk]);
+  const askProjectId = askProjectOf(askFolderIds, projects.selection);
+  const askProject = askProjectId
+    ? (projects.folders.find((f) => f.id === askProjectId) ?? null)
+    : null;
+  const askProjectKnown = askProject ? askProject.id : null;
+  const setAskScope = (kind: AskScopeKind) => {
+    // Wie "Alle Besprechungen fragen", nur ohne Reiterwechsel: der Chat bleibt im Feld.
+    setBriefRun(null);
+    setGlobalFilter(askFilterFor(kind, askProjectKnown));
+  };
+  const askChrome = ask.open
+    ? {
+        headerActions: (
+          <IconButton
+            label={
+              ask.size === "large"
+                ? t("meetings.ask.shrink")
+                : t("meetings.ask.enlarge")
+            }
+            data-testid="ask-size"
+            aria-pressed={ask.size === "large"}
+            onClick={ask.toggleSize}
+            icon={
+              ask.size === "large" ? (
+                <Minimize2 width={14} height={14} aria-hidden="true" />
+              ) : (
+                <Maximize2 width={14} height={14} aria-hidden="true" />
+              )
+            }
+          />
+        ),
+        scopeBar: (
+          <AskScope
+            value={askScopeOf(globalFilter, askProjectKnown)}
+            projectName={askProject?.name ?? null}
+            onChange={setAskScope}
+          />
+        ),
+      }
+    : { headerActions: undefined, scopeBar: undefined };
 
   const hint = (text: string) => (
     <p className="p-3 text-sm text-text/60">{text}</p>
@@ -660,10 +722,16 @@ export const MeetingsSettings: React.FC = () => {
       fill
       scope={{ kind: "global", filter: globalFilter }}
       mode="global"
-      onClose={() => {
-        openGlobal(null);
-        setRightTab(notesTabRef.current);
-      }}
+      onClose={
+        ask.open
+          ? ask.closeAsk
+          : () => {
+              openGlobal(null);
+              setRightTab(notesTabRef.current);
+            }
+      }
+      headerActions={askChrome.headerActions}
+      scopeBar={askChrome.scopeBar}
       onJump={(c) => void openCitation(c)}
       onScopeChange={setGlobalFilter}
       autoRecipe={briefRun?.recipe ?? null}
@@ -675,8 +743,10 @@ export const MeetingsSettings: React.FC = () => {
       key={selected.id}
       scope={{ kind: "meeting", meeting_id: selected.id }}
       mode={live ? "live" : "meeting"}
-      onClose={() => setRightTab(notesTabRef.current)}
+      onClose={ask.open ? ask.closeAsk : () => setRightTab(notesTabRef.current)}
       onJump={(c) => void openCitation(c)}
+      headerActions={askChrome.headerActions}
+      scopeBar={askChrome.scopeBar}
     />
   ) : (
     hint(t("meetings.layout.emptyChat"))
@@ -768,6 +838,16 @@ export const MeetingsSettings: React.FC = () => {
         onRightTab={setRightTab}
         idleNotes={hint(t("meetings.layout.emptyNotes"))}
         chatBody={chatBody}
+        statusLine={
+          selected ? (
+            <StatusLine
+              meeting={selected}
+              askOpen={ask.open}
+              onAsk={ask.toggleAsk}
+            />
+          ) : null
+        }
+        ask={{ open: ask.open, size: ask.size, onClose: ask.closeAsk }}
         dropOverlay={
           dropOver ? (
             <div

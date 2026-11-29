@@ -4364,6 +4364,35 @@
     "unavailable": "Mikrofonpegel nicht verfügbar — Zugriff verweigert oder kein Gerät."
   },
   "meetings": {
+    "statusLine": {
+      "local": "Auf diesem Gerät gespeichert",
+      "aiHint": "KI-Texte können Fehler enthalten"
+    },
+    "ask": {
+      "button": "Fragen",
+      "key": "Strg+J",
+      "dialogLabel": "Fragen stellen",
+      "enlarge": "Vergrößern",
+      "shrink": "Verkleinern",
+      "floating": "Fragen ist als schwebendes Feld über dem Inhalt geöffnet.",
+      "dock": "Hier anzeigen",
+      "scope": {
+        "label": "Umfang",
+        "meeting": "Diese Aufnahme",
+        "project": "Projekt",
+        "all": "Alle"
+      }
+    },
+    "progressLine": {
+      "label": "Verarbeitung",
+      "queue": "Warteschlange ({{count}})",
+      "queueList": "Wartende Dateien",
+      "toFront": "Vorziehen",
+      "remove": "Entfernen",
+      "toFrontNamed": "„{{title}}“ vorziehen",
+      "removeNamed": "„{{title}}“ aus der Warteschlange entfernen",
+      "unknownTitle": "Ohne Titel"
+    },
     "parts": {
       "orderLabel": "Reihenfolge der Teile",
       "moveUp": "„{{name}}“ nach vorn",
