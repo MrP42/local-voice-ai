@@ -35,6 +35,12 @@ import { BookCover } from "./BookCover";
 import { BookDetail } from "./BookDetail";
 import { AddBookDialog } from "./AddBookDialog";
 import { AudioBar } from "./AudioBar";
+import { ReaderNowPlayingBar } from "./ReaderNowPlayingBar";
+import {
+  requestLibraryBook,
+  usePendingLibraryBook,
+  useReaderNowPlaying,
+} from "@/lib/library/readerOrigin";
 import { AlignDialog } from "./AlignDialog";
 import { LangBadges } from "./LangBadges";
 import {
@@ -652,6 +658,20 @@ export const LibraryPage: React.FC = () => {
     reload,
     openAlign: (bookId, pair) => setAligning({ bookId, pair }),
   });
+  // lva#1011, Codex-Review #1021: „← Bibliothek“ im Leser öffnet die Buchseite
+  // des gelesenen Buchs, sobald die Bücher geladen sind.
+  const pendingBook = usePendingLibraryBook();
+  useEffect(() => {
+    if (!pendingBook || !books) return;
+    if (books.some((b) => b.id === pendingBook)) setOpenId(pendingBook);
+    requestLibraryBook(null);
+  }, [pendingBook, books]);
+  // Nur ein Mini-Player: liest der Leser vor, räumt ein (beim Wechsel
+  // angehaltenes) Hörbuch seine Leiste, statt die Vorlesesteuerung zu verdecken.
+  const readerSpeaking = useReaderNowPlaying()?.speaking ?? false;
+  useEffect(() => {
+    if (readerSpeaking) setListening((l) => (l && !l.pending ? null : l));
+  }, [readerSpeaking]);
   const counts = useMemo(
     () =>
       Object.fromEntries(
@@ -699,7 +719,7 @@ export const LibraryPage: React.FC = () => {
       return;
     }
     if (v.shown.text && v.audioSource === "narrated")
-      openInReader(v.shown.text.page_id, true);
+      openInReader(v.shown.text.page_id, true, v.book);
     else if (v.shown.audio_path) listen(v.book);
   };
 
@@ -735,7 +755,7 @@ export const LibraryPage: React.FC = () => {
           className={`library-play library-play--read ${className}`}
           onClick={(e) => {
             e.stopPropagation();
-            openInReader(v.shown.text!.page_id, false);
+            openInReader(v.shown.text!.page_id, false, v.book);
           }}
           aria-label={t("library.readTitle", { title: v.book.title })}
           title={t("library.read")}
@@ -1471,6 +1491,9 @@ export const LibraryPage: React.FC = () => {
               </>
             )}
           </>
+        )}
+        {!(listening && !listening.pending && playing && playingEdition) && (
+          <ReaderNowPlayingBar books={books ?? []} />
         )}
         {listening && !listening.pending && playing && playingEdition && (
           <AudioBar

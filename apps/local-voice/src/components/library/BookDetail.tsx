@@ -388,7 +388,7 @@ export const BookDetail: React.FC<Props> = ({
               size="lg"
               variant={view.audioSource ? undefined : "primary"}
               icon={<BookOpen size={16} aria-hidden="true" />}
-              onClick={() => openInReader(shown.text!.page_id, false)}
+              onClick={() => openInReader(shown.text!.page_id, false, book)}
               data-testid="library-detail-read"
             >
               {!view.audioSource && view.fraction > 0 && !isFinished(view) ? t("library.continueRead") : t("library.read")}
@@ -577,7 +577,7 @@ export const BookDetail: React.FC<Props> = ({
                     ? t("library.generatedAudio")
                     : t("library.generateHint")}
                 </span>
-                <Button onClick={() => openInReader(book.text!.page_id, false)}>
+                <Button onClick={() => openInReader(book.text!.page_id, false, book)}>
                   {t("library.openReader")}
                 </Button>
               </>
