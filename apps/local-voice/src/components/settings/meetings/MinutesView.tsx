@@ -525,6 +525,12 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
         document.createTextNode(`[F${el.getAttribute("data-slide-ref")}]`),
       );
     });
+    // lva#1026: ebenso die Zeitmarken (`[12:34]`).
+    preview?.querySelectorAll("[data-time-ref]").forEach((el) => {
+      el.replaceWith(
+        document.createTextNode(`[${el.getAttribute("data-time-ref")}]`),
+      );
+    });
     // #242: die bedienbare Sprechertabelle als schlichte Tabelle.
     preview?.querySelectorAll("[data-speaker-shares]").forEach((el) => {
       el.replaceWith(

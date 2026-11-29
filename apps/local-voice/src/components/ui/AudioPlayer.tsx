@@ -102,7 +102,7 @@ export const Glyph: React.FC<{
 );
 
 /** Circular skip arrow with the number of seconds inside (back, or mirrored: forward). */
-const SkipGlyph: React.FC<{ seconds: number; forward?: boolean }> = ({
+export const SkipGlyph: React.FC<{ seconds: number; forward?: boolean }> = ({
   seconds,
   forward = false,
 }) => (
@@ -126,11 +126,47 @@ const SkipGlyph: React.FC<{ seconds: number; forward?: boolean }> = ({
 );
 
 /** How far the skip buttons jump (seconds), as on streaming players: a short step back, a long one forward. */
-const SKIP_BACK_SECONDS = 10;
-const SKIP_FORWARD_SECONDS = 30;
+export const SKIP_BACK_SECONDS = 10;
+export const SKIP_FORWARD_SECONDS = 30;
 
 /** Selectable playback speeds; 1 is the default. */
-const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+
+/** Laufzeit als `m:ss` (Minuten ohne Stundenumbruch, wie die Zeitmarken im Transkript). */
+export const formatPlayTime = (time: number): string => {
+  if (!isFinite(time)) return "0:00";
+  const minutes = Math.floor(time / 60);
+  const seconds = Math.floor(time % 60);
+  return `${minutes}:${seconds.toString().padStart(2, "0")}`;
+};
+
+/**
+ * Tastatur am Zeitstrahl (lva#293): Pfeiltasten 5 s, Bild-Tasten 30 s, Pos1/Ende an
+ * Anfang und Ende. Liefert das Sprungziel in Sekunden oder `null` (Taste gehört nicht
+ * dem Zeitstrahl, z. B. Alt+Pfeil oder Strg+Pos1, die dem System gehören).
+ */
+export const seekKeyTarget = (
+  event: Pick<React.KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey">,
+  current: number,
+  duration: number,
+): number | null => {
+  const steps: Record<string, number> = {
+    ArrowLeft: -5,
+    ArrowDown: -5,
+    ArrowRight: 5,
+    ArrowUp: 5,
+    PageDown: -30,
+    PageUp: 30,
+  };
+  if (event.altKey || event.ctrlKey || event.metaKey) return null;
+  if (!isFinite(duration)) return null;
+  if (event.key in steps) {
+    return Math.min(Math.max(0, current + steps[event.key]), duration);
+  }
+  if (event.key === "Home") return 0;
+  if (event.key === "End") return duration;
+  return null;
+};
 
 /** Last speed the user picked, shared across players within a session. */
 let lastPlaybackRate = 1;
@@ -163,6 +199,14 @@ export interface AudioPlayerHandle {
   ) => void;
   /** Haelt an (ohne zurueckzuspulen); beendet eine laufende Probe. */
   stop: () => void;
+  /**
+   * lva#1026: das `<audio>` dieses Players, damit eine zweite Anzeige (die schwebende
+   * Wiedergabe-Leiste) denselben Zustand zeigt und bedient, statt eine eigene Quelle
+   * zu oeffnen. Spielen, Pause und Springen am Element sieht der Player selbst.
+   */
+  audio: () => HTMLAudioElement | null;
+  /** Tempo setzen wie ueber das eigene Tempo-Menue (merkt es fuer die Sitzung). */
+  setRate: (rate: number) => void;
 }
 
 interface AudioPlayerProps {
@@ -401,12 +445,18 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
       setIsPlaying(false);
       finishRange();
     };
+    // lva#1026: springt jemand anderes (die Wiedergabe-Leiste) im angehaltenen
+    // Zustand, laeuft keine Schleife: die Anzeige folgt dem Element.
+    const handleSeeked = () => {
+      if (!isDraggingRef.current) setCurrentTime(audio.currentTime);
+    };
 
     audio.addEventListener("loadedmetadata", handleLoadedMetadata);
     audio.addEventListener("timeupdate", checkRange);
     audio.addEventListener("ended", handleEnded);
     audio.addEventListener("play", handlePlay);
     audio.addEventListener("pause", handlePause);
+    audio.addEventListener("seeked", handleSeeked);
 
     return () => {
       group?.releasePlayback(audio);
@@ -415,6 +465,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
       audio.removeEventListener("ended", handleEnded);
       audio.removeEventListener("play", handlePlay);
       audio.removeEventListener("pause", handlePause);
+      audio.removeEventListener("seeked", handleSeeked);
     };
   }, [group, checkRange, finishRange]);
 
@@ -554,6 +605,11 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
         audioRef.current?.pause();
         finishRange();
       },
+      audio: () => audioRef.current,
+      setRate: (rate) => {
+        lastPlaybackRate = rate;
+        setPlaybackRate(rate);
+      },
     }),
     [playFrom, finishRange],
   );
@@ -657,13 +713,7 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
     setIsRateMenuOpen(false);
   };
 
-  const formatTime = (time: number): string => {
-    if (!isFinite(time)) return "0:00";
-
-    const minutes = Math.floor(time / 60);
-    const seconds = Math.floor(time % 60);
-    return `${minutes}:${seconds.toString().padStart(2, "0")}`;
-  };
+  const formatTime = formatPlayTime;
 
   // Fix playhead positioning with better edge case handling
   const getProgressPercent = (): number => {
@@ -747,27 +797,14 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({
   /** Pfeiltasten springen 5 s, Bild-Tasten 30 s, Pos1/Ende an Anfang und Ende
    *  (der native Schritt von 0,01 s waere per Tastatur unbrauchbar). */
   const handleSeekKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const steps: Record<string, number> = {
-      ArrowLeft: -5,
-      ArrowDown: -5,
-      ArrowRight: 5,
-      ArrowUp: 5,
-      PageDown: -30,
-      PageUp: 30,
-    };
     // Alt+Pfeil, Strg+Pos1 usw. gehoeren dem System, nicht dem Zeitstrahl.
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
     const audio = audioRef.current;
-    if (!audio || !isFinite(audio.duration)) return;
-    if (e.key in steps) {
-      e.preventDefault();
-      skip(steps[e.key]);
-    } else if (e.key === "Home" || e.key === "End") {
-      e.preventDefault();
-      const target = e.key === "Home" ? 0 : audio.duration;
-      audio.currentTime = target;
-      setCurrentTime(target);
-    }
+    if (!audio) return;
+    const target = seekKeyTarget(e, audio.currentTime, audio.duration);
+    if (target === null) return;
+    e.preventDefault();
+    audio.currentTime = target;
+    setCurrentTime(target);
   };
 
   const seekBar = (extraClass: string) => (
