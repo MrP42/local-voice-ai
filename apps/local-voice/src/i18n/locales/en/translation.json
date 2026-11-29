@@ -4364,6 +4364,20 @@
     "unavailable": "Microphone level unavailable — access denied or no device."
   },
   "meetings": {
+    "playDock": {
+      "label": "Playback",
+      "track": "Audio track",
+      "play": "Play",
+      "pause": "Pause",
+      "back": "Back {{seconds}} seconds",
+      "forward": "Forward {{seconds}} seconds",
+      "position": "Playback position",
+      "positionText": "{{time}} of {{total}}",
+      "rate": "Playback speed",
+      "rateValue": "Playback speed {{rate}}",
+      "close": "Close playback",
+      "timeRef": "Play from {{time}}"
+    },
     "statusLine": {
       "local": "Stored on this device",
       "aiHint": "AI text can contain errors"

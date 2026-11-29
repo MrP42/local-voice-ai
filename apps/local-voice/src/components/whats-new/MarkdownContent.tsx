@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useTranslation } from "react-i18next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { linkSlideTags, SLIDE_LINK } from "@/lib/meetingSlides";
 
@@ -9,7 +10,33 @@ export interface SlideRefs {
   /** Gibt es die Folie? Nur dann wird aus `[F7]` ein Link. */
   known: (slideNumber: number) => boolean;
   onOpen: (slideNumber: number) => void;
+  /**
+   * lva#1026: Zeitmarken (`[12:34]`, `[1:02:03]`) als Sprung ins Audio. Ohne Rueckruf
+   * (kein Audio) bleiben sie Text.
+   */
+  onTime?: (ms: number) => void;
 }
+
+/** Link-Ziel einer Zeitmarke: `#zeit-<ms>`. */
+const TIME_LINK = /^#zeit-(\d{1,10})$/;
+
+/**
+ * lva#1026: macht aus den Zeitmarken eines Protokolls Links (`[12:34](#zeit-754000)`). Eine
+ * Marke, die schon ein Link ist (`[12:34](...)`), bleibt, wie sie ist. Das gespeicherte
+ * Markdown bleibt unveraendert (Export, Kopieren).
+ */
+export const linkTimeTags = (markdown: string): string =>
+  markdown.replace(
+    /\[(\d{1,3}):([0-5]\d)(?::([0-5]\d))?\](?!\()/g,
+    (_all, a: string, b: string, c: string | undefined) => {
+      const seconds =
+        c === undefined
+          ? Number(a) * 60 + Number(b)
+          : Number(a) * 3600 + Number(b) * 60 + Number(c);
+      const label = c === undefined ? `${a}:${b}` : `${a}:${b}:${c}`;
+      return `[${label}](#zeit-${seconds * 1000})`;
+    },
+  );
 
 interface MarkdownContentProps {
   markdown: string;
@@ -249,11 +276,30 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   markdown,
   slideRefs,
 }) => {
+  const { t } = useTranslation();
   const merged = useMemo<Components>(() => {
     if (!slideRefs) return components;
     return {
       ...components,
       a: (props) => {
+        const time = slideRefs.onTime ? TIME_LINK.exec(props.href ?? "") : null;
+        if (time && slideRefs.onTime) {
+          const onTime = slideRefs.onTime;
+          const label = textOf(props.children);
+          return (
+            <button
+              type="button"
+              data-testid="time-ref"
+              data-time-ref={label}
+              title={t("meetings.playDock.timeRef", { time: label })}
+              aria-label={t("meetings.playDock.timeRef", { time: label })}
+              onClick={() => onTime(Number(time[1]))}
+              className="mx-0.5 inline-flex cursor-pointer items-center rounded-md border border-mid-gray/40 px-1 align-baseline text-[11px] font-medium leading-4 tabular-nums text-text/80 hover:border-logo-primary/60 hover:bg-logo-primary/10 hover:text-text focus:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60"
+            >
+              {props.children}
+            </button>
+          );
+        }
         const match = SLIDE_LINK.exec(props.href ?? "");
         if (!match) {
           return (
@@ -274,11 +320,12 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({
         );
       },
     };
-  }, [slideRefs]);
-  const source = useMemo(
-    () => (slideRefs ? linkSlideTags(markdown, slideRefs.known) : markdown),
-    [markdown, slideRefs],
-  );
+  }, [slideRefs, t]);
+  const source = useMemo(() => {
+    if (!slideRefs) return markdown;
+    const slides = linkSlideTags(markdown, slideRefs.known);
+    return slideRefs.onTime ? linkTimeTags(slides) : slides;
+  }, [markdown, slideRefs]);
   return (
     <div className="space-y-3">
       <ReactMarkdown

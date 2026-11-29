@@ -195,6 +195,8 @@ export const MeetingsSettings: React.FC = () => {
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
   const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
   const [notesEl, setNotesEl] = useState<HTMLDivElement | null>(null);
+  // lva#1026: Platz der schwebenden Wiedergabe-Leiste.
+  const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
 
   // Gemerkte Besprechung beim Start laden; gibt es sie nicht mehr, vergessen.
   // Hat inzwischen etwas anderes die Auswahl uebernommen (eine laufende
@@ -819,6 +821,7 @@ export const MeetingsSettings: React.FC = () => {
           content: setContentEl,
           controls: setControlsEl,
           notes: setNotesEl,
+          dock: setDockEl,
         }}
         idleContent={
           suiteContent ?? pmContent ?? hint(t("meetings.layout.emptyContent"))
@@ -876,6 +879,7 @@ export const MeetingsSettings: React.FC = () => {
             content: contentEl,
             controls: controlsEl,
             notes: notesEl,
+            dock: dockEl,
           }}
           centerTab={centerTab}
           onCenterTab={setCenterTab}
