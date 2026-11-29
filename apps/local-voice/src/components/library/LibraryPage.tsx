@@ -35,6 +35,7 @@ import { BookCover } from "./BookCover";
 import { BookDetail } from "./BookDetail";
 import { AddBookDialog } from "./AddBookDialog";
 import { AudioBar } from "./AudioBar";
+import { ReaderNowPlayingBar } from "./ReaderNowPlayingBar";
 import { AlignDialog } from "./AlignDialog";
 import { LangBadges } from "./LangBadges";
 import {
@@ -699,7 +700,7 @@ export const LibraryPage: React.FC = () => {
       return;
     }
     if (v.shown.text && v.audioSource === "narrated")
-      openInReader(v.shown.text.page_id, true);
+      openInReader(v.shown.text.page_id, true, v.book);
     else if (v.shown.audio_path) listen(v.book);
   };
 
@@ -735,7 +736,7 @@ export const LibraryPage: React.FC = () => {
           className={`library-play library-play--read ${className}`}
           onClick={(e) => {
             e.stopPropagation();
-            openInReader(v.shown.text!.page_id, false);
+            openInReader(v.shown.text!.page_id, false, v.book);
           }}
           aria-label={t("library.readTitle", { title: v.book.title })}
           title={t("library.read")}
@@ -1471,6 +1472,9 @@ export const LibraryPage: React.FC = () => {
               </>
             )}
           </>
+        )}
+        {!(listening && !listening.pending && playing && playingEdition) && (
+          <ReaderNowPlayingBar books={books ?? []} />
         )}
         {listening && !listening.pending && playing && playingEdition && (
           <AudioBar

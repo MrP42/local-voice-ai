@@ -608,6 +608,20 @@ test("Klick aufs Cover öffnet die Produktseite, Lesen springt ins Vorlesen", as
   await expect
     .poll(() => page.evaluate(() => window.localStorage.getItem("lva.ui.section")))
     .toBe("tts");
+  // lva#1011: Der Leser gehört zur Bibliothek – Navigation bleibt auf
+  // „Bibliothek“, keine Vorlesen-Seitenliste, „Bibliothek“ führt zum Buch zurück.
+  const nav = page.getByRole("navigation", { name: /Navigation|Hauptnavigation/ }).first();
+  await expect(page.locator('[aria-current="page"]').first()).toContainText("Bibliothek");
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+  await expect(page.getByTestId("pages-expand")).toHaveCount(0);
+  await page.screenshot({ path: shot("bibliothek-leser-1440.png") });
+  await page.getByTestId("reader-library-back").click();
+  await expect(page.getByTestId("library-detail")).toBeVisible();
+  await expect(page.getByTestId("library-detail").getByRole("heading", { name: "Effi Briest" })).toBeVisible();
+  // „Vorlesen“ in der Navigation: lose Seiten, die Seitenliste ist wieder da.
+  await nav.getByText("Vorlesen", { exact: true }).click();
+  await expect(page.getByTestId("reader-library-bar")).toHaveCount(0);
+  await expect(page.locator('[aria-current="page"]').first()).toContainText("Vorlesen");
 });
 
 test("Play auf der Karte startet sofort: Vorlesen mit Autostart", async ({ page }) => {
@@ -630,6 +644,50 @@ test("Play auf der Karte startet sofort: Vorlesen mit Autostart", async ({ page 
   expect(
     await page.evaluate(() => window.sessionStorage.getItem("lva.library.autoplay")),
   ).toBeNull();
+});
+
+test("Wiedergabeleiste: Vorlesen läuft weiter, auch wenn man in der Bibliothek blättert (lva#1011)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page
+    .getByTestId("library-card")
+    .filter({ hasText: "Die Verwandlung" })
+    .getByTestId("library-play")
+    .click();
+  await expect
+    .poll(async () =>
+      (await calls(page, "tts_speak_text")).length +
+      (await calls(page, "tts_speak_resume")).length,
+    )
+    .toBeGreaterThan(0);
+  await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+  await emit(page, "tts-speak-progress", { position: 2, total: 12 });
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+  await page.getByTestId("reader-library-back").click();
+  const player = page.getByTestId("library-reader-player");
+  await expect(player).toBeVisible();
+  await expect(player).toContainText("Die Verwandlung");
+  await expect(page.getByTestId("library-reader-player-sub")).toContainText("Wird vorgelesen");
+  await page.screenshot({ path: shot("bibliothek-wiedergabeleiste-1440.png") });
+  // Pause aus der Leiste hält den Leser an.
+  const before =
+    (await calls(page, "tts_cancel")).length + (await calls(page, "tts_speak_pause")).length;
+  await page.getByTestId("library-reader-player-toggle").click();
+  await expect
+    .poll(
+      async () =>
+        (await calls(page, "tts_cancel")).length +
+        (await calls(page, "tts_speak_pause")).length,
+    )
+    .toBeGreaterThan(before);
+  // „Zum Leser“ führt zurück ins Buch.
+  await page.getByTestId("library-reader-player-open").click();
+  await expect
+    .poll(() => page.evaluate(() => window.localStorage.getItem("lva.ui.section")))
+    .toBe("tts");
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
 });
 
 test("Hörbuch zu vorhandenem Buch: wird angehängt, kein zweiter Eintrag", async ({

@@ -216,7 +216,7 @@ export const EditionsSection: React.FC<Props> = ({
         icon: BookOpen,
         disabled: !e.text,
         testId: `sf-edition-read-${e.id}`,
-        onSelect: () => e.text && openInReader(e.text.page_id, false),
+        onSelect: () => e.text && openInReader(e.text.page_id, false, book),
       },
       {
         id: "primary",

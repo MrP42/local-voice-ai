@@ -1136,3 +1136,10 @@
 .reader-voices__head {
   min-width: 0;
 }
+
+/* lva#1011: Leser als Teil der Bibliothek – Zurück-Leiste wie auf der Buchseite. */
+.reader-library-bar {
+  display: flex;
+  align-items: center;
+  margin-bottom: -8px;
+}

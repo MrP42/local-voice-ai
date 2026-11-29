@@ -59,6 +59,7 @@ import {
   releaseBackgroundSoon,
 } from "@/fluent/releaseBackground";
 import { meldungenEinrichten } from "@/lib/meldungenEinrichten";
+import { setReaderOrigin, useReaderOrigin } from "@/lib/library/readerOrigin";
 
 // Gleiche Fehler bündeln, Speicherschutz mit „Grenze ändern“ (lva#654).
 meldungenEinrichten();
@@ -88,6 +89,7 @@ function App() {
   // lva#394: Der Chat ist die Startseite. Alte Sprungziele „voice“ landen dort;
   // bis der Effekt umgestellt hat, gilt für das Layout schon „home“ (kein Flackern).
   // lva#826: Der frühere Bereich „Projekte“ ist jetzt der Projektraum im Chat.
+  const readerOrigin = useReaderOrigin();
   const shownSection: SidebarSection =
     currentSection === "voice" || currentSection === "projekte"
       ? "home"
@@ -631,8 +633,15 @@ function App() {
         </header>
         <div className="workspace-shell flex-1 flex overflow-hidden">
           <Sidebar
-            activeSection={currentSection}
-            onSectionChange={setCurrentSection}
+            activeSection={
+              // lva#1011: ein Buch im Leser gehört zur Bibliothek.
+              currentSection === "tts" && readerOrigin ? "library" : currentSection
+            }
+            onSectionChange={(section) => {
+              // „Vorlesen“ gewählt: lose Seiten, nicht mehr das Buch.
+              if (section === "tts") setReaderOrigin(null);
+              setCurrentSection(section);
+            }}
             collapsed={navCollapsed}
             narrow={narrow}
             drawerOpen={navDrawerOpen}
