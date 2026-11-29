@@ -86,12 +86,6 @@ const choose = async (page: Page, menu: string, item: string) => {
   await page.getByTestId(item).evaluate((el) => (el as HTMLElement).click());
 };
 
-test.beforeEach(async ({ context, baseURL }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: baseURL,
-  });
-});
-
 test.describe("Ruhiger Kopf", () => {
   test("Titel groß, rechts genau zwei Aktionen, darunter die Marken mit Symbol und Text", async ({
     page,
@@ -181,7 +175,12 @@ test.describe("Ruhiger Kopf", () => {
 
   test("Menü „Kopieren“: Einträge und die bisherigen Handler", async ({
     page,
+    context,
+    baseURL,
   }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: baseURL,
+    });
     await install(page);
     await openM2(page);
     await page.getByTestId("meeting-copy-menu").click();
@@ -217,28 +216,87 @@ test.describe("Ruhiger Kopf", () => {
     });
   });
 
-  test("„Protokoll kopieren“ aus dem Transkript öffnet das Protokoll und kopiert es", async ({
-    page,
-  }) => {
-    await install(page);
-    await openM2(page);
-    await expect(
-      head(page).getByRole("tab", { name: "Transkript", exact: true }),
-    ).toHaveAttribute("aria-selected", "true");
-    await choose(page, "meeting-copy-menu", "copy-menu-minutes");
-    await expect(
-      head(page).getByRole("tab", { name: "Protokoll", exact: true }),
-    ).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByTestId("minutes-doc")).toBeVisible();
-    await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
-      .toContain("#");
-    // Im offenen Reiter: „Protokoll speichern …“ fragt nach dem Ziel (bisheriger Download).
-    await choose(page, "meeting-copy-menu", "copy-menu-minutes-save");
-    await expect
-      .poll(async () => (await calls(page, "plugin:dialog|save")).length)
-      .toBe(1);
-  });
+  for (const nativeFails of [false, true]) {
+    test(`„Protokoll kopieren“ aus geschlossenem Reiter ohne Clipboard-Berechtigung: ${nativeFails ? "Fehler sichtbar" : "nativer Rückfall"}`, async ({
+      page,
+      context,
+    }) => {
+      await context.clearPermissions();
+      await install(page);
+      const body = "# Testprotokoll\n\nSynthetischer Beschluss: Probe bestanden.";
+      await page.addInitScript(
+        ({ body, nativeFails }) => {
+          const w = window as any;
+          w.__documents[0].body = body;
+          w.__nativeClipboard = "vorher";
+          // WebKit lehnt den Aufruf nach Laden und Effect mangels Geste ab.
+          // Keine Browser-Freigabe soll diesen Pfad verdecken.
+          const denied = async () => {
+            throw new DOMException("Clipboard denied", "NotAllowedError");
+          };
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { write: denied, writeText: denied },
+          });
+          const inner = w.__TAURI_INTERNALS__.invoke;
+          w.__TAURI_INTERNALS__.invoke = async (
+            cmd: string,
+            args: Record<string, any> = {},
+          ) => {
+            if (cmd === "plugin:clipboard-manager|write_text") {
+              w.__calls.push({ cmd, args });
+              if (nativeFails) throw new Error("Native clipboard unavailable");
+              w.__nativeClipboard = args.text;
+              return;
+            }
+            return inner(cmd, args);
+          };
+        },
+        { body, nativeFails },
+      );
+      await openM2(page);
+      await expect(
+        head(page).getByRole("tab", { name: "Transkript", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("minutes-doc")).toHaveCount(0);
+      await page.getByTestId("meeting-copy-menu").click();
+      // Echte Nutzergeste, kein HTMLElement.click() nach evaluate.
+      await page.getByTestId("copy-menu-minutes").click();
+      await expect(
+        head(page).getByRole("tab", { name: "Protokoll", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("minutes-doc")).toBeVisible();
+      // Gegenprobe ohne Rückfall: kein nativer Schreibaufruf, Inhalt bleibt „vorher“.
+      await expect
+        .poll(
+          async () =>
+            (await calls(page, "plugin:clipboard-manager|write_text")).length,
+        )
+        .toBe(1);
+      expect(
+        (await calls(page, "plugin:clipboard-manager|write_text"))[0].args.text,
+      ).toBe(body);
+      const error = page
+        .getByTestId("minutes-view")
+        .getByText(/Das Protokoll konnte nicht kopiert werden/);
+      if (nativeFails) {
+        await expect(error).toBeVisible();
+        expect(
+          await page.evaluate(() => (window as any).__nativeClipboard),
+        ).toBe("vorher");
+      } else {
+        await expect
+          .poll(() => page.evaluate(() => (window as any).__nativeClipboard))
+          .toBe(body);
+        await expect(error).toHaveCount(0);
+        // Im offenen Reiter bleibt Speichern erreichbar.
+        await choose(page, "meeting-copy-menu", "copy-menu-minutes-save");
+        await expect
+          .poll(async () => (await calls(page, "plugin:dialog|save")).length)
+          .toBe(1);
+      }
+    });
+  }
 
   test("Menü „Mehr“: alle übrigen Aktionen beschriftet, Dokument-Einträge im Reiter Protokoll", async ({
     page,

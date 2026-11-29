@@ -8,6 +8,7 @@ import React, {
 import { DocUsageLine } from "./DocUsageLine";
 import { useTranslation } from "react-i18next";
 import { save } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   commands,
   events,
@@ -537,16 +538,22 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
     });
     const html = preview?.innerHTML;
     try {
-      if (html && typeof ClipboardItem !== "undefined") {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": new Blob([html], { type: "text/html" }),
-            "text/plain": new Blob([doc.body], { type: "text/plain" }),
-          }),
-        ]);
-      } else {
-        // A webview without ClipboardItem still gets the Markdown.
-        await navigator.clipboard.writeText(doc.body);
+      try {
+        if (html && typeof ClipboardItem !== "undefined") {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/html": new Blob([html], { type: "text/html" }),
+              "text/plain": new Blob([doc.body], { type: "text/plain" }),
+            }),
+          ]);
+        } else {
+          // A webview without ClipboardItem still gets the Markdown.
+          await navigator.clipboard.writeText(doc.body);
+        }
+      } catch {
+        // lva#1049: Nach Reiterwechsel und Laden fehlt WebKit die Nutzergeste.
+        // Das vorhandene Tauri-Plugin schreibt den Markdown-Text auch dann.
+        await writeText(doc.body);
       }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
