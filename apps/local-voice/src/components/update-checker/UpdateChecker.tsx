@@ -91,6 +91,9 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const [dialogOpen, setDialogOpen] = useState(false);
   /** Automatische Nachfrage einmal je Version und Programmlauf. */
   const promptedRef = useRef(new Set<string>());
+  /** Sofort gesetzt beim Klick auf „Jetzt installieren“: sperrt Doppelklick und
+   *  das automatische Wiederöffnen, bevor der Zustand neu gezeichnet ist. */
+  const installingRef = useRef(false);
   const [gateBelegt, setGateBelegt] = useState(true);
   const [verlauf, setVerlauf] = useState<Awaited<ReturnType<typeof commands.updateVerlauf>> | null>(null);
   const [aktualisiertAuf, setAktualisiertAuf] = useState<string | null>(null);
@@ -288,7 +291,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   };
 
   const installLocalUpdate = async () => {
-    if (!localUpdate || selbstupdateGesperrt) return;
+    if (!localUpdate || selbstupdateGesperrt || installingRef.current) return;
+    installingRef.current = true;
     let ownsGate = false;
     try {
       setIsInstalling(true);
@@ -304,27 +308,31 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       console.error("update_local_install_failed");
     } finally {
       if (ownsGate) await commands.updateInstallAbort();
+      installingRef.current = false;
       setIsInstalling(false);
     }
   };
 
   const installUpdate = async (confirmedVersion: string) => {
-    if (!updateChecksEnabled) return;
-
-    const portable = await commands.isPortable();
-    if (portable || selbstupdateGesperrt) {
-      setShowPortableUpdateDialog(true);
-      return;
-    }
+    if (!updateChecksEnabled || installingRef.current) return;
+    // Vor dem ersten await: sonst ist das Fenster zu, isInstalling noch false,
+    // und die automatische Nachfrage öffnet es sofort wieder (erster Klick
+    // „verpuffte“, 29.11.2026).
+    installingRef.current = true;
+    setIsInstalling(true);
+    setInstallPhase("laden");
+    setDownloadProgress(0);
+    downloadedBytesRef.current = 0;
+    contentLengthRef.current = 0;
 
     let ownsGate = false;
     let candidate: Awaited<ReturnType<typeof check>> = null;
     try {
-      setIsInstalling(true);
-      setInstallPhase("laden");
-      setDownloadProgress(0);
-      downloadedBytesRef.current = 0;
-      contentLengthRef.current = 0;
+      const portable = await commands.isPortable();
+      if (portable || selbstupdateGesperrt) {
+        setShowPortableUpdateDialog(true);
+        return;
+      }
       const proxy = await commands.updateProxy().catch(() => null);
       const update = await check(proxy ? { proxy } : undefined);
       candidate = update;
@@ -382,6 +390,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       console.error("Failed to install update");
     } finally {
       await candidate?.close().catch(() => console.error("update_resource_failed"));
+      installingRef.current = false;
       setIsInstalling(false);
       setDownloadProgress(0);
       downloadedBytesRef.current = 0;
@@ -432,7 +441,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     });
   }, [aktualisiertAuf, t]);
   useEffect(() => {
-    if (!offeredVersion || gateBelegt || isChecking || isInstalling || dialogOpen || verlauf?.status !== "ok") return;
+    if (!offeredVersion || gateBelegt || isChecking || isInstalling || installingRef.current || dialogOpen || verlauf?.status !== "ok") return;
     const spaeter = verlauf.data.spaeter;
     if (spaeter?.version === offeredVersion && spaeter.bis > Date.now()) {
       // Nach einem Neustart weckt kein Online-Polling den lokalen Aufschub.
@@ -530,7 +539,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
                 </Button>
               ) : (
                 <Button
+                  disabled={isInstalling}
                   onClick={() => {
+                    if (installingRef.current) return;
+                    // Diese Version gilt als gefragt: das Fenster bleibt zu.
+                    promptedRef.current.add(offered.version);
                     setDialogOpen(false);
                     void (localUpdate ? installLocalUpdate() : installUpdate(offered.version));
                   }}
