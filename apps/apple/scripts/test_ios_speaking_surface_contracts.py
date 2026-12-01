@@ -46,9 +46,14 @@ class SpeakingSurfaceContracts(unittest.TestCase):
         self.assertIn('@ScaledMetric(relativeTo: .title) private var sideMetric: CGFloat = 52', view)
         controls = section(view, 'private var controls: some View {', 'private var ringButton: some View {')
         self.assertTrue(controls, 'Sprechfläche nicht gefunden')
-        order = [controls.find(token) for token in ('"assistantKeyboard"', 'ringButton', '"assistantEnd"')]
+        # Normale Größen: eine Zeile Tastatur | Ring | Beenden; ab AX4 Ring über den Seitenknöpfen.
+        self.assertIn('if typeSize >= .accessibility4 {', controls)
+        wide = controls.split('} else {', 1)[1] if '} else {' in controls else ''
+        order = [wide.find(token) for token in ('keyboardButton', 'ringButton', 'endButton')]
         self.assertNotIn(-1, order)
         self.assertEqual(order, sorted(order), 'links Tastatur, Mitte Ring, rechts Beenden')
+        self.assertIn('.accessibilityIdentifier("assistantKeyboard")', view)
+        self.assertIn('.accessibilityIdentifier("assistantEnd")', view)
         self.assertIn('HStack(alignment: .top', controls, 'auch bei sehr großer Schrift eine Zeile')
         self.assertNotIn('accessible', controls, 'kein Umschalten auf Raster bei großer Schrift')
         self.assertNotIn('AssistantGridLayout', view)

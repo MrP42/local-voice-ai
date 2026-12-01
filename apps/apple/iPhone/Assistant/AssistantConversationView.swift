@@ -1185,28 +1185,45 @@ struct AssistantConversationView: View {
             .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    /// Ring in der Mitte, links Tastatur, rechts Beenden – immer in einer Zeile, auch bei sehr großer Schrift (die Beschriftungen
-    /// brechen um; darüber hinaus zeigt der Large Content Viewer das Ziel groß).
+    /// Ring in der Mitte, links Tastatur, rechts Beenden. Ab AX4 steht der Ring über den beiden Seitenknöpfen, damit nichts
+    /// in drei schmale Spalten gequetscht wird (Codex-Review #1068); darüber hinaus zeigt der Large Content Viewer das Ziel groß.
     private var controls: some View {
-        HStack(alignment: .top, spacing: 12) {
-            AssistantSideButton(title: "Tastatur", symbol: typing ? "keyboard.chevron.compact.down" : "keyboard",
-                                tint: VoicePalette.text, active: typing, size: sideSize) {
-                typing.toggle()
-                fieldFocused = typing
+        Group {
+            if typeSize >= .accessibility4 {
+                VStack(spacing: 12) {
+                    ringButton
+                    HStack(alignment: .top, spacing: 12) {
+                        keyboardButton
+                        endButton
+                    }
+                }
+            } else {
+                HStack(alignment: .top, spacing: 12) {
+                    keyboardButton
+                    ringButton
+                    endButton
+                }
             }
-            .accessibilityLabel(typing ? "Tastatur ausblenden" : "Tastatur einblenden")
-            .accessibilityIdentifier("assistantKeyboard")
-
-            ringButton
-
-            AssistantSideButton(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, size: sideSize) {
-                close()
-            }
-            .accessibilityLabel("Gespräch beenden")
-            .accessibilityIdentifier("assistantEnd")
         }
         .frame(maxWidth: .infinity)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+    }
+
+    private var keyboardButton: some View {
+        AssistantSideButton(title: "Tastatur", symbol: typing ? "keyboard.chevron.compact.down" : "keyboard",
+                            tint: VoicePalette.text, active: typing, size: sideSize) {
+            typing.toggle()
+            fieldFocused = typing
+        }
+        .accessibilityLabel(typing ? "Tastatur ausblenden" : "Tastatur einblenden")
+        .accessibilityIdentifier("assistantKeyboard")
+    }
+
+    private var endButton: some View {
+        AssistantSideButton(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, size: sideSize) {
+            close()
+        }
+        .accessibilityLabel("Gespräch beenden")
+        .accessibilityIdentifier("assistantEnd")
     }
 
     private var ringButton: some View {
