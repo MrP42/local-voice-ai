@@ -41,6 +41,20 @@ use transcribe_rs::{
 const STREAM_PERF_LOG_INTERVAL: Duration = Duration::from_secs(5);
 const STREAM_FINALIZE_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Serialisiert das Laden nativer transcribe-cpp-Modelle prozessweit.
+///
+/// `Model::load_with` initialisiert dabei das ggml-Backend (`ggml_backend_vk_init`),
+/// und das ist nicht threadsicher: Laden zwei Threads gleichzeitig (Startmodell und
+/// Besprechungsimport aus der Warteschlange), bricht der Vulkan-Loader mit
+/// `__fastfail` ab (0xc0000409 in vulkan-1.dll, Absturz beim Start seit 0.31.14).
+/// Jeder Aufrufer haelt diese Sperre ueber Laden UND Sitzungsanlage.
+pub(crate) fn transcribe_cpp_load_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = payload.downcast_ref::<&str>() {
         (*message).to_string()
@@ -925,6 +939,7 @@ impl TranscriptionManager {
                 };
                 let gpu_device = device.as_ref().and_then(|d| d.index);
                 let model_options = ModelOptions { backend, device };
+                let init_lock = transcribe_cpp_load_lock();
                 let model = Model::load_with(&model_path, &model_options).map_err(|e| {
                     let error_msg = format!("Failed to load whisper model {}: {}", model_id, e);
                     emit_loading_failed(&error_msg);
@@ -948,6 +963,7 @@ impl TranscriptionManager {
                     emit_loading_failed(&error_msg);
                     anyhow::anyhow!(error_msg)
                 })?;
+                drop(init_lock);
                 // Reconcile the registry's advertised capabilities with the
                 // loaded model's real ones (GGUF metadata) so badges/gating
                 // reflect runtime truth, not the pre-download probe. The
@@ -4409,5 +4425,50 @@ mod idle_tests {
         assert!(recording_keeps_model(true, true));
         // Gegenprobe: ohne laufende Aufnahme darf der Leerlauf entladen.
         assert!(!recording_keeps_model(false, false));
+    }
+}
+
+#[cfg(test)]
+mod transcribe_cpp_load_lock_tests {
+    use super::transcribe_cpp_load_lock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    /// Zwei Threads starten gleichzeitig ein "Laden": nie sind beide drin.
+    #[test]
+    fn nie_zwei_ladevorgaenge_gleichzeitig() {
+        let drin = Arc::new(AtomicUsize::new(0));
+        let max = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (drin, max, start) = (drin.clone(), max.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    for _ in 0..50 {
+                        let _guard = transcribe_cpp_load_lock();
+                        let jetzt = drin.fetch_add(1, Ordering::SeqCst) + 1;
+                        max.fetch_max(jetzt, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        drin.fetch_sub(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(max.load(Ordering::SeqCst), 1);
+    }
+
+    /// Ein Panik beim Laden vergiftet die Sperre nicht dauerhaft.
+    #[test]
+    fn sperre_bleibt_nach_panik_nutzbar() {
+        let _ = std::thread::spawn(|| {
+            let _guard = transcribe_cpp_load_lock();
+            panic!("Laden schlug fehl");
+        })
+        .join();
+        drop(transcribe_cpp_load_lock());
     }
 }

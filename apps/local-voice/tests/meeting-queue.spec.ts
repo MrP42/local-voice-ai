@@ -594,7 +594,7 @@ test('Einstellung "Gleichzeitige Transkriptionen": Herleitung sichtbar, ehrlich 
   const items = box.locator("li");
   await expect(items).toHaveText([
     "Prozessorkerne: 32 → 8 (ein Lauf je vier Kerne)",
-    /^Arbeitsspeicher: 64 GB → 18 \(die Hälfte nach 6 GB Systemreserve, je Lauf 1,6 GB\)$/,
+    /^Arbeitsspeicher: 64 GB → 18 \(die Hälfte nach der Systemreserve, je Lauf 1,6 GB\)$/,
     "Grafikspeicher: 24 GB → 12 (je Lauf 1,9 GB)",
     "Transkriptionsmodell: 0,7 GB",
     "Jeder weitere Lauf lädt das Modell noch einmal: etwa 1,6 GB Arbeitsspeicher und 1,9 GB Grafikspeicher je Lauf.",

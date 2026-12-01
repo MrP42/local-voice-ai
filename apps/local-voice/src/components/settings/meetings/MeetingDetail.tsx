@@ -372,8 +372,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const progressMap = useMeetingProgress();
   const jobProgress = progressMap[meetingId];
   // G5: Grundlage und Ausgabesprache von Protokoll und KI-Notizen (Info-Dialog); neu
-  // lesen, sobald eine Verarbeitung endet oder der Reiter wechselt.
-  const basisKey = `${jobProgress ? "run" : "idle"}|${centerTab}|${notesTab}`;
+  // lesen, sobald eine Verarbeitung endet, der Reiter wechselt oder der Dialog sich
+  // oeffnet (ein Lauf ohne Fortschrittsmeldung bliebe sonst veraltet).
+  const basisKey = `${jobProgress ? "run" : "idle"}|${centerTab}|${notesTab}|${detailsOpen ? "open" : "closed"}`;
   const minutesBasis = useDocumentBasis(meetingId, "minutes", null, basisKey);
   const notesBasis = useDocumentBasis(
     meetingId,

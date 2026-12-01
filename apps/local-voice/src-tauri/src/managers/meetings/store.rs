@@ -180,7 +180,7 @@ pub(crate) const P5_INDEX: usize = 24;
 
 /// Index 22: dauerhafter Claim vor der ersten Seitenaenderung des Hoerbuchs (lva#806 P1a). Als
 /// Konstante, weil [`adopt_p5_first_database`] denselben Text nachzieht.
-const AUDIOBOOK_ADOPTION_MIGRATION: &str = "CREATE TABLE audiobook_adoption (
+pub(super) const AUDIOBOOK_ADOPTION_MIGRATION: &str = "CREATE TABLE audiobook_adoption (
         meeting_id TEXT PRIMARY KEY REFERENCES audiobook_control(meeting_id) ON DELETE CASCADE,
         book_id TEXT NOT NULL,
         token TEXT NOT NULL
@@ -1170,6 +1170,16 @@ impl MeetingStore {
         if let Err(first) = migrations.to_latest(&mut conn) {
             warn!("Meetings migration failed, retrying once: {first}");
             migrations.to_latest(&mut conn)?;
+        }
+
+        // lva#862: das Hoerbuchschema unabhaengig von `user_version` pruefen und Fehlendes
+        // nachholen (ein Zwischenstand des P5-Zweigs kann bei der heutigen Version stehen, ohne
+        // dass die Hoerbuch-Schritte je gelaufen sind). Additiv und idempotent. Ein Fehler bricht
+        // den Start ab (die Datenbank bleibt unveraendert): normale Importe lesen
+        // `audiobook_control` ebenfalls (`queue_mark_running`), ein unvollstaendiges Schema
+        // braeche sie erst zur Laufzeit.
+        if super::audiobook_schema::repair_audiobook_schema(&mut conn)? {
+            info!("Meetings database: missing audiobook schema objects restored");
         }
         Ok(())
     }

@@ -567,12 +567,24 @@ test.describe("Pause und Fortsetzen", () => {
   }) => {
     await openDetail(page);
     await emit(page, progress());
-    await page.evaluate(() => ((window as any).__jobError = "no_job"));
+    await page.evaluate(() => ((window as any).__jobError = "not_pausable"));
     await page.getByTestId("job-pause").click();
     await expect(page.getByTestId("job-error")).toContainText(
-      "Die Verarbeitung ist inzwischen beendet.",
+      "In dieser Phase lässt sich die Verarbeitung nicht pausieren.",
     );
     await expect(page.getByTestId("job-pause")).toBeEnabled();
+  });
+
+  test("no_job: die Karte verschwindet sofort, kein roter Fehler (lva#675)", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await emit(page, progress());
+    await expect(page.getByTestId("job-panel")).toBeVisible();
+    await page.evaluate(() => ((window as any).__jobError = "no_job"));
+    await page.getByTestId("job-pause").click();
+    await expect(page.getByTestId("job-panel")).toHaveCount(0);
+    await expect(page.getByTestId("job-error")).toHaveCount(0);
   });
 });
 

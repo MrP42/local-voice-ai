@@ -2756,6 +2756,32 @@ test("Live: Sprung hinter 40 kurze Sätze löst sofort eine neue Epoche aus", as
   await expect(page.getByTestId("reader-live")).toContainText("EN Satz 42.");
 });
 
+test("Live: Fensterantwort vor den Satzereignissen, dann Sprung und zurück bestellt neu (lva#999)", async ({ page }) => {
+  await prepareLiveWindows(page);
+  const sentences = Array.from({ length: 45 }, (_, i) => `Satz ${i}.`);
+  const text = sentences.join(" ");
+  await open(page, text);
+  await enableLiveEnglish(page);
+  await expect.poll(async () => (await calls(page, "reader_live_translate")).length).toBe(1);
+  // Die Antwort des Fensters trifft vor jedem Satzereignis ein.
+  await page.evaluate(() => {
+    (window as any).__livePending[0].resolve({ kind: "window", sentences: 1 });
+  });
+  await emit(page, "tts-current-sentence", { context: "speak", index: 42, text: sentences[42] });
+  await expect.poll(async () => (await calls(page, "reader_live_translate")).length).toBe(2);
+  // Die verspäteten Ereignisse gehören zur abgelösten Epoche und gehen verloren.
+  await finishLiveWindow(page, 0, [sentences[0]], false);
+  await expect(page.getByTestId("reader-live")).not.toContainText("EN Satz 0.");
+  await emit(page, "tts-current-sentence", { context: "speak", index: 0, text: sentences[0] });
+  // Gegenprobe ohne Fix: der Abschlussmerker von Fenster 0 verhindert die Neubestellung.
+  await expect.poll(async () => (await calls(page, "reader_live_translate")).length).toBe(3);
+  const requests = (await calls(page, "reader_live_translate")).map((a) => a.request as any);
+  expect(requests[2].source_offset).toBe(0);
+  expect(requests[2].epoch).toBeGreaterThan(requests[1].epoch);
+  await finishLiveWindow(page, 2, [sentences[0]]);
+  await expect(page.getByTestId("reader-live")).toContainText("EN Satz 0.");
+});
+
 test("Live: Bestellung wartet auf die verzögerte Listener-Anmeldung", async ({ page }) => {
   await prepareLiveWindows(page, true);
   await open(page, "Hallo Welt.");
