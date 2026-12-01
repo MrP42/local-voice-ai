@@ -124,8 +124,8 @@ test.describe("Detailkopf", () => {
       "5 Teilnehmende",
     );
     await expect(page.getByTestId("project-chip")).toBeVisible();
-    await page.getByTestId("right-collapse").click();
-    await expect(page.getByTestId("right-expand")).toBeVisible();
+    await expect(page.getByTestId("right-collapse")).toHaveCount(0);
+    await expect(page.getByTestId("rec-controls")).toHaveCount(0);
     const box = (await head(page).boundingBox())!;
     const tabs = (await head(page).getByRole("tablist").boundingBox())!;
     expect(box.height).toBeLessThanOrEqual(200);
@@ -162,11 +162,8 @@ test.describe("Detailkopf", () => {
         head(page).getByRole("tab", { name, exact: true }),
       ).toBeVisible();
     }
-    for (const name of ["Notizen", "KI-Notizen", "Fragen"]) {
-      await expect(
-        page.getByTestId("rec-lower").getByRole("tab", { name, exact: true }),
-      ).toBeVisible();
-    }
+    await expect(head(page).getByRole("tab", { name: "Meine Notizen", exact: true })).toBeVisible();
+    await expect(page.getByTestId("status-ask")).toBeVisible();
     // Die Rastertabelle und der Kasten sind weg; beides steht im Dialog bzw. Menue.
     await expect(content.getByText("Einwilligung bestätigt")).toHaveCount(0);
     await expect(
@@ -174,8 +171,9 @@ test.describe("Detailkopf", () => {
     ).toHaveCount(0);
     // Die Vorlagenwahl steht nicht als Auswahl in den Reitern Notizen / KI-Notizen
     // und Protokoll (sie steht im Menue).
-    const lower = page.getByTestId("rec-lower");
+    const lower = page.getByTestId("rec-content");
     await expect(lower.locator(".app-select__control")).toHaveCount(0);
+    await head(page).getByRole("tab", { name: "Protokoll", exact: true }).click();
     await lower.getByRole("tab", { name: "KI-Notizen" }).click();
     await expect(lower.locator(".app-select__control")).toHaveCount(0);
     await head(page).getByRole("tab", { name: "Protokoll" }).click();
@@ -290,46 +288,17 @@ test.describe("Detailkopf", () => {
 // ---------------------------------------------------------------------------
 
 test.describe("Symbolzeile und Menue", () => {
-  const ICONS = [
-    ["export-open", "Exportieren"],
-    ["followup-open", "Follow-up-Mail"],
-    ["copy-transcript", "Kopieren"],
-    ["people-open", "Personen"],
-    ["chat-toggle", "Fragen"],
-  ] as const;
-
-  test("die Symbolzeile hat gleich grosse Knoepfe mit Namen, Rolle und Tastaturkuerzel", async ({
-    page,
-  }) => {
+  test("Kopfmenues ersetzen die Symbolzeile, Fragen hat ein Tastaturkuerzel", async ({ page }) => {
     await openM2(page);
-    const toolbar = page.getByTestId("rec-actions");
-    await expect(toolbar).toHaveAttribute("role", "toolbar");
-    const sizes: string[] = [];
-    for (const [id, name] of ICONS) {
-      const button = toolbar.getByTestId(id);
-      await expect(button).toHaveAttribute("aria-label", name);
-      const b = (await button.boundingBox())!;
-      sizes.push(`${Math.round(b.width)}x${Math.round(b.height)}`);
+    await expect(page.getByTestId("rec-actions")).toHaveCount(0);
+    for (const id of ["meeting-copy-menu", "meeting-menu"]) {
+      await expect(head(page).getByTestId(id)).toHaveAttribute("aria-haspopup", "menu");
     }
-    expect(new Set(sizes)).toEqual(new Set(["36x36"]));
-    await expect(toolbar.getByTestId("chat-toggle")).toHaveAttribute(
-      "aria-keyshortcuts",
-      "Control+J",
-    );
-    // lva#1023: „Mehr“ steht im Kopf rechts neben „Kopieren“, nicht in der Symbolzeile.
-    await expect(toolbar.getByTestId("meeting-menu")).toHaveCount(0);
-    const menu = head(page).getByTestId("meeting-menu");
-    await expect(menu).toHaveAttribute("aria-label", "Mehr");
-    await expect(menu).toHaveAttribute("aria-haspopup", "menu");
-    const m = (await menu.boundingBox())!;
-    const copy = (await head(page)
-      .getByTestId("meeting-copy-menu")
-      .boundingBox())!;
-    expect(Math.round(m.width)).toBe(36);
-    expect(m.x).toBeGreaterThan(copy.x);
-    expect(
-      Math.abs(m.y + m.height / 2 - (copy.y + copy.height / 2)),
-    ).toBeLessThan(2);
+    await expect(page.getByTestId("status-ask")).toHaveAttribute("aria-keyshortcuts", "Control+J");
+    await page.getByTestId("meeting-menu").click();
+    for (const id of ["menu-people", "menu-chat", "menu-playback"]) {
+      await expect(page.getByTestId(id)).toBeVisible();
+    }
   });
 
   test("AK5: Tooltips mit Maus - Name und Kurzerklaerung, verbunden per aria-describedby", async ({
@@ -337,7 +306,6 @@ test.describe("Symbolzeile und Menue", () => {
   }) => {
     await openM2(page);
     for (const [id, name] of [
-      ...ICONS,
       ["meeting-copy-menu", "Kopieren"] as const,
       ["meeting-menu", "Mehr"] as const,
     ]) {
@@ -355,23 +323,13 @@ test.describe("Symbolzeile und Menue", () => {
     }
   });
 
-  test("AK5/AK9: Tooltips per Tastatur - Tab wandert durch die Symbole, jedes zeigt sofort sein Tooltip", async ({
-    page,
-  }) => {
+  test("AK5/AK9: Kopfmenues sind per Tab erreichbar und zeigen Tooltips", async ({ page }) => {
     await openM2(page);
-    await page.getByTestId("export-open").focus();
-    for (let i = 0; i < ICONS.length; i++) {
-      const [id, name] = ICONS[i];
-      await expect(page.getByTestId(id), id).toBeFocused();
-      const tip = page.getByRole("tooltip");
-      await expect(tip.locator("strong")).toHaveText(name);
-      await expect(page.getByTestId(id)).toHaveAttribute(
-        "aria-describedby",
-        (await tip.getAttribute("id"))!,
-      );
-      if (i < ICONS.length - 1) await page.keyboard.press("Tab");
-    }
-    // Esc schliesst das Tooltip.
+    await page.getByTestId("meeting-copy-menu").focus();
+    await expect(page.getByRole("tooltip").locator("strong")).toHaveText("Kopieren");
+    await page.keyboard.press("Tab");
+    await expect(page.getByTestId("meeting-menu")).toBeFocused();
+    await expect(page.getByRole("tooltip").locator("strong")).toHaveText("Mehr");
     await page.keyboard.press("Escape");
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
@@ -415,9 +373,12 @@ test.describe("Symbolzeile und Menue", () => {
     const items = page.getByRole("menuitem");
     // lva#1023: „Nur Text kopieren“ und „Transkript als Datei …“ stehen jetzt unter
     // „Kopieren“ (Test „Kopieren-Menü“ in meeting-quiet-header.spec.ts).
-    await expect(items).toHaveCount(14);
+    await expect(items).toHaveCount(17);
     const labels = (await items.allTextContents()).map((t) => t.trim());
     expect(labels).toEqual([
+      "Personen",
+      "Fragen",
+      "Wiedergabe öffnen",
       "Neu transkribieren …",
       "Aufnahme zuschneiden …",
       "Audiodatei anhängen …",
@@ -482,7 +443,7 @@ test.describe("Symbolzeile und Menue", () => {
       basis: { variant_id: null, output_language: "de" },
     });
     await expect(
-      page.getByTestId("rec-lower").getByRole("tab", { name: "KI-Notizen" }),
+      page.getByTestId("rec-content").getByRole("tab", { name: "KI-Notizen" }),
     ).toHaveAttribute("aria-selected", "true");
     await chooseMenu(page, "menu-regen-minutes");
     await expect
@@ -598,7 +559,7 @@ test.describe("Neu transkribieren", () => {
   }) => {
     await openM2(page);
     await emitMeeting(page, { ...PROGRESS, meeting_id: "m2" });
-    await expect(page.getByTestId("job-panel")).toBeVisible();
+    await expect(page.getByTestId("progress-line")).toBeVisible();
     await page.getByTestId("meeting-menu").click();
     await expect(page.getByTestId("menu-retranscribe")).toBeDisabled();
     await expect(page.getByTestId("menu-regen-notes")).toBeDisabled();
@@ -817,7 +778,7 @@ test.describe("Bedienung oben rechts", () => {
     await installRecMock(page, { recording: true });
     await openRecordings(page, 480, 800);
     const live = (await page.getByTestId("rec-live").boundingBox())!;
-    const controls = (await page.getByTestId("rec-controls").boundingBox())!;
+    const controls = (await page.getByTestId("meeting-one-sheet").boundingBox())!;
     expect(live.x + live.width).toBeLessThanOrEqual(
       controls.x + controls.width + 1,
     );
@@ -836,13 +797,15 @@ test.describe("Wiedergabe und Fortschritt", () => {
     }) => {
       const vp = VIEWPORTS[label];
       await openM2(page, vp.width, vp.height);
-      const player = page.getByTestId("rec-player");
+      await page.getByTestId("meeting-menu").click();
+      await page.getByTestId("menu-playback").click();
+      const player = page.getByTestId("play-dock");
       const pb = (await player.boundingBox())!;
-      const controls = (await page.getByTestId("rec-controls").boundingBox())!;
+      const controls = (await page.getByTestId("meeting-one-sheet").boundingBox())!;
       expect(pb.x + pb.width).toBeLessThanOrEqual(
         controls.x + controls.width + 1,
       );
-      const rate = player.getByRole("button", { name: "Playback speed" });
+      const rate = player.getByTestId("play-dock-rate");
       await expect(rate).toBeVisible();
       const rb = (await rate.boundingBox())!;
       expect(rb.x + rb.width).toBeLessThanOrEqual(
@@ -852,7 +815,7 @@ test.describe("Wiedergabe und Fortschritt", () => {
       await expect(player).not.toContainText("SWK-Lastgang");
       // Einzeiler: Play, Zeitstrahl und Tempo auf einer Linie, Ziele >= 24 px.
       const play = (await player
-        .getByRole("button", { name: "Wiedergabe" })
+        .getByRole("button", { name: "Abspielen" })
         .boundingBox())!;
       const seek = (await player
         .getByRole("slider", { name: "Wiedergabeposition" })
@@ -872,14 +835,14 @@ test.describe("Wiedergabe und Fortschritt", () => {
     await openRecordings(page, 1366, 768);
     await pickMeeting(page, "m3");
     await emitMeeting(page, PROGRESS);
-    const panel = page.getByTestId("job-panel");
+    const panel = page.getByTestId("progress-line");
     await expect(panel).toBeVisible();
-    await expect(panel.getByTestId("job-phase")).toHaveText("Transkription");
-    await expect(panel.getByTestId("job-percent")).toHaveText("42 %");
-    const pause = panel.getByTestId("job-pause");
-    await expect(pause).toHaveAttribute("aria-label", "Pausieren");
-    const stop = panel.getByTestId("job-stop");
-    await expect(stop).toHaveAttribute("aria-label", "Stoppen");
+    await expect(panel.getByTestId("progress-line-phase")).toHaveText("Transkription");
+    await expect(panel.getByTestId("progress-line-percent")).toHaveText("42 %");
+    const pause = panel.getByTestId("progress-line-pause");
+    await expect(pause).toHaveAccessibleName("Pausieren");
+    const stop = panel.getByTestId("progress-line-stop");
+    await expect(stop).toHaveAccessibleName("Stoppen");
     const [pb, sb, bar] = await Promise.all([
       pause.boundingBox(),
       stop.boundingBox(),
@@ -895,10 +858,8 @@ test.describe("Wiedergabe und Fortschritt", () => {
     await expect(chip).toHaveAttribute("data-state", "processing");
     await expect(chip).toContainText("Transkription");
     await expect(chip).toContainText("42 %");
-    // Tooltip am Pausenknopf nennt Name und Erklaerung.
-    await pause.hover();
-    await expect(page.getByRole("tooltip").locator("strong")).toHaveText(
-      "Pausieren",
-    );
+    // Die Fortschrittszeile beschriftet beide Aktionen sichtbar.
+    await expect(pause).toContainText("Pausieren");
+    await expect(stop).toContainText("Stoppen");
   });
 });

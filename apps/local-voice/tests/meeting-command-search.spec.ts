@@ -401,7 +401,7 @@ test.describe("Öffnen und Bedienung", () => {
       "Jour fixe Vertrieb KW 40",
     );
     await expect(
-      page.getByRole("tab", { name: "Notizen", exact: true }),
+      page.getByRole("tab", { name: "Meine Notizen", exact: true }),
     ).toHaveAttribute("aria-selected", "true");
   });
 

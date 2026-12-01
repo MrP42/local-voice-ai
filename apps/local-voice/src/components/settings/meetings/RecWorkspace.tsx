@@ -401,7 +401,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
           {detailActive ? (
             <div
               ref={slotRefs.content}
-              className="flex h-full min-h-0 flex-col gap-2 px-4 py-3"
+              className="mx-auto flex h-full min-h-0 w-full max-w-[820px] flex-col gap-2 px-4 py-5"
               style={dockPad ? { paddingBottom: dockPad } : undefined}
             />
           ) : (
@@ -596,7 +596,22 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             onChange={sessions.set}
           />
         )}
-        {narrow ? (
+        {detailActive ? (
+          <div data-testid="meeting-one-sheet" className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+            {/* lva#1024: Aufnahme und Warnungen bleiben in ihrem festen Knoten;
+                die alte Bedienspalte und die untere Teilung entfallen. */}
+            <div ref={controlsSlot.host} className="shrink-0" />
+            <div ref={contentSlot.host} className="flex min-h-0 min-w-0 flex-1 flex-col" />
+            {narrow && (
+              <>
+                <div ref={hostDock} data-testid="play-dock-area" className="flex shrink-0 justify-center empty:hidden" />
+                {statusLine}
+              </>
+            )}
+            {/* Der Chat bleibt nach dem Schliessen eingehaengt (laufende Antwort). */}
+            {!askOpen && <div hidden ref={chatSlot.host} />}
+          </div>
+        ) : narrow ? (
           <div
             className={
               fluss
@@ -705,7 +720,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
       </div>
       {createPortal(contentCard, contentSlot.el)}
       {createPortal(controlsPiece, controlsSlot.el)}
-      {createPortal(lowerCard, lowerSlot.el)}
+      {!detailActive && createPortal(lowerCard, lowerSlot.el)}
       {chatMounted && createPortal(chatBody, chatSlot.el)}
     </>
   );

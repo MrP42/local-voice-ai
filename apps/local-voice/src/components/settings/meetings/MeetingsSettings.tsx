@@ -668,6 +668,13 @@ export const MeetingsSettings: React.FC = () => {
   // "Fragen"). Es zeigt denselben Chat wie der Reiter "Fragen" (eine Instanz, die nur
   // umzieht); der Umfang bleibt beim Oeffnen, wie er war.
   const ask = useAskFloat(selected !== null);
+  // lva#1024: bestehende Einstiege (Projektfragen, Personen, gemerkter Fragen-Reiter)
+  // zeigen bei geoeffneter Aufnahme das Feld statt der entfallenen Bedienspalte.
+  useEffect(() => {
+    if (!selected || rightTab !== "chat") return;
+    ask.openAsk();
+    setRightTab(notesTabRef.current);
+  }, [selected, rightTab, ask.openAsk, setRightTab]);
   const chatOpen = ask.open;
   const toggleChat = ask.toggleAsk;
 
@@ -788,9 +795,7 @@ export const MeetingsSettings: React.FC = () => {
       setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
     } else if (source === "user_notes" || source === "ai_notes") {
       setRightTab(source === "ai_notes" ? "ai" : "notes");
-      if (layout.mode !== "narrow" && layout.right.collapsed) {
-        layout.right.setCollapsed(false);
-      }
+      setCenterTab(source === "ai_notes" ? "minutes" : "notes");
     }
   };
   const goToProject = (id: string) => {
@@ -988,7 +993,10 @@ export const MeetingsSettings: React.FC = () => {
           centerTab={centerTab}
           onCenterTab={setCenterTab}
           notesTab={notesTab}
-          onLowerTab={setRightTab}
+          onLowerTab={(tab) => {
+            setRightTab(tab);
+            setCenterTab(tab === "ai" ? "minutes" : "notes");
+          }}
           chatOpen={chatOpen}
           onChatToggle={toggleChat}
           onMeetingChange={setSelected}

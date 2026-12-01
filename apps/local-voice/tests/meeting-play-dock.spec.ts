@@ -94,7 +94,7 @@ const openM2 = async (page: Page, width = 1440, height = 900) => {
   await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
   // Beide Spuren haben ihre Länge gelesen (Metadaten).
   await expect(
-    page.getByTestId("rec-player-system").getByRole("slider"),
+    page.getByTestId("rec-player-system").getByRole("slider", { includeHidden: true }),
   ).toHaveAttribute("aria-valuetext", "0:00 von 35:14");
 };
 
@@ -169,28 +169,26 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     );
     // Die Spalte „Bedienung“ zeigt dasselbe: die Gegenseite spielt, das Mikrofon nicht.
     await expect(
-      columnPlayer(page, "system").getByRole("button", { name: "Pause" }),
-    ).toBeVisible();
+      columnPlayer(page, "system").getByRole("button", { name: "Pause", includeHidden: true }),
+    ).toBeHidden();
     await expect(
-      columnPlayer(page, "mic").getByRole("button", { name: "Wiedergabe" }),
-    ).toBeVisible();
+      columnPlayer(page, "mic").getByRole("button", { name: "Wiedergabe", includeHidden: true }),
+    ).toBeHidden();
 
     // Pause und Weiter über die Leiste; die Spalte folgt.
     await dockToggle(page).click();
     await expect(dock(page)).toHaveAttribute("data-playing", "false");
     await expect(dockToggle(page)).toHaveAccessibleName("Abspielen");
     await expect(
-      columnPlayer(page, "system").getByRole("button", { name: "Wiedergabe" }),
-    ).toBeVisible();
+      columnPlayer(page, "system").getByRole("button", { name: "Wiedergabe", includeHidden: true }),
+    ).toBeHidden();
     await dockToggle(page).click();
     await expect(dock(page)).toHaveAttribute("data-playing", "true");
     await expect(
-      columnPlayer(page, "system").getByRole("button", { name: "Pause" }),
-    ).toBeVisible();
-    // Pause in der Spalte hält auch die Leiste an (ein Zustand).
-    await columnPlayer(page, "system")
-      .getByRole("button", { name: "Pause" })
-      .click();
+      columnPlayer(page, "system").getByRole("button", { name: "Pause", includeHidden: true }),
+    ).toBeHidden();
+    // Bedient wird nur noch die Leiste; die Audioquelle folgt.
+    await dockToggle(page).click();
     await expect(dock(page)).toHaveAttribute("data-playing", "false");
 
     // Zeitstrahl per Tastatur (wie am Spur-Player, lva#293); die Spalte zeigt dieselbe Zeit.
@@ -202,7 +200,7 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     await page.keyboard.press("ArrowRight");
     await expect(slider).toHaveAttribute("aria-valuetext", "0:35 von 35:14");
     await expect(
-      columnPlayer(page, "system").getByRole("slider"),
+      columnPlayer(page, "system").getByRole("slider", { includeHidden: true }),
     ).toHaveAttribute("aria-valuetext", "0:35 von 35:14");
     await page.keyboard.press("ArrowLeft");
     await expect(slider).toHaveAttribute("aria-valuetext", "0:30 von 35:14");
@@ -257,11 +255,11 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     ).toBeFocused();
     await expect(
       columnPlayer(page, "system").getByRole("button", {
-        name: "Playback speed",
+        name: "Playback speed", includeHidden: true,
       }),
     ).toHaveText("1.5×");
     await expect(
-      columnPlayer(page, "mic").getByRole("button", { name: "Playback speed" }),
+      columnPlayer(page, "mic").getByRole("button", { name: "Playback speed", includeHidden: true }),
     ).toHaveText("1.5×");
     // Per Maus zurück auf 1×.
     await dockRegion(page)
@@ -269,7 +267,7 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
       .click();
     await rates.getByRole("menuitemradio", { name: "1×" }).click();
     await expect(
-      columnPlayer(page, "mic").getByRole("button", { name: "Playback speed" }),
+      columnPlayer(page, "mic").getByRole("button", { name: "Playback speed", includeHidden: true }),
     ).toHaveText("1×");
     await dockRegion(page)
       .getByRole("button", { name: "Wiedergabetempo 1×" })
@@ -287,11 +285,11 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     );
     await expect(dock(page)).toHaveAttribute("data-playing", "true");
     await expect(
-      columnPlayer(page, "mic").getByRole("button", { name: "Pause" }),
-    ).toBeVisible();
+      columnPlayer(page, "mic").getByRole("button", { name: "Pause", includeHidden: true }),
+    ).toBeHidden();
     await expect(
-      columnPlayer(page, "system").getByRole("button", { name: "Wiedergabe" }),
-    ).toBeVisible();
+      columnPlayer(page, "system").getByRole("button", { name: "Wiedergabe", includeHidden: true }),
+    ).toBeHidden();
     await expect(dockSlider(page)).toHaveAttribute(
       "aria-valuetext",
       /^0:2\d von 35:14$/,
@@ -308,8 +306,8 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     await expect(dock(page)).toHaveCount(0);
     await expect(page.locator("[data-playing]")).toHaveCount(0);
     await expect(
-      columnPlayer(page, "mic").getByRole("button", { name: "Wiedergabe" }),
-    ).toBeVisible();
+      columnPlayer(page, "mic").getByRole("button", { name: "Wiedergabe", includeHidden: true }),
+    ).toBeHidden();
     const stillPlaying = await page.evaluate(
       () =>
         Array.from(document.querySelectorAll("audio")).filter((a) => !a.paused)
@@ -317,10 +315,9 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     );
     expect(stillPlaying).toBe(0);
 
-    // Abspielen in der Spalte zeigt die Leiste wieder (gleicher Zustand).
-    await columnPlayer(page, "mic")
-      .getByRole("button", { name: "Wiedergabe" })
-      .click();
+    // Mehr oeffnet dieselbe Leiste wieder, ohne automatisch abzuspielen.
+    await page.getByTestId("meeting-menu").click();
+    await page.getByTestId("menu-playback").click();
     await expect(dock(page)).toBeVisible();
     await expect(dock(page)).toHaveAttribute("data-track", "mic");
   });

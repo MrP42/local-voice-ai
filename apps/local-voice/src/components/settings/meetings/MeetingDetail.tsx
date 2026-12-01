@@ -96,8 +96,6 @@ import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import { useImportQueue } from "@/hooks/useImportQueue";
 import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
 import { usePersistentState } from "@/hooks/usePersistentState";
-import { JobPanel } from "./JobProgress";
-import { QueuePanel } from "./QueueStatus";
 import { ProgressLine } from "./ProgressLine";
 import { isAskKey } from "./ask/useAskFloat";
 import { useSectionActive } from "../../shell/KeepAlive";
@@ -139,6 +137,7 @@ import { storeOutputLanguage, useLanguageInfo } from "./language/languages";
 import { documentBasisText, useDocumentBasis } from "./language/documentBasis";
 import { useRegenerateGuard } from "./useRegenerateGuard";
 import { DiarizationModelButton } from "./DiarizationModelButton";
+import { TabList } from "../../ui/TabList";
 
 const formatMmSs = (ms: number) => {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -235,6 +234,10 @@ interface MeetingDetailProps {
   /** G1: der Titel ist gleich nach dem Anzeigen umbenennbar (eben angelegt). */
   autoRename?: boolean;
   onAutoRenameStarted?: () => void;
+  /** lva#504: Hinweis an Teilnehmende, oberhalb des Blatts. */
+  participantNoticeSlot?: React.ReactNode;
+  /** lva#505: Fehlercodes mit Hilfeaktion, unter dem Fortschritt. */
+  errorCodesSlot?: React.ReactNode;
 }
 
 export const MeetingDetail: React.FC<MeetingDetailProps> = ({
@@ -257,6 +260,8 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   fill,
   autoRename = false,
   onAutoRenameStarted,
+  participantNoticeSlot,
+  errorCodesSlot,
 }) => {
   const { t, i18n } = useTranslation();
   const meetingId = meeting.id;
@@ -333,6 +338,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   slidesRef.current = slides;
   const centerTabs = [
     { id: "transcript" as const, label: t("meetings.detail.transcriptTab") },
+    { id: "notes" as const, label: t("meetings.sheet.myNotes") },
     // Owner-Annahme 1 (Entwurf 2026-10-13, offen): der Reiter soll "Dokumente" heissen.
     // Bis Patrick entscheidet, bleibt "Protokoll" (rund 30 Test-Locators haengen am
     // Namen); die Dokumenttypen stehen als Leiste im Reiter (`DocumentsPanel`).
@@ -593,6 +599,12 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const [followupOpen, setFollowupOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const notesRef = useRef<HTMLDivElement>(null);
+  const aiNotesRef = useRef<HTMLDivElement>(null);
+  // Nach dem ersten Oeffnen bleiben auch bearbeitete KI-Notizen eingehaengt.
+  const [aiSeen, setAiSeen] = useState(notesTab === "ai");
+  useEffect(() => {
+    if (notesTab === "ai") setAiSeen(true);
+  }, [notesTab]);
   const [noteTarget, setNoteTarget] = useState<{
     selector: string;
     nonce: number;
@@ -663,9 +675,8 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       marked = null;
     };
     const poll = setInterval(() => {
-      const el = notesRef.current?.querySelector<HTMLElement>(
-        noteTarget.selector,
-      );
+      const el = notesRef.current?.querySelector<HTMLElement>(noteTarget.selector)
+        ?? aiNotesRef.current?.querySelector<HTMLElement>(noteTarget.selector);
       if (!el && ++tries < 30) return;
       clearInterval(poll);
       if (!el) return;
@@ -1057,6 +1068,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   };
   const regenerateGuard = useRegenerateGuard();
   const regenerateMinutes = async (choice?: DocBasisChoice) => {
+    onLowerTab("notes");
     setCenterTab("minutes");
     // Von Hand bearbeitetes Protokoll: erst fragen (die Version bleibt erhalten).
     if (!(await regenerateGuard.confirm(meetingId, "minutes"))) return;
@@ -1273,12 +1285,14 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         jobProgress !== undefined
       }
       live={live}
+      onPlayback={() => playback.show()}
       doc={docActions}
       onCompare={
         variants.length >= 2 ? () => setCenterTab("compare") : undefined
       }
       onDocPending={(action) => {
         setPendingDoc(action);
+        onLowerTab("notes");
         setCenterTab("minutes");
       }}
       docIsMinutes={readDocType() === PROTOCOL_KEY}
@@ -1702,6 +1716,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   /** Kopf der Besprechung samt Reitern (Transkript, Protokoll) und deren Inhalt (Mitte). */
   const contentPart = (
     <>
+      {participantNoticeSlot}
       {youtube.panel}
       <MeetingHeader
         meeting={meeting}
@@ -1745,7 +1760,10 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         tabs={centerTabs}
         tab={centerTab}
         onTab={(id) => {
-          if (isCenterTab(id)) setCenterTab(id);
+          if (isCenterTab(id)) {
+            if (id === "minutes") onLowerTab("notes");
+            setCenterTab(id);
+          }
         }}
         tabsLabel={t("meetings.layout.contentTabs")}
         tabsEnd={
@@ -1759,7 +1777,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             />
           ) : undefined
         }
-        actions={actions(compact ? "menu-all" : "menu")}
+        actions={actions("menu-all")}
         partsSlot={
           <PartsTrigger
             info={partsInfo}
@@ -1778,6 +1796,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         heldForRecording={held}
         queue={importQueue}
       />
+      {errorCodesSlot}
 
       <PartsTrigger
         info={partsInfo}
@@ -1852,7 +1871,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         </div>
       )}
 
-      {centerTab !== "minutes" && centerTab !== "slides" && variantRow}
+      {(centerTab === "transcript" || centerTab === "compare") && variantRow}
 
       {/* Das Transkript bleibt eingehaengt und wird nur verborgen: ein
           Live-Transkript sammelt Saetze, die Liste behaelt ihre Stelle. */}
@@ -1869,33 +1888,82 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         {find.open && <FindBar find={find} scrollRef={transcriptRef} />}
         {transcriptPart}
       </div>
-      {centerTab === "minutes" && (
-        <div
-          role="tabpanel"
-          data-testid="mid-panel-minutes"
-          className="min-h-[5rem] min-w-0 flex-1 overflow-y-auto"
-        >
-          <DocumentsPanel
-            meetingId={meetingId}
-            meetingTitle={meetingTitle}
-            slideRefs={slideRefs}
-            onOpenSlide={(id) => setSlideJump({ id })}
-            onFollowup={() => setFollowupOpen(true)}
-            onDocActions={setDocActions}
-            templateSwitch={templateSwitch}
-            speakerTable={
-              <SpeakerSharesTable
-                meetingId={meetingId}
-                speakers={speakers}
-                segments={segments}
-                player={player}
-                onChanged={onSpeakersChanged}
-                onJump={jumpToSource}
-              />
-            }
-          />
+      <div
+        role="tabpanel"
+        data-testid="mid-panel-notes"
+        aria-label={t("meetings.sheet.myNotes")}
+        hidden={centerTab !== "notes"}
+        className={centerTab === "notes" ? "min-h-0 flex-1 overflow-y-auto" : "hidden"}
+      >
+        <div ref={notesRef}>
+          <MyNotesView meeting={meeting} live={live} compact={compact} />
         </div>
-      )}
+      </div>
+      <div hidden={centerTab !== "minutes"} className={centerTab === "minutes" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+        <TabList
+          compact
+          tabs={[
+            { id: "notes", label: t("meetings.sheet.document") },
+            { id: "ai", label: t("meetings.notes.view.ai") },
+          ]}
+          value={notesTab}
+          onChange={(id) => {
+            onLowerTab(id);
+            setCenterTab("minutes");
+          }}
+          ariaLabel={t("meetings.sheet.protocolViews")}
+          className="shrink-0"
+        />
+        <div hidden={notesTab === "ai"} className={notesTab === "ai" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+          {centerTab === "minutes" && notesTab !== "ai" && (
+            <div
+              role="tabpanel"
+              data-testid="mid-panel-minutes"
+              className="min-h-[5rem] min-w-0 flex-1 overflow-y-auto"
+            >
+              <DocumentsPanel
+                meetingId={meetingId}
+                meetingTitle={meetingTitle}
+                slideRefs={slideRefs}
+                onOpenSlide={(id) => setSlideJump({ id })}
+                onFollowup={() => setFollowupOpen(true)}
+                onDocActions={setDocActions}
+                templateSwitch={templateSwitch}
+                speakerTable={
+                  <SpeakerSharesTable
+                    meetingId={meetingId}
+                    speakers={speakers}
+                    segments={segments}
+                    player={player}
+                    onChanged={onSpeakersChanged}
+                    onJump={jumpToSource}
+                  />
+                }
+              />
+            </div>
+          )}
+        </div>
+        <div ref={aiNotesRef} hidden={notesTab !== "ai"} className={notesTab === "ai" ? "min-h-0 flex-1 overflow-y-auto" : "hidden"}>
+          {(aiSeen || notesTab === "ai") && <ProvenanceArea
+            subject={{ type: "document", meetingId, docKind: "enhanced_notes" }}
+            testId="prov-area-ai"
+            onOpenSlide={(id) => setSlideJump({ id })}
+          >
+            <EnhancedNotesView
+              meeting={meeting}
+              segments={segments}
+              epochKey={epochKey}
+              hasAudio={hasAudio}
+              onJumpToSource={jumpToSource}
+              slideStartMsOf={slideStartMsOf}
+              onJumpToSlide={(number) => {
+                const slide = slideByNumber(slides, number);
+                if (slide) setSlideJump({ id: slide.id });
+              }}
+            />
+          </ProvenanceArea>}
+        </div>
+      </div>
       {centerTab === "slides" && (
         <div
           role="tabpanel"
@@ -1930,41 +1998,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     </>
   );
 
-  /** Notizen bzw. KI-Notizen (Reiter rechts unten); sie bleiben waehrend der Fragen stehen. */
-  const notesPart = (
-    <div className="space-y-2" ref={notesRef}>
-      {notesTab === "notes" ? (
-        <MyNotesView meeting={meeting} live={live} compact={compact} />
-      ) : (
-        <ProvenanceArea
-          subject={{
-            type: "document",
-            meetingId,
-            docKind: "enhanced_notes",
-          }}
-          testId="prov-area-ai"
-          onOpenSlide={(id) => setSlideJump({ id })}
-        >
-          <EnhancedNotesView
-            meeting={meeting}
-            segments={segments}
-            epochKey={epochKey}
-            hasAudio={hasAudio}
-            onJumpToSource={jumpToSource}
-            slideStartMsOf={slideStartMsOf}
-            onJumpToSlide={(number) => {
-              const slide = slideByNumber(slides, number);
-              if (slide) setSlideJump({ id: slide.id });
-            }}
-          />
-        </ProvenanceArea>
-      )}
-    </div>
-  );
-
-  /** Wiedergabe, Fortschritt und Symbolzeile (rechts oben, unter der Aufnahmezeile). */
+  /** lva#1024: nur die Audioquellen; bedient wird ausschliesslich die Wiedergabe-Leiste. */
   const controlsPart = (
-    <>
+    <div hidden aria-hidden="true" data-testid="meeting-audio-sources">
       {hasAudio && !live && !playersParked && (
         <AudioPlayerGroup>
           {meeting.mic_audio_path && (
@@ -2000,16 +2036,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           )}
         </AudioPlayerGroup>
       )}
-
-      {jobProgress && (
-        <JobPanel progress={jobProgress} heldForRecording={held} />
-      )}
-      {!jobProgress && queuePosition && (
-        <QueuePanel meetingId={meetingId} place={queuePosition} />
-      )}
-
-      {!compact && actions("toolbar")}
-    </>
+    </div>
   );
 
   // Die Teile wandern per Portal in ihre Bereiche der Aufnahmen-Seite; der
@@ -2017,8 +2044,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   return (
     <>
       {slots.content && createPortal(contentPart, slots.content)}
-      {slots.controls && createPortal(controlsPart, slots.controls)}
-      {slots.notes && createPortal(notesPart, slots.notes)}
+      {controlsPart}
       {slots.dock &&
         createPortal(
           <PlayDock

@@ -307,12 +307,7 @@ for (const [breite, hoehe] of [
     await setup(page, breite, hoehe);
     // m2 liegt in zwei Ordnern mit je einem Suite-Projekt: die Person wählt das Projekt.
     await pickMeeting(page, "m2");
-    await page
-      .getByRole(breite < 620 ? "tab" : "button", {
-        name: "Fragen",
-        exact: true,
-      })
-      .click();
+    await page.getByTestId("status-ask").click();
     const panel = page.getByTestId("chat-panel");
     const knopf = panel.getByTestId("chat-recherche");
     await expect(knopf).toBeDisabled();
@@ -346,7 +341,7 @@ test("Chat-Spalte: abgebrochener Halt zeigt kein Ergebnis", async ({
 }) => {
   await setup(page);
   await pickMeeting(page, "m2");
-  await page.getByRole("button", { name: "Fragen", exact: true }).click();
+  await page.getByTestId("status-ask").click();
   const panel = page.getByTestId("chat-panel");
   await panel.locator("textarea").fill(FRAGE);
   await panel.getByTestId("chat-recherche").click();

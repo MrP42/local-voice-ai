@@ -342,18 +342,11 @@ test.describe("Fragen als schwebendes Feld", () => {
     await expect(reply.getByTestId("citation-chip")).toHaveCount(1);
     await expect(reply.getByTestId("coverage-note")).toBeVisible();
 
-    // Der Reiter „Fragen“ der Bedienspalte bleibt: solange das Feld offen ist,
-    // zeigt er einen Hinweis; „Hier anzeigen“ holt den Chat in den Reiter.
-    await page.getByRole("tab", { name: "Fragen", exact: true }).click();
-    await expect(page.getByTestId("rec-chat-floating")).toContainText(
-      "schwebendes Feld",
-    );
-    await page.getByRole("button", { name: "Hier anzeigen" }).click();
-    await expect(float(page)).toHaveCount(0);
-    const inTab = page.getByTestId("rec-chat").getByTestId("chat-panel");
-    await expect(inTab).toBeVisible();
-    await expect(inTab.getByText("Wann sind die Spitzen?")).toBeVisible();
-    await expect(inTab.getByTestId("chat-answer")).toHaveCount(1);
+    // Y2: Der Chat lebt nur im schwebenden Feld und bleibt beim Schliessen erhalten.
+    await page.keyboard.press("Escape");
+    await askButton(page).click();
+    await expect(float(page).getByText("Wann sind die Spitzen?")).toBeVisible();
+    await expect(float(page).getByTestId("chat-answer")).toHaveCount(1);
   });
 
   test("„Fragen“ aus dem Menü „Mehr“ und aus der Bedienspalte öffnen dasselbe Feld", async ({
@@ -373,13 +366,13 @@ test.describe("Fragen als schwebendes Feld", () => {
 
     // Breit: der Schalter in der Symbolzeile der Bedienspalte.
     await page.setViewportSize({ width: 1440, height: 900 });
-    const toggle = page.getByTestId("rec-actions").getByTestId("chat-toggle");
+    const toggle = askButton(page);
     await toggle.click();
     await expect(float(page)).toBeVisible();
-    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await toggle.click();
     await expect(float(page)).toHaveCount(0);
-    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
     await expect(page.getByTestId("chat-panel")).toHaveCount(1);
   });
 
@@ -439,9 +432,7 @@ test.describe("Fragen als schwebendes Feld", () => {
     expect(req.scope).toEqual({ kind: "meeting", meeting_id: "m2" });
     // Das Feld blieb dabei offen, der Reiter rechts wurde nicht umgeschaltet.
     await expect(float(page)).toBeVisible();
-    await expect(
-      page.getByRole("tab", { name: "Fragen", exact: true }),
-    ).toHaveAttribute("aria-selected", "false");
+    await expect(page.getByRole("tab", { name: "Fragen", exact: true })).toHaveCount(0);
   });
 
   test("Strg+J stört Textfelder nicht und wirkt nur bei geöffneter Aufnahme", async ({
@@ -508,7 +499,7 @@ test.describe("Fortschrittszeile", () => {
     });
     // Keine widersprüchlichen Zustände: Zeile und Bedienspalte zeigen dasselbe.
     await expect(progressLine(page)).toHaveAttribute("data-state", "paused");
-    await expect(page.getByTestId("job-panel")).toHaveAttribute(
+    await expect(progressLine(page)).toHaveAttribute(
       "data-state",
       "paused",
     );
@@ -607,7 +598,7 @@ test.describe("Schmal (390 px)", () => {
     await expect(statusLine(page)).toBeVisible();
     // Schmal steht sie am Fuß des unteren Bereichs; die geteilte Inhaltskarte behält ihre Höhe.
     await expect(
-      page.getByTestId("rec-controls").getByTestId("rec-status-line"),
+      page.getByTestId("meeting-one-sheet").getByTestId("rec-status-line"),
     ).toBeVisible();
     const view = page.viewportSize()!;
     const status = (await statusLine(page).boundingBox())!;

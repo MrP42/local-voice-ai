@@ -4364,6 +4364,12 @@
     "unavailable": "Mikrofonpegel nicht verfügbar — Zugriff verweigert oder kein Gerät."
   },
   "meetings": {
+    "sheet": {
+      "myNotes": "Meine Notizen",
+      "document": "Dokument",
+      "protocolViews": "Protokollansichten",
+      "openPlayback": "Wiedergabe öffnen"
+    },
     "playDock": {
       "label": "Wiedergabe",
       "track": "Tonspur",

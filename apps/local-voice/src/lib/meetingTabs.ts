@@ -11,7 +11,7 @@
  * Start sinngemaess uebernommen.
  */
 
-export type CenterTab = "transcript" | "minutes" | "compare" | "slides";
+export type CenterTab = "transcript" | "notes" | "minutes" | "compare" | "slides";
 export type NotesTab = "notes" | "ai";
 export type LowerTab = NotesTab | "chat";
 
@@ -20,6 +20,7 @@ export const LOWER_TAB_KEY = "meetings.lowerTab";
 
 export const isCenterTab = (value: string): value is CenterTab =>
   value === "transcript" ||
+  value === "notes" ||
   value === "minutes" ||
   value === "compare" ||
   value === "slides";

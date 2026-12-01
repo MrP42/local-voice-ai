@@ -177,11 +177,11 @@ const setup = async (page: Page, opts: Setup = {}) => {
 };
 
 const content = (page: Page) => page.getByTestId("rec-content");
-const lower = (page: Page) => page.getByTestId("rec-controls");
+const lower = (page: Page) => page.getByTestId("rec-content");
 const centerTab = (page: Page, name: string) =>
   content(page).getByRole("tab", { name, exact: true });
 const lowerTab = (page: Page, name: string) =>
-  lower(page).getByRole("tab", { name, exact: true });
+  lower(page).getByRole("tab", { name: name === "Notizen" ? "Meine Notizen" : name, exact: true, includeHidden: true });
 const head = (page: Page) => page.getByTestId("rec-detail-head");
 
 const openM2 = async (page: Page, width = 1366, height = 768) => {
@@ -237,159 +237,75 @@ test.describe("Reiterverteilung", () => {
     [1366, 768],
     [1920, 1050],
   ] as const) {
-    test(`breit (${width}): Mitte Transkript + Protokoll, rechts Notizen + KI-Notizen + Fragen`, async ({
-      page,
-    }) => {
+    test(`breit (${width}): ein Reiterband fuer Transkript, Meine Notizen und Protokoll`, async ({ page }) => {
       await setup(page);
       await openM2(page, width, height);
-      const centerTabs = content(page).getByRole("tab");
-      await expect(centerTabs).toHaveText(["Transkript", "Protokoll"]);
-      await expect(centerTab(page, "Transkript")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      const lowerTabs = lower(page).getByRole("tab");
-      await expect(lowerTabs).toHaveText(["Notizen", "KI-Notizen", "Fragen"]);
-      await expect(lowerTab(page, "Notizen")).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      // Das Transkript steht in der Mitte, der Notizblock rechts unter der Bedienung.
-      await expect(
-        content(page).locator('[data-segment-index="0"]'),
-      ).toBeVisible();
+      await expect(head(page).getByRole("tab")).toHaveText(["Transkript", "Meine Notizen", "Protokoll"]);
+      await expect(page.getByTestId("rec-controls")).toHaveCount(0);
+      await expect(content(page).locator('[data-segment-index="0"]')).toBeVisible();
+      await lowerTab(page, "Notizen").click();
       await expect(lower(page).getByTestId("my-notes")).toBeVisible();
-      const c = (await content(page).boundingBox())!;
-      const r = (await lower(page).boundingBox())!;
-      expect(c.x + c.width).toBeLessThanOrEqual(r.x + 1);
-      // Die Bedienung (Aufnahmekarte, Symbolzeile) steht ueber den Reitern.
-      const actions = (await page.getByTestId("rec-actions").boundingBox())!;
-      const tabs = (await lower(page).getByRole("tablist").boundingBox())!;
-      expect(actions.y + actions.height).toBeLessThanOrEqual(tabs.y + 1);
-
-      // Reiterwechsel: jede Seite wechselt fuer sich.
       await centerTab(page, "Protokoll").click();
       await expect(content(page).getByTestId("minutes-doc")).toBeVisible();
-      await expect(lower(page).getByTestId("my-notes")).toBeVisible();
-      await lowerTab(page, "KI-Notizen").click();
+      await centerTab(page, "Protokoll").click();
+    await lowerTab(page, "KI-Notizen").click();
       await expect(lower(page).getByTestId("enhanced-notes")).toBeVisible();
-      await expect(content(page).getByTestId("minutes-doc")).toBeVisible();
-      await lowerTab(page, "Fragen").click();
+      await page.getByTestId("status-ask").click();
       await expect(page.getByTestId("chat-panel")).toBeVisible();
-      await expect(lower(page).getByTestId("enhanced-notes")).toBeHidden();
+      await expect(lower(page).getByTestId("enhanced-notes")).toBeVisible();
     });
   }
 
-  test("Fenster 480: oben Transkript/Protokoll, unten Notizen/KI-Notizen/Fragen mit Griff", async ({
-    page,
-  }) => {
+  test("Fenster 480: dasselbe Blatt ohne waagerechten Griff", async ({ page }) => {
     await setup(page);
     await openM2(page, 480, 800);
-    await expect(content(page).getByRole("tab")).toHaveText([
-      "Transkript",
-      "Protokoll",
-    ]);
-    await expect(lower(page).getByRole("tab")).toHaveText([
-      "Notizen",
-      "KI-Notizen",
-      "Fragen",
-    ]);
-    const c = (await content(page).boundingBox())!;
-    const r = (await lower(page).boundingBox())!;
-    expect(r.y).toBeGreaterThanOrEqual(c.y + c.height - 1);
-    await expect(page.getByTestId("resize-split")).toBeVisible();
-    await expect(
-      content(page).locator('[data-segment-index="0"]'),
-    ).toBeVisible();
+    await expect(head(page).getByRole("tab")).toHaveText(["Transkript", "Meine Notizen", "Protokoll"]);
+    await expect(page.getByTestId("resize-split")).toHaveCount(0);
+    await lowerTab(page, "Notizen").click();
     await expect(lower(page).getByTestId("my-notes")).toBeVisible();
+    await centerTab(page, "Protokoll").click();
     await lowerTab(page, "KI-Notizen").click();
     await expect(lower(page).getByTestId("enhanced-notes")).toBeVisible();
   });
 
-  test("live: Live-Transkript in der Mitte, Notizblock rechts; Enter speichert mit Zeitstempel", async ({
-    page,
-  }) => {
+  test("live: Notizen speichern mit Zeitstempel, Transkript laeuft im Hintergrund weiter", async ({ page }) => {
     await setup(page, { recording: true });
     await openRecordings(page, 1366, 768);
-    const pad = lower(page).getByTestId("live-notes-pad");
-    await expect(pad).toBeVisible();
-    // Der Fokus steht im Notizfeld.
-    await expect(page.getByTestId("note-starter")).toBeFocused();
-    await emitMeeting(page, {
-      kind: "state",
-      meeting_id: "m1",
-      status: "recording",
-      paused: false,
-    });
+    await lowerTab(page, "Notizen").click();
+    await expect(lower(page).getByTestId("live-notes-pad")).toBeVisible();
+    await emitMeeting(page, { kind: "state", meeting_id: "m1", status: "recording", paused: false });
     await page.waitForTimeout(200);
-    await emitMeeting(page, {
-      kind: "segments",
-      meeting_id: "m1",
-      appended: [0, 1, 2].map((i) => ({
-        segment_index: i,
-        text: `Live-Satz ${i}: Die Lastspitzen liegen montags.`,
-        start_ms: i * 5000,
-        end_ms: i * 5000 + 4000,
-        channel: i % 2,
-        speaker_index: null,
-      })),
-    });
-    await expect(
-      content(page).getByText("Live-Satz 2", { exact: false }),
-    ).toBeVisible();
-    await expect(centerTab(page, "Transkript")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(lowerTab(page, "Notizen")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await page.keyboard.type("Budget bis Freitag freigegeben");
+    await emitMeeting(page, { kind: "segments", meeting_id: "m1", appended: [0, 1, 2].map((i) => ({
+      segment_index: i, text: `Live-Satz ${i}: Die Lastspitzen liegen montags.`,
+      start_ms: i * 5000, end_ms: i * 5000 + 4000, channel: i % 2, speaker_index: null,
+    })) });
+    await page.getByTestId("note-starter").fill("Budget bis Freitag freigegeben");
     await page.keyboard.press("Enter");
-    await expect
-      .poll(async () => (await calls(page, "meeting_notes_save")).length)
-      .toBeGreaterThan(0);
+    await expect.poll(async () => (await calls(page, "meeting_notes_save")).length).toBeGreaterThan(0);
     const saves = await calls(page, "meeting_notes_save");
-    const last = saves[saves.length - 1].args as any;
-    expect(last.blocks[0]).toMatchObject({
-      text: "Budget bis Freitag freigegeben",
-      at_ms: 754_000,
+    expect((saves.at(-1)!.args as any).blocks[0]).toMatchObject({
+      text: "Budget bis Freitag freigegeben", at_ms: 754_000,
     });
+    await centerTab(page, "Transkript").click();
+    await expect(content(page).getByText("Live-Satz 2", { exact: false })).toBeVisible();
     await shoot(page, "g4-live-1366");
   });
 
-  test("live im Fenster 480: Transkript oben, Notizblock darunter", async ({
-    page,
-  }) => {
+  test("live im Fenster 480: Reiterwechsel zeigt weiterhin alle Saetze", async ({ page }) => {
     await setup(page, { recording: true });
     await openRecordings(page, 480, 800);
+    await lowerTab(page, "Notizen").click();
     await expect(lower(page).getByTestId("live-notes-pad")).toBeVisible();
-    await emitMeeting(page, {
-      kind: "state",
-      meeting_id: "m1",
-      status: "recording",
-      paused: false,
-    });
+    await emitMeeting(page, { kind: "state", meeting_id: "m1", status: "recording", paused: false });
     await page.waitForTimeout(200);
-    await emitMeeting(page, {
-      kind: "segments",
-      meeting_id: "m1",
-      appended: [0, 1, 2, 3].map((i) => ({
-        segment_index: i,
-        text: `Live-Satz ${i}: Die Lastspitzen liegen montags.`,
-        start_ms: i * 5000,
-        end_ms: i * 5000 + 4000,
-        channel: i % 2,
-        speaker_index: null,
-      })),
-    });
+    await emitMeeting(page, { kind: "segments", meeting_id: "m1", appended: [0, 1, 2, 3].map((i) => ({
+      segment_index: i, text: `Live-Satz ${i}: Die Lastspitzen liegen montags.`,
+      start_ms: i * 5000, end_ms: i * 5000 + 4000, channel: i % 2, speaker_index: null,
+    })) });
+    await centerTab(page, "Transkript").click();
     await expect(content(page).getByText("Live-Satz 3")).toBeVisible();
-    const sentence = (await content(page)
-      .getByText("Live-Satz 3")
-      .boundingBox())!;
-    const field = (await page.getByTestId("note-starter").boundingBox())!;
-    expect(sentence.y).toBeLessThan(field.y);
+    await lowerTab(page, "Notizen").click();
+    await expect(page.getByTestId("note-starter")).toBeVisible();
     await shoot(page, "g4-live-480");
   });
 
@@ -398,6 +314,7 @@ test.describe("Reiterverteilung", () => {
   }) => {
     await setup(page);
     await openM2(page);
+    await centerTab(page, "Protokoll").click();
     await lowerTab(page, "KI-Notizen").click();
     const view = lower(page).getByTestId("enhanced-notes");
     await expect(view).toBeVisible();
@@ -413,7 +330,7 @@ test.describe("Reiterverteilung", () => {
       "aria-selected",
       "true",
     );
-    await expect(view).toBeVisible();
+    await expect(view).toBeHidden();
     await expect(centerTab(page, "Transkript")).toHaveAttribute(
       "aria-selected",
       "true",
@@ -424,28 +341,19 @@ test.describe("Reiterverteilung", () => {
     });
   });
 
-  test("Quellsprung bei geoeffnetem Protokoll zeigt das Transkript, die Notizen rechts bleiben", async ({
-    page,
-  }) => {
+  test("Quellsprung aus Protokoll/KI-Notizen zeigt das Transkript und erhaelt den Notizstand", async ({ page }) => {
     await setup(page);
     await openM2(page);
-    await lowerTab(page, "KI-Notizen").click();
     await centerTab(page, "Protokoll").click();
     await expect(content(page).getByTestId("minutes-doc")).toBeVisible();
-    await lower(page)
-      .locator('[data-entry-id="E1"] [data-source-id="45"]')
-      .click();
-    await expect(centerTab(page, "Transkript")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(
-      content(page).locator('[data-segment-index="45"]'),
-    ).toHaveAttribute("data-highlighted", "true");
-    await expect(lowerTab(page, "KI-Notizen")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    await lowerTab(page, "KI-Notizen").click();
+    await lower(page).locator('[data-entry-id="E1"] [data-source-id="45"]').click();
+    await expect(centerTab(page, "Transkript")).toHaveAttribute("aria-selected", "true");
+    await expect(content(page).locator('[data-segment-index="45"]')).toHaveAttribute("data-highlighted", "true");
+    await expect(page.getByTestId("enhanced-notes")).toBeHidden();
+    await centerTab(page, "Protokoll").click();
+    await lowerTab(page, "KI-Notizen").click();
+    await expect(page.getByTestId("enhanced-notes").locator('[data-entry-id="E1"]')).toBeVisible();
   });
 
   test("Zeitmarken im Transkript sprechen weiter den Player an", async ({
@@ -530,10 +438,14 @@ test.describe("Reiterverteilung", () => {
         "aria-selected",
         "true",
       );
-      await expect(lowerTab(page, lowerName)).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
+      if (lowerName === "Fragen") {
+        await expect(page.getByRole("dialog", { name: "Fragen stellen" })).toBeVisible();
+      } else if (lowerName === "KI-Notizen") {
+        await expect(lowerTab(page, lowerName)).toHaveAttribute("aria-selected", "true");
+      } else {
+        await centerTab(page, "Meine Notizen").click();
+        await expect(page.getByTestId("my-notes")).toBeVisible();
+      }
     });
   }
 });
@@ -759,6 +671,7 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
   }) => {
     await setup(page);
     await openM2(page);
+    await centerTab(page, "Protokoll").click();
     await lowerTab(page, "KI-Notizen").click();
     const view = lower(page).getByTestId("enhanced-notes");
     await expect(view).toBeVisible();
@@ -888,7 +801,7 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
       "data-state",
       "processing",
     );
-    await expect(page.getByTestId("job-panel")).toBeVisible();
+    await expect(page.getByTestId("progress-line")).toBeVisible();
   });
 
   for (const [width, height] of [[1366, 768]] as const) {
@@ -905,7 +818,8 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
       expect(gapMinutes, "Protokoll").toBeGreaterThan(0);
       expect(gapMinutes, "Protokoll").toBeLessThanOrEqual(48);
       // KI-Notizen: rechts.
-      await lowerTab(page, "KI-Notizen").click();
+      await centerTab(page, "Protokoll").click();
+    await lowerTab(page, "KI-Notizen").click();
       const lowerTabs = (await lower(page).getByRole("tablist").boundingBox())!;
       const card = (await lower(page)
         .getByTestId("enhanced-notes")

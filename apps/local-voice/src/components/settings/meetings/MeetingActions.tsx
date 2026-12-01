@@ -67,6 +67,8 @@ export interface MeetingActionHandlers {
   onExportTranscript: () => void;
   onDetails: () => void;
   onDelete: () => void;
+  /** lva#1024: dieselbe Wiedergabe-Leiste wie beim Klick auf eine Zeitmarke. */
+  onPlayback?: () => void;
 }
 
 interface MeetingActionsProps extends MeetingActionHandlers {
@@ -147,6 +149,7 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
   onExportTranscript,
   onDetails,
   onDelete,
+  onPlayback,
 }) => {
   const { t } = useTranslation();
 
@@ -157,6 +160,18 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
       : undefined;
 
   const items: ActionMenuItem[] = [
+    ...(onPlayback
+      ? [
+          {
+            id: "playback",
+            label: t("meetings.sheet.openPlayback"),
+            icon: Volume2,
+            onSelect: onPlayback,
+            disabled: !hasAudio || live,
+            testId: "menu-playback",
+          } satisfies ActionMenuItem,
+        ]
+      : []),
     {
       id: "retranscribe",
       label: t("meetings.actions.retranscribe"),
