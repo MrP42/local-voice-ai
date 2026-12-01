@@ -5,6 +5,8 @@ import {
   createFindStore,
   FIND_KEY_MAC,
   isFindKey,
+  isFindKeyRepeat,
+  modalOpen,
   type FindLine,
 } from "./transcriptFind";
 
@@ -13,6 +15,15 @@ export const FIND_DEBOUNCE_MS = 120;
 
 /** Editor mit eigener Suchleiste (Strg+F/Strg+H in `tts/editor/EditorMenu`). */
 const EDITOR_WITH_FIND = '[data-testid="editor-menu"]';
+
+const editorWithFindOpen = (): boolean =>
+  Array.from(document.querySelectorAll(EDITOR_WITH_FIND)).some(
+    (editor) => editor.getClientRects().length > 0,
+  );
+
+/** Wo Esc jemand anderem gehört, wenn der Fokus dort liegt. */
+const ESC_OWNERS =
+  'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="menu"], [role="listbox"], [role="combobox"]';
 
 /** Testkennung des Suchsymbols im Reiterband (Rückfallziel für den Fokus). */
 export const FIND_TRIGGER_TESTID = "transcript-find-toggle";
@@ -102,21 +113,38 @@ export function useTranscriptFind({ lines, active, showTranscript }: Options) {
   useEffect(() => {
     if (!active) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isFindKey(event)) return;
+      const repeat = isFindKeyRepeat(event);
+      if (!repeat && !isFindKey(event)) return;
       // Ist ein Texteditor mit eigener Suchleiste offen (Protokoll bearbeiten,
       // `EditorMenu`), gehört ihm Strg+F; ein Reiterwechsel würde ihn zudem schließen.
-      if (
-        Array.from(document.querySelectorAll(EDITOR_WITH_FIND)).some(
-          (editor) => editor.getClientRects().length > 0,
-        )
-      )
-        return;
+      if (editorWithFindOpen()) return;
       event.preventDefault();
-      openFind();
+      // lva#1061: gehalten wird die Taste verbraucht, die Suche aber nicht erneut geöffnet.
+      if (!repeat) openFind();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [active, openFind]);
+
+  // lva#1061: Esc schließt die Suche für die ganze Transkriptansicht, nicht nur aus dem
+  // Feld: auch nach einem Klick ins Transkript oder einem Fokuswechsel auf Reiter und
+  // Knöpfe. Vorrang haben Modale, Editoren mit eigener Suche, Menüs und das Fragen-Feld
+  // (sie verbrauchen Esc selbst oder liegen im Weg), Eingabefelder außerhalb der Suchzeile
+  // und eine laufende IME-Eingabe. Am Dokument, nach den Handlern der Elemente darunter.
+  useEffect(() => {
+    if (!active || !open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (modalOpen() || editorWithFindOpen()) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest(ESC_OWNERS)) return;
+      event.preventDefault();
+      closeFind();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [active, open, closeFind]);
 
   // Beim Schließen zurück zum Auslöser; ist er weg oder unsichtbar, zum Suchsymbol.
   const wasOpen = useRef(false);

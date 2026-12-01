@@ -26,23 +26,37 @@ export const FIND_KEY_ARIA = IS_MAC ? "Meta+F" : "Control+F";
 /** Ist die Plattform ein Mac (Tastenhinweis „⌘F“ statt „Strg+F“)? */
 export const FIND_KEY_MAC = IS_MAC;
 
+/** Offener, sichtbarer modaler Dialog? Dann gehören ihm alle Tasten. */
+export const modalOpen = (): boolean =>
+  Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+    (modal) => modal.getClientRects().length > 0,
+  );
+
+const isFindCombo = (event: KeyboardEvent): boolean => {
+  if (event.defaultPrevented) return false;
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (event.shiftKey || event.altKey) return false;
+  if (!(IS_MAC ? event.metaKey : event.ctrlKey)) return false;
+  if (IS_MAC ? event.ctrlKey : event.metaKey) return false;
+  if (event.key.toLowerCase() !== "f") return false;
+  return !modalOpen();
+};
+
 /**
  * Ist das ein Druck auf Strg+F (macOS ⌘F)? Wie `isAskKey`: nicht mit Umschalt oder Alt,
  * nicht beim Halten (Wiederholung), nicht mitten in einer IME-Eingabe (auch `keyCode`
  * 229), nicht wenn jemand die Taste schon verbraucht hat, und nie, solange ein
  * sichtbarer modaler Dialog offen ist, egal wo der Fokus liegt.
  */
-export const isFindKey = (event: KeyboardEvent): boolean => {
-  if (event.defaultPrevented) return false;
-  if (event.isComposing || event.keyCode === 229 || event.repeat) return false;
-  if (event.shiftKey || event.altKey) return false;
-  if (!(IS_MAC ? event.metaKey : event.ctrlKey)) return false;
-  if (IS_MAC ? event.ctrlKey : event.metaKey) return false;
-  if (event.key.toLowerCase() !== "f") return false;
-  return !Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
-    (modal) => modal.getClientRects().length > 0,
-  );
-};
+export const isFindKey = (event: KeyboardEvent): boolean =>
+  !event.repeat && isFindCombo(event);
+
+/**
+ * lva#1061: Wiederholung von Strg+F (Taste gehalten). Sie öffnet nichts noch einmal, muss
+ * aber verbraucht werden, sonst reagiert bei gehaltener Kombination die Suche des Browsers.
+ */
+export const isFindKeyRepeat = (event: KeyboardEvent): boolean =>
+  event.repeat && isFindCombo(event);
 
 /** Eine Zeile des Transkripts, wie die Suche sie braucht. */
 export interface FindLine {

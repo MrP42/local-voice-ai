@@ -18,6 +18,8 @@ import {
   COMMAND_KEY_ARIA,
   groupHits,
   highlightParts,
+  isCommandCloseKey,
+  isCommandCombo,
   matchesQuery,
   snippetParts,
   snippetText,
@@ -273,11 +275,17 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    const mod = COMMAND_KEY_MAC ? event.metaKey : event.ctrlKey;
-    if (mod && !event.altKey && event.key.toLowerCase() === "k") {
+    // lva#1061: wie beim Öffnen (ohne Umschalt/Alt/weitere Modifikatortaste); gehalten
+    // schließt es nicht, die Wiederholung wird nur verbraucht.
+    if (isCommandCloseKey(event.nativeEvent)) {
       event.preventDefault();
       event.stopPropagation();
       onClose();
+      return;
+    }
+    if (event.nativeEvent.repeat && isCommandCombo(event.nativeEvent)) {
+      event.preventDefault();
+      event.stopPropagation();
       return;
     }
     switch (event.key) {

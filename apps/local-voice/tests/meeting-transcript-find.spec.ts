@@ -423,10 +423,119 @@ test.describe("Suche im Transkript (1440 px)", () => {
         return event.defaultPrevented;
       }, init);
     expect(await fire({ isComposing: true })).toBe(false);
-    expect(await fire({ repeat: true })).toBe(false);
     expect(await fire({ shiftKey: true })).toBe(false);
+    // lva#1061: beim Halten wird die Taste verbraucht (die Browser-Suche reagiert nicht),
+    // die Suche öffnet dabei aber nicht noch einmal.
+    expect(await fire({ repeat: true })).toBe(true);
     await expect(bar(page)).toHaveCount(0);
     expect(await fire({})).toBe(true);
+    await expect(bar(page)).toBeVisible();
+  });
+
+  test("lva#1061: Strg+F gehalten verbraucht die Wiederholungen, ohne Fokus und Eingabe anzutasten", async ({
+    page,
+  }) => {
+    await install(page);
+    await openM2(page);
+    await page.keyboard.press("Control+f");
+    await expect(bar(page)).toBeVisible();
+    await input(page).fill("schulung");
+    await expect(status(page)).toHaveText("1 von 5");
+    // Den Fokus aus dem Feld nehmen: eine Wiederholung darf ihn nicht zurückholen
+    // (das täte ein erneutes Öffnen) und muss trotzdem verbraucht werden.
+    await centerTab(page, "Transkript").focus();
+    const prevented = await page.evaluate(() => {
+      const event = new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        ctrlKey: true,
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement!.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(prevented).toBe(true);
+    await expect(centerTab(page, "Transkript")).toBeFocused();
+    await expect(input(page)).toHaveValue("schulung");
+  });
+
+  test("lva#1061: Esc schließt die Suche auch nach einem Fokuswechsel aus der Suchzeile", async ({
+    page,
+  }) => {
+    await install(page);
+    await openM2(page);
+    await page.keyboard.press("Control+f");
+    await input(page).fill("schulung");
+    await expect(status(page)).toHaveText("1 von 5");
+    // Fokus auf den Reiter: Esc gilt für die Transkriptansicht, nicht für das Feld.
+    await centerTab(page, "Transkript").focus();
+    await page.keyboard.press("Escape");
+    await expect(bar(page)).toHaveCount(0);
+    await expect(marks(page)).toHaveCount(0);
+    await expect(centerTab(page, "Transkript")).toBeFocused();
+
+    // Auch mit dem Fokus auf <body>.
+    await page.keyboard.press("Control+f");
+    await expect(bar(page)).toBeVisible();
+    await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+    await page.keyboard.press("Escape");
+    await expect(bar(page)).toHaveCount(0);
+
+    // Mitten in einer IME-Eingabe schließt Esc nichts (er bricht die Komposition ab).
+    await page.keyboard.press("Control+f");
+    await expect(bar(page)).toBeVisible();
+    await centerTab(page, "Transkript").focus();
+    const prevented = await page.evaluate(() => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement!.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(prevented).toBe(false);
+    await expect(bar(page)).toBeVisible();
+  });
+
+  test("lva#1061: Esc gehört einem offenen Dialog zuerst; die Suche bleibt dahinter offen", async ({
+    page,
+  }) => {
+    await install(page);
+    await openM2(page);
+    await page.keyboard.press("Control+f");
+    await input(page).fill("schulung");
+    await expect(status(page)).toHaveText("1 von 5");
+    await page.getByTestId("date-chip").click();
+    const details = page.getByRole("dialog", { name: "Details" });
+    await expect(details).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(details).toHaveCount(0);
+    await expect(bar(page)).toBeVisible();
+    await expect(input(page)).toHaveValue("schulung");
+    // Danach gilt Esc wieder der Suche.
+    await centerTab(page, "Transkript").focus();
+    await page.keyboard.press("Escape");
+    await expect(bar(page)).toHaveCount(0);
+  });
+
+  test("lva#1061: Esc in einem anderen Eingabefeld gehört diesem, nicht der Suche", async ({
+    page,
+  }) => {
+    await install(page);
+    await openM2(page);
+    await page.keyboard.press("Control+f");
+    await expect(bar(page)).toBeVisible();
+    await page.evaluate(() => {
+      const field = document.createElement("input");
+      field.id = "y1061-field";
+      document.body.appendChild(field);
+      field.focus();
+    });
+    await page.keyboard.press("Escape");
     await expect(bar(page)).toBeVisible();
   });
 
