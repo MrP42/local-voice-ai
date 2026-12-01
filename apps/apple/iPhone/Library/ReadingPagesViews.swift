@@ -101,7 +101,8 @@ struct ReadingPagesTab: View {
     }
 
     private func row(_ page: ReadingPage) -> some View {
-        let state = ReadingPageRow.state(active: playback.pageID == page.id, playing: playback.playing)
+        let state = ReadingPageRow.state(active: playback.pageID == page.id, playing: playback.playing,
+                                         preparing: playback.preparing)
         return NavigationLink(value: page.id) {
             ReadingPageRow(page: page, captures: pages.captures(of: page.id).count, recognizing: pages.recognizing == page.id,
                            heard: pages.heardFraction(page.id), state: state)
@@ -228,7 +229,7 @@ struct ReadingPageAddItems: View {
 }
 
 struct ReadingPageRow: View {
-    enum PlaybackState { case idle, playing, paused }
+    enum PlaybackState { case idle, preparing, playing, paused }
 
     let page: ReadingPage
     let captures: Int
@@ -236,8 +237,10 @@ struct ReadingPageRow: View {
     var heard: Double = 0
     var state: PlaybackState = .idle
 
-    static func state(active: Bool, playing: Bool) -> PlaybackState {
+    /// Wie der Player: solange er die Seite vorbereitet, weder „läuft“ noch „pausiert“ (Codex-Review #1067).
+    static func state(active: Bool, playing: Bool, preparing: Bool) -> PlaybackState {
         guard active else { return .idle }
+        if preparing { return .preparing }
         return playing ? .playing : .paused
     }
 
@@ -300,6 +303,7 @@ struct ReadingPageRow: View {
     static func stateText(_ state: PlaybackState) -> String? {
         switch state {
         case .idle: return nil
+        case .preparing: return "wird vorbereitet"
         case .playing: return "läuft"
         case .paused: return "pausiert"
         }
