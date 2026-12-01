@@ -329,7 +329,12 @@ def cancel_contract(model: str) -> None:
     assert insert in loop
     # Gegenprobe-fest: Mitgliedschaft vor .index() prüfen
     assert loop.index(needle) < loop.index(insert)
-    assert "try e.store.delete(pageID)" in model.split("func append(_ sources:", 1)[1].split("func append(text:", 1)[0]
+    body = model.split("func append(_ sources:", 1)[1].split("func append(text:", 1)[0]
+    assert "try e.store.delete(pageID)" in body
+    # Bereinigung erst nach Sichern getippter Eingaben, auch ohne Abbruch (Codex-Review #1098)
+    assert "if added.isEmpty, captureID == nil {" in body
+    cleanup = body.split("if added.isEmpty, captureID == nil {", 1)[1].split("try e.store.delete(pageID)", 1)[0]
+    assert "try flushText(pageID)" in cleanup and "typedTitle.isEmpty" in cleanup
     start = model.split("func startPage(from sources:", 1)[1].split("func cancelRecognition", 1)[0]
     assert "Task { await append(sources" in start and "return page" in start
 
@@ -340,7 +345,9 @@ class RecognitionCancelContract(unittest.TestCase):
         cancel_contract(model)
         for old, new in [("guard recognitionProgress?.mayContinue ?? false else { stopped = true; break }", ""),
                          ("e.insert([capture], into: pageID, after: anchor)", "e.insert(added, into: pageID, after: captureID)"),
-                         ("try e.store.delete(pageID)\n            }", "}")]:
+                         ("try e.store.delete(pageID)\n                }", "}"),
+                         ("                try flushText(pageID)\n                try flushTitle(pageID)\n", ""),
+                         ("if added.isEmpty, captureID == nil {", "if stopped, added.isEmpty, captureID == nil {")]:
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
                 cancel_contract(model.replace(old, new))
         views = read("iPhone/Library/ReadingPagesViews.swift")

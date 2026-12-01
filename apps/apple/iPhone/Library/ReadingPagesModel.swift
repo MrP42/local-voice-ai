@@ -217,11 +217,17 @@ final class ReadingPagesModel: ObservableObject {
             if unreadable > 0 { notes.append("\(unreadable) Bild(er) konnten nicht gelesen werden.") }
             if tooBig > 0 { notes.append("\(tooBig) Bild(er) ausgelassen (je bis 40 MB, zusammen bis 200 MB).") }
             if !added.isEmpty, ReadingCapture.compose(added).isEmpty { notes.append("Auf den Bildern wurde kein Text erkannt.") }
-            // Keine leere Waise: Neue Seite ohne ein übernommenes Bild und ohne Text nach Abbruch wieder entfernen.
-            if stopped, added.isEmpty, captureID == nil, let page = try e.page(pageID),
-               page.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               try e.store.captures(for: pageID).isEmpty {
-                try e.store.delete(pageID)
+            // Keine leere Waise: Neue Seite ohne ein übernommenes Bild (Abbruch oder kein Bild lesbar) wieder entfernen.
+            // Vorher noch nicht gespeicherte Eingaben sichern; wer Text oder Titel getippt hat, behält die Seite.
+            if added.isEmpty, captureID == nil {
+                let typedTitle = pendingTitles[pageID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                try flushText(pageID)
+                try flushTitle(pageID)
+                if typedTitle.isEmpty, let page = try e.page(pageID),
+                   page.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   try e.store.captures(for: pageID).isEmpty {
+                    try e.store.delete(pageID)
+                }
             }
             changed()
             error = notes.isEmpty ? nil : notes.joined(separator: " ")
