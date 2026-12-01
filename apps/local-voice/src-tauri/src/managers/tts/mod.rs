@@ -34,6 +34,7 @@ pub mod lexikon;
 pub mod protocol;
 pub mod providers;
 pub mod registry;
+pub mod start_gate;
 pub mod state;
 pub mod stretch;
 pub mod timing;
@@ -50,6 +51,8 @@ use std::time::{Duration, Instant};
 
 pub const HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(180);
+/// Gesamtfrist fuer Auftraege, die auf einen laufenden Serverstart warten (#987).
+const START_WAIT_BUDGET: Duration = Duration::from_secs(180 + 60);
 pub const TTS_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Ein zu sprechender Satz und die Stimme dafür. `None` heißt „die
@@ -120,7 +123,7 @@ pub struct TtsCore {
     /// Prozessstart. Zwei Ausloeser in diesem Fenster (etwa Vorlesen und ein
     /// Stimmwechsel) starteten beide einen Server; der zweite belegte weitere
     /// 17 GB VRAM und gehoerte niemandem. Beobachtet am 21.08.2026.
-    start_claim: AtomicBool,
+    start_gate: start_gate::StartGate,
     /// Der Nutzer hat waehrend eines laufenden Starts abgebrochen. Dann darf
     /// kein Wiederholungsversuch anlaufen — sonst startet die App genau das
     /// wieder, was gerade beendet wurde.
@@ -399,7 +402,7 @@ impl TtsCore {
             lexikon: Mutex::new(Ok(Vec::new())),
             wav_cache: Mutex::new(WavCache::new()),
             cache_dir: Mutex::new(None),
-            start_claim: AtomicBool::new(false),
+            start_gate: start_gate::StartGate::new(),
             stop_requested: AtomicBool::new(false),
             normalize: AtomicBool::new(true),
             enhance: Mutex::new(None),
@@ -1833,19 +1836,6 @@ const READING_STORE: &str = "reading_progress.json";
 
 /// Obergrenze des Platten-Caches; darüber fliegen die ältesten Dateien.
 const DISK_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-
-/// FIFO-Verdrängung nach Änderungszeit — läuft einmal beim App-Start.
-/// Haelt die Startsperre, solange ein Startversuch laeuft, und gibt sie beim
-/// Verlassen wieder frei — auch auf jedem Fehlerpfad. Genau deshalb ein
-/// Drop-Typ und kein Flag von Hand: ein vergessener Ruecksetzer bedeutete,
-/// dass der Server nie wieder startet.
-struct StartClaim<'a>(&'a AtomicBool);
-
-impl Drop for StartClaim<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
 
 /// Die aussagekraeftigsten Zeilen aus dem Startprotokoll des Servers.
 ///
@@ -3410,15 +3400,29 @@ impl TtsManager {
         // Fenster starteten beide einen Server. Der zweite belegte weitere
         // 17 GB VRAM und gehoerte niemandem; die App konnte ihn nicht mehr
         // beenden, weil sie ihn nicht als ihren kannte.
-        let _claim = match self.core.start_claim.compare_exchange(
-            false,
-            true,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => StartClaim(&self.core.start_claim),
-            Err(_) => return Err("Der Server startet bereits — bitte warten.".to_string()),
+        //
+        // Wer die Sperre nicht bekommt, WARTET auf den laufenden Start (#987):
+        // Positionswechsel waehrend des Kaltstarts liess den neuen Live-Auftrag
+        // sonst mit "Server startet bereits" scheitern. Siehe `start_gate`.
+        let claim = match self
+            .core
+            .start_gate
+            .claim_or_join(START_WAIT_BUDGET, || async {
+                self.core.ensure_server_core().await.is_ok()
+            })
+            .await
+        {
+            start_gate::Claim::Own(claim) => claim,
+            start_gate::Claim::Joined(result) => return result,
         };
+        // Das Ergebnis geht an alle, die auf diesen Start gewartet haben.
+        let result = self.start_owned(&claim).await;
+        claim.finish(&result);
+        result
+    }
+
+    /// Der eigentliche Startversuch; die Startsperre haelt der Aufrufer.
+    async fn start_owned(&self, claim: &start_gate::StartClaim<'_>) -> Result<(), String> {
         self.core.stop_requested.store(false, Ordering::Release);
 
         if self.core.ensure_server_core().await.is_ok() {
@@ -3521,7 +3525,7 @@ impl TtsManager {
         loop {
             // Ein Abbruch waehrend des Startens muss sofort wirken: genau
             // dann will man ihn, weil der Start gerade den Speicher fuellt.
-            if self.core.stop_requested.load(Ordering::Acquire) {
+            if self.core.stop_requested.load(Ordering::Acquire) || claim.aborted() {
                 self.kill_owned_child();
                 self.core.owns_server.store(false, Ordering::Release);
                 self.core.set_phase(TtsPhase::Stopped, None);
@@ -5345,6 +5349,8 @@ impl TtsManager {
     pub fn kill_server_hard(&self) -> Result<String, String> {
         // Zuerst: ein laufender Startversuch soll nicht weiterlaufen und
         // hinterher auch nicht wiederholt werden.
+        // Erst das Tor (weckt Wartende, verhindert Uebernahme), dann das Flag.
+        self.core.start_gate.request_abort();
         self.core.stop_requested.store(true, Ordering::Release);
         self.core.cancel_core();
         let owned = self.core.owns_server();
@@ -5379,6 +5385,8 @@ impl TtsManager {
 
     /// Nur den selbst gestarteten Prozess beenden (Idle-Watchdog, Herunterfahren).
     pub fn stop_server(&self) {
+        // Erst das Tor (weckt Wartende, verhindert Uebernahme), dann das Flag.
+        self.core.start_gate.request_abort();
         self.core.stop_requested.store(true, Ordering::Release);
         self.core.cancel_core();
         self.kill_owned_child();
