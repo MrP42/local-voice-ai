@@ -77,9 +77,28 @@ final class ReaderAppearance: ObservableObject {
         case .sans:
             // `.system(size:)` kennt kein `relativeTo`; dieselbe Skalierung wie `.custom(…, relativeTo:)` über die Metrik des Stils.
             let metrics = UIFontMetrics(forTextStyle: heading ? .title3 : .body)
-            let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicType))
+            let traits = UITraitCollection(preferredContentSizeCategory: Self.category(dynamicType))
             return .system(size: metrics.scaledValue(for: points, compatibleWith: traits), weight: heading ? .bold : .regular)
         case .wide: return .custom(heading ? "Verdana-Bold" : "Verdana", size: points, relativeTo: style)
+        }
+    }
+
+    /// `DynamicTypeSize` → `UIContentSizeCategory`; UIKit hat dafür keinen Initializer.
+    static func category(_ size: DynamicTypeSize) -> UIContentSizeCategory {
+        switch size {
+        case .xSmall: return .extraSmall
+        case .small: return .small
+        case .medium: return .medium
+        case .large: return .large
+        case .xLarge: return .extraLarge
+        case .xxLarge: return .extraExtraLarge
+        case .xxxLarge: return .extraExtraExtraLarge
+        case .accessibility1: return .accessibilityMedium
+        case .accessibility2: return .accessibilityLarge
+        case .accessibility3: return .accessibilityExtraLarge
+        case .accessibility4: return .accessibilityExtraExtraLarge
+        case .accessibility5: return .accessibilityExtraExtraExtraLarge
+        @unknown default: return .large
         }
     }
 
