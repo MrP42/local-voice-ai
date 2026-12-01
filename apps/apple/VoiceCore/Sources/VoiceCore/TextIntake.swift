@@ -325,6 +325,23 @@ public struct TextInbox: Sendable {
 
 // MARK: - Entwurfswächter
 
+/// Fortschritt der Texterkennung einer Seite (Vorlesen-Redesign R4): „Bild n von m“.
+/// Abbruchvertrag: jedes erkannte Bild wird sofort in die Seite übernommen; Abbrechen beendet die Schleife
+/// vor dem nächsten Bild, Erkanntes bleibt, es entsteht kein halbes Bild und keine Waise.
+public struct RecognitionProgress: Equatable, Sendable {
+    public let pageID: String
+    public private(set) var current: Int
+    public let total: Int
+    public private(set) var cancelled = false
+    public init(pageID: String, total: Int) { self.pageID = pageID; self.total = max(0, total); current = min(1, self.total) }
+    public var label: String { "Bild \(current) von \(total)" }
+    public var fraction: Double { total == 0 ? 0 : Double(current - 1) / Double(total) }
+    /// Darf das nächste Bild gelesen werden? Nach Abbrechen nie.
+    public var mayContinue: Bool { !cancelled }
+    public mutating func advance() { if current < total { current += 1 } }
+    public mutating func cancel() { cancelled = true }
+}
+
 /// Verhindert, dass ein langsamer Vorgang (Fotos laden, Texterkennung, Einfügen) sein Ergebnis in einen
 /// Entwurf schreibt, den es beim Start nicht gab: Vor dem ersten Warten wird ein Ticket gezogen; nach
 /// dem Warten gilt es nur, wenn derselbe Entwurf noch offen ist (bzw. weiterhin keiner) und kein

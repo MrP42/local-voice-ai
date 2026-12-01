@@ -18,7 +18,8 @@ fn ganze_woerter_flexion_und_gross_klein() {
 #[test]
 fn probe_schuetzt_den_fertigen_text_und_begrenzt_eingaben_ohne_inhaltsfehler() {
     let text = "Es-A-Pe ca. 31.5.";
-    let schutz = probe_schutz(text).unwrap();
+    let (probe, schutz) = probe_schutz(text).unwrap();
+    assert_eq!(probe, text);
     assert_eq!(abbreviations::expand_if_german_geschuetzt(text, &schutz), text);
     assert_eq!(aussprache::stuecke(text, &schutz), vec![text]);
     assert!(probe_schutz(&"a".repeat(160)).is_ok());
@@ -138,4 +139,46 @@ fn funktionswahl_nimmt_nur_lokale_modelle_und_merkt_sich_effort() {
     s.llm_connections[1].enabled = false;
     assert!(modell_waehlen(&s).is_err());
     assert!(LLM_FUNCTIONS.contains(&FN_AUSSPRACHE_LEXIKON));
+}
+
+const ZERLEGT_U: &str = "u\u{308}";
+const ZUSAMMEN_U: &str = "\u{fc}";
+
+#[test]
+fn nfc_wort_und_aussprache_beim_speichern_und_vergleich() {
+    let zerlegt = format!("K{ZERLEGT_U}ndigung");
+    let zusammen = format!("K{ZUSAMMEN_U}ndigung");
+    // Zerlegte Aussprache waere ohne Normalisierung ungueltig (Combining Mark).
+    let liste = normalisiert(vec![eintrag(&zerlegt, &format!("K{ZERLEGT_U}n-di-gung"), true)]);
+    assert_eq!(liste[0].wort, zusammen);
+    assert_eq!(liste[0].aussprache, format!("K{ZUSAMMEN_U}n-di-gung"));
+    validieren(&liste).unwrap();
+    // Zerlegte und zusammengesetzte Schreibweise sind dasselbe Wort.
+    assert!(validieren(&[eintrag(&zerlegt, "a", true), eintrag(&zusammen, "b", true)]).is_err());
+    // Anwenden: zerlegter Text trifft den zusammengesetzten Eintrag und umgekehrt.
+    assert_eq!(anwenden(&format!("Die K{ZERLEGT_U}ndigung kam"), &Schutz::leer(), &liste).0,
+        format!("Die K{ZUSAMMEN_U}n-di-gung kam"));
+    assert_eq!(anwenden(&format!("Die K{ZERLEGT_U}ndigungs kam"), &Schutz::leer(), &liste).0,
+        format!("Die K{ZUSAMMEN_U}n-di-gungs kam"));
+    let zerlegt_eintrag = vec![eintrag(&zerlegt, "x", true)];
+    assert_eq!(anwenden(&format!("K{ZUSAMMEN_U}ndigung"), &Schutz::leer(), &zerlegt_eintrag).0, "x");
+}
+
+#[test]
+fn decode_und_parser_normalisieren() {
+    let json = format!(r#"{{"fassung":1,"eintraege":[{{"wort":"K{ZERLEGT_U}ndigung","aussprache":"K{ZERLEGT_U}n","gross_klein":true}}]}}"#);
+    let liste = decode(&json).unwrap();
+    assert_eq!(liste[0].wort, format!("K{ZUSAMMEN_U}ndigung"));
+    assert_eq!(liste[0].aussprache, format!("K{ZUSAMMEN_U}n"));
+    let kand = kandidaten(&format!("K{ZERLEGT_U}ndigung K{ZERLEGT_U}ndigung"), None).unwrap();
+    assert_eq!(kand, vec![format!("K{ZUSAMMEN_U}ndigung")]);
+    let v = parse_vorschlaege(&format!("K{ZUSAMMEN_U}ndigung|K{ZERLEGT_U}n\n"), &kand).unwrap();
+    assert_eq!(v[0].aussprache, format!("K{ZUSAMMEN_U}n"));
+}
+
+#[test]
+fn probe_normalisiert_und_schuetzt_den_normalisierten_text() {
+    let (text, schutz) = probe_schutz(&format!("K{ZERLEGT_U}n-di-gung")).unwrap();
+    assert_eq!(text, format!("K{ZUSAMMEN_U}n-di-gung"));
+    assert_eq!(schutz.bereiche(), &[0..text.len()]);
 }

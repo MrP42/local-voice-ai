@@ -177,11 +177,13 @@ struct ReadingPageQuickStart: View {
             .accessibilityLabel("Text aus Fotos")
             .accessibilityIdentifier(identifier + "Photos")
             // Systemknopf: liest die Zwischenablage ohne Rückfrage; Beschriftung und Größe bestimmt iOS.
+            // #1096/7: gleiche Höhe und Tönung wie die Nachbarn (bordered + Akzent), sonst schmal und dunkel.
             PasteButton(supportedContentTypes: [.plainText, .text]) { providers in onPaste(providers) }
                 .labelStyle(.titleAndIcon)
+                .buttonStyle(.bordered)
                 .buttonBorderShape(.roundedRectangle)
                 .tint(VoicePalette.accent)
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: stacked ? 44 : 64)
                 .accessibilityHint("Legt aus dem Text in der Zwischenablage sofort eine Seite an.")
                 .accessibilityIdentifier(identifier + "Paste")
         }
@@ -198,14 +200,59 @@ private struct ReadingPageQuickStartLabel: View {
 
     var body: some View {
         if stacked {
+            // #1096/8: bei AX-Größen umbrechen statt abschneiden.
             Label(title, systemImage: symbol)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: 44)
         } else {
             VStack(spacing: 4) {
                 Image(systemName: symbol).font(.title3).accessibilityHidden(true)
                 Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 64)
+        }
+    }
+}
+
+/// Vorlesen-Redesign R4: „Bild n von m“ mit Abbrechen, solange die neue Seite erkannt wird.
+/// VoiceOver sagt jeden Fortschritt an; Abbrechen behält die schon erkannten Bilder.
+struct ReadingRecognitionBar: View {
+    let pageID: String
+    @ObservedObject var pages = ReadingPagesModel.shared
+
+    private var progress: RecognitionProgress? {
+        pages.recognitionProgress.flatMap { $0.pageID == pageID ? $0 : nil }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { status; Spacer(minLength: 8); cancel }
+            VStack(alignment: .leading, spacing: 8) { status; cancel }
+        }
+        .onChange(of: progress?.label) { _, label in
+            if let label { AccessibilityNotification.Announcement(label).post() }
+        }
+    }
+
+    private var status: some View {
+        HStack(spacing: 8) {
+            ProgressView().accessibilityHidden(true)
+            Text(progress.map { $0.cancelled ? "Wird abgebrochen …" : "Text wird erkannt – \($0.label)" } ?? "Text wird erkannt …")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.updatesFrequently)
+    }
+
+    @ViewBuilder private var cancel: some View {
+        if let progress, !progress.cancelled {
+            Button("Abbrechen", role: .cancel) { pages.cancelRecognition() }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                .accessibilityHint("Beendet die Texterkennung. Bereits erkannte Bilder bleiben in der Seite.")
+                .accessibilityIdentifier("pageRecognitionCancel")
         }
     }
 }
@@ -453,11 +500,7 @@ struct ReadingPageDetail: View {
                 }
                 .padding(.vertical, 2)
             }
-            if busy {
-                HStack(spacing: 8) { ProgressView(); Text("Text wird erkannt …") }
-                    .font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
-                    .accessibilityAddTraits(.updatesFrequently)
-            }
+            if busy { ReadingRecognitionBar(pageID: pageID) }
         }
     }
 
@@ -842,9 +885,8 @@ struct ReadingPageSources: ViewModifier {
         if let target {
             Task { await pages.append(sources, to: target.page, after: target.after, source: source) }
         } else {
-            Task {
-                if let page = await pages.createPage(from: sources, source: source) { intake.openPageID = page.id }
-            }
+            // R4: Seite öffnet sofort; erkannt wird auf der Seite mit „Bild n von m“.
+            if let page = pages.startPage(from: sources, source: source) { intake.openPageID = page.id }
         }
     }
 }

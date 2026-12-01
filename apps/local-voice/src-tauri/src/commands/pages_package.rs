@@ -28,7 +28,7 @@ use crate::managers::tts::{portable, protocol, registry, voices, TtsManager};
 pub const PACKAGE_EXTENSION: &str = "lvpage";
 const MANIFEST: &str = "manifest.json";
 const STATE: &str = "state.json";
-const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct PackageVoice {

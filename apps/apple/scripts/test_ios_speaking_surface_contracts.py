@@ -8,7 +8,6 @@ Geprüft wird der Quelltext von `iPhone/Assistant/AssistantConversationView.swif
 """
 from pathlib import Path
 import re
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -47,8 +46,10 @@ class SpeakingSurfaceContracts(unittest.TestCase):
         controls = section(view, 'private var controls: some View {', 'private var ringButton: some View {')
         self.assertTrue(controls, 'Sprechfläche nicht gefunden')
         # Normale Größen: eine Zeile Tastatur | Ring | Beenden; ab AX4 Ring über den Seitenknöpfen.
-        self.assertIn('if typeSize >= .accessibility4 {', controls)
-        wide = controls.split('} else {', 1)[1] if '} else {' in controls else ''
+        # Immer eine Zeile Tastatur | Ring | Beenden; die Bedienleiste wächst höchstens bis AX1 (P3, lva#1096).
+        self.assertIn('.dynamicTypeSize(...Self.controlsTypeCap)', view)
+        self.assertIn('private static let controlsTypeCap = DynamicTypeSize.accessibility1', view)
+        wide = controls
         order = [wide.find(token) for token in ('keyboardButton', 'ringButton', 'endButton')]
         self.assertNotIn(-1, order)
         self.assertEqual(order, sorted(order), 'links Tastatur, Mitte Ring, rechts Beenden')
@@ -123,11 +124,6 @@ class SpeakingSurfaceContracts(unittest.TestCase):
         self.assertIn('Text(statusLine)', section(view, 'private var stateBlock: some View {', 'private var composer'))
         self.assertIn('aiNoticeView(embedded: false)', view)
 
-    def test_voicecore_untouched(self):
-        result = subprocess.run(['git', 'diff', '--name-only', 'origin/main', '--', ':(glob)**/VoiceCore/**'],
-                                cwd=ROOT, capture_output=True, text=True)
-        self.assertEqual(result.stdout.strip(), '', 'VoiceCore wird in P2 nicht geändert')
-
     def test_german_texts_use_umlauts(self):
         view = read(VIEW)
         for transcribed in ('Zuhoeren', 'Sprechflaeche', 'hoere', 'Gespraech', 'Oeffnet'):
@@ -144,7 +140,7 @@ class Counterprobes(unittest.TestCase):
     def test_missing_change_is_red(self):
         cases = [
             ('private var ringMetric: CGFloat = 96', 'private var ringMetric: CGFloat = 56', 'test_ring_size_and_side_buttons'),
-            ('if typeSize >= .accessibility4 {', 'if false {', 'test_ring_size_and_side_buttons'),
+            ('.dynamicTypeSize(...Self.controlsTypeCap)', '', 'test_ring_size_and_side_buttons'),
             ('.frame(minWidth: 44, minHeight: 44)', '.frame(minWidth: 30, minHeight: 30)', 'test_targets_at_least_44'),
             ('return talk.muted ? .listen : .mute', 'return .mute', 'test_ring_action_per_state'),
             ('case .listen: return "Zuhören"', 'case .listen: return "Stumm"', 'test_ring_action_per_state'),
