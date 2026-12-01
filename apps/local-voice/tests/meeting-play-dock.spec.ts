@@ -378,6 +378,70 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     );
   });
 
+  // lva#1058: Tempo im Spur-Player der Spalte gilt auch nach dem Wechsel zur Gegenseite.
+  test("Tempo im Spur-Player der Spalte gilt auch für die andere Spur", async ({
+    page,
+  }) => {
+    await install(page);
+    await openM2(page);
+    const micRate = columnPlayer(page, "mic").getByRole("button", {
+      name: "Playback speed",
+    });
+    await micRate.click();
+    await page
+      .getByRole("option", { name: "1.5×" })
+      .evaluate((el: HTMLElement) => el.click());
+    await expect(micRate).toHaveText("1.5×");
+    // Gegenseite und die Audio-Elemente beider Spuren ziehen nach.
+    await expect(
+      columnPlayer(page, "system").getByRole("button", {
+        name: "Playback speed",
+      }),
+    ).toHaveText("1.5×");
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Array.from(document.querySelectorAll("audio")).map(
+            (a) => a.playbackRate,
+          ),
+        ),
+      )
+      .toEqual([1.5, 1.5]);
+    // Über die Leiste zur Gegenseite wechseln: sie spielt mit 1.5×.
+    await rowText(page, 0).click();
+    await expect(dock(page)).toBeVisible();
+    await dockRegion(page)
+      .getByRole("group", { name: "Tonspur" })
+      .getByRole("button", { name: "Gegenseite" })
+      .click();
+    await expect(
+      dockRegion(page).getByRole("button", { name: "Wiedergabetempo 1.5×" }),
+    ).toBeVisible();
+  });
+
+  // lva#1058: ein langsamer Doppelklick (zweiter Klick nach 250 ms, innerhalb der
+  // Doppelklickzeit) wählt aus und springt nicht.
+  test("langsamer Doppelklick auf eine Zeile springt nicht", async ({
+    page,
+  }) => {
+    await install(page);
+    await openM2(page);
+    const box = (await rowText(page, 6).boundingBox())!;
+    const x = box.x + 20;
+    const y = box.y + 6;
+    await page.mouse.move(x, y);
+    await page.mouse.down({ clickCount: 1 });
+    await page.mouse.up({ clickCount: 1 });
+    await page.waitForTimeout(400);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await page.waitForTimeout(800);
+    await expect(dock(page)).toHaveCount(0);
+    // Ein einzelner Klick spielt weiterhin ab.
+    await rowText(page, 6).click();
+    await expect(dock(page)).toBeVisible();
+  });
+
   test("gleichzeitig mit dem Fragen-Feld bedienbar, ohne Überdeckung", async ({
     page,
   }) => {

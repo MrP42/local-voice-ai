@@ -173,10 +173,13 @@ export interface MeetingDetailSlots {
 }
 
 /**
- * lva#1026: so lange wartet ein Klick auf eine Transkriptzeile, bevor er abspielt. Ein
- * Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen Sprung aus.
+ * lva#1026, lva#1058: so lange wartet ein Klick auf eine Transkriptzeile, bevor er
+ * abspielt. Ein Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen
+ * Sprung aus. Die Doppelklickzeit des Systems lässt sich im WebView nicht lesen; 500 ms
+ * ist der Standard von Windows und macOS (der Browser zählt `detail` nach derselben
+ * Zeit), deshalb reicht eine Wartezeit in dieser Höhe auch für langsame Doppelklicks.
  */
-const ROW_CLICK_DELAY_MS = 250;
+const ROW_CLICK_DELAY_MS = 500;
 
 /** Steht eine Textauswahl (nicht nur ein Cursor) in `el`? */
 const selectsIn = (el: Element): boolean => {
