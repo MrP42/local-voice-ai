@@ -594,3 +594,357 @@ fn zustand_ohne_daten(conn: &Connection) -> Vec<String> {
     ));
     out
 }
+
+// ---------------------------------------------------------------------------------------------
+// lva#862: das Hoerbuchschema schemabasiert nachholen (`audiobook_schema`), unabhaengig von der
+// `user_version`. Der Pfad `7c504ea0b` -> `fa3c2f91` -> Kopf `3c456f9d` landete bei der heutigen
+// Version ohne Hoerbuch: Die Angleichung sah bei `user_version` 24 und vorhandener Protokolltabelle
+// nur "P5 als Index 23" und holte die Terminfindung nach, nicht die Hoerbuch-Schritte, die im
+// Build davor (P5 als Index 21) nie gelaufen waren.
+// ---------------------------------------------------------------------------------------------
+
+use super::audiobook_schema::repair_audiobook_schema;
+
+/// Die Hoerbuch-Zeilen, die ein Nachholen nicht anfassen darf: Pause und Blockzeiger, ein Block,
+/// ein Claim.
+const HOERBUCH_ZEILEN: &str = "
+UPDATE audiobook_control SET desired_state = 'paused', generation = 3, next_sample = 160
+    WHERE meeting_id = 'B1';
+INSERT INTO audiobook_chunk (meeting_id, generation, start_sample, end_sample)
+    VALUES ('B1', 3, 0, 160);
+INSERT INTO audiobook_adoption (meeting_id, book_id, token)
+    VALUES ('B1', 'buch-1', 'token-1');
+";
+
+/// Alles Hoerbuch-Zubehoer weg (Trigger, Bloecke, Steuertabelle), der Claim bleibt. Ohne die
+/// Fremdschluesselpruefung, sonst loeschte das Entfernen der Steuertabelle die Claims mit.
+const HOERBUCH_WEG: &str = "PRAGMA foreign_keys = OFF;
+    DROP TRIGGER audiobook_part_insert; DROP TRIGGER audiobook_part_delete;
+    DROP TABLE audiobook_chunk; DROP TABLE audiobook_control;";
+
+fn frisches_schema() -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("meetings.db");
+    drop(MeetingStore::open_at(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let schema = zustand_ohne_daten(&conn);
+    assert_eq!(schema[0], format!("user_version={}", MIGRATIONS.len()));
+    schema
+}
+
+fn hoerbuch_zeilen(conn: &Connection, tabelle: &str) -> Vec<String> {
+    if !has_table(conn, tabelle) {
+        return Vec::new();
+    }
+    dump(conn, &format!("SELECT * FROM {tabelle} ORDER BY rowid"))
+}
+
+#[test]
+fn i_der_pfad_7c50_fa3c_kopf_landet_im_schema_einer_frischen_datenbank() {
+    // 1. Build `7c504ea0b`: P5 als Index 21, `user_version` 22, kein Hoerbuch, keine Terminfindung.
+    let dir = tempfile::tempdir().unwrap();
+    let path = alter_p5_stand(&dir, P5_VOR_HOERBUCH);
+    // 2. Build `fa3c2f91`: Hoerbuch an Index 21 und 22, P5 an Index 23, KEINE Angleichung. Der Lauf
+    //    zaehlt von Version 22: der Claim-Schritt (Index 22) laeuft gegen die fehlende
+    //    Steuertabelle, der erste Hoerbuch-Schritt (Index 21) nie.
+    {
+        let mut kette = MIGRATIONS[..HOERBUCH_INDEX + 2].to_vec();
+        kette.push(MIGRATIONS[P5_INDEX].clone());
+        let mut conn = Connection::open(&path).unwrap();
+        Migrations::new(kette).to_latest(&mut conn).unwrap();
+        assert_eq!(user_version(&conn), P5_VOR_TERMINFINDUNG as i64 + 1);
+        assert!(has_table(&conn, "audiobook_adoption"));
+        assert!(
+            !has_table(&conn, "audiobook_control"),
+            "Zwischenstand ohne Steuertabelle"
+        );
+        // Eine Claim-Zeile kann es hier nicht geben: sie verweist auf die fehlende Steuertabelle.
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM audiobook_adoption"), 0);
+    }
+    let vorher = {
+        let conn = Connection::open(&path).unwrap();
+        (
+            dump(
+                &conn,
+                "SELECT * FROM meeting_plan_protocols ORDER BY plan_id",
+            ),
+            hoerbuch_zeilen(&conn, "audiobook_adoption"),
+            dump(&conn, "SELECT * FROM meetings ORDER BY id"),
+            dump(&conn, "SELECT * FROM import_part ORDER BY rowid"),
+            dump(&conn, "SELECT * FROM meeting_plans ORDER BY id"),
+            dump(&conn, "SELECT * FROM meeting_plan_consents ORDER BY rowid"),
+        )
+    };
+
+    // 3. Der Kopf `3c456f9d` (die heutige Kette).
+    let store = MeetingStore::open_at(&path).unwrap();
+    let conn = store.get_connection().unwrap();
+    assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+    hoerbuch_tabellen_da(&conn);
+    assert_eq!(
+        zustand_ohne_daten(&conn),
+        frisches_schema(),
+        "dasselbe Schema wie eine frische Datenbank"
+    );
+
+    // Alle Daten bleiben, der Hoerbuch-Teil bekommt seine Steuerzeile (Rueckfuellung).
+    assert_eq!(
+        dump(
+            &conn,
+            "SELECT * FROM meeting_plan_protocols ORDER BY plan_id"
+        ),
+        vorher.0
+    );
+    assert_eq!(
+        hoerbuch_zeilen(&conn, "audiobook_adoption"),
+        vorher.1,
+        "vorhandene Claim-Zeilen bleiben"
+    );
+    assert_eq!(dump(&conn, "SELECT * FROM meetings ORDER BY id"), vorher.2);
+    assert_eq!(
+        dump(&conn, "SELECT * FROM import_part ORDER BY rowid"),
+        vorher.3
+    );
+    assert_eq!(
+        dump(&conn, "SELECT * FROM meeting_plans ORDER BY id"),
+        vorher.4
+    );
+    assert_eq!(
+        dump(&conn, "SELECT * FROM meeting_plan_consents ORDER BY rowid"),
+        vorher.5
+    );
+    let ctl = store.audiobook_control("B1").unwrap().unwrap();
+    assert_eq!(
+        (ctl.desired_state.as_str(), ctl.generation, ctl.next_sample),
+        ("running", 0, None)
+    );
+    // Das Hoerbuch laeuft auf den nachgeholten Tabellen.
+    store
+        .audiobook_set_state(&["B1".to_string()], "paused", true)
+        .unwrap();
+
+    // Ein weiterer Start aendert nichts mehr.
+    let danach = zustand(&conn);
+    drop(conn);
+    drop(store);
+    drop(MeetingStore::open_at(&path).unwrap());
+    assert_eq!(zustand(&Connection::open(&path).unwrap()), danach);
+}
+
+#[test]
+fn j_fehlende_hoerbuchobjekte_in_der_heutigen_version_werden_einzeln_nachgeholt() {
+    // (Name, was fehlt, Steuertabelle / Bloecke / Claim bleiben mit ihren Zeilen).
+    let faelle: [(&str, &str, bool, bool, bool); 6] = [
+        ("alles", HOERBUCH_WEG, false, false, true),
+        (
+            "nur die Trigger",
+            "DROP TRIGGER audiobook_part_insert; DROP TRIGGER audiobook_part_delete;",
+            true,
+            true,
+            true,
+        ),
+        (
+            "nur die Bloecke",
+            "DROP TABLE audiobook_chunk;",
+            true,
+            false,
+            true,
+        ),
+        (
+            "nur der Claim",
+            "DROP TABLE audiobook_adoption;",
+            true,
+            true,
+            false,
+        ),
+        (
+            "ein Trigger",
+            "DROP TRIGGER audiobook_part_delete;",
+            true,
+            true,
+            true,
+        ),
+        (
+            "nur der Einfuegetrigger",
+            "DROP TRIGGER audiobook_part_insert;",
+            true,
+            true,
+            true,
+        ),
+    ];
+    let frisch = frisches_schema();
+    for (name, kaputt, control_bleibt, chunk_bleibt, adoption_bleibt) in faelle {
+        let dir = tempfile::tempdir().unwrap();
+        let path = stand(&dir, MIGRATIONS.len());
+        let (control, chunk, adoption) = {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(HOERBUCH_ZEILEN).unwrap();
+            let zeilen = (
+                hoerbuch_zeilen(&conn, "audiobook_control"),
+                hoerbuch_zeilen(&conn, "audiobook_chunk"),
+                hoerbuch_zeilen(&conn, "audiobook_adoption"),
+            );
+            conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+            conn.execute_batch(kaputt).unwrap();
+            // Ein Hoerbuch-Teil, der waehrend der Luecke dazukam: ohne Einfuegetrigger (oder ohne
+            // Steuertabelle) bekam er keine Steuerzeile; das Nachholen fuellt sie zurueck.
+            conn.execute(
+                "INSERT INTO import_part (meeting_id, kind) VALUES ('B3', 'audiobook')",
+                [],
+            )
+            .unwrap();
+            zeilen
+        };
+
+        let store = MeetingStore::open_at(&path).unwrap();
+        let conn = store.get_connection().unwrap();
+        assert_eq!(zustand_ohne_daten(&conn), frisch, "{name}: Schema");
+        hoerbuch_tabellen_da(&conn);
+        let ctl3 = store.audiobook_control("B3").unwrap().unwrap();
+        assert_eq!(
+            (
+                ctl3.desired_state.as_str(),
+                ctl3.generation,
+                ctl3.next_sample
+            ),
+            ("running", 0, None),
+            "{name}: Teil aus der Luecke zurueckgefuellt"
+        );
+        if control_bleibt {
+            let nachher = hoerbuch_zeilen(&conn, "audiobook_control");
+            for zeile in &control {
+                assert!(nachher.contains(zeile), "{name}: Steuerzeile bleibt");
+            }
+        } else {
+            let ctl = store.audiobook_control("B1").unwrap().unwrap();
+            assert_eq!(
+                (ctl.desired_state.as_str(), ctl.generation, ctl.next_sample),
+                ("running", 0, None),
+                "{name}: aus dem Hoerbuch-Teil zurueckgefuellt"
+            );
+        }
+        assert_eq!(
+            hoerbuch_zeilen(&conn, "audiobook_chunk"),
+            if chunk_bleibt { chunk } else { Vec::new() },
+            "{name}"
+        );
+        assert_eq!(
+            hoerbuch_zeilen(&conn, "audiobook_adoption"),
+            if adoption_bleibt {
+                adoption
+            } else {
+                Vec::new()
+            },
+            "{name}"
+        );
+        // Die Trigger arbeiten wieder: ein neuer Hoerbuch-Teil bekommt seine Steuerzeile.
+        conn.execute(
+            "INSERT INTO import_part (meeting_id, kind) VALUES ('B2', 'audiobook')",
+            [],
+        )
+        .unwrap();
+        assert!(store.audiobook_control("B2").unwrap().is_some(), "{name}");
+    }
+}
+
+#[test]
+fn k_ein_vollstaendiges_schema_bleibt_unberuehrt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = stand(&dir, MIGRATIONS.len());
+    let mut conn = Connection::open(&path).unwrap();
+    conn.execute_batch(HOERBUCH_ZEILEN).unwrap();
+    let vorher = zustand(&conn);
+    assert!(!repair_audiobook_schema(&mut conn).unwrap());
+    assert_eq!(zustand(&conn), vorher);
+}
+
+#[test]
+fn l_ein_stand_vor_der_letzten_version_wird_nicht_vorweggenommen() {
+    // Bei `user_version` 21 legt der Schritt selbst an; die Pruefung darf ihm nicht zuvorkommen
+    // (er scheiterte sonst an `CREATE TABLE audiobook_control`).
+    let dir = tempfile::tempdir().unwrap();
+    let path = stand(&dir, HOERBUCH_INDEX);
+    let mut conn = Connection::open(&path).unwrap();
+    assert!(!repair_audiobook_schema(&mut conn).unwrap());
+    assert!(!has_table(&conn, "audiobook_control"));
+    assert_eq!(user_version(&conn), HOERBUCH_INDEX as i64);
+}
+
+#[test]
+fn m_ein_fehler_beim_nachholen_rollt_alles_zurueck_und_bricht_den_start_laut_ab() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = stand(&dir, MIGRATIONS.len());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(HOERBUCH_ZEILEN).unwrap();
+        // Steuertabelle und Bloecke fehlen; ein Hindernis unter dem Namen der Bloecke: die
+        // Steuertabelle wird vor dem Scheitern angelegt, beides haengt in EINER Transaktion.
+        conn.execute_batch(HOERBUCH_WEG).unwrap();
+        conn.execute_batch("CREATE VIEW audiobook_chunk AS SELECT 1 AS hindernis;")
+            .unwrap();
+    }
+    let vorher = zustand_ohne_daten(&Connection::open(&path).unwrap());
+    let mut conn = Connection::open(&path).unwrap();
+    repair_audiobook_schema(&mut conn).expect_err("das Hindernis laesst das Nachholen scheitern");
+    assert_eq!(zustand_ohne_daten(&conn), vorher, "nichts halb angelegt");
+    assert!(!has_table(&conn, "audiobook_control"));
+    drop(conn);
+
+    // Der Start scheitert laut und die Datenbank bleibt unveraendert: der Kernpfad der Warteschlange
+    // (`queue_mark_running`, `queue_recover`) liest `audiobook_control` und `audiobook_adoption`,
+    // mit einem unvollstaendigen Schema scheiterten auch normale Importe erst zur Laufzeit.
+    let fehler = match MeetingStore::open_at(&path) {
+        Ok(_) => panic!("ein gescheitertes Nachholen darf den Start nicht durchlassen"),
+        Err(e) => e,
+    };
+    assert!(
+        fehler.to_string().contains("audiobook_chunk"),
+        "der Fehler nennt die Ursache: {fehler}"
+    );
+    assert_eq!(
+        zustand_ohne_daten(&Connection::open(&path).unwrap()),
+        vorher
+    );
+
+    // Ist das Hindernis weg, holt der naechste Start alles nach.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP VIEW audiobook_chunk;")
+        .unwrap();
+    drop(MeetingStore::open_at(&path).unwrap());
+    assert_eq!(
+        zustand_ohne_daten(&Connection::open(&path).unwrap()),
+        frisches_schema()
+    );
+}
+
+#[test]
+fn n_gleichzeitige_starts_holen_das_hoerbuchschema_genau_einmal_nach() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = stand(&dir, MIGRATIONS.len());
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(HOERBUCH_WEG)
+        .unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                MeetingStore::open_at(&path)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join()
+            .unwrap()
+            .unwrap_or_else(|e| panic!("jeder Start gelingt: {e}"));
+    }
+    let conn = Connection::open(&path).unwrap();
+    assert_eq!(zustand_ohne_daten(&conn), frisches_schema());
+    assert_eq!(count(&conn, "SELECT COUNT(*) FROM audiobook_control"), 1);
+}
