@@ -242,6 +242,13 @@ mod tests {
     }
 
     #[test]
+    fn tidy_text_ohne_angabe_weist_buch_mit_seitenmarken_ab() {
+        let buch = "# Titel\n\n{{S. 1}}\nErster Absatz.\n\n{{S. 2}}\nZweiter Absatz.\n";
+        assert_eq!(pruefe_tidy(buch, None), Err("book_requires_proposals".into()));
+        assert!(pruefe_tidy("Ein Seitentext.", None).is_ok());
+    }
+
+    #[test]
     #[ignore = "Manueller Benchmark: cargo test buch::tests::anderthalb -- --ignored"]
     fn anderthalb_millionen_zeichen() {
         let seite = "{{S. 1}}\n\nEin synthetischer Absatz bleibt stehen.\n\n";
