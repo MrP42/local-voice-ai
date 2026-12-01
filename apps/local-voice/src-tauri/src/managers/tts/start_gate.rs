@@ -21,6 +21,7 @@
 //! Das Modul haengt bewusst nur an `std` und `tokio`, damit die Nebenlaeufigkeit
 //! ohne Tauri-Anwendung testbar ist.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -35,14 +36,20 @@ pub const START_ABGEBROCHEN: &str = "Start abgebrochen";
 pub const WARTEN_ZEITUEBERSCHREITUNG: &str =
     "Zeitüberschreitung beim Warten auf den laufenden Serverstart";
 
+/// Wie viele Startergebnisse vorgehalten werden. Ein Wartender, dessen
+/// Generation herausgefallen ist, faellt auf die Gesundheitsabfrage zurueck.
+const OUTCOMES_KEPT: usize = 32;
+
 #[derive(Default)]
 struct State {
     /// Nummer des laufenden Starts, falls einer laeuft.
     running: Option<u64>,
     /// Zaehler der bisherigen Starts (Quelle der Nummern).
     count: u64,
-    /// Ergebnis des zuletzt beendeten Starts mit Ergebnis.
-    outcome: Option<(u64, Result<(), String>)>,
+    /// Ergebnisse der letzten Starts, je Startgeneration (aelteste vorn).
+    /// Ein Wartender liest genau das Ergebnis SEINER Generation, nie das
+    /// eines spaeteren Starts.
+    outcomes: VecDeque<(u64, Result<(), String>)>,
     /// Waechst mit jedem Nutzerabbruch.
     abort_epoch: u64,
 }
@@ -84,7 +91,10 @@ impl Drop for StartClaim<'_> {
             let mut state = self.gate.lock();
             state.running = None;
             if let Some(result) = self.result.take() {
-                state.outcome = Some((self.id, result));
+                state.outcomes.push_back((self.id, result));
+                while state.outcomes.len() > OUTCOMES_KEPT {
+                    state.outcomes.pop_front();
+                }
             }
         }
         self.gate.changed.notify_waiters();
@@ -162,9 +172,9 @@ impl StartGate {
                     return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
                 }
                 state
-                    .outcome
-                    .as_ref()
-                    .filter(|(id, _)| *id >= waiting_for)
+                    .outcomes
+                    .iter()
+                    .find(|(id, _)| *id == waiting_for)
                     .map(|(_, result)| result.clone())
             };
             if let Some(Err(error)) = outcome {
@@ -424,5 +434,37 @@ mod tests {
             gate.claim_or_join(BUDGET, || async { false }).await,
             Claim::Own(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn wartender_bekommt_genau_das_ergebnis_seiner_startgeneration() {
+        let f = Fixture::new();
+        let Claim::Own(erster) = f.gate.claim_or_join(BUDGET, || async { false }).await else {
+            panic!("frei")
+        };
+        // Der Wartende wartet auf Generation 1 (current_thread: er laeuft erst,
+        // wenn der Test das erste Mal abgibt).
+        let wartender = {
+            let g = f.gate.clone();
+            tokio::spawn(async move {
+                match g.claim_or_join(BUDGET, || async { true }).await {
+                    Claim::Own(_) => Err("Gate uebernommen".to_string()),
+                    Claim::Joined(result) => result,
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Generation 1 scheitert, Generation 2 laeuft und gelingt, BEVOR der
+        // Wartende wieder zum Zug kommt (kein await dazwischen).
+        erster.finish(&Err("Fehler der ersten Generation".to_string()));
+        let Claim::Own(zweiter) = f.gate.claim_or_join(BUDGET, || async { false }).await else {
+            panic!("frei")
+        };
+        zweiter.finish(&Ok(()));
+        assert_eq!(
+            wartender.await.unwrap(),
+            Err("Fehler der ersten Generation".to_string()),
+            "der Erstfehler darf nicht von einer spaeteren Generation ueberschrieben werden"
+        );
     }
 }
