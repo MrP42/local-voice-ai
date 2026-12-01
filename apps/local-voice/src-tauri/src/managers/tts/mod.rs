@@ -51,6 +51,8 @@ use std::time::{Duration, Instant};
 
 pub const HEALTH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(180);
+/// Gesamtfrist fuer Auftraege, die auf einen laufenden Serverstart warten (#987).
+const START_WAIT_BUDGET: Duration = Duration::from_secs(180 + 60);
 pub const TTS_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Ein zu sprechender Satz und die Stimme dafür. `None` heißt „die
@@ -3394,10 +3396,10 @@ impl TtsManager {
         // Wer die Sperre nicht bekommt, WARTET auf den laufenden Start (#987):
         // Positionswechsel waehrend des Kaltstarts liess den neuen Live-Auftrag
         // sonst mit "Server startet bereits" scheitern. Siehe `start_gate`.
-        let _claim = match self
+        let claim = match self
             .core
             .start_gate
-            .claim_or_join(&self.core.stop_requested, || async {
+            .claim_or_join(START_WAIT_BUDGET, || async {
                 self.core.ensure_server_core().await.is_ok()
             })
             .await
@@ -3405,6 +3407,14 @@ impl TtsManager {
             start_gate::Claim::Own(claim) => claim,
             start_gate::Claim::Joined(result) => return result,
         };
+        // Das Ergebnis geht an alle, die auf diesen Start gewartet haben.
+        let result = self.start_owned(&claim).await;
+        claim.finish(&result);
+        result
+    }
+
+    /// Der eigentliche Startversuch; die Startsperre haelt der Aufrufer.
+    async fn start_owned(&self, claim: &start_gate::StartClaim<'_>) -> Result<(), String> {
         self.core.stop_requested.store(false, Ordering::Release);
 
         if self.core.ensure_server_core().await.is_ok() {
@@ -3507,7 +3517,7 @@ impl TtsManager {
         loop {
             // Ein Abbruch waehrend des Startens muss sofort wirken: genau
             // dann will man ihn, weil der Start gerade den Speicher fuellt.
-            if self.core.stop_requested.load(Ordering::Acquire) {
+            if self.core.stop_requested.load(Ordering::Acquire) || claim.aborted() {
                 self.kill_owned_child();
                 self.core.owns_server.store(false, Ordering::Release);
                 self.core.set_phase(TtsPhase::Stopped, None);
@@ -5331,6 +5341,8 @@ impl TtsManager {
     pub fn kill_server_hard(&self) -> Result<String, String> {
         // Zuerst: ein laufender Startversuch soll nicht weiterlaufen und
         // hinterher auch nicht wiederholt werden.
+        // Erst das Tor (weckt Wartende, verhindert Uebernahme), dann das Flag.
+        self.core.start_gate.request_abort();
         self.core.stop_requested.store(true, Ordering::Release);
         self.core.cancel_core();
         let owned = self.core.owns_server();
@@ -5365,6 +5377,8 @@ impl TtsManager {
 
     /// Nur den selbst gestarteten Prozess beenden (Idle-Watchdog, Herunterfahren).
     pub fn stop_server(&self) {
+        // Erst das Tor (weckt Wartende, verhindert Uebernahme), dann das Flag.
+        self.core.start_gate.request_abort();
         self.core.stop_requested.store(true, Ordering::Release);
         self.core.cancel_core();
         self.kill_owned_child();

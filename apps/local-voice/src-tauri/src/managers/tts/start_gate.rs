@@ -7,21 +7,50 @@
 //! musste neu angestossen werden. Die Sperre bleibt atomar (kein zweiter
 //! Server, siehe 21.08.2026), nur der Umgang mit dem Verlierer ist ein anderer.
 //!
+//! Regeln fuer Wartende:
+//! - Sie bekommen das ERGEBNIS des Starts, auf den sie gewartet haben (auch
+//!   den Fehler), und starten nach einem Fehlschlag NICHT selbst neu.
+//! - Nutzerabbruch ([`StartGate::request_abort`]) beendet sie, auch waehrend
+//!   ihrer Gesundheitsabfrage und unmittelbar vor der Uebernahme der Sperre:
+//!   Die Pruefung geschieht unter derselben Sperre wie die Uebernahme. Nach
+//!   einem Abbruch startet kein Wartender Fish neu (RAM/VRAM).
+//! - Das Warten hat eine Gesamtfrist.
+//! - Nur wenn der Halter ohne Ergebnis verschwindet (Future abgebrochen),
+//!   versucht ein Wartender den Start selbst.
+//!
 //! Das Modul haengt bewusst nur an `std` und `tokio`, damit die Nebenlaeufigkeit
 //! ohne Tauri-Anwendung testbar ist.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
-/// Meldung, wenn der Start, auf den gewartet wurde, vom Nutzer abgebrochen wurde.
+/// Meldung, wenn der Nutzer den Start abgebrochen hat.
 pub const START_ABGEBROCHEN: &str = "Start abgebrochen";
+
+/// Meldung, wenn die Gesamtfrist fuers Warten abgelaufen ist.
+pub const WARTEN_ZEITUEBERSCHREITUNG: &str =
+    "Zeitüberschreitung beim Warten auf den laufenden Serverstart";
+
+#[derive(Default)]
+struct State {
+    /// Nummer des laufenden Starts, falls einer laeuft.
+    running: Option<u64>,
+    /// Zaehler der bisherigen Starts (Quelle der Nummern).
+    count: u64,
+    /// Ergebnis des zuletzt beendeten Starts mit Ergebnis.
+    outcome: Option<(u64, Result<(), String>)>,
+    /// Waechst mit jedem Nutzerabbruch.
+    abort_epoch: u64,
+}
 
 #[derive(Default)]
 pub struct StartGate {
-    claimed: AtomicBool,
-    released: Notify,
+    state: Mutex<State>,
+    changed: Notify,
 }
 
 /// Haelt die Startsperre, solange ein Startversuch laeuft, und gibt sie beim
@@ -29,12 +58,36 @@ pub struct StartGate {
 /// Drop-Typ und kein Flag von Hand: ein vergessener Ruecksetzer bedeutete,
 /// dass der Server nie wieder startet. Beim Freigeben werden alle Wartenden
 /// geweckt.
-pub struct StartClaim<'a>(&'a StartGate);
+pub struct StartClaim<'a> {
+    gate: &'a StartGate,
+    id: u64,
+    epoch: u64,
+    result: Option<Result<(), String>>,
+}
+
+impl StartClaim<'_> {
+    /// Ergebnis festhalten, das die Wartenden dieses Starts bekommen, und die
+    /// Sperre freigeben.
+    pub fn finish(mut self, result: &Result<(), String>) {
+        self.result = Some(result.clone());
+    }
+
+    /// Hat der Nutzer seit der Uebernahme der Sperre abgebrochen?
+    pub fn aborted(&self) -> bool {
+        self.gate.lock().abort_epoch != self.epoch
+    }
+}
 
 impl Drop for StartClaim<'_> {
     fn drop(&mut self) {
-        self.0.claimed.store(false, Ordering::Release);
-        self.0.released.notify_waiters();
+        {
+            let mut state = self.gate.lock();
+            state.running = None;
+            if let Some(result) = self.result.take() {
+                state.outcome = Some((self.id, result));
+            }
+        }
+        self.gate.changed.notify_waiters();
     }
 }
 
@@ -42,8 +95,7 @@ impl Drop for StartClaim<'_> {
 pub enum Claim<'a> {
     /// Die Sperre gehoert jetzt dem Aufrufer: er startet den Server selbst.
     Own(StartClaim<'a>),
-    /// Ein anderer Start ist fertig geworden (oder abgebrochen); der Aufrufer
-    /// ist damit erledigt und gibt dieses Ergebnis zurueck.
+    /// Der Aufrufer ist erledigt und gibt dieses Ergebnis zurueck.
     Joined(Result<(), String>),
 }
 
@@ -52,59 +104,100 @@ impl StartGate {
         Self::default()
     }
 
-    /// Atomar beanspruchen; `None`, wenn ein Start laeuft.
-    pub fn try_claim(&self) -> Option<StartClaim<'_>> {
-        self.claimed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| StartClaim(self))
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn is_claimed(&self) -> bool {
-        self.claimed.load(Ordering::Acquire)
-    }
-
-    /// Wartet, bis die Sperre frei ist. Das `Notified` wird VOR der Pruefung
-    /// angemeldet: ein Freigeben dazwischen geht nicht verloren.
-    pub async fn wait_released(&self) {
-        loop {
-            let notified = self.released.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if !self.is_claimed() {
-                return;
-            }
-            notified.await;
-        }
+    /// Der Nutzer hat gestoppt. Wartende enden, und eine Uebernahme der Sperre,
+    /// die vor diesem Aufruf begann zu warten, scheitert. VOR dem Setzen anderer
+    /// Stopp-Flags aufrufen.
+    pub fn request_abort(&self) {
+        self.lock().abort_epoch += 1;
+        self.changed.notify_waiters();
     }
 
     /// Sperre beanspruchen oder auf den laufenden Start warten.
     ///
-    /// Nach dem Warten gilt: Hat der Nutzer waehrenddessen abgebrochen
-    /// (`stop_requested`), endet auch der wartende Auftrag mit
-    /// [`START_ABGEBROCHEN`] und startet NICHTS neu. Sonst prueft `server_ready`,
-    /// ob der Start geglueckt ist; dann ist der Auftrag erledigt. Nur wenn der
-    /// Start gescheitert ist, probiert der Wartende es selbst (oder reiht sich
-    /// hinter einen dritten Auftrag, der inzwischen gestartet hat).
+    /// `server_ready` fragt, ob schon ein Server antwortet; es wird nur
+    /// gefragt, wenn der Start, auf den gewartet wurde, ohne Fehlschlag
+    /// endete (oder verschwand). `budget` ist die Gesamtfrist fuers Warten.
     pub async fn claim_or_join<'a, F, Fut>(
         &'a self,
-        stop_requested: &AtomicBool,
+        budget: Duration,
         mut server_ready: F,
     ) -> Claim<'a>
     where
         F: FnMut() -> Fut,
         Fut: Future<Output = bool>,
     {
+        let deadline = Instant::now() + budget;
+        let epoch = self.lock().abort_epoch;
         loop {
-            if let Some(claim) = self.try_claim() {
-                return Claim::Own(claim);
+            let waiting_for = {
+                let mut state = self.lock();
+                if state.abort_epoch != epoch {
+                    return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
+                }
+                match state.running {
+                    Some(id) => id,
+                    None => {
+                        state.count += 1;
+                        let id = state.count;
+                        state.running = Some(id);
+                        return Claim::Own(StartClaim {
+                            gate: self,
+                            id,
+                            epoch,
+                            result: None,
+                        });
+                    }
+                }
+            };
+            if !self.wait_done(waiting_for, epoch, deadline).await {
+                return Claim::Joined(Err(WARTEN_ZEITUEBERSCHREITUNG.to_string()));
             }
-            self.wait_released().await;
-            if stop_requested.load(Ordering::Acquire) {
-                return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
+            let outcome = {
+                let state = self.lock();
+                if state.abort_epoch != epoch {
+                    return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
+                }
+                state
+                    .outcome
+                    .as_ref()
+                    .filter(|(id, _)| *id >= waiting_for)
+                    .map(|(_, result)| result.clone())
+            };
+            if let Some(Err(error)) = outcome {
+                return Claim::Joined(Err(error));
             }
             if server_ready().await {
+                // Der Abbruch kann waehrend der Abfrage gekommen sein.
+                if self.lock().abort_epoch != epoch {
+                    return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
+                }
                 return Claim::Joined(Ok(()));
+            }
+            // Naechste Runde: Abbruchpruefung und Uebernahme geschehen unter
+            // derselben Sperre, ein Stopp waehrend der Abfrage geht nicht verloren.
+        }
+    }
+
+    /// Wartet, bis der Start `id` beendet ist, ein Abbruch kam (`true`) oder
+    /// die Frist ablief (`false`). Das `Notified` wird VOR der Pruefung
+    /// angemeldet: ein Freigeben dazwischen geht nicht verloren.
+    async fn wait_done(&self, id: u64, epoch: u64, deadline: Instant) -> bool {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let state = self.lock();
+                if state.running != Some(id) || state.abort_epoch != epoch {
+                    return true;
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return false;
             }
         }
     }
@@ -113,12 +206,14 @@ impl StartGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::Duration;
+
+    const BUDGET: Duration = Duration::from_secs(10);
 
     /// Attrappe fuer `try_start_server`: Sperre nehmen, "starten", Ergebnis
-    /// merken. `up` ist der Zustand "Server antwortet".
+    /// festhalten. `up` ist der Zustand "Server antwortet", `stop` das
+    /// `stop_requested` des Managers.
     async fn start_like_manager(
         gate: &StartGate,
         stop: &AtomicBool,
@@ -127,8 +222,8 @@ mod tests {
         start_ms: u64,
         start_ok: bool,
     ) -> Result<(), String> {
-        let _claim = match gate
-            .claim_or_join(stop, || async { up.load(Ordering::Acquire) })
+        let claim = match gate
+            .claim_or_join(BUDGET, || async { up.load(Ordering::Acquire) })
             .await
         {
             Claim::Own(claim) => claim,
@@ -137,121 +232,197 @@ mod tests {
         stop.store(false, Ordering::Release);
         spawns.fetch_add(1, Ordering::AcqRel);
         tokio::time::sleep(Duration::from_millis(start_ms)).await;
-        if stop.load(Ordering::Acquire) {
-            return Err(START_ABGEBROCHEN.to_string());
-        }
-        if start_ok {
+        let result = if stop.load(Ordering::Acquire) || claim.aborted() {
+            Err(START_ABGEBROCHEN.to_string())
+        } else if start_ok {
             up.store(true, Ordering::Release);
             Ok(())
         } else {
             Err("Start gescheitert".to_string())
+        };
+        claim.finish(&result);
+        result
+    }
+
+    /// Wie `kill_server_hard`/`stop_server`: erst das Tor, dann das Flag.
+    fn stop_now(gate: &StartGate, stop: &AtomicBool) {
+        gate.request_abort();
+        stop.store(true, Ordering::Release);
+    }
+
+    struct Fixture {
+        gate: Arc<StartGate>,
+        stop: Arc<AtomicBool>,
+        up: Arc<AtomicBool>,
+        spawns: Arc<AtomicUsize>,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                gate: Arc::new(StartGate::new()),
+                stop: Arc::new(AtomicBool::new(false)),
+                up: Arc::new(AtomicBool::new(false)),
+                spawns: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn start(&self, start_ms: u64, ok: bool) -> tokio::task::JoinHandle<Result<(), String>> {
+            let (g, s, u, n) = (
+                self.gate.clone(),
+                self.stop.clone(),
+                self.up.clone(),
+                self.spawns.clone(),
+            );
+            tokio::spawn(async move { start_like_manager(&g, &s, &u, &n, start_ms, ok).await })
+        }
+
+        /// Wartet, bis ein Start laeuft.
+        async fn wait_running(&self) {
+            while self.gate.lock().running.is_none() {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        fn spawns(&self) -> usize {
+            self.spawns.load(Ordering::Acquire)
         }
     }
 
     #[tokio::test]
     async fn zweiter_auftrag_wartet_auf_laufenden_start_und_ist_danach_erfolgreich() {
-        let gate = Arc::new(StartGate::new());
-        let stop = Arc::new(AtomicBool::new(false));
-        let up = Arc::new(AtomicBool::new(false));
-        let spawns = Arc::new(AtomicUsize::new(0));
-
-        let erster = {
-            let (g, s, u, n) = (gate.clone(), stop.clone(), up.clone(), spawns.clone());
-            tokio::spawn(async move { start_like_manager(&g, &s, &u, &n, 150, true).await })
-        };
-        while !gate.is_claimed() {
-            tokio::task::yield_now().await;
-        }
+        let f = Fixture::new();
+        let erster = f.start(150, true);
+        f.wait_running().await;
         // Ersatzauftrag waehrend desselben Starts: darf NICHT sofort scheitern.
-        let zweiter = {
-            let (g, s, u, n) = (gate.clone(), stop.clone(), up.clone(), spawns.clone());
-            tokio::spawn(async move { start_like_manager(&g, &s, &u, &n, 150, true).await })
-        };
+        let zweiter = f.start(150, true);
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(!zweiter.is_finished(), "der zweite Auftrag muss warten");
 
         assert_eq!(erster.await.unwrap(), Ok(()));
         assert_eq!(zweiter.await.unwrap(), Ok(()));
-        assert_eq!(spawns.load(Ordering::Acquire), 1, "genau EIN Serverstart");
-        assert!(!gate.is_claimed());
+        assert_eq!(f.spawns(), 1, "genau EIN Serverstart");
+        assert!(f.gate.lock().running.is_none());
     }
 
     #[tokio::test]
     async fn mehrere_wartende_werden_alle_mit_einem_start_bedient() {
-        let gate = Arc::new(StartGate::new());
-        let stop = Arc::new(AtomicBool::new(false));
-        let up = Arc::new(AtomicBool::new(false));
-        let spawns = Arc::new(AtomicUsize::new(0));
-        let mut tasks = Vec::new();
-        for _ in 0..8 {
-            let (g, s, u, n) = (gate.clone(), stop.clone(), up.clone(), spawns.clone());
-            tasks.push(tokio::spawn(async move {
-                start_like_manager(&g, &s, &u, &n, 100, true).await
-            }));
-        }
+        let f = Fixture::new();
+        let tasks: Vec<_> = (0..8).map(|_| f.start(100, true)).collect();
         for task in tasks {
             assert_eq!(task.await.unwrap(), Ok(()));
         }
-        assert_eq!(spawns.load(Ordering::Acquire), 1);
+        assert_eq!(f.spawns(), 1);
     }
 
     #[tokio::test]
     async fn abbruch_waehrend_des_wartens_startet_nichts_neu() {
-        let gate = Arc::new(StartGate::new());
-        let stop = Arc::new(AtomicBool::new(false));
-        let up = Arc::new(AtomicBool::new(false));
-        let spawns = Arc::new(AtomicUsize::new(0));
-
-        let erster = {
-            let (g, s, u, n) = (gate.clone(), stop.clone(), up.clone(), spawns.clone());
-            tokio::spawn(async move { start_like_manager(&g, &s, &u, &n, 150, true).await })
-        };
-        while !gate.is_claimed() {
-            tokio::task::yield_now().await;
-        }
-        let zweiter = {
-            let (g, s, u, n) = (gate.clone(), stop.clone(), up.clone(), spawns.clone());
-            tokio::spawn(async move { start_like_manager(&g, &s, &u, &n, 150, true).await })
-        };
+        let f = Fixture::new();
+        let erster = f.start(150, true);
+        f.wait_running().await;
+        let zweiter = f.start(150, true);
         tokio::time::sleep(Duration::from_millis(30)).await;
-        stop.store(true, Ordering::Release);
+        stop_now(&f.gate, &f.stop);
 
         assert_eq!(erster.await.unwrap(), Err(START_ABGEBROCHEN.to_string()));
         assert_eq!(zweiter.await.unwrap(), Err(START_ABGEBROCHEN.to_string()));
-        assert_eq!(spawns.load(Ordering::Acquire), 1);
-        assert!(!gate.is_claimed());
+        assert_eq!(f.spawns(), 1);
+        assert!(f.gate.lock().running.is_none());
     }
 
     #[tokio::test]
-    async fn gescheiterter_start_laesst_den_wartenden_selbst_starten() {
-        let gate = Arc::new(StartGate::new());
-        let stop = Arc::new(AtomicBool::new(false));
-        let up = Arc::new(AtomicBool::new(false));
-        let spawns = Arc::new(AtomicUsize::new(0));
-
-        let erster = {
-            let (g, s, u, n) = (gate.clone(), stop.clone(), up.clone(), spawns.clone());
-            tokio::spawn(async move { start_like_manager(&g, &s, &u, &n, 100, false).await })
-        };
-        while !gate.is_claimed() {
-            tokio::task::yield_now().await;
-        }
-        let zweiter = {
-            let (g, s, u, n) = (gate.clone(), stop.clone(), up.clone(), spawns.clone());
-            tokio::spawn(async move { start_like_manager(&g, &s, &u, &n, 50, true).await })
-        };
+    async fn erstfehler_wird_an_den_wartenden_weitergereicht_ohne_neustart() {
+        let f = Fixture::new();
+        let erster = f.start(100, false);
+        f.wait_running().await;
+        let zweiter = f.start(50, true);
         assert_eq!(erster.await.unwrap(), Err("Start gescheitert".to_string()));
+        assert_eq!(zweiter.await.unwrap(), Err("Start gescheitert".to_string()));
+        assert_eq!(f.spawns(), 1, "kein Neustart nach Fehlschlag");
+    }
+
+    #[tokio::test]
+    async fn nach_einem_fehlschlag_kann_ein_spaeterer_auftrag_neu_starten() {
+        let f = Fixture::new();
+        assert_eq!(
+            f.start(10, false).await.unwrap(),
+            Err("Start gescheitert".to_string())
+        );
+        assert_eq!(f.start(10, true).await.unwrap(), Ok(()));
+        assert_eq!(f.spawns(), 2);
+    }
+
+    #[tokio::test]
+    async fn stop_waehrend_der_gesundheitsabfrage_des_wartenden_startet_nichts_neu() {
+        let f = Fixture::new();
+        // Halter verschwindet ohne Ergebnis: der Wartende prueft selbst.
+        let halter = f.gate.claim_or_join(BUDGET, || async { false }).await;
+        let Claim::Own(halter) = halter else { panic!("frei") };
+        let zweiter = {
+            let (g, s) = (f.gate.clone(), f.stop.clone());
+            tokio::spawn(async move {
+                let ready = || {
+                    let (g, s) = (g.clone(), s.clone());
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        stop_now(&g, &s);
+                        false
+                    }
+                };
+                match g.claim_or_join(BUDGET, ready).await {
+                    Claim::Own(_claim) => Err("Gate uebernommen".to_string()),
+                    Claim::Joined(result) => result,
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(halter);
+        assert_eq!(zweiter.await.unwrap(), Err(START_ABGEBROCHEN.to_string()));
+        assert!(f.gate.lock().running.is_none());
+    }
+
+    #[tokio::test]
+    async fn verschwindet_der_halter_ohne_ergebnis_startet_der_wartende_selbst() {
+        let f = Fixture::new();
+        let Claim::Own(halter) = f.gate.claim_or_join(BUDGET, || async { false }).await else {
+            panic!("frei")
+        };
+        let zweiter = f.start(20, true);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!zweiter.is_finished());
+        drop(halter);
         assert_eq!(zweiter.await.unwrap(), Ok(()));
-        assert_eq!(spawns.load(Ordering::Acquire), 2);
+        assert_eq!(f.spawns(), 1);
+    }
+
+    #[tokio::test]
+    async fn warten_hat_eine_gesamtfrist() {
+        let f = Fixture::new();
+        let Claim::Own(_halter) = f.gate.claim_or_join(BUDGET, || async { false }).await else {
+            panic!("frei")
+        };
+        let Claim::Joined(result) = f
+            .gate
+            .claim_or_join(Duration::from_millis(50), || async { false })
+            .await
+        else {
+            panic!("Gate ist belegt")
+        };
+        assert_eq!(result, Err(WARTEN_ZEITUEBERSCHREITUNG.to_string()));
     }
 
     #[tokio::test]
     async fn sperre_wird_auch_beim_drop_ohne_ergebnis_frei() {
         let gate = StartGate::new();
         {
-            let _claim = gate.try_claim().expect("frei");
-            assert!(gate.try_claim().is_none(), "zweite Sperre darf es nicht geben");
+            let Claim::Own(_claim) = gate.claim_or_join(BUDGET, || async { false }).await else {
+                panic!("frei")
+            };
+            assert!(gate.lock().running.is_some());
         }
-        assert!(gate.try_claim().is_some());
+        assert!(matches!(
+            gate.claim_or_join(BUDGET, || async { false }).await,
+            Claim::Own(_)
+        ));
     }
 }
