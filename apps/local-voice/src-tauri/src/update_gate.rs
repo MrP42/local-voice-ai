@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
+use crate::update_vermerk::{self, Vermerke};
 
 const FRIST: Duration = Duration::from_secs(10 * 60);
 const GRUENDE: [Grund; 4] = [Grund::Diktat, Grund::Besprechung, Grund::Vorlesen, Grund::Anruf];
@@ -221,8 +222,10 @@ pub fn update_install_commit(app: AppHandle, version: String) -> Result<(), Upda
     GATE.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?
         .aendern(|gate| gate.install(&version, Instant::now()), |gate| melde(&app, gate))?;
     // Nur der Weg ueber die Oberflaeche kommt hier vorbei: nach dem Neustart sichtbar starten.
-    if vermerk_setzen(&app, Some(&version)).is_err() {
-        log::warn!("update_nach_start_zeigen: speichern fehlgeschlagen");
+    // Der Vermerk ist Komfort: scheitert das Speichern, laeuft die Installation trotzdem,
+    // der Fehler steht aber im Log.
+    if let Err(e) = vermerk_setzen(&app, Some(&version)) {
+        log::error!("update_nach_start_zeigen: speichern fehlgeschlagen: {e}");
     }
     Ok(())
 }
@@ -232,55 +235,64 @@ pub fn update_install_commit(app: AppHandle, version: String) -> Result<(), Upda
 pub fn update_install_abort(app: AppHandle) -> Result<(), UpdateGateFehler> {
     GATE.lock().map_err(|_| UpdateGateFehler::NichtVerfuegbar)?
         .aendern(Gate::abort, |gate| melde(&app, gate));
-    let _ = vermerk_setzen(&app, None);
+    if let Err(e) = vermerk_setzen(&app, None) {
+        log::error!("update_nach_start_zeigen: loeschen fehlgeschlagen: {e}");
+    }
     Ok(())
 }
 
-const NACH_START_ZEIGEN: &str = "update_nach_start_zeigen";
 static NACH_UPDATE: OnceLock<bool> = OnceLock::new();
 
-fn vermerk_setzen(app: &AppHandle, version: Option<&str>) -> Result<(), ()> {
-    use tauri_plugin_store::StoreExt;
-    let store = app.store(crate::portable::store_path(crate::settings::SETTINGS_STORE_PATH))
-        .map_err(|_| ())?;
-    match version {
-        Some(version) => store.set(NACH_START_ZEIGEN, serde_json::json!(version)),
-        None => {
-            if !store.delete(NACH_START_ZEIGEN) {
-                return Ok(());
-            }
-        }
+/// Einstellungsspeicher der App als `Vermerke`; die Logik liegt in `update_vermerk`.
+struct AppSpeicher<'a, R: tauri::Runtime>(&'a tauri_plugin_store::Store<R>);
+
+impl<R: tauri::Runtime> Vermerke for AppSpeicher<'_, R> {
+    fn lesen(&self, schluessel: &str) -> Option<serde_json::Value> {
+        self.0.get(schluessel)
     }
-    store.save().map_err(|_| ())
+    fn setzen(&self, schluessel: &str, wert: serde_json::Value) {
+        self.0.set(schluessel, wert);
+    }
+    fn loeschen(&self, schluessel: &str) -> bool {
+        self.0.delete(schluessel)
+    }
+    fn speichern(&self) -> Result<(), String> {
+        self.0.save().map_err(|e| e.to_string())
+    }
 }
 
-/// Sichtbar starten, wenn die laufende Version die per Oberflaeche bestaetigte erreicht.
-/// Ein gescheitertes Update (aeltere Version laeuft) startet wie eingestellt.
-fn nach_update_zeigen_fuer(vermerk: Option<&str>, laufend: &str) -> bool {
-    vermerk
-        .and_then(|v| {
-            let laufend = crate::local_update::parse_version(laufend)?;
-            Some(laufend >= crate::local_update::parse_version(v)?)
-        })
-        .unwrap_or(false)
+fn mit_speicher<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&AppSpeicher<'_, tauri::Wry>) -> T,
+) -> Result<T, String> {
+    use tauri_plugin_store::StoreExt;
+    let store = app
+        .store(crate::portable::store_path(crate::settings::SETTINGS_STORE_PATH))
+        .map_err(|e| e.to_string())?;
+    Ok(f(&AppSpeicher(&*store)))
+}
+
+fn vermerk_setzen(app: &AppHandle, version: Option<&str>) -> Result<(), String> {
+    mit_speicher(app, |s| update_vermerk::vermerk_setzen(s, version))?
 }
 
 /// Einmal je Prozess: liest und loescht den Vermerk aus `update_install_commit`.
 /// Autostart ohne vorheriges Update bleibt bei `start_hidden`.
 pub fn nach_update_zeigen(app: &AppHandle) -> bool {
     *NACH_UPDATE.get_or_init(|| {
-        use tauri_plugin_store::StoreExt;
-        let pfad = crate::portable::store_path(crate::settings::SETTINGS_STORE_PATH);
-        let Ok(store) = app.store(pfad) else {
-            return false;
-        };
-        let vermerk = store.get(NACH_START_ZEIGEN).and_then(|v| v.as_str().map(str::to_owned));
-        if vermerk.is_none() {
-            return false;
+        let laufend = app.package_info().version.to_string();
+        match mit_speicher(app, |s| update_vermerk::start_pruefen(s, &laufend)) {
+            Ok(r) => {
+                if let Some(e) = r.fehler {
+                    log::error!("update_nach_start_zeigen: loeschen fehlgeschlagen: {e}");
+                }
+                r.zeigen
+            }
+            Err(e) => {
+                log::error!("update_nach_start_zeigen: Speicher nicht lesbar: {e}");
+                false
+            }
         }
-        store.delete(NACH_START_ZEIGEN);
-        let _ = store.save();
-        nach_update_zeigen_fuer(vermerk.as_deref(), &app.package_info().version.to_string())
     })
 }
 
@@ -317,15 +329,13 @@ pub struct UpdateVerlauf {
     pub aktualisiert_auf: Option<String>,
 }
 
-static STARTVERSION: Mutex<Option<Option<String>>> = Mutex::new(None);
-
-fn aktualisiert(vorher: Option<&str>, jetzt: &str) -> bool {
-    vorher
-        .and_then(|v| {
-            Some(crate::local_update::parse_version(jetzt)? > crate::local_update::parse_version(v)?)
-        })
-        .unwrap_or(false)
+/// Ursache ins Log, der Oberflaeche bleibt der stabile Code `update_speicher`.
+fn speicherfehler(schritt: &str, fehler: impl std::fmt::Display) -> &'static str {
+    log::error!("update-vermerke: {schritt} fehlgeschlagen: {fehler}");
+    "update_speicher"
 }
+
+static STARTVERSION: Mutex<Option<Option<String>>> = Mutex::new(None);
 
 /// Eigene Schluessel im Einstellungsspeicher; kein Rueckschreiben alter AppSettings.
 #[tauri::command]
@@ -333,15 +343,13 @@ fn aktualisiert(vorher: Option<&str>, jetzt: &str) -> bool {
 pub fn update_verlauf(app: AppHandle) -> Result<UpdateVerlauf, String> {
     use tauri_plugin_store::StoreExt;
     let store = app.store(crate::portable::store_path(crate::settings::SETTINGS_STORE_PATH))
-        .map_err(|_| "update_speicher")?;
+        .map_err(|e| speicherfehler("oeffnen", e))?;
     let mut start = STARTVERSION.lock().map_err(|_| "update_speicher")?;
     if start.is_none() {
         let version = app.package_info().version.to_string();
-        let vorher = store.get("update_letzter_start").and_then(|v| v.as_str().map(str::to_owned));
-        let neuer = aktualisiert(vorher.as_deref(), &version);
-        store.set("update_letzter_start", serde_json::json!(version));
-        store.save().map_err(|_| "update_speicher")?;
-        *start = Some(neuer.then_some(version));
+        let neuer = update_vermerk::start_version_merken(&AppSpeicher(&*store), &version)
+            .map_err(|e| speicherfehler("speichern", e))?;
+        *start = Some(neuer);
     }
     Ok(UpdateVerlauf {
         spaeter: store.get("update_spaeter").and_then(|v| serde_json::from_value(v).ok()),
@@ -357,9 +365,9 @@ pub fn update_spaeter(app: AppHandle, version: String, bis: f64) -> Result<(), S
         return Err("update_frist".into());
     }
     let store = app.store(crate::portable::store_path(crate::settings::SETTINGS_STORE_PATH))
-        .map_err(|_| "update_speicher")?;
+        .map_err(|e| speicherfehler("oeffnen", e))?;
     store.set("update_spaeter", serde_json::json!(UpdateSpaeter { version, bis }));
-    store.save().map_err(|_| "update_speicher".into())
+    store.save().map_err(|e| speicherfehler("speichern", e).into())
 }
 
 #[cfg(test)]

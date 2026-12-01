@@ -8216,7 +8216,8 @@ async ttsPiperVoiceForText(text: string) : Promise<string | null> {
 /**
  * Text fürs Vorlesen aufbereiten (Seitenzahlen, Kopfzeilen, Trennungen
  * raus; nichts kürzen). Läuft über denselben LLM-Anbieter wie das
- * Zusammenfassen.
+ * Zusammenfassen. Bücher (Seitenmarken) weist die Buchsperre ab wie bei
+ * [`tts_prep_tidy`]: ein Ganztext-Umschreiben ist dort nicht erlaubt.
  */
 async ttsTidyText(text: string) : Promise<Result<string, string>> {
     try {

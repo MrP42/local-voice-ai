@@ -639,14 +639,6 @@ struct TextIntakeSheet: View {
                         if isEmpty { intake.discard() } else { confirmDiscard = true }
                     }
                     .accessibilityIdentifier("intakeDiscard")
-                    .confirmationDialog("Text verwerfen?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                        Button("Verwerfen", role: .destructive) { intake.discard() }
-                        Button("Behalten", role: .cancel) {}
-                    } message: {
-                        Text(TextIntakeModel.routesToReadingPages
-                             ? "Der Text wird nicht als Seite gespeichert."
-                             : "Der Text wird nicht vorgelesen und nicht in der Bibliothek abgelegt.")
-                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(TextIntakeModel.routesToReadingPages ? "Als Seite speichern" : "Vorlesen",
@@ -657,6 +649,15 @@ struct TextIntakeSheet: View {
                 }
             }
             .modifier(TextIntakeSources(pickingPhotos: $pickingPhotos, scanning: $scanning))
+            // Alert statt Aktionsblatt am Knopf: iOS 26 zeigt dort den Knopf mit cancel-Rolle nicht mehr.
+            .alert("Text verwerfen?", isPresented: $confirmDiscard) {
+                Button("Verwerfen", role: .destructive) { intake.discard() }
+                Button("Behalten", role: .cancel) {}
+            } message: {
+                Text(TextIntakeModel.routesToReadingPages
+                     ? "Der Text wird nicht als Seite gespeichert."
+                     : "Der Text wird nicht vorgelesen und nicht in der Bibliothek abgelegt.")
+            }
         }
         // Wischen schließt nicht still, sobald Text da ist oder ein geteilter Eingang daran hängt:
         // erst „Verwerfen“ oder „Vorlesen“.
@@ -682,7 +683,10 @@ struct TextIntakeSheet: View {
     private var footnote: String {
         let origin = intake.draft?.source ?? ""
         let count = words == 1 ? "1 Wort" : "\(words) Wörter"
-        return "\(count) · \(origin). Die Texterkennung läuft nur auf diesem iPhone. „Vorlesen“ legt den Text in der Bibliothek ab; mit eingerichtetem Konto wird sie wie jedes Buch verschlüsselt synchronisiert."
+        guard TextIntakeModel.routesToReadingPages else {
+            return "\(count) · \(origin). Die Texterkennung läuft nur auf diesem iPhone. „Vorlesen“ legt den Text in der Bibliothek ab; mit eingerichtetem Konto wird sie wie jedes Buch verschlüsselt synchronisiert."
+        }
+        return "\(count) · \(origin). Die Texterkennung läuft nur auf diesem iPhone. „Als Seite speichern“ legt den Text als Seite im Reiter „Vorlesen“ ab; mit eingerichtetem Konto wird die Seite verschlüsselt synchronisiert."
     }
 
     /// Text aus der Zwischenablage anhängen; Bilder darin werden erkannt. Das Ticket stammt vom Tipp.

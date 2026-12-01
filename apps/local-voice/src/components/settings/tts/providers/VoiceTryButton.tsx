@@ -23,9 +23,11 @@ export const VoiceTryButton: React.FC<{
   target: VoiceTryTarget;
   name: string;
   testId?: string;
+  /** Eigener, per Tastatur erreichbarer Knopf neben dem Eintrag (kein Span im Knopf). */
+  separate?: boolean;
   /** Runder Wiedergabeknopf der Stimmenverwaltung (44 px, `.mbtn`). */
   media?: boolean;
-}> = ({ target, name, testId, media = false }) => {
+}> = ({ target, name, testId, separate = false, media = false }) => {
   const { t } = useTranslation();
   const trying = useTryingKey() === tryKey(target);
   const label = trying
@@ -62,6 +64,24 @@ export const VoiceTryButton: React.FC<{
         data-testid={testId}
         style={MEDIA_STYLE}
         className="mbtn mbtn--primary"
+        onMouseDown={stop}
+        onPointerDown={stop}
+        onClick={run}
+      >
+        {icon}
+      </button>
+    );
+  }
+  if (separate) {
+    return (
+      <button
+        type="button"
+        aria-label={label}
+        title={label}
+        data-testid={testId}
+        className={`inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-mid-gray/20 hover:text-text ${
+          trying ? "text-logo-primary" : "text-text/60"
+        }`}
         onMouseDown={stop}
         onPointerDown={stop}
         onClick={run}

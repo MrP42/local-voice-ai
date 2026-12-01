@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { compareVersions } from "../src/components/update-checker/UpdateChecker";
+import { compareVersions } from "../src/components/update-checker/updatePolicy";
 
 // Lokaler Ordner und GitHub werden verglichen: das Neuere gewinnt.
 // 0.18.17 lokal darf 0.19.0 auf GitHub nicht verdecken (17.09.2026).

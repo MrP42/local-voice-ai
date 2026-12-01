@@ -163,6 +163,8 @@ struct ReadAlongText: View {
     var reveal: BookReveal? = nil
     @ObservedObject var playback = LibraryPlayback.shared
     @ObservedObject var look = ReaderAppearance.shared
+    /// Für die Schrift „Serifenlos“, die `relativeTo` nicht kennt (ReaderAppearance.font).
+    @Environment(\.dynamicTypeSize) private var dynamicType
     /// Live-Übersetzung: Original eines Absatzes auf langes Drücken (Spez §6).
     @State private var original: OriginalParagraph?
 
@@ -208,7 +210,7 @@ struct ReadAlongText: View {
                     spotted(shown ?? rawStyled,
                             spot: shown == nil ? rawSpot : rawSpot.flatMap { script?.map($0) },
                             in: shown == nil ? raw : (script?.text ?? raw))
-                        .font(look.font(heading: p.heading))
+                        .font(look.font(heading: p.heading, dynamicType: dynamicType))
                         .foregroundStyle(follow && i != current ? look.muted : look.text)
                         .lineSpacing(look.lineSpacing).fixedSize(horizontal: false, vertical: true)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading)
@@ -242,7 +244,7 @@ struct ReadAlongText: View {
             .frame(minHeight: 200)  // Textfläche selbst, ohne Hinweiszeile
             .sheet(item: $original) { item in
                 NavigationStack {
-                    ScrollView { Text(item.text).font(look.font(heading: false)).padding() }
+                    ScrollView { Text(item.text).font(look.font(heading: false, dynamicType: dynamicType)).padding() }
                         .navigationTitle("Original").navigationBarTitleDisplayMode(.inline)
                 }
                 .presentationDetents([.medium, .large])
