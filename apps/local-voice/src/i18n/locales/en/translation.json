@@ -4228,6 +4228,11 @@
       "title": "Updated to {{version}}",
       "description": "The new version is running. The release notes list what changed."
     },
+    "installFailed": {
+      "title": "Update failed",
+      "description": "The new version could not be downloaded or installed. The running version is unchanged.",
+      "retry": "Try again"
+    },
     "preparing": "Preparing...",
     "checkForUpdates": "Check for updates",
     "portableUpdateTitle": "Manual update required",

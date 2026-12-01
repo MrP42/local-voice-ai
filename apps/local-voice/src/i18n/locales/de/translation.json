@@ -4228,6 +4228,11 @@
       "title": "Aktualisiert auf {{version}}",
       "description": "Die neue Version läuft. Was sich geändert hat, steht in den Versionshinweisen."
     },
+    "installFailed": {
+      "title": "Update fehlgeschlagen",
+      "description": "Die neue Version konnte nicht heruntergeladen oder installiert werden. Die laufende Version bleibt unverändert.",
+      "retry": "Erneut versuchen"
+    },
     "preparing": "Wird vorbereitet...",
     "checkForUpdates": "Nach Updates suchen",
     "portableUpdateTitle": "Manuelles Update erforderlich",
