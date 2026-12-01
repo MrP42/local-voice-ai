@@ -711,6 +711,49 @@ test("Wiedergabeleiste: Vorlesen läuft weiter, auch wenn man in der Bibliothek 
   await expect(page.getByTestId("reader-library-bar")).toBeVisible();
 });
 
+test("Wiedergabeleiste: das Ende des Vorlesens wird angesagt, nicht jeder Satz (lva#1033)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page
+    .getByTestId("library-card")
+    .filter({ hasText: "Die Verwandlung" })
+    .getByTestId("library-play")
+    .click();
+  await expect
+    .poll(async () =>
+      (await calls(page, "tts_speak_text")).length +
+      (await calls(page, "tts_speak_resume")).length,
+    )
+    .toBeGreaterThan(0);
+  await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+  await emit(page, "tts-speak-progress", { position: 2, total: 12 });
+  await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+  await page.getByTestId("reader-library-back").click();
+  const player = page.getByTestId("library-reader-player");
+  await expect(player).toBeVisible();
+  // Die Statusregion hängt dauerhaft in der Bibliothek, ist leer und liest
+  // den Satzzähler nicht vor.
+  const ended = page.getByTestId("library-reader-ended");
+  await expect(ended).toHaveAttribute("role", "status");
+  await expect(ended).toHaveText("");
+  await emit(page, "tts-speak-progress", { position: 5, total: 12 });
+  await expect(player).toContainText("Satz 6 von 12");
+  await expect(ended).toHaveText("");
+  // Letzter Satz fertig, Leser steht: die Leiste verschwindet, die
+  // Statusregion bleibt und sagt das Ende an.
+  await emit(page, "tts-speak-progress", { position: 12, total: 12 });
+  await emit(page, "tts-state-changed", { phase: "stopped", message: null });
+  await expect(player).toHaveCount(0);
+  await expect(ended).toHaveText("Vorlesen beendet");
+  // Startet das Vorlesen erneut, wird die alte Meldung zurückgenommen.
+  await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+  await emit(page, "tts-speak-progress", { position: 1, total: 12 });
+  await expect(player).toBeVisible();
+  await expect(ended).toHaveText("");
+});
+
 test("Hörbuch zu vorhandenem Buch: wird angehängt, kein zweiter Eintrag", async ({
   page,
 }) => {
