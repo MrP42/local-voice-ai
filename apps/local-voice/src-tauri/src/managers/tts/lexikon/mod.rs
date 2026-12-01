@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use unicode_normalization::{is_nfc, UnicodeNormalization};
 
 use super::aussprache::Schutz;
 use super::protocol;
@@ -24,6 +25,17 @@ const MAX_EINTRAEGE: usize = 4096;
 const MAX_KANDIDATEN: usize = 200;
 const MAX_DOKUMENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ANTWORT_BYTES: usize = 128 * 1024;
+const MAX_WOERTERBUCH_BYTES: usize = 32 * 1024 * 1024;
+
+/// Unicode-NFC: "u" + Trema und "ü" sind danach dasselbe Wort.
+fn nfc(text: &str) -> String {
+    if is_nfc(text) { text.to_owned() } else { text.nfc().collect() }
+}
+
+/// Wort und Aussprache werden vor Validierung, Vergleich und Speichern normalisiert.
+pub(crate) fn normalisiert(liste: Vec<LexikonEintrag>) -> Vec<LexikonEintrag> {
+    liste.into_iter().map(|e| LexikonEintrag { wort: nfc(&e.wort), aussprache: nfc(&e.aussprache), ..e }).collect()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -71,8 +83,8 @@ pub fn validieren(liste: &[LexikonEintrag]) -> Result<(), String> {
         if !ist_wort(&e.wort) || !ist_aussprache(&e.aussprache) {
             return Err(FEHLER.into());
         }
-        let andere = gesehen.entry(e.wort.to_lowercase()).or_default();
-        if andere.iter().any(|a| !a.gross_klein || !e.gross_klein || a.wort == e.wort) {
+        let andere = gesehen.entry(nfc(&e.wort).to_lowercase()).or_default();
+        if andere.iter().any(|a| !a.gross_klein || !e.gross_klein || nfc(&a.wort) == nfc(&e.wort)) {
             return Err(FEHLER.into());
         }
         andere.push(e);
@@ -81,11 +93,12 @@ pub fn validieren(liste: &[LexikonEintrag]) -> Result<(), String> {
 }
 
 fn decode(raw: &str) -> Result<Vec<LexikonEintrag>, String> {
-    if raw.len() > 4 * 1024 * 1024 { return Err(FEHLER.into()); }
+    if raw.len() > MAX_DOKUMENT_BYTES { return Err(FEHLER.into()); }
     let datei: LexikonDatei = serde_json::from_str(raw).map_err(|_| FEHLER)?;
     if datei.fassung != 1 { return Err(FEHLER.into()); }
-    validieren(&datei.eintraege)?;
-    Ok(datei.eintraege)
+    let eintraege = normalisiert(datei.eintraege);
+    validieren(&eintraege)?;
+    Ok(eintraege)
 }
 
 /// Ein Durchlauf ueber Originalwoerter: ein Ersatz wird nie erneut zum Treffer.
@@ -116,13 +129,16 @@ pub fn anwenden(text: &str, schutz: &Schutz, liste: &[LexikonEintrag]) -> (Strin
     for m in wort_re().find_iter(text) {
         let b = m.start()..m.end();
         if schutz.beruehrt(&b) || marken.iter().any(|t| t.start < b.end && b.start < t.end) { continue; }
+        // Eintraege sind NFC; der Text darf zerlegt sein, die Ersetzung nutzt trotzdem die Originalgrenzen.
+        let wort = nfc(m.as_str());
         let passt = |e: &LexikonEintrag, wort: &str| {
-            if e.gross_klein { e.wort == wort } else { e.wort.to_lowercase() == wort.to_lowercase() }
+            let eintrag = nfc(&e.wort);
+            if e.gross_klein { eintrag == wort } else { eintrag.to_lowercase() == wort.to_lowercase() }
         };
         let treffer = liste.iter().find_map(|e| {
-            if passt(e, m.as_str()) { Some((e, false)) }
-            else if m.as_str().strip_suffix('s')
-                .or_else(|| if e.gross_klein { None } else { m.as_str().strip_suffix('S') })
+            if passt(e, &wort) { Some((e, false)) }
+            else if wort.strip_suffix('s')
+                .or_else(|| if e.gross_klein { None } else { wort.strip_suffix('S') })
                 .is_some_and(|w| passt(e, w)) { Some((e, true)) }
             else { None }
         });
@@ -146,6 +162,8 @@ fn parse_vorschlaege(raw: &str, kandidaten: &[String]) -> Result<Vec<LexikonEint
     let mut gesehen = BTreeSet::new();
     for zeile in raw.strip_suffix('\n').unwrap_or(raw).split('\n') {
         let (wort, aussprache) = zeile.split_once('|').ok_or(PARSER_FEHLER)?;
+        let aussprache = nfc(aussprache);
+        let aussprache = aussprache.as_str();
         if !kandidaten.iter().any(|k| k == wort) || !gesehen.insert(wort)
             || !ist_wort(wort) || !ist_aussprache(aussprache) || aus.len() >= MAX_KANDIDATEN {
             return Err(PARSER_FEHLER.into());
@@ -157,6 +175,8 @@ fn parse_vorschlaege(raw: &str, kandidaten: &[String]) -> Result<Vec<LexikonEint
 
 fn kandidaten(dokument: &str, woerterbuch: Option<&BTreeSet<String>>) -> Result<Vec<String>, String> {
     if dokument.len() > MAX_DOKUMENT_BYTES { return Err("Aussprache-Lexikon: Dokument zu groß.".into()); }
+    let dokument = nfc(dokument);
+    let dokument = dokument.as_str();
     let tags = protocol::tag_spans(dokument);
     let mut haeufigkeit = BTreeMap::new();
     let mut reihenfolge = Vec::new();
@@ -224,11 +244,12 @@ pub async fn lexikon_vorschlaege(app: tauri::AppHandle, dokument: String) -> Res
     // Eine UTF-8-Wortliste, ein voll ausgeschriebenes Wort je Zeile. Keine .aff-Regeln
     // raten, keine Netzanfrage; die Bereitstellung des Woerterbuchs bleibt separat.
     let pfad = basis.join("deutsches-woerterbuch.txt");
-    let woerterbuch = match std::fs::read_to_string(&pfad) {
-        Ok(raw) if raw.len() <= 32 * 1024 * 1024 => {
+    let woerterbuch = match speicher::begrenzt_lesen(&pfad, MAX_WOERTERBUCH_BYTES) {
+        Ok(raw) => {
             let mut menge = BTreeSet::new();
             for wort in raw.lines() {
-                if !ist_wort(wort) { return Err("Aussprache-Lexikon: ungültiges Wörterbuch.".into()); }
+                let wort = nfc(wort);
+                if !ist_wort(&wort) { return Err("Aussprache-Lexikon: ungültiges Wörterbuch.".into()); }
                 menge.insert(wort.to_lowercase());
             }
             if menge.is_empty() { return Err("Aussprache-Lexikon: leeres Wörterbuch.".into()); }

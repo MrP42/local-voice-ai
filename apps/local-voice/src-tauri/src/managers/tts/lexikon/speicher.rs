@@ -1,12 +1,13 @@
 //! JSON-Ablage ohne Datenbank-Migration. Lese-Aendern-Schreiben unter den bestehenden Sperren.
 
+use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use super::{decode, validieren, LexikonDatei, LexikonEintrag, FEHLER};
+use super::{decode, normalisiert, validieren, LexikonDatei, LexikonEintrag, FEHLER, MAX_DOKUMENT_BYTES};
 use crate::{commands::pages, library};
 
 static GLOBAL_LOCK: Mutex<()> = Mutex::new(());
@@ -26,8 +27,23 @@ pub struct LexikonKontext {
     pub seite_id: Option<String>,
 }
 
+/// Page-`state.json` gehoert der Oberflaeche und kann den ganzen Text enthalten.
+const MAX_SEITENSTAND_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Grenze VOR dem Einlesen: erst die Metadaten, dann hoechstens `max + 1` Bytes lesen
+/// (faengt auch Dateien ab, die nach der Metadatenabfrage wachsen).
+pub(super) fn begrenzt_lesen(pfad: &Path, max: usize) -> std::io::Result<String> {
+    let zu_gross = || std::io::Error::new(std::io::ErrorKind::InvalidData, "Datei zu gross");
+    let datei = std::fs::File::open(pfad)?;
+    if datei.metadata()?.len() > max as u64 { return Err(zu_gross()); }
+    let mut raw = String::new();
+    datei.take(max as u64 + 1).read_to_string(&mut raw)?;
+    if raw.len() > max { return Err(zu_gross()); }
+    Ok(raw)
+}
+
 fn lesen(pfad: &Path) -> Result<Vec<LexikonEintrag>, String> {
-    match std::fs::read_to_string(pfad) {
+    match begrenzt_lesen(pfad, MAX_DOKUMENT_BYTES) {
         Ok(raw) => decode(&raw),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(_) => Err(FEHLER.into()),
@@ -35,13 +51,18 @@ fn lesen(pfad: &Path) -> Result<Vec<LexikonEintrag>, String> {
 }
 
 fn schreiben(pfad: &Path, eintraege: Vec<LexikonEintrag>) -> Result<(), String> {
+    let eintraege = normalisiert(eintraege);
     validieren(&eintraege)?;
     let raw = serde_json::to_vec_pretty(&LexikonDatei { fassung: 1, eintraege }).map_err(|_| FEHLER)?;
     pages::write_atomic(pfad, &raw).map_err(|_| FEHLER.into())
 }
 
 fn seitenstand(pfad: &Path) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-    match std::fs::read_to_string(pfad) {
+    seitenstand_mit(pfad, MAX_SEITENSTAND_BYTES as usize)
+}
+
+fn seitenstand_mit(pfad: &Path, max: usize) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match begrenzt_lesen(pfad, max) {
         Ok(raw) if raw.trim().is_empty() => Ok(serde_json::Map::new()),
         Ok(raw) => serde_json::from_str(&raw).map_err(|_| FEHLER.into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
@@ -52,7 +73,7 @@ fn seitenstand(pfad: &Path) -> Result<serde_json::Map<String, serde_json::Value>
 fn seite_lesen(pfad: &Path) -> Result<Vec<LexikonEintrag>, String> {
     let stand = seitenstand(pfad)?;
     let Some(wert) = stand.get("aussprache_lexikon") else { return Ok(Vec::new()); };
-    let liste: Vec<LexikonEintrag> = serde_json::from_value(wert.clone()).map_err(|_| FEHLER)?;
+    let liste: Vec<LexikonEintrag> = normalisiert(serde_json::from_value(wert.clone()).map_err(|_| FEHLER)?);
     validieren(&liste)?;
     Ok(liste)
 }
@@ -69,8 +90,9 @@ pub(super) fn laden(app: &AppHandle, ziel: &LexikonZiel) -> Result<Vec<LexikonEi
             let root = library::sync_root(app).map_err(|_| FEHLER)?;
             let dir = library::sync_book_dir(&root, id).map_err(|_| FEHLER)?;
             let book = library::sync_read_book(&dir).ok_or(FEHLER)?;
-            validieren(&book.aussprache_lexikon)?;
-            Ok(book.aussprache_lexikon)
+            let liste = normalisiert(book.aussprache_lexikon);
+            validieren(&liste)?;
+            Ok(liste)
         }
         LexikonZiel::Seite { id } => {
             let _guard = pages::lock();
@@ -114,6 +136,7 @@ pub fn lexikon_laden(app: AppHandle, ziel: LexikonZiel) -> Result<Vec<LexikonEin
 #[tauri::command]
 #[specta::specta]
 pub fn lexikon_speichern(app: AppHandle, ziel: LexikonZiel, eintraege: Vec<LexikonEintrag>) -> Result<(), String> {
+    let eintraege = normalisiert(eintraege);
     validieren(&eintraege)?;
     match &ziel {
         LexikonZiel::Global => {
@@ -154,6 +177,7 @@ pub fn lexikon_kontext(app: AppHandle, kontext: LexikonKontext) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::managers::tts::lexikon::MAX_DOKUMENT_BYTES;
 
     #[test]
     fn datei_roundtrip_und_fehler_lassen_alte_datei_stehen() {
@@ -168,6 +192,25 @@ mod tests {
         assert_eq!(std::fs::read(&pfad).unwrap(), vorher);
         std::fs::write(&pfad, br#"{"fassung":99,"eintraege":[]}"#).unwrap();
         assert!(lesen(&pfad).is_err());
+    }
+
+    #[test]
+    fn datei_grenze_greift_vor_dem_einlesen() {
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("gross.json");
+        let f = std::fs::File::create(&pfad).unwrap();
+        // Sparse-Datei: ueber der Grenze, ohne Speicher oder Platte zu belasten.
+        f.set_len(MAX_DOKUMENT_BYTES as u64 + 1).unwrap();
+        drop(f);
+        assert_eq!(lesen(&pfad).unwrap_err(), FEHLER);
+        assert_eq!(seitenstand_mit(&pfad, 1024).unwrap_err(), FEHLER);
+        assert_eq!(begrenzt_lesen(&pfad, 10).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        // Wachsende Datei (Metadaten klein, Inhalt gross): begrenztes Lesen schuetzt trotzdem.
+        let klein = dir.path().join("klein.json");
+        std::fs::write(&klein, "x".repeat(11)).unwrap();
+        assert_eq!(begrenzt_lesen(&klein, 10).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(begrenzt_lesen(&klein, 11).unwrap(), "x".repeat(11));
+        assert_eq!(begrenzt_lesen(&dir.path().join("fehlt"), 10).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]

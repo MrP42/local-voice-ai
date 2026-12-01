@@ -75,3 +75,15 @@ test("Dokument wird auf die Byte-Grenze gekürzt, ohne Zeichen zu zerschneiden",
   assert.ok(new TextEncoder().encode(out).length <= l.MAX_DOKUMENT_BYTES);
   assert.ok(!out.includes("�"));
 });
+
+test("NFC: zerlegte Eingaben gelten wie zusammengesetzte (wie das Backend)", () => {
+  const zerlegt = "Ku\u0308ndigung";
+  assert.equal(l.wortBefund(zerlegt), null);
+  assert.equal(l.ausspracheBefund("Ku\u0308n-di-gung"), null);
+  assert.deepEqual(
+    l.befunde([e("K\u00fcndigung", "a"), e(zerlegt, "b", true)]).map((z) => z.wort),
+    [null, "doppelt"],
+  );
+  const mit = l.vorschlaegeUebernehmen([e("K\u00fcndigung", "a")], [e(zerlegt, "b", true)]);
+  assert.equal(mit.length, 1);
+});
