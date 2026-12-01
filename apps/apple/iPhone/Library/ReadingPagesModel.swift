@@ -97,6 +97,17 @@ final class ReadingPagesModel: ObservableObject {
         } catch { report(error); return nil }
     }
 
+    /// Schnellstart „Einfügen“ in der Liste (Vorlesen-Redesign R3): Text aus der Zwischenablage wird ohne Prüfblatt eine Seite.
+    func createPage(pasted text: String) -> ReadingPage? {
+        createPage(fromText: text, title: nil, source: "Eingefügter Text")
+    }
+
+    /// Lesestand 0…1 der Seite aus demselben gerätelokalen Datensatz, den der Player bucht
+    /// (`PhoneLibrary.textKey` → `reading-page:<id>`); nie aus `fortschritt.json`.
+    func heardFraction(_ pageID: String) -> Double {
+        LibraryProgress.fraction(ReadingPageLocalProgress.record(ReadingPagePlaybackSource.progressPrefix + pageID))
+    }
+
     func canConvert(_ book: LibraryBook) -> Bool { ReadingPageEditor.isConvertible(book) }
 
     /// Erst dauerhaft sichern; danach entfernt der bestehende Sync-Weg das Buch nach bestätigtem Grabstein.
