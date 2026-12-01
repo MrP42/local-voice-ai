@@ -466,6 +466,9 @@ const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  if (await page.evaluate(() => (window as any).__recording)) {
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+  }
 };
 
 /** Aufnahme laeuft: die Attrappe meldet Besprechung m1 mit Audioposition. */
@@ -827,9 +830,9 @@ test("Notizblock: Aufnahmeseite zweispaltig mit Transkript (Screenshot)", async 
       ],
     });
   });
-  await expect(
-    page.getByText("Wir wollten kurz über das Budget"),
-  ).toBeVisible();
+  await page.getByRole("tab", { name: "Transkript", exact: true }).click();
+  await expect(page.getByText("Wir wollten kurz über das Budget")).toBeVisible();
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
 
   const type = async (text: string, atMs: number) => {
     await page.evaluate((ms) => {
@@ -854,23 +857,8 @@ test("Notizblock: Aufnahmeseite zweispaltig mit Transkript (Screenshot)", async 
     "saved",
     { timeout: 4000 },
   );
-  const layout = await page.evaluate(() => {
-    const padBox = document
-      .querySelector("[data-testid=live-notes-pad]")!
-      .getBoundingClientRect();
-    const transcript = [...document.querySelectorAll("p")]
-      .find((p) => p.textContent?.includes("Wir wollten kurz"))!
-      .getBoundingClientRect();
-    return {
-      padLeft: padBox.left,
-      padRight: padBox.right,
-      trLeft: transcript.left,
-      trRight: transcript.right,
-    };
-  });
-  // Ab 1024 px nebeneinander: G4 - das Transkript steht in der Mitte, der
-  // Notizblock beginnt rechts davon.
-  expect(layout.padLeft).toBeGreaterThan(layout.trRight - 1);
+  await expect(page.getByTestId("rec-controls")).toHaveCount(0);
+  await expect(page.getByTestId("mid-panel-transcript")).toBeHidden();
 
   const shot = path.resolve(
     process.cwd(),
@@ -881,24 +869,10 @@ test("Notizblock: Aufnahmeseite zweispaltig mit Transkript (Screenshot)", async 
     await page.screenshot({ path: shot, animations: "disabled" });
   }
 
-  // Schmal (unter 620 px): die Arbeitsflaeche mit dem Transkript steht ueber dem
-  // Bereich mit dem Notizblock. Die Aufnahmezeile rechts ist seit M4
-  // niedrig, deshalb entscheidet nicht mehr die Notizblock-Hoehe, sondern die
-  // Anordnung der beiden Bereiche.
   await page.setViewportSize({ width: 560, height: 900 });
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const content = document
-          .querySelector("[data-testid=rec-content]")!
-          .getBoundingClientRect();
-        const controls = document
-          .querySelector("[data-testid=rec-controls]")!
-          .getBoundingClientRect();
-        return controls.top >= content.bottom - 1;
-      }),
-    )
-    .toBe(true);
+  await expect(pad).toBeVisible();
+  await expect(page.getByTestId("resize-split")).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 // ---------------------------------------------------------------------------
@@ -908,7 +882,7 @@ test("Notizblock: Aufnahmeseite zweispaltig mit Transkript (Screenshot)", async 
 const openDetailNotes = async (page: Page) => {
   await openRecordings(page);
   await page.getByText("Kundentermin Meyer", { exact: true }).click();
-  await page.getByRole("tab", { name: "Notizen", exact: true }).click();
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
 };
 
 test("Notizblock: Detailansicht zeigt dieselben Notizen und speichert Aenderungen", async ({
@@ -953,11 +927,12 @@ test("Notizblock: Detailansicht zeigt dieselben Notizen und speichert Aenderunge
   ).toHaveText("");
   // Reiter mit Platzhalter fuer die KI-Ansicht.
   await expect(
-    page.getByRole("tab", { name: "Notizen", exact: true }),
+    page.getByRole("tab", { name: "Meine Notizen", exact: true }),
   ).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
   await page.getByRole("tab", { name: "KI-Notizen" }).click();
   await expect(page.getByTestId("ai-notes-placeholder")).toBeVisible();
-  await page.getByRole("tab", { name: "Notizen", exact: true }).click();
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
 
   const ta = view.locator("[data-block-id]").nth(1).locator("textarea");
   await ta.click();
@@ -2288,6 +2263,7 @@ test.describe("KI-Notizen", () => {
 
   const openAiNotes = async (page: Page) => {
     await openDetailNotes(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
     await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
     const view = page.getByTestId("enhanced-notes");
     await expect(view).toBeVisible();
@@ -2385,8 +2361,11 @@ test.describe("KI-Notizen", () => {
     await expect(row).toBeVisible();
     await expect(row).toContainText("Der Preis ist uns zu hoch.");
     await expect(row).toHaveAttribute("data-highlighted", "true");
-    // Das Transkript steht rechts: die KI-Notizen bleiben stehen.
-    await expect(page.getByTestId("enhanced-notes")).toBeVisible();
+    // Y2: Der Beleg oeffnet das Transkript im selben Blatt; die KI-Notizen
+    // bleiben eingehaengt und sind ueber Protokoll wieder erreichbar.
+    await expect(page.getByRole("tab", { name: "Transkript", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("enhanced-notes")).toBeHidden();
+    await expect(entryOf(page, "E1")).toHaveCount(1);
     await expect
       .poll(() => page.evaluate(() => (window as any).__played))
       .toEqual([195]);
@@ -2394,6 +2373,10 @@ test.describe("KI-Notizen", () => {
     await expect(row).not.toHaveAttribute("data-highlighted", "true", {
       timeout: 4000,
     });
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    await expect(page.getByTestId("enhanced-notes")).toBeVisible();
+    await expect(entryOf(page, "E1").locator('[data-source-id="12"]')).toBeVisible();
   });
 
   test("KI-Notizen: ohne Audio springt die Quelle nur ins Transkript", async ({

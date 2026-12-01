@@ -353,6 +353,7 @@ test.describe("Reiter Folien", () => {
     await openVideo(page);
     await expect(content(page).getByRole("tab")).toHaveText([
       "Transkript",
+      "Meine Notizen",
       "Protokoll",
       "Folien",
     ]);
@@ -385,12 +386,14 @@ test.describe("Reiter Folien", () => {
     await openVideo(page);
     await expect(content(page).getByRole("tab")).toHaveText([
       "Transkript",
+      "Meine Notizen",
       "Protokoll",
     ]);
     await pickMeeting(page, "m2");
     await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
     await expect(content(page).getByRole("tab")).toHaveText([
       "Transkript",
+      "Meine Notizen",
       "Protokoll",
     ]);
   });
@@ -779,22 +782,21 @@ test.describe("Folien erkennen", () => {
       state: "running",
       pausable: true,
     });
-    const panel = page.getByTestId("job-panel");
+    const panel = page.getByTestId("progress-line");
     await expect(panel).toHaveAttribute("data-phase", "slides");
-    await expect(page.getByTestId("job-phase")).toHaveText("Folien");
-    await expect(page.getByTestId("job-percent")).toHaveText("33 %");
-    await expect(page.getByTestId("job-amount")).toHaveText(
-      "19:40 von 59:00 Video",
-    );
-    await expect(page.getByTestId("job-pause")).toBeEnabled();
-    await expect(page.getByTestId("job-stop")).toBeEnabled();
+    await expect(page.getByTestId("progress-line-phase")).toHaveText("Folien");
+    await expect(page.getByTestId("progress-line-percent")).toHaveText("33 %");
+    await expect(page.getByTestId("progress-line-detail")).toBeVisible();
+    await expect(page.getByTestId("progress-line-detail")).toContainText("19:40 von 59:00 Video");
+    await expect(page.getByTestId("progress-line-pause")).toBeEnabled();
+    await expect(page.getByTestId("progress-line-stop")).toBeEnabled();
     // Waehrend des Laufs ist der Menue-Eintrag gesperrt und das Transkript waechst nicht mit.
     await page.getByTestId("meeting-menu").click();
     await expect(page.getByTestId("menu-detect-slides")).toBeDisabled();
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("autoscroll-toggle")).toHaveCount(0);
     // Stopp fragt nach und nennt, was bleibt.
-    await page.getByTestId("job-stop").click();
+    await page.getByTestId("progress-line-stop").click();
     await expect(page.getByRole("dialog")).toContainText(
       "Die bisher erkannten Folien bleiben erhalten.",
     );
@@ -823,7 +825,7 @@ test.describe("Folien erkennen", () => {
       "true",
     );
     await expect(cards(page)).toHaveCount(5);
-    await expect(page.getByTestId("job-panel")).toHaveCount(0);
+    await expect(page.getByTestId("progress-line")).toHaveCount(0);
   });
 
   test("ein gestoppter Lauf meldet, wie viele Folien bleiben, und holt den Reiter nicht nach vorn", async ({
@@ -1242,6 +1244,7 @@ test.describe("D5 Folien als Belege", () => {
   }) => {
     await setupRefs(page);
     await openVideo(page);
+    await centerTab(page, "Protokoll").click();
     await page
       .getByRole("tab", { name: "KI-Notizen", exact: true })
       .first()

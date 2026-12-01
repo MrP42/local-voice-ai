@@ -139,7 +139,7 @@ test("Bilder 1366: Reiter Protokoll und Notizen", async ({ page }) => {
   const tabs = page.getByTestId("rec-content");
   await tabs.getByRole("tab", { name: "Protokoll", exact: true }).click();
   await shoot(page, "protokoll-1366");
-  await tabs.getByRole("tab", { name: "Notizen", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await shoot(page, "notizen-1366");
 });
 
@@ -147,10 +147,7 @@ test("Bilder 1920: Fragen-Reiter", async ({ page }) => {
   await openRecordings(page, 1920, 1050);
   await pickMeeting(page, "m2");
   await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
-  await page
-    .getByTestId("rec-controls")
-    .getByRole("tab", { name: "Fragen", exact: true })
-    .click();
+  await page.getByTestId("status-ask").click();
   await shoot(page, "chat-1920");
 });
 

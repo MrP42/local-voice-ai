@@ -12,6 +12,7 @@ import {
 import { toast } from "sonner";
 import { IconButton } from "../../ui/IconButton";
 import { PageShell } from "../../ui/PageShell";
+import { PrepSlotContext } from "./people/prepSlot";
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import { useRecordingActive } from "../../../hooks/useRecordingActive";
 import {
@@ -216,6 +217,7 @@ export const MeetingsSettings: React.FC = () => {
   const [notesEl, setNotesEl] = useState<HTMLDivElement | null>(null);
   // lva#1026: Platz der schwebenden Wiedergabe-Leiste.
   const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
+  const [prepSlot, setPrepSlot] = useState<HTMLDivElement | null>(null);
 
   // Gemerkte Besprechung beim Start laden; gibt es sie nicht mehr, vergessen.
   // Hat inzwischen etwas anderes die Auswahl uebernommen (eine laufende
@@ -668,6 +670,13 @@ export const MeetingsSettings: React.FC = () => {
   // "Fragen"). Es zeigt denselben Chat wie der Reiter "Fragen" (eine Instanz, die nur
   // umzieht); der Umfang bleibt beim Oeffnen, wie er war.
   const ask = useAskFloat(selected !== null);
+  // lva#1024: bestehende Einstiege (Projektfragen, Personen, gemerkter Fragen-Reiter)
+  // zeigen bei geoeffneter Aufnahme das Feld statt der entfallenen Bedienspalte.
+  useEffect(() => {
+    if (!selected || rightTab !== "chat") return;
+    ask.openAsk();
+    setRightTab(notesTabRef.current);
+  }, [selected, rightTab, ask.openAsk, setRightTab]);
   const chatOpen = ask.open;
   const toggleChat = ask.toggleAsk;
 
@@ -788,9 +797,7 @@ export const MeetingsSettings: React.FC = () => {
       setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
     } else if (source === "user_notes" || source === "ai_notes") {
       setRightTab(source === "ai_notes" ? "ai" : "notes");
-      if (layout.mode !== "narrow" && layout.right.collapsed) {
-        layout.right.setCollapsed(false);
-      }
+      setCenterTab(source === "ai_notes" ? "minutes" : "notes");
     }
   };
   const goToProject = (id: string) => {
@@ -844,6 +851,7 @@ export const MeetingsSettings: React.FC = () => {
   );
 
   return (
+    <PrepSlotContext.Provider value={prepSlot}>
     <PageShell
       fill
       title={t("workspace.recordings")}
@@ -989,6 +997,7 @@ export const MeetingsSettings: React.FC = () => {
           onCenterTab={setCenterTab}
           notesTab={notesTab}
           onLowerTab={setRightTab}
+          onPrepSlot={setPrepSlot}
           chatOpen={chatOpen}
           onChatToggle={toggleChat}
           onMeetingChange={setSelected}
@@ -1007,5 +1016,6 @@ export const MeetingsSettings: React.FC = () => {
         />
       )}
     </PageShell>
+    </PrepSlotContext.Provider>
   );
 };

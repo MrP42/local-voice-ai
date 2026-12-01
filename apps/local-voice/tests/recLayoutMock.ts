@@ -446,6 +446,10 @@ export const installRecMock = async (
                 return { phase: "stopped", message: null };
               case "get_custom_sounds":
                 return { start: false, stop: false };
+              case "calendar_suggest_event":
+                return w.__suggest ?? null;
+              case "meeting_prep_get":
+                return w.__prep ?? null;
               case "action_items_list":
               case "meeting_speaker_notices":
               case "chat_recipes_list":

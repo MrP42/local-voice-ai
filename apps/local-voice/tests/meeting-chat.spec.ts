@@ -451,7 +451,7 @@ const openDetail = async (page: Page) => {
   await openRecordings(page);
   await page.getByText("Kundentermin Meyer", { exact: true }).click();
   await expect(
-    page.getByRole("button", { name: "Fragen", exact: true }),
+    page.getByTestId("status-ask"),
   ).toBeVisible();
 };
 
@@ -685,7 +685,7 @@ test.describe("Chat in der Besprechung", () => {
     page,
   }) => {
     await openDetail(page);
-    await page.getByRole("button", { name: "Fragen", exact: true }).click();
+    await page.getByTestId("status-ask").click();
     await expect(panel(page)).toBeVisible();
     await panel(page).getByRole("button", { name: "Chat schließen" }).click();
     // Zurueck auf den Reiter Transkript: der Chat bleibt nur verborgen.
@@ -701,7 +701,7 @@ test.describe("Chat in der Besprechung", () => {
     await withAudio(page);
     await openDetail(page);
     // Vom Notizen-Tab aus: der Sprung muss den Tab wechseln.
-    await page.getByRole("tab", { name: "Notizen", exact: true }).click();
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
     await page.keyboard.press("Control+j");
     await questionBox(page).fill("Preis?");
     await questionBox(page).press("Enter");
@@ -833,7 +833,7 @@ test.describe("Chat in der Besprechung", () => {
     );
     await panel(page).getByTestId("citation-chip").first().click();
     await expect(
-      page.getByRole("tab", { name: "Notizen", exact: true }),
+      page.getByRole("tab", { name: "Meine Notizen", exact: true }),
     ).toHaveAttribute("aria-selected", "true");
     await expect(page.locator('[data-block-id="B1"]')).toHaveAttribute(
       "data-highlighted",
@@ -1277,8 +1277,7 @@ test.describe("Chat über viele Besprechungen", () => {
       }),
     );
     await panel(page).getByTestId("citation-chip").first().click();
-    // Die Detailansicht der Besprechung m2 ist offen; der Chat bleibt mit
-    // seinen Nachrichten eingehaengt und steht im Reiter "Fragen" bereit.
+    // Die Detailansicht m2 ist offen; das schwebende Fragenfeld bleibt offen.
     await expect(
       page.getByRole("heading", { name: "Teamrunde" }),
     ).toBeVisible();
@@ -1290,7 +1289,10 @@ test.describe("Chat über viele Besprechungen", () => {
       .poll(() => page.evaluate(() => (window as any).__played))
       .toEqual([195]);
     await expect(panel(page)).toBeAttached();
-    await page.getByRole("tab", { name: "Fragen", exact: true }).click();
+    await expect(panel(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel(page)).toBeHidden();
+    await page.getByTestId("status-ask").click();
     await expect(panel(page)).toBeVisible();
     await expect(panel(page).getByText("Was ist offen?")).toBeVisible();
   });
@@ -1300,7 +1302,7 @@ test.describe("Chat über viele Besprechungen", () => {
 // Aufnahme: Live-Zeile
 // ---------------------------------------------------------------------------
 
-test("Live: die laufende Besprechung ist gewählt, Fragen stehen im Reiter, Recipe „Was habe ich verpasst?“", async ({
+test("Live: die laufende Besprechung ist gewählt, Fragen schweben, Recipe „Was habe ich verpasst?“", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -1321,17 +1323,18 @@ test("Live: die laufende Besprechung ist gewählt, Fragen stehen im Reiter, Reci
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "Transkript", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(page.getByTestId("live-notes-pad")).toBeVisible();
   await expect(
     page.getByTestId("rec-content").getByRole("heading", {
       name: "Laufende Runde",
     }),
   ).toBeVisible();
-  // Keine Zeile mehr unter dem Notizblock (das war eine geschachtelte
-  // Scrollfläche): die Fragen stehen im Reiter der rechten Spalte.
+  // Fragen schweben ueber dem Blatt, ohne eine zweite Scrollflaeche im Notizblock.
   await expect(page.getByTestId("live-chat-row")).toHaveCount(0);
   await expect(panel(page)).toHaveCount(0);
-  await page.getByRole("tab", { name: "Fragen", exact: true }).click();
+  await page.getByTestId("status-ask").click();
   await expect(panel(page)).toBeVisible();
   await panel(page)
     .getByRole("button", { name: "Was habe ich verpasst?" })
@@ -1350,10 +1353,13 @@ test("Live: die laufende Besprechung ist gewählt, Fragen stehen im Reiter, Reci
   await expect(
     panel(page).getByRole("button", { name: /Follow-up/ }),
   ).toHaveCount(0);
-  // Der Notizblock bleibt daneben stehen: zurück zum Transkript, Chat bleibt
-  // eingehängt (die Antwort geht beim Reiterwechsel nicht verloren).
+  // Reiterwechsel schliesst das Fragenfeld nicht; die Antwort bleibt auch nach
+  // explizitem Schliessen und erneutem Oeffnen erhalten.
   await page.getByRole("tab", { name: "Transkript", exact: true }).click();
-  await page.getByRole("tab", { name: "Fragen", exact: true }).click();
+  await expect(panel(page).getByTestId("coverage-note")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel(page)).toBeHidden();
+  await page.getByTestId("status-ask").click();
   await expect(panel(page).getByTestId("coverage-note")).toBeVisible();
 });
 

@@ -469,7 +469,8 @@ test.describe("Player", () => {
   }) => {
     await setup(page);
     await pickMeeting(page, "m2");
-    await expect(page.getByTestId("rec-player")).toBeVisible();
+    await expect(page.getByTestId("rec-player").locator("audio")).toHaveCount(1);
+    await expect(page.getByTestId("rec-player")).toBeHidden();
     await expect(page.getByTestId("yt-panel")).toHaveCount(0);
     expect(await calls(page, "youtube_source_get")).toHaveLength(0);
   });
@@ -1093,7 +1094,8 @@ test.describe("Beim Abspielen mitschreiben", () => {
     expect(await playerCount(page)).toBe(0);
     expect(await playerCalls(page)).toEqual([]);
     // Der Mitschnitt selbst ist abspielbar.
-    await expect(page.getByTestId("rec-player-system")).toBeVisible();
+    await expect(page.getByTestId("rec-player-system").locator("audio")).toHaveCount(1);
+    await expect(page.getByTestId("rec-player-system")).toBeHidden();
   });
 
   test("läuft schon eine andere Aufnahme, ist der Knopf gesperrt", async ({
