@@ -617,10 +617,12 @@ pub fn tts_transform_cancel(kind: String) {
 
 /// Text fürs Vorlesen aufbereiten (Seitenzahlen, Kopfzeilen, Trennungen
 /// raus; nichts kürzen). Läuft über denselben LLM-Anbieter wie das
-/// Zusammenfassen.
+/// Zusammenfassen. Bücher (Seitenmarken) weist die Buchsperre ab wie bei
+/// [`tts_prep_tidy`]: ein Ganztext-Umschreiben ist dort nicht erlaubt.
 #[tauri::command]
 #[specta::specta]
 pub async fn tts_tidy_text(app: AppHandle, text: String) -> Result<String, String> {
+    crate::text_aufbereiten::buch::pruefe_tidy(&text, None)?;
     let settings = crate::settings::get_settings(&app).for_function(crate::settings::FN_READ_ALOUD);
     crate::summarizer::tidy(&settings, &text).await
 }
