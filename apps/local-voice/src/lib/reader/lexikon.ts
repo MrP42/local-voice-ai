@@ -128,6 +128,6 @@ export function dokumentFuerVorschlaege(text: string): string {
 export function wortAusMarkierung(markiert: string | null | undefined): string {
   const w = (markiert ?? "")
     .trim()
-    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, "");
   return wortBefund(w) === null ? w : "";
 }

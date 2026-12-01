@@ -227,12 +227,12 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(handsFree.waitForExistence(timeout: 10))
         if handsFree.value as? String == "1" { handsFree.tap() }
     }
-    /// Schließt die Modellwahl (`confirmationDialog`), unabhängig davon, wie die iOS-Fassung einen Tipp daneben behandelt (iOS 26.3
-    /// schließt das kleine Blatt damit nicht): „Abbrechen“, wenn es das gibt; sonst der Knopf „Apple-Systemmodell · lokal“ selbst.
+    /// Schließt die Modellwahl (seit dem Sprechen-Redesign P1 ein Menü, vorher ein `confirmationDialog`): „Abbrechen“, wenn es das
+    /// gibt; sonst die Zeile „Apple-Systemmodell“ selbst (ein Tipp auf einen Menüeintrag schließt das Menü).
     /// Mit `--assistant-no-model` bleibt der Zustand „Kein Modell“: der Controller baut dann nie ein Modell und merkt sich die
     /// Wahl nicht (`AssistantEngine.make`, `AssistantController.selectModel`). Wartet, bis die Option verschwunden ist.
     private func dismissModelChoice(_ app: XCUIApplication) {
-        let option = app.buttons["Apple-Systemmodell · lokal"]
+        let option = app.buttons["Apple-Systemmodell"]
         let cancel = app.buttons["Abbrechen"].firstMatch
         if cancel.waitForExistence(timeout: 2) {
             cancel.tap()
@@ -267,13 +267,13 @@ final class VoiceUITests: XCTestCase {
         XCTAssertFalse(app.buttons["assistantKeyboard"].exists)
         keepScreenshot(app, name: "Gespraech-ohne-Modell")
         choose.tap()
-        XCTAssertTrue(app.buttons["Apple-Systemmodell · lokal"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Apple-Systemmodell"].waitForExistence(timeout: 5))
         dismissModelChoice(app)
         // Die Vorschläge im Einstieg führen ohne Modell ebenfalls zur Modellwahl.
         let suggestion = app.buttons["Worum geht es in meinem aktuellen Buch?"]
         XCTAssertTrue(suggestion.waitForExistence(timeout: 5))
         suggestion.tap()
-        XCTAssertTrue(app.buttons["Apple-Systemmodell · lokal"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Apple-Systemmodell"].waitForExistence(timeout: 5))
         dismissModelChoice(app)
         app.buttons["assistantNoticeLocalModels"].tap()
         XCTAssertTrue(app.buttons["Fertig"].waitForExistence(timeout: 10))
@@ -302,7 +302,8 @@ final class VoiceUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Ohne Quelle fortsetzen"].exists)
         XCTAssertFalse(app.buttons["assistantResumeFree"].exists, "der Fortsetzen-Knopf des freien Modus existiert nicht mehr")
         keepScreenshot(app, name: "Gespraech-Menue-ohne-Schalter")
-        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()   // Menü schließen
+        // Menü schließen: Tipp an den linken Rand, außerhalb des rechtsbündigen Menüs (dessen erste Zeile ist seit P1 „Neues Gespräch“).
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).tap()
         XCTAssertTrue(newConversation.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Ohne Quelle fortsetzen"].exists)
         XCTAssertFalse(app.buttons["assistantResumeFree"].exists)
@@ -378,18 +379,17 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["assistantReleaseNotice"].exists)
         XCTAssertFalse(app.staticTexts["Protokoll nicht schreibbar"].exists)
         keepScreenshot(app, name: "Gespraech-Freigaben-pruefen")
-        // Der Hinweis hat einen Knopf, der die Bereiche direkt öffnet (dieselben Schalter wie im Menü „Mehr“), mindestens 44 pt hoch.
+        // Der Hinweis hat einen Knopf, der die Bereiche direkt öffnet (dasselbe Menü wie „Mehr“ › „Bereiche“), mindestens 44 pt hoch.
         let openAreas = app.buttons["assistantNoticeOpenAreas"]
         XCTAssertTrue(openAreas.waitForExistence(timeout: 5), "„Freigaben prüfen“ führt zu den Bereichen")
         XCTAssertGreaterThanOrEqual(openAreas.frame.height, 44)
         openAreas.tap()
-        XCTAssertTrue(app.navigationBars["Bereiche"].waitForExistence(timeout: 10), "das Blatt „Bereiche“ ist offen")
-        XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 5), "die Bereiche sind als Schalter da")
+        let books = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Bücher")).firstMatch
+        XCTAssertTrue(books.waitForExistence(timeout: 5), "das Menü der Bereiche ist offen, die Bereiche sind als Schalter da")
+        XCTAssertFalse(app.navigationBars["Bereiche"].exists, "kein eigenes Blatt „Bereiche“ mehr")
         keepScreenshot(app, name: "Gespraech-Freigaben-Bereiche")
-        let done = app.buttons["assistantAreasDone"]
-        XCTAssertTrue(done.waitForExistence(timeout: 5))
-        done.tap()
-        XCTAssertTrue(app.navigationBars["Bereiche"].waitForNonExistence(timeout: 10))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5)).tap()   // Menü schließen (am linken Rand, außerhalb)
+        XCTAssertTrue(books.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.buttons["assistantClose"].waitForExistence(timeout: 5), "zurück im Gespräch")
         closeAssistant(app)
     }
@@ -435,7 +435,7 @@ final class VoiceUITests: XCTestCase {
         closeAssistant(app)
     }
     /// Größte Schrift der Bedienungshilfen (`AccessibilityXXXL`): Fest bleiben nur die Bedienknöpfe (Schließen, Menü, Mikrofon/Stumm
-    /// oder „Modell auswählen“, Beenden); Zustandszeile und Modellwahl stehen im scrollenden Inhalt, der Verlauf behält mindestens
+    /// oder „Modell auswählen“, Beenden); Zustandszeile und Titel-Menü des Assistenten stehen im scrollenden Inhalt, der Verlauf behält mindestens
     /// die Hälfte des Bildschirms. Alle Knöpfe sind mindestens 44 pt hoch und breit. Beim Öffnen steht der ANFANG der letzten
     /// Frage oben im Verlauf, nicht das Ende der Antwort. Ob Text abgeschnitten wird, zeigen nur die Bilder (die Barrierefreiheit
     /// meldet den vollen Text immer): die Aufnahmen `Gespraech-XXXL-*` ansehen.
@@ -457,10 +457,10 @@ final class VoiceUITests: XCTestCase {
             let window = app.windows.firstMatch.frame
             let scroll = app.scrollViews.containing(.any, identifier: "assistantState").firstMatch
             XCTAssertTrue(scroll.waitForExistence(timeout: 10), "\(name): die Zustandszeile steht im scrollenden Inhalt, nicht in der festen Leiste")
-            XCTAssertTrue(scroll.descendants(matching: .any)["assistantModel"].exists, "\(name): die Modellwahl steht im Inhalt")
+            XCTAssertTrue(scroll.descendants(matching: .any)["assistantProfileChip"].exists, "\(name): das Titel-Menü des Assistenten steht im Inhalt")
             XCTAssertGreaterThanOrEqual(scroll.frame.height, window.height * 0.5, "\(name): der Verlauf hat mindestens den halben Bildschirm")
             // Immer da (ohne Modell: „Modell auswählen“ statt Stumm); die Hinweisknöpfe nur im jeweiligen Zustand.
-            let always = ["assistantClose", "assistantMenu", "assistantModel", "assistantChooseModel", "assistantEnd"]
+            let always = ["assistantClose", "assistantMenu", "assistantProfileChip", "assistantChooseModel", "assistantEnd"]
             let sometimes = ["assistantNoticeOpenAreas", "assistantNoticeRetryAudit"]
             for id in always {
                 XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 5), "\(name): \(id) fehlt")
@@ -476,19 +476,18 @@ final class VoiceUITests: XCTestCase {
             XCTAssertLessThan(question.frame.minY, scroll.frame.minY + scroll.frame.height * 0.5,
                               "\(name): der Anfang der letzten Frage steht in der oberen Hälfte des Verlaufs")
             keepScreenshot(app, name: "Gespraech-XXXL-\(name)")
-            // Oben im Inhalt: Assistenten- und Modellchip, KI-Hinweis, Zustandszeile (Aufnahme zur Ansicht, keine Prüfung).
+            // Oben im Inhalt: Titel-Menü des Assistenten, KI-Hinweis, Zustandszeile (Aufnahme zur Ansicht, keine Prüfung).
             for _ in 0..<3 { scroll.swipeDown() }
             keepScreenshot(app, name: "Gespraech-XXXL-\(name)-oben")
             closeAssistant(app)
             app.terminate()
         }
     }
-    /// Kopfzeile (lva#566): Assistenten-Chip und Modellchip stehen in EINER Zeile mit Schließen, Anhängen und Menü. Der Modellchip zeigt nur
-    /// Symbol, „Lokal“/„Cloud“ und Pfeil (kein Modellname, also schmal und einzeilig, mindestens 44 pt); der Modellname („Beispiel“ in der
-    /// Beispielansicht) steht als nicht anklickbare erste Zeile im Menü und im Wert für VoiceOver. Der Assistenten-Chip steht links vom
-    /// Modellchip und ist nicht auf 200 pt gedeckelt, wenn die Kopfzeile Platz hat. Bei der größten Schrift unterhalb der
-    /// Bedienungshilfen (`XXXL`) schrumpft der Modellchip auf Symbol und Pfeil, die Kopfzeile bleibt einzeilig.
-    func testAssistantHeaderShowsOnlyKindOnModelChipAndNameInMenu() throws {
+    /// Kopfzeile (Sprechen-Redesign P1, vorher lva#566): höchstens drei Ziele in EINER Zeile, Schließen, der Assistent als Titel-Menü
+    /// („Assistent: Alles“ für VoiceOver) und „Mehr“, alle mindestens 44 pt. Anhängen und Modellwahl stehen nicht mehr in der Kopfzeile,
+    /// sondern im Menü „Mehr“; dort nennt das Untermenü „Modell“ die aktuelle Wahl („Beispiel“ in der Beispielansicht) als nicht
+    /// anklickbare erste Zeile. Bei der größten Schrift unterhalb der Bedienungshilfen (`XXXL`) bleibt die Kopfzeile einzeilig.
+    func testAssistantHeaderHasThreeTargetsAndModelInMoreMenu() throws {
         for category in [nil, "UICTContentSizeCategoryXXXL"] {
             let tag = category == nil ? "Standard" : "XXXL"
             let app = XCUIApplication()
@@ -496,36 +495,44 @@ final class VoiceUITests: XCTestCase {
                 + (category.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? [])
             app.launch()
             openAssistant(app)
-            let profile = app.buttons["assistantProfileChip"], model = app.buttons["assistantModel"]
+            let close = app.buttons["assistantClose"], profile = app.buttons["assistantProfileChip"], menu = app.buttons["assistantMenu"]
             XCTAssertTrue(profile.waitForExistence(timeout: 10), tag)
-            XCTAssertTrue(model.waitForExistence(timeout: 5), tag)
-            XCTAssertEqual(model.label, "Modellauswahl", tag)
-            XCTAssertTrue((model.value as? String ?? "").contains("Beispiel"), "\(tag): VoiceOver nennt das Modell im Wert: \(String(describing: model.value))")
             XCTAssertEqual(profile.label, "Assistent: Alles", tag)
-            XCTAssertGreaterThanOrEqual(model.frame.height, 44, tag)
-            XCTAssertGreaterThanOrEqual(model.frame.width, 44, tag)
-            XCTAssertLessThan(model.frame.height, 60, "\(tag): einzeilig, nicht zweizeilig")
-            XCTAssertLessThan(model.frame.width, category == nil ? 130 : 80, "\(tag): ohne Modellname schmal (XXXL: nur Symbol und Pfeil)")
-            XCTAssertLessThan(abs(profile.frame.midY - model.frame.midY), 6, "\(tag): beide Chips stehen in einer Zeile")
-            XCTAssertLessThanOrEqual(profile.frame.maxX, model.frame.minX + 1, "\(tag): der Assistenten-Chip steht links vom Modellchip")
-            XCTAssertGreaterThanOrEqual(app.buttons["assistantMenu"].frame.minX, model.frame.maxX - 1, "\(tag): das Menü steht rechts davon")
-            keepScreenshot(app, name: "Gespraech-Kopf-Modellchip-\(tag)")
+            XCTAssertFalse(app.buttons["assistantContextAttach"].exists, "\(tag): Anhängen steht nicht in der Kopfzeile")
+            XCTAssertFalse(app.buttons["assistantModel"].exists, "\(tag): kein Modellchip in der Kopfzeile")
+            for element in [close, profile, menu] {
+                XCTAssertGreaterThanOrEqual(element.frame.height, 44, tag)
+                XCTAssertGreaterThanOrEqual(element.frame.width, 44, tag)
+                XCTAssertLessThan(abs(element.frame.midY - close.frame.midY), 6, "\(tag): alle Ziele stehen in einer Zeile")
+            }
+            XCTAssertLessThan(profile.frame.height, 60, "\(tag): das Titel-Menü ist einzeilig")
+            XCTAssertLessThanOrEqual(close.frame.maxX, profile.frame.minX + 1, "\(tag): Schließen steht links vom Titel-Menü")
+            XCTAssertLessThanOrEqual(profile.frame.maxX, menu.frame.minX + 1, "\(tag): „Mehr“ steht rechts davon")
+            keepScreenshot(app, name: "Gespraech-Kopf-\(tag)")
+            menu.tap()
+            XCTAssertTrue(app.buttons["assistantContextAttach"].waitForExistence(timeout: 5), "\(tag): Anhängen steht im Menü „Mehr“")
+            let areas = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR label == %@", "assistantAreas", "Bereiche")).firstMatch
+            XCTAssertTrue(areas.exists, "\(tag): das Untermenü „Bereiche“ steht im Menü „Mehr“")
+            let model = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR label BEGINSWITH %@", "assistantModel", "Modell:")).firstMatch
+            XCTAssertTrue(model.exists, "\(tag): das Untermenü „Modell“ steht im Menü „Mehr“")
+            keepScreenshot(app, name: "Gespraech-Menue-Mehr-\(tag)")
             model.tap()
             let current = app.buttons["assistantModelCurrent"]
-            XCTAssertTrue(current.waitForExistence(timeout: 5), "\(tag): das Menü nennt die aktuelle Wahl")
+            XCTAssertTrue(current.waitForExistence(timeout: 5), "\(tag): das Untermenü nennt die aktuelle Wahl")
             XCTAssertTrue(current.label.contains("Aktuell: Beispiel"), "\(tag): \(current.label)")
             XCTAssertFalse(current.isEnabled, "\(tag): die Zeile ist nicht anklickbar")
             keepScreenshot(app, name: "Gespraech-Modellmenue-\(tag)")
-            // Menü schließen (Tipp auf die leere Fläche unter dem Verlauf, außerhalb des Menüs; die Mitte läge bei XXXL im Menü), dann das Gespräch.
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)).tap()
+            // Menü schließen (Tipp an den linken Rand, außerhalb des rechtsbündigen Menüs), dann das Gespräch.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.65)).tap()
+            XCTAssertTrue(current.waitForNonExistence(timeout: 5), tag)
             XCTAssertTrue(app.buttons["assistantClose"].waitForExistence(timeout: 5), tag)
             closeAssistant(app)
             app.terminate()
         }
     }
     /// Langer Assistentenname und verknüpfte Inhalte (`--assistant-demo-contexts`: „Empfang Beispielbüro“, drei Chips): Die Kopfzeile bleibt
-    /// einzeilig, Modellchip und Menü behalten ihre Breite (der Assistenten-Chip kürzt, nicht die anderen). Bei der größten Schrift der
-    /// Bedienungshilfen (`AccessibilityXXXL`) stehen die Chips (Assistent, Modell, verknüpfte Inhalte) im scrollenden Inhalt, und der
+    /// einzeilig, Schließen und „Mehr“ behalten ihre Breite (das Titel-Menü kürzt, nicht die anderen). Bei der größten Schrift der
+    /// Bedienungshilfen (`AccessibilityXXXL`) stehen Titel-Menü und verknüpfte Inhalte im scrollenden Inhalt, und der
     /// Verlauf behält mindestens die Hälfte des Bildschirms.
     func testAssistantLongNameAndContextsKeepTheHeaderOneLineAndScrollAtLargestSize() throws {
         for category in [nil, "UICTContentSizeCategoryAccessibilityXXXL"] {
@@ -535,26 +542,24 @@ final class VoiceUITests: XCTestCase {
                 + (category.map { ["-UIPreferredContentSizeCategoryName", $0] } ?? [])
             app.launch()
             openAssistant(app)
-            let profile = app.buttons["assistantProfileChip"], model = app.buttons["assistantModel"], menu = app.buttons["assistantMenu"]
+            let profile = app.buttons["assistantProfileChip"], close = app.buttons["assistantClose"], menu = app.buttons["assistantMenu"]
             XCTAssertTrue(profile.waitForExistence(timeout: 10), tag)
-            XCTAssertTrue(model.waitForExistence(timeout: 5), tag)
             XCTAssertEqual(profile.label, "Assistent: Empfang Beispielbüro", tag)
-            XCTAssertGreaterThanOrEqual(model.frame.height, 44, tag)
-            XCTAssertGreaterThanOrEqual(model.frame.width, 44, tag)
             XCTAssertGreaterThanOrEqual(profile.frame.height, 44, tag)
+            XCTAssertFalse(app.buttons["assistantModel"].exists, "\(tag): kein Modellchip in der Kopfzeile")
             if category == nil {
-                XCTAssertLessThan(model.frame.height, 60, "\(tag): einzeilig")
-                XCTAssertLessThan(model.frame.width, 130, "\(tag): der Modellchip behält seine schmale Breite")
-                XCTAssertLessThan(abs(profile.frame.midY - model.frame.midY), 6, "\(tag): eine Zeile")
-                XCTAssertLessThanOrEqual(profile.frame.maxX, model.frame.minX + 1, "\(tag): Assistent links vom Modell")
-                XCTAssertLessThanOrEqual(model.frame.maxX, menu.frame.minX + 1, "\(tag): das Menü bleibt sichtbar rechts")
+                XCTAssertLessThan(profile.frame.height, 60, "\(tag): einzeilig")
+                XCTAssertLessThan(abs(profile.frame.midY - menu.frame.midY), 6, "\(tag): eine Zeile")
+                XCTAssertLessThanOrEqual(close.frame.maxX, profile.frame.minX + 1, "\(tag): Schließen links vom Titel-Menü")
+                XCTAssertLessThanOrEqual(profile.frame.maxX, menu.frame.minX + 1, "\(tag): das Menü bleibt sichtbar rechts")
                 XCTAssertGreaterThanOrEqual(menu.frame.width, 44, tag)
+                XCTAssertGreaterThanOrEqual(close.frame.width, 44, tag)
             } else {
                 let window = app.windows.firstMatch.frame
                 let scroll = app.scrollViews.containing(.any, identifier: "assistantState").firstMatch
                 XCTAssertTrue(scroll.waitForExistence(timeout: 10), tag)
                 XCTAssertTrue(scroll.descendants(matching: .any)["assistantContextChips"].exists, "\(tag): verknüpfte Inhalte stehen im scrollenden Inhalt")
-                XCTAssertTrue(scroll.descendants(matching: .any)["assistantProfileChip"].exists, "\(tag): der Assistenten-Chip steht im Inhalt")
+                XCTAssertTrue(scroll.descendants(matching: .any)["assistantProfileChip"].exists, "\(tag): das Titel-Menü des Assistenten steht im Inhalt")
                 XCTAssertGreaterThanOrEqual(scroll.frame.height, window.height * 0.5, "\(tag): der Verlauf hat mindestens den halben Bildschirm")
             }
             keepScreenshot(app, name: "Gespraech-Kopf-langer-Name-\(tag)")

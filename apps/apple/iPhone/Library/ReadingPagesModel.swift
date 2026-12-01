@@ -97,6 +97,17 @@ final class ReadingPagesModel: ObservableObject {
         } catch { report(error); return nil }
     }
 
+    /// Schnellstart „Einfügen“ in der Liste (Vorlesen-Redesign R3): Text aus der Zwischenablage wird ohne Prüfblatt eine Seite.
+    func createPage(pasted text: String) -> ReadingPage? {
+        createPage(fromText: text, title: nil, source: "Eingefügter Text")
+    }
+
+    /// Lesestand 0…1 der Seite aus demselben gerätelokalen Datensatz, den der Player bucht
+    /// (`PhoneLibrary.textKey` → `reading-page:<id>`); nie aus `fortschritt.json`.
+    func heardFraction(_ pageID: String) -> Double {
+        LibraryProgress.fraction(ReadingPageLocalProgress.record(ReadingPagePlaybackSource.progressPrefix + pageID))
+    }
+
     func canConvert(_ book: LibraryBook) -> Bool { ReadingPageEditor.isConvertible(book) }
 
     /// Erst dauerhaft sichern; danach entfernt der bestehende Sync-Weg das Buch nach bestätigtem Grabstein.
@@ -324,7 +335,7 @@ final class ReadingPagesModel: ObservableObject {
     func resolve(_ choice: CompositionChoice, with action: CompositionAction) {
         perform(choice.pageID) { e in
             guard try e.resolve(choice, with: action) else {
-                error = "Die Seite wurde inzwischen geändert. Bitte die Aufnahme erneut auswählen."
+                error = "Die Seite wurde inzwischen geändert. Bitte das Bild erneut auswählen."
                 compositionChoice = nil
                 return
             }
@@ -335,6 +346,10 @@ final class ReadingPagesModel: ObservableObject {
     func deletePage(_ pageID: String) {
         do {
             try flushText(pageID)
+            // Läuft genau diese Seite, zuerst die Wiedergabe beenden: sonst liest der Player die gelöschte
+            // Seite weiter, und der Mini-Player zeigt sie noch (Vorlesen-Redesign R2).
+            let playback = LibraryPlayback.shared
+            if playback.pageID == pageID { playback.stop() }
             try editor().store.delete(pageID)
             if recognizing == pageID { recognitionGuard.switchTo(nil) }
             if compositionChoice?.pageID == pageID { compositionChoice = nil }

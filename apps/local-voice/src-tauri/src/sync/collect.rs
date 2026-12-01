@@ -98,10 +98,7 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
                 continue;
             }
         };
-        let state = std::fs::read_to_string(dir.join("state.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .unwrap_or(Value::Null);
+        let state = read_state_file(&dir);
         out.push(LocalObject {
             collection: COLLECTION_PAGE,
             id: page.id.clone(),
@@ -136,6 +133,101 @@ pub fn settings_subset(all: &Value) -> Value {
     Value::Object(m)
 }
 
+/// Arbeitsstand einer Seite aus `dir/state.json`; fehlend oder unlesbar ist `null`.
+fn read_state_file(dir: &std::path::Path) -> Value {
+    std::fs::read_to_string(dir.join("state.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Was lokal in `state.json` steht, ohne etwas zu verschleiern: eine unlesbare
+/// oder ungültige Datei ist KEIN leerer Stand (#907, Review Runde 3).
+#[derive(Debug, PartialEq)]
+enum LocalState {
+    /// Keine Datei (oder nur Leerraum): nichts zu retten.
+    Absent,
+    Valid(Value),
+    /// Datei da, aber kein gültiges JSON: die Rohbytes sind rettbar.
+    Broken(Vec<u8>),
+}
+
+/// `state.json` lesen. Ein Lesefehler außer „nicht vorhanden“ ist ein Fehler
+/// (der Aufrufer bricht ab, bevor er etwas ändert).
+fn read_local_state(dir: &std::path::Path) -> Result<LocalState, String> {
+    let bytes = match std::fs::read(dir.join("state.json")) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LocalState::Absent),
+        Err(e) => return Err(format!("Seitenzustand nicht lesbar: {e}")),
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(LocalState::Absent);
+    }
+    Ok(match serde_json::from_slice::<Value>(&bytes) {
+        Ok(v) => LocalState::Valid(v),
+        Err(_) => LocalState::Broken(bytes),
+    })
+}
+
+/// Empfangene Seite auf den Seitenordner anwenden (ohne AppHandle, testbar):
+/// Konfliktentscheidung, Sichern des lokalen Stands, Schreiben oder Entfernen.
+/// `local_title` ist der Titel der lokalen Seite, `None`, wenn sie nicht im Index
+/// steht (dann gibt es nichts zu vergleichen). `save_copy(titel, bytes)` legt die
+/// Konfliktkopie an (`bytes` = Inhalt ihrer `state.json`) und liefert ihre Kennung.
+/// Ein lokaler Stand, der nicht gelesen oder nicht als JSON verstanden wird,
+/// wird als Rohbytes gesichert, bevor er überschrieben oder entfernt wird; ein
+/// Lesefehler bricht ab, ohne etwas zu ändern. `true`, wenn eine Kopie entstand.
+fn apply_state_to_dir(
+    dir: &std::path::Path,
+    local_title: Option<&str>,
+    value: &Value,
+    synced_hash: Option<&str>,
+    save_copy: &mut dyn FnMut(&str, Option<Vec<u8>>) -> Result<String, String>,
+) -> Result<bool, String> {
+    let mut conflict = false;
+    if let Some(title) = local_title {
+        let rescue: Option<Option<Vec<u8>>> = match read_local_state(dir)? {
+            LocalState::Absent => None,
+            LocalState::Broken(raw) => Some(Some(raw)),
+            LocalState::Valid(state) => {
+                let fresh = json!({ "title": title, "state": state });
+                let unsynced = synced_hash.is_none_or(|h| h != hash(&fresh));
+                (unsynced && pages_differ(&fresh, value)).then(|| {
+                    (!state.is_null())
+                        .then(|| serde_json::to_vec(&state).ok())
+                        .flatten()
+                })
+            }
+        };
+        if let Some(bytes) = rescue {
+            save_copy(title, bytes)?;
+            conflict = true;
+        }
+    }
+    // Der empfangene Stand gilt vollständig (auch fremde Felder): was ein anderes
+    // Gerät gelöscht hat, bleibt gelöscht und kommt nicht wieder hoch (#907).
+    // Erhalten bleiben fremde Felder nur beim Autosave (`pages::merge_state_maps`).
+    write_received_state(dir, value.get("state").unwrap_or(&Value::Null))?;
+    Ok(conflict)
+}
+
+/// Empfangenen Arbeitsstand schreiben. `null` heißt „die Seite hat keinen Stand“:
+/// die lokale `state.json` wird entfernt, damit der Stand lokal wie beim Absender
+/// aussieht und das Ledger (bestätigt den Hash des empfangenen Objekts) stimmt.
+/// Ein lokaler Text wäre vorher als Konfliktkopie gesichert, falls ungesichert.
+fn write_received_state(dir: &std::path::Path, state: &Value) -> Result<(), String> {
+    let path = dir.join("state.json");
+    if state.is_null() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Seitenzustand entfernen: {e}")),
+        };
+    }
+    let raw = serde_json::to_string(state).map_err(|e| e.to_string())?;
+    pages::write_atomic(&path, raw.as_bytes())
+}
+
 /// Frischer Stand EINER Seite (Titel + Arbeitsstand), oder None, wenn sie
 /// nicht (mehr) im Index steht. Für den Konfliktvergleich unmittelbar vor dem
 /// Anwenden — ein Schnappschuss vom Zyklusanfang kann veraltet sein.
@@ -145,8 +237,7 @@ pub fn read_page(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
         return Ok(None);
     };
     let state = pages::page_lookup(app, id)?
-        .and_then(|dir| std::fs::read_to_string(dir.join("state.json")).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|dir| read_state_file(&dir))
         .unwrap_or(Value::Null);
     Ok(Some(json!({ "title": page.title, "state": state })))
 }
@@ -165,27 +256,23 @@ pub fn apply_page(
     device_name: &str,
 ) -> Result<bool, String> {
     let _guard = pages::lock();
-    let mut conflict = false;
-    if let Some(fresh) = read_page(app, id)? {
-        let unsynced = synced_hash.is_none_or(|h| h != hash(&fresh));
-        if unsynced && pages_differ(&fresh, value) {
-            let copy = conflict_copy(app, &fresh, device_name)?;
-            log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
-            conflict = true;
-        }
-    }
+    let local_title = pages::load_index(app)?
+        .pages
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.title.clone());
     let title = value
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or("Seite")
         .to_string();
-    let state = value.get("state").cloned().unwrap_or(Value::Null);
     let dir = pages::page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Seitenordner: {e}"))?;
-    if !state.is_null() {
-        let raw = serde_json::to_string(&state).map_err(|e| e.to_string())?;
-        pages::write_atomic(&dir.join("state.json"), raw.as_bytes())?;
-    }
+    let conflict = apply_state_to_dir(&dir, local_title.as_deref(), value, synced_hash, &mut |t, bytes| {
+        let copy = conflict_copy(app, t, bytes.as_deref(), device_name)?;
+        log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
+        Ok(copy)
+    })?;
     let mut index = pages::load_index(app)?;
     match index.pages.iter_mut().find(|p| p.id == id) {
         Some(p) => p.title = title,
@@ -229,11 +316,12 @@ pub fn tombstone_page(app: &AppHandle, id: &str) -> Result<(), String> {
 /// Der Aufrufer hält die Seiten-Sperre (apply_page); deshalb wird der Index
 /// hier direkt fortgeschrieben statt über den Befehl `pages_create`, der
 /// die Sperre selbst nähme.
-pub fn conflict_copy(app: &AppHandle, local: &Value, device_name: &str) -> Result<String, String> {
-    let title = local
-        .get("title")
-        .and_then(Value::as_str)
-        .unwrap_or("Seite");
+pub fn conflict_copy(
+    app: &AppHandle,
+    title: &str,
+    state: Option<&[u8]>,
+    device_name: &str,
+) -> Result<String, String> {
     let page = pages::PageInfo {
         id: pages::fresh_id(),
         title: format!("{title} (Konflikt von {device_name})"),
@@ -241,9 +329,8 @@ pub fn conflict_copy(app: &AppHandle, local: &Value, device_name: &str) -> Resul
     };
     let dir = pages::page_path_or_new(app, &page.id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Seitenordner: {e}"))?;
-    if let Some(state) = local.get("state").filter(|s| !s.is_null()) {
-        let raw = serde_json::to_string(state).map_err(|e| e.to_string())?;
-        pages::write_atomic(&dir.join("state.json"), raw.as_bytes())?;
+    if let Some(bytes) = state {
+        pages::write_atomic(&dir.join("state.json"), bytes)?;
     }
     let mut index = pages::load_index(app)?;
     index.pages.push(page.clone());
@@ -316,6 +403,141 @@ mod tests {
         assert!(pages_differ(
             &a,
             &json!({"title": "U", "state": {"text": "x"}})
+        ));
+    }
+
+    /// #907: unbekannte Felder (iPhone-Aufnahme-Metadaten) sind kein Konflikt,
+    /// ändern aber den Hash (sie werden synchronisiert).
+    #[test]
+    fn unbekannte_felder_loesen_keinen_konflikt_aus() {
+        let a = json!({"title": "T", "state": {"text": "x"}});
+        let b = json!({"title": "T", "state": {"text": "x", "aufnahmen": [{"id": "a1"}]}});
+        assert!(!pages_differ(&a, &b));
+        assert_ne!(hash(&a), hash(&b));
+    }
+
+    /// Das Ledger bestätigt den Hash des empfangenen Objekts. Danach muss der lokale
+    /// Stand (wie `read_page` ihn liest) denselben Hash haben, auch bei `state: null`
+    /// und bei vorhandener lokaler Datei (#907, Review).
+    #[test]
+    fn empfangener_stand_ergibt_nach_dem_anwenden_den_bestaetigten_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let lokal = json!({"text": "lokal", "aufnahmen": [{"id": "a1"}]});
+        let faelle = [
+            json!({"text": "fern", "tab": "summary"}),
+            json!({"text": "fern", "aufnahmen": [{"id": "a2"}]}),
+            Value::Null,
+        ];
+        for fern_state in faelle {
+            std::fs::write(dir.path().join("state.json"), lokal.to_string()).unwrap();
+            let fern = json!({"title": "T", "state": fern_state});
+            write_received_state(dir.path(), fern.get("state").unwrap()).unwrap();
+            let gelesen = json!({"title": "T", "state": read_state_file(dir.path())});
+            assert_eq!(hash(&gelesen), hash(&fern), "{fern_state}");
+        }
+        // Ohne vorhandene Datei bleibt `null` fehlerfrei.
+        write_received_state(dir.path(), &Value::Null).unwrap();
+    }
+
+    type Kopien = Vec<(String, Option<Vec<u8>>)>;
+
+    /// Anwenden mit Konfliktkopie als Aufzeichnung (statt Index/AppHandle).
+    fn anwenden(
+        dir: &std::path::Path,
+        titel: Option<&str>,
+        fern: &Value,
+        synced: Option<&str>,
+    ) -> (Result<bool, String>, Kopien) {
+        let mut kopien: Kopien = Vec::new();
+        let r = apply_state_to_dir(dir, titel, fern, synced, &mut |t, b| {
+            kopien.push((t.to_string(), b));
+            Ok("kopie".to_string())
+        });
+        (r, kopien)
+    }
+
+    /// #907, Review Runde 3: Konfliktkopie und Entfernen/Schreiben laufen zusammen
+    /// durch dieselbe Funktion wie `apply_page`.
+    #[test]
+    fn anwenden_sichert_lokalen_stand_vor_dem_ueberschreiben() {
+        let datei = |d: &tempfile::TempDir| d.path().join("state.json");
+        let lokal = json!({"text": "lokal", "aufnahmen": [{"id": "a1"}]});
+
+        // Gültiger, abweichender, ungesicherter Stand; remote state:null -> Kopie, Datei weg.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(datei(&d), lokal.to_string()).unwrap();
+        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": null}), None);
+        assert!(r.unwrap());
+        assert_eq!(kopien.len(), 1);
+        let kopie: Value = serde_json::from_slice(kopien[0].1.as_ref().unwrap()).unwrap();
+        assert_eq!(kopie, lokal);
+        assert!(!datei(&d).exists());
+
+        // Ungültiges JSON: Rohbytes werden gesichert, bei null UND bei Inhalt.
+        for fern in [
+            json!({"title": "T", "state": null}),
+            json!({"title": "T", "state": {"text": "fern"}}),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(datei(&d), b"{\"text\": \"halb").unwrap();
+            let (r, kopien) = anwenden(d.path(), Some("T"), &fern, None);
+            assert!(r.unwrap(), "{fern}");
+            assert_eq!(kopien[0].1.as_deref(), Some(&b"{\"text\": \"halb"[..]));
+            assert_eq!(datei(&d).exists(), !fern["state"].is_null());
+        }
+
+        // Lesefehler (state.json ist ein Ordner): Fehler, nichts geändert, keine Kopie.
+        for fern in [
+            json!({"title": "T", "state": null}),
+            json!({"title": "T", "state": {"text": "fern"}}),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir(datei(&d)).unwrap();
+            let (r, kopien) = anwenden(d.path(), Some("T"), &fern, None);
+            assert!(r.is_err(), "{fern}");
+            assert!(kopien.is_empty());
+            assert!(datei(&d).is_dir());
+        }
+
+        // Kein Konflikt: gesichert (Hash stimmt), keine lokale Seite, keine Datei, nur Leerraum.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(datei(&d), lokal.to_string()).unwrap();
+        let h = hash(&json!({"title": "T", "state": lokal}));
+        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": null}), Some(&h));
+        assert!(!r.unwrap() && kopien.is_empty() && !datei(&d).exists());
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(datei(&d), lokal.to_string()).unwrap();
+        let (r, kopien) = anwenden(d.path(), None, &json!({"title": "T", "state": {"text": "n"}}), None);
+        assert!(!r.unwrap() && kopien.is_empty());
+        let d = tempfile::tempdir().unwrap();
+        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": {"text": "n"}}), None);
+        assert!(!r.unwrap() && kopien.is_empty() && datei(&d).exists());
+        std::fs::write(datei(&d), "  \n").unwrap();
+        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": null}), None);
+        assert!(!r.unwrap() && kopien.is_empty() && !datei(&d).exists());
+    }
+
+    fn karte(v: &Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap()
+    }
+
+    /// #907: Sync-Rundreise. Der empfangene Stand (iPhone, mit Aufnahmen) wird
+    /// vollständig übernommen, der Desktop-Autosave behält das Feld, der
+    /// zurückgeschickte Stand trägt es, ohne einen Konflikt auszulösen. `apply_page`
+    /// übernimmt den empfangenen Stand vollständig, remote Gelöschtes kommt nicht wieder.
+    #[test]
+    fn sync_rundreise_erhaelt_unbekannte_felder() {
+        let aufnahmen = json!([{"id": "a1", "dauer": 12.5}]);
+        let empfangen = json!({"text": "Hallo", "tab": "original", "aufnahmen": aufnahmen});
+        // apply_page schreibt `state` unverändert; danach speichert der Desktop den Text.
+        let autosave = json!({"text": "Hallo Welt", "tab": "original"});
+        let lokal = pages::merge_state_maps(karte(&empfangen), karte(&autosave));
+        assert_eq!(lokal["text"], "Hallo Welt");
+        assert_eq!(lokal["aufnahmen"], aufnahmen);
+        let zurueck = json!({"title": "T", "state": Value::Object(lokal)});
+        assert!(!pages_differ(
+            &zurueck,
+            &json!({"title": "T", "state": {"text": "Hallo Welt"}})
         ));
     }
 }

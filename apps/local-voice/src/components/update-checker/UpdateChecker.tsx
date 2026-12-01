@@ -82,6 +82,10 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   const [aktualisiertAuf, setAktualisiertAuf] = useState<string | null>(null);
   const [aufschubRevision, setAufschubRevision] = useState(0);
   const installAbort = useRef(new AbortController());
+  const installUpdateRef = useRef<(version: string) => Promise<void>>(
+    async () => {},
+  );
+  const installLocalUpdateRef = useRef<() => Promise<void>>(async () => {});
   const checkingRef = useRef(false);
   const lastCheckRef = useRef(0);
   const localUpdate =
@@ -273,6 +277,15 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     }
   };
 
+  /** Sichtbare Meldung statt nur Konsole; "Erneut versuchen" startet den Vorgang neu. */
+  const meldeInstallationFehler = (erneut: () => void) => {
+    toast.error(t("footer.installFailed.title"), {
+      id: "lv-update-install-failed",
+      description: t("footer.installFailed.description"),
+      action: { label: t("footer.installFailed.retry"), onClick: erneut },
+    });
+  };
+
   const installLocalUpdate = async () => {
     if (!localUpdate || selbstupdateGesperrt || installingRef.current) return;
     installingRef.current = true;
@@ -285,10 +298,13 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       const result = await commands.localUpdateInstall(localUpdate.path);
       if (result.status === "error") {
         console.error("update_local_install_failed");
+        meldeInstallationFehler(() => void installLocalUpdateRef.current());
       }
       // Der lokale Weg zeigt nur den Ordner; er beendet die App nicht.
     } catch {
       console.error("update_local_install_failed");
+      if (!installAbort.current.signal.aborted)
+        meldeInstallationFehler(() => void installLocalUpdateRef.current());
     } finally {
       if (ownsGate) await commands.updateInstallAbort();
       installingRef.current = false;
@@ -371,6 +387,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     } catch {
       if (ownsGate) await commands.updateInstallAbort();
       console.error("Failed to install update");
+      if (!installAbort.current.signal.aborted)
+        meldeInstallationFehler(() => void installUpdateRef.current(confirmedVersion));
     } finally {
       await candidate?.close().catch(() => console.error("update_resource_failed"));
       installingRef.current = false;
@@ -448,6 +466,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     }).catch(() => console.error("update_speichern_failed"));
   };
   versionClickRef.current = onVersionClick;
+  installUpdateRef.current = installUpdate;
+  installLocalUpdateRef.current = installLocalUpdate;
   const status = getUpdateStatusText();
   const versionSichtbar =
     !!version && (!nurBeiUpdate || !!offered || isChecking || isInstalling);

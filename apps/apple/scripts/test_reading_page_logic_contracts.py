@@ -107,7 +107,135 @@ def buffer_guard(source):
     assert "guard var page = try page(id) else { throw ReadingPageError.invalid }" in update
 
 
+def delete_stops_playback_guard(model, playback):
+    # Vorlesen-Redesign R2: Löschen einer gerade vorgelesenen Seite beendet zuerst die Wiedergabe.
+    assert "func deletePage(" in model and "func readAloud(" in model
+    delete = section(model, "func deletePage(", "func readAloud(")
+    stop = "if playback.pageID == pageID { playback.stop() }"
+    remove = "try editor().store.delete(pageID)"
+    assert "let playback = LibraryPlayback.shared" in delete
+    assert stop in delete and remove in delete
+    assert delete.index(stop) < delete.index(remove)
+    # `stop()` muss die Seite aus dem Player nehmen, sonst zeigt der Mini-Player sie weiter.
+    assert "func stop() {" in playback and "func scene(active:" in playback
+    body = section(playback, "func stop() {", "func scene(active:")
+    assert "book = nil" in body and "pageID = nil" in body
+
+
+def no_action_sheets_guard(views, intake):
+    # Vorlesen-Redesign R1: iOS 26 verliert im `confirmationDialog` den cancel-Knopf; hier nur Alerts.
+    for source in (views, intake):
+        assert "confirmationDialog" not in source
+    assert '.alert("Seite löschen?"' in views
+    assert '.alert("Bild entfernen?"' in views
+    assert '.alert("Text verwerfen?"' in intake
+    assert "private var footnote: String {" in intake
+    footnote = section(intake, "private var footnote: String {", "/// Text aus der Zwischenablage")
+    assert "guard TextIntakeModel.routesToReadingPages else {" in footnote
+    routed = footnote.split("guard TextIntakeModel.routesToReadingPages else {", 1)[1].split("\n        }\n", 1)[1]
+    assert "als Seite im Reiter „Vorlesen“" in routed
+    assert "Bibliothek" not in routed
+
+
+def list_quickstart_guard(views, model, library):
+    # Vorlesen-Redesign R3: Schnellstart mit PasteButton legt sofort eine Seite an und öffnet sie;
+    # jede Zeile zeigt Lesestand und „läuft“; AX-Größen stapeln die Knöpfe.
+    tab = section(views, "struct ReadingPagesTab: View {", "struct ReadingPageQuickStart: View {")
+    assert "confirmationDialog" not in tab
+    paste = section(tab, "private func paste(", "\n    }\n}")
+    assert "TextIntakeSheet.loadString(provider)" in paste
+    assert "pages.createPage(pasted:" in paste
+    assert "path = [page.id]" in paste
+    assert paste.index("pages.createPage(pasted:") < paste.index("path = [page.id]")
+    assert "ContentUnavailableView.search(text: query)" in tab
+    row = section(tab, "private func row(", "private var empty")
+    assert "playback.pageID == page.id" in row
+    assert "heard: pages.heardFraction(page.id)" in row
+    assert 'accessibilityAction(named: "Vorlesen")' in row and 'accessibilityAction(named: "Löschen")' in row
+    quick = section(views, "struct ReadingPageQuickStart: View {", "private struct ReadingPageQuickStartLabel")
+    assert "PasteButton(supportedContentTypes:" in quick and "onPaste(providers)" in quick
+    assert "typeSize.isAccessibilitySize" in quick
+    assert "minHeight: 44" in quick
+    for ident in ['identifier + "Scan"', 'identifier + "Photos"', 'identifier + "Paste"']:
+        assert ident in quick
+    rowView = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
+    assert 'case .playing: return "läuft"' in rowView
+    assert ".accessibilityValue(accessibilityValueText)" in rowView
+    pasted = section(model, "func createPage(pasted text: String)", "func heardFraction(")
+    assert "createPage(fromText: text, title: nil" in pasted
+    heard = section(model, "func heardFraction(", "func canConvert(")
+    # Gleicher Schlüssel wie die Player-Buchung über PhoneLibrary.textKey (RPE:18), nicht fortschritt.json.
+    assert "ReadingPageLocalProgress.record(ReadingPagePlaybackSource.progressPrefix + pageID)" in heard
+    assert "LibraryProgress.fraction(" in heard
+    key = section(library, "func textKey(_ book: LibraryBook) -> String {", "func audioKey(")
+    assert "return ReadingPagePlaybackSource.progressPrefix + String(book.id.dropFirst(5))" in key
+
+
 class ReadingPageConnectionTests(unittest.TestCase):
+    def test_deleting_the_playing_page_stops_playback_first(self):
+        model = read("iPhone/Library/ReadingPagesModel.swift")
+        playback = read("iPhone/Library/LibraryPlayback.swift")
+        delete_stops_playback_guard(model, playback)
+        stop = "            if playback.pageID == pageID { playback.stop() }\n"
+        remove = "            try editor().store.delete(pageID)\n"
+        for old, new in [
+            (stop, ""),
+            ("if playback.pageID == pageID { playback.stop() }", "if true { playback.stop() }"),
+            (stop + remove, remove + stop),
+        ]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                delete_stops_playback_guard(model.replace(old, new), playback)
+        for old in ["book = nil; ", "pageID = nil; "]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                delete_stops_playback_guard(model, playback.replace(old, ""))
+
+    def test_list_quickstart_progress_and_running_page(self):
+        views = read("iPhone/Library/ReadingPagesViews.swift")
+        model = read("iPhone/Library/ReadingPagesModel.swift")
+        library = read("iPhone/Library/PhoneLibrary.swift")
+        list_quickstart_guard(views, model, library)
+        for old, new in [
+            ("            path = [page.id]\n", ""),
+            ("pages.createPage(pasted:", "pages.createPage(other:"),
+            ("playback.pageID == page.id", "false"),
+            ("heard: pages.heardFraction(page.id)", "heard: 0"),
+            ("typeSize.isAccessibilitySize", "false"),
+            ('case .playing: return "läuft"', 'case .playing: return nil'),
+            ('.accessibilityAction(named: "Vorlesen") { pages.readAloud(page.id) }', ""),
+            ("ContentUnavailableView.search(text: query)", "Text(query)"),
+        ]:
+            changed = views.replace(old, new)
+            self.assertNotEqual(changed, views, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                list_quickstart_guard(changed, model, library)
+        for old, new in [
+            ("ReadingPageLocalProgress.record(ReadingPagePlaybackSource.progressPrefix + pageID)",
+             "ReadingPageLocalProgress.record(\"page:\" + pageID)"),
+            ("createPage(fromText: text, title: nil", "createPage(fromText: \"\", title: nil"),
+        ]:
+            changed = model.replace(old, new)
+            self.assertNotEqual(changed, model, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                list_quickstart_guard(views, changed, library)
+        with self.assertRaises(AssertionError):
+            list_quickstart_guard(views, model, library.replace(
+                "return ReadingPagePlaybackSource.progressPrefix + String(book.id.dropFirst(5))",
+                "return \"reading:\" + String(book.id.dropFirst(5))"))
+
+    def test_reading_pages_use_alerts_and_the_page_footnote(self):
+        views = read("iPhone/Library/ReadingPagesViews.swift")
+        intake = read("iPhone/Library/TextIntakeViews.swift")
+        no_action_sheets_guard(views, intake)
+        for old, new in [('.alert("Seite löschen?"', '.confirmationDialog("Seite löschen?"'),
+                         ('.alert("Bild entfernen?"', '.confirmationDialog("Bild entfernen?"')]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                no_action_sheets_guard(views.replace(old, new, 1), intake)
+        for old, new in [('.alert("Text verwerfen?"', '.confirmationDialog("Text verwerfen?"'),
+                         ("als Seite im Reiter „Vorlesen“ ab", "in der Bibliothek ab")]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                no_action_sheets_guard(views, intake.replace(old, new))
+
+
     def test_buffer_only_removes_saved_text_and_rejects_stale_callbacks(self):
         source = read("VoiceCore/Sources/VoiceCore/ReadingPageEditing.swift")
         buffer_guard(source)

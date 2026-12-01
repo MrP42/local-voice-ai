@@ -144,6 +144,15 @@ export function createPlayback(): Playback {
             chosen = track;
             open = true;
           }
+          // lva#1058: Tempo gilt fuer beide Spuren, auch wenn es im Spur-Player der
+          // Spalte gewaehlt wurde. Bei gleichem Tempo endet die Weitergabe.
+          if (event.type === "ratechange") {
+            ORDER.forEach((other) => {
+              if (other === track) return;
+              if (element(other)?.playbackRate === audio.playbackRate) return;
+              handles[other]?.setRate(audio.playbackRate);
+            });
+          }
           emit();
         };
         EVENTS.forEach((name) => audio.addEventListener(name, onEvent));

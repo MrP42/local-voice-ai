@@ -621,6 +621,11 @@
     "lexikon": {
       "titel": "Pronunciation",
       "beschreibung": "Set how the voice speaks single words such as company names, foreign words or abbreviations. Write the pronunciation the way a German reader would read it. The text on screen stays unchanged.",
+      "einstellung": {
+        "beschreibung": "Rules for company names, foreign words and abbreviations that apply to all texts. Rules for a single book or page are set in the read-aloud menu.",
+        "oeffnen": "Set pronunciation …"
+      },
+      "leseMenu": "Set pronunciation …",
       "menu": "Pronunciation …",
       "menuHint": "Set the pronunciation of names, foreign words and abbreviations, for this book or all texts",
       "bereich": {
@@ -4227,6 +4232,11 @@
     "updatedTo": {
       "title": "Updated to {{version}}",
       "description": "The new version is running. The release notes list what changed."
+    },
+    "installFailed": {
+      "title": "Update failed",
+      "description": "The new version could not be downloaded or installed. The running version is unchanged.",
+      "retry": "Try again"
     },
     "preparing": "Preparing...",
     "checkForUpdates": "Check for updates",

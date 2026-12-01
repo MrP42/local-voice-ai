@@ -8,6 +8,7 @@ import React, {
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { FIND_DEBOUNCE_MS, type TranscriptFind } from "./useTranscriptFind";
+import { escapeOwnedByOverlay } from "./transcriptFind";
 
 const FOCUS =
   "focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-logo-primary";
@@ -77,6 +78,8 @@ export const FindBar: React.FC<{
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
+      // lva#1061: ein offenes Popover, Menü oder Modal hat Vorrang; sein Handler schließt es.
+      if (escapeOwnedByOverlay(event.nativeEvent)) return;
       event.preventDefault();
       event.stopPropagation();
       find.closeFind();
