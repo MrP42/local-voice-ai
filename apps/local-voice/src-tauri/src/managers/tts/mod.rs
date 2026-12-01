@@ -582,7 +582,15 @@ impl TtsCore {
         } else {
             protocol::strip_tag_spans_mit_schutz(text, schutz)
         };
-        let liste = self.lexikon.lock().unwrap().clone()?;
+        // Ein unlesbares Lexikon sperrt die Synthese nicht: es wird ausgelassen und geloggt
+        // (ohne Inhalt). Der Fehler erreicht die Oberflaeche ueber `lexikon_auffrischen`.
+        let liste = match &*self.lexikon.lock().unwrap() {
+            Ok(liste) => liste.clone(),
+            Err(_) => {
+                log::warn!("Aussprache-Lexikon nicht lesbar: wird für diese Synthese ausgelassen");
+                Vec::new()
+            }
+        };
         let (text, schutz) = lexikon::anwenden(&text, &schutz, &liste);
         Ok(abbreviations::expand_if_german_geschuetzt(&text, &schutz))
     }
@@ -8068,7 +8076,7 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
     }
 
     #[tokio::test]
-    async fn lexikon_assistentenschutz_geht_vor_und_lesefehler_sperrt_auch_cache() {
+    async fn lexikon_assistentenschutz_geht_vor_und_lesefehler_laesst_nur_das_lexikon_aus() {
         let stage = stage("A");
         *stage.core.lexikon.lock().unwrap() = Ok(vec![lexikon::LexikonEintrag {
             wort: "USB".into(), aussprache: "SAP ca. 31.5.".into(), gross_klein: true,
@@ -8080,9 +8088,13 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         let probe = Schutz::aus_bereichen(vec![0..text.len()]);
         assert_eq!(stage.core.spoken_text_geschuetzt(&stage.core.engine_snapshot(), &text, &probe).unwrap(), text);
         *stage.core.lexikon.lock().unwrap() = Err("synthetischer Lesefehler".into());
+        // Ein Lexikonfehler sperrt die Synthese nicht: das Lexikon wird ausgelassen (der
+        // Cache-Schluessel entsteht aus dem Text ohne Lexikon, also kein Treffer des alten Textes).
         assert!(!stage.core.has_cached_for(&text, Some("A")));
-        assert!(stage.core.wav_fuer_gespraech(&text, &schutz, None).await.is_err());
-        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 1);
+        let wav = stage.core.wav_fuer_gespraech(&text, &schutz, None).await.unwrap();
+        // Assistentenschutz bleibt aktiv, normale Kuerzelausschreibung ebenso.
+        assert_eq!(engine_text_im_wav(&wav), "USB U-Es-Be");
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
     }
 
     type Paare<'a> = &'a [(&'a str, bool)];
