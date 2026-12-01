@@ -470,6 +470,8 @@ test("Planung startet nach muendlichen Zustimmungen ueber das Startfeld", async 
         title: null,
         linkMode: "prompt",
         targetMeetingId: null,
+        // Die Planung hat keinen Hinweis-Startdialog und damit kein Token (G2).
+        noticeToken: null,
     });
     const reihenfolge = await page.evaluate(() =>
         (window as any).__calls.map((c: { cmd: string }) => c.cmd) as string[],
