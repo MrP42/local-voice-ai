@@ -55,3 +55,20 @@ export async function waitForUpdateGate(
     unlisten();
   }
 }
+
+/** Semver-Vergleich der numerischen Teile: > 0 wenn a neuer als b. */
+export const compareVersions = (a: string, b: string): number => {
+  const parse = (v: string) =>
+    v
+      .replace(/^v/, "")
+      .split(/[.-]/)
+      .map((part) => Number.parseInt(part, 10))
+      .map((n) => (Number.isFinite(n) ? n : 0));
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+};
