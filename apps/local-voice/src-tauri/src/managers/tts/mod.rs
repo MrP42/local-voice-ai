@@ -1748,6 +1748,7 @@ impl TtsCore {
 pub struct TtsManager {
     core: Arc<TtsCore>,
     lexikon_kontext: Mutex<lexikon::LexikonKontext>,
+    lexikon_epoche: Mutex<lexikon::epoche::EpochenSchloss>,
     app: tauri::AppHandle,
     child: Mutex<Option<Child>>,
     /// Job-Objekt des Kindprozesses (RAM-/CPU-Deckel); lebt genau so lange
@@ -2634,7 +2635,14 @@ async fn run_translate_job(
 
 impl TtsManager {
     pub(crate) fn lexikon_kontext_setzen(&self, kontext: lexikon::LexikonKontext) -> Result<(), String> {
-        *self.lexikon_kontext.lock().unwrap() = kontext;
+        {
+            let mut epoche = self.lexikon_epoche.lock().unwrap();
+            // Ein verspätet eintreffender älterer Aufruf ändert nichts (lva#992).
+            if !epoche.annehmen(kontext.sitzung, kontext.epoche) {
+                return Ok(());
+            }
+            *self.lexikon_kontext.lock().unwrap() = kontext;
+        }
         self.lexikon_auffrischen()
     }
 
@@ -2683,6 +2691,7 @@ impl TtsManager {
             Self {
                 core,
                 lexikon_kontext: Mutex::new(lexikon::LexikonKontext::default()),
+                lexikon_epoche: Mutex::new(lexikon::epoche::EpochenSchloss::default()),
                 app: app.clone(),
                 child: Mutex::new(None),
                 child_guard: Mutex::new(None),

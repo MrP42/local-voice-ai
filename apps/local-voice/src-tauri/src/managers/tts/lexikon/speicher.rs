@@ -24,6 +24,12 @@ pub enum LexikonZiel {
 pub struct LexikonKontext {
     pub buch_id: Option<String>,
     pub seite_id: Option<String>,
+    /// Kennung der Oberflächen-Sitzung und laufende Nummer des Aufrufs (lva#992):
+    /// ein verspätet eintreffender älterer Aufruf wird verworfen. 0 = ohne Angabe.
+    #[serde(default)]
+    pub sitzung: u32,
+    #[serde(default)]
+    pub epoche: u32,
 }
 
 fn lesen(pfad: &Path) -> Result<Vec<LexikonEintrag>, String> {

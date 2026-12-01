@@ -13435,7 +13435,12 @@ export type Letterhead = { schema: string; id: string; name: string;
  */
 builtin?: boolean; firma: Firma; logo?: Logo | null; farben: Farben; fusszeile: Fusszeile }
 export type LexikonEintrag = { wort: string; aussprache: string; gross_klein: boolean }
-export type LexikonKontext = { buch_id: string | null; seite_id: string | null }
+export type LexikonKontext = { buch_id: string | null; seite_id: string | null;
+/**
+ * Kennung der Oberflächen-Sitzung und laufende Nummer des Aufrufs (lva#992):
+ * ein verspätet eintreffender älterer Aufruf wird verworfen. 0 = ohne Angabe.
+ */
+sitzung?: number; epoche?: number }
 export type LexikonVorschlaege = { vorschlaege: LexikonEintrag[]; 
 /**
  * Ohne bereitgestellte lokale Wortliste laufen nur die Heuristiken.

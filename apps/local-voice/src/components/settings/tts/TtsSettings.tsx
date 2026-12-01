@@ -291,7 +291,10 @@ const storedActivePage = (): string | null => {
 /** Obergrenze für das Warten auf den Aussprache-Kontext im Kern (lva#992). */
 const LEXIKON_ZEITLIMIT_MS = 3000;
 type LexikonKontextWahl = { buch_id: string | null; seite_id: string | null };
-type LexikonSendeErgebnis = { gesendet: boolean; ok: boolean; fehler?: string };
+/** Kennung dieser Oberflächen-Sitzung (u32, nie 0) und laufende Aufrufnummer. */
+const LEXIKON_SITZUNG = Math.floor(Math.random() * 0xfffffffe) + 1;
+let lexikonEpoche = 0;
+const naechsteLexikonEpoche = () => ++lexikonEpoche;
 
 const speedLabel = (value: number) =>
   `${value.toFixed(2).replace(".", ",")}\u00d7`;
@@ -2014,82 +2017,29 @@ export const TtsSettings = () => {
     promise: Promise<boolean>;
     aufloesen?: (p: Promise<boolean>) => void;
   }>({ promise: Promise.resolve(true) });
-  // Generation des Kontexts: jeder Lauf des Effekts zählt hoch. Was zu einer
-  // älteren Generation gehört, wird nicht mehr gesendet (lva#992).
+  // Generation des Kontexts: jeder Lauf des Effekts zählt hoch (lva#992).
   const lexikonGen = useRef(0);
-  // Der zuletzt gewollte Kontext (null, solange der Buchbezug noch aussteht).
-  const lexikonAktuell = useRef<LexikonKontextWahl | null>(null);
-  // Alle Kontext-Aufrufe laufen strikt nacheinander, damit keiner einen anderen
-  // überholt; die Antwort eines hängenden Aufrufs wird höchstens 3 s abgewartet.
-  const lexikonKette = useRef<Promise<void>>(Promise.resolve());
-  const lexikonReparatur = useRef(false);
-  const lexikonSenden = (
-    wahl: () => LexikonKontextWahl | null,
-  ): Promise<LexikonSendeErgebnis> => {
-    let melden: (e: LexikonSendeErgebnis) => void = () => {};
-    const ergebnis = new Promise<LexikonSendeErgebnis>((r) => {
-      melden = r;
+  // Generation, deren Kontext der Kern zuletzt bestätigt hat und die danach durch
+  // keinen anderen Aufruf (etwa den Rückfall) wieder abgelöst wurde.
+  const lexikonGesetzt = useRef(-1);
+  // Stand beim letzten Lauf des Effekts: stand der Buchbezug schon fest?
+  const lexikonBereitNun = useRef(false);
+  // Jeder Aufruf trägt beim Senden eine fortlaufende Nummer; der Kern verwirft einen
+  // Aufruf, der nach einem neueren eintrifft. So kann ein hängender alter Aufruf den
+  // neuen nie überschreiben, auch nicht nach Ablauf eines Zeitlimits.
+  const lexikonSenden = (kontext: LexikonKontextWahl) => {
+    const epoche = naechsteLexikonEpoche();
+    const antwort = commands.lexikonKontext({
+      ...kontext,
+      sitzung: LEXIKON_SITZUNG,
+      epoche,
     });
-    lexikonKette.current = lexikonKette.current.then(() => {
-      // Erst jetzt entscheiden: ein überholter Kontext wird nicht mehr gesendet.
-      const kontext = wahl();
-      if (!kontext) {
-        melden({ gesendet: false, ok: false });
-        return;
-      }
-      let spaet = false;
-      const aufruf = commands
-        .lexikonKontext(kontext)
-        .then(
-          (r): LexikonSendeErgebnis =>
-            r.status === "ok"
-              ? { gesendet: true, ok: true }
-              : { gesendet: true, ok: false, fehler: r.error },
-        )
-        .catch(
-          (e: unknown): LexikonSendeErgebnis => ({
-            gesendet: true,
-            ok: false,
-            fehler: e instanceof Error ? e.message : String(e),
-          }),
-        );
-      void aufruf.then((e) => {
-        melden(e);
-        // Antwortet ein Aufruf erst, nachdem die Kette weitergezogen ist, kann er
-        // einen neueren überholt haben: den gewollten Kontext erneut setzen.
-        if (spaet) lexikonReparieren();
-      });
-      return new Promise<void>((weiter) => {
-        const uhr = setTimeout(() => {
-          spaet = true;
-          weiter();
-        }, LEXIKON_ZEITLIMIT_MS);
-        void aufruf.then(() => {
-          clearTimeout(uhr);
-          weiter();
-        });
-      });
-    });
-    return ergebnis;
-  };
-  const lexikonReparieren = () => {
-    if (lexikonReparatur.current) return;
-    lexikonReparatur.current = true;
-    const gen = lexikonGen.current;
-    void lexikonSenden(() => {
-      lexikonReparatur.current = false;
-      return lexikonAktuell.current;
-    }).then((e) => {
-      // Gelang die Reparatur nicht, ist der Kontext im Kern unbekannt: der
-      // nächste Start fällt auf „nur global“ zurück.
-      if (e.gesendet && !e.ok && gen === lexikonGen.current)
-        lexikonKontext.current = { promise: Promise.resolve(false) };
-    });
+    return { antwort, epoche };
   };
   useEffect(() => {
     const gen = ++lexikonGen.current;
+    lexikonBereitNun.current = lexikonBereit;
     if (!lexikonBereit) {
-      lexikonAktuell.current = null;
       if (!lexikonKontext.current.aufloesen) {
         let aufloesen: (p: Promise<boolean>) => void = () => {};
         const promise = new Promise<boolean>((r) => {
@@ -2099,45 +2049,74 @@ export const TtsSettings = () => {
       }
       return;
     }
-    const kontext = { buch_id: lexikonBuch, seite_id: activePage || null };
-    lexikonAktuell.current = kontext;
-    const p = lexikonSenden(() =>
-      gen === lexikonGen.current ? kontext : null,
-    ).then((e) => {
-      if (!e.gesendet) return false;
-      if (e.ok) return true;
-      toast.error(t("tts.lexikon.kontextFehler"), {
-        description: e.fehler,
-      });
-      return false;
+    const { antwort, epoche } = lexikonSenden({
+      buch_id: lexikonBuch,
+      seite_id: activePage || null,
     });
+    const p = antwort
+      .then((r) => {
+        if (r.status !== "ok") throw new Error(r.error);
+        // Nur bestätigen, wenn weder ein neuerer Kontext noch der Rückfall folgte.
+        if (gen === lexikonGen.current && epoche === lexikonEpoche)
+          lexikonGesetzt.current = gen;
+        return true;
+      })
+      .catch((e: unknown) => {
+        if (gen === lexikonGen.current)
+          toast.error(t("tts.lexikon.kontextFehler"), {
+            description: e instanceof Error ? e.message : String(e),
+          });
+        return false;
+      });
     const offen = lexikonKontext.current.aufloesen;
     lexikonKontext.current = { promise: p };
     offen?.(p);
   }, [lexikonBereit, lexikonBuch, activePage, t]);
-  // Darf synthetisiert werden? Ist der Kontext nach 3 s nicht gesetzt oder schlug er
-  // fehl, wird er auf „nur global“ zurückgesetzt, damit nie die Regeln eines anderen
-  // Buchs gelten. Gelingt auch das nicht (oder nicht binnen 3 s), startet nichts
-  // (Codex #990). Wechselt der Kontext währenddessen, gilt der Aufruf als überholt
-  // und startet ebenfalls nichts; ein Rückfall wird dann gar nicht erst gesendet
-  // (lva#992).
+  // Darf synthetisiert werden? Nur, wenn der Kern den Kontext der aktuellen Generation
+  // bestätigt hat. Ist er nach 3 s nicht gesetzt oder schlug er fehl, wird er auf
+  // „nur global“ zurückgesetzt, damit nie die Regeln eines anderen Buchs gelten.
+  // Gelingt auch das nicht (oder nicht binnen 3 s), oder wechselt der Kontext
+  // währenddessen, startet nichts (Codex #990, lva#992).
   const lexikonKontextAbwarten = async (): Promise<boolean> => {
+    const frist = Date.now() + LEXIKON_ZEITLIMIT_MS;
+    // Stand der Kontext schon fest, gilt jeder Wechsel währenddessen als überholt;
+    // steht der Buchbezug noch aus, darf der spätere Kontext das Warten beenden.
+    const gen0 = lexikonGen.current;
+    const strikt = lexikonBereitNun.current;
+    let ergebnis: boolean | "zeit" = "zeit";
+    let zuletzt: Promise<boolean> | null = null;
+    for (;;) {
+      const promise = lexikonKontext.current.promise;
+      // Dasselbe Versprechen noch einmal abzuwarten brächte nichts Neues.
+      if (promise === zuletzt) break;
+      zuletzt = promise;
+      ergebnis = await Promise.race([
+        promise,
+        new Promise<"zeit">((r) =>
+          setTimeout(() => r("zeit"), Math.max(0, frist - Date.now())),
+        ),
+      ]);
+      // Ein inzwischen überholter Kontext zählt nicht: auf den neuen warten.
+      if (
+        ergebnis === true &&
+        lexikonGesetzt.current !== lexikonGen.current &&
+        Date.now() < frist
+      )
+        continue;
+      break;
+    }
+    if (strikt && gen0 !== lexikonGen.current) return false;
+    if (ergebnis === true && lexikonGesetzt.current === lexikonGen.current)
+      return true;
     const gen = lexikonGen.current;
-    const ergebnis = await Promise.race([
-      lexikonKontext.current.promise,
-      new Promise<"zeit">((r) =>
-        setTimeout(() => r("zeit"), LEXIKON_ZEITLIMIT_MS),
-      ),
-    ]);
-    if (ergebnis === true) return true;
-    if (gen !== lexikonGen.current) return false;
     const rueckfall = await Promise.race([
-      lexikonSenden(() =>
-        gen === lexikonGen.current ? { buch_id: null, seite_id: null } : null,
+      lexikonSenden({ buch_id: null, seite_id: null }).antwort,
+      new Promise<null>((r) =>
+        setTimeout(() => r(null), LEXIKON_ZEITLIMIT_MS),
       ),
-      new Promise<null>((r) => setTimeout(() => r(null), LEXIKON_ZEITLIMIT_MS)),
-    ]);
-    if (!rueckfall || !rueckfall.ok || gen !== lexikonGen.current) return false;
+    ]).catch(() => null);
+    if (!rueckfall || rueckfall.status !== "ok" || gen !== lexikonGen.current)
+      return false;
     if (ergebnis === "zeit") toast(t("tts.lexikon.kontextZeit"));
     return true;
   };
