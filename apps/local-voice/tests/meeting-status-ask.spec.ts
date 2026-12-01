@@ -379,8 +379,9 @@ test.describe("Fragen als schwebendes Feld", () => {
   test("Vergrößern und wieder verkleinern", async ({ page }) => {
     await install(page);
     await openM2(page);
-    // Ohne Bedienspalte hat die Arbeitsfläche die Breite, die „groß“ nutzt.
-    await page.getByTestId("right-collapse").click();
+    // Y2: Das Blatt hat diese Breite bereits, die Bedienspalte entfaellt.
+    await expect(page.getByTestId("rec-controls")).toHaveCount(0);
+    await expect(page.getByTestId("right-collapse")).toHaveCount(0);
     await page.keyboard.press("Control+j");
     await expect(float(page)).toHaveAttribute("data-size", "compact");
     const small = (await float(page).boundingBox())!;

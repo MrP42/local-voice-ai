@@ -1625,8 +1625,11 @@ test.describe("KI-Notizen", () => {
     await expect(row).toBeVisible();
     await expect(row).toContainText("Der Preis ist uns zu hoch.");
     await expect(row).toHaveAttribute("data-highlighted", "true");
-    // Das Transkript steht rechts: die KI-Notizen bleiben stehen.
-    await expect(page.getByTestId("enhanced-notes")).toBeVisible();
+    // Y2: Der Beleg oeffnet das Transkript im selben Blatt; die KI-Notizen
+    // bleiben eingehaengt und sind ueber Protokoll wieder erreichbar.
+    await expect(page.getByRole("tab", { name: "Transkript", exact: true })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByTestId("enhanced-notes")).toBeHidden();
+    await expect(entryOf(page, "E1")).toHaveCount(1);
     await expect
       .poll(() => page.evaluate(() => (window as any).__played))
       .toEqual([195]);
@@ -1634,6 +1637,10 @@ test.describe("KI-Notizen", () => {
     await expect(row).not.toHaveAttribute("data-highlighted", "true", {
       timeout: 4000,
     });
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    await expect(page.getByTestId("enhanced-notes")).toBeVisible();
+    await expect(entryOf(page, "E1").locator('[data-source-id="12"]')).toBeVisible();
   });
 
   test("KI-Notizen: ohne Audio springt die Quelle nur ins Transkript", async ({

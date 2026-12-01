@@ -18,7 +18,7 @@ interface AskFloatProps {
  * überleben Verlauf und eine laufende Antwort das Öffnen und Schließen.
  *
  * Nicht modal (`role="dialog"` ohne `aria-modal`): Inhalt und Notizen bleiben
- * bedienbar. Esc schließt, wenn der Fokus im Feld liegt und niemand sonst die
+ * bedienbar. Esc schließt auch nach einem Reiterwechsel, wenn niemand sonst die
  * Taste schon verbraucht hat (z. B. das Recipe-Menü im Eingabefeld). Beim Öffnen
  * steht der Fokus im Eingabefeld.
  */
@@ -48,7 +48,13 @@ export const AskFloat: React.FC<AskFloatProps> = ({
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.isComposing) return;
       const target = event.target;
-      if (!(target instanceof Node) || !frame.current?.contains(target)) return;
+      if (target instanceof Element && target.closest('[aria-modal="true"]'))
+        return;
+      if (
+        Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+          (modal) => modal.getClientRects().length > 0,
+        )
+      ) return;
       event.preventDefault();
       onCloseRef.current();
     };

@@ -353,6 +353,7 @@ test.describe("Reiter Folien", () => {
     await openVideo(page);
     await expect(content(page).getByRole("tab")).toHaveText([
       "Transkript",
+      "Meine Notizen",
       "Protokoll",
       "Folien",
     ]);
@@ -385,12 +386,14 @@ test.describe("Reiter Folien", () => {
     await openVideo(page);
     await expect(content(page).getByRole("tab")).toHaveText([
       "Transkript",
+      "Meine Notizen",
       "Protokoll",
     ]);
     await pickMeeting(page, "m2");
     await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
     await expect(content(page).getByRole("tab")).toHaveText([
       "Transkript",
+      "Meine Notizen",
       "Protokoll",
     ]);
   });
@@ -1241,6 +1244,7 @@ test.describe("D5 Folien als Belege", () => {
   }) => {
     await setupRefs(page);
     await openVideo(page);
+    await centerTab(page, "Protokoll").click();
     await page
       .getByRole("tab", { name: "KI-Notizen", exact: true })
       .first()

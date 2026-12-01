@@ -118,7 +118,10 @@ test("AK6: bei 480x800 aufnehmen, Notiz mit Zeitstempel speichern und Transkript
   await expect(pad(page)).toBeVisible();
   await setPosition(page, 65_000);
   await pad(page).getByTestId("note-starter").fill("Budget bis Freitag freigegeben");
-  await expect(pad(page).getByTestId("note-starter")).toBeFocused();
+  // Der Starter wird beim ersten Zeichen zum echten Block; dort bleibt der Fokus.
+  await expect(pad(page).getByTestId("note-starter")).toHaveCount(0);
+  await expect(pad(page).locator("[data-block-id] textarea").first()).toHaveValue("Budget bis Freitag freigegeben");
+  await expect(pad(page).locator("[data-block-id] textarea").first()).toBeFocused();
   await page.keyboard.press("Enter");
   await setPosition(page, 95_000);
   await pad(page).locator("textarea").last().fill("[ ] Angebot schicken");
@@ -403,6 +406,8 @@ test("Startdialog: das links gewählte Projekt belegt vor, sonst das zuletzt gen
 
   // Start: die Besprechung liegt im vorbelegten Projekt und ist gewaehlt.
   await confirmStartDialog(page);
+  await expect(page.getByRole("tab", { name: "Transkript", exact: true })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(pad(page)).toBeVisible();
   await expect
     .poll(async () => (await calls(page, "meetings_set_folders")).length)
