@@ -650,25 +650,43 @@ test("Druckansicht: ohne App-Rahmen, ganze Planung, alle Register", async ({
   await expect(page.locator(".plg-insel__aktionen")).toBeHidden();
 });
 
-/** Hängt einen Notizblock an `flushAllNotes`, der Erfolg oder Fehler meldet (wie der echte Block). */
-async function notizblockAnmelden(page: Page) {
-  await page.evaluate(async () => {
-    const pfad = "/src/components/settings/meetings/notes/useNotesAutosave.ts";
-    const modul = (await import(/* @vite-ignore */ pfad)) as {
-      registerNotesFlusher: (f: () => Promise<boolean>) => () => void;
-    };
-    const w = window as unknown as {
-      __notizenOk: boolean;
-      __sicherungen: number;
-    };
-    w.__notizenOk = true;
-    w.__sicherungen = 0;
-    modul.registerNotesFlusher(async () => {
-      w.__sicherungen += 1;
-      return w.__notizenOk;
-    });
-  });
+/**
+ * Hängt einen Notizblock der Besprechung `meetingId` ans Sicherungsregister, der Erfolg oder Fehler
+ * meldet (wie der echte Block). `schluessel` benennt den Schalter (`window[schluessel]`, true = ok);
+ * die Zahl der Sicherungsversuche zählt `window.__sicherungen_<schluessel>`.
+ */
+async function notizblockAnmelden(
+  page: Page,
+  meetingId: string,
+  schluessel = "__notizenOk",
+) {
+  await page.evaluate(
+    async ([id, key]) => {
+      const pfad =
+        "/src/components/settings/meetings/notes/useNotesAutosave.ts";
+      const modul = (await import(/* @vite-ignore */ pfad)) as {
+        registerNotesFlusher: (
+          f: () => Promise<boolean>,
+          meetingId?: string,
+        ) => () => void;
+      };
+      const w = window as unknown as Record<string, unknown>;
+      w[key] = true;
+      w[`__sicherungen_${key}`] = 0;
+      modul.registerNotesFlusher(async () => {
+        w[`__sicherungen_${key}`] = (w[`__sicherungen_${key}`] as number) + 1;
+        return w[key] as boolean;
+      }, id);
+    },
+    [meetingId, schluessel] as const,
+  );
 }
+
+const sicherungen = (page: Page, schluessel = "__notizenOk") =>
+  page.evaluate(
+    (key) => (window as unknown as Record<string, number>)[`__sicherungen_${key}`],
+    schluessel,
+  );
 
 const setze = (page: Page, schluessel: string, wert: unknown) =>
   page.evaluate(
@@ -683,7 +701,7 @@ test("Notizen nicht gesichert: kein Stopp, Meldung im Dialog, erneuter Versuch",
 }) => {
   await installMock(page);
   await oeffne(page, "Planung Quartal 1");
-  await notizblockAnmelden(page);
+  await notizblockAnmelden(page, "m_aufnahme");
   await startMitTranskription(page);
   await setze(page, "__notizenOk", false);
   await page.getByTestId("planung-beenden").click();
@@ -705,18 +723,34 @@ test("Notizen nicht gesichert: kein Stopp, Meldung im Dialog, erneuter Versuch",
 test("Auch der reine Notizenlauf sichert vor dem Beenden", async ({ page }) => {
   await installMock(page);
   await oeffne(page, "Planung Quartal 1");
-  await notizblockAnmelden(page);
+  await notizblockAnmelden(page, "m_notizen");
   await startMitNotizen(page);
   await setze(page, "__notizenOk", false);
   await page.getByTestId("planung-beenden").click();
   await page.getByTestId("planung-beenden-ja").click();
   await expect(page.getByTestId("planung-beenden-fehler")).toBeVisible();
   await expect(page.getByTestId("planung-lauf")).toHaveCount(1);
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __sicherungen: number }).__sicherungen,
-    ),
-  ).toBe(1);
+  expect(await sicherungen(page)).toBe(1);
+});
+
+test("Notizen einer anderen Besprechung blockieren den Stopp nicht (lva#871)", async ({
+  page,
+}) => {
+  await installMock(page);
+  await oeffne(page, "Planung Quartal 1");
+  // Eigene Notizen sind gesichert; der Speicherfehler liegt nur bei einer anderen Besprechung.
+  await notizblockAnmelden(page, "m_aufnahme");
+  await notizblockAnmelden(page, "m_andere", "__fremdOk");
+  await startMitTranskription(page);
+  await setze(page, "__fremdOk", false);
+  await page.getByTestId("planung-beenden").click();
+  await page.getByTestId("planung-beenden-ja").click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByTestId("planung-lauf")).toHaveCount(0);
+  expect(await aufrufeVon(page, "meetings_stop_erwartet")).toBe(1);
+  expect(await sicherungen(page)).toBe(1);
+  // Die fremden Notizen wurden dafür nicht angefasst.
+  expect(await sicherungen(page, "__fremdOk")).toBe(0);
 });
 
 test("Fehler beim Stopp: Meldung sichtbar, der Lauf bleibt", async ({

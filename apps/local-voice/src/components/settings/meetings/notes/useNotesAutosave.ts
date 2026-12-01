@@ -27,14 +27,47 @@ export interface NotesAutosave {
 /** Sichert einen Notizblock sofort; `true`, wenn danach nichts mehr ungesichert ist. */
 export type NotesFlusher = () => Promise<boolean>;
 
-const flushers = new Set<NotesFlusher>();
+const flushers = new Map<NotesFlusher, string | null>();
 
-/** Meldet einen Notizblock fuer `flushAllNotes` an; die Rueckgabe meldet ihn ab. */
-export const registerNotesFlusher = (flush: NotesFlusher): (() => void) => {
-  flushers.add(flush);
+/**
+ * Meldet einen Notizblock fuer `flushAllNotes`/`flushNotesFor` an; die Rueckgabe meldet ihn ab.
+ * `meetingId` ordnet ihn einer Besprechung zu (nur dafuer greift `flushNotesFor`).
+ */
+export const registerNotesFlusher = (
+  flush: NotesFlusher,
+  meetingId: string | null = null,
+): (() => void) => {
+  flushers.set(flush, meetingId);
   return () => {
     flushers.delete(flush);
   };
+};
+
+/** Sichert die Bloecke, die `gehoert` annimmt, innerhalb der Frist; wirft nie. */
+const flushWhere = async (
+  gehoert: (meetingId: string | null) => boolean,
+  timeoutMs: number,
+): Promise<boolean> => {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const deadline = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  const saving = Promise.all(
+    [...flushers]
+      .filter(([, id]) => gehoert(id))
+      .map(([f]) => Promise.resolve().then(f).catch(() => false)),
+  ).then(
+    (results) =>
+      results.every(Boolean) &&
+      [...drafts.values()].every(
+        (d) => !gehoert(d.id) || (!d.dirty && !d.inflight),
+      ),
+  );
+  try {
+    return await Promise.race([saving, deadline]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 };
 
 /**
@@ -43,24 +76,18 @@ export const registerNotesFlusher = (flush: NotesFlusher): (() => void) => {
  * Wirft nicht; auch waehrend des Wartens neu erfasste Aenderungen zaehlen mit.
  * Nach der Gesamtfrist weiter im Hintergrund sichern; Schreibsperren bleiben bestehen.
  */
-export const flushAllNotes = async (timeoutMs = 3000): Promise<boolean> => {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const deadline = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), timeoutMs);
-  });
-  const saving = Promise.all(
-    [...flushers].map((f) => Promise.resolve().then(f).catch(() => false)),
-  ).then(
-    (results) =>
-      results.every(Boolean) &&
-      [...drafts.values()].every((d) => !d.dirty && !d.inflight),
-  );
-  try {
-    return await Promise.race([saving, deadline]);
-  } finally {
-    if (timer !== null) clearTimeout(timer);
-  }
-};
+export const flushAllNotes = (timeoutMs = 3000): Promise<boolean> =>
+  flushWhere(() => true, timeoutMs);
+
+/**
+ * Wie `flushAllNotes`, aber nur fuer die Notizen einer Besprechung (lva#871): Scheitert das
+ * Speichern einer anderen Besprechung, blockiert das den Stopp dieser nicht. Die anderen
+ * Entwuerfe bleiben mit ihrem Fehlerstatus und den Wiederholungen unveraendert bestehen.
+ */
+export const flushNotesFor = (
+  meetingId: string,
+  timeoutMs = 3000,
+): Promise<boolean> => flushWhere((id) => id === meetingId, timeoutMs);
 
 interface NotesDraft {
   id: string;
@@ -292,7 +319,7 @@ const openDraft = (id: string): NotesDraft => {
     unregister: () => {},
   };
   drafts.set(id, d);
-  d.unregister = registerNotesFlusher(d.flush);
+  d.unregister = registerNotesFlusher(d.flush, id);
   void loadDraft(d);
   return d;
 };
