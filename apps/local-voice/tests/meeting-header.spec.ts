@@ -479,14 +479,11 @@ test.describe("Symbolzeile und Menue", () => {
     const text = await page.evaluate(() => navigator.clipboard.readText());
     expect(text.startsWith("Guten Morgen zusammen")).toBe(true);
     expect(text).not.toContain("[0:04]");
-    // Das Kopier-Symbol liefert die Fassung mit Zeitmarken.
-    await page.getByTestId("copy-transcript").click();
-    await expect(page.getByTestId("copy-transcript")).toHaveAttribute(
-      "aria-label",
-      "Kopiert",
-    );
-    const withMeta = await page.evaluate(() => navigator.clipboard.readText());
-    expect(withMeta).toContain("[0:04]: Guten Morgen zusammen");
+    // Y2: auch die Fassung mit Zeitmarken steht im Kopieren-Menue.
+    await page.getByTestId("meeting-copy-menu").click();
+    await page.getByTestId("copy-menu-transcript").click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toContain("[0:04]: Guten Morgen zusammen");
   });
 
   test("Menue: Loeschen fragt nach, Abbrechen loescht nichts, Bestaetigen loescht und schliesst die Ansicht", async ({

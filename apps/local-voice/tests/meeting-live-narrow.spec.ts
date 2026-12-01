@@ -118,6 +118,7 @@ test("AK6: bei 480x800 aufnehmen, Notiz mit Zeitstempel speichern und Transkript
   await expect(pad(page)).toBeVisible();
   await setPosition(page, 65_000);
   await pad(page).getByTestId("note-starter").fill("Budget bis Freitag freigegeben");
+  await expect(pad(page).getByTestId("note-starter")).toBeFocused();
   await page.keyboard.press("Enter");
   await setPosition(page, 95_000);
   await pad(page).locator("textarea").last().fill("[ ] Angebot schicken");
@@ -131,9 +132,13 @@ test("AK6: bei 480x800 aufnehmen, Notiz mit Zeitstempel speichern und Transkript
   expect(report.nested).toEqual([]);
   await expect.poll(async () => (await calls(page, "meeting_notes_save")).length).toBeGreaterThan(0);
   const saves = await calls(page, "meeting_notes_save");
+  expect((saves.at(-1)!.args as any).meetingId).toBe("m-neu");
   expect((saves.at(-1)!.args as any).blocks[0]).toMatchObject({ text: "Budget bis Freitag freigegeben", at_ms: 65_000 });
   await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(pad(page).locator("[data-kind=todo]")).toHaveCount(1);
+  expect(await inViewport(pad(page).locator("textarea").first(), 480, 800)).toBe(true);
+  expect(await inViewport(page.getByTestId("rec-live"), 480, 800)).toBe(true);
+  expect(await inViewport(page.getByTestId("rec-detail-head"), 480, 800)).toBe(true);
   await shoot(page, "nach-m5-live-480");
 });
 
@@ -209,6 +214,7 @@ const liveWith = async (page: Page, count: number, width = 1366) => {
   await openRecordings(page, width, 768);
   await startRecording(page);
   await expect(pad(page)).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: "Transkript", exact: true })).toHaveAttribute("aria-selected", "true");
   await emitLive(
     page,
     "m-neu",
@@ -656,6 +662,7 @@ test("Aufnahme startet waehrend ein Import laeuft: die Aufnahme ist gewaehlt, de
   await expect(
     page.locator('[data-meeting-id="m-imp1"]').getByTestId("job-bar"),
   ).toHaveCount(0);
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(pad(page)).toBeVisible();
   await expect(page.getByTestId("rec-live")).toBeVisible();
   await expect(page.locator('[data-meeting-id="m-neu"]')).toHaveAttribute(
@@ -672,6 +679,9 @@ test("Projekt wird geloescht, waehrend die Aufnahme darin laeuft: die Aufnahme b
   await startRecording(page);
   await expect(pad(page)).toHaveCount(1);
   await setPosition(page, 30_000);
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+  await pad(page).getByTestId("note-starter").click();
+  await expect(pad(page).getByTestId("note-starter")).toBeFocused();
   await page.keyboard.type("Wichtig waehrend der Aufnahme");
   await emitLive(page, "m-neu", [seg(0, "Live-Satz 0")]);
 
@@ -693,6 +703,7 @@ test("Projekt wird geloescht, waehrend die Aufnahme darin laeuft: die Aufnahme b
     "Wichtig waehrend der Aufnahme",
   );
   await emitLive(page, "m-neu", [seg(1, "Live-Satz 1")]);
+  await page.getByRole("tab", { name: "Transkript", exact: true }).click();
   await expect(page.getByText("Live-Satz 1")).toBeVisible();
   expect(await renderedIndices(page)).toEqual([0, 1]);
   // Die Liste steht auf "Alle Aufnahmen" und zeigt die laufende Aufnahme.
@@ -721,6 +732,8 @@ test("Fenster wird waehrend der Aufnahme schmal und wieder breit: Notizblock, Te
 
   await page.setViewportSize({ width: 480, height: 800 });
   await expect(page.getByTestId("meeting-one-sheet")).toBeVisible();
+  expect(await inViewport(pad(page).locator("textarea").first(), 480, 800)).toBe(true);
+  expect(await inViewport(page.getByTestId("rec-live"), 480, 800)).toBe(true);
   await expect(pad(page).locator("textarea").first()).toHaveValue(
     "Noch nicht gespeichert",
   );

@@ -270,6 +270,14 @@ test("AK9: Namen, Rollen und Verweise - jeder Reiter der Arbeitsflaeche und der 
       expect(await audit(page), `${area} Reiter ${i}`).toEqual([]);
     }
   }
+  await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+  const views = page.getByRole("tablist", { name: "Protokollansichten", exact: true }).getByRole("tab");
+  await expect(views).toHaveText(["Dokument", "KI-Notizen"]);
+  for (let i = 0; i < await views.count(); i++) {
+    await views.nth(i).click();
+    await expect(views.nth(i)).toHaveAttribute("aria-selected", "true");
+    expect(await audit(page), `Protokoll Unteransicht ${i}`).toEqual([]);
+  }
 });
 
 test("AK9: Namen, Rollen und Verweise - ohne Auswahl und waehrend einer Aufnahme", async ({

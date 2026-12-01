@@ -181,7 +181,7 @@ const lower = (page: Page) => page.getByTestId("rec-content");
 const centerTab = (page: Page, name: string) =>
   content(page).getByRole("tab", { name, exact: true });
 const lowerTab = (page: Page, name: string) =>
-  lower(page).getByRole("tab", { name: name === "Notizen" ? "Meine Notizen" : name, exact: true, includeHidden: true });
+  lower(page).getByRole("tab", { name: name === "Notizen" ? "Meine Notizen" : name, exact: true });
 const head = (page: Page) => page.getByTestId("rec-detail-head");
 
 const openM2 = async (page: Page, width = 1366, height = 768) => {
@@ -217,8 +217,8 @@ test.describe("G4 Logik", () => {
 
   test("Migration: alte Reiter der Mitte und rechts ergeben die neuen", () => {
     expect(centerFromLegacy(null)).toBe("transcript");
-    expect(centerFromLegacy("notes")).toBe("transcript");
-    expect(centerFromLegacy("ai")).toBe("transcript");
+    expect(centerFromLegacy("notes")).toBe("notes");
+    expect(centerFromLegacy("ai")).toBe("minutes");
     expect(centerFromLegacy("minutes")).toBe("minutes");
     expect(centerFromLegacy("compare")).toBe("compare");
     expect(lowerFromLegacy(null, null)).toBe("notes");
@@ -325,11 +325,8 @@ test.describe("Reiterverteilung", () => {
     const row = content(page).locator('[data-segment-index="45"]');
     await expect(row).toHaveAttribute("data-highlighted", "true");
     await expect(row).toBeInViewport();
-    // Rechts bleibt es bei den KI-Notizen, links beim Transkript.
-    await expect(lowerTab(page, "KI-Notizen")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
+    // Der Unterreiter bleibt gemerkt, waehrend das Blatt die Quelle zeigt.
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("lva.ui.meetings.lowerTab"))).toBe("ai");
     await expect(view).toBeHidden();
     await expect(centerTab(page, "Transkript")).toHaveAttribute(
       "aria-selected",
@@ -423,7 +420,7 @@ test.describe("Reiterverteilung", () => {
     [
       "KI-Notizen",
       { "lva.ui.meetings.midTab": "ai" },
-      "Transkript",
+      "Protokoll",
       "KI-Notizen",
     ],
     ["Fragen", { "lva.ui.meetings.rightTab": "chat" }, "Transkript", "Fragen"],
@@ -441,7 +438,9 @@ test.describe("Reiterverteilung", () => {
       if (lowerName === "Fragen") {
         await expect(page.getByRole("dialog", { name: "Fragen stellen" })).toBeVisible();
       } else if (lowerName === "KI-Notizen") {
+        await expect(lowerTab(page, lowerName)).toBeVisible();
         await expect(lowerTab(page, lowerName)).toHaveAttribute("aria-selected", "true");
+        await expect(page.getByTestId("enhanced-notes")).toBeVisible();
       } else {
         await centerTab(page, "Meine Notizen").click();
         await expect(page.getByTestId("my-notes")).toBeVisible();
@@ -812,15 +811,16 @@ test.describe("Protokoll und KI-Notizen kompakt", () => {
       await openM2(page, width, height);
       // Protokoll: Mitte.
       await centerTab(page, "Protokoll").click();
-      const tabs = (await head(page).getByRole("tablist").boundingBox())!;
+      const protocolTabs = content(page).getByRole("tablist", { name: "Protokollansichten", exact: true });
+      await expect(protocolTabs).toHaveCount(1);
+      const tabs = (await protocolTabs.boundingBox())!;
       const doc = (await page.getByTestId("minutes-doc").boundingBox())!;
       const gapMinutes = doc.y - (tabs.y + tabs.height);
       expect(gapMinutes, "Protokoll").toBeGreaterThan(0);
       expect(gapMinutes, "Protokoll").toBeLessThanOrEqual(48);
-      // KI-Notizen: rechts.
-      await centerTab(page, "Protokoll").click();
-    await lowerTab(page, "KI-Notizen").click();
-      const lowerTabs = (await lower(page).getByRole("tablist").boundingBox())!;
+      // KI-Notizen: dieselben Unterreiter im Protokoll.
+      await lowerTab(page, "KI-Notizen").click();
+      const lowerTabs = (await protocolTabs.boundingBox())!;
       const card = (await lower(page)
         .getByTestId("enhanced-notes")
         .locator("> div.rounded-lg")

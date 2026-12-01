@@ -12,6 +12,7 @@ import {
 import { toast } from "sonner";
 import { IconButton } from "../../ui/IconButton";
 import { PageShell } from "../../ui/PageShell";
+import { PrepSlotContext } from "./people/prepSlot";
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import { useRecordingActive } from "../../../hooks/useRecordingActive";
 import {
@@ -216,6 +217,7 @@ export const MeetingsSettings: React.FC = () => {
   const [notesEl, setNotesEl] = useState<HTMLDivElement | null>(null);
   // lva#1026: Platz der schwebenden Wiedergabe-Leiste.
   const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
+  const [prepSlot, setPrepSlot] = useState<HTMLDivElement | null>(null);
 
   // Gemerkte Besprechung beim Start laden; gibt es sie nicht mehr, vergessen.
   // Hat inzwischen etwas anderes die Auswahl uebernommen (eine laufende
@@ -849,6 +851,7 @@ export const MeetingsSettings: React.FC = () => {
   );
 
   return (
+    <PrepSlotContext.Provider value={prepSlot}>
     <PageShell
       fill
       title={t("workspace.recordings")}
@@ -993,10 +996,8 @@ export const MeetingsSettings: React.FC = () => {
           centerTab={centerTab}
           onCenterTab={setCenterTab}
           notesTab={notesTab}
-          onLowerTab={(tab) => {
-            setRightTab(tab);
-            setCenterTab(tab === "ai" ? "minutes" : "notes");
-          }}
+          onLowerTab={setRightTab}
+          onPrepSlot={setPrepSlot}
           chatOpen={chatOpen}
           onChatToggle={toggleChat}
           onMeetingChange={setSelected}
@@ -1015,5 +1016,6 @@ export const MeetingsSettings: React.FC = () => {
         />
       )}
     </PageShell>
+    </PrepSlotContext.Provider>
   );
 };

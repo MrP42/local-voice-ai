@@ -239,8 +239,8 @@ interface MeetingDetailProps {
   onAutoRenameStarted?: () => void;
   /** lva#504: Hinweis an Teilnehmende, oberhalb des Blatts. */
   participantNoticeSlot?: React.ReactNode;
-  /** lva#505: Fehlercodes mit Hilfeaktion, unter dem Fortschritt. */
-  errorCodesSlot?: React.ReactNode;
+  /** lva#505: Portalziel fuer PrepCard im Reiter Meine Notizen (PrepSlotContext). */
+  onPrepSlot?: (element: HTMLDivElement | null) => void;
 }
 
 export const MeetingDetail: React.FC<MeetingDetailProps> = ({
@@ -264,7 +264,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   autoRename = false,
   onAutoRenameStarted,
   participantNoticeSlot,
-  errorCodesSlot,
+  onPrepSlot,
 }) => {
   const { t, i18n } = useTranslation();
   const meetingId = meeting.id;
@@ -650,6 +650,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     }
     if (citation.source === "user_notes" || citation.source === "ai_notes") {
       onLowerTab(citation.source === "user_notes" ? "notes" : "ai");
+      setCenterTab(citation.source === "user_notes" ? "notes" : "minutes");
       if (citation.ref_key) {
         const attr =
           citation.source === "user_notes" ? "data-block-id" : "data-entry-id";
@@ -1060,6 +1061,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   /** KI-Notizen bzw. Protokoll neu erzeugen: Reiter zeigen, dann starten. */
   const regenerateNotes = (choice?: DocBasisChoice) => {
     onLowerTab("ai");
+    setCenterTab("minutes");
     // G5: Grundlage = aktive Fassung, Sprache = letzte Wahl bzw. die der App (ohne Dialog).
     const basis = toDocBasis(choice ?? initialDocBasisChoice(i18n.language));
     void commands.meetingNotesEnhance(meetingId, null, basis).then((result) => {
@@ -1799,7 +1801,6 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         heldForRecording={held}
         queue={importQueue}
       />
-      {errorCodesSlot}
 
       <PartsTrigger
         info={partsInfo}
@@ -1896,11 +1897,17 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         data-testid="mid-panel-notes"
         aria-label={t("meetings.sheet.myNotes")}
         hidden={centerTab !== "notes"}
-        className={centerTab === "notes" ? "min-h-0 flex-1 overflow-y-auto" : "hidden"}
+        className={centerTab === "notes" ? "relative min-h-0 flex-1 overflow-hidden" : "hidden"}
       >
-        <div ref={notesRef}>
+        <div ref={notesRef} className="h-full overflow-y-auto">
           <MyNotesView meeting={meeting} live={live} compact={compact} />
         </div>
+        <div
+          ref={onPrepSlot}
+          data-testid="meeting-prep-slot"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-x-2 bottom-2 z-10"
+        />
       </div>
       <div hidden={centerTab !== "minutes"} className={centerTab === "minutes" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
         <TabList

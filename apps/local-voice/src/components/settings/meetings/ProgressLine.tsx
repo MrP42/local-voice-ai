@@ -94,6 +94,7 @@ const RunningPart: React.FC<{
           </span>
         )}
       </span>
+      <span data-testid="progress-line-detail" className="text-text/60">{detail}</span>
       <div className="w-24 shrink-0 sm:w-32">
         <Bar progress={progress} thin />
       </div>
@@ -321,6 +322,7 @@ export const ProgressLine: React.FC<ProgressLineProps> = ({
   return (
     <div
       data-testid="progress-line"
+      data-phase={progress?.phase}
       data-state={progress?.state ?? (place ? "queued" : "idle")}
       role="group"
       aria-label={t("meetings.progressLine.label")}

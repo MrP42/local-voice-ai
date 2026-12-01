@@ -108,6 +108,8 @@ const row = (page: Page, index: number) =>
   page.locator(`[data-segment-index="${index}"]`);
 const columnPlayer = (page: Page, track: "mic" | "system") =>
   page.getByTestId(track === "mic" ? "rec-player" : "rec-player-system");
+const audioPaused = (page: Page, track: "mic" | "system") =>
+  columnPlayer(page, track).locator("audio").evaluate((audio: HTMLAudioElement) => audio.paused);
 const askButton = (page: Page) => page.getByTestId("status-ask");
 const askFloat = (page: Page) =>
   page.getByRole("dialog", { name: "Fragen stellen" });
@@ -167,26 +169,18 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
       "aria-pressed",
       "false",
     );
-    // Die Spalte „Bedienung“ zeigt dasselbe: die Gegenseite spielt, das Mikrofon nicht.
-    await expect(
-      columnPlayer(page, "system").getByRole("button", { name: "Pause", includeHidden: true }),
-    ).toBeHidden();
-    await expect(
-      columnPlayer(page, "mic").getByRole("button", { name: "Wiedergabe", includeHidden: true }),
-    ).toBeHidden();
+    // Die echten Audioquellen folgen der Leiste; ein fehlendes Element ist ein Fehler.
+    await expect.poll(() => audioPaused(page, "system")).toBe(false);
+    await expect.poll(() => audioPaused(page, "mic")).toBe(true);
 
     // Pause und Weiter über die Leiste; die Spalte folgt.
     await dockToggle(page).click();
     await expect(dock(page)).toHaveAttribute("data-playing", "false");
     await expect(dockToggle(page)).toHaveAccessibleName("Abspielen");
-    await expect(
-      columnPlayer(page, "system").getByRole("button", { name: "Wiedergabe", includeHidden: true }),
-    ).toBeHidden();
+    await expect.poll(() => audioPaused(page, "system")).toBe(true);
     await dockToggle(page).click();
     await expect(dock(page)).toHaveAttribute("data-playing", "true");
-    await expect(
-      columnPlayer(page, "system").getByRole("button", { name: "Pause", includeHidden: true }),
-    ).toBeHidden();
+    await expect.poll(() => audioPaused(page, "system")).toBe(false);
     // Bedient wird nur noch die Leiste; die Audioquelle folgt.
     await dockToggle(page).click();
     await expect(dock(page)).toHaveAttribute("data-playing", "false");
@@ -375,26 +369,19 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     );
   });
 
-  // lva#1058: Tempo im Spur-Player der Spalte gilt auch nach dem Wechsel zur Gegenseite.
-  test("Tempo im Spur-Player der Spalte gilt auch für die andere Spur", async ({
+  // lva#1058: Tempo in der Leiste gilt auch nach dem Wechsel zur Gegenseite.
+  test("Tempo in der Wiedergabe-Leiste gilt auch für die andere Spur", async ({
     page,
   }) => {
     await install(page);
     await openM2(page);
-    const micRate = columnPlayer(page, "mic").getByRole("button", {
-      name: "Playback speed",
-    });
-    await micRate.click();
-    await page
-      .getByRole("option", { name: "1.5×" })
-      .evaluate((el: HTMLElement) => el.click());
-    await expect(micRate).toHaveText("1.5×");
-    // Gegenseite und die Audio-Elemente beider Spuren ziehen nach.
-    await expect(
-      columnPlayer(page, "system").getByRole("button", {
-        name: "Playback speed",
-      }),
-    ).toHaveText("1.5×");
+    await rowText(page, 0).click();
+    await expect(dock(page)).toBeVisible();
+    const rate = page.getByTestId("play-dock-rate");
+    await rate.click();
+    await page.getByRole("menuitemradio", { name: "1.5×", exact: true }).click();
+    await expect(rate).toHaveText("1.5×");
+    // Die Audio-Elemente beider Spuren ziehen nach.
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -405,7 +392,6 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
       )
       .toEqual([1.5, 1.5]);
     // Über die Leiste zur Gegenseite wechseln: sie spielt mit 1.5×.
-    await rowText(page, 0).click();
     await expect(dock(page)).toBeVisible();
     await dockRegion(page)
       .getByRole("group", { name: "Tonspur" })
@@ -414,6 +400,10 @@ test.describe("Wiedergabe-Leiste (1440 px)", () => {
     await expect(
       dockRegion(page).getByRole("button", { name: "Wiedergabetempo 1.5×" }),
     ).toBeVisible();
+    await expect.poll(() => audioPaused(page, "system")).toBe(false);
+    await expect.poll(() => audioPaused(page, "mic")).toBe(true);
+    await expect.poll(() => columnPlayer(page, "system").locator("audio")
+      .evaluate((audio: HTMLAudioElement) => audio.playbackRate)).toBe(1.5);
   });
 
   // lva#1058: ein langsamer Doppelklick (zweiter Klick nach 250 ms, innerhalb der

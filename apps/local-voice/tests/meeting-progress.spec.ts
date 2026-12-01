@@ -323,8 +323,9 @@ test.describe("Statusbereich der Detailansicht", () => {
     await expect(panel(page)).toBeVisible();
     await expect(page.getByTestId("progress-line-phase")).toHaveText("Transkription");
     await expect(page.getByTestId("progress-line-percent")).toHaveText("42 %");
-    await expect(page.getByTestId("progress-line-phase")).toHaveAttribute("title", /29:24 von 70:00 Audio/);
-    await expect(page.getByTestId("progress-line-phase")).toHaveAttribute("title", /Laufzeit 12:3\d/);
+    await expect(page.getByTestId("progress-line-detail")).toBeVisible();
+    await expect(page.getByTestId("progress-line-detail")).toContainText("29:24 von 70:00 Audio");
+    await expect(page.getByTestId("progress-line-detail")).toContainText(/Laufzeit 12:3\d/);
     await expect(page.getByTestId("progress-line-eta")).toHaveText("noch ca. 24 Min.");
     await expect(panel(page).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",

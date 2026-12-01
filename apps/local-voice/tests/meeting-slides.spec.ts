@@ -783,7 +783,8 @@ test.describe("Folien erkennen", () => {
     await expect(panel).toHaveAttribute("data-phase", "slides");
     await expect(page.getByTestId("progress-line-phase")).toHaveText("Folien");
     await expect(page.getByTestId("progress-line-percent")).toHaveText("33 %");
-    await expect(page.getByTestId("progress-line-phase")).toHaveAttribute("title", /19:40 von 59:00 Video/);
+    await expect(page.getByTestId("progress-line-detail")).toBeVisible();
+    await expect(page.getByTestId("progress-line-detail")).toContainText("19:40 von 59:00 Video");
     await expect(page.getByTestId("progress-line-pause")).toBeEnabled();
     await expect(page.getByTestId("progress-line-stop")).toBeEnabled();
     // Waehrend des Laufs ist der Menue-Eintrag gesperrt und das Transkript waechst nicht mit.
