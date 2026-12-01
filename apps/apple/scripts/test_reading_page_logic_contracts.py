@@ -155,7 +155,7 @@ def list_quickstart_guard(views, model, library):
     quick = section(views, "struct ReadingPageQuickStart: View {", "private struct ReadingPageQuickStartLabel")
     assert "PasteButton(supportedContentTypes:" in quick and "onPaste(providers)" in quick
     assert "typeSize.isAccessibilitySize" in quick
-    assert "minHeight: 44" in quick
+    assert "minHeight: stacked ? 44 : 64" in quick
     for ident in ['identifier + "Scan"', 'identifier + "Photos"', 'identifier + "Paste"']:
         assert ident in quick
     rowView = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
@@ -318,6 +318,35 @@ class ReadingPageConnectionTests(unittest.TestCase):
         self.assertIn("recognitionGuard.switchTo(nil)", delete)
         with self.assertRaises(AssertionError):
             self.assertIn("recognitionGuard.switchTo(nil)", delete.replace("recognitionGuard.switchTo(nil)", ""))
+
+
+def cancel_contract(model: str) -> None:
+    """R4: Je Bild sofort übernehmen, Abbrechen vor dem nächsten Bild, keine Waise."""
+    loop = model.split("for (index, item) in batch.enumerated()", 1)[1].split("if stopped {", 1)[0]
+    needle = "guard recognitionProgress?.mayContinue ?? false else { stopped = true; break }"
+    assert needle in loop
+    insert = "e.insert([capture], into: pageID, after: anchor)"
+    assert insert in loop
+    # Gegenprobe-fest: Mitgliedschaft vor .index() prüfen
+    assert loop.index(needle) < loop.index(insert)
+    assert "try e.store.delete(pageID)" in model.split("func append(_ sources:", 1)[1].split("func append(text:", 1)[0]
+    start = model.split("func startPage(from sources:", 1)[1].split("func cancelRecognition", 1)[0]
+    assert "Task { await append(sources" in start and "return page" in start
+
+
+class RecognitionCancelContract(unittest.TestCase):
+    def test_cancel_keeps_recognized_images(self):
+        model = read("iPhone/Library/ReadingPagesModel.swift")
+        cancel_contract(model)
+        for old, new in [("guard recognitionProgress?.mayContinue ?? false else { stopped = true; break }", ""),
+                         ("e.insert([capture], into: pageID, after: anchor)", "e.insert(added, into: pageID, after: captureID)"),
+                         ("try e.store.delete(pageID)\n            }", "}")]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                cancel_contract(model.replace(old, new))
+        views = read("iPhone/Library/ReadingPagesViews.swift")
+        self.assertIn("pages.cancelRecognition()", views)
+        self.assertIn("AccessibilityNotification.Announcement(label).post()", views)
+        self.assertNotIn("await ReadingPagesModel.shared.createPage(from:", read("iPhone/Library/TextIntakeViews.swift"))
 
 
 if __name__ == "__main__":
