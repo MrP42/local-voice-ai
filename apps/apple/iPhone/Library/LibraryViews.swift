@@ -1297,19 +1297,17 @@ struct VoiceListContent: View {
             // Wofür die Wahl gilt (lva#352): alle Bücher der Sprache oder nur dieses Buch.
             if let lang {
                 let name = Locale.current.localizedString(forLanguageCode: lang) ?? lang
+                // Vorlese-Seiten laufen als Buch mit der ID „page:…“ (ReadingPagePlaybackSource); dort heißt es „Seite“.
+                let isPage = playback.book?.id.hasPrefix("page:") == true
                 Section {
-                    Toggle("Nur für dieses Buch", isOn: Binding(
+                    Toggle(isPage ? "Nur für diese Seite" : "Nur für dieses Buch", isOn: Binding(
                         get: { playback.voiceScope == .book },
                         set: { playback.setBookOnlyVoice($0) }))
                     .frame(minHeight: 44)
                 } header: {
                     Text("Stimmen für \(name)")
                 } footer: {
-                    Text(playback.voiceLanguageMissing ? "Für \(name) ist auf dem iPhone keine Stimme installiert. Es liest eine Stimme einer anderen Sprache."
-                         : playback.voiceScope != .book ? "Standardstimme für Bücher auf \(name). Ohne eigene Wahl nimmt das iPhone automatisch eine Stimme dieser Sprache."
-                         : playback.bookVoiceMissing
-                         ? "Die eigene Stimme dieses Buchs fehlt auf dem iPhone. Es liest die Standardstimme für \(name)."
-                         : "Eigene Stimme für dieses Buch (\(name)).")
+                    Text(scopeFooter(name: name, isPage: isPage))
                 }
             }
             ForEach(ownPhonon, id: \.self) { language in phononSection(language) }
@@ -1374,6 +1372,23 @@ struct VoiceListContent: View {
                 group.voices.contains { $0.identifier == playback.voiceIdentifier }
             }) { othersShown = true }
         }
+    }
+
+    /// Fußtext zur Wahl „Nur für dieses Buch / diese Seite“.
+    private func scopeFooter(name: String, isPage: Bool) -> String {
+        if playback.voiceLanguageMissing {
+            return "Für \(name) ist auf dem iPhone keine Stimme installiert. Es liest eine Stimme einer anderen Sprache."
+        }
+        if playback.voiceScope != .book {
+            let standard = isPage ? "Standardstimme für \(name)." : "Standardstimme für Bücher auf \(name)."
+            return standard + " Ohne eigene Wahl nimmt das iPhone automatisch eine Stimme dieser Sprache."
+        }
+        if playback.bookVoiceMissing {
+            let owner = isPage ? "dieser Seite" : "dieses Buchs"
+            return "Die eigene Stimme \(owner) fehlt auf dem iPhone. Es liest die Standardstimme für \(name)."
+        }
+        let target = isPage ? "diese Seite" : "dieses Buch"
+        return "Eigene Stimme für \(target) (\(name))."
     }
 
     /// „Eigene Stimme“ (Apple Personal Voice): nur auf Tipp freigeben, dann die Stimmen der Lesesprache.

@@ -324,7 +324,7 @@ final class ReadingPagesModel: ObservableObject {
     func resolve(_ choice: CompositionChoice, with action: CompositionAction) {
         perform(choice.pageID) { e in
             guard try e.resolve(choice, with: action) else {
-                error = "Die Seite wurde inzwischen geändert. Bitte die Aufnahme erneut auswählen."
+                error = "Die Seite wurde inzwischen geändert. Bitte das Bild erneut auswählen."
                 compositionChoice = nil
                 return
             }
@@ -335,6 +335,10 @@ final class ReadingPagesModel: ObservableObject {
     func deletePage(_ pageID: String) {
         do {
             try flushText(pageID)
+            // Läuft genau diese Seite, zuerst die Wiedergabe beenden: sonst liest der Player die gelöschte
+            // Seite weiter, und der Mini-Player zeigt sie noch (Vorlesen-Redesign R2).
+            let playback = LibraryPlayback.shared
+            if playback.pageID == pageID { playback.stop() }
             try editor().store.delete(pageID)
             if recognizing == pageID { recognitionGuard.switchTo(nil) }
             if compositionChoice?.pageID == pageID { compositionChoice = nil }

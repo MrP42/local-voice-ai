@@ -19,6 +19,8 @@ struct BookTalkButton: View {
 
     init(compact: Bool = false) { self.compact = compact }
 
+    private var isPage: Bool { playback.book?.id.hasPrefix("page:") == true }
+
     var body: some View {
         Button { shown = true } label: {
             if compact {
@@ -34,8 +36,9 @@ struct BookTalkButton: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Fragen zum Buch")
-        .accessibilityHint("Öffnet das Gespräch über das Buch")
+        // Vorlese-Seiten laufen als Buch mit der ID „page:…“ (ReadingPagePlaybackSource); dort heißt es „Text“.
+        .accessibilityLabel(isPage ? "Fragen zum Text" : "Fragen zum Buch")
+        .accessibilityHint(isPage ? "Öffnet das Gespräch über den Text" : "Öffnet das Gespräch über das Buch")
         .accessibilityIdentifier("bookTalkButton")
         .sheet(isPresented: $shown) {
             if let book = playback.book { BookTalkSheet(book: book) }

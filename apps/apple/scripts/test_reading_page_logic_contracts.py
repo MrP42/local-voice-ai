@@ -107,7 +107,68 @@ def buffer_guard(source):
     assert "guard var page = try page(id) else { throw ReadingPageError.invalid }" in update
 
 
+def delete_stops_playback_guard(model, playback):
+    # Vorlesen-Redesign R2: Löschen einer gerade vorgelesenen Seite beendet zuerst die Wiedergabe.
+    assert "func deletePage(" in model and "func readAloud(" in model
+    delete = section(model, "func deletePage(", "func readAloud(")
+    stop = "if playback.pageID == pageID { playback.stop() }"
+    remove = "try editor().store.delete(pageID)"
+    assert "let playback = LibraryPlayback.shared" in delete
+    assert stop in delete and remove in delete
+    assert delete.index(stop) < delete.index(remove)
+    # `stop()` muss die Seite aus dem Player nehmen, sonst zeigt der Mini-Player sie weiter.
+    assert "func stop() {" in playback and "func scene(active:" in playback
+    body = section(playback, "func stop() {", "func scene(active:")
+    assert "book = nil" in body and "pageID = nil" in body
+
+
+def no_action_sheets_guard(views, intake):
+    # Vorlesen-Redesign R1: iOS 26 verliert im `confirmationDialog` den cancel-Knopf; hier nur Alerts.
+    for source in (views, intake):
+        assert "confirmationDialog" not in source
+    assert '.alert("Seite löschen?"' in views
+    assert '.alert("Bild entfernen?"' in views
+    assert '.alert("Text verwerfen?"' in intake
+    assert "private var footnote: String {" in intake
+    footnote = section(intake, "private var footnote: String {", "/// Text aus der Zwischenablage")
+    assert "guard TextIntakeModel.routesToReadingPages else {" in footnote
+    routed = footnote.split("guard TextIntakeModel.routesToReadingPages else {", 1)[1].split("\n        }\n", 1)[1]
+    assert "als Seite im Reiter „Vorlesen“" in routed
+    assert "Bibliothek" not in routed
+
+
 class ReadingPageConnectionTests(unittest.TestCase):
+    def test_deleting_the_playing_page_stops_playback_first(self):
+        model = read("iPhone/Library/ReadingPagesModel.swift")
+        playback = read("iPhone/Library/LibraryPlayback.swift")
+        delete_stops_playback_guard(model, playback)
+        stop = "            if playback.pageID == pageID { playback.stop() }\n"
+        remove = "            try editor().store.delete(pageID)\n"
+        for old, new in [
+            (stop, ""),
+            ("if playback.pageID == pageID { playback.stop() }", "if true { playback.stop() }"),
+            (stop + remove, remove + stop),
+        ]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                delete_stops_playback_guard(model.replace(old, new), playback)
+        for old in ["book = nil; ", "pageID = nil; "]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                delete_stops_playback_guard(model, playback.replace(old, ""))
+
+    def test_reading_pages_use_alerts_and_the_page_footnote(self):
+        views = read("iPhone/Library/ReadingPagesViews.swift")
+        intake = read("iPhone/Library/TextIntakeViews.swift")
+        no_action_sheets_guard(views, intake)
+        for old, new in [('.alert("Seite löschen?"', '.confirmationDialog("Seite löschen?"'),
+                         ('.alert("Bild entfernen?"', '.confirmationDialog("Bild entfernen?"')]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                no_action_sheets_guard(views.replace(old, new, 1), intake)
+        for old, new in [('.alert("Text verwerfen?"', '.confirmationDialog("Text verwerfen?"'),
+                         ("als Seite im Reiter „Vorlesen“ ab", "in der Bibliothek ab")]:
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                no_action_sheets_guard(views, intake.replace(old, new))
+
+
     def test_buffer_only_removes_saved_text_and_rejects_stale_callbacks(self):
         source = read("VoiceCore/Sources/VoiceCore/ReadingPageEditing.swift")
         buffer_guard(source)
