@@ -20,7 +20,11 @@ struct AssistantConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .title) private var pulseSize: CGFloat = 56
+    /// Ring der Sprechfläche 96 pt, Seitenknöpfe 52 pt; beide wachsen mit der Schrift, gedeckelt bei 120 bzw. 64 pt.
+    @ScaledMetric(relativeTo: .title) private var ringMetric: CGFloat = 96
+    @ScaledMetric(relativeTo: .title) private var sideMetric: CGFloat = 52
+    private var ringSize: CGFloat { min(ringMetric, 120) }
+    private var sideSize: CGFloat { min(sideMetric, 64) }
     @State private var typing = false
     @State private var draft = ""
     @State private var showEndpoint = false
@@ -114,9 +118,10 @@ struct AssistantConversationView: View {
         dismiss()
     }
 
-    /// Zwei-Finger-Doppeltipp (VoiceOver): läuft eine Antwort, anhalten; sonst Stumm umschalten.
+    /// Zwei-Finger-Doppeltipp (VoiceOver) = Ring: tut, was der Ring gerade tut (Sprechen, Stumm, Zuhören, Anhalten).
     private func magicTap() {
-        if talk.phase == .thinking || talk.phase == .speaking { talk.stopAnswer() } else if talk.running { talk.toggleMute() }
+        guard !noModel else { return }
+        performRing()
     }
 
     private func sendDraft() {
@@ -1069,6 +1074,8 @@ struct AssistantConversationView: View {
 
     // MARK: Unten
 
+    /// Sprechfläche: eine Zustandszeile über dem großen Ring mit zwei Seitenknöpfen (Tastatur links, Beenden rechts). Bei sehr großer
+    /// Schrift steht die Zustandszeile im Inhalt, der scrollt; Ring und Seitenknöpfe bleiben in EINER Zeile.
     private var bottom: some View {
         VStack(spacing: 10) {
             if let hold = talk.holdNotice { holdBand(hold) }
@@ -1078,6 +1085,7 @@ struct AssistantConversationView: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(.bar)
+        .onChange(of: ringTitle) { _, title in announceRing(title) }
     }
 
     private var stateText: String {
@@ -1085,62 +1093,43 @@ struct AssistantConversationView: View {
         if AssistantController.demoQuote { return "Beispielansicht" }
         #endif
         if talk.loading { return "Wird gestartet …" }
-        guard talk.running else { return talk.canSend ? "Angehalten" : "Kein Modell bereit" }
-        if talk.muted, talk.phase == .listening || talk.phase == .hearing { return "Stumm, ich höre nicht zu" }
+        guard talk.running else { return talk.canSend ? "Tippe zum Sprechen" : "Kein Modell bereit" }
+        if talk.muted, talk.phase == .listening || talk.phase == .hearing { return "Stumm – ich höre nicht zu" }
         switch talk.phase {
         case .idle: return "Angehalten"
         case .listening: return "Ich höre zu"
         case .hearing: return "Du sprichst"
-        case .thinking: return "Ich denke nach"
-        case .speaking: return "Ich spreche"
+        case .thinking: return "Denkt nach"
+        case .speaking: return talk.bargeIn ? "Sprich, um zu unterbrechen" : "Antwortet"
         }
     }
 
-    private var sourcesLine: String {
-        if noModel { return "Wähle ein Modell, um zu sprechen." }
-        let list = AssistantAreaSettings.list(talk.usableAreas)
-        guard !list.isEmpty else { return "Keine Quellen aktiv" }
-        return "\(talk.isCloud ? "Cloud" : "Lokal") · Quellen: \(list)"
+    /// Woher die Antwort kommt: Cloud steht immer sichtbar in der Zustandszeile. Ohne Modell gibt es nichts zu sagen.
+    private var kindText: String? {
+        guard talk.canSend else { return nil }
+        return talk.isCloud ? "Cloud" : "Lokal"
     }
 
-    /// Zustandszeile: woraus die nächste Antwort kommt. Ohne Modell gibt es nichts zu sagen (auch nicht, solange es noch lädt).
-    private var contextLine: String? {
-        talk.canSend ? "Antwortet aus deinen Inhalten" : nil
+    /// Die eine Zustandszeile über dem Ring, zugleich ihr VoiceOver-Text.
+    private var statusLine: String {
+        [stateText, kindText].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Zustand, Datenkontext und Quellen als ein Satz für VoiceOver.
-    private var stateLabel: String {
-        var parts = [stateText, sourcesLine]
-        if let contextLine { parts.append(contextLine) }
-        return parts.joined(separator: ". ")
-    }
-
-    /// Zustandszeile: Text bricht um, nichts wird abgeschnitten (kein `lineLimit`). Bei sehr großer Schrift steht der Zustandskreis
-    /// über dem Text statt daneben, damit der Text die ganze Breite hat; der Block steht dann im scrollenden Inhalt.
+    /// Zustandszeile: Text bricht um, nichts wird abgeschnitten (kein `lineLimit`). Bei sehr großer Schrift steht sie im
+    /// scrollenden Inhalt.
     private var stateBlock: some View {
-        let layout = accessible ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            AssistantPulse(meter: talk.meter, phase: talk.phase, muted: talk.muted, loading: talk.loading, unavailable: noModel,
-                           reduceMotion: reduceMotion, size: pulseSize)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(stateText).font(.headline).fixedSize(horizontal: false, vertical: true)
-                Text(sourcesLine).font(.footnote).foregroundStyle(VoicePalette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let contextLine {
-                    Text(contextLine).font(.footnote).foregroundStyle(VoicePalette.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                #if DEBUG
-                if let ms = talk.firstSoundMs {
-                    Text("Erster Ton nach \(ms) ms").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
-                }
-                #endif
+        VStack(spacing: 2) {
+            Text(statusLine).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            #if DEBUG
+            if let ms = talk.firstSoundMs {
+                Text("Erster Ton nach \(ms) ms").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
             }
-            if !accessible { Spacer(minLength: 0) }
+            #endif
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(stateLabel)
+        .accessibilityLabel(statusLine)
         .accessibilityIdentifier("assistantState")
     }
 
@@ -1163,7 +1152,7 @@ struct AssistantConversationView: View {
         }
     }
 
-    /// Ohne Modell: Hauptknopf „Modell auswählen“ statt Stumm und Tastatur (beides ginge ins Leere). Er öffnet dasselbe Menü wie
+    /// Ohne Modell: Hauptknopf „Modell auswählen“ statt des Rings (Zuhören ginge ins Leere). Er öffnet dasselbe Menü wie
     /// „Mehr“ › „Modell“.
     private var noModelControls: some View {
         let layout = accessible ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
@@ -1174,9 +1163,9 @@ struct AssistantConversationView: View {
                 .accessibilityLabel("Modell auswählen")
                 .accessibilityHint("Öffnet die Liste der Modelle")
                 .accessibilityIdentifier("assistantChooseModel")
+                .layoutPriority(1)
 
-            AssistantControl(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false,
-                             stacked: !accessible, fillsRow: false) {
+            AssistantSideButton(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, size: sideSize) {
                 close()
             }
             .accessibilityLabel("Gespräch beenden")
@@ -1196,84 +1185,144 @@ struct AssistantConversationView: View {
             .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    /// Die Bedienknöpfe: normal in einer Reihe, bei sehr großer Schrift in zwei Spalten (Symbol über dem Text, der Text bricht um),
-    /// damit die feste Leiste unten nicht die halbe Höhe braucht und der Verlauf mehr als die Hälfte des Bildschirms behält.
+    /// Ring in der Mitte, links Tastatur, rechts Beenden – immer in einer Zeile, auch bei sehr großer Schrift (die Beschriftungen
+    /// brechen um; darüber hinaus zeigt der Large Content Viewer das Ziel groß).
     private var controls: some View {
-        let layout = accessible ? AnyLayout(AssistantGridLayout(columns: 2, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        let stacked = true
-        let fills = accessible
-        return layout {
-            AssistantControl(title: "Stumm", symbol: talk.muted ? "mic.slash.fill" : "mic.fill",
-                             tint: talk.muted ? VoicePalette.danger : VoicePalette.text, active: talk.muted, stacked: stacked, fillsRow: fills) {
-                talk.toggleMute()
-            }
-            .disabled(!talk.running)
-            .accessibilityLabel("Stumm")
-            .accessibilityValue(talk.muted ? "Ein" : "Aus")
-            .accessibilityHint("Schaltet das Zuhören aus oder an")
-            .accessibilityAddTraits(.isToggle)
-            .accessibilityIdentifier("assistantMute")
-
-            if talk.phase == .thinking || talk.phase == .speaking {
-                AssistantControl(title: "Antwort anhalten", symbol: "stop.fill", tint: VoicePalette.text, active: false, stacked: stacked, fillsRow: fills) {
-                    talk.stopAnswer()
-                }
-                .accessibilityLabel("Antwort anhalten")
-                .accessibilityIdentifier("assistantStop")
-            }
-
-            AssistantControl(title: "Tastatur", symbol: typing ? "keyboard.chevron.compact.down" : "keyboard",
-                             tint: VoicePalette.text, active: typing, stacked: stacked, fillsRow: fills) {
+        HStack(alignment: .top, spacing: 12) {
+            AssistantSideButton(title: "Tastatur", symbol: typing ? "keyboard.chevron.compact.down" : "keyboard",
+                                tint: VoicePalette.text, active: typing, size: sideSize) {
                 typing.toggle()
                 fieldFocused = typing
             }
             .accessibilityLabel(typing ? "Tastatur ausblenden" : "Tastatur einblenden")
             .accessibilityIdentifier("assistantKeyboard")
 
-            AssistantControl(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, stacked: stacked, fillsRow: fills) {
+            ringButton
+
+            AssistantSideButton(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, size: sideSize) {
                 close()
             }
             .accessibilityLabel("Gespräch beenden")
             .accessibilityIdentifier("assistantEnd")
         }
+        .frame(maxWidth: .infinity)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility3)
+    }
+
+    private var ringButton: some View {
+        Button { performRing() } label: {
+            VStack(spacing: 6) {
+                AssistantRing(meter: talk.meter, phase: talk.phase, muted: talk.muted, waiting: ringAction == .wait,
+                              symbol: ringSymbol, reduceMotion: reduceMotion, size: ringSize)
+                Text(ringTitle).font(.callout.weight(.semibold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(VoicePalette.text)
+        .disabled(ringAction == .wait)
+        .layoutPriority(1)
+        .accessibilityLabel(ringTitle)
+        .accessibilityHint(ringHint)
+        .accessibilityIdentifier(ringIdentifier)
+        .accessibilityShowsLargeContentViewer { Label(ringTitle, systemImage: ringSymbol) }
+    }
+
+    // MARK: Ring
+
+    /// Was der Ring je Zustand tut: immer das Naheliegende. Die Beschriftung steht sichtbar darunter und ist das VoiceOver-Label.
+    private enum RingAction { case start, mute, listen, stop, wait }
+
+    private var ringAction: RingAction {
+        if talk.loading { return .wait }
+        guard talk.running else { return .start }
+        if talk.phase == .thinking || talk.phase == .speaking { return .stop }
+        return talk.muted ? .listen : .mute
+    }
+
+    private var ringTitle: String {
+        switch ringAction {
+        case .start: return "Sprechen"
+        case .mute: return "Stumm"
+        case .listen: return "Zuhören"
+        case .stop: return "Anhalten"
+        case .wait: return "Startet …"
+        }
+    }
+
+    private var ringSymbol: String {
+        switch ringAction {
+        case .start, .mute: return "mic.fill"
+        case .listen: return "mic.slash.fill"
+        case .stop: return "stop.fill"
+        case .wait: return "ellipsis"
+        }
+    }
+
+    private var ringHint: String {
+        switch ringAction {
+        case .start: return "Startet das Zuhören"
+        case .mute: return "Schaltet das Zuhören aus"
+        case .listen: return "Schaltet das Zuhören wieder an"
+        case .stop: return "Hält die Antwort an"
+        case .wait: return ""
+        }
+    }
+
+    /// Bezeichner für die UI-Tests: `assistantMute` für Stumm und Zuhören, `assistantStop` für Anhalten.
+    private var ringIdentifier: String {
+        switch ringAction {
+        case .stop: return "assistantStop"
+        case .start: return "assistantStart"
+        case .mute, .listen, .wait: return "assistantMute"
+        }
+    }
+
+    private func performRing() {
+        switch ringAction {
+        case .start: Task { await talk.start() }
+        case .mute, .listen: talk.toggleMute()
+        case .stop: talk.stopAnswer()
+        case .wait: break
+        }
+    }
+
+    /// Wechselt die Belegung des Rings, sagt VoiceOver sie an (die Mehrfachbelegung soll nicht überraschen).
+    private func announceRing(_ title: String) {
+        guard ringAction != .wait, !noModel else { return }
+        AccessibilityNotification.Announcement("\(stateText). Hauptknopf: \(title)").post()
     }
 }
 
 // MARK: - Bausteine
 
-/// Knopf der Steuerleiste: Symbol über dem Text (bei sehr großer Schrift daneben), mindestens 56 pt hoch.
-private struct AssistantControl: View {
+/// Seitenknopf der Sprechfläche: runde Fläche mit Symbol, Beschriftung darunter; mindestens 44 pt Tippfläche.
+private struct AssistantSideButton: View {
     let title: String
     let symbol: String
     let tint: Color
     let active: Bool
-    let stacked: Bool
-    /// Füllt die Höhe der Zeile im Raster (gleich hohe Knöpfe nebeneinander); in der einzeiligen Leiste nicht.
-    let fillsRow: Bool
+    let size: CGFloat
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Group {
-                if stacked {
-                    VStack(spacing: 4) { icon; label }
-                } else {
-                    HStack(spacing: 10) { icon; label }
-                }
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.38, weight: .semibold))
+                    .frame(width: size, height: size)
+                    .background(active ? tint.opacity(0.18) : AssistantColors.card, in: Circle())
+                Text(title).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: fillsRow ? .infinity : nil)
-            .padding(.horizontal, 6)
             .foregroundStyle(tint)
-            .background(active ? tint.opacity(0.14) : AssistantColors.card, in: RoundedRectangle(cornerRadius: 14))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var icon: some View { Image(systemName: symbol).font(.title3) }
-
-    private var label: some View {
-        Text(title).font(.caption.weight(.semibold)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .accessibilityShowsLargeContentViewer { Label(title, systemImage: symbol) }
     }
 }
 
@@ -1304,103 +1353,70 @@ private struct AssistantThinkingDots: View {
     }
 }
 
-/// Ruhige Zustandsanzeige: Pegel beim Zuhören, langsames Atmen beim Denken, schnelleres beim Sprechen. Ohne Bewegung
-/// (Bewegung reduzieren) bleibt ein stehender Ring.
-private struct AssistantPulse: View {
+/// Großer Ring der Sprechfläche. Beim Zuhören wächst der Halo proportional zum Pegel (`listener.onLevel` → `AssistantLevelMeter`,
+/// Skala 0,7–1,35); beim Antworten atmet er langsam, beim Denken ist der Ring grau und ruhig, stumm ist er rot umrandet.
+/// Bewegung reduzieren: kein Skalieren und kein Atmen; der Pegel erscheint als Strichstärke des Rings in drei Stufen.
+private struct AssistantRing: View {
     @ObservedObject var meter: AssistantLevelMeter
     let phase: AssistantPhase
     let muted: Bool
-    let loading: Bool
-    /// Kein Modell: grauer, deaktivierter Mikrofon-Zustand statt des blauen Kreises.
-    let unavailable: Bool
+    let waiting: Bool
+    let symbol: String
     let reduceMotion: Bool
     let size: CGFloat
 
-    private var fill: Color { unavailable ? VoicePalette.secondaryText : muted ? VoicePalette.danger : AssistantColors.fill }
-    private var iconColor: Color { unavailable ? VoicePalette.background : .white }
-    private var level: Double { muted ? 0 : meter.level }
+    /// Skala des Halos zum Pegel (0 … 1): 0,7 bei Stille, 1,35 bei vollem Pegel.
+    static func haloScale(level: Double) -> Double { 0.7 + 0.65 * min(max(level, 0), 1) }
 
-    private var symbol: String {
-        if unavailable { return "mic.slash.fill" }
-        if loading { return "ellipsis" }
-        if muted, phase == .listening || phase == .hearing { return "mic.slash.fill" }
-        switch phase {
-        case .idle: return "pause.fill"
-        case .listening: return "mic.fill"
-        case .hearing: return "waveform"
-        case .thinking: return "ellipsis"
-        case .speaking: return "speaker.wave.2.fill"
-        }
+    /// Strichstärke bei „Bewegung reduzieren“: drei Stufen statt Skalierung.
+    static func strokeWidth(level: Double) -> CGFloat { level < 1.0 / 3 ? 2 : level < 2.0 / 3 ? 4 : 6 }
+
+    private var answering: Bool { phase == .thinking || phase == .speaking }
+    private var mutedLook: Bool { muted && !answering && !waiting }
+    private var listening: Bool { !muted && !waiting && (phase == .listening || phase == .hearing) }
+    private var level: Double { listening ? meter.level : 0 }
+    private var core: CGFloat { size * 0.74 }
+
+    private var fill: Color {
+        if waiting || phase == .thinking { return VoicePalette.secondaryText }
+        if mutedLook { return AssistantColors.card }
+        return AssistantColors.fill
     }
+
+    private var iconColor: Color { mutedLook ? VoicePalette.danger : .white }
 
     var body: some View {
         ZStack {
             halo
-            Circle().fill(fill).frame(width: size * 0.7, height: size * 0.7)
-            Image(systemName: symbol).font(.system(size: size * 0.28, weight: .semibold)).foregroundStyle(iconColor)
+            Circle().fill(fill).frame(width: core, height: core)
+            if mutedLook {
+                Circle().stroke(VoicePalette.danger, lineWidth: 3).frame(width: core, height: core)
+            }
+            Image(systemName: symbol).font(.system(size: size * 0.3, weight: .semibold)).foregroundStyle(iconColor)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
     @ViewBuilder private var halo: some View {
-        if reduceMotion || loading || unavailable || phase == .idle {
-            Circle().stroke(fill.opacity(0.3), lineWidth: 2).frame(width: size * 0.9, height: size * 0.9)
-        } else if phase == .thinking || phase == .speaking {
-            TimelineView(.animation) { context in
-                Circle().fill(fill.opacity(0.2)).scaleEffect(wave(at: context.date))
-            }
-        } else {
-            Circle().fill(fill.opacity(0.2))
-                .scaleEffect(0.72 + 0.28 * level)
+        if listening, reduceMotion {
+            Circle().stroke(AssistantColors.fill.opacity(0.5), lineWidth: Self.strokeWidth(level: level))
+                .frame(width: size * 0.9, height: size * 0.9)
+        } else if listening {
+            Circle().fill(AssistantColors.fill.opacity(0.22)).frame(width: core, height: core)
+                .scaleEffect(Self.haloScale(level: level))
                 .animation(.easeOut(duration: 0.12), value: level)
-        }
-    }
-
-    private func wave(at date: Date) -> Double {
-        let speed = phase == .speaking ? 5.0 : 2.2
-        return 0.78 + 0.22 * (sin(date.timeIntervalSinceReferenceDate * speed) + 1) / 2
-    }
-}
-
-/// Raster mit gleich breiten Spalten; jede Zeile ist so hoch wie ihr höchster Knopf (Text bricht um, nichts wird abgeschnitten).
-private struct AssistantGridLayout: Layout {
-    var columns: Int
-    var spacing: CGFloat = 8
-
-    private func columnWidth(_ width: CGFloat) -> CGFloat {
-        (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
-    }
-
-    private func rowHeights(width: CGFloat, subviews: Subviews) -> [CGFloat] {
-        let cell = columnWidth(width)
-        var heights: [CGFloat] = []
-        for (index, view) in subviews.enumerated() {
-            let height = view.sizeThatFits(ProposedViewSize(width: cell, height: nil)).height
-            if index % columns == 0 { heights.append(height) } else { heights[heights.count - 1] = max(heights[heights.count - 1], height) }
-        }
-        return heights
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 320
-        let heights = rowHeights(width: width, subviews: subviews)
-        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(heights.count - 1, 0)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let cell = columnWidth(bounds.width)
-        let heights = rowHeights(width: bounds.width, subviews: subviews)
-        var y = bounds.minY
-        for (row, height) in heights.enumerated() {
-            for column in 0..<columns {
-                let index = row * columns + column
-                guard index < subviews.count else { break }
-                subviews[index].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (cell + spacing), y: y),
-                                      proposal: ProposedViewSize(width: cell, height: height))
+        } else if phase == .speaking, !reduceMotion, !waiting {
+            TimelineView(.animation) { context in
+                Circle().fill(AssistantColors.fill.opacity(0.18)).frame(width: core, height: core)
+                    .scaleEffect(breath(at: context.date))
             }
-            y += height + spacing
         }
+    }
+
+    /// Langsames Atmen beim Antworten (rund vier Sekunden je Atemzug).
+    private func breath(at date: Date) -> Double {
+        1.0 + 0.15 * (sin(date.timeIntervalSinceReferenceDate * 1.6) + 1) / 2
     }
 }
 
