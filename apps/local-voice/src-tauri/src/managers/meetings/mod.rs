@@ -1,4 +1,5 @@
 pub mod audiobook; // lva#806 P1a
+mod audiobook_schema; // lva#862: Hoerbuchschema schemabasiert nachholen
 pub mod basis; // G5: Grundlage und Ausgabesprache von Protokoll und KI-Notizen
 pub mod chat; // M4-P4c
 pub mod chunker;
