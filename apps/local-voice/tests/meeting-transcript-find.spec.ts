@@ -522,6 +522,30 @@ test.describe("Suche im Transkript (1440 px)", () => {
     await expect(bar(page)).toHaveCount(0);
   });
 
+  test("lva#1061: Esc gehört einem offenen Popover zuerst, auch wenn der Fokus aus ihm herausgetabbt wurde", async ({
+    page,
+  }) => {
+    await install(page);
+    await openM2(page);
+    await page.keyboard.press("Control+f");
+    await input(page).fill("schulung");
+    await expect(status(page)).toHaveText("1 von 5");
+    await page.getByTestId("participants-chip").click();
+    const popover = page.getByTestId("participants-popover");
+    await expect(popover).toBeVisible();
+    // Fokus aus dem Popover heraus auf einen Reiter: es bleibt offen.
+    await centerTab(page, "Transkript").focus();
+    await expect(popover).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expect(bar(page)).toBeVisible();
+    await expect(input(page)).toHaveValue("schulung");
+    // Das zweite Esc gilt der Suche.
+    await centerTab(page, "Transkript").focus();
+    await page.keyboard.press("Escape");
+    await expect(bar(page)).toHaveCount(0);
+  });
+
   test("lva#1061: Esc in einem anderen Eingabefeld gehört diesem, nicht der Suche", async ({
     page,
   }) => {

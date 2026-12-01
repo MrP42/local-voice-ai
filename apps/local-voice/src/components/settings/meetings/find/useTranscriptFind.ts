@@ -25,6 +25,14 @@ const editorWithFindOpen = (): boolean =>
 const ESC_OWNERS =
   'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="menu"], [role="listbox"], [role="combobox"]';
 
+/** Sichtbares Popover, Menü oder Liste (ohne das schwebende Fragen-Feld, das Esc nur im Feld hat). */
+const overlayOpen = (): boolean =>
+  Array.from(
+    document.querySelectorAll(
+      '[role="dialog"]:not([data-testid="ask-float"]), [role="menu"], [role="listbox"]',
+    ),
+  ).some((el) => el.getClientRects().length > 0);
+
 /** Testkennung des Suchsymbols im Reiterband (Rückfallziel für den Fokus). */
 export const FIND_TRIGGER_TESTID = "transcript-find-toggle";
 
@@ -131,19 +139,31 @@ export function useTranscriptFind({ lines, active, showTranscript }: Options) {
   // Knöpfe. Vorrang haben Modale, Editoren mit eigener Suche, Menüs und das Fragen-Feld
   // (sie verbrauchen Esc selbst oder liegen im Weg), Eingabefelder außerhalb der Suchzeile
   // und eine laufende IME-Eingabe. Am Dokument, nach den Handlern der Elemente darunter.
+  // Ein offenes Popover, Menü oder eine Liste hat Vorrang, unabhängig davon, wohin der Fokus
+  // gewandert ist (Tab aus dem Popover heraus): ob eines offen ist, wird beim Eintreffen der
+  // Taste festgehalten (Aufnahmephase), bevor dessen eigener Handler es schließt.
   useEffect(() => {
     if (!active || !open) return;
+    const popoverOwned = new WeakSet<Event>();
+    const onCapture = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && overlayOpen()) popoverOwned.add(event);
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.isComposing || event.keyCode === 229) return;
+      if (popoverOwned.has(event)) return;
       if (modalOpen() || editorWithFindOpen()) return;
       const target = event.target;
       if (target instanceof Element && target.closest(ESC_OWNERS)) return;
       event.preventDefault();
       closeFind();
     };
+    document.addEventListener("keydown", onCapture, true);
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onCapture, true);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [active, open, closeFind]);
 
   // Beim Schließen zurück zum Auslöser; ist er weg oder unsichtbar, zum Suchsymbol.
