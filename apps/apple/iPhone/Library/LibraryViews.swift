@@ -929,7 +929,7 @@ struct SentenceParts: View {
     }
 
     var body: some View {
-        let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize)))
+        let font = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: UITraitCollection(preferredContentSizeCategory: ReaderAppearance.category(typeSize)))
         let parts = width > 0 ? LibraryText.sentenceParts(text) { fits($0, font: font) } : [text]
         let spoken = LibraryText.listenMilliseconds(chars: Double(text.utf16.count)) / 1000
         TimelineView(.periodic(from: .now, by: 0.25)) { _ in
