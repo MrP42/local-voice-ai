@@ -4,7 +4,7 @@
 //! Erzeugung vorab.
 //!
 //! Systemschutz: kein neuer Kindprozess. Ein lokales Modell startet nur ueber den
-//! bestehenden Weg (`llm_client`, damit RAM-Start-Gate und Job-Objekt); bei knappem
+//! bestehenden Weg (`llm_versand`, damit RAM-Start-Gate und Job-Objekt); bei knappem
 //! RAM, laufender Aufnahme auf der CPU oder laufenden KI-Notizen wird das Modell
 //! gar nicht erst gefragt, es gilt der regelbasierte Rueckfall. Der Prompt ist klein
 //! (hoechstens zwoelf Zeilen), ein Modellaufruf hat ein Zeitlimit. Die Sperre
@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager, State};
 
+use crate::llm_versand::{ChatInhalt, Quellen};
 use crate::managers::compliance::{self, Verdict};
 use crate::managers::meetings::llm_call::{resolve_provider_coded, ResolvedProvider};
 use crate::managers::meetings::recorder::MeetingRecorderManager;
@@ -109,16 +110,21 @@ fn finish(mut prep: Prep, decision: Decision, failed: bool) -> Prep {
 async fn call_model(resolved: ResolvedProvider, input: &prep::PrepInput) -> Option<String> {
     let (provider, model, api_key) = resolved;
     let cands = prep::model_candidates(&input.ranked);
-    let call = crate::llm_client::send_chat_completion_checked(
+    // Genau die Besprechungen, deren Punkte im Prompt stehen.
+    let quellen = Quellen::besprechungen(cands.iter().map(|r| r.source.meeting_id.as_str()));
+    let call = crate::llm_versand::anwendung::chat_geprueft(
         Purpose::Extract,
         &provider,
         api_key,
         &model,
-        prep::user_prompt(&cands),
-        Some(prep::system_prompt()),
-        None,
-        None,
-        None,
+        ChatInhalt {
+            nutzer: prep::user_prompt(&cands),
+            system: Some(prep::system_prompt()),
+            schema: None,
+            reasoning_effort: None,
+            reasoning: None,
+        },
+        &quellen,
     );
     match tokio::time::timeout(MODEL_TIMEOUT, call).await {
         Ok(Ok(reply)) => reply.content,
@@ -334,4 +340,54 @@ pub async fn prefetch_today(app: AppHandle, store: Arc<MeetingStore>) {
     }
     PREFETCH_DAY.finish(day, complete);
     log::info!("Terminvorbereitung vorab: {done} Termine (vollstaendig: {complete})");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm_versand::anwendung::testen;
+    use crate::managers::meetings::llm_call::test_support::{chat_body, spawn_llm_mock};
+
+    #[tokio::test]
+    async fn modellaufruf_prueft_alle_promptquellen_und_liefert_den_inhalt() {
+        let material: Vec<_> = ["m1", "m2"]
+            .into_iter()
+            .map(|id| prep::Material {
+                meeting: prep::PastMeeting {
+                    id: id.into(),
+                    title: "Synthetische Besprechung".into(),
+                    at: 1_800_000_000,
+                    series: true,
+                    shared_people: 1,
+                    participants: 1,
+                    title_match: false,
+                },
+                items: vec![prep::Candidate {
+                    kind: prep::PrepKind::Task,
+                    text: format!("Testaufgabe {id} pruefen"),
+                    assignee: None,
+                    due: None,
+                    done: false,
+                }],
+            })
+            .collect();
+        let input = prep::PrepInput {
+            ranked: prep::rank_open(&material),
+            meetings: 2,
+            fingerprint: "synthetisch".into(),
+        };
+        let port = spawn_llm_mock(chat_body("synthetische Antwort")).await;
+        let cloud =
+            testen::cloud_einrichten(&format!("http://127.0.0.1:{port}/v1"), false, &["m1"]);
+        let resolved = (testen::cloud_anbieter(), "test-model".into(), String::new());
+
+        // m2 fehlt: auch bei freigegebenem m1 gilt der regelbasierte Rueckfall.
+        assert_eq!(call_model(resolved.clone(), &input).await, None);
+        assert!(cloud.lesungen() > 0);
+        cloud.freigeben("m2");
+        assert_eq!(
+            call_model(resolved, &input).await.as_deref(),
+            Some("synthetische Antwort")
+        );
+    }
 }
