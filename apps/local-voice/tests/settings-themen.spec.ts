@@ -56,6 +56,8 @@ async function setup(page: Page, tab?: string) {
               settings.refine_enabled = args?.enabled;
               return null;
             }
+            if (cmd === "tts_server_status") return { phase: "stopped", owns_server: false, message: null, server_up: false };
+            if (cmd === "tts_list_voices") return [];
             if (cmd === "get_custom_sounds") return { start: false, stop: false };
             if (cmd.includes("history") || cmd.includes("models") || cmd.includes("devices") || cmd === "meetings_list") return [];
             return null;
