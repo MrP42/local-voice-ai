@@ -107,7 +107,13 @@ export function ReaderVoiceList({
     ];
     if (!items.length) return;
     event.preventDefault();
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const active = document.activeElement as HTMLElement | null;
+    // Fokus auf der Hörprobe einer Zeile: von dort aus zählt der Eintrag der Zeile.
+    const rowItem =
+      active
+        ?.closest(".reader-voices__row")
+        ?.querySelector("[data-voice-item]") ?? active;
+    const at = items.indexOf(rowItem as HTMLButtonElement);
     const next =
       event.key === "Home"
         ? 0

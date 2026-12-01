@@ -237,7 +237,12 @@ export const ReaderPlayerBar: React.FC<ReaderPlayerBarProps> = ({
       active?.focus();
       return;
     }
+    // Hat der Inhalt den Fokus schon gesetzt (Stimmenliste: gewählte Stimme),
+    // bleibt er dort. Sonst gewinnt der erste aktive Filterknopf im DOM vor
+    // der Liste (Release-Build ohne StrictMode-Doppellauf, lva#989).
+    if (panel.contains(document.activeElement)) return;
     const first =
+      panel.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]') ??
       panel.querySelector<HTMLElement>(
         '[aria-checked="true"], [aria-pressed="true"]',
       ) ??
