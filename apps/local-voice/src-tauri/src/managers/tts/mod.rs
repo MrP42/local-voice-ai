@@ -34,6 +34,7 @@ pub mod lexikon;
 pub mod protocol;
 pub mod providers;
 pub mod registry;
+pub mod start_gate;
 pub mod state;
 pub mod stretch;
 pub mod timing;
@@ -120,7 +121,7 @@ pub struct TtsCore {
     /// Prozessstart. Zwei Ausloeser in diesem Fenster (etwa Vorlesen und ein
     /// Stimmwechsel) starteten beide einen Server; der zweite belegte weitere
     /// 17 GB VRAM und gehoerte niemandem. Beobachtet am 21.08.2026.
-    start_claim: AtomicBool,
+    start_gate: start_gate::StartGate,
     /// Der Nutzer hat waehrend eines laufenden Starts abgebrochen. Dann darf
     /// kein Wiederholungsversuch anlaufen — sonst startet die App genau das
     /// wieder, was gerade beendet wurde.
@@ -399,7 +400,7 @@ impl TtsCore {
             lexikon: Mutex::new(Ok(Vec::new())),
             wav_cache: Mutex::new(WavCache::new()),
             cache_dir: Mutex::new(None),
-            start_claim: AtomicBool::new(false),
+            start_gate: start_gate::StartGate::new(),
             stop_requested: AtomicBool::new(false),
             normalize: AtomicBool::new(true),
             enhance: Mutex::new(None),
@@ -1825,19 +1826,6 @@ const READING_STORE: &str = "reading_progress.json";
 
 /// Obergrenze des Platten-Caches; darüber fliegen die ältesten Dateien.
 const DISK_CACHE_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-
-/// FIFO-Verdrängung nach Änderungszeit — läuft einmal beim App-Start.
-/// Haelt die Startsperre, solange ein Startversuch laeuft, und gibt sie beim
-/// Verlassen wieder frei — auch auf jedem Fehlerpfad. Genau deshalb ein
-/// Drop-Typ und kein Flag von Hand: ein vergessener Ruecksetzer bedeutete,
-/// dass der Server nie wieder startet.
-struct StartClaim<'a>(&'a AtomicBool);
-
-impl Drop for StartClaim<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
 
 /// Die aussagekraeftigsten Zeilen aus dem Startprotokoll des Servers.
 ///
@@ -3402,14 +3390,20 @@ impl TtsManager {
         // Fenster starteten beide einen Server. Der zweite belegte weitere
         // 17 GB VRAM und gehoerte niemandem; die App konnte ihn nicht mehr
         // beenden, weil sie ihn nicht als ihren kannte.
-        let _claim = match self.core.start_claim.compare_exchange(
-            false,
-            true,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => StartClaim(&self.core.start_claim),
-            Err(_) => return Err("Der Server startet bereits — bitte warten.".to_string()),
+        //
+        // Wer die Sperre nicht bekommt, WARTET auf den laufenden Start (#987):
+        // Positionswechsel waehrend des Kaltstarts liess den neuen Live-Auftrag
+        // sonst mit "Server startet bereits" scheitern. Siehe `start_gate`.
+        let _claim = match self
+            .core
+            .start_gate
+            .claim_or_join(&self.core.stop_requested, || async {
+                self.core.ensure_server_core().await.is_ok()
+            })
+            .await
+        {
+            start_gate::Claim::Own(claim) => claim,
+            start_gate::Claim::Joined(result) => return result,
         };
         self.core.stop_requested.store(false, Ordering::Release);
 
