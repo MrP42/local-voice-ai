@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 // Reiter „Vorlesen“ (lva#786, S2b): Seiten aus Fotos, Scans und eingefügtem Text.
 // Eine Seite ist dasselbe Objekt wie am Desktop (Sync-Sammlung `page`); die Aufnahmen,
@@ -8,6 +9,10 @@ import UIKit
 // `ReadingPagesModel`, diese Datei zeigt nur an und leitet Eingaben weiter.
 
 // MARK: - Reiter
+
+// Vorlesen-Redesign R3: Liste mit Schnellstart (Scannen, Fotos, Einfügen), Lesestand und „läuft“ je Zeile.
+// „Einfügen“ ist der Systemknopf `PasteButton`: Der Tipp ist die Zustimmung, die Seite entsteht ohne Prüfblatt
+// und öffnet sofort (Zwischenablage → Seite → „Vorlesen“ in zwei Tipps).
 
 struct ReadingPagesTab: View {
     @ObservedObject var pages = ReadingPagesModel.shared
@@ -18,6 +23,8 @@ struct ReadingPagesTab: View {
     @State private var pickingPhotos = false
     @State private var scanning = false
     @State private var confirmDelete: ReadingPage?
+
+    private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var visible: [ReadingPage] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -72,49 +79,132 @@ struct ReadingPagesTab: View {
 
     private var list: some View {
         List {
-            ForEach(visible) { page in
-                NavigationLink(value: page.id) { ReadingPageRow(page: page, captures: pages.captures(of: page.id).count, recognizing: pages.recognizing == page.id) }
-                    .accessibilityIdentifier("pageRow")
-                    .swipeActions(edge: .trailing) {
-                        Button("Löschen", systemImage: "trash", role: .destructive) { confirmDelete = page }
-                    }
-                    .swipeActions(edge: .leading) {
-                        Button("Vorlesen", systemImage: "play.fill") { pages.readAloud(page.id) }
-                            .tint(VoicePalette.accent)
-                    }
-                    .contextMenu {
-                        Button("Vorlesen", systemImage: "play.fill") { pages.readAloud(page.id) }
-                        Button("Löschen", systemImage: "trash", role: .destructive) { confirmDelete = page }
-                    }
+            if !searching {
+                Section {
+                    ReadingPageQuickStart(pickingPhotos: $pickingPhotos, scanning: $scanning, identifier: "pagesQuick",
+                                          alwaysStacked: false, onPaste: paste)
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                .listRowBackground(Color.clear)
             }
-            if visible.isEmpty {
-                Text("Keine Seite passt zu „\(query)“.").foregroundStyle(VoicePalette.secondaryText)
+            Section {
+                ForEach(visible) { page in row(page) }
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .searchable(text: $query, prompt: "Titel oder Text")
+        .overlay {
+            if searching && visible.isEmpty { ContentUnavailableView.search(text: query) }
+        }
         .refreshable { await LibrarySync.shared.run(); pages.reload() }
+    }
+
+    private func row(_ page: ReadingPage) -> some View {
+        let state = ReadingPageRow.state(active: playback.pageID == page.id, playing: playback.playing)
+        return NavigationLink(value: page.id) {
+            ReadingPageRow(page: page, captures: pages.captures(of: page.id).count, recognizing: pages.recognizing == page.id,
+                           heard: pages.heardFraction(page.id), state: state)
+        }
+        .accessibilityIdentifier("pageRow")
+        .swipeActions(edge: .trailing) {
+            Button("Löschen", systemImage: "trash", role: .destructive) { confirmDelete = page }
+        }
+        .swipeActions(edge: .leading) {
+            Button("Vorlesen", systemImage: "play.fill") { pages.readAloud(page.id) }
+                .tint(VoicePalette.accent)
+        }
+        .contextMenu {
+            Button("Vorlesen", systemImage: "play.fill") { pages.readAloud(page.id) }
+            Button("Löschen", systemImage: "trash", role: .destructive) { confirmDelete = page }
+        }
+        .accessibilityAction(named: "Vorlesen") { pages.readAloud(page.id) }
+        .accessibilityAction(named: "Löschen") { confirmDelete = page }
     }
 
     private var empty: some View {
         ContentUnavailableView {
             Label("Noch keine Seiten", systemImage: "doc.plaintext")
         } description: {
-            Text("Fotografiere oder scanne einen Text, oder füge ihn ein. Daraus entsteht eine Seite, die du bearbeiten, erweitern und vorlesen lassen kannst.")
+            Text("Scanne oder fotografiere einen Text, oder füge ihn aus der Zwischenablage ein. Daraus entsteht eine Seite, die du dir vorlesen lassen kannst.")
         } actions: {
-            HStack(spacing: 12) {
-                if DocumentScanner.isSupported {
-                    Button("Scannen", systemImage: "doc.viewfinder") { scanning = true }
-                        .buttonStyle(.borderedProminent).tint(VoicePalette.accent)
-                        .accessibilityIdentifier("pagesEmptyScan")
-                }
-                Button("Fotos", systemImage: "photo.on.rectangle") { pickingPhotos = true }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("pagesEmptyPhotos")
+            ReadingPageQuickStart(pickingPhotos: $pickingPhotos, scanning: $scanning, identifier: "pagesEmpty",
+                                  alwaysStacked: true, onPaste: paste)
+                .frame(maxWidth: 360)
+        }
+    }
+
+    /// Schnellstart „Einfügen“: Text wird sofort eine Seite, die Seite öffnet. Fehler zeigt `ReadingPagesFeedback`.
+    private func paste(_ providers: [NSItemProvider]) {
+        Task { @MainActor in
+            var parts: [String] = []
+            for provider in providers {
+                if let string = await TextIntakeSheet.loadString(provider) { parts.append(string) }
             }
-            Button("Text einfügen", systemImage: "doc.on.clipboard") { intake.startEmpty() }
-                .accessibilityIdentifier("pagesEmptyPaste")
+            guard let page = pages.createPage(pasted: parts.joined(separator: "\n\n")) else { return }
+            query = ""
+            path = [page.id]
+        }
+    }
+}
+
+/// Drei gleichrangige Wege zu einer neuen Seite. Nebeneinander als Symbol + Wort; ab den AX-Schriftgrößen
+/// (und im Leerzustand) untereinander mit voller Breite, damit nichts abgeschnitten wird.
+struct ReadingPageQuickStart: View {
+    @Binding var pickingPhotos: Bool
+    @Binding var scanning: Bool
+    let identifier: String
+    let alwaysStacked: Bool
+    let onPaste: ([NSItemProvider]) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var stacked: Bool { alwaysStacked || typeSize.isAccessibilitySize }
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
+        layout {
+            if DocumentScanner.isSupported {
+                Button { scanning = true } label: {
+                    ReadingPageQuickStartLabel(title: stacked ? "Text scannen" : "Scannen", symbol: "doc.viewfinder", stacked: stacked)
+                }
+                .accessibilityLabel("Text scannen")
+                .accessibilityIdentifier(identifier + "Scan")
+            }
+            Button { pickingPhotos = true } label: {
+                ReadingPageQuickStartLabel(title: stacked ? "Text aus Fotos" : "Fotos", symbol: "photo.on.rectangle", stacked: stacked)
+            }
+            .accessibilityLabel("Text aus Fotos")
+            .accessibilityIdentifier(identifier + "Photos")
+            // Systemknopf: liest die Zwischenablage ohne Rückfrage; Beschriftung und Größe bestimmt iOS.
+            PasteButton(supportedContentTypes: [.plainText, .text]) { providers in onPaste(providers) }
+                .labelStyle(.titleAndIcon)
+                .buttonBorderShape(.roundedRectangle)
+                .tint(VoicePalette.accent)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityHint("Legt aus dem Text in der Zwischenablage sofort eine Seite an.")
+                .accessibilityIdentifier(identifier + "Paste")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .padding(.horizontal, stacked ? 0 : 4)
+    }
+}
+
+private struct ReadingPageQuickStartLabel: View {
+    let title: String
+    let symbol: String
+    let stacked: Bool
+
+    var body: some View {
+        if stacked {
+            Label(title, systemImage: symbol)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        } else {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.title3).accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
     }
 }
@@ -138,13 +228,31 @@ struct ReadingPageAddItems: View {
 }
 
 struct ReadingPageRow: View {
+    enum PlaybackState { case idle, playing, paused }
+
     let page: ReadingPage
     let captures: Int
     let recognizing: Bool
+    var heard: Double = 0
+    var state: PlaybackState = .idle
+
+    static func state(active: Bool, playing: Bool) -> PlaybackState {
+        guard active else { return .idle }
+        return playing ? .playing : .paused
+    }
 
     private var preview: String {
         page.text.split(whereSeparator: \.isNewline).lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }.first(where: { !$0.isEmpty }) ?? "Noch kein Text"
+    }
+
+    private var metaLine: String {
+        [Self.meta(captures: captures, characters: page.text.count), Self.heardText(heard)]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private var accessibilityValueText: String {
+        [Self.heardText(heard), Self.stateText(state)].compactMap { $0 }.joined(separator: ", ")
     }
 
     var body: some View {
@@ -156,13 +264,22 @@ struct ReadingPageRow: View {
                     ProgressView().controlSize(.mini)
                     Text("Text wird erkannt …")
                 } else {
-                    Text(Self.meta(captures: captures, characters: page.text.count))
+                    Text(metaLine)
                 }
             }
             .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+            if let label = Self.stateText(state) {
+                Label(label, systemImage: "waveform")
+                    .symbolEffect(.variableColor.iterative, isActive: state == .playing)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(VoicePalette.accent)
+            }
         }
         .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(recognizing ? "\(page.title). \(preview). Text wird erkannt"
+                                        : "\(page.title). \(preview). \(Self.meta(captures: captures, characters: page.text.count))")
+        .accessibilityValue(accessibilityValueText)
     }
 
     static func meta(captures: Int, characters: Int) -> String {
@@ -171,6 +288,21 @@ struct ReadingPageRow: View {
         let minutes = max(1, Int((Double(characters) / 900).rounded()))
         parts.append(characters == 0 ? "leer" : "ca. \(minutes) Min. Vorlesen")
         return parts.joined(separator: " · ")
+    }
+
+    /// Lesestand wie am Desktop (gehört oder gelesen); nichts anzeigen, solange nichts gehört ist.
+    static func heardText(_ fraction: Double) -> String? {
+        let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+        if percent <= 0 { return nil }
+        return percent >= 100 ? "gehört" : "\(percent)\u{00A0}% gehört"
+    }
+
+    static func stateText(_ state: PlaybackState) -> String? {
+        switch state {
+        case .idle: return nil
+        case .playing: return "läuft"
+        case .paused: return "pausiert"
+        }
     }
 }
 
