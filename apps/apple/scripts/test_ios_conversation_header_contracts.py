@@ -106,7 +106,7 @@ class ConversationHeaderContracts(unittest.TestCase):
     def test_ai_notice_and_cloud_stay_visible(self):
         view = read(VIEW)
         self.assertIn('aiNoticeView(embedded: false)', view, 'KI-Hinweis bleibt vorerst')
-        state = section(view, 'private var sourcesLine: String {', 'private var contextLine')
+        state = section(view, 'private var kindText: String? {', 'private var statusLine')
         self.assertIn('talk.isCloud ? "Cloud" : "Lokal"', state, 'Cloud bleibt in der Zustandszeile sichtbar')
 
     def test_ui_tests_follow(self):
@@ -154,7 +154,7 @@ class Counterprobes(unittest.TestCase):
             (VIEW, 'if talk.hasConversation { switchingProfile = profile } else { talk.selectAssistant(profile.id) }',
              'talk.selectAssistant(profile.id)', 'test_assistant_switch_asks_before_clearing'),
             (VIEW, 'if talk.style == .natural { aiNoticeView(embedded: false) }', '', 'test_ai_notice_and_cloud_stay_visible'),
-            (VIEW, 'return "\\(talk.isCloud ? "Cloud" : "Lokal") · Quellen: \\(list)"', 'return "Quellen: \\(list)"',
+            (VIEW, 'return talk.isCloud ? "Cloud" : "Lokal"', 'return "Quellen"',
              'test_ai_notice_and_cloud_stay_visible'),
             (VIEW, '"Inhalt anhängen …"', '"Inhalt anhaengen …"', 'test_german_texts_use_umlauts'),
             (TESTS, 'let option = app.buttons["Apple-Systemmodell"]', 'let option = app.buttons["Apple-Systemmodell · lokal"]',
