@@ -7,6 +7,7 @@ import {
   COMMAND_RECENT_LIMIT,
   COMMAND_SEARCH_LIMIT,
   isCommandKey,
+  isCommandKeyRepeat,
 } from "./commandModel";
 
 /** Testkennung des Such-Knopfs der Liste (Rückfallziel für den Fokus). */
@@ -51,6 +52,11 @@ export function useCommandSearch(active: boolean) {
   useEffect(() => {
     if (!active || open) return;
     const onKey = (event: KeyboardEvent) => {
+      // lva#1061: gehalten öffnet nichts erneut, die Wiederholung wird verbraucht.
+      if (isCommandKeyRepeat(event)) {
+        event.preventDefault();
+        return;
+      }
       if (!isCommandKey(event)) return;
       event.preventDefault();
       openSearch();

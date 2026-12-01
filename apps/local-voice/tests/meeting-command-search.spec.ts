@@ -493,6 +493,83 @@ test.describe("Öffnen und Bedienung", () => {
     ).toHaveCount(0);
     await expect(page.getByTestId("transcript-find")).toHaveCount(0);
   });
+
+  // lva#1061: Strg+K schließt nach denselben Regeln, nach denen es öffnet.
+  const fireK = (page: Page, init: KeyboardEventInit) =>
+    page.evaluate((i) => {
+      const event = new KeyboardEvent("keydown", {
+        key: "k",
+        code: "KeyK",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+        ...i,
+      });
+      (document.activeElement ?? document.body).dispatchEvent(event);
+      return event.defaultPrevented;
+    }, init);
+
+  test("Strg+K gehalten: die Wiederholung schließt das offene Feld nicht", async ({
+    page,
+  }) => {
+    await install(page);
+    await open(page);
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page)).toBeVisible();
+    await expect(input(page)).toBeFocused();
+    // Wiederholungen werden verbraucht, das Feld bleibt offen.
+    expect(await fireK(page, { repeat: true })).toBe(true);
+    expect(await fireK(page, { repeat: true })).toBe(true);
+    await expect(dialog(page)).toBeVisible();
+    await expect(input(page)).toBeFocused();
+    // Ein frischer Druck schließt.
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page)).toHaveCount(0);
+    // Geschlossen und gehalten: weder öffnet es erneut, noch reagiert der Browser.
+    expect(await fireK(page, { repeat: true })).toBe(true);
+    await expect(dialog(page)).toHaveCount(0);
+  });
+
+  test("Strg+K schließt nicht mit Umschalt, mit weiterer Modifikatortaste oder mitten in einer IME-Eingabe", async ({
+    page,
+  }) => {
+    await install(page);
+    await open(page);
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page)).toBeVisible();
+    expect(await fireK(page, { shiftKey: true })).toBe(false);
+    expect(await fireK(page, { altKey: true })).toBe(false);
+    expect(await fireK(page, { metaKey: true })).toBe(false);
+    expect(await fireK(page, { isComposing: true })).toBe(false);
+    expect(await fireK(page, { keyCode: 229 })).toBe(false);
+    await expect(dialog(page)).toBeVisible();
+    await expect(input(page)).toBeFocused();
+    expect(await fireK(page, {})).toBe(true);
+    await expect(dialog(page)).toHaveCount(0);
+  });
+
+  test("Esc mitten in einer IME-Eingabe schließt das Feld nicht", async ({
+    page,
+  }) => {
+    await install(page);
+    await open(page);
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page)).toBeVisible();
+    const prevented = await page.evaluate(() => {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.activeElement!.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(prevented).toBe(false);
+    await expect(dialog(page)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+  });
 });
 
 test.describe("Zustände", () => {

@@ -24,6 +24,14 @@ export const COMMAND_SEARCH_LIMIT = 20;
 /** Zahl der Einträge unter „Zuletzt“. */
 export const COMMAND_RECENT_LIMIT = 5;
 
+export const isCommandCombo = (event: KeyboardEvent): boolean => {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (event.shiftKey || event.altKey) return false;
+  if (!(IS_MAC ? event.metaKey : event.ctrlKey)) return false;
+  if (IS_MAC ? event.ctrlKey : event.metaKey) return false;
+  return event.key.toLowerCase() === "k";
+};
+
 /**
  * Ist das ein Druck auf Strg+K (macOS ⌘K)? Wie `isAskKey`/`isFindKey`: nicht bei
  * Umschalt/Alt, nicht beim Halten, nicht mitten in einer IME-Eingabe (auch `keyCode`
@@ -31,16 +39,32 @@ export const COMMAND_RECENT_LIMIT = 5;
  * sichtbarer modaler Dialog offen ist.
  */
 export const isCommandKey = (event: KeyboardEvent): boolean => {
-  if (event.defaultPrevented) return false;
-  if (event.isComposing || event.keyCode === 229 || event.repeat) return false;
-  if (event.shiftKey || event.altKey) return false;
-  if (!(IS_MAC ? event.metaKey : event.ctrlKey)) return false;
-  if (IS_MAC ? event.ctrlKey : event.metaKey) return false;
-  if (event.key.toLowerCase() !== "k") return false;
+  if (event.defaultPrevented || event.repeat) return false;
+  if (!isCommandCombo(event)) return false;
   return !Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
     (modal) => modal.getClientRects().length > 0,
   );
 };
+
+/**
+ * lva#1061: Strg+K im offenen Feld schließt nach denselben Regeln, nach denen es öffnet
+ * (ohne Umschalt/Alt/weitere Modifikatortaste, nicht in einer IME-Eingabe); eine
+ * Wiederholung (Taste gehalten) schließt nicht, wird aber verbraucht.
+ */
+export const isCommandCloseKey = (event: KeyboardEvent): boolean =>
+  !event.repeat && isCommandCombo(event);
+
+/**
+ * Wiederholung von Strg+K (Taste gehalten) bei geschlossenem Feld: verbrauchen, damit der
+ * Browser nicht reagiert, aber nichts öffnen. Mit offenem fremdem Dialog gehört ihm die Taste.
+ */
+export const isCommandKeyRepeat = (event: KeyboardEvent): boolean =>
+  event.repeat &&
+  !event.defaultPrevented &&
+  isCommandCombo(event) &&
+  !Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+    (modal) => modal.getClientRects().length > 0,
+  );
 
 /** Gruppe eines Treffers: wo das Suchwort steht. */
 export type HitGroup = "title" | "notes" | "transcript" | "slides";
