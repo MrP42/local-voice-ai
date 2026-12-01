@@ -2416,6 +2416,44 @@ test("pageState: Protokollschreiben ändert nur das Feld einfuegungen (Text und 
   assert.deepEqual(h.committedEvents, [["A", []]]);
 });
 
+const AUFNAHMEN = [{ id: "a1", dauer: 12.5, quelle: "iPhone-Text" }];
+
+test("pageState (#907): Protokollschreiben und mutate erhalten unbekannte Felder anderer Geräte", async () => {
+  const h = harness({
+    A: stateWith({ aufnahmen: AUFNAHMEN, einfuegungen: [E0] }),
+  });
+  assert.equal(await h.store.commitLog("A", add(E1)), true);
+  assert.deepEqual(h.fileState("A").aufnahmen, AUFNAHMEN);
+  assert.equal(
+    await h.store.mutate("A", (state) => {
+      state.text = "geändert";
+      return true;
+    }),
+    true,
+  );
+  const file = h.fileState("A");
+  assert.deepEqual(file.aufnahmen, AUFNAHMEN);
+  assert.equal(file.text, "geändert");
+  assert.deepEqual(h.rohs("A"), ["null", "eins"]);
+});
+
+test("pageState (#907): Autosave schreibt nur Felder der Oberfläche und die Rohfassungen der Datei; fremde Felder erbt das Backend (page_state_save)", async () => {
+  const h = harness({
+    A: stateWith({ aufnahmen: AUFNAHMEN, einfuegungen: [E0] }),
+  });
+  h.active = "A";
+  h.loaded = true;
+  h.uiText = "Neuer Text";
+  await h.store.save("A", stateWith({}));
+  const [, sent] = h.writes.at(-1);
+  const keys = Object.keys(JSON.parse(sent)).sort();
+  // Derselbe Schlüsselsatz wie DESKTOP_STATE_KEYS in commands/pages.rs: was
+  // hier hinzukäme, würde der Backend-Merge als "bekannt" nicht mehr erben.
+  assert.deepEqual(keys, ["einfuegungen", "text"]);
+  assert.equal(JSON.parse(sent).text, "Neuer Text");
+  assert.deepEqual(h.rohs("A"), ["null"]);
+});
+
 test("pageState: save wirft bei Schreib- und Lesefehler, der Folgeauftrag gelingt", async () => {
   const h = harness({ A: stateWith({}) });
   h.failNextSave = true;
