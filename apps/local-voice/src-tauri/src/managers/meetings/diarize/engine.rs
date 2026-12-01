@@ -119,6 +119,8 @@ impl SortformerEngine {
             backend,
             device: None,
         };
+        // Wie beim Sprachmodell: Backend-Initialisierung nie parallel (ggml/Vulkan).
+        let init_lock = crate::managers::transcription::transcribe_cpp_load_lock();
         let model = Model::load_with(model_path, &options)
             .map_err(|e| DiarizeError::Load(format!("{}: {e}", model_path.display())))?;
         let arch = model.arch();
@@ -131,6 +133,7 @@ impl SortformerEngine {
                 ..Default::default()
             })
             .map_err(|e| DiarizeError::Load(format!("Sitzung: {e}")))?;
+        drop(init_lock);
         Ok(Self {
             backend: model.backend(),
             session,
