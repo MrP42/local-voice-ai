@@ -88,6 +88,8 @@ async function setup(
               return ++callback;
             }
             if (cmd === "get_selected_model") return "";
+            if (cmd === "tts_server_status")
+              return { phase: "stopped", owns_server: false, message: null, server_up: false };
             if (cmd === "meetings_is_recording") return false;
             if (cmd === "llm_check_new_models") return check;
             if (cmd === "llm_answer_model_updates") return args?.answer === "never" ? [] : check.pending;
@@ -101,6 +103,10 @@ async function setup(
             }
             if (cmd === "llm_list_remote_models") return ["qwen3:8b", "qwen9:1b"];
             if (cmd === "get_custom_sounds") return { start: false, stop: false };
+            if (
+              ["tts_list_voices", "tts_list_voice_infos", "llm_ps", "tts_reading_list", "pages_list", "page_files", "tts_list_downloads", "llm_local_list"].includes(cmd)
+            )
+              return [];
             if (cmd.includes("history") || cmd.includes("models") || cmd.includes("devices") || cmd === "meetings_list") return [];
             return null;
           },
@@ -233,14 +239,18 @@ test("die Codex-CLI aktualisiert sich selbst: Hinweise vom Start bis zum Ende", 
   await expect(page.getByText("Node.js wurde nicht gefunden.")).toBeVisible();
 });
 
-test("die Codex-CLI-Automatik ist an und laesst sich in den Einstellungen abschalten", async ({ page }) => {
+// lva#745 (Firmentauglichkeit): die App aktualisiert die Codex-CLI nie mehr selbst
+// (kein stilles `npm i -g`), der Schalter "Codex-CLI selbst aktualisieren" ist
+// entfallen. An seiner Stelle steht die Sperre fuer Direktdownloads (lva#831).
+test("es gibt keine Codex-CLI-Automatik mehr, nur die Sperre fuer Direktdownloads", async ({ page }) => {
   await setup(page, { mode: "ask", applied: [], pending: [] });
   await page.goto("/");
   await geheZu(page, "Einstellungen");
   await page.getByRole("tab", { name: "KI-Modelle & Anbieter", exact: true }).click();
-  const toggle = page.getByTestId("cli-auto-update");
-  await expect(toggle).toBeChecked();
+  const toggle = page.getByTestId("cli-download-disabled");
+  await expect(toggle).not.toBeChecked();
+  await expect(page.getByTestId("cli-auto-update")).toHaveCount(0);
   await toggle.evaluate((el: HTMLInputElement) => el.click());
-  const sent = (await calls(page)).filter(([c]) => c === "llm_set_cli_auto_update");
-  expect(sent).toEqual([["llm_set_cli_auto_update", { enabled: false }]]);
+  const sent = (await calls(page)).filter(([c]) => c === "llm_cli_set_download_policy");
+  expect(sent).toEqual([["llm_cli_set_download_policy", { disabled: true }]]);
 });
