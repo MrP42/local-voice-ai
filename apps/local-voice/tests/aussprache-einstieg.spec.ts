@@ -3,11 +3,13 @@ import { test, expect, type Page } from "@playwright/test";
 // lva#988: Einstiege in das Aussprache-Lexikon (Dialog aus #984):
 // Einstellungen > Ausgabe > Vorlesen (globale Liste) und Rechtsklick auf ein Wort
 // im Reader. Nur erfundene Inhalte.
-const TEXT = "Fiktivia arbeitet bei Microsoft an einem Workflow.";
+const TEXT =
+  "Fiktivia arbeitet bei Microsoft an einem Workflow. Mu\u0308ller kommt.";
 
 type Lex = {
   geladen: { art: string; id?: string }[];
   gespeichert: { ziel: string; eintraege: unknown[] }[];
+  zwischenablage: string[];
 };
 
 async function bruecke(page: Page, tab: "output" | "tts") {
@@ -25,7 +27,16 @@ async function bruecke(page: Page, tab: "output" | "tts") {
           { wort: "Meeting", aussprache: "Mieting", gross_klein: false },
         ],
       };
-      Object.assign(window, { __lex: { geladen, gespeichert } });
+      const zwischenablage: string[] = [];
+      Object.assign(window, { __lex: { geladen, gespeichert, zwischenablage } });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (t: string) => {
+            zwischenablage.push(t);
+          },
+        },
+      });
       const settings = {
         onboarding_completed: true,
         app_language: "de",
@@ -235,10 +246,64 @@ test("Reader: Rechtsklick trifft das Wort unter dem Zeiger, nicht das erste", as
   });
   expect(punkt).not.toBeNull();
   await page.mouse.click(punkt!.x, punkt!.y, { button: "right" });
-  // Das Menü ersetzt das des Browsers und bietet nur den einen Eintrag.
+  // Ohne Markierung bietet das Menü nur den einen Eintrag (das Browsermenü hätte nichts zu kopieren).
   await expect(page.getByTestId("context-menu").getByRole("menuitem")).toHaveCount(1);
   await page
     .getByTestId("reader-menu-aussprache")
     .evaluate((el) => (el as HTMLElement).click());
   await expect(page.getByTestId("lexikon-wort-0")).toHaveValue("Workflow");
+});
+
+async function wortPunkt(page: Page, wort: string, von: number, bis: number) {
+  const flow = page.getByTestId("reader-flow");
+  const punkt = await flow.evaluate(
+    (el, [wort, von, bis]) => {
+      const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let n = w.nextNode(); n; n = w.nextNode()) {
+        const i = (n.textContent ?? "").indexOf(wort as string);
+        if (i < 0) continue;
+        const r = document.createRange();
+        r.setStart(n, i + (von as number));
+        r.setEnd(n, i + (bis as number));
+        const b = r.getBoundingClientRect();
+        return { x: b.left + b.width / 2, y: b.top + b.height / 2, l: b.left, r: b.right };
+      }
+      return null;
+    },
+    [wort, von, bis] as const,
+  );
+  expect(punkt).not.toBeNull();
+  return punkt!;
+}
+
+test("Reader: zerlegtes „Müller“ (u + Trema) bleibt ein Wort", async ({ page }) => {
+  await bruecke(page, "tts");
+  await leseansicht(page);
+  const p = await wortPunkt(page, "Mu\u0308ller", 4, 6);
+  await page.mouse.click(p.x, p.y, { button: "right" });
+  await page
+    .getByTestId("reader-menu-aussprache")
+    .evaluate((el) => (el as HTMLElement).click());
+  await expect(page.getByTestId("lexikon-wort-0")).toHaveValue("Mu\u0308ller");
+});
+
+test("Reader: bei Markierung bleibt Kopieren im Menü", async ({
+  page,
+}) => {
+  await bruecke(page, "tts");
+  await leseansicht(page);
+  // Der Reader-Text ist im Alltag nicht markierbar; hier wird es erzwungen.
+  await page.addStyleTag({ content: ".reader-flow, .reader-flow * { user-select: text !important; }" });
+  const p = await wortPunkt(page, "Workflow", 0, 8);
+  await page.mouse.move(p.l + 1, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.r - 1, p.y, { steps: 5 });
+  await page.mouse.up();
+  await page.mouse.click(p.x, p.y, { button: "right" });
+  await expect(page.getByTestId("reader-menu-kopieren")).toBeVisible();
+  await page
+    .getByTestId("reader-menu-kopieren")
+    .evaluate((el) => (el as HTMLElement).click());
+  await expect.poll(async () => (await lex(page)).zwischenablage).toHaveLength(1);
+  expect((await lex(page)).zwischenablage[0]).toContain("Workflo");
 });

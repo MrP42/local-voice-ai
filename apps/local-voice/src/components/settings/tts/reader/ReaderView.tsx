@@ -8,7 +8,13 @@ import React, {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight, LocateFixed, SpellCheck2 } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  LocateFixed,
+  SpellCheck2,
+} from "lucide-react";
 import type { SpeakerRef } from "@/lib/voices/speakerMarkers";
 import { providerSpeakerColor } from "../speakers/speakerProvider";
 import {
@@ -122,11 +128,11 @@ function caretAt(x: number, y: number): { node: Node; offset: number } | null {
   return p ? { node: p.offsetNode, offset: p.offset } : null;
 }
 
-/** Das Wort um Zeichen `offset` im Textknoten (Buchstaben, Ziffern, innere Bindestriche und Apostrophe). */
+/** Das Wort um Zeichen `offset` im Textknoten (Buchstaben, Kombinationszeichen, Ziffern, innere Bindestriche und Apostrophe). */
 function wordInNode(node: Node, offset: number): string {
   if (node.nodeType !== Node.TEXT_NODE) return "";
   const s = node.textContent ?? "";
-  const ok = (c: string | undefined) => !!c && /[\p{L}\p{N}'’-]/u.test(c);
+  const ok = (c: string | undefined) => !!c && /[\p{L}\p{M}\p{N}'’-]/u.test(c);
   let a = Math.min(offset, s.length);
   let b = a;
   while (a > 0 && ok(s[a - 1])) a--;
@@ -760,14 +766,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     onActivate(offset);
   };
 
-  // Rechtsklick (lva#988): „Aussprache festlegen …" mit dem Wort unter dem Zeiger. Der Text der
-  // Leseansicht ist nicht markierbar, deshalb zählt nur die Stelle des Klicks.
+  // Rechtsklick (lva#988): „Aussprache festlegen …" mit dem Wort unter dem Zeiger, eine Markierung
+  // geht vor. Das Menü ersetzt das des Browsers; damit „Kopieren" bei einer Markierung nicht
+  // wegfällt, steht es dann mit im Menü.
   const onContextMenu = (e: React.MouseEvent) => {
     if (!onPronunciation) return;
+    const sel = window.getSelection();
+    const markiert =
+      sel && !sel.isCollapsed && flowRef.current?.contains(sel.anchorNode)
+        ? sel.toString()
+        : "";
     const caret = caretAt(e.clientX, e.clientY);
-    const word = wortAusMarkierung(
-      caret ? wordInNode(caret.node, caret.offset) : "",
-    );
+    const word =
+      wortAusMarkierung(markiert) ||
+      wortAusMarkierung(caret ? wordInNode(caret.node, caret.offset) : "");
     contextMenu.open(e, [
       {
         id: "aussprache",
@@ -776,6 +788,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         testId: "reader-menu-aussprache",
         onSelect: () => onPronunciation(word),
       },
+      ...(markiert
+        ? [
+            {
+              id: "kopieren",
+              label: t("common.copy"),
+              icon: Copy,
+              testId: "reader-menu-kopieren",
+              onSelect: () => void navigator.clipboard?.writeText(markiert),
+            },
+          ]
+        : []),
     ]);
   };
 
