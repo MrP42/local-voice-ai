@@ -49,6 +49,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
       };
       let kontextAufrufe = 0;
       let kern = { sitzung: 0, epoche: 0 };
+      const ausgemustert = new Set<number>();
       const abgelehnt: unknown[] = [];
       const startKontext: unknown[] = [];
       let erstesGescheitert = false;
@@ -211,8 +212,8 @@ async function bruecke(page: Page, theme: Theme = "light") {
                     await new Promise((r) => setTimeout(r, sv));
                 }
                 {
-                  // Wie der Kern: ein Aufruf mit kleinerer Epoche (gleiche Sitzung)
-                  // als die zuletzt angenommene wird verworfen.
+                  // Wie der Kern: ausgemusterte Sitzungen und kleinere Epochen
+                  // derselben Sitzung werden verworfen.
                   const k = args?.kontext as {
                     buch_id: string | null;
                     seite_id: string | null;
@@ -222,12 +223,14 @@ async function bruecke(page: Page, theme: Theme = "light") {
                   const sitzung = k.sitzung ?? 0;
                   const epoche = k.epoche ?? 0;
                   if (
-                    sitzung < kern.sitzung ||
+                    (sitzung !== kern.sitzung &&
+                      (sitzung === 0 || ausgemustert.has(sitzung))) ||
                     (sitzung === kern.sitzung && epoche < kern.epoche)
                   ) {
                     abgelehnt.push({ buch_id: k.buch_id, seite_id: k.seite_id });
                     return null;
                   }
+                  if (sitzung !== kern.sitzung) ausgemustert.add(kern.sitzung);
                   kern = { sitzung, epoche };
                   kontexte.push({ buch_id: k.buch_id, seite_id: k.seite_id });
                 }

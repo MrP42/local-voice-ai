@@ -2,8 +2,10 @@
 // Die Regeln müssen dem Backend entsprechen (managers/tts/lexikon/mod.rs: ist_wort,
 // ist_aussprache, validieren). Lauf: node --test scripts/lexikon-ui.test.mjs (Node >= 22.6).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as modul from "node:module";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 modul.register("./test-stubs/hooks.mjs", import.meta.url);
 
@@ -12,6 +14,32 @@ const e = (wort, aussprache, gross_klein = false) => ({
   wort,
   aussprache,
   gross_klein,
+});
+
+test("Neuladen in derselben Sekunde erhält eine neue u32-Sitzungskennung", () => {
+  // Nur den echten Modul-Initialisierer ausführen, ohne React oder Tauri zu starten.
+  const quelle = readFileSync(
+    new URL("../src/components/settings/tts/TtsSettings.tsx", import.meta.url),
+    "utf8",
+  );
+  const initialisierer = quelle.match(/const LEXIKON_SITZUNG = ([^;]+);/)[1];
+  const zufall = [0xfffffff0, 17, 0];
+  const laden = () =>
+    runInNewContext(initialisierer, {
+      Date: { now: () => 1800000000123 },
+      crypto: {
+        getRandomValues: (werte) => {
+          werte[0] = zufall.shift();
+          return werte;
+        },
+      },
+    });
+  const vorher = laden();
+  const nachher = laden();
+  assert.notEqual(nachher, vorher, "Reload darf die Sitzung nicht wiederverwenden");
+  for (const sitzung of [vorher, nachher, laden()]) {
+    assert.ok(Number.isInteger(sitzung) && sitzung > 0 && sitzung <= 0xffffffff);
+  }
 });
 
 test("Wort: gültige Formen", () => {
