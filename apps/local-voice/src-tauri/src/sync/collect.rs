@@ -98,10 +98,7 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
                 continue;
             }
         };
-        let state = std::fs::read_to_string(dir.join("state.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .unwrap_or(Value::Null);
+        let state = read_state_file(&dir);
         out.push(LocalObject {
             collection: COLLECTION_PAGE,
             id: page.id.clone(),
@@ -136,6 +133,31 @@ pub fn settings_subset(all: &Value) -> Value {
     Value::Object(m)
 }
 
+/// Arbeitsstand einer Seite aus `dir/state.json`; fehlend oder unlesbar ist `null`.
+fn read_state_file(dir: &std::path::Path) -> Value {
+    std::fs::read_to_string(dir.join("state.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Empfangenen Arbeitsstand schreiben. `null` heißt „die Seite hat keinen Stand“:
+/// die lokale `state.json` wird entfernt, damit der Stand lokal wie beim Absender
+/// aussieht und das Ledger (bestätigt den Hash des empfangenen Objekts) stimmt.
+/// Ein lokaler Text wäre vorher als Konfliktkopie gesichert, falls ungesichert.
+fn write_received_state(dir: &std::path::Path, state: &Value) -> Result<(), String> {
+    let path = dir.join("state.json");
+    if state.is_null() {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Seitenzustand entfernen: {e}")),
+        };
+    }
+    let raw = serde_json::to_string(state).map_err(|e| e.to_string())?;
+    pages::write_atomic(&path, raw.as_bytes())
+}
+
 /// Frischer Stand EINER Seite (Titel + Arbeitsstand), oder None, wenn sie
 /// nicht (mehr) im Index steht. Für den Konfliktvergleich unmittelbar vor dem
 /// Anwenden — ein Schnappschuss vom Zyklusanfang kann veraltet sein.
@@ -145,8 +167,7 @@ pub fn read_page(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
         return Ok(None);
     };
     let state = pages::page_lookup(app, id)?
-        .and_then(|dir| std::fs::read_to_string(dir.join("state.json")).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map(|dir| read_state_file(&dir))
         .unwrap_or(Value::Null);
     Ok(Some(json!({ "title": page.title, "state": state })))
 }
@@ -185,10 +206,7 @@ pub fn apply_page(
     let state = value.get("state").cloned().unwrap_or(Value::Null);
     let dir = pages::page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Seitenordner: {e}"))?;
-    if !state.is_null() {
-        let raw = serde_json::to_string(&state).map_err(|e| e.to_string())?;
-        pages::write_atomic(&dir.join("state.json"), raw.as_bytes())?;
-    }
+    write_received_state(&dir, &state)?;
     let mut index = pages::load_index(app)?;
     match index.pages.iter_mut().find(|p| p.id == id) {
         Some(p) => p.title = title,
@@ -330,6 +348,29 @@ mod tests {
         let b = json!({"title": "T", "state": {"text": "x", "aufnahmen": [{"id": "a1"}]}});
         assert!(!pages_differ(&a, &b));
         assert_ne!(hash(&a), hash(&b));
+    }
+
+    /// Das Ledger bestätigt den Hash des empfangenen Objekts. Danach muss der lokale
+    /// Stand (wie `read_page` ihn liest) denselben Hash haben, auch bei `state: null`
+    /// und bei vorhandener lokaler Datei (#907, Review).
+    #[test]
+    fn empfangener_stand_ergibt_nach_dem_anwenden_den_bestaetigten_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let lokal = json!({"text": "lokal", "aufnahmen": [{"id": "a1"}]});
+        let faelle = [
+            json!({"text": "fern", "tab": "summary"}),
+            json!({"text": "fern", "aufnahmen": [{"id": "a2"}]}),
+            Value::Null,
+        ];
+        for fern_state in faelle {
+            std::fs::write(dir.path().join("state.json"), lokal.to_string()).unwrap();
+            let fern = json!({"title": "T", "state": fern_state});
+            write_received_state(dir.path(), fern.get("state").unwrap()).unwrap();
+            let gelesen = json!({"title": "T", "state": read_state_file(dir.path())});
+            assert_eq!(hash(&gelesen), hash(&fern), "{fern_state}");
+        }
+        // Ohne vorhandene Datei bleibt `null` fehlerfrei.
+        write_received_state(dir.path(), &Value::Null).unwrap();
     }
 
     fn karte(v: &Value) -> Map<String, Value> {
