@@ -39,6 +39,8 @@ async function bruecke(page: Page, theme: Theme = "light") {
         haengt: false,
         erstes: false,
         rueckfallVerz: 0,
+        // Antwortzeit (ms) je seite_id fuer Kontext-Aufrufe mit Buch.
+        seiteVerz: {} as Record<string, number>,
         zweiteSeite: false,
       };
       let kontextAufrufe = 0;
@@ -193,6 +195,9 @@ async function bruecke(page: Page, theme: Theme = "light") {
                     await new Promise((r) =>
                       setTimeout(r, stoerung.rueckfallVerz),
                     );
+                  const sv = k.seite_id ? stoerung.seiteVerz[k.seite_id] : 0;
+                  if (k.buch_id && sv)
+                    await new Promise((r) => setTimeout(r, sv));
                 }
                 kontexte.push(args?.kontext);
                 return null;
@@ -269,6 +274,13 @@ async function bruecke(page: Page, theme: Theme = "light") {
                             text: { ...buch.text, page_id: "p2" },
                             audio_paths: [],
                           },
+                          {
+                            id: "e3",
+                            lang: "fr",
+                            title: "Fiktivas Idee (dritte Fassung)",
+                            text: { ...buch.text, page_id: "p3" },
+                            audio_paths: [],
+                          },
                         ],
                       },
                     ]
@@ -278,6 +290,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
                   ? [
                       { id: "p1", title: "Fiktivas Idee" },
                       { id: "p2", title: "Zweite Fassung" },
+                      { id: "p3", title: "Dritte Fassung" },
                     ]
                   : [{ id: "p1", title: "Fiktivas Idee" }];
               case "plugin:dialog|save":
@@ -582,6 +595,53 @@ test("Später antwortender alter Rückfall setzt den Buchkontext nicht wieder gl
   const l = await lex(page);
   expect(l.kontexte.at(-1)).toEqual({ buch_id: "b1", seite_id: "p2" });
   expect(l.kontexte.some((k) => !k.buch_id && !k.seite_id)).toBe(true);
+});
+
+test("Reparatur nach spätem Rückfall wird nicht von einem neueren Kontext überholt", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.erstes = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  const vorher = (await lex(page)).eingang.filter((e) => e === "null|null")
+    .length;
+  await page.evaluate(() => {
+    const st = (
+      window as unknown as {
+        __lexikon: {
+          stoerung: { rueckfallVerz: number; seiteVerz: Record<string, number> };
+        };
+      }
+    ).__lexikon.stoerung;
+    st.rueckfallVerz = 5000;
+    st.seiteVerz = { p2: 2500 };
+  });
+  await page.getByTestId("reader-play").click();
+  await expect
+    .poll(
+      async () =>
+        (await lex(page)).eingang.filter((e) => e === "null|null").length,
+      { timeout: 8000 },
+    )
+    .toBeGreaterThan(vorher);
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  // Der Rückfall antwortet nach 5 s (zu spät); die Reparatur für p2 braucht 2,5 s.
+  await page.waitForTimeout(5700);
+  await page.getByText("Dritte Fassung", { exact: true }).first().click();
+  await page.waitForTimeout(9000);
+  expect((await lex(page)).kontexte.at(-1)).toEqual({
+    buch_id: "b1",
+    seite_id: "p3",
+  });
 });
 
 test("Seitenwechsel während des Wartens: überholter Rückfall wird gar nicht gesendet", async ({

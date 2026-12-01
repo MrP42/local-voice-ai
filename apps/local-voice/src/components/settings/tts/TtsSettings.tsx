@@ -290,12 +290,8 @@ const storedActivePage = (): string | null => {
 
 /** Obergrenze für das Warten auf den Aussprache-Kontext im Kern (lva#992). */
 const LEXIKON_ZEITLIMIT_MS = 3000;
-/** Wartet höchstens `ms` auf `p`; danach `false` (der Aufruf selbst läuft weiter). */
-const mitZeitlimit = (p: Promise<unknown>, ms: number): Promise<boolean> =>
-  Promise.race([
-    p.then((v) => v !== false),
-    new Promise<boolean>((r) => setTimeout(() => r(false), ms)),
-  ]);
+type LexikonKontextWahl = { buch_id: string | null; seite_id: string | null };
+type LexikonSendeErgebnis = { gesendet: boolean; ok: boolean; fehler?: string };
 
 const speedLabel = (value: number) =>
   `${value.toFixed(2).replace(".", ",")}\u00d7`;
@@ -2018,20 +2014,82 @@ export const TtsSettings = () => {
     promise: Promise<boolean>;
     aufloesen?: (p: Promise<boolean>) => void;
   }>({ promise: Promise.resolve(true) });
-  // Generation des Kontexts: jeder Lauf des Effekts zählt hoch. Ein Rückfall auf
-  // „nur global“ gilt nur, solange seine Generation die aktuelle ist (lva#992).
+  // Generation des Kontexts: jeder Lauf des Effekts zählt hoch. Was zu einer
+  // älteren Generation gehört, wird nicht mehr gesendet (lva#992).
   const lexikonGen = useRef(0);
-  // Der laufende Rückfall-Aufruf (erfüllt sich immer, nie abgelehnt). Ein neuer
-  // Kontext wird erst danach gesendet, damit der Rückfall ihn nicht überholt.
-  const lexikonRueckfall = useRef<Promise<boolean> | null>(null);
-  // Der zuletzt gewollte Kontext: wird nach einem verspäteten Rückfall erneut gesetzt.
-  const lexikonAktuell = useRef<{
-    buch_id: string | null;
-    seite_id: string | null;
-  } | null>(null);
+  // Der zuletzt gewollte Kontext (null, solange der Buchbezug noch aussteht).
+  const lexikonAktuell = useRef<LexikonKontextWahl | null>(null);
+  // Alle Kontext-Aufrufe laufen strikt nacheinander, damit keiner einen anderen
+  // überholt; die Antwort eines hängenden Aufrufs wird höchstens 3 s abgewartet.
+  const lexikonKette = useRef<Promise<void>>(Promise.resolve());
+  const lexikonReparatur = useRef(false);
+  const lexikonSenden = (
+    wahl: () => LexikonKontextWahl | null,
+  ): Promise<LexikonSendeErgebnis> => {
+    let melden: (e: LexikonSendeErgebnis) => void = () => {};
+    const ergebnis = new Promise<LexikonSendeErgebnis>((r) => {
+      melden = r;
+    });
+    lexikonKette.current = lexikonKette.current.then(() => {
+      // Erst jetzt entscheiden: ein überholter Kontext wird nicht mehr gesendet.
+      const kontext = wahl();
+      if (!kontext) {
+        melden({ gesendet: false, ok: false });
+        return;
+      }
+      let spaet = false;
+      const aufruf = commands
+        .lexikonKontext(kontext)
+        .then(
+          (r): LexikonSendeErgebnis =>
+            r.status === "ok"
+              ? { gesendet: true, ok: true }
+              : { gesendet: true, ok: false, fehler: r.error },
+        )
+        .catch(
+          (e: unknown): LexikonSendeErgebnis => ({
+            gesendet: true,
+            ok: false,
+            fehler: e instanceof Error ? e.message : String(e),
+          }),
+        );
+      void aufruf.then((e) => {
+        melden(e);
+        // Antwortet ein Aufruf erst, nachdem die Kette weitergezogen ist, kann er
+        // einen neueren überholt haben: den gewollten Kontext erneut setzen.
+        if (spaet) lexikonReparieren();
+      });
+      return new Promise<void>((weiter) => {
+        const uhr = setTimeout(() => {
+          spaet = true;
+          weiter();
+        }, LEXIKON_ZEITLIMIT_MS);
+        void aufruf.then(() => {
+          clearTimeout(uhr);
+          weiter();
+        });
+      });
+    });
+    return ergebnis;
+  };
+  const lexikonReparieren = () => {
+    if (lexikonReparatur.current) return;
+    lexikonReparatur.current = true;
+    const gen = lexikonGen.current;
+    void lexikonSenden(() => {
+      lexikonReparatur.current = false;
+      return lexikonAktuell.current;
+    }).then((e) => {
+      // Gelang die Reparatur nicht, ist der Kontext im Kern unbekannt: der
+      // nächste Start fällt auf „nur global“ zurück.
+      if (e.gesendet && !e.ok && gen === lexikonGen.current)
+        lexikonKontext.current = { promise: Promise.resolve(false) };
+    });
+  };
   useEffect(() => {
-    lexikonGen.current += 1;
+    const gen = ++lexikonGen.current;
     if (!lexikonBereit) {
+      lexikonAktuell.current = null;
       if (!lexikonKontext.current.aufloesen) {
         let aufloesen: (p: Promise<boolean>) => void = () => {};
         const promise = new Promise<boolean>((r) => {
@@ -2043,23 +2101,16 @@ export const TtsSettings = () => {
     }
     const kontext = { buch_id: lexikonBuch, seite_id: activePage || null };
     lexikonAktuell.current = kontext;
-    const laufend = lexikonRueckfall.current;
-    const senden = () => commands.lexikonKontext(kontext);
-    const p = (
-      laufend
-        ? mitZeitlimit(laufend, LEXIKON_ZEITLIMIT_MS).then(senden)
-        : senden()
-    )
-      .then((r) => {
-        if (r.status !== "ok") throw new Error(r.error);
-        return true;
-      })
-      .catch((e: unknown) => {
-        toast.error(t("tts.lexikon.kontextFehler"), {
-          description: e instanceof Error ? e.message : String(e),
-        });
-        return false;
+    const p = lexikonSenden(() =>
+      gen === lexikonGen.current ? kontext : null,
+    ).then((e) => {
+      if (!e.gesendet) return false;
+      if (e.ok) return true;
+      toast.error(t("tts.lexikon.kontextFehler"), {
+        description: e.fehler,
       });
+      return false;
+    });
     const offen = lexikonKontext.current.aufloesen;
     lexikonKontext.current = { promise: p };
     offen?.(p);
@@ -2067,8 +2118,9 @@ export const TtsSettings = () => {
   // Darf synthetisiert werden? Ist der Kontext nach 3 s nicht gesetzt oder schlug er
   // fehl, wird er auf „nur global“ zurückgesetzt, damit nie die Regeln eines anderen
   // Buchs gelten. Gelingt auch das nicht (oder nicht binnen 3 s), startet nichts
-  // (Codex #990). Wechselt der Kontext während des Rückfalls, gilt er als überholt
-  // und startet ebenfalls nichts (lva#992).
+  // (Codex #990). Wechselt der Kontext währenddessen, gilt der Aufruf als überholt
+  // und startet ebenfalls nichts; ein Rückfall wird dann gar nicht erst gesendet
+  // (lva#992).
   const lexikonKontextAbwarten = async (): Promise<boolean> => {
     const gen = lexikonGen.current;
     const ergebnis = await Promise.race([
@@ -2079,28 +2131,13 @@ export const TtsSettings = () => {
     ]);
     if (ergebnis === true) return true;
     if (gen !== lexikonGen.current) return false;
-    const stand = { abgelaufen: false };
-    const rueckfall = commands
-      .lexikonKontext({ buch_id: null, seite_id: null })
-      .then((r) => r.status === "ok")
-      .catch(() => false)
-      .then((ok) => {
-        // Antwortet der Rückfall nach Ablauf oder nach einem Kontextwechsel, hat er
-        // den Kern womöglich wieder auf „global“ gestellt: den gewollten Kontext
-        // erneut setzen (lva#992).
-        const aktuell = lexikonAktuell.current;
-        if (aktuell && (stand.abgelaufen || gen !== lexikonGen.current))
-          void commands.lexikonKontext(aktuell).catch(() => null);
-        return ok;
-      });
-    lexikonRueckfall.current = rueckfall;
-    void rueckfall.then(() => {
-      if (lexikonRueckfall.current === rueckfall)
-        lexikonRueckfall.current = null;
-    });
-    const ok = await mitZeitlimit(rueckfall, LEXIKON_ZEITLIMIT_MS);
-    if (!ok) stand.abgelaufen = true;
-    if (!ok || gen !== lexikonGen.current) return false;
+    const rueckfall = await Promise.race([
+      lexikonSenden(() =>
+        gen === lexikonGen.current ? { buch_id: null, seite_id: null } : null,
+      ),
+      new Promise<null>((r) => setTimeout(() => r(null), LEXIKON_ZEITLIMIT_MS)),
+    ]);
+    if (!rueckfall || !rueckfall.ok || gen !== lexikonGen.current) return false;
     if (ergebnis === "zeit") toast(t("tts.lexikon.kontextZeit"));
     return true;
   };
