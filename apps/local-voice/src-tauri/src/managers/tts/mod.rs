@@ -8092,7 +8092,8 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         // Cache-Schluessel entsteht aus dem Text ohne Lexikon, also kein Treffer des alten Textes).
         assert!(!stage.core.has_cached_for(&text, Some("A")));
         let wav = stage.core.wav_fuer_gespraech(&text, &schutz, None).await.unwrap();
-        assert_eq!(engine_text_im_wav(&wav), "USB USB");
+        // Assistentenschutz bleibt aktiv, normale Kuerzelausschreibung ebenso.
+        assert_eq!(engine_text_im_wav(&wav), "USB U-Es-Be");
         assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
     }
 
