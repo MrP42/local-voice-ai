@@ -21,9 +21,8 @@
 //! Das Modul haengt bewusst nur an `std` und `tokio`, damit die Nebenlaeufigkeit
 //! ohne Tauri-Anwendung testbar ist.
 
-use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -36,20 +35,17 @@ pub const START_ABGEBROCHEN: &str = "Start abgebrochen";
 pub const WARTEN_ZEITUEBERSCHREITUNG: &str =
     "Zeitüberschreitung beim Warten auf den laufenden Serverstart";
 
-/// Wie viele Startergebnisse vorgehalten werden. Ein Wartender, dessen
-/// Generation herausgefallen ist, faellt auf die Gesundheitsabfrage zurueck.
-const OUTCOMES_KEPT: usize = 32;
+/// Ergebnisfach EINES Starts. Wartende bekommen beim Beitreten eine Referenz
+/// darauf und lesen spaeter genau dieses Fach: Kein spaeterer Start kann das
+/// Ergebnis ueberschreiben oder verdraengen, und es gibt keine Aufbewahrungsgrenze.
+type Slot = Arc<Mutex<Option<Result<(), String>>>>;
 
 #[derive(Default)]
 struct State {
-    /// Nummer des laufenden Starts, falls einer laeuft.
-    running: Option<u64>,
+    /// Nummer und Ergebnisfach des laufenden Starts, falls einer laeuft.
+    running: Option<(u64, Slot)>,
     /// Zaehler der bisherigen Starts (Quelle der Nummern).
     count: u64,
-    /// Ergebnisse der letzten Starts, je Startgeneration (aelteste vorn).
-    /// Ein Wartender liest genau das Ergebnis SEINER Generation, nie das
-    /// eines spaeteren Starts.
-    outcomes: VecDeque<(u64, Result<(), String>)>,
     /// Waechst mit jedem Nutzerabbruch.
     abort_epoch: u64,
 }
@@ -67,8 +63,8 @@ pub struct StartGate {
 /// geweckt.
 pub struct StartClaim<'a> {
     gate: &'a StartGate,
-    id: u64,
     epoch: u64,
+    slot: Slot,
     result: Option<Result<(), String>>,
 }
 
@@ -91,10 +87,7 @@ impl Drop for StartClaim<'_> {
             let mut state = self.gate.lock();
             state.running = None;
             if let Some(result) = self.result.take() {
-                state.outcomes.push_back((self.id, result));
-                while state.outcomes.len() > OUTCOMES_KEPT {
-                    state.outcomes.pop_front();
-                }
+                *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
             }
         }
         self.gate.changed.notify_waiters();
@@ -143,21 +136,21 @@ impl StartGate {
         let deadline = Instant::now() + budget;
         let epoch = self.lock().abort_epoch;
         loop {
-            let waiting_for = {
+            let (waiting_for, slot) = {
                 let mut state = self.lock();
                 if state.abort_epoch != epoch {
                     return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
                 }
-                match state.running {
-                    Some(id) => id,
+                match &state.running {
+                    Some((id, slot)) => (*id, slot.clone()),
                     None => {
                         state.count += 1;
-                        let id = state.count;
-                        state.running = Some(id);
+                        let slot = Slot::default();
+                        state.running = Some((state.count, slot.clone()));
                         return Claim::Own(StartClaim {
                             gate: self,
-                            id,
                             epoch,
+                            slot,
                             result: None,
                         });
                     }
@@ -166,17 +159,10 @@ impl StartGate {
             if !self.wait_done(waiting_for, epoch, deadline).await {
                 return Claim::Joined(Err(WARTEN_ZEITUEBERSCHREITUNG.to_string()));
             }
-            let outcome = {
-                let state = self.lock();
-                if state.abort_epoch != epoch {
-                    return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
-                }
-                state
-                    .outcomes
-                    .iter()
-                    .find(|(id, _)| *id == waiting_for)
-                    .map(|(_, result)| result.clone())
-            };
+            if self.lock().abort_epoch != epoch {
+                return Claim::Joined(Err(START_ABGEBROCHEN.to_string()));
+            }
+            let outcome = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
             if let Some(Err(error)) = outcome {
                 return Claim::Joined(Err(error));
             }
@@ -202,7 +188,9 @@ impl StartGate {
             notified.as_mut().enable();
             {
                 let state = self.lock();
-                if state.running != Some(id) || state.abort_epoch != epoch {
+                if state.running.as_ref().map(|(running, _)| *running) != Some(id)
+                    || state.abort_epoch != epoch
+                {
                     return true;
                 }
             }
@@ -465,6 +453,38 @@ mod tests {
             wartender.await.unwrap(),
             Err("Fehler der ersten Generation".to_string()),
             "der Erstfehler darf nicht von einer spaeteren Generation ueberschrieben werden"
+        );
+    }
+
+    #[tokio::test]
+    async fn ergebnis_geht_nicht_verloren_auch_nach_vielen_spaeteren_starts() {
+        let f = Fixture::new();
+        let Claim::Own(erster) = f.gate.claim_or_join(BUDGET, || async { false }).await else {
+            panic!("frei")
+        };
+        let wartender = {
+            let g = f.gate.clone();
+            tokio::spawn(async move {
+                // Gesundheitsabfrage meldet "Server antwortet": darf den
+                // Erstfehler nicht in Erfolg verwandeln.
+                match g.claim_or_join(BUDGET, || async { true }).await {
+                    Claim::Own(_) => Err("Gate uebernommen".to_string()),
+                    Claim::Joined(result) => result,
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        erster.finish(&Err("Fehler der ersten Generation".to_string()));
+        for _ in 0..100 {
+            let Claim::Own(spaeter) = f.gate.claim_or_join(BUDGET, || async { false }).await
+            else {
+                panic!("frei")
+            };
+            spaeter.finish(&Ok(()));
+        }
+        assert_eq!(
+            wartender.await.unwrap(),
+            Err("Fehler der ersten Generation".to_string())
         );
     }
 }
