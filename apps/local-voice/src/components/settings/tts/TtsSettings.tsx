@@ -2024,6 +2024,11 @@ export const TtsSettings = () => {
   // Der laufende Rückfall-Aufruf (erfüllt sich immer, nie abgelehnt). Ein neuer
   // Kontext wird erst danach gesendet, damit der Rückfall ihn nicht überholt.
   const lexikonRueckfall = useRef<Promise<boolean> | null>(null);
+  // Der zuletzt gewollte Kontext: wird nach einem verspäteten Rückfall erneut gesetzt.
+  const lexikonAktuell = useRef<{
+    buch_id: string | null;
+    seite_id: string | null;
+  } | null>(null);
   useEffect(() => {
     lexikonGen.current += 1;
     if (!lexikonBereit) {
@@ -2037,6 +2042,7 @@ export const TtsSettings = () => {
       return;
     }
     const kontext = { buch_id: lexikonBuch, seite_id: activePage || null };
+    lexikonAktuell.current = kontext;
     const laufend = lexikonRueckfall.current;
     const senden = () => commands.lexikonKontext(kontext);
     const p = (
@@ -2064,6 +2070,7 @@ export const TtsSettings = () => {
   // (Codex #990). Wechselt der Kontext während des Rückfalls, gilt er als überholt
   // und startet ebenfalls nichts (lva#992).
   const lexikonKontextAbwarten = async (): Promise<boolean> => {
+    const gen = lexikonGen.current;
     const ergebnis = await Promise.race([
       lexikonKontext.current.promise,
       new Promise<"zeit">((r) =>
@@ -2071,18 +2078,29 @@ export const TtsSettings = () => {
       ),
     ]);
     if (ergebnis === true) return true;
-    const gen = lexikonGen.current;
+    if (gen !== lexikonGen.current) return false;
+    const stand = { abgelaufen: false };
     const rueckfall = commands
       .lexikonKontext({ buch_id: null, seite_id: null })
       .then((r) => r.status === "ok")
-      .catch(() => false);
+      .catch(() => false)
+      .then((ok) => {
+        // Antwortet der Rückfall nach Ablauf oder nach einem Kontextwechsel, hat er
+        // den Kern womöglich wieder auf „global“ gestellt: den gewollten Kontext
+        // erneut setzen (lva#992).
+        const aktuell = lexikonAktuell.current;
+        if (aktuell && (stand.abgelaufen || gen !== lexikonGen.current))
+          void commands.lexikonKontext(aktuell).catch(() => null);
+        return ok;
+      });
     lexikonRueckfall.current = rueckfall;
     void rueckfall.then(() => {
       if (lexikonRueckfall.current === rueckfall)
         lexikonRueckfall.current = null;
     });
     const ok = await mitZeitlimit(rueckfall, LEXIKON_ZEITLIMIT_MS);
-    if (ok !== true || gen !== lexikonGen.current) return false;
+    if (!ok) stand.abgelaufen = true;
+    if (!ok || gen !== lexikonGen.current) return false;
     if (ergebnis === "zeit") toast(t("tts.lexikon.kontextZeit"));
     return true;
   };

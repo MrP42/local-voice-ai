@@ -546,6 +546,77 @@ test("Rückfall gegen späteren Seitenwechsel: der neue Buchkontext gewinnt", as
   });
 });
 
+test("Später antwortender alter Rückfall setzt den Buchkontext nicht wieder global", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.erstes = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  const vorher = (await lex(page)).eingang.filter((e) => e === "null|null")
+    .length;
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.rueckfallVerz = 5000;
+  });
+  await page.getByTestId("reader-play").click();
+  await expect
+    .poll(
+      async () =>
+        (await lex(page)).eingang.filter((e) => e === "null|null").length,
+      { timeout: 8000 },
+    )
+    .toBeGreaterThan(vorher);
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  // Der Rückfall antwortet erst nach 5 s, also nach Ablauf seines Zeitlimits.
+  await page.waitForTimeout(6500);
+  const l = await lex(page);
+  expect(l.kontexte.at(-1)).toEqual({ buch_id: "b1", seite_id: "p2" });
+  expect(l.kontexte.some((k) => !k.buch_id && !k.seite_id)).toBe(true);
+});
+
+test("Seitenwechsel während des Wartens: überholter Rückfall wird gar nicht gesendet", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.haengt = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  const vorher = (await lex(page)).eingang.length;
+  await page.getByTestId("reader-play").click();
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.haengt = false;
+  });
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1), { timeout: 8000 })
+    .toEqual({ buch_id: "b1", seite_id: "p2" });
+  // Das Warten (3 s) läuft ab; der überholte Rückfall darf nichts mehr setzen.
+  await page.waitForTimeout(4500);
+  const l = await lex(page);
+  expect(l.kontexte.at(-1)).toEqual({ buch_id: "b1", seite_id: "p2" });
+  expect(l.eingang.slice(vorher)).not.toContain("null|null");
+});
+
 test("Kontext hängt: Export endet mit Meldung und Speichern-Zustand ist zurückgesetzt", async ({
   page,
 }) => {
