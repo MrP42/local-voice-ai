@@ -8,7 +8,13 @@ import React, {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronLeft, ChevronRight, LocateFixed } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  LocateFixed,
+  SpellCheck2,
+} from "lucide-react";
 import type { SpeakerRef } from "@/lib/voices/speakerMarkers";
 import { providerSpeakerColor } from "../speakers/speakerProvider";
 import {
@@ -19,6 +25,8 @@ import {
 import type { SourceRange } from "@/lib/reader/sentenceLocator";
 import { useSentenceElapsed, type SentenceClock } from "./useSentenceClock";
 import { spokenOffset } from "@/lib/speechTiming";
+import { wortAusMarkierung } from "@/lib/reader/lexikon";
+import { useContextMenu } from "../../../ui/ContextMenu";
 import type { TermMark } from "../terms/useBookTerms";
 import "./reader.css";
 
@@ -78,6 +86,8 @@ interface ReaderViewProps {
   /** Klick in den Text: ab dieser Stelle vorlesen. */
   onActivate(offset: number): void;
   onSpeakerMenu?(name: string, anchor: HTMLElement): void;
+  /** Rechtsklick-Menü „Aussprache festlegen …" (lva#988); Wort leer, wenn keins zu erkennen ist. */
+  onPronunciation?(word: string): void;
   onPageInfo?(info: ReaderPageInfo): void;
   apiRef?: React.Ref<ReaderViewApi>;
   title?: string;
@@ -116,6 +126,18 @@ function caretAt(x: number, y: number): { node: Node; offset: number } | null {
   }
   const p = doc.caretPositionFromPoint?.(x, y);
   return p ? { node: p.offsetNode, offset: p.offset } : null;
+}
+
+/** Das Wort um Zeichen `offset` im Textknoten (Buchstaben, Kombinationszeichen, Ziffern, innere Bindestriche und Apostrophe). */
+function wordInNode(node: Node, offset: number): string {
+  if (node.nodeType !== Node.TEXT_NODE) return "";
+  const s = node.textContent ?? "";
+  const ok = (c: string | undefined) => !!c && /[\p{L}\p{M}\p{N}'’-]/u.test(c);
+  let a = Math.min(offset, s.length);
+  let b = a;
+  while (a > 0 && ok(s[a - 1])) a--;
+  while (b < s.length && ok(s[b])) b++;
+  return s.slice(a, b);
 }
 
 type Piece = {
@@ -353,11 +375,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onFollowChange,
   onActivate,
   onSpeakerMenu,
+  onPronunciation,
   onPageInfo,
   apiRef,
   title,
 }) => {
   const { t } = useTranslation();
+  const contextMenu = useContextMenu(t("tts.reader.label"));
   const blocks = useMemo(() => parseReaderDoc(text, speakers), [text, speakers]);
   const gutterW = useMemo(
     () =>
@@ -742,6 +766,49 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     onActivate(offset);
   };
 
+  // Rechtsklick (lva#988): „Aussprache festlegen …" mit dem Wort unter dem Zeiger, eine Markierung
+  // geht vor. Das Menü ersetzt das des Browsers; damit „Kopieren" bei einer Markierung nicht
+  // wegfällt, steht es dann mit im Menü.
+  const onContextMenu = (e: React.MouseEvent) => {
+    if (!onPronunciation) return;
+    const sel = window.getSelection();
+    const markiert =
+      sel && !sel.isCollapsed && flowRef.current?.contains(sel.anchorNode)
+        ? sel.toString()
+        : "";
+    const caret = caretAt(e.clientX, e.clientY);
+    // Eine Markierung ersetzt das Zeigerwort: ist sie kein einzelnes Wort, gibt es keinen
+    // Aussprache-Eintrag (kein Rückfall aufs Wort unter dem Zeiger), nur „Kopieren".
+    const word = markiert
+      ? wortAusMarkierung(markiert)
+      : wortAusMarkierung(caret ? wordInNode(caret.node, caret.offset) : "");
+    const ohneWort = markiert !== "" && word === "";
+    contextMenu.open(e, [
+      ...(ohneWort
+        ? []
+        : [
+            {
+              id: "aussprache",
+              label: t("tts.lexikon.leseMenu"),
+              icon: SpellCheck2,
+              testId: "reader-menu-aussprache",
+              onSelect: () => onPronunciation(word),
+            },
+          ]),
+      ...(markiert
+        ? [
+            {
+              id: "kopieren",
+              label: t("common.copy"),
+              icon: Copy,
+              testId: "reader-menu-kopieren",
+              onSelect: () => void navigator.clipboard?.writeText(markiert),
+            },
+          ]
+        : []),
+    ]);
+  };
+
   const touchX = useRef<number | null>(null);
   const lastPage = page + geo.perView >= geo.pages;
   const showFollow = !!current && currentPage !== null && (currentPage < page || currentPage >= page + geo.perView);
@@ -790,6 +857,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           }}
           onKeyDown={onKeyDown}
           onClick={onClick}
+          onContextMenu={onContextMenu}
           onFocus={(e) => {
             // Fokus auf einer verdeckten Seite (Tab auf einen Sprecher):
             // der Browser scrollt sonst den Rahmen zusätzlich zur Verschiebung.
@@ -914,6 +982,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       <p className="sr-only" aria-live="polite" data-testid="reader-page-label">
         {pageLabel}
       </p>
+      {contextMenu.menu}
     </div>
   );
 };
