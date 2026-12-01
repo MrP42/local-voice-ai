@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Schrift und Farbe der Leseansicht, wie am Desktop (`reader/ReaderToolbar.tsx`, `reader.css`):
 /// drei Größen, drei Schriften, fünf Farbthemen mit denselben Farben. Gilt für Vorlesen und Mitlesen.
@@ -67,13 +68,37 @@ final class ReaderAppearance: ObservableObject {
     var wordText: Color { VoicePalette.ink }
 
     /// Nicht `.system(design: .serif)`: SwiftUI misst New York unter iOS 26 falsch und schneidet Absätze ab.
-    func font(heading: Bool) -> Font {
+    /// `dynamicType`: Schriftgröße der Umgebung (`\.dynamicTypeSize`); „Serifenlos“ wächst damit wie die beiden anderen.
+    func font(heading: Bool, dynamicType: DynamicTypeSize) -> Font {
         let points = CGFloat(size.rawValue) + (heading ? 3 : 0)
         let style: Font.TextStyle = heading ? .title3 : .body
         switch face {
         case .book: return .custom(heading ? "Georgia-Bold" : "Georgia", size: points, relativeTo: style)
-        case .sans: return .system(size: points, weight: heading ? .bold : .regular)
+        case .sans:
+            // `.system(size:)` kennt kein `relativeTo`; dieselbe Skalierung wie `.custom(…, relativeTo:)` über die Metrik des Stils.
+            let metrics = UIFontMetrics(forTextStyle: heading ? .title3 : .body)
+            let traits = UITraitCollection(preferredContentSizeCategory: Self.category(dynamicType))
+            return .system(size: metrics.scaledValue(for: points, compatibleWith: traits), weight: heading ? .bold : .regular)
         case .wide: return .custom(heading ? "Verdana-Bold" : "Verdana", size: points, relativeTo: style)
+        }
+    }
+
+    /// `DynamicTypeSize` → `UIContentSizeCategory`; UIKit hat dafür keinen Initializer.
+    static func category(_ size: DynamicTypeSize) -> UIContentSizeCategory {
+        switch size {
+        case .xSmall: return .extraSmall
+        case .small: return .small
+        case .medium: return .medium
+        case .large: return .large
+        case .xLarge: return .extraLarge
+        case .xxLarge: return .extraExtraLarge
+        case .xxxLarge: return .extraExtraExtraLarge
+        case .accessibility1: return .accessibilityMedium
+        case .accessibility2: return .accessibilityLarge
+        case .accessibility3: return .accessibilityExtraLarge
+        case .accessibility4: return .accessibilityExtraExtraLarge
+        case .accessibility5: return .accessibilityExtraExtraExtraLarge
+        @unknown default: return .large
         }
     }
 
@@ -135,9 +160,9 @@ struct ReaderAppearanceSheet: View {
 
     private func fontSample(_ face: ReaderAppearance.Face) -> Font {
         switch face {
-        case .book: .custom("Georgia", size: 17)
-        case .sans: .system(size: 17)
-        case .wide: .custom("Verdana", size: 16)
+        case .book: .custom("Georgia", size: 17, relativeTo: .body)
+        case .sans: .body
+        case .wide: .custom("Verdana", size: 16, relativeTo: .body)
         }
     }
 }

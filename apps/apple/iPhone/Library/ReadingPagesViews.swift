@@ -60,10 +60,11 @@ struct ReadingPagesTab: View {
             pages.reload()
             path = [id]
         }
-        .confirmationDialog("Seite löschen?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
-                            titleVisibility: .visible, presenting: confirmDelete) { page in
+        // Alert statt Aktionsblatt: iOS 26 zeigt dort den Knopf mit cancel-Rolle nicht mehr.
+        .alert("Seite löschen?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+               presenting: confirmDelete) { page in
             Button("Löschen", role: .destructive) { pages.deletePage(page.id) }
-            Button("Behalten", role: .cancel) {}
+            Button("Abbrechen", role: .cancel) {}
         } message: { page in
             Text("„\(page.title)“ wird auf dem iPhone und auf verbundenen Geräten gelöscht. Die Fotos der Seite werden entfernt.")
         }
@@ -166,7 +167,7 @@ struct ReadingPageRow: View {
 
     static func meta(captures: Int, characters: Int) -> String {
         var parts: [String] = []
-        if captures > 0 { parts.append(captures == 1 ? "1 Aufnahme" : "\(captures) Aufnahmen") }
+        if captures > 0 { parts.append(captures == 1 ? "1 Bild" : "\(captures) Bilder") }
         let minutes = max(1, Int((Double(characters) / 900).rounded()))
         parts.append(characters == 0 ? "leer" : "ca. \(minutes) Min. Vorlesen")
         return parts.joined(separator: " · ")
@@ -244,16 +245,17 @@ struct ReadingPageDetail: View {
         .sheet(isPresented: $arranging) { ReadingCapturesArrange(pageID: pageID) }
         .sheet(item: $showing) { capture in ReadingCaptureViewer(pageID: pageID, capture: capture) }
         .sheet(isPresented: $preparing) { ReadingTextPrepareSheet(pageID: pageID) }
-        .confirmationDialog("Seite löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
+        // Alert statt Aktionsblatt: iOS 26 zeigt dort den Knopf mit cancel-Rolle nicht mehr.
+        .alert("Seite löschen?", isPresented: $confirmDelete) {
             Button("Löschen", role: .destructive) { pages.deletePage(pageID); dismiss() }
-            Button("Behalten", role: .cancel) {}
+            Button("Abbrechen", role: .cancel) {}
         } message: {
             Text("Die Seite wird auf dem iPhone und auf verbundenen Geräten gelöscht. Die Fotos der Seite werden entfernt.")
         }
-        .confirmationDialog("Aufnahme entfernen?", isPresented: Binding(get: { confirmDeleteCapture != nil }, set: { if !$0 { confirmDeleteCapture = nil } }),
-                            titleVisibility: .visible, presenting: confirmDeleteCapture) { capture in
+        .alert("Bild entfernen?", isPresented: Binding(get: { confirmDeleteCapture != nil }, set: { if !$0 { confirmDeleteCapture = nil } }),
+               presenting: confirmDeleteCapture) { capture in
             Button("Entfernen", role: .destructive) { pages.deleteCapture(pageID, captureID: capture.id) }
-            Button("Behalten", role: .cancel) {}
+            Button("Abbrechen", role: .cancel) {}
         } message: { _ in
             Text("Das Foto wird von der Seite entfernt und lässt sich in der App nicht wiederherstellen. Bearbeiteten Text ändert die App nicht ohne Nachfrage.")
         }
@@ -290,8 +292,10 @@ struct ReadingPageDetail: View {
     @ViewBuilder private var capturesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("AUFNAHMEN").font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
+                // Versalien nur als Darstellung; VoiceOver liest das Wort und findet den Abschnitt im Rotor „Überschriften“.
+                Text("Bilder").textCase(.uppercase).font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
                     .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if captures.count > 1 {
                     Button("Anordnen") { arranging = true }.font(.subheadline).lineLimit(1).fixedSize()
@@ -359,8 +363,9 @@ struct ReadingPageDetail: View {
     private var textSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("TEXT").font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
+                Text("Text").textCase(.uppercase).font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
                     .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { focus = nil; preparing = true } label: {
                     ViewThatFits(in: .horizontal) {
@@ -546,7 +551,7 @@ struct ReadingCaptureThumb: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Aufnahme \(number)" + (capture.recognizedText.isEmpty ? ", kein Text erkannt" : ""))
+            .accessibilityLabel("Bild \(number)" + (capture.recognizedText.isEmpty ? ", kein Text erkannt" : ""))
             .accessibilityIdentifier("pageCapture")
     }
 }
@@ -592,7 +597,8 @@ struct ReadingCaptureViewer: View {
                         .aspectRatio(3 / 4, contentMode: .fit)
                         .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                    Text("ERKANNTER TEXT").font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
+                    Text("Erkannter Text").textCase(.uppercase).font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
+                        .accessibilityAddTraits(.isHeader)
                     Text(capture.recognizedText.isEmpty ? "Auf diesem Bild wurde kein Text erkannt." : capture.recognizedText)
                         .foregroundStyle(capture.recognizedText.isEmpty ? VoicePalette.secondaryText : VoicePalette.text)
                         .textSelection(.enabled)
@@ -600,7 +606,7 @@ struct ReadingCaptureViewer: View {
                 .padding(16)
             }
             .background(VoicePalette.background)
-            .navigationTitle("Aufnahme")
+            .navigationTitle("Bild")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Schließen") { dismiss() } }
@@ -633,7 +639,7 @@ struct ReadingCapturesArrange: View {
                         ReadingCaptureImage(pageID: pageID, capture: capture, size: CGSize(width: 96, height: 128))
                             .frame(width: 48, height: 64).clipShape(RoundedRectangle(cornerRadius: 6))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Aufnahme \(index + 1)").font(.subheadline.weight(.semibold))
+                            Text("Bild \(index + 1)").font(.subheadline.weight(.semibold))
                             Text(capture.recognizedText.isEmpty ? "Kein Text erkannt" : capture.recognizedText)
                                 .font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(2)
                         }
@@ -646,14 +652,15 @@ struct ReadingCapturesArrange: View {
                 }
             }
             .environment(\.editMode, .constant(.active))
-            .confirmationDialog("Aufnahme entfernen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                                titleVisibility: .visible, presenting: removing) { capture in
+            // Alert statt Aktionsblatt: iOS 26 zeigt dort den Knopf mit cancel-Rolle nicht mehr.
+            .alert("Bild entfernen?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                   presenting: removing) { capture in
                 Button("Entfernen", role: .destructive) { pages.deleteCapture(pageID, captureID: capture.id) }
-                Button("Behalten", role: .cancel) {}
+                Button("Abbrechen", role: .cancel) {}
             } message: { _ in
                 Text("Das Foto wird von der Seite entfernt und lässt sich in der App nicht wiederherstellen. Bearbeiteten Text ändert die App nicht ohne Nachfrage.")
             }
-            .navigationTitle("Aufnahmen anordnen")
+            .navigationTitle("Bilder anordnen")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
             .modifier(ReadingPagesFeedback(nested: true))
@@ -749,7 +756,7 @@ struct ReadingCompositionChoiceSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Du hast den Text dieser Seite selbst geändert. Die Änderung an den Aufnahmen ist schon gespeichert. Wie soll der Text weitergehen?")
+                    Text("Du hast den Text dieser Seite selbst geändert. Die Änderung an den Bildern ist schon gespeichert. Wie soll der Text weitergehen?")
                         .foregroundStyle(VoicePalette.text)
                         .fixedSize(horizontal: false, vertical: true)
                     option("Meinen Text behalten", detail: "Der Text bleibt, wie er ist.", systemImage: "checkmark.circle",
@@ -758,7 +765,7 @@ struct ReadingCompositionChoiceSheet: View {
                         option("Neuen Text unten anhängen", detail: "Der erkannte Text kommt unter deinen Text.", systemImage: "text.append",
                                prominent: false, id: "choiceAppend") { pages.resolve(choice, with: .append) }
                     }
-                    option("Text neu aus Aufnahmen bilden", detail: "Deine Änderungen am Text gehen verloren.", systemImage: "arrow.triangle.2.circlepath",
+                    option("Text neu aus Bildern bilden", detail: "Deine Änderungen am Text gehen verloren.", systemImage: "arrow.triangle.2.circlepath",
                            prominent: false, destructive: true, id: "choiceReplace") { pages.resolve(choice, with: .replace) }
                 }
                 .padding(16)
