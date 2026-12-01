@@ -621,6 +621,11 @@
     "lexikon": {
       "titel": "Aussprache",
       "beschreibung": "Lege fest, wie die Stimme einzelne Wörter spricht, etwa Firmennamen, Fremdwörter oder Kürzel. Schreib die Aussprache so, wie man sie auf Deutsch lesen würde. Der Text auf dem Bildschirm bleibt unverändert.",
+      "einstellung": {
+        "beschreibung": "Regeln für Firmennamen, Fremdwörter und Kürzel, die für alle Texte gelten. Regeln für ein einzelnes Buch oder eine Seite legst du im Vorlesen-Menü fest.",
+        "oeffnen": "Aussprache festlegen …"
+      },
+      "leseMenu": "Aussprache festlegen …",
       "menu": "Aussprache …",
       "menuHint": "Aussprache von Namen, Fremdwörtern und Kürzeln festlegen, für dieses Buch oder alle Texte",
       "bereich": {

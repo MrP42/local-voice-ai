@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useOsType } from "@/hooks/useOsType";
 import { useSettings } from "../../../hooks/useSettings";
@@ -15,6 +15,7 @@ import { VoiceLibrary } from "../tts/voices/VoiceLibrary";
 import { DEFAULT_TAG_PROVIDER_UI_VALUE } from "../tts/tags/AutoTagBar";
 import { Button } from "../../ui/Button";
 import { openVoiceManager } from "../models/voices";
+import { AusspracheDialog } from "../tts/AusspracheDialog";
 
 /// Erlaubte MP3-Bitraten (kbit/s) — dieselben vier Stufen wie in
 /// `settings.rs`; mehr Stufen muesste die Oberflaeche auch erklaeren.
@@ -44,6 +45,9 @@ export const ReadAloudTab = () => {
   useEffect(() => {
     void loadTtsRuntime();
   }, [fishDirSetting, loadTtsRuntime]);
+  // Aussprache-Lexikon (lva#988): hier nur die globale Liste („Alle Texte“),
+  // Buch und Seite stellt der Dialog im Vorlesen-Menü ein.
+  const [lexikonOffen, setLexikonOffen] = useState(false);
   const fishSupported = ttsRuntime ? ttsRuntime.fish.supported : true;
   const fishReady = ttsRuntime ? ttsRuntime.fish.ready : true;
   const hasAnthropicKey =
@@ -426,6 +430,32 @@ export const ReadAloudTab = () => {
           />
         </SettingContainer>
       </SettingsGroup>
+      <SettingsGroup title={t("tts.lexikon.titel")}>
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+          data-testid="aussprache-einstellung"
+        >
+          <p className="min-w-0 flex-1 text-sm text-text/80">
+            {t("tts.lexikon.einstellung.beschreibung")}
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            data-testid="aussprache-einstellung-open"
+            onClick={() => setLexikonOffen(true)}
+          >
+            {t("tts.lexikon.einstellung.oeffnen")}
+          </Button>
+        </div>
+      </SettingsGroup>
+      <AusspracheDialog
+        open={lexikonOffen}
+        onOpenChange={setLexikonOffen}
+        buchId={null}
+        seiteId={null}
+        dokumentText=""
+      />
       {/* Weitere Sprachausgaben (Phonon, OpenAI-kompatible Server, Ollama):
         ein Anbieter-Vertrag, Opt-in je Anbieter. Verwaltet werden sie unter
         Modelle > Vorlesen (Ansicht "Anbieter", Seitenblatt je Anbieter);
