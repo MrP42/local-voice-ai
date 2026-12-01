@@ -144,7 +144,7 @@ class Counterprobes(unittest.TestCase):
     def test_missing_change_is_red(self):
         cases = [
             ('private var ringMetric: CGFloat = 96', 'private var ringMetric: CGFloat = 56', 'test_ring_size_and_side_buttons'),
-            ('HStack(alignment: .top, spacing: 12) {', 'AnyLayout(HStackLayout(spacing: 12)) {', 'test_ring_size_and_side_buttons'),
+            ('if typeSize >= .accessibility4 {', 'if false {', 'test_ring_size_and_side_buttons'),
             ('.frame(minWidth: 44, minHeight: 44)', '.frame(minWidth: 30, minHeight: 30)', 'test_targets_at_least_44'),
             ('return talk.muted ? .listen : .mute', 'return .mute', 'test_ring_action_per_state'),
             ('case .listen: return "Zuhören"', 'case .listen: return "Stumm"', 'test_ring_action_per_state'),
