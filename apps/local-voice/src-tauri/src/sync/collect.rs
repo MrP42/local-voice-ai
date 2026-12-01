@@ -166,6 +166,7 @@ pub fn apply_page(
 ) -> Result<bool, String> {
     let _guard = pages::lock();
     let mut conflict = false;
+    let mut local_state = Value::Null;
     if let Some(fresh) = read_page(app, id)? {
         let unsynced = synced_hash.is_none_or(|h| h != hash(&fresh));
         if unsynced && pages_differ(&fresh, value) {
@@ -173,13 +174,14 @@ pub fn apply_page(
             log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
             conflict = true;
         }
+        local_state = fresh.get("state").cloned().unwrap_or(Value::Null);
     }
     let title = value
         .get("title")
         .and_then(Value::as_str)
         .unwrap_or("Seite")
         .to_string();
-    let state = value.get("state").cloned().unwrap_or(Value::Null);
+    let state = incoming_state(&local_state, value.get("state").unwrap_or(&Value::Null));
     let dir = pages::page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Seitenordner: {e}"))?;
     if !state.is_null() {
@@ -197,6 +199,21 @@ pub fn apply_page(
     }
     pages::store_index(app, &index)?;
     Ok(conflict)
+}
+
+/// Arbeitsstand, der beim Anwenden einer empfangenen Seite geschrieben wird.
+/// Felder, die der Desktop nicht kennt (iPhone-Aufnahme-Metadaten), lösen den
+/// Konfliktvergleich nicht aus ([`pages_differ`]); damit sie nicht still
+/// verschwinden, bleiben lokale fremde Felder erhalten, die der empfangene Stand
+/// nicht hat. Hat der empfangene Stand sie auch, gewinnt er. Bekannte Felder
+/// kommen vollständig vom empfangenen Stand.
+fn incoming_state(local: &Value, remote: &Value) -> Value {
+    match (local, remote) {
+        (Value::Object(l), Value::Object(r)) => {
+            Value::Object(pages::merge_state_maps(l.clone(), r.clone()))
+        }
+        _ => remote.clone(),
+    }
 }
 
 /// Tombstone: Seite aus dem Index nehmen, Ordner nach `projects/_geloescht/`
@@ -317,5 +334,48 @@ mod tests {
             &a,
             &json!({"title": "U", "state": {"text": "x"}})
         ));
+    }
+
+    /// #907: unbekannte Felder (iPhone-Aufnahme-Metadaten) sind kein Konflikt,
+    /// ändern aber den Hash (sie werden synchronisiert).
+    #[test]
+    fn unbekannte_felder_loesen_keinen_konflikt_aus() {
+        let a = json!({"title": "T", "state": {"text": "x"}});
+        let b = json!({"title": "T", "state": {"text": "x", "aufnahmen": [{"id": "a1"}]}});
+        assert!(!pages_differ(&a, &b));
+        assert_ne!(hash(&a), hash(&b));
+    }
+
+    /// #907: Sync-Rundreise. iPhone-Stand mit Aufnahmen kommt an, der Desktop
+    /// speichert den Text neu (Autosave-Weg), ein älterer Server-Stand ohne das
+    /// Feld überschreibt es nicht, und der Desktop-Stand geht mit dem Feld zurück.
+    #[test]
+    fn sync_rundreise_erhaelt_unbekannte_felder() {
+        let aufnahmen = json!([{"id": "a1", "dauer": 12.5}]);
+        let vom_iphone = json!({"text": "Hallo", "tab": "original", "aufnahmen": aufnahmen});
+        // Ohne lokalen Stand: Server-Stand unverändert.
+        assert_eq!(incoming_state(&Value::Null, &vom_iphone), vom_iphone);
+        // Lokal mit Feld, Server-Stand (anderes Gerät) ohne Feld und mit neuem Text.
+        let lokal = vom_iphone.clone();
+        let fern = json!({"text": "Hallo Welt", "tab": "summary"});
+        let angewendet = incoming_state(&lokal, &fern);
+        assert_eq!(angewendet["text"], "Hallo Welt");
+        assert_eq!(angewendet["tab"], "summary");
+        assert_eq!(angewendet["aufnahmen"], aufnahmen);
+        // Hat der Server-Stand das Feld, gewinnt er.
+        let fern2 = json!({"text": "x", "aufnahmen": [{"id": "a2"}]});
+        assert_eq!(
+            incoming_state(&lokal, &fern2)["aufnahmen"],
+            json!([{"id": "a2"}])
+        );
+        // Bekannte Felder werden nicht aus dem lokalen Stand geerbt (lang gelöscht).
+        let lokal_lang = json!({"text": "x", "lang": "de", "aufnahmen": []});
+        assert!(incoming_state(&lokal_lang, &json!({"text": "y"})).get("lang").is_none());
+        // Kein Objekt: übernommen wie bisher.
+        assert_eq!(incoming_state(&lokal, &Value::Null), Value::Null);
+        // Der zurückgeschickte Stand trägt das Feld, der Konfliktvergleich bleibt still.
+        let zurueck = json!({"title": "T", "state": angewendet});
+        assert!(!pages_differ(&zurueck, &json!({"title": "T", "state": {"text": "Hallo Welt"}})));
+        assert_eq!(zurueck["state"]["aufnahmen"], aufnahmen);
     }
 }

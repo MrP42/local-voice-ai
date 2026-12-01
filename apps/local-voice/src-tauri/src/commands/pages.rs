@@ -187,23 +187,51 @@ fn source_from_state(raw: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Felder des Desktop-Arbeitsblatts (`pageStateJson`): Weglassen löscht sie weiterhin
+/// (z. B. die manuelle Sprache oder Auto-Tag-Optionen). Alles andere in `state.json`
+/// gehört einem anderen Gerät (iPhone-Aufnahme-Metadaten, künftige Felder) und wird
+/// beim Speichern und beim Sync unverändert erhalten.
+const DESKTOP_STATE_KEYS: &[&str] = &[
+    "text", "summary", "kiDoc", "sourceUrl", "tab", "voices", "voicesChosen",
+    "lang", "translatedLangs", "autoTag", "einfuegungen",
+];
+
+type StateMap = serde_json::Map<String, serde_json::Value>;
+
+/// Arbeitsstand `new` über `old` legen: fremde Felder von `old` bleiben erhalten,
+/// explizite Werte (auch null) von `new` haben Vorrang, bekannte Felder von `old`
+/// ersetzt `new` vollständig (fehlt eins, ist es gelöscht).
+pub(crate) fn merge_state_maps(mut old: StateMap, new: StateMap) -> StateMap {
+    for key in DESKTOP_STATE_KEYS {
+        old.remove(*key);
+    }
+    old.extend(new);
+    old
+}
+
 /// Autosave liefert nur bekannte Felder. Künftige Zustandsfelder bleiben erhalten;
 /// explizite Werte (auch null) des neuen Stands haben Vorrang.
 fn merge_state(previous: &str, incoming: &str) -> Result<String, String> {
     // Alte Seiten dürfen noch reiner Text sein; deren Migration bleibt möglich.
-    let mut old: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(previous).unwrap_or_default();
-    let Ok(new) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(incoming) else {
+    let old: StateMap = serde_json::from_str(previous).unwrap_or_default();
+    let Ok(new) = serde_json::from_str::<StateMap>(incoming) else {
         return Ok(incoming.to_string());
     };
-    // Felder des Desktop-Arbeitsblatts (`pageStateJson`): Weglassen löscht weiterhin
-    // z. B. die manuelle Sprache oder Auto-Tag-Optionen. Nur fremde Felder erben.
-    for key in ["text", "summary", "kiDoc", "sourceUrl", "tab", "voices", "voicesChosen",
-                "lang", "translatedLangs", "autoTag", "einfuegungen"] {
-        old.remove(key);
-    }
-    old.extend(new);
-    serde_json::to_string(&old).map_err(|_| "Seitenzustand nicht speicherbar".to_string())
+    serde_json::to_string(&merge_state_maps(old, new))
+        .map_err(|_| "Seitenzustand nicht speicherbar".to_string())
+}
+
+/// Arbeitsstand in `dir/state.json` schreiben und dabei fremde Felder der
+/// vorhandenen Datei erhalten (siehe [`merge_state`]).
+fn write_state_merged(dir: &Path, incoming: &str) -> Result<(), String> {
+    let previous = match std::fs::read_to_string(dir.join("state.json")) {
+        Ok(raw) if raw.trim().is_empty() => "{}".to_string(),
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
+        Err(_) => return Err("Seitenzustand nicht lesbar".to_string()),
+    };
+    let state = merge_state(&previous, incoming)?;
+    write_atomic(&dir.join("state.json"), state.as_bytes())
 }
 
 /// Vorschau aus dem Arbeitsstand: Whitespace zusammenziehen, hart kappen.
@@ -595,14 +623,7 @@ pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), 
     let _guard = lock();
     let dir = page_path_or_new(&app, &id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
-    let previous = match std::fs::read_to_string(dir.join("state.json")) {
-        Ok(raw) if raw.trim().is_empty() => "{}".to_string(),
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-        Err(_) => return Err("Seitenzustand nicht lesbar".to_string()),
-    };
-    let state = merge_state(&previous, &state)?;
-    write_atomic(&dir.join("state.json"), state.as_bytes())
+    write_state_merged(&dir, &state)
 }
 
 #[tauri::command]
@@ -776,6 +797,41 @@ mod tests {
         assert!(cleared.get("lang").is_none());
         assert!(cleared.get("autoTag").is_none());
         assert_eq!(cleared.get("future"), Some(&serde_json::Value::Null));
+    }
+
+    /// #907: Seite mit unbekanntem Feld (iPhone-Aufnahme-Metadaten), Desktop ändert
+    /// den Text und speichert wie `pageStateJson`: das Feld bleibt unverändert,
+    /// gelöschte bekannte Felder (lang) bleiben gelöscht, `einfuegungen` kommt aus dem Stand.
+    #[test]
+    fn autosave_datei_behaelt_unbekannte_felder_bei_textaenderung() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"{"text":"Alt","tab":"original","lang":"de","aufnahmen":[{"id":"a1","dauer":12.5,"groesse":9007199254740993}],"source":"iPhone-Text"}"#;
+        std::fs::write(dir.path().join("state.json"), old).unwrap();
+        let autosave = r#"{"text":"Neu","summary":"","kiDoc":null,"sourceUrl":"","tab":"original","voices":{},"voicesChosen":{},"translatedLangs":[]}"#;
+        write_state_merged(dir.path(), autosave).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("state.json")).unwrap()).unwrap();
+        let original: serde_json::Value = serde_json::from_str(old).unwrap();
+        assert_eq!(saved["text"], "Neu");
+        assert_eq!(saved["aufnahmen"], original["aufnahmen"]);
+        assert_eq!(saved["source"], "iPhone-Text");
+        assert!(saved.get("lang").is_none());
+        // Zweiter Autosave ohne Änderung ist stabil.
+        write_state_merged(dir.path(), autosave).unwrap();
+        let again: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("state.json")).unwrap()).unwrap();
+        assert_eq!(again, saved);
+    }
+
+    #[test]
+    fn autosave_ohne_datei_und_mit_leerer_datei_schreibt_den_stand() {
+        let dir = tempfile::tempdir().unwrap();
+        write_state_merged(dir.path(), r#"{"text":"A"}"#).unwrap();
+        std::fs::write(dir.path().join("state.json"), "  \n").unwrap();
+        write_state_merged(dir.path(), r#"{"text":"B"}"#).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("state.json")).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"text": "B"}));
     }
 
     /// Die Schranke gegen Pfad-Ausbrüche: nur selbst vergebene Kennungen.
