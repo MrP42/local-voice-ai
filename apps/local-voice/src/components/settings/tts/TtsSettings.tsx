@@ -4287,6 +4287,7 @@ export const TtsSettings = () => {
       return (
         <SamplePlayButton
           inline
+          separate
           path={sample.path}
           name={sample.name}
           testId={`voice-sample-${value}`}
@@ -4295,6 +4296,7 @@ export const TtsSettings = () => {
     const target = tryOf(value);
     return target ? (
       <VoiceTryButton
+        separate
         target={target}
         name={label}
         testId={`voice-sample-${value}`}
@@ -5258,6 +5260,10 @@ export const TtsSettings = () => {
                     void speakFrom(offset, false);
                   }}
                   onSpeakerMenu={(name) => setReplaceSpeaker({ from: name })}
+                  onPronunciation={(word) => {
+                    setLexikonStartWort(word);
+                    setLexikonOffen(true);
+                  }}
                   onPageInfo={setPageInfo}
                   apiRef={readerApiRef}
                   title={pages.find((p) => p.id === activePage)?.title}

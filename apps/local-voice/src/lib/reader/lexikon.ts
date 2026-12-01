@@ -28,14 +28,19 @@ export type LexikonBefund =
 
 const laenge = (s: string) => [...s].length;
 
-export function wortBefund(wort: string): LexikonBefund | null {
+/** Wie das Backend: Wort und Aussprache werden als Unicode-NFC verglichen und gespeichert. */
+export const nfc = (s: string) => s.normalize("NFC");
+
+export function wortBefund(roh: string): LexikonBefund | null {
+  const wort = nfc(roh);
   if (wort === "") return "wort_leer";
   if (laenge(wort) > MAX_WORT) return "wort_zu_lang";
   if (!WORT_RE.test(wort) || !BUCHSTABE_RE.test(wort)) return "wort_zeichen";
   return null;
 }
 
-export function ausspracheBefund(text: string): LexikonBefund | null {
+export function ausspracheBefund(roh: string): LexikonBefund | null {
+  const text = nfc(roh);
   if (text === "") return "aussprache_leer";
   if (laenge(text) > MAX_AUSSPRACHE) return "aussprache_zu_lang";
   if (
@@ -62,11 +67,11 @@ export function befunde(liste: LexikonEintrag[]): ZeilenBefund[] {
   return liste.map((e) => {
     let wort = wortBefund(e.wort);
     if (wort === null) {
-      const schluessel = e.wort.toLowerCase();
+      const schluessel = nfc(e.wort).toLowerCase();
       const andere = gesehen.get(schluessel) ?? [];
       if (
         andere.some(
-          (a) => !a.gross_klein || !e.gross_klein || a.wort === e.wort,
+          (a) => !a.gross_klein || !e.gross_klein || nfc(a.wort) === nfc(e.wort),
         )
       )
         wort = "doppelt";
@@ -81,7 +86,9 @@ export const hatFehler = (b: ZeilenBefund[]) =>
 
 /** Leerzeilen (beide Felder leer) gelten als nicht angelegt und werden nicht gespeichert. */
 export const ohneLeerzeilen = (liste: LexikonEintrag[]) =>
-  liste.filter((e) => e.wort.trim() !== "" || e.aussprache.trim() !== "");
+  liste
+    .filter((e) => e.wort.trim() !== "" || e.aussprache.trim() !== "")
+    .map((e) => ({ ...e, wort: nfc(e.wort), aussprache: nfc(e.aussprache) }));
 
 /** Gleiche Liste? Reihenfolge zählt, wie im gespeicherten Lexikon. */
 export function gleich(a: LexikonEintrag[], b: LexikonEintrag[]): boolean {
@@ -104,10 +111,10 @@ export function vorschlaegeUebernehmen(
   liste: LexikonEintrag[],
   neu: LexikonEintrag[],
 ): LexikonEintrag[] {
-  const vorhanden = new Set(liste.map((e) => e.wort.toLowerCase()));
+  const vorhanden = new Set(liste.map((e) => nfc(e.wort).toLowerCase()));
   const dazu: LexikonEintrag[] = [];
   for (const e of neu) {
-    const k = e.wort.toLowerCase();
+    const k = nfc(e.wort).toLowerCase();
     if (vorhanden.has(k)) continue;
     vorhanden.add(k);
     dazu.push({ ...e });
@@ -128,6 +135,6 @@ export function dokumentFuerVorschlaege(text: string): string {
 export function wortAusMarkierung(markiert: string | null | undefined): string {
   const w = (markiert ?? "")
     .trim()
-    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, "");
   return wortBefund(w) === null ? w : "";
 }

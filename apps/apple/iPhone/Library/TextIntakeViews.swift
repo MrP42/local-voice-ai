@@ -522,10 +522,9 @@ struct TextIntakeSources: ViewModifier {
                 photoItems = []
                 // Ohne offenen Entwurf direkt als Seite mit Aufnahmen; im Prüfblatt an den Entwurf anhängen.
                 if TextIntakeModel.routesToReadingPages && intake.draft == nil {
-                    Task {
-                        if let page = await ReadingPagesModel.shared.createPage(from: items.map { .photo($0) }, source: "Fotos (Texterkennung)") {
-                            intake.openPageID = page.id
-                        }
+                    // R4: Seite öffnet sofort, die Erkennung läuft dort mit „Bild n von m“ und Abbrechen.
+                    if let page = ReadingPagesModel.shared.startPage(from: items.map { .photo($0) }, source: "Fotos (Texterkennung)") {
+                        intake.openPageID = page.id
                     }
                     return
                 }
@@ -540,11 +539,9 @@ struct TextIntakeSources: ViewModifier {
                         case .cancelled: return
                         case .failed: intake.error = "Der Scan ist fehlgeschlagen. Bitte erneut versuchen."
                         case .scanned(let scan):
-                            Task {
-                                if let page = await ReadingPagesModel.shared.createPage(
-                                    from: (0..<scan.pageCount).map { .scanPage(scan, $0) }, source: "Scan (Texterkennung)") {
-                                    intake.openPageID = page.id
-                                }
+                            if let page = ReadingPagesModel.shared.startPage(
+                                from: (0..<scan.pageCount).map { .scanPage(scan, $0) }, source: "Scan (Texterkennung)") {
+                                intake.openPageID = page.id
                             }
                         }
                         return
@@ -639,14 +636,6 @@ struct TextIntakeSheet: View {
                         if isEmpty { intake.discard() } else { confirmDiscard = true }
                     }
                     .accessibilityIdentifier("intakeDiscard")
-                    .confirmationDialog("Text verwerfen?", isPresented: $confirmDiscard, titleVisibility: .visible) {
-                        Button("Verwerfen", role: .destructive) { intake.discard() }
-                        Button("Behalten", role: .cancel) {}
-                    } message: {
-                        Text(TextIntakeModel.routesToReadingPages
-                             ? "Der Text wird nicht als Seite gespeichert."
-                             : "Der Text wird nicht vorgelesen und nicht in der Bibliothek abgelegt.")
-                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(TextIntakeModel.routesToReadingPages ? "Als Seite speichern" : "Vorlesen",
@@ -657,6 +646,15 @@ struct TextIntakeSheet: View {
                 }
             }
             .modifier(TextIntakeSources(pickingPhotos: $pickingPhotos, scanning: $scanning))
+            // Alert statt Aktionsblatt am Knopf: iOS 26 zeigt dort den Knopf mit cancel-Rolle nicht mehr.
+            .alert("Text verwerfen?", isPresented: $confirmDiscard) {
+                Button("Verwerfen", role: .destructive) { intake.discard() }
+                Button("Behalten", role: .cancel) {}
+            } message: {
+                Text(TextIntakeModel.routesToReadingPages
+                     ? "Der Text wird nicht als Seite gespeichert."
+                     : "Der Text wird nicht vorgelesen und nicht in der Bibliothek abgelegt.")
+            }
         }
         // Wischen schließt nicht still, sobald Text da ist oder ein geteilter Eingang daran hängt:
         // erst „Verwerfen“ oder „Vorlesen“.
@@ -682,7 +680,10 @@ struct TextIntakeSheet: View {
     private var footnote: String {
         let origin = intake.draft?.source ?? ""
         let count = words == 1 ? "1 Wort" : "\(words) Wörter"
-        return "\(count) · \(origin). Die Texterkennung läuft nur auf diesem iPhone. „Vorlesen“ legt den Text in der Bibliothek ab; mit eingerichtetem Konto wird sie wie jedes Buch verschlüsselt synchronisiert."
+        guard TextIntakeModel.routesToReadingPages else {
+            return "\(count) · \(origin). Die Texterkennung läuft nur auf diesem iPhone. „Vorlesen“ legt den Text in der Bibliothek ab; mit eingerichtetem Konto wird sie wie jedes Buch verschlüsselt synchronisiert."
+        }
+        return "\(count) · \(origin). Die Texterkennung läuft nur auf diesem iPhone. „Als Seite speichern“ legt den Text als Seite im Reiter „Vorlesen“ ab; mit eingerichtetem Konto wird die Seite verschlüsselt synchronisiert."
     }
 
     /// Text aus der Zwischenablage anhängen; Bilder darin werden erkannt. Das Ticket stammt vom Tipp.

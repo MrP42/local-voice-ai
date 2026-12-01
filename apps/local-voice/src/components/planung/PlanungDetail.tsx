@@ -46,7 +46,7 @@ import type {
   PlanLink,
   ProtokollStand,
 } from "@/bindings";
-import { flushAllNotes } from "../settings/meetings/notes/useNotesAutosave";
+import { flushNotesFor } from "../settings/meetings/notes/useNotesAutosave";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { api } from "./api";
@@ -485,8 +485,9 @@ export const PlanungDetail: React.FC<Props> = ({
     setBeendet(true);
     setBeendenFehler(null);
     try {
-      // Erst sichern, dann stoppen; ist nicht alles gesichert, wird nicht gestoppt.
-      if (!(await flushAllNotes())) {
+      // Erst sichern, dann stoppen; ist nicht alles gesichert, wird nicht gestoppt. Nur die
+      // Notizen dieser Besprechung zählen: andere ungesicherte Entwürfe blockieren nicht (lva#871).
+      if (!(await flushNotesFor(lauf.meetingId))) {
         setBeendenFehler("notizen");
         return;
       }

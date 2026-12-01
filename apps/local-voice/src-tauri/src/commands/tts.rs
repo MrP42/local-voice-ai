@@ -16,7 +16,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 #[tauri::command]
 #[specta::specta]
 pub async fn tts_wort_probe(app: AppHandle, text: String) -> Result<Vec<u8>, String> {
-    let schutz = crate::managers::tts::lexikon::probe_schutz(&text)?;
+    let (text, schutz) = crate::managers::tts::lexikon::probe_schutz(&text)?;
     let _update_start = crate::update_gate::pruefe_start(&app, crate::update_gate::Grund::Vorlesen)?;
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tts.synthesize_wav(&text, &schutz, None).await
@@ -617,10 +617,12 @@ pub fn tts_transform_cancel(kind: String) {
 
 /// Text fürs Vorlesen aufbereiten (Seitenzahlen, Kopfzeilen, Trennungen
 /// raus; nichts kürzen). Läuft über denselben LLM-Anbieter wie das
-/// Zusammenfassen.
+/// Zusammenfassen. Bücher (Seitenmarken) weist die Buchsperre ab wie bei
+/// [`tts_prep_tidy`]: ein Ganztext-Umschreiben ist dort nicht erlaubt.
 #[tauri::command]
 #[specta::specta]
 pub async fn tts_tidy_text(app: AppHandle, text: String) -> Result<String, String> {
+    crate::text_aufbereiten::buch::pruefe_tidy(&text, None)?;
     let settings = crate::settings::get_settings(&app).for_function(crate::settings::FN_READ_ALOUD);
     crate::summarizer::tidy(&settings, &text).await
 }

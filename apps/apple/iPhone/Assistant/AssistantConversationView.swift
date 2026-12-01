@@ -4,10 +4,15 @@ import SwiftUI
 // Flächen, Ziele von mindestens 44 pt, Farben aus `VoicePalette`. Jeder Zustand steht als Text da; die Bewegung ist nur
 // Beiwerk und entfällt bei „Bewegung reduzieren“.
 
+/// Sprechen-Redesign P3 „Ruhiger Verlauf“: keine Kartenflächen um Antworten, Hinweise und Vorschläge, kein hartes Blau. Akzente kommen
+/// aus `VoicePalette` (Tinte hell, Signalgelb dunkel); die Nutzerblase ist neutral mit normalem Textkontrast (≥ 4,5:1 hell und dunkel).
 private enum AssistantColors {
-    /// Weiß darauf ≥ 4,5:1 (wie im Buch-Gespräch).
-    static let fill = Color(red: 0, green: 0.4, blue: 0.8)
+    /// Grund der Seitenknöpfe der Sprechfläche (keine Fläche im Verlauf).
     static var card: Color { VoicePalette.text.opacity(0.06) }
+    /// Nutzerblase: zarte neutrale Fläche, Text in `VoicePalette.text`.
+    static var userBubble: Color { VoicePalette.text.opacity(0.08) }
+    /// Balken eines wörtlichen Auszugs, Rand der Live-Zeile, Hauptknopf „Modell auswählen“.
+    static var accent: Color { VoicePalette.accent }
 }
 
 struct AssistantConversationView: View {
@@ -20,15 +25,17 @@ struct AssistantConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .title) private var pulseSize: CGFloat = 56
+    /// Ring der Sprechfläche 96 pt, Seitenknöpfe 52 pt; beide wachsen mit der Schrift, gedeckelt bei 120 bzw. 64 pt.
+    @ScaledMetric(relativeTo: .title) private var ringMetric: CGFloat = 96
+    @ScaledMetric(relativeTo: .title) private var sideMetric: CGFloat = 52
+    private var ringSize: CGFloat { min(ringMetric, 120) }
+    private var sideSize: CGFloat { min(sideMetric, 64) }
     @State private var typing = false
     @State private var draft = ""
     @State private var showEndpoint = false
     @State private var endpointBefore: AssistantEndpoint?
     @State private var gemmaReady = false
-    @State private var showModelChoice = false
     @State private var showLocalModels = false
-    @State private var showAreas = false
     @State private var showOptions = false
     /// Blatt „Assistenten“ (lva#556) und der Editor, der aus „Optionen“ heraus aufgeht (Assistent bearbeiten, Vorlage kopieren).
     @State private var showProfiles = false
@@ -36,6 +43,8 @@ struct AssistantConversationView: View {
     @State private var showAttach = false
     @State private var optionsEditor: AssistantEditorTarget?
     @State private var optionsFailure: String?
+    /// Wechsel des Assistenten aus dem Titel-Menü, während schon ein Gespräch läuft: erst nach Rückfrage (wie im Blatt „Assistenten“).
+    @State private var switchingProfile: AssistantProfile?
     #if DEBUG
     /// `--assistant-demo-profile-editor`: der Editor mit dem erfundenen Assistenten, direkt beim Öffnen.
     @State private var demoEditor: AssistantEditorTarget?
@@ -48,15 +57,11 @@ struct AssistantConversationView: View {
     /// Kein Modell, und es startet auch keins gerade: statt Pause-Knopf der deaktivierte Mikrofon-Zustand und „Modell auswählen“.
     private var noModel: Bool { !talk.canSend && !talk.loading && !talk.running }
 
-    /// Größte Schrifteinstellungen (Bedienungshilfen): Fest bleiben nur die Bedienknöpfe. Assistenten- und Modellchip, Zustandszeile,
+    /// Größte Schrifteinstellungen (Bedienungshilfen): Fest bleiben nur die Bedienknöpfe. Titel-Menü des Assistenten, Zustandszeile,
     /// verknüpfte Inhalte, KI-Hinweis und alle übrigen Hinweise stehen im Inhalt, der scrollt; der Verlauf behält so mehr als die
     /// Hälfte des Bildschirms. Nichts wird abgeschnitten. (Der KI-Hinweis allein braucht bei der größten Schrift fünf Zeilen, rund
     /// ein Drittel der Höhe: fest über dem Verlauf ließ er nur 238 von 874 pt übrig.)
     private var accessible: Bool { typeSize.isAccessibilitySize }
-
-    /// Der Modellchip zeigt bei den größten Schriften unterhalb der Bedienungshilfen nur Symbol und Pfeil, damit der Assistenten-Chip
-    /// in der Kopfzeile die Breite bekommt; Art (Lokal/Cloud) trägt dann das Symbol, der Name steht im Menü und für VoiceOver im Wert.
-    private var compactModelChip: Bool { !accessible && typeSize >= .xxxLarge }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -68,7 +73,6 @@ struct AssistantConversationView: View {
             }
             content
                 .sheet(isPresented: $showLocalModels, onDismiss: localModelsClosed) { ModelPanel(model: VoiceModel.shared) }
-                .sheet(isPresented: $showAreas) { areasSheet }
                 .sheet(isPresented: $showOptions) { optionsSheet }
                 .sheet(isPresented: $showProfiles) { AssistantProfilesView(close: { showProfiles = false }) }
                 .sheet(isPresented: $showAttach) { attachSheet }
@@ -77,7 +81,6 @@ struct AssistantConversationView: View {
                 #endif
             Divider()
             bottom
-                .confirmationDialog("Modell auswählen", isPresented: $showModelChoice, titleVisibility: .visible) { modelChoiceButtons }
         }
         .background(VoicePalette.background)
         .task {
@@ -120,9 +123,10 @@ struct AssistantConversationView: View {
         dismiss()
     }
 
-    /// Zwei-Finger-Doppeltipp (VoiceOver): läuft eine Antwort, anhalten; sonst Stumm umschalten.
+    /// Zwei-Finger-Doppeltipp (VoiceOver) = Ring: tut, was der Ring gerade tut (Sprechen, Stumm, Zuhören, Anhalten).
     private func magicTap() {
-        if talk.phase == .thinking || talk.phase == .speaking { talk.stopAnswer() } else if talk.running { talk.toggleMute() }
+        guard !noModel else { return }
+        performRing()
     }
 
     private func sendDraft() {
@@ -150,34 +154,10 @@ struct AssistantConversationView: View {
         case .resume, .retryStart: talk.resume()
         case .retryAudit: talk.retry()
         case .retryRelease: talk.retryRelease()
-        case .chooseModel: showModelChoice = true
         case .openLocalModels: showLocalModels = true
-        case .openAreas: showAreas = true
+        // Als Menü dargestellt (`noticeButton`): dieselben Einträge wie „Mehr“ › „Modell“ bzw. „Bereiche“, hier nie erreicht.
+        case .chooseModel, .openAreas: break
         }
-    }
-
-    /// Die Bereiche als eigenes Blatt (dieselben Schalter wie im Menü „Mehr“): Der Hinweis „Freigaben prüfen“ öffnet es direkt.
-    private var areasSheet: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(AssistantArea.allCases, id: \.self) { area in
-                        Toggle(AssistantAreaSettings.title(area),
-                               isOn: Binding(get: { talk.areas.contains(area) }, set: { _ in talk.toggleArea(area) }))
-                    }
-                } header: {
-                    Text(areaTitle)
-                } footer: {
-                    Text("Der Assistent antwortet nur aus den Bereichen, die hier eingeschaltet sind.")
-                }
-            }
-            .navigationTitle("Bereiche")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Fertig") { showAreas = false }.accessibilityIdentifier("assistantAreasDone") }
-            }
-        }
-        .accessibilityIdentifier("assistantAreasSheet")
     }
 
     /// Optionen als Blatt: Listenzeilen brechen lange Beschriftungen um (ein Menü schnitt die Schalter ab) und tragen Erklärzeilen.
@@ -302,7 +282,8 @@ struct AssistantConversationView: View {
             .accessibilityIdentifier("assistantAINotice")
     }
 
-    /// Haltehinweis über der Bedienleiste: Die Antwort wartet, weil du noch sprichst (oder die Erkennung nachhinkt).
+    /// Haltehinweis über der Bedienleiste: Die Antwort wartet, weil du noch sprichst (oder die Erkennung nachhinkt). Zeile mit Symbol
+    /// und randlosen Knöpfen, keine Karte.
     private func holdBand(_ hold: AssistantHoldNotice) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(hold.text, systemImage: "hourglass")
@@ -313,9 +294,7 @@ struct AssistantConversationView: View {
                 if hold.offersDiscard { holdButton("Verwerfen", identifier: "assistantHoldDiscard") { talk.discardHeldAnswer() } }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantColors.card, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("assistantHoldNotice")
     }
@@ -329,7 +308,7 @@ struct AssistantConversationView: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.borderless)
         .accessibilityLabel(title)
         .accessibilityIdentifier(identifier)
     }
@@ -338,23 +317,6 @@ struct AssistantConversationView: View {
     private func localModelsClosed() {
         gemmaReady = AssistantEngine.gemmaInstalled()
         if noModel { talk.resume() }
-    }
-
-    /// Modellwahl als Auswahlblatt (Hauptknopf „Modell auswählen“); gleiche Auswahl wie das Menü im Kopf, die Art steht im Titel.
-    @ViewBuilder private var modelChoiceButtons: some View {
-        Button("Apple-Systemmodell · lokal") { talk.selectModel(.apple) }
-        if gemmaReady || talk.selectedChoice == .gemma { Button("Gemma 4 E2B · lokal") { talk.selectModel(.gemma) } }
-        ForEach(relays.models) { info in
-            Button("\(info.label) · Cloud") { talk.selectModel(.relay(info.id)) }
-        }
-        if let endpoint = endpoints.endpoint {
-            Button("\(endpoint.label) · \(endpoints.isCloud ? "Cloud" : "eigener Endpunkt")") { talk.selectModel(.endpoint) }
-        }
-        Button("Eigener Endpunkt …") {
-            endpointBefore = endpoints.endpoint
-            showEndpoint = true
-        }
-        Button("Abbrechen", role: .cancel) {}
     }
 
     // MARK: Verknüpfte Inhalte (lva#557)
@@ -397,129 +359,144 @@ struct AssistantConversationView: View {
 
     // MARK: Kopf
 
-    /// Schließen, Anhängen und Menü bleiben fest; Assistenten- und Modellchip nur bei normaler Schrift (bei sehr großer stehen sie im
-    /// Inhalt). Der Modellchip hat eine feste, kleine Breite (Priorität 2); der Assistenten-Chip nimmt die übrige Breite (Priorität 1)
-    /// und kürzt seinen Namen erst, wenn sie nicht reicht. Keine zweite Zeile.
+    /// Kopfzeile mit höchstens drei Zielen: Schließen (links), der Assistent als Titel-Menü (Mitte) und „Mehr“ (rechts). Anhängen, Modell,
+    /// Bereiche und Optionen stehen im Menü „Mehr“; jede Funktion hat genau einen Weg. Bei sehr großer Schrift (Bedienungshilfen) weicht
+    /// das Titel-Menü in die erste Zeile des scrollenden Inhalts aus; Schließen und „Mehr“ bleiben fest. Keine zweite Zeile.
     private var header: some View {
         HStack(spacing: 4) {
-            Button(action: close) {
-                Image(systemName: "xmark").font(.body.weight(.semibold)).frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Schließen")
-            .accessibilityHint("Beendet das Gespräch")
-            .accessibilityIdentifier("assistantClose")
-            Button { showAttach = true } label: {
-                Image(systemName: "paperclip").font(.body.weight(.semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel("Inhalt anhängen")
-            .accessibilityHint("Wählt Inhalte, die in diesem Gespräch Vorrang haben")
-            .accessibilityIdentifier("assistantContextAttach")
+            closeButton
             Spacer(minLength: 0)
-            if !accessible {
-                assistantChip.layoutPriority(1)
-                modelMenu.layoutPriority(2)
-            }
+            if !accessible { assistantTitleMenu.layoutPriority(1) }
+            Spacer(minLength: 0)
             optionsMenu
         }
         .padding(.horizontal, 8).padding(.top, 4)
+        .padding(.horizontal, accessible ? 4 : 0).padding(.bottom, accessible ? 4 : 0)
+        .alert(switchingProfile.map { "Mit ‚\($0.name)‘ beginnt ein neues Gespräch." } ?? "",
+               isPresented: Binding(get: { switchingProfile != nil }, set: { if !$0 { switchingProfile = nil } }),
+               presenting: switchingProfile) { profile in
+            Button("Abbrechen", role: .cancel) {}
+            Button("Wechseln") { talk.selectAssistant(profile.id) }
+        } message: { _ in
+            Text("Der bisherige Verlauf wird gelöscht.")
+        }
     }
 
-    /// Assistent-Chip (lva#556): Symbol und Name des Assistenten in einer Zeile, mindestens 44 pt hoch und etwa 96 pt breit; VoiceOver
-    /// liest „Assistent: <Name>“. Antippen öffnet das Blatt „Assistenten“. Ohne das sichtbare Präfix passt der Name auch neben
-    /// Schließen, Anhängen und Modellchip (Mac-Befund 13.11.: sonst nur „Assistent…“). Er hat keine Höchstbreite: Er nimmt, was der
-    /// Modellchip (nur „Lokal“/„Cloud“ und Pfeil) in der Kopfzeile frei lässt, und kürzt den Namen erst, wenn auch das nicht reicht.
-    private var assistantChip: some View {
-        let name = profiles.active.name
-        return Button { showProfiles = true } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "person.crop.circle").font(.body)
-                // In der Kopfzeile eine Zeile, gekürzt erst wenn die Breite nicht reicht; bei sehr großer Schrift (Chip im Inhalt) bricht
-                // der Name um, statt abgeschnitten zu werden.
-                Text(name)
-                    .font(.footnote)
-                    .lineLimit(accessible ? nil : 1)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: accessible)
-                    .multilineTextAlignment(.leading)
-                if accessible { Spacer(minLength: 0) }
-            }
-            .foregroundStyle(VoicePalette.text)
-            .padding(.horizontal, 10).padding(.vertical, accessible ? 8 : 0)
-            .frame(minWidth: 96, maxWidth: accessible ? .infinity : nil, minHeight: 44, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(VoicePalette.border, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 22))
+    private var closeButton: some View {
+        Button(action: close) {
+            // Das Symbol wächst nicht über die 44-pt-Fläche hinaus (bei AX5 sonst ohne Randabstand); groß zeigt es der Large Content Viewer.
+            Image(systemName: "xmark").font(.body.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .accessibilityLabel("Schließen")
+        .accessibilityHint("Beendet das Gespräch")
+        .accessibilityShowsLargeContentViewer { Label("Schließen", systemImage: "xmark") }
+        .accessibilityIdentifier("assistantClose")
+    }
+
+    /// Titel-Menü (lva#556, Sprechen-Redesign P1): Name des Assistenten und Pfeil, mindestens 44 pt hoch; VoiceOver liest „Assistent: <Name>“.
+    /// Das Menü wechselt den Assistenten (Häkchen am aktiven) und führt zu „Assistenten verwalten …“ (Blatt „Assistenten“ mit Editor).
+    /// In der Kopfzeile eine Zeile, gekürzt erst, wenn die Breite nicht reicht; im scrollenden Inhalt bricht der Name um.
+    private var assistantTitleMenu: some View {
+        let name = profiles.active.name
+        return Menu {
+            assistantChoices
+        } label: {
+            assistantTitleLabel(name)
+        }
         .accessibilityLabel("Assistent: \(name)")
-        .accessibilityHint("Öffnet die Liste der Assistenten")
+        .accessibilityHint("Wechselt den Assistenten oder öffnet die Verwaltung")
         .accessibilityIdentifier("assistantProfileChip")
     }
 
-    /// Modellchip: nur Symbol, „Lokal“ oder „Cloud“ und Pfeil, einzeilig (bei den größten Schriften schrumpft er auf Symbol und Pfeil).
-    /// Der Name des Modells steht im Menü (erste Zeile „Aktuell: …“, dazu das Häkchen an der Wahl) und für VoiceOver im Wert.
-    private var modelMenu: some View {
+    private func assistantTitleLabel(_ name: String) -> some View {
+        HStack(spacing: 4) {
+            if accessible { Image(systemName: "person.crop.circle").font(.body).accessibilityHidden(true) }
+            Text(name)
+                .font(.headline)
+                .lineLimit(accessible ? nil : 1)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: accessible)
+                .multilineTextAlignment(.leading)
+            Image(systemName: "chevron.down").font(.caption.weight(.semibold)).accessibilityHidden(true)
+            if accessible { Spacer(minLength: 0) }
+        }
+        .foregroundStyle(VoicePalette.text)
+        .padding(.horizontal, 8).padding(.vertical, accessible ? 8 : 0)
+        .frame(minWidth: 44, maxWidth: accessible ? .infinity : nil, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    /// Inhalt des Titel-Menüs: eigene Assistenten, Vorlagen, dann „Assistenten verwalten …“.
+    @ViewBuilder private var assistantChoices: some View {
+        if !profiles.own.isEmpty {
+            Section("Eigene") {
+                ForEach(profiles.own, id: \.id) { profile in assistantChoice(profile) }
+            }
+        }
+        Section("Vorlagen") {
+            ForEach(profiles.templates, id: \.id) { profile in assistantChoice(profile) }
+        }
+        Section {
+            Button("Assistenten verwalten …", systemImage: "person.2") { showProfiles = true }
+                .accessibilityIdentifier("assistantProfilesManage")
+        }
+    }
+
+    private func assistantChoice(_ profile: AssistantProfile) -> some View {
+        let active = profile.id == profiles.active.id
+        return Button { pickAssistant(profile) } label: {
+            Label(profile.name, systemImage: active ? "checkmark" : "person.crop.circle")
+        }
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    /// Wie im Blatt „Assistenten“: Der aktive bleibt; läuft schon ein Gespräch, fragt eine Rückfrage, weil der Verlauf gelöscht wird.
+    private func pickAssistant(_ profile: AssistantProfile) {
+        guard profile.id != profiles.active.id else { return }
+        if talk.hasConversation { switchingProfile = profile } else { talk.selectAssistant(profile.id) }
+    }
+
+    /// Untermenü „Modell“ im Menü „Mehr“; die einzige Modellwahl. Der Titel nennt das aktuelle Modell, die Art (Lokal/Cloud) steht
+    /// zusätzlich immer in der Zustandszeile.
+    private var modelSubmenu: some View {
         Menu {
-            // Nicht anklickbar: nennt nur die aktuelle Wahl (das Häkchen darunter markiert sie ebenfalls).
-            Section {
-                Button("Aktuell: \(talk.modelLabel) · \(talk.isCloud ? "Cloud" : "lokal")") {}
-                    .disabled(true)
-                    .accessibilityIdentifier("assistantModelCurrent")
-            }
-            Section("Lokal") {
-                choice("Apple-Systemmodell", .apple, icon: "cpu")
-                if gemmaReady || talk.selectedChoice == .gemma { choice("Gemma 4 E2B", .gemma, icon: "cpu") }
-            }
-            if !relays.models.isEmpty {
-                Section("Cloud · über deinen PC ‚\(relays.desktopName)‘") {
-                    ForEach(relays.models) { info in choice(info.label, .relay(info.id), icon: "cloud") }
-                }
-            }
-            Section("Eigener Endpunkt") {
-                if let endpoint = endpoints.endpoint {
-                    choice(endpoint.label, .endpoint, icon: endpoints.isCloud ? "cloud" : "network")
-                }
-                Button("Eigener Endpunkt …", systemImage: "slider.horizontal.3") {
-                    endpointBefore = endpoints.endpoint
-                    showEndpoint = true
-                }
-            }
+            modelChoices
         } label: {
-            // Zuerst Symbol, Art und Pfeil; passt das nicht (oder ist die Schrift in der Kopfzeile am größten), nur Symbol und Pfeil.
-            Group {
-                if compactModelChip {
-                    modelChipLabel(compact: true)
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        modelChipLabel(compact: false)
-                        modelChipLabel(compact: true)
-                    }
-                }
-            }
-            .foregroundStyle(VoicePalette.text)
-            .padding(.horizontal, 10).padding(.vertical, accessible ? 8 : 0)
-            .frame(minWidth: 44, maxWidth: accessible ? .infinity : nil, minHeight: 44, alignment: .leading)
-            .overlay(RoundedRectangle(cornerRadius: 22).stroke(VoicePalette.border, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 22))
+            Label("Modell: \(talk.modelLabel)", systemImage: talk.isCloud ? "cloud" : "cpu")
         }
         .disabled(talk.loading)
-        .accessibilityLabel("Modellauswahl")
-        .accessibilityValue("\(talk.modelLabel), \(talk.isCloud ? "Cloud" : "lokal")")
-        .accessibilityHint("Öffnet die Liste der Modelle")
         .accessibilityIdentifier("assistantModel")
     }
 
-    /// Inhalt des Modellchips: Symbol, „Lokal“/„Cloud“ (einzeilig) und Pfeil; kompakt nur Symbol und Pfeil. Der Modellname steht nie hier.
-    private func modelChipLabel(compact: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: talk.isCloud ? "cloud" : "cpu").font(.body)
-            if !compact {
-                Text(talk.isCloud ? "Cloud" : "Lokal")
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                if accessible { Spacer(minLength: 0) }
+    /// Die Modellwahl, EINE Implementierung: im Untermenü „Modell“, im Knopf „Modell auswählen“ (ohne Modell), im Hinweis und in den
+    /// Vorschlägen ohne Modell. Erste Zeile nennt die aktuelle Wahl (nicht anklickbar), das Häkchen markiert sie ebenfalls.
+    @ViewBuilder private var modelChoices: some View {
+        Section {
+            Button("Aktuell: \(talk.modelLabel) · \(talk.isCloud ? "Cloud" : "lokal")") {}
+                .disabled(true)
+                .accessibilityIdentifier("assistantModelCurrent")
+        }
+        Section("Lokal") {
+            choice("Apple-Systemmodell", .apple, icon: "cpu")
+            if gemmaReady || talk.selectedChoice == .gemma { choice("Gemma 4 E2B", .gemma, icon: "cpu") }
+            Button("Lokale Modelle …", systemImage: "arrow.down.circle") { showLocalModels = true }
+                .accessibilityIdentifier("assistantModelLocal")
+        }
+        if !relays.models.isEmpty {
+            Section("Cloud · über deinen PC ‚\(relays.desktopName)‘") {
+                ForEach(relays.models) { info in choice(info.label, .relay(info.id), icon: "cloud") }
             }
-            Image(systemName: "chevron.down").font(.caption2)
+        }
+        Section("Eigener Endpunkt") {
+            if let endpoint = endpoints.endpoint {
+                choice(endpoint.label, .endpoint, icon: endpoints.isCloud ? "cloud" : "network")
+            }
+            Button("Eigener Endpunkt …", systemImage: "slider.horizontal.3") {
+                endpointBefore = endpoints.endpoint
+                showEndpoint = true
+            }
         }
     }
 
@@ -531,26 +508,54 @@ struct AssistantConversationView: View {
 
     private var areaTitle: String { talk.isCloud ? "Bereiche für Cloud-Modelle" : "Bereiche für lokale Modelle" }
 
+    /// Untermenü „Bereiche“ im Menü „Mehr“; die Titel sind kurz („Bücher“, „Ablage“ …), ein Menü schneidet sie nicht ab.
+    private var areasSubmenu: some View {
+        Menu {
+            areaToggles
+        } label: {
+            Label("Bereiche", systemImage: "square.stack.3d.up")
+        }
+        .accessibilityIdentifier("assistantAreas")
+    }
+
+    /// Die Schalter der Bereiche, EINE Implementierung: im Untermenü „Bereiche“ und im Hinweis „Bereiche öffnen“.
+    @ViewBuilder private var areaToggles: some View {
+        Section(areaTitle) {
+            ForEach(AssistantArea.allCases, id: \.self) { area in
+                Toggle(AssistantAreaSettings.title(area),
+                       isOn: Binding(get: { talk.areas.contains(area) }, set: { _ in talk.toggleArea(area) }))
+            }
+        }
+    }
+
+    /// Menü „Mehr“: Gespräch, Inhalte, Modell, Bereiche, dann die Optionen (Schalter mit Erklärung stehen im Blatt „Optionen“, weil ein
+    /// Menü lange Beschriftungen abschneidet).
     private var optionsMenu: some View {
         Menu {
-            Section(areaTitle) {
-                ForEach(AssistantArea.allCases, id: \.self) { area in
-                    Toggle(AssistantAreaSettings.title(area),
-                           isOn: Binding(get: { talk.areas.contains(area) }, set: { _ in talk.toggleArea(area) }))
+            Section {
+                Button("Neues Gespräch", systemImage: "arrow.counterclockwise", role: .destructive) { talk.newConversation() }
+                Button("Inhalt anhängen …", systemImage: "paperclip") { showAttach = true }
+                    .accessibilityIdentifier("assistantContextAttach")
+            }
+            Section {
+                modelSubmenu
+                areasSubmenu
+            }
+            Section {
+                Button("Optionen …", systemImage: "slider.horizontal.3") {
+                    latency = talk.latencyText
+                    showOptions = true
                 }
+                .accessibilityIdentifier("assistantOptions")
             }
-            // Ein Menü schneidet lange Schalterbeschriftungen ab: Schalter mit Erklärung stehen im Blatt „Optionen“.
-            Button("Optionen …", systemImage: "slider.horizontal.3") {
-                latency = talk.latencyText
-                showOptions = true
-            }
-            .accessibilityIdentifier("assistantOptions")
-            Button("Neues Gespräch", systemImage: "arrow.counterclockwise", role: .destructive) { talk.newConversation() }
         } label: {
-            Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44)
+            Image(systemName: "ellipsis.circle").font(.title3).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("Mehr")
-        .accessibilityHint("Bereiche, Optionen, neues Gespräch")
+        .accessibilityHint("Neues Gespräch, Inhalt anhängen, Modell, Bereiche, Optionen")
+        .accessibilityShowsLargeContentViewer { Label("Mehr", systemImage: "ellipsis.circle") }
         .accessibilityIdentifier("assistantMenu")
     }
 
@@ -578,8 +583,7 @@ struct AssistantConversationView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if accessible {
-                        assistantChip
-                        modelMenu
+                        assistantTitleMenu
                         contextChipsView(embedded: true)
                         if talk.style == .natural { aiNoticeView(embedded: true) }
                         stateBlock
@@ -643,14 +647,15 @@ struct AssistantConversationView: View {
     private func preparing(_ progress: AssistantSources.Progress) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Inhalte werden vorbereitet (\(progress.done) von \(progress.total))").font(.footnote)
+                .foregroundStyle(VoicePalette.secondaryText)
             ProgressView(value: Double(min(progress.done, progress.total)), total: Double(max(progress.total, 1)))
+                .tint(VoicePalette.secondaryText)
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantColors.card, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .combine)
     }
 
+    /// Hinweis als Zeile: Symbol, Text, darunter randlose Knöpfe (mindestens 44 pt hoch). Keine Kartenfläche.
     private func noticeView(_ notice: AssistantNotice, identifier: String = "assistantNotice") -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(notice.text, systemImage: "info.circle")
@@ -668,26 +673,41 @@ struct AssistantConversationView: View {
                 }
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(AssistantColors.card, in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
 
     /// Die Mindesthöhe von 44 pt steht IM Label: Die ganze Fläche des Knopfes trifft, nicht nur der Text; ein `frame` um den
     /// Knopf herum machte nur den Rand höher, nicht die Tippfläche.
-    private func noticeButton(_ action: AssistantNotice.Action) -> some View {
-        Button { perform(action) } label: {
-            Text(actionTitle(action))
-                .font(.footnote.weight(.semibold))
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+    /// „Modell auswählen“ und „Bereiche öffnen“ öffnen dieselben Menüs wie „Mehr“ (eine Implementierung, kein eigenes Blatt).
+    @ViewBuilder private func noticeButton(_ action: AssistantNotice.Action) -> some View {
+        switch action {
+        case .chooseModel:
+            Menu { modelChoices } label: { noticeLabel(action) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(actionTitle(action))
+                .accessibilityIdentifier(actionIdentifier(action))
+        case .openAreas:
+            Menu { areaToggles } label: { noticeLabel(action) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(actionTitle(action))
+                .accessibilityIdentifier(actionIdentifier(action))
+        default:
+            Button { perform(action) } label: { noticeLabel(action) }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier(actionIdentifier(action))
         }
-        .buttonStyle(.bordered)
-        .accessibilityIdentifier(actionIdentifier(action))
+    }
+
+    private func noticeLabel(_ action: AssistantNotice.Action) -> some View {
+        Text(actionTitle(action))
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(VoicePalette.text)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     private func actionTitle(_ action: AssistantNotice.Action) -> String {
@@ -738,25 +758,32 @@ struct AssistantConversationView: View {
         }
     }
 
-    /// Vorschlag zum Antippen: Fläche, Pfeil und normaler Textkontrast (nicht ausgegraut, auch ohne Modell). Ohne Modell
-    /// führt das Antippen zur Modellwahl.
-    private func suggestion(_ text: String) -> some View {
-        Button {
-            if talk.canSend { talk.send(text: text) } else { showModelChoice = true }
-        } label: {
-            HStack(spacing: 10) {
-                Text(text).font(.subheadline).foregroundStyle(VoicePalette.text).multilineTextAlignment(.leading)
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right.circle").font(.body).foregroundStyle(VoicePalette.secondaryText).accessibilityHidden(true)
-            }
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .background(AssistantColors.card, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(VoicePalette.border, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+    /// Vorschlag zum Antippen als Listenzeile (keine Karte): Text, Pfeil, Trennlinie darunter; normaler Textkontrast (nicht ausgegraut,
+    /// auch ohne Modell). Ohne Modell
+    /// öffnet das Antippen die Modellwahl (dasselbe Menü wie „Mehr“ › „Modell“).
+    @ViewBuilder private func suggestion(_ text: String) -> some View {
+        if talk.canSend {
+            Button { talk.send(text: text) } label: { suggestionLabel(text) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Stellt diese Frage")
+        } else {
+            Menu { modelChoices } label: { suggestionLabel(text) }
+                .buttonStyle(.plain)
+                .accessibilityLabel(text)
+                .accessibilityHint("Kein Modell bereit. Öffnet die Modellauswahl")
         }
-        .buttonStyle(.plain)
-        .accessibilityHint(talk.canSend ? "Stellt diese Frage" : "Kein Modell bereit. Öffnet die Modellauswahl")
+    }
+
+    private func suggestionLabel(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            Text(text).font(.subheadline).foregroundStyle(VoicePalette.text).multilineTextAlignment(.leading)
+            Spacer(minLength: 4)
+            Image(systemName: "arrow.up.right.circle").font(.body).foregroundStyle(VoicePalette.secondaryText).accessibilityHidden(true)
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .overlay(alignment: .bottom) { Divider() }
+        .contentShape(Rectangle())
     }
 
     // MARK: Blasen
@@ -779,8 +806,6 @@ struct AssistantConversationView: View {
         let part = AssistantTurnPart(text: text, unsourced: false, note: AssistantTurnPart.greetingNote)
         return HStack(spacing: 0) {
             partView(part)
-                .padding(12)
-                .background(AssistantColors.card, in: RoundedRectangle(cornerRadius: 16))
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("assistantProfileGreetingBubble")
             Spacer(minLength: 24)
@@ -791,16 +816,18 @@ struct AssistantConversationView: View {
         HStack(spacing: 0) {
             Spacer(minLength: 48)
             Text(text)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(AssistantColors.fill, in: RoundedRectangle(cornerRadius: 16))
-                .foregroundStyle(.white)
+                .background(AssistantColors.userBubble, in: RoundedRectangle(cornerRadius: 16))
+                .foregroundStyle(VoicePalette.text)
                 .accessibilityLabel("Du: \(text)")
         }
     }
 
     /// Marke je Ausgabeeinheit: Jede Einheit trägt ihre Quellzeile (Zitat, ein ganzer Quellblock) oder ihre Kennzeichnung (feste Antwort,
     /// Bestandsangabe); eine gesammelte Quellenliste unter der Antwort gibt es nicht. Ist die Antwort unterbrochen, steht das
-    /// als eigene Zeile unter den Einheiten (Text und VoiceOver), nicht als „ …“ im Text der letzten Einheit.
+    /// als eigene Zeile unter den Einheiten (Text und VoiceOver), nicht als „ …“ im Text der letzten Einheit. Ruhiger Text ohne
+    /// Kartenfläche (P3); die Kennzeichnung je Einheit bleibt.
     private func assistantBubble(parts: [AssistantTurnPart], interrupted: Bool, sources: [AssistantPassage] = []) -> some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -808,8 +835,6 @@ struct AssistantConversationView: View {
                 if parts.contains(where: { $0.note == AssistantTurnPart.summaryNote }), !sources.isEmpty { sourceList(sources) }
                 if interrupted { interruptedMark }
             }
-            .padding(12)
-            .background(AssistantColors.card, in: RoundedRectangle(cornerRadius: 16))
             .accessibilityElement(children: .contain)
             .accessibilityLabel(interrupted ? "Antwort, unterbrochen" : "Antwort")
             Spacer(minLength: 24)
@@ -861,7 +886,7 @@ struct AssistantConversationView: View {
         .padding(.leading, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 1.5).fill(AssistantColors.fill).frame(width: 3)
+            RoundedRectangle(cornerRadius: 1.5).fill(AssistantColors.accent).frame(width: 3)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(source): \(part.text)")
@@ -965,13 +990,12 @@ struct AssistantConversationView: View {
                     assistantBubble(parts: live, interrupted: false)
                         .accessibilityAddTraits(.updatesFrequently)
                 } else if talk.phase == .thinking, talk.thinking == nil {
-                    HStack(spacing: 0) {
-                        ProgressView()
-                            .padding(12)
-                            .background(AssistantColors.card, in: RoundedRectangle(cornerRadius: 16))
-                            .accessibilityLabel("Antwort wird erstellt")
-                        Spacer(minLength: 24)
-                    }
+                    // Genau EINE Denk-Anzeige: hier nur, solange kein Denkprozess gestreamt wird (sonst `thinkingRow`). Kein Spinner.
+                    thinkingLabel(active: true)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Antwort wird erstellt")
+                        .accessibilityIdentifier("assistantThinkingPending")
                 }
             }
         }
@@ -986,16 +1010,10 @@ struct AssistantConversationView: View {
                     thinkingOpen.toggle()
                 } label: {
                     HStack(spacing: 6) {
-                        if thinking.active {
-                            AssistantThinkingDots(reduceMotion: reduceMotion)
-                            Text("Denkt nach")
-                        } else {
-                            Text("Denkprozess")
-                        }
-                        Image(systemName: thinkingOpen ? "chevron.up" : "chevron.down").font(.caption2).accessibilityHidden(true)
+                        thinkingLabel(active: thinking.active)
+                        Image(systemName: thinkingOpen ? "chevron.up" : "chevron.down").font(.caption2)
+                            .foregroundStyle(VoicePalette.secondaryText).accessibilityHidden(true)
                     }
-                    .font(.footnote)
-                    .foregroundStyle(VoicePalette.secondaryText)
                     .frame(minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -1010,6 +1028,21 @@ struct AssistantConversationView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("assistantThinking")
         }
+    }
+
+    /// Die graue, animierte Denk-Anzeige (drei Punkte und „Denkt nach“), EINE Implementierung für die laufende Anfrage und den
+    /// gestreamten Denkprozess. Keine Floskel, kein Spinner; bei „Bewegung reduzieren“ stehen die Punkte still.
+    private func thinkingLabel(active: Bool) -> some View {
+        HStack(spacing: 6) {
+            if active {
+                AssistantThinkingDots(reduceMotion: reduceMotion)
+                Text("Denkt nach")
+            } else {
+                Text("Denkprozess")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(VoicePalette.secondaryText)
     }
 
     private func thinkingDetail(_ thinking: AssistantThinking) -> some View {
@@ -1038,7 +1071,7 @@ struct AssistantConversationView: View {
                 Spacer(minLength: 48)
                 Text(Self.live(stable: stable, volatile: talk.liveVolatile))
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(AssistantColors.fill, lineWidth: 1.5))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(AssistantColors.accent, lineWidth: 1.5))
                     .accessibilityLabel("Erkannter Text: \(talk.liveUser)")
                     .accessibilityAddTraits(.updatesFrequently)
             }
@@ -1055,15 +1088,23 @@ struct AssistantConversationView: View {
 
     // MARK: Unten
 
+    /// Sprechfläche: eine Zustandszeile über dem großen Ring mit zwei Seitenknöpfen (Tastatur links, Beenden rechts). Bei sehr großer
+    /// Schrift steht die Zustandszeile im Inhalt, der scrollt; Ring und Seitenknöpfe bleiben in EINER Zeile, ihre Beschriftungen wachsen
+    /// höchstens bis AX1 (`controlsTypeCap`), groß zeigt sie der Large Content Viewer. So behält der Verlauf auch bei AX5 mindestens die
+    /// halbe Höhe (lva#1096: vorher ab rund 56 % Sprechfläche).
     private var bottom: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if let hold = talk.holdNotice { holdBand(hold) }
             if !accessible { stateBlock }
             if typing { composer }
-            if noModel { noModelControls } else { controls }
+            Group {
+                if noModel { noModelControls } else { controls }
+            }
+            .dynamicTypeSize(...Self.controlsTypeCap)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .background(.bar)
+        .onChange(of: ringTitle) { _, title in announceRing(title) }
     }
 
     private var stateText: String {
@@ -1071,69 +1112,53 @@ struct AssistantConversationView: View {
         if AssistantController.demoQuote { return "Beispielansicht" }
         #endif
         if talk.loading { return "Wird gestartet …" }
-        guard talk.running else { return talk.canSend ? "Angehalten" : "Kein Modell bereit" }
-        if talk.muted, talk.phase == .listening || talk.phase == .hearing { return "Stumm, ich höre nicht zu" }
+        guard talk.running else { return talk.canSend ? "Tippe zum Sprechen" : "Kein Modell bereit" }
+        if talk.muted, talk.phase == .listening || talk.phase == .hearing { return "Stumm – ich höre nicht zu" }
         switch talk.phase {
         case .idle: return "Angehalten"
         case .listening: return "Ich höre zu"
         case .hearing: return "Du sprichst"
-        case .thinking: return "Ich denke nach"
-        case .speaking: return "Ich spreche"
+        case .thinking: return "Denkt nach"
+        case .speaking: return talk.bargeIn ? "Sprich, um zu unterbrechen" : "Antwortet"
         }
     }
 
-    private var sourcesLine: String {
-        if noModel { return "Wähle ein Modell, um zu sprechen." }
-        let list = AssistantAreaSettings.list(talk.usableAreas)
-        guard !list.isEmpty else { return "Keine Quellen aktiv" }
-        return "\(talk.isCloud ? "Cloud" : "Lokal") · Quellen: \(list)"
+    /// Woher die Antwort kommt: Cloud steht immer sichtbar in der Zustandszeile. Ohne Modell gibt es nichts zu sagen.
+    private var kindText: String? {
+        guard talk.canSend else { return nil }
+        return talk.isCloud ? "Cloud" : "Lokal"
     }
 
-    /// Zustandszeile: woraus die nächste Antwort kommt. Ohne Modell gibt es nichts zu sagen (auch nicht, solange es noch lädt).
-    private var contextLine: String? {
-        talk.canSend ? "Antwortet aus deinen Inhalten" : nil
+    /// Die eine Zustandszeile über dem Ring, zugleich ihr VoiceOver-Text.
+    private var statusLine: String {
+        [stateText, kindText].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// Zustand, Datenkontext und Quellen als ein Satz für VoiceOver.
-    private var stateLabel: String {
-        var parts = [stateText, sourcesLine]
-        if let contextLine { parts.append(contextLine) }
-        return parts.joined(separator: ". ")
-    }
-
-    /// Zustandszeile: Text bricht um, nichts wird abgeschnitten (kein `lineLimit`). Bei sehr großer Schrift steht der Zustandskreis
-    /// über dem Text statt daneben, damit der Text die ganze Breite hat; der Block steht dann im scrollenden Inhalt.
+    /// Zustandszeile: Text bricht um, nichts wird abgeschnitten (kein `lineLimit`). Bei sehr großer Schrift steht sie im
+    /// scrollenden Inhalt.
     private var stateBlock: some View {
-        let layout = accessible ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            AssistantPulse(meter: talk.meter, phase: talk.phase, muted: talk.muted, loading: talk.loading, unavailable: noModel,
-                           reduceMotion: reduceMotion, size: pulseSize)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(stateText).font(.headline).fixedSize(horizontal: false, vertical: true)
-                Text(sourcesLine).font(.footnote).foregroundStyle(VoicePalette.secondaryText)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let contextLine {
-                    Text(contextLine).font(.footnote).foregroundStyle(VoicePalette.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                #if DEBUG
-                if let ms = talk.firstSoundMs {
-                    Text("Erster Ton nach \(ms) ms").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
-                }
-                #endif
+        VStack(spacing: 2) {
+            Text(statusLine).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            #if DEBUG
+            if let ms = talk.firstSoundMs {
+                Text("Erster Ton nach \(ms) ms").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
             }
-            if !accessible { Spacer(minLength: 0) }
+            #endif
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(stateLabel)
+        .accessibilityLabel(statusLine)
         .accessibilityIdentifier("assistantState")
     }
+
+    /// Obergrenze der Schrift in der Bedienleiste (Ring, Seitenknöpfe, „Modell auswählen“); alle tragen den Large Content Viewer.
+    private static let controlsTypeCap = DynamicTypeSize.accessibility1
 
     private var composer: some View {
         HStack(spacing: 8) {
             TextField("Nachricht eingeben", text: $draft, axis: .vertical)
-                .lineLimit(1...4)
+                .lineLimit(1...(accessible ? 2 : 4))
                 .textFieldStyle(.roundedBorder)
                 .focused($fieldFocused)
                 .submitLabel(.send)
@@ -1149,27 +1174,20 @@ struct AssistantConversationView: View {
         }
     }
 
-    /// Ohne Modell: Hauptknopf „Modell auswählen“ statt Stumm und Tastatur (beides ginge ins Leere).
+    /// Ohne Modell: Hauptknopf „Modell auswählen“ statt des Rings (Zuhören ginge ins Leere). Er öffnet dasselbe Menü wie
+    /// „Mehr“ › „Modell“. Immer eine Zeile neben „Beenden“ (lva#1096: bei AX5 untereinander rund ein Drittel des Bildschirms).
     private var noModelControls: some View {
-        let layout = accessible ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            Button { showModelChoice = true } label: {
-                Label("Modell auswählen", systemImage: "cpu")
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 56)
-                    .padding(.horizontal, 6)
-                    .foregroundStyle(.white)
-                    .background(AssistantColors.fill, in: RoundedRectangle(cornerRadius: 14))
-                    .contentShape(RoundedRectangle(cornerRadius: 14))
-            }
-            .buttonStyle(.plain)
-            .accessibilityHint("Öffnet die Liste der Modelle")
-            .accessibilityIdentifier("assistantChooseModel")
+        HStack(alignment: .top, spacing: 12) {
+            Menu { modelChoices } label: { chooseModelLabel }
+                .buttonStyle(.plain)
+                .disabled(talk.loading)
+                .accessibilityLabel("Modell auswählen")
+                .accessibilityHint("Öffnet die Liste der Modelle")
+                .accessibilityIdentifier("assistantChooseModel")
+                .accessibilityShowsLargeContentViewer { Label("Modell auswählen", systemImage: "cpu") }
+                .layoutPriority(1)
 
-            AssistantControl(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false,
-                             stacked: !accessible, fillsRow: false) {
+            AssistantSideButton(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, size: sideSize) {
                 close()
             }
             .accessibilityLabel("Gespräch beenden")
@@ -1177,84 +1195,163 @@ struct AssistantConversationView: View {
         }
     }
 
-    /// Die Bedienknöpfe: normal in einer Reihe, bei sehr großer Schrift in zwei Spalten (Symbol über dem Text, der Text bricht um),
-    /// damit die feste Leiste unten nicht die halbe Höhe braucht und der Verlauf mehr als die Hälfte des Bildschirms behält.
+    private var chooseModelLabel: some View {
+        Label("Modell auswählen", systemImage: "cpu")
+            .font(.headline)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .padding(.horizontal, 6)
+            .foregroundStyle(VoicePalette.background)
+            .background(AssistantColors.accent, in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    /// Ring in der Mitte, links Tastatur, rechts Beenden, immer in EINER Zeile. Die Beschriftungen wachsen höchstens bis AX1
+    /// (`controlsTypeCap`), so quetscht sich auch bei AX5 nichts in drei schmale Spalten (Codex-Review #1068); darüber hinaus zeigt
+    /// der Large Content Viewer das Ziel groß. Der frühere Stapel ab AX4 kostete den Verlauf die halbe Höhe (lva#1096).
     private var controls: some View {
-        let layout = accessible ? AnyLayout(AssistantGridLayout(columns: 2, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        let stacked = true
-        let fills = accessible
-        return layout {
-            AssistantControl(title: "Stumm", symbol: talk.muted ? "mic.slash.fill" : "mic.fill",
-                             tint: talk.muted ? VoicePalette.danger : VoicePalette.text, active: talk.muted, stacked: stacked, fillsRow: fills) {
-                talk.toggleMute()
-            }
-            .disabled(!talk.running)
-            .accessibilityLabel("Stumm")
-            .accessibilityValue(talk.muted ? "Ein" : "Aus")
-            .accessibilityHint("Schaltet das Zuhören aus oder an")
-            .accessibilityAddTraits(.isToggle)
-            .accessibilityIdentifier("assistantMute")
-
-            if talk.phase == .thinking || talk.phase == .speaking {
-                AssistantControl(title: "Antwort anhalten", symbol: "stop.fill", tint: VoicePalette.text, active: false, stacked: stacked, fillsRow: fills) {
-                    talk.stopAnswer()
-                }
-                .accessibilityLabel("Antwort anhalten")
-                .accessibilityIdentifier("assistantStop")
-            }
-
-            AssistantControl(title: "Tastatur", symbol: typing ? "keyboard.chevron.compact.down" : "keyboard",
-                             tint: VoicePalette.text, active: typing, stacked: stacked, fillsRow: fills) {
-                typing.toggle()
-                fieldFocused = typing
-            }
-            .accessibilityLabel(typing ? "Tastatur ausblenden" : "Tastatur einblenden")
-            .accessibilityIdentifier("assistantKeyboard")
-
-            AssistantControl(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, stacked: stacked, fillsRow: fills) {
-                close()
-            }
-            .accessibilityLabel("Gespräch beenden")
-            .accessibilityIdentifier("assistantEnd")
+        HStack(alignment: .top, spacing: 12) {
+            keyboardButton
+            ringButton
+            endButton
         }
+        .frame(maxWidth: .infinity)
+    }
+
+
+    private var keyboardButton: some View {
+        AssistantSideButton(title: "Tastatur", symbol: typing ? "keyboard.chevron.compact.down" : "keyboard",
+                            tint: VoicePalette.text, active: typing, size: sideSize) {
+            typing.toggle()
+            fieldFocused = typing
+        }
+        .accessibilityLabel(typing ? "Tastatur ausblenden" : "Tastatur einblenden")
+        .accessibilityIdentifier("assistantKeyboard")
+    }
+
+    private var endButton: some View {
+        AssistantSideButton(title: "Beenden", symbol: "phone.down.fill", tint: VoicePalette.danger, active: false, size: sideSize) {
+            close()
+        }
+        .accessibilityLabel("Gespräch beenden")
+        .accessibilityIdentifier("assistantEnd")
+    }
+
+    private var ringButton: some View {
+        Button { performRing() } label: {
+            VStack(spacing: 6) {
+                AssistantRing(meter: talk.meter, phase: talk.phase, muted: talk.muted, waiting: ringAction == .wait,
+                              symbol: ringSymbol, reduceMotion: reduceMotion, size: ringSize)
+                Text(ringTitle).font(.callout.weight(.semibold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(VoicePalette.text)
+        .disabled(ringAction == .wait)
+        .layoutPriority(1)
+        .accessibilityLabel(ringTitle)
+        .accessibilityHint(ringHint)
+        .accessibilityIdentifier(ringIdentifier)
+        .accessibilityShowsLargeContentViewer { Label(ringTitle, systemImage: ringSymbol) }
+    }
+
+    // MARK: Ring
+
+    /// Was der Ring je Zustand tut: immer das Naheliegende. Die Beschriftung steht sichtbar darunter und ist das VoiceOver-Label.
+    private enum RingAction { case start, mute, listen, stop, wait }
+
+    private var ringAction: RingAction {
+        if talk.loading { return .wait }
+        guard talk.running else { return .start }
+        if talk.phase == .thinking || talk.phase == .speaking { return .stop }
+        return talk.muted ? .listen : .mute
+    }
+
+    private var ringTitle: String {
+        switch ringAction {
+        case .start: return "Sprechen"
+        case .mute: return "Stumm"
+        case .listen: return "Zuhören"
+        case .stop: return "Anhalten"
+        case .wait: return "Startet …"
+        }
+    }
+
+    private var ringSymbol: String {
+        switch ringAction {
+        case .start, .mute: return "mic.fill"
+        case .listen: return "mic.slash.fill"
+        case .stop: return "stop.fill"
+        case .wait: return "ellipsis"
+        }
+    }
+
+    private var ringHint: String {
+        switch ringAction {
+        case .start: return "Startet das Zuhören"
+        case .mute: return "Schaltet das Zuhören aus"
+        case .listen: return "Schaltet das Zuhören wieder an"
+        case .stop: return "Hält die Antwort an"
+        case .wait: return ""
+        }
+    }
+
+    /// Bezeichner für die UI-Tests: `assistantMute` für Stumm und Zuhören, `assistantStop` für Anhalten.
+    private var ringIdentifier: String {
+        switch ringAction {
+        case .stop: return "assistantStop"
+        case .start: return "assistantStart"
+        case .mute, .listen, .wait: return "assistantMute"
+        }
+    }
+
+    private func performRing() {
+        switch ringAction {
+        case .start: Task { await talk.start() }
+        case .mute, .listen: talk.toggleMute()
+        case .stop: talk.stopAnswer()
+        case .wait: break
+        }
+    }
+
+    /// Wechselt die Belegung des Rings, sagt VoiceOver sie an (die Mehrfachbelegung soll nicht überraschen).
+    private func announceRing(_ title: String) {
+        guard ringAction != .wait, !noModel else { return }
+        AccessibilityNotification.Announcement("\(stateText). Hauptknopf: \(title)").post()
     }
 }
 
 // MARK: - Bausteine
 
-/// Knopf der Steuerleiste: Symbol über dem Text (bei sehr großer Schrift daneben), mindestens 56 pt hoch.
-private struct AssistantControl: View {
+/// Seitenknopf der Sprechfläche: runde Fläche mit Symbol, Beschriftung darunter; mindestens 44 pt Tippfläche.
+private struct AssistantSideButton: View {
     let title: String
     let symbol: String
     let tint: Color
     let active: Bool
-    let stacked: Bool
-    /// Füllt die Höhe der Zeile im Raster (gleich hohe Knöpfe nebeneinander); in der einzeiligen Leiste nicht.
-    let fillsRow: Bool
+    let size: CGFloat
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Group {
-                if stacked {
-                    VStack(spacing: 4) { icon; label }
-                } else {
-                    HStack(spacing: 10) { icon; label }
-                }
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.38, weight: .semibold))
+                    .frame(width: size, height: size)
+                    .background(active ? tint.opacity(0.18) : AssistantColors.card, in: Circle())
+                Text(title).font(.caption.weight(.semibold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: fillsRow ? .infinity : nil)
-            .padding(.horizontal, 6)
             .foregroundStyle(tint)
-            .background(active ? tint.opacity(0.14) : AssistantColors.card, in: RoundedRectangle(cornerRadius: 14))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var icon: some View { Image(systemName: symbol).font(.title3) }
-
-    private var label: some View {
-        Text(title).font(.caption.weight(.semibold)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        .accessibilityShowsLargeContentViewer { Label(title, systemImage: symbol) }
     }
 }
 
@@ -1285,103 +1382,70 @@ private struct AssistantThinkingDots: View {
     }
 }
 
-/// Ruhige Zustandsanzeige: Pegel beim Zuhören, langsames Atmen beim Denken, schnelleres beim Sprechen. Ohne Bewegung
-/// (Bewegung reduzieren) bleibt ein stehender Ring.
-private struct AssistantPulse: View {
+/// Großer Ring der Sprechfläche. Beim Zuhören wächst der Halo proportional zum Pegel (`listener.onLevel` → `AssistantLevelMeter`,
+/// Skala 0,7–1,35); beim Antworten atmet er langsam, beim Denken ist der Ring grau und ruhig, stumm ist er rot umrandet.
+/// Bewegung reduzieren: kein Skalieren und kein Atmen; der Pegel erscheint als Strichstärke des Rings in drei Stufen.
+private struct AssistantRing: View {
     @ObservedObject var meter: AssistantLevelMeter
     let phase: AssistantPhase
     let muted: Bool
-    let loading: Bool
-    /// Kein Modell: grauer, deaktivierter Mikrofon-Zustand statt des blauen Kreises.
-    let unavailable: Bool
+    let waiting: Bool
+    let symbol: String
     let reduceMotion: Bool
     let size: CGFloat
 
-    private var fill: Color { unavailable ? VoicePalette.secondaryText : muted ? VoicePalette.danger : AssistantColors.fill }
-    private var iconColor: Color { unavailable ? VoicePalette.background : .white }
-    private var level: Double { muted ? 0 : meter.level }
+    /// Skala des Halos zum Pegel (0 … 1): 0,7 bei Stille, 1,35 bei vollem Pegel.
+    static func haloScale(level: Double) -> Double { 0.7 + 0.65 * min(max(level, 0), 1) }
 
-    private var symbol: String {
-        if unavailable { return "mic.slash.fill" }
-        if loading { return "ellipsis" }
-        if muted, phase == .listening || phase == .hearing { return "mic.slash.fill" }
-        switch phase {
-        case .idle: return "pause.fill"
-        case .listening: return "mic.fill"
-        case .hearing: return "waveform"
-        case .thinking: return "ellipsis"
-        case .speaking: return "speaker.wave.2.fill"
-        }
+    /// Strichstärke bei „Bewegung reduzieren“: drei Stufen statt Skalierung.
+    static func strokeWidth(level: Double) -> CGFloat { level < 1.0 / 3 ? 2 : level < 2.0 / 3 ? 4 : 6 }
+
+    private var answering: Bool { phase == .thinking || phase == .speaking }
+    private var mutedLook: Bool { muted && !answering && !waiting }
+    private var listening: Bool { !muted && !waiting && (phase == .listening || phase == .hearing) }
+    private var level: Double { listening ? meter.level : 0 }
+    private var core: CGFloat { size * 0.74 }
+
+    private var fill: Color {
+        if waiting || phase == .thinking { return VoicePalette.secondaryText }
+        if mutedLook { return AssistantColors.card }
+        return AssistantColors.accent
     }
+
+    private var iconColor: Color { mutedLook ? VoicePalette.danger : VoicePalette.background }
 
     var body: some View {
         ZStack {
             halo
-            Circle().fill(fill).frame(width: size * 0.7, height: size * 0.7)
-            Image(systemName: symbol).font(.system(size: size * 0.28, weight: .semibold)).foregroundStyle(iconColor)
+            Circle().fill(fill).frame(width: core, height: core)
+            if mutedLook {
+                Circle().stroke(VoicePalette.danger, lineWidth: 3).frame(width: core, height: core)
+            }
+            Image(systemName: symbol).font(.system(size: size * 0.3, weight: .semibold)).foregroundStyle(iconColor)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 
     @ViewBuilder private var halo: some View {
-        if reduceMotion || loading || unavailable || phase == .idle {
-            Circle().stroke(fill.opacity(0.3), lineWidth: 2).frame(width: size * 0.9, height: size * 0.9)
-        } else if phase == .thinking || phase == .speaking {
-            TimelineView(.animation) { context in
-                Circle().fill(fill.opacity(0.2)).scaleEffect(wave(at: context.date))
-            }
-        } else {
-            Circle().fill(fill.opacity(0.2))
-                .scaleEffect(0.72 + 0.28 * level)
+        if listening, reduceMotion {
+            Circle().stroke(AssistantColors.accent.opacity(0.5), lineWidth: Self.strokeWidth(level: level))
+                .frame(width: size * 0.9, height: size * 0.9)
+        } else if listening {
+            Circle().fill(AssistantColors.accent.opacity(0.22)).frame(width: core, height: core)
+                .scaleEffect(Self.haloScale(level: level))
                 .animation(.easeOut(duration: 0.12), value: level)
-        }
-    }
-
-    private func wave(at date: Date) -> Double {
-        let speed = phase == .speaking ? 5.0 : 2.2
-        return 0.78 + 0.22 * (sin(date.timeIntervalSinceReferenceDate * speed) + 1) / 2
-    }
-}
-
-/// Raster mit gleich breiten Spalten; jede Zeile ist so hoch wie ihr höchster Knopf (Text bricht um, nichts wird abgeschnitten).
-private struct AssistantGridLayout: Layout {
-    var columns: Int
-    var spacing: CGFloat = 8
-
-    private func columnWidth(_ width: CGFloat) -> CGFloat {
-        (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
-    }
-
-    private func rowHeights(width: CGFloat, subviews: Subviews) -> [CGFloat] {
-        let cell = columnWidth(width)
-        var heights: [CGFloat] = []
-        for (index, view) in subviews.enumerated() {
-            let height = view.sizeThatFits(ProposedViewSize(width: cell, height: nil)).height
-            if index % columns == 0 { heights.append(height) } else { heights[heights.count - 1] = max(heights[heights.count - 1], height) }
-        }
-        return heights
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 320
-        let heights = rowHeights(width: width, subviews: subviews)
-        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(heights.count - 1, 0)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let cell = columnWidth(bounds.width)
-        let heights = rowHeights(width: bounds.width, subviews: subviews)
-        var y = bounds.minY
-        for (row, height) in heights.enumerated() {
-            for column in 0..<columns {
-                let index = row * columns + column
-                guard index < subviews.count else { break }
-                subviews[index].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (cell + spacing), y: y),
-                                      proposal: ProposedViewSize(width: cell, height: height))
+        } else if phase == .speaking, !reduceMotion, !waiting {
+            TimelineView(.animation) { context in
+                Circle().fill(AssistantColors.accent.opacity(0.18)).frame(width: core, height: core)
+                    .scaleEffect(breath(at: context.date))
             }
-            y += height + spacing
         }
+    }
+
+    /// Langsames Atmen beim Antworten (rund vier Sekunden je Atemzug).
+    private func breath(at date: Date) -> Double {
+        1.0 + 0.15 * (sin(date.timeIntervalSinceReferenceDate * 1.6) + 1) / 2
     }
 }
 

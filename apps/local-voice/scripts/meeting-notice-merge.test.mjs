@@ -25,6 +25,17 @@ function contract(name, path, check, before, after = "") {
 }
 
 const recorder = "src-tauri/src/managers/meetings/recorder.rs";
+contract("Befehlsmodule fuer Hinweis UND Vorbereitung bleiben erreichbar", "src-tauri/src/commands/mod.rs", (source) => {
+  assert.doesNotMatch(source, /^(?:<<<<<<<|=======|>>>>>>>)/m);
+  assert.match(source, /^pub mod meeting_notice;/m);
+  assert.match(source, /^pub mod meeting_prep;/m);
+}, "pub mod meeting_notice;");
+
+contract("Vorbereitung darf beim Zusammenfuehren nicht entfallen", "src-tauri/src/commands/mod.rs", (source) => {
+  assert.match(source, /^pub mod meeting_notice;/m);
+  assert.match(source, /^pub mod meeting_prep;/m);
+}, "pub mod meeting_prep;");
+
 contract("Start ohne Termin reicht das Dialogtoken weiter", recorder, (source) => {
   const body = section(source, "pub fn start_into(", "pub fn start_for_event(");
   assert.match(body, /target_meeting_id,\s*None,\s*notice_token,/);

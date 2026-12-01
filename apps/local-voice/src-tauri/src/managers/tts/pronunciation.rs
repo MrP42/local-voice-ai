@@ -219,7 +219,20 @@ const LETTER_ACRONYMS: &[&str] = &[
 // Wichtige Kuerzel, die zugleich deutsche oder englische Woerter sind (lva#971).
 const AMBIGUOUS_ACRONYMS: &[&str] = &[
     "AIDS", "CAD", "CAN", "DIN", "ICE", "ID", "IT", "LED", "OP", "PIN", "RAM", "SAP", "SIM",
-    "TAN", "WHO", "ZIP",
+    "TAN", "UNO", "WHO", "ZIP",
+];
+
+// Funktionswoerter, die in einem Versalien-Satz die Sprache verraten (lva#982). Nur Woerter,
+// die im Englischen nicht oder kaum vorkommen.
+const GERMAN_CUES: &[&str] = &[
+    "ABER", "AUCH", "AUF", "AUS", "BEI", "BIS", "DAS", "DEM", "DEN", "DER", "DES", "DIE",
+    "EIN", "EINE", "EINEM", "EINEN", "EINER", "EINES", "FÜR", "IM", "IST", "MIT", "NACH",
+    "NICHT", "ODER", "SIND", "UND", "VOM", "VON", "WIR", "ZU", "ZUM", "ZUR",
+];
+
+const ENGLISH_CUES: &[&str] = &[
+    "ARE", "AND", "FOR", "IS", "NOT", "OF", "THAT", "THE", "THIS", "TO", "WAS", "WERE",
+    "WITH", "YOU",
 ];
 
 /// Nach Datum, Lexikon und Abkuerzungstabelle: nur Engine-Text, nie geschuetzte Zeichen.
@@ -286,6 +299,13 @@ pub(super) fn numbers_and_initialisms(text: &str, schutz: &Schutz) -> (String, S
     out.fertig()
 }
 
+fn is_german_sentence(words: &[regex::Match<'_>]) -> bool {
+    let cue = |list: &[&str]| {
+        words.iter().any(|word| list.contains(&word.as_str().trim_end_matches(['.', ')'])))
+    };
+    cue(GERMAN_CUES) && !cue(ENGLISH_CUES)
+}
+
 // Nur Homonyme schuetzen: reine Kuerzellisten bleiben aussprechbar. Ein Satz mit
 // Kleinbuchstaben gilt als Kuerzelkontext; Satzzeichen und Zeilen begrenzen ihn.
 fn uppercase_word_context(text: &str, start: usize) -> bool {
@@ -297,6 +317,11 @@ fn uppercase_word_context(text: &str, start: usize) -> bool {
         return false;
     }
     let words: Vec<_> = spoken_token_re().find_iter(sentence).collect();
+    // „DIE IT IN DER SCHULE“: ein deutscher Satz in Versalien ruft kein englisches Wort,
+    // das Homonym ist hier das Kuerzel.
+    if is_german_sentence(&words) {
+        return false;
+    }
     (words.len() == 1 && text[to..].starts_with('!'))
         // „WHO CAN“ besteht nur aus Homonymen, nicht aus erkennbaren Kuerzeln.
         || (words.len() > 1 && words.iter().all(|word| {
@@ -473,11 +498,15 @@ mod tests {
             ("DIN", "De-I-En"), ("ICE", "I-Ce-E"), ("ID", "I-De"), ("IT", "I-Te"),
             ("LED", "El-E-De"), ("OP", "O-Pe"), ("PIN", "Pe-I-En"), ("RAM", "Er-A-Em"),
             ("SAP", "Es-A-Pe"), ("SIM", "Es-I-Em"), ("TAN", "Te-A-En"),
-            ("WHO", "We-Ha-O"), ("ZIP", "Zet-I-Pe"),
+            ("UNO", "U-En-O"), ("WHO", "We-Ha-O"), ("ZIP", "Zet-I-Pe"),
         ] {
-            for text in [format!("DAS {word} BLEIBT"), format!("{word}!"), format!("„{word}!“")] {
+            for text in [format!("{word}!"), format!("„{word}!“"), format!("{word} IS NEW")] {
                 assert_eq!(numbers_and_initialisms(&text, &Schutz::leer()).0, text);
             }
+            // Deutscher Versalien-Satz (lva#982): das Kuerzel wird buchstabiert.
+            let text = format!("DAS {word} BLEIBT");
+            assert_eq!(numbers_and_initialisms(&text, &Schutz::leer()).0,
+                format!("DAS {spoken} BLEIBT"));
             let text = format!("Das {word} bleibt.");
             assert_eq!(numbers_and_initialisms(&text, &Schutz::leer()).0,
                 format!("Das {spoken} bleibt."));
@@ -492,7 +521,7 @@ mod tests {
             ("WHO IS NEW? Die WHO warnt.", "WHO IS NEW? Die We-Ha-O warnt."),
             ("READ IT\nDie IT hilft.", "READ IT\nDie I-Te hilft."),
             ("READ IT. Die IT hilft.", "READ IT. Die I-Te hilft."),
-            ("DAS PIN-RAM BLEIBT", "DAS PIN-RAM BLEIBT"),
+            ("DAS PIN-RAM BLEIBT", "DAS Pe-I-En-Er-A-Em BLEIBT"),
             ("Die PIN-RAM hilft.", "Die Pe-I-En-Er-A-Em hilft."),
             ("Die PINs helfen.", "Die Pe-I-Ens helfen."),
         ] {
@@ -575,12 +604,17 @@ mod tests {
             ("Hier steht IT IS NEW.", "Hier steht I-Te IS NEW."),
             ("Hier steht WHO IS NEW.", "Hier steht We-Ha-O IS NEW."),
             ("Hier steht WE CAN READ.", "Hier steht WE Ce-A-En READ."),
-            ("DIE IT IN DER SCHULE", "DIE IT IN DER SCHULE"),
+            ("DIE IT IN DER SCHULE", "DIE I-Te IN DER SCHULE"),
+            ("DIE IT IN THE SCHOOL", "DIE IT IN THE SCHOOL"),
+            ("DIE UNO TAGT IN DER STADT", "DIE U-En-O TAGT IN DER STADT"),
+            ("UNO!", "UNO!"),
+            ("Die UNO tagt.", "Die U-En-O tagt."),
             ("Die WHO warnt.", "Die We-Ha-O warnt."),
             ("Der CAN ist aktiv.", "Der Ce-A-En ist aktiv."),
             ("Die IT hilft.", "Die I-Te hilft."),
-            ("DIE WHO WARNT", "DIE WHO WARNT"),
-            ("DER CAN IST AKTIV", "DER CAN IST AKTIV"),
+            ("DIE WHO WARNT", "DIE We-Ha-O WARNT"),
+            ("DER CAN IST AKTIV", "DER Ce-A-En IST AKTIV"),
+            ("FÜR DIE IT UND DEN CAN", "FÜR DIE I-Te UND DEN Ce-A-En"),
             ("IS. IT hilft.", "IS. I-Te hilft."),
             ("Die IT. IS NEW", "Die I-Te. IS NEW"),
             ("IS\nIT hilft.", "IS\nI-Te hilft."),

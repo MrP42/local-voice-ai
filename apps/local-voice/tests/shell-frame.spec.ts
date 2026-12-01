@@ -23,6 +23,7 @@ async function setup(page: Page, theme: "light" | "dark") {
       __LV_ONLINE?: boolean;
       __LV_ONLINE_VERSION?: string;
       __LV_INSTALL_FAIL?: boolean;
+      __LV_DOWNLOAD_FAIL?: boolean;
       __LV_UPDATED?: string;
       __lvEmit: (event: string, payload: unknown) => void;
     };
@@ -101,6 +102,7 @@ async function setup(page: Page, theme: "light" | "dark") {
           }
           if (cmd === "plugin:updater|download") {
             calls.push([cmd, { rid: args?.rid }]);
+            if (updateState.__LV_DOWNLOAD_FAIL) throw new Error("update_test_download_failed");
             const channel = args?.onEvent as { onmessage: (value: unknown) => void };
             channel.onmessage({ event: "Started", data: { contentLength: 10 } });
             channel.onmessage({ event: "Progress", data: { chunkLength: 10 } });
@@ -660,6 +662,57 @@ for (const fail of [false, true]) {
     expect(calls.includes("plugin:process|restart")).toBe(!fail);
   });
 }
+
+// 29.11.2026: Fenster per Klick auf die Version geöffnet (nicht automatisch gefragt), Gate frei.
+// Der erste Klick auf „Jetzt installieren“ schloss das Fenster, die automatische Nachfrage
+// öffnete es sofort wieder. Ein Doppelklick darf nur eine Installation starten.
+test("Update: Jetzt installieren schließt das Fenster beim ersten Klick, Doppelklick ohne Folgen", async ({ page }) => {
+  await setup(page, "light");
+  await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_REC: true }); });
+  await page.goto("/");
+  const version = page.getByTestId("footer-version");
+  await expect(version).toContainText("↑");
+  await expect(page.getByTestId("update-install")).toHaveCount(0);
+  await version.click();
+  await expect(page.getByTestId("update-install")).toBeVisible();
+  await page.evaluate(() => {
+    const state = window as unknown as { __LV_REC: boolean; __lvEmit: (event: string, payload: unknown) => void };
+    state.__LV_REC = false;
+    state.__lvEmit("lv-update-gate", { belegt: false });
+  });
+  await page.waitForTimeout(300);
+  await page.getByTestId("update-install").dblclick();
+  await expect(page.getByTestId("update-install")).toHaveCount(0);
+  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("update-install")).toHaveCount(0);
+  const calls = (await callsOf(page)).map(([c]) => c);
+  expect(calls.filter((c) => c === "plugin:updater|download")).toHaveLength(1);
+  expect(calls.filter((c) => c === "plugin:updater|install")).toHaveLength(1);
+});
+
+// #1063: Ein fehlgeschlagener Download war nur in der Konsole sichtbar. Jetzt meldet ein Toast den
+// Fehler; "Erneut versuchen" startet genau eine neue Installation (Sperre zurückgesetzt).
+test("Update: Downloadfehler zeigt Toast, Erneut versuchen startet genau eine Installation", async ({ page }) => {
+  await setup(page, "light");
+  await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_DOWNLOAD_FAIL: true }); });
+  await page.goto("/");
+  await expect(page.getByTestId("update-install")).toBeVisible();
+  await page.getByTestId("update-install").click();
+  const toast = page.locator("[data-sonner-toast]");
+  await expect(toast).toContainText("Update fehlgeschlagen");
+  const calls1 = (await callsOf(page)).map(([c]) => c);
+  expect(calls1.filter((c) => c === "plugin:updater|download")).toHaveLength(1);
+  expect(calls1.filter((c) => c === "plugin:updater|install")).toHaveLength(0);
+  await page.evaluate(() => { (window as unknown as { __LV_DOWNLOAD_FAIL: boolean }).__LV_DOWNLOAD_FAIL = false; });
+  await toast.getByRole("button", { name: "Erneut versuchen" }).click();
+  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
+  await page.waitForTimeout(300);
+  const calls2 = (await callsOf(page)).map(([c]) => c);
+  expect(calls2.filter((c) => c === "plugin:updater|download")).toHaveLength(2);
+  expect(calls2.filter((c) => c === "update_install_commit")).toHaveLength(1);
+  expect(calls2.filter((c) => c === "plugin:updater|install")).toHaveLength(1);
+});
 
 test("Update H3: geaenderte Version verlangt neue Bestaetigung", async ({ page }) => {
   await setup(page, "light");

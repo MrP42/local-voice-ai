@@ -104,6 +104,14 @@ import { useSectionActive } from "../../shell/KeepAlive";
 import { audioTranscriptPlayer } from "./transcriptPlayer";
 import { createPlayback, segmentAt } from "./playback";
 import { PlayDock } from "./PlayDock";
+import { FindBar, FindToggle } from "./find/FindBar";
+import { FindMarks } from "./find/FindMarks";
+import { FIND_KEY_ARIA } from "./find/transcriptFind";
+import {
+  FIND_TRIGGER_TESTID,
+  useFindKeyLabel,
+  useTranscriptFind,
+} from "./find/useTranscriptFind";
 import { useMeetingParts } from "./parts/useMeetingParts";
 import { AppendNotice, PartsDialog, PartsTrigger } from "./parts/PartsChip";
 import { PartDivider, partStartsBySegment } from "./parts/PartDivider";
@@ -165,10 +173,13 @@ export interface MeetingDetailSlots {
 }
 
 /**
- * lva#1026: so lange wartet ein Klick auf eine Transkriptzeile, bevor er abspielt. Ein
- * Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen Sprung aus.
+ * lva#1026, lva#1058: so lange wartet ein Klick auf eine Transkriptzeile, bevor er
+ * abspielt. Ein Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen
+ * Sprung aus. Die Doppelklickzeit des Systems lässt sich im WebView nicht lesen; 500 ms
+ * ist der Standard von Windows und macOS (der Browser zählt `detail` nach derselben
+ * Zeit), deshalb reicht eine Wartezeit in dieser Höhe auch für langsame Doppelklicks.
  */
-const ROW_CLICK_DELAY_MS = 250;
+const ROW_CLICK_DELAY_MS = 500;
 
 /** Steht eine Textauswahl (nicht nur ein Cursor) in `el`? */
 const selectsIn = (el: Element): boolean => {
@@ -198,6 +209,12 @@ interface MeetingDetailProps {
   onDeleted?: (id: string) => void;
   /** M4-P4e: Sprung aus einem Chat ausserhalb (global); `nonce` je Klick neu. */
   jumpRequest?: { citation: Citation; nonce: number } | null;
+  /**
+   * lva#1029: aus „Suche und Befehle“ die Suche im Transkript mit diesem Text
+   * öffnen (Reiter Transkript, erster Treffer im Blick, keine Wiedergabe); `nonce` je
+   * Auswahl neu.
+   */
+  findRequest?: { meetingId: string; query: string; nonce: number } | null;
   /** M5-P5d: Popover einer Person -> Liste auf ihre Besprechungen eingrenzen. */
   onPersonFilter?: (person: PersonRef) => void;
   /** M5-P5d: Popover einer Person -> Chat ueber alle Besprechungen mit ihr. */
@@ -235,6 +252,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   onMeetingChange,
   onDeleted,
   jumpRequest,
+  findRequest,
   onPersonFilter,
   onPersonAsk,
   live = false,
@@ -357,8 +375,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const progressMap = useMeetingProgress();
   const jobProgress = progressMap[meetingId];
   // G5: Grundlage und Ausgabesprache von Protokoll und KI-Notizen (Info-Dialog); neu
-  // lesen, sobald eine Verarbeitung endet oder der Reiter wechselt.
-  const basisKey = `${jobProgress ? "run" : "idle"}|${centerTab}|${notesTab}`;
+  // lesen, sobald eine Verarbeitung endet, der Reiter wechselt oder der Dialog sich
+  // oeffnet (ein Lauf ohne Fortschrittsmeldung bliebe sonst veraltet).
+  const basisKey = `${jobProgress ? "run" : "idle"}|${centerTab}|${notesTab}|${detailsOpen ? "open" : "closed"}`;
   const minutesBasis = useDocumentBasis(meetingId, "minutes", null, basisKey);
   const notesBasis = useDocumentBasis(
     meetingId,
@@ -597,6 +616,15 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     return () => document.removeEventListener("keydown", onKey);
   }, [onChatToggle, sectionActive]);
 
+  // lva#1030: Suche im Transkript (Strg+F, macOS ⌘F; Symbol rechts im Reiterband).
+  // Treffer kommen aus den Daten der Zeilen; der aktuelle rollt in den Blick.
+  const find = useTranscriptFind({
+    lines: segments,
+    active: sectionActive && Boolean(slots.content) && segments.length > 0,
+    showTranscript: () => setCenterTab("transcript"),
+  });
+  const findKeyLabel = useFindKeyLabel();
+
   /**
    * Beleg aus dem Chat: Transkript-Stelle wie eine KI-Notizen-Quelle
    * (markieren + abspielen), Notizen-Beleg im Reiter Notizen bzw. KI-Notizen
@@ -764,6 +792,21 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     jumpToCitation(jumpRequest.citation);
     // jumpToCitation liest den aktuellen Stand; ausloesen nur je Anfrage.
   }, [jumpRequest?.nonce, loading, meetingId]);
+
+  // lva#1029: Transkriptstelle aus „Suche und Befehle“, erst wenn die Segmente da sind.
+  const handledFind = useRef<number | null>(null);
+  const openFindWith = find.openFindWith;
+  useEffect(() => {
+    if (
+      !findRequest ||
+      loading ||
+      handledFind.current === findRequest.nonce ||
+      findRequest.meetingId !== meetingId
+    )
+      return;
+    handledFind.current = findRequest.nonce;
+    openFindWith(findRequest.query);
+  }, [findRequest, loading, meetingId, openFindWith]);
 
   // Live mitlesen: Import, Aufnahme und Neu-Transkription schreiben Block
   // fuer Block und melden jeden ueber `meetingEvent`. Ohne diesen Hoerer
@@ -1610,7 +1653,11 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                       {/* lva#1026: der Text lässt sich auswählen (die App sperrt das
                           sonst); eine Auswahl springt nicht (`onRowClick`). */}
                       <p className="text-text/90 break-words flex-1 select-text">
-                        {segment.text}
+                        <FindMarks
+                          store={find.store}
+                          segment={segment.segment_index}
+                          text={segment.text}
+                        />
                       </p>
                       {!live && (
                         <button
@@ -1704,6 +1751,17 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           if (isCenterTab(id)) setCenterTab(id);
         }}
         tabsLabel={t("meetings.layout.contentTabs")}
+        tabsEnd={
+          segments.length > 0 ? (
+            <FindToggle
+              open={find.open}
+              onToggle={find.toggleFind}
+              keyLabel={findKeyLabel}
+              keyAria={FIND_KEY_ARIA}
+              testId={FIND_TRIGGER_TESTID}
+            />
+          ) : undefined
+        }
         actions={actions(compact ? "menu-all" : "menu")}
         partsSlot={
           <PartsTrigger
@@ -1811,6 +1869,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
             : "hidden"
         }
       >
+        {find.open && <FindBar find={find} scrollRef={transcriptRef} />}
         {transcriptPart}
       </div>
       {centerTab === "minutes" && (

@@ -11,6 +11,8 @@ final class ReadingPagesModel: ObservableObject {
     @Published private(set) var loaded = false
     private var initialLoad: Task<Void, Never>?
     @Published private(set) var recognizing: String?
+    /// „Bild n von m“ der laufenden Erkennung; `cancelRecognition()` beendet sie nach dem aktuellen Bild.
+    @Published private(set) var recognitionProgress: RecognitionProgress?
     @Published var error: String?
     @Published var compositionChoice: CompositionChoice?
 
@@ -97,6 +99,17 @@ final class ReadingPagesModel: ObservableObject {
         } catch { report(error); return nil }
     }
 
+    /// Schnellstart „Einfügen“ in der Liste (Vorlesen-Redesign R3): Text aus der Zwischenablage wird ohne Prüfblatt eine Seite.
+    func createPage(pasted text: String) -> ReadingPage? {
+        createPage(fromText: text, title: nil, source: "Eingefügter Text")
+    }
+
+    /// Lesestand 0…1 der Seite aus demselben gerätelokalen Datensatz, den der Player bucht
+    /// (`PhoneLibrary.textKey` → `reading-page:<id>`); nie aus `fortschritt.json`.
+    func heardFraction(_ pageID: String) -> Double {
+        LibraryProgress.fraction(ReadingPageLocalProgress.record(ReadingPagePlaybackSource.progressPrefix + pageID))
+    }
+
     func canConvert(_ book: LibraryBook) -> Bool { ReadingPageEditor.isConvertible(book) }
 
     /// Erst dauerhaft sichern; danach entfernt der bestehende Sync-Weg das Buch nach bestätigtem Grabstein.
@@ -133,14 +146,21 @@ final class ReadingPagesModel: ObservableObject {
         }
     }
 
-    func createPage(from sources: [ImageSource], source: String) async -> ReadingPage? {
+    /// Vorlesen-Redesign R4: Seite sofort anlegen und zurückgeben (die Oberfläche öffnet sie), erkannt wird danach
+    /// im Hintergrund mit „Bild n von m“ und Abbrechen. Jedes Bild landet einzeln in der Seite.
+    func startPage(from sources: [ImageSource], source: String) -> ReadingPage? {
         guard !sources.isEmpty, canRecognize else { return nil }
         do {
             let page = try editor().create(text: "", title: TextIntakeModel.fallbackTitle(), source: source)
             changed()
-            await append(sources, to: page.id, after: nil, source: source)
-            return try editor().page(page.id)
+            Task { await append(sources, to: page.id, after: nil, source: source) }
+            return page
         } catch { report(error); return nil }
+    }
+
+    /// Abbrechen der Texterkennung: Das gerade gelesene Bild wird noch übernommen, danach endet die Schleife.
+    func cancelRecognition() {
+        recognitionProgress?.cancel()
     }
 
     func append(_ sources: [ImageSource], to pageID: String, after captureID: String?, source: String) async {
@@ -148,7 +168,7 @@ final class ReadingPagesModel: ObservableObject {
         do {
             try flushText(pageID)
             let e = try editor()
-            guard try e.page(pageID) != nil else { return }
+            guard let startTitle = try e.page(pageID)?.title else { return }
             let existing = try e.store.captures(for: pageID)
             if let captureID, !existing.contains(where: { $0.id == captureID }) { return }
             let available = max(0, TextInbox.maxImages - existing.count)
@@ -157,31 +177,59 @@ final class ReadingPagesModel: ObservableObject {
             var total = try existing.reduce(0) { sum, capture in
                 sum + (TextInbox.fileSize(try e.store.imageURL(named: capture.image, for: pageID)) ?? 0)
             }
+            let batch = Array(sources.prefix(available))
             beginRecognition(pageID)
+            recognitionProgress = RecognitionProgress(pageID: pageID, total: batch.count)
             let ticket = recognitionGuard.ticket()
-            defer { recognizing = nil }
+            defer { recognizing = nil; recognitionProgress = nil }
             var added: [ReadingCapture] = []
+            var anchor = captureID
             var unreadable = 0, tooBig = 0
-            for item in sources.prefix(available) {
+            var stopped = false
+            for (index, item) in batch.enumerated() {
+                // Abbruchvertrag: vor jedem Bild prüfen; Erkanntes ist bereits gespeichert.
+                guard recognitionProgress?.mayContinue ?? false else { stopped = true; break }
+                if index > 0 { recognitionProgress?.advance() }
                 let name = UUID().uuidString + ".image"
                 do {
                     let result = try await item.read(total: &total, saving: { data in
                         try e.store.storeImage(data, named: name, for: pageID)
                     })
                     guard recognitionGuard.isValid(ticket), try e.page(pageID) != nil else { return }
-                    added.append(ReadingCapture(image: name, recognizedText: result.text, source: source,
-                                                createdMs: PhoneLibrary.nowMs()))
+                    let capture = ReadingCapture(image: name, recognizedText: result.text, source: source,
+                                                 createdMs: PhoneLibrary.nowMs())
+                    // Je Bild sofort übernehmen (Zwischenstand gesichert); Text vorher sichern, falls bearbeitet wurde.
+                    try flushText(pageID)
+                    if let anchor, try !e.store.captures(for: pageID).contains(where: { $0.id == anchor }) {
+                        return
+                    }
+                    let choice = try e.insert([capture], into: pageID, after: anchor)
+                    if let choice { compositionChoice = choice }
+                    anchor = capture.id
+                    added.append(capture)
+                    changed()
                 } catch TextInbox.Failure.tooLarge { tooBig += 1 }
                 catch ReadingPageError.persistence { throw ReadingPageError.persistence }
                 catch { unreadable += 1 }
                 guard recognitionGuard.isValid(ticket), try e.page(pageID) != nil else { return }
             }
-            // Während OCR kann Text bearbeitet oder die Aufnahmefolge geändert worden sein.
-            try flushText(pageID)
-            compositionChoice = try e.insert(added, into: pageID, after: captureID)
+            if stopped { notes.append("Texterkennung abgebrochen: \(added.count) von \(batch.count) Bildern übernommen.") }
             if unreadable > 0 { notes.append("\(unreadable) Bild(er) konnten nicht gelesen werden.") }
             if tooBig > 0 { notes.append("\(tooBig) Bild(er) ausgelassen (je bis 40 MB, zusammen bis 200 MB).") }
             if !added.isEmpty, ReadingCapture.compose(added).isEmpty { notes.append("Auf den Bildern wurde kein Text erkannt.") }
+            // Keine leere Waise: Neue Seite ohne ein übernommenes Bild (Abbruch oder kein Bild lesbar) wieder entfernen.
+            // Vorher noch nicht gespeicherte Eingaben sichern; wer Text oder Titel getippt hat, behält die Seite –
+            // auch wenn die Entprellung den Titel schon gespeichert hat (Codex-Review #1098, zweite Runde).
+            if added.isEmpty, captureID == nil {
+                let typedTitle = pendingTitles[pageID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                try flushText(pageID)
+                try flushTitle(pageID)
+                if typedTitle.isEmpty, let page = try e.page(pageID), page.title == startTitle,
+                   page.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   try e.store.captures(for: pageID).isEmpty {
+                    try e.store.delete(pageID)
+                }
+            }
             changed()
             error = notes.isEmpty ? nil : notes.joined(separator: " ")
         } catch { report(error) }
@@ -324,7 +372,7 @@ final class ReadingPagesModel: ObservableObject {
     func resolve(_ choice: CompositionChoice, with action: CompositionAction) {
         perform(choice.pageID) { e in
             guard try e.resolve(choice, with: action) else {
-                error = "Die Seite wurde inzwischen geändert. Bitte die Aufnahme erneut auswählen."
+                error = "Die Seite wurde inzwischen geändert. Bitte das Bild erneut auswählen."
                 compositionChoice = nil
                 return
             }
@@ -335,6 +383,10 @@ final class ReadingPagesModel: ObservableObject {
     func deletePage(_ pageID: String) {
         do {
             try flushText(pageID)
+            // Läuft genau diese Seite, zuerst die Wiedergabe beenden: sonst liest der Player die gelöschte
+            // Seite weiter, und der Mini-Player zeigt sie noch (Vorlesen-Redesign R2).
+            let playback = LibraryPlayback.shared
+            if playback.pageID == pageID { playback.stop() }
             try editor().store.delete(pageID)
             if recognizing == pageID { recognitionGuard.switchTo(nil) }
             if compositionChoice?.pageID == pageID { compositionChoice = nil }

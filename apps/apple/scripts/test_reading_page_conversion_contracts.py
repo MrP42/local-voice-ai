@@ -10,7 +10,7 @@ def read(path):
 
 
 def conversion_guard(source):
-    body = source.split("func convert(book:", 1)[1].split("func createPage(from sources:", 1)[0]
+    body = source.split("func convert(book:", 1)[1].split("func startPage(from sources:", 1)[0]
     assert "e.convert(book: book" in body
     assert "library.record(library.textKey(book))" in body
     assert "if sync.isSynced(book) { try sync.queueBookDeletion(book) }" in body

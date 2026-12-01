@@ -82,6 +82,16 @@ const consentAndStart = async (page: Page) => {
 test.describe("Kalender Logik", () => {
   const ev = (over = {}) => calEvent(over) as any;
 
+  // Die reine Logik laeuft in Node und rechnet in der Zeitzone des Prozesses;
+  // `test.use({ timezoneId })` gilt nur fuer den Browserkontext. Die Zeitpunkte
+  // werden hier deshalb in der Ortszeit des Prozesses gebildet (kein Mutieren
+  // von process.env.TZ), so ist der Block in jeder Zeitzone gleich (#1060).
+  const lokal = (hhmm: string, tag = 29) => {
+    const [h, m] = hhmm.split(":").map(Number);
+    return new Date(2026, 8, tag, h, m).getTime();
+  };
+  const jetzt = lokal("09:00");
+
   test("Teilnehmende zählen je Adresse einmal, Organisator eingerechnet", () => {
     expect(distinctAttendees(ev())).toBe(3);
     expect(
@@ -100,36 +110,36 @@ test.describe("Kalender Logik", () => {
 
   test("Ende des Tages und Stunden bis dahin", () => {
     // 29.09.2026 09:00 Ortszeit -> 15 h bis Mitternacht.
-    expect(endOfLocalDay(NOW)).toBe(Date.parse("2026-09-30T00:00:00+02:00"));
-    expect(hoursUntilEndOfDay(NOW)).toBe(15);
-    expect(hoursUntilEndOfDay(at("23:59"))).toBe(1);
+    expect(endOfLocalDay(jetzt)).toBe(new Date(2026, 8, 30).getTime());
+    expect(hoursUntilEndOfDay(jetzt)).toBe(15);
+    expect(hoursUntilEndOfDay(lokal("23:59"))).toBe(1);
   });
 
   test("Heutige Termine: ohne Ganztag, Abgesagte, Beendete und Morgen; nach Beginn sortiert", () => {
     const events = [
-      ev({ key: "spaet", starts_at: at("14:00"), ends_at: at("15:00") }),
-      ev({ key: "frueh", starts_at: at("09:10"), ends_at: at("10:00") }),
+      ev({ key: "spaet", starts_at: lokal("14:00"), ends_at: lokal("15:00") }),
+      ev({ key: "frueh", starts_at: lokal("09:10"), ends_at: lokal("10:00") }),
       ev({
         key: "tag",
-        starts_at: at("00:00"),
-        ends_at: at("23:59"),
+        starts_at: lokal("00:00"),
+        ends_at: lokal("23:59"),
         all_day: true,
       }),
       ev({
         key: "weg",
-        starts_at: at("11:00"),
-        ends_at: at("12:00"),
+        starts_at: lokal("11:00"),
+        ends_at: lokal("12:00"),
         cancelled: true,
       }),
-      ev({ key: "vorbei", starts_at: at("07:00"), ends_at: at("08:00") }),
-      ev({ key: "laeuft", starts_at: at("08:30"), ends_at: at("09:30") }),
+      ev({ key: "vorbei", starts_at: lokal("07:00"), ends_at: lokal("08:00") }),
+      ev({ key: "laeuft", starts_at: lokal("08:30"), ends_at: lokal("09:30") }),
       ev({
         key: "morgen",
-        starts_at: Date.parse("2026-09-30T10:00:00+02:00"),
-        ends_at: Date.parse("2026-09-30T11:00:00+02:00"),
+        starts_at: lokal("10:00", 30),
+        ends_at: lokal("11:00", 30),
       }),
     ];
-    expect(todaysEvents(events, NOW).map((e) => e.key)).toEqual([
+    expect(todaysEvents(events, jetzt).map((e) => e.key)).toEqual([
       "laeuft",
       "frueh",
       "spaet",
