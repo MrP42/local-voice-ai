@@ -168,7 +168,7 @@ final class ReadingPagesModel: ObservableObject {
         do {
             try flushText(pageID)
             let e = try editor()
-            guard try e.page(pageID) != nil else { return }
+            guard let startTitle = try e.page(pageID)?.title else { return }
             let existing = try e.store.captures(for: pageID)
             if let captureID, !existing.contains(where: { $0.id == captureID }) { return }
             let available = max(0, TextInbox.maxImages - existing.count)
@@ -218,12 +218,13 @@ final class ReadingPagesModel: ObservableObject {
             if tooBig > 0 { notes.append("\(tooBig) Bild(er) ausgelassen (je bis 40 MB, zusammen bis 200 MB).") }
             if !added.isEmpty, ReadingCapture.compose(added).isEmpty { notes.append("Auf den Bildern wurde kein Text erkannt.") }
             // Keine leere Waise: Neue Seite ohne ein übernommenes Bild (Abbruch oder kein Bild lesbar) wieder entfernen.
-            // Vorher noch nicht gespeicherte Eingaben sichern; wer Text oder Titel getippt hat, behält die Seite.
+            // Vorher noch nicht gespeicherte Eingaben sichern; wer Text oder Titel getippt hat, behält die Seite –
+            // auch wenn die Entprellung den Titel schon gespeichert hat (Codex-Review #1098, zweite Runde).
             if added.isEmpty, captureID == nil {
                 let typedTitle = pendingTitles[pageID]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 try flushText(pageID)
                 try flushTitle(pageID)
-                if typedTitle.isEmpty, let page = try e.page(pageID),
+                if typedTitle.isEmpty, let page = try e.page(pageID), page.title == startTitle,
                    page.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                    try e.store.captures(for: pageID).isEmpty {
                     try e.store.delete(pageID)

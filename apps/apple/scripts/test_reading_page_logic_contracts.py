@@ -335,6 +335,9 @@ def cancel_contract(model: str) -> None:
     assert "if added.isEmpty, captureID == nil {" in body
     cleanup = body.split("if added.isEmpty, captureID == nil {", 1)[1].split("try e.store.delete(pageID)", 1)[0]
     assert "try flushText(pageID)" in cleanup and "typedTitle.isEmpty" in cleanup
+    # Gespeicherter Titel zählt auch: Entprellung kann ihn vor Ende des Bildladens geschrieben haben
+    assert "guard let startTitle = try e.page(pageID)?.title else { return }" in body
+    assert "page.title == startTitle" in cleanup
     start = model.split("func startPage(from sources:", 1)[1].split("func cancelRecognition", 1)[0]
     assert "Task { await append(sources" in start and "return page" in start
 
@@ -347,7 +350,8 @@ class RecognitionCancelContract(unittest.TestCase):
                          ("e.insert([capture], into: pageID, after: anchor)", "e.insert(added, into: pageID, after: captureID)"),
                          ("try e.store.delete(pageID)\n                }", "}"),
                          ("                try flushText(pageID)\n                try flushTitle(pageID)\n", ""),
-                         ("if added.isEmpty, captureID == nil {", "if stopped, added.isEmpty, captureID == nil {")]:
+                         ("if added.isEmpty, captureID == nil {", "if stopped, added.isEmpty, captureID == nil {"),
+                         ("let page = try e.page(pageID), page.title == startTitle,", "let page = try e.page(pageID),")]:
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
                 cancel_contract(model.replace(old, new))
         views = read("iPhone/Library/ReadingPagesViews.swift")
