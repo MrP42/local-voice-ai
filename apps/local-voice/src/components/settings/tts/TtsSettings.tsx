@@ -291,8 +291,8 @@ const storedActivePage = (): string | null => {
 /** Obergrenze für das Warten auf den Aussprache-Kontext im Kern (lva#992). */
 const LEXIKON_ZEITLIMIT_MS = 3000;
 type LexikonKontextWahl = { buch_id: string | null; seite_id: string | null };
-/** Kennung dieser Oberflächen-Sitzung (u32, nie 0) und laufende Aufrufnummer. */
-const LEXIKON_SITZUNG = Math.floor(Math.random() * 0xfffffffe) + 1;
+/** Kennung dieser Oberflächen-Sitzung: Startzeit in Sekunden (u32), wächst von Start zu Start. */
+const LEXIKON_SITZUNG = Math.floor(Date.now() / 1000);
 let lexikonEpoche = 0;
 const naechsteLexikonEpoche = () => ++lexikonEpoche;
 
@@ -2079,8 +2079,11 @@ export const TtsSettings = () => {
   // währenddessen, startet nichts (Codex #990, lva#992).
   const lexikonKontextAbwarten = async (): Promise<boolean> => {
     const frist = Date.now() + LEXIKON_ZEITLIMIT_MS;
-    // Stand der Kontext schon fest, gilt jeder Wechsel währenddessen als überholt;
-    // steht der Buchbezug noch aus, darf der spätere Kontext das Warten beenden.
+    // Der Auftrag gehört zur Seite, die beim Start offen war: Wechselt sie
+    // währenddessen, startet nichts (der Text stammt von der alten Seite). Stand
+    // der Kontext schon fest, gilt auch jeder Wechsel des Kontexts als überholt;
+    // steht erst der Buchbezug derselben Seite aus, darf er das Warten beenden.
+    const seite0 = activePageRef.current;
     const gen0 = lexikonGen.current;
     const strikt = lexikonBereitNun.current;
     let ergebnis: boolean | "zeit" = "zeit";
@@ -2105,6 +2108,7 @@ export const TtsSettings = () => {
         continue;
       break;
     }
+    if (activePageRef.current !== seite0) return false;
     if (strikt && gen0 !== lexikonGen.current) return false;
     if (ergebnis === true && lexikonGesetzt.current === lexikonGen.current)
       return true;
@@ -2115,7 +2119,12 @@ export const TtsSettings = () => {
         setTimeout(() => r(null), LEXIKON_ZEITLIMIT_MS),
       ),
     ]).catch(() => null);
-    if (!rueckfall || rueckfall.status !== "ok" || gen !== lexikonGen.current)
+    if (
+      !rueckfall ||
+      rueckfall.status !== "ok" ||
+      gen !== lexikonGen.current ||
+      activePageRef.current !== seite0
+    )
       return false;
     if (ergebnis === "zeit") toast(t("tts.lexikon.kontextZeit"));
     return true;

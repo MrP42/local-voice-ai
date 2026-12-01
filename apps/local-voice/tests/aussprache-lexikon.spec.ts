@@ -43,6 +43,8 @@ async function bruecke(page: Page, theme: Theme = "light") {
         rueckfallVerz: 0,
         // Antwortzeit (ms) je seite_id fuer Kontext-Aufrufe mit Buch.
         seiteVerz: {} as Record<string, number>,
+        // Antwortzeit (ms) von library_list (Buchbezug der Seite steht noch aus).
+        bibliothekVerz: 0,
         zweiteSeite: false,
       };
       let kontextAufrufe = 0;
@@ -219,7 +221,10 @@ async function bruecke(page: Page, theme: Theme = "light") {
                   };
                   const sitzung = k.sitzung ?? 0;
                   const epoche = k.epoche ?? 0;
-                  if (sitzung === kern.sitzung && epoche < kern.epoche) {
+                  if (
+                    sitzung < kern.sitzung ||
+                    (sitzung === kern.sitzung && epoche < kern.epoche)
+                  ) {
                     abgelehnt.push({ buch_id: k.buch_id, seite_id: k.seite_id });
                     return null;
                   }
@@ -288,6 +293,10 @@ async function bruecke(page: Page, theme: Theme = "light") {
               case "tts_server_status":
                 return { phase: "stopped", message: null };
               case "library_list":
+                if (stoerung.bibliothekVerz)
+                  await new Promise((r) =>
+                    setTimeout(r, stoerung.bibliothekVerz),
+                  );
                 return stoerung.zweiteSeite
                   ? [
                       {
@@ -733,6 +742,36 @@ test("Vorlesen startet nur mit dem Kontext, den der Kern behält", async ({
   expect(l.startKontext[0]).toEqual({ buch_id: null, seite_id: null });
   expect(l.kontexte.at(-1)).toEqual({ buch_id: null, seite_id: null });
   expect(l.abgelehnt).toContainEqual({ buch_id: "b1", seite_id: "p2" });
+});
+
+test("Export wartet auf den Buchbezug von Seite A, Wechsel auf B: nichts wird exportiert", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.zweiteSeite = true;
+    st.bibliothekVerz = 2500;
+  });
+  await openEditor(page);
+  const speichern = page.getByTestId("tts-action-save");
+  await speichern.click();
+  // Der Export für Seite A wartet auf den Buchbezug; jetzt auf Seite B wechseln.
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.bibliothekVerz = 0;
+  });
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1), { timeout: 8000 })
+    .toEqual({ buch_id: "b1", seite_id: "p2" });
+  await page.waitForTimeout(1500);
+  const calls = (await lex(page)).calls;
+  expect(calls.filter((c) => c === "tts_speak_to_file")).toEqual([]);
+  await expect(page.getByText(/Vorlesen nicht gestartet/).first()).toBeVisible();
 });
 
 test("Seitenwechsel während des Wartens: überholter Rückfall wird gar nicht gesendet", async ({

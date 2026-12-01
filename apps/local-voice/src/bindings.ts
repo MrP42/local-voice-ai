@@ -13437,8 +13437,9 @@ builtin?: boolean; firma: Firma; logo?: Logo | null; farben: Farben; fusszeile: 
 export type LexikonEintrag = { wort: string; aussprache: string; gross_klein: boolean }
 export type LexikonKontext = { buch_id: string | null; seite_id: string | null;
 /**
- * Kennung der Oberflächen-Sitzung und laufende Nummer des Aufrufs (lva#992):
- * ein verspätet eintreffender älterer Aufruf wird verworfen. 0 = ohne Angabe.
+ * Kennung der Oberflächen-Sitzung (wächst mit ihrer Startzeit) und laufende
+ * Nummer des Aufrufs (lva#992): ein verspätet eintreffender älterer Aufruf
+ * wird verworfen. 0 = ohne Angabe.
  */
 sitzung?: number; epoche?: number }
 export type LexikonVorschlaege = { vorschlaege: LexikonEintrag[]; 
