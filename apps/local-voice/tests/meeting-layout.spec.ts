@@ -80,42 +80,22 @@ test("AK2: three areas side by side, projects left, controls right", async ({
   }
 });
 
-test("AK2: selecting a recording fills the workspace and the right column", async ({
-  page,
-}) => {
+test("AK2: Auswahl zeigt ein Blatt mit allen Inhalten, die Liste bleibt stehen", async ({ page }) => {
   await openRecordings(page, 1920, 1050);
   await pickMeeting(page, "m2");
   const content = page.getByTestId("rec-content");
-  await expect(content.getByText(TITLE_M2, { exact: true })).toBeVisible();
-  // G4: Transkript und Protokoll in der Mitte, Notizen rechts unten.
-  for (const name of ["Transkript", "Protokoll"]) {
+  await expect(content.getByRole("heading", { name: TITLE_M2 })).toBeVisible();
+  await expect(page.getByTestId("rec-controls")).toHaveCount(0);
+  for (const name of ["Transkript", "Meine Notizen", "Protokoll"]) {
     await expect(content.getByRole("tab", { name, exact: true })).toBeVisible();
   }
-  for (const name of ["Notizen", "KI-Notizen", "Fragen"]) {
-    await expect(
-      page.getByTestId("rec-controls").getByRole("tab", { name, exact: true }),
-    ).toBeVisible();
-  }
-  // Das Transkript steht in der Mitte, Wiedergabe rechts, die Liste bleibt stehen.
   await expect(content.locator('[data-segment-index="0"]')).toBeVisible();
-  await expect(
-    page
-      .getByTestId("rec-controls")
-      .getByRole("button", { name: "Exportieren" }),
-  ).toBeVisible();
-  await expect(page.locator('[data-meeting-id="m2"]')).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
+  await content.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+  await expect(page.getByTestId("my-notes")).toBeVisible();
+  await expect(page.locator('[data-meeting-id="m2"]')).toHaveAttribute("aria-current", "true");
   await expect(page.locator('[data-meeting-id="m1"]')).toBeVisible();
-  const transcript = await box(page, "transcript-scroll");
-  const controls = await box(page, "rec-controls");
-  expect(transcript.x + transcript.width).toBeLessThanOrEqual(controls.x + 1);
-  // Ein Wechsel der Besprechung laesst die Liste stehen.
   await pickMeeting(page, "m4");
-  await expect(
-    content.getByRole("heading", { name: "Elternabend Klasse 3b" }),
-  ).toBeVisible();
+  await expect(content.getByRole("heading", { name: "Elternabend Klasse 3b" })).toBeVisible();
 });
 
 test("AK2: sessions handle - drag, arrow keys, double click, limits", async ({
@@ -221,18 +201,15 @@ test("AK2: both side columns collapse and expand", async ({ page }) => {
   expect((await box(page, "rec-controls")).width).toBeCloseTo(420, 0);
 });
 
-test("AK2: the right column cannot be collapsed while recording", async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    localStorage.setItem("lva.ui.meetings.ui.rightCollapsed", "1");
-  });
+test("AK2: laufende Aufnahme bleibt trotz gemerkter eingeklappter Bedienung erreichbar", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("lva.ui.meetings.ui.rightCollapsed", "1"));
   await installRecMock(page, { recording: true });
   await openRecordings(page, 1920, 1050);
-  await expect(page.getByTestId("live-notes-pad")).toBeVisible();
-  // Dort sitzt der Stopp-Knopf: die Spalte bleibt offen, der Knopf ist aus.
-  await expect(page.getByTestId("right-collapse")).toBeDisabled();
-  expect((await box(page, "rec-controls")).width).toBeGreaterThan(300);
+  await expect(page.getByTestId("rec-live")).toBeVisible();
+  await expect(page.getByTestId("rec-stop")).toBeVisible();
+  await expect(page.getByTestId("right-collapse")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    await expect(page.getByTestId("live-notes-pad")).toBeVisible();
 });
 
 test("AK2: timestamps address the player through one seam", async ({
@@ -332,8 +309,8 @@ for (const [label, vp] of Object.entries(VIEWPORTS)) {
     await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
     for (const [area, name] of [
       ["rec-content", "Protokoll"],
-      ["rec-controls", "KI-Notizen"],
-      ["rec-controls", "Notizen"],
+      ["rec-content", "KI-Notizen"],
+      ["rec-content", "Meine Notizen"],
       ["rec-content", "Transkript"],
     ] as const) {
       await page
@@ -354,6 +331,7 @@ for (const [label, vp] of Object.entries(VIEWPORTS)) {
   }) => {
     await installRecMock(page, { recording: true });
     await openRecordings(page, vp.width, vp.height);
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
     await expect(page.getByTestId("live-notes-pad")).toBeVisible();
     await emitMeeting(page, {
       kind: "state",
@@ -375,6 +353,7 @@ for (const [label, vp] of Object.entries(VIEWPORTS)) {
         speaker_index: null,
       })),
     });
+    await page.getByRole("tab", { name: "Transkript", exact: true }).click();
     await expect(page.getByText("Live-Satz 29")).toBeVisible();
     const r = await scrollReport(page);
     expect(r.documentScrollHeight).toBeLessThanOrEqual(r.innerHeight + 1);
@@ -403,33 +382,17 @@ test("responsive: medium keeps projects in a rail with a drawer", async ({
   ).toBeVisible();
 });
 
-test("responsive: narrow stacks workspace above transcript with a split handle", async ({
-  page,
-}) => {
-  await openRecordings(page, 480, 800);
+test("responsive: schmal ein Blatt ohne Teilungsgriff, Reiter per Tastatur", async ({ page }) => {
+  await openRecordings(page, 390, 800);
   await pickMeeting(page, "m2");
-  await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
-  const content = await box(page, "rec-content");
-  const controls = await box(page, "rec-controls");
-  expect(controls.y).toBeGreaterThanOrEqual(content.y + content.height - 1);
-  expect(Math.abs(controls.width - content.width)).toBeLessThanOrEqual(2);
-
-  const handle = page.getByTestId("resize-split");
-  await expect(handle).toHaveAttribute("role", "separator");
-  await expect(handle).toHaveAttribute("aria-orientation", "horizontal");
-  await expect(handle).toHaveAttribute("aria-valuenow", "50");
-  await handle.focus();
-  await page.keyboard.press("ArrowDown");
-  await expect(handle).toHaveAttribute("aria-valuenow", "55");
-  await page.keyboard.press("ArrowUp");
-  await page.keyboard.press("ArrowUp");
-  await expect(handle).toHaveAttribute("aria-valuenow", "45");
-  await handle.dblclick();
-  await expect(handle).toHaveAttribute("aria-valuenow", "50");
-  await page.keyboard.press("End");
-  await expect(handle).toHaveAttribute("aria-valuenow", "75");
-  await page.keyboard.press("Home");
-  await expect(handle).toHaveAttribute("aria-valuenow", "25");
+  await expect(page.getByTestId("meeting-one-sheet")).toBeVisible();
+  await expect(page.getByTestId("resize-split")).toHaveCount(0);
+  const tab = page.getByRole("tab", { name: "Transkript", exact: true });
+  await tab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Meine Notizen", exact: true })).toBeFocused();
+  await expect(page.getByTestId("my-notes")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 // AK8: Zustand der Oberflaeche bleibt.
@@ -470,60 +433,29 @@ test("AK8: widths and collapsed state survive reload and page switch", async ({
   expect((await box(page, "rec-controls")).width).toBeCloseTo(460, 0);
 });
 
-test("AK8: selection and both tab choices survive reload and page switch", async ({
-  page,
-}) => {
+test("AK8: Auswahl, Blattreiter und Protokollansicht ueberstehen Neuladen und Seitenwechsel", async ({ page }) => {
   await openRecordings(page, 1920, 1050);
   await pickMeeting(page, "m2");
-  await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
   await tabOf(page, "rec-content", "Protokoll").click();
-  await tabOf(page, "rec-controls", "Fragen").click();
-  await expect(tabOf(page, "rec-controls", "Fragen")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-
+  await tabOf(page, "rec-content", "KI-Notizen").click();
   const check = async () => {
-    await expect(
-      page.getByTestId("rec-content").getByRole("heading", { name: TITLE_M2 }),
-    ).toBeVisible();
-    await expect(tabOf(page, "rec-content", "Protokoll")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(tabOf(page, "rec-controls", "Fragen")).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    await expect(page.locator('[data-meeting-id="m2"]')).toHaveAttribute(
-      "aria-current",
-      "true",
-    );
+    await expect(page.getByRole("heading", { name: TITLE_M2 })).toBeVisible();
+    await expect(tabOf(page, "rec-content", "Protokoll")).toHaveAttribute("aria-selected", "true");
+    await expect(tabOf(page, "rec-content", "KI-Notizen")).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator('[data-meeting-id="m2"]')).toHaveAttribute("aria-current", "true");
   };
   await check();
-
   await page.reload();
   await goToRecordings(page);
   await check();
-
   await navTo(page, "Verlauf");
   await navTo(page, "Aufnahmen");
   await check();
-
-  // Zurueck auf Transkript und KI-Notizen: bleibt ebenfalls.
-  await tabOf(page, "rec-content", "Transkript").click();
-  await tabOf(page, "rec-controls", "KI-Notizen").click();
+  await tabOf(page, "rec-content", "Meine Notizen").click();
   await page.reload();
   await goToRecordings(page);
-  await expect(tabOf(page, "rec-content", "Transkript")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await expect(tabOf(page, "rec-controls", "KI-Notizen")).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
+  await expect(tabOf(page, "rec-content", "Meine Notizen")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("my-notes")).toBeVisible();
 });
 
 test("AK8: a remembered recording that no longer exists is forgotten", async ({

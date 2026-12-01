@@ -11,7 +11,7 @@
  * Start sinngemaess uebernommen.
  */
 
-export type CenterTab = "transcript" | "minutes" | "compare" | "slides";
+export type CenterTab = "transcript" | "notes" | "minutes" | "compare" | "slides";
 export type NotesTab = "notes" | "ai";
 export type LowerTab = NotesTab | "chat";
 
@@ -20,14 +20,16 @@ export const LOWER_TAB_KEY = "meetings.lowerTab";
 
 export const isCenterTab = (value: string): value is CenterTab =>
   value === "transcript" ||
+  value === "notes" ||
   value === "minutes" ||
   value === "compare" ||
   value === "slides";
 export const isLowerTab = (value: string): value is LowerTab =>
   value === "notes" || value === "ai" || value === "chat";
 
-/** Der alte Mitte-Reiter: Protokoll und Vergleich bleiben, Notizen gehen nach rechts. */
+/** Alte Notizen bleiben sichtbar: eigene im Blatt, KI-Notizen unter Protokoll. */
 export const centerFromLegacy = (midTab: string | null): CenterTab =>
+  midTab === "ai" ? "minutes" : midTab === "notes" ? "notes" :
   midTab === "minutes" || midTab === "compare" ? midTab : "transcript";
 
 /** Der alte Reiter rechts ("chat") gewinnt, sonst der alte Notizen-Reiter der Mitte. */

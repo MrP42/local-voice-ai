@@ -398,10 +398,10 @@ test.describe("Uebersetzen", () => {
       state: "running",
       pausable: true,
     });
-    const panel = page.getByTestId("job-panel");
+    const panel = page.getByTestId("progress-line");
     await expect(panel).toHaveAttribute("data-phase", "translation");
-    await expect(page.getByTestId("job-phase")).toHaveText("Übersetzung");
-    await expect(page.getByTestId("job-percent")).toHaveText("33 %");
+    await expect(page.getByTestId("progress-line-phase")).toHaveText("Übersetzung");
+    await expect(page.getByTestId("progress-line-percent")).toHaveText("33 %");
     // Eine Uebersetzung ist keine Transkription: das Transkript waechst nicht mit.
     await expect(page.getByTestId("autoscroll-toggle")).toHaveCount(0);
     await shoot(page, "g5-uebersetzung-laeuft");

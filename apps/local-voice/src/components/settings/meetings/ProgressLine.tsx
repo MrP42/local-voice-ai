@@ -11,7 +11,10 @@ import {
 import { commands, type QueueSnapshot } from "@/bindings";
 import { useNow } from "@/hooks/useMeetingJobs";
 import {
+  countsAudio,
+  formatClock,
   isIndeterminate,
+  liveElapsedMs,
   percentOf,
   type LiveProgress,
 } from "@/lib/meetingJobs";
@@ -53,6 +56,18 @@ const RunningPart: React.FC<{
   const eta = useEtaLabel(progress, now);
   const percent = percentOf(progress);
   const indeterminate = isIndeterminate(progress);
+  // lva#1024: die Mengen- und Laufzeitangabe der entfallenen Bedienspalte
+  // bleibt an der Phase lesbar, ohne eine zweite Fortschrittskarte zu oeffnen.
+  const amount = progress.total > 0
+    ? countsAudio(progress)
+      ? t(progress.phase === "slides" ? "meetings.progress.videoOf" : "meetings.progress.audioOf", {
+          done: formatClock(progress.done), total: formatClock(progress.total),
+        })
+      : t("meetings.progress.stepsOf", { done: progress.done, total: progress.total })
+    : null;
+  const detail = [amount, t("meetings.progress.elapsed", {
+    time: formatClock(liveElapsedMs(progress, now)),
+  })].filter(Boolean).join(" · ");
   const [confirmStop, setConfirmStop] = useState(false);
   const { busy, error, holding, stopping, pauseDisabled, togglePause, stop } =
     useJobControls(progress);
@@ -68,12 +83,18 @@ const RunningPart: React.FC<{
       <span
         className="max-w-full truncate font-medium text-text/90"
         data-testid="progress-line-phase"
+        title={detail}
+        aria-description={detail}
       >
         {t(`meetings.progress.phase.${progress.phase}`)}
         {stateText && (
-          <span className="font-normal text-text/60"> · {stateText}</span>
+          <span className="font-normal text-text/60">
+            {" · "}
+            <span data-testid="progress-line-state">{stateText}</span>
+          </span>
         )}
       </span>
+      <span data-testid="progress-line-detail" className="text-text/60">{detail}</span>
       <div className="w-24 shrink-0 sm:w-32">
         <Bar progress={progress} thin />
       </div>
@@ -135,7 +156,7 @@ const RunningPart: React.FC<{
         </Button>
       </span>
       {error && (
-        <span role="alert" className="basis-full text-red-500">
+        <span role="alert" data-testid="progress-line-error" className="basis-full text-red-500">
           {error}
         </span>
       )}
@@ -301,6 +322,7 @@ export const ProgressLine: React.FC<ProgressLineProps> = ({
   return (
     <div
       data-testid="progress-line"
+      data-phase={progress?.phase}
       data-state={progress?.state ?? (place ? "queued" : "idle")}
       role="group"
       aria-label={t("meetings.progressLine.label")}

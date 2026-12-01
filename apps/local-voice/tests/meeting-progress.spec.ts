@@ -243,7 +243,7 @@ const openDetail = async (page: Page) => {
   await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
 };
 
-const panel = (page: Page) => page.getByTestId("job-panel");
+const panel = (page: Page) => page.getByTestId("progress-line");
 
 test.describe("Besprechungsliste", () => {
   test("ohne Fortschritt bleibt der Chip, mit Fortschritt steht ein Balken mit Prozent und Restdauer da", async ({
@@ -271,7 +271,7 @@ test.describe("Besprechungsliste", () => {
 
     // Ein Klick auf den Balken öffnet die Besprechung nicht (er ist keine Zeile).
     await bar.click();
-    await expect(page.getByTestId("job-panel")).toHaveCount(0);
+    await expect(page.getByTestId("progress-line")).toHaveCount(0);
 
     // Fertig: Balken weg, und kein Chip "Fertig" (nur Laufendes und Fehler stehen da).
     await setMeetings(page, { status: "ready" });
@@ -321,15 +321,12 @@ test.describe("Statusbereich der Detailansicht", () => {
     await openDetail(page);
     await emit(page, progress());
     await expect(panel(page)).toBeVisible();
-    await expect(page.getByTestId("job-phase")).toHaveText("Transkription");
-    await expect(page.getByTestId("job-percent")).toHaveText("42 %");
-    await expect(page.getByTestId("job-amount")).toHaveText(
-      "29:24 von 70:00 Audio",
-    );
-    await expect(page.getByTestId("job-elapsed")).toHaveText(
-      /^Laufzeit 12:3\d$/,
-    );
-    await expect(page.getByTestId("job-eta")).toHaveText("noch ca. 24 Min.");
+    await expect(page.getByTestId("progress-line-phase")).toHaveText("Transkription");
+    await expect(page.getByTestId("progress-line-percent")).toHaveText("42 %");
+    await expect(page.getByTestId("progress-line-detail")).toBeVisible();
+    await expect(page.getByTestId("progress-line-detail")).toContainText("29:24 von 70:00 Audio");
+    await expect(page.getByTestId("progress-line-detail")).toContainText(/Laufzeit 12:3\d/);
+    await expect(page.getByTestId("progress-line-eta")).toHaveText("noch ca. 24 Min.");
     await expect(panel(page).getByRole("progressbar")).toHaveAttribute(
       "aria-valuenow",
       "42",
@@ -337,8 +334,8 @@ test.describe("Statusbereich der Detailansicht", () => {
 
     // Der Balken wächst mit den Ereignissen.
     await emit(page, progress({ done: 3_150_000, eta_ms: 600_000 }));
-    await expect(page.getByTestId("job-percent")).toHaveText("75 %");
-    await expect(page.getByTestId("job-eta")).toHaveText("noch ca. 10 Min.");
+    await expect(page.getByTestId("progress-line-percent")).toHaveText("75 %");
+    await expect(page.getByTestId("progress-line-eta")).toHaveText("noch ca. 10 Min.");
   });
 
   test("in der Anlaufzeit steht keine erfundene Restdauer, danach ja", async ({
@@ -349,14 +346,14 @@ test.describe("Statusbereich der Detailansicht", () => {
       page,
       progress({ done: 60_000, elapsed_ms: 3_000, eta_ms: null }),
     );
-    await expect(page.getByTestId("job-eta")).toHaveText(
+    await expect(page.getByTestId("progress-line-eta")).toHaveText(
       "Restdauer wird berechnet …",
     );
     await emit(
       page,
       progress({ done: 300_000, elapsed_ms: 9_000, eta_ms: 200_000 }),
     );
-    await expect(page.getByTestId("job-eta")).toHaveText("noch ca. 4 Min.");
+    await expect(page.getByTestId("progress-line-eta")).toHaveText("noch ca. 4 Min.");
   });
 
   test("die Sprechertrennung hat keinen Prozentwert und lässt sich nicht pausieren", async ({
@@ -367,20 +364,20 @@ test.describe("Statusbereich der Detailansicht", () => {
       page,
       progress({ phase: "speakers", done: 0, eta_ms: null, pausable: false }),
     );
-    await expect(page.getByTestId("job-phase")).toHaveText("Sprecher");
-    await expect(page.getByTestId("job-percent")).toHaveCount(0);
+    await expect(page.getByTestId("progress-line-phase")).toHaveText("Sprecher");
+    await expect(page.getByTestId("progress-line-percent")).toHaveCount(0);
     await expect(panel(page).getByRole("progressbar")).not.toHaveAttribute(
       "aria-valuenow",
       /.+/,
     );
-    const pause = page.getByTestId("job-pause");
+    const pause = page.getByTestId("progress-line-pause");
     await expect(pause).toBeDisabled();
     // Der Grund steht im Tooltip (Name + Kurzerklaerung), auch am gesperrten Knopf.
     const box = (await pause.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await expect(page.getByRole("tooltip")).toContainText(/nicht pausieren/);
+    await expect(pause).toHaveAttribute("title", /nicht pausieren/);
     // Stoppen geht in jeder Phase.
-    await expect(page.getByTestId("job-stop")).toBeEnabled();
+    await expect(page.getByTestId("progress-line-stop")).toBeEnabled();
   });
 
   test("Protokoll: der Zustand kommt beim Öffnen aus dem Backend und überlebt einen Reiterwechsel", async ({
@@ -409,12 +406,12 @@ test.describe("Statusbereich der Detailansicht", () => {
     await openDetail(page);
     // Ohne ein einziges Ereignis: der Auftrag steht im Statusbereich.
     await expect(panel(page)).toBeVisible();
-    await expect(page.getByTestId("job-phase")).toHaveText("Protokoll");
-    await expect(page.getByTestId("job-amount")).toHaveText("Schritt 2 von 6");
-    await expect(page.getByTestId("job-eta")).toHaveText("noch ca. 2 Min.");
+    await expect(page.getByTestId("progress-line-phase")).toHaveText("Protokoll");
+    await expect(page.getByTestId("progress-line-phase")).toHaveAttribute("title", /Schritt 2 von 6/);
+    await expect(page.getByTestId("progress-line-eta")).toHaveText("noch ca. 2 Min.");
     // Das Protokoll lässt sich nicht pausieren, nur stoppen.
-    await expect(page.getByTestId("job-pause")).toBeDisabled();
-    await expect(page.getByTestId("job-stop")).toBeEnabled();
+    await expect(page.getByTestId("progress-line-pause")).toBeDisabled();
+    await expect(page.getByTestId("progress-line-stop")).toBeEnabled();
 
     await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
     // lva#1023: „Protokoll neu erzeugen“ steht im Menü „Mehr“ des Kopfes.
@@ -430,7 +427,7 @@ test.describe("Statusbereich der Detailansicht", () => {
     await expect(page.getByTestId("minutes-running")).toBeVisible();
 
     // Reiter weg und zurück: der Laufzustand ist nicht verloren, der Knopf bleibt gesperrt.
-    await page.getByRole("tab", { name: "Notizen", exact: true }).click();
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
     await expect(panel(page)).toBeVisible();
     await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
     await expectGenerate(false);
@@ -479,9 +476,9 @@ test.describe("Statusbereich der Detailansicht", () => {
     );
     await openDetail(page);
     // Unbekannte Größe: unbestimmter Balken, aber Stoppen geht.
-    await expect(page.getByTestId("job-phase")).toHaveText("Protokoll");
-    await expect(page.getByTestId("job-percent")).toHaveCount(0);
-    await page.getByTestId("job-stop").click();
+    await expect(page.getByTestId("progress-line-phase")).toHaveText("Protokoll");
+    await expect(page.getByTestId("progress-line-percent")).toHaveCount(0);
+    await page.getByTestId("progress-line-stop").click();
     await expect(page.getByRole("dialog")).toContainText(
       "Die Erzeugung wird abgebrochen",
     );
@@ -502,8 +499,9 @@ test.describe("Statusbereich der Detailansicht", () => {
     );
     await setMeetingsLater(page, { status: "ready" });
     await openDetail(page);
-    await expect(page.getByTestId("job-phase")).toHaveText("KI-Notizen");
-    await page.getByRole("tab", { name: "Notizen", exact: true }).click();
+    await expect(page.getByTestId("progress-line-phase")).toHaveText("KI-Notizen");
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
     await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
     await expect(
       page.getByRole("button", { name: /KI-Notizen (neu )?erzeugen/ }),
@@ -528,10 +526,10 @@ test.describe("Pause und Fortsetzen", () => {
   }) => {
     await openDetail(page);
     await emit(page, progress());
-    const pause = page.getByTestId("job-pause");
+    const pause = page.getByTestId("progress-line-pause");
     await expect(pause).toBeEnabled();
     // Symbolknopf: der Name steht im aria-label.
-    await expect(pause).toHaveAttribute("aria-label", "Pausieren");
+    await expect(pause).toHaveAccessibleName("Pausieren");
 
     await pause.click();
     expect(await calls(page, "meetings_job_pause")).toEqual([
@@ -539,27 +537,21 @@ test.describe("Pause und Fortsetzen", () => {
     ]);
     // Das Backend bestätigt: erst "Pause wird eingelegt", dann "Pausiert".
     await emit(page, progress({ state: "pausing" }));
-    await expect(page.getByTestId("job-state")).toHaveText(
+    await expect(page.getByTestId("progress-line-state")).toHaveText(
       "Pause wird eingelegt …",
     );
-    await expect(page.getByTestId("job-resume")).toHaveAttribute(
-      "aria-label",
-      "Fortsetzen",
-    );
+    await expect(page.getByTestId("progress-line-resume")).toHaveAccessibleName("Fortsetzen");
     await emit(page, progress({ state: "paused" }));
-    await expect(page.getByTestId("job-state")).toHaveText("Pausiert");
-    await expect(page.getByTestId("job-eta")).toHaveCount(0);
+    await expect(page.getByTestId("progress-line-state")).toHaveText("Pausiert");
+    await expect(page.getByTestId("progress-line-eta")).toHaveCount(0);
 
-    await page.getByTestId("job-resume").click();
+    await page.getByTestId("progress-line-resume").click();
     expect(await calls(page, "meetings_job_resume")).toEqual([
       { cmd: "meetings_job_resume", args: { meetingId: "m1" } },
     ]);
     await emit(page, progress({ state: "running" }));
-    await expect(page.getByTestId("job-pause")).toHaveAttribute(
-      "aria-label",
-      "Pausieren",
-    );
-    await expect(page.getByTestId("job-state")).toHaveCount(0);
+    await expect(page.getByTestId("progress-line-pause")).toHaveAccessibleName("Pausieren");
+    await expect(page.getByTestId("progress-line-state")).toHaveCount(0);
   });
 
   test("ein Fehler des Befehls steht im Panel, der Zustand bleibt", async ({
@@ -568,11 +560,11 @@ test.describe("Pause und Fortsetzen", () => {
     await openDetail(page);
     await emit(page, progress());
     await page.evaluate(() => ((window as any).__jobError = "not_pausable"));
-    await page.getByTestId("job-pause").click();
-    await expect(page.getByTestId("job-error")).toContainText(
+    await page.getByTestId("progress-line-pause").click();
+    await expect(page.getByTestId("progress-line-error")).toContainText(
       "In dieser Phase lässt sich die Verarbeitung nicht pausieren.",
     );
-    await expect(page.getByTestId("job-pause")).toBeEnabled();
+    await expect(page.getByTestId("progress-line-pause")).toBeEnabled();
   });
 
   test("no_job: die Karte verschwindet sofort, kein roter Fehler (lva#675)", async ({
@@ -580,11 +572,11 @@ test.describe("Pause und Fortsetzen", () => {
   }) => {
     await openDetail(page);
     await emit(page, progress());
-    await expect(page.getByTestId("job-panel")).toBeVisible();
+    await expect(page.getByTestId("progress-line")).toBeVisible();
     await page.evaluate(() => ((window as any).__jobError = "no_job"));
-    await page.getByTestId("job-pause").click();
-    await expect(page.getByTestId("job-panel")).toHaveCount(0);
-    await expect(page.getByTestId("job-error")).toHaveCount(0);
+    await page.getByTestId("progress-line-pause").click();
+    await expect(page.getByTestId("progress-line")).toHaveCount(0);
+    await expect(page.getByTestId("progress-line-error")).toHaveCount(0);
   });
 });
 
@@ -594,7 +586,7 @@ test.describe("Stoppen", () => {
   }) => {
     await openDetail(page);
     await emit(page, progress());
-    await page.getByTestId("job-stop").click();
+    await page.getByTestId("progress-line-stop").click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("Verarbeitung stoppen?");
@@ -608,7 +600,7 @@ test.describe("Stoppen", () => {
     expect(await calls(page, "meetings_job_stop")).toHaveLength(0);
 
     // Bestätigen: der Befehl geht einmal hinaus.
-    await page.getByTestId("job-stop").click();
+    await page.getByTestId("progress-line-stop").click();
     await page.getByTestId("job-stop-confirm").click();
     await expect(dialog).toBeHidden();
     expect(await calls(page, "meetings_job_stop")).toEqual([
@@ -617,9 +609,9 @@ test.describe("Stoppen", () => {
 
     // Das Backend meldet "Wird gestoppt": beide Knöpfe sind gesperrt.
     await emit(page, progress({ state: "stopping" }));
-    await expect(page.getByTestId("job-state")).toHaveText("Wird gestoppt …");
-    await expect(page.getByTestId("job-stop")).toBeDisabled();
-    await expect(page.getByTestId("job-pause")).toBeDisabled();
+    await expect(page.getByTestId("progress-line-state")).toHaveText("Wird gestoppt …");
+    await expect(page.getByTestId("progress-line-stop")).toBeDisabled();
+    await expect(page.getByTestId("progress-line-pause")).toBeDisabled();
   });
 
   test("nach dem Stopp: Status Abgebrochen, Segmente bleiben, Fortsetzen ruft den Befehl", async ({

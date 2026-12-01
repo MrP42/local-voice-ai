@@ -64,7 +64,9 @@ test("Zeitstrahl: Bild-Tasten 30 s, Pfeile 5 s, Pos1/Ende; Wert als Text", async
     await installRecMock(page);
     await openRecordings(page, 1440, 900);
     await pickMeeting(page, "m2");
-    const player = page.getByTestId("rec-player");
+    await page.getByTestId("meeting-menu").click();
+    await page.getByTestId("menu-playback").click();
+    const player = page.getByTestId("play-dock");
     const slider = player.getByRole("slider");
     await expect(slider).toHaveAttribute("aria-valuetext", "0:00 von 35:14");
     await slider.focus();

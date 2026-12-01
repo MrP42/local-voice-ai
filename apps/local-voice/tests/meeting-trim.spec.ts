@@ -281,7 +281,8 @@ test.describe("Aufnahme zuschneiden", () => {
     });
     expect(await calls(page, "meetings_list")).toHaveLength(listCalls);
     // Die Player sind danach wieder da.
-    await expect(page.getByTestId("rec-player")).toBeVisible();
+    await expect(page.getByTestId("rec-player").locator("audio")).toHaveCount(1);
+    await expect(page.getByTestId("rec-player")).toBeHidden();
   });
 
   test("ein unlesbares Feld sperrt Zuschneiden: kein Aufruf, kein Rückgriff auf älteren Wert", async ({
@@ -331,7 +332,8 @@ test.describe("Aufnahme zuschneiden", () => {
 
     await page.evaluate(() => ((window as any).__getFail = null));
     await failed.getByRole("button", { name: "Erneut laden" }).click();
-    await expect(page.getByTestId("rec-player")).toBeVisible();
+    await expect(page.getByTestId("rec-player").locator("audio")).toHaveCount(1);
+    await expect(page.getByTestId("rec-player")).toBeHidden();
     expect((await calls(page, "meetings_get")).length).toBe(2);
   });
 
@@ -457,7 +459,8 @@ test.describe("Aufnahme zuschneiden", () => {
     await setTime(page, "trim-range-start", "1:00");
     await page.getByTestId("trim-start").click();
     await expect(page.getByTestId("trim-dialog")).toBeVisible();
-    await expect(page.getByTestId("rec-player")).toBeVisible();
+    await expect(page.getByTestId("rec-player").locator("audio")).toHaveCount(1);
+    await expect(page.getByTestId("rec-player")).toBeHidden();
   });
 
   test("Abbrechen und Schließen schneiden nichts", async ({ page }) => {
