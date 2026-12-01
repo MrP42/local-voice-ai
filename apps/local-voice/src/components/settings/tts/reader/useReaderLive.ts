@@ -219,6 +219,9 @@ export function useReaderLive({
     if (completed.current.has(from)) return;
     if (running && running.from === from) return;
     epoch.current += 1;
+    // Die neue Epoche verwirft Ereignisse älterer Bestellungen; deren
+    // Abschlussmerker sagen dann nichts mehr über vorhandene Sätze (lva#999).
+    completed.current.clear();
     const mine = { epoch: epoch.current, from, position };
     inFlight.current = mine;
     setState({ kind: "translating" });
