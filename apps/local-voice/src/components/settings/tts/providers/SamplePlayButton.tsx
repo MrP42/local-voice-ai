@@ -20,10 +20,19 @@ export const SamplePlayButton: React.FC<{
   path: string | null;
   name: string;
   inline?: boolean;
+  /** Eigener, per Tastatur erreichbarer Knopf neben dem Eintrag (kein Span im Knopf). */
+  separate?: boolean;
   testId?: string;
   /** Runder Wiedergabeknopf der Stimmenverwaltung (44 px, `.mbtn`). */
   media?: boolean;
-}> = ({ path, name, inline = false, testId, media = false }) => {
+}> = ({
+  path,
+  name,
+  inline = false,
+  separate = false,
+  testId,
+  media = false,
+}) => {
   const { t } = useTranslation();
   const playing = usePlayingSample();
   const active = path !== null && playing === path;
@@ -57,7 +66,7 @@ export const SamplePlayButton: React.FC<{
     if (path) toggleSample(path);
   };
 
-  if (inline) {
+  if (inline && !separate) {
     return (
       <span
         role="button"
