@@ -777,17 +777,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         ? sel.toString()
         : "";
     const caret = caretAt(e.clientX, e.clientY);
-    const word =
-      wortAusMarkierung(markiert) ||
-      wortAusMarkierung(caret ? wordInNode(caret.node, caret.offset) : "");
+    // Eine Markierung ersetzt das Zeigerwort: ist sie kein einzelnes Wort, gibt es keinen
+    // Aussprache-Eintrag (kein Rückfall aufs Wort unter dem Zeiger), nur „Kopieren".
+    const word = markiert
+      ? wortAusMarkierung(markiert)
+      : wortAusMarkierung(caret ? wordInNode(caret.node, caret.offset) : "");
+    const ohneWort = markiert !== "" && word === "";
     contextMenu.open(e, [
-      {
-        id: "aussprache",
-        label: t("tts.lexikon.leseMenu"),
-        icon: SpellCheck2,
-        testId: "reader-menu-aussprache",
-        onSelect: () => onPronunciation(word),
-      },
+      ...(ohneWort
+        ? []
+        : [
+            {
+              id: "aussprache",
+              label: t("tts.lexikon.leseMenu"),
+              icon: SpellCheck2,
+              testId: "reader-menu-aussprache",
+              onSelect: () => onPronunciation(word),
+            },
+          ]),
       ...(markiert
         ? [
             {

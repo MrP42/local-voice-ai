@@ -4,7 +4,7 @@ import { test, expect, type Page } from "@playwright/test";
 // Einstellungen > Ausgabe > Vorlesen (globale Liste) und Rechtsklick auf ein Wort
 // im Reader. Nur erfundene Inhalte.
 const TEXT =
-  "Fiktivia arbeitet bei Microsoft an einem Workflow. Mu\u0308ller kommt.";
+  "Fiktivia arbeitet bei Microsoft an einem Workflow. Mu\u0308ller kommt. Cafe\u0301 offen.";
 
 type Lex = {
   geladen: { art: string; id?: string }[];
@@ -306,4 +306,34 @@ test("Reader: bei Markierung bleibt Kopieren im Menü", async ({
     .evaluate((el) => (el as HTMLElement).click());
   await expect.poll(async () => (await lex(page)).zwischenablage).toHaveLength(1);
   expect((await lex(page)).zwischenablage[0]).toContain("Workflo");
+});
+
+test("Reader: zerlegtes „Café“ behält das Kombinationszeichen am Wortende", async ({
+  page,
+}) => {
+  await bruecke(page, "tts");
+  await leseansicht(page);
+  const p = await wortPunkt(page, "Cafe\u0301", 1, 3);
+  await page.mouse.click(p.x, p.y, { button: "right" });
+  await page
+    .getByTestId("reader-menu-aussprache")
+    .evaluate((el) => (el as HTMLElement).click());
+  await expect(page.getByTestId("lexikon-wort-0")).toHaveValue("Cafe\u0301");
+});
+
+test("Reader: ungültige Markierung über mehrere Wörter: kein Rückfall aufs Zeigerwort", async ({
+  page,
+}) => {
+  await bruecke(page, "tts");
+  await leseansicht(page);
+  await page.addStyleTag({ content: ".reader-flow, .reader-flow * { user-select: text !important; }" });
+  const a = await wortPunkt(page, "Fiktivia", 0, 8);
+  const b = await wortPunkt(page, "arbeitet", 0, 8);
+  await page.mouse.move(a.l + 1, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.r - 1, b.y, { steps: 8 });
+  await page.mouse.up();
+  await page.mouse.click(b.x, b.y, { button: "right" });
+  await expect(page.getByTestId("reader-menu-kopieren")).toBeVisible();
+  await expect(page.getByTestId("reader-menu-aussprache")).toHaveCount(0);
 });
