@@ -1906,7 +1906,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           ref={onPrepSlot}
           data-testid="meeting-prep-slot"
           aria-live="polite"
-          className="pointer-events-none absolute inset-x-2 bottom-2 z-10"
+          className="pointer-events-none absolute inset-x-2 top-2 z-10"
         />
       </div>
       <div hidden={centerTab !== "minutes"} className={centerTab === "minutes" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>

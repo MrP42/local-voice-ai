@@ -114,8 +114,7 @@ test("Gegenprobe: alte Verteilung verbirgt die gewaehlten Notizen", () => {
   assert.throws(() => checkMigration(broken));
 });
 
-// #505 ist auf seinem eigenen Zweig. Hier den Portal-Anschluss pruefen, ohne
-// seine Befehle, Daten oder PrepCard vorwegzunehmen.
+// #505: Der Blatt-Slot und der bisherige Platz teilen sich denselben Kontext.
 const checkPrep = (source) => {
   const pane = source.match(/data-testid="mid-panel-notes"[\s\S]*?(?=<div hidden=\{centerTab !== "minutes"\})/)?.[0];
   assert.ok(pane);
@@ -130,4 +129,42 @@ test("Gegenprobe: ohne Notiz-Slot fehlt der Anschluss fuer PrepCard", () => {
   const broken = detail.replace('data-testid="meeting-prep-slot"', 'data-testid="removed"');
   assert.ok(broken !== detail, "Gegenprobe muss den Vorbereitungs-Slot entfernen");
   assert.throws(() => checkPrep(broken));
+});
+
+const workspace = read("components/settings/meetings/RecWorkspace.tsx");
+const checkPrepRouting = (source) => {
+  assert.match(source, /const sheetPrepSlot = React.useContext\(PrepSlotContext\)/);
+  const expression = source.match(/<PrepSlotContext.Provider value=\{([^}]+)\}>/)?.[1];
+  assert.ok(expression, "Vorbereitungs-Provider fehlt");
+  const sheetPrepSlot = { id: "sheet" };
+  const prepSlot = { id: "legacy" };
+  for (const [detailActive, sheet, wanted] of [
+    [true, sheetPrepSlot, sheetPrepSlot],
+    [false, sheetPrepSlot, prepSlot],
+    [true, null, null],
+  ]) {
+    assert.equal(runInNewContext(`(${expression})`, {
+      detailActive, sheetPrepSlot: sheet, prepSlot,
+    }), wanted);
+  }
+};
+test("PrepCard erreicht im Blatt den aeusseren Slot, sonst den bisherigen Platz", () => checkPrepRouting(workspace));
+test("Gegenprobe: der innere Provider verdeckt den Blatt-Anschluss", () => {
+  const broken = workspace.replace(/<PrepSlotContext.Provider value=\{[^}]+\}>/, '<PrepSlotContext.Provider value={prepSlot}>');
+  assert.notEqual(broken, workspace, "Gegenprobe muss den Provider veraendern");
+  assert.throws(() => checkPrepRouting(broken));
+});
+
+const checkPrepPosition = (source) => {
+  const slot = source.match(/ref=\{onPrepSlot\}[\s\S]*?className="([^"]+)"/)?.[1];
+  assert.ok(slot);
+  assert.match(slot, /\babsolute\b/);
+  assert.match(slot, /\btop-2\b/);
+  assert.doesNotMatch(slot, /\bbottom-2\b/);
+};
+test("Vorbereitung schwebt oben in Meine Notizen ohne den Editor zu verschieben", () => checkPrepPosition(detail));
+test("Gegenprobe: der alte untere Platz verletzt die Y2-Platzierung", () => {
+  const broken = detail.replace('data-testid="meeting-prep-slot"\n          aria-live="polite"\n          className="pointer-events-none absolute inset-x-2 top-2 z-10"', 'data-testid="meeting-prep-slot"\n          aria-live="polite"\n          className="pointer-events-none absolute inset-x-2 bottom-2 z-10"');
+  assert.notEqual(broken, detail, "Gegenprobe muss die Platzierung veraendern");
+  assert.throws(() => checkPrepPosition(broken));
 });
