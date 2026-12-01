@@ -5258,6 +5258,10 @@ export const TtsSettings = () => {
                     void speakFrom(offset, false);
                   }}
                   onSpeakerMenu={(name) => setReplaceSpeaker({ from: name })}
+                  onPronunciation={(word) => {
+                    setLexikonStartWort(word);
+                    setLexikonOffen(true);
+                  }}
                   onPageInfo={setPageInfo}
                   apiRef={readerApiRef}
                   title={pages.find((p) => p.id === activePage)?.title}
