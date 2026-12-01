@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -17,6 +17,8 @@ import type { LowerTab } from "@/lib/meetingTabs";
 import type { RecLayout } from "./useRecLayout";
 import { useStableSlot } from "./useStableSlot";
 import { PrepSlotContext } from "./people/prepSlot";
+import { AskFloat } from "./ask/AskFloat";
+import type { AskSize } from "./ask/useAskFloat";
 
 /** Die Stellen, an denen die Detailansicht ihre Teile einhaengt. */
 export interface RecSlotRefs {
@@ -26,6 +28,11 @@ export interface RecSlotRefs {
   controls: (el: HTMLDivElement | null) => void;
   /** Notizen und KI-Notizen (Reiter rechts unten). */
   notes: (el: HTMLDivElement | null) => void;
+  /**
+   * lva#1026: Platz der schwebenden Wiedergabe-Leiste. Breit unten mittig über der
+   * Arbeitsfläche, schmal direkt über der Statuszeile.
+   */
+  dock?: (el: HTMLDivElement | null) => void;
 }
 
 const ICON_BUTTON =
@@ -125,6 +132,18 @@ interface RecWorkspaceProps {
    * einklappbar. Ohne Wirkung in den anderen Breiten.
    */
   flow?: boolean;
+  /** lva#1025: Statuszeile am Fuss der Arbeitsflaeche (nur bei geoeffneter Aufnahme). */
+  statusLine?: React.ReactNode;
+  /**
+   * lva#1025: das schwebende Fragen-Feld. Offen zieht der Chat (derselbe Knoten,
+   * derselbe Zustand) aus dem Reiter "Fragen" in das Feld; der Reiter zeigt solange
+   * einen Hinweis.
+   */
+  ask?: {
+    open: boolean;
+    size: AskSize;
+    onClose: () => void;
+  };
 }
 
 /**
@@ -159,6 +178,8 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   chatBody,
   dropOverlay,
   flow = false,
+  statusLine,
+  ask,
 }) => {
   const { t } = useTranslation();
   const { mode, sessions, right, split, sessionsColumn } = layout;
@@ -178,6 +199,66 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
     "rec-controls-area",
   );
   const lowerSlot = useStableSlot("flex min-h-0 min-w-0 flex-1 flex-col");
+  // lva#1025: der Chat in einem festen Knoten; er haengt im Reiter "Fragen" oder im
+  // schwebenden Feld, ohne neu gebaut zu werden.
+  const chatSlot = useStableSlot("flex min-h-0 min-w-0 flex-1 flex-col");
+  const askOpen = detailActive && ask?.open === true;
+
+  // lva#1026: die Wiedergabe-Leiste und das Fragen-Feld liegen nie übereinander. Das
+  // Feld rückt um den Abstand der Leiste vom unteren Rand seiner Fläche nach oben
+  // (`askLift`); breit bekommt der Inhalt unten so viel Luft, dass die letzte Zeile
+  // nicht unter der Leiste verschwindet (`dockPad`). Leer hat der Platz keine Höhe.
+  const [dockHost, setDockHost] = useState<HTMLDivElement | null>(null);
+  const askAreaRef = useRef<HTMLDivElement | null>(null);
+  const [workspaceEl, setWorkspaceEl] = useState<HTMLDivElement | null>(null);
+  const hostWorkspace = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      containerRef(el);
+      setWorkspaceEl(el);
+    },
+    [containerRef],
+  );
+  const [askLift, setAskLift] = useState(0);
+  const [dockPad, setDockPad] = useState(0);
+  const dockRef = slotRefs.dock;
+  const hostDock = React.useCallback(
+    (el: HTMLDivElement | null) => {
+      setDockHost(el);
+      dockRef?.(el);
+    },
+    [dockRef],
+  );
+  useLayoutEffect(() => {
+    const frame = narrow ? workspaceEl : askAreaRef.current;
+    if (!dockHost || !frame) {
+      setAskLift(0);
+      setDockPad(0);
+      return;
+    }
+    const measure = () => {
+      const height = dockHost.offsetHeight;
+      if (height === 0) {
+        setAskLift(0);
+        setDockPad(0);
+        return;
+      }
+      const lift = Math.max(
+        0,
+        Math.round(
+          frame.getBoundingClientRect().bottom -
+            dockHost.getBoundingClientRect().top,
+        ),
+      );
+      setAskLift(lift);
+      setDockPad(narrow ? 0 : lift + 8);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(dockHost);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [dockHost, narrow, workspaceEl]);
 
   // Nach einer Groessenaenderung kann die Schublade ueberfluessig werden.
   useEffect(() => {
@@ -200,9 +281,28 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   // Zeichen -- beides ginge beim Reiterwechsel verloren.
   // Den Chat gibt es erst nach dem ersten Oeffnen (er laedt beim Einhaengen).
   const [chatSeen, setChatSeen] = useState(rightTab === "chat");
+  const chatMounted = chatSeen || rightTab === "chat" || askOpen;
   useEffect(() => {
-    if (rightTab === "chat") setChatSeen(true);
-  }, [rightTab]);
+    if (rightTab === "chat" || askOpen) setChatSeen(true);
+  }, [rightTab, askOpen]);
+
+  // Das Feld selbst bleibt unverändert; es steht in einer Fläche, die über der
+  // Wiedergabe-Leiste endet (nur das Feld nimmt Zeigereingaben an).
+  const askFloat =
+    askOpen && ask ? (
+      <div
+        data-testid="ask-float-area"
+        className="pointer-events-none absolute inset-x-0 top-0 [&>*]:pointer-events-auto"
+        style={{ bottom: askLift }}
+      >
+        <AskFloat
+          size={ask.size}
+          onClose={ask.onClose}
+          host={chatSlot.host}
+          narrow={narrow}
+        />
+      </div>
+    ) : null;
 
   const sessionsColumnEl = (
     <div
@@ -293,20 +393,36 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
     >
       {/* Der Platz haelt genau die Hoehe der Flaeche: das Transkript fuellt den
           Rest und scrollt in sich. Reicht die Hoehe auch fuer die Mindesthoehen
-          nicht (Video gross, Fenster klein), scrollt die Flaeche als Ganzes. */}
-      <div
-        data-testid="rec-content-scroll"
-        className="min-h-0 flex-1 overflow-y-auto"
-      >
-        {detailActive ? (
+          nicht (Video gross, Fenster klein), scrollt die Flaeche als Ganzes.
+          Das schwebende Fragen-Feld liegt ueber diesem Platz, nicht ueber der
+          Statuszeile darunter. */}
+      <div ref={askAreaRef} className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          data-testid="rec-content-scroll"
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          {detailActive ? (
+            <div
+              ref={slotRefs.content}
+              className="flex h-full min-h-0 flex-col gap-2 px-4 py-3"
+              style={dockPad ? { paddingBottom: dockPad } : undefined}
+            />
+          ) : (
+            idleContent
+          )}
+        </div>
+        {detailActive && !narrow && (
           <div
-            ref={slotRefs.content}
-            className="flex h-full min-h-0 flex-col gap-2 px-4 py-3"
+            ref={hostDock}
+            data-testid="play-dock-area"
+            className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center"
           />
-        ) : (
-          idleContent
         )}
+        {!narrow && askFloat}
       </div>
+      {/* Schmal steht die Statuszeile am Fuß des unteren Bereichs (s. u.), damit
+          die geteilte Inhaltskarte ihre Höhe behält. */}
+      {detailActive && !narrow && statusLine}
       {dropOverlay}
     </div>
   );
@@ -353,7 +469,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
           idleNotes
         )}
       </div>
-      {(chatSeen || rightTab === "chat") && (
+      {chatMounted && (
         <div
           role="tabpanel"
           hidden={rightTab !== "chat"}
@@ -362,7 +478,23 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
           }
           data-testid="rec-chat"
         >
-          {chatBody}
+          {askOpen ? (
+            <div
+              data-testid="rec-chat-floating"
+              className="space-y-2 p-3 text-sm text-text/70"
+            >
+              <p>{t("meetings.ask.floating")}</p>
+              <button
+                type="button"
+                onClick={ask?.onClose}
+                className="rounded-md border border-mid-gray/30 px-2 py-1 text-xs font-medium text-text hover:bg-mid-gray/10 cursor-pointer"
+              >
+                {t("meetings.ask.dock")}
+              </button>
+            </div>
+          ) : (
+            <div ref={chatSlot.host} className="flex min-h-0 flex-1 flex-col" />
+          )}
         </div>
       )}
       <div
@@ -446,7 +578,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   return (
     <PrepSlotContext.Provider value={prepSlot}>
       <div
-        ref={containerRef}
+        ref={hostWorkspace}
         data-mode={mode}
         className={`rec-workspace relative flex h-full min-h-0 w-full items-stretch ${
           narrow ? "flex-col gap-2" : "gap-4"
@@ -549,6 +681,14 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
                         : "flex min-h-0 flex-1 flex-col"
                   }
                 />
+                {detailActive && (
+                  <div
+                    ref={hostDock}
+                    data-testid="play-dock-area"
+                    className="flex shrink-0 justify-center pt-2 empty:hidden"
+                  />
+                )}
+                {detailActive && statusLine}
               </div>
             </div>
           </div>
@@ -570,10 +710,12 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             {right.collapsed ? rightRail : rightColumn}
           </>
         )}
+        {narrow && askFloat}
       </div>
       {createPortal(contentCard, contentSlot.el)}
       {createPortal(controlsPiece, controlsSlot.el)}
       {createPortal(lowerCard, lowerSlot.el)}
+      {chatMounted && createPortal(chatBody, chatSlot.el)}
     </PrepSlotContext.Provider>
   );
 };

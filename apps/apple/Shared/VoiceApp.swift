@@ -60,7 +60,10 @@ struct VoiceApp: App {
                 .onChange(of: phase, initial: true) { _, value in
                     model.scene(active: value == .active)
                     #if os(iOS)
+                    PhoneDiagnostics.note("szene \(value == .active ? "aktiv" : value == .inactive ? "inaktiv" : "hinten")")
+                    MeetingLibrary.shared.scene(active: value == .active, inactive: value == .inactive)
                     LibraryPlayback.shared.scene(active: value == .active)
+                    if value != .active { ReadingPagesModel.shared.flushPending() }
                     #endif
                 }
         }
@@ -75,13 +78,23 @@ private struct VoiceHome: View {
     #endif
     #if os(iOS)
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var libraryPlayback = LibraryPlayback.shared
+    @ObservedObject private var textIntake = TextIntakeModel.shared
     @State private var query = ""
     @State private var selectedHistoryNote: Entry?
+    /// Verlauf (früher Tab): öffnet oben links auf „Sprechen“ als Unterseite.
+    @State private var showHistory = false
+    /// Gesprächsmodus „Sprechen“ (Paket A) als Vollbild.
+    @State private var showAssistant = false
+    /// Abschnitt „Gespräch“ auf „Sprechen“: zu Beginn zugeklappt.
+    @State private var conversationExpanded = false
     @FocusState private var searchFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
     @State private var tab = ProcessInfo.processInfo.arguments.contains("--meeting-import-probe") ? 2
         : ProcessInfo.processInfo.arguments.contains("--library-tab") ? 3
-        : ProcessInfo.processInfo.arguments.contains("--ablage-tab") ? 4 : 0
+        : ProcessInfo.processInfo.arguments.contains("--ablage-tab") ? 4
+        : ProcessInfo.processInfo.arguments.contains("--pages-tab") ? 1 : 0
     #else
     @State private var tab = 0
     #endif
@@ -148,7 +161,7 @@ private struct VoiceHome: View {
                             HStack {
                                 Text("ZULETZT GESPEICHERT").font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
                                 Spacer()
-                                Button("Alle anzeigen") { tab = 1 }.font(.subheadline).accessibilityIdentifier("allHistory")
+                                Button("Alle anzeigen") { showHistory = true }.font(.subheadline).accessibilityIdentifier("allHistory")
                             }
                             if model.entries.isEmpty { emptyHistory }
                             ForEach(Array(model.entries.prefix(5))) { entry in
@@ -162,67 +175,104 @@ private struct VoiceHome: View {
                 .navigationTitle("Local Voice")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { showHistory = true } label: {
+                            Image(systemName: "clock.arrow.circlepath").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Verlauf").accessibilityHint("Zeigt die gespeicherten Aufnahmen und Antworten")
+                        .accessibilityIdentifier("historyButton")
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         SettingsButton().accessibilityIdentifier("settings")
                     }
                 }
+                .navigationDestination(isPresented: $showHistory) { historyScreen }
             }
             .tabItem { Label("Sprechen", systemImage: "waveform") }.tag(0)
             MeetingLibraryView().tabItem { Label("Transkripte", systemImage: "doc.text") }.tag(2)
-            NavigationStack {
-                List {
-                    Group {
-                        HStack(spacing: 10) {
-                            Image(systemName: "magnifyingglass").foregroundStyle(VoicePalette.secondaryText)
-                            TextField("Aufnahmen und Antworten suchen", text: $query)
-                                .focused($searchFocused).submitLabel(.search)
-                                .onSubmit { searchFocused = false }
-                                .accessibilityIdentifier("historySearch")
-                            if !query.isEmpty {
-                                Button("Suche leeren", systemImage: "xmark.circle.fill") { query = "" }
-                                    .labelStyle(.iconOnly).foregroundStyle(VoicePalette.secondaryText)
-                            }
-                            if searchFocused {
-                                Button("Fertig") { searchFocused = false }.accessibilityIdentifier("closeSearch")
-                            }
-                        }.padding(14)
-                            .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(VoicePalette.border, lineWidth: 1))
-                        if !model.storageIssues.isEmpty { recovery }
-                        if model.entries.isEmpty { emptyHistory }
-                        else if filteredEntries.isEmpty {
-                            ContentUnavailableView("Keine passende Aufnahme", systemImage: "magnifyingglass", description: Text("Versuche einen anderen Suchbegriff."))
-                        }
-                        ForEach(filteredEntries) { entry in
-                            Button { selectedHistoryNote = entry } label: { VoiceEntryRow(entry: entry).voiceCard() }
-                                .buttonStyle(.plain).accessibilityIdentifier("historyEntry")
-                                .modifier(NoteDeletion(model: model, entry: entry))
-                        }
-                    }.listRowBackground(VoicePalette.background)
-                }
-                .scrollContentBackground(.hidden)
-                .background(VoicePalette.background)
-                .navigationDestination(isPresented: Binding(get: { selectedHistoryNote != nil }, set: { if !$0 { selectedHistoryNote = nil } })) {
-                    if let entry = selectedHistoryNote { VoiceEntryDetail(model: model, original: entry) }
-                }
-                .navigationTitle("Verlauf")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
-
-            }.tabItem { Label("Verlauf", systemImage: "clock.arrow.circlepath") }.tag(1)
+            ReadingPagesTab().tabItem { Label("Vorlesen", systemImage: "doc.plaintext") }.tag(1)
             LibraryTab().tabItem { Label("Bibliothek", systemImage: "books.vertical") }.tag(3)
             AblageTab().tabItem { Label("Ablage", systemImage: "folder") }.tag(4)
         }
         .sheet(isPresented: $settings.shown) { ModelPanel(model: model) }
+        // Ein Player für Bücher und Seiten, unabhängig vom sichtbaren Reiter.
+        .fullScreenCover(isPresented: $libraryPlayback.presented) { LibraryPlayerScreen() }
+        // Neue Seite (Fotos, Scan, Einfügen aus jedem Reiter): zum Reiter „Vorlesen“; er öffnet die Seite.
+        .onChange(of: textIntake.openPageID) { _, id in if id != nil { tab = 1 } }
+        .fullScreenCover(isPresented: $showAssistant) {
+            AssistantConversationView().tint(VoicePalette.accent).foregroundStyle(VoicePalette.text)
+        }
         .task { await PhononEngine.shared.refresh() }
         // „Öffnen in“ Local Voice: Datei vormerken, zu den Transkripten wechseln; dort folgt die Bestätigung.
+        // Ein offenes Gespräch schließt dafür (es liegt über allem und würde die Bestätigung verdecken).
         .onOpenURL { url in
+            showAssistant = false
             if url.isFileURL { IncomingFiles.shared.add(url); tab = 2 } else { PairingFlow.shared.open(url) }
+        }
+        // Text oder Bilder aus dem Teilen-Menü: zur Bibliothek wechseln, dort öffnet das Prüfblatt.
+        // Gespräch und Player-Vollbild schließen dafür (sie lägen über dem Blatt); die Wiedergabe läuft weiter.
+        // Das Blatt hängt an der Tab-Leiste und erscheint erst, wenn die geschlossenen Vollbilder ganz weg sind
+        // (eine Präsentation während einer Ausblendung verwirft UIKit).
+        .modifier(TextIntakeHost())
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            guard phase == .active else { return }
+            TextIntakeModel.shared.sweepInbox()
+            guard TextIntakeModel.shared.draft == nil,
+                  TextIntakeModel.shared.hasPendingShares else { return }
+            showAssistant = false
+            settings.shown = false
+            LibraryPlayback.shared.presented = false
+            tab = 3
+            Task {
+                try? await Task.sleep(for: .milliseconds(700))
+                await TextIntakeModel.shared.takeFromInbox()
+            }
         }
         #endif
     }
 
     #if os(iOS)
+    /// Der frühere Tab „Verlauf“: Suche, Wiederherstellung, Liste der Aufnahmen und Antworten.
+    private var historyScreen: some View {
+        List {
+            Group {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(VoicePalette.secondaryText)
+                    TextField("Aufnahmen und Antworten suchen", text: $query)
+                        .focused($searchFocused).submitLabel(.search)
+                        .onSubmit { searchFocused = false }
+                        .accessibilityIdentifier("historySearch")
+                    if !query.isEmpty {
+                        Button("Suche leeren", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly).foregroundStyle(VoicePalette.secondaryText)
+                    }
+                    if searchFocused {
+                        Button("Fertig") { searchFocused = false }.accessibilityIdentifier("closeSearch")
+                    }
+                }.padding(14)
+                    .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(VoicePalette.border, lineWidth: 1))
+                if !model.storageIssues.isEmpty { recovery }
+                if model.entries.isEmpty { emptyHistory }
+                else if filteredEntries.isEmpty {
+                    ContentUnavailableView("Keine passende Aufnahme", systemImage: "magnifyingglass", description: Text("Versuche einen anderen Suchbegriff."))
+                }
+                ForEach(filteredEntries) { entry in
+                    Button { selectedHistoryNote = entry } label: { VoiceEntryRow(entry: entry).voiceCard() }
+                        .buttonStyle(.plain).accessibilityIdentifier("historyEntry")
+                        .modifier(NoteDeletion(model: model, entry: entry))
+                }
+            }.listRowBackground(VoicePalette.background)
+        }
+        .scrollContentBackground(.hidden)
+        .background(VoicePalette.background)
+        .navigationDestination(isPresented: Binding(get: { selectedHistoryNote != nil }, set: { if !$0 { selectedHistoryNote = nil } })) {
+            if let entry = selectedHistoryNote { VoiceEntryDetail(model: model, original: entry) }
+        }
+        .navigationTitle("Verlauf")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
+    }
     private var filteredEntries: [Entry] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? model.entries : model.entries.filter {
@@ -237,36 +287,47 @@ private struct VoiceHome: View {
                     VoiceBrandMark().frame(width: 36, height: 36).accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.recording ? "Aufnahme läuft" : "Deine Sprachnotiz").font(.headline)
-                    Text(model.recording ? "Zum Beenden sichern · maximal 30 Sekunden" : "Lokal aufnehmen, verarbeiten und aufbewahren")
+                    Text(cardTitle).font(.headline)
+                    Text(cardSubtitle)
                         .font(.caption).foregroundStyle(VoicePalette.secondaryText)
                 }
             }
             if !dynamicTypeSize.isAccessibilitySize { recordButton }
-            HStack(alignment: .top, spacing: 8) {
-                if model.processing { ProgressView().controlSize(.small).accessibilityLabel("Verarbeitung läuft") }
-                Text(model.status).font(.subheadline.weight(.medium)).accessibilityIdentifier("status")
+            // Stand und Watch links, das Menü „Optionen“ rechts in derselben Zeile (keine eigene Zeile mehr darunter).
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 8) {
+                        if model.processing { ProgressView().controlSize(.small).accessibilityLabel("Verarbeitung läuft") }
+                        Text(model.status).font(.subheadline.weight(.medium)).accessibilityIdentifier("status")
+                    }
+                    Label(model.reachable ? "Watch verbunden" : "Watch-Übergabe bei nächster Verbindung", systemImage: model.reachable ? "applewatch" : "clock")
+                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                }
+                Spacer(minLength: 8)
+                optionsMenu
             }
-            Label(model.reachable ? "Watch verbunden" : "Watch-Übergabe bei nächster Verbindung", systemImage: model.reachable ? "applewatch" : "clock")
-                .font(.caption).foregroundStyle(VoicePalette.secondaryText)
-            ViewThatFits(in: .horizontal) {
-                HStack { recoveryButton; Spacer(); optionsMenu }
-                VStack(alignment: .leading, spacing: 8) { recoveryButton; optionsMenu }
-            }.font(.footnote).buttonStyle(.borderless)
+            recoveryButton.font(.footnote).buttonStyle(.borderless)
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
             .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(VoicePalette.border, lineWidth: 1))
     }
-    private var recoveryButton: some View {
-        Button { model.retry(forceReload: true) } label: {
-            Text("Erneut versuchen").frame(minHeight: 44)
+    /// Nur wenn es etwas zu wiederholen gibt (Fehlerzustand, Wiederherstellung, wartende Aufnahme); sonst fehlt der Knopf.
+    @ViewBuilder private var recoveryButton: some View {
+        if model.canRetry {
+            Button { model.retry(forceReload: true) } label: {
+                Text("Erneut versuchen").frame(minHeight: 44)
+            }
         }
     }
     private var optionsMenu: some View {
         Menu {
             Button("Wiedergabe stoppen", systemImage: "stop.circle") { model.stopPlayback() }
             if model.processing { Button("Verarbeitung abbrechen", systemImage: "pause.circle") { model.cancelProcessing() } }
-        } label: { Label("Optionen", systemImage: "ellipsis.circle").frame(minHeight: 44) }
+        } label: {
+            Image(systemName: "ellipsis.circle").font(.title3)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Optionen").accessibilityIdentifier("captureOptions")
     }
     private var emptyHistory: some View {
         ContentUnavailableView("Raum für deine Gedanken", systemImage: "text.bubble", description: Text("Deine erste Aufnahme und die Antwort erscheinen hier."))
@@ -280,36 +341,104 @@ private struct VoiceHome: View {
             Label("Gespräch", systemImage: "bubble.left.and.bubble.right")
         }.accessibilityIdentifier("conversationControls")
         #else
-        DisclosureGroup("Gespräch") { conversationOptions }
+        // Eigener Aufklapper statt `DisclosureGroup`: Die Gruppe beschneidet ihren Inhalt, und der Systemschalter von iOS 26 ragte
+        // rechts über die Kante (abgeschnittene Schalter). Hier beschneidet nichts.
+        VStack(alignment: .leading, spacing: 10) {
+            Button { withAnimation(.easeInOut(duration: 0.2)) { conversationExpanded.toggle() } } label: {
+                HStack(spacing: 8) {
+                    Text("Gespräch").foregroundStyle(VoicePalette.text)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(VoicePalette.accent)
+                        .rotationEffect(.degrees(conversationExpanded ? 90 : 0)).accessibilityHidden(true)
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).padding(.vertical, -8)   // 44 pt Tippfläche, ohne die Karte höher zu machen
+            .accessibilityLabel("Gespräch").accessibilityValue(conversationExpanded ? "Geöffnet" : "Geschlossen")
+            .accessibilityHint("Zeigt oder verbirgt die Einstellungen des Gesprächs")
+            if conversationExpanded { conversationOptions }
+        }
         #endif
     }
     private var conversationOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("Antwort vorlesen", isOn: $model.autoPlayReplies).accessibilityIdentifier("autoPlayReplies")
-            Toggle("Freisprechen", isOn: $model.handsFreeEnabled).accessibilityIdentifier("handsFreeEnabled")
+            VoiceToggleRow(title: "Antwort vorlesen", isOn: $model.autoPlayReplies, identifier: "autoPlayReplies")
+            VoiceToggleRow(title: "Freisprechen", isOn: $model.handsFreeEnabled, identifier: "handsFreeEnabled")
             NavigationLink { SpeechVoicePicker(model: model) } label: {
                 Label("Stimme & Hörprobe", systemImage: "speaker.wave.2")
             }.accessibilityIdentifier("voiceSettings")
             MicrophoneSettings(model: model)
             if model.handsFreeEnabled {
-                Text("Nach einer Sprechpause antworten. Danach wieder zuhören. Beim Vorlesen pausiert das Mikrofon.").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
-                Text("Beim Verlassen dieser App pausiert das Freisprechen. Kontext: bis zu 6 vorherige Wortwechsel dieses Gesprächs, lokal gespeichert.").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
-                Button("Neues Gespräch", systemImage: "plus.bubble") { model.newConversation() }
-                if model.conversationRunning { Text(model.recording ? "Mikrofon aktiv" : "Warte auf Antwort").font(.caption).foregroundStyle(VoicePalette.accent) }
+                #if os(iOS)
+                if model.assistantMode { assistantNotes } else { handsFreeNotes }
+                #else
+                handsFreeNotes
+                #endif
             }
         }
     }
+    @ViewBuilder private var handsFreeNotes: some View {
+        Text("Nach einer Sprechpause antworten. Danach wieder zuhören. Beim Vorlesen pausiert das Mikrofon.").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
+        Text("Beim Verlassen dieser App pausiert das Freisprechen. Kontext: bis zu 6 vorherige Wortwechsel dieses Gesprächs, lokal gespeichert.").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
+        Button("Neues Gespräch", systemImage: "plus.bubble") { model.newConversation() }
+        if model.conversationRunning { Text(model.recording ? "Mikrofon aktiv" : "Warte auf Antwort").font(.caption).foregroundStyle(VoicePalette.accent) }
+    }
+    #if os(iOS)
+    /// Mit Freisprechen öffnet der Hauptknopf das Gespräch (Vollbild, durchgehendes Zuhören, Unterbrechen per Stimme).
+    @ViewBuilder private var assistantNotes: some View {
+        Text("Der Hauptknopf öffnet ein Gespräch: Ich höre durchgehend zu, antworte aus Büchern, Besprechungen, Notizen und Ablage, und du kannst mich beim Sprechen unterbrechen.").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
+        Text("Beim Verlassen der App endet das Gespräch. Der Verlauf bleibt lokal gespeichert; „Neues Gespräch“ im Menü des Gesprächs löscht ihn.").font(.caption2).foregroundStyle(VoicePalette.secondaryText)
+    }
+    #endif
+    /// Beschriftung des Hauptknopfs. Mit Freisprechen öffnet er auf dem iPhone das Gespräch („Gespräch starten“).
+    private var recordTitle: String {
+        if model.conversationRunning { return "Gespräch beenden" }
+        if model.recording { return "Aufnahme sichern" }
+        #if os(iOS)
+        if model.assistantMode { return "Gespräch starten" }
+        #endif
+        return "Sprechen"
+    }
+    /// Überschrift der Karte: mit Freisprechen führt der Hauptknopf ins Gespräch, sonst zur Sprachnotiz.
+    private var cardTitle: String {
+        if model.recording { return "Aufnahme läuft" }
+        #if os(iOS)
+        if model.assistantMode { return "Dein Assistent" }
+        #endif
+        return "Deine Sprachnotiz"
+    }
+    private var cardSubtitle: String {
+        if model.recording { return "Zum Beenden sichern · maximal 30 Sekunden" }
+        #if os(iOS)
+        if model.assistantMode { return "Frag nach Büchern, Besprechungen, Notizen und Ablage" }
+        #endif
+        return "Lokal aufnehmen, verarbeiten und aufbewahren"
+    }
+    private var recordHint: String {
+        if model.recording { return "Beendet die Aufnahme und speichert sie auf diesem Gerät." }
+        #if os(iOS)
+        if model.assistantMode { return "Öffnet das Gespräch. Ich höre zu und antworte aus deinen Büchern, Besprechungen, Notizen und der Ablage." }
+        #endif
+        return "Startet eine Aufnahme von höchstens 30 Sekunden."
+    }
+    private func recordTapped() {
+        if model.conversationRunning { model.stopConversation(); return }
+        if model.recording { model.stop(); return }
+        #if os(iOS)
+        if model.assistantMode { showAssistant = true; return }
+        #endif
+        model.start()
+    }
     private var recordButton: some View {
-        Button { if model.conversationRunning { model.stopConversation() } else { model.recording ? model.stop() : model.start() } } label: {
-            Label(model.conversationRunning ? "Gespräch beenden" : model.recording ? "Aufnahme sichern" : "Sprechen", systemImage: model.recording || model.conversationRunning ? "stop.fill" : "mic.fill")
+        Button { recordTapped() } label: {
+            Label(recordTitle, systemImage: model.recording || model.conversationRunning ? "stop.fill" : "mic.fill")
                 .font(.headline)
                 .foregroundStyle(model.recording || model.conversationRunning ? Color.white : VoicePalette.ink)
                 .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(VoicePrimaryButtonStyle(recording: model.recording || model.conversationRunning))
         .accessibilityIdentifier("record")
-        .accessibilityLabel(model.conversationRunning ? "Gespräch beenden" : model.recording ? "Aufnahme sichern" : "Sprechen")
-        .accessibilityHint(model.recording ? "Beendet die Aufnahme und speichert sie auf diesem Gerät." : "Startet eine Aufnahme von höchstens 30 Sekunden.")
+        .accessibilityLabel(recordTitle)
+        .accessibilityHint(recordHint)
     }
 
     private var recovery: some View {
@@ -483,6 +612,32 @@ extension View {
             .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(VoicePalette.border, lineWidth: 1))
     }
+}
+
+/// Eine Schalterzeile: Beschriftung links, Schalter rechts.
+///
+/// Auf dem iPhone bekommt der Schalter einen eigenen Rahmen in der Breite des Systemschalters von iOS 26 (63 pt). Ohne ihn ragte der
+/// Schalter rechts über seinen Platz und wurde in beschneidenden Behältern abgeschnitten. Die Beschriftung trägt der Schalter selbst
+/// (VoiceOver liest sie einmal); der sichtbare Text ist für die Bedienungshilfen ausgeblendet.
+struct VoiceToggleRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    let identifier: String
+
+    var body: some View {
+        #if os(watchOS)
+        Toggle(title, isOn: $isOn).accessibilityIdentifier(identifier)
+        #else
+        HStack(alignment: .center, spacing: 12) {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
+            Toggle(title, isOn: $isOn).labelsHidden().accessibilityIdentifier(identifier)
+                .frame(minWidth: Self.switchWidth, alignment: .center)
+        }
+        #endif
+    }
+
+    /// Breite des Systemschalters ab iOS 26.
+    static let switchWidth: CGFloat = 63
 }
 
 // Geometry mirrors LocalVoiceAiMark's 32-point SVG viewBox on desktop.

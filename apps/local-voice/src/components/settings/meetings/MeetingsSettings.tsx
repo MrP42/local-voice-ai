@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { PanelLeftOpen } from "lucide-react";
+import {
+  FileUp,
+  Link2,
+  Maximize2,
+  MessageCircle,
+  Mic,
+  Minimize2,
+  PanelLeftOpen,
+} from "lucide-react";
 import { toast } from "sonner";
 import { IconButton } from "../../ui/IconButton";
 import { PageShell } from "../../ui/PageShell";
@@ -63,8 +71,27 @@ import {
   ProjectMinutesView,
   type OpenProjectMinutes,
 } from "./projectMinutes/ProjectMinutesView";
+import { StatusLine } from "./StatusLine";
+import { useAskFloat } from "./ask/useAskFloat";
+import { AskScope } from "./ask/AskScope";
+import {
+  askFilterFor,
+  askProjectOf,
+  askScopeOf,
+  type AskScopeKind,
+} from "./ask/askScopeModel";
+import { useSectionActive } from "../../shell/KeepAlive";
+import {
+  CommandSearch,
+  CommandSearchButton,
+  type CommandAction,
+  type MeetingTarget,
+} from "./command/CommandSearch";
+import { useCommandSearch } from "./command/useCommandSearch";
 
 type JumpRequest = { citation: Citation; nonce: number };
+/** lva#1029: Suche im Transkript einer Aufnahme mit diesem Text öffnen. */
+type FindRequest = { meetingId: string; query: string; nonce: number };
 
 /** Was der Chat in der Seitenleiste beim Oeffnen eines Briefs tun soll (M5-P5e). */
 type BriefRun = {
@@ -143,6 +170,7 @@ export const MeetingsSettings: React.FC = () => {
   // Spalte und bleibt stehen, wenn ein Beleg die Besprechung daneben oeffnet.
   const [globalFilter, setGlobalFilter] = useState<ScopeFilter | null>(null);
   const [jump, setJump] = useState<JumpRequest | null>(null);
+  const [findRequest, setFindRequest] = useState<FindRequest | null>(null);
   // M5-P5d: Personenfilter der Liste; M5-P5e: Brief zu einem Termin.
   const [personFilter, setPersonFilter] = useState<PersonRef | null>(null);
   const [briefRun, setBriefRun] = useState<BriefRun | null>(null);
@@ -186,6 +214,8 @@ export const MeetingsSettings: React.FC = () => {
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
   const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
   const [notesEl, setNotesEl] = useState<HTMLDivElement | null>(null);
+  // lva#1026: Platz der schwebenden Wiedergabe-Leiste.
+  const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
 
   // Gemerkte Besprechung beim Start laden; gibt es sie nicht mehr, vergessen.
   // Hat inzwischen etwas anderes die Auswahl uebernommen (eine laufende
@@ -634,16 +664,139 @@ export const MeetingsSettings: React.FC = () => {
     )
   ) : null;
 
-  const chatOpen = rightTab === "chat" && globalFilter === null;
-  const toggleChat = useCallback(() => {
-    if (chatOpen) {
-      setRightTab(notesTabRef.current);
-      return;
+  // lva#1025 (Y3): Fragen als schwebendes Feld (Strg+J, Statuszeile, Knopf und Menue
+  // "Fragen"). Es zeigt denselben Chat wie der Reiter "Fragen" (eine Instanz, die nur
+  // umzieht); der Umfang bleibt beim Oeffnen, wie er war.
+  const ask = useAskFloat(selected !== null);
+  const chatOpen = ask.open;
+  const toggleChat = ask.toggleAsk;
+
+  // Das Projekt der Besprechung fuer den Umfang "Projekt".
+  const [askFolderIds, setAskFolderIds] = useState<string[]>([]);
+  const selectedIdForAsk = selected?.id ?? null;
+  useEffect(() => {
+    setAskFolderIds([]);
+    if (!ask.open || !selectedIdForAsk) return;
+    let cancelled = false;
+    void commands.meetingsGetFolders(selectedIdForAsk).then((result) => {
+      if (!cancelled && result.status === "ok") {
+        setAskFolderIds(result.data ?? []);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ask.open, selectedIdForAsk]);
+  const askProjectId = askProjectOf(askFolderIds, projects.selection);
+  const askProject = askProjectId
+    ? (projects.folders.find((f) => f.id === askProjectId) ?? null)
+    : null;
+  const askProjectKnown = askProject ? askProject.id : null;
+  const setAskScope = (kind: AskScopeKind) => {
+    // Wie "Alle Besprechungen fragen", nur ohne Reiterwechsel: der Chat bleibt im Feld.
+    setBriefRun(null);
+    setGlobalFilter(askFilterFor(kind, askProjectKnown));
+  };
+  const askChrome = ask.open
+    ? {
+        headerActions: (
+          <IconButton
+            label={
+              ask.size === "large"
+                ? t("meetings.ask.shrink")
+                : t("meetings.ask.enlarge")
+            }
+            data-testid="ask-size"
+            aria-pressed={ask.size === "large"}
+            onClick={ask.toggleSize}
+            icon={
+              ask.size === "large" ? (
+                <Minimize2 width={14} height={14} aria-hidden="true" />
+              ) : (
+                <Maximize2 width={14} height={14} aria-hidden="true" />
+              )
+            }
+          />
+        ),
+        scopeBar: (
+          <AskScope
+            value={askScopeOf(globalFilter, askProjectKnown)}
+            projectName={askProject?.name ?? null}
+            onChange={setAskScope}
+          />
+        ),
+      }
+    : { headerActions: undefined, scopeBar: undefined };
+
+  // lva#1029 (Y7): Suche und Befehle (Strg+K, Such-Knopf der Liste). Treffer aus der
+  // Listensuche, Befehle sind die Aktionen, die es im Modul schon gibt.
+  const sectionActive = useSectionActive();
+  const command = useCommandSearch(sectionActive);
+  const askAll = () => {
+    const all = askFilterFor("all", null);
+    if (selected) {
+      // Das schwebende Fragen-Feld mit Umfang „Alle“.
+      setBriefRun(null);
+      setGlobalFilter(all);
+      ask.openAsk();
+    } else {
+      // Ohne geöffnete Aufnahme gibt es das Feld nicht: der Reiter „Fragen“.
+      openGlobal(all);
+      if (layout.mode !== "narrow" && layout.right.collapsed) {
+        layout.right.setCollapsed(false);
+      }
     }
-    // Ein globaler Chat weicht dem Chat dieser Besprechung.
-    openGlobal(null);
-    setRightTab("chat");
-  }, [chatOpen, openGlobal, setRightTab]);
+  };
+  const commandActions: CommandAction[] = [
+    {
+      id: "record",
+      label: t("meetings.command.actions.record"),
+      icon: <Mic aria-hidden="true" />,
+      disabled: recording.active,
+      reason: t("meetings.command.actions.recordBusy"),
+      run: fillEntry.record,
+    },
+    {
+      id: "import",
+      label: t("meetings.command.actions.import"),
+      icon: <FileUp aria-hidden="true" />,
+      disabled: importer.busy,
+      reason: t("meetings.command.actions.importBusy"),
+      run: fillEntry.importFile,
+    },
+    {
+      id: "link",
+      label: t("meetings.command.actions.link"),
+      icon: <Link2 aria-hidden="true" />,
+      run: fillEntry.link,
+    },
+    {
+      id: "askAll",
+      label: t("meetings.command.actions.askAll"),
+      icon: <MessageCircle aria-hidden="true" />,
+      always: true,
+      run: askAll,
+    },
+  ];
+  const openFromCommand = ({ meeting, source, query }: MeetingTarget) => {
+    select(meeting);
+    layout.drawer.setOpen(false);
+    if (source === "transcript") {
+      // Reiter Transkript, Suche im Transkript mit dem Suchwort (springt zum ersten
+      // Treffer, spielt nicht ab).
+      setCenterTab("transcript");
+      setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
+    } else if (source === "user_notes" || source === "ai_notes") {
+      setRightTab(source === "ai_notes" ? "ai" : "notes");
+      if (layout.mode !== "narrow" && layout.right.collapsed) {
+        layout.right.setCollapsed(false);
+      }
+    }
+  };
+  const goToProject = (id: string) => {
+    projects.select(id);
+    if (layout.mode === "narrow") layout.drawer.setOpen(true);
+  };
 
   const hint = (text: string) => (
     <p className="p-3 text-sm text-text/60">{text}</p>
@@ -660,10 +813,16 @@ export const MeetingsSettings: React.FC = () => {
       fill
       scope={{ kind: "global", filter: globalFilter }}
       mode="global"
-      onClose={() => {
-        openGlobal(null);
-        setRightTab(notesTabRef.current);
-      }}
+      onClose={
+        ask.open
+          ? ask.closeAsk
+          : () => {
+              openGlobal(null);
+              setRightTab(notesTabRef.current);
+            }
+      }
+      headerActions={askChrome.headerActions}
+      scopeBar={askChrome.scopeBar}
       onJump={(c) => void openCitation(c)}
       onScopeChange={setGlobalFilter}
       autoRecipe={briefRun?.recipe ?? null}
@@ -675,8 +834,10 @@ export const MeetingsSettings: React.FC = () => {
       key={selected.id}
       scope={{ kind: "meeting", meeting_id: selected.id }}
       mode={live ? "live" : "meeting"}
-      onClose={() => setRightTab(notesTabRef.current)}
+      onClose={ask.open ? ask.closeAsk : () => setRightTab(notesTabRef.current)}
       onJump={(c) => void openCitation(c)}
+      headerActions={askChrome.headerActions}
+      scopeBar={askChrome.scopeBar}
     />
   ) : (
     hint(t("meetings.layout.emptyChat"))
@@ -742,6 +903,12 @@ export const MeetingsSettings: React.FC = () => {
             onOpenProjectRun={openPmRun}
             onOpenSuiteProject={openSuiteProject}
             activeProjectMinutes={openPm}
+            commandSearch={
+              <CommandSearchButton
+                open={command.open}
+                onOpen={command.openSearch}
+              />
+            }
           />
         }
         detailActive={selected !== null}
@@ -749,6 +916,7 @@ export const MeetingsSettings: React.FC = () => {
           content: setContentEl,
           controls: setControlsEl,
           notes: setNotesEl,
+          dock: setDockEl,
         }}
         idleContent={
           suiteContent ?? pmContent ?? hint(t("meetings.layout.emptyContent"))
@@ -768,6 +936,16 @@ export const MeetingsSettings: React.FC = () => {
         onRightTab={setRightTab}
         idleNotes={hint(t("meetings.layout.emptyNotes"))}
         chatBody={chatBody}
+        statusLine={
+          selected ? (
+            <StatusLine
+              meeting={selected}
+              askOpen={ask.open}
+              onAsk={ask.toggleAsk}
+            />
+          ) : null
+        }
+        ask={{ open: ask.open, size: ask.size, onClose: ask.closeAsk }}
         dropOverlay={
           dropOver ? (
             <div
@@ -788,6 +966,15 @@ export const MeetingsSettings: React.FC = () => {
       {importer.dialog}
       <DragGhost drag={drag.drag} />
       <YoutubeLinkHost onCreated={select} target={emptyTarget} />
+      {command.open && (
+        <CommandSearch
+          onClose={command.closeSearch}
+          actions={commandActions}
+          projects={projects.folders.map((f) => ({ id: f.id, name: f.name }))}
+          onOpenMeeting={openFromCommand}
+          onGoToProject={goToProject}
+        />
+      )}
       {selected && (
         <MeetingDetail
           key={selected.id}
@@ -796,6 +983,7 @@ export const MeetingsSettings: React.FC = () => {
             content: contentEl,
             controls: controlsEl,
             notes: notesEl,
+            dock: dockEl,
           }}
           centerTab={centerTab}
           onCenterTab={setCenterTab}
@@ -806,6 +994,7 @@ export const MeetingsSettings: React.FC = () => {
           onMeetingChange={setSelected}
           onDeleted={() => select(null)}
           jumpRequest={jump}
+          findRequest={findRequest}
           onPersonFilter={setPersonFilter}
           onPersonAsk={(person) =>
             openGlobal({ ...EMPTY_SCOPE, person_id: person.id })

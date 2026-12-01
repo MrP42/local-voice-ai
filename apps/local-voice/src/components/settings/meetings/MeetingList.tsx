@@ -1,3 +1,4 @@
+import { discardNotesDraft } from "./notes/useNotesAutosave";
 import React, {
   useCallback,
   useEffect,
@@ -38,7 +39,7 @@ import { formatMeetingDate } from "@/lib/meetingDate";
 import type { PersonRef } from "./people/PersonPopover";
 import { FolderPickerDialog } from "./search/FolderPickerDialog";
 import { JobBar } from "./JobProgress";
-import { translateMeetingError } from "./meetingErrors";
+import { deleteErrorText, translateMeetingError } from "./meetingErrors";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import { useImportQueue } from "@/hooks/useImportQueue";
 import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
@@ -156,6 +157,8 @@ interface MeetingListProps {
   onOpenSuiteProject?: (folderId: string) => void;
   /** Was die Arbeitsflaeche gerade als Projekt-Protokoll zeigt. */
   activeProjectMinutes?: OpenProjectMinutes | null;
+  /** lva#1029: Knopf „Suche und Befehle“ neben dem Suchfeld. */
+  commandSearch?: React.ReactNode;
 }
 
 /**
@@ -183,6 +186,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   onOpenSuiteProject,
   onOpenProjectRun,
   activeProjectMinutes = null,
+  commandSearch,
 }) => {
   const { t, i18n } = useTranslation();
   // P8a: laufende Verarbeitungen (Fortschritt, Restdauer) statt nur "Wird verarbeitet".
@@ -499,8 +503,10 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     setItems((prev) => prev.filter((item) => item.meeting.id !== id));
     const result = await commands.meetingsDelete(id);
     if (result.status === "error") {
-      setDeleteError(t("meetings.errors.deleteFailed"));
+      setDeleteError(deleteErrorText(result.error, t));
       void loadPage(0);
+    } else {
+      discardNotesDraft(id);
     }
     // Die Zaehler zaehlen nur lebende Besprechungen.
     notifyMeetingsChanged();
@@ -878,6 +884,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             name: selectionName,
           })}
         />
+        {commandSearch}
         <ProjectFilter value={filter} onChange={setFilter} />
       </div>
 

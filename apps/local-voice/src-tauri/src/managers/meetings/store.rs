@@ -13,6 +13,12 @@ use crate::managers::calendar::model::{
 };
 use crate::managers::transcription::WordTime;
 
+/// lva#538 (Runde 3): `metadata_json.capture_open` - die Aufnahme ist offen oder wurde nie sauber
+/// geschlossen. Gesetzt mit dem Start ([`MeetingStore::begin_capture`]), entfernt, wenn alle Writer
+/// zu sind ([`MeetingStore::end_capture`]). Solange er steht, ersetzt der Enddurchlauf das
+/// Live-Transkript nie aus dieser Aufnahme.
+pub const CAPTURE_OPEN_KEY: &str = "capture_open";
+
 use super::notes::model::{
     ActionItem, MeetingNotes, NoteBlock, TemplateInfo, TemplateSpec, SOURCE_AI, SOURCE_MANUAL,
     SOURCE_USER, STATUS_DONE, STATUS_TODO,
@@ -131,7 +137,60 @@ pub(crate) static MIGRATIONS: &[M] = &[
     // Mehrere Audiodateien je Besprechung (Teile), Index 15: hinter lva#208. Nur
     // CREATE ... IF NOT EXISTS. Der SQL-Text steht in `parts.rs`.
     M::up(super::parts::PARTS_MIGRATION),
+    // Besprechungsplanung P3 (lva#534), Index 16: hinter den Teilen. Die vier Planungstabellen
+    // (`meeting_plans`, `meeting_plan_links`, `meeting_plan_consents`, `meeting_plan_consent_log`),
+    // nur CREATE ... IF NOT EXISTS. Der SQL-Text steht im Crate `besprechungsplanung`
+    // (`store::MIGRATIONS`, jeder Eintrag ein eigener Schritt) und wird hier NICHT kopiert; der Test
+    // `planning_steps_follow_the_crate` haelt Crate und Kette gleich lang.
+    M::up(besprechungsplanung::store::MIGRATIONS[0]),
+    // Besprechungsplanung P3 (lva#534), Index 17: die Instanz eines Serientermins im Kalender-Cache
+    // (RECURRENCE-ID). Nur ADD COLUMN (nullable) und ein Index; vorhandene Zeilen bleiben
+    // unveraendert, die Spalte fuellt der naechste Abruf der Quelle.
+    M::up(CALENDAR_INSTANCE_MIGRATION),
+    // Besprechungsplanung, Einwilligungs-Tor (lva#544), Index 18: die Bindung von Planungen an
+    // eine Besprechung (`meeting_plan_bindings`). Nur CREATE ... IF NOT EXISTS. Der SQL-Text steht
+    // in `managers::planning` (`BINDUNGEN_MIGRATION`), wo die Tabelle gelesen und geschrieben wird.
+    M::up(crate::managers::planning::BINDUNGEN_MIGRATION),
+    // G9a-2 (lva#578, ADR-0031 E2.8), Index 19: Bestaetigung der Einstufung je Besprechung fuer
+    // KI-Clients (`meeting_ai_confirmations`). Nur CREATE ... IF NOT EXISTS, keine Rueckfuellung:
+    // keine Zeile heisst unbestaetigt. Der SQL-Text steht in `ki_freigabe.rs`.
+    M::up(super::ki_freigabe::KI_FREIGABE_MIGRATION),
+    // G9a-2 Fixrunde 2 (Codex #583), Index 20: monotone Revision der Freigabegrundlage (Trigger),
+    // Richtlinienspiegel `meeting_ai_policy`, Rechtsgrundlage je Bestaetigung (Altzeilen ohne sie
+    // zaehlen nicht). Additiv; der SQL-Text steht in `ki_freigabe.rs`.
+    M::up(super::ki_freigabe::KI_REVISION_MIGRATION),
+    // lva#806 P1a, Index 21: Nutzerpause und atomarer Hoerbuch-Blockcursor.
+    M::up(super::audiobook::MIGRATION),
+    // lva#806 P1a, Index 22: dauerhafter Claim vor der ersten Seitenaenderung.
+    M::up(AUDIOBOOK_ADOPTION_MIGRATION),
+    // Terminfindung TF2 (lva#858), Index 23: Umfragen der Online-Terminfindung. Der SQL-Text
+    // steht in `polls::schema`. P5 bleibt dahinter (Index 24).
+    M::up(super::polls::schema::POLLS_MIGRATION),
+    // Besprechungsplanung P5 (lva#736), Index 24 (`P5_INDEX`): Stand des Protokolls je Planung
+    // (Vorlage aus der Agenda, "Ziel erreicht", Freigabe) in `meeting_plan_protocols`. Nur CREATE ...
+    // IF NOT EXISTS. Der SQL-Text steht in `managers::planning::protokoll`. Rueckt ein Schritt vor
+    // P5, muss `P5_INDEX` mit (der Test `p5_index_zeigt_auf_die_p5_migration` meldet es). Eine
+    // Datenbank aus einem Build mit P5 an frueherer Stelle zieht `adopt_p5_first_database` nach.
+    M::up(crate::managers::planning::protokoll::PROTOKOLL_MIGRATION),
 ];
+
+/// Position von P5 (`PROTOKOLL_MIGRATION`) in [`MIGRATIONS`] (Index, nicht Version): die einzige
+/// Stelle, an der [`adopt_p5_first_database`] die Reihenfolge der Kette kennt.
+pub(crate) const P5_INDEX: usize = 24;
+
+/// Index 22: dauerhafter Claim vor der ersten Seitenaenderung des Hoerbuchs (lva#806 P1a). Als
+/// Konstante, weil [`adopt_p5_first_database`] denselben Text nachzieht.
+pub(super) const AUDIOBOOK_ADOPTION_MIGRATION: &str = "CREATE TABLE audiobook_adoption (
+        meeting_id TEXT PRIMARY KEY REFERENCES audiobook_control(meeting_id) ON DELETE CASCADE,
+        book_id TEXT NOT NULL,
+        token TEXT NOT NULL
+    );";
+
+/// Index 17: urspruenglicher Beginn der Instanz eines Serientermins (UTC-ms, `NULL` bei einem
+/// Einzeltermin) und ein Index auf `uid` fuer den Abgleich der Besprechungsplanung.
+pub(crate) const CALENDAR_INSTANCE_MIGRATION: &str =
+    "ALTER TABLE calendar_events ADD COLUMN instance_start INTEGER;
+    CREATE INDEX IF NOT EXISTS idx_cal_events_uid ON calendar_events(uid);";
 
 /// Migration Index 3 (M4, `entwurf/m4-chat-suche.md` §3).
 ///
@@ -532,7 +591,7 @@ fn speaker_rows_of_channel(
 
 /// #266: `metadata_json` als Objekt innerhalb einer Transaktion (leer: neues
 /// Objekt; kein Objekt: Fehler, damit nichts ueberschrieben wird).
-fn metadata_object_tx(
+pub(super) fn metadata_object_tx(
     tx: &rusqlite::Transaction<'_>,
     meeting_id: &str,
 ) -> Result<serde_json::Map<String, serde_json::Value>> {
@@ -553,7 +612,7 @@ fn metadata_object_tx(
     }
 }
 
-fn write_metadata_object_tx(
+pub(super) fn write_metadata_object_tx(
     tx: &rusqlite::Transaction<'_>,
     meeting_id: &str,
     map: serde_json::Map<String, serde_json::Value>,
@@ -589,6 +648,16 @@ fn forget_merges_tx(tx: &rusqlite::Transaction<'_>, meeting_id: &str, now: i64) 
     Ok(())
 }
 
+/// Transkriptstand und KI-Abschlusspruefung muessen dieselbe Schreibtransaktion sehen.
+/// Kein Trigger/keine Migration: auch der Hotfix nutzt die vorhandene Revision.
+pub(super) fn bump_ki_revision(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE meeting_ai_revision SET rev = rev + 1 WHERE id = 1",
+        [],
+    )?;
+    Ok(())
+}
+
 /// `content_revision + 1` fuer die Transkriptzeile einer Besprechung (Namen
 /// von Sprechern aendern das Transkript, ohne `segments_json` anzufassen).
 fn bump_transcript_revision(
@@ -601,6 +670,7 @@ fn bump_transcript_revision(
          WHERE meeting_id = ?2 AND deleted_at IS NULL",
         params![now, meeting_id],
     )?;
+    bump_ki_revision(tx)?;
     Ok(())
 }
 
@@ -634,6 +704,7 @@ fn write_transcript_row(
                     ],
                 )
                 .map_err(|e| store_err(&e))?;
+                bump_ki_revision(tx).map_err(|e| store_err(&e))?;
                 Ok(1)
             }
             TranscriptWrite::InPlace { .. } => Err(ReplaceError::Store(format!(
@@ -656,6 +727,7 @@ fn write_transcript_row(
                 params![json, model, granularity, now, id],
             )
             .map_err(|e| store_err(&e))?;
+            bump_ki_revision(tx).map_err(|e| store_err(&e))?;
             Ok(epoch + 1)
         }
         TranscriptWrite::InPlace { bump_epoch } => {
@@ -668,6 +740,7 @@ fn write_transcript_row(
                 params![json, bump, now, id],
             )
             .map_err(|e| store_err(&e))?;
+            bump_ki_revision(tx).map_err(|e| store_err(&e))?;
             Ok(epoch + bump)
         }
     }
@@ -747,6 +820,11 @@ pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 pub(crate) fn open_connection(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
+    // Besprechungsplanung P3: ohne Fremdschluessel bliebe beim endgueltigen Loeschen einer Planung ihre
+    // Einwilligung (Personendaten) liegen. Das gebuendelte SQLite hat die Vorgabe schon an
+    // (`SQLITE_DEFAULT_FOREIGN_KEYS=1`, geprueft in `planning::tests`); ausdruecklich gesetzt gilt es
+    // unabhaengig davon, wie SQLite gebaut wurde. Fuer die bestehenden Tabellen aendert das nichts.
+    conn.pragma_update(None, "foreign_keys", true)?;
     Ok(conn)
 }
 
@@ -871,8 +949,98 @@ fn adopt_u7_first_database(conn: &mut Connection) -> Result<bool> {
     Ok(true)
 }
 
+/// Kleinste `user_version` einer Datenbank, die P5 an frueherer Stelle als heute angewendet hat:
+/// P5 war einmal Index 21 (vor dem Hoerbuch, lva#806), 22 Schritte angewendet. Spaetere Staende
+/// (P5 als Index 23, vor der Terminfindung TF2, `user_version` 24) liegen zwischen dieser Version
+/// und [`P5_INDEX`].
+const P5_EARLIEST_VERSION: i64 = 22;
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![name],
+        |row| row.get::<_, i64>(0),
+    )? > 0)
+}
+
+/// `Some(user_version)`, wenn die Datenbank P5 an frueherer Stelle als `p5_index` angewendet hat:
+/// die Protokolltabelle ist da und die Version liegt zwischen [`P5_EARLIEST_VERSION`] und
+/// `p5_index`. Eine Datenbank der heutigen Kette hat bei einer solchen Version die Protokolltabelle
+/// noch nicht (P5 ist dort Schritt `p5_index`, erst mit Version `p5_index + 1` angewendet).
+fn p5_early_version(conn: &Connection, p5_index: usize) -> Result<Option<usize>> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version < P5_EARLIEST_VERSION || version > p5_index as i64 {
+        return Ok(None);
+    }
+    if !has_table(conn, "meeting_plan_protocols")? {
+        return Ok(None);
+    }
+    Ok(Some(version as usize))
+}
+
+/// Die Schritte, die eine Datenbank im Stand `version` (P5 als letzter angewendeter Schritt, an
+/// Index `version - 1`) bis zur Kette `chain` nachholen muss: alles zwischen der alten Stelle von
+/// P5 und `p5_index`, P5 selbst nicht (ist schon da). Die ersten `version` Eintraege sind
+/// Platzhalter, die nie laufen (`to_latest` beginnt bei `user_version`); danach stehen die
+/// echten Schritte der Kette, sodass die Version am Ende `p5_index + 1` ist.
+fn p5_catch_up(chain: &[M<'static>], p5_index: usize, version: usize) -> Migrations<'static> {
+    let mut steps = vec![M::up("SELECT 1;"); version];
+    steps.extend_from_slice(&chain[version - 1..p5_index]);
+    Migrations::new(steps)
+}
+
+/// P5 (lva#738, Fixrunde): eine Datenbank aus einem Build, in dem P5 (`meeting_plan_protocols`) an
+/// frueherer Stelle als heute stand, hat P5 schon angewendet, aber die Schritte nicht, die seither
+/// DAVOR eingefuegt wurden. Beispiele: P5 war Index 21 (`user_version` 22, vor dem Hoerbuch aus
+/// lva#806, das Index 21 und 22 belegt) oder Index 23 (`user_version` 24, vor der Terminfindung
+/// TF2, die Index 23 belegt). `to_latest` zaehlt nur die Version: es wuerde die eingefuegten
+/// Schritte fuer immer auslassen (das Hoerbuch lief gegen fehlende Tabellen).
+///
+/// Hier werden genau die fehlenden Schritte der heutigen Kette nachgeholt ([`p5_catch_up`], die
+/// echten `M` der Kette, kein kopierter SQL-Text), in EINER Transaktion von `rusqlite_migration`
+/// samt `user_version`: bei einem Fehler oder Abbruch bleibt alles wie vorher, auch die Version.
+/// P5 selbst wird nicht noch einmal ausgefuehrt, Protokollzeilen und Planungsdaten bleiben
+/// unberuehrt. Die Position von P5 steht nur in [`P5_INDEX`]; kommen weitere Schritte vor P5, holt
+/// die Angleichung sie ohne Aenderung mit.
+///
+/// Die Hoerbuch-Schritte sind nicht idempotent (`CREATE TABLE` und `CREATE TRIGGER` ohne
+/// `IF NOT EXISTS`): die Version wird deshalb nicht einfach zurueckgesetzt, sondern es laufen nur
+/// die fehlenden Schritte. Erkannt wird der Stand an Version UND Schema ([`p5_early_version`]).
+/// Laeuft gleichzeitig ein zweiter Prozess (Import-CLI neben der App), scheitert der Verlierer an
+/// einem schon angewendeten Schritt und rollt zurueck; steht die Datenbank danach nicht mehr im
+/// alten Stand, ist es erledigt (`Ok(false)`).
+///
+/// `Err` ist ein Fehler beim Pruefen oder Nachziehen: der Aufrufer bricht den Start ab. Mit einer
+/// Warnung weiterzumachen waere falsch (anders als bei [`adopt_u7_first_database`]): `to_latest`
+/// liefe auf der alten Zaehlung fehlerfrei durch und liesse die Schritte fuer immer fehlen.
+pub(super) fn adopt_p5_first_database(conn: &mut Connection) -> Result<bool> {
+    adopt_p5_in(conn, MIGRATIONS, P5_INDEX)
+}
+
+/// [`adopt_p5_first_database`] gegen eine beliebige Kette (die Tests pruefen damit eine Kette mit
+/// einem weiteren Schritt vor P5, ohne dass dieser Schritt schon auf main sein muss).
+pub(super) fn adopt_p5_in(
+    conn: &mut Connection,
+    chain: &[M<'static>],
+    p5_index: usize,
+) -> Result<bool> {
+    let Some(version) = p5_early_version(conn, p5_index)? else {
+        return Ok(false);
+    };
+    match p5_catch_up(chain, p5_index, version).to_latest(conn) {
+        Ok(()) => Ok(true),
+        Err(e) if p5_early_version(conn, p5_index)?.is_none() => {
+            debug!("P5 adoption lost the race to another process: {e}");
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub struct MeetingStore {
     db_path: PathBuf,
+    /// Queue-Versuche unter der State-Sperre warten niemals auf SQLite.
+    nonblocking: bool,
     /// M6-P6e: `Some(Wartezeit)` = nur lesend geoeffnet (`open_read_only`,
     /// lokaler MCP-Server). Jede Verbindung dieses Stores ist dann
     /// `SQLITE_OPEN_READ_ONLY`: ein Schreibversuch scheitert in SQLite selbst,
@@ -938,6 +1106,7 @@ impl MeetingStore {
         let store = Self {
             db_path: path.to_path_buf(),
             read_only_busy: None,
+            nonblocking: false,
         };
         store.init_database()?;
         store.seed_default_template()?;
@@ -981,6 +1150,14 @@ impl MeetingStore {
             Err(e) => warn!("Could not adopt a U7-only meetings database: {e}"),
         }
 
+        // P5: eine Datenbank aus einem Build von vor dem Zusammenfuehren mit dem Hoerbuch (lva#806)
+        // bekommt dessen Schritte nachgeholt, bevor `to_latest` zaehlt. Ein Fehler bricht den
+        // Start ab (die Datenbank bleibt unveraendert): weiterzumachen liesse die Schritte
+        // stillschweigend aus.
+        if adopt_p5_first_database(&mut conn)? {
+            info!("Meetings database from a pre-merge P5 build adopted into the merged migration order");
+        }
+
         let migrations = Migrations::new(MIGRATIONS.to_vec());
         #[cfg(debug_assertions)]
         migrations.validate().expect("Invalid migrations");
@@ -993,6 +1170,16 @@ impl MeetingStore {
         if let Err(first) = migrations.to_latest(&mut conn) {
             warn!("Meetings migration failed, retrying once: {first}");
             migrations.to_latest(&mut conn)?;
+        }
+
+        // lva#862: das Hoerbuchschema unabhaengig von `user_version` pruefen und Fehlendes
+        // nachholen (ein Zwischenstand des P5-Zweigs kann bei der heutigen Version stehen, ohne
+        // dass die Hoerbuch-Schritte je gelaufen sind). Additiv und idempotent. Ein Fehler bricht
+        // den Start ab (die Datenbank bleibt unveraendert): normale Importe lesen
+        // `audiobook_control` ebenfalls (`queue_mark_running`), ein unvollstaendiges Schema
+        // braeche sie erst zur Laufzeit.
+        if super::audiobook_schema::repair_audiobook_schema(&mut conn)? {
+            info!("Meetings database: missing audiobook schema objects restored");
         }
         Ok(())
     }
@@ -1086,7 +1273,21 @@ impl MeetingStore {
             conn.busy_timeout(busy)?;
             return Ok(conn);
         }
+        if self.nonblocking {
+            let conn = Connection::open(&self.db_path)?;
+            conn.busy_timeout(std::time::Duration::ZERO)?;
+            conn.pragma_update(None, "foreign_keys", true)?;
+            return Ok(conn);
+        }
         Ok(open_connection(&self.db_path)?)
+    }
+
+    pub(super) fn nonblocking(&self) -> Self {
+        Self {
+            db_path: self.db_path.clone(),
+            read_only_busy: self.read_only_busy,
+            nonblocking: true,
+        }
     }
 
     /// M6-P6e: oeffnet die Datenbank NUR LESEND (`SQLITE_OPEN_READ_ONLY`), ohne
@@ -1106,6 +1307,7 @@ impl MeetingStore {
         let store = Self {
             db_path: path.to_path_buf(),
             read_only_busy: Some(busy),
+            nonblocking: false,
         };
         let conn = store
             .get_connection()
@@ -1264,6 +1466,9 @@ impl MeetingStore {
     /// KI-Notizen remember the epoch they were built from, and every source
     /// reference in them points at segment indexes that no longer exist.
     pub fn clear_segments(&self, meeting_id: &str) -> Result<()> {
+        // lva#544: Schreibschutz des Einwilligungs-Tors (nur waehrend Modellarbeit, sonst nichts).
+        let _tor = crate::managers::planning::schreibschutz(self, meeting_id)
+            .map_err(|code| anyhow!(code))?;
         let mut conn = self.get_connection()?;
         let now = Utc::now().timestamp();
         let tx = conn.transaction()?;
@@ -1288,6 +1493,7 @@ impl MeetingStore {
                  WHERE id = ?2",
                 params![now, transcript_id],
             )?;
+            bump_ki_revision(&tx)?;
         }
         tx.commit()?;
         Ok(())
@@ -1401,6 +1607,10 @@ impl MeetingStore {
         speakers: Option<&SpeakerWrite>,
     ) -> std::result::Result<u32, ReplaceError> {
         let store_err = |e: &dyn std::fmt::Display| ReplaceError::Store(e.to_string());
+        // lva#544: Schreibschutz des Einwilligungs-Tors (nur waehrend Modellarbeit, sonst nichts).
+        // Segmente, Sprecherzeilen und Hinweise entstehen alle hier.
+        let _tor = crate::managers::planning::schreibschutz(self, meeting_id)
+            .map_err(ReplaceError::Store)?;
         let mut conn = self.get_connection().map_err(|e| store_err(&e))?;
         let now = Utc::now().timestamp();
         // IMMEDIATE: Pruefen und Schreiben ohne fremden Schreiber dazwischen.
@@ -1658,6 +1868,7 @@ impl MeetingStore {
              WHERE id = ?4",
             params![json, hints, now, transcript_id],
         )?;
+        bump_ki_revision(&tx)?;
         let mut meta = metadata_object_tx(&tx, meeting_id)?;
         if from != 0 {
             let mut former = former_names_of(&meta);
@@ -1825,6 +2036,7 @@ impl MeetingStore {
              WHERE id = ?4",
             params![json, hints, now, transcript_id],
         )?;
+        bump_ki_revision(&tx)?;
         if from != 0 {
             let mut former = former_names_of(&meta);
             sm::restore_former(&mut former, &rec, &list);
@@ -1907,6 +2119,7 @@ impl MeetingStore {
              WHERE id = ?3",
             params![json, now, transcript_id],
         )?;
+        bump_ki_revision(&tx)?;
         tx.commit()?;
         Ok(())
     }
@@ -1960,6 +2173,85 @@ impl MeetingStore {
             return Err(anyhow!("Meeting {} not found", id));
         }
         Ok(())
+    }
+
+    /// lva#538 (Runde 3): der Start einer Aufnahme, PESSIMISTISCH. In EINER Transaktion kommen
+    /// die Audiopfade UND der Marker [`CAPTURE_OPEN_KEY`] (`metadata_json.capture_open`) in die
+    /// Zeile. Er faellt erst, wenn alle Writer sauber geschlossen sind ([`Self::end_capture`]).
+    /// Ein Absturz (oder ein Marker, der sich spaeter nicht mehr schreiben liesse) laesst ihn
+    /// stehen: das Audio gilt dann als unvollstaendig, und der Enddurchlauf ersetzt das
+    /// Live-Transkript nie aus ihm. Eine Zeile, die noch den Marker eines frueheren, nie
+    /// geschlossenen Laufs traegt, bekommt hier den dauerhaften `audio_incomplete` (die
+    /// Fortsetzung darf den Absturz nicht vergessen machen).
+    pub fn begin_capture(&self, id: &str, mic: Option<&str>, system: Option<&str>) -> Result<()> {
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut meta =
+            metadata_object_tx(&tx, id).map_err(|e| match e.downcast_ref::<rusqlite::Error>() {
+                Some(rusqlite::Error::QueryReturnedNoRows) => {
+                    anyhow!("Meeting {} not found", id)
+                }
+                _ => e,
+            })?;
+        let now = Utc::now().timestamp();
+        if meta.contains_key(CAPTURE_OPEN_KEY)
+            && !meta.contains_key(super::final_pass::AUDIO_INCOMPLETE_KEY)
+        {
+            meta.insert(
+                super::final_pass::AUDIO_INCOMPLETE_KEY.to_string(),
+                serde_json::json!({
+                    "channels": [],
+                    "reason": "capture_not_closed",
+                    "at": now,
+                }),
+            );
+        }
+        meta.insert(
+            CAPTURE_OPEN_KEY.to_string(),
+            serde_json::json!({ "at": now }),
+        );
+        let updated = tx.execute(
+            "UPDATE meetings SET mic_audio_path = ?1, system_audio_path = ?2, duration_ms = NULL,
+                    metadata_json = ?3, updated_at = ?4
+             WHERE id = ?5 AND deleted_at IS NULL",
+            params![
+                mic,
+                system,
+                serde_json::Value::Object(meta).to_string(),
+                now,
+                id
+            ],
+        )?;
+        if updated == 0 {
+            return Err(anyhow!("Meeting {} not found", id));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// lva#538 (Runde 3): alle Writer der Aufnahme sind sauber geschlossen, der Marker
+    /// [`CAPTURE_OPEN_KEY`] faellt. `Ok(true)`, wenn er stand und jetzt weg ist.
+    pub fn end_capture(&self, id: &str) -> Result<bool> {
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut meta = match metadata_object_tx(&tx, id) {
+            Ok(meta) => meta,
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<rusqlite::Error>(),
+                    Some(rusqlite::Error::QueryReturnedNoRows)
+                ) =>
+            {
+                return Ok(false)
+            }
+            Err(e) => return Err(e),
+        };
+        if meta.remove(CAPTURE_OPEN_KEY).is_none() {
+            return Ok(false);
+        }
+        write_metadata_object_tx(&tx, id, meta, Utc::now().timestamp())?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// M2-P2c2: setzt `key` im JSON-Objekt `meetings.metadata_json` und laesst
@@ -2192,6 +2484,11 @@ impl MeetingStore {
             "DELETE FROM meeting_participants WHERE meeting_id = ?1",
             params![id],
         )?;
+        // G9a-2: die Freigabe fuer KI-Clients gehoert zur Besprechung und geht mit ihr.
+        tx.execute(
+            "DELETE FROM meeting_ai_confirmations WHERE meeting_id = ?1",
+            params![id],
+        )?;
         // lva (Teile): ein geloeschter Teil wird nie mehr angehaengt, ein
         // geloeschtes Ziel nimmt keine Teile mehr an; die Teilliste geht mit.
         tx.execute(
@@ -2218,11 +2515,23 @@ impl MeetingStore {
     /// segments into `transcripts.segments_json` so `get_segments` stays a
     /// simple read and later crash-replay can diff deltas against it.
     pub fn append_delta(&self, meeting_id: &str, delta: &TranscriptDelta) -> Result<u64> {
+        // lva#544: Schreibschutz des Einwilligungs-Tors (nur waehrend Modellarbeit, sonst nichts).
+        let _tor = crate::managers::planning::schreibschutz(self, meeting_id)
+            .map_err(|code| anyhow!(code))?;
         let mut conn = self.get_connection()?;
-        let now = Utc::now().timestamp();
         let tx = conn.transaction()?;
+        let sequence = Self::append_delta_tx(&tx, meeting_id, delta)?;
+        tx.commit()?;
+        Ok(sequence)
+    }
 
-        Self::ensure_meeting_is_live(&tx, meeting_id)?;
+    pub(super) fn append_delta_tx(
+        tx: &rusqlite::Transaction<'_>,
+        meeting_id: &str,
+        delta: &TranscriptDelta,
+    ) -> Result<u64> {
+        let now = Utc::now().timestamp();
+        Self::ensure_meeting_is_live(tx, meeting_id)?;
 
         // Lazily create the transcript row on first delta.
         let transcript_id: Option<String> = tx
@@ -2266,6 +2575,8 @@ impl MeetingStore {
         )?;
         let mut segments: Vec<StoredSegment> = serde_json::from_str(&existing_json)?;
         segments.extend(delta.new_segments.iter().cloned());
+        // Live-Retries koennen einen frueheren Block erst am Ende nachliefern.
+        segments.sort_by_key(|s| (s.start_ms, s.segment_index));
 
         let segments_json = serde_json::to_string(&segments)?;
         tx.execute(
@@ -2273,8 +2584,8 @@ impl MeetingStore {
              WHERE id = ?3",
             params![segments_json, now, transcript_id],
         )?;
+        bump_ki_revision(tx)?;
 
-        tx.commit()?;
         Ok(next_sequence as u64)
     }
 
@@ -2300,13 +2611,14 @@ impl MeetingStore {
         segment_index: u32,
         text: &str,
     ) -> Result<()> {
-        let conn = self.get_connection()?;
+        let mut conn = self.get_connection()?;
+        let tx = Self::write_tx(&mut conn)?;
         let now = Utc::now().timestamp();
 
         // `.optional()?`: nur "keine Zeile" heisst "kein Transkript". Ein Datenbankfehler
         // (gesperrt, beschaedigt, Platte voll) geht als solcher nach oben, statt als
         // "No transcript" zu erscheinen (#15; wie `merge_speakers` und `set_segment_speaker`).
-        let (transcript_id, segments_json): (String, String) = conn
+        let (transcript_id, segments_json): (String, String) = tx
             .query_row(
                 "SELECT id, segments_json FROM transcripts WHERE meeting_id = ?1 AND deleted_at IS NULL",
                 params![meeting_id],
@@ -2329,11 +2641,13 @@ impl MeetingStore {
         segment.text = text.to_string();
 
         let updated_json = serde_json::to_string(&segments)?;
-        conn.execute(
+        tx.execute(
             "UPDATE transcripts SET segments_json = ?1, content_revision = content_revision + 1, updated_at = ?2
              WHERE id = ?3",
             params![updated_json, now, transcript_id],
         )?;
+        bump_ki_revision(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2368,12 +2682,43 @@ impl MeetingStore {
         generation_metadata: Option<&str>,
     ) -> Result<String> {
         let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = Self::insert_document_in(
+            &tx,
+            meeting_id,
+            kind,
+            body_format,
+            body,
+            template_id,
+            generation_metadata,
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// [`Self::insert_document`] in einer Transaktion des Aufrufers (Schreibsperre schon gehalten,
+    /// Commit durch den Aufrufer): Vergabe der Versionsnummer und Einfuegen bleiben ein Schritt.
+    /// Der Aufrufer, der das Dokument zusammen mit etwas anderem festschreiben muss (das
+    /// Einwilligungs-Tor der Planung, [`crate::managers::planning::unter_tor_schreiben`]), legt
+    /// die Transaktion an.
+    pub(crate) fn insert_document_in(
+        tx: &Connection,
+        meeting_id: &str,
+        kind: &str,
+        body_format: &str,
+        body: &str,
+        template_id: Option<&str>,
+        generation_metadata: Option<&str>,
+    ) -> Result<String> {
+        debug_assert!(
+            !tx.is_autocommit(),
+            "insert_document_in nur in einer Transaktion"
+        );
         // Beide Stempel aus EINEM Augenblick: `is_hand_edited` vergleicht sie.
         let now_ms = Utc::now().timestamp_millis();
         let now = now_ms.div_euclid(1000);
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        Self::ensure_meeting_is_live(&tx, meeting_id)?;
+        Self::ensure_meeting_is_live(tx, meeting_id)?;
 
         let current_max_version: Option<i64> = tx
             .query_row(
@@ -2402,7 +2747,6 @@ impl MeetingStore {
                 now_ms
             ],
         )?;
-        tx.commit()?;
         Ok(id)
     }
 
@@ -3290,8 +3634,9 @@ impl MeetingStore {
         {
             let mut ins = tx.prepare(
                 "INSERT INTO calendar_events (key, source_id, uid, title, starts_at, ends_at, all_day,
-                        cancelled, location, join_url, description, reminded_at, dismissed_at, fetched_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        cancelled, location, join_url, description, reminded_at, dismissed_at, fetched_at,
+                        instance_start)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             )?;
             let mut ins_att = tx.prepare(
                 "INSERT OR IGNORE INTO calendar_event_attendees (event_key, email, name, organizer, partstat)
@@ -3319,7 +3664,8 @@ impl MeetingStore {
                     e.description,
                     reminded,
                     dismissed,
-                    meta.now_ms
+                    meta.now_ms,
+                    e.instance_start
                 ])?;
                 for a in &e.attendees {
                     // Die Primaerschluessel-Spalten duerfen nicht NULL sein (NULLs
@@ -3412,7 +3758,7 @@ impl MeetingStore {
              AND e.source_id IN (SELECT id FROM calendar_sources WHERE deleted_at IS NULL AND enabled = 1)";
         let mut stmt = conn.prepare(&format!(
             "SELECT e.key, e.source_id, e.uid, e.title, e.starts_at, e.ends_at, e.all_day, e.cancelled,
-                    e.location, e.join_url, e.description
+                    e.location, e.join_url, e.description, e.instance_start
              FROM calendar_events e WHERE {filter} ORDER BY e.starts_at, e.uid, e.key"
         ))?;
         let mut events = stmt
@@ -3458,7 +3804,7 @@ impl MeetingStore {
         let event = conn
             .query_row(
                 "SELECT e.key, e.source_id, e.uid, e.title, e.starts_at, e.ends_at, e.all_day, e.cancelled,
-                        e.location, e.join_url, e.description
+                        e.location, e.join_url, e.description, e.instance_start
                  FROM calendar_events e WHERE e.key = ?1",
                 params![key],
                 Self::map_cal_event,
@@ -3490,6 +3836,7 @@ impl MeetingStore {
             location: row.get(8)?,
             join_url: row.get(9)?,
             description: row.get(10)?,
+            instance_start: row.get(11)?,
             attendees: Vec::new(),
         })
     }
@@ -3633,6 +3980,40 @@ mod tests {
         let s = MeetingStore::open_at(&path).unwrap();
         std::mem::forget(dir); // Tempdir bis Prozessende behalten
         s
+    }
+
+    #[test]
+    fn late_delta_is_materialized_in_time_order_with_distinct_indices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
+        let meeting = store.create_meeting("synthetic", MeetingSource::Live, Some(1)).unwrap();
+        for (segment_index, start_ms) in [(0, 1000), (1, 0)] {
+            store.append_delta(&meeting.id, &TranscriptDelta {
+                new_segments: vec![StoredSegment {
+                    segment_index, start_ms, end_ms: start_ms + 1000,
+                    text: "synthetic".into(), channel: 0, speaker_index: None, words: None,
+                }],
+            }).unwrap();
+        }
+        let segments = store.get_segments(&meeting.id).unwrap();
+        assert_eq!(segments.iter().map(|s| (s.start_ms, s.segment_index)).collect::<Vec<_>>(), vec![(0, 1), (1000, 0)]);
+    }
+
+    #[test]
+    fn nonblocking_delta_connection_returns_busy_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
+        let meeting = store.create_meeting("synthetic", MeetingSource::Live, Some(1)).unwrap();
+        let live_store = store.nonblocking();
+        let conn = live_store.get_connection().unwrap();
+        let busy_ms: i64 = conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0)).unwrap();
+        assert_eq!(busy_ms, 0);
+        let lock = store.get_connection().unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let error = live_store.append_delta(&meeting.id, &TranscriptDelta { new_segments: vec![] }).unwrap_err();
+        assert!(error.chain().any(|cause| matches!(cause.downcast_ref::<rusqlite::Error>(), Some(rusqlite::Error::SqliteFailure(code, _)) if code.code == rusqlite::ErrorCode::DatabaseBusy)));
+        lock.execute_batch("ROLLBACK").unwrap();
+        live_store.append_delta(&meeting.id, &TranscriptDelta { new_segments: vec![] }).unwrap();
     }
 
     // ---- M2-P2c2: metadata_json-Helfer ---------------------------------------
@@ -6537,7 +6918,9 @@ mod tests {
                 "description",
                 "reminded_at",
                 "dismissed_at",
-                "fetched_at"
+                "fetched_at",
+                // Index 17 der Kette (Besprechungsplanung P3), hinten angehaengt.
+                "instance_start"
             ]
         );
         assert_eq!(
@@ -6628,6 +7011,7 @@ mod tests {
             location: Some("Raum 2.14".into()),
             join_url: Some("https://meet.google.com/abc-defg-hij".into()),
             description: Some("Agenda\nPunkt 1".into()),
+            instance_start: None,
             attendees: vec![
                 Attendee {
                     email: Some("anna.berg@example.com".into()),

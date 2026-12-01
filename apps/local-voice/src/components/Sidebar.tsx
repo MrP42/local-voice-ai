@@ -14,6 +14,7 @@ import {
   History,
   Cpu,
   BotMessageSquare,
+  CalendarCheck,
   Plug,
   Users,
   Volume2,
@@ -22,6 +23,7 @@ import {
   FolderArchive,
   Folder,
   UserRound,
+  UserRoundCog,
   X,
 } from "lucide-react";
 import {
@@ -37,7 +39,8 @@ import { VoiceCallPage } from "./voice-call/VoiceCallPage";
 import { KontoProfilSeite } from "./konto/KontoProfilSeite";
 import { LibraryPage } from "./library/LibraryPage";
 import { AblagePage } from "./ablage/AblagePage";
-import { ProjektePage } from "./projekte/ProjektePage";
+import { AssistentenPage } from "./assistenten/AssistentenPage";
+import { PlanungPage } from "./planung/PlanungPage";
 
 export type SidebarSection = keyof typeof SECTIONS_CONFIG;
 
@@ -79,6 +82,12 @@ export const SECTIONS_CONFIG = {
     icon: Users,
     component: MeetingsSettings,
   },
+  // lva#534 P2: Besprechungen planen (Ziel, Agenda, Rollen, Unterlagen); Outlook führt die Zeit.
+  planung: {
+    labelKey: "sidebar.planung",
+    icon: CalendarCheck,
+    component: PlanungPage,
+  },
   // Altes Sprungziel (Fußleiste, Assistent, gemerkte Auswahl): App.tsx leitet auf „home“ um.
   voice: {
     labelKey: "sidebar.voiceCall",
@@ -115,16 +124,24 @@ export const SECTIONS_CONFIG = {
     icon: FolderArchive,
     component: AblagePage,
   },
-  // lva#365 P4b: Projekte bündeln Bücher, Texte, Aufnahmen und Dateien; je Eintrag „Als Kontext“.
+  // lva#365 P4b, seit lva#826 ohne eigene Seite: Projekte sind Räume im Chat. Der Bereich bleibt als
+  // Sprungziel (gemerkter Bereich, lv-navigate); App.tsx zeigt dafür den Chat und öffnet den Raum.
   projekte: {
     labelKey: "sidebar.projekte",
     icon: Folder,
-    component: ProjektePage,
+    component: VoiceCallPage,
   },
   settings: {
     labelKey: "sidebar.settings",
     icon: Cog,
     component: AppSettings,
+  },
+  // lva#556 (G2 Teil 2): Assistenten verwalten und bearbeiten. Wie „Mein Profil“ kein Eintrag der Seitenleiste: die Seite
+  // öffnet aus der Auswahl des Assistenten im Gespräch („Assistenten verwalten …“).
+  assistenten: {
+    labelKey: "assistenten.titel",
+    icon: UserRoundCog,
+    component: AssistentenPage,
   },
   // ADR-0024: „Mein Profil“ öffnet über das Profilmenü oben rechts; die Seitenleiste
   // listet sie bewusst nicht (PRIMARY/UTILITIES nennen ihre Einträge einzeln).
@@ -155,11 +172,13 @@ const PRIMARY = [
   "home",
   "history",
   "meetings",
+  "planung",
   "tts",
   "library",
   "ablage",
-  "projekte",
 ] as const;
+// lva#826: „Projekte“ steht nicht mehr in der Navigation; Projekte sind Räume im Chat (Start). Der
+// Bereich bleibt als Ziel für alte Sprünge und leitet dorthin um (App.tsx).
 // Modelle, Integrationen und Einstellungen stehen seit ADR-0027 im Profilmenü
 // (Profilkreis unten links), nicht mehr als Einträge der Navigation.
 

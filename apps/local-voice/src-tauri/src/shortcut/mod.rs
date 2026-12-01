@@ -12,6 +12,18 @@
 mod handler;
 pub mod handy_keys;
 mod tauri_impl;
+#[cfg(target_os = "windows")]
+mod windows_hotkey;
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_binding_supported(raw: &str) -> bool {
+    windows_hotkey::parse_shortcut(raw).is_ok()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn recording_started(app: &AppHandle, binding_id: &str, hotkey: &str) {
+    windows_hotkey::recording_started(app, binding_id, hotkey);
+}
 
 use log::{error, info, warn};
 use serde::Serialize;
@@ -31,15 +43,20 @@ use crate::tray;
 // Note: Commands are accessed via shortcut::handy_keys:: in lib.rs
 
 /// Initialize shortcuts using the configured implementation
-pub fn init_shortcuts(app: &AppHandle) {
+pub fn init_shortcuts(app: &AppHandle) -> Result<(), String> {
     let user_settings = settings::load_or_create_app_settings(app);
 
     // Check which implementation to use
     match user_settings.keyboard_implementation {
         KeyboardImplementation::Tauri => {
-            tauri_impl::init_shortcuts(app);
+            tauri_impl::init_shortcuts(app)
         }
         KeyboardImplementation::HandyKeys => {
+            #[cfg(target_os = "windows")]
+            if !user_settings.keyboard_hooks_explicitly_enabled {
+                warn!("Legacy HandyKeys bindings retained; explicit backend choice required before hooks can start");
+                return Err("HandyKeys requires an explicitly saved keyboard backend choice".into());
+            }
             if let Err(e) = handy_keys::init_shortcuts(app) {
                 error!("Failed to initialize handy-keys shortcuts: {}", e);
                 // Fall back to Tauri implementation and persist this fallback
@@ -50,8 +67,10 @@ pub fn init_shortcuts(app: &AppHandle) {
                 settings.keyboard_implementation = KeyboardImplementation::Tauri;
                 settings::write_settings(app, settings);
 
-                tauri_impl::init_shortcuts(app);
+                tauri_impl::init_shortcuts(app)?;
+                return Err(e);
             }
+            Ok(())
         }
     }
 }
@@ -189,6 +208,7 @@ pub fn change_binding(
 
     // Update the binding in the settings
     settings.bindings.insert(id, updated_binding.clone());
+    settings.keyboard_hooks_migration_pending = false;
 
     // Save the settings
     settings::write_settings(&app, settings);
@@ -257,12 +277,52 @@ pub fn change_keyboard_implementation_setting(
     app: AppHandle,
     implementation: String,
 ) -> Result<ImplementationChangeResult, String> {
+    #[cfg(target_os = "windows")]
+    if app
+        .try_state::<std::sync::Arc<crate::managers::audio::AudioRecordingManager>>()
+        .is_some_and(|audio| audio.is_recording())
+    {
+        return Err("Stop recording before changing the keyboard backend".into());
+    }
     let current_settings = settings::get_settings(&app);
     let current_impl = current_settings.keyboard_implementation;
     let new_impl = parse_keyboard_implementation(&implementation);
+    if new_impl == KeyboardImplementation::HandyKeys {
+        crate::richtlinie::erlauben(crate::richtlinie::Vorgang::TastaturHook)?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Die bestehende Backend-Auswahl ist die ausdrueckliche Wahl. Erst
+        // speichern und nachlesen, dann darf ein Hook-Manager entstehen.
+        let mut chosen = current_settings.clone();
+        chosen.keyboard_implementation = new_impl;
+        chosen.keyboard_hooks_explicitly_enabled = new_impl == KeyboardImplementation::HandyKeys;
+        chosen.keyboard_hooks_migration_pending = false;
+        settings::try_write_settings(&app, chosen)?;
+        use tauri_plugin_store::StoreExt;
+        if let Err(error) = app
+            .store(crate::portable::store_path(settings::SETTINGS_STORE_PATH))
+            .and_then(|store| store.save())
+        {
+            settings::write_settings(&app, current_settings.clone());
+            return Err(format!("Keyboard backend choice could not be saved: {error}"));
+        }
+        let saved = settings::get_settings(&app);
+        if saved.keyboard_implementation != new_impl
+            || saved.keyboard_hooks_explicitly_enabled
+                != (new_impl == KeyboardImplementation::HandyKeys)
+        {
+            return Err("Keyboard backend choice could not be saved".into());
+        }
+    }
 
     // If same implementation, nothing to do
-    if current_impl == new_impl {
+    let needs_hook_init = cfg!(target_os = "windows")
+        && new_impl == KeyboardImplementation::HandyKeys
+        && (!current_settings.keyboard_hooks_explicitly_enabled
+            || app.try_state::<handy_keys::HandyKeysState>().is_none());
+    if current_impl == new_impl && !needs_hook_init {
         return Ok(ImplementationChangeResult {
             success: true,
             reset_bindings: vec![],
@@ -275,7 +335,11 @@ pub fn change_keyboard_implementation_setting(
     );
 
     // Unregister all shortcuts from the current implementation
-    unregister_all_shortcuts(&app, current_impl);
+    if let Err(error) = unregister_all_shortcuts(&app, current_impl) {
+        #[cfg(target_os = "windows")]
+        settings::try_write_settings(&app, current_settings)?;
+        return Err(error);
+    }
 
     // Update the setting
     let mut settings = settings::get_settings(&app);
@@ -354,7 +418,19 @@ fn parse_keyboard_implementation(s: &str) -> KeyboardImplementation {
 }
 
 /// Unregister all shortcuts for the current implementation
-fn unregister_all_shortcuts(app: &AppHandle, implementation: KeyboardImplementation) {
+fn unregister_all_shortcuts(
+    app: &AppHandle,
+    implementation: KeyboardImplementation,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    if implementation == KeyboardImplementation::HandyKeys {
+        // Unregister allein beendet den Listener nicht. Keine State-Referenzen
+        // durch unmanage entwerten: der Besitzerthread beendet den Manager.
+        if let Some(state) = app.try_state::<handy_keys::HandyKeysState>() {
+            state.suspend()?;
+        }
+        return Ok(());
+    }
     let bindings = settings::get_bindings(app);
 
     for (id, binding) in bindings {
@@ -375,6 +451,7 @@ fn unregister_all_shortcuts(app: &AppHandle, implementation: KeyboardImplementat
             );
         }
     }
+    Ok(())
 }
 
 /// Register all shortcuts for a specific implementation, validating and resetting invalid ones
@@ -449,7 +526,7 @@ fn initialize_handy_keys_with_rollback(app: &AppHandle) -> Result<bool, String> 
         let mut settings = settings::get_settings(app);
         settings.keyboard_implementation = KeyboardImplementation::Tauri;
         settings::write_settings(app, settings);
-        tauri_impl::init_shortcuts(app);
+        let _ = tauri_impl::init_shortcuts(app);
         return Err(format!(
             "Failed to initialize HandyKeys: {}. Reverted to Tauri.",
             e
@@ -470,6 +547,18 @@ pub fn change_ptt_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.push_to_talk = enabled;
     settings::write_settings(&app, settings);
+    Ok(())
+}
+
+/// lva#573: Proxy für Modell-Downloads setzen (leer = wie Windows).
+#[tauri::command]
+#[specta::specta]
+pub fn change_download_proxy_setting(app: AppHandle, proxy: Option<String>) -> Result<(), String> {
+    let wert = crate::netz::proxy::normalisiere(proxy.as_deref().unwrap_or(""))?;
+    let mut settings = settings::get_settings(&app);
+    settings.download_proxy = wert.clone();
+    settings::write_settings(&app, settings);
+    crate::netz::proxy::setze_eigenen(wert.as_deref());
     Ok(())
 }
 
@@ -593,10 +682,21 @@ pub fn change_meeting_model_setting(app: AppHandle, model: Option<String>) -> Re
     Ok(())
 }
 
+/// Genaues Modell fuer schwierige Aufnahmen (`accurate_model`); leer = keines.
+#[tauri::command]
+#[specta::specta]
+pub fn change_accurate_model_setting(app: AppHandle, model: Option<String>) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.accurate_model = model.filter(|m| !m.trim().is_empty());
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
 // M1-P1f
 #[tauri::command]
 #[specta::specta]
 pub fn change_meeting_capture_system_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    if enabled { crate::richtlinie::erlauben(crate::richtlinie::Vorgang::Systemton)?; }
     let mut settings = settings::get_settings(&app);
     settings.meeting_capture_system = enabled;
     settings::write_settings(&app, settings);
@@ -661,6 +761,9 @@ pub fn change_meeting_detect_mode_setting(
     app: AppHandle,
     mode: crate::managers::meeting_detect::DetectMode,
 ) -> Result<(), String> {
+    if mode != crate::managers::meeting_detect::DetectMode::Off {
+        crate::richtlinie::erlauben(crate::richtlinie::Vorgang::Prozessabfrage)?;
+    }
     let mut settings = settings::get_settings(&app);
     settings.meeting_detect_mode = mode;
     settings::write_settings(&app, settings);
@@ -1169,6 +1272,7 @@ pub fn change_start_hidden_setting(app: AppHandle, enabled: bool) -> Result<(), 
 #[tauri::command]
 #[specta::specta]
 pub fn change_autostart_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    if enabled { crate::richtlinie::erlauben(crate::richtlinie::Vorgang::Autostart)?; }
     let mut settings = settings::get_settings(&app);
     settings.autostart_enabled = enabled;
     settings::write_settings(&app, settings);
@@ -1177,6 +1281,9 @@ pub fn change_autostart_setting(app: AppHandle, enabled: bool) -> Result<(), Str
     let autostart_manager = app.autolaunch();
     if enabled {
         let _ = autostart_manager.enable();
+    } else if crate::richtlinie::autostart_nur_eigener(crate::richtlinie::aktuell()) {
+        // lva#905: das Plugin loescht nach Namen, also auch fremde Eintraege.
+        crate::richtlinie::autostart_entfernen(&app)?;
     } else {
         let _ = autostart_manager.disable();
     }
@@ -1607,6 +1714,7 @@ pub fn delete_post_process_prompt(app: AppHandle, id: String) -> Result<(), Stri
 
 #[tauri::command]
 #[specta::specta]
+#[allow(deprecated)]
 pub async fn fetch_post_process_models(
     app: AppHandle,
     provider_id: String,
@@ -1647,7 +1755,7 @@ pub async fn fetch_post_process_models(
         ));
     }
 
-    crate::llm_client::fetch_models(provider, api_key).await
+    crate::llm_versand::uebergang::fetch_models(provider, api_key).await
 }
 
 #[tauri::command]

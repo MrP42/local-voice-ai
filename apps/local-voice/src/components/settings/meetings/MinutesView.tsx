@@ -8,6 +8,7 @@ import React, {
 import { DocUsageLine } from "./DocUsageLine";
 import { useTranslation } from "react-i18next";
 import { save } from "@tauri-apps/plugin-dialog";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   commands,
   events,
@@ -23,31 +24,23 @@ import {
   progressPercent,
 } from "@/lib/meetingMinutes";
 import { Alert } from "../../ui/Alert";
+import { Button } from "../../ui/Button";
+import { requestOpenMeetingAiRelease } from "@/lib/meetingAiRelease";
 import Badge from "../../ui/Badge";
-import { IconAction } from "../../ui/IconAction";
 import {
   MarkdownContent,
   type SlideRefs,
 } from "../../whats-new/MarkdownContent";
 import { defaultDocBasis } from "./language/DocBasisFields";
-import { ReadAloudButton } from "./ReadAloudButton";
+import { ReadAloudStatus, useReadAloudActions } from "./ReadAloudButton";
+import type { DocActions } from "./docActions";
 import { useReadAloudHighlight } from "./useReadAloudHighlight";
 import { staticSharesTable } from "./SpeakerSharesTable";
 import {
   splitSpeakerSection,
   withoutSpeakerSection,
 } from "@/lib/meetingSpeakerShares";
-import {
-  Check,
-  ChevronDown,
-  Copy,
-  Download,
-  FileText,
-  History,
-  Pencil,
-  RefreshCw,
-  Sparkles,
-} from "lucide-react";
+import { Check, ChevronDown, FileText, History, Pencil } from "lucide-react";
 import { ActionMenu } from "../../ui/ActionMenu";
 import { locateInMarkdown } from "@/lib/minutesEdit";
 import { MinutesEditor, minutesDraftFor } from "./MinutesEditor";
@@ -84,6 +77,12 @@ interface MinutesViewProps {
    * bedienbare Tabelle (Hörproben, Namen). Nur beim Protokoll.
    */
   speakerTable?: React.ReactNode;
+  /**
+   * lva#1023: meldet die Handlungen des angezeigten Dokuments (Kopieren, Speichern,
+   * Neu erzeugen, Bearbeiten, Vorlesen) an den Kopf der Besprechung, der sie in den
+   * Menüs „Kopieren“ und „Mehr“ anbietet; `null` beim Aushängen.
+   */
+  onActions?: (actions: DocActions | null) => void;
 }
 
 export const MinutesView: React.FC<MinutesViewProps> = ({
@@ -93,6 +92,7 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
   docType,
   toolbarLead,
   speakerTable,
+  onActions,
 }) => {
   const { t, i18n } = useTranslation();
   const docKind = docType ? docType.kind : "minutes";
@@ -138,6 +138,11 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
   const [progress, setProgress] = useState<MinutesProgress | null>(null);
   const [meta, setMeta] = useState<MinutesMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Kein Fehler, sondern der Hinweis, was zuerst fehlt: ohne Transkript gibt es nichts
+  // zu protokollieren (#537).
+  const [needsTranscript, setNeedsTranscript] = useState(false);
+  // lva#938: Cloud-Modell für diese Aufnahme gesperrt; der Hinweis bietet die Freigabe an.
+  const [cloudBlocked, setCloudBlocked] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   // The rendered preview doubles as the source for the formatted clipboard
@@ -173,6 +178,7 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
         return;
       }
       setError(null);
+      setCloudBlocked(false);
       const minutes = result.data
         .filter((d) => d.kind === docKind)
         .sort((a, b) => b.version - a.version);
@@ -230,12 +236,32 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
   }, [meetingId, loadLatest]);
 
   const errorText = useCallback(
-    (raw: string) =>
-      t(`meetings.minutes.errors.${minutesErrorCode(raw)}`, {
-        error: minutesErrorDetail(raw),
+    (raw: string) => {
+      const code = minutesErrorCode(raw);
+      const detail = minutesErrorDetail(raw);
+      const text = t(`meetings.minutes.errors.${code}`, {
+        error: detail,
         defaultValue: raw,
-      }),
+      });
+      // Speichermangel: die gemessenen Zahlen (frei, gebraucht, Reserve)
+      // gehören dazu, sonst ist die Ursache auf fremden Rechnern nicht
+      // nachvollziehbar.
+      return code === "memory_low" && detail !== raw && /\d/.test(detail)
+        ? `${text} (${detail})`
+        : text;
+    },
     [t],
+  );
+
+  // `no_transcript` ist kein Fehler der App, sondern der Hinweis, was zuerst fehlt.
+  const showError = useCallback(
+    (raw: string) => {
+      const noTranscript = minutesErrorCode(raw) === "no_transcript";
+      setNeedsTranscript(noTranscript);
+      setCloudBlocked(minutesErrorCode(raw) === "cloud_gesperrt");
+      setError(noTranscript ? null : errorText(raw));
+    },
+    [errorText],
   );
 
   // Fortschritt, Ende und Fehler des Laufs -- auch eines, den ein anderer
@@ -260,13 +286,15 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
           setRunning(false);
           setProgress(null);
           setError(null);
+          setCloudBlocked(false);
+          setNeedsTranscript(false);
           void loadLatest();
           void loadMeta();
         } else {
           setRunning(false);
           setProgress(null);
           if (payload.code !== "minutes_cancelled") {
-            setError(errorText(payload.code));
+            showError(payload.code);
           }
         }
       });
@@ -293,6 +321,8 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
         setRunning(false);
         setProgress(null);
         setError(null);
+        setCloudBlocked(false);
+        setNeedsTranscript(false);
         void loadLatest();
         void loadMeta();
       } else {
@@ -300,14 +330,14 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
         setProgress(null);
         // Ein Stopp ist kein Fehler.
         if (payload.code !== "minutes_cancelled") {
-          setError(errorText(payload.code));
+          showError(payload.code);
         }
       }
     });
     return () => {
       void un.then((f) => f());
     };
-  }, [meetingId, docKey, loadLatest, loadMeta, loadRunState, errorText]);
+  }, [meetingId, docKey, loadLatest, loadMeta, loadRunState, showError]);
 
   const generate = async () => {
     if (editing || generatingRef.current) return;
@@ -325,6 +355,8 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
     setRunning(true);
     setProgress(null);
     setError(null);
+    setCloudBlocked(false);
+    setNeedsTranscript(false);
     setSaved(null);
     // `null`: die Vorlage, die fuer diese Besprechung gewaehlt ist (Menue, Vorlage).
     // G5: aktive Fassung, Sprache = letzte Wahl bzw. die der App.
@@ -349,7 +381,7 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
       setRunning(false);
       setProgress(null);
       if (minutesErrorCode(result.error) !== "minutes_cancelled") {
-        setError(errorText(result.error));
+        showError(result.error);
       }
       return;
     }
@@ -481,6 +513,7 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
   const copyMinutes = async () => {
     if (!doc) return;
     setError(null);
+    setCloudBlocked(false);
     // D5: die Folienmarken sind im Dokument Schaltflaechen; in der Zwischenablage stehen sie
     // wieder als Text (`[F7]`), wie im gespeicherten Protokoll.
     const preview = previewRef.current?.cloneNode(true) as
@@ -491,6 +524,12 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
     preview?.querySelectorAll("[data-slide-ref]").forEach((el) => {
       el.replaceWith(
         document.createTextNode(`[F${el.getAttribute("data-slide-ref")}]`),
+      );
+    });
+    // lva#1026: ebenso die Zeitmarken (`[12:34]`).
+    preview?.querySelectorAll("[data-time-ref]").forEach((el) => {
+      el.replaceWith(
+        document.createTextNode(`[${el.getAttribute("data-time-ref")}]`),
       );
     });
     // #242: die bedienbare Sprechertabelle als schlichte Tabelle.
@@ -505,16 +544,22 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
     });
     const html = preview?.innerHTML;
     try {
-      if (html && typeof ClipboardItem !== "undefined") {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/html": new Blob([html], { type: "text/html" }),
-            "text/plain": new Blob([doc.body], { type: "text/plain" }),
-          }),
-        ]);
-      } else {
-        // A webview without ClipboardItem still gets the Markdown.
-        await navigator.clipboard.writeText(doc.body);
+      try {
+        if (html && typeof ClipboardItem !== "undefined") {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/html": new Blob([html], { type: "text/html" }),
+              "text/plain": new Blob([doc.body], { type: "text/plain" }),
+            }),
+          ]);
+        } else {
+          // A webview without ClipboardItem still gets the Markdown.
+          await navigator.clipboard.writeText(doc.body);
+        }
+      } catch {
+        // lva#1049: Nach Reiterwechsel und Laden fehlt WebKit die Nutzergeste.
+        // Das vorhandene Tauri-Plugin schreibt den Markdown-Text auch dann.
+        await writeText(doc.body);
       }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
@@ -526,6 +571,7 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
   const exportMinutes = async () => {
     if (!doc) return;
     setError(null);
+    setCloudBlocked(false);
     setSaved(null);
     const baseName = docType
       ? `${meetingTitle} \u2013 ${docType.title}`
@@ -559,6 +605,55 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
     setSaved(target);
   };
 
+  const fileStem = docType
+    ? `${meetingTitle} \u2013 ${docType.title}`
+    : meetingTitle;
+  const readAloud = useReadAloudActions({
+    speakKey,
+    getMarkdown: () => (doc ? withoutSpeakerSection(doc.body) : null),
+    fileStem,
+  });
+
+  // lva#1023: die Handlungen gehen an den Kopf (Menüs „Kopieren“ und „Mehr“). Die
+  // Einträge rufen immer die aktuelle Fassung auf; gemeldet wird neu, wenn sich ändert,
+  // was die Menüs zeigen (Dokument da, Lauf, Bearbeitung, Export).
+  const latest = useRef({
+    copyMinutes,
+    exportMinutes,
+    generate,
+    startEdit,
+    readAloud,
+  });
+  latest.current = {
+    copyMinutes,
+    exportMinutes,
+    generate,
+    startEdit,
+    readAloud,
+  };
+  const ready = !(loading && !doc);
+  const hasDoc = doc !== null;
+  const isEditing = editing !== null;
+  const savingAudio = readAloud.saving !== null;
+  const docTitle = docType?.title ?? null;
+  useEffect(() => {
+    if (!onActions || !ready) return;
+    onActions({
+      docTitle,
+      hasDoc,
+      running,
+      editing: isEditing,
+      savingAudio,
+      copy: () => void latest.current.copyMinutes(),
+      save: () => void latest.current.exportMinutes(),
+      generate: () => void latest.current.generate(),
+      edit: () => latest.current.startEdit(),
+      readAloud: () => void latest.current.readAloud.speak(),
+      saveAudio: () => void latest.current.readAloud.saveAudio(),
+    });
+  }, [onActions, ready, docTitle, hasDoc, running, isEditing, savingAudio]);
+  useEffect(() => () => onActions?.(null), [onActions]);
+
   // Neu laden (Umbenennen, Ende eines Laufs) ersetzt das Dokument an Ort und
   // Stelle; "Lädt" nur, solange noch nichts da ist (#242: sonst verlöre die
   // Sprechertabelle Fokus und laufende Hörprobe).
@@ -582,109 +677,48 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
         className="minutes-toolbar lv-touch-icons sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-mid-gray/20 bg-background pt-0.5 pb-1"
       >
         {toolbarLead}
-        <IconAction
-          size="sm"
-          icon={doc ? RefreshCw : Sparkles}
-          label={
-            doc
-              ? t("meetings.detail.regenerate")
-              : t("meetings.detail.generate")
-          }
-          description={t("meetings.minutes.regenerateHint")}
-          testId="minutes-generate"
-          disabled={running || editing !== null}
-          onClick={() => void generate()}
-        />
-        {doc && (
-          <>
-            <IconAction
-              size="sm"
-              icon={Pencil}
-              label={t("meetings.minutes.edit.start")}
-              description={t("meetings.minutes.edit.startHint")}
-              testId="minutes-edit"
-              aria-pressed={editing !== null}
-              className={
-                editing
-                  ? "!border-logo-primary/60 !bg-logo-primary/15 !text-text"
-                  : ""
-              }
-              disabled={running || editing !== null}
-              onClick={() => startEdit()}
-            />
-            {versions.length > 1 && (
-              <ActionMenu
-                menuLabel={t("meetings.minutes.versions.menu")}
-                widthClass="w-72"
-                trigger={{
-                  icon: History,
-                  size: "sm",
-                  label: t("meetings.minutes.versions.label", {
-                    version: doc.version,
-                    count: versions.length,
-                  }),
-                  description: t("meetings.minutes.versions.hint"),
-                  testId: "minutes-versions",
-                  disabled: editing !== null,
-                }}
-                items={versions.map((v, i) => ({
-                  id: v.id,
-                  label: t(
-                    v.edited
-                      ? "meetings.minutes.versions.itemEdited"
-                      : "meetings.minutes.versions.item",
-                    {
-                      version: v.version,
-                      date: new Date(v.created_at * 1000).toLocaleString(
-                        i18n.language,
-                        { dateStyle: "short", timeStyle: "short" },
-                      ),
-                    },
+        {/* lva#1023: Neu erzeugen, Bearbeiten, Kopieren, Herunterladen, Vorlesen und
+            Audio speichern stehen beschriftet in den Menüs „Kopieren“ und „Mehr“ im
+            Kopf der Besprechung; hier bleibt, was den Zustand zeigt. */}
+        {doc && versions.length > 1 && (
+          <ActionMenu
+            menuLabel={t("meetings.minutes.versions.menu")}
+            widthClass="w-72"
+            labeled={{ size: "sm" }}
+            trigger={{
+              icon: History,
+              label: t("meetings.minutes.versions.label", {
+                version: doc.version,
+                count: versions.length,
+              }),
+              description: t("meetings.minutes.versions.hint"),
+              testId: "minutes-versions",
+              disabled: editing !== null,
+            }}
+            items={versions.map((v, i) => ({
+              id: v.id,
+              label: t(
+                v.edited
+                  ? "meetings.minutes.versions.itemEdited"
+                  : "meetings.minutes.versions.item",
+                {
+                  version: v.version,
+                  date: new Date(v.created_at * 1000).toLocaleString(
+                    i18n.language,
+                    { dateStyle: "short", timeStyle: "short" },
                   ),
-                  title:
-                    i === 0 ? t("meetings.minutes.versions.latest") : undefined,
-                  icon: v.id === doc.id ? Check : FileText,
-                  testId: `minutes-version-${v.version}`,
-                  onSelect: () => setSelectedId(i === 0 ? null : v.id),
-                }))}
-              />
-            )}
-            <IconAction
-              size="sm"
-              icon={copied ? Check : Copy}
-              label={
-                copied
-                  ? t("meetings.detail.copied")
-                  : docType
-                    ? t("meetings.documents.copy")
-                    : t("meetings.minutes.copy")
-              }
-              description={t("meetings.minutes.copyHint")}
-              testId="minutes-copy"
-              disabled={editing !== null}
-              onClick={copyMinutes}
-            />
-            <IconAction
-              size="sm"
-              icon={Download}
-              label={t("meetings.minutes.download")}
-              description={t("meetings.detail.export")}
-              testId="minutes-export"
-              disabled={editing !== null}
-              onClick={exportMinutes}
-            />
-            <ReadAloudButton
-              speakKey={speakKey}
-              getMarkdown={() => withoutSpeakerSection(doc.body)}
-              testId="minutes-readaloud"
-              disabled={editing !== null}
-              fileStem={
-                docType
-                  ? `${meetingTitle} \u2013 ${docType.title}`
-                  : meetingTitle
-              }
-            />
-          </>
+                },
+              ),
+              title:
+                i === 0 ? t("meetings.minutes.versions.latest") : undefined,
+              icon: v.id === doc.id ? Check : FileText,
+              testId: `minutes-version-${v.version}`,
+              onSelect: () => setSelectedId(i === 0 ? null : v.id),
+            }))}
+          />
+        )}
+        {doc && (
+          <ReadAloudStatus speakKey={speakKey} testId="minutes-readaloud" />
         )}
         {running && (
           <Badge variant="secondary">
@@ -709,7 +743,36 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
         )}
       </div>
 
-      {error && <Alert variant="error">{error}</Alert>}
+      {error && !cloudBlocked && <Alert variant="error">{error}</Alert>}
+
+      {error && cloudBlocked && (
+        <Alert variant="warning">
+          <div
+            className="flex flex-col gap-2"
+            data-testid="minutes-cloud-blocked"
+          >
+            <span>{error}</span>
+            <div>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => requestOpenMeetingAiRelease(meetingId)}
+                data-testid="minutes-cloud-release"
+              >
+                {t("meetings.minutes.cloudBlocked.release")}
+              </Button>
+            </div>
+          </div>
+        </Alert>
+      )}
+
+      {needsTranscript && (
+        <Alert variant="info">
+          <span data-testid="minutes-no-transcript">
+            {t("meetings.minutes.errors.no_transcript")}
+          </span>
+        </Alert>
+      )}
 
       {running && <MinutesProgressBar progress={progress} />}
 
@@ -827,15 +890,26 @@ export const MinutesView: React.FC<MinutesViewProps> = ({
         </div>
       ) : (
         !running && (
-          <p className="text-sm text-text/60" data-testid="minutes-empty">
-            {docType
-              ? t("meetings.documents.empty", {
-                  title: docType.title,
-                  audience: docType.audience,
-                  length: docType.length,
-                })
-              : t("meetings.minutes.empty")}
-          </p>
+          <div className="space-y-2">
+            <p className="text-sm text-text/60" data-testid="minutes-empty">
+              {docType
+                ? t("meetings.documents.empty", {
+                    title: docType.title,
+                    audience: docType.audience,
+                    length: docType.length,
+                  })
+                : t("meetings.minutes.empty")}
+            </p>
+            <Button
+              size="sm"
+              variant="secondary"
+              data-testid="minutes-generate"
+              title={t("meetings.minutes.regenerateHint")}
+              onClick={() => void generate()}
+            >
+              {t("meetings.detail.generate")}
+            </Button>
+          </div>
         )
       )}
       {guard.dialog}

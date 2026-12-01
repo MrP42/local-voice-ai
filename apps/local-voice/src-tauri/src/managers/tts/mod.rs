@@ -6,6 +6,7 @@
 //! Settings, Events, Prozess-Spawn, Idle-Watchdog und Exit-Teardown.
 
 pub mod abbreviations;
+pub mod aussprache;
 pub mod availability;
 pub mod builder;
 pub mod compile_cache;
@@ -17,6 +18,7 @@ pub mod flow;
 pub mod gradium;
 pub mod hf_access;
 pub mod lang;
+pub mod live;
 pub mod loudness;
 pub mod models;
 pub mod notes;
@@ -28,6 +30,7 @@ pub mod piper;
 pub mod player;
 pub mod portable;
 pub mod pronunciation;
+pub mod lexikon;
 pub mod protocol;
 pub mod providers;
 pub mod registry;
@@ -36,6 +39,7 @@ pub mod stretch;
 pub mod timing;
 pub mod voices;
 
+use aussprache::Schutz;
 use engine::{EngineCaps, TtsEngine, TtsEngineKind};
 use player::{PlaybackControls, Player};
 use state::TtsPhase;
@@ -102,6 +106,8 @@ pub struct TtsCore {
     voice: Mutex<Option<String>>,
     /// Aktive Synthese-Engine (Dispatch siehe [`EngineImpl`]).
     engine: Mutex<EngineImpl>,
+    /// Nach Vorrang geordnete Regeln. Ein Lesefehler sperrt die Synthese statt alte Regeln zu nutzen.
+    lexikon: Mutex<Result<Vec<lexikon::LexikonEintrag>, String>>,
     /// Satz-Level-WAV-Cache: unveränderter Text (gleicher Satz, Seed und
     /// Stimme) wird beim erneuten Vorlesen nicht neu synthetisiert.
     wav_cache: Mutex<WavCache>,
@@ -390,6 +396,7 @@ impl TtsCore {
             output_device: Mutex::new(None),
             voice: Mutex::new(None),
             engine: Mutex::new(EngineImpl::Fish),
+            lexikon: Mutex::new(Ok(Vec::new())),
             wav_cache: Mutex::new(WavCache::new()),
             cache_dir: Mutex::new(None),
             start_claim: AtomicBool::new(false),
@@ -440,7 +447,7 @@ impl TtsCore {
         let voice = voice.as_deref();
         // Derselbe Text wie in `fetch_wav_cancellable`, sonst bildeten beide
         // verschiedene Schluessel (Tags, ausgeschriebene Abkuerzungen).
-        let text = Self::spoken_text(&engine, text);
+        let Ok(text) = self.spoken_text(&engine, text) else { return false; };
         let engine_tag = engine.cache_tag(voice);
         let key = WavCache::key(&engine_tag, &text, seed, voice);
         if self.wav_cache.lock().unwrap().get(key).is_some() {
@@ -554,22 +561,30 @@ impl TtsCore {
     ///   [`abbreviations`]). Das gilt fuer ALLE Engines -- Fish und Piper buchstabieren
     ///   „ca." ebenso wie Phonon es mit einer Pause liest. Stil-Tags und
     ///   Sprechermarker bleiben dabei unberuehrt.
-    fn spoken_text(engine: &EngineImpl, text: &str) -> String {
-        let tagless;
+    fn spoken_text(&self, engine: &EngineImpl, text: &str) -> Result<String, String> {
+        self.spoken_text_geschuetzt(engine, text, &Schutz::leer())
+    }
+
+    /// Wie [`Self::spoken_text`], mit den eingesetzten Aussprachen eines Assistenten
+    /// ([`Schutz`], lva#556): Sie durchlaufen die Tag-Behandlung und die Leerraumglaettung wie
+    /// jeder Text (Marken haben Vorrang), bleiben aber aus dem GANZEN Ausschreiben heraus (Datum,
+    /// Lexikon, Tabelle, Punktregeln). Der Schutz wird hier verbraucht: Was zurueckkommt, ist der
+    /// fertige Engine-Text, und nur an ihm haengt der Cache-Schluessel.
+    fn spoken_text_geschuetzt(&self, engine: &EngineImpl, text: &str, schutz: &Schutz) -> Result<String, String> {
         let caps = engine.caps();
-        let text = if caps.style_tags {
-            text
+        let (text, schutz) = if caps.style_tags {
+            (text.to_string(), schutz.clone())
         } else if caps.pace_tags {
             // Phonon: Tempo-Tags bleiben stehen (Adapter macht daraus
             // `duration_delta`), alle anderen Tags fallen weg. Sie gehen damit
             // auch in den Cache-Schluessel ein: langsamer gesprochen ist anderes Audio.
-            tagless = protocol::strip_tag_spans_keep_pace(text);
-            tagless.as_str()
+            protocol::strip_tag_spans_keep_pace_mit_schutz(text, schutz)
         } else {
-            tagless = protocol::strip_tag_spans(text);
-            tagless.as_str()
+            protocol::strip_tag_spans_mit_schutz(text, schutz)
         };
-        abbreviations::expand_if_german(text)
+        let liste = self.lexikon.lock().unwrap().clone()?;
+        let (text, schutz) = lexikon::anwenden(&text, &schutz, &liste);
+        Ok(abbreviations::expand_if_german_geschuetzt(&text, &schutz))
     }
 
     /// Dispatch-Punkt der Synthese: ein Cache-Miss in [`Self::fetch_wav`]
@@ -842,7 +857,61 @@ impl TtsCore {
         voice: Option<&str>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Vec<u8>, String> {
-        self.fetch_wav_inner(port, seed, text, voice, cancel, Fetch::Cached(Claim::Wait))
+        self.fetch_wav_inner(
+            port,
+            seed,
+            text,
+            voice,
+            cancel,
+            Fetch::Cached(Claim::Wait),
+            &Schutz::leer(),
+        )
+        .await
+    }
+
+    /// Wie [`Self::fetch_wav_cancellable`] fuer Text, in dem ein Assistent Woerter durch ihre
+    /// Aussprache ersetzt hat (lva#556): `schutz` nennt die eingesetzten Stuecke, sie bleiben aus der
+    /// Aufbereitung heraus ([`Self::spoken_text_geschuetzt`]). Cache, Engine-Schnappschuss und
+    /// Abbruch sind dieselben; der Schluessel haengt allein am fertigen Engine-Text.
+    async fn fetch_wav_geschuetzt(
+        &self,
+        port: u16,
+        seed: i64,
+        text: &str,
+        voice: Option<&str>,
+        cancel: Option<&Arc<AtomicBool>>,
+        schutz: &Schutz,
+    ) -> Result<Vec<u8>, String> {
+        self.fetch_wav_inner(
+            port,
+            seed,
+            text,
+            voice,
+            cancel,
+            Fetch::Cached(Claim::Wait),
+            schutz,
+        )
+        .await
+    }
+
+    /// Ein Häppchen des Sprachgesprächs ab dem Punkt, an dem die Engine bereit ist: trimmen und
+    /// kappen (mit den Schutzbereichen, die dabei mitwandern) und über den Satz-Cache
+    /// synthetisieren. Eigene Funktion, weil sie ohne App prüfbar ist (`synthesize_wav` braucht
+    /// Einstellungen und Engine-Start).
+    async fn wav_fuer_gespraech(
+        &self,
+        text: &str,
+        schutz: &Schutz,
+        cancel: Option<&Arc<AtomicBool>>,
+    ) -> Result<Vec<u8>, String> {
+        let (prepared, schutz) = {
+            let max_chars = *self.max_chars.lock().unwrap();
+            protocol::prepare_text_mit_schutz(text, max_chars, schutz)
+                .ok_or_else(|| "empty text".to_string())?
+        };
+        let port = *self.port.lock().unwrap();
+        let seed = *self.seed.lock().unwrap();
+        self.fetch_wav_geschuetzt(port, seed, &prepared.text, None, cancel, &schutz)
             .await
     }
 
@@ -863,6 +932,7 @@ impl TtsCore {
             voice,
             Some(cancel),
             Fetch::Cached(Claim::Skip),
+            &Schutz::leer(),
         )
         .await
         .map(|bytes| !bytes.is_empty())
@@ -880,8 +950,16 @@ impl TtsCore {
         voice: Option<&str>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Vec<u8>, String> {
-        self.fetch_wav_inner(port, seed, text, voice, cancel, Fetch::Uncached)
-            .await
+        self.fetch_wav_inner(
+            port,
+            seed,
+            text,
+            voice,
+            cancel,
+            Fetch::Uncached,
+            &Schutz::leer(),
+        )
+        .await
     }
 
     async fn fetch_wav_inner(
@@ -892,6 +970,7 @@ impl TtsCore {
         voice: Option<&str>,
         cancel: Option<&Arc<AtomicBool>>,
         fetch: Fetch,
+        schutz: &Schutz,
     ) -> Result<Vec<u8>, String> {
         // Laeuft gerade ein Stimmwechsel, erst danach Stimme und Engine lesen:
         // sonst entstuende ein Satz mit der neuen Engine, die noch nicht bereit
@@ -917,8 +996,10 @@ impl TtsCore {
         // Der Schluessel haengt am AUSGESCHRIEBENEN Text: das Audio haengt an ihm,
         // und schon berechnete Saetze mit „ca." (samt Sprechpause) duerfen den
         // neuen, pausenlosen nicht ueberdecken. Texte ohne Abkuerzung behalten
-        // ihren bisherigen Schluessel.
-        let text = Self::spoken_text(&engine, text);
+        // ihren bisherigen Schluessel. Eingesetzte Aussprachen (`schutz`) werden hier
+        // verbraucht: der Schluessel entsteht allein aus dem fertigen Engine-Text, und es
+        // folgt keine weitere Aufbereitung.
+        let text = self.spoken_text_geschuetzt(&engine, text, schutz)?;
         let text = text.as_str();
         // Unveränderter Satz + gleiche Stimme/Seed/Engine → aus dem Cache,
         // ohne Server. Der Cache-Lookup bleibt VOR der Engine: was schon
@@ -1666,6 +1747,7 @@ impl TtsCore {
 /// Settings, Events und den Idle-Watchdog.
 pub struct TtsManager {
     core: Arc<TtsCore>,
+    lexikon_kontext: Mutex<lexikon::LexikonKontext>,
     app: tauri::AppHandle,
     child: Mutex<Option<Child>>,
     /// Job-Objekt des Kindprozesses (RAM-/CPU-Deckel); lebt genau so lange
@@ -1680,6 +1762,7 @@ pub struct TtsManager {
     /// Letzter Freitext-Sprechauftrag (Sätze + Position) — Basis für
     /// Pause/Weiter im Vorlesen-Feld, bewusst nicht persistiert.
     speak_session: Mutex<Option<SpeakSession>>,
+    live_speech: live::LiveSpeech,
     /// Abbruch-Flag des laufenden Datei-Exports. EIGENES Flag, nicht das der
     /// Wiedergabe: sonst würde ein Klick auf Stopp im Player den Export
     /// abwürgen (und umgekehrt) — zwei Vorgänge, zwei Schalter.
@@ -2550,12 +2633,35 @@ async fn run_translate_job(
 }
 
 impl TtsManager {
+    pub(crate) fn lexikon_kontext_setzen(&self, kontext: lexikon::LexikonKontext) -> Result<(), String> {
+        *self.lexikon_kontext.lock().unwrap() = kontext;
+        self.lexikon_auffrischen()
+    }
+
+    pub(crate) fn lexikon_auffrischen(&self) -> Result<(), String> {
+        let kontext = self.lexikon_kontext.lock().unwrap();
+        let neu = lexikon::fuer_kontext(&self.app, &kontext);
+        let ergebnis = neu.as_ref().map(|_| ()).map_err(Clone::clone);
+        let mut alt = self.core.lexikon.lock().unwrap();
+        if *alt != neu {
+            *alt = neu;
+            // Bereits vorgerechnete Folgesaetze erhalten denselben Wechselhinweis wie Stimmen.
+            self.core.mark_voice_changed();
+        }
+        ergebnis
+    }
+
+    pub(crate) fn update_belegt(&self) -> Result<bool, ()> {
+        self.core.phase.lock().map(|phase| *phase == TtsPhase::Speaking).map_err(|_| ())
+    }
+
     pub fn new(app: &tauri::AppHandle) -> Arc<Self> {
         use tauri::Emitter;
 
         let core = Arc::new(TtsCore::new(Arc::new(player::RodioPlayer)));
         let emitter = app.clone();
         *core.on_phase_change.lock().unwrap() = Some(Box::new(move |status: TtsStatus| {
+            crate::update_gate::geaendert(&emitter);
             if let Err(e) = emitter.emit("tts-state-changed", status) {
                 log::warn!("Could not emit tts-state-changed: {e}");
             }
@@ -2576,12 +2682,14 @@ impl TtsManager {
             );
             Self {
                 core,
+                lexikon_kontext: Mutex::new(lexikon::LexikonKontext::default()),
                 app: app.clone(),
                 child: Mutex::new(None),
                 child_guard: Mutex::new(None),
                 pending_reference: Mutex::new(None),
                 reading: Mutex::new(None),
                 speak_session: Mutex::new(None),
+                live_speech: live::LiveSpeech::default(),
                 export_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 prewarm_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
                 prefetch_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
@@ -2678,6 +2786,8 @@ impl TtsManager {
     /// Settings in den Kern spiegeln. Vor jedem Auftrag aufgerufen, damit
     /// Änderungen ohne App-Neustart wirken.
     pub fn refresh_from_settings(&self) {
+        // Fehler bleibt im Kern als Sperre erhalten; keine Dokumentinhalte im Log.
+        let _ = self.lexikon_auffrischen();
         // Zuerst den gemeinsamen Stand der Freigaben aus der Datei übernehmen
         // (unter der Sperre der Befehle): jede Prüfung während eines Auftrags
         // liest ihn, nicht eine beim Start eingefrorene Kopie.
@@ -2797,6 +2907,7 @@ impl TtsManager {
         raw: &str,
         sentence_index: usize,
     ) -> Result<usize, String> {
+        let _update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         use tauri::Emitter;
         // Eine Sitzung liest Satz fuer Satz und laesst sich jederzeit
         // anhalten; die Grenze `tts_max_chars` gilt deshalb je Satz (zu lange
@@ -2839,6 +2950,7 @@ impl TtsManager {
         char_offset: usize,
         only_one: bool,
     ) -> Result<usize, String> {
+        let _update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         // Ganzer Text wie in `speak_text_at`: die Grenze gilt je Satz, sonst
         // waere ein Klick hinter Zeichen 5000 nicht erreichbar (lva#149).
         let prepared =
@@ -3137,6 +3249,7 @@ impl TtsManager {
     /// Pfad-Check — es gibt keinen Server, und der Fish-GPU-Server darf bei
     /// aktiver Piper-Engine NIRGENDS anlaufen.
     pub async fn ensure_engine_ready(&self) -> Result<(), String> {
+        let _activity = crate::background_activity::tts_starting();
         match self.core.engine_snapshot() {
             EngineImpl::Fish => self.ensure_server().await,
             EngineImpl::Piper(p) => p.ensure_ready().await,
@@ -3152,6 +3265,7 @@ impl TtsManager {
         paragraphs: Vec<bool>,
         start: usize,
     ) -> Result<usize, String> {
+        let _update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         use tauri::Emitter;
         // Der Zaehler steht SOFORT: noch vor dem (womoeglich minutenlangen)
         // Serverstart und vor der ersten Synthese. `position` = vollstaendig
@@ -3234,6 +3348,7 @@ impl TtsManager {
     /// Versuch. Nicht mehr — schlaegt auch der fehl, liegt es an etwas
     /// anderem, und eine Schleife machte es nur langsamer, nicht besser.
     pub async fn ensure_server(&self) -> Result<(), String> {
+        let _activity = crate::background_activity::tts_starting();
         let first = self.try_start_server().await;
         let Err(error) = first else {
             return Ok(());
@@ -3371,9 +3486,9 @@ impl TtsManager {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start fish-speech: {e}"))?;
         // CPU-Deckel und Prioritaet fuer den ganzen Prozessbaum (Server +
@@ -3382,11 +3497,11 @@ impl TtsManager {
         // starb der Server mit 0xc0000005 (20.09.2026). Gegen Speichernot
         // wirken Start-Gate (oben) und der Speicherwaechter.
         let _ = free_mb;
-        let guard = crate::process_guard::ProcessGuard::attach(
-            &child,
+        let guard = crate::process_guard::ProcessGuard::attach_suspended(
+            &mut child,
             None,
             crate::process_guard::CPU_CAP_PERCENT,
-        );
+        )?;
         *self.child_guard.lock().unwrap() = guard;
         *self.child.lock().unwrap() = Some(child);
         self.core.owns_server.store(true, Ordering::Release);
@@ -3982,7 +4097,7 @@ impl TtsManager {
         let format = self.core.export_format.lock().unwrap().clone();
         let url = format!("{}/v1/tts", protocol::base_url(port));
         // Derselbe gesprochene Text wie beim Vorlesen (Abkuerzungen ausgeschrieben).
-        let spoken = TtsCore::spoken_text(&EngineImpl::Fish, &prepared.text);
+        let spoken = self.core.spoken_text(&EngineImpl::Fish, &prepared.text)?;
         let body = protocol::tts_request_body_in_format(&spoken, seed, voice.as_deref(), &format);
         let resp = self
             .core
@@ -4008,23 +4123,18 @@ impl TtsManager {
     /// Ein Stück Text mit der eingestellten Engine und Stimme zu WAV im
     /// Speicher (Sprachgespräch): derselbe Weg wie das Vorlesen — Satz-Cache,
     /// Abkürzungen, Anbieter-Guardrails —, nur ohne Wiedergabe und ohne Datei.
+    ///
+    /// `schutz` nennt die Stücke von `text`, die ein Assistent als Aussprache eingesetzt hat
+    /// (lva#556); `Schutz::leer()` für jeden anderen Aufrufer.
     pub async fn synthesize_wav(
         &self,
         text: &str,
+        schutz: &Schutz,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Vec<u8>, String> {
         self.refresh_from_settings();
         self.ensure_engine_ready().await?;
-        let prepared = {
-            let max_chars = *self.core.max_chars.lock().unwrap();
-            protocol::prepare_text(text, max_chars).ok_or_else(|| "empty text".to_string())?
-        };
-        let port = *self.core.port.lock().unwrap();
-        let seed = *self.core.seed.lock().unwrap();
-        let wav = self
-            .core
-            .fetch_wav_cancellable(port, seed, &prepared.text, None, cancel)
-            .await?;
+        let wav = self.core.wav_fuer_gespraech(text, schutz, cancel).await?;
         *self.core.last_used.lock().unwrap() = Instant::now();
         Ok(wav)
     }
@@ -4959,6 +5069,7 @@ impl TtsManager {
     /// Wiedergabe des geöffneten Dokuments ab der gespeicherten Position.
     /// Kehrt sofort zurück; Fortschritt kommt als `tts-reading-progress`.
     pub fn reading_play(self: &Arc<Self>) -> Result<(), String> {
+        let update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         let (key, title, sentences, paragraphs) = {
             let guard = self.reading.lock().unwrap();
             let session = guard.as_ref().ok_or("kein Dokument geöffnet")?;
@@ -4979,6 +5090,7 @@ impl TtsManager {
         let task_key = key.clone();
         let task_title = title.clone();
         tauri::async_runtime::spawn(async move {
+            let _update_start = update_start;
             let (key, title) = (task_key, task_title);
             manager.refresh_from_settings();
             // Bereits synthetisierte Passagen spielen offline — der Server
@@ -5178,7 +5290,6 @@ impl TtsManager {
         Ok((wav, server_start_ms, tts_ms))
     }
 
-    /// Beendet AUSSCHLIESSLICH einen selbst gestarteten Serverprozess.
     /// Den Fish-Speech-Server beenden — auch einen, den die App nicht selbst
     /// gestartet hat.
     ///
@@ -5187,10 +5298,9 @@ impl TtsManager {
     /// rund 17 GB VRAM, und wer ihn einmal von Hand gestartet hat, musste zum
     /// Taskmanager greifen, um seine Grafikkarte zurueckzubekommen.
     ///
-    /// Erkannt wird er ueber zwei Merkmale zugleich — er lauscht auf dem
-    /// eingestellten TTS-Port UND antwortet auf `/v1/health`. Ein fremdes
-    /// Programm, das zufaellig denselben Port belegt, wird damit nicht
-    /// getroffen; die Gesundheitsantwort ist der Ausweis.
+    /// Ausweis ist die Gesundheitsantwort auf `/v1/health`. Unter Windows muss
+    /// zusaetzlich der Programmpfad zur App oder zur konfigurierten
+    /// Fish-Laufzeit gehoeren; sonst bleibt der Portbesitzer unangetastet.
     pub async fn stop_server_any(&self) -> Result<(), String> {
         self.core.cancel_core();
 
@@ -5209,18 +5319,16 @@ impl TtsManager {
         }
         let pid = listening_pid(port)
             .ok_or_else(|| format!("Kein Prozess gefunden, der auf Port {port} lauscht"))?;
-        kill_pid(pid)?;
+        kill_pid(self, pid, port)?;
         log::info!("fish-speech (fremd gestartet, PID {pid}) auf Port {port} beendet");
         self.core.set_phase(TtsPhase::Stopped, None);
         Ok(())
     }
 
-    /// Hart beenden: alles abschießen, was auf dem TTS-Port lauscht — ohne
-    /// vorher zu fragen, ob es gesund ist.
+    /// Hart beenden: einen bestaetigten Server auf dem TTS-Port beenden,
+    /// auch wenn er nicht mehr gesund ist.
     ///
-    /// `stop_server_any` prüft bei einem fremd gestarteten Server erst die
-    /// Gesundheit und meldet „nichts zu beenden", wenn keine Antwort kommt.
-    /// Genau dann braucht man diesen Knopf aber: ein Server, der beim Starten
+    /// Ein Server, der beim Starten
     /// hängt oder nicht mehr antwortet, hält trotzdem rund 17 GB VRAM fest,
     /// und der einzige Ausweg war bisher der Taskmanager.
     ///
@@ -5241,7 +5349,7 @@ impl TtsManager {
         // Serverstart, der zweimal lief, hinterlässt einen Prozess, der uns
         // nicht mehr gehört (beobachtet am 20.08.2026, drei Startzeilen).
         let killed_foreign = match listening_pid(port) {
-            Some(pid) => match kill_pid(pid) {
+            Some(pid) => match kill_pid(self, pid, port) {
                 Ok(()) => {
                     log::info!("fish-speech auf Port {port} (PID {pid}) hart beendet");
                     true
@@ -5278,7 +5386,7 @@ impl TtsManager {
         if !crate::process_guard::session_ending() {
             let port = *self.core.port.lock().unwrap();
             if let Some(pid) = listening_pid(port) {
-                if let Err(e) = kill_pid(pid) {
+                if let Err(e) = kill_pid(self, pid, port) {
                     log::warn!("Could not stop server on port {port}: {e}");
                 }
             }
@@ -5292,26 +5400,13 @@ impl TtsManager {
     /// `Child::kill` beendet unter Windows NUR den direkten Prozess. Der
     /// Fish-API-Server startet aber einen Arbeitsprozess, und der haelt das
     /// Modell: gemessen am 21.08.2026 7,92 GB, die nach einem vermeintlich
-    /// erfolgreichen Stopp weiterliefen. Deshalb erst den Baum ueber
-    /// `taskkill /T`, danach der uebliche Weg als Rueckfallebene.
+    /// erfolgreichen Stopp weiterliefen. Deshalb schliesst der gemeinsame
+    /// Helfer zuerst den Job und sammelt danach das Kind ein.
     fn kill_owned_child(&self) {
-        // Job-Objekt zuerst schliessen: KILL_ON_JOB_CLOSE nimmt den ganzen
-        // Baum mit, auch Compile-Kinder, die taskkill /T uebersehen kann.
-        drop(self.child_guard.lock().unwrap().take());
+        // KILL_ON_JOB_CLOSE nimmt auch die Compile-Kinder mit.
+        let guard = self.child_guard.lock().unwrap().take();
         if let Some(mut child) = self.child.lock().unwrap().take() {
-            // Beim Herunterfahren kein taskkill: der Start scheitert dann mit
-            // 0xc0000142 samt Fehlerfenster, und das Job-Objekt hat den Baum
-            // oben schon beendet.
-            #[cfg(windows)]
-            if !crate::process_guard::session_ending() {
-                if let Err(e) = kill_pid(child.id()) {
-                    log::warn!("Could not kill fish-speech process tree: {e}");
-                }
-            }
-            if let Err(e) = child.kill() {
-                log::debug!("fish-speech child already gone: {e}");
-            }
-            let _ = child.wait();
+            crate::process_guard::kill_tree(&mut child, guard);
         }
     }
 
@@ -5872,12 +5967,6 @@ impl TtsManager {
     }
 }
 
-/// PID des Prozesses, der auf `127.0.0.1:port` lauscht.
-///
-/// Ueber `netstat -ano` statt einer Crate: das Werkzeug gehoert zu Windows, die
-/// Ausgabe ist seit Jahrzehnten stabil, und der Alternativweg (IP Helper API)
-/// waere fuer eine einzige Abfrage viel unsafe-Code.
-/// PID des Prozesses, der auf `port` lauscht.
 /// Nutzlast von `tts-speak-progress`: `position` = vollständig gesprochene Sätze
 /// (bei einem Start also die Startposition), `total` = Zahl aller Sätze der
 /// Sitzung.
@@ -5944,6 +6033,18 @@ fn without_speakers_unless_switching(
     }
 }
 
+#[cfg(windows)]
+fn listening_pid(port: u16) -> Option<u32> {
+    match crate::process_guard::listening_pid(port) {
+        Ok(pid) => pid,
+        Err(e) => {
+            log::warn!("TTS-Port nicht abfragbar: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn listening_pid(port: u16) -> Option<u32> {
     let output = std::process::Command::new("netstat")
         .args(["-ano", "-p", "TCP"])
@@ -5964,6 +6065,7 @@ fn listening_pid(port: u16) -> Option<u32> {
 /// `0.0.0.0:0` bzw. `[::]:0`. Eine ausgehende Verbindung von demselben Port
 /// hat dort eine echte Adresse und wird dadurch ausgeschlossen. Das gilt in
 /// jeder Sprache, weil dort nur Zahlen stehen.
+#[cfg(any(not(windows), test))]
 fn parse_listening_pid(netstat_output: &str, port: u16) -> Option<u32> {
     let wanted = format!(":{port}");
     for line in netstat_output.lines() {
@@ -5991,7 +6093,17 @@ fn parse_listening_pid(netstat_output: &str, port: u16) -> Option<u32> {
     None
 }
 
-fn kill_pid(pid: u32) -> Result<(), String> {
+#[cfg(windows)]
+fn kill_pid(tts: &TtsManager, pid: u32, port: u16) -> Result<(), String> {
+    let program_dir = std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+    let paths = crate::process_guard::ListenerPaths::new(
+        program_dir, tts.data_base_dir(), &tts.fish_dir());
+    crate::process_guard::kill_listener(pid, port, &paths)
+}
+
+#[cfg(not(windows))]
+fn kill_pid(_tts: &TtsManager, pid: u32, _port: u16) -> Result<(), String> {
     let output = std::process::Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .output()
@@ -6030,6 +6142,71 @@ mod test_support {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out
+    }
+}
+
+/// Zugang für die Tests des Sprachgesprächs (`voice_call`): ein Kern mit Attrappe-Engine, an dem der
+/// Weg eines Gesprächshäppchens ab der Aufbereitung (`wav_fuer_gespraech`) ohne App prüfbar ist
+/// (`voice_call_synthesize` braucht einen `AppHandle`, den es im Test nicht gibt). In der Signatur
+/// stehen nur Standardtypen und `Schutz`.
+#[cfg(test)]
+pub(crate) mod attrappe {
+    use super::tests::MockEngine;
+    use super::*;
+
+    pub(crate) struct Gespraech {
+        core: Arc<TtsCore>,
+        engine: Arc<MockEngine>,
+    }
+
+    impl Gespraech {
+        /// Ein Kern mit der Attrappe als Engine und der Stimme „A“ (ohne Vorpuffer).
+        pub(crate) fn neu() -> Self {
+            let core = Arc::new(TtsCore::for_test(1));
+            let engine = Arc::new(MockEngine::new());
+            *core.engine.lock().unwrap() = EngineImpl::Mock(Arc::clone(&engine));
+            *core.voice.lock().unwrap() = Some("A".to_string());
+            core.lookahead.store(0, Ordering::SeqCst);
+            Self { core, engine }
+        }
+
+        /// Wie der Befehl nach der Anmeldung: aufbereiten und synthetisieren.
+        pub(crate) async fn synthetisiere(
+            &self,
+            text: &str,
+            schutz: &Schutz,
+            cancel: Option<&Arc<AtomicBool>>,
+        ) -> Result<Vec<u8>, String> {
+            self.core.wav_fuer_gespraech(text, schutz, cancel).await
+        }
+
+        /// Jeder Auftrag der Engine wartet, bis der Test ein Permit gibt.
+        pub(crate) fn sperren(&self) -> Arc<tokio::sync::Semaphore> {
+            let tor = Arc::new(tokio::sync::Semaphore::new(0));
+            *self.engine.gate.lock().unwrap() = Some(Arc::clone(&tor));
+            tor
+        }
+
+        pub(crate) fn freigeben(&self) {
+            *self.engine.gate.lock().unwrap() = None;
+        }
+
+        /// Die Texte, die an der Engine begonnen wurden (in der Reihenfolge des Beginns).
+        pub(crate) fn auftraege(&self) -> Vec<String> {
+            self.engine.started().into_iter().map(|(t, _)| t).collect()
+        }
+
+        /// Liegt zu diesem Engine-Text ein Eintrag im Satz-Cache?
+        pub(crate) fn im_cache(&self, engine_text: &str) -> bool {
+            let seed = *self.core.seed.lock().unwrap();
+            let key = WavCache::key("mock/A", engine_text, seed, Some("A"));
+            self.core.wav_cache.lock().unwrap().get(key).is_some()
+        }
+
+        /// Wie viele Sätze sind gerade belegt (Berechnung läuft oder wartet)?
+        pub(crate) fn belegt(&self) -> usize {
+            self.core.inflight.lock().unwrap().len()
+        }
     }
 }
 
@@ -6606,6 +6783,10 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         pub(super) tag: &'static str,
         pub(super) voice_switching: AtomicBool,
         pub(super) style_tags: AtomicBool,
+        /// Wie Phonon: Tempo-Tags bleiben stehen, alle anderen Tags fallen weg.
+        pub(super) pace_tags: AtomicBool,
+        /// Gesetzt: jeder Auftrag scheitert nach seinem Beginn (Engine-Fehler).
+        pub(super) fail: AtomicBool,
         /// Beginn jedes Syntheseauftrags (Text, Stimme), in der Reihenfolge des Beginns.
         pub(super) started: Mutex<Vec<(String, Option<String>)>>,
         /// Ende jedes Auftrags — nicht, wenn er vorher fallengelassen wurde.
@@ -6625,6 +6806,8 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
                 tag,
                 voice_switching: AtomicBool::new(false),
                 style_tags: AtomicBool::new(false),
+                pace_tags: AtomicBool::new(false),
+                fail: AtomicBool::new(false),
                 started: Mutex::new(Vec::new()),
                 finished: Mutex::new(Vec::new()),
                 gate: Mutex::new(None),
@@ -6648,7 +6831,7 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         fn caps(&self) -> EngineCaps {
             EngineCaps {
                 style_tags: self.style_tags.load(Ordering::SeqCst),
-                pace_tags: false,
+                pace_tags: self.pace_tags.load(Ordering::SeqCst),
                 cloning: false,
                 voice_switching: self.voice_switching.load(Ordering::SeqCst),
                 streaming: false,
@@ -6669,6 +6852,9 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
             self.calls.fetch_add(1, Ordering::SeqCst);
             let job = (req.text.to_string(), req.voice.map(str::to_string));
             self.started.lock().unwrap().push(job.clone());
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("Engine-Fehler (Test)".to_string());
+            }
             let gate = self.gate.lock().unwrap().clone();
             if let Some(gate) = gate {
                 gate.acquire().await.map_err(|e| e.to_string())?.forget();
@@ -7203,7 +7389,15 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
             .lookahead
             .store(LOOKAHEAD_SENTENCES, Ordering::SeqCst);
         stage.player.gate_playback();
-        let saetze = ["S1.", "S2.", "S3.", "S4.", "S5.", "S6."];
+        // Keine Kuerzel: hier zaehlt der Vorpuffer, nicht die Aussprache (lva#942).
+        let saetze = [
+            "Satz eins.",
+            "Satz zwei.",
+            "Satz drei.",
+            "Satz vier.",
+            "Satz fuenf.",
+            "Satz sechs.",
+        ];
 
         let run = stage.run(&saetze);
         wait_until("Satz 1 spielt", || stage.player.started().len() == 1).await;
@@ -7216,10 +7410,10 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         assert_eq!(
             stage.engine.started(),
             vec![
-                job("S1.", "A"),
-                job("S2.", "A"),
-                job("S3.", "A"),
-                job("S4.", "A")
+                job("Satz eins.", "A"),
+                job("Satz zwei.", "A"),
+                job("Satz drei.", "A"),
+                job("Satz vier.", "A")
             ],
             "drei Saetze voraus, in Lesereihenfolge, keiner doppelt"
         );
@@ -7229,12 +7423,12 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         assert_eq!(
             stage.player.started(),
             spielt(&[
-                "mock|A|S1.",
-                "mock|A|S2.",
-                "mock|A|S3.",
-                "mock|A|S4.",
-                "mock|A|S5.",
-                "mock|A|S6."
+                "mock|A|Satz eins.",
+                "mock|A|Satz zwei.",
+                "mock|A|Satz drei.",
+                "mock|A|Satz vier.",
+                "mock|A|Satz fuenf.",
+                "mock|A|Satz sechs."
             ])
         );
         assert_eq!(
@@ -7837,6 +8031,638 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
             .unwrap();
         assert_eq!(stage.engine.calls.load(Ordering::SeqCst), calls + 1);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), files);
+    }
+
+    // ------------------------------------------------------------------
+    // Aussprache-Regeln eines Assistenten (lva#556): Gesprächshäppchen mit Schutzbereichen
+    // durch `wav_fuer_gespraech` (Trimmen, Kappen, Tags, Leerraum, Ausschreiben, Cache)
+    // ------------------------------------------------------------------
+
+    use super::aussprache::{aus_paaren, AusspracheTeil};
+
+    #[tokio::test]
+    async fn lexikonwechsel_bildet_neue_cache_schluessel_ohne_den_cache_zu_leeren() {
+        let stage = stage("A");
+        let wort = "QVZ USB Beurlaubung";
+        let original = stage.core.wav_fuer_gespraech(wort, &Schutz::leer(), None).await.unwrap();
+        assert_eq!(engine_text_im_wav(&original), "QVZ U-Es-Be Be-urlaubung");
+        let regel = |aussprache: &str| lexikon::LexikonEintrag {
+            wort: "QVZ".into(), aussprache: aussprache.into(), gross_klein: true,
+        };
+        *stage.core.lexikon.lock().unwrap() = Ok(vec![regel("Es-A-Pe")]);
+        assert!(!stage.core.has_cached_for(wort, Some("A")));
+        let neu = stage.core.wav_fuer_gespraech(wort, &Schutz::leer(), None).await.unwrap();
+        assert_eq!(engine_text_im_wav(&neu), "Es-A-Pe U-Es-Be Be-urlaubung");
+        assert!(stage.core.has_cached_for(wort, Some("A")));
+        assert!(im_cache(&stage, "QVZ U-Es-Be Be-urlaubung"));
+        assert!(im_cache(&stage, "Es-A-Pe U-Es-Be Be-urlaubung"));
+        // Ein anderer Eintrag, aber derselbe fertige Text: keine weitere Synthese.
+        *stage.core.lexikon.lock().unwrap() = Ok(vec![regel("Es-A-Pe"), lexikon::LexikonEintrag {
+            wort: "USB".into(), aussprache: "U-Es-Be".into(), gross_klein: true,
+        }]);
+        assert_eq!(stage.core.wav_fuer_gespraech(wort, &Schutz::leer(), None).await.unwrap(), neu);
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
+        *stage.core.lexikon.lock().unwrap() = Ok(Vec::new());
+        assert_eq!(stage.core.wav_fuer_gespraech(wort, &Schutz::leer(), None).await.unwrap(), original);
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn lexikon_assistentenschutz_geht_vor_und_lesefehler_sperrt_auch_cache() {
+        let stage = stage("A");
+        *stage.core.lexikon.lock().unwrap() = Ok(vec![lexikon::LexikonEintrag {
+            wort: "USB".into(), aussprache: "SAP ca. 31.5.".into(), gross_klein: true,
+        }]);
+        let (text, schutz) = aus_paaren(&[("USB", true), (" USB", false)]);
+        let wav = stage.core.wav_fuer_gespraech(&text, &schutz, None).await.unwrap();
+        assert_eq!(engine_text_im_wav(&wav), "USB SAP ca. 31.5.");
+        // Probetext bleibt selbst bei einer gleichnamigen Regel unveraendert.
+        let probe = Schutz::aus_bereichen(vec![0..text.len()]);
+        assert_eq!(stage.core.spoken_text_geschuetzt(&stage.core.engine_snapshot(), &text, &probe).unwrap(), text);
+        *stage.core.lexikon.lock().unwrap() = Err("synthetischer Lesefehler".into());
+        assert!(!stage.core.has_cached_for(&text, Some("A")));
+        assert!(stage.core.wav_fuer_gespraech(&text, &schutz, None).await.is_err());
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 1);
+    }
+
+    type Paare<'a> = &'a [(&'a str, bool)];
+
+    /// Ein Gesprächshäppchen aus Stücken (`true`: vom Assistenten eingesetzt) durch den Kern; der
+    /// Text, der an der Engine ankam.
+    async fn gesprochen(stage: &Stage, paare: Paare<'_>) -> String {
+        let (text, schutz) = aus_paaren(paare);
+        stage
+            .core
+            .wav_fuer_gespraech(&text, &schutz, None)
+            .await
+            .unwrap();
+        stage
+            .engine
+            .started()
+            .last()
+            .expect("die Engine bekam einen Auftrag")
+            .0
+            .clone()
+    }
+
+    /// Dieselben Stücke ohne jede Ersetzung: der Text, wie ihn der alte Weg bekäme.
+    fn ungeschuetzt(paare: Paare<'_>) -> Vec<(&str, bool)> {
+        paare.iter().map(|(t, _)| (*t, false)).collect()
+    }
+
+    fn im_cache(stage: &Stage, engine_text: &str) -> bool {
+        let seed = *stage.core.seed.lock().unwrap();
+        let key = WavCache::key("mock/A", engine_text, seed, Some("A"));
+        stage.core.wav_cache.lock().unwrap().get(key).is_some()
+    }
+
+    /// Der Text, den die Attrappe in ihr WAV schreibt (`<engine>|<stimme>|<text>` hinter `RIFF`).
+    fn engine_text_im_wav(wav: &[u8]) -> String {
+        let label = String::from_utf8_lossy(&wav[4..])
+            .trim_end_matches('\0')
+            .to_string();
+        label
+            .strip_prefix("mock|A|")
+            .expect("Beschriftung der Attrappe")
+            .to_string()
+    }
+
+    /// Eingesetzte Aussprachen bleiben, wie sie sind: das Ausschreiben (Datum, Lexikon, Tabelle,
+    /// Punktregeln) greift nur in den Rest. Dieselben Wörter ohne Ersetzung werden ausgeschrieben.
+    #[tokio::test]
+    async fn gespraech_eingesetzte_stuecke_umgehen_das_ausschreiben() {
+        let paare: Paare = &[
+            ("Wir besprechen die ", false),
+            ("Beurlaubung", true),
+            (" ca. am 31.5. ", false),
+            ("z. B.", true),
+            (" morgen.", false),
+        ];
+        let mit = stage("A");
+        assert_eq!(
+            gesprochen(&mit, paare).await,
+            "Wir besprechen die Beurlaubung circa am 31. Mai z. B. morgen."
+        );
+        let ohne = stage("A");
+        assert_eq!(
+            gesprochen(&ohne, &ungeschuetzt(paare)).await,
+            "Wir besprechen die Be-urlaubung circa am 31. Mai zum Beispiel morgen."
+        );
+    }
+
+    /// Schutz nur über den fertigen Engine-Text: zwei Wege, die zu verschiedenem Text führen,
+    /// trennen sich im Cache (zwei Synthesen, zwei Einträge, jedes Audio zu seinem Text); die
+    /// Wiederholung trifft jeweils ihren Eintrag.
+    #[tokio::test]
+    async fn gespraech_verschiedene_engine_texte_trennen_den_cache() {
+        let stage = stage("A");
+        let geschuetzt: Paare = &[
+            ("Die ", false),
+            ("Beurlaubung", true),
+            (" beginnt bald.", false),
+        ];
+        let offen = ungeschuetzt(geschuetzt);
+        let (t1, s1) = aus_paaren(geschuetzt);
+        let (t2, s2) = aus_paaren(&offen);
+
+        let wav1 = stage.core.wav_fuer_gespraech(&t1, &s1, None).await.unwrap();
+        let wav2 = stage.core.wav_fuer_gespraech(&t2, &s2, None).await.unwrap();
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(engine_text_im_wav(&wav1), "Die Beurlaubung beginnt bald.");
+        assert_eq!(engine_text_im_wav(&wav2), "Die Be-urlaubung beginnt bald.");
+        assert!(im_cache(&stage, "Die Beurlaubung beginnt bald."));
+        assert!(im_cache(&stage, "Die Be-urlaubung beginnt bald."));
+
+        // Wiederholung: aus dem Cache, jede zu ihrem Eintrag.
+        let wieder1 = stage.core.wav_fuer_gespraech(&t1, &s1, None).await.unwrap();
+        let wieder2 = stage.core.wav_fuer_gespraech(&t2, &s2, None).await.unwrap();
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
+        assert_eq!((wieder1, wieder2), (wav1, wav2));
+    }
+
+    /// Der Schlüssel entsteht allein aus dem Engine-Text: kommt er auf zwei Wegen zustande
+    /// (eingesetzt oder vom Lexikon ausgeschrieben), ist es derselbe Eintrag, ohne zweite Synthese.
+    #[tokio::test]
+    async fn gespraech_gleicher_engine_text_teilt_den_cache_eintrag() {
+        let stage = stage("A");
+        let eingesetzt: Paare = &[
+            ("Die ", false),
+            ("Be-urlaubung", true),
+            (" beginnt bald.", false),
+        ];
+        let gewoehnlich: Paare = &[("Die Beurlaubung beginnt bald.", false)];
+        assert_eq!(
+            gesprochen(&stage, eingesetzt).await,
+            "Die Be-urlaubung beginnt bald."
+        );
+        let (text, schutz) = aus_paaren(gewoehnlich);
+        let wav = stage
+            .core
+            .wav_fuer_gespraech(&text, &schutz, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            stage.engine.calls.load(Ordering::SeqCst),
+            1,
+            "gleicher Engine-Text: aus dem Cache"
+        );
+        assert_eq!(engine_text_im_wav(&wav), "Die Be-urlaubung beginnt bald.");
+    }
+
+    /// Marken gehen vor, bei jeder Tag-Fähigkeit: `[la` + `c` + `hen]` ist erst zusammengesetzt ein
+    /// Tag (das eingesetzte `c` liegt dann in ihm), und `[slower]`/`[Q1]` werden je nach Engine
+    /// behalten oder entfernt; die eingesetzte `Beurlaubung` bleibt in allen drei Fällen.
+    #[tokio::test]
+    async fn gespraech_marken_gehen_vor_bei_jeder_tag_faehigkeit() {
+        let paare: Paare = &[
+            ("Das war wirklich sehr [la", false),
+            ("c", true),
+            (
+                "hen] ca. lustig, sagte sie [slower] und ging in die ",
+                false,
+            ),
+            ("Beurlaubung", true),
+            (" dann [Q1] nach Hause.", false),
+        ];
+        // Stil-Tags (Fish): alles bleibt stehen, nur ausserhalb der Tags wird ausgeschrieben.
+        let fish = stage("A");
+        fish.engine.style_tags.store(true, Ordering::SeqCst);
+        assert_eq!(
+            gesprochen(&fish, paare).await,
+            "Das war wirklich sehr [lachen] circa lustig, sagte sie [slower] und ging in die \
+             Beurlaubung dann [Q1] nach Hause."
+        );
+        // Ohne Stil-Tags (Piper): alle Tags und der Leerraum daneben fallen weg.
+        let piper = stage("A");
+        assert_eq!(
+            gesprochen(&piper, paare).await,
+            "Das war wirklich sehr circa lustig, sagte sie und ging in die Beurlaubung dann nach Hause."
+        );
+        // Tempo-Tags (Phonon): nur `[slower]` bleibt.
+        let phonon = stage("A");
+        phonon.engine.pace_tags.store(true, Ordering::SeqCst);
+        assert_eq!(
+            gesprochen(&phonon, paare).await,
+            "Das war wirklich sehr circa lustig, sagte sie [slower] und ging in die Beurlaubung \
+             dann nach Hause."
+        );
+    }
+
+    /// Sprechermarker `<…>` sind Marken: ein eingesetzter Punkt in `<Dr. Anna:ruhig>` bleibt, und
+    /// nichts im Marker wird ausgeschrieben.
+    #[tokio::test]
+    async fn gespraech_sprechermarker_bleiben_unberuehrt() {
+        let paare: Paare = &[
+            ("<Dr", false),
+            (".", true),
+            (
+                " Anna:ruhig> Hallo, wir sehen uns ca. zehn Minuten lang im Büro.",
+                false,
+            ),
+        ];
+        let stage = stage("A");
+        assert_eq!(
+            gesprochen(&stage, paare).await,
+            "<Dr. Anna:ruhig> Hallo, wir sehen uns circa zehn Minuten lang im Büro."
+        );
+    }
+
+    /// Trimmen und Kappen (in Zeichen, mit Umlauten davor) nehmen die Schutzbereiche mit: der
+    /// Schutz sitzt nach dem Schnitt am selben Stück, ein abgeschnittenes Stück ist ganz weg oder
+    /// nur noch ein Rest, kein Bereich zeigt ins Leere.
+    #[tokio::test]
+    async fn gespraech_trimmen_und_kappen_nehmen_die_schutzbereiche_mit() {
+        let paare: Paare = &[
+            ("   Das Büro der Familie Müller kostet im Monat ", false),
+            ("ca.", true),
+            (" 20 Euro Miete.   ", false),
+        ];
+        let bis = "Das Büro der Familie Müller kostet im Monat ca.";
+        let zeichen = bis.chars().count() as u32;
+        assert!(
+            bis.len() > bis.chars().count(),
+            "Mehrbyte-Zeichen vor dem Stück"
+        );
+
+        // Nur getrimmt (Kappung greift nicht): `ca.` bleibt, ungeschützt wird es ausgeschrieben.
+        let getrimmt = stage("A");
+        assert_eq!(
+            gesprochen(&getrimmt, paare).await,
+            "Das Büro der Familie Müller kostet im Monat ca. 20 Euro Miete."
+        );
+        let getrimmt_offen = stage("A");
+        assert_eq!(
+            gesprochen(&getrimmt_offen, &ungeschuetzt(paare)).await,
+            "Das Büro der Familie Müller kostet im Monat circa 20 Euro Miete."
+        );
+
+        // Schnitt genau hinter dem Stück.
+        let genau = stage("A");
+        *genau.core.max_chars.lock().unwrap() = zeichen;
+        assert_eq!(gesprochen(&genau, paare).await, bis);
+        let genau_offen = stage("A");
+        *genau_offen.core.max_chars.lock().unwrap() = zeichen;
+        assert_eq!(
+            gesprochen(&genau_offen, &ungeschuetzt(paare)).await,
+            "Das Büro der Familie Müller kostet im Monat circa.",
+            "am Textende bleibt der Satzpunkt hinter der ausgeschriebenen Abkürzung"
+        );
+
+        // Schnitt mitten im Stück: ein Rest `ca` bleibt, ohne Punkt gibt es nichts auszuschreiben.
+        let mitten = stage("A");
+        *mitten.core.max_chars.lock().unwrap() = zeichen - 1;
+        assert_eq!(
+            gesprochen(&mitten, paare).await,
+            "Das Büro der Familie Müller kostet im Monat ca"
+        );
+
+        // Schnitt vor dem Stück: es ist ganz weg, der Rest läuft wie gewöhnlich.
+        let davor = stage("A");
+        *davor.core.max_chars.lock().unwrap() = zeichen - 4;
+        assert_eq!(
+            gesprochen(&davor, paare).await,
+            "Das Büro der Familie Müller kostet im Monat"
+        );
+    }
+
+    /// Die Leerraumglättung (Piper, Phonon) lässt eingesetzte Stücke stehen und glättet den Rest:
+    /// mehrfache Leerzeichen werden eins.
+    #[tokio::test]
+    async fn gespraech_leerraum_wird_geglaettet_das_eingesetzte_bleibt() {
+        let paare: Paare = &[
+            ("Das  Büro der Familie   kündigt die ", false),
+            ("Beurlaubung", true),
+            ("   ca.   morgen   an.", false),
+        ];
+        let stage = stage("A");
+        assert_eq!(
+            gesprochen(&stage, paare).await,
+            "Das Büro der Familie kündigt die Beurlaubung circa morgen an."
+        );
+    }
+
+    /// Emoji, CJK und Umlaute vor und zwischen den Stücken verschieben keine Grenze (Bytes, nicht
+    /// UTF-16): das eingesetzte Stück bleibt, das gewöhnliche Wort daneben wird ausgeschrieben.
+    #[tokio::test]
+    async fn gespraech_unicode_und_emoji_verschieben_die_grenzen_nicht() {
+        let paare: Paare = &[
+            ("Wir sehen 🎉 die Familie Müller im Büro, wo die ", false),
+            ("Beurlaubung", true),
+            (" 東京 ca. zehn Tage dauert.", false),
+        ];
+        let stage = stage("A");
+        assert_eq!(
+            gesprochen(&stage, paare).await,
+            "Wir sehen 🎉 die Familie Müller im Büro, wo die Beurlaubung 東京 circa zehn Tage dauert."
+        );
+    }
+
+    /// Ohne Schutzbereiche ist es der alte Weg: derselbe Text wie vor der Änderung (Trimmen,
+    /// Tags ab, Ausschreiben).
+    #[tokio::test]
+    async fn gespraech_ohne_schutz_laeuft_wie_der_alte_weg() {
+        for text in [
+            "Das kostet ca. 20 Euro, d. h. nicht viel.",
+            "  Bis zum 31.5. ist die Beurlaubung [pause] von Herrn Müller geklärt.  ",
+            "Hallo Welt, das ist ein ganz gewöhnlicher Satz.",
+        ] {
+            let stage = stage("A");
+            let wav = stage
+                .core
+                .wav_fuer_gespraech(text, &Schutz::leer(), None)
+                .await
+                .unwrap();
+            let alt = abbreviations::expand_if_german(&protocol::strip_tag_spans(
+                &protocol::prepare_text(text, 5000).unwrap().text,
+            ));
+            assert_eq!(engine_text_im_wav(&wav), alt, "{text}");
+        }
+    }
+
+    /// Altdaten: ein Platten-Cache-Eintrag, den die Version VOR dieser Änderung für einen
+    /// ausgeschriebenen Satz angelegt hat (Schlüssel aus dem fertigen Engine-Text), wird von einem
+    /// Häppchen ohne Schutz weiter getroffen: gleiche Bytes, keine neue Synthese. Der Schlüssel
+    /// hat sich nicht geändert (Bedingung 4).
+    #[tokio::test]
+    async fn gespraech_ohne_schutz_trifft_einen_alten_platten_cache_eintrag() {
+        let stage = stage("A");
+        let dir = tempfile::tempdir().unwrap();
+        *stage.core.cache_dir.lock().unwrap() = Some(dir.path().to_path_buf());
+        let seed = *stage.core.seed.lock().unwrap();
+        let key = WavCache::key(
+            "mock/A",
+            "Das kostet circa 20 Euro, das heißt nicht viel.",
+            seed,
+            Some("A"),
+        );
+        let mut alt = b"RIFF-ALTER-EINTRAG".to_vec();
+        alt.resize(4100, 7);
+        std::fs::write(dir.path().join(format!("{key:016x}.wav")), &alt).unwrap();
+
+        let wav = stage
+            .core
+            .wav_fuer_gespraech(
+                "Das kostet ca. 20 Euro, d. h. nicht viel.",
+                &Schutz::leer(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(wav, alt, "der alte Eintrag wird getroffen");
+        assert_eq!(
+            stage.engine.calls.load(Ordering::SeqCst),
+            0,
+            "keine neue Synthese"
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            1,
+            "nichts dazugeschrieben"
+        );
+    }
+
+    /// Zwei Häppchen mit gleichem Engine-Text, gleichzeitig: eine Synthese, das zweite wartet und
+    /// trifft danach den Cache. Bricht das wartende ab, läuft die Synthese des ersten weiter.
+    #[tokio::test]
+    async fn gespraech_gleicher_engine_text_gleichzeitig_rechnet_nur_einmal() {
+        let stage = stage("A");
+        let tor = Arc::new(tokio::sync::Semaphore::new(0));
+        *stage.engine.gate.lock().unwrap() = Some(Arc::clone(&tor));
+        let (t1, s1) = aus_paaren(&[
+            ("Die ", false),
+            ("Be-urlaubung", true),
+            (" beginnt bald.", false),
+        ]);
+        let (t2, s2) = aus_paaren(&[("Die Beurlaubung beginnt bald.", false)]);
+        let abbruch = Arc::new(AtomicBool::new(false));
+
+        let erster = {
+            let core = Arc::clone(&stage.core);
+            tokio::spawn(async move { core.wav_fuer_gespraech(&t1, &s1, None).await })
+        };
+        let engine = Arc::clone(&stage.engine);
+        wait_until("Beginn der ersten Synthese", || {
+            engine.calls.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        let zweiter = {
+            let core = Arc::clone(&stage.core);
+            tokio::spawn(async move { core.wav_fuer_gespraech(&t2, &s2, None).await })
+        };
+        // Ein drittes Häppchen mit demselben Text, aber eigenem Abbruch: wartet ebenfalls.
+        let (t3, s3) = aus_paaren(&[("Die Beurlaubung beginnt bald.", false)]);
+        let dritter = {
+            let (core, abbruch) = (Arc::clone(&stage.core), Arc::clone(&abbruch));
+            tokio::spawn(async move { core.wav_fuer_gespraech(&t3, &s3, Some(&abbruch)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            stage.engine.calls.load(Ordering::SeqCst),
+            1,
+            "die beiden anderen warten auf die laufende Synthese"
+        );
+
+        abbruch.store(true, Ordering::SeqCst);
+        let dritter = tokio::time::timeout(Duration::from_secs(5), dritter)
+            .await
+            .expect("das wartende Häppchen endet nach dem Abbruch")
+            .unwrap();
+        assert_eq!(dritter, Err("abgebrochen".to_string()));
+
+        tor.add_permits(1);
+        let erster = finish_wav(erster).await.unwrap();
+        let zweiter = finish_wav(zweiter).await.unwrap();
+        assert_eq!(erster, zweiter, "dasselbe Audio, einmal berechnet");
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 1);
+        assert!(im_cache(&stage, "Die Be-urlaubung beginnt bald."));
+        assert!(stage.core.inflight.lock().unwrap().is_empty());
+    }
+
+    async fn finish_wav(
+        lauf: tokio::task::JoinHandle<Result<Vec<u8>, String>>,
+    ) -> Result<Vec<u8>, String> {
+        tokio::time::timeout(Duration::from_secs(5), lauf)
+            .await
+            .expect("das Häppchen endet nicht")
+            .expect("der Task ist abgestürzt")
+    }
+
+    /// Engine-Fehler: der Fehler kommt an, es bleibt weder ein Cache-Eintrag noch eine Belegung
+    /// zurück, und das nächste Häppchen mit demselben Text rechnet neu.
+    #[tokio::test]
+    async fn gespraech_engine_fehler_hinterlaesst_weder_cache_eintrag_noch_belegung() {
+        let stage = stage("A");
+        let (text, schutz) = aus_paaren(&[
+            ("Die ", false),
+            ("Beurlaubung", true),
+            (" beginnt bald.", false),
+        ]);
+        stage.engine.fail.store(true, Ordering::SeqCst);
+        let fehler = stage
+            .core
+            .wav_fuer_gespraech(&text, &schutz, None)
+            .await
+            .unwrap_err();
+        assert_eq!(fehler, "Engine-Fehler (Test)");
+        assert!(!im_cache(&stage, "Die Beurlaubung beginnt bald."));
+        assert!(stage.core.inflight.lock().unwrap().is_empty());
+
+        stage.engine.fail.store(false, Ordering::SeqCst);
+        stage
+            .core
+            .wav_fuer_gespraech(&text, &schutz, None)
+            .await
+            .unwrap();
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
+        assert!(im_cache(&stage, "Die Beurlaubung beginnt bald."));
+    }
+
+    /// Abbruch mitten in der Synthese: `abgebrochen`, kein Cache-Eintrag, keine Belegung; die
+    /// Folge-Synthese desselben Häppchens läuft und füllt den Cache.
+    #[tokio::test]
+    async fn gespraech_abbruch_waehrend_der_synthese_laesst_nichts_zurueck() {
+        let stage = stage("A");
+        let tor = Arc::new(tokio::sync::Semaphore::new(0));
+        *stage.engine.gate.lock().unwrap() = Some(Arc::clone(&tor));
+        let (text, schutz) = aus_paaren(&[
+            ("Die ", false),
+            ("Beurlaubung", true),
+            (" beginnt bald.", false),
+        ]);
+        let abbruch = Arc::new(AtomicBool::new(false));
+        let lauf = {
+            let (core, abbruch) = (Arc::clone(&stage.core), Arc::clone(&abbruch));
+            let (text, schutz) = (text.clone(), schutz.clone());
+            tokio::spawn(async move {
+                core.wav_fuer_gespraech(&text, &schutz, Some(&abbruch))
+                    .await
+            })
+        };
+        let engine = Arc::clone(&stage.engine);
+        wait_until("Beginn der Synthese", || {
+            engine.calls.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        abbruch.store(true, Ordering::SeqCst);
+        assert_eq!(finish_wav(lauf).await, Err("abgebrochen".to_string()));
+        assert!(
+            stage.engine.finished().is_empty(),
+            "die Synthese wurde fallengelassen"
+        );
+        assert!(!im_cache(&stage, "Die Beurlaubung beginnt bald."));
+        assert!(stage.core.inflight.lock().unwrap().is_empty());
+
+        *stage.engine.gate.lock().unwrap() = None;
+        let wav = stage
+            .core
+            .wav_fuer_gespraech(&text, &schutz, None)
+            .await
+            .unwrap();
+        assert_eq!(engine_text_im_wav(&wav), "Die Beurlaubung beginnt bald.");
+        assert_eq!(stage.engine.calls.load(Ordering::SeqCst), 2);
+        assert!(im_cache(&stage, "Die Beurlaubung beginnt bald."));
+    }
+
+    /// Die gemeinsamen Fälle (`aussprache-pruefstaende.json`, Abschnitt `ersetzung`) so, wie sie
+    /// über die Schnittstelle kommen: `teile` als JSON zu `AusspracheTeil` (serde), daraus die
+    /// Schutzbereiche, durch den Kern bis zur Engine, für jede Tag-Fähigkeit. Jedes eingesetzte Stück
+    /// (außerhalb von Tags) kommt unverändert an der Engine an.
+    #[tokio::test]
+    async fn gespraech_teile_aus_der_gemeinsamen_json_kommen_unveraendert_an_der_engine_an() {
+        const PRUEFSTAENDE: &str =
+            include_str!("../../../../../shared/assistenten/aussprache-pruefstaende.json");
+        let wurzel: serde_json::Value = serde_json::from_str(PRUEFSTAENDE).expect("JSON");
+        let faelle = wurzel["ersetzung"].as_array().expect("Abschnitt ersetzung");
+        assert_eq!(
+            faelle.len(),
+            44,
+            "die Datei hat sich geändert: Fälle prüfen"
+        );
+        let ohne_leerraum = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+
+        for (name, einstellen) in [
+            ("Piper", (false, false)),
+            ("Fish", (true, false)),
+            ("Phonon", (false, true)),
+        ] {
+            for fall in faelle {
+                let text = fall["erwartet"].as_str().unwrap();
+                let teile: Vec<AusspracheTeil> =
+                    serde_json::from_value(fall["teile"].clone()).expect("teile wie über IPC");
+                let schutz = Schutz::aus_teilen(text, &teile).expect("Stücke ergeben den Text");
+                let stage = stage("A");
+                stage
+                    .engine
+                    .style_tags
+                    .store(einstellen.0, Ordering::SeqCst);
+                stage.engine.pace_tags.store(einstellen.1, Ordering::SeqCst);
+                let fallname = fall["name"].as_str().unwrap();
+                let ergebnis = stage.core.wav_fuer_gespraech(text, &schutz, None).await;
+                if text.trim().is_empty() {
+                    assert_eq!(
+                        ergebnis,
+                        Err("empty text".to_string()),
+                        "{fallname} ({name})"
+                    );
+                    continue;
+                }
+                let an_engine = engine_text_im_wav(
+                    &ergebnis.unwrap_or_else(|e| panic!("{fallname} ({name}): {e}")),
+                );
+                let tags = protocol::tag_spans(text);
+                let mut ab = 0usize;
+                for teil in &teile {
+                    let (von, bis) = (ab, ab + teil.text.len());
+                    ab = bis;
+                    let im_tag = tags.iter().any(|t| t.start < bis && von < t.end);
+                    if !teil.ersetzt || im_tag {
+                        continue;
+                    }
+                    assert!(
+                        ohne_leerraum(&an_engine).contains(&ohne_leerraum(&teil.text)),
+                        "{fallname} ({name}): eingesetztes Stück {:?} fehlt in {an_engine:?}",
+                        teil.text
+                    );
+                }
+
+                // Probe mit derselben Gliederung (Unicode, Leerraum, Tags, Zeilenumbrüche der Fälle): jedes
+                // eingesetzte Stück ist `ca.`, das das Ausschreiben sonst zu `circa` machte. Es muss an der
+                // Engine unverändert ankommen, soweit es nicht in einem Tag liegt.
+                let probe: Vec<AusspracheTeil> = teile
+                    .iter()
+                    .map(|t| AusspracheTeil {
+                        text: if t.ersetzt {
+                            "ca.".to_string()
+                        } else {
+                            t.text.clone()
+                        },
+                        ersetzt: t.ersetzt,
+                    })
+                    .collect();
+                let text2: String = probe.iter().map(|t| t.text.as_str()).collect();
+                let schutz2 = Schutz::aus_teilen(&text2, &probe).expect("Stücke ergeben den Text");
+                let wav2 = stage
+                    .core
+                    .wav_fuer_gespraech(&text2, &schutz2, None)
+                    .await
+                    .unwrap_or_else(|e| panic!("{fallname} ({name}) Probe: {e}"));
+                let an_engine2 = engine_text_im_wav(&wav2);
+                let tags2 = protocol::tag_spans(&text2);
+                let mut ab = 0usize;
+                let mut erwartet = 0usize;
+                for t in &probe {
+                    let (von, bis) = (ab, ab + t.text.len());
+                    ab = bis;
+                    if t.ersetzt && !tags2.iter().any(|g| g.start < bis && von < g.end) {
+                        erwartet += 1;
+                    }
+                }
+                assert!(
+                    an_engine2.matches("ca.").count() >= erwartet,
+                    "{fallname} ({name}): {erwartet} eingesetzte `ca.` erwartet, an der Engine {an_engine2:?}"
+                );
+            }
+        }
     }
 
     /// Texte ohne Abkuerzung behalten ihren Schluessel und ihren Wortlaut.

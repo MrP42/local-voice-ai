@@ -9,6 +9,7 @@ mod apple_intelligence;
 mod assistent; // ADR-0028 A2: Einstufung, Ansagen, Messung (wai-assistent)
 mod audio_feedback;
 pub mod audio_toolkit;
+mod background_activity; // lva#806 P1a
 mod book_ai; // lva#181: KI-Funktionen im Buch-Reader
 
 /// Eval-Tor des Buch-Gesprächs (lva#324); Kern des Examples `book_talk_eval`.
@@ -17,6 +18,7 @@ pub mod book_talk_eval {
     pub use crate::book_ai::talk::eval::*;
 }
 mod ablage; // lva#407 D1, lva#408 D2: Dokumentenablage (Epic #395)
+pub mod aufbereitung; // lva#659: Fassungsmodell der Textaufbereitung
 mod books;
 mod buch_dateien; // lva#365 P3: Notizen, Anhänge, Transkript im Buch-Ordner (Kern)
 mod catalog;
@@ -27,6 +29,7 @@ mod commands;
 mod context_menu;
 mod conversations; // U3: Sprachgespräche dauerhaft speichern
 mod cover_art; // Eingebettete Cover aus Hörbuch-Dateien
+pub mod deep_link; // TF3 (lva#845)
 mod ebook; // lva#149: EPUB-Import, PDF-Reflow
 mod helpers;
 mod hoersync_live; // Hörbuch-Sync Stufe 2: Live-Abgleich
@@ -39,12 +42,17 @@ mod library_export; // lva#236: Fassungen einzeln exportieren (EPUB, PDF, Word, 
 mod library_layout; // lva#365 P2a: Buch-Ordner-Ablage (Kern ohne Tauri)
 mod llm_client;
 mod llm_keys;
+mod llm_versand; // lva#604: Versandvertrag für Modellaufrufe (Infrastruktur, TP1)
 mod local_update;
+mod update_gate;
+mod update_vermerk; // lva#941: SemVer-Vergleich und Vermerk-Zugriffe ohne Tauri
 mod managers;
 pub mod mcp; // M6-P6e
 mod media;
+mod media_translation; // lva#620 V1a: reine Logik der Live-Übersetzung (Fenster-Planer, Sätze, Cache, Ereignisse)
 mod meeting_prompt; // M5-P5b
 mod memory_guard;
+mod netz; // lva#573: Proxy wie Windows, verständliche Netzfehler
 mod overlay;
 mod paste_guard;
 mod paste_session;
@@ -52,6 +60,9 @@ mod pdf_text; // lva#149: PDF-Zeilen mit Schriftgröße und Lesezeichen
 pub mod portable;
 pub mod portable_parts;
 mod process_guard;
+#[cfg(windows)]
+mod prozessliste;
+mod text_aufbereiten; // lva#658: Struktur und Format von Text
 /// lva#408 D2: Einstieg des Extraktor-Unterprozesses (`lva-extrakt <pfad> <sha256> <typ>` bzw.
 /// `local-voice-ai --lva-extrakt …`). Liefert den Exitcode.
 pub fn lva_extrakt_main(args: &[String]) -> i32 {
@@ -59,7 +70,9 @@ pub fn lva_extrakt_main(args: &[String]) -> i32 {
 }
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
+pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil
 mod refinement;
+mod reader_live; // lva#782 A1: satzweise Live-Übersetzung beim Lesen
 pub mod segmenter;
 pub mod selftest;
 mod settings;
@@ -280,6 +293,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         managers::llm::LlmRuntimeManager::new(app_handle)
             .expect("Failed to initialize LLM runtime manager"),
     );
+    // lva#573: eigener Download-Proxy aus den Einstellungen.
+    netz::proxy::setze_eigenen(settings::get_settings(app_handle).download_proxy.as_deref());
     llm_runtime.set_model_dirs(settings::get_settings(app_handle).llm_model_dirs);
     let llm_server = Arc::new(managers::llm::LocalLlmServer::new());
     managers::llm::install_globals(llm_runtime.clone(), llm_server.clone());
@@ -332,17 +347,36 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // M5-P5b: Zustand des Hinweisfensters (auch ohne Store verwaltet: die Befehle
     // des Fensters brauchen ihn).
     app_handle.manage(meeting_prompt::MeetingPromptState::default());
-    // Die Codex-CLI aktualisiert sich selbst, wenn sie ein Modell nicht annimmt.
-    let cli_settings = app_handle.clone();
-    managers::llm::cli_update::init(
-        app_handle.clone(),
-        Arc::new(move || settings::get_settings(&cli_settings).cli_auto_update),
-    );
+    // Die Codex-CLI wird von der App nie aktualisiert (lva#745);
+    // der Aufruf setzt nur den Hinweis-Kanal.
+    managers::llm::cli_update::init(app_handle.clone());
     // Meetings (M8): the store is shared by recorder and commands. A store
     // that fails to open must not take the whole app down — dictation and TTS
     // work without it, so meetings degrade to "unavailable" instead.
     let meeting_store = match managers::meetings::store::MeetingStore::new(app_handle) {
-        Ok(store) => Some(Arc::new(store)),
+        Ok(store) => {
+            // G9a-2: Richtlinienspiegel fuer KI-Clients abgleichen (Codex #583 Fixrunde 2).
+            if let Err(e) = store.ki_richtlinie_setzen(
+                &managers::meetings::ki_freigabe::Richtlinie::aus_einstellungen(
+                    &settings::get_settings(app_handle),
+                ),
+            ) {
+                log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben: {e}");
+            }
+            let store = Arc::new(store);
+            // lva#601: produktive Freigabequelle fuer den Versandvertrag (ohne sie bleibt jeder
+            // Cloud-Versand mit Besprechungsinhalt gesperrt).
+            match portable::resolve_app_data(app_handle, settings::SETTINGS_STORE_PATH) {
+                Ok(pfad) => {
+                    llm_versand::pruefer::installieren(llm_versand::AppFreigabeQuelle::neu(
+                        pfad,
+                        Arc::clone(&store),
+                    ));
+                }
+                Err(e) => log::error!("Freigabequelle fuer den Versand nicht installiert: {e}"),
+            }
+            Some(store)
+        }
         Err(e) => {
             log::error!("Failed to initialize meetings store: {e}");
             None
@@ -358,6 +392,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
 
     // Add managers to Tauri's managed state
     app_handle.manage(recording_manager.clone());
+    app_handle.manage(voice_call::schnittstellen::zustand::gemeinsam());
+    app_handle.manage(Arc::new(voice_call::vad::VadSessions::default()));
+    app_handle.manage(Arc::new(commands::bild::BildAuftraege::default()));
+    app_handle.manage(Arc::new(
+        media_translation::befehle::SitzungsVerwalter::default(),
+    ));
     app_handle.manage(model_manager.clone());
     app_handle.manage(transcription_manager.clone());
     app_handle.manage(history_manager.clone());
@@ -385,6 +425,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         Err(e) => log::error!("Failed to initialize speech learning store: {e}"),
     }
     app_handle.manage(commands::tts::AutoTagRun::default());
+    app_handle.manage(Arc::new(reader_live::LiveState::default()));
     app_handle.manage(commands::tts::BuilderRun::default());
     // Geraete-Sync: Status-Objekt fuer die Oberflaeche; die Schleife startet
     // nach dem Setup und laeuft nur, wenn sync.json existiert.
@@ -501,6 +542,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         app_handle.manage(queue);
         app_handle.manage(store);
         app_handle.manage(recorder);
+        update_gate::geaendert(app_handle);
         // M1-P1f: KI-Notizen starten nach `TranscriptFinal` (Einstellung
         // `meeting_auto_enhance`); das Backend entscheidet, kein Fenster noetig.
         commands::meeting_enhance::register_auto_enhance(app_handle);
@@ -522,6 +564,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         app_handle.manage(Arc::new(
             managers::integrations::m365::M365Service::production(),
         ));
+        app_handle.manage(Arc::new(managers::meetings::polls::PollRuntime::default()));
+        managers::meetings::polls::start(app_handle.clone());
     }
 
     // M5-P5c: Ad-hoc-Erkennung laufender Besprechungen (nur Hinweis).
@@ -673,13 +717,16 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     let autostart_manager = app_handle.autolaunch();
     let settings = settings::get_settings(app_handle);
 
-    if settings.autostart_enabled {
+    let _ = richtlinie::autostart_schreiben_mit(richtlinie::aktuell(), settings.autostart_enabled, |an| if an {
         // Enable autostart if user has opted in
-        let _ = autostart_manager.enable();
-    } else {
+        autostart_manager.enable()
+    } else if !richtlinie::autostart_nur_eigener(richtlinie::aktuell()) {
+        // Unter Windows mit Richtlinie wurde bereits pfadgeprueft entfernt.
         // Disable autostart if user has opted out
-        let _ = autostart_manager.disable();
-    }
+        autostart_manager.disable()
+    } else {
+        Ok(())
+    });
 
     // Create the recording overlay window (hidden by default)
     utils::create_recording_overlay(app_handle);
@@ -1938,7 +1985,11 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
 /// Alle Commands und Events für tauri-specta (eine Quelle für App und Bindings-Export).
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
+        .typ::<managers::llm::cli_install::InstallFortschritt>()
+        .typ::<text_aufbereiten::buch_job::BuchKapitelVorschlaege>()
         .commands(collect_commands![
+            richtlinie::richtlinie_lesen,
+            deep_link::deep_link_ready,
             shortcut::change_binding,
             shortcut::reset_binding,
             shortcut::change_ptt_setting,
@@ -1975,8 +2026,14 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::llm::llm_answer_model_updates,
             commands::llm::llm_set_auto_update_models,
             commands::llm::llm_cli_status,
+            commands::llm::llm_availability,
             commands::llm::llm_cli_login,
             commands::llm::llm_cli_setup,
+            commands::llm::llm_cli_download,
+            commands::llm::llm_cli_cancel_download,
+            commands::llm::llm_cli_set_path,
+            commands::llm::llm_cli_set_download_policy,
+            commands::llm::llm_cli_install_info,
             commands::llm::llm_set_cli_auto_update,
             commands::llm::llm_model_efforts,
             commands::llm::llm_set_default_effort,
@@ -2004,6 +2061,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             memory_guard::release_memory,
             memory_guard::change_memory_guard_enabled_setting,
             memory_guard::change_memory_guard_percent_setting,
+            memory_guard::memory_guard_allow_once,
             commands::llm::llm_local_fit,
             commands::usage::usage_summary,
             commands::usage::usage_events,
@@ -2012,6 +2070,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::usage::usage_budget_states,
             sync::sync_login,
             sync::booktalk_relay::change_book_talk_relay_setting,
+            sync::booktalk_relay::model_chat::model_chat_relay_authorize,
+            sync::booktalk_relay::model_chat::model_chat_relay_pair,
             sync::booktalk_relay::booktalk_relay_grants,
             sync::booktalk_relay::booktalk_relay_models,
             sync::booktalk_relay::booktalk_relay_authorize,
@@ -2092,6 +2152,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             projekte::befehle::projekt_dateien_neu_aufbauen,
             projekte::befehle::projekt_datei_gefunden_aufnehmen,
             projekte::befehle::projekt_kontext_uebersicht,
+            projekte::befehle::projekt_quellenraum,
             projekte::befehle::projekt_ki_dokument_erstellen,
             projekte::befehle::projekt_kontext_schalten,
             projekte::befehle::projekt_buch_entfernen,
@@ -2161,8 +2222,20 @@ fn specta_builder() -> Builder<tauri::Wry> {
             shortcut::change_dictation_audio_setting,
             shortcut::change_dictation_audio_duck_percent_setting,
             shortcut::change_local_update_dir_setting,
+            shortcut::change_download_proxy_setting,
+            netz::befehle::update_proxy,
+            netz::befehle::netz_ziele,
+            netz::befehle::netz_ziele_text,
             local_update::local_update_check,
             local_update::local_update_install,
+            update_gate::update_gate_status,
+            update_gate::update_install_begin,
+            update_gate::update_install_commit,
+            update_gate::update_install_abort,
+            update_gate::update_call_begin,
+            update_gate::update_call_end,
+            update_gate::update_verlauf,
+            update_gate::update_spaeter,
             shortcut::change_append_trailing_space_setting,
             shortcut::change_lazy_stream_close_setting,
             shortcut::change_refine_enabled_setting,
@@ -2181,6 +2254,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             shortcut::change_meeting_audio_retention_setting,
             shortcut::change_meeting_language_setting,
             shortcut::change_meeting_model_setting,
+            shortcut::change_accurate_model_setting,
             // M1-P1f
             shortcut::change_meeting_capture_system_setting,
             shortcut::change_meeting_auto_enhance_setting,
@@ -2242,21 +2316,35 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::history::get_audio_file_path,
             commands::history::delete_history_entry,
             commands::history::retry_history_entry_transcription,
+            commands::history::retry_history_entry_with_accurate_model,
             commands::history::update_history_limit,
             commands::history::update_recording_retention_period,
             commands::meetings::meetings_start,
             commands::meetings::meetings_create_empty, // G1 (#70)
+            commands::meetings::meetings_start_playback_capture, // #537
+            commands::meetings::meetings_cancel_start, // lva#538
             commands::meetings::meetings_pause,
             commands::meetings::meetings_resume,
             commands::meetings::meetings_stop,
+            commands::meetings::meetings_stop_erwartet,
             commands::meetings::meetings_is_recording,
             commands::meetings::meetings_list,
+            commands::meetings::meetings_get,
             commands::meetings::meetings_get_segments,
             commands::meetings::meetings_update_segment,
             commands::meetings::meetings_rename,
             commands::meetings::meetings_retranscribe,
+            commands::meetings::meetings_trim_audio,
             commands::meeting_jobs::meetings_progress_list, // P8a
             commands::meeting_jobs::meetings_job_pause,
+            commands::library_transcription::library_transcription_pause,
+            commands::library_transcription::library_transcription_resume,
+            commands::library_transcription::library_transcription_cancel,
+            commands::library_transcription::library_transcription_finish,
+            commands::library_transcription::library_transcription_claim,
+            commands::library_transcription::library_transcription_release,
+            commands::library_transcription::library_transcription_status,
+            commands::library_transcription::change_audiobook_tempo_setting,
             commands::meeting_jobs::meetings_job_resume,
             commands::meeting_jobs::meetings_job_stop,
             commands::meeting_jobs::meetings_continue,
@@ -2392,9 +2480,26 @@ fn specta_builder() -> Builder<tauri::Wry> {
             voice_call::voice_call_start,
             voice_call::voice_call_transcribe,
             voice_call::voice_call_chat,
+            voice_call::voice_call_frist,
+            voice_call::voice_call_diagnose_ende,
             voice_call::turn::voice_call_turn,
             voice_call::voice_call_cancel,
+            voice_call::vad::voice_call_vad_open,
+            voice_call::vad::voice_call_vad_push,
+            voice_call::vad::voice_call_vad_close,
+            voice_call::schnittstellen::ipc::voice_call_interface_begin,
+            voice_call::schnittstellen::ipc::voice_call_interface_call,
+            voice_call::schnittstellen::ipc::voice_call_interface_end,
+            voice_call::schnittstellen::ipc::voice_call_interface_utterance,
             voice_call::voice_call_synthesize,
+            // lva#556 (G2): Speicher der eigenen Assistenten-Profile (Dateien, nicht Inhalt)
+            voice_call::assistenten::voice_assistants_list,
+            voice_call::assistenten::voice_assistant_read,
+            voice_call::assistenten::voice_assistant_save,
+            voice_call::assistenten::voice_assistant_delete,
+            voice_call::assistenten::voice_assistant_active_get,
+            voice_call::assistenten::voice_assistant_active_set,
+            voice_call::assistenten::voice_assistant_export,
             overlay::voice_call_overlay,
             conversations::conversations_list,
             conversations::conversation_get,
@@ -2441,6 +2546,33 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::meetings::meeting_followup_draft,
             commands::meetings::meeting_followup_open,
             commands::meetings::change_meeting_self_emails_setting,
+            // lva#534 (P3): Besprechungsplanung
+            commands::besprechungsplanung::besprechungsplanung_anlegen,
+            commands::besprechungsplanung::besprechungsplanung_aendern,
+            commands::besprechungsplanung::besprechungsplanung_laden,
+            commands::besprechungsplanung::besprechungsplanung_liste,
+            commands::besprechungsplanung::besprechungsplanung_loeschen,
+            commands::besprechungsplanung::besprechungsplanung_status_setzen,
+            commands::besprechungsplanung::besprechungsplanung_einladung,
+            commands::besprechungsplanung::besprechungsplanung_pruefen,
+            commands::besprechungsplanung::besprechungsplanung_vorschau,
+            commands::besprechungsplanung::besprechungsplanung_verknuepfung,
+            commands::besprechungsplanung::besprechungsplanung_einwilligung_setzen,
+            commands::besprechungsplanung::besprechungsplanung_einwilligungen,
+            commands::besprechungsplanung::besprechungsplanung_einwilligungs_verlauf,
+            commands::besprechungsplanung::besprechungsplanung_start_modus,
+            commands::besprechungsplanung::besprechungsplanung_notizen_starten,
+            commands::besprechungsplanung::besprechungsplanung_anwesende_ergaenzen,
+            commands::besprechungsplanung::besprechungsplanung_verschiebung_bestaetigen,
+            commands::besprechungsplanung::besprechungsplanung_identitaet_loesen,
+            commands::besprechungsplanung::besprechungsplanung_termin_waehlen,
+            commands::besprechungsplanung::besprechungsplanung_abgleichen,
+            // lva#736 (P5): Protokoll aus der Agenda, Ziel erreicht, Freigabe, Entwurf
+            commands::besprechungsplanung::besprechungsplanung_protokoll_stand,
+            commands::besprechungsplanung::besprechungsplanung_protokollvorlage,
+            commands::besprechungsplanung::besprechungsplanung_erreicht_setzen,
+            commands::besprechungsplanung::besprechungsplanung_protokoll_freigeben,
+            commands::besprechungsplanung::besprechungsplanung_protokoll_entwurf,
             // M5-P5b: Kalender, Erinnerung, Hinweisfenster, Start aus Termin
             commands::calendar::calendar_sources_list,
             commands::calendar::calendar_source_add_ics,
@@ -2469,10 +2601,27 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::integrations_m365::m365_upload_test_file,
             commands::integrations_m365::meeting_followup_send_m365,
             commands::integrations_m365::m365_event_note,
+            commands::polls::poll_create,
+            commands::polls::poll_update,
+            commands::polls::poll_rank,
+            commands::polls::poll_get,
+            commands::polls::poll_list,
+            commands::polls::poll_availability,
+            commands::polls::poll_send,
+            commands::polls::poll_answer_confirm,
+            commands::polls::poll_answer_set,
+            commands::polls::poll_close,
+            commands::polls::poll_decide,
             // M6-P6e
             commands::meeting_mcp::change_meeting_mcp_enabled_setting,
             commands::meeting_mcp::change_meeting_mcp_include_transcript_setting,
             commands::meeting_mcp::meeting_mcp_info,
+            commands::meeting_mcp::meeting_ai_release_status,
+            commands::meeting_mcp::meeting_ai_release_confirm,
+            commands::meeting_mcp::meeting_ai_release_revoke,
+            commands::meeting_mcp::change_meeting_own_domains_setting,
+            commands::meeting_mcp::meeting_own_domains_suggestion,
+            commands::meeting_mcp::change_meeting_cloud_with_externals_setting,
             // A7: Agentenbruecke (Zugaenge, Werkzeugrechte, Zustand)
             commands::agent_bridge::agent_client_create,
             commands::agent_bridge::agent_client_list,
@@ -2547,12 +2696,22 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::meeting_prep::change_meeting_prep_enabled_setting,
             commands::meeting_prep::change_meeting_prep_prefetch_setting,
             commands::tts::tts_speak_text,
+            commands::tts::tts_wort_probe,
+            managers::tts::lexikon::speicher::lexikon_laden,
+            managers::tts::lexikon::speicher::lexikon_speichern,
+            managers::tts::lexikon::speicher::lexikon_kontext,
+            managers::tts::lexikon::lexikon_vorschlaege,
             commands::tts::tts_speak_clipboard,
             commands::tts::tts_cancel,
             commands::tts::tts_server_kill,
             commands::tts::tts_translate,
             commands::tts::tts_translate_job,
             commands::tts::tts_cached_translation,
+            reader_live::reader_live_translate,
+            reader_live::reader_live_cancel,
+            commands::tts::tts_live_speak,
+            commands::tts::tts_live_push,
+            commands::tts::tts_live_cancel,
             commands::tts::tts_save_seed_voice,
             commands::tts::llm_ps,
             commands::tts::llm_unload,
@@ -2593,6 +2752,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             app_context::service::app_context_message,
             app_context::service::app_context_verify,
             app_context::service::change_voice_global_context_enabled_setting,
+            app_context::service::voice_call_inhaltszugriff_lesen,
+            app_context::service::voice_call_inhaltszugriff_setzen,
             library_export::library_export_text,
             library_export::library_ffmpeg_available,
             library_export::library_export_audio,
@@ -2667,6 +2828,29 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::tts::tts_piper_voice_for_text,
             commands::tts::tts_tidy_text,
             commands::tts::tts_text_assist,
+            commands::tts::tts_prep_target,
+            commands::tts::tts_prep_begin,
+            commands::tts::tts_prep_cancel,
+            commands::tts::tts_prep_spelling,
+            commands::tts::tts_prep_tidy,
+            commands::text_aufbereiten::text_regeln_vorschlagen,
+            commands::text_aufbereiten::aufbereitung_buch_regeln,
+            commands::text_aufbereiten::aufbereitung_quelle_erkennen,
+            commands::text_aufbereiten::aufbereitung_buch_umfang,
+            commands::text_aufbereiten::aufbereitung_buch_start,
+            commands::text_aufbereiten::aufbereitung_buch_fortsetzen,
+            commands::text_aufbereiten::aufbereitung_buch_pausieren,
+            commands::text_aufbereiten::aufbereitung_buch_stoppen,
+            commands::text_aufbereiten::aufbereitung_buch_status,
+            commands::aufbereitung::aufbereitung_buch_entwurf_aus_job,
+            commands::aufbereitung::aufbereitung_entwurf_anlegen,
+            commands::aufbereitung::aufbereitung_entscheiden,
+            commands::aufbereitung::aufbereitung_entscheiden_regel,
+            commands::aufbereitung::aufbereitung_uebernehmen,
+            commands::aufbereitung::aufbereitung_rueckgaengig,
+            commands::aufbereitung::aufbereitung_liste,
+            commands::aufbereitung::aufbereitung_original,
+            commands::aufbereitung::aufbereitung_utf16_bereiche,
             commands::tts::tts_speech_text,
             commands::tts::tts_extract_document,
             commands::tts::tts_extract_url,
@@ -2690,6 +2874,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             library::library_language_pairs,
             library::library_metadata_search,
             library::library_description,
+            library::library_epub_description,
             library::library_cover_fetch,
             library::library_cover_from_file,
             library::library_cover_clear,
@@ -2788,7 +2973,18 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::phonon_voices::phonon_own_voice_remove,
             commands::phonon_voices::phonon_voice_clone,
             commands::phonon_voices::phonon_voice_clone_cancel,
+            media_translation::befehle::medien_uebersetzung_starten,
+            media_translation::befehle::medien_uebersetzung_spulen,
+            media_translation::befehle::medien_uebersetzung_abspielen,
+            media_translation::befehle::medien_uebersetzung_stoppen,
+            media_translation::befehle::medien_uebersetzung_status,
+            media_translation::befehle::medien_uebersetzung_satz_text,
             commands::phonon_voices::phonon_gradium_key_status,
+            commands::bild::bild_beschreibung_status,
+            commands::bild::bild_auswerten,
+            commands::bild::bild_abbrechen,
+            commands::bild::bild_temp_ablegen,
+            commands::bild::bild_temp_loeschen,
             commands::phonon_voices::phonon_gradium_key_set,
             commands::phonon_voices::phonon_gradium_key_delete,
             commands::phonon_voices::phonon_voice_record_start,
@@ -2796,7 +2992,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::phonon_voices::phonon_voice_record_discard,
             helpers::clamshell::is_laptop,
         ])
+        .typ::<besprechungsplanung::terminfindung::FreiBelegt>()
         .events(collect_events![
+            managers::meetings::polls::PollUpdated,
             managers::history::HistoryUpdatePayload,
             managers::meetings::recorder::MeetingEvent,
             // U7
@@ -2818,6 +3016,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::meeting_chat::MeetingChatEvent,
             // lva#308
             book_ai::talk::BookTalkEvent,
+            reader_live::ReaderLiveSentence,
             // M3-P3c
             commands::meeting_speakers::SpeakersChanged,
             // M5-P5b
@@ -2850,6 +3049,7 @@ pub fn export_bindings(path: &std::path::Path) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run(cli_args: CliArgs) {
+    richtlinie::initialisieren();
     // Detect portable mode before anything else
     portable::init();
     // Offline-Paket: auf mehrere ZIPs verteilte Modelle (> 2 GiB) wieder zusammensetzen.
@@ -2914,6 +3114,8 @@ pub fn run(cli_args: CliArgs) {
 
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
+        .manage(deep_link::State::default())
+        .on_page_load(deep_link::page_started)
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -2976,6 +3178,10 @@ pub fn run(cli_args: CliArgs) {
     // instance instead.
     if !headless_mode {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if deep_link::is_url_launch(&args.iter().skip(1).cloned().collect::<Vec<_>>()) {
+                deep_link::receive_args(app, args.iter().skip(1));
+                return;
+            }
             if args.iter().any(|a| a == "--toggle-transcription") {
                 signal_handle::send_transcription_input(app, "transcribe", "CLI");
             } else if args.iter().any(|a| a == "--toggle-post-process") {
@@ -3010,7 +3216,7 @@ pub fn run(cli_args: CliArgs) {
     // pointless in a headless run (no window, no user to prompt).
     if !headless_mode {
         builder = builder
-            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(richtlinie::plugin(tauri_plugin_updater::Builder::new().build()))
             // The recording overlay places itself (overlay.rs) — restoring a
             // saved position would fight that logic, so it is excluded.
             .plugin(
@@ -3037,13 +3243,21 @@ pub fn run(cli_args: CliArgs) {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
+        .plugin(richtlinie::plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![]),
-        ))
+        )))
         .manage(cli_args.clone())
         .setup(move |app| {
+            richtlinie::protokollieren();
+            // Auch Headless-Starts entfernen ausschliesslich den eigenen Eintrag.
+            if richtlinie::autostart_entfernen(app.handle()).is_err() {
+                log::warn!("Autostart nicht entfernt; erneuter Versuch beim naechsten App-Start.");
+            }
             specta_builder.mount_events(app);
+            // lva#654: Schalter und Grenze des Speicherschutzes auch fuer die Headless-Pfade
+            // (sie verlassen diesen Zweig vor `initialize_core_logic`).
+            memory_guard::sync_config(app.handle());
 
             // Headless one-shot path (`--transcribe-file` / `--list-devices` /
             // `--list-models`): initialize only what transcription needs — the
@@ -3605,7 +3819,10 @@ pub fn run(cli_args: CliArgs) {
             // Show main window only if not starting hidden.
             // CLI --start-hidden flag overrides the setting.
             // But if permission onboarding is required, always show the window.
-            let should_hide = settings.start_hidden || cli_args.start_hidden;
+            // After an update confirmed in the GUI, start visible (lva#869).
+            // Read on every start so the marker never outlives this launch.
+            let nach_update = update_gate::nach_update_zeigen(&app_handle);
+            let should_hide = (settings.start_hidden || cli_args.start_hidden) && !nach_update;
             let should_force_show = should_force_show_permissions_window(&app_handle);
 
             // If start_hidden but tray is disabled, we must show the window
@@ -3613,6 +3830,10 @@ pub fn run(cli_args: CliArgs) {
             let tray_available = settings.show_tray_icon && !cli_args.no_tray;
             if should_force_show || !should_hide || !tray_available {
                 show_main_window(&app_handle);
+            }
+
+            if deep_link::is_url_launch(&std::env::args().skip(1).collect::<Vec<_>>()) {
+                deep_link::receive_args(&app_handle, std::env::args().skip(1));
             }
 
             Ok(())
@@ -3650,6 +3871,12 @@ pub fn run(cli_args: CliArgs) {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| match &event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Opened { urls } => {
+                for url in urls {
+                    deep_link::receive(app, url.as_str());
+                }
+            }
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 show_main_window(app);
@@ -4947,8 +5174,10 @@ fn run_headless_eval_diarization(app: &AppHandle, args: &CliArgs, dir: &std::pat
     managers::transcription::init_transcribe_backend();
     let params = diarize::DiarizeParams::new(&model_path);
     eprintln!(
-        "eval-diarization: Modell {} ({} Threads)",
+        "eval-diarization: Modell {} ({}, {} Threads)",
         model_path.display(),
+        diarize::engine::EngineKind::of_path(&model_path)
+            .map_or("unbekannter Dateityp", |k| k.label()),
         params.threads
     );
     let (code, payload) = match diarize::Diarizer::load(&model_path, params.threads) {

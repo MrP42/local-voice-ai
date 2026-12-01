@@ -1,16 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Check,
-  FileText,
-  Folder as FolderIcon,
-  Info,
-  LayoutTemplate,
-  Mic,
-  MonitorPlay,
-  NotebookPen,
-  Upload,
-} from "lucide-react";
+import { CalendarDays, Check, Folder as FolderIcon } from "lucide-react";
 import type { Meeting } from "@/bindings";
 import {
   isIndeterminate,
@@ -19,12 +9,12 @@ import {
 } from "@/lib/meetingJobs";
 import { formatMeetingDate } from "@/lib/meetingDate";
 import type { QueuePlace } from "@/lib/meetingQueue";
-import { IconAction } from "../../ui/IconAction";
 import { Input } from "../../ui/Input";
 import { TabList, type TabListItem } from "../../ui/TabList";
 import { TooltipTrigger } from "../../ui/TooltipTrigger";
+import { MARK, MARK_BUTTON, MARK_ICON } from "./headerMark";
 
-const CHIP =
+const CHIP_SMALL =
   "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-mid-gray/30 px-2 text-xs text-text/80";
 
 /**
@@ -48,8 +38,11 @@ export const StatusChip: React.FC<{
   progress?: LiveProgress;
   /** U7: Platz in der Import-Warteschlange (nur bei Status `queued`). */
   queue?: QueuePlace | null;
-}> = ({ meeting, progress, queue }) => {
+  /** lva#1023: als Marke im Kopf (30 px, Radius 6) statt als kleiner Chip. */
+  mark?: boolean;
+}> = ({ meeting, progress, queue, mark = false }) => {
   const { t } = useTranslation();
+  const CHIP = mark ? MARK : CHIP_SMALL;
   if (meeting.status === "queued" && !progress) {
     return (
       <span
@@ -165,14 +158,10 @@ export const StatusChip: React.FC<{
 interface MeetingHeaderProps {
   meeting: Meeting;
   progress?: LiveProgress;
-  /** G4: Chip "N Teilnehmende: ..." mit Popover (`ParticipantsPopover`). */
+  /** G4: Marke "N Teilnehmende: ..." mit Popover (`ParticipantsPopover`). */
   participantsSlot: React.ReactNode;
-  /** G5: Chip mit der Sprache des Transkripts (`LanguageChip`); fehlt: kein Chip. */
+  /** G5: Marke mit der Sprache des Transkripts (`LanguageChip`); fehlt: keine Marke. */
   languageSlot?: React.ReactNode;
-  /** G4: Name der gewaehlten Vorlage fuer den Chip "Vorlage: X" (`null` = kein Chip). */
-  templateName: string | null;
-  /** G4: Klick auf den Vorlagen-Chip (Vorlage wechseln). */
-  onOpenTemplate: () => void;
   /** Die Projekte, in denen die Besprechung liegt (Namen in Anzeigereihenfolge). */
   projectNames: string[];
   /** Neuer Titel; liefert eine Fehlermeldung oder `null` bei Erfolg. */
@@ -181,15 +170,18 @@ interface MeetingHeaderProps {
   renameNonce: number;
   /** U7: Platz in der Import-Warteschlange, solange die Besprechung wartet. */
   queue?: QueuePlace | null;
+  /** Details-Dialog (Datum, Dauer, Quelle, Einwilligung …): Klick auf die Datumsmarke. */
   onOpenDetails: () => void;
   onOpenProjects: () => void;
   tabs: TabListItem<string>[];
   tab: string;
   onTab: (id: string) => void;
   tabsLabel: string;
-  /** Das Menue (Hamburger) sitzt in der Titelzeile neben "Details" (schmal mit allen Aktionen). */
-  menu?: React.ReactNode;
-  /** Mehrere Audiodateien: Chip "N Teile" neben der Dauer (fehlt: kein Chip). */
+  /** lva#1030: Symbole rechts im Reiterband (Suche im Transkript). */
+  tabsEnd?: React.ReactNode;
+  /** lva#1023: die Aktionen rechts neben dem Titel („Kopieren ▾“ und „Mehr“). */
+  actions?: React.ReactNode;
+  /** Mehrere Audiodateien: Marke "N Teile" (fehlt: keine Marke). */
   partsSlot?: React.ReactNode;
   /**
    * G1 (#70): der Titel steht beim Anzeigen gleich im Eingabefeld (ein eben
@@ -200,11 +192,11 @@ interface MeetingHeaderProps {
 }
 
 /**
- * Kompakter Kopf der Besprechung (Arbeitsfläche, Variante B): Titel (per Klick
- * oder F2 umbenennbar) mit Info-Symbol und Menü, zwei Chipzeilen (Status,
- * Quelle, Datum mit Jahr, Dauer / Projekt, Teilnehmende, Vorlage) und die Reiter
- * Transkript / Protokoll. Zusammen nicht höher als 120 px; alles Weitere steht im
- * Details-Dialog.
+ * Kopf der Besprechung (lva#1023, „ruhiger Kopf“): großer Titel (per Klick oder F2
+ * umbenennbar), rechts genau die Aktionen „Kopieren ▾“ und „Mehr“, darunter eine Zeile
+ * Marken (Status nur, solange etwas läuft; Datum mit Dauer, Teilnehmende, Projekt,
+ * Sprache, ggf. Teile), jede öffnet ihr Feld bzw. ihren Dialog. Darunter die Reiter. Die
+ * Vorlage steht im Reiter Protokoll, alles Weitere im Details-Dialog und in den Menüs.
  */
 export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
   meeting,
@@ -212,8 +204,6 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
   queue,
   participantsSlot,
   languageSlot,
-  templateName,
-  onOpenTemplate,
   projectNames,
   onRename,
   renameNonce,
@@ -223,7 +213,8 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
   tab,
   onTab,
   tabsLabel,
-  menu,
+  tabsEnd,
+  actions,
   partsSlot,
   autoEdit = false,
   onAutoEditStarted,
@@ -233,8 +224,8 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
   const [draft, setDraft] = useState(meeting.title);
   const [error, setError] = useState<string | null>(null);
   const titleTip = `${useId()}-tip`;
+  const dateTip = `${useId()}-tip`;
   const projectTip = `${useId()}-tip`;
-  const templateTip = `${useId()}-tip`;
   const inputRef = useRef<HTMLInputElement>(null);
   // Enter und Escape beenden das Feld, danach löst das Blur kein zweites Speichern aus.
   const finished = useRef(false);
@@ -295,39 +286,25 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
     setError(null);
   };
 
-  const sourceKey =
-    meeting.source === "import"
-      ? "sourceImport"
-      : meeting.source === "subtitle"
-        ? "sourceSubtitle"
-        : meeting.source === "youtube"
-          ? "sourceYoutube"
-          : meeting.source === "empty"
-            ? "sourceEmpty"
-            : "sourceLive";
-  const SourceIcon =
-    meeting.source === "import"
-      ? Upload
-      : meeting.source === "subtitle"
-        ? FileText
-        : meeting.source === "youtube"
-          ? MonitorPlay
-          : meeting.source === "empty"
-            ? NotebookPen
-            : Mic;
-  const sourceLabel = t(`meetings.header.${sourceKey}`);
   const sourceFull = t(`meetings.meta.sourceKind.${meeting.source}`, {
-    defaultValue: sourceLabel,
+    defaultValue: meeting.source,
   });
-
   const when = new Date((meeting.started_at ?? meeting.created_at) * 1000);
+  const dateText = formatMeetingDate(when, i18n.language, "full");
+  const showDuration =
+    meeting.duration_ms !== null && meeting.status !== "recording";
+  const durationText = showDuration
+    ? t("meetings.header.minutes", {
+        count: Math.max(1, Math.round((meeting.duration_ms ?? 0) / 60000)),
+      })
+    : null;
 
   return (
     <div
       data-testid="rec-detail-head"
-      className="@container sticky top-0 z-10 -mx-4 bg-background px-4"
+      className="@container sticky top-0 z-10 -mx-4 bg-background px-4 pt-1"
     >
-      <div className="flex h-8 items-center gap-1">
+      <div className="flex items-start gap-2">
         {editing ? (
           <Input
             ref={inputRef}
@@ -338,8 +315,7 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
               if (e.key === "Escape") cancel();
             }}
             onBlur={() => void commit()}
-            variant="compact"
-            className="min-w-0 flex-1 text-base"
+            className="min-w-0 flex-1"
             aria-label={t("meetings.detail.titleLabel")}
             data-testid="meeting-title-input"
           />
@@ -358,7 +334,7 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
               </>
             }
           >
-            <h3 className="-ms-1 min-w-0 flex-1 text-base font-semibold">
+            <h3 className="-ms-1 min-w-0 flex-1 text-2xl font-semibold leading-8 sm:text-[28px] sm:leading-9">
               <button
                 type="button"
                 data-testid="meeting-title"
@@ -370,22 +346,23 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
                     startEdit();
                   }
                 }}
-                className="block w-full cursor-text truncate rounded-md px-1 text-start hover:bg-mid-gray/10 focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-logo-primary"
+                className="line-clamp-2 w-full cursor-text rounded-md px-1 text-start [overflow-wrap:anywhere] hover:bg-mid-gray/10 focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-logo-primary"
               >
                 {meeting.title}
               </button>
             </h3>
           </TooltipTrigger>
         )}
-        <IconAction
-          ghost
-          icon={Info}
-          label={t("meetings.header.infoName")}
-          description={t("meetings.header.infoHint")}
-          testId="meeting-details-open"
-          onClick={onOpenDetails}
-        />
-        {menu}
+        {actions && (
+          <div
+            role="group"
+            aria-label={t("meetings.actions.group")}
+            data-testid="rec-detail-actions"
+            className="flex shrink-0 items-center gap-1 pt-0.5"
+          >
+            {actions}
+          </div>
+        )}
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
 
@@ -393,131 +370,123 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
         role="group"
         aria-label={t("meetings.header.chips")}
         data-testid="rec-detail-chips"
-        className="space-y-0.5 py-0.5"
+        className="flex flex-wrap items-center gap-1.5 pt-1.5 pb-2 sm:gap-2 sm:pt-2 sm:pb-2.5"
       >
-        <div
-          data-testid="rec-detail-chips-main"
-          className="flex h-6 items-center gap-1.5 overflow-hidden"
+        {!isSettledStatus(meeting, progress) && (
+          <StatusChip
+            meeting={meeting}
+            progress={progress}
+            queue={queue}
+            mark
+          />
+        )}
+        <TooltipTrigger
+          tooltipId={dateTip}
+          className="inline-flex min-w-0 max-w-full shrink-0"
+          content={
+            <>
+              <div className="text-sm font-semibold">
+                <strong>{t("meetings.header.dateName")}</strong>
+              </div>
+              <div className="text-xs text-text/70">
+                {t("meetings.header.dateHint", { source: sourceFull })}
+              </div>
+            </>
+          }
         >
-          {!isSettledStatus(meeting, progress) && (
-            <StatusChip meeting={meeting} progress={progress} queue={queue} />
-          )}
-          <span className={CHIP} title={sourceFull} data-testid="source-chip">
-            <SourceIcon width={12} height={12} aria-hidden="true" />
-            <span className="hidden @[34rem]:inline">{sourceLabel}</span>
-            <span className="sr-only @[34rem]:hidden">{sourceFull}</span>
-          </span>
-          <span className={`${CHIP} tabular-nums`} data-testid="date-chip">
-            {formatMeetingDate(when, i18n.language, "full")}
-          </span>
-          {meeting.duration_ms !== null && meeting.status !== "recording" && (
-            <span
-              className={`${CHIP} tabular-nums`}
-              data-testid="duration-chip"
-            >
-              {t("meetings.header.minutes", {
-                count: Math.max(1, Math.round(meeting.duration_ms / 60000)),
-              })}
-            </span>
-          )}
-          {partsSlot}
-          {languageSlot}
-        </div>
-        <div
-          data-testid="rec-detail-chips-people"
-          className="flex h-6 items-center gap-1.5 overflow-hidden"
-        >
-          {projectNames.length > 0 && (
-            <TooltipTrigger
-              tooltipId={projectTip}
-              className="inline-flex min-w-0 max-w-[45%] shrink-0"
-              content={
-                <>
-                  <div className="text-sm font-semibold">
-                    <strong>{projectNames.join(", ")}</strong>
-                  </div>
-                  <div className="text-xs text-text/70">
-                    {t("meetings.header.projectHint")}
-                  </div>
-                </>
-              }
-            >
-              <button
-                type="button"
-                onClick={onOpenProjects}
-                aria-describedby={projectTip}
-                data-testid="project-chip"
-                className={`${CHIP} min-w-0 max-w-full cursor-pointer hover:border-logo-primary focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-logo-primary`}
-              >
-                <FolderIcon
-                  width={12}
-                  height={12}
-                  aria-hidden="true"
-                  className="shrink-0"
-                />
-                <span className="min-w-0 truncate">{projectNames[0]}</span>
-                {projectNames.length > 1 && (
-                  <span className="shrink-0 text-text/60">
-                    {t("meetings.header.projectMore", {
-                      count: projectNames.length - 1,
-                    })}
-                  </span>
-                )}
-              </button>
-            </TooltipTrigger>
-          )}
-          {participantsSlot}
-          {templateName && (
-            <TooltipTrigger
-              tooltipId={templateTip}
-              className="inline-flex min-w-0 shrink-0 max-w-[40%]"
-              content={
-                <>
-                  <div className="text-sm font-semibold">
-                    <strong>
-                      {t("meetings.header.template", { name: templateName })}
-                    </strong>
-                  </div>
-                  <div className="text-xs text-text/70">
-                    {t("meetings.header.templateHint")}
-                  </div>
-                </>
-              }
-            >
-              <button
-                type="button"
-                onClick={onOpenTemplate}
-                aria-describedby={templateTip}
-                aria-label={t("meetings.header.template", {
-                  name: templateName,
-                })}
-                data-testid="template-chip"
-                className={`${CHIP} min-w-0 max-w-full cursor-pointer hover:border-logo-primary focus:outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-logo-primary`}
-              >
-                <LayoutTemplate
-                  width={12}
-                  height={12}
-                  aria-hidden="true"
-                  className="shrink-0"
-                />
-                {/* Schmal nur das Symbol (wie bei der Quelle); der Name steht im Tooltip. */}
-                <span className="hidden min-w-0 truncate @[34rem]:inline">
-                  {t("meetings.header.template", { name: templateName })}
+          <button
+            type="button"
+            onClick={onOpenDetails}
+            aria-describedby={dateTip}
+            aria-haspopup="dialog"
+            data-testid="date-chip"
+            data-source={meeting.source}
+            className={`${MARK_BUTTON} min-w-0 max-w-full tabular-nums`}
+          >
+            <CalendarDays
+              width={MARK_ICON}
+              height={MARK_ICON}
+              aria-hidden="true"
+              className="shrink-0 text-text/70"
+            />
+            <span className="truncate">{dateText}</span>
+            {durationText && (
+              <>
+                <span aria-hidden="true" className="text-text/40">
+                  ·
                 </span>
-              </button>
-            </TooltipTrigger>
-          )}
-        </div>
+                <span className="text-text/70" data-testid="duration-chip">
+                  {durationText}
+                </span>
+              </>
+            )}
+          </button>
+        </TooltipTrigger>
+        {participantsSlot}
+        {projectNames.length > 0 && (
+          <TooltipTrigger
+            tooltipId={projectTip}
+            className="inline-flex min-w-0 max-w-full shrink"
+            content={
+              <>
+                <div className="text-sm font-semibold">
+                  <strong>{projectNames.join(", ")}</strong>
+                </div>
+                <div className="text-xs text-text/70">
+                  {t("meetings.header.projectHint")}
+                </div>
+              </>
+            }
+          >
+            <button
+              type="button"
+              onClick={onOpenProjects}
+              aria-describedby={projectTip}
+              aria-haspopup="dialog"
+              data-testid="project-chip"
+              className={`${MARK_BUTTON} min-w-0 max-w-full shrink`}
+            >
+              <FolderIcon
+                width={MARK_ICON}
+                height={MARK_ICON}
+                aria-hidden="true"
+                className="shrink-0 text-logo-primary"
+              />
+              <span className="min-w-0 truncate">{projectNames[0]}</span>
+              {projectNames.length > 1 && (
+                <span className="shrink-0 text-text/60">
+                  {t("meetings.header.projectMore", {
+                    count: projectNames.length - 1,
+                  })}
+                </span>
+              )}
+            </button>
+          </TooltipTrigger>
+        )}
+        {languageSlot}
+        {partsSlot}
       </div>
 
-      <TabList
-        compact
-        tabs={tabs}
-        value={tab}
-        onChange={onTab}
-        ariaLabel={tabsLabel}
-        className="border-b border-mid-gray/20"
-      />
+      {/* Die Unterlinie gehört zu den Reitern und läuft unter den Symbolen weiter; die
+          Symbole sind nicht höher als die Reiter (das Band behält seine Höhe). */}
+      <div className="flex">
+        <TabList
+          compact
+          tabs={tabs}
+          value={tab}
+          onChange={onTab}
+          ariaLabel={tabsLabel}
+          className="min-w-0 flex-1 border-b border-mid-gray/20"
+        />
+        {tabsEnd && (
+          <div
+            data-testid="rec-tabs-end"
+            className="flex shrink-0 items-center gap-1 border-b border-mid-gray/20 ps-2"
+          >
+            {tabsEnd}
+          </div>
+        )}
+      </div>
     </div>
   );
 };

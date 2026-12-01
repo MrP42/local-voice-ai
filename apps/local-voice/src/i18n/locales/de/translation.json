@@ -9,6 +9,593 @@
     "quit": "Beenden",
     "cancel": "Abbrechen"
   },
+  "planung": {
+    "insel": {
+      "starten": "Besprechung starten …",
+      "startOben": "Gestartet wird über „Besprechung starten …“ oben.",
+      "mehr": "Weitere Aktionen zur Planung",
+      "drucken": "Drucken",
+      "loeschen": "Löschen …",
+      "fakten": "Eckdaten",
+      "teilnehmende_one": "{{count}} teilnehmende Person",
+      "teilnehmende_other": "{{count}} Teilnehmende",
+      "online": "Online-Beitritt",
+      "transkriptionGeplant": "Transkription geplant",
+      "verschobenHilfe": "Zur Meldung unter „Termin & Zusagen“",
+      "laeuftTranskription": "Läuft mit Transkription",
+      "laeuftNotizen": "Läuft, nur Notizen",
+      "laeuftNichtPruefbar": "Läuft, Modus nicht prüfbar",
+      "beenden": "Besprechung beenden …"
+    },
+    "beendenDialog": {
+      "frage": "Besprechung beenden?",
+      "textAufnahme": "Die Aufnahme und die Zeitmessung enden. Das Protokoll entsteht danach im Register „Protokoll“.",
+      "textNotizen": "Die Zeitmessung endet. Das Protokoll entsteht danach im Register „Protokoll“.",
+      "ja": "Beenden",
+      "abbrechen": "Abbrechen",
+      "beendet": "Besprechung beendet.",
+      "fehler": {
+        "notizen": "Die Notizen konnten nicht gesichert werden. Die Besprechung läuft weiter, Ihre Änderungen bleiben erhalten. Bitte erneut versuchen.",
+        "andererLauf": "Gerade läuft die Aufnahme einer anderen Besprechung. Sie wird nicht beendet; diese Besprechung läuft weiter.",
+        "startBusy": "Die Aufnahme wird gerade noch gestartet. Die Besprechung läuft weiter; bitte gleich erneut versuchen.",
+        "allgemein": "Die Besprechung konnte nicht beendet werden. Sie läuft weiter; bitte erneut versuchen."
+      }
+    },
+    "register": {
+      "label": "Phasen der Planung",
+      "planen": "Planen",
+      "termin": "Termin & Zusagen",
+      "durchfuehren": "Durchführen",
+      "protokoll": "Protokoll",
+      "info": {
+        "neu": "Noch nicht gespeichert",
+        "abgeschlossen": "Abgeschlossen",
+        "ungespeichert_one": "Ungespeichert, {{count}} Punkt",
+        "ungespeichert_other": "Ungespeichert, {{count}} Punkte",
+        "unvollstaendig_one": "Unvollständig, {{count}} Punkt",
+        "unvollstaendig_other": "Unvollständig, {{count}} Punkte",
+        "vollstaendig_one": "Vollständig, {{count}} Punkt",
+        "vollstaendig_other": "Vollständig, {{count}} Punkte",
+        "nachSpeichern": "Nach dem Speichern",
+        "anwesend": "{{count}} anwesend",
+        "geantwortet": "{{anzahl}} von {{count}} geantwortet",
+        "zugesagt": "{{anzahl}} von {{count}} zugesagt",
+        "marke": "{{marke}}",
+        "terminSteht": "Termin steht",
+        "wartetAufTermin": "Wartet auf Termin",
+        "keinTermin": "Kein Termin",
+        "laeuftTranskription": "Läuft mit Transkription",
+        "laeuftNotizen": "Läuft, nur Notizen",
+        "laeuftNichtPruefbar": "Läuft, Modus nicht prüfbar",
+        "durchgefuehrt": "Durchgeführt",
+        "datum": "{{datum}}",
+        "ohneTermin": "Ohne Termin",
+        "nachBesprechung": "nach der Besprechung",
+        "protokollOffen": "Noch offen",
+        "freigabeOffen": "Version {{version}}, Freigabe offen",
+        "geaendertSeitFreigabe": "Seit der Freigabe geändert",
+        "freigegeben": "Freigegeben"
+      }
+    },
+    "terminfindung": {
+      "entschieden": "Terminfindung abgeschlossen.",
+      "ausOutlook": "Der Beginn kommt aus dem verknüpften Outlook-Termin. Bitte den Termin in Outlook verschieben.",
+      "uebernommen": "Entscheidung gespeichert und Zeitpunkt in die Planung übernommen. An Outlook übergeben, um den Termin anzulegen.",
+      "titel": "Termin finden",
+      "ablauf": "Ablauf der Terminfindung",
+      "pflicht": "Pflicht-Teilnahme",
+      "stufe": {
+        "waehlen": "Vorschläge wählen",
+        "sammeln": "Antworten sammeln",
+        "entscheiden": "Entscheiden und planen"
+      },
+      "ohneKonto": "Für Verfügbarkeit, Versand und automatisches Einlesen der Antworten wird ein Microsoft-365-Konto unter Integrationen gebraucht.",
+      "raster": {
+        "titel": "Verfügbarkeit · KW {{kw}}",
+        "laedt": "Kalender wird gelesen …",
+        "unbekannt": "Verfügbarkeit nicht abrufbar",
+        "stand": "Kalender aktuell · {{zeit}}",
+        "zurueck": "Vorige Woche",
+        "weiter": "Nächste Woche",
+        "aria": "Wochenraster mit Verfügbarkeit; Zelle wählen, um einen Vorschlag zu setzen oder zu entfernen",
+        "zelle": "{{frei}} von {{von}} frei",
+        "zelleUnbekannt": "Verfügbarkeit unbekannt",
+        "ohneKalender_one": "{{count}} Person ohne Kalenderauskunft",
+        "ohneKalender_other": "{{count}} Personen ohne Kalenderauskunft",
+        "istVorschlag": "Vorschlag {{nr}}",
+        "alleFrei": "alle {{n}} intern frei",
+        "teilFrei": "{{frei}} von {{von}} intern frei"
+      },
+      "legende": {
+        "alle": "alle frei",
+        "meiste": "die meisten frei",
+        "teil": "vorläufig belegt oder höchstens die Hälfte frei",
+        "pflicht": "Pflicht-Person belegt",
+        "unbekannt": "unbekannt",
+        "datenschutz": "Nur frei/belegt aus Outlook, keine Termininhalte"
+      },
+      "personen": {
+        "titel": "Teilnehmende",
+        "anzahl_one": "{{count}} Person",
+        "anzahl_other": "{{count}} Personen",
+        "erst": "Legen Sie die Umfrage als Entwurf an, um die Kalender der internen Personen zu sehen.",
+        "laden": "Entwurf anlegen und Verfügbarkeit laden",
+        "intern": "intern",
+        "extern": "extern",
+        "pflicht": "Pflicht",
+        "entfernen": "{{name}} entfernen",
+        "adresse": "E-Mail-Adresse",
+        "name": "Name (optional)",
+        "hinzu": "Hinzufügen"
+      },
+      "frist": "Antwort bis",
+      "titelExtern": "Titel an Externe zeigen",
+      "vorschlaegeHilfe": "{{n}} von höchstens 8 Vorschlägen gewählt. Zelle im Raster anklicken, um einen Vorschlag zu setzen oder zu entfernen; versendet wird ab 2.",
+      "senden_one": "Anfrage an {{count}} Person senden",
+      "senden_other": "Anfrage an {{count}} Personen senden",
+      "externHinweis_one": "{{count}} externe Person erhält nur Dauer und Vorschläge, ohne Teilnehmerliste.",
+      "externHinweis_other": "{{count}} externe Personen erhalten nur Dauer und Vorschläge, ohne Teilnehmerliste.",
+      "gesendet": "Anfragen versendet. Antworten werden automatisch eingelesen.",
+      "fehler": {
+        "laden": "Terminfindung konnte nicht geladen werden.",
+        "speichern": "Änderung konnte nicht gespeichert werden.",
+        "senden": "Anfragen konnten nicht versendet werden.",
+        "schliessen": "Terminfindung konnte nicht abgeschlossen werden."
+      },
+      "zustellung": {
+        "titel": "Versand",
+        "pending": "ausstehend",
+        "sending": "wird gesendet",
+        "sent": "gesendet",
+        "review": "zu prüfen",
+        "teilweise_one": "{{count}} Anfrage ist noch nicht zugestellt.",
+        "teilweise_other": "{{count}} Anfragen sind noch nicht zugestellt.",
+        "weiter": "Ausstehende weiter senden"
+      },
+      "matrix": {
+        "titel": "Antworten",
+        "stand": "{{da}} von {{von}} beantwortet",
+        "caption": "Antworten je Person und Vorschlag",
+        "person": "Person",
+        "vorschlag": "Vorschlag {{nr}}",
+        "passt": "Passt"
+      },
+      "wert": {
+        "passt": "passt",
+        "notfalls": "ginge notfalls",
+        "passt_nicht": "passt nicht",
+        "offen": "keine Antwort"
+      },
+      "quelle": {
+        "knopf": "Knopf",
+        "auswahl": "Auswahl",
+        "freitext": "Freitext",
+        "kalender": "Kalender"
+      },
+      "pruefung": {
+        "titel": "Zur Prüfung",
+        "leer": "Nichts zu prüfen.",
+        "unbekannt": "Unbekannte Person",
+        "absender": "Gesendet von {{sender}} – nicht die angefragte Adresse.",
+        "nichtsErkannt": "Keine Vorschläge erkannt.",
+        "erkannt": "Erkannt: {{werte}}",
+        "uebernehmen": "Übernehmen",
+        "hinweis": "Freitext wird lokal ausgewertet und zählt erst nach Ihrer Übernahme."
+      },
+      "empfehlung": {
+        "titel": "Empfehlung",
+        "eindeutig": "eindeutig",
+        "gleichstand": "Gleichstand",
+        "fehler": "Bewertung nicht verfügbar.",
+        "laedt": "Bewertung läuft …",
+        "keiner": "Noch kein Vorschlag passt für alle Pflicht-Teilnehmenden.",
+        "offen_one": "{{count}} Person hat noch nicht geantwortet.",
+        "offen_other": "{{count}} Personen haben noch nicht geantwortet.",
+        "aus": "aus",
+        "punkte": "{{n}} P",
+        "diesen": "Diesen wählen",
+        "wie": "Wie wird gerechnet?",
+        "regel": "Passt +3 je Person (Pflicht ×2), notfalls oder vorläufig belegt +1, keine Antwort 0, Kernzeit +1. Ist eine Pflicht-Person verhindert, fällt der Vorschlag aus der Wertung. Gleichstand: der frühere Termin. Freitext zählt erst nach Übernahme.",
+        "uebernehmen": "Termin übernehmen"
+      },
+      "karte": {
+        "titel": "Terminfindung",
+        "leer": "Noch keine Umfrage. Vorschläge mit Kalender-Verfügbarkeit wählen und per E-Mail abstimmen.",
+        "starten": "Termin finden",
+        "oeffnen": "Öffnen",
+        "status": {
+          "entwurf": "Entwurf",
+          "offen": "Antworten laufen",
+          "entschieden": "entschieden",
+          "abgebrochen": "abgebrochen"
+        },
+        "stand": "{{da}} von {{von}} beantwortet · Frist {{frist}}"
+      }
+    },
+    "lauf": {
+      "pruefung": "Stand wird geprüft …",
+      "ergaenzenFehler": "Die Person konnte dem Tor nicht gemeldet werden und wurde nicht hinzugefügt.",
+      "mitTranskription": "Die Besprechung läuft mit Transkription.",
+      "nurNotizen": "Die Besprechung läuft nur mit Notizen.",
+      "gesperrt": "Die Transkription ist ab diesem Moment gesperrt, weil nicht alle Anwesenden zugestimmt haben. Die Besprechung läuft mit Notizen weiter.",
+      "nichtPruefbar": "Der Transkriptionsmodus konnte nicht geprüft werden. Die Besprechung läuft vorsorglich nur mit Notizen.",
+      "spaeterTitel": "Später hinzukommende Personen"
+    },
+    "beginnen": {
+      "ergaenzenFehler": "Die Besprechung läuft bereits, aber die zusätzlichen Anwesenden konnten nicht gemeldet werden.",
+      "erneutMelden": "Erneut melden",
+      "titel": "Besprechung starten",
+      "nichtGeplant": "Transkription ist nicht vorgesehen. Nur Notizen sind möglich.",
+      "nichtIdentifiziert": "Nicht identifiziert",
+      "nichtIdentifiziertHinweis": "Ohne Adresse ist keine Einwilligung zuzuordnen; die Transkription bleibt gesperrt, bis die Person ergänzt oder entfernt ist.",
+      "entfernen": "{{name}} entfernen",
+      "zustimmen": "Zustimmung bestätigen",
+      "ablehnen": "Ablehnung dokumentieren",
+      "hinzufuegenLabel": "Person hinzufügen: Adresse oder Name <Adresse>",
+      "hinzufuegen": "Hinzufügen",
+      "hinzuUngueltig": "Bitte eine gültige Adresse oder Personen-ID eingeben.",
+      "hinzuDoppelt": "Diese Person ist bereits anwesend.",
+      "los": "Besprechung starten",
+      "nurNotizen": "Nur Notizen starten",
+      "abbrechen": "Abbrechen",
+      "notizTitel": "Besprechungsnotizen",
+      "keinTermin": "Transkription braucht den verknüpften Termin. Nur Notizen sind möglich.",
+      "nurNotizenAngebot": "Sie können die Besprechung nur mit Notizen starten.",
+      "grund": {
+        "nichtGeplant": "Transkription ist für diese Planung nicht vorgesehen.",
+        "offen": "Zustimmung fehlt: {{personen}}.",
+        "abgelehnt": "Abgelehnt: {{personen}}.",
+        "unbekannt_one": "{{count}} Person ohne erkennbare Identität.",
+        "unbekannt_other": "{{count}} Personen ohne erkennbare Identität."
+      }
+    },
+    "verlauf": {
+      "titel": "Verlauf der Einwilligungen",
+      "laden": "Verlauf wird geladen …",
+      "ladeFehler": "Der Verlauf konnte nicht geladen werden.",
+      "leer": "Noch keine Einwilligungen dokumentiert.",
+      "nichtIdentifiziert": "nicht identifiziert"
+    },
+    "durchfuehren": {
+      "hinweis": "Gestartet wird die gespeicherte Planung.",
+      "starten": "Besprechung starten",
+      "gestartetMit": "Besprechung mit Transkription gestartet.",
+      "gestartetNotizen": "Notizen der Besprechung angelegt.",
+      "anzeigeSchliessen": "Anzeige schließen",
+      "titel": "Durchführen"
+    },
+    "protokoll": {
+      "titel": "Protokoll",
+      "hinweis": "Das Protokoll entsteht aus der Agenda auf dem vorhandenen Weg der Besprechung. Ob das Ziel erreicht wurde, entscheiden Sie.",
+      "ladefehler": "Der Stand des Protokolls konnte nicht gelesen werden.",
+      "ohneBesprechung": "Zu dieser Planung gibt es noch keine Besprechung. Starten Sie die Besprechung oder legen Sie Notizen an.",
+      "aus": "Protokoll aus Agenda",
+      "erzeugtLaeuft": "Protokoll wird erzeugt …",
+      "erzeugt": "Protokoll erzeugt.",
+      "version": "Aktuelle Fassung: Version {{version}}",
+      "freigeben": "Protokoll freigeben",
+      "freigegebenToast": "Protokoll freigegeben.",
+      "istFreigegeben": "Diese Fassung ist freigegeben.",
+      "geaendertSeitFreigabe": "Das Protokoll wurde seit der Freigabe geändert oder neu erzeugt. Bitte erneut freigeben.",
+      "entwurfKnopf": "Entwurf an Teilnehmende",
+      "entwurfGesperrt": "Zuerst das Protokoll freigeben.",
+      "erreicht": {
+        "titel": "Ziel erreicht",
+        "ja": "Ja",
+        "teilweise": "Teilweise",
+        "nein": "Nein",
+        "offen": "Noch nicht bewertet. Das Modell macht hierzu keinen Vorschlag.",
+        "zurueck": "Bewertung zurücknehmen",
+        "kopfFehlt": "Das Protokoll hat keine Zeile „Ziel erreicht“ (älter oder von Hand entfernt). Erzeugen Sie es neu, um den Kopf zu erhalten."
+      },
+      "entwurf": {
+        "titel": "Entwurf an Teilnehmende",
+        "hinweis": "Der Text stammt aus dem freigegebenen Protokoll, ohne Transkript. Es wird nichts automatisch versendet.",
+        "laedt": "Entwurf wird erstellt …",
+        "an": "An",
+        "anHilfe": "Teilnehmende des verknüpften Termins; Adressen mit Komma trennen.",
+        "keineEmpfaenger": "Keine Empfänger gefunden. Tragen Sie Adressen von Hand ein.",
+        "ohneAdresse_one": "Eine Person ohne E-Mail-Adresse ist nicht aufgeführt.",
+        "ohneAdresse_other": "{{count}} Personen ohne E-Mail-Adresse sind nicht aufgeführt.",
+        "betreff": "Betreff",
+        "text": "Text",
+        "kopieren": "Kopieren",
+        "kopiert": "In die Zwischenablage kopiert.",
+        "mailprogramm": "Im Mailprogramm öffnen",
+        "geoeffnet": "Entwurf im Mailprogramm geöffnet.",
+        "datei": "Als .eml-Datei speichern",
+        "dateiGespeichert": "Entwurf als .eml-Datei gespeichert.",
+        "ausgabeFehler": "Der Entwurf konnte nicht ausgegeben werden. Kopieren ist der sichere Weg.",
+        "schliessen": "Schließen"
+      },
+      "fehler": {
+        "allgemein": "Das Protokoll konnte nicht verarbeitet werden.",
+        "plan_nicht_gefunden": "Die Planung wurde nicht gefunden.",
+        "besprechung_fehlt": "Zu dieser Planung gibt es noch keine Besprechung.",
+        "protokoll_fehlt": "Es gibt noch kein Protokoll. Erzeugen Sie es zuerst aus der Agenda.",
+        "protokoll_nicht_freigegeben": "Der Entwurf entsteht nur aus einem freigegebenen Protokoll. Bitte erneut freigeben.",
+        "protokoll_nicht_aktualisiert": "Die Bewertung ist gespeichert, aber das Protokoll ließ sich nicht anpassen. Bitte später erneut versuchen."
+      }
+    },
+    "zeitboxen": {
+      "titel": "Agenda-Zeitboxen",
+      "leer": "Keine Agendapunkte vorhanden.",
+      "restzeit": "Restzeit: {{zeit}}",
+      "ueberzug": "Überzug: {{zeit}}",
+      "start": "Start",
+      "zurueck": "Zurück",
+      "weiter": "Weiter"
+    },
+    "title": "Planung",
+    "description": "Besprechungen vorbereiten: Ziel, Agenda, Rollen und Unterlagen. Zeit, Ort und Teilnehmende führt Outlook.",
+    "neu": "Neue Planung",
+    "neuTitel": "Neue Planung",
+    "start": "Wähle links eine Planung oder lege eine neue an.",
+    "seitenleiste": "Prüfung, Vorschau, Termin und Einwilligungen",
+    "abgleich": {
+      "knopf": "Mit Kalender abgleichen",
+      "ergebnis": "Abgleich fertig: {{geprueft}} geprüft, {{geaendert}} geändert.",
+      "mehrdeutig": "Die Marke steht auf mehreren Terminen: {{count}} Planung(en) brauchen eine Auswahl.",
+      "fehler": "Der Abgleich mit dem Kalender ist fehlgeschlagen."
+    },
+    "liste": {
+      "titel": "Planungen",
+      "ariaLabel": "Planungen",
+      "filterLabel": "Planungen filtern",
+      "filter": {
+        "aktiv": "Aktiv",
+        "archiv": "Archiv",
+        "alle": "Alle"
+      },
+      "laden": "Planungen werden geladen …",
+      "ladenFehler": "Die Planungen konnten nicht geladen werden.",
+      "leer": "Noch keine Planung. Lege eine neue an, um eine Besprechung vorzubereiten.",
+      "leerFilter": "Keine Planung in dieser Ansicht.",
+      "ohneTitel": "Ohne Titel",
+      "keinTermin": "Kein Termin",
+      "minuten": "{{count}} Min.",
+      "suche": {
+        "label": "Planungen durchsuchen",
+        "platzhalter": "Titel, Person oder Stichwort"
+      },
+      "anzahlAktiv": "{{count}} aktiv",
+      "gruppe": {
+        "frueher": "Früher",
+        "dieseWoche": "Diese Woche",
+        "naechsteWoche": "Nächste Woche",
+        "spaeter": "Später",
+        "ohneTermin": "Ohne Termin"
+      },
+      "online": "Online-Beitritt",
+      "erneut": "Erneut versuchen",
+      "leerZustand": {
+        "keineTitel": "Noch keine Planung.",
+        "keineText": "Über „Neue Planung“ legen Sie die erste an.",
+        "aktivTitel": "Keine aktive Planung.",
+        "aktivText": "Durchgeführte und abgesagte Planungen stehen im Archiv.",
+        "archivAnzeigen": "Archiv anzeigen",
+        "archivTitel": "Das Archiv ist leer.",
+        "archivText": "Durchgeführte und abgesagte Planungen landen hier.",
+        "aktiveAnzeigen": "Aktive anzeigen",
+        "sucheTitel": "Keine Planung enthält „{{suche}}“.",
+        "sucheText": "Suchen Sie nach einem Teil des Titels, einer Person oder einem Stichwort.",
+        "sucheLoeschen": "Suche löschen"
+      }
+    },
+    "schublade": {
+      "oeffnen": "Planungen anzeigen",
+      "schliessen": "Planungen schließen"
+    },
+    "ersteAnlegen": {
+      "titel": "Erste Planung anlegen",
+      "text": "Eine Planung hält Ziel, Agenda mit Zeitboxen, Rollen und Einladung fest. Zeit, Ort und Teilnehmende führt Outlook.",
+      "knopf": "Neue Planung"
+    },
+    "formular": {
+      "beginnUngueltig": "Bitte eine gültige Uhrzeit im Format HH:MM eingeben (00:00–23:59).",
+      "datumUngueltig": "Bitte ein gültiges Datum im Format TT.MM.JJJJ eingeben.",
+      "ariaLabel": "Planung der Besprechung",
+      "grundlagen": "Ziel und Ergebnis",
+      "titel": "Titel",
+      "titelPlatzhalter": "z. B. Abstimmung zum Pilotstart",
+      "zielArtLabel": "Art des Ziels",
+      "zielArt": {
+        "klaeren": "Klären",
+        "feedback": "Feedback einholen",
+        "entscheiden": "Entscheiden",
+        "information": "Informieren"
+      },
+      "klassifizierung": "Klassifizierung",
+      "ziel": "Ziel in einem Satz",
+      "zielHilfe": "Was soll am Ende feststehen?",
+      "ergebnis": "Erwartetes Ergebnis",
+      "ergebnisHilfe": "Woran erkennen alle, dass die Besprechung ihr Ziel erreicht hat?",
+      "dauer": "Dauer (Minuten)",
+      "dauerKurz": "{{min}} Min.",
+      "beginn": "Voraussichtlicher Beginn",
+      "beginnHilfe": "Nur für die Regelprüfung. Den Termin legst du in Outlook an.",
+      "beginnAusTermin": "Aus dem Termin in Outlook übernommen.",
+      "agenda": "Agenda mit Zeitboxen",
+      "agendaHilfe": "Je Punkt ein Thema, eine Zeitbox und optional eine verantwortliche Person. Das Protokoll gliedert sich danach.",
+      "agendaLeer": "Noch kein Agendapunkt.",
+      "agendaNeu": "Punkt hinzufügen",
+      "agendaThema": "Thema von Punkt {{nr}}",
+      "agendaThemaPlatzhalter": "Thema",
+      "agendaMinuten": "Minuten von Punkt {{nr}}",
+      "agendaWer": "Verantwortlich für Punkt {{nr}}",
+      "agendaWerPlatzhalter": "Verantwortlich",
+      "agendaSumme": "Zeitboxen: {{summe}} von {{dauer}} Minuten",
+      "nachOben": "Nach oben",
+      "nachUnten": "Nach unten",
+      "entfernen": "Entfernen",
+      "rollen": "Rollen",
+      "rollenHilfe": "Freier Text oder eine Person aus dem verknüpften Termin: tippen, mit Pfeil ab auswählen.",
+      "rollenGruppe": "Teilnehmende des Termins",
+      "moderation": "Moderation",
+      "ergebnissicherung": "Ergebnissicherung",
+      "entscheidung": "Entscheidung",
+      "unterlagen": "Unterlagen",
+      "unterlagenHilfe": "Links statt Anhänge: Die Einladung enthält nur Verweise.",
+      "unterlageNeu": "Unterlage hinzufügen",
+      "unterlageName": "Bezeichnung der Unterlage {{nr}}",
+      "unterlageNamePlatzhalter": "Bezeichnung",
+      "unterlageLink": "Link der Unterlage {{nr}}",
+      "unterlageLinkPlatzhalter": "https://…",
+      "unterlageFrist": "Bitte lesen bis (Unterlage {{nr}})",
+      "hinweise": "Hinweise",
+      "weiterleitenLabel": "Weiterleitung der Einladung",
+      "weiterleiten": {
+        "offen": "Nicht angegeben",
+        "ja": "Erwünscht",
+        "nein": "Bitte nicht weiterleiten"
+      },
+      "ergebnisfrist": "Ergebnis bis",
+      "barrierefreiheit": "Barrierefreiheit",
+      "ablageort": "Ablageort",
+      "transkription": "Transkription",
+      "transkriptionPlanen": "Transkription geplant",
+      "transkriptionHilfe": "Lokale Transkription als Grundlage für das Protokoll. Sie startet nur, wenn alle Anwesenden zustimmen; sonst gibt es nur Notizen."
+    },
+    "aktionen": {
+      "speichern": "Speichern",
+      "gespeichert": "Planung gespeichert.",
+      "loeschen": "Löschen",
+      "geloescht": "Planung gelöscht.",
+      "zurueck": "Zur Liste",
+      "uebergebenKnopf": "Einladung übergeben",
+      "uebergebenHilfe": "Kopiert den Einladungstext in die Zwischenablage. Den Termin legst du in Outlook an.",
+      "uebergeben": "Einladungstext kopiert. Lege den Termin in Outlook an und füge den Text in die Beschreibung ein.",
+      "kopierenFehler": "Die Zwischenablage ist nicht erreichbar. Die Planung gilt als übergeben; kopiere den Text aus der Vorschau.",
+      "gesperrt": "Die Besprechung ist durchgeführt. Die Planung lässt sich nicht mehr ändern."
+    },
+    "loeschenDialog": {
+      "frage": "Planung „{{titel}}“ löschen?",
+      "text": "Die Planung wird entfernt. Ein Termin in Outlook bleibt unverändert.",
+      "ja": "Löschen",
+      "abbrechen": "Abbrechen"
+    },
+    "status": {
+      "entwurf": "Entwurf",
+      "uebergeben": "Übergeben",
+      "verknuepft": "Verknüpft",
+      "verschoben": "Verschoben",
+      "abgesagt": "Abgesagt",
+      "durchgefuehrt": "Durchgeführt",
+      "protokolliert": "Protokolliert",
+      "versendet": "Versendet",
+      "konflikt": "Konflikt",
+      "verwaist": "Termin fehlt",
+      "fremd": "Anderer Termin"
+    },
+    "statusHinweis": {
+      "entwurf": "Noch nicht an Outlook übergeben.",
+      "uebergeben": "Der Einladungstext liegt vor. Sobald der Termin im Kalender steht, findet der Abgleich ihn über die Marke.",
+      "verknuepft": "Der Termin in Outlook gehört zu dieser Planung.",
+      "verschoben": "Der Termin wurde in Outlook verschoben. Bestätige die neue Zeit, wenn sie stimmt.",
+      "abgesagt": "Der Termin wurde in Outlook abgesagt. Die Planung bleibt erhalten.",
+      "durchgefuehrt": "Die Besprechung hat stattgefunden. Der Kalender ändert den Status nicht mehr.",
+      "protokolliert": "Das Protokoll liegt vor.",
+      "versendet": "Das Protokoll ist versendet.",
+      "konflikt": "Der Block der App im Termin wurde in Outlook geändert. Die App überschreibt ihn nicht.",
+      "verwaist": "Der Termin ist in Outlook gelöscht oder die Marke wurde entfernt.",
+      "fremd": "Im Kalender wurde ein anderer Termin mit der Marke gesehen; er wurde nicht übernommen."
+    },
+    "termin": {
+      "verschobenTitel": "Termin in Outlook verschoben.",
+      "verschobenText": "Ob die Online-Besprechung mitgewandert ist, sieht die App nicht; prüfen Sie den Beitrittslink im Outlook-Termin.",
+      "titel": "Termin und Status",
+      "keiner": "Noch kein Termin verknüpft. Übergib die Einladung und lege den Termin in Outlook an.",
+      "zeit": "Zeit",
+      "ort": "Ort",
+      "beitritt": "Beitritts-Link",
+      "zuletzt": "Zuletzt gesehen",
+      "bestaetigen": "Verschiebung bestätigen",
+      "bestaetigt": "Verschiebung bestätigt."
+    },
+    "regeln": {
+      "pruefungFehler": "Die Regelprüfung ist fehlgeschlagen. Speichern bleibt gesperrt. Bitte die Eingabe erneut bearbeiten, um die Prüfung zu wiederholen.",
+      "titel": "Regelhinweise",
+      "pruefen": "Prüfung läuft …",
+      "keine": "Keine Hinweise. Die Planung passt zu den Regeln.",
+      "zaehlung": "{{fehler}} Fehler, {{warnung}} Empfehlungen, {{info}} Hinweise",
+      "stufe": {
+        "fehler": "Fehler: ",
+        "warnung": "Empfehlung: ",
+        "info": "Hinweis: "
+      },
+      "titel_leer": "Die Besprechung braucht einen Titel.",
+      "titel_zu_lang": "Der Titel ist länger als {{titelMax}} Zeichen.",
+      "ziel_fehlt": "Formuliere das Ziel in einem Satz: Was soll am Ende feststehen?",
+      "ergebnis_fehlt": "Ein erwartetes Ergebnis hilft beim Abgleich im Protokoll.",
+      "dauer_null": "Die Dauer muss größer als 0 sein.",
+      "dauer_zu_lang": "Die Dauer ist länger als {{max}} Minuten.",
+      "dauer_unueblich": "Empfohlen sind {{a}} oder {{b}} Minuten, damit Zeit bis zum nächsten Termin bleibt.",
+      "agenda_leer": "Ohne Agenda kann das Protokoll nicht nach Punkten gegliedert werden.",
+      "agenda_punkt_leer": "Ein Agendapunkt hat kein Thema.",
+      "agenda_zeitbox_null": "Ein Agendapunkt hat keine Zeitbox.",
+      "agenda_zu_lang": "Die Agenda braucht {{summe}} Minuten, geplant sind {{dauer}}.",
+      "transkription_einwilligung": "Transkription geplant: Die Einladung bittet um Zustimmung, beim Start wird sie je Person bestätigt.",
+      "beginn_ungueltig": "Ungültige Uhrzeit {{zeit}}.",
+      "beginn_krumm": "Empfohlen ist ein Beginn zur vollen oder halben Stunde.",
+      "ausserhalb_rahmen": "Der Termin liegt außerhalb des Arbeitszeitrahmens {{von}}–{{bis}} Uhr."
+    },
+    "vorschau": {
+      "titel": "Vorschau der Einladung",
+      "hilfe": "So steht der Block der App im Termin. Zeit, Ort und Teilnehmende ergänzt Outlook; die Kennung hinter „lva-plan:“ wird beim Speichern vergeben.",
+      "ansicht": "Ansicht der Vorschau",
+      "formatiert": "Formatiert",
+      "text": "Text",
+      "rahmen": "Vorschau des Einladungstexts",
+      "laden": "Vorschau wird erstellt …",
+      "fehler": "Die Vorschau konnte nicht erstellt werden."
+    },
+    "einwilligungen": {
+      "verwalten": "Dokumentieren Sie die tatsächlich mitgeteilte Entscheidung der jeweiligen Person.",
+      "schreibFehler": "Die Entscheidung konnte nicht gespeichert werden.",
+      "aktion": {
+        "zugestimmt": "Mündliche Zustimmung dokumentieren",
+        "abgelehnt": "Mündliche Ablehnung dokumentieren",
+        "offen": "Widerruf dokumentieren"
+      },
+      "ladeFehler": "Die Einwilligungen konnten nicht geladen werden.",
+      "erneutVersuchen": "Erneut versuchen",
+      "laden": "Einwilligungen werden geladen …",
+      "titel": "Einwilligungen zur Transkription",
+      "nurAnzeige": "Nur Anzeige. Einholen und Widerruf folgen mit dem Start der Besprechung.",
+      "nichtGeplant": "Transkription ist nicht geplant, es braucht keine Einwilligung.",
+      "ungespeichert": "Personen kommen aus den Teilnehmenden des Termins, sobald die Planung gespeichert und verknüpft ist.",
+      "keine": "Noch keine Personen erfasst. Teilnehmende kommen aus dem Termin in Outlook.",
+      "stand": "{{zugestimmt}} zugestimmt, {{offen}} offen, {{abgelehnt}} abgelehnt",
+      "nachweis": " · {{datum}} · {{kanal}}",
+      "zustand": {
+        "offen": "Offen",
+        "zugestimmt": "Zugestimmt",
+        "abgelehnt": "Abgelehnt"
+      },
+      "kanal": {
+        "einladung": "Einladung",
+        "muendlich_bei_start": "mündlich beim Start",
+        "mail": "E-Mail"
+      }
+    },
+    "fehler": {
+      "allgemein": "Das ging schief (Code: {{code}}). Die Planung wurde nicht geändert.",
+      "titel_leer": "Die Besprechung braucht einen Titel.",
+      "titel_zu_lang": "Der Titel ist zu lang.",
+      "dauer_null": "Die Dauer muss größer als 0 sein.",
+      "dauer_zu_lang": "Die Dauer ist zu lang.",
+      "agenda_punkt_leer": "Ein Agendapunkt hat kein Thema.",
+      "plan_abgeschlossen": "Die Besprechung ist durchgeführt; die Planung lässt sich nicht mehr ändern.",
+      "plan_nicht_gefunden": "Die Planung gibt es nicht mehr.",
+      "plan_id_ungueltig": "Die Kennung der Planung ist ungültig.",
+      "status_geaendert": "Die Planung hat sich inzwischen geändert. Öffne sie neu und versuche es noch einmal.",
+      "status_uebergang_ungueltig": "Dieser Statuswechsel ist nicht möglich.",
+      "status_nur_durch_abgleich": "Diesen Status setzt nur der Abgleich mit dem Kalender.",
+      "verknuepfung_fehlt": "Es gibt noch keine Verknüpfung mit einem Termin.",
+      "daten_beschaedigt": "Gespeicherte Daten dieser Planung sind beschädigt und wurden nicht verändert.",
+      "foreign_keys_nicht_aktiv": "Die Datenbank erfüllt die Voraussetzungen nicht; es wurde nichts gespeichert."
+    }
+  },
   "sidebar": {
     "projekte": "Projekte",
     "library": "Bibliothek",
@@ -26,11 +613,212 @@
     "voiceCallHint": "Mit der KI schreiben oder sprechen.",
     "tts": "Vorlesen",
     "meetings": "Besprechungen",
+    "planung": "Planung",
     "settings": "Einstellungen",
     "ariaLabel": "Hauptnavigation"
   },
   "tts": {
+    "lexikon": {
+      "titel": "Aussprache",
+      "beschreibung": "Lege fest, wie die Stimme einzelne Wörter spricht, etwa Firmennamen, Fremdwörter oder Kürzel. Schreib die Aussprache so, wie man sie auf Deutsch lesen würde. Der Text auf dem Bildschirm bleibt unverändert.",
+      "menu": "Aussprache …",
+      "menuHint": "Aussprache von Namen, Fremdwörtern und Kürzeln festlegen, für dieses Buch oder alle Texte",
+      "bereich": {
+        "label": "Gilt für",
+        "buch": "Dieses Buch",
+        "seite": "Diese Seite",
+        "global": "Alle Texte"
+      },
+      "hinweis": {
+        "buch": "Gilt nur beim Vorlesen dieses Buchs und hat Vorrang vor „Alle Texte“.",
+        "seite": "Gilt nur beim Vorlesen dieser Seite und hat Vorrang vor „Alle Texte“.",
+        "global": "Gilt für alles, was vorgelesen wird, solange ein Buch oder eine Seite nichts anderes festlegt."
+      },
+      "laedt": "Lade Aussprache …",
+      "ladeFehler": "Die Aussprache-Liste ließ sich nicht laden.",
+      "suche": "Wort suchen",
+      "hinzu": "Wort hinzufügen",
+      "vorschlagen": "Vorschläge mit KI",
+      "vorschlagLaeuft": "Suche Wörter …",
+      "vorschlagHinweis": "Das lokale Modell schlägt Aussprachen für auffällige Wörter dieses Texts vor. Du übernimmst nur, was passt.",
+      "vorschlaegeTitel": "Vorschläge",
+      "lokal": "lokal",
+      "alle": "Alle wählen",
+      "keine": "Keine wählen",
+      "uebernehmen_one": "{{count}} Vorschlag übernehmen",
+      "uebernehmen_other": "{{count}} Vorschläge übernehmen",
+      "uebernommen_one": "{{count}} Vorschlag übernommen. Zum Behalten „Speichern“ wählen.",
+      "uebernommen_other": "{{count}} Vorschläge übernommen. Zum Behalten „Speichern“ wählen.",
+      "keineVorschlaege": "Keine neuen Vorschläge: Für die auffälligen Wörter gibt es schon Einträge, oder es wurden keine gefunden.",
+      "vorschlagDatenschutz": "An das lokale Modell geht nur eine Liste auffälliger Wörter, nicht der Text.",
+      "ohneWoerterbuch": "Ohne deutsches Wörterbuch werden nur Kürzel, Binnenmajuskeln und Ähnliches erkannt.",
+      "vorschlagFehler": "Vorschläge nicht möglich",
+      "gesprochenAls": "gesprochen als",
+      "leer": "Noch keine Einträge.",
+      "beispiel": "Beispiel: „Microsoft“ → „Maikrosoft“, „Meeting“ → „Mieting“, „GE“ → „Dschi-Ie“.",
+      "wort": "Wort im Text",
+      "aussprache": "So gesprochen",
+      "aktionen": "Aktionen",
+      "wortZeile": "Wort im Text, Zeile {{n}}",
+      "ausspracheZeile": "So gesprochen, Zeile {{n}}",
+      "wortBeispiel": "z. B. Microsoft",
+      "ausspracheBeispiel": "z. B. Maikrosoft",
+      "grossKlein": "Aa",
+      "grossKleinHinweis": "Nur bei genau dieser Groß- und Kleinschreibung anwenden",
+      "probe": "„{{wort}}“ anhören",
+      "probeFehler": "Anhören nicht möglich",
+      "entfernen": "„{{wort}}“ entfernen",
+      "keinTreffer": "Kein Eintrag passt zur Suche.",
+      "speichern": "Speichern",
+      "speichert": "Speichere …",
+      "gespeichert": "Aussprache gespeichert. Sie gilt ab dem nächsten Satz.",
+      "kontextZeit": "Die Aussprache-Regeln dieses Buchs sind noch nicht bereit; es gilt vorerst nur „Alle Texte“.",
+      "kontextGesperrt": "Vorlesen nicht gestartet: Die Aussprache-Regeln ließen sich nicht einstellen. Bitte erneut versuchen.",
+      "kontextFehler": "Aussprache-Regeln dieses Buchs konnten nicht aktiviert werden; es gilt nur „Alle Texte“.",
+      "speichernFehler": "Speichern nicht möglich",
+      "ungespeichert": "Ungespeicherte Änderungen",
+      "fehler": {
+        "wort_leer": "Bitte das Wort eintragen.",
+        "wort_zu_lang": "Höchstens 80 Zeichen.",
+        "wort_zeichen": "Nur ein einzelnes Wort aus Buchstaben und Ziffern, Bindestrich und Apostroph erlaubt.",
+        "aussprache_leer": "Bitte die Aussprache eintragen.",
+        "aussprache_zu_lang": "Höchstens 160 Zeichen.",
+        "aussprache_zeichen": "Nur Buchstaben, Ziffern, Leerzeichen, Bindestrich, Apostroph, Punkt und Komma; kein Leerzeichen am Anfang oder Ende.",
+        "doppelt": "Dieses Wort steht schon in der Liste."
+      }
+    },
+    "pageSaveFailed": "Die Seite konnte nicht gespeichert werden. Die Aktion wurde nicht ausgeführt.",
+    "pageSaveFailedLeft": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr Text liegt vorerst nur im Speicher; beim nächsten Öffnen der Seite wird das Speichern erneut versucht.",
+    "pageSaveFailedLost": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr letzter Text ist nicht gesichert.",
+    "pageRestoredUnsaved": "Der Text der Seite „{{title}}“ war noch nicht gespeichert. Er wurde wiederhergestellt und wird jetzt gespeichert.",
+    "pageRescuedCopy": "Ein älterer, nicht gespeicherter Text der Seite „{{title}}“ wurde als Fassung „{{copy}}“ gesichert.",
+    "pageRescuedHeld": "Ein älterer, nicht gespeicherter Text der Seite „{{title}}“ konnte nicht als Fassung gesichert werden. Er liegt nur im Speicher und geht beim Beenden der App verloren.",
+    "pageUnsavedCopyTitle": "Nicht gespeicherter Stand",
+    "aufbereiten": {
+      "buch": {
+        "titel": "Buch aufbereiten",
+        "beschreibung": "Buchregeln ohne KI und die KI-Korrektur kapitelweise prüfen. Das Original bleibt erhalten.",
+        "regelnTitel": "Buchregeln ohne KI",
+        "plusFormat": "dazu die Formatregeln",
+        "mitKi": "Die Vorschläge der KI-Korrektur sind unten mit aufgeführt.",
+        "kiTitel": "KI-Korrektur kapitelweise",
+        "kiHinweis": "Die KI prüft das Buch Kapitel für Kapitel und schlägt nur Änderungen vor. Du entscheidest danach über jeden Vorschlag. Der Lauf geht weiter, wenn du den Dialog schließt.",
+        "umfang": "{{kapitel}} Kapitel, {{anfragen}} Anfragen, {{zeichen}} Zeichen.",
+        "zielLokal": "Läuft mit dem lokalen Modell.",
+        "zielCloud": "Läuft über einen externen Anbieter.",
+        "gross": "Großes Buch: Die KI-Korrektur kann lange dauern. Du kannst jederzeit pausieren und später fortsetzen.",
+        "zustimmung": "Ich möchte die KI-Korrektur für dieses ganze Buch starten.",
+        "zustimmungCloud": "Einverstanden: Der Buchtext geht kapitelweise an den externen Anbieter.",
+        "fortschritt": "Fortschritt der KI-Korrektur",
+        "kapitel": "Kapitel {{fertig}} von {{gesamt}} ({{prozent}} %)",
+        "vorschlaege_one": "{{count}} Vorschlag",
+        "vorschlaege_other": "{{count}} Vorschläge",
+        "start": "KI-Korrektur starten",
+        "pause": "Pausieren",
+        "fortsetzen": "Fortsetzen",
+        "stopp": "Stoppen",
+        "pruefen_one": "{{count}} Vorschlag prüfen",
+        "pruefen_other": "{{count}} Vorschläge prüfen",
+        "gruppe_one": "Eine Zeile, {{count}} Änderung, nur gemeinsam:",
+        "gruppe_other": "Eine Zeile, {{count}} Änderungen, nur gemeinsam:",
+        "kiListe": "Vorschläge der KI",
+        "phase": {
+          "laeuft": "Läuft",
+          "pausiert": "Pausiert",
+          "gestoppt": "Gestoppt",
+          "fertig": "Fertig",
+          "fehler": "Fehler"
+        },
+        "angefordert": {
+          "pause": "hält nach dem aktuellen Abschnitt an",
+          "stopp": "stoppt nach dem aktuellen Abschnitt"
+        },
+        "rest": {
+          "sekunden_one": "noch etwa {{count}} Sekunde",
+          "sekunden_other": "noch etwa {{count}} Sekunden",
+          "minuten_one": "noch etwa {{count}} Minute",
+          "minuten_other": "noch etwa {{count}} Minuten",
+          "stunden_one": "noch etwa {{count}} Stunde",
+          "stunden_other": "noch etwa {{count}} Stunden"
+        },
+        "fehler": {
+          "text_too_large": "Das Buch ist zu groß für die KI-Korrektur.",
+          "ziel_gewechselt": "Das KI-Modell wurde gewechselt. Bitte den Dialog neu öffnen.",
+          "ki_opt_in_required": "Bitte erst der KI-Korrektur zustimmen.",
+          "job_running": "Die KI-Korrektur läuft bereits.",
+          "job_exists": "Für diesen Text gibt es schon einen Lauf. Bitte fortsetzen oder die Vorschläge prüfen.",
+          "job_not_found": "Kein Lauf für dieses Buch gefunden.",
+          "basis_geaendert": "Der Text wurde seit dem Start geändert. Die Vorschläge passen nicht mehr.",
+          "unsupported_document": "Die KI-Korrektur kapitelweise gibt es nur für Bücher der Bibliothek.",
+          "storage": "Der Stand konnte nicht gespeichert werden.",
+          "general": "Die KI-Korrektur ist gerade nicht verfügbar."
+        }
+      },
+      "close": "Schließen",
+      "rulesLabel": "Aktive Regeln",
+      "busy": "Änderungen werden berechnet…",
+      "apply": "Übernehmen",
+      "original": "Original wiederherstellen",
+      "applied": "Änderungen übernommen. Original bleibt erhalten.",
+      "undo": "Rückgängig",
+      "partialWarning": "Der Text wurde angewendet, der Verlauf konnte aber nicht vollständig gespeichert werden. Bitte später erneut prüfen.",
+      "compensationFailed": "Die Aktivierung konnte nicht zurückgenommen werden. Die verworfene Fassung ist im Verlauf weiterhin aktiv.",
+      "retry": "Erneut versuchen",
+      "truncated": "gekürzt; insgesamt {{length}} Zeichen",
+      "savedInHistory": "Die aufbereitete Fassung liegt weiterhin im Verlauf.",
+      "stale": "Der Text wurde inzwischen geändert. Bitte neu berechnen.",
+      "recalculate": "Neu berechnen",
+      "empty": "Keine Vorschläge.",
+      "accept": "Annehmen",
+      "reject": "Ablehnen",
+      "acceptAll": "Alle annehmen",
+      "rejectAll": "Alle ablehnen",
+      "counts": "{{changes}} Änderungen, {{groups}} Gruppen",
+      "structure": "Absätze {{paragraphsBefore}} → {{paragraphsAfter}} · Überschriften {{headingsBefore}} → {{headingsAfter}} · Seitenmarken {{pagesBefore}} → {{pagesAfter}}",
+      "removed": "entfernt",
+      "inserted": "eingefügt",
+      "previous": "Zurück",
+      "next": "Weiter",
+      "page": "Seite {{page}} von {{total}}",
+      "views": {
+        "vergleich": "Vergleich",
+        "vorher": "Vorher",
+        "nachher": "Nachher"
+      },
+      "status": {
+        "offen": "Offen",
+        "angenommen": "Angenommen",
+        "abgelehnt": "Abgelehnt",
+        "gemischt": "Gemischt"
+      },
+      "rules": {
+        "buch_seitenzahl": "Seitenzahlen",
+        "buch_kopfzeile": "Kopf- und Fußzeilen",
+        "buch_wasserzeichen": "Wasserzeichen",
+        "buch_silbentrennung": "Silbentrennung",
+        "buch_umbruch": "Harte Umbrüche",
+        "nfc": "Unicode normalisieren",
+        "ligaturen": "Ligaturen auflösen",
+        "weiche_trennstriche": "Weiche Trennstriche entfernen",
+        "anfuehrungszeichen": "Anführungszeichen",
+        "gedankenstrich": "Gedankenstriche",
+        "auslassung": "Auslassungspunkte",
+        "leerzeichen": "Leerzeichen",
+        "listen": "Listen"
+      },
+      "errors": {
+        "text_too_large": "Der Text ist zu groß. Bitte einen kürzeren Text verwenden.",
+        "unknown_rule": "Eine Regel wird nicht unterstützt.",
+        "unsupported_document": "Dieses Dokument wird nicht unterstützt.",
+        "wrong_status": "Der Entwurf kann so nicht verwendet werden. Bitte neu berechnen.",
+        "invalid_changes": "Die Vorschläge passen nicht zum Text. Bitte neu berechnen.",
+        "storage": "Die Daten konnten nicht gelesen oder gespeichert werden. Bitte erneut versuchen.",
+        "general": "Die Aufbereitung ist fehlgeschlagen. Bitte erneut versuchen."
+      }
+    },
     "editorMenu": {
+      "aufbereiten": "Text aufbereiten (Regeln)…",
+      "aufbereitenHint": "Änderungen je Regel prüfen. Das Original bleibt erhalten.",
       "label": "Editor-Menü",
       "find": "Suchen und Ersetzen",
       "findHint": "Im Text suchen und ersetzen (Strg+F, Strg+H)",
@@ -61,6 +849,62 @@
       "cleanupNothing": "Nichts zu bereinigen.",
       "cleanupDone_one": "{{count}} Stelle bereinigt.",
       "cleanupDone_other": "{{count}} Stellen bereinigt.",
+      "pasteCleanup": "Beim Einfügen automatisch bereinigen",
+      "pasteCleanupHint": "Eingefügten Text von Seitenzahlen, Kopf- und Fußzeilen, Bedienresten von Webseiten und unsichtbaren Zeichen befreien; Rückgängig im Hinweis oder mit Strg+Z",
+      "pasteCleaned_one": "Beim Einfügen bereinigt: {{count}} Änderung",
+      "pasteCleaned_other": "Beim Einfügen bereinigt: {{count}} Änderungen",
+      "pasteUndo": "Rückgängig",
+      "pasteUndoStale": "Rückgängig nicht mehr möglich: Der Text wurde inzwischen geändert.",
+      "pasteKeep": "Rohfassungen der letzten Einfügungen (bis zu 20, zusammen höchstens 16 MB) werden mit der Seite auf diesem Gerät gespeichert, bis du sie löschst. Ist die Grenze erreicht, wird die nächste Einfügung nicht bereinigt, sondern unverändert eingefügt.",
+      "pasteTooLarge": "Text zu groß für die Bereinigung (über 2 MB): unverändert eingefügt, ohne Rohfassung.",
+      "pasteFull": "Rohfassungen voll – unverändert eingefügt.",
+      "pasteFullAction": "Letzte Einfügungen aufräumen",
+      "pasteAbortedPage": "Einfügen abgebrochen: Seite gewechselt.",
+      "pasteAbortedChanged": "Einfügen abgebrochen: Der Text wurde währenddessen geändert. Die Zwischenablage ist unverändert.",
+      "pasteNotCleaned": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil sich der Text inzwischen geändert hat.",
+      "pasteNotCleanedFocus": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil der Cursor den Editor inzwischen verlassen hat.",
+      "pasteNotCleanedComposing": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil gerade eine Eingabe (Komposition) läuft.",
+      "pasteNotSaved": "Die Rohfassung ließ sich nicht sichern: Text unverändert eingefügt.",
+      "pasteLogItem": "Letzte Einfügungen …",
+      "pasteLogItemHint": "Rohfassung früherer Einfügungen ansehen, zurückholen oder kopieren",
+      "pasteLog": {
+        "title": "Letzte Einfügungen",
+        "empty": "Noch keine Einfügung bereinigt.",
+        "restore": "Rohfassung wiederherstellen",
+        "copy": "Rohfassung kopieren",
+        "copied": "Rohfassung kopiert.",
+        "restored": "Rohfassung wiederhergestellt.",
+        "close": "Schließen",
+        "delete": "Löschen",
+        "deleted": "Rohfassung gelöscht.",
+        "deleteAll": "Alle Rohfassungen löschen",
+        "deleteAllTitle": "Alle Rohfassungen löschen?",
+        "deleteAllBody": "Die gesicherten Rohfassungen dieser Seite werden endgültig entfernt. Der Text im Editor bleibt, wie er ist.",
+        "deleteAllYes": "Löschen",
+        "deleteAllNo": "Abbrechen",
+        "allDeleted": "Alle Rohfassungen gelöscht.",
+        "list": "Einfügungen, neueste zuerst",
+        "changes_one": "{{count}} Änderung",
+        "changes_other": "{{count}} Änderungen",
+        "tooLarge": "Zu groß für die Bereinigung ({{size}} MB): unverändert eingefügt, keine Rohfassung gespeichert.",
+        "reason": {
+          "checking": "Prüfsumme wird geprüft … Wiederherstellen und Kopieren sind bis dahin gesperrt.",
+          "damaged": "Beschädigt: Die Prüfsumme passt nicht zur gespeicherten Rohfassung oder fehlt. Wiederherstellen ist gesperrt; Kopieren bleibt möglich, der Inhalt kann aber fehlerhaft sein.",
+          "unverifiable": "Nicht prüfbar: Die Prüfsumme ließ sich hier nicht berechnen (WebCrypto fehlt oder die Prüfung ist fehlgeschlagen). Wiederherstellen ist gesperrt; Kopieren bleibt möglich.",
+          "empty": "Der bereinigte Text war leer. Die Stelle lässt sich nicht finden; bitte die Rohfassung kopieren.",
+          "missing": "Der bereinigte Text steht nicht mehr unverändert im Text.",
+          "ambiguous": "Der bereinigte Text kommt mehrfach im Text vor."
+        },
+        "rules": {
+          "control": "Unsichtbare Zeichen",
+          "pageNumbers": "Seitenzahlen",
+          "repeated": "Kopf- und Fußzeilen",
+          "webNoise": "Bedienreste",
+          "fragments": "Zeilenumbrüche",
+          "spaces": "Leerzeichen",
+          "blankLines": "Leerzeilen"
+        }
+      },
       "rules": {
         "all": "Alle Regeln",
         "allHint": "Zeitstempel, abgerissene Zeilen, Leerzeichen und Absätze in einem Schritt",
@@ -174,7 +1018,40 @@
       "resume": "Weiterlesen",
       "resumeHint": "Weiter ab der gemerkten Stelle",
       "restart": "Von vorn",
-      "moreOptions": "Weitere Optionen: Tempo und Timer",
+      "moreOptions": "Mehr: Stopp, Position und Werkzeuge",
+      "percentRead": "Text: {{percent}} % gelesen",
+      "voiceIs": "Stimme: {{name}}",
+      "transport": "Wiedergabe",
+      "previousParagraph": "Vorheriger Absatz",
+      "nextParagraph": "Nächster Absatz",
+      "paragraph": "Absatz",
+      "sentence": "Satz",
+      "tempo": "Tempo",
+      "voice": "Stimme",
+      "language": "Sprache",
+      "languageNone": "Für diesen Text gibt es noch keine weitere Sprache.",
+      "more": "Mehr",
+      "languageOriginal": "Original",
+      "languageRead": "Lesen in",
+      "languageTranslate": "In {{lang}} übersetzen …",
+      "languageTranslating": "Übersetzung läuft …",
+      "live": {
+        "menuHead": "Live mitlesen in",
+        "badge": "Live · {{lang}}",
+        "region": "Live-Übersetzung in {{lang}}",
+        "stop": "Live-Übersetzung beenden",
+        "waiting": "Übersetzung des Satzes läuft …",
+        "existing": "Für {{lang}} gibt es schon eine fertige Übersetzung.",
+        "openExisting": "Übersetzung öffnen",
+        "error": {
+          "no_local_model": "Kein lokales Sprachmodell läuft. Live-Übersetzung nutzt nur ein lokales Modell; bitte unter Modelle eines starten.",
+          "permission_unavailable": "Die Freigabe für die Übersetzung fehlt (KI-Regeln).",
+          "translation_failed": "Die Übersetzung ist fehlgeschlagen.",
+          "unusable_reply": "Das Modell lieferte keine brauchbare Übersetzung.",
+          "source_invalid": "Dieser Text lässt sich nicht live übersetzen.",
+          "failed": "Die Live-Übersetzung ist fehlgeschlagen."
+        }
+      },
       "sleepLeft": "noch {{minutes}} min",
       "sleepOff": "Aus",
       "sleepMinutes": "{{minutes}} Minuten",
@@ -553,6 +1430,8 @@
           "phase": {
             "uploading": "Die Aufnahme wird an Gradium übertragen …",
             "waiting": "Gradium erstellt die Stimme …",
+      "waitingTitle": "Keine Verbindung zum Download-Server. Local Voice wartet und versucht es erneut.",
+      "waitingTitleDns": "Hugging Face ist nicht erreichbar (Servername nicht auflösbar). Local Voice wartet und versucht es erneut. Im Firmennetz ggf. Proxy unter Einstellungen › Allgemein eintragen.",
             "downloading": "Die Stimmdatei wird geladen …"
           },
           "overwrite": "Es gibt schon eine eigene Stimme „{{name}}“. Mit „Ersetzen und erstellen“ wird sie überschrieben.",
@@ -1192,6 +2071,7 @@
       "piperNoVoice": "Piper – keine Stimme gewählt",
       "piperVoiceMissing": "Piper – Stimme „{{id}}“ nicht verfügbar",
       "piperNotSetUp": "{{name}} · Piper – nicht eingerichtet",
+      "fishGroup": "Fish Speech",
       "fishNotSetUp": "Fish Speech – nicht eingerichtet",
       "notSetUpHint": "Diese Stimme ist nicht eingerichtet und kann nicht vorlesen. Wählen Sie eine eingerichtete Stimme oder richten Sie sie unter Modelle > Vorlesestimmen ein.",
       "noEngineHint": "Noch keine Sprachausgabe eingerichtet. Unter Modelle > Vorlesestimmen lässt sich die schlanke Piper-Stimme laden – ohne Grafikkarte und ohne Zusatzsoftware.",
@@ -1288,6 +2168,7 @@
       "back": "Zurück",
       "noBooksHint": "Ziehe ein EPUB, PDF, DOCX oder Hörbuch hierher oder füge es hinzu. Lose Texte findest du unter „Texte“.",
       "addBook": "Buch hinzufügen",
+      "booksInLibrary": "Bücher in der Bibliothek",
       "noLoose": "Keine losen Texte",
       "noPages": "Noch keine Seiten",
       "newPage": "Neue Seite",
@@ -1700,6 +2581,32 @@
     "tidyHint": "Text fürs Vorlesen aufbereiten – Seitenzahlen, Kopfzeilen, Trennungen und Umbrüche raus, nichts wird gekürzt",
     "tidying": "Bereite auf …",
     "tidyDone": "Text aufbereitet.",
+    "prep": {
+      "bookTitle": "Buch erkannt",
+      "bookHint": "Bei Büchern entfernt „Text aufbereiten“ im Editor-Menü Seitenzahlen, Kopfzeilen und Trennungen ohne KI und korrigiert kapitelweise mit Fortschritt, Pause und Stopp.",
+      "bookOpen": "Buch aufbereiten …",
+      "title": "Text aufbereiten",
+      "description": "Wähle, was passieren soll. Der Text wird ersetzt, „Rückgängig“ holt das Original zurück.",
+      "close": "Schließen",
+      "run": "Aufbereiten",
+      "running": "Bereite auf …",
+      "nothing": "Nichts aufzubereiten.",
+      "ai": "KI",
+      "buttonHint": "Text aufbereiten: Formatierung, Seitenzahlen und unnötige Zeichen, Rechtschreibung und Grammatik",
+      "cloud": "Die KI-Schritte senden den Text an {{provider}}. Für diesen Lauf einverstanden.",
+      "cloudUnknown": "Ziel der KI-Schritte wird geprüft …",
+      "keeps": "Sprecher, Tags und Seitenmarken bleiben erhalten. Nichts wird gekürzt.",
+      "steps": {
+        "rules": "Formatierung vereinheitlichen",
+        "layout": "Seitenzahlen und unnötige Zeichen entfernen",
+        "spelling": "Rechtschreibung und Grammatik korrigieren"
+      },
+      "hints": {
+        "rules": "Zeitstempel, doppelte Leerzeichen, abgerissene Zeilen, Absätze. Ohne KI, sofort.",
+        "layout": "Seitenzahlen, Kopf- und Fußzeilen, Fußnotenzeichen, Trennungen und harte Umbrüche.",
+        "spelling": "Nur Zeilen mit Fehlern werden geändert, Wortwahl und Stil bleiben."
+      }
+    },
     "tidyUndo": "Rückgängig",
     "speech": "Sprechfassung erstellen …",
     "speechHint": "Die KI setzt Satzzeichen, teilt lange Sätze und schreibt Zahlen aus, damit die Stimme richtig betont – nichts wird gekürzt",
@@ -1926,6 +2833,20 @@
     }
   },
   "modelSelector": {
+    "download": {
+      "details": "Details",
+      "detailsTitle": "Technische Details",
+      "waiting": "Neuer Versuch in {{seconds}} s ({{attempt}}/{{max}})",
+      "fault": {
+        "dns": "Keine Verbindung zu Hugging Face: Dieser Rechner kann den Servernamen nicht auflösen. Entweder fehlt gerade das Internet, oder das Firmennetz lässt den Zugang nur über einen Proxy zu (Einstellungen › Allgemein › Proxy für Downloads).",
+        "proxyAuth": "Der Proxy verlangt eine Anmeldung, die Local Voice nicht leisten kann. Bitte die IT fragen, ob huggingface.co ohne Anmeldung freigegeben werden kann.",
+        "proxy": "Der Proxy ist nicht erreichbar oder lehnt die Verbindung ab. Bitte die Proxy-Einstellung unter Einstellungen › Allgemein prüfen.",
+        "offline": "Keine Verbindung zum Download-Server. Bitte die Netzwerkverbindung prüfen und den Download erneut starten.",
+        "timeout": "Der Download-Server antwortet nicht. Bitte später erneut versuchen.",
+        "certificate": "Die sichere Verbindung wurde abgelehnt (Zertifikat). Häufig prüft ein Firmenproxy den Datenverkehr; dann muss die IT das Zertifikat auf diesem Rechner hinterlegen.",
+        "blocked": "Das Netzwerk sperrt den Download (Zugriff verweigert). Bitte die IT bitten, huggingface.co freizugeben."
+      }
+    },
     "custom": "Benutzerdefiniert",
     "streaming": "Streaming",
     "active": "Aktiv",
@@ -1942,6 +2863,9 @@
     "loading": "Lade {{modelName}}...",
     "loadingGeneric": "Wird geladen...",
     "modelError": "Modellfehler",
+    "loadFailed": "Modell nicht geladen",
+    "switchFailed": "Modell nicht gewechselt",
+    "statusCheckFailed": "Status unbekannt",
     "modelUnloaded": "Modell entladen",
     "noModelDownloadRequired": "Kein Modell - Download erforderlich",
     "deleteModel": "{{modelName}} löschen",
@@ -2727,6 +3651,12 @@
       },
       "disabledHint": "Die Nachbearbeitung ist aus. Einschalten, damit ein Sprachmodell diktierten Text aufräumt — und um den Anbieter zu wählen, den auch die Besprechungsprotokolle nutzen."
     },
+    "accurateModel": {
+      "title": "Genaues Modell für schwierige Aufnahmen",
+      "description": "Ein zweites Modell für einzelne Aufnahmen, die das Diktatmodell falsch verstanden hat. Im Verlauf lässt sich eine Aufnahme damit erneut transkribieren. Dafür wird das Modell zusätzlich zum Diktatmodell geladen und danach wieder freigegeben; das Diktatmodell bleibt, wie es ist. Vor dem Start wird geprüft, ob gerade diktiert, aufgenommen oder eine Besprechung verarbeitet wird; dann startet der Lauf nicht. Das ist eine Prüfung, keine Sperre: Beginnst du kurz danach oder während des Laufs zu diktieren, läuft er weiter, und das Diktat kann langsamer reagieren. Wählbar ist jedes installierte Modell, auch eigene Whisper-Dateien (.bin oder .gguf) im Modellordner.",
+      "none": "Keines",
+      "notInstalled": "{{model}} (nicht installiert)"
+    },
     "history": {
       "title": "Verlauf",
       "openFolder": "Aufnahmeordner öffnen",
@@ -2739,6 +3669,16 @@
       "deleteError": "Eintrag konnte nicht gelöscht werden. Bitte versuche es erneut.",
       "retranscribe": "Erneut transkribieren",
       "retranscribeError": "Erneute Transkription fehlgeschlagen. Bitte versuche es erneut.",
+      "retranscribeAccurate": "Mit genauem Modell erneut transkribieren",
+      "accurateUnset": "Es ist kein genaues Modell eingerichtet. Wähle eines unter Einstellungen > Eingabe.",
+      "accurateMissing": "Das genaue Modell ist nicht mehr installiert. Wähle unter Einstellungen > Eingabe ein anderes.",
+      "accurateMemory": "Zu wenig freier Speicher, um das genaue Modell neben dem Diktatmodell zu laden. Schließe andere Programme oder wähle ein kleineres Modell.",
+      "accurateLive": "Gerade wird diktiert, aufgenommen, ein Modell geladen oder eine Besprechung verarbeitet. Das genaue Modell wurde deshalb nicht gestartet. Bitte danach erneut versuchen.",
+      "accurateBusy": "Das genaue Modell arbeitet gerade an einer anderen Aufnahme. Bitte warten, bis sie fertig ist.",
+      "accurateLoadFailed": "Das genaue Modell ließ sich nicht laden. Die Aufnahme blieb unverändert. Die Ursache steht in der Protokolldatei.",
+      "accuratePostProcessFailed": "Die Nachbearbeitung ist fehlgeschlagen. Die Aufnahme blieb unverändert.",
+      "retryBusy": "Diese Aufnahme wird bereits erneut transkribiert.",
+      "entryChanged": "Die Aufnahme wurde inzwischen geändert oder gelöscht. Das Ergebnis wurde verworfen.",
       "transcribing": "Transkribiere...",
       "transcriptionFailed": "Transkription fehlgeschlagen. Du kannst über das Wiederholen-Symbol erneut transkribieren."
     },
@@ -2995,18 +3935,84 @@
         "choose": "Ordner wählen…",
         "clear": "Entfernen",
         "none": "Kein Ordner gesetzt"
+      },
+      "downloadProxy": {
+        "title": "Proxy",
+        "description": "Gilt für alle Verbindungen ins Internet: Modelle, Updates, Cloud-Anbieter, Kalender und Integrationen. Leer lassen: Local Voice nimmt den Proxy wie Windows (Proxy-Skript bzw. PAC-Datei, automatische Erkennung, Systemproxy). Nur eintragen, wenn die Verbindung im Firmennetz trotzdem scheitert, z. B. proxy.example.org:8080. „direkt“ verbindet ohne Proxy. Lokale Dienste auf diesem Rechner gehen nie über einen Proxy.",
+        "placeholder": "Wie Windows (automatisch)",
+        "save": "Übernehmen",
+        "reset": "Zurücksetzen"
       }
     },
     "llm": {
+        "unavailable": {
+          "short": "nicht installiert",
+          "activeBadge": "gewählt · läuft hier nicht",
+          "activeHint": "Die CLI dieses Abos ist auf diesem PC nicht installiert. Die App nutzt stattdessen ein anderes freigegebenes Modell, bis die CLI da ist.",
+          "fallback": "Läuft auf diesem PC nicht (CLI nicht installiert). Die App nutzt stattdessen {{model}}.",
+          "noFallback": "Läuft auf diesem PC nicht (CLI nicht installiert). Gib ein lokales Modell frei, damit die App ohne Installation arbeitet."
+        },
         "cliStatus": {
+          "install": {
+            "download": "Herunterladen und anmelden",
+            "cancel": "Abbrechen",
+            "select": "Vorhandenes Programm auswählen …",
+            "remove": "Auswahl zurücksetzen",
+            "docs": "Anleitung des Anbieters öffnen",
+            "help": "Liegt das Programm schon auf dem Rechner, etwa von der IT verteilt, wähle es aus. Ist der Download gesperrt, hilft die Anleitung des Anbieters weiter.",
+            "progress": "Fortschritt des Downloads",
+            "pathInvalid": "Das ausgewählte Programm ist nicht mehr da. Die App sucht wieder selbst danach.",
+            "policy": "Abo-Programme nicht herunterladen",
+            "policyHelp": "Für Rechner, auf die die IT Claude Code und Codex selbst verteilt. Die App lädt dann nichts herunter; du kannst nur ein vorhandenes Programm auswählen.",
+            "phases": {
+              "pruefen": "Neueste Version wird gesucht …",
+              "laden": "Programm wird heruntergeladen …",
+              "pruefsumme": "Echtheit wird geprüft …",
+              "ablegen": "Programm wird gespeichert …",
+              "anmelden": "Anmeldung wird im Browser geöffnet …"
+            },
+            "errors": {
+              "netz_gesperrt": "{{ziel}} ist von diesem Rechner aus nicht erreichbar, vermutlich sperrt das Firmennetz den Download. Wähle ein vorhandenes Programm aus oder bitte die IT, {{ziel}} freizugeben.",
+              "blockiert": "Windows oder der Virenschutz hat das Programm blockiert. Die IT kann es freigeben oder selbst verteilen.",
+              "pruefsumme": "Die heruntergeladene Datei stimmt nicht mit der Angabe des Anbieters überein und wurde gelöscht. Versuch es später noch einmal.",
+              "speicher": "Auf dem Laufwerk ist nicht genug Platz für das Programm.",
+              "abgebrochen": "Download abgebrochen.",
+              "richtlinie": "Auf diesem Rechner sind Downloads von Abo-Programmen ausgeschaltet. Wähle ein vorhandenes Programm aus.",
+              "pfad": "Bitte die Programmdatei des Anbieters auswählen (claude.exe oder codex.exe), keine Verknüpfung.",
+              "ungueltig": "Der Anbieter bietet gerade keine passende Programmdatei für diesen Rechner an. Die Anleitung des Anbieters hilft weiter.",
+              "beschaeftigt": "Es läuft schon ein Download.",
+              "anmelden": "Das Programm ist installiert, aber die Anmeldung ließ sich nicht öffnen. Klick auf „Anmelden“."
+            }
+          },
           "loggedIn": "Angemeldet.",
           "loggedOut": "Nicht angemeldet. Die Anmeldung öffnet ein Fenster und danach den Browser.",
           "unknown": "Die Anmeldung ließ sich nicht prüfen.",
           "login": "Anmelden",
           "setup": "Einrichten und anmelden",
+          "setupHelp": "Dafür braucht der PC Zugang zu claude.ai bzw. chatgpt.com. Vorher prüft die App, ob Ihr Netz das erlaubt.",
+          "checking": "Verbindung wird geprüft …",
+          "blocked": {
+            "title": {
+              "claude_cli": "Ihr Netz sperrt claude.ai.",
+              "codex_cli": "Ihr Netz sperrt chatgpt.com."
+            },
+            "reason": {
+              "blocked": "Der Firmen-Proxy verweigert den Zugriff. Das Einrichten würde scheitern, darum öffnet sich kein Fenster.",
+              "proxyAuth": "Der Proxy verlangt eine Anmeldung, die mit Ihrem Windows-Konto nicht gelang. Darum öffnet sich kein Fenster.",
+              "proxy": "Der Proxy lässt keine Verbindung dorthin zu. Darum öffnet sich kein Fenster."
+            },
+            "instead": {
+              "claude_cli": "Nutzen Sie stattdessen Anthropic mit API-Schlüssel oder ein lokales Modell. Oder bitten Sie die IT, claude.ai freizugeben.",
+              "codex_cli": "Nutzen Sie stattdessen OpenAI mit API-Schlüssel oder ein lokales Modell. Oder bitten Sie die IT, chatgpt.com freizugeben."
+            },
+            "useApi": {
+              "claude_cli": "Anthropic mit API-Schlüssel einrichten",
+              "codex_cli": "OpenAI mit API-Schlüssel einrichten"
+            }
+          },
           "missing": {
-            "claude_cli": "Claude Code fehlt auf diesem Rechner. „Einrichten und anmelden“ lädt das offizielle Programm von Anthropic (ohne Adminrechte) und öffnet danach die Anmeldung im Browser. Ohne Claude-Abo geht es mit der Verbindung „Anthropic“ und einem API-Schlüssel.",
-            "codex_cli": "Die Codex CLI fehlt auf diesem Rechner. „Einrichten und anmelden“ lädt das offizielle Programm von OpenAI (ohne Adminrechte) und öffnet danach die Anmeldung im Browser. Ohne ChatGPT-Abo geht es mit der Verbindung „OpenAI“ und einem API-Schlüssel."
+            "claude_cli": "Claude Code ist auf diesem Rechner nicht installiert. Mit „Herunterladen und anmelden“ lädt die App das offizielle Programm von Anthropic in dein Benutzerprofil, ohne Adminrechte und ohne Skript, und öffnet danach die Anmeldung im Browser. Ohne Claude-Abo nutzt du die Verbindung „Anthropic“ mit API-Schlüssel.",
+            "codex_cli": "Die Codex CLI ist auf diesem Rechner nicht installiert. Mit „Herunterladen und anmelden“ lädt die App das offizielle Programm von OpenAI in dein Benutzerprofil, ohne Adminrechte und ohne Skript, und öffnet danach die Anmeldung im Browser. Ohne ChatGPT-Abo nutzt du die Verbindung „OpenAI“ mit API-Schlüssel."
           }
         },
         "cli": {
@@ -3107,6 +4113,16 @@
         "keyMissing": "Für diese Verbindung ist noch kein API-Schlüssel eingetragen. Bitte oben einfügen und das Feld verlassen, dann erneut laden.",
         "keyMissingAbo": "Für diese Verbindung ist kein API-Schlüssel eingetragen. Ein API-Schlüssel ist ein eigenes, nach Verbrauch bezahltes Konto beim Anbieter. Für dein Abo stattdessen unten „{{abo}}“ hinzufügen.",
         "keyRejected": "Der Anbieter lehnt den Schlüssel ab (HTTP {{status}}). Bitte prüfen, ob er vollständig und noch gültig ist.",
+        "http": {
+          "unauthorized": "Der Anbieter nimmt den Schlüssel nicht an (HTTP 401). Er ist ungültig oder für diese Region nicht freigegeben. Bei EU-Datenresidenz brauchen Sie einen Schlüssel aus einem Projekt mit Region EU.",
+          "forbidden": "Der Schlüssel darf die Modellliste nicht abrufen (HTTP 403). Bitte im Konto des Anbieters die Berechtigungen des Schlüssels prüfen.",
+          "notFound": "Unter dieser Adresse gibt es keine Modellliste (HTTP 404). Bitte die Adresse der Verbindung prüfen.",
+          "proxyAuth": "Der Proxy verlangt eine Anmeldung, die mit Ihrem Windows-Konto nicht gelang (HTTP 407). Bitte die IT fragen, ob dieser Anbieter ohne Anmeldung erreichbar sein kann.",
+          "rateLimited": "Der Anbieter bremst gerade (HTTP 429). Bitte gleich noch einmal versuchen.",
+          "server": "Der Anbieter hat ein Problem (HTTP {{status}}). Bitte später noch einmal versuchen.",
+          "other": "Die Modellliste ließ sich nicht laden (HTTP {{status}}).",
+          "provider": "Fehlerkennung des Anbieters: {{message}}"
+        },
         "aboTemplate": {
           "claude_cli": "Claude-Abo (Claude Code)",
           "codex_cli": "ChatGPT-Abo (Codex)"
@@ -3206,6 +4222,12 @@
     "updateCheckingDisabled": "Update-Prüfung deaktiviert",
     "downloading": "Wird heruntergeladen... {{progress}}%",
     "installing": "Wird installiert...",
+    "downloadingNoProgress": "Wird heruntergeladen …",
+    "waitingForRecording": "Wird nach der Aufnahme installiert …",
+    "updatedTo": {
+      "title": "Aktualisiert auf {{version}}",
+      "description": "Die neue Version läuft. Was sich geändert hat, steht in den Versionshinweisen."
+    },
     "preparing": "Wird vorbereitet...",
     "checkForUpdates": "Nach Updates suchen",
     "portableUpdateTitle": "Manuelles Update erforderlich",
@@ -3219,7 +4241,10 @@
       "description": "Du nutzt {{current}}. Jetzt installieren? Die App startet danach neu.",
       "install": "Jetzt installieren",
       "later": "Später",
-      "noNotes": "Zu dieser Version sind keine Release-Notes hinterlegt."
+      "noNotes": "Zu dieser Version sind keine Release-Notes hinterlegt.",
+      "titleHotfix": "Hotfix {{version}} ist verfügbar",
+      "changes": "Was sich ändert",
+      "recordingActive": "Gerade läuft eine Aufnahme oder Wiedergabe. Wenn du jetzt installierst, lädt die App das Update herunter und installiert es erst, wenn sie beendet ist."
     }
   },
   "common": {
@@ -3230,7 +4255,12 @@
     "copy": "Kopieren",
     "clear": "Leeren",
     "noOptionsFound": "Keine Optionen gefunden",
-    "cancel": "Abbrechen"
+    "cancel": "Abbrechen",
+    "auswahlfeld": {
+      "vorschlaege_one": "{{count}} Vorschlag",
+      "vorschlaege_other": "{{count}} Vorschläge",
+      "keinVorschlag": "Kein Vorschlag, der getippte Text wird übernommen"
+    }
   },
   "accessibility": {
     "permissionsDescription": "Local Voice AI benötigt Bedienungshilfen-Berechtigungen, um transkribierten Text einzugeben.",
@@ -3276,6 +4306,15 @@
       "thinking": "Denkt nach …",
       "speaking": "Spricht",
       "end": "Gespräch beenden"
+    },
+    "meeting": {
+      "mic": "Eigenes Mikrofon",
+      "system": "Systemaudio",
+      "label": {
+        "both": "Meeting-Aufnahme läuft – eigenes Mikrofon und Systemaudio",
+        "mic": "Meeting-Aufnahme läuft – eigenes Mikrofon",
+        "system": "Meeting-Aufnahme läuft – Systemaudio"
+      }
     },
     "transcribing": "Transkribiere...",
     "processing": "Verarbeite...",
@@ -3325,6 +4364,103 @@
     "unavailable": "Mikrofonpegel nicht verfügbar — Zugriff verweigert oder kein Gerät."
   },
   "meetings": {
+    "playDock": {
+      "label": "Wiedergabe",
+      "track": "Tonspur",
+      "play": "Abspielen",
+      "pause": "Pause",
+      "back": "{{seconds}} Sekunden zurück",
+      "forward": "{{seconds}} Sekunden vor",
+      "position": "Wiedergabeposition",
+      "positionText": "{{time}} von {{total}}",
+      "rate": "Wiedergabetempo",
+      "rateValue": "Wiedergabetempo {{rate}}",
+      "close": "Wiedergabe schließen",
+      "timeRef": "Ab {{time}} abspielen"
+    },
+    "find": {
+      "open": "Im Transkript suchen",
+      "key": "Strg+F",
+      "region": "Suche im Transkript",
+      "input": "Suchbegriff",
+      "placeholder": "Im Transkript suchen",
+      "hint": "Enter: nächster Treffer, Umschalt+Enter: vorheriger Treffer, Esc: Suche schließen",
+      "position": "{{n}} von {{total}}",
+      "none": "Keine Treffer",
+      "next": "Nächster Treffer",
+      "prev": "Vorheriger Treffer",
+      "close": "Suche schließen"
+    },
+    "command": {
+      "trigger": "Suchen und Befehle",
+      "key": "Strg+K",
+      "dialog": "Suchen und Befehle",
+      "input": "Suchen oder Befehl eingeben",
+      "placeholder": "Suchen oder Befehl eingeben …",
+      "projectInput": "Projekt suchen",
+      "projectPlaceholder": "Projekt suchen …",
+      "results": "Ergebnisse",
+      "back": "Zurück",
+      "esc": "Esc",
+      "open": "Öffnen",
+      "loading": "Suche läuft …",
+      "none": "Keine Treffer",
+      "noneFor": "Keine Treffer für „{{query}}“",
+      "count_one": "{{count}} Treffer",
+      "count_other": "{{count}} Treffer",
+      "error": "Die Suche hat nicht geklappt. Bitte versuche es noch einmal.",
+      "goToProject": "Gehe zu Projekt …",
+      "goToProjectNamed": "Gehe zu Projekt „{{name}}“",
+      "quoteOpen": "„",
+      "quoteClose": "“",
+      "separator": " · ",
+      "groups": {
+        "title": "Titel",
+        "notes": "Notizen",
+        "transcript": "Transkript",
+        "slides": "Folien",
+        "commands": "Befehle",
+        "recent": "Zuletzt",
+        "projects": "Projekte"
+      },
+      "actions": {
+        "record": "Neue Aufnahme",
+        "recordBusy": "Es läuft schon eine Aufnahme.",
+        "import": "Datei importieren",
+        "importBusy": "Ein Import läuft gerade.",
+        "link": "Link einfügen",
+        "askAll": "Frage an alle Aufnahmen"
+      }
+    },
+    "statusLine": {
+      "local": "Auf diesem Gerät gespeichert",
+      "aiHint": "KI-Texte können Fehler enthalten"
+    },
+    "ask": {
+      "button": "Fragen",
+      "key": "Strg+J",
+      "dialogLabel": "Fragen stellen",
+      "enlarge": "Vergrößern",
+      "shrink": "Verkleinern",
+      "floating": "Fragen ist als schwebendes Feld über dem Inhalt geöffnet.",
+      "dock": "Hier anzeigen",
+      "scope": {
+        "label": "Umfang",
+        "meeting": "Diese Aufnahme",
+        "project": "Projekt",
+        "all": "Alle"
+      }
+    },
+    "progressLine": {
+      "label": "Verarbeitung",
+      "queue": "Warteschlange ({{count}})",
+      "queueList": "Wartende Dateien",
+      "toFront": "Vorziehen",
+      "remove": "Entfernen",
+      "toFrontNamed": "„{{title}}“ vorziehen",
+      "removeNamed": "„{{title}}“ aus der Warteschlange entfernen",
+      "unknownTitle": "Ohne Titel"
+    },
     "parts": {
       "orderLabel": "Reihenfolge der Teile",
       "moveUp": "„{{name}}“ nach vorn",
@@ -3510,6 +4646,7 @@
             "silent": "Der Systemton liefert kein Signal.",
             "clipping": "Der Systemton ist übersteuert."
           },
+          "chooseMic": "Mikrofon wählen",
           "queue_overflow": "Die Live-Verarbeitung kommt nicht hinterher. Die Aufnahme ist vollständig, im Live-Transkript können Lücken sein.",
           "vad_unavailable": "Die Spracherkennung (VAD) ist nicht verfügbar. Das Live-Transkript läuft in groben 20-Sekunden-Blöcken.",
           "loopback_died": "Der Systemton ist ausgefallen. Die Aufnahme läuft nur mit dem Mikrofon weiter."
@@ -3619,6 +4756,16 @@
       }
     },
     "prompt": {
+      "plan": {
+        "titel": "Geplante Besprechung",
+        "ergebnis": "Ergebnis",
+        "agendaLeer": "Keine Agenda",
+        "einwilligungen": "Einwilligungsstand",
+        "keineTranskription": "Transkription ist nicht geplant. Es gibt nur Notizen.",
+        "nichtIdentifiziert": "nicht identifiziert",
+        "keinePersonen": "Noch keine Personen erfasst.",
+        "stand": "{{zugestimmt}} zugestimmt, {{offen}} offen, {{abgelehnt}} abgelehnt, {{unbekannt}} nicht identifiziert"
+      },
       "noEvent": "Besprechung",
       "startsIn": "beginnt in {{count}} min",
       "startsNow": "beginnt jetzt",
@@ -3646,8 +4793,14 @@
         "confirm": "Aufnahme starten"
       }
     },
+    "noSpeech": {
+      "text": "Keine Sprache erkannt. Das Signal war still oder enthielt keine Sprache. Prüfe das Mikrofon und nimm bei Bedarf neu auf."
+    },
     "live": {
       "empty": "Noch keine Segmente — das erste erscheint nach ~20 Sekunden.",
+      "emptyYoutube": "Noch kein Transkript. Starte oben „Beim Abspielen mitschreiben“.",
+      "emptyProcessing": "Das Transkript erscheint hier, sobald die ersten Abschnitte fertig sind.",
+      "emptyNeutral": "Noch kein Transkript.",
       "me": "Ich",
       "remote": "Gegenseite",
       "mixed": "Aufnahme"
@@ -3757,11 +4910,22 @@
     "errors": {
       "consentRequired": "Ohne bestätigte Einwilligung startet keine Aufnahme.",
       "dictationActive": "Ein Diktat läuft gerade — bitte zuerst beenden.",
-      "deltaStoreFailed": "Das Transkript konnte nicht gespeichert werden. Die Aufnahme läuft weiter.",
+      "deltaStoreFailed": "Das Transkript konnte noch nicht gespeichert werden. Ein weiterer Versuch folgt.",
+      "deltaStoreLost": "Nicht alle Abschnitte im Zeitraum {{start}}–{{end}} konnten gespeichert werden.",
       "chunkTranscriptionFailed": "Ein Abschnitt konnte nicht transkribiert werden. Die Aufnahme läuft weiter.",
       "loopbackStartTimeout": "System-Audio konnte nicht gestartet werden — die Aufnahme läuft nur mit dem Mikrofon weiter.",
       "loopbackStartFailed": "System-Audio ist beim Start fehlgeschlagen — die Aufnahme läuft nur mit dem Mikrofon weiter.",
       "loopbackDied": "Der System-Ton ist während der Aufnahme ausgefallen — die Besprechung läuft nur mit dem Mikrofon weiter.",
+      "meetingModelFallback": "Das Besprechungsmodell fehlt, die Mitschrift ist deshalb weniger genau. Unter Modelle lässt es sich herunterladen; die Aufnahme läuft weiter.",
+      "playbackCaptureFailed": "Der Systemton ließ sich nicht aufnehmen. Ist ein Ausgabegerät angeschlossen und in Windows eingestellt?",
+      "playbackCaptureTimeout": "Der Systemton antwortet nicht. Bitte Ausgabegerät und Treiber prüfen und noch einmal versuchen.",
+      "playbackCaptureDied": "Der Systemton ist beim Mitschreiben ausgefallen. Beende die Aufnahme; was bis dahin mitgeschrieben wurde, bleibt erhalten.",
+      "startCancelled": "Der Start wurde abgebrochen.",
+      "startBusy": "Der Start der Aufnahme läuft noch. Bitte gleich noch einmal versuchen.",
+      "recordingBusy": "Die Aufnahme dieser Besprechung wird noch beendet. Es wurde nichts gelöscht. Bitte gleich noch einmal versuchen.",
+      "deleteInProgress": "Diese Besprechung wird gerade gelöscht.",
+      "invalidOperation": "Der Vorgang konnte nicht zugeordnet werden. Bitte noch einmal versuchen.",
+      "audioWriteFailed": "Die Aufnahme konnte nicht mehr auf den Datenträger geschrieben werden (Datenträger voll?). Das Live-Transkript läuft weiter, der Ton wird aber nicht mehr gesichert; ein Enddurchlauf aus dieser Aufnahme findet nicht statt.",
       "micStreamError": "Der Mikrofon-Stream hat während der Aufnahme einen Fehler gemeldet — es können Teile der Aufnahme fehlen.",
       "importFailed": "Die Datei konnte nicht importiert werden.",
       "alreadyRecording": "Es läuft bereits eine Aufnahme.",
@@ -3774,8 +4938,17 @@
       "audioMissing": "Die Aufzeichnung liegt nicht mehr auf der Platte (Aufbewahrungsfrist abgelaufen).",
       "importSourceMissing": "Die Datei wurde gelöscht oder verschoben, bevor sie an der Reihe war.",
       "importPathInvalid": "Der Dateipfad enthält Zeichen, die nicht unterstützt werden.",
+      "invalidRange": "Der Bereich ist ungültig: Der Anfang muss vor dem Ende liegen und in der Aufnahme liegen.",
+      "nothingToTrim": "Der Bereich ist die ganze Aufnahme: Es gibt nichts zuzuschneiden.",
+      "trimChanged": "Die Aufnahme hat sich währenddessen verändert. Es wurde nichts geändert; bitte erneut versuchen.",
+      "trimFailed": "Das Zuschneiden ist fehlgeschlagen. Die Aufnahme blieb unverändert.",
+      "metadataUnreadable": "Die Metadaten dieser Besprechung sind nicht lesbar. Es wurde nichts geändert und nichts gelöscht.",
+      "rerunPending": "Erst die angehaltene Neu-Transkription fortsetzen oder verwerfen.",
+      "rerunRangeDamaged": "Der Bereich der angehaltenen Neu-Transkription ist beschädigt. Sie wurde nicht fortgesetzt und bleibt unverändert; bitte verwerfen und neu starten.",
+      "wavUnreadable": "Die Audiodatei lässt sich nicht lesen.",
+      "wavWriteFailed": "Die zugeschnittene Aufnahme konnte nicht geschrieben werden (Platz auf der Platte?). Es wurde nichts geändert.",
       "retranscribeFailed": "Die Neu-Transkription ist fehlgeschlagen. Das Transkript blieb unverändert.",
-      "finalPassSkipped": "Enddurchlauf übersprungen – das Live-Transkript bleibt gültig (Modell fehlt, zu wenig Speicher oder abgebrochen).",
+      "finalPassSkipped": "Enddurchlauf übersprungen – das Live-Transkript bleibt gültig (Modell fehlt, zu wenig Speicher, abgebrochen oder die Aufnahme ist unvollständig).",
       "finalPassStopped": "Nachbearbeitung gestoppt – das Live-Transkript bleibt gültig.",
       "meetingBusy": "Diese Besprechung wird gerade verarbeitet.",
       "meetingsUnavailable": "Besprechungen sind gerade nicht verfügbar: Die Datenbank ließ sich beim Start nicht öffnen. Bitte die App neu starten; hilft das nicht, steht die Ursache in der Protokolldatei.",
@@ -3784,7 +4957,12 @@
       "subtitleInvalid": "Kein gültiges Untertitelformat erkannt (VTT oder SRT erwartet).",
       "listFailed": "Die Besprechungsliste konnte nicht geladen werden: {{error}}",
       "consentNotPending": "Diese Anfrage ist nicht mehr offen: Sie wurde schon entschieden, ist abgelaufen oder der Ablauf wurde abgebrochen.",
-      "consentInvalid": "Das ist keine Anfrage zur Aufnahme."
+      "consentInvalid": "Das ist keine Anfrage zur Aufnahme.",
+      "notesOnly": "Für diese geplante Besprechung gibt es nur Notizen: Ohne die Zustimmung aller Anwesenden wird nicht transkribiert.",
+      "notesOnlyNotPlanned": "Für diese Besprechung ist in der Planung keine Transkription vorgesehen. Es gibt nur Notizen.",
+      "notesOnlyRefused": "Mindestens eine anwesende Person lehnt die Transkription ab. Es gibt nur Notizen.",
+      "notesOnlyOpen": "Noch nicht alle Anwesenden haben der Transkription zugestimmt. Bis dahin gibt es nur Notizen.",
+      "gateUnverifiable": "Die Einwilligungen ließen sich gerade nicht prüfen, deshalb wird nichts transkribiert. Bitte in einem Moment noch einmal versuchen; hilft das nicht, steht die Ursache in der Protokolldatei."
     },
     "retention": {
       "title": "Aufbewahrung der Audiodatei",
@@ -3849,6 +5027,11 @@
       "removedBody": "Diese Datei wurde noch nicht transkribiert. Du kannst sie wieder hinten in der Warteschlange einreihen.",
       "requeue": "Wieder einreihen",
       "startsSoon": "Beginnt gleich.",
+      "deferred": {
+        "slot": "Wartet auf freien Platz: ein anderer Auftrag belegt den zweiten Platz (Versuch {{tries}}/{{max}}). Die Datei wird automatisch erneut versucht.",
+        "memory": "Wartet auf Speicher: für eine weitere gleichzeitige Transkription war nicht genug frei (Versuch {{tries}}/{{max}}). Die Datei wird automatisch erneut versucht; „Aus der Warteschlange nehmen“ bricht sie ab.",
+        "shared": "Wartet auf den gemeinsamen Platz: nach {{max}} Versuchen ohne freien Speicher beginnt die Datei, sobald die laufende Transkription fertig ist."
+      },
       "heldForRecording": "Angehalten – eine Aufnahme läuft",
       "reason": {
         "slot": "Eine andere Transkription läuft. Diese Datei ist danach dran.",
@@ -4132,19 +5315,22 @@
       "cancelled": "Die Erzeugung wurde abgebrochen.",
       "errors": {
         "doc_type_unknown": "Unbekannter Dokumenttyp.",
+        "nur_notizen": "Für diese Besprechung gilt das Einwilligungs-Tor der Planung: Ohne die Zustimmung aller Anwesenden entsteht kein Protokoll aus dem Transkript. Ergänzen Sie die Zustimmungen in der Planung oder arbeiten Sie mit Notizen.",
         "minutes_busy": "Für diese Besprechung wird schon ein Protokoll erzeugt.",
         "job_busy": "Für diese Besprechung läuft schon eine andere Verarbeitung (zum Beispiel KI-Notizen).",
         "minutes_cancelled": "Die Erzeugung wurde abgebrochen.",
         "meeting_not_found": "Die Besprechung gibt es nicht mehr.",
         "meeting_not_finished": "Die Aufnahme läuft noch. Das Protokoll kann erst nach dem Stopp erzeugt werden.",
-        "no_transcript": "Es gibt noch kein Transkript, aus dem ein Protokoll entstehen könnte.",
+        "no_transcript": "Für ein Protokoll braucht es zuerst ein Transkript. Im Reiter „Transkript“ eine Aufnahme starten oder das Video mitschreiben.",
         "template_not_found": "Diese Vorlage gibt es nicht mehr. Bitte eine andere wählen.",
         "no_provider": "Kein Sprachmodell eingerichtet (Einstellungen → Nachbearbeitung).",
         "no_model": "Für den Anbieter ist kein Modell eingetragen (Einstellungen → Nachbearbeitung → Modell).",
         "memory_low": "Zu wenig freier Arbeitsspeicher für das Sprachmodell. Bitte andere Programme schließen und erneut versuchen.",
+        "cloud_gesperrt": "Für diese Aufnahme ist ein Cloud-Modell gesperrt: Sie ist mit keinem Kalendertermin verknüpft, daher sind die Teilnehmenden nicht belegt. Wählen Sie unten in der Statusleiste ein lokales Sprachmodell und erzeugen Sie das Protokoll neu, oder geben Sie die Cloud für diese Aufnahme bewusst frei.",
         "llm_failed": "Das Sprachmodell hat kein brauchbares Protokoll geliefert: {{error}}",
         "store_failed": "Das Protokoll konnte nicht gespeichert werden: {{error}}"
-      }
+      },
+      "cloudBlocked": { "release": "Cloud für diese Aufnahme freigeben …" }
     },
     "language": {
       "title": "Transkriptionssprache",
@@ -4235,7 +5421,37 @@
       "participantAdd": "Hinzufügen",
       "participantRemoveHint": "Aus den Teilnehmenden dieser Besprechung entfernen",
       "template": "Vorlage: {{name}}",
-      "templateHint": "Klicken, um die Vorlage zu wechseln"
+      "templateHint": "Klicken, um die Vorlage zu wechseln",
+      "compareVariants": "Fassungen vergleichen",
+      "templateMenu": "Vorlage",
+      "dateName": "Datum und Uhrzeit",
+      "dateHint": "Klicken öffnet die Details mit Datum, Dauer und Quelle ({{source}})",
+      "copyMenu": {
+        "button": "Kopieren",
+        "hint": "Protokoll oder Transkript kopieren, speichern, exportieren oder per E-Mail senden",
+        "label": "Kopieren und weitergeben",
+        "transcript": "Transkript kopieren",
+        "transcriptHint": "Mit Sprechern und Zeitmarken",
+        "minutesSave": "Protokoll speichern …",
+        "documentSave": "Dokument speichern …",
+        "minutesSaveHint": "Als Word, PDF, PowerPoint, Text oder Markdown",
+        "transcriptSave": "Transkript speichern …",
+        "transcriptSaveHint": "Als Word, Text oder Markdown",
+        "export": "Exportieren …",
+        "email": "Per E-Mail …"
+      },
+      "more": {
+        "button": "Mehr",
+        "hint": "Vorlesen, Neu transkribieren, Zuschneiden, Übersetzen, Vorlage, Details, Löschen …"
+      },
+      "doc": {
+        "minutes": "Protokoll",
+        "readAloud": "{{title}} vorlesen",
+        "saveAudio": "{{title}} als Audio speichern",
+        "edit": "{{title}} bearbeiten",
+        "regenerate": "{{title}} neu erzeugen",
+        "generate": "{{title}} erzeugen"
+      }
     },
     "detailsDialog": {
       "title": "Details",
@@ -4312,6 +5528,10 @@
       "retranscribe": "Neu transkribieren …",
       "translate": "Übersetzen nach …",
       "translateHint": "Übersetzt das Transkript Satz für Satz in eine andere Sprache. Das Original bleibt als eigene Fassung erhalten.",
+      "trim": "Aufnahme zuschneiden …",
+      "trimHint": "Kürzt die Aufnahme endgültig auf einen Bereich.",
+      "trimNoAudio": "Ohne Audiodatei gibt es nichts zuzuschneiden.",
+      "trimBusy": "Läuft gerade eine Verarbeitung, kann nicht zugeschnitten werden.",
       "retranscribeBusy": "Läuft gerade eine Verarbeitung, kann nicht neu transkribiert werden.",
       "retranscribeNoAudio": "Ohne Audiodatei gibt es nichts neu zu transkribieren.",
       "regenNotes": "KI-Notizen neu erzeugen",
@@ -4332,6 +5552,28 @@
       "templateTitle": "Vorlage wählen",
       "templateBody": "Die Vorlage bestimmt, wie KI-Notizen und Protokoll dieser Besprechung aufgebaut werden.",
       "close": "Schließen"
+    },
+    "range": {
+      "from": "Von",
+      "to": "Bis",
+      "slider": "Bereich der Aufnahme",
+      "startAria": "Beginn des Bereichs",
+      "endAria": "Ende des Bereichs",
+      "length": "Bereich: {{length}} von {{total}}",
+      "invalidTime": "Zeit nicht lesbar. Beispiele: 1:05 oder 1:02:30."
+    },
+    "trim": {
+      "title": "Aufnahme zuschneiden",
+      "intro": "Wähle den Teil der Aufnahme, der erhalten bleiben soll.",
+      "warning": "Das Audio außerhalb des Bereichs wird aus der Aufnahme entfernt. Die Originaldateien bleiben vorerst als Sicherung im Besprechungsordner; der Speicher wird erst mit einem späteren Update freigegeben. Transkriptabschnitte außerhalb entfallen, die Zeitstempel beginnen danach bei 0:00. Ältere Fassungen werden mitgekürzt. In der App lässt sich das nicht rückgängig machen.",
+      "newLength": "Neue Länge: {{length}} von {{total}}",
+      "nothing": "Der Bereich ist die ganze Aufnahme: Es gibt nichts zuzuschneiden.",
+      "submit": "Zuschneiden",
+      "cancel": "Abbrechen",
+      "close": "Schließen",
+      "done": "Aufnahme zugeschnitten. Neue Länge: {{length}}.",
+      "reloadFailed": "Die Aufnahme wurde zugeschnitten, aber der neue Stand ließ sich nicht laden. Die Wiedergabe bleibt aus, bis er geladen ist.",
+      "reload": "Erneut laden"
     },
     "retranscribeDialog": {
       "title": "Neu transkribieren",
@@ -4479,6 +5721,10 @@
       "languageAuto": "Automatisch erkennen",
       "suggestInstalled": "Passend für diese Sprache: {{model}} (installiert, ausgewählt).",
       "suggestMissing": "Passend für diese Sprache wäre {{model}}. Es ist noch nicht installiert: unter Modelle laden und hier wählen.",
+      "rangeLabel": "Bereich",
+      "rangeAll": "Ganze Aufnahme",
+      "rangeOnly": "Nur einen Bereich",
+      "rangeHint": "Nur der gewählte Bereich wird transkribiert; die Zeitstempel bleiben an der Aufnahme ausgerichtet. Der Rest bleibt in der vorherigen Fassung erhalten.",
       "start": "Neu transkribieren",
       "running": "Transkribiere…",
       "runningHint": "Das bisherige Transkript bleibt als Fassung erhalten. Während der Lauf fortschreitet, zeigt die Ansicht den neuen Text; erst am Ende wird er die aktive Fassung. Stoppst du vorher, bleibt das bisherige Transkript aktiv. Bei langen Aufzeichnungen dauert das eine Weile."
@@ -4499,6 +5745,7 @@
       "loadError": "Die Notizen konnten nicht geladen werden: {{error}}",
       "tooLarge": "Die Notizen sind größer als {{limit}} KB und werden nicht mehr gespeichert. Bitte kürzen oder aufteilen.",
       "conflict": "Die Notizen wurden in einem anderen Fenster geändert. Beide Stände sind zusammengeführt.",
+      "notSaved": "Notizen nicht gesichert. Der Entwurf bleibt erhalten; die Sicherung wird weiter versucht. Zu große Notizen bitte kürzen.",
       "status": {
         "saving": "Speichert …",
         "dirty": "Ungespeicherte Änderungen",
@@ -5001,7 +6248,72 @@
       },
       "copy": "Kopieren",
       "copied": "Kopiert.",
-      "copyFailed": "Kopieren nicht möglich – bitte den Text markieren."
+      "copyFailed": "Kopieren nicht möglich – bitte den Text markieren.",
+      "release": {
+        "title": "Freigabe für KI-Clients",
+        "description": "KI-Clients (MCP-Server, Agenten, Sprachgespräch) sehen nur Besprechungen, die du hier freigibst. Grundlage sind die Teilnehmenden laut verknüpftem Termin und deine eigenen Domänen. Ältere Besprechungen sind deshalb zunächst nicht sichtbar.",
+        "ownDomains": "Eigene Domänen",
+        "ownDomainsDescription": "Adressen dieser Domänen gelten als intern. „example.org“ gilt genau, „*.example.org“ auch für Subdomänen. Bekannte öffentliche Mail-Dienste und Länder-Endungen wie „co.at“ werden abgelehnt; die Liste ist nicht vollständig, prüfe deine Eingabe. Jede Änderung löscht alle bestehenden Freigaben.",
+        "ownDomainsPlaceholder": "example.org, *.example.org",
+        "ownDomainsSave": "Speichern",
+        "ownDomainsSaved": "Gespeichert.",
+        "ownDomainsRejected": "Nicht übernommen: {{list}}",
+        "ownDomainsSuggest": "Vorschlag aus meinen E-Mail-Adressen",
+        "ownDomainsSuggestNone": "Kein Vorschlag: keine eigene Adresse mit Firmendomäne hinterlegt.",
+        "ownDomainsSuggestHint": "Vorschlag eingetragen. Bitte prüfen und speichern.",
+        "cloudWithExternals": "Cloud-Modelle in Besprechungen mit Externen",
+        "cloudWithExternalsDescription": "Auch Besprechungen, die du als „mit Externen“ bestätigt hast, gehen an KI-Clients. Standardmäßig aus. Besprechungen mit unbekannten Teilnehmenden bleiben immer gesperrt.",
+        "status": {
+          "allowedIntern": "Freigegeben (intern)",
+          "allowedExtern": "Freigegeben (mit Externen)",
+          "blocked": "Gesperrt"
+        },
+        "list": {
+          "noEvent": "Kein verknüpfter Termin mit Teilnehmenden: die Besprechung bleibt gesperrt.",
+          "intern": "Laut Termin nur interne Teilnehmende.",
+          "extern": "Laut Termin mit Externen: {{list}}",
+          "unknown_one": "Laut Termin {{count}} Person ohne verwertbare Adresse.",
+          "unknown_other": "Laut Termin {{count}} Personen ohne verwertbare Adresse.",
+          "noDomains": "Keine eigenen Domänen hinterlegt (Integrationen › Lokaler MCP-Server)."
+        },
+        "reasons": {
+          "kundenprofil_nur_lokal": "Kundenprofil „nur lokal“",
+          "einstufung_unbestaetigt": "noch nicht bestätigt",
+          "einstufung_veraltet": "Teilnehmende oder Domänen haben sich geändert, bitte neu bestätigen",
+          "teilnehmende_unbekannt": "unbekannte Teilnehmende",
+          "liste_ohne_termin": "kein Termin mit Teilnehmenden",
+          "teilnehmerinfo_veraltet": "Kalender seit dem Ende der Besprechung nicht abgeglichen",
+          "teilnehmerinfo_unvollstaendig": "Teilnehmerliste möglicherweise gekürzt",
+          "teilnehmerinfo_unbekannt": "Stand der Teilnehmerliste unbekannt",
+          "teilnehmende_extern": "Externe dabei, „Cloud-Modelle in Besprechungen mit Externen“ ist aus"
+        },
+        "confirmIntern": "Als intern freigeben",
+        "confirmExtern": "Mit Externen bestätigen",
+        "revoke": "Freigabe zurücknehmen",
+        "informed": "Die Teilnehmenden sind über Zweck, Empfänger, Cloud-Nutzung und Speicherdauer der Weitergabe an KI-Clients informiert.",
+        "legalBasis": "Rechtsgrundlage",
+        "legalBasisChoose": "Bitte wählen",
+        "legalBasisOptions": {
+          "einwilligung": "Einwilligung (Art. 6 Abs. 1 lit. a DSGVO)",
+          "vertrag": "Vertrag (Art. 6 Abs. 1 lit. b DSGVO)",
+          "rechtliche_pflicht": "Rechtliche Pflicht (Art. 6 Abs. 1 lit. c DSGVO)",
+          "oeffentliche_aufgabe": "Öffentliche Aufgabe (Art. 6 Abs. 1 lit. e DSGVO)",
+          "berechtigtes_interesse": "Berechtigtes Interesse (Art. 6 Abs. 1 lit. f DSGVO)",
+          "kollektivvereinbarung": "Dienst- oder Betriebsvereinbarung"
+        },
+        "legalBasisHint": "Die App prüft die Rechtsgrundlage nicht; sie hält fest, worauf du die Freigabe stützt.",
+        "consentPresent": "Die Einwilligungen aller Teilnehmenden liegen vor (ein Hinweis ersetzt sie nicht).",
+        "loadFailed": "Der Freigabestand ließ sich nicht laden. Der aktuelle Status ist unbekannt.",
+        "errors": {
+          "ki_freigabe_veraltet": "Die Teilnehmenden haben sich gerade geändert. Bitte erneut prüfen.",
+          "ki_freigabe_nicht_intern": "Die Teilnehmenden sind nicht alle intern.",
+          "ki_freigabe_ohne_information": "Bitte zuerst bestätigen, dass die Teilnehmenden informiert sind.",
+          "ki_freigabe_ohne_rechtsgrundlage": "Bitte die Rechtsgrundlage wählen.",
+          "ki_freigabe_ohne_einwilligung": "Bei Einwilligung bitte bestätigen, dass sie von allen vorliegt.",
+          "ki_freigabe_richtlinie_fehlt": "Die Freigabe-Einstellungen sind noch nicht übernommen. Bitte Local Voice AI neu starten.",
+          "generic": "Die Freigabe konnte nicht gespeichert werden."
+        }
+      }
     },
     "recipes": {
       "bar": "Recipes",
@@ -5178,7 +6490,7 @@
         "region": "Unterschiede je Zeile"
       },
       "youtube": {
-        "needTool": "Für Untertitel und Transkription yt-dlp selbst installieren und in den Einstellungen „privat“ einschalten.",
+        "needTool": "Schneller mit Untertiteln: yt-dlp selbst installieren und unter Einstellungen „privat“ einschalten (optional).",
         "subtitles": "Untertitel laden",
         "subtitlesBusy": "Suche Untertitel …",
         "pick": "Sprache der Untertitel",
@@ -5190,7 +6502,25 @@
         "ownDone": "Die eigene Transkription ist fertig.",
         "trackManual": "{{name}} (hochgeladen)",
         "trackAuto": "{{name}} (automatisch)",
-        "tools": "Untertitel und Transkription"
+        "tools": "Untertitel und Transkription",
+        "capture": {
+          "button": "Beim Abspielen mitschreiben",
+          "starting": "Starte …",
+          "explain": "Der Systemton wird beim Abspielen im eingebetteten Player in Echtzeit transkribiert. Spiele das Video von Anfang bis Ende ab, lass die Lautstärke an und schalte andere Töne stumm.",
+          "running": "Es wird mitgeschrieben, solange der Ton läuft. Spiele das Video von Anfang bis Ende ab. Mit „Beenden“ in der Aufnahmesteuerung hörst du auf.",
+          "playHint": "Jetzt das Video abspielen.",
+          "quiet": "Seit einiger Zeit kommt kein Ton an. Läuft das Video, ist die Lautstärke an und ist der Player nicht stummgeschaltet? Oder geht der Ton an einen anderen Audioausgang, zum Beispiel weil auf Kopfhörer gewechselt wurde? Aufgenommen wird nur der Ausgang, der beim Start eingestellt war.",
+          "elsewhere": "Es läuft schon eine andere Aufnahme.",
+          "dialog": {
+            "title": "Beim Abspielen mitschreiben",
+            "body": "Die App nimmt den Ton auf, der beim Abspielen aus deinen Lautsprechern oder Kopfhörern kommt (nur den Systemton, nicht das Mikrofon), und schreibt ihn mit. Das Video wird nicht heruntergeladen.\n\nAchtung: Aufgenommen wird der gesamte Ton des gewählten Ausgabegeräts, also auch Benachrichtigungstöne, Anrufe und alles andere, was gerade zu hören ist. Beende andere Programme oder schalte ihre Töne stumm, bevor du startest.\n\nBestätige, dass du die erforderliche Berechtigung für diese Aufnahme und Transkription hast. Beachte dabei das Urheberrecht und die Nutzungsbedingungen der Plattform. Dass das Video öffentlich zugänglich ist, reicht dafür nicht aus.",
+            "abort": "Start abbrechen",
+            "confirm": "Mitschreiben starten"
+          },
+          "errors": {
+            "notReady": "Dieser Eintrag hat schon ein Transkript oder eine Aufnahme. Mitschreiben geht nur bei einer YouTube-Besprechung ohne beides."
+          }
+        }
       }
     },
     "slides": {
@@ -5227,6 +6557,7 @@
         "recordingActive": "Eine Aufnahme läuft. Die Folien lassen sich danach erkennen.",
         "notFinished": "Die Besprechung wird noch verarbeitet. Die Folien lassen sich danach erkennen.",
         "noVideo": "Zu dieser Besprechung gibt es keine Videodatei.",
+        "retryLimit": "Die Folienerkennung im Hintergrund wurde nach mehreren Versuchen beendet. Sie lässt sich in den Details der Besprechung von Hand starten.",
         "videoMissing": "Die Videodatei wurde nicht gefunden.",
         "ffmpegMissing": "Die Folienerkennung braucht ffmpeg, das nicht gefunden wurde.",
         "ffmpegFailed": "Das Video ließ sich nicht lesen.",
@@ -5361,6 +6692,15 @@
     "ollamaWarmHint": "Lädt das Modell für zehn Minuten, damit der nächste Auftrag ohne Ladezeit beginnt.",
     "ollamaUnloadHint": "Gibt den Speicher sofort frei; der nächste Auftrag lädt neu und dauert länger.",
     "spendTitle": "Dieser Monat: {{monthCalls}} Aufrufe · Token ein {{monthIn}} / aus {{monthOut}} · {{monthCost}}\nGesamt: {{allCalls}} Aufrufe · Token ein {{allIn}} / aus {{allOut}} · {{allCost}}"
+  },
+  "memoryGuard": {
+    "title": "Speicherschutz",
+    "groupDescription": "Schützt den PC davor, dass große Modelle den Arbeitsspeicher füllen. Dieselbe Einstellung wie im Speicher-Symbol unten rechts.",
+    "switch": "Speicherschutz einschalten",
+    "switchDescription": "Die App lädt kein Modell, das die Grenze überschreiten würde, und entlädt vorher ungenutzte. Kleine Modelle laden mit Warnung.",
+    "limit": "Grenze für den Arbeitsspeicher",
+    "limitDescription": "Anteil des gesamten Arbeitsspeichers, den der PC mit dem neuen Modell höchstens belegen darf. Standard: 98 %.",
+    "changeLimit": "Grenze ändern"
   },
   "resourceMeter": {
     "ram": "RAM {{used}} / {{total}} GB",
@@ -5832,7 +7172,7 @@
       "cloudTitle_one": "{{count}} Datei liegt nur in der Cloud und wird nicht verarbeitet",
       "cloudTitle_other": "{{count}} Dateien liegen nur in der Cloud und werden nicht verarbeitet",
       "cloudFile": "{{file}} (Ablauf „{{workflow}}“)",
-      "cloudHint": "OneDrive-Platzhalter werden nie heruntergeladen. Machen Sie die Datei „immer auf diesem Gerät verfügbar“, dann läuft sie mit.",
+      "cloudHint": "OneDrive-Platzhalter werden nicht verarbeitet. Local Voice überspringt erkannte, nur online gespeicherte Dateien. Durch gleichzeitige Änderungen des Synchronisationsdienstes kann beim Lesen dennoch ein automatischer Download ausgelöst werden. Machen Sie die Datei „immer auf diesem Gerät verfügbar“, dann läuft sie mit.",
       "channelTitle_one": "{{count}} YouTube-Kanal antwortet nicht",
       "channelTitle_other": "{{count}} YouTube-Kanäle antworten nicht",
       "channelLine": "{{channel}} (Ablauf „{{workflow}}“): {{failures}} Fehlversuche in Folge",
@@ -6462,6 +7802,8 @@
         "create": "Anlegen"
       },
       "caps": {
+        "calendar_availability": "Frei-/Belegt-Zeiten interner Teilnehmender lesen (Calendars.ReadBasic).",
+        "mail_answers": "Antworten auf offene Terminumfragen aus dem Posteingang lesen (Mail.Read).",
         "mail_send": "Follow-up-Mails und Berichte als Mail aus deinem Postfach senden.",
         "files_write": "Protokolle und Dateien in einen OneDrive-Ordner legen, große Dateien in Stücken.",
         "calendar_write": "Eine Notiz an den Outlook-Termin einer Besprechung hängen; die Einladung bleibt unverändert.",
@@ -7027,6 +8369,14 @@
         "title": "Kalender lesen",
         "description": "Termine und Teilnehmende lesen."
       },
+      "calendar_availability": {
+        "title": "Verfügbarkeit",
+        "description": "Frei-/Belegt-Zeiten für Terminumfragen lesen."
+      },
+      "mail_answers": {
+        "title": "Antworten einlesen",
+        "description": "Antworten lesen, solange eine Terminumfrage offen ist."
+      },
       "calendar_write": {
         "title": "Termine anlegen",
         "description": "Termine anlegen oder ändern."
@@ -7521,6 +8871,30 @@
     }
   },
   "voiceCall": {
+    "fehler": {
+      "titel": "Keine Antwort",
+      "cli_missing": "Das Abo-Programm (Claude Code oder Codex) ist auf diesem Rechner nicht installiert.",
+      "cli_login": "Das Abo-Programm ist nicht angemeldet. Melde dich einmal im Browser an.",
+      "cli_limit": "Das Nutzungslimit deines Abos ist erreicht. Warte, bis es zurückgesetzt wird, oder wähle ein anderes Modell.",
+      "zeitueberschreitung": "Das Modell hat nicht rechtzeitig geantwortet.",
+      "tor_verworfen": "Die Antwort enthielt keine belegten Aussagen und wurde deshalb nicht angezeigt.",
+      "schutz_gesperrt": "Die Schutzprüfung hat diese Nachricht zurückgehalten.",
+      "nur_lokal": "Das gewählte Modell passt nicht zur Souveränität dieses Gesprächs. Wähle ein passendes Modell oder ändere die Souveränität.",
+      "einstufung": "Diese Nachricht wurde nicht an das Modell geschickt.",
+      "anbieter_fehlt": "Es ist kein Modell gewählt oder die Verbindung dazu fehlt.",
+      "netz": "Der Anbieter ist nicht erreichbar. Prüfe die Internetverbindung oder den Proxy.",
+      "http_status": "Der Anbieter hat die Anfrage abgelehnt (Fehler {{status}}).",
+      "unbekannt": "Die Antwort ist fehlgeschlagen. Details stehen im Protokoll.",
+      "souveraenitaet": "Modell passt nicht zur Souveränität „{{stufe}}“",
+      "souveraenitaet_sprecher": "Sprecher gesperrt",
+      "souveraenitaet_denker": "Denker gesperrt",
+      "aktion": {
+        "anmelden": "Anmelden",
+        "einrichten": "Einrichten",
+        "erneut": "Erneut versuchen",
+        "modell": "Modell wählen"
+      }
+    },
     "projekt": {
       "chip": "Projekt: {{name}}",
       "chipOhneName": "Projekt",
@@ -7598,6 +8972,8 @@
       "chipCount_other": "{{level}} · {{count}} Bereiche",
       "level": "Souveränität",
       "knowledge": "Wissen",
+      "titleAssistent": "Freigegeben: {{frei}}. Der Assistent „{{name}}“ nutzt davon {{count}}.",
+      "vomAssistentAusgelassen": "vom Assistenten nicht genutzt",
       "allSettings": "Alle Einstellungen …"
     },
     "model": {
@@ -7607,6 +8983,30 @@
       "models": "Modell",
       "effort": "Denktiefe",
       "allSettings": "Alle Modelle …"
+    },
+    "assistant": {
+      "title": "Assistent wählen",
+      "manage": "Assistenten verwalten …",
+      "aria": "Assistent: {{name}}",
+      "ariaProjekt": "Assistent: {{name}} (gilt im Projektgespräch nicht)",
+      "ariaSpaeter": "Assistent: {{name}} (gilt ab dem nächsten Gespräch)",
+      "spaeter": "Diese Auswahl gilt ab dem nächsten Gespräch. Das laufende behält seinen Assistenten.",
+      "projekt": "Im Projektgespräch gilt der Assistent nicht.",
+      "all": "Alles",
+      "groupAll": "Standard",
+      "groupTemplates": "Vorlagen",
+      "groupOwn": "Eigene Assistenten",
+      "switched": "Neues Gespräch mit dem Assistenten {{name}}.",
+      "loadFailed": "Deine eigenen Assistenten lassen sich nicht lesen. Solange das so ist, lässt sich der Assistent nicht wechseln; es gilt „Alles“.",
+      "loadUnsafe": "Der Ordner deiner Assistenten ist eine Verknüpfung auf einen anderen Ordner und wird aus Sicherheitsgründen nicht benutzt. Solange das so ist, lässt sich der Assistent nicht wechseln; es gilt „Alles“.",
+      "loadFailedSpaeter": "Deine eigenen Assistenten lassen sich nicht lesen. Solange das so ist, lässt sich der Assistent nicht wechseln. Das laufende Gespräch behält seinen Assistenten; ab dem nächsten gilt „Alles“.",
+      "loadUnsafeSpaeter": "Der Ordner deiner Assistenten ist eine Verknüpfung auf einen anderen Ordner und wird aus Sicherheitsgründen nicht benutzt. Solange das so ist, lässt sich der Assistent nicht wechseln. Das laufende Gespräch behält seinen Assistenten; ab dem nächsten gilt „Alles“.",
+      "rejected_one": "{{count}} Datei ist ungültig und wird nicht benutzt.",
+      "rejected_other": "{{count}} Dateien sind ungültig und werden nicht benutzt.",
+      "saveFailed": "Die Auswahl ließ sich nicht speichern. Der Assistent bleibt, wie er war.",
+      "saveOccupied": "Die Auswahl lässt sich nicht speichern: Die Datei aktiv.json ist anderweitig belegt. Der Assistent bleibt, wie er war.",
+      "saveReadFailed": "Die Auswahl lässt sich nicht speichern, weil deine Assistenten nicht lesbar sind.",
+      "saveUnsafe": "Die Auswahl lässt sich nicht speichern: Der Ordner deiner Assistenten ist eine Verknüpfung auf einen anderen Ordner und wird aus Sicherheitsgründen nicht benutzt."
     },
     "options": {
       "label": "Gesprächsoptionen",
@@ -7656,6 +9056,18 @@
     "transcript": "Gespräch",
     "local": "lokal",
     "seconds": "{{value}} s",
+    "denken": {
+      "laeuft": "Denkt nach",
+      "fertig": "Nachgedacht · {{dauer}} s",
+      "titel": "Denkprozess",
+      "modell": "Fragt {{modell}}",
+      "arbeitet": "Arbeitet an der Antwort …",
+      "sofort": "Schnelle Antwort lokal mit {{modell}}",
+      "auftrag": "Läuft im Hintergrund weiter: „{{frage}}“",
+      "keineSchritte": "Keine Zwischenschritte",
+      "kontext_one": "{{count}} passende Stelle in den eigenen Inhalten gefunden",
+      "kontext_other": "{{count}} passende Stellen in den eigenen Inhalten gefunden"
+    },
     "aiAvatar": "KI",
     "latencyDetail": "Spracherkennung {{stt}} ms · erster Satz {{llm}} ms · Stimme {{tts}} ms",
     "firstSound": "⏱ {{last}} (Ø {{median}})",
@@ -7934,12 +9346,12 @@
         "title": "Globales Wissen (Vorschau)",
         "switch": "Alle freigegebenen Inhalte durchsuchen",
         "hint": "Vor jeder Antwort sucht die App lokal in den freigegebenen Bereichen und gibt dem Modell die passenden Auszüge mit Belegen. Nur mit lokalem Sprachmodell; Bücher nur bis zu deiner Leseposition.",
-        "enableAll": "Zugriff auf alle App-Inhalte einschalten",
-        "enableAllHint": "Schaltet die Suche ein und gibt alle Bereiche frei: Besprechungen samt Transkripten, Diktate, frühere Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Notizbuch-Abschnitte bleiben eine eigene Freigabe.",
-        "allOn": "Alle Bereiche freigegeben",
-        "allOnHint": "Besprechungen samt Transkripten, Diktate, Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Notizbuch-Abschnitte gibst du eigens frei. Einzelne Bereiche kannst du oben wieder abwählen.",
-        "enableAllError": "Der Zugriff konnte nicht vollständig eingeschaltet werden. Es gilt weiter die vorherige Freigabe.",
-        "enableAllPartial": "Der Zugriff konnte nicht eingeschaltet und nicht vollständig zurückgesetzt werden. Bitte prüfe die Schalter.",
+        "enableAll": "Bücher, Wissensbereiche und Transkripte freigeben",
+        "enableAllHint": "Schaltet die Suche ein und gibt diese Bereiche frei: Besprechungen samt Transkripten, Diktate, frühere Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Nicht dabei: Notizbuch-Abschnitte (eigene Freigabe unten) und die Ablage (im Sprachgespräch noch nicht angebunden). Die Inhalte gehen nur an das eingebaute lokale Modell.",
+        "allOn": "Bücher, Wissensbereiche und Transkripte sind freigegeben",
+        "allOnHint": "Besprechungen samt Transkripten, Diktate, Gespräche, Termine, Vorlesen-Seiten, Bücher, Buchnotizen und KI-Dokumente. Notizbuch-Abschnitte gibst du eigens frei; die Ablage ist im Sprachgespräch noch nicht angebunden. Die Inhalte gehen nur an das eingebaute lokale Modell. Einzelne Bereiche kannst du oben wieder abwählen.",
+        "enableAllError": "Die Freigabe konnte nicht gespeichert werden. Es gilt weiter die vorherige Einstellung.",
+        "enableAllConflict": "Die Einstellung wurde inzwischen geändert. Es wurde nichts überschrieben; die Schalter zeigen den aktuellen Stand.",
         "localOnly": "Inhalte gehen derzeit nur an das eingebaute lokale Modell. Mit {{model}} antwortet der Assistent ohne Zugriff auf deine Inhalte."
       },
       "notebook": {
@@ -8072,6 +9484,36 @@
     "suchen": "Suchen"
   },
   "library": {
+    "nowPlaying": {"region": "Wird vorgelesen: {{title}}", "speaking": "Wird vorgelesen", "paused": "Angehalten", "pause": "Vorlesen anhalten", "resume": "Vorlesen fortsetzen", "open": "Zum Leser"},
+    "transcriptionControls": {
+      "tempo": "Tempo der Hörbuch-Transkription",
+      "tempoHint": "Bestimmt, wie viel Rechenleistung die Hörbuch-Transkription nutzt. Wirkt ab dem nächsten Audioblock.",
+      "gentle": "Schonend",
+      "balanced": "Ausgewogen",
+      "fast": "Schnell",
+      "pause": "Anhalten",
+      "resume": "Fortsetzen",
+      "cancel": "Abbrechen",
+      "keepPartial": "Teilergebnis zum Fortsetzen behalten",
+      "cancelAsk": "Transkription abbrechen?",
+      "cancelKeep": "Teil behalten",
+      "cancelDiscard": "Verwerfen",
+      "back": "Zurück",
+      "pauseHint": "Transkription nach dem laufenden Block anhalten; später fortsetzen",
+      "resumeHint": "Transkription dort fortsetzen, wo sie angehalten wurde",
+      "cancelHint": "Transkription beenden; das bisher Erkannte kann bleiben",
+      "retry": "Erneut versuchen",
+      "retryHint": "Nur die fehlgeschlagenen Teile noch einmal transkribieren",
+      "remove": "Entfernen",
+      "removeHint": "Auftrag aus „In Arbeit“ entfernen und das Teilergebnis verwerfen",
+      "removeAsk": "Auftrag entfernen?",
+      "adopting": "Transkript wird gerade übernommen",
+      "error": "Die Transkriptionsaktion konnte nicht übernommen werden. Bitte erneut versuchen.",
+      "pausing": "Hält nach dem laufenden Block an",
+      "paused": "Pausiert",
+      "stopping": "Bricht nach dem laufenden Block ab",
+      "cancelled": "Abgebrochen"
+    },
     "sf": {
       "add": "Sprachfassung hinzufügen …",
       "badges": "Sprachfassungen: {{langs}}. Zuletzt aktiv: {{current}}.",
@@ -8475,6 +9917,8 @@
       "missing": "Transkription nicht gefunden",
       "missingParts": "Teile ohne Transkriptions-Auftrag: das Hörbuch lässt sich nicht vollständig transkribieren.",
       "emptyTranscript": "Das Transkript ist leer.",
+      "pageNotWritten": "Die Seite des Buchs ließ sich nicht schreiben.",
+      "adoptionUnclear": "Übernahme unklar. Bitte prüfe den Text, bevor du erneut versuchst, das Transkript anzuhängen.",
       "unknownDuration": "Die Dauer eines früheren Teils ist unbekannt; der Text lässt sich nicht anfügen."
     },
     "back": "Bibliothek",
@@ -8701,6 +10145,7 @@
       "needTwo": "Wähle mindestens zwei Einträge zum Zusammenführen.",
       "twoTexts": "„{{a}}“ und „{{b}}“ haben beide einen Buchtext. Zusammenführen geht nur mit höchstens einem Buchtext; die anderen Einträge brauchen ein Hörbuch.",
       "noAudio": "„{{title}}“ hat weder Hörbuch noch Buchtext, den es beitragen könnte.",
+      "unreadable": "Das Transkript von „{{title}}“ lässt sich nicht lesen. Das Zusammenführen wurde abgebrochen. Es wurde nichts verändert.",
       "partHeading": "Teil {{n}}",
       "hasTranscript": "mit Transkript",
       "up": "„{{title}}“ nach oben",
@@ -8791,6 +10236,33 @@
     "appendAudio": "Weitere Teile anhängen"
   },
   "projektBereich": {
+    "quellenraum": {
+      "titel": "Quellenraum",
+      "auswahl": "{{count}} von {{total}} Quellen ausgewählt",
+      "art": {
+        "buch": "Buch",
+        "aufnahme": "Aufnahme",
+        "ablage": "Ablage",
+        "text": "Text",
+        "datei": "Datei",
+        "recherche": "Recherche",
+        "sonstige": "Sonstige"
+      },
+      "zustand": {
+        "bereit": "Bereit",
+        "kein_text": "Kein Text",
+        "nicht_verfuegbar": "Nicht verfügbar"
+      },
+      "version": "Version {{nr}}",
+      "versionVon": "Version {{nr}} von {{anzahl}}",
+      "imKontext": "Im Kontext",
+      "nichtImKontext": "Nicht im Kontext",
+      "ohneTitel": "Nicht verfügbar",
+      "leer": "Füge Bücher, Texte, Aufnahmen oder Dokumente hinzu; nur ausgewählte Quellen fließen in die KI ein.",
+      "fehler": "Der Quellenraum konnte nicht geladen werden.",
+      "reset": "Die Quellenauswahl wurde zurückgesetzt. Prüfe die Auswahl in der Eintragsliste.",
+      "liste": "Quellen im Projekt"
+    },
     "nichtSicherEntfernt": "Die Datei konnte nicht sicher entfernt werden. Sie liegt weiter im Projektordner und wird dir zum Aufnehmen angeboten.",
     "titel": "Projekte",
     "beschreibung": "Bücher, Texte, Aufnahmen und Dateien eines Projekts bündeln und je Eintrag festlegen, was als Kontext für die KI dient.",
@@ -9630,6 +11102,7 @@
       "waehlen": "Ordner zum Verknüpfen wählen",
       "hinweis": "Nur lesen, nur dieses Gerät: Die Dateien bleiben, wo sie sind. Die Ablage liest sie nur für die Suche, ändert nichts daran und lädt nichts hoch. Die KI greift auf verknüpfte Ordner nicht zu.",
       "hinweisKurz": "Nur lesen, nur dieses Gerät",
+      "cloudGrenze": "Local Voice überspringt erkannte, nur online gespeicherte Dateien. Durch gleichzeitige Änderungen des Synchronisationsdienstes kann beim Lesen dennoch ein automatischer Download ausgelöst werden.",
       "angabe": "Verknüpft – nur lesen, nur dieses Gerät",
       "nichtErreichbar": "Nicht erreichbar",
       "nichtErreichbarText": "Der verknüpfte Ordner ist gerade nicht erreichbar oder wurde verschoben. Die zuletzt bekannten Dateien und Unterordner bleiben in der Liste, bis er wieder da ist.",
@@ -9652,9 +11125,9 @@
       "nurLesenChip": "Nur lesen",
       "keineKi": "Die KI greift auf verknüpfte Ordner nie zu – weder mit lokalen Modellen noch über einen Cloud-Anbieter. Darum gibt es hier weder eine KI-Freigabe noch eine Cloud-Ausnahme.",
       "keineKi2": "Soll die KI bestimmte Dateien nutzen, legen Sie Kopien in einen eigenen Ablage-Ordner und geben Sie diesen frei.",
-      "nurOnlineTipp": "Die Datei liegt nur online beim Cloud-Anbieter (z. B. OneDrive), nicht auf diesem Gerät. Sie wird nicht gelesen und nicht durchsucht. Wählen Sie in OneDrive „Immer auf diesem Gerät behalten“, dann wird sie lesbar – die App lädt selbst nie herunter.",
+      "nurOnlineTipp": "Die Datei liegt nur online beim Cloud-Anbieter (z. B. OneDrive), nicht auf diesem Gerät. Sie wird nicht gelesen und nicht durchsucht. Wählen Sie in OneDrive „Immer auf diesem Gerät behalten“, dann wird sie lesbar. Local Voice überspringt erkannte, nur online gespeicherte Dateien. Durch gleichzeitige Änderungen des Synchronisationsdienstes kann beim Lesen dennoch ein automatischer Download ausgelöst werden.",
       "behaltenTitel": "Auf diesem Gerät behalten",
-      "behaltenText": "Diese Datei liegt nur online beim Cloud-Anbieter (z. B. OneDrive). Die App lädt nie selbst herunter; solange die Datei nicht auf dem Gerät liegt, bleibt sie ungelesen und fehlt in der Suche.",
+      "behaltenText": "Diese Datei liegt nur online beim Cloud-Anbieter (z. B. OneDrive). Local Voice überspringt erkannte, nur online gespeicherte Dateien. Durch gleichzeitige Änderungen des Synchronisationsdienstes kann beim Lesen dennoch ein automatischer Download ausgelöst werden. Solange die Datei nicht auf dem Gerät liegt, bleibt sie ungelesen und fehlt in der Suche.",
       "behaltenSchritt1": "Im Datei-Explorer die Datei mit der rechten Maustaste anklicken.",
       "behaltenSchritt2": "„Immer auf diesem Gerät behalten“ wählen.",
       "behaltenDanach": "Sobald die Datei auf dem Gerät liegt, liest die Ablage sie in der Regel innerhalb einer Minute selbst ein. Sonst hilft „Neu einlesen“.",
@@ -9701,6 +11174,389 @@
       "datei_im_papierkorb": "Die Datei liegt im Papierkorb.",
       "ausnahme_klasse": "Cloud-Ausnahmen gibt es nur für vertrauliche Ordner.",
       "anbieter_nicht_zugelassen": "Dieser Anbieter ist für vertrauliche Ordner nicht zugelassen."
+    }
+  },
+  "assistenten": {
+    "titel": "Assistenten",
+    "seitenbeschreibung": "Assistenten verwalten: Vorlagen ansehen und kopieren, eigene Assistenten anlegen, bearbeiten, exportieren und importieren.",
+    "zurueck": "Zur Liste",
+    "laedt": "Assistenten werden geladen …",
+    "waehle": "Wähle links einen Assistenten, um ihn anzusehen oder zu bearbeiten.",
+    "leer": "(leer)",
+    "ja": "Ja",
+    "nein": "Nein",
+    "kopie": "Kopie",
+    "zaehler": "{{n}} / {{max}}",
+    "ladefehler": {
+      "titel": "Deine Assistenten lassen sich nicht lesen"
+    },
+    "liste": {
+      "label": "Assistenten",
+      "eigene": "Eigene Assistenten",
+      "vorlagen": "Vorlagen",
+      "abgewiesen": "Ungültige Dateien",
+      "keine": "Du hast noch keine eigenen Assistenten. Lege einen neuen an oder kopiere eine Vorlage.",
+      "gewaehlt": "Gewählt",
+      "ungespeichert": "Ungespeichert",
+      "ungueltig": "Ungültig",
+      "aktionen": "Aktionen für {{name}}"
+    },
+    "aktion": {
+      "alsEigenen": "Als eigenen kopieren",
+      "kopieren": "Kopieren",
+      "umbenennen": "Umbenennen",
+      "exportieren": "Exportieren",
+      "loeschen": "Löschen",
+      "verwenden": "Im Gespräch verwenden",
+      "speichern": "Speichern",
+      "verwerfen": "Änderungen verwerfen",
+      "importieren": "Importieren",
+      "neu": "Neuer Assistent"
+    },
+    "name": {
+      "label": "Name",
+      "zuLang": "Der Name darf höchstens {{max}} Zeichen lang sein."
+    },
+    "dialog": {
+      "schliessen": "Schließen",
+      "abbrechen": "Abbrechen",
+      "neuTitel": "Neuer Assistent",
+      "neuHinweis": "Gib dem Assistenten einen Namen. Rolle, Begrüßung und Wissen stellst du danach im Editor ein.",
+      "neuBestaetigen": "Anlegen",
+      "kopieTitel": "„{{name}}“ kopieren",
+      "kopieHinweis": "Die Kopie gehört dir und lässt sich bearbeiten. Das Original bleibt unverändert.",
+      "kopieGespeichert": "Kopiert wird der gespeicherte Stand; ungespeicherte Änderungen im Editor sind nicht dabei.",
+      "kopieBestaetigen": "Kopieren",
+      "umbenennenTitel": "„{{name}}“ umbenennen",
+      "umbenennenHinweis": "Nur der Name ändert sich; die Kennung (der Dateiname) bleibt.",
+      "umbenennenBestaetigen": "Umbenennen",
+      "alsKopieTitel": "Als Kopie speichern",
+      "alsKopieHinweis": "Dein Entwurf wird als neuer Assistent gespeichert. Die Datei des ursprünglichen Assistenten bleibt, wie sie jetzt ist."
+    },
+    "fehler": {
+      "invalid_id": "Die Kennung ist nicht zulässig.",
+      "reserved_id": "Die Kennung ist für die App reserviert.",
+      "not_found": "Den Assistenten gibt es nicht mehr.",
+      "too_large": "Die Datei ist größer als 256 KiB.",
+      "too_many": "Es gibt schon 200 Assistenten; mehr nimmt der Speicher nicht an.",
+      "occupied": "Die Datei hat sich inzwischen geändert oder ist belegt. Es wurde nichts überschrieben.",
+      "write_failed": "Das Schreiben ist gescheitert (Datenträger voll oder nicht beschreibbar). Die vorhandene Datei bleibt unverändert.",
+      "read_failed": "Der Ordner der Assistenten ist nicht lesbar.",
+      "unsafe_path": "Der Ordner der Assistenten ist eine Verknüpfung auf einen anderen Ordner und wird aus Sicherheitsgründen nicht benutzt.",
+      "ungueltig": "Die Eingaben bestehen die Prüfung nicht.",
+      "abgewiesen": "Die Datei ist kein gültiger Assistent. Es wurde nichts angelegt.",
+      "zu_gross": "Die Datei ist größer als 256 KiB und wird nicht gelesen.",
+      "leer": "Die Datei ist leer.",
+      "bom": "Die Datei beginnt mit einer Byte-Order-Marke (BOM). Der Assistent muss ohne BOM als UTF-8 gespeichert sein. Es wurde nichts angelegt.",
+      "kein_utf8": "Die Datei ist kein gültiger UTF-8-Text. Es wurde nichts angelegt."
+    },
+    "code": {
+      "fehlt": "fehlt",
+      "typ": "hat den falschen Typ",
+      "laenge": "hat eine unzulässige Länge",
+      "muster": "enthält nicht erlaubte Zeichen",
+      "wert": "hat einen nicht erlaubten Wert",
+      "zu_viele": "hat zu viele Einträge",
+      "doppelt": "kommt doppelt vor",
+      "schema_unbekannt": "hat ein unbekanntes Format",
+      "schema_neuer": "stammt aus einer neueren Version der App",
+      "json": "ist kein gültiges JSON oder enthält nicht erlaubte Zeichen"
+    },
+    "pfad": {
+      "datei": "Datei",
+      "schema": "Format",
+      "id": "Kennung",
+      "name": "Name",
+      "beschreibung": "Beschreibung",
+      "anweisungen": "Anweisungen",
+      "begruessung": "Begrüßung",
+      "sprache": "Sprache",
+      "stimme": "Stimme",
+      "verhalten": "Verhalten",
+      "verhalten_stil": "Sprechstil",
+      "verhalten_sprechpause": "Sprechpause",
+      "verhalten_unterbrechen": "Unterbrechen",
+      "verhalten_nachfrage_stille_s": "Nachfrage bei Stille",
+      "wissen": "Wissen",
+      "aussprache": "Aussprache",
+      "aussprache_regel": "Regel {{n}}",
+      "aussprache_wort": "Wort",
+      "aussprache_aussprache": "Aussprache"
+    },
+    "fehlerFeld": {
+      "name": {
+        "laenge": "Der Name muss 1 bis {{max}} Zeichen lang sein.",
+        "muster": "Der Name enthält nicht erlaubte Zeichen."
+      },
+      "beschreibung": {
+        "laenge": "Die Beschreibung darf höchstens {{max}} Zeichen lang sein."
+      },
+      "anweisungen": {
+        "laenge": "Die Anweisungen dürfen höchstens {{max}} Zeichen lang sein."
+      },
+      "begruessung": {
+        "laenge": "Die Begrüßung darf höchstens {{max}} Zeichen lang sein."
+      }
+    },
+    "meldung": {
+      "angelegt": "„{{name}}“ ist angelegt.",
+      "kopiert": "„{{name}}“ ist kopiert.",
+      "umbenannt": "Umbenannt in „{{name}}“.",
+      "gespeichert": "„{{name}}“ ist gespeichert.",
+      "geloescht": "„{{name}}“ ist gelöscht.",
+      "importiert": "„{{name}}“ ist importiert.",
+      "exportiert": "„{{name}}“ ist exportiert.",
+      "importiertNeueId": "„{{name}}“ ist importiert, mit einer neuen Kennung",
+      "importiertNeueIdZeile": "Die Kennung „{{alt}}“ war schon vergeben; der Assistent liegt jetzt unter „{{neu}}“. Nichts wurde überschrieben.",
+      "neuFehler": "Der Assistent ließ sich nicht anlegen",
+      "kopierenFehler": "„{{name}}“ ließ sich nicht kopieren",
+      "umbenennenFehler": "Das Umbenennen ist gescheitert",
+      "loeschenFehler": "„{{name}}“ ließ sich nicht löschen",
+      "importFehler": "„{{name}}“ ließ sich nicht importieren",
+      "exportFehler": "„{{name}}“ ließ sich nicht exportieren",
+      "verwendenFehler": "Der Assistent ließ sich nicht wählen",
+      "schliessen": "Meldung schließen"
+    },
+    "export": {
+      "filter": "Assistent (JSON)"
+    },
+    "abschnitt": {
+      "allgemein": "Allgemein",
+      "anweisungen": "Rolle und Anweisungen",
+      "begruessung": "Begrüßung",
+      "stimme": "Sprache und Stimme",
+      "verhalten": "Gesprächsverhalten",
+      "wissen": "Wissen",
+      "aussprache": "Aussprache"
+    },
+    "beschreibung": {
+      "label": "Beschreibung",
+      "hinweis": "Ein Satz, der in der Liste unter dem Namen steht."
+    },
+    "anweisungen": {
+      "label": "Anweisungen",
+      "hinweis": "Welche Rolle die KI spielt und wie sie antwortet. Ein Modell mit kleinem Kontext bekommt höchstens die ersten {{klein}} Zeichen, größere Modelle mehr. Das Wichtigste gehört an den Anfang.",
+      "ueberKlein": "Über {{klein}} Zeichen (nach dem Einsetzen der Platzhalter): Kleine Modelle bekommen nur den Anfang, gekürzt am letzten Absatz."
+    },
+    "platzhalter": {
+      "gruppe": "Platzhalter einfügen",
+      "hilfe": "Platzhalter setzt das Gespräch zu Beginn ein, mit den Werten von heute.",
+      "einfuegen": "Platzhalter für {{name}} einfügen",
+      "unbekannt": "Unbekannte Platzhalter entfallen im Gespräch: {{namen}}",
+      "namen": {
+        "name": "den Namen",
+        "tageszeit": "die Tageszeit",
+        "datum": "das Datum",
+        "wochentag": "den Wochentag",
+        "uhrzeit": "die Uhrzeit"
+      }
+    },
+    "begruessung": {
+      "label": "Begrüßung",
+      "hinweis": "Der erste Satz, wenn ein neues Gespräch beginnt. Leer lassen, wenn der Assistent nichts sagen soll. Platzhalter sind erlaubt.",
+      "vorschau": "Vorschau mit den Werten von heute:",
+      "keine": "(keine Begrüßung)",
+      "ohneName": "Im Konto ist kein Name hinterlegt; der Platzhalter für den Namen entfällt dann im Gespräch.",
+      "anhoeren": "Begrüßung anhören",
+      "hoerHinweis": "Die Hörprobe spricht mit der Stimme aus den Einstellungen, wie das Gespräch selbst."
+    },
+    "hoerprobe": {
+      "laedt": "Wird erzeugt …",
+      "stopp": "Anhalten",
+      "beispiel": "Hallo, so klingt meine Stimme.",
+      "fehler": {
+        "leer": "Es gibt nichts zu sprechen.",
+        "gespraech": "Während eines Gesprächs gibt es keine Hörprobe.",
+        "synthese": "Die Hörprobe ließ sich nicht erzeugen. Prüfe die Sprachausgabe in den Einstellungen.",
+        "wiedergabe": "Die Hörprobe ließ sich nicht abspielen."
+      }
+    },
+    "sprache": {
+      "label": "Sprache",
+      "hinweis": "Bestimmt, in welcher Sprache die Platzhalter (Tageszeit, Datum, Wochentag) eingesetzt werden. In welcher Sprache die KI antwortet, bestimmen die Anweisungen.",
+      "auto": "Automatisch"
+    },
+    "stimme": {
+      "label": "Stimme",
+      "hinweis": "Eine Stimme dieses PCs. „Standardstimme“ nimmt die Stimme aus den Einstellungen.",
+      "standard": "Standardstimme",
+      "nichtVorhanden": "{{name}} (auf diesem PC nicht vorhanden)",
+      "anhoeren": "Probe anhören",
+      "probeStandard": "Die Probe spricht mit der Stimme aus den Einstellungen.",
+      "probeStimme": "Probe mit der gewählten Stimme.",
+      "ohneWirkung": "Beides wird mit dem Assistenten gespeichert. Im Gespräch auf diesem PC spricht heute die Stimme aus den Einstellungen; die Sprache wirkt auf die Platzhalter."
+    },
+    "verhalten": {
+      "ohneWirkung": "Wird gespeichert; im Gespräch auf diesem PC wirkt es noch nicht.",
+      "stil": {
+        "label": "Sprechstil",
+        "hinweis": "Natürlich: die Antwort klingt gesprochen. Wörtlich: Texte werden möglichst unverändert gesprochen.",
+        "natuerlich": "Natürlich",
+        "woertlich": "Wörtlich"
+      },
+      "pause": {
+        "label": "Sprechpause",
+        "hinweis": "Wie lange der Assistent wartet, bevor er antwortet.",
+        "kurz": "Kurz",
+        "normal": "Normal",
+        "lang": "Lang"
+      },
+      "unterbrechen": {
+        "label": "Unterbrechen erlauben",
+        "hinweis": "Wenn du sprichst, während der Assistent spricht, hält er an."
+      },
+      "nachfrage": {
+        "label": "Nachfrage bei Stille",
+        "hinweis": "Nach so vielen Sekunden Stille fragt der Assistent nach, zum Beispiel {{vorschlag}} Sekunden.",
+        "aus": "Aus",
+        "sekunden_one": "{{count}} Sekunde",
+        "sekunden_other": "{{count}} Sekunden"
+      }
+    },
+    "wissen": {
+      "regel": "Das Profil begrenzt nur. Was die Einstellungen nicht freigeben, öffnet der Assistent nie.",
+      "alle": {
+        "label": "Alle freigegebenen Bereiche",
+        "hinweis": "Der Assistent darf alles nachschlagen, was in den Einstellungen freigegeben ist."
+      },
+      "gruppe": "Wissensbereiche des Assistenten",
+      "bereich": {
+        "buecher": "Bücher",
+        "buchnotizen": "Buchnotizen",
+        "ki_dokumente": "KI-Dokumente",
+        "besprechungen": "Besprechungen",
+        "sprachnotizen": "Diktate",
+        "ablage": "Ablage",
+        "gespraeche": "Frühere Gespräche",
+        "kalender": "Termine",
+        "vorlesen": "Vorlesen",
+        "notizbuch": "Notizbuch"
+      },
+      "status": {
+        "wirkt": "Wirkt im Gespräch",
+        "freigegeben": "Freigegeben, nicht gewählt",
+        "nichtFreigegeben": "In den Einstellungen nicht freigegeben",
+        "ohneWirkung": "Auf diesem PC ohne Wirkung"
+      },
+      "summe": "{{wirksam}} von {{frei}} freigegebenen Bereichen wirken im Gespräch.",
+      "kontexte_one": "{{count}} verknüpfter Kontext bleibt erhalten; er wird hier nicht angezeigt.",
+      "kontexte_other": "{{count}} verknüpfte Kontexte bleiben erhalten; sie werden hier nicht angezeigt."
+    },
+    "aussprache": {
+      "beschreibung": "Wie ein Wort gesprochen werden soll: Namen, Abkürzungen oder Fachwörter.",
+      "hinweis": "Jede Regel besteht aus einem Wort und der Aussprache dafür. Es zählt genau, was du schreibst: Groß- und Kleinschreibung, keine Wortgrenzen („Rad“ trifft auch in „Radio“). Treffen an einer Stelle mehrere Wörter zu, gilt das längste. Ein Wort darf nur einmal vorkommen.",
+      "leer": "Noch keine Regeln.",
+      "liste": "Ausspracheregeln",
+      "zaehler": "{{n}} von {{max}} Regeln",
+      "wort": {
+        "label": "Wort",
+        "beispiel": "z. B. SQL"
+      },
+      "aussprache": {
+        "label": "Aussprache",
+        "beispiel": "z. B. Siekwel"
+      },
+      "zeile": "Regel {{n}}",
+      "hoch": "Regel {{n}} nach oben",
+      "runter": "Regel {{n}} nach unten",
+      "entfernen": "Regel {{n}} entfernen",
+      "hinzu": "Regel hinzufügen",
+      "hinzuHinweis": "Wort und Aussprache je 1 bis {{max}} Zeichen.",
+      "voll": "Mehr als {{max}} Regeln nimmt das Profil nicht an.",
+      "unvollstaendig": "Jede Regel braucht ein Wort und eine Aussprache. Fülle leere Regeln aus oder entferne sie, sonst lässt sich nicht speichern.",
+      "angesagt": {
+        "hinzu": "Regel {{n}} hinzugefügt",
+        "entfernt": "Regel {{n}} entfernt",
+        "verschoben": "Regel {{n}} steht jetzt an Stelle {{stelle}}"
+      },
+      "fehler": {
+        "laenge": "Hier sind 1 bis {{max}} Zeichen nötig.",
+        "muster": "Steuer- und Richtungszeichen sowie < > [ ] sind nicht erlaubt.",
+        "doppelt": "Dieses Wort hat schon eine Regel davor.",
+        "liste": {
+          "zu_viele": "Es sind mehr als {{max}} Regeln; entferne einige."
+        }
+      }
+    },
+    "konflikt": {
+      "titel": "Die Datei hat sich geändert",
+      "text": "Dieser Assistent wurde geändert, während du ihn bearbeitet hast. Deine Änderungen sind noch da, wurden aber nicht gespeichert, damit nichts überschrieben wird.",
+      "fehltTitel": "Die Datei gibt es nicht mehr",
+      "fehltText": "Dieser Assistent wurde gelöscht oder verschoben, während du ihn bearbeitet hast. Deine Änderungen sind noch da.",
+      "alsKopie": "Als Kopie speichern",
+      "neuLaden": "Neu laden und Änderungen verwerfen"
+    },
+    "restfehler": {
+      "titel": "Diese Angaben sind nicht gültig"
+    },
+    "leiste": {
+      "label": "Speichern",
+      "ungespeichert": "Ungespeicherte Änderungen",
+      "gespeichert": "Alles gespeichert",
+      "abNaechstem": "Gilt für den gewählten Assistenten ab dem nächsten Gespräch.",
+      "fehler_one": "{{count}} Angabe ist nicht gültig.",
+      "fehler_other": "{{count}} Angaben sind nicht gültig."
+    },
+    "kopf": {
+      "eigen": "Eigener Assistent",
+      "gewaehlt": "Eigener Assistent, im Gespräch gewählt",
+      "vorlage": "Vorlage, nur zum Ansehen",
+      "vorlageGewaehlt": "Vorlage, im Gespräch gewählt",
+      "verwendenGesperrt": "Nicht möglich, solange die Assistenten nicht lesbar sind.",
+      "verwendenGespraech": "Nicht möglich, solange ein Gespräch läuft: Es würde enden.",
+      "verwendenUngespeichert": "Erst speichern: Das Gespräch nimmt den gespeicherten Stand."
+    },
+    "loeschen": {
+      "titel": "„{{name}}“ löschen?",
+      "text": "Der Assistent wird endgültig gelöscht. Das lässt sich nicht rückgängig machen; vorher kannst du ihn exportieren.",
+      "gewaehlt": "Er ist im Gespräch gewählt. Danach gilt wieder „Alles“.",
+      "entwurf": "Ungespeicherte Änderungen gehen verloren."
+    },
+    "wechsel": {
+      "titel": "Ungespeicherte Änderungen",
+      "text": "Dieser Assistent hat Änderungen, die nicht gespeichert sind. Beim Wechsel gehen sie verloren.",
+      "verwerfen": "Änderungen verwerfen",
+      "weiter": "Weiter bearbeiten"
+    },
+    "verwerfen": {
+      "titel": "Änderungen verwerfen?",
+      "text": "Alle Änderungen seit dem letzten Speichern gehen verloren."
+    },
+    "abgewiesen": {
+      "kopf": "Ungültige Datei",
+      "titel": "Diese Datei wird nicht geladen",
+      "text": "Der Ordner der Assistenten enthält eine Datei, die die Prüfung nicht besteht:",
+      "unberuehrt": "Die Datei bleibt, wie sie ist: Die App ändert, repariert oder löscht sie nie. Korrigiere sie im Ordner oder entferne sie dort selbst."
+    }
+  },
+  "projektRaum": {
+    "titel": "Projekte",
+    "neu": "Neues Projekt",
+    "neuText": "Ein Projekt bündelt Gespräche, Bücher, Texte, Aufnahmen und Dateien zu einem Thema. Im Projekt antwortet die KI nur aus den Quellen, die du einschaltest.",
+    "aufklappen": "Gespräche von {{name}} zeigen",
+    "zuklappen": "Gespräche von {{name}} ausblenden",
+    "quellenZahl_one": "{{count}} Quelle",
+    "quellenZahl_other": "{{count}} Quellen",
+    "keineGespraeche": "Noch kein Gespräch",
+    "keineGespraecheLang": "Noch kein Gespräch in diesem Projekt. Stell oben deine erste Frage.",
+    "ohneTitel": "Neues Gespräch",
+    "schliessen": "Projekt schließen",
+    "eingabe": "Frage im Projekt „{{name}}“ …",
+    "senden": "Senden",
+    "hinweis": "Antworten beruhen nur auf den eingeschalteten Quellen dieses Projekts.",
+    "gespraeche": "Gespräche",
+    "quellen": "Quellen",
+    "fehlerStart": "Das Gespräch im Projekt ließ sich nicht beginnen.",
+    "weg": "Dieses Projekt gibt es nicht mehr."
+  },
+  "firmenrichtlinie": {
+    "gesperrt": {
+      "keine_programm_downloads": "Von der Firmenrichtlinie gesperrt: Die App lädt keine Programme oder Laufzeiten herunter. Sprachmodelle und Stimmen sind weiter möglich. Fehlende Programme stellt die IT bereit.",
+      "kein_selbstupdate": "Von der Firmenrichtlinie gesperrt: Die App aktualisiert sich nicht selbst. Neue Versionen gibt es auf der Release-Seite oder über die IT.",
+      "kein_autostart": "Von der Firmenrichtlinie gesperrt: Die App startet nicht automatisch mit Windows.",
+      "keine_tastatur_hooks": "Von der Firmenrichtlinie festgelegt: Tastenkürzel laufen nur über die Windows-Tastenkürzel, ohne systemweite Tastaturüberwachung.",
+      "keine_besprechungserkennung": "Von der Firmenrichtlinie gesperrt: Die App erkennt laufende Besprechungen nicht automatisch. Aufnahmen startest du selbst.",
+      "kein_systemton": "Von der Firmenrichtlinie gesperrt: Aufgenommen wird nur das Mikrofon, nicht der Ton des Rechners."
     }
   }
 }

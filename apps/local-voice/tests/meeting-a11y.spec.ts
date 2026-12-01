@@ -447,7 +447,8 @@ test("AK9: Dialoge - Fokus wandert hinein, bleibt gefangen, Escape schliesst und
   page,
 }) => {
   await openM2(page, 1366, 768);
-  const opener = page.getByTestId("meeting-details-open");
+  // lva#1023: die Datumsmarke im Kopf öffnet die Details (vorher das Info-Symbol).
+  const opener = page.getByTestId("date-chip");
   await opener.focus();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Details" });

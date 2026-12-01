@@ -194,15 +194,21 @@ test("schmal: Kopf mit Titel, Details und Menue, Aufnahmezeile, darunter geteilt
   await startRecording(page);
   await expect(pad(page)).toBeVisible();
   const content = page.getByTestId("rec-content");
-  // Titel, Details und Menue in der Kopfzeile der Besprechung; die Symbolzeile
-  // mit den Aktionen gibt es nicht (alles steht im Menue).
+  // Titel, „Kopieren“ und „Mehr“ in der Kopfzeile der Besprechung (lva#1023), die
+  // Details hinter der Datumsmarke; die Symbolzeile mit den Aktionen gibt es nicht.
   await expect(content.getByTestId("meeting-title")).toBeVisible();
-  await expect(content.getByTestId("meeting-details-open")).toBeVisible();
+  await expect(content.getByTestId("date-chip")).toBeVisible();
+  await expect(content.getByTestId("meeting-copy-menu")).toBeVisible();
   await expect(content.getByTestId("meeting-menu")).toBeVisible();
   await expect(page.getByTestId("rec-actions")).toHaveCount(0);
+  // Exportieren steht unter „Kopieren“, der Rest unter „Mehr“.
+  await content.getByTestId("meeting-copy-menu").click();
+  await expect(
+    page.getByRole("menuitem", { name: /Exportieren/ }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
   await content.getByTestId("meeting-menu").click();
   for (const name of [
-    "Exportieren",
     "Personen",
     "Vorlage wählen …",
     "Besprechung löschen …",

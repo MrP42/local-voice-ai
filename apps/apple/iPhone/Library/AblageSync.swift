@@ -117,7 +117,9 @@ final class AblageSync: ObservableObject {
 
     init(sync: LibrarySync? = nil, wurzel: URL? = nil) {
         self.sync = sync ?? .shared
-        let sp = AblageSpeicher(wurzel: wurzel ?? Self.standardWurzel)
+        let root = wurzel ?? Self.standardWurzel
+        let stimmen = root.deletingLastPathComponent().appendingPathComponent("PhononTTS/eigene-stimmen", isDirectory: true)
+        let sp = AblageSpeicher(wurzel: root, stimmenWurzel: stimmen)
         speicher = sp
         dienst = AblageDienst(speicher: sp)
     }
@@ -189,6 +191,7 @@ final class AblageSync: ObservableObject {
             self.error = "Ablage: Abgleich fehlgeschlagen."
             status = "Ablage: Abgleich unterbrochen"
         }
+        await PhononEngine.shared.stimmenAktualisieren()
     }
 
     /// Belegung und Kontingent am Hub, in eigener Aufgabe: die Anfrage kann bis zur Zeitüberschreitung (60 s) hängen und darf weder
@@ -246,6 +249,11 @@ final class AblageSync: ObservableObject {
         let kennung = konto(acc).kennung
         let marke = standsfolge.beginnen(konto: kennung)
         let speicher = self.speicher, such = suchdienst
+        // Assistent (Klasse B): Index und Übersicht sind die Sicht, aus der der Assistent die Ablage liest (Schutzklasse, Papierkorb,
+        // angehalten, nur Gerät). Die Meldung kommt VOR dem Neuaufbau des Index, ihr Ende NACH dem Setzen der Übersicht (auch bei
+        // einem verworfenen Ergebnis oder einer Absage).
+        let meldung = AssistantContentWatch.shared.willChange()
+        defer { AssistantContentWatch.shared.changed(meldung) }
         let ansicht = await Task.detached(priority: .utility) {
             await such.ansichtAktualisieren(speicher: speicher, konto: kennung, nummer: marke.nummer)
         }.value
@@ -268,8 +276,9 @@ final class AblageSync: ObservableObject {
     }
 
     /// Suche im lokalen Index; Ergebnisse tragen Name, Ordner und Zustand der Datei. Nichts verlässt das Gerät.
-    func suchen(_ frage: String) async -> [AblageSuchErgebnis] {
-        let treffer = await suchdienst.suche(frage)
+    /// `nur`: nur Dateien mit diesen Kennungen (verknüpfte Kontexte des Assistenten; der Filter steht im Index vor der Kandidatenzahl).
+    func suchen(_ frage: String, nur: Set<String>? = nil) async -> [AblageSuchErgebnis] {
+        let treffer = await suchdienst.suche(frage, nur: nur)
         guard let u = uebersicht else { return [] }
         var je: [String: AblageDateiEintrag] = [:]
         for d in u.dateien { je[d.id] = d }
@@ -301,7 +310,11 @@ final class AblageSync: ObservableObject {
         // Sofort, vor jedem Warten: nichts, was bis jetzt zu aktualisieren begann, wird noch übernommen (auch nicht nach einer
         // Neuanmeldung mit demselben Konto); der Suchdienst weist alles unter der Schwelle ab.
         let schwelle = standsfolge.verwerfen()
+        // Assistent (Klasse B): Abmelden leert Texte, Index und Übersicht der Ablage; die Meldung kommt vor dem Entfernen.
+        let meldung = AssistantContentWatch.shared.willChange()
+        defer { AssistantContentWatch.shared.changed(meldung) }
         await dienst.verlassen()
+        await PhononEngine.shared.stimmenAktualisieren()
         await suchdienst.leeren(nummer: schwelle)
         bericht = nil; uebersicht = nil; lastRun = nil; error = nil; fehlgeschlageneOriginale = []
         abdeckung = nil; kontingent = nil; indexVersion += 1

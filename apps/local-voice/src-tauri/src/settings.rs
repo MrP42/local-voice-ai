@@ -292,15 +292,22 @@ pub const FN_DICTATION_REFINE: &str = "dictation_refine";
 pub const FN_READ_ALOUD: &str = "read_aloud";
 /// Buch-Gespraech: Fragen an ein Buch per Sprache oder Text (lva#307).
 pub const FN_BOOK_TALK: &str = "book_talk";
+/// KI-Stufe der Textaufbereitung: Rechtschreibung und Grammatik als Vorschlaege (lva#712).
+/// Ohne eigene Wahl gilt das lokale Modell, nie das Standardmodell.
+pub const FN_TEXT_AUFBEREITEN: &str = "text_aufbereiten";
+/// Aussprache-Vorschlaege: nur lokale Modelle, ohne Standard-/Cloud-Rueckfall (lva#943).
+pub const FN_AUSSPRACHE_LEXIKON: &str = "aussprache_lexikon";
 
 /// Funktionen mit eigener Modellwahl. Der Denker des Gespraechs hat seine Wahl
 /// schon in den Gespraechseinstellungen (`denkerModelId`).
-pub const LLM_FUNCTIONS: [&str; 5] = [
+pub const LLM_FUNCTIONS: [&str; 7] = [
     FN_VOICE_SPEAKER,
     FN_MEETING_PROTOCOL,
     FN_DICTATION_REFINE,
     FN_READ_ALOUD,
     FN_BOOK_TALK,
+    FN_TEXT_AUFBEREITEN,
+    FN_AUSSPRACHE_LEXIKON,
 ];
 
 fn default_llm_auto_update() -> String {
@@ -375,9 +382,9 @@ pub enum KeyboardImplementation {
 
 impl Default for KeyboardImplementation {
     fn default() -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         return KeyboardImplementation::Tauri;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         return KeyboardImplementation::HandyKeys;
     }
 }
@@ -549,6 +556,10 @@ pub struct AppSettings {
     /// Abnahmestaende ohne GitHub-Signatur). `None` = aus.
     #[serde(default)]
     pub local_update_dir: Option<String>,
+    /// lva#573: Proxy für Modell-Downloads (`host:port`, `http://host:port`
+    /// oder `direkt`). `None` = wie Windows (PAC/Auto-Erkennung, Systemproxy).
+    #[serde(default)]
+    pub download_proxy: Option<String>,
     #[serde(default = "default_show_whats_new_on_update")]
     pub show_whats_new_on_update: bool,
     /// The app version whose What's New the user has already seen. Fresh installs
@@ -592,6 +603,10 @@ pub struct AppSettings {
     /// Grenze fuer den gesamten Arbeitsspeicher in Prozent (60 bis 98).
     #[serde(default = "default_memory_guard_percent")]
     pub memory_guard_percent: u8,
+    /// lva#654: einmalige Umstellung des Altstandards 90 % auf 98 % ist erfolgt. Ein vom Nutzer
+    /// bewusst gesetzter anderer Wert bleibt unberuehrt; neue Installationen starten mit `true`.
+    #[serde(default)]
+    pub memory_guard_percent_98_migriert: bool,
     #[serde(default = "default_history_limit")]
     pub history_limit: usize,
     #[serde(default = "default_recording_retention_period")]
@@ -651,11 +666,16 @@ pub struct AppSettings {
     /// kennzeichnen). Siehe `managers::llm::updates`.
     #[serde(default = "default_llm_auto_update")]
     pub llm_auto_update_models: String,
-    /// Die App darf die Codex-CLI selbst aktualisieren (`npm i -g`), wenn der
-    /// Server ein Modell von der installierten Version ablehnt
-    /// (`managers::llm::cli_update`). Standard an.
-    #[serde(default = "default_true")]
+    /// Veraltet (lva#745): ohne Wirkung, die App aktualisiert keine CLI.
+    /// Standard aus; Schema 7 setzt ein altes true einmalig auf false.
+    #[serde(default)]
     pub cli_auto_update: bool,
+    /// Firmenrichtlinie (lva#831): Direktdownloads der Abo-Programme sperren.
+    #[serde(default)]
+    pub cli_download_disabled: bool,
+    /// Explizit gewaehlte lokale Programme, nach Vorlagenkennung.
+    #[serde(default)]
+    pub llm_cli_paths: BTreeMap<String, String>,
     /// Erkennungsverlauf der Modelle, siehe [`LlmModelSeen`].
     #[serde(default)]
     pub llm_model_history: Vec<LlmModelSeen>,
@@ -686,6 +706,12 @@ pub struct AppSettings {
     pub lazy_stream_close: bool,
     #[serde(default)]
     pub keyboard_implementation: KeyboardImplementation,
+    /// lva#874: bewusste Backend-Wahl oder Bestandsschutz eines eigenen Altkuerzels.
+    #[serde(default)]
+    pub keyboard_hooks_explicitly_enabled: bool,
+    /// lva#874: nur bis zur ersten Registrierung eines migrierten Wunschkuerzels.
+    #[serde(default)]
+    pub keyboard_hooks_migration_pending: bool,
     #[serde(default = "default_show_tray_icon")]
     pub show_tray_icon: bool,
     #[serde(default = "default_paste_delay_ms")]
@@ -923,6 +949,11 @@ pub struct AppSettings {
     /// profitieren von Batch-Modellen (z. B. Parakeet V3).
     #[serde(default)]
     pub meeting_model: Option<String>,
+    /// Genaues Modell fuer schwierige Aufnahmen: damit laesst sich ein einzelner
+    /// Verlaufseintrag erneut transkribieren, waehrend das Diktatmodell
+    /// (`selected_model`) geladen bleibt. None/leer = nicht eingerichtet.
+    #[serde(default)]
+    pub accurate_model: Option<String>,
     /// M1-P1f: Systemton (Loopback) ist beim Start einer Besprechung
     /// vorangehakt. Die Oberflaeche merkt sich die letzte Wahl hier; ohne den
     /// Schluessel (aeltere settings.json) gilt `true`.
@@ -1014,6 +1045,9 @@ pub struct AppSettings {
     /// Automatisch um.
     #[serde(default = "default_meeting_import_parallel")]
     pub meeting_import_parallel: u32,
+    /// lva#806: Hoerbuchbudget, am naechsten Audioblock wirksam.
+    #[serde(default)]
+    pub audiobook_tempo: crate::managers::meetings::audiobook::AudiobookTempo,
     /// M5-P5c (F16): Ad-hoc-Erkennung laufender Besprechungen ueber die
     /// Mikrofonnutzung: `off` | `meeting_apps` (Standard) | `all_apps`. Nur ein
     /// Hinweis, nie ein automatischer Start.
@@ -1063,6 +1097,15 @@ pub struct AppSettings {
     /// Treffer aus dem Transkript)? Nur wirksam mit `meeting_mcp_enabled`.
     #[serde(default = "default_true")]
     pub meeting_mcp_include_transcript: bool,
+    /// G9a-2 (lva#578, ADR-0031 E2.6): Eigene Domänen. `example.org` gilt genau,
+    /// `*.example.org` auch für Subdomänen. Ohne Eintrag ist keine Besprechung intern, KI-Clients
+    /// (MCP, Agentenbrücke) sehen dann nur Besprechungen, die als extern bestätigt sind und nur
+    /// mit `meeting_cloud_with_externals`. Der MCP-Server liest den Schlüssel selbst.
+    #[serde(default)]
+    pub meeting_own_domains: Vec<String>,
+    /// G9a-2: „Cloud-Modelle in Besprechungen mit Externen“. Standard AUS.
+    #[serde(default)]
+    pub meeting_cloud_with_externals: bool,
     /// ADR-0028 A2 (E4): Ansagen und S0-Vorlagen der Oberflaeche (lokale Einstufung S0-S3).
     /// Standard AN. Steuert NUR die Oberflaeche; das Tor vor dem Modellaufruf (Rust,
     /// `assistent::tor`) bleibt immer aktiv.
@@ -1257,7 +1300,7 @@ fn default_model() -> String {
     "".to_string()
 }
 
-const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 6;
+const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 7;
 
 fn default_settings_schema_version() -> u32 {
     CURRENT_SETTINGS_SCHEMA_VERSION
@@ -1439,7 +1482,7 @@ fn default_memory_guard_enabled() -> bool {
 }
 
 fn default_memory_guard_percent() -> u8 {
-    90
+    98
 }
 
 fn default_paste_delay_ms() -> u64 {
@@ -1895,6 +1938,7 @@ pub fn get_default_settings() -> AppSettings {
         autostart_enabled: default_autostart_enabled(),
         update_checks_enabled: default_update_checks_enabled(),
         local_update_dir: None,
+        download_proxy: None,
         show_whats_new_on_update: default_show_whats_new_on_update(),
         whats_new_last_seen_version: default_whats_new_last_seen_version(),
         selected_model: "".to_string(),
@@ -1913,6 +1957,7 @@ pub fn get_default_settings() -> AppSettings {
         word_correction_threshold: default_word_correction_threshold(),
         memory_guard_enabled: default_memory_guard_enabled(),
         memory_guard_percent: default_memory_guard_percent(),
+        memory_guard_percent_98_migriert: true,
         history_limit: default_history_limit(),
         recording_retention_period: default_recording_retention_period(),
         paste_method: PasteMethod::default(),
@@ -1934,7 +1979,9 @@ pub fn get_default_settings() -> AppSettings {
         compliance_profile: Default::default(),
         llm_default_effort: default_llm_effort(),
         llm_auto_update_models: default_llm_auto_update(),
-        cli_auto_update: true,
+        cli_auto_update: false,
+        cli_download_disabled: false,
+        llm_cli_paths: BTreeMap::new(),
         llm_model_history: Vec::new(),
         mute_while_recording: false,
         dictation_audio: DictationAudio::default(),
@@ -1946,6 +1993,8 @@ pub fn get_default_settings() -> AppSettings {
         experimental_enabled: false,
         lazy_stream_close: true,
         keyboard_implementation: KeyboardImplementation::default(),
+        keyboard_hooks_explicitly_enabled: false,
+        keyboard_hooks_migration_pending: false,
         show_tray_icon: default_show_tray_icon(),
         paste_delay_ms: default_paste_delay_ms(),
         paste_delay_after_ms: default_paste_delay_after_ms(),
@@ -2003,6 +2052,7 @@ pub fn get_default_settings() -> AppSettings {
         meeting_audio_retention: default_meeting_audio_retention(),
         meeting_language: default_meeting_language(),
         meeting_model: None,
+        accurate_model: None,
         meeting_capture_system: true,
         meeting_auto_enhance: true,
         meeting_default_template_id: None,
@@ -2019,6 +2069,7 @@ pub fn get_default_settings() -> AppSettings {
         meeting_final_model: default_meeting_final_model(),
         meeting_diarization: default_meeting_diarization(),
         meeting_import_parallel: default_meeting_import_parallel(),
+        audiobook_tempo: crate::managers::meetings::audiobook::AudiobookTempo::default(),
         meeting_detect_mode: crate::managers::meeting_detect::DetectMode::default(),
         meeting_detect_ignored_apps: Vec::new(),
         meeting_self_emails: Vec::new(),
@@ -2030,6 +2081,8 @@ pub fn get_default_settings() -> AppSettings {
         meeting_prep_prefetch: false,
         meeting_mcp_enabled: false,
         meeting_mcp_include_transcript: true,
+        meeting_own_domains: Vec::new(),
+        meeting_cloud_with_externals: false,
         assistent_einstufung_aktiv: true,
         voice_call_read_transcripts: false,
         voice_call_knowledge: Vec::new(),
@@ -2050,12 +2103,99 @@ impl Default for AppSettings {
     }
 }
 
+/// Laeuft eine Verbindung auf diesem Rechner? Abo-Verbindungen (Claude Code,
+/// Codex) brauchen ihre installierte CLI; alle anderen gelten als nutzbar
+/// (Erreichbarkeit pruefen erst die Aufrufe).
+pub fn connection_usable(connection: &LlmConnection) -> bool {
+    use crate::managers::llm::cli::Cli;
+    match Cli::from_base_url(&connection.base_url).or_else(|| Cli::from_kind(&connection.kind)) {
+        Some(cli) => cli_installed(cli),
+        None => true,
+    }
+}
+
+#[cfg(not(test))]
+fn cli_installed(cli: crate::managers::llm::cli::Cli) -> bool {
+    crate::managers::llm::cli::installed_cached(cli)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: "keine CLI installiert" nachstellen (Standard: installiert).
+    pub static TEST_CLI_MISSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn cli_installed(_cli: crate::managers::llm::cli::Cli) -> bool {
+    !TEST_CLI_MISSING.with(|c| c.get())
+}
+
 impl AppSettings {
     /// Das aktive Sprachmodell samt seiner Verbindung -- oder nichts, wenn
     /// keines gewaehlt, das gewaehlte nicht mehr freigegeben oder seine
     /// Verbindung abgeschaltet ist. Ein Verweis auf etwas Verschwundenes
     /// zaehlt als "nichts", nicht als Fehler.
+    ///
+    /// Laeuft das gewaehlte Modell auf diesem Rechner nicht (Abo-Verbindung
+    /// ohne installierte CLI), gilt ein Ersatz ([`Self::fallback_llm_model`]):
+    /// die App bleibt ohne fremde Installation lauffaehig. Die Wahl des Nutzers
+    /// (`llm_active_model_id`) bleibt unveraendert und gilt wieder, sobald die
+    /// CLI da ist.
     pub fn active_llm_model(&self) -> Option<(&LlmConnection, &LlmModelConfig)> {
+        let chosen = self.chosen_llm_model()?;
+        if connection_usable(chosen.0) {
+            return Some(chosen);
+        }
+        Some(self.fallback_llm_model().unwrap_or(chosen))
+    }
+
+    /// Ein freigegebenes Modell einer eingeschalteten, auf diesem Rechner
+    /// nutzbaren und unter dem Regelwerk erlaubten Verbindung; das lokale
+    /// In-App-Modell zuerst. `None`, wenn es keines gibt. Das Regelwerk prueft
+    /// jeden Aufruf weiterhin ([`crate::managers::compliance::check_call`]).
+    pub fn fallback_llm_model(&self) -> Option<(&LlmConnection, &LlmModelConfig)> {
+        let usable = self
+            .llm_models
+            .iter()
+            .filter(|m| m.enabled)
+            .filter_map(|m| {
+                self.llm_connections
+                    .iter()
+                    .find(|c| c.id == m.connection_id && c.enabled && connection_usable(c))
+                    .map(|c| (c, m))
+            })
+            .filter(|(c, _)| self.connection_allowed(c));
+        let mut first = None;
+        for (c, m) in usable {
+            if c.kind == crate::managers::llm::LOCAL_PROVIDER_ID {
+                return Some((c, m));
+            }
+            first.get_or_insert((c, m));
+        }
+        first
+    }
+
+    /// Laesst das eingestellte Regelwerk die Verbindung zu? Dieselbe Bewertung
+    /// wie vor jedem Aufruf; eine unbekannte Vorlage gilt als gesperrt.
+    fn connection_allowed(&self, connection: &LlmConnection) -> bool {
+        use crate::managers::compliance::{assess, today, Verdict};
+        let Some(template) = self.llm_template(connection) else {
+            return false;
+        };
+        let mut provider = template.clone();
+        provider.base_url = connection.base_url.clone();
+        assess(
+            self.compliance_profile,
+            &provider,
+            connection.training_opt_out,
+            &today(),
+        )
+        .verdict
+            != Verdict::Blocked
+    }
+
+    /// Die Wahl des Nutzers ohne Pruefung, ob sie auf diesem Rechner laeuft.
+    pub fn chosen_llm_model(&self) -> Option<(&LlmConnection, &LlmModelConfig)> {
         let id = self.llm_active_model_id.as_deref()?;
         let model = self.llm_models.iter().find(|m| m.id == id && m.enabled)?;
         let connection = self
@@ -2140,7 +2280,20 @@ impl AppSettings {
     pub fn function_model(&self, function: &str) -> Option<&FunctionModel> {
         self.function_models
             .get(function)
-            .filter(|f| !f.model_id.trim().is_empty() && self.llm_model_selectable(&f.model_id))
+            .filter(|f| !f.model_id.trim().is_empty() && self.llm_model_usable(&f.model_id))
+    }
+
+    /// Waehlbar ([`Self::llm_model_selectable`]) und auf diesem Rechner
+    /// nutzbar (eine Abo-Verbindung braucht ihre installierte CLI).
+    pub fn llm_model_usable(&self, id: &str) -> bool {
+        self.llm_models.iter().any(|m| {
+            m.id == id
+                && m.enabled
+                && self
+                    .llm_connections
+                    .iter()
+                    .any(|c| c.id == m.connection_id && c.enabled && connection_usable(c))
+        })
     }
 
     /// Die Einstellungen, wie eine Funktion sie sieht: ihr Modell (und ihr Effort)
@@ -2150,6 +2303,12 @@ impl AppSettings {
     pub fn for_function(&self, function: &str) -> AppSettings {
         let mut s = self.clone();
         let Some(chosen) = self.function_model(function).cloned() else {
+            // Das Standardmodell, wie es auf diesem Rechner laeuft: ohne CLI
+            // der Ersatz, damit alle Verbraucher dasselbe Modell sehen.
+            if let Some(id) = s.active_llm_model().map(|(_, m)| m.id.clone()) {
+                s.llm_active_model_id = Some(id);
+                s.sync_legacy_from_llm();
+            }
             return s;
         };
         s.llm_active_model_id = Some(chosen.model_id.clone());
@@ -2225,68 +2384,153 @@ pub fn book_talk_preview_switch_on(app: &AppHandle) -> bool {
 }
 
 pub fn get_settings(app: &AppHandle) -> AppSettings {
-    let store = app
-        .store(crate::portable::store_path(SETTINGS_STORE_PATH))
-        .expect("Failed to initialize store");
     crate::llm_keys::ensure_dir(app);
+    let mut settings = laden(
+        &AppAblage::von(app),
+        crate::app_context::berechtigung::global(),
+    );
+    crate::richtlinie::einstellungen_begrenzen(crate::richtlinie::aktuell(), &mut settings);
+    settings
+}
 
-    // Settings reads also persist one-time migrations. Migration helpers are
-    // idempotent, so this converges after the first read of an older store.
-    let mut settings = if let Some(settings_value) = store.get("settings") {
-        let (mut settings, mut updated) =
-            match serde_json::from_value::<AppSettings>(settings_value.clone()) {
-                Ok(settings) => (settings, false),
-                Err(e) => {
-                    warn!("Failed to parse stored settings ({e}); salvaging valid fields");
-                    (salvage_settings(&settings_value), true)
-                }
-            };
+/// Wo die Einstellungen liegen: die Datei der App ([`AppAblage`]) oder in Tests eine eigene.
+pub(crate) trait EinstellungsAblage {
+    fn lesen(&self) -> Option<serde_json::Value>;
+    fn schreiben(&self, wert: serde_json::Value);
+    /// Richtlinienspiegel der Besprechungsdatenbank nach `settings` (ohne Datenbank: nichts).
+    fn spiegeln(&self, settings: &AppSettings) -> Result<(), String>;
+}
 
-        if apply_settings_migrations(&mut settings, &settings_value) {
-            updated = true;
+/// `settings_store.json` der App.
+struct AppAblage<'a> {
+    app: &'a AppHandle,
+    store: std::sync::Arc<tauri_plugin_store::Store<tauri::Wry>>,
+}
+
+impl<'a> AppAblage<'a> {
+    fn von(app: &'a AppHandle) -> Self {
+        Self {
+            app,
+            store: app
+                .store(crate::portable::store_path(SETTINGS_STORE_PATH))
+                .expect("Failed to initialize store"),
         }
+    }
+}
 
-        // Merge in any bindings added since this store was written.
-        for (key, value) in get_default_settings().bindings {
-            if let std::collections::hash_map::Entry::Vacant(entry) = settings.bindings.entry(key) {
-                debug!("Adding missing binding: {}", entry.key());
-                entry.insert(value);
-                updated = true;
+impl EinstellungsAblage for AppAblage<'_> {
+    fn lesen(&self) -> Option<serde_json::Value> {
+        self.store.get("settings")
+    }
+    fn schreiben(&self, wert: serde_json::Value) {
+        self.store.set("settings", wert)
+    }
+    fn spiegeln(&self, settings: &AppSettings) -> Result<(), String> {
+        richtlinie_spiegeln(self.app, settings)
+    }
+}
+
+/// Einstellungen aus einem gespeicherten Wert, wie die App sie benutzt: lesen oder retten,
+/// Migrationen, Tastenbelegungen, Schluessel aus dem Geheimnisspeicher, Standardwerte der
+/// Nachbearbeitung. `true`: der Stand muss zurueckgeschrieben werden (auch: noch Klartext-Schluessel).
+fn auswerten(roh: Option<&serde_json::Value>) -> (AppSettings, bool) {
+    let (mut settings, mut schreiben) = match roh {
+        Some(v) => aus_gespeichertem(v),
+        None => (get_default_settings(), true),
+    };
+    // Schluessel aus dem Geheimnisspeicher einsetzen, bevor jemand liest -- und noch im Klartext
+    // liegende gleich versiegeln.
+    crate::llm_keys::unseal(&mut settings.post_process_api_keys);
+    if roh.map(crate::llm_keys::plaintext_count).unwrap_or(0) > 0 {
+        schreiben = true;
+    }
+    if ensure_post_process_defaults(&mut settings) {
+        schreiben = true;
+    }
+    (settings, schreiben)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Testbarriere im Ladepfad: nach dem Lesen ohne Sperre, vor dem Zurueckschreiben.
+    pub(crate) static LADEN_BARRIERE: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Kern von [`get_settings`]. Lesen geht ohne Sperre. Muss etwas zurueckgeschrieben werden
+/// (Reparatur, Migration, Standardwerte, Versiegeln), dann unter der Sperre des
+/// Berechtigungszaehlers, die jeder Schreibpfad haelt (G9a-2, Codex #583 Fixrunde 4): der Stand
+/// wird dort FRISCH gelesen und neu ausgewertet, nie die Kopie von vorher geschrieben. So setzt
+/// ein Laden, das vor einer Aenderung (etwa „nur lokal“ ueber `richtlinie_aendern`) gelesen hat,
+/// diese Aenderung nicht zurueck. Haelt der Aufrufer die Sperre schon (`lesen_mit`,
+/// `richtlinie_aendern`, `update_settings_gesperrt`), wird sie nicht ein zweites Mal genommen.
+pub(crate) fn laden(
+    ablage: &impl EinstellungsAblage,
+    zaehler: &crate::app_context::berechtigung::Zaehler,
+) -> AppSettings {
+    let (mut settings, schreiben) = auswerten(ablage.lesen().as_ref());
+    if schreiben {
+        #[cfg(test)]
+        LADEN_BARRIERE.with(|b| {
+            if let Some(f) = b.borrow().as_ref() {
+                f()
             }
-        }
-
-        if updated {
-            let (value, error) = to_store_value(&settings, Some(&settings_value));
+        });
+        let _sperre = zaehler.sperren_wenn_noetig();
+        let frisch = ablage.lesen();
+        let (neu, schreiben) = auswerten(frisch.as_ref());
+        if schreiben {
+            let (value, error) = to_store_value(&neu, frisch.as_ref());
             if let Some(e) = error {
                 log::error!("{e}");
             }
-            store.set("settings", value);
+            // Auch eine Reparatur beim Laden laeuft ueber den Richtlinienspiegel; unveraendert
+            // schreibt er nichts.
+            if let Err(e) = ablage.spiegeln(&neu) {
+                log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben: {e}");
+            }
+            zaehler.schreiben_mit(
+                &crate::app_context::berechtigung::Stand::aus_json(frisch.as_ref()),
+                &crate::app_context::berechtigung::Stand::aus_einstellungen(&neu),
+                || ablage.schreiben(value),
+            );
         }
+        settings = neu;
+    }
+    // Die aelteren Felder folgen dem Modell, das auf diesem Rechner laeuft
+    // (ohne installierte CLI: der Ersatz). Abgeleitet, wird nie gebraucht,
+    // um die Wahl des Nutzers zu rekonstruieren.
+    crate::managers::llm::cli::set_paths(&settings.llm_cli_paths);
+    settings.sync_legacy_from_llm();
+    settings
+}
 
-        settings
-    } else {
-        let default_settings = get_default_settings();
-        store.set("settings", to_store_value(&default_settings, None).0);
-        default_settings
-    };
+/// Einstellungen aus dem gespeicherten Wert: lesen oder retten (`salvage_settings`), Migrationen,
+/// fehlende Tastenbelegungen. `true`: der Stand muss zurueckgeschrieben werden.
+pub(crate) fn aus_gespeichertem(settings_value: &serde_json::Value) -> (AppSettings, bool) {
+    let (mut settings, mut updated) =
+        match serde_json::from_value::<AppSettings>(settings_value.clone()) {
+            Ok(settings) => (settings, false),
+            Err(e) => {
+                warn!("Failed to parse stored settings ({e}); salvaging valid fields");
+                (salvage_settings(settings_value), true)
+            }
+        };
 
-    // Schluessel aus dem Geheimnisspeicher einsetzen, bevor jemand liest --
-    // und noch im Klartext liegende gleich versiegeln.
-    crate::llm_keys::unseal(&mut settings.post_process_api_keys);
-    let plaintext = store
-        .get("settings")
-        .map(|v| crate::llm_keys::plaintext_count(&v))
-        .unwrap_or(0);
-    if ensure_post_process_defaults(&mut settings) || plaintext > 0 {
-        let previous = store.get("settings");
-        let (value, error) = to_store_value(&settings, previous.as_ref());
-        if let Some(e) = error {
-            log::error!("{e}");
-        }
-        store.set("settings", value);
+    settings.cli_download_disabled = cli_download_sperre(settings_value);
+    if apply_settings_migrations(&mut settings, settings_value) {
+        updated = true;
     }
 
-    settings
+    // Merge in any bindings added since this store was written.
+    for (key, value) in get_default_settings().bindings {
+        if let std::collections::hash_map::Entry::Vacant(entry) = settings.bindings.entry(key) {
+            debug!("Adding missing binding: {}", entry.key());
+            entry.insert(value);
+            updated = true;
+        }
+    }
+    (settings, updated)
 }
 
 /// Rebuilds settings from a store value that failed to deserialize as a whole.
@@ -2321,10 +2565,85 @@ fn salvage_settings(stored: &serde_json::Value) -> AppSettings {
         }
     }
 
-    serde_json::from_value(merged).unwrap_or_else(|e| {
+    let mut settings: AppSettings = serde_json::from_value(merged).unwrap_or_else(|e| {
         warn!("Failed to reassemble salvaged settings ({e}); falling back to defaults");
         get_default_settings()
-    })
+    });
+    // G9a-2 (Codex #583 Fixrunde 3, M3): ein ausdruecklich gespeichertes, aber unbekanntes
+    // Kundenprofil (auch `null`) wird nie zum gelockerten Standard `eu` repariert, sondern zu
+    // „nur lokal“ -- wie es der MCP-Server liest (`mcp::read_ki_sperre`).
+    if let Some(v) = stored_map.get(KEY_COMPLIANCE_PROFILE) {
+        let streng = kundenprofil_streng(Some(v));
+        if streng != settings.compliance_profile {
+            warn!("Unknown stored compliance profile; treating it as local only");
+            settings.compliance_profile = streng;
+        }
+    }
+    settings
+}
+
+const KEY_COMPLIANCE_PROFILE: &str = "compliance_profile";
+const KEY_OWN_DOMAINS: &str = "meeting_own_domains";
+const KEY_CLOUD_WITH_EXTERNALS: &str = "meeting_cloud_with_externals";
+
+/// G9a-2 (Codex #583 Fixrunde 3, M3): Kundenprofil, wie es gespeichert ist, STRENG gelesen. Fehlt
+/// der Schluessel (Altbestand), gilt der Standard `eu`; ein unbekannter Wert und ein ausdrueckliches
+/// `null` gelten als „nur lokal“. Gleiche Regel wie der MCP-Server (`mcp::read_ki_sperre`).
+pub(crate) fn kundenprofil_streng(
+    gespeichert: Option<&serde_json::Value>,
+) -> crate::managers::compliance::ComplianceProfile {
+    match gespeichert {
+        None => crate::managers::compliance::ComplianceProfile::default(),
+        Some(v) => serde_json::from_value(v.clone())
+            .unwrap_or(crate::managers::compliance::ComplianceProfile::LocalOnly),
+    }
+}
+
+fn cli_download_sperre(value: &serde_json::Value) -> bool {
+    value.get("cli_download_disabled").map(|v| v.as_bool().unwrap_or(true)).unwrap_or(false)
+}
+
+/// G9a-2 (Codex #583 Fixrunde 3, M1): Die Richtlinie fuer KI-Clients (Kundenprofil, eigene
+/// Domaenen, Cloud bei Externen) aendert NUR [`richtlinie_aendern`], das frisch unter der Sperre
+/// liest. Jeder andere Schreibpfad uebernimmt sie aus dem gespeicherten Stand: eine veraltete
+/// Gesamtkopie eines anderen Befehls (gelesen vor einer Einschraenkung, geschrieben danach) bringt
+/// so keine gelockerte Richtlinie zurueck. Ohne gespeicherten Stand gibt es nichts zu schuetzen.
+fn richtlinie_festhalten(gespeichert: Option<&serde_json::Value>, settings: &mut AppSettings) {
+    let Some(g) = gespeichert else {
+        return;
+    };
+    settings.compliance_profile = kundenprofil_streng(g.get(KEY_COMPLIANCE_PROFILE));
+    // Wie das Kundenprofil: veraltete Gesamtkopien duerfen die Sperre nicht aufheben.
+    settings.cli_download_disabled = cli_download_sperre(g);
+    settings.meeting_own_domains = match g.get(KEY_OWN_DOMAINS) {
+        Some(serde_json::Value::Array(items)) if items.iter().all(serde_json::Value::is_string) => {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    settings.meeting_cloud_with_externals = g
+        .get(KEY_CLOUD_WITH_EXTERNALS)
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+}
+
+/// Richtlinienspiegel der Besprechungsdatenbank nach `settings` (Codex #583 Fixrunde 2). Ohne
+/// Besprechungsdatenbank (nicht geoeffnet, Tests) gibt es keinen Spiegel und nichts zu tun.
+fn richtlinie_spiegeln(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let Some(store) = tauri::Manager::try_state::<
+        std::sync::Arc<crate::managers::meetings::store::MeetingStore>,
+    >(app) else {
+        return Ok(());
+    };
+    store
+        .ki_richtlinie_setzen(
+            &crate::managers::meetings::ki_freigabe::Richtlinie::aus_einstellungen(settings),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Baut aus `post_process_providers` + `post_process_provider_id` +
@@ -2391,7 +2710,58 @@ fn apply_settings_migrations(
     settings: &mut AppSettings,
     settings_value: &serde_json::Value,
 ) -> bool {
+    apply_settings_migrations_mit(settings, settings_value, crate::richtlinie::aktuell())
+}
+
+fn apply_settings_migrations_mit(
+    settings: &mut AppSettings,
+    settings_value: &serde_json::Value,
+    _richtlinie: &crate::richtlinie::Richtlinie,
+) -> bool {
     let mut updated = false;
+
+    #[cfg(target_os = "windows")]
+    if settings.keyboard_implementation == KeyboardImplementation::HandyKeys
+        && !_richtlinie.keine_tastatur_hooks
+    {
+        let defaults = get_default_settings().bindings;
+        if settings_value.get("keyboard_hooks_explicitly_enabled").is_none()
+            && defaults.iter().any(|(id, default)| {
+                settings.bindings.get(id).is_some_and(|binding| {
+                    !binding.current_binding.trim().is_empty()
+                        && binding.current_binding != default.current_binding
+                        && !crate::shortcut::windows_binding_supported(&binding.current_binding)
+                })
+            })
+        {
+            // Bestandsschutz: die Vorgaben sind alle darstellbar. Ein eigenes
+            // aktives Altkuerzel war eine bewusste Wahl und darf beim Update
+            // nicht still ausfallen. Nur das FEHLENDE Feld erlaubt dies einmal;
+            // ein gespeichertes false wird niemals als Zustimmung umgedeutet.
+            settings.keyboard_hooks_explicitly_enabled = true;
+            updated = true;
+        } else if !settings.keyboard_hooks_explicitly_enabled
+            && defaults.keys().all(|id| {
+                settings.bindings.get(id).is_none_or(|binding| {
+                    binding.current_binding.trim().is_empty()
+                        || crate::shortcut::windows_binding_supported(&binding.current_binding)
+                })
+            })
+        {
+            // Alte Stores speicherten HandyKeys auch ohne Nutzerwahl.
+            // Darstellbare Kuerzel bleiben gleich und wechseln zu Tauri.
+            settings.keyboard_hooks_migration_pending = settings_value
+                .get("keyboard_hooks_explicitly_enabled").is_none()
+                && defaults.iter().any(|(id, default)| {
+                    id != "cancel" && settings.bindings.get(id).is_some_and(|binding| {
+                        !binding.current_binding.trim().is_empty()
+                            && binding.current_binding != default.current_binding
+                    })
+                });
+            settings.keyboard_implementation = KeyboardImplementation::Tauri;
+            updated = true;
+        }
+    }
 
     // One-time onboarding migration: users with an explicit selected model have
     // already made it through model selection. Users who merely have compatible
@@ -2408,6 +2778,16 @@ fn apply_settings_migrations(
     // migration's explicit first-run-vs-upgrade decision.
     if settings_value.get("whats_new_last_seen_version").is_none() {
         settings.whats_new_last_seen_version = String::new();
+        updated = true;
+    }
+
+    // lva#654: der Altstandard 90 % des Speicherschutzes wird einmal auf den neuen Standard 98 %
+    // gehoben; jeder andere gespeicherte Wert war eine bewusste Wahl und bleibt.
+    if !settings.memory_guard_percent_98_migriert {
+        if settings.memory_guard_percent == 90 {
+            settings.memory_guard_percent = default_memory_guard_percent();
+        }
+        settings.memory_guard_percent_98_migriert = true;
         updated = true;
     }
 
@@ -2489,6 +2869,15 @@ fn apply_settings_migrations(
     // 05.11.2026). Einmalig an; wer es aus will, schaltet es wieder ab.
     if stored_schema_version < 6 {
         settings.stream_injection = true;
+        settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
+        updated = true;
+    }
+
+    // Schema 7 (lva#745, Firmentauglichkeit): die App aktualisiert die Codex-CLI nie mehr selbst
+    // (kein stilles `npm i -g`). Ein gespeichertes `true` war nur der alte Standard und wird einmalig
+    // auf `false` gesetzt und dauerhaft gespeichert.
+    if stored_schema_version < 7 {
+        settings.cli_auto_update = false;
         settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
         updated = true;
     }
@@ -2576,30 +2965,166 @@ fn tts_engine_for_platform(engine: &str, platform: &str) -> Option<String> {
         .then(|| "piper".to_string())
 }
 
+/// Generischer Schreibpfad. Fuer die vier Berechtigungsfelder des Inhaltszugriffs (Hauptschalter,
+/// Bereiche, Transkripte, Notizbuch-Abschnitte) darf er nur EINSCHRAENKEN, nie erweitern
+/// (`app_context::berechtigung::begrenze`): ein veralteter Lesen-Aendern-Schreiben-Zyklus eines
+/// anderen Befehls bringt so keine widerrufene Freigabe zurueck (lva#509). Erweitern geht nur ueber
+/// [`update_settings_gesperrt`] und `voice_call_inhaltszugriff_setzen`. Die Richtlinie fuer
+/// KI-Clients aendert er nie ([`richtlinie_festhalten`]); das tut nur [`richtlinie_aendern`].
 pub fn write_settings(app: &AppHandle, settings: AppSettings) {
-    let store = app
-        .store(crate::portable::store_path(SETTINGS_STORE_PATH))
-        .expect("Failed to initialize store");
+    let zaehler = crate::app_context::berechtigung::global();
+    let _sperre = zaehler.sperren();
+    let _ = schreibe_unter_sperre(app, settings, Schreibart::Allgemein);
+}
+
+/// Schreibt die Einstellungen und darf die Berechtigungsfelder erweitern; der Aufrufer haelt die
+/// Sperre des Berechtigungszaehlers (`app_context::berechtigung`). Steigt oder sinkt dabei einer der
+/// vier Werte, erhoeht sich die Berechtigungsversion (lva#509). Die Richtlinie fuer KI-Clients
+/// bleibt wie gespeichert.
+pub(crate) fn write_settings_gesperrt(app: &AppHandle, settings: AppSettings) {
+    let _ = schreibe_unter_sperre(app, settings, Schreibart::Berechtigung);
+}
+
+/// Wie ein Schreibvorgang mit den geschuetzten Feldern umgeht.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Schreibart {
+    /// Berechtigungsfelder nur einschraenken, Richtlinie fuer KI-Clients wie gespeichert.
+    Allgemein,
+    /// Berechtigungsfelder frei (der Aufrufer las frisch unter der Sperre), Richtlinie wie gespeichert.
+    Berechtigung,
+    /// Nur [`richtlinie_aendern`]: frisch unter der Sperre gelesen, alles frei; scheitert der
+    /// Richtlinienspiegel, wird nichts geschrieben.
+    Richtlinie,
+}
+
+fn schreibe_unter_sperre(
+    app: &AppHandle,
+    settings: AppSettings,
+    art: Schreibart,
+) -> Result<(), String> {
     crate::llm_keys::ensure_dir(app);
-    let (value, error) = to_store_value(&settings, store.get("settings").as_ref());
+    schreiben_in(
+        &AppAblage::von(app),
+        crate::app_context::berechtigung::global(),
+        settings,
+        art,
+    )
+}
+
+/// Kern von [`schreibe_unter_sperre`]; die Sperre von `zaehler` haelt der Aufrufer.
+pub(crate) fn schreiben_in(
+    ablage: &impl EinstellungsAblage,
+    zaehler: &crate::app_context::berechtigung::Zaehler,
+    settings: AppSettings,
+    art: Schreibart,
+) -> Result<(), String> {
+    crate::richtlinie::einstellungen_pruefen(crate::richtlinie::aktuell(), &settings)?;
+    let alt = ablage.lesen();
+    let mut settings = schreibstand(alt.as_ref(), settings, art);
+    crate::richtlinie::einstellungen_begrenzen(crate::richtlinie::aktuell(), &mut settings);
+    let (value, error) = to_store_value(&settings, alt.as_ref());
     if let Some(e) = error {
         log::error!("{e}");
     }
-    store.set("settings", value);
+    // G9a-2 (Codex #583 Fixrunde 2): Richtlinie fuer KI-Clients zuerst in den Spiegel der
+    // Besprechungsdatenbank. Weichen Spiegel und Datei ab, gibt der MCP-Server nichts aus;
+    // unveraendert schreibt der Spiegel nichts. Eine Richtlinienaenderung ohne Spiegel unterbleibt.
+    if let Err(e) = ablage.spiegeln(&settings) {
+        log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben: {e}");
+        if art == Schreibart::Richtlinie {
+            return Err(e);
+        }
+    }
+    // Erst speichern, dann die Version veroeffentlichen (Sperre haelt der Aufrufer; Reihenfolge der
+    // Sperren: `app_context::berechtigung`).
+    zaehler.schreiben_mit(
+        &crate::app_context::berechtigung::Stand::aus_json(alt.as_ref()),
+        &crate::app_context::berechtigung::Stand::aus_einstellungen(&settings),
+        || ablage.schreiben(value),
+    );
+    Ok(())
+}
+
+/// Was ein Schreibvorgang der Art `art` ueber dem gespeicherten Stand `alt` tatsaechlich schreibt
+/// (rein; jeder Schreibpfad geht hier durch).
+pub(crate) fn schreibstand(
+    alt: Option<&serde_json::Value>,
+    mut settings: AppSettings,
+    art: Schreibart,
+) -> AppSettings {
+    if art == Schreibart::Allgemein {
+        crate::app_context::berechtigung::begrenze(alt, &mut settings);
+    }
+    if art != Schreibart::Richtlinie {
+        richtlinie_festhalten(alt, &mut settings);
+    }
+    settings
+}
+
+/// Lesen, aendern, schreiben unter der Sperre des Berechtigungszaehlers: die Updater der vier Werte
+/// des Inhaltszugriffs fahren so nie zwischen Vergleich und Schreiben von
+/// `voice_call_inhaltszugriff_setzen` dazwischen (lva#509).
+pub fn update_settings_gesperrt(app: &AppHandle, f: impl FnOnce(&mut AppSettings)) {
+    let _sperre = crate::app_context::berechtigung::global().sperren();
+    let mut settings = get_settings(app);
+    f(&mut settings);
+    write_settings_gesperrt(app, settings);
+}
+
+/// G9a-2 (Codex #583 Fixrunde 3, M1): der EINZIGE Weg, die Richtlinie fuer KI-Clients zu aendern
+/// (Kundenprofil, eigene Domaenen, Cloud bei Externen). Liest frisch unter der Sperre des
+/// Berechtigungszaehlers, die jeder Schreibpfad haelt, aendert gezielt und schreibt erst den
+/// Richtlinienspiegel, dann die Datei. Scheitert der Spiegel, bleibt alles beim Alten.
+pub fn richtlinie_aendern<T>(
+    app: &AppHandle,
+    f: impl FnOnce(&mut AppSettings) -> T,
+) -> Result<T, String> {
+    crate::llm_keys::ensure_dir(app);
+    richtlinie_aendern_in(
+        &AppAblage::von(app),
+        crate::app_context::berechtigung::global(),
+        f,
+    )
+}
+
+/// Kern von [`richtlinie_aendern`].
+pub(crate) fn richtlinie_aendern_in<T>(
+    ablage: &impl EinstellungsAblage,
+    zaehler: &crate::app_context::berechtigung::Zaehler,
+    f: impl FnOnce(&mut AppSettings) -> T,
+) -> Result<T, String> {
+    let _sperre = zaehler.sperren();
+    let mut settings = laden(ablage, zaehler);
+    crate::richtlinie::einstellungen_begrenzen(crate::richtlinie::aktuell(), &mut settings);
+    let ergebnis = f(&mut settings);
+    schreiben_in(ablage, zaehler, settings, Schreibart::Richtlinie)?;
+    Ok(ergebnis)
 }
 
 /// Wie [`write_settings`], aber ein nicht verschluesselbarer API-Schluessel
 /// laesst das Speichern scheitern (nichts wird geschrieben) -- fuer die
 /// Befehle, die einen Schluessel setzen, damit die Oberflaeche es sieht.
 pub fn try_write_settings(app: &AppHandle, settings: AppSettings) -> Result<(), String> {
+    crate::richtlinie::einstellungen_pruefen(crate::richtlinie::aktuell(), &settings)?;
     let store = app
         .store(crate::portable::store_path(SETTINGS_STORE_PATH))
         .map_err(|e| e.to_string())?;
     crate::llm_keys::ensure_dir(app);
-    match to_store_value(&settings, store.get("settings").as_ref()) {
+    let _sperre = crate::app_context::berechtigung::global().sperren();
+    let alt = store.get("settings");
+    let mut settings = schreibstand(alt.as_ref(), settings, Schreibart::Allgemein);
+    crate::richtlinie::einstellungen_begrenzen(crate::richtlinie::aktuell(), &mut settings);
+    match to_store_value(&settings, alt.as_ref()) {
         (_, Some(e)) => Err(e),
         (value, None) => {
-            store.set("settings", value);
+            if let Err(e) = richtlinie_spiegeln(app, &settings) {
+                log::error!("Richtlinienspiegel fuer KI-Clients nicht geschrieben: {e}");
+            }
+            crate::app_context::berechtigung::global().schreiben_mit(
+                &crate::app_context::berechtigung::Stand::aus_json(alt.as_ref()),
+                &crate::app_context::berechtigung::Stand::aus_einstellungen(&settings),
+                || store.set("settings", value),
+            );
             Ok(())
         }
     }
@@ -2616,13 +3141,23 @@ pub fn stored_plaintext_key_count(app: &AppHandle) -> usize {
 }
 
 /// Was in `settings_store.json` landet: API-Schluessel versiegelt
-/// (`llm_keys`), alles andere wie es ist. Laesst sich ein Schluessel nicht
-/// versiegeln, kommt der Fehler mit zurueck.
+/// (`llm_keys`), gesperrte Firmenprofil-Felder wie im bisherigen Rohwert.
+/// Laesst sich ein Schluessel nicht versiegeln, kommt der Fehler mit zurueck.
 fn to_store_value(
     settings: &AppSettings,
     previous: Option<&serde_json::Value>,
 ) -> (serde_json::Value, Option<String>) {
-    store_value_with(settings, previous, crate::llm_keys::seal)
+    to_store_value_mit(settings, previous, crate::richtlinie::aktuell())
+}
+
+fn to_store_value_mit(
+    settings: &AppSettings,
+    previous: Option<&serde_json::Value>,
+    richtlinie: &crate::richtlinie::Richtlinie,
+) -> (serde_json::Value, Option<String>) {
+    let (mut wert, fehler) = store_value_with(settings, previous, crate::llm_keys::seal);
+    crate::richtlinie::rohwerte_beibehalten(richtlinie, previous, &mut wert);
+    (wert, fehler)
 }
 
 /// Kern von [`to_store_value`]. Fuer einen nicht versiegelbaren Schluessel
@@ -2689,6 +3224,32 @@ pub fn get_meeting_audio_retention(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmenprofil_speichert_nach_fremder_aenderung_die_rohwerte() {
+        let p = crate::richtlinie::Richtlinie::streng();
+        let mut alt = get_default_settings();
+        alt.autostart_enabled = true;
+        let roh = serde_json::to_value(&alt).unwrap();
+        let mut gelesen = alt;
+        crate::richtlinie::einstellungen_begrenzen(&p, &mut gelesen);
+        assert!(!gelesen.autostart_enabled);
+        gelesen.start_hidden = !gelesen.start_hidden;
+        crate::richtlinie::einstellungen_pruefen(&p, &gelesen).unwrap();
+        let (store, error) = to_store_value_mit(&gelesen, Some(&roh), &p);
+        assert!(error.is_none());
+        assert_eq!(store["autostart_enabled"], true);
+        assert_eq!(store["start_hidden"], gelesen.start_hidden);
+        let (mut wieder, _) = aus_gespeichertem(&store);
+        crate::richtlinie::einstellungen_begrenzen(&Default::default(), &mut wieder);
+        assert!(wieder.autostart_enabled);
+        gelesen.autostart_enabled = true;
+        assert!(crate::richtlinie::einstellungen_pruefen(&p, &gelesen)
+            .unwrap_err().starts_with("richtlinie:kein_autostart"));
+        let (ohne, _) = to_store_value_mit(&gelesen, Some(&roh), &Default::default());
+        assert_eq!(ohne["cli_download_disabled"], gelesen.cli_download_disabled);
+        assert_ne!(ohne["cli_download_disabled"], store["cli_download_disabled"]);
+    }
 
     fn default_settings_json() -> serde_json::Value {
         serde_json::to_value(get_default_settings()).unwrap()
@@ -3316,6 +3877,130 @@ mod tests {
         assert_eq!(model(&settings).as_deref(), Some("opus@medium"));
     }
 
+    /// Ohne installierte CLI laeuft die App autark weiter: Standard- und
+    /// Funktionsmodell weichen auf das lokale In-App-Modell aus, die Wahl des
+    /// Nutzers bleibt erhalten und gilt wieder, sobald die CLI da ist.
+    #[test]
+    fn missing_cli_falls_back_to_the_local_model() {
+        let mut settings = get_default_settings();
+        let connection = |id: &str, kind: &str, url: &str| LlmConnection {
+            id: id.into(),
+            kind: kind.into(),
+            label: id.into(),
+            base_url: url.into(),
+            enabled: true,
+            monthly_budget_usd: None,
+            budget_enforced: false,
+            training_opt_out: false,
+        };
+        settings.llm_connections.extend([
+            connection("claude_cli", "claude_cli", "cli://claude"),
+            connection("local", "local", "http://127.0.0.1:0/v1"),
+        ]);
+        settings.llm_models.extend([
+            llm_model("claude:opus", "claude_cli", "opus", true),
+            llm_model("claude:haiku", "claude_cli", "haiku", true),
+            llm_model("local:qwen", "local", "qwen-4b", true),
+        ]);
+        settings.llm_active_model_id = Some("claude:opus".into());
+        settings.function_models.insert(
+            FN_READ_ALOUD.into(),
+            FunctionModel {
+                model_id: "claude:haiku".into(),
+                effort: None,
+            },
+        );
+
+        TEST_CLI_MISSING.with(|c| c.set(true));
+        let (conn, model) = settings.active_llm_model().expect("Ersatz");
+        assert_eq!(
+            (conn.id.as_str(), model.id.as_str()),
+            ("local", "local:qwen")
+        );
+        assert!(!settings.llm_model_usable("claude:haiku"));
+        for function in [FN_READ_ALOUD, FN_MEETING_PROTOCOL, FN_DICTATION_REFINE] {
+            let s = settings.for_function(function);
+            assert_eq!(
+                s.llm_active_model_id.as_deref(),
+                Some("local:qwen"),
+                "{function}"
+            );
+            assert_eq!(s.post_process_provider_id, "local", "{function}");
+        }
+        assert_eq!(settings.llm_active_model_id.as_deref(), Some("claude:opus"));
+        assert_eq!(
+            settings.function_models[FN_READ_ALOUD].model_id,
+            "claude:haiku"
+        );
+
+        // Ohne Ersatz bleibt die Wahl (der Aufruf meldet dann `cli_missing`).
+        let mut only_cli = settings.clone();
+        only_cli.llm_models.retain(|m| m.connection_id != "local");
+        assert_eq!(
+            only_cli.active_llm_model().map(|(_, m)| m.id.as_str()),
+            Some("claude:opus")
+        );
+
+        TEST_CLI_MISSING.with(|c| c.set(false));
+        let s = settings.for_function(FN_READ_ALOUD);
+        assert_eq!(s.llm_active_model_id.as_deref(), Some("claude:haiku"));
+        assert_eq!(
+            settings.active_llm_model().map(|(_, m)| m.id.as_str()),
+            Some("claude:opus")
+        );
+    }
+
+    /// Ohne lokales Modell nimmt der Ersatz kein unter dem Regelwerk gesperrtes
+    /// Modell, sondern das erste erlaubte (hier Mistral unter "EU").
+    #[test]
+    fn fallback_skips_models_the_rules_block() {
+        use crate::managers::compliance::ComplianceProfile;
+        let mut settings = get_default_settings();
+        settings.compliance_profile = ComplianceProfile::Eu;
+        let connection = |id: &str, kind: &str, url: &str| LlmConnection {
+            id: id.into(),
+            kind: kind.into(),
+            label: id.into(),
+            base_url: url.into(),
+            enabled: true,
+            monthly_budget_usd: None,
+            budget_enforced: false,
+            training_opt_out: false,
+        };
+        settings.llm_connections.extend([
+            connection("claude_cli", "claude_cli", "cli://claude"),
+            connection("openai", "openai", "https://api.openai.com/v1"),
+            LlmConnection {
+                training_opt_out: true,
+                ..connection("mistral", "mistral", "https://api.mistral.ai/v1")
+            },
+        ]);
+        settings.llm_models.extend([
+            llm_model("claude:opus", "claude_cli", "opus", true),
+            llm_model("openai:gpt", "openai", "gpt", true),
+            llm_model("mistral:large", "mistral", "mistral-large", true),
+        ]);
+        settings.llm_active_model_id = Some("claude:opus".into());
+
+        TEST_CLI_MISSING.with(|c| c.set(true));
+        assert_eq!(
+            settings.fallback_llm_model().map(|(_, m)| m.id.as_str()),
+            Some("mistral:large")
+        );
+        assert_eq!(
+            settings
+                .for_function(FN_READ_ALOUD)
+                .post_process_provider_id,
+            "mistral"
+        );
+
+        // Nur lokal erlaubt: kein Cloud-Ersatz, die Wahl bleibt (Aufruf meldet
+        // dann `cli_missing` bzw. die Sperre).
+        settings.compliance_profile = ComplianceProfile::LocalOnly;
+        assert!(settings.fallback_llm_model().is_none());
+        TEST_CLI_MISSING.with(|c| c.set(false));
+    }
+
     /// Entfernte Modelle verlieren ihre Funktionswahl, Nachfolger erben sie.
     #[test]
     fn function_models_follow_removed_and_replaced_models() {
@@ -3541,6 +4226,17 @@ mod tests {
     }
 
     #[test]
+    fn an_old_settings_file_has_no_accurate_model() {
+        // lva#579: aeltere Dateien kennen den Schluessel nicht; das heisst "nicht
+        // eingerichtet", nie ein Ladefehler.
+        let parsed: AppSettings = serde_json::from_str(r#"{"tts_voice": null}"#).unwrap();
+        assert_eq!(parsed.accurate_model, None);
+        let set: AppSettings =
+            serde_json::from_str(r#"{"accurate_model": "whisper-large-v3"}"#).unwrap();
+        assert_eq!(set.accurate_model.as_deref(), Some("whisper-large-v3"));
+    }
+
+    #[test]
     fn reference_auto_transcribe_survives_an_old_settings_file() {
         // Eine Datei aus einer aelteren Fassung kennt das Feld nicht. Ohne
         // `serde(default)` waere es dann `false` — die Vorgabe waere fuer
@@ -3633,6 +4329,82 @@ mod tests {
         let again = serde_json::to_value(&s).unwrap();
         apply_settings_migrations(&mut s, &again);
         assert_eq!(s.tts_engine, expected);
+    }
+
+    #[test]
+    fn cli_auto_update_ist_standardmaessig_aus() {
+        assert!(!get_default_settings().cli_auto_update);
+        let s: AppSettings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!s.cli_auto_update);
+    }
+
+    #[test]
+    fn abo_download_sperre_bleibt_bei_veralteten_gesamtkopien_erhalten() {
+        let defaults = get_default_settings();
+        assert!(!defaults.cli_download_disabled);
+        assert!(defaults.llm_cli_paths.is_empty());
+        for value in [serde_json::json!(true), serde_json::json!("ungueltig")] {
+            let stored = serde_json::json!({"cli_download_disabled": value});
+            for art in [Schreibart::Allgemein, Schreibart::Berechtigung] {
+                let next = schreibstand(Some(&stored), defaults.clone(), art);
+                assert!(next.cli_download_disabled);
+            }
+            // Gegenprobe: nur der vorhandene Richtlinienpfad darf gezielt entsperren.
+            let next = schreibstand(Some(&stored), defaults.clone(), Schreibart::Richtlinie);
+            assert!(!next.cli_download_disabled);
+        }
+    }
+
+    #[test]
+    fn cli_auto_update_false_bleibt_false() {
+        let raw = serde_json::json!({
+            "settings_schema_version": 6,
+            "onboarding_completed": false,
+            "whats_new_last_seen_version": default_whats_new_last_seen_version(),
+            "overlay_style": "live",
+            "cli_auto_update": false
+        });
+        let mut s: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+        assert!(apply_settings_migrations(&mut s, &raw));
+        assert!(!s.cli_auto_update);
+        assert_eq!(s.settings_schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn cli_auto_update_altes_true_wird_einmal_auf_false_gesetzt() {
+        let raw = serde_json::json!({
+            "settings_schema_version": 6,
+            "onboarding_completed": false,
+            "whats_new_last_seen_version": default_whats_new_last_seen_version(),
+            "overlay_style": "live",
+            "cli_auto_update": true
+        });
+        let mut s: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+        assert!(s.cli_auto_update);
+        assert!(apply_settings_migrations(&mut s, &raw));
+        assert!(!s.cli_auto_update);
+        assert_eq!(s.settings_schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn cli_auto_update_migration_laeuft_nur_einmal_und_importiertes_true_bleibt_wirkungslos() {
+        let raw = serde_json::json!({
+            "settings_schema_version": 6,
+            "onboarding_completed": false,
+            "whats_new_last_seen_version": default_whats_new_last_seen_version(),
+            "overlay_style": "live",
+            "cli_auto_update": true
+        });
+        let mut s: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+        assert!(apply_settings_migrations(&mut s, &raw));
+        assert!(!s.cli_auto_update);
+        assert_eq!(s.settings_schema_version, CURRENT_SETTINGS_SCHEMA_VERSION);
+        // Simuliert den Import eines alten Stores nach der einmaligen Migration.
+        s.cli_auto_update = true;
+        let again = serde_json::to_value(&s).unwrap();
+        apply_settings_migrations(&mut s, &again);
+        assert!(s.cli_auto_update, "Migration laeuft nur einmal");
+        assert!(!crate::managers::llm::cli_update::ensure_codex_updated());
     }
 
     #[test]
@@ -3773,6 +4545,94 @@ mod tests {
         .unwrap();
         assert!(!chosen.meeting_prep_enabled);
         assert!(chosen.meeting_prep_prefetch);
+    }
+
+    /// G9a-2: eigene Domänen leer und „Cloud bei Externen“ aus, auch bei älterer settings.json.
+    #[test]
+    fn meeting_own_domains_and_cloud_with_externals_are_strict_by_default() {
+        let d = get_default_settings();
+        assert!(d.meeting_own_domains.is_empty());
+        assert!(!d.meeting_cloud_with_externals);
+        let old: AppSettings =
+            serde_json::from_value(serde_json::json!({ "meeting_language": "de" })).unwrap();
+        assert!(old.meeting_own_domains.is_empty());
+        assert!(!old.meeting_cloud_with_externals);
+    }
+
+    /// G9a-2 (Codex #583 Fixrunde 3, M3): ein unbekanntes oder `null` gespeichertes Kundenprofil
+    /// wird beim Laden zu „nur lokal“, nie zum gelockerten Standard `eu`; ein fehlender Schluessel
+    /// (Altbestand) bleibt `eu`, ein gueltiges Profil bleibt, auch wenn ein anderes Feld kaputt ist.
+    #[test]
+    fn an_unknown_stored_compliance_profile_loads_as_local_only() {
+        use crate::managers::compliance::ComplianceProfile;
+        for wert in [
+            serde_json::json!("eu_neu"),
+            serde_json::Value::Null,
+            serde_json::json!(3),
+        ] {
+            let (s, repariert) =
+                aus_gespeichertem(&serde_json::json!({ "compliance_profile": wert }));
+            assert!(repariert, "{wert}");
+            assert_eq!(s.compliance_profile, ComplianceProfile::LocalOnly, "{wert}");
+        }
+        let (s, _) = aus_gespeichertem(&serde_json::json!({ "meeting_language": "de" }));
+        assert_eq!(s.compliance_profile, ComplianceProfile::Eu);
+        let (s, repariert) = aus_gespeichertem(
+            &serde_json::json!({ "compliance_profile": "none", "tts_port": "kaputt" }),
+        );
+        assert!(repariert);
+        assert_eq!(s.compliance_profile, ComplianceProfile::None);
+    }
+
+    /// G9a-2 (Codex #583 Fixrunde 3, M1): jeder Schreibpfad ausser `richtlinie_aendern` uebernimmt
+    /// die Richtlinie fuer KI-Clients aus dem gespeicherten Stand. Eine veraltete Gesamtkopie
+    /// (Cloud an, Profil EU, alte Domaenen) setzt eine inzwischen gespeicherte Einschraenkung nicht
+    /// zurueck; die uebrigen Felder der Kopie schreibt sie wie bisher.
+    #[test]
+    fn a_stale_full_copy_never_changes_the_policy_for_ai_clients() {
+        use crate::managers::compliance::ComplianceProfile;
+        let mut veraltet = get_default_settings();
+        veraltet.meeting_cloud_with_externals = true;
+        veraltet.compliance_profile = ComplianceProfile::Eu;
+        veraltet.meeting_own_domains = vec!["example.org".to_string()];
+        veraltet.meeting_language = "fr".to_string();
+        let gespeichert = serde_json::json!({
+            "meeting_cloud_with_externals": false,
+            "compliance_profile": "local_only",
+            "meeting_own_domains": ["example.net"],
+            "meeting_language": "de",
+        });
+        for art in [Schreibart::Allgemein, Schreibart::Berechtigung] {
+            let s = schreibstand(Some(&gespeichert), veraltet.clone(), art);
+            assert!(!s.meeting_cloud_with_externals, "{art:?}");
+            assert_eq!(
+                s.compliance_profile,
+                ComplianceProfile::LocalOnly,
+                "{art:?}"
+            );
+            assert_eq!(
+                s.meeting_own_domains,
+                vec!["example.net".to_string()],
+                "{art:?}"
+            );
+            assert_eq!(s.meeting_language, "fr", "{art:?}");
+        }
+        // Gegenprobe: nur `richtlinie_aendern` (frisch gelesen) darf die Richtlinie aendern.
+        let s = schreibstand(Some(&gespeichert), veraltet.clone(), Schreibart::Richtlinie);
+        assert!(s.meeting_cloud_with_externals);
+        // Streng gelesen: unbekanntes Profil, kaputte Domaenen, kein Bool -> gesperrt bzw. leer.
+        let kaputt = serde_json::json!({
+            "meeting_cloud_with_externals": "ja",
+            "compliance_profile": null,
+            "meeting_own_domains": ["example.org", 3],
+        });
+        let s = schreibstand(Some(&kaputt), veraltet.clone(), Schreibart::Allgemein);
+        assert!(!s.meeting_cloud_with_externals);
+        assert_eq!(s.compliance_profile, ComplianceProfile::LocalOnly);
+        assert!(s.meeting_own_domains.is_empty());
+        // Ohne gespeicherten Stand (allererster Schreibvorgang) gibt es nichts festzuhalten.
+        let s = schreibstand(None, veraltet.clone(), Schreibart::Allgemein);
+        assert!(s.meeting_cloud_with_externals);
     }
 
     /// M6-P6e: der lokale MCP-Server ist ohne Zutun AUS (auch bei einer
@@ -4130,6 +4990,196 @@ mod tests {
         assert!(!Off.enabled(true), "Einstellung off");
         for mode in [Auto, On, Off] {
             assert!(!mode.enabled(false), "ohne Systemton keine Referenz");
+        }
+    }
+
+    /// lva#654: der Altstandard 90 % des Speicherschutzes wird einmal auf 98 % gehoben, eine
+    /// bewusst gesetzte Grenze und jeder spaetere Wert bleiben.
+    #[test]
+    fn speicherschutz_altstandard_wird_einmal_auf_98_gehoben() {
+        let alt = |prozent: u64, migriert: bool| {
+            let mut v = serde_json::json!({
+                "memory_guard_percent": prozent,
+                "onboarding_completed": true,
+                "whats_new_last_seen_version": "0.26.1",
+                "settings_schema_version": CURRENT_SETTINGS_SCHEMA_VERSION,
+            });
+            if migriert {
+                v["memory_guard_percent_98_migriert"] = serde_json::json!(true);
+            }
+            v
+        };
+        // Altstandard 90, nie migriert: wird 98 und gemerkt.
+        let (s, geaendert) = aus_gespeichertem(&alt(90, false));
+        assert_eq!(s.memory_guard_percent, 98);
+        assert!(s.memory_guard_percent_98_migriert);
+        assert!(geaendert);
+        // Bewusst gesetzter anderer Wert (Gegenprobe): bleibt.
+        let (s, _) = aus_gespeichertem(&alt(85, false));
+        assert_eq!(s.memory_guard_percent, 85);
+        assert!(s.memory_guard_percent_98_migriert);
+        // Wer nach der Umstellung bewusst 90 waehlt, behaelt 90.
+        let (s, _) = aus_gespeichertem(&alt(90, true));
+        assert_eq!(s.memory_guard_percent, 90);
+        // Neue Installation: 98 und bereits gemerkt.
+        let neu = get_default_settings();
+        assert_eq!(neu.memory_guard_percent, 98);
+        assert!(neu.memory_guard_percent_98_migriert);
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod keyboard_hook_migration_tests {
+    use super::*;
+
+    #[test]
+    fn richtlinie_vertagt_e2_und_bestandsschutz_ohne_markierung_im_store() {
+        let p = crate::richtlinie::Richtlinie { keine_tastatur_hooks: true, ..Default::default() };
+        for kuerzel in ["ctrl+alt+f9", "mouse4"] {
+            let mut s = legacy();
+            s.bindings.get_mut("transcribe").unwrap().current_binding = kuerzel.into();
+            let mut roh = serde_json::to_value(&s).unwrap();
+            roh.as_object_mut().unwrap().remove("keyboard_hooks_explicitly_enabled");
+            apply_settings_migrations_mit(&mut s, &roh, &p);
+            assert_eq!(s.keyboard_implementation, KeyboardImplementation::HandyKeys);
+            assert!(!s.keyboard_hooks_explicitly_enabled);
+            crate::richtlinie::einstellungen_begrenzen(&p, &mut s);
+            let (store, _) = to_store_value_mit(&s, Some(&roh), &p);
+            assert!(store.get("keyboard_hooks_explicitly_enabled").is_none());
+            let mut wieder: AppSettings = serde_json::from_value(store.clone()).unwrap();
+            apply_settings_migrations_mit(&mut wieder, &store, &Default::default());
+            if kuerzel == "mouse4" {
+                assert!(wieder.keyboard_hooks_explicitly_enabled);
+                assert_eq!(wieder.keyboard_implementation, KeyboardImplementation::HandyKeys);
+            } else {
+                assert!(wieder.keyboard_hooks_migration_pending);
+                assert_eq!(wieder.keyboard_implementation, KeyboardImplementation::Tauri);
+            }
+        }
+    }
+
+    fn legacy() -> AppSettings {
+        let mut settings = get_default_settings();
+        settings.keyboard_implementation = KeyboardImplementation::HandyKeys;
+        settings
+    }
+
+    #[test]
+    fn fresh_windows_and_unmarked_legacy_defaults_use_tauri() {
+        assert_eq!(get_default_settings().keyboard_implementation, KeyboardImplementation::Tauri);
+        let mut settings = legacy();
+        let bindings = settings.bindings.clone();
+        let mut raw = serde_json::to_value(&settings).unwrap();
+        raw.as_object_mut().unwrap().remove("keyboard_hooks_explicitly_enabled");
+        assert!(apply_settings_migrations(&mut settings, &raw));
+        assert_eq!(settings.keyboard_implementation, KeyboardImplementation::Tauri);
+        assert_eq!(serde_json::to_value(settings.bindings).unwrap(), serde_json::to_value(bindings).unwrap());
+        assert!(!settings.keyboard_hooks_explicitly_enabled);
+    }
+
+    #[test]
+    fn explicit_choice_survives_and_present_false_never_gets_consent() {
+        let mut chosen = legacy();
+        chosen.keyboard_hooks_explicitly_enabled = true;
+        let raw = serde_json::to_value(&chosen).unwrap();
+        apply_settings_migrations(&mut chosen, &raw);
+        assert_eq!(chosen.keyboard_implementation, KeyboardImplementation::HandyKeys);
+        assert!(chosen.keyboard_hooks_explicitly_enabled);
+
+        for raw_key in ["ctrl+shift", "mouse4", "ctrl_left+space"] {
+            let mut settings = legacy();
+            settings.bindings.get_mut("transcribe").unwrap().current_binding = raw_key.into();
+            let raw = serde_json::to_value(&settings).unwrap();
+            apply_settings_migrations(&mut settings, &raw);
+            assert_eq!(settings.bindings["transcribe"].current_binding, raw_key);
+            assert_eq!(settings.keyboard_implementation, KeyboardImplementation::HandyKeys);
+            assert!(!settings.keyboard_hooks_explicitly_enabled);
+        }
+    }
+
+    #[test]
+    fn custom_active_legacy_binding_gets_grandfathering_once() {
+        for raw_key in ["ctrl+shift", "mouse4", "ctrl_left+space"] {
+            let mut settings = legacy();
+            settings.bindings.get_mut("transcribe").unwrap().current_binding = raw_key.into();
+            let mut raw = serde_json::to_value(&settings).unwrap();
+            raw.as_object_mut().unwrap().remove("keyboard_hooks_explicitly_enabled");
+            assert!(apply_settings_migrations(&mut settings, &raw));
+            assert!(settings.keyboard_hooks_explicitly_enabled);
+            assert_eq!(settings.keyboard_implementation, KeyboardImplementation::HandyKeys);
+            assert_eq!(settings.bindings["transcribe"].current_binding, raw_key);
+
+            // A later explicit return to Tauri clears the marker (as in the
+            // backend-switch command); loading cannot resurrect the hooks.
+            settings.bindings.get_mut("transcribe").unwrap().current_binding = "ctrl+alt+f9".into();
+            settings.keyboard_implementation = KeyboardImplementation::Tauri;
+            settings.keyboard_hooks_explicitly_enabled = false;
+            let raw = serde_json::to_value(&settings).unwrap();
+            apply_settings_migrations(&mut settings, &raw);
+            assert_eq!(settings.keyboard_implementation, KeyboardImplementation::Tauri);
+            assert!(!settings.keyboard_hooks_explicitly_enabled);
+        }
+    }
+
+    #[test]
+    fn all_windows_defaults_are_representable_and_fresh_stores_never_get_hooks() {
+        let mut settings = get_default_settings();
+        for binding in settings.bindings.values() {
+            assert!(crate::shortcut::windows_binding_supported(&binding.default_binding));
+            assert!(crate::shortcut::windows_binding_supported(&binding.current_binding));
+        }
+        let raw = serde_json::to_value(&settings).unwrap();
+        apply_settings_migrations(&mut settings, &raw);
+        assert!(!settings.keyboard_hooks_explicitly_enabled);
+        assert_eq!(settings.keyboard_implementation, KeyboardImplementation::Tauri);
+    }
+
+    #[test]
+    fn empty_or_retired_binding_is_not_an_active_custom_shortcut() {
+        for id in ["transcribe", "retired_action"] {
+            let mut settings = legacy();
+            let mut binding = settings.bindings["transcribe"].clone();
+            binding.current_binding = if id == "transcribe" { "  " } else { "mouse4" }.into();
+            settings.bindings.insert(id.into(), binding);
+            let mut raw = serde_json::to_value(&settings).unwrap();
+            raw.as_object_mut().unwrap().remove("keyboard_hooks_explicitly_enabled");
+            apply_settings_migrations(&mut settings, &raw);
+            assert!(!settings.keyboard_hooks_explicitly_enabled);
+            assert_eq!(settings.keyboard_implementation, KeyboardImplementation::Tauri);
+        }
+    }
+
+    #[test]
+    fn custom_register_hotkey_binding_migrates_without_reset() {
+        let mut settings = legacy();
+        settings.bindings.get_mut("transcribe").unwrap().current_binding = "ctrl+alt+f9".into();
+        let raw = serde_json::to_value(&settings).unwrap();
+        apply_settings_migrations(&mut settings, &raw);
+        assert_eq!(settings.keyboard_implementation, KeyboardImplementation::Tauri);
+        assert_eq!(settings.bindings["transcribe"].current_binding, "ctrl+alt+f9");
+    }
+
+    #[test]
+    fn only_unmarked_custom_legacy_stores_keep_a_registration_rollback() {
+        for missing_consent in [false, true] {
+            for custom in [false, true] {
+                let mut settings = legacy();
+                if custom {
+                    settings.bindings.get_mut("transcribe").unwrap().current_binding = "ctrl+alt+f9".into();
+                }
+                let mut raw = serde_json::to_value(&settings).unwrap();
+                if missing_consent {
+                    raw.as_object_mut().unwrap().remove("keyboard_hooks_explicitly_enabled");
+                }
+                apply_settings_migrations(&mut settings, &raw);
+                assert_eq!(settings.keyboard_hooks_migration_pending, missing_consent && custom);
+                assert!(!settings.keyboard_hooks_explicitly_enabled);
+                // Startup loads settings repeatedly; eligibility must survive
+                // serialization until the actual registration is attempted.
+                let saved = serde_json::to_value(&settings).unwrap();
+                let (reread, _) = aus_gespeichertem(&saved);
+                assert_eq!(reread.keyboard_hooks_migration_pending, missing_consent && custom);
+            }
         }
     }
 }

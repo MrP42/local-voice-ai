@@ -8,10 +8,8 @@ import { Button } from "../../../ui/Button";
 import { Dialog } from "../../../ui/Dialog";
 import { translateMeetingError } from "../meetingErrors";
 import { formatPartTime } from "./useMeetingParts";
+import { MARK_BUTTON, MARK_ICON } from "../headerMark";
 import "./parts.css";
-
-const CHIP =
-  "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-mid-gray/30 px-2 text-xs text-text/80 hover:bg-mid-gray/15 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60";
 
 const ROW_BTN =
   "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start text-sm hover:bg-mid-gray/15 max-sm:min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60";
@@ -64,7 +62,7 @@ export const PartsTrigger: React.FC<{
       type="button"
       className={
         variant === "chip"
-          ? `${CHIP} max-sm:hidden`
+          ? `${MARK_BUTTON} max-sm:hidden`
           : "flex min-h-[44px] w-full items-center gap-2 rounded-md border border-mid-gray/30 px-3 text-start text-sm text-text/80 hover:bg-mid-gray/15 sm:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60"
       }
       data-testid={variant === "chip" ? "parts-chip" : "parts-row-trigger"}
@@ -72,8 +70,8 @@ export const PartsTrigger: React.FC<{
       title={t("meetings.parts.chipHint")}
     >
       <Layers
-        width={variant === "chip" ? 12 : 16}
-        height={variant === "chip" ? 12 : 16}
+        width={variant === "chip" ? MARK_ICON : 16}
+        height={variant === "chip" ? MARK_ICON : 16}
         aria-hidden="true"
       />
       {label}

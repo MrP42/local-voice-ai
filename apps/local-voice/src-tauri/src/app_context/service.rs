@@ -32,6 +32,7 @@ use serde_json::json;
 use specta::Type;
 use tauri::{AppHandle, Manager};
 
+use super::berechtigung::{self, Inhaltszugriff, Setzen};
 use super::index::AppIndex;
 use super::model::{ContextDoc, ContextHits, Jump, SourceKind};
 use super::progress;
@@ -99,6 +100,11 @@ pub struct AppContextRequest {
     /// Bücher (Seiten-Ids) mit ausdrücklicher Ganzes-Buch-Freigabe.
     #[serde(default)]
     pub whole_books: Vec<String>,
+    /// Begrenzung der Bereiche für diese Anfrage (Schlüssel wie `voice_call_knowledge`, vom gewählten Assistenten,
+    /// lva#556). Sie schneidet nur: die Freigabe der Einstellungen gilt weiter, die Begrenzung öffnet nie mehr.
+    /// `None`: nicht begrenzt.
+    #[serde(default)]
+    pub area_cap: Option<Vec<String>>,
 }
 
 fn kind_of(area: Area) -> Option<SourceKind> {
@@ -114,6 +120,25 @@ fn kind_of(area: Area) -> Option<SourceKind> {
         // eigene Indexquelle erst mit Spec lva#398 §3.4; bis dahin nur Werkzeuge.
         Area::Transcripts | Area::Calendar | Area::Notebook => None,
     }
+}
+
+/// Schneidet die freigegebenen Quellen mit der Begrenzung einer Anfrage (`None`: unverändert, leer: nichts).
+pub(crate) fn begrenze_quellen(
+    allowed: HashSet<SourceKind>,
+    cap: Option<&[String]>,
+) -> HashSet<SourceKind> {
+    let Some(keys) = cap else {
+        return allowed;
+    };
+    let erlaubt: HashSet<SourceKind> = Areas::from_settings(keys, true)
+        .granted()
+        .into_iter()
+        .filter_map(kind_of)
+        .collect();
+    allowed
+        .into_iter()
+        .filter(|k| erlaubt.contains(k))
+        .collect()
 }
 
 /// Die freigegebenen Quellen (leer, wenn der Schalter aus ist).
@@ -649,11 +674,48 @@ pub fn change_voice_global_context_enabled_setting(
     app: AppHandle,
     enabled: bool,
 ) -> Result<(), String> {
-    let mut settings = crate::settings::get_settings(&app);
-    settings.voice_global_context_enabled = enabled;
-    crate::settings::write_settings(&app, settings);
+    crate::settings::update_settings_gesperrt(&app, |s| s.voice_global_context_enabled = enabled);
     on_settings_changed(&app);
     Ok(())
+}
+
+/// Der Inhaltszugriff samt Berechtigungsversion (lva#509): Hauptschalter, Bereiche, Transkripte.
+/// Version und Werte werden unter derselben Sperre gelesen, die jeder Schreiber hält.
+#[tauri::command]
+#[specta::specta]
+pub fn voice_call_inhaltszugriff_lesen(app: AppHandle) -> Inhaltszugriff {
+    let (version, settings) =
+        berechtigung::global().lesen_mit(|| crate::settings::get_settings(&app));
+    Inhaltszugriff::aus_einstellungen(version, &settings)
+}
+
+/// Gibt den Inhaltszugriff in EINEM Schritt frei oder zurück: nur wenn `erwartete_version` noch die
+/// aktuelle ist, werden Hauptschalter, Bereiche und Transkripte zusammen geschrieben und die Version
+/// erhöht; sonst wird nichts geschrieben (`konflikt`) und die Oberfläche liest neu. Ein Widerruf
+/// zwischen Lesen und Setzen gewinnt damit immer.
+#[tauri::command]
+#[specta::specta]
+pub fn voice_call_inhaltszugriff_setzen(
+    app: AppHandle,
+    erwartete_version: u32,
+    enabled: bool,
+    areas: Vec<String>,
+    read_transcripts: bool,
+) -> Result<Setzen, String> {
+    let ergebnis = berechtigung::setzen_mit(
+        berechtigung::global(),
+        erwartete_version,
+        enabled,
+        &areas,
+        read_transcripts,
+        || crate::settings::get_settings(&app),
+        |neu| crate::settings::write_settings_gesperrt(&app, neu),
+    );
+    if matches!(ergebnis, Setzen::Ok { .. }) {
+        on_settings_changed(&app);
+        crate::commands::voice_tools::schutz_nachpruefen(&app);
+    }
+    Ok(ergebnis)
 }
 
 /// Abruf für eine Frage. Lokal, ohne Modell. Jeder Abruf läuft durch das Tor
@@ -690,12 +752,17 @@ fn retrieve_blocking(app: &AppHandle, req: &AppContextRequest) -> Result<Context
         });
     };
     let started = Instant::now();
-    let settings = crate::settings::get_settings(app);
+    // Version und Einstellungen als ein Schnappschuss (unter der Sperre der Schreiber): jede Änderung
+    // danach macht das Ergebnis ungültig, und es gibt keine neue Version zu alten Einstellungen.
+    let (v_start, settings) =
+        berechtigung::global().lesen_mit(|| crate::settings::get_settings(app));
     apply_grants(&settings);
-    let allowed = allowed_kinds(&settings);
+    // Die Begrenzung des Assistenten wirkt nur auf diese Anfrage; die Freigabe (und damit der Index) bleibt, wie sie ist.
+    let allowed = begrenze_quellen(allowed_kinds(&settings), req.area_cap.as_deref());
     if allowed.is_empty() {
         return Ok(ContextHits {
             epoch: index_read().epoch(),
+            berechtigung: v_start,
             ..Default::default()
         });
     }
@@ -761,7 +828,7 @@ fn retrieve_blocking(app: &AppHandle, req: &AppContextRequest) -> Result<Context
     }
     hits.retrieve_ms = started.elapsed().as_millis() as u32;
     hits.question_hash = super::model::question_hash(&req.question);
-    Ok(hits)
+    Ok(hits.an_version_gebunden(v_start, berechtigung::version()))
 }
 
 /// Kontextnachricht für den Sprecher (gleiche Regeln wie im Kern, damit die
@@ -770,24 +837,31 @@ fn retrieve_blocking(app: &AppHandle, req: &AppContextRequest) -> Result<Context
 #[specta::specta]
 pub fn app_context_message(hits: ContextHits, german: bool) -> Option<String> {
     // Nur für den aktuellen Stand (Codex Auflage 11).
-    if index_read().epoch() != hits.epoch {
+    if index_read().epoch() != hits.epoch
+        || hits.berechtigung_geaendert
+        || hits.berechtigung != berechtigung::version()
+    {
         return None;
     }
     super::prompt::context_message(&hits.hits, german)
 }
 
 /// Darf dieser Abruf jetzt an einen Sprecher gehen? Rein, damit testbar:
-/// Schalter an, Empfänger lokal, gleicher Stand, jede Quelle freigegeben und
-/// unverändert. Sonst geht kein Kontext an das Modell.
+/// Schalter an, Empfänger lokal, gleiche Berechtigungsversion (kein Widerruf und keine Freigabe
+/// seit dem Abruf), gleicher Stand, jede Quelle freigegeben und unverändert. Sonst geht kein
+/// Kontext an das Modell.
 pub(crate) fn admissible(
     idx: &AppIndex,
     allowed: &HashSet<SourceKind>,
     enabled: bool,
     local: bool,
+    berechtigung: u32,
     hits: &ContextHits,
 ) -> bool {
     enabled
         && local
+        && hits.berechtigung == berechtigung
+        && !hits.berechtigung_geaendert
         && !hits.hits.is_empty()
         && idx.epoch() == hits.epoch
         && hits.hits.iter().all(|h| {
@@ -859,7 +933,8 @@ pub fn bind_for_speaker_quellen(
     if !bound_to(ctx, request_id, question) {
         return None;
     }
-    let settings = crate::settings::get_settings(app);
+    let (v_start, settings) =
+        berechtigung::global().lesen_mit(|| crate::settings::get_settings(app));
     apply_grants(&settings);
     let allowed = allowed_kinds(&settings);
     {
@@ -869,6 +944,7 @@ pub fn bind_for_speaker_quellen(
             &allowed,
             settings.voice_global_context_enabled,
             local,
+            v_start,
             &ctx.hits,
         ) {
             return None;
@@ -890,6 +966,11 @@ pub fn bind_for_speaker_quellen(
     });
     if !fresh {
         sync_in_background(app);
+        return None;
+    }
+    // Letzte Prüfung unmittelbar vor der Übergabe: hat sich der Inhaltszugriff währenddessen
+    // geändert, geht kein Auszug an das Modell (Widerruf gewinnt).
+    if berechtigung::version() != v_start {
         return None;
     }
     super::prompt::context_message(&ctx.hits.hits, ctx.german)
@@ -915,7 +996,10 @@ pub(crate) fn bound_to(
 #[specta::specta]
 pub fn app_context_verify(answer: String, hits: ContextHits) -> Vec<u32> {
     let idx = index_read();
-    if idx.epoch() != hits.epoch {
+    if idx.epoch() != hits.epoch
+        || hits.berechtigung_geaendert
+        || hits.berechtigung != berechtigung::version()
+    {
         return Vec::new();
     }
     super::prompt::cited(&answer, &hits.hits)
@@ -994,6 +1078,73 @@ mod grant_tests {
     fn belegmarken_erkennen() {
         assert!(super::super::prompt::has_marker("Bis März [Q2]."));
         assert!(!super::super::prompt::has_marker("Kein [Qx] und [Q] Beleg"));
+    }
+}
+
+#[cfg(test)]
+mod begrenzung_tests {
+    //! lva#556: die Begrenzung des gewählten Assistenten schneidet die Quellen einer Anfrage, öffnet aber nie mehr.
+    use super::*;
+
+    fn keys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn frei() -> HashSet<SourceKind> {
+        let mut s = crate::settings::get_default_settings();
+        s.voice_global_context_enabled = true;
+        s.voice_call_knowledge = keys(&["meetings", "dictations", "conversations", "books", "tts"]);
+        s.voice_call_read_transcripts = true;
+        allowed_kinds(&s)
+    }
+
+    #[test]
+    fn ohne_begrenzung_bleibt_alles() {
+        assert_eq!(begrenze_quellen(frei(), None), frei());
+    }
+
+    #[test]
+    fn begrenzung_schneidet_auf_die_gewollten_quellen() {
+        let k = begrenze_quellen(frei(), Some(&keys(&["meetings", "books"])));
+        let erwartet: HashSet<SourceKind> = [SourceKind::Meeting, SourceKind::Book].into();
+        assert_eq!(k, erwartet);
+    }
+
+    #[test]
+    fn begrenzung_oeffnet_nie_mehr_als_freigegeben() {
+        // Gewollt, aber nicht freigegeben: Notizen, KI-Dokumente und Termine zählen hier nicht.
+        let k = begrenze_quellen(
+            frei(),
+            Some(&keys(&[
+                "book_notes",
+                "ki_docs",
+                "calendar",
+                "notebook",
+                "meetings",
+            ])),
+        );
+        let erwartet: HashSet<SourceKind> = [SourceKind::Meeting].into();
+        assert_eq!(k, erwartet);
+        // Nichts freigegeben: auch eine breite Begrenzung öffnet nichts.
+        assert!(begrenze_quellen(HashSet::new(), Some(&keys(&["meetings", "books"]))).is_empty());
+    }
+
+    #[test]
+    fn leere_oder_fremde_begrenzung_schliesst_alles_aus() {
+        assert!(begrenze_quellen(frei(), Some(&[])).is_empty());
+        assert!(begrenze_quellen(frei(), Some(&keys(&["alles", "Meetings", ""]))).is_empty());
+        // Bereiche ohne Abrufindex (Termine, Notizbuch) ergeben keine Quelle.
+        assert!(begrenze_quellen(frei(), Some(&keys(&["calendar", "notebook"]))).is_empty());
+    }
+
+    #[test]
+    fn die_anfrage_ohne_begrenzung_liest_sich_wie_zuvor() {
+        // Ein älterer Aufrufer sendet kein `area_cap`: das Feld hat einen Standard.
+        let r: AppContextRequest =
+            serde_json::from_str(r#"{"question":"Wer?","previous":null,"conversation_id":null}"#)
+                .unwrap();
+        assert_eq!(r.area_cap, None);
+        assert!(r.whole_books.is_empty());
     }
 }
 

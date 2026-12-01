@@ -9,6 +9,593 @@
     "quit": "Quit",
     "cancel": "Cancel"
   },
+  "planung": {
+    "insel": {
+      "starten": "Start meeting …",
+      "startOben": "Start with “Start meeting …” above.",
+      "mehr": "More actions for this plan",
+      "drucken": "Print",
+      "loeschen": "Delete …",
+      "fakten": "Key facts",
+      "teilnehmende_one": "{{count}} attendee",
+      "teilnehmende_other": "{{count}} attendees",
+      "online": "Online join",
+      "transkriptionGeplant": "Transcription planned",
+      "verschobenHilfe": "Go to the notice under “Schedule & responses”",
+      "laeuftTranskription": "Running with transcription",
+      "laeuftNotizen": "Running, notes only",
+      "laeuftNichtPruefbar": "Running, mode cannot be checked",
+      "beenden": "End meeting …"
+    },
+    "beendenDialog": {
+      "frage": "End the meeting?",
+      "textAufnahme": "Recording and time tracking stop. The minutes are then created under “Minutes”.",
+      "textNotizen": "Time tracking stops. The minutes are then created under “Minutes”.",
+      "ja": "End",
+      "abbrechen": "Cancel",
+      "beendet": "Meeting ended.",
+      "fehler": {
+        "notizen": "The notes could not be saved. The meeting keeps running and your changes are kept. Please try again.",
+        "andererLauf": "A recording of another meeting is running. It is not stopped; this meeting keeps running.",
+        "startBusy": "The recording is still starting. The meeting keeps running; please try again in a moment.",
+        "allgemein": "The meeting could not be ended. It keeps running; please try again."
+      }
+    },
+    "register": {
+      "label": "Phases of the plan",
+      "planen": "Plan",
+      "termin": "Schedule & responses",
+      "durchfuehren": "Run",
+      "protokoll": "Minutes",
+      "info": {
+        "neu": "Not saved yet",
+        "abgeschlossen": "Completed",
+        "ungespeichert_one": "Unsaved, {{count}} item",
+        "ungespeichert_other": "Unsaved, {{count}} items",
+        "unvollstaendig_one": "Incomplete, {{count}} item",
+        "unvollstaendig_other": "Incomplete, {{count}} items",
+        "vollstaendig_one": "Complete, {{count}} item",
+        "vollstaendig_other": "Complete, {{count}} items",
+        "nachSpeichern": "After saving",
+        "anwesend": "{{count}} present",
+        "geantwortet": "{{anzahl}} of {{count}} replied",
+        "zugesagt": "{{anzahl}} of {{count}} accepted",
+        "marke": "{{marke}}",
+        "terminSteht": "Scheduled",
+        "wartetAufTermin": "Waiting for appointment",
+        "keinTermin": "No appointment",
+        "laeuftTranskription": "Running with transcription",
+        "laeuftNotizen": "Running, notes only",
+        "laeuftNichtPruefbar": "Running, mode cannot be checked",
+        "durchgefuehrt": "Held",
+        "datum": "{{datum}}",
+        "ohneTermin": "No appointment",
+        "nachBesprechung": "after the meeting",
+        "protokollOffen": "Still open",
+        "freigabeOffen": "Version {{version}}, approval pending",
+        "geaendertSeitFreigabe": "Changed since approval",
+        "freigegeben": "Approved"
+      }
+    },
+    "terminfindung": {
+      "entschieden": "Scheduling poll closed.",
+      "ausOutlook": "The start comes from the linked Outlook event. Please move the event in Outlook.",
+      "uebernommen": "Decision saved and time copied into the plan. Hand it over to Outlook to create the meeting.",
+      "titel": "Find a time",
+      "ablauf": "Scheduling steps",
+      "pflicht": "Required attendance",
+      "stufe": {
+        "waehlen": "Choose proposals",
+        "sammeln": "Collect answers",
+        "entscheiden": "Decide and schedule"
+      },
+      "ohneKonto": "Availability, sending and automatic reading of answers need a Microsoft 365 account under Integrations.",
+      "raster": {
+        "titel": "Availability · week {{kw}}",
+        "laedt": "Reading calendars …",
+        "unbekannt": "Availability unavailable",
+        "stand": "Calendar current · {{zeit}}",
+        "zurueck": "Previous week",
+        "weiter": "Next week",
+        "aria": "Weekly grid with availability; choose a cell to set or remove a proposal",
+        "zelle": "{{frei}} of {{von}} free",
+        "zelleUnbekannt": "Availability unknown",
+        "ohneKalender_one": "{{count}} person without calendar data",
+        "ohneKalender_other": "{{count}} people without calendar data",
+        "istVorschlag": "Proposal {{nr}}",
+        "alleFrei": "all {{n}} internal free",
+        "teilFrei": "{{frei}} of {{von}} internal free"
+      },
+      "legende": {
+        "alle": "all free",
+        "meiste": "most free",
+        "teil": "tentative or at most half free",
+        "pflicht": "required person busy",
+        "unbekannt": "unknown",
+        "datenschutz": "Free/busy from Outlook only, no event details"
+      },
+      "personen": {
+        "titel": "Attendees",
+        "anzahl_one": "{{count}} person",
+        "anzahl_other": "{{count}} people",
+        "erst": "Create the poll as a draft to see internal calendars.",
+        "laden": "Create draft and load availability",
+        "intern": "internal",
+        "extern": "external",
+        "pflicht": "Required",
+        "entfernen": "Remove {{name}}",
+        "adresse": "Email address",
+        "name": "Name (optional)",
+        "hinzu": "Add"
+      },
+      "frist": "Answer by",
+      "titelExtern": "Show title to external people",
+      "vorschlaegeHilfe": "{{n}} of at most 8 proposals chosen. Click a grid cell to set or remove a proposal; sending needs at least 2.",
+      "senden_one": "Send request to {{count}} person",
+      "senden_other": "Send request to {{count}} people",
+      "externHinweis_one": "{{count}} external person only receives duration and proposals, no attendee list.",
+      "externHinweis_other": "{{count}} external people only receive duration and proposals, no attendee list.",
+      "gesendet": "Requests sent. Answers are read automatically.",
+      "fehler": {
+        "laden": "Could not load the poll.",
+        "speichern": "Could not save the change.",
+        "senden": "Could not send the requests.",
+        "schliessen": "Could not close the poll."
+      },
+      "zustellung": {
+        "titel": "Delivery",
+        "pending": "pending",
+        "sending": "sending",
+        "sent": "sent",
+        "review": "to check",
+        "teilweise_one": "{{count}} request has not been delivered yet.",
+        "teilweise_other": "{{count}} requests have not been delivered yet.",
+        "weiter": "Send pending requests"
+      },
+      "matrix": {
+        "titel": "Answers",
+        "stand": "{{da}} of {{von}} answered",
+        "caption": "Answers per person and proposal",
+        "person": "Person",
+        "vorschlag": "Proposal {{nr}}",
+        "passt": "Fits"
+      },
+      "wert": {
+        "passt": "fits",
+        "notfalls": "possible if needed",
+        "passt_nicht": "does not fit",
+        "offen": "no answer"
+      },
+      "quelle": {
+        "knopf": "Button",
+        "auswahl": "Selection",
+        "freitext": "Free text",
+        "kalender": "Calendar"
+      },
+      "pruefung": {
+        "titel": "To review",
+        "leer": "Nothing to review.",
+        "unbekannt": "Unknown person",
+        "absender": "Sent by {{sender}} – not the requested address.",
+        "nichtsErkannt": "No proposals recognised.",
+        "erkannt": "Recognised: {{werte}}",
+        "uebernehmen": "Accept",
+        "hinweis": "Free text is analysed locally and only counts after you accept it."
+      },
+      "empfehlung": {
+        "titel": "Recommendation",
+        "eindeutig": "clear",
+        "gleichstand": "tie",
+        "fehler": "Ranking unavailable.",
+        "laedt": "Ranking …",
+        "keiner": "No proposal fits all required attendees yet.",
+        "offen_one": "{{count}} person has not answered yet.",
+        "offen_other": "{{count}} people have not answered yet.",
+        "aus": "out",
+        "punkte": "{{n}} pts",
+        "diesen": "Choose this",
+        "wie": "How is this calculated?",
+        "regel": "Fits +3 per person (required ×2), possible or tentative +1, no answer 0, core hours +1. If a required person cannot attend, the proposal is excluded. Tie: the earlier slot. Free text counts only after acceptance.",
+        "uebernehmen": "Use this time"
+      },
+      "karte": {
+        "titel": "Scheduling poll",
+        "leer": "No poll yet. Choose proposals with calendar availability and vote by email.",
+        "starten": "Find a time",
+        "oeffnen": "Open",
+        "status": {
+          "entwurf": "Draft",
+          "offen": "Collecting answers",
+          "entschieden": "decided",
+          "abgebrochen": "cancelled"
+        },
+        "stand": "{{da}} of {{von}} answered · due {{frist}}"
+      }
+    },
+    "lauf": {
+      "pruefung": "Checking status …",
+      "ergaenzenFehler": "The person could not be registered with the consent gate and was not added.",
+      "mitTranskription": "The meeting is running with transcription.",
+      "nurNotizen": "The meeting is running with notes only.",
+      "gesperrt": "Transcription is blocked from this moment because not everyone present has consented. The meeting continues with notes.",
+      "nichtPruefbar": "The transcription mode could not be checked. As a precaution, the meeting continues with notes only.",
+      "spaeterTitel": "People joining later"
+    },
+    "beginnen": {
+      "ergaenzenFehler": "The meeting is already running, but the additional attendees could not be registered.",
+      "erneutMelden": "Retry registration",
+      "titel": "Start meeting",
+      "nichtGeplant": "Transcription is not planned. Only notes are available.",
+      "nichtIdentifiziert": "Unidentified",
+      "nichtIdentifiziertHinweis": "Without an address, consent cannot be assigned. Transcription remains blocked until the person is identified or removed.",
+      "entfernen": "Remove {{name}}",
+      "zustimmen": "Confirm consent",
+      "ablehnen": "Record refusal",
+      "hinzufuegenLabel": "Add person: address or Name <address>",
+      "hinzufuegen": "Add",
+      "hinzuUngueltig": "Enter a valid address or person ID.",
+      "hinzuDoppelt": "This person is already present.",
+      "los": "Start meeting",
+      "nurNotizen": "Start notes only",
+      "abbrechen": "Cancel",
+      "notizTitel": "Meeting notes",
+      "keinTermin": "Transcription requires the linked calendar event. Only notes are available.",
+      "nurNotizenAngebot": "You can start the meeting with notes only.",
+      "grund": {
+        "nichtGeplant": "Transcription is not planned for this meeting.",
+        "offen": "Consent missing: {{personen}}.",
+        "abgelehnt": "Refused: {{personen}}.",
+        "unbekannt_one": "{{count}} person without a recognizable identity.",
+        "unbekannt_other": "{{count}} people without a recognizable identity."
+      }
+    },
+    "verlauf": {
+      "titel": "Consent history",
+      "laden": "Loading history…",
+      "ladeFehler": "Could not load consent history.",
+      "leer": "No consent records yet.",
+      "nichtIdentifiziert": "not identified"
+    },
+    "durchfuehren": {
+      "hinweis": "The saved plan will be used to start the meeting.",
+      "starten": "Start meeting",
+      "gestartetMit": "Meeting started with transcription.",
+      "gestartetNotizen": "Meeting notes created.",
+      "anzeigeSchliessen": "Close view",
+      "titel": "Run meeting"
+    },
+    "protokoll": {
+      "titel": "Minutes",
+      "hinweis": "The minutes are created from the agenda using the existing meeting workflow. You decide whether the goal was reached.",
+      "ladefehler": "The state of the minutes could not be read.",
+      "ohneBesprechung": "There is no meeting for this plan yet. Start the meeting or create notes.",
+      "aus": "Minutes from agenda",
+      "erzeugtLaeuft": "Creating minutes …",
+      "erzeugt": "Minutes created.",
+      "version": "Current version: {{version}}",
+      "freigeben": "Approve minutes",
+      "freigegebenToast": "Minutes approved.",
+      "istFreigegeben": "This version is approved.",
+      "geaendertSeitFreigabe": "The minutes were changed or regenerated after approval. Please approve again.",
+      "entwurfKnopf": "Draft to participants",
+      "entwurfGesperrt": "Approve the minutes first.",
+      "erreicht": {
+        "titel": "Goal reached",
+        "ja": "Yes",
+        "teilweise": "Partly",
+        "nein": "No",
+        "offen": "Not assessed yet. The model makes no suggestion here.",
+        "zurueck": "Withdraw assessment",
+        "kopfFehlt": "The minutes have no “Goal reached” line (older or removed by hand). Regenerate them to get the header."
+      },
+      "entwurf": {
+        "titel": "Draft to participants",
+        "hinweis": "The text comes from the approved minutes, without the transcript. Nothing is sent automatically.",
+        "laedt": "Creating draft …",
+        "an": "To",
+        "anHilfe": "Participants of the linked appointment; separate addresses with commas.",
+        "keineEmpfaenger": "No recipients found. Enter addresses by hand.",
+        "ohneAdresse_one": "One person without an email address is not listed.",
+        "ohneAdresse_other": "{{count}} people without an email address are not listed.",
+        "betreff": "Subject",
+        "text": "Text",
+        "kopieren": "Copy",
+        "kopiert": "Copied to the clipboard.",
+        "mailprogramm": "Open in mail app",
+        "geoeffnet": "Draft opened in the mail app.",
+        "datei": "Save as .eml file",
+        "dateiGespeichert": "Draft saved as .eml file.",
+        "ausgabeFehler": "The draft could not be output. Copying is the safe way.",
+        "schliessen": "Close"
+      },
+      "fehler": {
+        "allgemein": "The minutes could not be processed.",
+        "plan_nicht_gefunden": "The plan was not found.",
+        "besprechung_fehlt": "There is no meeting for this plan yet.",
+        "protokoll_fehlt": "There are no minutes yet. Create them from the agenda first.",
+        "protokoll_nicht_freigegeben": "The draft is only created from approved minutes. Please approve again.",
+        "protokoll_nicht_aktualisiert": "The assessment is saved, but the minutes could not be adjusted. Please try again later."
+      }
+    },
+    "zeitboxen": {
+      "titel": "Agenda timeboxes",
+      "leer": "No agenda items available.",
+      "restzeit": "Time remaining: {{zeit}}",
+      "ueberzug": "Overtime: {{zeit}}",
+      "start": "Start",
+      "zurueck": "Back",
+      "weiter": "Next"
+    },
+    "title": "Planning",
+    "description": "Prepare meetings: goal, agenda, roles and documents. Outlook leads time, place and attendees.",
+    "neu": "New plan",
+    "neuTitel": "New plan",
+    "start": "Pick a plan on the left or create a new one.",
+    "seitenleiste": "Check, preview, appointment and consents",
+    "abgleich": {
+      "knopf": "Sync with calendar",
+      "ergebnis": "Sync done: {{geprueft}} checked, {{geaendert}} changed.",
+      "mehrdeutig": "The marker appears on several appointments: {{count}} plan(s) need a choice.",
+      "fehler": "Syncing with the calendar failed."
+    },
+    "liste": {
+      "titel": "Plans",
+      "ariaLabel": "Plans",
+      "filterLabel": "Filter plans",
+      "filter": {
+        "aktiv": "Active",
+        "archiv": "Archive",
+        "alle": "All"
+      },
+      "laden": "Loading plans …",
+      "ladenFehler": "The plans could not be loaded.",
+      "leer": "No plan yet. Create one to prepare a meeting.",
+      "leerFilter": "No plan in this view.",
+      "ohneTitel": "Untitled",
+      "keinTermin": "No appointment",
+      "minuten": "{{count}} min",
+      "suche": {
+        "label": "Search plans",
+        "platzhalter": "Title, person or keyword"
+      },
+      "anzahlAktiv": "{{count}} active",
+      "gruppe": {
+        "frueher": "Earlier",
+        "dieseWoche": "This week",
+        "naechsteWoche": "Next week",
+        "spaeter": "Later",
+        "ohneTermin": "No date"
+      },
+      "online": "Online join link",
+      "erneut": "Try again",
+      "leerZustand": {
+        "keineTitel": "No plan yet.",
+        "keineText": "Use “New plan” to create the first one.",
+        "aktivTitel": "No active plan.",
+        "aktivText": "Plans that took place or were cancelled are in the archive.",
+        "archivAnzeigen": "Show archive",
+        "archivTitel": "The archive is empty.",
+        "archivText": "Plans that took place or were cancelled end up here.",
+        "aktiveAnzeigen": "Show active",
+        "sucheTitel": "No plan contains “{{suche}}”.",
+        "sucheText": "Search for part of the title, a person or a keyword.",
+        "sucheLoeschen": "Clear search"
+      }
+    },
+    "schublade": {
+      "oeffnen": "Show plans",
+      "schliessen": "Close plans"
+    },
+    "ersteAnlegen": {
+      "titel": "Create the first plan",
+      "text": "A plan records goal, agenda with timeboxes, roles and invitation. Outlook keeps date, place and attendees.",
+      "knopf": "New plan"
+    },
+    "formular": {
+      "beginnUngueltig": "Enter a valid time in HH:MM format (00:00–23:59).",
+      "datumUngueltig": "Enter a valid date in day.month.year format (TT.MM.JJJJ).",
+      "ariaLabel": "Meeting plan",
+      "grundlagen": "Goal and result",
+      "titel": "Title",
+      "titelPlatzhalter": "e.g. Alignment on the pilot start",
+      "zielArtLabel": "Type of goal",
+      "zielArt": {
+        "klaeren": "Clarify",
+        "feedback": "Gather feedback",
+        "entscheiden": "Decide",
+        "information": "Inform"
+      },
+      "klassifizierung": "Classification",
+      "ziel": "Goal in one sentence",
+      "zielHilfe": "What should be settled by the end?",
+      "ergebnis": "Expected result",
+      "ergebnisHilfe": "How will everyone know the meeting reached its goal?",
+      "dauer": "Duration (minutes)",
+      "dauerKurz": "{{min}} min",
+      "beginn": "Expected start",
+      "beginnHilfe": "Only used for the rule check. You create the appointment in Outlook.",
+      "beginnAusTermin": "Taken from the appointment in Outlook.",
+      "agenda": "Agenda with time boxes",
+      "agendaHilfe": "Per item a topic, a time box and optionally a responsible person. The minutes follow this structure.",
+      "agendaLeer": "No agenda item yet.",
+      "agendaNeu": "Add item",
+      "agendaThema": "Topic of item {{nr}}",
+      "agendaThemaPlatzhalter": "Topic",
+      "agendaMinuten": "Minutes of item {{nr}}",
+      "agendaWer": "Responsible for item {{nr}}",
+      "agendaWerPlatzhalter": "Responsible",
+      "agendaSumme": "Time boxes: {{summe}} of {{dauer}} minutes",
+      "nachOben": "Move up",
+      "nachUnten": "Move down",
+      "entfernen": "Remove",
+      "rollen": "Roles",
+      "rollenHilfe": "Free text or a person from the linked appointment: type, then pick with the down arrow.",
+      "rollenGruppe": "Attendees of the appointment",
+      "moderation": "Moderation",
+      "ergebnissicherung": "Recording results",
+      "entscheidung": "Decision",
+      "unterlagen": "Documents",
+      "unterlagenHilfe": "Links instead of attachments: the invitation only contains references.",
+      "unterlageNeu": "Add document",
+      "unterlageName": "Name of document {{nr}}",
+      "unterlageNamePlatzhalter": "Name",
+      "unterlageLink": "Link of document {{nr}}",
+      "unterlageLinkPlatzhalter": "https://…",
+      "unterlageFrist": "Please read by (document {{nr}})",
+      "hinweise": "Notes",
+      "weiterleitenLabel": "Forwarding the invitation",
+      "weiterleiten": {
+        "offen": "Not specified",
+        "ja": "Welcome",
+        "nein": "Please do not forward"
+      },
+      "ergebnisfrist": "Result by",
+      "barrierefreiheit": "Accessibility",
+      "ablageort": "Storage location",
+      "transkription": "Transcription",
+      "transkriptionPlanen": "Transcription planned",
+      "transkriptionHilfe": "Local transcription as the basis for the minutes. It only starts if everyone present agrees; otherwise there are notes only."
+    },
+    "aktionen": {
+      "speichern": "Save",
+      "gespeichert": "Plan saved.",
+      "loeschen": "Delete",
+      "geloescht": "Plan deleted.",
+      "zurueck": "Back to list",
+      "uebergebenKnopf": "Hand over invitation",
+      "uebergebenHilfe": "Copies the invitation text to the clipboard. You create the appointment in Outlook.",
+      "uebergeben": "Invitation text copied. Create the appointment in Outlook and paste the text into the description.",
+      "kopierenFehler": "The clipboard is not available. The plan counts as handed over; copy the text from the preview.",
+      "gesperrt": "The meeting has taken place. The plan can no longer be changed."
+    },
+    "loeschenDialog": {
+      "frage": "Delete plan “{{titel}}”?",
+      "text": "The plan is removed. An appointment in Outlook stays unchanged.",
+      "ja": "Delete",
+      "abbrechen": "Cancel"
+    },
+    "status": {
+      "entwurf": "Draft",
+      "uebergeben": "Handed over",
+      "verknuepft": "Linked",
+      "verschoben": "Rescheduled",
+      "abgesagt": "Cancelled",
+      "durchgefuehrt": "Held",
+      "protokolliert": "Minuted",
+      "versendet": "Sent",
+      "konflikt": "Conflict",
+      "verwaist": "Appointment missing",
+      "fremd": "Other appointment"
+    },
+    "statusHinweis": {
+      "entwurf": "Not handed over to Outlook yet.",
+      "uebergeben": "The invitation text exists. Once the appointment is in the calendar, the sync finds it by its marker.",
+      "verknuepft": "The appointment in Outlook belongs to this plan.",
+      "verschoben": "The appointment was rescheduled in Outlook. Confirm the new time if it is right.",
+      "abgesagt": "The appointment was cancelled in Outlook. The plan is kept.",
+      "durchgefuehrt": "The meeting has taken place. The calendar no longer changes the status.",
+      "protokolliert": "The minutes exist.",
+      "versendet": "The minutes have been sent.",
+      "konflikt": "The app's block in the appointment was changed in Outlook. The app does not overwrite it.",
+      "verwaist": "The appointment was deleted in Outlook or the marker was removed.",
+      "fremd": "A different appointment carrying the marker was seen in the calendar; it was not adopted."
+    },
+    "termin": {
+      "verschobenTitel": "Appointment moved in Outlook.",
+      "verschobenText": "The app cannot see whether the online meeting moved along; check the join link in the Outlook appointment.",
+      "titel": "Appointment and status",
+      "keiner": "No appointment linked yet. Hand over the invitation and create the appointment in Outlook.",
+      "zeit": "Time",
+      "ort": "Place",
+      "beitritt": "Join link",
+      "zuletzt": "Last seen",
+      "bestaetigen": "Confirm rescheduling",
+      "bestaetigt": "Rescheduling confirmed."
+    },
+    "regeln": {
+      "pruefungFehler": "The rule check failed. Saving remains disabled. Edit the input again to retry the check.",
+      "titel": "Rule hints",
+      "pruefen": "Checking …",
+      "keine": "No hints. The plan fits the rules.",
+      "zaehlung": "{{fehler}} errors, {{warnung}} recommendations, {{info}} notes",
+      "stufe": {
+        "fehler": "Error: ",
+        "warnung": "Recommendation: ",
+        "info": "Note: "
+      },
+      "titel_leer": "The meeting needs a title.",
+      "titel_zu_lang": "The title is longer than {{titelMax}} characters.",
+      "ziel_fehlt": "State the goal in one sentence: what should be settled by the end?",
+      "ergebnis_fehlt": "An expected result helps the comparison in the minutes.",
+      "dauer_null": "The duration must be greater than 0.",
+      "dauer_zu_lang": "The duration is longer than {{max}} minutes.",
+      "dauer_unueblich": "{{a}} or {{b}} minutes are recommended so there is time before the next appointment.",
+      "agenda_leer": "Without an agenda the minutes cannot be structured by item.",
+      "agenda_punkt_leer": "An agenda item has no topic.",
+      "agenda_zeitbox_null": "An agenda item has no time box.",
+      "agenda_zu_lang": "The agenda needs {{summe}} minutes, {{dauer}} are planned.",
+      "transkription_einwilligung": "Transcription planned: the invitation asks for consent, and it is confirmed per person at the start.",
+      "beginn_ungueltig": "Invalid time {{zeit}}.",
+      "beginn_krumm": "A start on the full or half hour is recommended.",
+      "ausserhalb_rahmen": "The appointment is outside working hours {{von}}–{{bis}}."
+    },
+    "vorschau": {
+      "titel": "Invitation preview",
+      "hilfe": "This is how the app's block appears in the appointment. Outlook adds time, place and attendees; the ID after “lva-plan:” is assigned on saving.",
+      "ansicht": "Preview view",
+      "formatiert": "Formatted",
+      "text": "Text",
+      "rahmen": "Preview of the invitation text",
+      "laden": "Creating preview …",
+      "fehler": "The preview could not be created."
+    },
+    "einwilligungen": {
+      "verwalten": "Only record the decision actually communicated by the respective person.",
+      "schreibFehler": "The decision could not be saved.",
+      "aktion": {
+        "zugestimmt": "Record verbal consent",
+        "abgelehnt": "Record verbal refusal",
+        "offen": "Record withdrawal"
+      },
+      "ladeFehler": "The consent records could not be loaded.",
+      "erneutVersuchen": "Try again",
+      "laden": "Loading consent records …",
+      "titel": "Consent to transcription",
+      "nurAnzeige": "Display only. Collecting and withdrawing consent follow with the start of the meeting.",
+      "nichtGeplant": "Transcription is not planned, so no consent is needed.",
+      "ungespeichert": "People come from the appointment's attendees once the plan is saved and linked.",
+      "keine": "No people recorded yet. Attendees come from the appointment in Outlook.",
+      "stand": "{{zugestimmt}} agreed, {{offen}} open, {{abgelehnt}} declined",
+      "nachweis": " · {{datum}} · {{kanal}}",
+      "zustand": {
+        "offen": "Open",
+        "zugestimmt": "Agreed",
+        "abgelehnt": "Declined"
+      },
+      "kanal": {
+        "einladung": "invitation",
+        "muendlich_bei_start": "verbally at start",
+        "mail": "email"
+      }
+    },
+    "fehler": {
+      "allgemein": "That did not work (code: {{code}}). The plan was not changed.",
+      "titel_leer": "The meeting needs a title.",
+      "titel_zu_lang": "The title is too long.",
+      "dauer_null": "The duration must be greater than 0.",
+      "dauer_zu_lang": "The duration is too long.",
+      "agenda_punkt_leer": "An agenda item has no topic.",
+      "plan_abgeschlossen": "The meeting has taken place; the plan can no longer be changed.",
+      "plan_nicht_gefunden": "The plan no longer exists.",
+      "plan_id_ungueltig": "The plan ID is invalid.",
+      "status_geaendert": "The plan has changed in the meantime. Reopen it and try again.",
+      "status_uebergang_ungueltig": "This status change is not possible.",
+      "status_nur_durch_abgleich": "Only the calendar sync sets this status.",
+      "verknuepfung_fehlt": "There is no link to an appointment yet.",
+      "daten_beschaedigt": "Stored data of this plan is damaged and was left unchanged.",
+      "foreign_keys_nicht_aktiv": "The database does not meet the requirements; nothing was saved."
+    }
+  },
   "sidebar": {
     "projekte": "Projects",
     "library": "Library",
@@ -26,11 +613,212 @@
     "voiceCallHint": "Chat with AI using text or voice.",
     "tts": "Read Aloud",
     "meetings": "Meetings",
+    "planung": "Planning",
     "settings": "Settings",
     "ariaLabel": "Main navigation"
   },
   "tts": {
+    "lexikon": {
+      "titel": "Pronunciation",
+      "beschreibung": "Set how the voice speaks single words such as company names, foreign words or abbreviations. Write the pronunciation the way a German reader would read it. The text on screen stays unchanged.",
+      "menu": "Pronunciation …",
+      "menuHint": "Set the pronunciation of names, foreign words and abbreviations, for this book or all texts",
+      "bereich": {
+        "label": "Applies to",
+        "buch": "This book",
+        "seite": "This page",
+        "global": "All texts"
+      },
+      "hinweis": {
+        "buch": "Applies only when reading this book and takes precedence over “All texts”.",
+        "seite": "Applies only when reading this page and takes precedence over “All texts”.",
+        "global": "Applies to everything read aloud unless a book or page sets something else."
+      },
+      "laedt": "Loading pronunciation …",
+      "ladeFehler": "The pronunciation list could not be loaded.",
+      "suche": "Search word",
+      "hinzu": "Add word",
+      "vorschlagen": "Suggest with AI",
+      "vorschlagLaeuft": "Looking for words …",
+      "vorschlagHinweis": "The local model suggests pronunciations for unusual words in this text. You only take what fits.",
+      "vorschlaegeTitel": "Suggestions",
+      "lokal": "local",
+      "alle": "Select all",
+      "keine": "Select none",
+      "uebernehmen_one": "Add {{count}} suggestion",
+      "uebernehmen_other": "Add {{count}} suggestions",
+      "uebernommen_one": "{{count}} suggestion added. Choose “Save” to keep it.",
+      "uebernommen_other": "{{count}} suggestions added. Choose “Save” to keep them.",
+      "keineVorschlaege": "No new suggestions: the unusual words already have entries, or none were found.",
+      "vorschlagDatenschutz": "Only a list of unusual words is sent to the local model, not the text.",
+      "ohneWoerterbuch": "Without a German dictionary only abbreviations, camel case and similar are detected.",
+      "vorschlagFehler": "Suggestions not possible",
+      "gesprochenAls": "spoken as",
+      "leer": "No entries yet.",
+      "beispiel": "Example: “Microsoft” → “Maikrosoft”, “Meeting” → “Mieting”, “GE” → “Dschi-Ie”.",
+      "wort": "Word in text",
+      "aussprache": "Spoken as",
+      "aktionen": "Actions",
+      "wortZeile": "Word in text, row {{n}}",
+      "ausspracheZeile": "Spoken as, row {{n}}",
+      "wortBeispiel": "e.g. Microsoft",
+      "ausspracheBeispiel": "e.g. Maikrosoft",
+      "grossKlein": "Aa",
+      "grossKleinHinweis": "Apply only with exactly this capitalisation",
+      "probe": "Listen to “{{wort}}”",
+      "probeFehler": "Cannot play",
+      "entfernen": "Remove “{{wort}}”",
+      "keinTreffer": "No entry matches the search.",
+      "speichern": "Save",
+      "speichert": "Saving …",
+      "gespeichert": "Pronunciation saved. It applies from the next sentence.",
+      "kontextZeit": "This book's pronunciation rules are not ready yet; only “All texts” applies for now.",
+      "kontextGesperrt": "Reading not started: the pronunciation rules could not be set. Please try again.",
+      "kontextFehler": "This book's pronunciation rules could not be activated; only “All texts” applies.",
+      "speichernFehler": "Cannot save",
+      "ungespeichert": "Unsaved changes",
+      "fehler": {
+        "wort_leer": "Please enter the word.",
+        "wort_zu_lang": "At most 80 characters.",
+        "wort_zeichen": "Only a single word of letters and digits, hyphen and apostrophe allowed.",
+        "aussprache_leer": "Please enter the pronunciation.",
+        "aussprache_zu_lang": "At most 160 characters.",
+        "aussprache_zeichen": "Only letters, digits, spaces, hyphen, apostrophe, period and comma; no space at start or end.",
+        "doppelt": "This word is already in the list."
+      }
+    },
+    "pageSaveFailed": "The page could not be saved. The action was not carried out.",
+    "pageSaveFailedLeft": "The page “{{title}}” could not be saved. Its text only exists in memory for now; saving will be tried again the next time the page is opened.",
+    "pageSaveFailedLost": "The page “{{title}}” could not be saved. Its latest text is not secured.",
+    "pageRestoredUnsaved": "The text of the page “{{title}}” had not been saved yet. It was restored and is being saved now.",
+    "pageRescuedCopy": "An older, unsaved text of the page “{{title}}” was secured as the version “{{copy}}”.",
+    "pageRescuedHeld": "An older, unsaved text of the page “{{title}}” could not be secured as a version. It only exists in memory and is lost when the app quits.",
+    "pageUnsavedCopyTitle": "Unsaved state",
+    "aufbereiten": {
+      "buch": {
+        "titel": "Prepare book",
+        "beschreibung": "Review the book rules without AI and the chapter-wise AI correction. The original is kept.",
+        "regelnTitel": "Book rules without AI",
+        "plusFormat": "plus the format rules",
+        "mitKi": "The AI correction's suggestions are listed below as well.",
+        "kiTitel": "AI correction chapter by chapter",
+        "kiHinweis": "The AI checks the book chapter by chapter and only suggests changes. You decide on each suggestion afterwards. The run continues when you close this dialog.",
+        "umfang": "{{kapitel}} chapters, {{anfragen}} requests, {{zeichen}} characters.",
+        "zielLokal": "Runs on the local model.",
+        "zielCloud": "Runs through an external provider.",
+        "gross": "Large book: the AI correction may take a long time. You can pause at any time and resume later.",
+        "zustimmung": "I want to start the AI correction for this whole book.",
+        "zustimmungCloud": "I agree: the book text is sent chapter by chapter to the external provider.",
+        "fortschritt": "Progress of the AI correction",
+        "kapitel": "Chapter {{fertig}} of {{gesamt}} ({{prozent}} %)",
+        "vorschlaege_one": "{{count}} suggestion",
+        "vorschlaege_other": "{{count}} suggestions",
+        "start": "Start AI correction",
+        "pause": "Pause",
+        "fortsetzen": "Resume",
+        "stopp": "Stop",
+        "pruefen_one": "Review {{count}} suggestion",
+        "pruefen_other": "Review {{count}} suggestions",
+        "gruppe_one": "One line, {{count}} change, decided together:",
+        "gruppe_other": "One line, {{count}} changes, decided together:",
+        "kiListe": "AI suggestions",
+        "phase": {
+          "laeuft": "Running",
+          "pausiert": "Paused",
+          "gestoppt": "Stopped",
+          "fertig": "Done",
+          "fehler": "Error"
+        },
+        "angefordert": {
+          "pause": "pauses after the current section",
+          "stopp": "stops after the current section"
+        },
+        "rest": {
+          "sekunden_one": "about {{count}} second left",
+          "sekunden_other": "about {{count}} seconds left",
+          "minuten_one": "about {{count}} minute left",
+          "minuten_other": "about {{count}} minutes left",
+          "stunden_one": "about {{count}} hour left",
+          "stunden_other": "about {{count}} hours left"
+        },
+        "fehler": {
+          "text_too_large": "The book is too large for the AI correction.",
+          "ziel_gewechselt": "The AI model was changed. Please reopen the dialog.",
+          "ki_opt_in_required": "Please agree to the AI correction first.",
+          "job_running": "The AI correction is already running.",
+          "job_exists": "There is already a run for this text. Resume it or review the suggestions.",
+          "job_not_found": "No run found for this book.",
+          "basis_geaendert": "The text changed since the start. The suggestions no longer fit.",
+          "unsupported_document": "The chapter-wise AI correction is only available for library books.",
+          "storage": "The state could not be saved.",
+          "general": "The AI correction is not available right now."
+        }
+      },
+      "close": "Close",
+      "rulesLabel": "Active rules",
+      "busy": "Calculating changes…",
+      "apply": "Apply",
+      "original": "Restore original",
+      "applied": "Changes applied. The original is preserved.",
+      "undo": "Undo",
+      "partialWarning": "The text was applied, but the history could not be saved completely. Please check again later.",
+      "compensationFailed": "The activation could not be undone. The discarded version is still active in the history.",
+      "retry": "Try again",
+      "truncated": "truncated; {{length}} characters in total",
+      "savedInHistory": "The processed version remains available in the history.",
+      "stale": "The text has changed. Please recalculate.",
+      "recalculate": "Recalculate",
+      "empty": "No suggestions.",
+      "accept": "Accept",
+      "reject": "Reject",
+      "acceptAll": "Accept all",
+      "rejectAll": "Reject all",
+      "counts": "{{changes}} changes, {{groups}} groups",
+      "structure": "Paragraphs {{paragraphsBefore}} → {{paragraphsAfter}} · Headings {{headingsBefore}} → {{headingsAfter}} · Page markers {{pagesBefore}} → {{pagesAfter}}",
+      "removed": "removed",
+      "inserted": "inserted",
+      "previous": "Previous",
+      "next": "Next",
+      "page": "Page {{page}} of {{total}}",
+      "views": {
+        "vergleich": "Comparison",
+        "vorher": "Before",
+        "nachher": "After"
+      },
+      "status": {
+        "offen": "Pending",
+        "angenommen": "Accepted",
+        "abgelehnt": "Rejected",
+        "gemischt": "Mixed"
+      },
+      "rules": {
+        "buch_seitenzahl": "Page numbers",
+        "buch_kopfzeile": "Headers and footers",
+        "buch_wasserzeichen": "Watermarks",
+        "buch_silbentrennung": "Hyphenation",
+        "buch_umbruch": "Hard line breaks",
+        "nfc": "Normalize Unicode",
+        "ligaturen": "Expand ligatures",
+        "weiche_trennstriche": "Remove soft hyphens",
+        "anfuehrungszeichen": "Quotation marks",
+        "gedankenstrich": "Dashes",
+        "auslassung": "Ellipses",
+        "leerzeichen": "Whitespace",
+        "listen": "Lists"
+      },
+      "errors": {
+        "text_too_large": "The text is too large. Please use a shorter text.",
+        "unknown_rule": "A rule is not supported.",
+        "unsupported_document": "This document is not supported.",
+        "wrong_status": "This draft cannot be used. Please recalculate.",
+        "invalid_changes": "The suggestions do not match the text. Please recalculate.",
+        "storage": "The data could not be read or saved. Please try again.",
+        "general": "Text preparation failed. Please try again."
+      }
+    },
     "editorMenu": {
+      "aufbereiten": "Prepare text (rules)…",
+      "aufbereitenHint": "Review changes by rule. The original is preserved.",
       "label": "Editor menu",
       "find": "Find and replace",
       "findHint": "Find and replace in the text (Ctrl+F, Ctrl+H)",
@@ -61,6 +849,62 @@
       "cleanupNothing": "Nothing to clean up.",
       "cleanupDone_one": "{{count}} spot cleaned up.",
       "cleanupDone_other": "{{count}} spots cleaned up.",
+      "pasteCleanup": "Clean up automatically when pasting",
+      "pasteCleanupHint": "Remove page numbers, headers and footers, web page controls and invisible characters from pasted text; undo from the notice or with Ctrl+Z",
+      "pasteCleaned_one": "Cleaned up while pasting: {{count}} change",
+      "pasteCleaned_other": "Cleaned up while pasting: {{count}} changes",
+      "pasteUndo": "Undo",
+      "pasteUndoStale": "Undo is no longer possible: the text has changed since.",
+      "pasteKeep": "The originals of the last pastes (up to 20, at most 16 MB together) are saved with the page on this device until you delete them. Once the limit is reached, the next paste is not cleaned up but pasted unchanged.",
+      "pasteTooLarge": "Text too large to clean up (over 2 MB): pasted unchanged, without original.",
+      "pasteFull": "Originals full – pasted unchanged.",
+      "pasteFullAction": "Clean up recent pastes",
+      "pasteAbortedPage": "Paste cancelled: page changed.",
+      "pasteAbortedChanged": "Paste cancelled: the text changed in the meantime. The clipboard is unchanged.",
+      "pasteNotCleaned": "The original is saved. Cleanup was skipped because the text has changed in the meantime.",
+      "pasteNotCleanedFocus": "The original is saved. Cleanup was skipped because the editor lost focus in the meantime.",
+      "pasteNotCleanedComposing": "The original is saved. Cleanup was skipped because an input composition is in progress.",
+      "pasteNotSaved": "The original could not be saved: text pasted unchanged.",
+      "pasteLogItem": "Recent pastes …",
+      "pasteLogItemHint": "View, restore or copy the original of earlier pastes",
+      "pasteLog": {
+        "title": "Recent pastes",
+        "empty": "No paste has been cleaned up yet.",
+        "restore": "Restore original",
+        "copy": "Copy original",
+        "copied": "Original copied.",
+        "restored": "Original restored.",
+        "close": "Close",
+        "delete": "Delete",
+        "deleted": "Original deleted.",
+        "deleteAll": "Delete all originals",
+        "deleteAllTitle": "Delete all originals?",
+        "deleteAllBody": "The saved originals of this page are removed for good. The text in the editor stays as it is.",
+        "deleteAllYes": "Delete",
+        "deleteAllNo": "Cancel",
+        "allDeleted": "All originals deleted.",
+        "list": "Pastes, newest first",
+        "changes_one": "{{count}} change",
+        "changes_other": "{{count}} changes",
+        "tooLarge": "Too large to clean up ({{size}} MB): pasted unchanged, no original saved.",
+        "reason": {
+          "checking": "Checking the checksum … restoring and copying are disabled until it is done.",
+          "damaged": "Damaged: the checksum does not match the saved original or is missing. Restoring is disabled; copying stays possible, but the content may be faulty.",
+          "unverifiable": "Cannot be verified: the checksum could not be computed here (WebCrypto is missing or the check failed). Restoring is disabled; copying stays possible.",
+          "empty": "The cleaned text was empty. The place cannot be found; please copy the original.",
+          "missing": "The cleaned text is no longer in the text unchanged.",
+          "ambiguous": "The cleaned text occurs more than once in the text."
+        },
+        "rules": {
+          "control": "Invisible characters",
+          "pageNumbers": "Page numbers",
+          "repeated": "Headers and footers",
+          "webNoise": "Web page controls",
+          "fragments": "Line breaks",
+          "spaces": "Spaces",
+          "blankLines": "Blank lines"
+        }
+      },
       "rules": {
         "all": "All rules",
         "allHint": "Timestamps, broken lines, spaces and paragraphs in one step",
@@ -174,7 +1018,40 @@
       "resume": "Continue",
       "resumeHint": "Continues where you left off",
       "restart": "Start over",
-      "moreOptions": "More options: speed and timer",
+      "moreOptions": "More: stop, position and tools",
+      "percentRead": "Text: {{percent}} % read",
+      "voiceIs": "Voice: {{name}}",
+      "transport": "Playback",
+      "previousParagraph": "Previous paragraph",
+      "nextParagraph": "Next paragraph",
+      "paragraph": "Paragraph",
+      "sentence": "Sentence",
+      "tempo": "Speed",
+      "voice": "Voice",
+      "language": "Language",
+      "languageNone": "There is no other language for this text yet.",
+      "more": "More",
+      "languageOriginal": "Original",
+      "languageRead": "Read in",
+      "languageTranslate": "Translate to {{lang}} …",
+      "languageTranslating": "Translating …",
+      "live": {
+        "menuHead": "Read live in",
+        "badge": "Live · {{lang}}",
+        "region": "Live translation into {{lang}}",
+        "stop": "Stop live translation",
+        "waiting": "Translating the sentence …",
+        "existing": "A finished translation into {{lang}} already exists.",
+        "openExisting": "Open translation",
+        "error": {
+          "no_local_model": "No local language model is running. Live translation only uses a local model; please start one under Models.",
+          "permission_unavailable": "Translation is not permitted (AI rules).",
+          "translation_failed": "Translation failed.",
+          "unusable_reply": "The model returned no usable translation.",
+          "source_invalid": "This text cannot be translated live.",
+          "failed": "Live translation failed."
+        }
+      },
       "sleepLeft": "{{minutes}} min left",
       "sleepOff": "Off",
       "sleepMinutes": "{{minutes}} minutes",
@@ -553,6 +1430,8 @@
           "phase": {
             "uploading": "Sending the recording to Gradium …",
             "waiting": "Gradium is creating the voice …",
+      "waitingTitle": "No connection to the download server. Local Voice is waiting and will try again.",
+      "waitingTitleDns": "Hugging Face is unreachable (server name cannot be resolved). Local Voice is waiting and will try again. On a corporate network, set a proxy under Settings › General if needed.",
             "downloading": "Loading the voice file …"
           },
           "overwrite": "An own voice “{{name}}” already exists. “Replace and create” overwrites it.",
@@ -1192,6 +2071,7 @@
       "piperNoVoice": "Piper – no voice selected",
       "piperVoiceMissing": "Piper – voice “{{id}}” unavailable",
       "piperNotSetUp": "{{name}} · Piper – not set up",
+      "fishGroup": "Fish Speech",
       "fishNotSetUp": "Fish Speech – not set up",
       "notSetUpHint": "This voice is not set up and cannot read aloud. Pick a voice that is set up, or set it up under Models > Read-aloud voices.",
       "noEngineHint": "No speech output set up yet. Under Models > Read-aloud voices you can download the lightweight Piper voice – no graphics card and no extra software needed.",
@@ -1288,6 +2168,7 @@
       "back": "Back",
       "noBooksHint": "Drop an EPUB, PDF, DOCX or audiobook here, or add one. Loose texts are under “Texts”.",
       "addBook": "Add book",
+      "booksInLibrary": "Books in the library",
       "noLoose": "No loose texts",
       "noPages": "No pages yet",
       "newPage": "New page",
@@ -1700,6 +2581,32 @@
     "tidyHint": "Clean up the text for reading – removes page numbers, headers, hyphenation and line breaks, nothing is shortened",
     "tidying": "Cleaning up …",
     "tidyDone": "Text cleaned up.",
+    "prep": {
+      "bookTitle": "Book detected",
+      "bookHint": "For books, “Prepare text” in the editor menu removes page numbers, headers and hyphenation without AI and corrects chapter by chapter with progress, pause and stop.",
+      "bookOpen": "Prepare book …",
+      "title": "Clean up text",
+      "description": "Choose what should happen. The text is replaced, “Undo” brings the original back.",
+      "close": "Close",
+      "run": "Clean up",
+      "running": "Cleaning up …",
+      "nothing": "Nothing to clean up.",
+      "ai": "AI",
+      "buttonHint": "Clean up text: formatting, page numbers and stray characters, spelling and grammar",
+      "cloud": "The AI steps send the text to {{provider}}. I agree for this run.",
+      "cloudUnknown": "Checking where the AI steps send the text …",
+      "keeps": "Speakers, tags and page marks are kept. Nothing is shortened.",
+      "steps": {
+        "rules": "Tidy formatting",
+        "layout": "Remove page numbers and stray characters",
+        "spelling": "Fix spelling and grammar"
+      },
+      "hints": {
+        "rules": "Timestamps, double spaces, broken lines, paragraphs. No AI, instant.",
+        "layout": "Page numbers, headers and footers, footnote markers, hyphenation and hard line breaks.",
+        "spelling": "Only lines with mistakes change; wording and style stay."
+      }
+    },
     "tidyUndo": "Undo",
     "speech": "Create speaking version …",
     "speechHint": "The AI sharpens punctuation, splits long sentences and writes out numbers so the voice stresses the right words – nothing is cut",
@@ -1926,6 +2833,20 @@
     }
   },
   "modelSelector": {
+    "download": {
+      "details": "Details",
+      "detailsTitle": "Technical details",
+      "waiting": "Retrying in {{seconds}} s ({{attempt}}/{{max}})",
+      "fault": {
+        "dns": "Cannot reach Hugging Face: this computer cannot resolve the server name. Either the internet is down right now, or the corporate network only allows access through a proxy (Settings › General › Proxy for downloads).",
+        "proxyAuth": "The proxy requires a login Local Voice cannot provide. Ask your IT whether huggingface.co can be allowed without login.",
+        "proxy": "The proxy is unreachable or refuses the connection. Please check the proxy setting under Settings › General.",
+        "offline": "No connection to the download server. Please check the network connection and start the download again.",
+        "timeout": "The download server does not respond. Please try again later.",
+        "certificate": "The secure connection was refused (certificate). A corporate proxy often inspects traffic; IT then needs to install its certificate on this computer.",
+        "blocked": "The network blocks the download (access denied). Ask your IT to allow huggingface.co."
+      }
+    },
     "custom": "Custom",
     "legacy": "Legacy",
     "nonCommercial": "Non-commercial only",
@@ -1945,6 +2866,9 @@
     "loading": "Loading {{modelName}}...",
     "loadingGeneric": "Loading...",
     "modelError": "Model Error",
+    "loadFailed": "Model not loaded",
+    "switchFailed": "Model not switched",
+    "statusCheckFailed": "Status unknown",
     "modelUnloaded": "Model Unloaded",
     "noModelDownloadRequired": "No Model - Download Required",
     "deleteModel": "Delete {{modelName}}",
@@ -2727,6 +3651,12 @@
       },
       "disabledHint": "Post-processing is off. Turn it on to have a language model clean up dictated text — and to pick the provider that meeting minutes use."
     },
+    "accurateModel": {
+      "title": "Accurate model for difficult recordings",
+      "description": "A second model for single recordings the dictation model got wrong. In the history, a recording can be transcribed again with it. The model is loaded in addition to the dictation model and released afterwards; the dictation model stays as it is. Before the run starts, the app checks whether you are dictating, recording, or a meeting is being processed; if so, the run does not start. This is a check, not a lock: if you start dictating shortly afterwards or while it runs, the run continues and dictation may respond more slowly. Any installed model can be chosen, including your own Whisper files (.bin or .gguf) in the model folder.",
+      "none": "None",
+      "notInstalled": "{{model}} (not installed)"
+    },
     "history": {
       "title": "History",
       "openFolder": "Open Recordings Folder",
@@ -2739,6 +3669,16 @@
       "deleteError": "Failed to delete entry. Please try again.",
       "retranscribe": "Re-transcribe",
       "retranscribeError": "Failed to re-transcribe. Please try again.",
+      "retranscribeAccurate": "Re-transcribe with the accurate model",
+      "accurateUnset": "No accurate model is set. Choose one under Settings > Input.",
+      "accurateMissing": "The accurate model is not installed any more. Choose another one under Settings > Input.",
+      "accurateMemory": "Not enough free memory to load the accurate model next to the dictation model. Close other programs or pick a smaller model.",
+      "accurateLive": "Dictation, a recording, a model load or meeting processing is in progress. The accurate model was therefore not started. Please try again afterwards.",
+      "accurateBusy": "The accurate model is working on another recording. Please wait until it has finished.",
+      "accurateLoadFailed": "The accurate model could not be loaded. The recording was left unchanged. The log file has the cause.",
+      "accuratePostProcessFailed": "Post-processing failed. The recording was left unchanged.",
+      "retryBusy": "This recording is already being transcribed again.",
+      "entryChanged": "The recording was changed or deleted in the meantime. The result was discarded.",
       "transcribing": "Transcribing...",
       "transcriptionFailed": "Transcription failed. You can re-transcribe using the retry icon."
     },
@@ -2995,18 +3935,84 @@
         "choose": "Choose folder…",
         "clear": "Remove",
         "none": "No folder set"
+      },
+      "downloadProxy": {
+        "title": "Proxy",
+        "description": "Applies to all internet connections: models, updates, cloud providers, calendars and integrations. Leave empty: Local Voice uses the proxy the way Windows does (proxy script or PAC file, automatic detection, system proxy). Only fill in if the connection still fails on a corporate network, e.g. proxy.example.org:8080. \"direct\" connects without a proxy. Local services on this computer never use a proxy.",
+        "placeholder": "Like Windows (automatic)",
+        "save": "Apply",
+        "reset": "Reset"
       }
     },
     "llm": {
+        "unavailable": {
+          "short": "not installed",
+          "activeBadge": "chosen · not available here",
+          "activeHint": "This subscription's CLI is not installed on this PC. The app uses another released model until the CLI is available.",
+          "fallback": "Not available on this PC (CLI not installed). The app uses {{model}} instead.",
+          "noFallback": "Not available on this PC (CLI not installed). Release a local model so the app works without installing anything."
+        },
         "cliStatus": {
+          "install": {
+            "download": "Download and sign in",
+            "cancel": "Cancel",
+            "select": "Select existing program…",
+            "remove": "Reset selection",
+            "docs": "Open provider's guide",
+            "help": "If the program is already on this computer, for example installed by IT, select it. If the download is blocked, the provider's guide can help.",
+            "progress": "Download progress",
+            "pathInvalid": "The selected program is gone. The app is searching for it again.",
+            "policy": "Don't download subscription programs",
+            "policyHelp": "For computers where IT distributes Claude Code and Codex. The app downloads nothing; you can only select an existing program.",
+            "phases": {
+              "pruefen": "Looking for the latest version…",
+              "laden": "Downloading program…",
+              "pruefsumme": "Verifying authenticity…",
+              "ablegen": "Saving program…",
+              "anmelden": "Opening sign-in in your browser…"
+            },
+            "errors": {
+              "netz_gesperrt": "This computer can't reach {{ziel}}; the company network is probably blocking the download. Select an existing program or ask IT to allow {{ziel}}.",
+              "blockiert": "Windows or your antivirus blocked the program. IT can allow it or install it for you.",
+              "pruefsumme": "The downloaded file doesn't match the provider's checksum and was deleted. Please try again later.",
+              "speicher": "There isn't enough disk space for the program.",
+              "abgebrochen": "Download cancelled.",
+              "richtlinie": "Downloading subscription programs is turned off on this computer. Select an existing program.",
+              "pfad": "Please select the provider's program file (claude.exe or codex.exe), not a shortcut.",
+              "ungueltig": "The provider currently offers no suitable program file for this computer. The provider's guide can help.",
+              "beschaeftigt": "A download is already running.",
+              "anmelden": "The program is installed, but the sign-in couldn't be opened. Click “Sign in”."
+            }
+          },
           "loggedIn": "Signed in.",
           "loggedOut": "Not signed in. Signing in opens a window and then your browser.",
           "unknown": "The sign-in could not be checked.",
           "login": "Sign in",
           "setup": "Set up and sign in",
+          "setupHelp": "This needs access to claude.ai or chatgpt.com. The app first checks whether your network allows it.",
+          "checking": "Checking connection …",
+          "blocked": {
+            "title": {
+              "claude_cli": "Your network blocks claude.ai.",
+              "codex_cli": "Your network blocks chatgpt.com."
+            },
+            "reason": {
+              "blocked": "The company proxy denies access. Setup would fail, so no window opens.",
+              "proxyAuth": "The proxy requires a sign-in that failed with your Windows account. So no window opens.",
+              "proxy": "The proxy does not allow a connection there. So no window opens."
+            },
+            "instead": {
+              "claude_cli": "Use Anthropic with an API key or a local model instead. Or ask IT to allow claude.ai.",
+              "codex_cli": "Use OpenAI with an API key or a local model instead. Or ask IT to allow chatgpt.com."
+            },
+            "useApi": {
+              "claude_cli": "Set up Anthropic with an API key",
+              "codex_cli": "Set up OpenAI with an API key"
+            }
+          },
           "missing": {
-            "claude_cli": "Claude Code is missing on this computer. “Set up and sign in” downloads the official program from Anthropic (no admin rights needed) and then opens the sign-in in your browser. Without a Claude plan, use an “Anthropic” connection with an API key.",
-            "codex_cli": "The Codex CLI is missing on this computer. “Set up and sign in” downloads the official program from OpenAI (no admin rights needed) and then opens the sign-in in your browser. Without a ChatGPT plan, use an “OpenAI” connection with an API key."
+            "claude_cli": "Claude Code isn't installed on this computer. “Download and sign in” downloads the official program from Anthropic into your user profile, with no admin rights and no script, and then opens the sign-in in your browser. Without a Claude plan, use the “Anthropic” connection with an API key.",
+            "codex_cli": "The Codex CLI isn't installed on this computer. “Download and sign in” downloads the official program from OpenAI into your user profile, with no admin rights and no script, and then opens the sign-in in your browser. Without a ChatGPT plan, use the “OpenAI” connection with an API key."
           }
         },
         "cli": {
@@ -3107,6 +4113,16 @@
         "keyMissing": "No API key has been entered for this connection yet. Paste it above, leave the field, then load again.",
         "keyMissingAbo": "No API key has been entered for this connection. An API key is a separate, pay-per-use account with the provider. For your subscription, add “{{abo}}” below instead.",
         "keyRejected": "The provider rejects the key (HTTP {{status}}). Please check that it is complete and still valid.",
+        "http": {
+          "unauthorized": "The provider does not accept the key (HTTP 401). It is invalid or not enabled for this region. For EU data residency you need a key from a project with region EU.",
+          "forbidden": "The key may not read the model list (HTTP 403). Please check the key's permissions in your provider account.",
+          "notFound": "There is no model list at this address (HTTP 404). Please check the connection's address.",
+          "proxyAuth": "The proxy requires a sign-in that failed with your Windows account (HTTP 407). Please ask IT whether this provider can be reached without sign-in.",
+          "rateLimited": "The provider is throttling requests (HTTP 429). Please try again shortly.",
+          "server": "The provider has a problem (HTTP {{status}}). Please try again later.",
+          "other": "The model list could not be loaded (HTTP {{status}}).",
+          "provider": "Provider error code: {{message}}"
+        },
         "aboTemplate": {
           "claude_cli": "Claude subscription (Claude Code)",
           "codex_cli": "ChatGPT subscription (Codex)"
@@ -3206,6 +4222,12 @@
     "updateCheckingDisabled": "Update Checking Disabled",
     "downloading": "Downloading... {{progress}}%",
     "installing": "Installing...",
+    "downloadingNoProgress": "Downloading …",
+    "waitingForRecording": "Installs after the recording …",
+    "updatedTo": {
+      "title": "Updated to {{version}}",
+      "description": "The new version is running. The release notes list what changed."
+    },
     "preparing": "Preparing...",
     "checkForUpdates": "Check for updates",
     "portableUpdateTitle": "Manual update required",
@@ -3219,7 +4241,10 @@
       "description": "You are on {{current}}. Install now? The app restarts afterwards.",
       "install": "Install now",
       "later": "Later",
-      "noNotes": "No release notes for this version."
+      "noNotes": "No release notes for this version.",
+      "titleHotfix": "Hotfix {{version}} is available",
+      "changes": "What changes",
+      "recordingActive": "A recording or playback is running. If you install now, the app downloads the update and installs it once that has finished."
     }
   },
   "whatsNew": {
@@ -3233,7 +4258,12 @@
     "copy": "Copy",
     "clear": "Clear",
     "noOptionsFound": "No options found",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "auswahlfeld": {
+      "vorschlaege_one": "{{count}} suggestion",
+      "vorschlaege_other": "{{count}} suggestions",
+      "keinVorschlag": "No suggestion, the typed text is kept"
+    }
   },
   "accessibility": {
     "permissionsDescription": "Local Voice AI needs accessibility permissions to type transcribed text.",
@@ -3280,6 +4310,15 @@
       "speaking": "Speaking",
       "end": "End conversation"
     },
+    "meeting": {
+      "mic": "Own microphone",
+      "system": "System audio",
+      "label": {
+        "both": "Meeting recording is running – own microphone and system audio",
+        "mic": "Meeting recording is running – own microphone",
+        "system": "Meeting recording is running – system audio"
+      }
+    },
     "transcribing": "Transcribing...",
     "processing": "Processing...",
     "notice": {
@@ -3325,6 +4364,103 @@
     "unavailable": "Microphone level unavailable — access denied or no device."
   },
   "meetings": {
+    "playDock": {
+      "label": "Playback",
+      "track": "Audio track",
+      "play": "Play",
+      "pause": "Pause",
+      "back": "Back {{seconds}} seconds",
+      "forward": "Forward {{seconds}} seconds",
+      "position": "Playback position",
+      "positionText": "{{time}} of {{total}}",
+      "rate": "Playback speed",
+      "rateValue": "Playback speed {{rate}}",
+      "close": "Close playback",
+      "timeRef": "Play from {{time}}"
+    },
+    "find": {
+      "open": "Search transcript",
+      "key": "Ctrl+F",
+      "region": "Search in transcript",
+      "input": "Search term",
+      "placeholder": "Search transcript",
+      "hint": "Enter: next match, Shift+Enter: previous match, Esc: close search",
+      "position": "{{n}} of {{total}}",
+      "none": "No matches",
+      "next": "Next match",
+      "prev": "Previous match",
+      "close": "Close search"
+    },
+    "command": {
+      "trigger": "Search and commands",
+      "key": "Ctrl+K",
+      "dialog": "Search and commands",
+      "input": "Search or type a command",
+      "placeholder": "Search or type a command …",
+      "projectInput": "Search projects",
+      "projectPlaceholder": "Search projects …",
+      "results": "Results",
+      "back": "Back",
+      "esc": "Esc",
+      "open": "Open",
+      "loading": "Searching …",
+      "none": "No results",
+      "noneFor": "No results for “{{query}}”",
+      "count_one": "{{count}} result",
+      "count_other": "{{count}} results",
+      "error": "The search did not work. Please try again.",
+      "goToProject": "Go to project …",
+      "goToProjectNamed": "Go to project “{{name}}”",
+      "quoteOpen": "“",
+      "quoteClose": "”",
+      "separator": " · ",
+      "groups": {
+        "title": "Title",
+        "notes": "Notes",
+        "transcript": "Transcript",
+        "slides": "Slides",
+        "commands": "Commands",
+        "recent": "Recent",
+        "projects": "Projects"
+      },
+      "actions": {
+        "record": "New recording",
+        "recordBusy": "A recording is already running.",
+        "import": "Import file",
+        "importBusy": "An import is running.",
+        "link": "Add link",
+        "askAll": "Ask all recordings"
+      }
+    },
+    "statusLine": {
+      "local": "Stored on this device",
+      "aiHint": "AI text can contain errors"
+    },
+    "ask": {
+      "button": "Ask",
+      "key": "Ctrl+J",
+      "dialogLabel": "Ask a question",
+      "enlarge": "Enlarge",
+      "shrink": "Make smaller",
+      "floating": "Ask is open as a floating panel over the content.",
+      "dock": "Show it here",
+      "scope": {
+        "label": "Scope",
+        "meeting": "This recording",
+        "project": "Project",
+        "all": "All"
+      }
+    },
+    "progressLine": {
+      "label": "Processing",
+      "queue": "Queue ({{count}})",
+      "queueList": "Waiting files",
+      "toFront": "Move up",
+      "remove": "Remove",
+      "toFrontNamed": "Move “{{title}}” up",
+      "removeNamed": "Remove “{{title}}” from the queue",
+      "unknownTitle": "Untitled"
+    },
     "parts": {
       "orderLabel": "Order of the parts",
       "moveUp": "Move “{{name}}” up",
@@ -3510,6 +4646,7 @@
             "silent": "System audio is delivering no signal.",
             "clipping": "System audio is overdriven."
           },
+          "chooseMic": "Choose microphone",
           "queue_overflow": "Live processing cannot keep up. The recording is complete, but the live transcript may have gaps.",
           "vad_unavailable": "Speech detection (VAD) is unavailable. The live transcript runs in coarse 20-second blocks.",
           "loopback_died": "System audio failed. The recording continues with the microphone only."
@@ -3619,6 +4756,16 @@
       }
     },
     "prompt": {
+      "plan": {
+        "titel": "Planned meeting",
+        "ergebnis": "Outcome",
+        "agendaLeer": "No agenda",
+        "einwilligungen": "Consent status",
+        "keineTranskription": "Transcription is not planned. Only notes will be taken.",
+        "nichtIdentifiziert": "unidentified",
+        "keinePersonen": "No people recorded yet.",
+        "stand": "{{zugestimmt}} agreed, {{offen}} pending, {{abgelehnt}} declined, {{unbekannt}} unidentified"
+      },
       "noEvent": "Meeting",
       "startsIn": "starts in {{count}} min",
       "startsNow": "starts now",
@@ -3646,8 +4793,14 @@
         "confirm": "Start recording"
       }
     },
+    "noSpeech": {
+      "text": "No speech detected. The signal was silent or contained no speech. Check the microphone and record again if needed."
+    },
     "live": {
       "empty": "No segments yet — the first one appears after ~20 seconds.",
+      "emptyYoutube": "No transcript yet. Start “Transcribe while playing” above.",
+      "emptyProcessing": "The transcript appears here as soon as the first sections are done.",
+      "emptyNeutral": "No transcript yet.",
       "me": "Me",
       "remote": "Other party",
       "mixed": "Recording"
@@ -3757,11 +4910,22 @@
     "errors": {
       "consentRequired": "Recording will not start without confirmed consent.",
       "dictationActive": "A dictation is currently running — please stop it first.",
-      "deltaStoreFailed": "The transcript could not be saved. The recording keeps running.",
+      "deltaStoreFailed": "The transcript could not be saved yet. Another attempt will follow.",
+      "deltaStoreLost": "Some sections between {{start}} and {{end}} could not be saved.",
       "chunkTranscriptionFailed": "A chunk could not be transcribed. The recording keeps running.",
       "loopbackStartTimeout": "System audio could not be started — the recording continues with the microphone only.",
       "loopbackStartFailed": "System audio failed to start — the recording continues with the microphone only.",
       "loopbackDied": "System audio failed during the recording — the meeting continues with the microphone only.",
+      "meetingModelFallback": "The meeting model is missing, so the transcript is less accurate. You can download it under Models; the recording continues.",
+      "playbackCaptureFailed": "The system sound could not be recorded. Is an output device connected and selected in Windows?",
+      "playbackCaptureTimeout": "The system sound does not respond. Please check the output device and driver and try again.",
+      "playbackCaptureDied": "The system sound failed while transcribing. Stop the recording; what was transcribed so far is kept.",
+      "startCancelled": "The start was cancelled.",
+      "startBusy": "The recording is still starting. Please try again in a moment.",
+      "recordingBusy": "This meeting's recording is still being finished. Nothing was deleted. Please try again in a moment.",
+      "deleteInProgress": "This meeting is already being deleted.",
+      "invalidOperation": "The operation could not be matched. Please try again.",
+      "audioWriteFailed": "The recording could no longer be written to disk (disk full?). The live transcript keeps running, but the sound is no longer saved; no final pass runs from this recording.",
       "micStreamError": "The microphone stream reported an error during recording — some audio may be missing.",
       "importFailed": "The file could not be imported.",
       "alreadyRecording": "A recording is already running.",
@@ -3774,8 +4938,17 @@
       "audioMissing": "The recording is no longer on disk (retention period expired).",
       "importSourceMissing": "The file was deleted or moved before its turn came.",
       "importPathInvalid": "The file path contains characters that are not supported.",
+      "invalidRange": "The range is not valid: the start must be before the end and inside the recording.",
+      "nothingToTrim": "The range is the whole recording: there is nothing to trim.",
+      "trimChanged": "The recording changed in the meantime. Nothing was changed; please try again.",
+      "metadataUnreadable": "The metadata of this meeting cannot be read. Nothing was changed or deleted.",
+      "rerunPending": "First resume or discard the paused re-transcription.",
+      "rerunRangeDamaged": "The range of the paused re-transcription is damaged. It was not resumed and stays unchanged; please discard it and start again.",
+      "trimFailed": "Trimming failed. The recording was left unchanged.",
+      "wavUnreadable": "The audio file cannot be read.",
+      "wavWriteFailed": "The trimmed recording could not be written (disk space?). Nothing was changed.",
       "retranscribeFailed": "Re-transcription failed. The transcript was left unchanged.",
-      "finalPassSkipped": "Final pass skipped – the live transcript stays valid (model missing, not enough memory, or cancelled).",
+      "finalPassSkipped": "Final pass skipped – the live transcript stays valid (model missing, not enough memory, cancelled, or the recording is incomplete).",
       "finalPassStopped": "Post-processing stopped – the live transcript stays valid.",
       "meetingBusy": "This meeting is being processed right now.",
       "meetingsUnavailable": "Meetings are not available right now: the database could not be opened at start-up. Please restart the app; if that does not help, the log file names the cause.",
@@ -3784,7 +4957,12 @@
       "subtitleInvalid": "No valid subtitle format recognised (VTT or SRT expected).",
       "listFailed": "The meeting list could not be loaded: {{error}}",
       "consentNotPending": "This request is no longer open: it was already decided, has expired or the workflow was cancelled.",
-      "consentInvalid": "This is not a request to record."
+      "consentInvalid": "This is not a request to record.",
+      "notesOnly": "This planned meeting is notes only: it is not transcribed without the consent of everyone present.",
+      "notesOnlyNotPlanned": "The plan for this meeting does not include a transcript. It is notes only.",
+      "notesOnlyRefused": "At least one person present declines the transcript. It is notes only.",
+      "notesOnlyOpen": "Not everyone present has agreed to the transcript yet. Until then it is notes only.",
+      "gateUnverifiable": "The consents could not be checked just now, so nothing is transcribed. Please try again in a moment; if that does not help, the cause is in the log file."
     },
     "retention": {
       "title": "Audio file retention",
@@ -3849,6 +5027,11 @@
       "removedBody": "This file has not been transcribed yet. You can put it back at the end of the queue.",
       "requeue": "Queue again",
       "startsSoon": "Starts shortly.",
+      "deferred": {
+        "slot": "Waiting for a free slot: another job holds the second slot (attempt {{tries}}/{{max}}). The file is retried automatically.",
+        "memory": "Waiting for memory: there was not enough free for another simultaneous transcription (attempt {{tries}}/{{max}}). The file is retried automatically; “Remove from the queue” cancels it.",
+        "shared": "Waiting for the shared slot: after {{max}} attempts without free memory the file starts as soon as the running transcription is done."
+      },
       "heldForRecording": "Paused – a recording is running",
       "reason": {
         "slot": "Another transcription is running. This file is next after it.",
@@ -4132,19 +5315,22 @@
       "cancelled": "Generation was cancelled.",
       "errors": {
         "doc_type_unknown": "Unknown document type.",
+        "nur_notizen": "The plan's consent gate applies to this meeting: without the consent of everyone present, no minutes are created from the transcript. Add the consents in the plan or work with notes.",
         "minutes_busy": "Minutes are already being generated for this meeting.",
         "job_busy": "Another job is already running for this meeting (for example AI notes).",
         "minutes_cancelled": "Generation was cancelled.",
         "meeting_not_found": "The meeting no longer exists.",
         "meeting_not_finished": "The recording is still running. Minutes can only be generated after it has stopped.",
-        "no_transcript": "There is no transcript yet to write minutes from.",
+        "no_transcript": "Minutes need a transcript first. In the “Transcript” tab, start a recording or transcribe the video while it plays.",
         "template_not_found": "This template no longer exists. Please choose another one.",
         "no_provider": "No language model set up (Settings → Post-processing).",
         "no_model": "No model entered for the provider (Settings → Post-processing → Model).",
         "memory_low": "Not enough free memory for the language model. Please close other programs and try again.",
+        "cloud_gesperrt": "A cloud model is blocked for this recording: it is not linked to a calendar event, so the attendees are not established. Choose a local language model in the status bar below and create the minutes again, or deliberately release the cloud for this recording.",
         "llm_failed": "The language model did not deliver usable minutes: {{error}}",
         "store_failed": "The minutes could not be saved: {{error}}"
-      }
+      },
+      "cloudBlocked": { "release": "Release cloud for this recording …" }
     },
     "language": {
       "title": "Transcription language",
@@ -4235,7 +5421,37 @@
       "participantAdd": "Add",
       "participantRemoveHint": "Remove from the participants of this meeting",
       "template": "Template: {{name}}",
-      "templateHint": "Click to change the template"
+      "templateHint": "Click to change the template",
+      "compareVariants": "Compare versions",
+      "templateMenu": "Template",
+      "dateName": "Date and time",
+      "dateHint": "Click to open the details with date, duration and source ({{source}})",
+      "copyMenu": {
+        "button": "Copy",
+        "hint": "Copy, save, export or email the minutes or transcript",
+        "label": "Copy and share",
+        "transcript": "Copy transcript",
+        "transcriptHint": "With speakers and timestamps",
+        "minutesSave": "Save minutes …",
+        "documentSave": "Save document …",
+        "minutesSaveHint": "As Word, PDF, PowerPoint, text or Markdown",
+        "transcriptSave": "Save transcript …",
+        "transcriptSaveHint": "As Word, text or Markdown",
+        "export": "Export …",
+        "email": "By email …"
+      },
+      "more": {
+        "button": "More",
+        "hint": "Read aloud, re-transcribe, trim, translate, template, details, delete …"
+      },
+      "doc": {
+        "minutes": "Minutes",
+        "readAloud": "Read {{title}} aloud",
+        "saveAudio": "Save {{title}} as audio",
+        "edit": "Edit {{title}}",
+        "regenerate": "Regenerate {{title}}",
+        "generate": "Generate {{title}}"
+      }
     },
     "detailsDialog": {
       "title": "Details",
@@ -4312,6 +5528,10 @@
       "retranscribe": "Re-transcribe …",
       "translate": "Translate to …",
       "translateHint": "Translates the transcript sentence by sentence into another language. The original stays as its own version.",
+      "trim": "Trim recording …",
+      "trimHint": "Cuts the recording down to a range for good.",
+      "trimNoAudio": "Without an audio file there is nothing to trim.",
+      "trimBusy": "A task is running, the recording cannot be trimmed.",
       "retranscribeBusy": "A job is running for this meeting, it cannot be re-transcribed now.",
       "retranscribeNoAudio": "Without an audio file there is nothing to re-transcribe.",
       "regenNotes": "Regenerate AI notes",
@@ -4332,6 +5552,28 @@
       "templateTitle": "Choose template",
       "templateBody": "The template decides how the AI notes and the minutes of this meeting are structured.",
       "close": "Close"
+    },
+    "range": {
+      "from": "From",
+      "to": "To",
+      "slider": "Range of the recording",
+      "startAria": "Start of the range",
+      "endAria": "End of the range",
+      "length": "Range: {{length}} of {{total}}",
+      "invalidTime": "Time not readable. Examples: 1:05 or 1:02:30."
+    },
+    "trim": {
+      "title": "Trim recording",
+      "intro": "Choose the part of the recording to keep.",
+      "warning": "The audio outside the range is removed from the recording. The original files stay in the meeting folder as a backup for now; the storage is only freed with a later update. Transcript passages outside are dropped, and the timestamps start at 0:00 afterwards. Older versions are trimmed as well. This cannot be undone in the app.",
+      "newLength": "New length: {{length}} of {{total}}",
+      "nothing": "The range is the whole recording: there is nothing to trim.",
+      "submit": "Trim",
+      "cancel": "Cancel",
+      "close": "Close",
+      "done": "Recording trimmed. New length: {{length}}.",
+      "reloadFailed": "The recording was trimmed, but the new state could not be loaded. Playback stays off until it is loaded.",
+      "reload": "Reload"
     },
     "retranscribeDialog": {
       "title": "Re-transcribe",
@@ -4479,6 +5721,10 @@
       "languageAuto": "Detect automatically",
       "suggestInstalled": "Suited to this language: {{model}} (installed, selected).",
       "suggestMissing": "{{model}} would suit this language. It is not installed yet: download it under Models and pick it here.",
+      "rangeLabel": "Range",
+      "rangeAll": "Whole recording",
+      "rangeOnly": "Only a range",
+      "rangeHint": "Only the selected range is transcribed; timestamps stay aligned with the recording. The rest stays in the previous version.",
       "start": "Re-transcribe",
       "running": "Transcribing…",
       "runningHint": "The existing transcript is kept as a version. While the run progresses the view shows the new text; only at the end does it become the active version. If you stop early, the existing transcript stays active. This can take a while for long recordings."
@@ -4499,6 +5745,7 @@
       "loadError": "The notes could not be loaded: {{error}}",
       "tooLarge": "The notes are larger than {{limit}} KB and are no longer saved. Please shorten or split them.",
       "conflict": "The notes were changed in another window. Both versions have been merged.",
+      "notSaved": "Notes not saved. The draft is retained and saving will be retried. Please shorten oversized notes.",
       "status": {
         "saving": "Saving …",
         "dirty": "Unsaved changes",
@@ -5001,7 +6248,72 @@
       },
       "copy": "Copy",
       "copied": "Copied.",
-      "copyFailed": "Could not copy – please select the text."
+      "copyFailed": "Could not copy – please select the text.",
+      "release": {
+        "title": "Release for AI clients",
+        "description": "AI clients (MCP server, agents, voice call) only see meetings you release here. The basis is the attendee list of the linked calendar event and your own domains. Older meetings are therefore hidden at first.",
+        "ownDomains": "Own domains",
+        "ownDomainsDescription": "Addresses in these domains count as internal. \"example.org\" matches exactly, \"*.example.org\" also matches subdomains. Known public mail services and country suffixes such as \"co.at\" are rejected; the list is not complete, so check your entry. Every change deletes all existing releases.",
+        "ownDomainsPlaceholder": "example.org, *.example.org",
+        "ownDomainsSave": "Save",
+        "ownDomainsSaved": "Saved.",
+        "ownDomainsRejected": "Not accepted: {{list}}",
+        "ownDomainsSuggest": "Suggest from my e-mail addresses",
+        "ownDomainsSuggestNone": "No suggestion: no own address with a company domain is set.",
+        "ownDomainsSuggestHint": "Suggestion filled in. Please check and save.",
+        "cloudWithExternals": "Cloud models in meetings with external participants",
+        "cloudWithExternalsDescription": "Meetings you confirmed as \"with external participants\" also go to AI clients. Off by default. Meetings with unknown participants always stay blocked.",
+        "status": {
+          "allowedIntern": "Released (internal)",
+          "allowedExtern": "Released (with external participants)",
+          "blocked": "Blocked"
+        },
+        "list": {
+          "noEvent": "No linked calendar event with attendees: the meeting stays blocked.",
+          "intern": "According to the event, internal attendees only.",
+          "extern": "According to the event, with external attendees: {{list}}",
+          "unknown_one": "According to the event, {{count}} person without a usable address.",
+          "unknown_other": "According to the event, {{count}} people without a usable address.",
+          "noDomains": "No own domains set (Integrations › Local MCP server)."
+        },
+        "reasons": {
+          "kundenprofil_nur_lokal": "customer profile \"local only\"",
+          "einstufung_unbestaetigt": "not confirmed yet",
+          "einstufung_veraltet": "attendees or domains changed, please confirm again",
+          "teilnehmende_unbekannt": "unknown attendees",
+          "liste_ohne_termin": "no calendar event with attendees",
+          "teilnehmerinfo_veraltet": "calendar not synced since the meeting ended",
+          "teilnehmerinfo_unvollstaendig": "attendee list may be truncated",
+          "teilnehmerinfo_unbekannt": "state of the attendee list unknown",
+          "teilnehmende_extern": "external attendees, \"Cloud models in meetings with external participants\" is off"
+        },
+        "confirmIntern": "Release as internal",
+        "confirmExtern": "Confirm with external participants",
+        "revoke": "Revoke release",
+        "informed": "Participants have been informed about the purpose, recipients, cloud use and retention of sharing with AI clients.",
+        "legalBasis": "Legal basis",
+        "legalBasisChoose": "Please choose",
+        "legalBasisOptions": {
+          "einwilligung": "Consent (Art. 6(1)(a) GDPR)",
+          "vertrag": "Contract (Art. 6(1)(b) GDPR)",
+          "rechtliche_pflicht": "Legal obligation (Art. 6(1)(c) GDPR)",
+          "oeffentliche_aufgabe": "Public task (Art. 6(1)(e) GDPR)",
+          "berechtigtes_interesse": "Legitimate interest (Art. 6(1)(f) GDPR)",
+          "kollektivvereinbarung": "Works or service agreement"
+        },
+        "legalBasisHint": "The app does not check the legal basis; it records what you base the release on.",
+        "consentPresent": "Consent of all participants has been obtained (a notice does not replace it).",
+        "loadFailed": "The release status could not be loaded. The current status is unknown.",
+        "errors": {
+          "ki_freigabe_veraltet": "The attendees just changed. Please check again.",
+          "ki_freigabe_nicht_intern": "Not all attendees are internal.",
+          "ki_freigabe_ohne_information": "Please confirm first that the participants have been informed.",
+          "ki_freigabe_ohne_rechtsgrundlage": "Please choose the legal basis.",
+          "ki_freigabe_ohne_einwilligung": "For consent, please confirm that it has been obtained from everyone.",
+          "ki_freigabe_richtlinie_fehlt": "The release settings have not been applied yet. Please restart Local Voice AI.",
+          "generic": "The release could not be saved."
+        }
+      }
     },
     "recipes": {
       "bar": "Recipes",
@@ -5178,7 +6490,7 @@
         "region": "Differences per line"
       },
       "youtube": {
-        "needTool": "For subtitles and transcription, install yt-dlp yourself and switch on “private” in the settings.",
+        "needTool": "Faster with subtitles: install yt-dlp yourself and switch on “private” in the settings (optional).",
         "subtitles": "Load subtitles",
         "subtitlesBusy": "Looking for subtitles …",
         "pick": "Subtitle language",
@@ -5190,7 +6502,25 @@
         "ownDone": "The own transcription is done.",
         "trackManual": "{{name}} (uploaded)",
         "trackAuto": "{{name}} (automatic)",
-        "tools": "Subtitles and transcription"
+        "tools": "Subtitles and transcription",
+        "capture": {
+          "button": "Transcribe while playing",
+          "starting": "Starting …",
+          "explain": "The system sound is transcribed in real time while the embedded player plays. Play the video from start to end, keep the volume on and mute other sounds.",
+          "running": "Transcribing as long as the sound plays. Play the video from start to end. Use “Stop” in the recording controls to finish.",
+          "playHint": "Now play the video.",
+          "quiet": "No sound has arrived for a while. Is the video playing, is the volume on and is the player not muted? Or is the sound going to a different audio output, for example because you switched to headphones? Only the output that was selected at the start is recorded.",
+          "elsewhere": "Another recording is already running.",
+          "dialog": {
+            "title": "Transcribe while playing",
+            "body": "The app records the sound that comes out of your speakers or headphones while the video plays (system sound only, not the microphone) and transcribes it. The video is not downloaded.\n\nNote: everything that plays on the selected output device is recorded, including notification sounds, calls and anything else you can hear. Close other programs or mute their sounds before you start.\n\nConfirm that you have the permission required for this recording and transcription. Observe copyright and the platform's terms of use. A video being publicly available is not enough for that.",
+            "abort": "Cancel start",
+            "confirm": "Start transcribing"
+          },
+          "errors": {
+            "notReady": "This entry already has a transcript or a recording. Transcribing while playing only works for a YouTube meeting with neither."
+          }
+        }
       }
     },
     "slides": {
@@ -5227,6 +6557,7 @@
         "recordingActive": "A recording is running. The slides can be detected afterwards.",
         "notFinished": "The meeting is still being processed. The slides can be detected afterwards.",
         "noVideo": "This meeting has no video file.",
+        "retryLimit": "Slide detection in the background was stopped after several attempts. You can start it manually from the meeting details.",
         "videoMissing": "The video file was not found.",
         "ffmpegMissing": "Slide detection needs ffmpeg, which was not found.",
         "ffmpegFailed": "The video could not be read.",
@@ -5361,6 +6692,15 @@
     "ollamaWarmHint": "Loads the model for ten minutes so the next job starts without loading time.",
     "ollamaUnloadHint": "Frees the memory right away; the next job loads again and takes longer.",
     "spendTitle": "This month: {{monthCalls}} calls · tokens in {{monthIn}} / out {{monthOut}} · {{monthCost}}\nTotal: {{allCalls}} calls · tokens in {{allIn}} / out {{allOut}} · {{allCost}}"
+  },
+  "memoryGuard": {
+    "title": "Memory protection",
+    "groupDescription": "Keeps large models from filling up the PC's memory. Same setting as the memory icon at the bottom right.",
+    "switch": "Turn on memory protection",
+    "switchDescription": "The app loads no model that would exceed the limit and unloads unused ones first. Small models load with a warning.",
+    "limit": "Memory limit",
+    "limitDescription": "Share of total memory the PC may use at most with the new model. Default: 98 %.",
+    "changeLimit": "Change limit"
   },
   "resourceMeter": {
     "ram": "RAM {{used}} / {{total}} GB",
@@ -5832,7 +7172,7 @@
       "cloudTitle_one": "{{count}} file is only in the cloud and will not be processed",
       "cloudTitle_other": "{{count}} files are only in the cloud and will not be processed",
       "cloudFile": "{{file}} (workflow “{{workflow}}”)",
-      "cloudHint": "OneDrive placeholders are never downloaded. Set the file to “always keep on this device” and it will be picked up.",
+      "cloudHint": "OneDrive placeholders are not processed. Local Voice skips online-only files it recognizes. Simultaneous changes by the sync service can still trigger an automatic download while a file is being read. Set the file to “always keep on this device” and it will be picked up.",
       "channelTitle_one": "{{count}} YouTube channel is not responding",
       "channelTitle_other": "{{count}} YouTube channels are not responding",
       "channelLine": "{{channel}} (workflow “{{workflow}}”): {{failures}} failures in a row",
@@ -6462,6 +7802,8 @@
         "create": "Create"
       },
       "caps": {
+        "calendar_availability": "Read free/busy intervals for internal attendees (Calendars.ReadBasic).",
+        "mail_answers": "Read replies to open meeting polls from your inbox (Mail.Read).",
         "mail_send": "Send follow-up mails and reports as mail from your mailbox.",
         "files_write": "Put minutes and files into a OneDrive folder, large files in chunks.",
         "calendar_write": "Attach a note to the Outlook event of a meeting; the invitation stays unchanged.",
@@ -7027,6 +8369,14 @@
         "title": "Read calendar",
         "description": "Read appointments and attendees."
       },
+      "calendar_availability": {
+        "title": "Availability",
+        "description": "Read free/busy intervals for meeting polls."
+      },
+      "mail_answers": {
+        "title": "Read poll replies",
+        "description": "Read replies while a meeting poll is open."
+      },
       "calendar_write": {
         "title": "Create appointments",
         "description": "Create or change appointments."
@@ -7521,6 +8871,30 @@
     }
   },
   "voiceCall": {
+    "fehler": {
+      "titel": "No answer",
+      "cli_missing": "The subscription program (Claude Code or Codex) isn't installed on this computer.",
+      "cli_login": "The subscription program isn't signed in. Sign in once in your browser.",
+      "cli_limit": "Your plan's usage limit has been reached. Wait until it resets or choose another model.",
+      "zeitueberschreitung": "The model didn't answer in time.",
+      "tor_verworfen": "The answer contained no supported statements, so it wasn't shown.",
+      "schutz_gesperrt": "The protection check held back this message.",
+      "nur_lokal": "The selected model doesn't match this conversation's sovereignty. Choose a matching model or change the sovereignty.",
+      "einstufung": "This message wasn't sent to the model.",
+      "anbieter_fehlt": "No model is selected, or its connection is missing.",
+      "netz": "The provider can't be reached. Check your internet connection or proxy.",
+      "http_status": "The provider rejected the request (error {{status}}).",
+      "unbekannt": "The answer failed. See the log for details.",
+      "souveraenitaet": "Model doesn't match sovereignty “{{stufe}}”",
+      "souveraenitaet_sprecher": "Speaker blocked",
+      "souveraenitaet_denker": "Thinker blocked",
+      "aktion": {
+        "anmelden": "Sign in",
+        "einrichten": "Set up",
+        "erneut": "Try again",
+        "modell": "Choose model"
+      }
+    },
     "projekt": {
       "chip": "Project: {{name}}",
       "chipOhneName": "Project",
@@ -7598,6 +8972,8 @@
       "chipCount_other": "{{level}} · {{count}} areas",
       "level": "Sovereignty",
       "knowledge": "Knowledge",
+      "titleAssistent": "Shared: {{frei}}. The assistant “{{name}}” uses {{count}} of them.",
+      "vomAssistentAusgelassen": "not used by the assistant",
       "allSettings": "All settings …"
     },
     "model": {
@@ -7607,6 +8983,30 @@
       "models": "Model",
       "effort": "Reasoning effort",
       "allSettings": "All models …"
+    },
+    "assistant": {
+      "title": "Choose assistant",
+      "manage": "Manage assistants …",
+      "aria": "Assistant: {{name}}",
+      "ariaProjekt": "Assistant: {{name}} (does not apply in a project conversation)",
+      "ariaSpaeter": "Assistant: {{name}} (applies from the next conversation)",
+      "spaeter": "This choice applies from the next conversation. The current one keeps its assistant.",
+      "projekt": "In a project conversation the assistant does not apply.",
+      "all": "Everything",
+      "groupAll": "Default",
+      "groupTemplates": "Templates",
+      "groupOwn": "My assistants",
+      "switched": "New conversation with assistant {{name}}.",
+      "loadFailed": "Your own assistants cannot be read. Until that is fixed the assistant cannot be changed; Everything applies.",
+      "loadUnsafe": "The folder of your assistants is a link to another folder and is not used for security reasons. Until that is fixed the assistant cannot be changed; Everything applies.",
+      "loadFailedSpaeter": "Your own assistants cannot be read. Until that is fixed the assistant cannot be changed. The current conversation keeps its assistant; from the next one Everything applies.",
+      "loadUnsafeSpaeter": "The folder of your assistants is a link to another folder and is not used for security reasons. Until that is fixed the assistant cannot be changed. The current conversation keeps its assistant; from the next one Everything applies.",
+      "rejected_one": "{{count}} file is invalid and is not used.",
+      "rejected_other": "{{count}} files are invalid and are not used.",
+      "saveFailed": "The choice could not be saved. The assistant stays as it was.",
+      "saveOccupied": "The choice cannot be saved: the file aktiv.json is in use by something else. The assistant stays as it was.",
+      "saveReadFailed": "The choice cannot be saved because your assistants cannot be read.",
+      "saveUnsafe": "The choice cannot be saved: the folder of your assistants is a link to another folder and is not used for security reasons."
     },
     "options": {
       "label": "Conversation options",
@@ -7656,6 +9056,18 @@
     "transcript": "Conversation",
     "local": "local",
     "seconds": "{{value}} s",
+    "denken": {
+      "laeuft": "Thinking",
+      "fertig": "Thought for {{dauer}} s",
+      "titel": "Thought process",
+      "modell": "Asking {{modell}}",
+      "arbeitet": "Working on the answer …",
+      "sofort": "Quick local reply with {{modell}}",
+      "auftrag": "Still running in the background: “{{frage}}”",
+      "keineSchritte": "No intermediate steps",
+      "kontext_one": "Found {{count}} matching passage in your own content",
+      "kontext_other": "Found {{count}} matching passages in your own content"
+    },
     "aiAvatar": "AI",
     "latencyDetail": "Speech recognition {{stt}} ms · first sentence {{llm}} ms · voice {{tts}} ms",
     "firstSound": "⏱ {{last}} (avg {{median}})",
@@ -7934,12 +9346,12 @@
         "title": "Global knowledge (preview)",
         "switch": "Search all shared content",
         "hint": "Before each answer the app searches the shared areas locally and gives the model matching excerpts with sources. Local language model only; books only up to your reading position.",
-        "enableAll": "Turn on access to all app content",
-        "enableAllHint": "Turns the search on and shares every area: meetings with transcripts, dictations, earlier conversations, appointments, read-aloud pages, books, book notes and AI documents. Notebook sections remain a separate permission.",
-        "allOn": "All areas shared",
-        "allOnHint": "Meetings with transcripts, dictations, conversations, appointments, read-aloud pages, books, book notes and AI documents. You share notebook sections separately. You can switch off single areas above.",
-        "enableAllError": "Access could not be turned on completely. The previous permission still applies.",
-        "enableAllPartial": "Access could not be turned on and could not be fully reset. Please check the switches.",
+        "enableAll": "Share books, knowledge areas and transcripts",
+        "enableAllHint": "Turns the search on and shares these areas: meetings with transcripts, dictations, earlier conversations, appointments, read-aloud pages, books, book notes and AI documents. Not included: notebook sections (separate permission below) and the storage area (not yet connected to the voice call). The content goes only to the built-in local model.",
+        "allOn": "Books, knowledge areas and transcripts are shared",
+        "allOnHint": "Meetings with transcripts, dictations, conversations, appointments, read-aloud pages, books, book notes and AI documents. You share notebook sections separately; the storage area is not yet connected to the voice call. The content goes only to the built-in local model. You can switch off single areas above.",
+        "enableAllError": "The permission could not be saved. The previous setting still applies.",
+        "enableAllConflict": "The setting has changed in the meantime. Nothing was overwritten; the switches show the current state.",
         "localOnly": "Content currently goes only to the built-in local model. With {{model}}, the assistant answers without access to your content."
       },
       "notebook": {
@@ -8072,6 +9484,36 @@
     "suchen": "Search"
   },
   "library": {
+    "nowPlaying": {"region": "Reading aloud: {{title}}", "speaking": "Reading aloud", "paused": "Paused", "pause": "Pause reading", "resume": "Resume reading", "open": "Open reader"},
+    "transcriptionControls": {
+      "tempo": "Audiobook transcription pace",
+      "tempoHint": "Controls how much computing time audiobook transcription uses. Applies at the next audio block.",
+      "gentle": "Gentle",
+      "balanced": "Balanced",
+      "fast": "Fast",
+      "pause": "Pause",
+      "resume": "Resume",
+      "cancel": "Cancel",
+      "keepPartial": "Keep partial result for resuming",
+      "cancelAsk": "Cancel transcription?",
+      "cancelKeep": "Keep partial",
+      "cancelDiscard": "Discard",
+      "back": "Back",
+      "pauseHint": "Pause after the current block; resume later",
+      "resumeHint": "Resume where the transcription stopped",
+      "cancelHint": "Stop the transcription; what was recognised so far can be kept",
+      "retry": "Try again",
+      "retryHint": "Transcribe only the failed parts again",
+      "remove": "Remove",
+      "removeHint": "Remove the job from “In progress” and discard the partial result",
+      "removeAsk": "Remove job?",
+      "adopting": "Transcript is being transferred",
+      "error": "The transcription action could not be applied. Please try again.",
+      "pausing": "Pausing after the current block",
+      "paused": "Paused",
+      "stopping": "Cancelling after the current block",
+      "cancelled": "Cancelled"
+    },
     "sf": {
       "add": "Add language edition …",
       "badges": "Language editions: {{langs}}. Last active: {{current}}.",
@@ -8475,6 +9917,8 @@
       "missing": "Transcription not found",
       "missingParts": "Some parts have no transcription job: the audiobook cannot be transcribed completely.",
       "emptyTranscript": "The transcript is empty.",
+      "pageNotWritten": "The book's page could not be written.",
+      "adoptionUnclear": "Transcript adoption is unclear. Please check the text before trying to append the transcript again.",
       "unknownDuration": "The duration of an earlier part is unknown; the text cannot be appended."
     },
     "back": "Library",
@@ -8701,6 +10145,7 @@
       "needTwo": "Select at least two entries to merge.",
       "twoTexts": "“{{a}}” and “{{b}}” both have a book text. Merging allows at most one book text; the other entries need an audiobook.",
       "noAudio": "“{{title}}” has neither an audiobook nor a book text to contribute.",
+      "unreadable": "The transcript of “{{title}}” cannot be read. The merge was cancelled. Nothing was changed.",
       "partHeading": "Part {{n}}",
       "hasTranscript": "with transcript",
       "up": "Move “{{title}}” up",
@@ -8791,6 +10236,33 @@
     "appendAudio": "Add further parts"
   },
   "projektBereich": {
+    "quellenraum": {
+      "titel": "Source space",
+      "auswahl": "{{count}} of {{total}} sources selected",
+      "art": {
+        "buch": "Book",
+        "aufnahme": "Recording",
+        "ablage": "Document storage",
+        "text": "Text",
+        "datei": "File",
+        "recherche": "Research",
+        "sonstige": "Other"
+      },
+      "zustand": {
+        "bereit": "Ready",
+        "kein_text": "No text",
+        "nicht_verfuegbar": "Unavailable"
+      },
+      "version": "Version {{nr}}",
+      "versionVon": "Version {{nr}} of {{anzahl}}",
+      "imKontext": "In context",
+      "nichtImKontext": "Not in context",
+      "ohneTitel": "Unavailable",
+      "leer": "Add books, texts, recordings or documents; only selected sources are included in the AI context.",
+      "fehler": "The source space could not be loaded.",
+      "reset": "The source selection was reset. Review the selection in the entry list.",
+      "liste": "Project sources"
+    },
     "nichtSicherEntfernt": "The file could not be removed safely. It stays in the project folder and is offered to you for adding.",
     "titel": "Projects",
     "beschreibung": "Bundle books, texts, recordings and files of a project and decide per entry what serves as context for the AI.",
@@ -9630,6 +11102,7 @@
       "waehlen": "Choose a folder to link",
       "hinweis": "Read-only, this device only: the files stay where they are. The store reads them for search only, never changes them and never uploads anything. The AI does not access linked folders.",
       "hinweisKurz": "Read-only, this device only",
+      "cloudGrenze": "Local Voice skips online-only files it recognizes. Simultaneous changes by the sync service can still trigger an automatic download while a file is being read.",
       "angabe": "Linked – read-only, this device only",
       "nichtErreichbar": "Not reachable",
       "nichtErreichbarText": "The linked folder is not reachable right now or was moved. The last known files and subfolders stay in the list until it is back.",
@@ -9652,9 +11125,9 @@
       "nurLesenChip": "Read-only",
       "keineKi": "The AI never accesses linked folders – neither with local models nor through a cloud provider. That is why there is neither AI sharing nor a cloud exception here.",
       "keineKi2": "If the AI should use certain files, put copies in a folder of your own in the file store and share that folder.",
-      "nurOnlineTipp": "The file is online-only at the cloud provider (e.g. OneDrive), not on this device. It is not read and not searched. Choose “Always keep on this device” in OneDrive to make it readable – the app never downloads by itself.",
+      "nurOnlineTipp": "The file is online-only at the cloud provider (e.g. OneDrive), not on this device. It is not read and not searched. Choose “Always keep on this device” in OneDrive to make it readable. Local Voice skips online-only files it recognizes. Simultaneous changes by the sync service can still trigger an automatic download while a file is being read.",
       "behaltenTitel": "Keep on this device",
-      "behaltenText": "This file is online-only at the cloud provider (e.g. OneDrive). The app never downloads by itself; as long as the file is not on the device, it stays unread and is missing from search.",
+      "behaltenText": "This file is online-only at the cloud provider (e.g. OneDrive). Local Voice skips online-only files it recognizes. Simultaneous changes by the sync service can still trigger an automatic download while a file is being read. As long as the file is not on the device, it stays unread and is missing from search.",
       "behaltenSchritt1": "In File Explorer, right-click the file.",
       "behaltenSchritt2": "Choose “Always keep on this device”.",
       "behaltenDanach": "Once the file is on the device, the file store usually reads it itself within a minute. Otherwise “Rescan” helps.",
@@ -9701,6 +11174,389 @@
       "datei_im_papierkorb": "The file is in the trash.",
       "ausnahme_klasse": "Cloud exceptions exist only for confidential folders.",
       "anbieter_nicht_zugelassen": "This provider is not approved for confidential folders."
+    }
+  },
+  "assistenten": {
+    "titel": "Assistants",
+    "seitenbeschreibung": "Manage assistants: view and copy templates, create, edit, export and import your own assistants.",
+    "zurueck": "Back to list",
+    "laedt": "Loading assistants …",
+    "waehle": "Choose an assistant on the left to view or edit it.",
+    "leer": "(empty)",
+    "ja": "Yes",
+    "nein": "No",
+    "kopie": "Copy",
+    "zaehler": "{{n}} / {{max}}",
+    "ladefehler": {
+      "titel": "Your assistants cannot be read"
+    },
+    "liste": {
+      "label": "Assistants",
+      "eigene": "Your assistants",
+      "vorlagen": "Templates",
+      "abgewiesen": "Invalid files",
+      "keine": "You have no assistants of your own yet. Create a new one or copy a template.",
+      "gewaehlt": "Selected",
+      "ungespeichert": "Unsaved",
+      "ungueltig": "Invalid",
+      "aktionen": "Actions for {{name}}"
+    },
+    "aktion": {
+      "alsEigenen": "Copy as your own",
+      "kopieren": "Copy",
+      "umbenennen": "Rename",
+      "exportieren": "Export",
+      "loeschen": "Delete",
+      "verwenden": "Use in conversation",
+      "speichern": "Save",
+      "verwerfen": "Discard changes",
+      "importieren": "Import",
+      "neu": "New assistant"
+    },
+    "name": {
+      "label": "Name",
+      "zuLang": "The name may be at most {{max}} characters long."
+    },
+    "dialog": {
+      "schliessen": "Close",
+      "abbrechen": "Cancel",
+      "neuTitel": "New assistant",
+      "neuHinweis": "Give the assistant a name. You set role, greeting and knowledge afterwards in the editor.",
+      "neuBestaetigen": "Create",
+      "kopieTitel": "Copy “{{name}}”",
+      "kopieHinweis": "The copy is yours and can be edited. The original stays unchanged.",
+      "kopieGespeichert": "The saved version is copied; unsaved changes in the editor are not included.",
+      "kopieBestaetigen": "Copy",
+      "umbenennenTitel": "Rename “{{name}}”",
+      "umbenennenHinweis": "Only the name changes; the ID (the file name) stays.",
+      "umbenennenBestaetigen": "Rename",
+      "alsKopieTitel": "Save as copy",
+      "alsKopieHinweis": "Your draft is saved as a new assistant. The file of the original assistant stays as it is now."
+    },
+    "fehler": {
+      "invalid_id": "The ID is not allowed.",
+      "reserved_id": "The ID is reserved for the app.",
+      "not_found": "The assistant no longer exists.",
+      "too_large": "The file is larger than 256 KiB.",
+      "too_many": "There are already 200 assistants; the store accepts no more.",
+      "occupied": "The file has changed in the meantime or is in use. Nothing was overwritten.",
+      "write_failed": "Writing failed (disk full or not writable). The existing file is unchanged.",
+      "read_failed": "The assistants folder cannot be read.",
+      "unsafe_path": "The assistants folder is a link to another folder and is not used for safety reasons.",
+      "ungueltig": "The input does not pass the check.",
+      "abgewiesen": "The file is not a valid assistant. Nothing was created.",
+      "zu_gross": "The file is larger than 256 KiB and is not read.",
+      "leer": "The file is empty.",
+      "bom": "The file starts with a byte order mark (BOM). The assistant must be saved as UTF-8 without a BOM. Nothing was created.",
+      "kein_utf8": "The file is not valid UTF-8 text. Nothing was created."
+    },
+    "code": {
+      "fehlt": "is missing",
+      "typ": "has the wrong type",
+      "laenge": "has an invalid length",
+      "muster": "contains characters that are not allowed",
+      "wert": "has a value that is not allowed",
+      "zu_viele": "has too many entries",
+      "doppelt": "appears twice",
+      "schema_unbekannt": "has an unknown format",
+      "schema_neuer": "comes from a newer version of the app",
+      "json": "is not valid JSON or contains characters that are not allowed"
+    },
+    "pfad": {
+      "datei": "File",
+      "schema": "Format",
+      "id": "ID",
+      "name": "Name",
+      "beschreibung": "Description",
+      "anweisungen": "Instructions",
+      "begruessung": "Greeting",
+      "sprache": "Language",
+      "stimme": "Voice",
+      "verhalten": "Behavior",
+      "verhalten_stil": "Speaking style",
+      "verhalten_sprechpause": "Pause before replying",
+      "verhalten_unterbrechen": "Interrupting",
+      "verhalten_nachfrage_stille_s": "Prompt after silence",
+      "wissen": "Knowledge",
+      "aussprache": "Pronunciation",
+      "aussprache_regel": "Rule {{n}}",
+      "aussprache_wort": "Word",
+      "aussprache_aussprache": "Pronunciation"
+    },
+    "fehlerFeld": {
+      "name": {
+        "laenge": "The name must be 1 to {{max}} characters long.",
+        "muster": "The name contains characters that are not allowed."
+      },
+      "beschreibung": {
+        "laenge": "The description may be at most {{max}} characters long."
+      },
+      "anweisungen": {
+        "laenge": "The instructions may be at most {{max}} characters long."
+      },
+      "begruessung": {
+        "laenge": "The greeting may be at most {{max}} characters long."
+      }
+    },
+    "meldung": {
+      "angelegt": "“{{name}}” was created.",
+      "kopiert": "“{{name}}” was copied.",
+      "umbenannt": "Renamed to “{{name}}”.",
+      "gespeichert": "“{{name}}” was saved.",
+      "geloescht": "“{{name}}” was deleted.",
+      "importiert": "“{{name}}” was imported.",
+      "exportiert": "“{{name}}” was exported.",
+      "importiertNeueId": "“{{name}}” was imported with a new ID",
+      "importiertNeueIdZeile": "The ID “{{alt}}” was already taken; the assistant is now stored as “{{neu}}”. Nothing was overwritten.",
+      "neuFehler": "The assistant could not be created",
+      "kopierenFehler": "“{{name}}” could not be copied",
+      "umbenennenFehler": "Renaming failed",
+      "loeschenFehler": "“{{name}}” could not be deleted",
+      "importFehler": "“{{name}}” could not be imported",
+      "exportFehler": "“{{name}}” could not be exported",
+      "verwendenFehler": "The assistant could not be selected",
+      "schliessen": "Close message"
+    },
+    "export": {
+      "filter": "Assistant (JSON)"
+    },
+    "abschnitt": {
+      "allgemein": "General",
+      "anweisungen": "Role and instructions",
+      "begruessung": "Greeting",
+      "stimme": "Language and voice",
+      "verhalten": "Conversation behavior",
+      "wissen": "Knowledge",
+      "aussprache": "Pronunciation"
+    },
+    "beschreibung": {
+      "label": "Description",
+      "hinweis": "One sentence shown below the name in the list."
+    },
+    "anweisungen": {
+      "label": "Instructions",
+      "hinweis": "Which role the AI plays and how it answers. A model with a small context gets at most the first {{klein}} characters, larger models more. Put the most important things first.",
+      "ueberKlein": "Over {{klein}} characters (after the placeholders are filled in): small models only get the beginning, cut at the last paragraph."
+    },
+    "platzhalter": {
+      "gruppe": "Insert placeholder",
+      "hilfe": "The conversation fills in placeholders at its start, with today’s values.",
+      "einfuegen": "Insert placeholder for {{name}}",
+      "unbekannt": "Unknown placeholders are dropped in the conversation: {{namen}}",
+      "namen": {
+        "name": "the name",
+        "tageszeit": "the time of day",
+        "datum": "the date",
+        "wochentag": "the weekday",
+        "uhrzeit": "the time"
+      }
+    },
+    "begruessung": {
+      "label": "Greeting",
+      "hinweis": "The first sentence when a new conversation starts. Leave empty if the assistant should say nothing. Placeholders are allowed.",
+      "vorschau": "Preview with today’s values:",
+      "keine": "(no greeting)",
+      "ohneName": "No name is set in the account; the name placeholder is dropped in the conversation.",
+      "anhoeren": "Listen to greeting",
+      "hoerHinweis": "The preview uses the voice from the settings, like the conversation itself."
+    },
+    "hoerprobe": {
+      "laedt": "Generating …",
+      "stopp": "Stop",
+      "beispiel": "Hello, this is how my voice sounds.",
+      "fehler": {
+        "leer": "There is nothing to say.",
+        "gespraech": "There is no preview during a conversation.",
+        "synthese": "The preview could not be generated. Check speech output in the settings.",
+        "wiedergabe": "The preview could not be played."
+      }
+    },
+    "sprache": {
+      "label": "Language",
+      "hinweis": "Sets the language in which the placeholders (time of day, date, weekday) are filled in. The language of the AI’s answers is set by the instructions.",
+      "auto": "Automatic"
+    },
+    "stimme": {
+      "label": "Voice",
+      "hinweis": "A voice on this PC. “Default voice” uses the voice from the settings.",
+      "standard": "Default voice",
+      "nichtVorhanden": "{{name}} (not available on this PC)",
+      "anhoeren": "Listen to sample",
+      "probeStandard": "The sample uses the voice from the settings.",
+      "probeStimme": "Sample with the selected voice.",
+      "ohneWirkung": "Both are saved with the assistant. In conversations on this PC today the voice from the settings speaks; the language affects the placeholders."
+    },
+    "verhalten": {
+      "ohneWirkung": "Saved, but does not take effect in conversations on this PC yet.",
+      "stil": {
+        "label": "Speaking style",
+        "hinweis": "Natural: the answer sounds spoken. Literal: text is spoken as unchanged as possible.",
+        "natuerlich": "Natural",
+        "woertlich": "Literal"
+      },
+      "pause": {
+        "label": "Pause before replying",
+        "hinweis": "How long the assistant waits before it answers.",
+        "kurz": "Short",
+        "normal": "Normal",
+        "lang": "Long"
+      },
+      "unterbrechen": {
+        "label": "Allow interrupting",
+        "hinweis": "If you speak while the assistant is speaking, it stops."
+      },
+      "nachfrage": {
+        "label": "Prompt after silence",
+        "hinweis": "After this many seconds of silence the assistant asks whether you are still there, for example {{vorschlag}} seconds.",
+        "aus": "Off",
+        "sekunden_one": "{{count}} second",
+        "sekunden_other": "{{count}} seconds"
+      }
+    },
+    "wissen": {
+      "regel": "The profile only restricts. What the settings do not release, the assistant never opens.",
+      "alle": {
+        "label": "All released areas",
+        "hinweis": "The assistant may look up everything that is released in the settings."
+      },
+      "gruppe": "Knowledge areas of the assistant",
+      "bereich": {
+        "buecher": "Books",
+        "buchnotizen": "Book notes",
+        "ki_dokumente": "AI documents",
+        "besprechungen": "Meetings",
+        "sprachnotizen": "Dictations",
+        "ablage": "Filing",
+        "gespraeche": "Earlier conversations",
+        "kalender": "Appointments",
+        "vorlesen": "Read aloud",
+        "notizbuch": "Notebook"
+      },
+      "status": {
+        "wirkt": "Active in conversation",
+        "freigegeben": "Released, not selected",
+        "nichtFreigegeben": "Not released in the settings",
+        "ohneWirkung": "No effect on this PC"
+      },
+      "summe": "{{wirksam}} of {{frei}} released areas are active in the conversation.",
+      "kontexte_one": "{{count}} linked context is kept; it is not shown here.",
+      "kontexte_other": "{{count}} linked contexts are kept; they are not shown here."
+    },
+    "aussprache": {
+      "beschreibung": "How a word should be pronounced: names, abbreviations or technical terms.",
+      "hinweis": "Each rule is a word and how to pronounce it. Matching is exact: upper and lower case count, and there are no word boundaries (“Rad” also matches inside “Radio”). If several words match at one place, the longest one wins. A word may appear only once.",
+      "leer": "No rules yet.",
+      "liste": "Pronunciation rules",
+      "zaehler": "{{n}} of {{max}} rules",
+      "wort": {
+        "label": "Word",
+        "beispiel": "e.g. SQL"
+      },
+      "aussprache": {
+        "label": "Pronunciation",
+        "beispiel": "e.g. sequel"
+      },
+      "zeile": "Rule {{n}}",
+      "hoch": "Move rule {{n}} up",
+      "runter": "Move rule {{n}} down",
+      "entfernen": "Remove rule {{n}}",
+      "hinzu": "Add rule",
+      "hinzuHinweis": "Word and pronunciation: 1 to {{max}} characters each.",
+      "voll": "The profile takes at most {{max}} rules.",
+      "unvollstaendig": "Every rule needs a word and a pronunciation. Fill in empty rules or remove them, otherwise saving is not possible.",
+      "angesagt": {
+        "hinzu": "Rule {{n}} added",
+        "entfernt": "Rule {{n}} removed",
+        "verschoben": "Rule {{n}} is now at position {{stelle}}"
+      },
+      "fehler": {
+        "laenge": "1 to {{max}} characters are needed here.",
+        "muster": "Control and direction characters and < > [ ] are not allowed.",
+        "doppelt": "This word already has a rule above.",
+        "liste": {
+          "zu_viele": "There are more than {{max}} rules; remove some."
+        }
+      }
+    },
+    "konflikt": {
+      "titel": "The file has changed",
+      "text": "This assistant was changed while you were editing it. Your changes are still here but were not saved, so nothing is overwritten.",
+      "fehltTitel": "The file no longer exists",
+      "fehltText": "This assistant was deleted or moved while you were editing it. Your changes are still here.",
+      "alsKopie": "Save as copy",
+      "neuLaden": "Reload and discard changes"
+    },
+    "restfehler": {
+      "titel": "These entries are not valid"
+    },
+    "leiste": {
+      "label": "Save",
+      "ungespeichert": "Unsaved changes",
+      "gespeichert": "Everything saved",
+      "abNaechstem": "For the selected assistant this applies from the next conversation.",
+      "fehler_one": "{{count}} entry is not valid.",
+      "fehler_other": "{{count}} entries are not valid."
+    },
+    "kopf": {
+      "eigen": "Your assistant",
+      "gewaehlt": "Your assistant, selected in conversation",
+      "vorlage": "Template, view only",
+      "vorlageGewaehlt": "Template, selected in conversation",
+      "verwendenGesperrt": "Not possible while the assistants cannot be read.",
+      "verwendenGespraech": "Not possible while a conversation is running: it would end.",
+      "verwendenUngespeichert": "Save first: the conversation uses the saved version."
+    },
+    "loeschen": {
+      "titel": "Delete “{{name}}”?",
+      "text": "The assistant is deleted permanently. This cannot be undone; you can export it first.",
+      "gewaehlt": "It is selected in the conversation. Afterwards “All” applies again.",
+      "entwurf": "Unsaved changes are lost."
+    },
+    "wechsel": {
+      "titel": "Unsaved changes",
+      "text": "This assistant has changes that are not saved. They are lost if you switch.",
+      "verwerfen": "Discard changes",
+      "weiter": "Keep editing"
+    },
+    "verwerfen": {
+      "titel": "Discard changes?",
+      "text": "All changes since the last save are lost."
+    },
+    "abgewiesen": {
+      "kopf": "Invalid file",
+      "titel": "This file is not loaded",
+      "text": "The assistants folder contains a file that does not pass the check:",
+      "unberuehrt": "The file stays as it is: the app never changes, repairs or deletes it. Correct it in the folder or remove it there yourself."
+    }
+  },
+  "projektRaum": {
+    "titel": "Projects",
+    "neu": "New project",
+    "neuText": "A project groups conversations, books, texts, recordings and files around one topic. Inside a project the AI answers only from the sources you switch on.",
+    "aufklappen": "Show conversations of {{name}}",
+    "zuklappen": "Hide conversations of {{name}}",
+    "quellenZahl_one": "{{count}} source",
+    "quellenZahl_other": "{{count}} sources",
+    "keineGespraeche": "No conversation yet",
+    "keineGespraecheLang": "No conversation in this project yet. Ask your first question above.",
+    "ohneTitel": "New conversation",
+    "schliessen": "Close project",
+    "eingabe": "Ask in project “{{name}}” …",
+    "senden": "Send",
+    "hinweis": "Answers rely only on the sources switched on in this project.",
+    "gespraeche": "Conversations",
+    "quellen": "Sources",
+    "fehlerStart": "The project conversation could not be started.",
+    "weg": "This project no longer exists."
+  },
+  "firmenrichtlinie": {
+    "gesperrt": {
+      "keine_programm_downloads": "Blocked by company policy: the app does not download programs or runtimes. Speech models and voices are still available. Missing programs are provided by IT.",
+      "kein_selbstupdate": "Blocked by company policy: the app does not update itself. New versions are available on the release page or from IT.",
+      "kein_autostart": "Blocked by company policy: the app does not start automatically with Windows.",
+      "keine_tastatur_hooks": "Set by company policy: shortcuts use Windows hotkeys only, without system-wide keyboard monitoring.",
+      "keine_besprechungserkennung": "Blocked by company policy: the app does not detect running meetings automatically. Start recordings yourself.",
+      "kein_systemton": "Blocked by company policy: only the microphone is recorded, not the computer's audio."
     }
   }
 }

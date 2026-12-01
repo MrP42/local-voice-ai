@@ -30,19 +30,26 @@ import {
   type ComposerMenuItem,
 } from "./Composer";
 import { ConversationList } from "./ConversationList";
-import { ProjekteGruppe } from "../projekte/ProjekteGruppe";
 import { ConversationOptions } from "./ConversationOptions";
 import { ConversationSearch, type SearchAction } from "./ConversationSearch";
 import { InfoLine } from "./InfoLine";
+import { useActiveLlm } from "./useVoiceInfo";
 import { LevelWave } from "./LevelWave";
+import { AssistentPicker } from "./AssistentPicker";
 import { ModelPicker } from "./ModelPicker";
 import { PermissionChip } from "./PermissionChip";
 import { ProjektLeiste } from "./ProjektLeiste";
+import { ProjektRaeume } from "./ProjektRaeume";
+import { ProjektRaum } from "./ProjektRaum";
+import { useProjektRaum } from "@/lib/projektRaum";
 import { SettingsPanel } from "./SettingsPanel";
 import { Transcript } from "./Transcript";
 import { SprachRecherche } from "../projekte/SprachRecherche";
 import { useKonto } from "../konto/useKonto";
 import { greetingKey, greetingName } from "./greeting";
+import { useGeltenderAssistent } from "./profil/gilt";
+import { begruessung, werteJetzt } from "./profil/wirkung";
+import { useAssistentStore } from "@/stores/assistentStore";
 import { ChatGuide } from "./guide/ChatGuide";
 import { useIntroTourStore } from "@/stores/introTourStore";
 
@@ -97,6 +104,34 @@ export const VoiceCallPage: React.FC = () => {
   const muted = useVoiceCallStore((s) => s.muted);
   const textBusy = useVoiceCallStore((s) => s.textBusy);
   const toolStatus = useVoiceCallStore((s) => s.toolStatus);
+  const denkenLive = useVoiceCallStore((s) => s.denken);
+  const auftrag = useVoiceCallStore((s) => s.auftrag);
+  const activeLlm = useActiveLlm();
+  // Denk-Anzeige nur, solange nach der letzten Äußerung noch keine Antwort steht.
+  // Hat der Sofort-Sprecher weitergesprochen, steht sie unter seiner Zeile, bis der Denker liefert.
+  const letzteZeile = lines[lines.length - 1];
+  const denkSichtbar =
+    !!denkenLive &&
+    (denkenLive.weiter
+      ? letzteZeile?.role === "assistant" &&
+        !letzteZeile.final &&
+        (textBusy || state !== "idle")
+      : letzteZeile?.role === "user" && (textBusy || state === "thinking"));
+  // Offener Auftrag (Denker im Hintergrund): eine Anzeige unter der letzten Nachricht. Die des laufenden
+  // Schritts hat Vorrang; der Auftrag erscheint wieder, wenn der Vordergrund frei ist.
+  const denkenAnzeige = denkenLive
+    ? denkSichtbar
+      ? denkenLive
+      : null
+    : auftrag && state !== "idle"
+      ? auftrag
+      : null;
+  // Das Modell gehört zum Denkprozess: es bleibt an der Antwort, auch wenn später ein anderes aktiv ist.
+  const denkModell = useVoiceCallStore((s) => s.denkModell);
+  const denkSeit = denkenLive?.seit;
+  useEffect(() => {
+    if (denkSeit !== undefined && activeLlm.label) denkModell(activeLlm.label);
+  }, [denkSeit, activeLlm.label, denkModell]);
   const notice = useVoiceCallStore((s) => s.notice);
   const imProjekt = useVoiceCallStore((s) => s.projectId !== null);
   const settingsOpen = useVoiceCallStore((s) => s.settingsOpen);
@@ -106,6 +141,8 @@ export const VoiceCallPage: React.FC = () => {
   const showArchived = useVoiceCallStore((s) => s.showArchived);
   const store = useVoiceCallStore;
   const narrow = useNarrow();
+  const raumId = useProjektRaum((s) => s.raumId);
+  const raumSchliessen = useProjektRaum((s) => s.schliessen);
   const [wideOpen, setWideOpen] = useState(readHistoryOpen);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -129,8 +166,14 @@ export const VoiceCallPage: React.FC = () => {
   }, [hasLines, guidePending]);
   // Je Aufruf der Seite eine andere Variante, innerhalb des Aufrufs stabil.
   const [greetingSeed] = useState(() => Date.now());
+  const wahlFehler = useAssistentStore((s) => s.wahlFehler);
+  // Der Assistent, der im Gespräch gilt (nicht im Projektgespräch, und eine spät eintreffende Auswahl erst ab dem nächsten).
+  const { wirkung: geltender } = useGeltenderAssistent();
   const greeting = useMemo(() => {
     const name = greetingName(profil);
+    // Ein gewählter Assistent hat eine feste Begrüßung (kein Modell, kein Verlaufseintrag); sonst die allgemeine.
+    const fest = begruessung(geltender, werteJetzt(name || null));
+    if (fest) return fest;
     const { key, index } = greetingKey(
       new Date().getHours(),
       name,
@@ -140,7 +183,16 @@ export const VoiceCallPage: React.FC = () => {
     return Array.isArray(variants)
       ? String(variants[index] ?? variants[0])
       : String(variants);
-  }, [profil, greetingSeed, t]);
+  }, [profil, geltender, greetingSeed, t]);
+
+  // Die eigenen Assistenten laden; der Name aus dem Konto füllt die Platzhalter (nicht die Anrede ohne Namen).
+  const kontoName = greetingName(profil);
+  useEffect(() => {
+    void useAssistentStore.getState().laden();
+  }, []);
+  useEffect(() => {
+    useAssistentStore.getState().setzeName(kontoName || null);
+  }, [kontoName]);
 
   useEffect(() => {
     store.getState().setActive(true);
@@ -163,6 +215,7 @@ export const VoiceCallPage: React.FC = () => {
         if (document.querySelector('[role="dialog"], [role="alertdialog"]'))
           return;
         e.preventDefault();
+        useProjektRaum.getState().schliessen();
         void store.getState().newConversation();
       } else if (key === "k") {
         // Nicht über einem offenen Dialog (Profilmenü, Über, Einstellungen).
@@ -193,7 +246,9 @@ export const VoiceCallPage: React.FC = () => {
   const afterPick = () => {
     if (narrow) setOverlayOpen(false);
   };
-  const historyItems = useMemo(
+  // lva#826: Gespräche im Projekt stehen unter ihrem Projekt (Abschnitt „Projekte“), nicht im Verlauf;
+  // die Suche findet weiter alle.
+  const searchItems = useMemo(
     () =>
       conversations.map((c) => ({
         id: c.id,
@@ -205,6 +260,10 @@ export const VoiceCallPage: React.FC = () => {
         lastText: c.last_text,
       })),
     [conversations, mainConversationId],
+  );
+  const historyItems = useMemo(
+    () => searchItems.filter((_, i) => !conversations[i]?.project_id),
+    [searchItems, conversations],
   );
   const historyLabels = useMemo(
     () => ({
@@ -244,12 +303,25 @@ export const VoiceCallPage: React.FC = () => {
       activeId={conversationId}
       onSelect={(id) => {
         afterPick();
+        raumSchliessen();
         void store.getState().openConversation(id);
       }}
       onNew={() => {
         afterPick();
+        raumSchliessen();
         void store.getState().newConversation();
       }}
+      oben={
+        <ProjektRaeume
+          gespraeche={conversations}
+          aktivesGespraech={raumId ? null : conversationId}
+          onGespraech={(id) => {
+            raumSchliessen();
+            void store.getState().openConversation(id);
+          }}
+          onGewaehlt={afterPick}
+        />
+      }
       controlsId={historyId}
       onCollapse={toggleHistory}
       onSearch={() => setSearchOpen(true)}
@@ -279,6 +351,7 @@ export const VoiceCallPage: React.FC = () => {
       shortcut: keyNew,
       onSelect: () => {
         afterPick();
+        raumSchliessen();
         void store.getState().newConversation();
       },
     },
@@ -435,6 +508,22 @@ export const VoiceCallPage: React.FC = () => {
     ...warnings.map((w) => ({ kind: "warn" as const, text: w })),
     ...(attachError ? [{ kind: "error" as const, text: attachError }] : []),
     ...(error ? [{ kind: "error" as const, text: error }] : []),
+    ...(wahlFehler
+      ? [
+          {
+            kind: "error" as const,
+            text: t(
+              wahlFehler === "occupied"
+                ? "voiceCall.assistant.saveOccupied"
+                : wahlFehler === "read_failed"
+                  ? "voiceCall.assistant.saveReadFailed"
+                  : wahlFehler === "unsafe_path"
+                    ? "voiceCall.assistant.saveUnsafe"
+                    : "voiceCall.assistant.saveFailed",
+            ),
+          },
+        ]
+      : []),
     ...(saveError
       ? [
           {
@@ -482,7 +571,7 @@ export const VoiceCallPage: React.FC = () => {
         }`}
       >
         <LevelWave live={inCall && !muted} busy={busy || textBusy} />
-        <span className="max-sm:hidden">
+        <span className={denkSichtbar ? "hidden" : "max-sm:hidden"}>
           {textBusy
             ? t("voiceCall.state.thinking")
             : t(`voiceCall.state.${state}`)}
@@ -500,7 +589,6 @@ export const VoiceCallPage: React.FC = () => {
             className="w-[260px] shrink-0 min-h-0 flex flex-col border-e border-mid-gray/20"
           >
             <div className="min-h-0 flex-1">{historyList}</div>
-            <ProjekteGruppe />
           </aside>
         )}
         {historyOpen && narrow && (
@@ -520,7 +608,6 @@ export const VoiceCallPage: React.FC = () => {
               className="absolute inset-y-0 start-0 z-30 flex w-[min(300px,85%)] flex-col border-e border-mid-gray/20 bg-background shadow-2xl"
             >
               <div className="min-h-0 flex-1">{historyList}</div>
-              <ProjekteGruppe onGewaehlt={() => setOverlayOpen(false)} />
             </aside>
           </>
         )}
@@ -543,6 +630,8 @@ export const VoiceCallPage: React.FC = () => {
                 )}
                 {/* Codex lva#394 F3: Modellwahl oben links im Chatkopf wie ChatGPT. */}
                 <ModelPicker />
+                {/* lva#556: Assistent neben der Modellwahl; im Projektgespräch gilt er nicht. */}
+                <AssistentPicker gesperrt={imProjekt} />
               </>
             }
             trailing={
@@ -559,63 +648,77 @@ export const VoiceCallPage: React.FC = () => {
               <PermissionChip />
             </div>
           )}
-          <ProjektLeiste />
-          {alerts.map((a) => (
-            <div
-              key={`${a.kind}-${a.text}`}
-              role={a.kind === "error" ? "alert" : "note"}
-              className={`flex items-center gap-2 px-4 py-1 text-xs border-b border-mid-gray/20 ${
-                a.kind === "error"
-                  ? "bg-red-500/10 text-red-500"
-                  : "bg-yellow-500/10 text-yellow-600"
-              }`}
-            >
-              {a.kind === "error" ? (
-                <AlertCircle
-                  className="w-3.5 h-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-              ) : (
-                <AlertTriangle
-                  className="w-3.5 h-3.5 shrink-0"
-                  aria-hidden="true"
-                />
-              )}
-              <span className="line-clamp-2" title={a.text}>
-                {a.text}
-              </span>
-            </div>
-          ))}
-          <Transcript
-            lines={lines}
-            active={inCall}
-            greeting={switching || guideOpen ? undefined : greeting}
-            toolStatus={toolStatus}
-            notice={notice}
-            onOpenSettings={() => store.getState().openSettings("models")}
-            onEditLine={(id, text) => void store.getState().editLine(id, text)}
-            canEdit={(line) => lineEditable(line, state, textBusy)}
-          />
-          {lines.length === 0 && guideOpen && (
-            <div className="px-4 pb-4">
-              <ChatGuide
-                open={guideOpen}
-                onClose={() =>
-                  useIntroTourStore.getState().setChatGuidePending(false)
+          {raumId ? (
+            <ProjektRaum key={raumId} projektId={raumId} />
+          ) : (
+            <>
+              <ProjektLeiste />
+              {alerts.map((a) => (
+                <div
+                  key={`${a.kind}-${a.text}`}
+                  role={a.kind === "error" ? "alert" : "note"}
+                  className={`flex items-center gap-2 px-4 py-1 text-xs border-b border-mid-gray/20 ${
+                    a.kind === "error"
+                      ? "bg-red-500/10 text-red-500"
+                      : "bg-yellow-500/10 text-yellow-600"
+                  }`}
+                >
+                  {a.kind === "error" ? (
+                    <AlertCircle
+                      className="w-3.5 h-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <AlertTriangle
+                      className="w-3.5 h-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="line-clamp-2" title={a.text}>
+                    {a.text}
+                  </span>
+                </div>
+              ))}
+              <Transcript
+                lines={lines}
+                active={inCall}
+                greeting={switching || guideOpen ? undefined : greeting}
+                toolStatus={toolStatus}
+                denken={denkenAnzeige}
+                modell={activeLlm.label}
+                notice={notice}
+                onOpenSettings={() => store.getState().openSettings("models")}
+                onEditLine={(id, text) =>
+                  void store.getState().editLine(id, text)
                 }
-                onStory={(prompt, display) =>
-                  void store
-                    .getState()
-                    .sendText(prompt, display, [])
-                    .catch((e: unknown) => console.warn("story send failed", e))
-                }
+                canEdit={(line) => lineEditable(line, state, textBusy)}
               />
-            </div>
+              {lines.length === 0 && guideOpen && (
+                <div className="px-4 pb-4">
+                  <ChatGuide
+                    open={guideOpen}
+                    onClose={() =>
+                      useIntroTourStore.getState().setChatGuidePending(false)
+                    }
+                    onStory={(prompt, display) =>
+                      void store
+                        .getState()
+                        .sendText(prompt, display, [])
+                        .catch((e: unknown) =>
+                          console.warn("story send failed", e),
+                        )
+                    }
+                  />
+                </div>
+              )}
+              {/* Feste Baumposition: kein Neueinhängen der Eingabe beim ersten Senden. */}
+              <div
+                className={lines.length === 0 ? "flex-1 min-h-0" : "contents"}
+              >
+                {composer}
+              </div>
+            </>
           )}
-          {/* Feste Baumposition: kein Neueinhängen der Eingabe beim ersten Senden. */}
-          <div className={lines.length === 0 ? "flex-1 min-h-0" : "contents"}>
-            {composer}
-          </div>
         </div>
         {settingsOpen && <SettingsPanel />}
       </div>
@@ -627,10 +730,11 @@ export const VoiceCallPage: React.FC = () => {
       <ConversationSearch
         open={searchOpen}
         onOpenChange={setSearchOpen}
-        items={historyItems}
+        items={searchItems}
         actions={searchActions}
         onSelect={(id) => {
           afterPick();
+          raumSchliessen();
           void store.getState().openConversation(id);
         }}
         labels={searchLabels}

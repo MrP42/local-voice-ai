@@ -201,7 +201,7 @@ export function startFormat(
   onListen: () => void,
 ): void {
   if (kind === "text" && view.shown.text)
-    openInReader(view.shown.text.page_id, false);
+    openInReader(view.shown.text.page_id, false, view.book);
   else if (kind === "audiobook") onListen();
   else if (kind === "kurzbuch" && kurzbuch)
     openKiDocInReader({

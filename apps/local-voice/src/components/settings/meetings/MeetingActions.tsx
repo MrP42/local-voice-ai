@@ -12,18 +12,27 @@ import {
   Languages,
   Library,
   Mail,
-  Menu,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Presentation,
   RefreshCw,
+  Scissors,
   Sparkles,
   Trash2,
   UserPen,
   Users,
+  Volume2,
+  Columns2,
+  FileAudio,
+  X,
+  FileDown,
+  PackageOpen,
 } from "lucide-react";
 import { ActionMenu, type ActionMenuItem } from "../../ui/ActionMenu";
 import { IconAction } from "../../ui/IconAction";
+import { ASK_KEY_ARIA } from "./ask/useAskFloat";
+import type { DocActions, PendingDocAction } from "./docActions";
 
 /** Tastenkürzel für "Umbenennen" (siehe MeetingDetail). */
 const RENAME_KEY = "F2";
@@ -35,6 +44,8 @@ export interface MeetingActionHandlers {
   onPeople: () => void;
   onChatToggle: () => void;
   onRetranscribe: () => void;
+  /** lva#522: "Aufnahme zuschneiden ..." (Dialog; schneidet das Audio endgültig). */
+  onTrim: () => void;
   /** G5: "Übersetzen nach ..." (neue Fassung, das Original bleibt). */
   onTranslate: () => void;
   onRegenNotes: () => void;
@@ -75,18 +86,29 @@ interface MeetingActionsProps extends MeetingActionHandlers {
   /** Die Besprechung wird gerade aufgenommen: Löschen ist gesperrt. */
   live?: boolean;
   /**
-   * `toolbar`: Symbolzeile der Bedienspalte; `menu`: das Menü „Weitere Aktionen“ mit den
-   * selteneren Aktionen (steht im Kopf neben "Details"); `menu-all`: das Menü
-   * trägt zusätzlich die Aktionen der Symbolzeile (schmales Fenster).
+   * `toolbar`: Symbolzeile der Bedienspalte; `menu`: die beiden Menüs im Kopf
+   * (lva#1023: „Kopieren ▾“ und „Mehr“); `menu-all`: „Mehr“ trägt zusätzlich die
+   * Aktionen der Symbolzeile, die in keinem der beiden Menüs stehen (schmales Fenster).
    */
   mode?: "toolbar" | "menu" | "menu-all";
+  /**
+   * lva#1023: Handlungen des Dokuments im Reiter Protokoll (Protokoll oder Dokumenttyp);
+   * `null`, solange der Reiter zu ist.
+   */
+  doc?: DocActions | null;
+  /** Ist der Reiter zu, öffnet ein Dokument-Eintrag ihn und führt die Handlung dann aus. */
+  onDocPending?: (action: PendingDocAction) => void;
+  /** Beschriftung bei geschlossenem Reiter: ist dort das Protokoll gewählt (sonst ein Dokument)? */
+  docIsMinutes?: boolean;
+  /** Es gibt mindestens zwei Fassungen: „Fassungen vergleichen“ öffnet den Reiter Vergleich. */
+  onCompare?: () => void;
 }
 
 /**
- * Symbolzeile der Bedienspalte (Exportieren, Follow-up-Mail, Kopieren,
- * Personen, Fragen) und das Menü „Weitere Aktionen“ mit den selteneren Aktionen. Alle
- * Knöpfe sind `IconAction`: gleich groß, Name und Kurzerklärung im Tooltip (Maus
- * und Tastatur), Name im aria-label.
+ * Symbolzeile der Bedienspalte (Exportieren, Follow-up-Mail, Kopieren, Personen, Fragen;
+ * `IconAction`: gleich groß, Name und Kurzerklärung im Tooltip und im aria-label) und die
+ * beiden Menüs im Kopf (lva#1023): „Kopieren ▾“ (Kopieren, Speichern, Exportieren, Per
+ * E-Mail) und „Mehr“ mit allen übrigen Aktionen, jede beschriftet.
  */
 export const MeetingActions: React.FC<MeetingActionsProps> = ({
   hasSegments,
@@ -99,12 +121,17 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
   canAppendAudio = false,
   live = false,
   mode = "toolbar",
+  doc = null,
+  onDocPending,
+  docIsMinutes = true,
+  onCompare,
   onExport,
   onFollowup,
   onCopy,
   onPeople,
   onChatToggle,
   onRetranscribe,
+  onTrim,
   onTranslate,
   onRegenNotes,
   onRegenMinutes,
@@ -139,6 +166,19 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
       title: retranscribeTitle,
       testId: "menu-retranscribe",
     },
+    {
+      id: "trim",
+      label: t("meetings.actions.trim"),
+      icon: Scissors,
+      onSelect: onTrim,
+      disabled: !hasAudio || busy,
+      title: !hasAudio
+        ? t("meetings.actions.trimNoAudio")
+        : busy
+          ? t("meetings.actions.trimBusy")
+          : t("meetings.actions.trimHint"),
+      testId: "menu-trim",
+    },
     ...(canAppendAudio && onAppendAudio
       ? [
           {
@@ -149,6 +189,17 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
             disabled: live,
             title: t("meetings.parts.append.menuHint"),
             testId: "menu-append-audio",
+          } satisfies ActionMenuItem,
+        ]
+      : []),
+    ...(onCompare
+      ? [
+          {
+            id: "compare",
+            label: t("meetings.header.compareVariants"),
+            icon: Columns2,
+            onSelect: onCompare,
+            testId: "menu-compare",
           } satisfies ActionMenuItem,
         ]
       : []),
@@ -173,8 +224,15 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
       id: "regen-minutes",
       label: t("meetings.actions.regenMinutes"),
       icon: FileText,
-      onSelect: onRegenMinutes,
-      disabled: busy || !hasSegments,
+      // Ist das Protokoll offen, erzeugt es die Ansicht selbst neu (Rückfrage bei
+      // Handbearbeitung, Sperre während des Laufs) -- wie früher ihr Knopf.
+      onSelect: doc && doc.docTitle === null ? doc.generate : onRegenMinutes,
+      // Mit offenem Protokoll gilt die Sperre des früheren Knopfs (Lauf, Bearbeiten);
+      // ohne Transkript meldet die Ansicht selbst den Hinweis (#537).
+      disabled:
+        doc !== null && doc.docTitle === null
+          ? doc.running || doc.editing
+          : busy || !hasSegments,
       testId: "menu-regen-minutes",
     },
     {
@@ -225,6 +283,7 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
       : []),
     {
       id: "rename",
+      dividerBefore: true,
       label: t("meetings.actions.rename"),
       icon: Pencil,
       onSelect: onRename,
@@ -237,24 +296,6 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
       icon: FolderInput,
       onSelect: onMove,
       testId: "menu-move",
-    },
-    {
-      id: "copy-plain",
-      label: t("meetings.actions.copyPlain"),
-      icon: Copy,
-      onSelect: onCopyPlain,
-      disabled: !hasSegments,
-      title: t("meetings.detail.copyPlainHint"),
-      testId: "menu-copy-plain",
-    },
-    {
-      id: "export-transcript",
-      label: t("meetings.actions.exportTranscript"),
-      icon: Download,
-      onSelect: onExportTranscript,
-      disabled: !hasSegments,
-      title: t("meetings.detail.exportTranscript"),
-      testId: "menu-export-transcript",
     },
     {
       id: "details",
@@ -275,31 +316,85 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
     },
   ];
 
-  // Schmales Fenster: die Symbolzeile fällt weg, ihre Aktionen stehen vorn im Menü.
-  const primaryItems: ActionMenuItem[] = [
+  // lva#1023: „Kopieren ▾“ im Kopf. Jeder Eintrag ruft die Handlung, die es schon gibt.
+  const minutesShown = doc ? doc.docTitle === null : docIsMinutes;
+  const docOpen = (action: PendingDocAction, run: (() => void) | undefined) =>
+    doc ? run?.() : onDocPending?.(action);
+  const copyItems: ActionMenuItem[] = [
     {
-      id: "export",
-      label: t("meetings.export.button"),
-      icon: Download,
-      onSelect: onExport,
-      testId: "menu-export",
+      id: "copy-doc",
+      label: minutesShown
+        ? t("meetings.minutes.copy")
+        : t("meetings.documents.copy"),
+      icon: Copy,
+      onSelect: () => docOpen("copy", doc?.copy),
+      disabled: doc ? !doc.hasDoc || doc.editing : !onDocPending,
+      title: doc?.docTitle ?? undefined,
+      testId: "copy-menu-minutes",
     },
     {
-      id: "followup",
-      label: t("meetings.followup.button"),
+      id: "copy-transcript",
+      label: t("meetings.header.copyMenu.transcript"),
+      description: t("meetings.header.copyMenu.transcriptHint"),
+      icon: copied ? Check : Copy,
+      onSelect: onCopy,
+      disabled: !hasSegments,
+      testId: "copy-menu-transcript",
+    },
+    {
+      id: "copy-plain",
+      label: t("meetings.actions.copyPlain"),
+      icon: Copy,
+      onSelect: onCopyPlain,
+      disabled: !hasSegments,
+      title: t("meetings.detail.copyPlainHint"),
+      testId: "menu-copy-plain",
+    },
+    {
+      id: "save-doc",
+      label: minutesShown
+        ? t("meetings.header.copyMenu.minutesSave")
+        : t("meetings.header.copyMenu.documentSave"),
+      description: t("meetings.header.copyMenu.minutesSaveHint"),
+      icon: FileDown,
+      onSelect: () => docOpen("save", doc?.save),
+      disabled: doc ? !doc.hasDoc || doc.editing : !onDocPending,
+      dividerBefore: true,
+      testId: "copy-menu-minutes-save",
+    },
+    {
+      id: "export-transcript",
+      label: t("meetings.header.copyMenu.transcriptSave"),
+      description: t("meetings.header.copyMenu.transcriptSaveHint"),
+      icon: Download,
+      onSelect: onExportTranscript,
+      disabled: !hasSegments,
+      title: t("meetings.detail.exportTranscript"),
+      testId: "menu-export-transcript",
+    },
+    {
+      id: "export",
+      label: t("meetings.header.copyMenu.export"),
+      title: t("meetings.export.buttonTitle"),
+      icon: PackageOpen,
+      onSelect: onExport,
+      dividerBefore: true,
+      testId: "copy-menu-export",
+    },
+    {
+      id: "email",
+      label: t("meetings.header.copyMenu.email"),
+      title: t("meetings.followup.buttonTitle"),
       icon: Mail,
       onSelect: onFollowup,
       disabled: !hasSegments,
-      testId: "menu-followup",
+      testId: "copy-menu-email",
     },
-    {
-      id: "copy",
-      label: t("meetings.actions.copyName"),
-      icon: Copy,
-      onSelect: onCopy,
-      disabled: !hasSegments,
-      testId: "menu-copy",
-    },
+  ];
+
+  // Schmales Fenster: die Symbolzeile der Bedienspalte fällt weg; was nicht schon unter
+  // „Kopieren“ steht (Personen, Fragen), steht vorn in „Mehr“.
+  const primaryItems: ActionMenuItem[] = [
     {
       id: "people",
       label: t("meetings.actions.peopleName"),
@@ -316,20 +411,102 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
     },
   ];
 
+  // lva#1023: was bisher als Symbolzeile über dem Protokoll stand (Vorlesen, Audio
+  // speichern, Bearbeiten, Neu erzeugen eines Dokumenttyps) -- solange der Reiter offen ist.
+  const docName = doc?.docTitle ?? t("meetings.header.doc.minutes");
+  const docItems: ActionMenuItem[] = doc
+    ? [
+        {
+          id: "doc-readaloud",
+          label: t("meetings.header.doc.readAloud", { title: docName }),
+          icon: Volume2,
+          onSelect: doc.readAloud,
+          disabled: !doc.hasDoc || doc.editing,
+          testId: "menu-doc-readaloud",
+        },
+        {
+          id: "doc-readaloud-save",
+          label: doc.savingAudio
+            ? t("meetings.readAloud.saveCancel")
+            : t("meetings.header.doc.saveAudio", { title: docName }),
+          title: doc.savingAudio
+            ? t("meetings.readAloud.saveCancelHint")
+            : t("meetings.readAloud.saveHint"),
+          icon: doc.savingAudio ? X : FileAudio,
+          onSelect: doc.saveAudio,
+          disabled: !doc.savingAudio && (!doc.hasDoc || doc.editing),
+          testId: "menu-doc-readaloud-save",
+        },
+        {
+          id: "doc-edit",
+          label: t("meetings.header.doc.edit", { title: docName }),
+          title: t("meetings.minutes.edit.startHint"),
+          icon: Pencil,
+          onSelect: doc.edit,
+          disabled: !doc.hasDoc || doc.running || doc.editing,
+          testId: "menu-doc-edit",
+        },
+        // Das Protokoll hat „Protokoll neu erzeugen“ schon unten; ein Dokumenttyp hier.
+        ...(doc.docTitle !== null
+          ? [
+              {
+                id: "doc-generate",
+                label: doc.hasDoc
+                  ? t("meetings.header.doc.regenerate", { title: docName })
+                  : t("meetings.header.doc.generate", { title: docName }),
+                title: t("meetings.minutes.regenerateHint"),
+                icon: doc.hasDoc ? RefreshCw : Sparkles,
+                onSelect: doc.generate,
+                disabled: doc.running || doc.editing,
+                testId: "menu-doc-generate",
+              } satisfies ActionMenuItem,
+            ]
+          : []),
+      ]
+    : [];
+
   if (mode !== "toolbar") {
+    const moreItems = [
+      ...(mode === "menu-all" ? primaryItems : []),
+      ...docItems,
+      ...items,
+    ].map((item, i, list) =>
+      // Gruppen: Bedienspalte (schmal), Dokument, Aufnahme.
+      i > 0 &&
+      (item.id === docItems[0]?.id ||
+        (item.id === items[0]?.id && list.length > items.length))
+        ? { ...item, dividerBefore: true }
+        : item,
+    );
     return (
-      <ActionMenu
-        trigger={{
-          icon: Menu,
-          label: t("meetings.actions.menuName"),
-          description: t("meetings.actions.menuHint"),
-          testId: "meeting-menu",
-        }}
-        menuLabel={t("meetings.actions.menuLabel")}
-        align="end"
-        widthClass="w-72"
-        items={mode === "menu-all" ? [...primaryItems, ...items] : items}
-      />
+      <>
+        <ActionMenu
+          labeled={{ labelClassName: "hidden min-[480px]:inline" }}
+          trigger={{
+            icon: Copy,
+            label: t("meetings.header.copyMenu.button"),
+            description: t("meetings.header.copyMenu.hint"),
+            testId: "meeting-copy-menu",
+          }}
+          menuLabel={t("meetings.header.copyMenu.label")}
+          align="end"
+          widthClass="w-72"
+          items={copyItems}
+        />
+        <ActionMenu
+          trigger={{
+            icon: MoreHorizontal,
+            ghost: true,
+            label: t("meetings.header.more.button"),
+            description: t("meetings.header.more.hint"),
+            testId: "meeting-menu",
+          }}
+          menuLabel={t("meetings.actions.menuLabel")}
+          align="end"
+          widthClass="w-72"
+          items={moreItems}
+        />
+      </>
     );
   }
 
@@ -378,7 +555,7 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
         description={t("meetings.chat.askTitle")}
         testId="chat-toggle"
         aria-pressed={chatOpen}
-        aria-keyshortcuts="Control+J"
+        aria-keyshortcuts={ASK_KEY_ARIA}
         className={chatOpen ? "border-logo-primary bg-logo-primary/20" : ""}
         onClick={onChatToggle}
       />

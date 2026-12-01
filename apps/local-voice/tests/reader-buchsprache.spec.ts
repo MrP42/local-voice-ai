@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { installLibraryTranscriptionMock } from "./libraryTranscriptionMock";
 
 // Buchsprache und Stimmen (Patrick 01.11. 23:08). Attrappe aus
 // readaloud-provider-speakers.spec.ts, ergänzt um englische Phonon-Stimmen.
@@ -28,6 +29,7 @@ type Cfg = {
 };
 
 async function setup(page: Page, cfg: Cfg) {
+  await installLibraryTranscriptionMock(page);
   page.on("pageerror", (error) => {
     throw error;
   });
@@ -227,6 +229,8 @@ async function setup(page: Page, cfg: Cfg) {
           if (cmd === "page_state_load" && args?.id === "p1")
             return cfg.state ?? null;
           if (cmd === "library_list") return [];
+          if (cmd.startsWith("library_transcription_"))
+            return (window as any).__libraryTranscriptionMock(cmd, args);
           if (cmd === "page_state_load")
             return args?.id === "p2"
               ? JSON.stringify({
@@ -540,4 +544,100 @@ test("„Nur dieses Buch“: eigene Stimme fürs Buch, Sprache bleibt", async ({
     .poll(async () => (await pref(page, "tts.voice.book.page_p1.en"))?.desktop)
     .toBeUndefined();
   await expect.poll(async () => (await selectedVoices(page)).at(-1)).toBe("en:Mark");
+});
+
+test("Leseleiste: Stimmenliste mit Sprachfilter, gruppiert, ohne zweites Auswahlfeld", async ({ page }) => {
+  await setup(page, {
+    engine: "provider:phonon",
+    state: JSON.stringify({ text: ENGLISH, tab: "original", voices: {} }),
+  });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("lva.ui.tts.view", "read");
+    window.localStorage.setItem("lva.ui.tts.rightHidden", "1");
+  });
+  await gotoReadAloud(page);
+  const bar = page.getByTestId("reader-player");
+  await bar.getByTestId("reader-voice").click();
+  const panel = page.getByTestId("reader-voice-panel");
+  const list = panel.getByTestId("reader-voice-list");
+  await expect(list).toBeVisible();
+  await expect(panel.locator(".app-select__control")).toHaveCount(0);
+  await expect(list.getByTestId("voice-lang-filter-auto")).toHaveAttribute("aria-pressed", "true");
+  await expect(list.locator(".reader-voices__group", { hasText: "Phonon" })).toBeVisible();
+  await expect(list.getByRole("radio", { name: /Zoey/ })).toBeVisible();
+  await expect(list.getByRole("radio", { name: /Nele/ })).toHaveCount(0);
+  await list.getByTestId("voice-lang-filter-all").click();
+  await expect(list.getByRole("radio", { name: /Nele/ })).toHaveCount(1);
+  if (process.env.LVA_VORSCHAU) await panel.screenshot({ path: process.env.LVA_VORSCHAU });
+  await list.getByRole("radio", { name: /Nele/ }).click();
+  await expect(list).toHaveCount(0);
+  await expect(bar.getByTestId("reader-voice")).toHaveAttribute("title", /Nele/);
+});
+
+async function openReaderVoiceList(page: Page, chosen: string | null) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __played: string[] };
+    w.__played = [];
+    HTMLMediaElement.prototype.play = function () {
+      w.__played.push(this.getAttribute("src") ?? this.src);
+      return Promise.resolve();
+    };
+  });
+  await setup(page, {
+    engine: "provider:phonon",
+    chosen,
+    state: JSON.stringify({ text: ENGLISH, tab: "original", voices: {} }),
+  });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("lva.ui.tts.view", "read");
+    window.localStorage.setItem("lva.ui.tts.rightHidden", "1");
+  });
+  await gotoReadAloud(page);
+  await page.getByTestId("reader-player").getByTestId("reader-voice").click();
+  const list = page.getByTestId("reader-voice-panel").getByTestId("reader-voice-list");
+  await expect(list).toBeVisible();
+  return list;
+}
+
+test("Leseleiste: bei aktivem Sprachfilter bleibt der Fokus auf der gewählten Stimme (#989)", async ({ page }) => {
+  const list = await openReaderVoiceList(page, "en:Mark");
+  // Filter wählen, Fenster schließen und neu öffnen: der aktive Filterknopf
+  // (aria-pressed) steht dann schon beim Öffnen im DOM vor der Liste.
+  await list.getByTestId("voice-lang-filter-all").click();
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+  const bar = page.getByTestId("reader-player");
+  await bar.getByTestId("reader-voice").click();
+  const reopened = page.getByTestId("reader-voice-panel").getByTestId("reader-voice-list");
+  await expect(reopened.getByTestId("voice-lang-filter-all")).toHaveAttribute("aria-pressed", "true");
+  const checked = reopened.locator('[role="radio"][aria-checked="true"]');
+  await expect(checked).toHaveCount(1);
+  await expect(checked).toContainText("Mark");
+  await expect(checked).toBeFocused();
+  await expect(reopened.getByTestId("voice-lang-filter-all")).not.toBeFocused();
+});
+
+test("Leseleiste: Hörproben sind echte Knöpfe und per Tastatur bedienbar (#989)", async ({ page }) => {
+  const list = await openReaderVoiceList(page, "en:Mark");
+  await list.getByTestId("voice-lang-filter-all").click();
+  const nele = list.getByRole("radio", { name: /Nele/ });
+  const sample = list.getByTestId("voice-sample-provider:phonon:nele-id");
+  await expect(sample).toBeVisible();
+  expect(await sample.evaluate((el) => el.tagName)).toBe("BUTTON");
+  await expect(sample).toHaveAccessibleName(/Nele/);
+  await expect(sample).not.toHaveAttribute("tabindex", "-1");
+  // Tab vom Eintrag führt auf die Hörprobe, Enter spielt sie, ohne zu wählen.
+  await nele.focus();
+  await page.keyboard.press("Tab");
+  await expect(sample).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __played: string[] }).__played))
+    .toEqual(["C:/proben/nele.wav"]);
+  await expect(list).toBeVisible();
+  expect(await calls(page, "tts_provider_select")).toHaveLength(0);
+  // Pfeil nach unten von der Hörprobe wandert zum nächsten Eintrag.
+  await page.keyboard.press("ArrowDown");
+  await expect(list.locator("[data-voice-item]:focus")).toHaveCount(1);
+  await expect(nele).not.toBeFocused();
 });

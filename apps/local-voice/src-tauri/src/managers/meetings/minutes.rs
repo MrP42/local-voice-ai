@@ -59,6 +59,7 @@ use super::notes::model::{SectionKind, TemplateInfo, TemplateSpec};
 use super::slides::prompt::{self as slide_prompt, LineStyle, SlideContext};
 use super::speakers::SpeakerDirectory;
 use super::store::{MeetingDocument, MeetingStore, StoredSegment};
+use crate::llm_versand::Quellen;
 use crate::managers::usage::Purpose;
 use crate::settings::AppSettings;
 
@@ -83,11 +84,16 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(90 * 60);
 
 pub const CODE_BUSY: &str = "minutes_busy";
 pub const CODE_CANCELLED: &str = "minutes_cancelled";
+pub const CODE_CLOUD_GESPERRT: &str = "besprechung_cloud_gesperrt";
+/// Einwilligungs-Tor der Besprechungsplanung: kein Modell auf dem Transkript (`nur_notizen: <grund>`).
+pub const CODE_NUR_NOTIZEN: &str = "nur_notizen";
 
 /// Alle Codes, die dieses Modul erzeugt; die Oberflaeche uebersetzt sie.
-pub const ALL_CODES: [&str; 11] = [
+pub const ALL_CODES: [&str; 13] = [
     CODE_BUSY,
     CODE_CANCELLED,
+    CODE_CLOUD_GESPERRT,
+    CODE_NUR_NOTIZEN,
     "meeting_not_found",
     "meeting_not_finished",
     "no_transcript",
@@ -143,6 +149,22 @@ pub fn error_code(err: &str) -> &'static str {
         .find(|code| err == **code || err.strip_prefix(**code).is_some_and(|r| r.starts_with(':')))
         .copied()
         .unwrap_or("llm_failed")
+}
+
+/// Einwilligungs-Tor der Besprechungsplanung (lva#544, P5): ohne Planung passiert nichts; sonst
+/// muss die Zustimmung aller Anwesenden vorliegen. Der Fehler ist `nur_notizen: <grund>`
+/// (nie Namen); auch ein nicht pruefbares Tor sperrt.
+fn tor_pruefen(store: &MeetingStore, meeting_id: &str) -> Result<(), MinutesError> {
+    crate::managers::planning::tor_pruefen_besprechung(store, meeting_id)
+        .map_err(|code| nur_notizen(&code))
+}
+
+/// Der Fehler `nur_notizen: <grund>` aus dem Code des Tors (`nur_notizen: <grund>`), nie mit Namen.
+fn nur_notizen(code: &str) -> MinutesError {
+    let grund = code
+        .strip_prefix(CODE_NUR_NOTIZEN)
+        .map_or(code, |rest| rest.trim_start_matches(':').trim());
+    MinutesError::new(CODE_NUR_NOTIZEN, grund.to_string())
 }
 
 fn store_err(err: impl fmt::Display) -> MinutesError {
@@ -859,6 +881,7 @@ pub fn minutes_to_markdown(
 
 /// G5: wie [`minutes_to_markdown`], mit der Zeile "Grundlage: Original (Englisch) ·
 /// Protokoll auf Deutsch" im Kopf (`basis_line`; `None`: keine Zeile, wie vor G5).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn minutes_to_markdown_with_basis(
     head: &MinutesHead,
     template_title: &str,
@@ -866,6 +889,22 @@ pub fn minutes_to_markdown_with_basis(
     sections: &[MinutesSection],
     gaps: &[String],
     basis_line: Option<&str>,
+) -> String {
+    minutes_to_markdown_with_plan(head, template_title, auto, sections, gaps, basis_line, None)
+}
+
+/// P5 (lva#736): wie [`minutes_to_markdown_with_basis`], mit dem Kopf der Planung (`plan_head`,
+/// Markdown aus `besprechungsplanung::protokoll::kopf_markdown`: Ziel, erwartetes Ergebnis,
+/// "Ziel erreicht", Klassifizierung) hinter der Kopfzeile. `None`: Besprechung ohne Planung, die
+/// Ausgabe ist dieselbe wie ohne diesen Parameter.
+pub fn minutes_to_markdown_with_plan(
+    head: &MinutesHead,
+    template_title: &str,
+    auto: Option<AutoOutcome>,
+    sections: &[MinutesSection],
+    gaps: &[String],
+    basis_line: Option<&str>,
+    plan_head: Option<&str>,
 ) -> String {
     let mut markdown = format!("# Protokoll: {}\n\n", head.title);
     let suffix = match auto {
@@ -883,6 +922,9 @@ pub fn minutes_to_markdown_with_basis(
     ));
     if let Some(line) = basis_line {
         markdown.push_str(&format!("{line}\n"));
+    }
+    if let Some(plan_head) = plan_head {
+        markdown.push_str(plan_head);
     }
 
     for section in sections {
@@ -948,26 +990,28 @@ impl Default for Limits {
     }
 }
 
-fn ask_options() -> AskOptions<'static> {
+fn ask_options(quellen: Quellen) -> AskOptions<'static> {
     AskOptions {
         purpose: Purpose::Minutes,
         noun: "Protokoll",
         // Typfehler des Parsers nennen den Wert im Wortlaut -- der stammt aus dem
         // Transkript und darf nicht in Fehlertext und Log.
         redact_parse_errors: true,
+        quellen,
     }
 }
 
 /// Dokumenttypen: Zweck und Wort aus dem Profil, sonst wie [`ask_options`].
-fn ask_options_for(profile: &DocProfile) -> AskOptions<'static> {
+fn ask_options_for(profile: &DocProfile, quellen: Quellen) -> AskOptions<'static> {
     if profile.is_document() {
         AskOptions {
             purpose: profile.purpose(),
             noun: profile.noun(),
             redact_parse_errors: true,
+            quellen,
         }
     } else {
-        ask_options()
+        ask_options(quellen)
     }
 }
 
@@ -976,6 +1020,8 @@ type Reporter<'a> = &'a (dyn Fn(MinutesPhase, u32, u32) + Send + Sync);
 /// Alles, was ein Lauf an Eingaben braucht.
 struct Ctx<'a> {
     settings: &'a AppSettings,
+    /// Herkunft des ganzen Laufs, auch fuer Bloecke und Vorprodukte.
+    quellen: Quellen,
     head: MinutesHead,
     spec: TemplateSpec,
     /// Nach Startzeit sortiert.
@@ -1048,20 +1094,48 @@ impl Ctx<'_> {
 }
 
 /// Modellfehler in einen Code uebersetzen: RAM-Fehler oder knapper RAM
-/// (`should_retry` = nein) heisst `memory_low`, alles andere `llm_failed`.
+/// (`should_retry` = nein) heisst `memory_low`, sonst `llm_failed`; Sperren sind terminal.
 fn classify_llm_error(err: String, free_mb: u64) -> MinutesError {
-    if should_retry(&err, free_mb) {
-        MinutesError::new("llm_failed", err)
-    } else {
-        MinutesError::new("memory_low", err)
+    if super::llm_call::ist_versand_gesperrt(&err) {
+        return cloud_error(&err);
     }
+    if should_retry(&err, free_mb) {
+        MinutesError::code_only("llm_failed")
+    } else {
+        MinutesError::code_only("memory_low")
+    }
+}
+
+fn cloud_error(err: &str) -> MinutesError {
+    MinutesError::new(
+        CODE_CLOUD_GESPERRT,
+        crate::llm_versand::fehler::sperrgrund_aus_text(err).unwrap_or(""),
+    )
+}
+
+/// Das Block-Retry loggt seinen Fehler. Nur die fuer Retry und Halbieren
+/// benoetigte Klasse weiterreichen, niemals Anbieter- oder Antworttexte.
+pub(crate) fn block_error_code(err: String) -> String {
+    if super::llm_call::ist_versand_gesperrt(&err) {
+        return cloud_error(&err).to_string();
+    }
+    let code = if super::llm_call::is_memory_error(&err) {
+        super::llm_call::MEMORY_ERROR_MARKER
+    } else if is_truncation_error(&err) {
+        super::llm_call::TRUNCATED_MARKER
+    } else if is_splittable_error(&err) {
+        "kein gültiges JSON"
+    } else {
+        "llm_failed"
+    };
+    code.to_string()
 }
 
 async fn single_pass(ctx: &Ctx<'_>) -> Result<RawMinutes, String> {
     let prompt = ctx.single_prompt();
     ask_json::<RawMinutes>(
         ctx.settings,
-        &ask_options_for(ctx.profile),
+        &ask_options_for(ctx.profile, ctx.quellen.clone()),
         &ctx.system_prompt(),
         &|local| minutes_schema(&ctx.spec, local),
         &prompt,
@@ -1197,32 +1271,36 @@ async fn map_step(
         move || async move {
             ask_json::<MapOutput>(
                 settings,
-                &ask_options_for(profile),
+                &ask_options_for(profile, ctx.quellen.clone()),
                 system_ref,
                 &|local| map_schema(spec, local),
                 prompt_ref,
                 &no_retry::<MapOutput>,
             )
             .await
+            .map_err(block_error_code)
         },
     )
     .await;
     match result {
         Ok(output) => Step::Done(output.entries),
         Err(e) => {
+            if super::llm_call::ist_versand_gesperrt(&e) {
+                return Step::Abort(cloud_error(&e));
+            }
             if !should_retry(&e, ctx.free_mb()) {
                 // RAM: abbrechen statt weiterzumachen -- ein Retry oder der naechste
                 // Block starten das Modell erneut.
-                return Step::Abort(MinutesError::new("memory_low", e));
+                return Step::Abort(MinutesError::code_only("memory_low"));
             }
             if work.can_split() && is_splittable_error(&e) {
                 log::warn!("Protokoll: Block {label}/{total_blocks} zu gross -- wird halbiert");
                 Step::Split
             } else {
                 log::warn!(
-                    "Protokoll: Block {label}/{total_blocks} endgueltig nicht ausgewertet ({e}) -- das Protokoll wird unvollstaendig"
+                    "Protokoll: Block {label}/{total_blocks} nicht ausgewertet (llm_failed)"
                 );
-                Step::Failed(e)
+                Step::Failed("llm_failed".to_string())
             }
         }
     }
@@ -1393,13 +1471,14 @@ async fn write_blocks(
                 move || async move {
                     ask_json::<RawMinutes>(
                         settings,
-                        &ask_options_for(profile),
+                        &ask_options_for(profile, ctx.quellen.clone()),
                         system_ref,
                         &|local| minutes_schema(spec, local),
                         prompt_ref,
                         &empty_answer_retry,
                     )
                     .await
+                    .map_err(block_error_code)
                 },
             )
             .await;
@@ -1412,8 +1491,11 @@ async fn write_blocks(
                     merge_deterministic(&collected, &ctx.spec)
                 }
                 Err(e) => {
+                    if super::llm_call::ist_versand_gesperrt(&e) {
+                        return Err(cloud_error(&e));
+                    }
                     if !should_retry(&e, ctx.free_mb()) {
-                        return Err(MinutesError::new("memory_low", e));
+                        return Err(MinutesError::code_only("memory_low"));
                     }
                     // Die map-Ergebnisse sind gueltig: besser ohne Verdichtung
                     // liefern als den ganzen Lauf verwerfen.
@@ -1557,6 +1639,9 @@ async fn run_minutes(
             ),
         ));
     }
+    // P5 (lva#736): gehoert die Besprechung zu einer Planung, gilt das Einwilligungs-Tor aus P3 auch
+    // fuer ein Modell auf dem Transkript: ohne Zustimmung aller Anwesenden gibt es `nur_notizen`.
+    tor_pruefen(&store, meeting_id)?;
     // G5: Grundlage = die gewaehlte Fassung (Standard: die aktive).
     let basis_resolved = basis::resolve(&store, meeting_id, doc_basis).map_err(|e| match e {
         basis::BasisError::VariantNotFound => {
@@ -1621,6 +1706,7 @@ async fn run_minutes(
         )
         .await
         .map_err(|e| match e {
+            ResolveError::Gesperrt => MinutesError::code_only(CODE_CLOUD_GESPERRT),
             ResolveError::NotFound => MinutesError::code_only("template_not_found"),
             ResolveError::Store(message) => store_err(message),
         })?;
@@ -1651,6 +1737,7 @@ async fn run_minutes(
     };
     let ctx = Ctx {
         settings,
+        quellen: Quellen::besprechung(meeting_id),
         head: build_head_with(&meeting, &segments, &labels),
         spec: info.spec.clone(),
         lines,
@@ -1735,6 +1822,21 @@ async fn run_minutes(
                 line
             }
         });
+    // P5: Kopf der Planung (Ziel, erwartetes Ergebnis, "Ziel erreicht"); nur beim Protokoll, nie
+    // bei einem Dokumenttyp. Ein Lesefehler heisst "ohne Kopf" (das Protokoll ist wichtiger).
+    let plan_head = if profile.doc_type.is_none() {
+        crate::managers::planning::protokoll::kopf_fuer_besprechung(
+            &store,
+            meeting_id,
+            Some(&info.id),
+        )
+        .unwrap_or_else(|e| {
+            log::warn!("Protokoll: Kopf der Planung nicht gelesen ({e})");
+            None
+        })
+    } else {
+        None
+    };
     let body = match profile.doc_type.as_ref() {
         Some(doc_type) => doc_types::document_to_markdown(
             doc_type,
@@ -1747,13 +1849,14 @@ async fn run_minutes(
             &sections,
             &gaps,
         ),
-        None => minutes_to_markdown_with_basis(
+        None => minutes_to_markdown_with_plan(
             &ctx.head,
             &info.title,
             auto.as_ref().map(|d| d.outcome),
             &sections,
             &gaps,
             basis_line.as_deref(),
+            plan_head.as_deref(),
         ),
     };
     let mut metadata = meta_json(
@@ -1785,16 +1888,28 @@ async fn run_minutes(
     }
     // Letzte Gelegenheit zum Stoppen; danach schreibt der Lauf in einer Transaktion.
     stopped()?;
-    let document_id = store
-        .insert_document(
+    // Das Tor gilt auch NACH dem Modelllauf: ein Widerruf waehrend des Laufs verwirft das Ergebnis,
+    // und zwar bis zum Einfuegen: die frische Pruefung des Tors und das Dokument stehen in EINER
+    // Schreib-Transaktion (kein Widerruf zwischen Pruefung und Speichern, auch nicht aus einem
+    // anderen Prozess). Bei zu: kein Dokument, `nur_notizen`.
+    let kind = profile.kind();
+    let metadata_text = metadata.to_string();
+    let document_id = crate::managers::planning::unter_tor_schreiben(&store, meeting_id, |tx| {
+        MeetingStore::insert_document_in(
+            tx,
             meeting_id,
-            &profile.kind(),
+            &kind,
             "markdown@1",
             &body,
             Some(&info.id),
-            Some(&metadata.to_string()),
+            Some(&metadata_text),
         )
-        .map_err(store_err)?;
+        .map_err(|e| e.to_string())
+    })
+    .map_err(|e| match e {
+        crate::managers::planning::SchreibFehler::Tor(tor) => nur_notizen(&tor.code()),
+        crate::managers::planning::SchreibFehler::Schreiben(fehler) => store_err(fehler),
+    })?;
     // A1: Herkunft des Protokolls (Modell, Token, Dauer, Ereignis im Ledger).
     // Scheitert das Schreiben, bleibt das Protokoll gueltig; die Herkunft
     // liefert dann `generation_metadata_json` (Rueckfall in `provenance::get`).
@@ -3053,6 +3168,168 @@ mod tests {
         .to_string()
     }
 
+    /// Jede Matrix enthaelt die Gegenprobe der Freigabe und die lokalen Kontrollfaelle.
+    #[tokio::test]
+    async fn cloud_herkunft_gilt_fuer_einzelaufruf_und_alle_bloecke() {
+        use crate::llm_versand::anwendung::testen::cloud_einrichten;
+        use crate::managers::meetings::llm_call::test_support::settings_with_cloud_provider;
+
+        for blocks in [false, true] {
+            for (local, released, local_only) in [
+                (false, false, false),
+                (false, true, false),
+                (false, true, true),
+                (true, false, false),
+            ] {
+                let (fx, budget) = blocks_setup();
+                let requests = Arc::new(AtomicUsize::new(0));
+                let counter = requests.clone();
+                let port = spawn_llm_mock_with(move |body| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let answer = if is_map(body) {
+                        map_answer(&part_label_in(body))
+                    } else {
+                        general_answer()
+                    };
+                    MockReply::Body(chat_body(&answer))
+                })
+                .await;
+                let ids = if released {
+                    vec![fx.meeting_id.as_str()]
+                } else {
+                    Vec::new()
+                };
+                let _cloud =
+                    cloud_einrichten(&format!("http://127.0.0.1:{port}"), local_only, &ids);
+                let settings = if local {
+                    settings_with_mock_provider(port)
+                } else {
+                    settings_with_cloud_provider(port)
+                };
+                let result = run(
+                    &fx,
+                    &settings,
+                    Some(DEFAULT_TEMPLATE_ID),
+                    limits(blocks.then_some(budget)),
+                )
+                .await;
+                if local || (released && !local_only) {
+                    result.unwrap();
+                    assert_eq!(requests.load(Ordering::SeqCst), if blocks { 4 } else { 1 });
+                } else {
+                    let err = result.unwrap_err();
+                    assert_eq!(err.code, CODE_CLOUD_GESPERRT);
+                    assert_eq!(error_code(&err.to_string()), CODE_CLOUD_GESPERRT);
+                    assert_eq!(requests.load(Ordering::SeqCst), 0);
+                    assert!(fx.store.get_documents(&fx.meeting_id).unwrap().is_empty());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn widerruf_vor_block_oder_reduce_beendet_den_lauf_ohne_teilergebnis() {
+        use crate::llm_versand::anwendung::testen::cloud_einrichten;
+        use crate::managers::meetings::llm_call::test_support::settings_with_cloud_provider;
+
+        for before_reduce in [false, true] {
+            let (fx, budget) = blocks_setup();
+            let requests = Arc::new(AtomicUsize::new(0));
+            let counter = requests.clone();
+            let port = spawn_llm_mock_with(move |body| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                assert!(is_map(body));
+                MockReply::Body(chat_body(&map_answer(&part_label_in(body))))
+            })
+            .await;
+            let cloud = cloud_einrichten(
+                &format!("http://127.0.0.1:{port}"),
+                false,
+                &[fx.meeting_id.as_str()],
+            );
+            let settings = settings_with_cloud_provider(port);
+            let err = generate_guarded(
+                &settings,
+                fx.store.clone(),
+                &fx.meeting_id,
+                Some(DEFAULT_TEMPLATE_ID),
+                limits(Some(budget)),
+                &|p| {
+                    let revoke = if before_reduce {
+                        p.phase == MinutesPhase::Merge
+                    } else {
+                        p.phase == MinutesPhase::Write && p.done == 1
+                    };
+                    if revoke {
+                        let expected = if before_reduce { 3 } else { 1 };
+                        assert_eq!(requests.load(Ordering::SeqCst), expected);
+                        cloud.widerrufen(&fx.meeting_id);
+                    }
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, CODE_CLOUD_GESPERRT);
+            assert_eq!(
+                requests.load(Ordering::SeqCst),
+                if before_reduce { 3 } else { 1 }
+            );
+            assert!(fx.store.get_documents(&fx.meeting_id).unwrap().is_empty());
+            assert!(!run_state(&fx.meeting_id).running);
+        }
+    }
+
+    #[tokio::test]
+    async fn modellfehler_geben_keinen_antworttext_zurueck() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let port = spawn_llm_mock_with(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            MockReply::StatusBody(500, "GEHEIM-4711".to_string())
+        })
+        .await;
+        let fx = fixture(2);
+        let err = run(&fx, &settings_with_mock_provider(port), None, limits(None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "llm_failed");
+        assert!(!err.to_string().contains("GEHEIM-4711"));
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        // Auch bereits eingelesene Fehlertexte verlassen die Klassifikation nicht.
+        assert_eq!(classify_llm_error("GEHEIM-4711".into(), 0).detail, "");
+        assert_eq!(classify_llm_error("GEHEIM-4711".into(), 512).detail, "");
+        for (raw, expected) in [
+            ("HTTP 500 GEHEIM-4711", "llm_failed"),
+            ("Antwort abgeschnitten GEHEIM-4711", "Antwort abgeschnitten"),
+            ("kein gültiges JSON GEHEIM-4711", "kein gültiges JSON"),
+            (
+                "Zu wenig freier Arbeitsspeicher GEHEIM-4711",
+                super::super::llm_call::MEMORY_ERROR_MARKER,
+            ),
+            (
+                "besprechung_cloud_gesperrt:GEHEIM-4711",
+                CODE_CLOUD_GESPERRT,
+            ),
+        ] {
+            assert_eq!(block_error_code(raw.into()), expected);
+        }
+    }
+
+    #[test]
+    fn cloud_sperrgrund_bleibt_erhalten_aber_freitext_wird_verworfen() {
+        for grund in ["nicht_sichtbar", "nur_lokal", "widerruf_nach_start", "spiegel_fehlt"] {
+            let text = format!("{CODE_CLOUD_GESPERRT}:{grund}");
+            assert_eq!(classify_llm_error(text.clone(), 512).detail, grund);
+            let block = block_error_code(text);
+            assert_eq!(classify_llm_error(block, 512).detail, grund);
+        }
+        for grund in ["SYNTHETISCHER-INHALT", "nicht_sichtbar SYNTHETISCHER-INHALT", ""] {
+            let text = format!("{CODE_CLOUD_GESPERRT}:{grund}");
+            assert_eq!(classify_llm_error(text.clone(), 512).detail, "");
+            assert_eq!(block_error_code(text), CODE_CLOUD_GESPERRT);
+        }
+    }
+
     fn map_answer(label: &str) -> String {
         json!({ "entries": [{
             "section": "besprochene_punkte",
@@ -4306,5 +4583,189 @@ mod tests {
         .expect_err("ohne Transkript gibt es kein Protokoll");
         assert_eq!(err.code, "no_transcript");
         assert!(fx.store.get_documents(&empty.id).unwrap().is_empty());
+    }
+
+    // -- P5 (lva#736): Einwilligungs-Tor und Kopf der Planung ------------------------------------
+
+    fn geplant(fx: &Fx, uid: &str, zugestimmt: bool) -> besprechungsplanung::model::Plan {
+        crate::managers::planning::testhilfe::plan_fuer_besprechung(
+            &fx.store,
+            &fx.meeting_id,
+            uid,
+            zugestimmt,
+        )
+        .0
+    }
+
+    #[tokio::test]
+    async fn ohne_zustimmung_gibt_es_nur_notizen_und_keinen_modellaufruf() {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let port = spawn_llm_mock_with(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            MockReply::Body(chat_body(&general_answer()))
+        })
+        .await;
+        let fx = fixture(2);
+        geplant(&fx, "uid-tor-offen", false);
+        let err = run(&fx, &settings_with_mock_provider(port), None, limits(None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, CODE_NUR_NOTIZEN);
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "kein Modell auf dem Transkript"
+        );
+        assert!(fx.store.get_documents(&fx.meeting_id).unwrap().is_empty());
+        assert_eq!(error_code(&err.to_string()), CODE_NUR_NOTIZEN);
+    }
+
+    #[tokio::test]
+    async fn mit_zustimmung_traegt_das_protokoll_den_kopf_der_planung() {
+        let port =
+            spawn_llm_mock_with(move |_| MockReply::Body(chat_body(&general_answer()))).await;
+        let fx = fixture(2);
+        geplant(&fx, "uid-tor-ja", true);
+        let doc = run(&fx, &settings_with_mock_provider(port), None, limits(None))
+            .await
+            .unwrap();
+        let kopf = doc
+            .body
+            .find("**Ziel (Entscheiden):**")
+            .expect("Kopf der Planung");
+        assert!(doc.body.contains("**Ziel erreicht:** noch nicht bewertet"));
+        assert!(doc.body.contains("**Klassifizierung:** intern"));
+        let erster_abschnitt = doc.body.find("\n## ").unwrap();
+        assert!(
+            kopf < erster_abschnitt,
+            "der Kopf steht vor den Abschnitten"
+        );
+        // Das Modell bewertet das Ziel nicht: die Zeile bleibt unbewertet.
+        assert!(!doc.body.contains("**Ziel erreicht:** ja"));
+    }
+
+    #[tokio::test]
+    async fn widerruf_waehrend_des_laufs_verwirft_das_ergebnis() {
+        let fx = fixture(2);
+        let plan = geplant(&fx, "uid-tor-widerruf", true);
+        let store = fx.store.clone();
+        let plan_id = plan.id.clone();
+        let port = spawn_llm_mock_with(move |_| {
+            crate::managers::planning::einwilligung_setzen(
+                &store,
+                &crate::managers::planning::testhilfe::widerruf(
+                    &plan_id,
+                    crate::managers::planning::testhilfe::ANNA,
+                ),
+                crate::managers::planning::testhilfe::NOW + 5,
+            )
+            .unwrap();
+            MockReply::Body(chat_body(&general_answer()))
+        })
+        .await;
+        let err = run(&fx, &settings_with_mock_provider(port), None, limits(None))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, CODE_NUR_NOTIZEN);
+        assert!(fx.store.get_documents(&fx.meeting_id).unwrap().is_empty());
+    }
+
+    /// Fixrunde lva#738 (HOCH 2): ein Widerruf ZWISCHEN der letzten Pruefung des Tors und dem
+    /// Einfuegen (hier: eine fremde Verbindung, wie ein anderer Prozess) darf das Protokoll nicht
+    /// mehr speichern. Der Testhaken sitzt in der Luecke zwischen der Vorpruefung und der
+    /// Schreib-Transaktion, in der Pruefung und Einfuegen EINE Transaktion sind.
+    #[tokio::test]
+    async fn widerruf_zwischen_pruefung_und_einfuegen_speichert_kein_protokoll() {
+        let port =
+            spawn_llm_mock_with(move |_| MockReply::Body(chat_body(&general_answer()))).await;
+        let fx = fixture(2);
+        let plan = geplant(&fx, "uid-tor-luecke", true);
+        struct HakenAus;
+        impl Drop for HakenAus {
+            fn drop(&mut self) {
+                crate::managers::planning::ZWISCHEN_PRUEFEN_UND_EINFUEGEN
+                    .with(|h| *h.borrow_mut() = None);
+            }
+        }
+        let _aus = HakenAus;
+        let aufrufe = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let zaehler = std::rc::Rc::clone(&aufrufe);
+        let pfad = fx.db_path.clone();
+        let plan_id = plan.id.clone();
+        crate::managers::planning::ZWISCHEN_PRUEFEN_UND_EINFUEGEN.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                zaehler.set(zaehler.get() + 1);
+                let mut conn = crate::managers::meetings::store::open_connection(&pfad).unwrap();
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                besprechungsplanung::store::einwilligung_setzen(
+                    &tx,
+                    &crate::managers::planning::testhilfe::widerruf(
+                        &plan_id,
+                        crate::managers::planning::testhilfe::ANNA,
+                    ),
+                    crate::managers::planning::testhilfe::NOW + 5,
+                )
+                .unwrap();
+                tx.commit().unwrap();
+            }));
+        });
+        let err = run(&fx, &settings_with_mock_provider(port), None, limits(None))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            aufrufe.get(),
+            1,
+            "der Widerruf kam genau einmal, in der Luecke vor dem Einfuegen"
+        );
+        assert_eq!(err.code, CODE_NUR_NOTIZEN);
+        assert_eq!(err.detail, "abgelehnt");
+        assert!(
+            fx.store.get_documents(&fx.meeting_id).unwrap().is_empty(),
+            "kein Dokument"
+        );
+    }
+
+    #[tokio::test]
+    async fn ohne_planung_bleibt_das_protokoll_unveraendert() {
+        let port =
+            spawn_llm_mock_with(move |_| MockReply::Body(chat_body(&general_answer()))).await;
+        let fx = fixture(2);
+        let doc = run(&fx, &settings_with_mock_provider(port), None, limits(None))
+            .await
+            .unwrap();
+        assert!(!doc.body.contains("**Ziel"));
+        assert!(!doc.body.contains("**Klassifizierung:**"));
+    }
+
+    #[test]
+    fn markdown_mit_plan_ohne_kopf_ist_die_alte_ausgabe() {
+        let spec = spec_of("allgemein");
+        let sections = sections_of(&spec, &[("entscheidungen", vec![entry("x")])]);
+        let alt =
+            minutes_to_markdown_with_basis(&head(false), "Allgemein", None, &sections, &[], None);
+        let neu = minutes_to_markdown_with_plan(
+            &head(false),
+            "Allgemein",
+            None,
+            &sections,
+            &[],
+            None,
+            None,
+        );
+        assert_eq!(alt, neu);
+        let mit = minutes_to_markdown_with_plan(
+            &head(false),
+            "Allgemein",
+            None,
+            &sections,
+            &[],
+            None,
+            Some("**Ziel erreicht:** noch nicht bewertet\n"),
+        );
+        assert!(mit.contains("**Ziel erreicht:** noch nicht bewertet\n"));
+        assert!(mit.find("**Ziel erreicht").unwrap() < mit.find("\n## ").unwrap());
     }
 }

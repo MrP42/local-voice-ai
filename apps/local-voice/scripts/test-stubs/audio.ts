@@ -7,6 +7,13 @@ export const startCapture = async (): Promise<{ stop: () => void }> => ({
   stop: () => undefined,
 });
 
+interface Stueck {
+  onEnd?: () => void;
+  onStart?: () => void;
+  started: boolean;
+  gemeldet: boolean;
+}
+
 export class SpeechPlayer {
   onFirstSound?: (at: number) => void;
   onIdle?: () => void;
@@ -25,33 +32,79 @@ export class SpeechPlayer {
   private firstFired = false;
   private playing = false;
   private held = false;
-  private queue: { onEnd?: () => void }[] = [];
+  private queue: Stueck[] = [];
+  /** Test: Häppchen sind eingeplant, aber noch nicht zu hören, bis `audioStart()` kommt. */
+  deferStart = false;
+  /**
+   * Test: wie der echte Player meldet die Attrappe den Beginn eines Häppchens nur auf Anfrage (`syncStarts`) oder
+   * mit seinem Ende, nicht von selbst.
+   */
+  lazy = false;
   get active(): boolean {
     return this.playing;
   }
   get paused(): boolean {
     return this.held;
   }
-  async enqueue(wav: string, onEnd?: () => void): Promise<void> {
+  async enqueue(
+    wav: string,
+    onEnd?: () => void,
+    onStart?: () => void,
+  ): Promise<void> {
     this.enqueued.push(wav);
-    this.queue.push({ onEnd });
+    this.queue.push({ onEnd, onStart, started: false, gemeldet: false });
     this.playing = true;
     if (!this.firstFired && !this.held) {
       this.firstFired = true;
       this.onFirstSound?.(performance.now());
     }
+    this.startHead();
+  }
+  /** Das vorderste Häppchen beginnt zu spielen (außer angehalten oder `deferStart`). */
+  private startHead(): void {
+    const head = this.queue[0];
+    if (!head || head.started || this.held || this.deferStart) return;
+    this.beginnen(head);
+  }
+  private beginnen(head: Stueck): void {
+    head.started = true;
+    if (!this.lazy) this.melden(head);
+  }
+  private melden(head: Stueck): void {
+    if (head.gemeldet) return;
+    head.gemeldet = true;
+    head.onStart?.();
+  }
+  /** Test: der Ton des vordersten Häppchens beginnt tatsächlich. */
+  audioStart(): void {
+    const head = this.queue[0];
+    if (!head || head.started || this.held) return;
+    this.beginnen(head);
+  }
+  /** Meldet die Beginne, die schon klingen (nur mit `lazy`; sonst wurden sie sofort gemeldet). */
+  syncStarts(): void {
+    if (this.held) return;
+    for (const p of [...this.queue]) if (p.started) this.melden(p);
   }
   /** Das älteste Häppchen ist zu Ende gesprochen (Test); das letzte löst `onIdle` aus. */
   finishPiece(): void {
-    this.queue.shift()?.onEnd?.();
+    const head = this.queue.shift();
+    if (head) this.melden(head);
+    head?.onEnd?.();
     if (this.queue.length === 0 && !this.held) {
       this.playing = false;
       this.onIdle?.();
+      return;
     }
+    this.startHead();
   }
   /** Wiedergabe zu Ende (Test). */
   finish(): void {
-    while (this.queue.length > 0) this.queue.shift()?.onEnd?.();
+    while (this.queue.length > 0) {
+      const head = this.queue.shift();
+      if (head) this.melden(head);
+      head?.onEnd?.();
+    }
     this.playing = false;
     this.onIdle?.();
   }
@@ -74,6 +127,7 @@ export class SpeechPlayer {
       this.firstFired = true;
       this.onFirstSound?.(performance.now());
     }
+    this.startHead();
   }
   stop(): void {
     this.stopped++;

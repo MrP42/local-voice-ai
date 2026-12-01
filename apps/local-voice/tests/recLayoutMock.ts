@@ -461,6 +461,7 @@ export const installRecMock = async (
               case "tts_reading_list":
               case "tts_list_downloads":
               case "llm_local_list":
+              case "library_backup_list":
                 return [];
             }
             if (

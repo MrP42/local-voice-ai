@@ -35,6 +35,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::Notify;
 
 use super::{usage_payload, VoiceCallMessage, CANCELS, EARLY_CANCELS, EVENT};
+use super::diagnose::{self, Code};
 use crate::assistent::{schutz, tor};
 use crate::llm_client::{self, StreamMessage};
 use crate::managers::meetings::llm_call::ResolvedProvider;
@@ -71,6 +72,17 @@ pub fn sovereignty_allows(stufe: &str, cloud: bool, countries: &[String]) -> Res
 }
 
 /// Anbieter, Modell und Schlüssel zu einer Modellkennung unter einer Souveränitätsstufe.
+/// Souveraenitaetsstufe, die tatsaechlich gilt: geschuetzte Inhalte und der Sofort-Sprecher laufen
+/// immer nur lokal, gleich was die Oberflaeche verlangt (der Sprecher kennt nur Verlauf und Frage,
+/// aber auch das verlaesst den Rechner nicht).
+fn wirksame_stufe<'a>(stufe: &'a str, geschuetzt: bool, nur_sprecher: bool) -> &'a str {
+    if geschuetzt || nur_sprecher {
+        "nur_lokal"
+    } else {
+        stufe
+    }
+}
+
 fn resolve(
     settings: &AppSettings,
     model_id: &str,
@@ -93,18 +105,24 @@ fn resolve(
     let assessment = {
         let (connection, _) = chosen
             .active_llm_model()
-            .ok_or_else(|| "Das gewählte Modell ist nicht verfügbar.".to_string())?;
+            .ok_or_else(|| Code::AnbieterFehlt.fehler())?;
         crate::commands::compliance::assess_connection(&chosen, connection)
     };
-    sovereignty_allows(stufe, assessment.cloud, &assessment.countries)?;
+    sovereignty_allows(stufe, assessment.cloud, &assessment.countries)
+        .map_err(|_| Code::NurLokal.fehler())?;
     chosen.sync_legacy_from_llm();
     crate::managers::meetings::llm_call::resolve_provider(&chosen)
+        .map_err(|_| Code::AnbieterFehlt.fehler())
 }
+
+/// Fehler, wenn der Sofort-Sprecher in einem Projekt- oder Notizbuchgespraech gefragt wird.
+pub const SOFORT_GESPERRT: &str = "sofort_gesperrt";
 
 /// Ein Durchgang eines Modells als roher Textstrom (Ereignisse `delta`, am Ende `usage`).
 #[tauri::command]
 #[specta::specta]
 #[allow(clippy::too_many_arguments)]
+#[allow(deprecated)]
 pub async fn voice_call_turn(
     app: AppHandle,
     request_id: String,
@@ -114,7 +132,13 @@ pub async fn voice_call_turn(
     for_function: Option<String>,
     conversation_id: Option<String>,
     expected_stand: Option<String>,
+    nur_sprecher: Option<bool>,
 ) -> Result<String, String> {
+    let diagnose_id = request_id.clone();
+    diagnose::beobachten(&diagnose_id, async {
+    // Sofort-Sprecher (lva#485): kennt nur Verlauf und Frage. Er laeuft nie in einem Projekt- oder
+    // Notizbuchgespraech, merkt keine Ausgabe (die Antwort gehoert dem Denker) und zeigt keinen Denktext.
+    let nur_sprecher = nur_sprecher.unwrap_or(false);
     // Ein vorgezogener Abbruch wird zuerst eingelöst, auch wenn unten etwas scheitert.
     if EARLY_CANCELS
         .lock()
@@ -128,6 +152,9 @@ pub async fn voice_call_turn(
     // kommt aus dem Tor. Die Souveränitätsstufe prüft vorab dieselbe Regel wie im gewöhnlichen Weg
     // (Länder der Verbindung); das Tor bestimmt das Ziel danach selbst aus der Konfiguration.
     if let Some(projekt) = super::projekt::bindung(&app, conversation_id.as_deref()).await? {
+        if nur_sprecher {
+            return Err(Code::SchutzGesperrt.fehler());
+        }
         let settings = crate::settings::get_settings(&app);
         resolve(&settings, &model_id, &stufe, for_function.as_deref())?;
         let gespraech = conversation_id.unwrap_or_default();
@@ -149,28 +176,30 @@ pub async fn voice_call_turn(
     let pruefung =
         crate::commands::voice_tools::schutz_pruefen(&app, messages, conversation_id.as_deref());
     if pruefung.gesperrt {
-        return Err(schutz::UNGESICHERT.to_string());
+        return Err(Code::SchutzGesperrt.fehler());
+    }
+    if nur_sprecher && pruefung.geschuetzt {
+        return Err(Code::SchutzGesperrt.fehler());
     }
     let messages = pruefung.nachrichten.clone();
     // ADR-0028 E4: Einstufung in Rust vor jedem Modellaufruf (Sprecher und Denker).
     let sprache = crate::assistent::sprache_der_app(&app);
-    tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())?;
+    tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
+        .map_err(|_| Code::Einstufung.fehler())?;
     let settings = crate::settings::get_settings(&app);
-    let stufe_wirksam = if pruefung.geschuetzt {
-        "nur_lokal"
-    } else {
-        stufe.as_str()
-    };
+    let stufe_wirksam = wirksame_stufe(&stufe, pruefung.geschuetzt, nur_sprecher);
     let (provider, model, api_key) =
         resolve(&settings, &model_id, stufe_wirksam, for_function.as_deref()).map_err(|e| {
-            if pruefung.geschuetzt && e.contains("nicht zulässig") {
-                schutz::NUR_LOKAL.to_string()
+            if pruefung.geschuetzt && diagnose::code(&e) == Code::NurLokal {
+                Code::NurLokal.fehler()
             } else {
                 e
             }
         })?;
     // Belegregel (E4.2) fuer JEDEN Durchgang, gleich welche Funktion: was Rust Richtung Oberflaeche
-    // verlaesst (Deltas, Rueckgabewert), geht durch das Tor. Belege sind die Werkzeugergebnisse, die
+    // verlaesst (Deltas, Rueckgabewert), geht durch das Tor. Ausnahme: der Denktext des Modells
+    // (Ereignis `reasoning`, `super::denksenke`) ist keine Aussage, nur Anzeige, und nie bei
+    // geschuetzten Inhalten. Belege sind die Werkzeugergebnisse, die
     // Rust selbst geliefert hat; ausgenommen sind nur voll gueltige Werkzeugaufrufe.
     let (strom, messages) = tor::orchestrator_tor(
         messages,
@@ -219,13 +248,17 @@ pub async fn voice_call_turn(
         }
     };
     let (result, captured) = usage::with_capture(async {
-        let call = llm_client::send_chat_completion_stream(
-            Purpose::Chat,
-            &provider,
-            api_key,
-            &model,
-            messages,
-            &on_delta,
+        diagnose::versand(&provider);
+        let call = llm_client::mit_denksenke(
+            super::denksenke(&app, &request_id, pruefung.geschuetzt || nur_sprecher),
+            crate::llm_versand::uebergang::send_chat_completion_stream(
+                Purpose::Chat,
+                &provider,
+                api_key,
+                &model,
+                messages,
+                &on_delta,
+            ),
         );
         let result = tokio::select! {
             r = call => Some(r),
@@ -261,7 +294,8 @@ pub async fn voice_call_turn(
             // Der Rueckgabewert ist der freigegebene Text, nie die rohe Modellausgabe.
             let (rest, ausgabe, prosa) = {
                 let mut t = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
-                (t.beenden(), t.ausgabe(), t.prosa())
+                let rest = t.beenden_geprueft().map_err(|_| Code::TorVerworfen.fehler())?;
+                (rest, t.ausgabe(), t.prosa())
             };
             // Erst nach dauerhaft gesichertem Vermerk wird die Antwort freigegeben (Recheck 3/1, 4):
             // gepufferte Teile gehen erst danach hinaus, bei Fehler werden sie verworfen.
@@ -283,9 +317,11 @@ pub async fn voice_call_turn(
                     EVENT,
                     serde_json::json!({"kind": "failed", "request_id": request_id}),
                 );
-                return Err(schutz::UNGESICHERT.to_string());
+                return Err(Code::SchutzGesperrt.fehler());
             }
-            tor::ausgabe_merken(conversation_id.as_deref(), &prosa);
+            if !nur_sprecher {
+                tor::ausgabe_merken(conversation_id.as_deref(), &prosa);
+            }
             Ok(ausgabe)
         }
         Some(Err(e)) => {
@@ -297,10 +333,35 @@ pub async fn voice_call_turn(
             Err(e)
         }
     }
+    }).await
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn der_sofort_sprecher_und_geschuetzte_inhalte_bleiben_lokal() {
+        use super::{sovereignty_allows, wirksame_stufe};
+        assert_eq!(wirksame_stufe("frei", false, false), "frei");
+        assert_eq!(wirksame_stufe("frei", false, true), "nur_lokal");
+        assert_eq!(wirksame_stufe("eu", true, false), "nur_lokal");
+        // Ein Cloudmodell scheitert damit vor dem Versand, auch bei freier Stufe des Aufrufs.
+        assert!(sovereignty_allows(wirksame_stufe("frei", false, true), true, &[]).is_err());
+        assert!(sovereignty_allows(wirksame_stufe("frei", false, false), true, &[]).is_ok());
+    }
+
+    #[test]
+    fn voice_call_turn_nimmt_die_wirksame_stufe_fuer_die_aufloesung() {
+        let quelle = include_str!("turn.rs");
+        let rumpf = &quelle[quelle.find("pub async fn voice_call_turn(").unwrap()..];
+        let stufe = rumpf
+            .find("wirksame_stufe(&stufe, pruefung.geschuetzt, nur_sprecher)")
+            .expect("wirksame Stufe fehlt");
+        let aufloesung = rumpf
+            .find("resolve(&settings, &model_id, stufe_wirksam")
+            .unwrap();
+        assert!(stufe < aufloesung);
+    }
+
     use super::*;
 
     fn c(list: &[&str]) -> Vec<String> {
@@ -311,7 +372,7 @@ mod tests {
     fn unknown_model_is_refused() {
         let settings = crate::settings::get_default_settings();
         let err = resolve(&settings, "gibt-es-nicht:modell", "frei", None).unwrap_err();
-        assert!(err.contains("nicht verfügbar"));
+        assert_eq!(err, Code::AnbieterFehlt.fehler());
     }
 
     #[test]

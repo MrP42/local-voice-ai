@@ -21,16 +21,23 @@
 //! 2. **Allgemein**: ein Punkt direkt nach einem Wort entfaellt, wenn danach ein
 //!    klein geschriebenes Wort folgt (so beginnt kein deutscher Satz), oder wenn
 //!    eine bekannte Abkuerzung ohne Tabelleneintrag vor einer Zahl steht
-//!    („min. 5“). Ein Punkt nach einer Ziffer bleibt IMMER: „am 24. Dezember“ ist
-//!    eine Ordnungszahl, ohne Punkt las die Engine „vierundzwanzig“.
+//!    („min. 5“). Zahlenpunkte und Grossbuchstaben-Kuerzel bereitet `pronunciation`
+//!    vorher gesondert auf; Daten haben dabei Vorrang.
 //!
 //! Nie angefasst werden Stil-Tags `[…]` und Sprechermarker `<…>`.
 //!
 //! Endet ein Satz mit einer Abkuerzung („…, Birnen usw.“), bleibt ein Punkt
 //! stehen, damit das Modell den Satz abschliesst.
+//!
+//! Eingesetzte Aussprachen eines Assistenten (`aussprache`, [`Schutz`]) bleiben aus der GANZEN
+//! Aufbereitung heraus: aus Datum, Lexikon, Tabelle und Punktregeln. Der Text neben einem
+//! geschuetzten Stueck wird wie jeder andere behandelt und sieht das Stueck dabei (ein Punkt vor
+//! einem geschuetzten Wort ist kein Satzende am Textende, ein Datum danach ist ein Datum); keine
+//! Regel greift aber in ein geschuetztes Zeichen oder ueber eines hinweg.
 
 use std::sync::OnceLock;
 
+use super::aussprache::Schutz;
 use super::{lang, protocol};
 
 /// Was nach einer Abkuerzung folgen muss, damit der Eintrag gilt.
@@ -198,12 +205,28 @@ pub fn is_german(text: &str) -> bool {
     lang::detect_language(sample).unwrap_or("de") == "de"
 }
 
-/// Wie [`expand_for_synthesis`], aber nur bei deutschem Text.
+/// Wie [`expand_for_synthesis`], aber nur bei deutschem Text (ohne Schutzbereiche; die Sprachausgabe
+/// geht über [`expand_if_german_geschuetzt`]).
+#[cfg(test)]
 pub fn expand_if_german(text: &str) -> String {
+    expand_if_german_geschuetzt(text, &Schutz::leer())
+}
+
+/// Wie [`expand_if_german`], mit Schutzbereichen. Die Sprache wird EINMAL am ganzen Text erkannt
+/// (auch eingesetzte Aussprachen gehoeren zu dem, was die Engine liest).
+pub fn expand_if_german_geschuetzt(text: &str, schutz: &Schutz) -> String {
+    expand_if_german_mit_schutz(text, schutz).0
+}
+
+/// Wie [`expand_if_german_geschuetzt`], mit den Bereichen der geschuetzten Stuecke im Ergebnis
+/// (fuer Pruefungen: sie stehen dort unveraendert). Stil-Tags und Sprechermarker zaehlen nicht dazu,
+/// auch wenn ein eingesetztes Stueck in ihnen lag: die Marken haben Vorrang. Ist der Text nicht
+/// deutsch, bleibt er, wie er ist, und mit ihm der Schutz.
+pub fn expand_if_german_mit_schutz(text: &str, schutz: &Schutz) -> (String, Schutz) {
     if is_german(text) {
-        expand_for_synthesis(text)
+        expand_mit_schutz(text, schutz)
     } else {
-        text.to_string()
+        (text.to_string(), schutz.clone())
     }
 }
 
@@ -211,16 +234,35 @@ pub fn expand_if_german(text: &str) -> String {
 /// [`expand_if_german`]). Tags `[…]` und Sprechermarker `<…>` bleiben
 /// unberuehrt. Vorher laufen Datum und Lexikon (`pronunciation`); ohne diese und ohne
 /// Punkt kommt der Text unveraendert zurueck.
+#[cfg(test)]
 pub fn expand_for_synthesis(text: &str) -> String {
+    expand_mit_schutz(text, &Schutz::leer()).0
+}
+
+/// Wie [`expand_for_synthesis`], mit den Bereichen der geschützten Stücke im Ergebnis. Die Segmente
+/// zwischen den Marken laufen einzeln durch Datum, Lexikon, Abkürzungstabelle und Punktregeln; die
+/// geschützten Stücke eines Segments sind dabei Löcher im echten Kontext, keine Segmentgrenzen.
+fn expand_mit_schutz(text: &str, schutz: &Schutz) -> (String, Schutz) {
     let mut out = String::with_capacity(text.len() + 16);
+    let mut geschuetzt: Vec<std::ops::Range<usize>> = Vec::new();
     let mut last = 0usize;
+    let mut segment = |out: &mut String, von: usize, bis: usize| {
+        let (neu, bleibt) = expand_segment(&text[von..bis], &schutz.ausschnitt(von, bis));
+        geschuetzt.extend(
+            bleibt
+                .bereiche()
+                .iter()
+                .map(|b| out.len() + b.start..out.len() + b.end),
+        );
+        out.push_str(&neu);
+    };
     for span in protected_spans(text) {
-        out.push_str(&expand_segment(&text[last..span.start]));
+        segment(&mut out, last, span.start);
         out.push_str(&text[span.clone()]);
         last = span.end;
     }
-    out.push_str(&expand_segment(&text[last..]));
-    out
+    segment(&mut out, last, text.len());
+    (out, Schutz::aus_bereichen(geschuetzt))
 }
 
 /// Byte-Bereiche, die nie veraendert werden: Stil-Tags und Sprechermarker,
@@ -247,28 +289,33 @@ fn protected_spans(text: &str) -> Vec<std::ops::Range<usize>> {
     merged
 }
 
-/// Ein Stueck ohne Tags: erst die Tabelle, dann die allgemeine Punktregel.
-fn expand_segment(segment: &str) -> String {
-    let segment = super::pronunciation::apply(segment);
+/// Ein Stueck ohne Tags: erst Datum und Lexikon, dann die Tabelle, dann die allgemeine
+/// Punktregel. Geschuetzte Zeichen (`schutz`, bezogen auf das Stueck) bleiben unberuehrt; das
+/// Ergebnis meldet, wo sie danach stehen.
+fn expand_segment(segment: &str, schutz: &Schutz) -> (String, Schutz) {
+    let (segment, schutz) = super::pronunciation::apply_geschuetzt(segment, schutz);
     let segment = segment.as_str();
-    if !segment.contains('.') {
-        return segment.to_string();
-    }
     let chars: Vec<char> = segment.chars().collect();
+    let fest = schutz.maske(segment);
     let mut out = String::with_capacity(segment.len() + 16);
+    let mut out_fest: Vec<bool> = Vec::with_capacity(chars.len() + 16);
     let mut i = 0usize;
     while i < chars.len() {
-        if at_word_start(&chars, i) {
-            if let Some((end, replacement)) = expand_at(&chars, i) {
+        if !fest[i] && at_word_start(&chars, i) {
+            if let Some((end, replacement)) = expand_at(&chars, &fest, i) {
                 out.push_str(&replacement);
+                out_fest.extend(replacement.chars().map(|_| false));
                 i = end;
                 continue;
             }
         }
         out.push(chars[i]);
+        out_fest.push(fest[i]);
         i += 1;
     }
-    drop_continuation_periods(&out)
+    let schutz = Schutz::aus_maske(&out, &out_fest);
+    let (out, schutz) = super::pronunciation::numbers_and_initialisms(&out, &schutz);
+    drop_continuation_periods(&out, &schutz.maske(&out))
 }
 
 fn at_word_start(chars: &[char], i: usize) -> bool {
@@ -277,11 +324,16 @@ fn at_word_start(chars: &[char], i: usize) -> bool {
 
 /// Passt an Stelle `i` ein Tabelleneintrag? Rueckgabe: Ende im Text und der
 /// Ersatz (samt Schlusspunkt, wenn der Satz hier endet).
-fn expand_at(chars: &[char], i: usize) -> Option<(usize, String)> {
+fn expand_at(chars: &[char], fest: &[bool], i: usize) -> Option<(usize, String)> {
     for (pattern, entry) in table() {
         let Some(end) = match_pattern(chars, i, pattern) else {
             continue;
         };
+        // Ein geschuetztes Zeichen gehoert nie zu einer Abkuerzung (ein kuerzerer Eintrag kann
+        // trotzdem noch davor passen).
+        if fest[i..end].iter().any(|&f| f) {
+            continue;
+        }
         // Ende am Wortrand: „ca.20“ oder „Dr.Müller“ sind keine Abkuerzungen,
         // sondern Tippfehler -- lieber stehen lassen als raten.
         if chars.get(end).is_some_and(|c| c.is_alphanumeric()) {
@@ -372,16 +424,20 @@ fn capitalize_first(word: &str) -> String {
 /// geschriebenes Wort folgt, oder wenn eine bekannte Abkuerzung vor einer Zahl
 /// steht. Nie nach Ziffern (Ordnungszahlen), nie in Auslassungspunkten, nie ueber
 /// einen Zeilenumbruch hinweg.
-fn drop_continuation_periods(text: &str) -> String {
+fn drop_continuation_periods(text: &str, fest: &[bool]) -> (String, Schutz) {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
+    let mut out_fest: Vec<bool> = Vec::with_capacity(chars.len());
     for (k, &c) in chars.iter().enumerate() {
-        if c == '.' && is_continuation_period(&chars, k) {
+        // Ein geschuetzter Punkt faellt nie weg.
+        if c == '.' && !fest[k] && is_continuation_period(&chars, k) {
             continue;
         }
         out.push(c);
+        out_fest.push(fest[k]);
     }
-    out
+    let schutz = Schutz::aus_maske(&out, &out_fest);
+    (out, schutz)
 }
 
 fn is_horizontal_space(c: char) -> bool {
@@ -425,6 +481,104 @@ fn is_continuation_period(chars: &[char], k: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// lva#942: Engine-Text und Satzanzahl am Original, ohne Audio und mit synthetischen Daten.
+    /// Gegenprobe: ohne Zahlen-/Kuerzelaufbereitung scheitern die geaenderten Engine-Texte;
+    /// ohne die Ordnungszahl-Regel im Satzschnitt scheitert u. a. „Wir sehen den 3. Platz“.
+    #[test]
+    fn zahlen_und_kuerzel_engine_text_942() {
+        for (input, expected, sentences) in [
+            ("Wir sehen den 3. Platz auf der Liste.", "Wir sehen den dritten Platz auf der Liste.", 1),
+            ("Wir starten am 2. Tag mit der Arbeit.", "Wir starten am zweiten Tag mit der Arbeit.", 1),
+            ("Das ist der 1. Versuch.", "Das ist der erste Versuch.", 1),
+            ("Das ist die 7. Runde.", "Das ist die siebte Runde.", 1),
+            ("Das ist das 8. Kapitel.", "Das ist das achte Kapitel.", 1),
+            ("Mit dem 11. Schritt geht es weiter.", "Mit dem elften Schritt geht es weiter.", 1),
+            ("Wegen des 12. Tages bleiben wir.", "Wegen des zwölften Tages bleiben wir.", 1),
+            ("Im 19. Jahrhundert war das so.", "Im neunzehnten Jahrhundert war das so.", 1),
+            ("Zum 20. Mal ist es soweit.", "Zum zwanzigsten Mal ist es soweit.", 1),
+            ("Zur 21. Runde sind wir da.", "Zur einundzwanzigsten Runde sind wir da.", 1),
+            ("Vom 30. Tag an gilt das.", "Vom dreißigsten Tag an gilt das.", 1),
+            ("Beim 99. Versuch gelingt es.", "Beim neunundneunzigsten Versuch gelingt es.", 1),
+            ("Ein 3. Versuch ist erlaubt.", "Ein dritter Versuch ist erlaubt.", 1),
+            ("Eine 4. Runde ist erlaubt.", "Eine vierte Runde ist erlaubt.", 1),
+            ("Nach 5. Runde endet es.", "Nach fünften Runde endet es.", 1),
+            ("1. Einleitung", "Erstens: Einleitung", 1),
+            ("2) Vorbereitung", "Zweitens: Vorbereitung", 1),
+            ("10. Abschluss", "Zehntens: Abschluss", 1),
+            ("11. Anhang", "Punkt 11: Anhang", 1),
+            ("  - 3. Aufgabe", "  - Drittens: Aufgabe", 1),
+            ("6.9", "6 Punkt 9", 1),
+            ("3.2.1", "3 Punkt 2 Punkt 1", 1),
+            ("Version 2.5 ist da.", "Version 2 Punkt 5 ist da.", 1),
+            ("3.2. Ergebnisse", "3 Punkt 2 Ergebnisse", 1),
+            ("Siehe Punkt 3.2. dazu.", "Siehe Punkt 3 Punkt 2 dazu.", 1),
+            ("Das sind 1.000 Euro.", "Das sind 1000 Euro.", 1),
+            ("Das sind 12.500.000 Euro.", "Das sind 12500000 Euro.", 1),
+            ("Wir kommen um 10.30 Uhr an.", "Wir kommen um 10 Uhr 30 an.", 1),
+            ("Es gilt § 5 Abs. 2 im Text.", "Es gilt § 5 Absatz 2 im Text.", 1),
+            ("Wir kommen am 24. Dezember an.", "Wir kommen am 24. Dezember an.", 1),
+            ("Bis zum 31.5. ist Zeit.", "Bis zum 31. Mai ist Zeit.", 1),
+            ("Stand 31.05.2026 gilt.", "Stand 31. Mai 2026 gilt.", 1),
+            ("31.05.2026 ist der Termin.", "31. Mai 2026 ist der Termin.", 1),
+            ("Wir waren im Jahr 2024. Danach geht es weiter.", "Wir waren im Jahr 2024. Danach geht es weiter.", 2),
+            ("Das ist GE, EU, KI und IT.", "Das ist Ge-E, E-U, Ka-I und I-Te.", 1),
+            ("Die PCs und A4 sind da.", "Die Pe-Ces und A-4 sind da.", 1),
+            ("Die 2FA ist für die IT da.", "Die 2-Ef-A ist für die I-Te da.", 1),
+            ("Die IT. Danach geht es weiter.", "Die I-Te. Danach geht es weiter.", 1),
+            ("Die NATO, UNESCO, DAX, ADAC, PIN und TÜV bleiben BAföG.", "Die En-A-Te-O, U-En-E-Es-Ce-O, De-A-Ix, A-De-A-Ce, Pe-I-En und TÜV bleiben BAföG.", 1),
+            ("[GE 1.2] Die GE ist da.", "[GE 1.2] Die Ge-E ist da.", 1),
+            ("<GE:ruhig> Die IT ist da.", "<GE:ruhig> Die I-Te ist da.", 1),
+            ("Die abcGE und A12345 bleiben.", "Die abcGE und A12345 bleiben.", 1),
+        ] {
+            assert_eq!(expand_if_german(input), expected, "Engine: {input}");
+            assert_eq!(protocol::split_sentences(input).len(), sentences, "Saetze: {input}");
+        }
+    }
+
+    /// Die zehn Vorher-/Nachher-Saetze der Hoerprobe, erste Kuerzelvariante als Vorgabe.
+    #[test]
+    fn hoerprobe_942_ohne_audio() {
+        for (before, after) in [
+            ("Wir sehen den 3. Platz auf der Liste.", "Wir sehen den dritten Platz auf der Liste."),
+            ("Wir kommen am 2. Tag an.", "Wir kommen am zweiten Tag an."),
+            ("1. Einleitung und Begrüßung", "Erstens: Einleitung und Begrüßung"),
+            ("2) Die nächste Aufgabe", "Zweitens: Die nächste Aufgabe"),
+            ("11. Der Anhang", "Punkt 11: Der Anhang"),
+            ("Wir lesen Abschnitt 6.9 im Text.", "Wir lesen Abschnitt 6 Punkt 9 im Text."),
+            ("Version 3.2.1 ist da.", "Version 3 Punkt 2 Punkt 1 ist da."),
+            ("Es sind 12.500.000 Euro.", "Es sind 12500000 Euro."),
+            ("Wir kommen um 10.30 Uhr an.", "Wir kommen um 10 Uhr 30 an."),
+            ("Die GE und IT sind da.", "Die Ge-E und I-Te sind da."),
+        ] {
+            assert_eq!(expand_if_german(before), after);
+        }
+        // Fuer die spaetere Hoerprobe mit Anton; ohne Auswahl gilt Variante 1.
+        let variants = ["Ge-E und I-Te", "Ge E und I Te", "Geh-Eh und Ih-Teh"];
+        assert_eq!(expand_if_german("GE und IT"), variants[0]);
+    }
+
+    #[test]
+    fn zahlen_und_kuerzel_achten_schutz_und_sprache_942() {
+        for token in ["GE", "A4", "PCs", "1.000", "3.2.1", "3.", "10.30 Uhr"] {
+            let (out, schutz) = mit(&[("Die GE und ", false), (token, true), (" sind da.", false)]);
+            assert_eq!(out, format!("Die Ge-E und {token} sind da."));
+            assert_eq!(stuecke(&out, &schutz), vec![token]);
+        }
+        for parts in [
+            vec![("G", true), ("E", false)],
+            vec![("1.", false), ("000", true)],
+            vec![("3.2", false), (".1", true)],
+            vec![("am 3", false), (".", true), (" Tag", false)],
+            vec![("10.30 ", false), ("Uhr", true)],
+        ] {
+            let original: String = parts.iter().map(|(s, _)| *s).collect();
+            assert_eq!(mit(&parts).0, original);
+        }
+        let english = "The GE and IT report is on version 2.5 and the PCs are in the office.";
+        assert!(!is_german(english));
+        assert_eq!(expand_if_german(english), english);
+    }
 
     fn expand(text: &str) -> String {
         expand_for_synthesis(text)
@@ -474,7 +628,7 @@ mod tests {
             ),
             ("Tel. 0151 123456.", "Telefon 0151 123456."),
             ("Hauptstadt Str. 5.", "Hauptstadt Straße 5."),
-            ("Im 19. Jh. war das so.", "Im 19. Jahrhundert war das so."),
+            ("Im 19. Jh. war das so.", "Im neunzehnten Jahrhundert war das so."),
             ("Dipl.-Ing. Wolff.", "Diplom-Ingenieur Wolff."),
             ("Dr.-Ing. Wolff.", "Doktor-Ingenieur Wolff."),
         ];
@@ -518,19 +672,19 @@ mod tests {
         assert_eq!(expand("i.d.R. gut"), "in der Regel gut");
     }
 
-    /// Ordnungszahlen behalten ihren Punkt -- ohne ihn läse die Engine
-    /// „vierundzwanzig“ statt „vierundzwanzigsten“.
+    /// Daten und Ordnungszahlen ohne erkannten Kontext behalten ihren Punkt;
+    /// mit erkanntem Kontext werden Ordnungszahlen fuer die Engine ausgeschrieben.
     #[test]
     fn ordnungszahlen_behalten_ihren_punkt() {
         for text in [
             "Am 24. Dezember kommt er.",
             "Am 24. dezember kommt er.",
             "Der 3. oder 4. Platz.",
-            "Im 3. Quartal 2026.",
             "Platz 1. und Platz 2.",
         ] {
-            assert_eq!(expand(text), text);
+            assert_eq!(expand(text), text, "{text}");
         }
+        assert_eq!(expand("Im 3. Quartal 2026."), "Im dritten Quartal 2026.");
     }
 
     /// Ohne Eintrag, aber vor einem kleingeschriebenen Wort: der Punkt entfällt.
@@ -605,7 +759,7 @@ mod tests {
     /// Manche Einträge gelten nur im passenden Zusammenhang.
     #[test]
     fn eintraege_mit_bedingung_gelten_nur_im_passenden_zusammenhang() {
-        assert_eq!(expand("Siehe Art. 5 GG."), "Siehe Artikel 5 GG.");
+        assert_eq!(expand("Siehe Art. 5 GG."), "Siehe Artikel 5 Ge-Ge.");
         assert_eq!(
             expand("Art. und Weise gehören dazu."),
             "Art und Weise gehören dazu."
@@ -651,11 +805,14 @@ mod tests {
             "Besuch www.example.com heute.",
             "Er sagte ca.20 Leute.",
             "Mitarbeiter.Wolff meldete sich.",
-            "Version 1.2.3 ist da.",
-            "Das kostet 3.5 Euro.",
         ] {
             assert_eq!(expand(text), text, "{text}");
         }
+        assert_eq!(
+            expand("Version 1.2.3 ist da."),
+            "Version 1 Punkt 2 Punkt 3 ist da."
+        );
+        assert_eq!(expand("Das kostet 3.5 Euro."), "Das kostet 3 Punkt 5 Euro.");
     }
 
     /// Zeilenumbrüche bleiben und trennen: ein Punkt vor einer klein
@@ -721,6 +878,280 @@ mod tests {
                 "doppelt: {} {:?}",
                 entry.pattern,
                 entry.next
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Eingesetzte Aussprachen (lva#556): bleiben aus der GANZEN Aufbereitung heraus
+    // ------------------------------------------------------------------
+
+    use super::super::aussprache::{aus_paaren, stuecke};
+
+    /// Ausschreiben mit Schutz, unabhängig von der Sprache (die Erkennung hat eigene Tests).
+    fn mit(teile: &[(&str, bool)]) -> (String, Schutz) {
+        let (text, schutz) = aus_paaren(teile);
+        expand_mit_schutz(&text, &schutz)
+    }
+
+    #[test]
+    fn beurlaubung_ungeschuetzt_wird_getrennt_geschuetzt_nicht() {
+        // Ohne Regel liest das Lexikon „Beurlaubung“ silbenweise getrennt.
+        assert_eq!(expand("Die Beurlaubung läuft."), "Die Be-urlaubung läuft.");
+        // Als eingesetzte Aussprache bleibt das Wort, wie die Regel es schreibt.
+        let (aus, schutz) = mit(&[("Die ", false), ("Beurlaubung", true), (" läuft.", false)]);
+        assert_eq!(aus, "Die Beurlaubung läuft.");
+        assert_eq!(stuecke(&aus, &schutz), vec!["Beurlaubung"]);
+        // Daneben wirkt das Lexikon weiter, und die Bereiche wandern mit der Verlängerung des Textes.
+        let (aus, schutz) = mit(&[("Beurlaubung und ", false), ("Beurlaubung", true)]);
+        assert_eq!(aus, "Be-urlaubung und Beurlaubung");
+        assert_eq!(stuecke(&aus, &schutz), vec!["Beurlaubung"]);
+        // Ein Treffer, der ein geschütztes Stück nur berührt, gilt nicht.
+        let (aus, schutz) = mit(&[("Be", false), ("urlaub", true), ("ung", false)]);
+        assert_eq!(aus, "Beurlaubung");
+        assert_eq!(stuecke(&aus, &schutz), vec!["urlaub"]);
+    }
+
+    #[test]
+    fn unersetzte_nachbarstuecke_bekommen_keine_kuenstliche_lexikongrenze() {
+        // Zwei Stücke ohne Ersetzung, die an einem Wort grenzen, sind ein Text: das Lexikon sieht „Beurlaubung“.
+        let (aus, schutz) = mit(&[("Beur", false), ("laubung", false)]);
+        assert_eq!(aus, "Be-urlaubung");
+        assert!(schutz.ist_leer());
+        // Ein geschütztes Stück ist dagegen eine Grenze des Wortes: dahinter beginnt kein neues „Be“.
+        let (aus, _) = mit(&[("Be", false), ("X", true), ("urlaub", false)]);
+        assert_eq!(aus, "BeXurlaub");
+    }
+
+    #[test]
+    fn abkuerzungen_ungeschuetzt_ausgeschrieben_geschuetzt_nicht() {
+        assert_eq!(
+            expand("Es gibt z. B. Kuchen, ca. 5."),
+            "Es gibt zum Beispiel Kuchen, circa 5."
+        );
+        let (aus, schutz) = mit(&[
+            ("Es gibt ", false),
+            ("z. B.", true),
+            (" Kuchen, ca. 5.", false),
+        ]);
+        assert_eq!(aus, "Es gibt z. B. Kuchen, circa 5.");
+        assert_eq!(stuecke(&aus, &schutz), vec!["z. B."]);
+        // Nur ein Teil der Abkürzung ist eingesetzt: sie gilt nicht, die Punkte bleiben.
+        let (aus, _) = mit(&[("Es gibt z. ", false), ("B.", true), (" Kuchen", false)]);
+        assert_eq!(aus, "Es gibt z. B. Kuchen");
+        // Ein kürzerer Eintrag davor gilt trotzdem: „Dr.“ vor einem geschützten „-Ing.“.
+        let (aus, schutz) = mit(&[("Dr.", false), ("-Ing.", true), (" Wolff", false)]);
+        assert_eq!(aus, "Doktor-Ing. Wolff");
+        assert_eq!(stuecke(&aus, &schutz), vec!["-Ing."]);
+        // Zeilenwechsel, Mehrfachtreffer: jede ungeschützte Abkürzung wird ausgeschrieben.
+        let (aus, schutz) = mit(&[
+            ("ca. 5 und ", false),
+            ("ca. 6", true),
+            (" und bzw. 7", false),
+        ]);
+        assert_eq!(aus, "circa 5 und ca. 6 und beziehungsweise 7");
+        assert_eq!(stuecke(&aus, &schutz), vec!["ca. 6"]);
+    }
+
+    #[test]
+    fn datum_ungeschuetzt_ausgeschrieben_geschuetzt_nicht() {
+        assert_eq!(expand("Bis 31.5. ist Zeit."), "Bis 31. Mai ist Zeit.");
+        let (aus, schutz) = mit(&[("Bis ", false), ("31.5.", true), (" ist Zeit.", false)]);
+        assert_eq!(aus, "Bis 31.5. ist Zeit.");
+        assert_eq!(stuecke(&aus, &schutz), vec!["31.5."]);
+        // Nur ein Teil des Datums ist eingesetzt: kein Datum.
+        let (aus, _) = mit(&[("Bis 31.", false), ("5.", true), (" ist Zeit.", false)]);
+        assert_eq!(aus, "Bis 31.5. ist Zeit.");
+        // Ein Datum vor einem geschützten Stück, mit verschobenen Bereichen.
+        let (aus, schutz) = mit(&[("Am 1.12. und ", false), ("SQL", true)]);
+        assert_eq!(aus, "Am 1. Dezember und SQL");
+        assert_eq!(stuecke(&aus, &schutz), vec!["SQL"]);
+    }
+
+    #[test]
+    fn das_datum_sieht_die_umgebung_ein_geschuetztes_wort_davor_ist_kein_zeilenanfang() {
+        // Nach einem geschützten Wort ist „31.5.“ ein Datum (ein Zeilenanfang wäre eine Nummerierung).
+        let (aus, schutz) = mit(&[("Frist", true), (" 31.5. endet", false)]);
+        assert_eq!(aus, "Frist 31. Mai endet");
+        assert_eq!(stuecke(&aus, &schutz), vec!["Frist"]);
+        // Die Umgebung ist, was die Engine hört: nach einem geschützten „Punkt“ ist es eine Nummerierung.
+        let (aus, _) = mit(&[("Punkt", true), (" 3.2. dazu", false)]);
+        assert_eq!(aus, "Punkt 3 Punkt 2 dazu");
+    }
+
+    #[test]
+    fn punktregeln_lassen_geschuetzte_punkte_stehen_und_machen_keine_satzgrenze_am_stueck() {
+        // Ohne Schutz fällt der Punkt vor dem kleinen Wort weg, ein geschützter Punkt bleibt.
+        assert_eq!(
+            expand("Das gilt allen. aber nicht uns."),
+            "Das gilt allen aber nicht uns."
+        );
+        let (aus, schutz) = mit(&[
+            ("Das gilt allen", false),
+            (".", true),
+            (" aber nicht uns.", false),
+        ]);
+        assert_eq!(aus, "Das gilt allen. aber nicht uns.");
+        assert_eq!(stuecke(&aus, &schutz), vec!["."]);
+        // Keine künstliche Satzgrenze: „ca.“ vor einem geschützten Wort endet keinen Satz.
+        let (aus, _) = mit(&[("Das ist ca. ", false), ("Zehn", true), (" Meter.", false)]);
+        assert_eq!(aus, "Das ist circa Zehn Meter.");
+        let (aus, _) = mit(&[("Das ist ca.", false), (" 5", true), (" Meter.", false)]);
+        assert_eq!(aus, "Das ist circa 5 Meter.");
+        // Nur am wirklichen Ende bleibt der Punkt.
+        let (aus, _) = mit(&[("Das ist ca.", false)]);
+        assert_eq!(aus, "Das ist circa.");
+        // Wie ohne Schutz: eine Abkürzung, die Sätze beendet, vor einem geschützten Großbuchstaben.
+        let (aus, _) = mit(&[
+            ("Äpfel usw. ", false),
+            ("Birnen", true),
+            (" liegen da.", false),
+        ]);
+        assert_eq!(aus, expand("Äpfel usw. Birnen liegen da."));
+        // Der Punkt nach einem geschützten Wort vor einem kleinen Wort fällt weg (die Umgebung zählt).
+        let (aus, _) = mit(&[("Das gilt Alle", true), (". aber nicht uns.", false)]);
+        assert_eq!(aus, "Das gilt Alle aber nicht uns.");
+    }
+
+    #[test]
+    fn eine_abkuerzung_endet_nicht_an_einem_geschuetzten_wortteil() {
+        // „ca.“ direkt vor einem geschützten Zeichen ohne Lücke ist keine Abkürzung (Wortrand wie sonst).
+        let (aus, _) = mit(&[("ca.", false), ("20", true), (" Leute", false)]);
+        assert_eq!(aus, "ca.20 Leute");
+        // Ein geschützter Buchstabe vor „ca.“ nimmt ihm den Wortanfang.
+        let (aus, _) = mit(&[("X", true), ("ca. 5", false)]);
+        assert_eq!(aus, "Xca. 5");
+    }
+
+    #[test]
+    fn marken_werden_am_zusammengesetzten_text_erkannt_und_haben_vorrang() {
+        // `[laXhen]` mit X → c: ein Tag, auch wenn ein Stück davon eingesetzt wurde. Es bleibt, wie es ist.
+        let (aus, schutz) = mit(&[("Hallo [la", false), ("c", true), ("hen] ca. 5", false)]);
+        assert_eq!(aus, "Hallo [lachen] circa 5");
+        assert!(schutz.ist_leer(), "das Stück im Tag gehört dem Tag");
+        // Ein Tag, das nur aus eingesetzten Stücken und einem Rest besteht, hat denselben Vorrang.
+        let (aus, _) = mit(&[
+            ("[ca", true),
+            (". ", false),
+            ("5]", true),
+            (" ca. 5", false),
+        ]);
+        assert_eq!(aus, "[ca. 5] circa 5");
+        // Ein Sprechermarker, dessen Anfang eingesetzt wurde, bleibt ganz.
+        let (aus, _) = mit(&[
+            ("<D", false),
+            ("r.", true),
+            (" Anna:ruhig> Hallo ca. zehn.", false),
+        ]);
+        assert_eq!(aus, "<Dr. Anna:ruhig> Hallo circa zehn.");
+        // Ein Vergleich ist kein Marker: die Abkürzung darin wird ausgeschrieben.
+        let (aus, _) = mit(&[("a < ca. b und ", false), ("b", true), (" > c", false)]);
+        assert_eq!(aus, "a < circa b und b > c");
+    }
+
+    #[test]
+    fn die_sprache_wird_einmal_am_ganzen_text_erkannt() {
+        let (text, schutz) = aus_paaren(&[
+            ("Dr. Müller kommt ca. 5 Uhr", false),
+            (
+                " and the of it is not that was for on are with the and",
+                true,
+            ),
+        ]);
+        // Das Englisch des eingesetzten Stücks bestimmt die Sprache des ganzen Textes: nichts wird ausgeschrieben.
+        assert!(!is_german(&text));
+        let (aus, bleibt) = expand_if_german_mit_schutz(&text, &schutz);
+        assert_eq!(aus, text);
+        assert_eq!(bleibt, schutz);
+        // Dasselbe Stück ohne Schutz erkennt dieselbe Sprache.
+        assert_eq!(expand_if_german(&text), text);
+        // Deutsch: wie sonst, nur am geschützten Stück vorbei.
+        let (text, schutz) = aus_paaren(&[
+            ("Dr. Müller und ", false),
+            ("ca. 5", true),
+            (" und ca. 6 sind da.", false),
+        ]);
+        assert_eq!(
+            expand_if_german_geschuetzt(&text, &schutz),
+            "Doktor Müller und ca. 5 und circa 6 sind da."
+        );
+    }
+
+    /// Die Bausteine für den Zufallsnachweis: Abkürzungen, Daten, Lexikon, Punkte, Tags, Marker.
+    const STUECKE: [&str; 16] = [
+        "ca. ",
+        "Dr. ",
+        "z. B. ",
+        "31.5. ",
+        "Beurlaubung",
+        "usw. ",
+        "Wolf",
+        "x ",
+        ". ",
+        "1 Mio. ",
+        "[tag] ",
+        "<A:b> ",
+        "Mo. ",
+        "é",
+        "bzw. ",
+        "min. 5 ",
+    ];
+
+    struct Strom(u64);
+    impl Strom {
+        fn bis(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    fn zufall(strom: &mut Strom) -> Vec<(&'static str, bool)> {
+        (0..1 + strom.bis(7))
+            .map(|_| (STUECKE[strom.bis(STUECKE.len())], strom.bis(3) == 0))
+            .collect()
+    }
+
+    /// Der Nachweis, dass kein Eingriff ein geschütztes Zeichen berührt: Was der Schutz bezeichnet, ist
+    /// danach genau das, was vorher geschützt war (ohne die Stücke in Tags und Markern, die den Marken
+    /// gehören), und ganz geschützter Text bleibt Byte für Byte, wie er ist.
+    #[test]
+    fn geschuetzte_zeichen_bleiben_in_jeder_mischung_unveraendert_und_in_reihenfolge() {
+        let mut strom = Strom(0xC0FF_EE15_BADC_0DE5);
+        for lauf in 0..20_000 {
+            let teile = zufall(&mut strom);
+            let (text, schutz) = aus_paaren(&teile);
+            let (aus, bleibt) = expand_mit_schutz(&text, &schutz);
+            let marken = protected_spans(&text);
+            let soll: String = schutz
+                .bereiche()
+                .iter()
+                .flat_map(|b| {
+                    text[b.clone()]
+                        .char_indices()
+                        .map(move |(i, c)| (b.start + i, c))
+                })
+                .filter(|(i, _)| !marken.iter().any(|m| m.contains(i)))
+                .map(|(_, c)| c)
+                .collect();
+            assert_eq!(
+                stuecke(&aus, &bleibt).concat(),
+                soll,
+                "Lauf {lauf}: {teile:?}"
+            );
+            for b in bleibt.bereiche() {
+                assert!(
+                    aus.is_char_boundary(b.start) && aus.is_char_boundary(b.end),
+                    "Lauf {lauf}"
+                );
+            }
+            // Alles geschützt: nichts ändert sich.
+            let alles = Schutz::aus_bereichen(vec![0..text.len()]);
+            assert_eq!(
+                expand_mit_schutz(&text, &alles).0,
+                text,
+                "Lauf {lauf}: {text:?}"
             );
         }
     }

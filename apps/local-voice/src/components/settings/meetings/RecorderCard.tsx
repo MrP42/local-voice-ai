@@ -13,6 +13,7 @@ import { useSettings } from "../../../hooks/useSettings";
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import { notifyMeetingsChanged } from "@/lib/meetingsBus";
 import { Button } from "../../ui/Button";
+import { openSettingsTab } from "@/lib/openSettingsTab";
 import { IconAction } from "../../ui/IconAction";
 import { Alert } from "../../ui/Alert";
 import { translateMeetingError } from "./meetingErrors";
@@ -62,6 +63,9 @@ const AUTO_NOTES_CODES = new Set([
  * und `loopback_died` bleiben stehen, bis die Aufnahme endet.
  */
 type Condition = "no_data" | "digital_zero" | "silent" | "clipping";
+
+/** Backend-Codes, die als gelber Hinweis erscheinen und keinen Fehler darstellen (lva#665). */
+const NOTICE_CODES: ReadonlySet<string> = new Set(["meeting_model_fallback"]);
 type HealthView = {
   conditions: Partial<Record<number, Condition | "queue_overflow">>;
   sticky: Partial<Record<number, "vad_unavailable" | "loopback_died">>;
@@ -177,7 +181,17 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
   const [micLevel, setMicLevel] = useState(0);
   const [systemLevel, setSystemLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [notesWarning, setNotesWarning] = useState(false);
+  // lva#863: Speicherhinweis getrennt halten, damit seine Ruecknahme keinen anderen Fehler loescht.
+  const [storeNotice, setStoreNotice] = useState<string | null>(null);
+  const [storeLoss, setStoreLoss] = useState<{
+    meetingId: string;
+    message: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
+  // lva#665: Hinweis (kein Fehler) beim Start, z. B. „Besprechungsmodell fehlt“: gelb, ohne die
+  // Aufnahme als beendet zu behandeln.
+  const [startNotice, setStartNotice] = useState<string | null>(null);
   // Startdialog: Projekt (zuletzt gewaehlt, bleibt ueber Neustarts) und
   // Aufnahmedauer der laufenden Aufnahme.
   const [projects, setProjects] = useState<Folder[]>([]);
@@ -228,7 +242,9 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
       const payload = e.payload;
       if (payload.kind === "state") {
         if (payload.status === "recording" || payload.status === "paused") {
+          setStoreLoss((loss) => (loss?.meetingId === payload.meeting_id ? loss : null));
           recordingIdRef.current = payload.meeting_id;
+          notesMeetingRef.current = payload.meeting_id;
           setPhase(payload.paused ? "paused" : "recording");
         } else {
           if (
@@ -238,6 +254,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
             return;
           }
           recordingIdRef.current = null;
+          setStoreNotice((id) => (id === payload.meeting_id ? null : id));
           setPhase("idle");
           if (payload.status === "processing") {
             // Ende der Aufnahme: ab jetzt gehoert die Statuszeile dieser Besprechung.
@@ -245,10 +262,31 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
             setAutoNotes(null);
           }
         }
+      } else if (payload.kind === "segments") {
+        setStoreNotice((id) => (id === payload.meeting_id ? null : id));
       } else if (payload.kind === "levels") {
         setMicLevel(payload.mic);
         setSystemLevel(payload.system);
       } else if (payload.kind === "error") {
+        if (payload.message === "delta_store_failed") {
+          setStoreNotice(payload.meeting_id);
+          return;
+        }
+        if (payload.message.startsWith("delta_store_lost:")) {
+          const meetingId = recordingIdRef.current ?? notesMeetingRef.current;
+          if (meetingId !== null && payload.meeting_id !== meetingId) return;
+          setStoreNotice((id) => (id === payload.meeting_id ? null : id));
+          setStoreLoss({ meetingId: payload.meeting_id, message: payload.message });
+          return;
+        }
+        if (payload.message.split(":")[0].trim() === "nur_notizen") {
+          setStoreNotice((id) => (id === payload.meeting_id ? null : id));
+        }
+        if (NOTICE_CODES.has(payload.message)) {
+          // Hinweis statt Fehler: der Start laeuft weiter (kein setBusy, keine rote Karte).
+          setStartNotice(translateMeetingError(payload.message, tRef.current));
+          return;
+        }
         setError(translateMeetingError(payload.message, tRef.current));
         setBusy(false);
       } else if (payload.kind === "health") {
@@ -341,6 +379,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
   const confirmStart = async () => {
     setBusy(true);
     setError(null);
+    setStartNotice(null);
     const typed = title.trim();
     // G1: ein leerer Eintrag als Ziel (Notizen und Projekte bleiben dort).
     const targetId = targetRef.current?.id ?? null;
@@ -395,6 +434,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
     setAutoNotes(null);
     setHealth(NO_HEALTH);
     notesMeetingRef.current = result.data.id;
+    setStoreLoss((loss) => (loss?.meetingId === result.data.id ? loss : null));
     setPhase("recording");
     // Gewaehlte Vorlage der Besprechung zuordnen; ohne Wahl gilt die
     // Standardvorlage (der Motor faellt bei `None` selbst darauf zurueck).
@@ -458,7 +498,8 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
     setBusy(true);
     // Ungespeicherte Notizen sichern, bevor die Aufnahme endet: danach laeuft
     // der Auto-Lauf und liest den Notizblock.
-    await flushAllNotes();
+    const notesSaved = await flushAllNotes();
+    setNotesWarning(!notesSaved);
     const result = await commands.meetingsStop();
     setBusy(false);
     if (result.status === "error") {
@@ -466,6 +507,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
       return;
     }
     setPhase("idle");
+    setStoreNotice(null);
     setElapsedMs(0);
     setTitle("");
     setEventChoice(null);
@@ -504,6 +546,12 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
     return [...new Set(out)];
   };
 
+  // Mikrofon ohne Signal: Direktlink zur Geraetewahl (lva#665 D).
+  const micTrouble =
+    health.conditions[0] === "no_data" ||
+    health.conditions[0] === "digital_zero" ||
+    health.conditions[0] === "silent";
+
   const autoNotesText = (state: AutoNotes): string => {
     if (state.kind === "running") {
       return t("meetings.record.autoNotes.running", {
@@ -520,7 +568,21 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
   return (
     <div data-testid="rec-recorder">
       <div className="space-y-3">
+        {notesWarning && (
+          <Alert variant="warning">{t("meetings.notes.notSaved")}</Alert>
+        )}
         {error && <Alert variant="error">{error}</Alert>}
+        {storeNotice && (
+          <Alert variant="error">{t("meetings.errors.deltaStoreFailed")}</Alert>
+        )}
+        {storeLoss && (
+          <Alert variant="error">{translateMeetingError(storeLoss.message, t)}</Alert>
+        )}
+        {active && startNotice && (
+          <div data-testid="start-notice">
+            <Alert variant="warning">{startNotice}</Alert>
+          </div>
+        )}
         {!active && autoNotes && (
           <div data-testid="auto-notes-status" data-state={autoNotes.kind}>
             <Alert
@@ -639,6 +701,16 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
                 <Alert variant="warning">{text}</Alert>
               </div>
             ))}
+            {micTrouble && (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="health-choose-mic"
+                onClick={() => openSettingsTab("input", "microphone")}
+              >
+                {t("meetings.record.health.chooseMic")}
+              </Button>
+            )}
           </div>
         )}
       </div>

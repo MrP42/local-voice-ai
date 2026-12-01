@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { commands, type LibraryBook } from "@/bindings";
+import { getPageStateStore } from "@/lib/reader/pageStore";
 import { CHANGED_EVENT, HYDRATED_EVENT } from "@/lib/library/progress";
 import {
   assetUrl,
@@ -44,6 +45,7 @@ const POLL_MS = 5000;
 export interface TranscriptJob {
   bookId: string;
   status: string;
+  controlState?: string;
   /** 0…1, wenn bekannt. */
   progress: number | null;
   /** Aufträge (Teile oder Abschnitte) mit fertigem Transkript und Aufträge insgesamt. */
@@ -190,6 +192,7 @@ export function useLibrary() {
   const restarted = useRef(new Set<string>());
 
   const giveUp = useCallback((bookId: string, message: string) => {
+    gaveUpRef.current = new Set(gaveUpRef.current).add(bookId);
     setGaveUp((prev) => new Set(prev).add(bookId));
     toast.error(message);
   }, []);
@@ -224,8 +227,16 @@ export function useLibrary() {
       inFlight.current.add(guard);
       let done = false;
       let created: string | null = null;
-      let restore: { pageId: string; json: string } | null = null;
+      let restore: { pageId: string; text: unknown; written: string } | null = null;
+      let claimToken: string | null = null;
       try {
+        // Generationen VOR dem Lesen des Texts; der dauerhafte Backend-Claim
+        // prueft sie vor der ersten Seitenaenderung gegen Pause und Abbruch.
+        const control = await commands.libraryTranscriptionStatus(bookId);
+        if (control?.status !== "ok" || control.data?.state !== "running" || !Array.isArray(control.data.generations))
+          throw new Superseded();
+        if (control.data.generations.map(([id]) => id).sort().join(",") !== [...jobs].sort().join(","))
+          throw new Superseded();
         const book = start;
         const tracks = startTracks;
         const evaluated = withJob.flatMap((t) =>
@@ -282,25 +293,56 @@ export function useLibrary() {
           offset += lengths[i];
         }
         const paragraphs = transcriptParagraphs(shifted);
+        const claim = await commands.libraryTranscriptionClaim(bookId, control.data.generations);
+        if (claim.status !== "ok") {
+          if (claim.error === "stale_audiobook_completion") throw new Superseded();
+          throw new Error(claim.error);
+        }
+        claimToken = claim.data;
         let text: string;
         let sync: { chars: number; ms: number }[];
         let pageId: string;
         if (appendTo) {
-          const loaded = await commands.pageStateLoad(appendTo.page_id);
-          if (loaded.status !== "ok") throw new Error(loaded.error);
-          const state = JSON.parse(loaded.data) as { text?: string };
-          const old = (state.text ?? "").replace(/\s+$/, "");
-          const grown = textWithSync(paragraphs, `${old}\n\n`);
-          text = grown.text;
-          sync = [...(book.audio?.sync ?? []), ...grown.sync];
           pageId = appendTo.page_id;
-          if (!grown.sync.length) throw new Error(i18n.t("library.job.emptyTranscript"));
-          restore = { pageId, json: loaded.data };
-          const stored = await commands.pageStateSave(
+          // Wie bisher in die Datei, nur über den einen Schreibpfad (Kette,
+          // frisch gelesen): eine gesicherte Rohfassung der Seite bleibt erhalten.
+          const outcome: {
+            grown: ReturnType<typeof textWithSync> | null;
+            empty: boolean;
+          } = { grown: null, empty: false };
+          const written = await getPageStateStore().mutate(
             pageId,
-            JSON.stringify({ ...state, text }),
+            (state, raw) => {
+              // Wie zuvor: eine leere Datei ist ein Fehler (dort scheiterte
+              // JSON.parse), ebenso ein Text, der keine Zeichenkette ist.
+              if (raw.trim() === "") return false;
+              const old = ((state.text as string | undefined) ?? "").replace(
+                /\s+$/,
+                "",
+              );
+              const next = textWithSync(paragraphs, `${old}\n\n`);
+              if (!next.sync.length) {
+                outcome.empty = true;
+                return false;
+              }
+              outcome.grown = next;
+              const before = state.text;
+              state.text = next.text;
+              restore = { pageId, text: before, written: next.text };
+              return true;
+            },
           );
-          if (stored.status !== "ok") throw new Error(stored.error);
+          const done = outcome.grown;
+          if (!written || !done)
+            throw new Error(
+              i18n.t(
+                outcome.empty
+                  ? "library.job.emptyTranscript"
+                  : "library.job.pageNotWritten",
+              ),
+            );
+          text = done.text;
+          sync = [...(book.audio?.sync ?? []), ...done.sync];
         } else {
           const author = book.authors.length ? `\n\nvon ${book.authors.join(", ")}` : "";
           ({ text, sync } = textWithSync(paragraphs, `# ${book.title}${author}\n\n`));
@@ -335,23 +377,10 @@ export function useLibrary() {
             : !latest.text);
         if (!unchanged || !latest.audio) {
           done = true;
-          if (!appendTo && latest.text && latest.audio) {
-            // Ein anderer Weg hat inzwischen einen Text angelegt: unsere
-            // ausgewerteten Aufträge sind überflüssig.
-            const cleared = latestTracks.map((t) =>
-              isEvaluated(t) ? { ...t, transcript_job: null, transcript_jobs: [] } : t,
-            );
-            const saved = await commands.librarySave({
-              ...latest,
-              audio: { ...latest.audio, tracks: latest.audio.tracks?.length ? cleared : [] },
-            });
-            if (saved.status === "ok")
-              for (const e of evaluated) await commands.meetingsDelete(e.job);
-          }
           throw new Superseded();
         }
         const multi = !!latest.audio.tracks?.length;
-        const saved = await commands.librarySave({
+        const saved = await commands.libraryTranscriptionFinish({
           ...latest,
           text: appendTo
             ? latest.text
@@ -373,7 +402,9 @@ export function useLibrary() {
                 })
               : [],
           },
-        });
+        }, claimToken);
+        if (saved.status === "error" && saved.error === "stale_audiobook_completion")
+          throw new Superseded();
         if (saved.status !== "ok") throw new Error(saved.error);
         created = null;
         restore = null;
@@ -385,7 +416,28 @@ export function useLibrary() {
         await reload();
       } catch (e) {
         if (created) await commands.pagesDelete(created);
-        if (restore) await commands.pageStateSave(restore.pageId, restore.json);
+        if (restore) {
+          // Nur den eigenen Text zuruecknehmen; fremde Felder bleiben erhalten.
+          // Bei unklarem Textstand darf kein automatischer Versuch erneut anhaengen.
+          const back = restore;
+          let alreadyRestored = false;
+          const restored = await getPageStateStore().mutate(back.pageId, (state) => {
+            if (state.text === back.text) {
+              alreadyRestored = true;
+              return false;
+            }
+            if (state.text !== back.written) return false;
+            if (back.text === undefined) delete state.text;
+            else state.text = back.text;
+            return true;
+          }).catch(() => false);
+          if (!restored && !alreadyRestored) {
+            done = true;
+            giveUp(bookId, i18n.t("library.job.adoptionUnclear"));
+            await reload();
+            return;
+          }
+        }
         if (e instanceof Superseded) {
           await reload();
         } else {
@@ -398,6 +450,13 @@ export function useLibrary() {
           }
         }
       } finally {
+        if (claimToken) {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const released = await commands.libraryTranscriptionRelease(bookId, claimToken).catch(() => null);
+            if (released?.status === "ok") break;
+            if (attempt === 2) toast.error(i18n.t("library.transcriptionControls.error"));
+          }
+        }
         // Erfolgreich übernommene Jobs bleiben gesperrt; fehlgeschlagene
         // dürfen erst nach einer Pause erneut versucht werden.
         inFlight.current.delete(guard);
@@ -440,10 +499,17 @@ export function useLibrary() {
         const ids = pendingJobs(book);
         if (!ids.length) continue;
         const statuses = ids.map((id) => byId.get(id)?.status ?? "missing");
-        const status = gaveUpRef.current.has(book.id) ? "failed" : aggregateStatus(statuses);
+        const control = await commands.libraryTranscriptionStatus(book.id).catch(() => null);
+        if (stop) return;
+        const controlState = control?.status === "ok" && ["running", "pausing", "paused", "stopping", "cancelled"].includes(control.data?.state)
+          ? control.data.state : undefined;
+        const status = controlState && controlState !== "running"
+          ? controlState
+          : gaveUpRef.current.has(book.id) ? "failed" : aggregateStatus(statuses);
         next[book.id] = {
           bookId: book.id,
           status,
+          controlState,
           progress: null,
           done: statuses.filter((s) => READY.has(s)).length,
           total: ids.length,
@@ -451,7 +517,7 @@ export function useLibrary() {
           failed: statuses.filter((s) => RESTART_STATUSES.has(s)).length,
           open: ids.filter((_, i) => !READY.has(statuses[i])),
         };
-        if (status === "ready") void finishTranscript(book.id, durations);
+        if (status === "ready" && controlState === "running") void finishTranscript(book.id, durations);
       }
       setJobs(next);
       // Nichts läuft mehr (alles fehlgeschlagen oder verschwunden): nicht weiter abfragen.
@@ -499,6 +565,44 @@ export function useLibrary() {
     [reload],
   );
 
+  /**
+   * Transkription beenden und aus „In Arbeit“ nehmen (Patrick 26.11.2026,
+   * „Entfernen“): laufende Blöcke abbrechen, Teilergebnis verwerfen und die
+   * Auftragsverweise am Hörbuch löschen. Scheitert der Abbruch (z. B.
+   * `partial_rerun`, Datenbankfehler), bleiben die Verweise stehen (Codex zu
+   * #944): sonst liefe ein Auftrag ohne Zeile weiter.
+   */
+  const removeTranscript = useCallback(
+    async (bookId: string) => {
+      const cancelled = await commands.libraryTranscriptionCancel(bookId, false);
+      if (cancelled.status !== "ok") throw new Error(cancelled.error);
+      await save(bookId, (fresh) =>
+        fresh.audio
+          ? {
+              ...fresh,
+              audio: {
+                ...fresh.audio,
+                transcript_job: null,
+                tracks: (fresh.audio.tracks ?? []).map((t) => ({
+                  ...t,
+                  transcript_job: null,
+                  transcript_jobs: [],
+                })),
+              },
+            }
+          : fresh,
+      );
+      failures.current.delete(bookId);
+      setGaveUp((prev) => {
+        if (!prev.has(bookId)) return prev;
+        const next = new Set(prev);
+        next.delete(bookId);
+        return next;
+      });
+    },
+    [save],
+  );
+
   // Fortschritt je Buch aus dem Stand der einzelnen Aufträge.
   const live = useMeetingProgress();
   const withProgress = useMemo(() => {
@@ -517,5 +621,6 @@ export function useLibrary() {
     save,
     tick,
     retryTranscript,
+    removeTranscript,
   };
 }

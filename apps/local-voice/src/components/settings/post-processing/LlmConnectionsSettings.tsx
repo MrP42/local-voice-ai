@@ -1,10 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Select as FluentSelect } from "@fluentui/react-components";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { open as selectProgram } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import {
   commands,
   type CliStatus,
+  type CliInstallInfo,
+  type InstallFehler,
+  type InstallFortschritt,
   type LlmConnection,
   type LlmModelConfig,
   type LlmModelSeen,
@@ -18,7 +29,14 @@ import {
   Zap,
 } from "lucide-react";
 import { useSettings } from "../../../hooks/useSettings";
+import { availabilityKey, useLlmAvailability } from "@/lib/llmAvailability";
 import { modelLabel } from "@/lib/modelNames";
+import {
+  cliSperre,
+  modellListenFehler,
+  modellListenSchluessel,
+  type CliSperre,
+} from "@/lib/llmFehler";
 
 /// Stufen fuer den Standard-Effort (alle Abo-Modelle kennen sie).
 const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -75,25 +93,115 @@ const BLOCKED_UNDER_EU = new Set([
 
 /// Zustand der CLI und der Weg zur Anmeldung: die Anmeldung selbst laeuft in
 /// der CLI, die App oeffnet sie nur und liest danach "angemeldet ja/nein".
-const CliSignIn: React.FC<{ kind: string }> = ({ kind }) => {
+/// API-Vorlage als Ausweg, wenn das Netz den Abo-Installer sperrt.
+const API_INSTEAD_OF: Record<string, string> = {
+  claude_cli: "anthropic",
+  codex_cli: "openai",
+};
+
+const CliSignIn: React.FC<{
+  kind: string;
+  /** Legt eine Verbindung der Vorlage an (Ausweg „mit API-Schlüssel“). */
+  onAddConnection?: (kind: string) => void;
+}> = ({ kind, onAddConnection }) => {
   const { t } = useTranslation();
+  const { getSetting, refreshSettings } = useSettings();
+  const policyDisabled = getSetting("cli_download_disabled") ?? false;
   const [status, setStatus] = useState<CliStatus | null>(null);
+  const [info, setInfo] = useState<CliInstallInfo | null>(null);
+  const [installFailure, setInstallFailure] = useState<InstallFehler | null>(null);
+  const [progress, setProgress] = useState<InstallFortschritt | null>(null);
+  const [downloading, setDownloading] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // Netz sperrt den Installer (lva#654): Meldung statt Konsolenfenster.
+  const [blocked, setBlocked] = useState<CliSperre | null>(null);
+  const [checking, setChecking] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const latest = useRef(0);
 
   const refresh = useCallback(async () => {
     const request = ++latest.current;
-    const result = await commands.llmCliStatus(kind);
-    if (result.status === "ok" && request === latest.current) {
+    const found = await commands.llmCliInstallInfo(kind).catch(() => null);
+    if (request !== latest.current) return;
+    if (found?.status === "ok") {
+      setInfo(found.data);
+      setDownloading(found.data.downloading);
+      if (found.data.downloading) {
+        setStatus((current) => current ?? { installed: found.data.found, logged_in: null });
+        return;
+      }
+    }
+    const result = await commands.llmCliStatus(kind).catch(() => null);
+    if (request !== latest.current) return;
+    if (result?.status === "ok") {
       setStatus(result.data);
       if (result.data.logged_in === true) setWaiting(false);
+    } else {
+      setStatus({ installed: found?.status === "ok" && found.data.found, logged_in: null });
+      setInstallFailure({ code: "blockiert" });
     }
   }, [kind]);
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, policyDisabled]);
+
+  useEffect(() => {
+    let disposed = false;
+    const subscription = listen<InstallFortschritt>("llm-cli-install-progress", ({ payload }) => {
+      if (disposed || payload.kind !== kind) return;
+      if (payload.phase === "fertig") {
+        setDownloading(false);
+        setProgress(null);
+        setInstallFailure(payload.error);
+        if (!payload.error) setWaiting(true);
+        void refreshSettings();
+        void refresh();
+      } else {
+        setDownloading(true);
+        setProgress(payload);
+      }
+    });
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [kind, refresh, refreshSettings]);
+
+  const download = async () => {
+    setInstallFailure(null);
+    setDownloading(true);
+    setProgress(null);
+    try {
+      const result = await commands.llmCliDownload(kind);
+      if (result.status === "error") setInstallFailure(result.error);
+      else setWaiting(true);
+    } catch {
+      setInstallFailure({ code: "blockiert" });
+    } finally {
+      setDownloading(false);
+      setProgress(null);
+      await refreshSettings();
+      await refresh();
+    }
+  };
+
+  const choose = async (remove = false) => {
+    setInstallFailure(null);
+    try {
+      const path = remove ? null : await selectProgram({
+        multiple: false, directory: false,
+        filters: [{ name: kind === "claude_cli" ? "claude.exe" : "codex.exe", extensions: ["exe"] }],
+      });
+      if (!remove && typeof path !== "string") return;
+      const result = await commands.llmCliSetPath(kind, typeof path === "string" ? path : null);
+      if (result.status === "error") setInstallFailure(result.error);
+      await refreshSettings();
+      await refresh();
+    } catch {
+      setInstallFailure({ code: "pfad" });
+    }
+  };
 
   // Nur nach "Anmelden": jede Abfrage startet einen Prozess der CLI.
   useEffect(() => {
@@ -104,10 +212,122 @@ const CliSignIn: React.FC<{ kind: string }> = ({ kind }) => {
 
   const start = async (open: typeof commands.llmCliLogin) => {
     setFailure(null);
-    const result = await open(kind);
-    if (result.status === "ok") setWaiting(true);
+    setBlocked(null);
+    setChecking(true);
+    let result: Awaited<ReturnType<typeof open>>;
+    try {
+      result = await open(kind);
+    } catch (e) {
+      setFailure(String(e));
+      return;
+    } finally {
+      setChecking(false);
+    }
+    if (result.status === "ok") {
+      setWaiting(true);
+      return;
+    }
+    if (result.error === "cli_program_blocked") {
+      setInstallFailure({ code: "blockiert" });
+      return;
+    }
+    const sperre = cliSperre(result.error);
+    if (sperre) setBlocked(sperre);
     else setFailure(result.error.replace(/^cli_\w+:\s*/, ""));
   };
+
+  const apiKind = API_INSTEAD_OF[kind];
+  const installControls = (
+    <div className="space-y-2" data-cli-install={kind}>
+      {info?.configured_path && <p className="text-xs break-all">{info.configured_path}</p>}
+      {info?.configured_path_invalid && (
+        <p role="status" className="text-xs">{t("settings.llm.cliStatus.install.pathInvalid")}</p>
+      )}
+      {(policyDisabled || info?.download_disabled) && (
+        <p className="text-xs">{t("settings.llm.cliStatus.install.errors.richtlinie")}</p>
+      )}
+      {downloading && (
+        <div role="status" aria-live="polite" className="text-xs">
+          {t(`settings.llm.cliStatus.install.phases.${progress?.phase ?? "pruefen"}`)}
+          <progress aria-label={t("settings.llm.cliStatus.install.progress")}
+            max={progress?.total ?? undefined}
+            value={progress?.total ? progress.received : undefined} />
+        </div>
+      )}
+      {installFailure && (
+        <p role="alert" className="text-xs text-red-500">
+          {installFailure.code === "firmenrichtlinie" ? installFailure.meldung : t(`settings.llm.cliStatus.install.errors.${installFailure.code}`, {
+            ziel: installFailure.code === "netz_gesperrt" ? installFailure.ziel : "",
+          })}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {!policyDisabled && info && !info.download_disabled && (
+          <Button size="sm" variant="secondary" disabled={downloading || checking}
+            onClick={() => void download()} data-testid="cli-download">
+            {t("settings.llm.cliStatus.install.download")}
+          </Button>
+        )}
+        {downloading && (
+          <Button size="sm" variant="secondary" data-testid="cli-download-cancel"
+            onClick={() => void commands.llmCliCancelDownload(kind).then((result) => {
+              if (result.status === "error") setInstallFailure(result.error);
+            }).catch(() => setInstallFailure({ code: "blockiert" }))}>
+            {t("settings.llm.cliStatus.install.cancel")}
+          </Button>
+        )}
+        <Button size="sm" variant="secondary" disabled={downloading || checking}
+          onClick={() => void choose()} data-testid="cli-select-program">
+          {t("settings.llm.cliStatus.install.select")}
+        </Button>
+        {info?.configured_path && (
+          <Button size="sm" variant="secondary" disabled={downloading || checking}
+            onClick={() => void choose(true)}>
+            {t("settings.llm.cliStatus.install.remove")}
+          </Button>
+        )}
+        <Button size="sm" variant="secondary" onClick={() => {
+          void commands.llmCliSetup(kind).then((result) => {
+            if (result.status === "error") setInstallFailure({ code: "blockiert" });
+          }).catch(() => setInstallFailure({ code: "blockiert" }));
+        }}>
+          {t("settings.llm.cliStatus.install.docs")}
+        </Button>
+        {apiKind && onAddConnection && (
+          <Button size="sm" variant="secondary" onClick={() => onAddConnection(apiKind)}>
+            {t(`settings.llm.cliStatus.blocked.useApi.${kind}`)}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+  const blockedNotice = blocked && (
+    <div
+      className="space-y-2 rounded-md border border-mid-gray/20 p-3"
+      role="alert"
+      data-cli-blocked={blocked}
+    >
+      <p className="text-sm font-medium">
+        {t(`settings.llm.cliStatus.blocked.title.${kind}`)}
+      </p>
+      <p className="text-xs text-text/80">
+        {t(`settings.llm.cliStatus.blocked.reason.${blocked}`)}
+      </p>
+      <p className="text-xs text-text/80">
+        {t(`settings.llm.cliStatus.blocked.instead.${kind}`)}
+      </p>
+      {apiKind && onAddConnection && (
+        <Button
+          variant="primary"
+          size="sm"
+          data-testid="cli-blocked-use-api"
+          onClick={() => onAddConnection(apiKind)}
+        >
+          {t(`settings.llm.cliStatus.blocked.useApi.${kind}`)}
+        </Button>
+      )}
+    </div>
+  );
 
   if (!status) return null;
   if (!status.installed) {
@@ -116,22 +336,21 @@ const CliSignIn: React.FC<{ kind: string }> = ({ kind }) => {
         <p className="text-xs text-text/80">
           {t(`settings.llm.cliStatus.missing.${kind}`)}
         </p>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => void start(commands.llmCliSetup)}
-        >
-          {t("settings.llm.cliStatus.setup")}
-        </Button>
+        <p className="text-xs text-text/70">
+          {t("settings.llm.cliStatus.install.help")}
+        </p>
+        {installControls}
+        {blockedNotice}
         {failure && <p className="text-xs text-red-500">{failure}</p>}
       </div>
     );
   }
   if (status.logged_in === true) {
     return (
-      <p className="text-xs text-text/80" data-cli-status="logged-in">
-        {t("settings.llm.cliStatus.loggedIn")}
-      </p>
+      <div className="space-y-1" data-cli-status="logged-in">
+        <p className="text-xs text-text/80">{t("settings.llm.cliStatus.loggedIn")}</p>
+        {installControls}
+      </div>
     );
   }
   return (
@@ -146,20 +365,33 @@ const CliSignIn: React.FC<{ kind: string }> = ({ kind }) => {
       <Button
         variant="secondary"
         size="sm"
+        disabled={downloading || checking}
         onClick={() => void start(commands.llmCliLogin)}
       >
         {t("settings.llm.cliStatus.login")}
       </Button>
+      {installControls}
       {failure && <p className="text-xs text-red-500">{failure}</p>}
     </div>
   );
 };
 
-/// Fehler beim Laden der Modelle als Klartext: abgelehnter Schluessel statt Roh-JSON.
+/// Fehler beim Laden der Modelle als Klartext, eine Meldung je HTTP-Status
+/// (lva#654); die Meldung des Anbieters (ohne Schluessel) steht dahinter.
 const remoteErrorText = (
   t: (key: string, options?: Record<string, unknown>) => string,
   raw: string,
 ): string => {
+  const fehler = modellListenFehler(raw);
+  if (fehler) {
+    const text = t(
+      `settings.llm.connections.http.${modellListenSchluessel(fehler.status)}`,
+      { status: fehler.status },
+    );
+    return fehler.anbieter
+      ? `${text} ${t("settings.llm.connections.http.provider", { message: fehler.anbieter })}`
+      : text;
+  }
   const status = raw.match(/\((40[13])[^)]*\)/)?.[1];
   if (status) return t("settings.llm.connections.keyRejected", { status });
   return raw;
@@ -200,6 +432,22 @@ export const LlmConnectionsSettings: React.FC = () => {
   const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
   const models = (getSetting("llm_models") ?? []) as LlmModelConfig[];
   const activeId = (getSetting("llm_active_model_id") ?? null) as string | null;
+  // Abo-Verbindungen ohne installierte CLI laufen hier nicht; die App nutzt
+  // dann den Ersatz (lokales Modell zuerst).
+  const { unavailable_connection_ids: missing, fallback_model_id: fallbackId } =
+    useLlmAvailability(
+      availabilityKey(
+        connections,
+        models,
+        activeId,
+        getSetting("compliance_profile"),
+      ),
+    );
+  const activeConnectionId =
+    models.find((m) => m.id === activeId)?.connection_id ?? null;
+  const activeMissing =
+    activeConnectionId !== null && missing.includes(activeConnectionId);
+  const fallbackModel = models.find((m) => m.id === fallbackId) ?? null;
   const templates = (getSetting("post_process_providers") ??
     []) as PostProcessProvider[];
   const apiKeys = (getSetting("post_process_api_keys") ?? {}) as Record<
@@ -289,6 +537,21 @@ export const LlmConnectionsSettings: React.FC = () => {
                 {t("settings.llm.active.none")}
               </span>
             )}
+            {activeMissing && (
+              <p
+                className="mt-1 text-xs text-orange-500"
+                data-llm-active-fallback={fallbackModel?.id ?? ""}
+              >
+                {fallbackModel
+                  ? t("settings.llm.unavailable.fallback", {
+                      model: modelLabel(
+                        fallbackModel.remote_id,
+                        fallbackModel.label,
+                      ),
+                    })
+                  : t("settings.llm.unavailable.noFallback")}
+              </p>
+            )}
           </div>
         </SettingContainer>
         <SettingContainer
@@ -346,13 +609,20 @@ export const LlmConnectionsSettings: React.FC = () => {
           </FluentSelect>
         </SettingContainer>
         <ToggleSwitch
-          checked={(getSetting("cli_auto_update") ?? true) as boolean}
+          checked={getSetting("cli_download_disabled") ?? false}
           onChange={(checked) =>
-            void run(() => commands.llmSetCliAutoUpdate(checked))
+            void run(async () => {
+              const result = await commands.llmCliSetDownloadPolicy(checked);
+              return result.status === "ok" ? result : {
+                status: "error" as const,
+                error: result.error.code === "firmenrichtlinie" ? result.error.meldung
+                  : t(`settings.llm.cliStatus.install.errors.${result.error.code}`),
+              };
+            })
           }
-          testId="cli-auto-update"
-          label={t("settings.llm.cliAutoUpdate.title")}
-          description={t("settings.llm.cliAutoUpdate.description")}
+          testId="cli-download-disabled"
+          label={t("settings.llm.cliStatus.install.policy")}
+          description={t("settings.llm.cliStatus.install.policyHelp")}
           descriptionMode="tooltip"
           grouped={true}
         />
@@ -385,7 +655,9 @@ export const LlmConnectionsSettings: React.FC = () => {
               models={models.filter((m) => m.connection_id === connection.id)}
               apiKey={apiKeys[connection.id] ?? ""}
               activeId={activeId}
+              unavailable={missing.includes(connection.id)}
               run={run}
+              onAddConnection={(kind) => void addConnection(kind)}
             />
           ))}
           <div className="w-72 pt-1">
@@ -411,9 +683,13 @@ interface RowProps {
   models: LlmModelConfig[];
   apiKey: string;
   activeId: string | null;
+  /** Abo-Verbindung, deren CLI auf diesem Rechner fehlt. */
+  unavailable: boolean;
   run: (
     call: () => Promise<{ status: string; error?: unknown }>,
   ) => Promise<boolean>;
+  /** Legt eine neue Verbindung der Vorlage an. */
+  onAddConnection: (kind: string) => void;
 }
 
 /// Eine Verbindung: Kopfzeile mit Name, Vorlage und Schalter; aufgeklappt
@@ -424,7 +700,9 @@ const ConnectionRow: React.FC<RowProps> = ({
   models,
   apiKey,
   activeId,
+  unavailable,
   run,
+  onAddConnection,
 }) => {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -508,6 +786,13 @@ const ConnectionRow: React.FC<RowProps> = ({
         {!enabled && (
           <Badge variant="secondary">{t("settings.llm.connections.off")}</Badge>
         )}
+        {enabled && unavailable && (
+          <span data-connection-unavailable={connection.id}>
+            <Badge variant="warning">
+              {t("settings.llm.unavailable.short")}
+            </Badge>
+          </span>
+        )}
         {models.length > 0 && (
           <span className="text-xs text-text/50">
             {t("settings.llm.connections.releasedCount", {
@@ -582,11 +867,17 @@ const ConnectionRow: React.FC<RowProps> = ({
           )}
           {(connection.kind === "claude_cli" ||
             connection.kind === "codex_cli") && (
-            <CliSignIn kind={connection.kind} />
+            <CliSignIn
+              kind={connection.kind}
+              onAddConnection={onAddConnection}
+            />
           )}
           {complianceProfile === "eu" &&
             BLOCKED_UNDER_EU.has(connection.kind) && (
-              <p className="text-xs text-text/80" data-eu-hint={connection.kind}>
+              <p
+                className="text-xs text-text/80"
+                data-eu-hint={connection.kind}
+              >
                 {t("settings.llm.connections.blockedUnderEu")}
               </p>
             )}
@@ -745,6 +1036,7 @@ const ConnectionRow: React.FC<RowProps> = ({
                   key={m.id}
                   model={m}
                   isActive={activeId === m.id}
+                  unavailable={unavailable}
                   run={run}
                 />
               ))}
@@ -762,8 +1054,9 @@ const ConnectionRow: React.FC<RowProps> = ({
 const ModelRow: React.FC<{
   model: LlmModelConfig;
   isActive: boolean;
+  unavailable: boolean;
   run: RowProps["run"];
-}> = ({ model, isActive, run }) => {
+}> = ({ model, isActive, unavailable, run }) => {
   const { t } = useTranslation();
   const assessment = useComplianceStore((s) => s.byModel[model.id]);
   const { getSetting } = useSettings();
@@ -835,7 +1128,17 @@ const ModelRow: React.FC<{
         </span>
         <ModelBadges assessment={assessment} />
         {isActive && (
-          <Badge variant="success">{t("settings.llm.model.active")}</Badge>
+          <span
+            title={
+              unavailable ? t("settings.llm.unavailable.activeHint") : undefined
+            }
+          >
+            <Badge variant={unavailable ? "warning" : "success"}>
+              {unavailable
+                ? t("settings.llm.unavailable.activeBadge")
+                : t("settings.llm.model.active")}
+            </Badge>
+          </span>
         )}
         <span className="flex-1" />
         {efforts.length > 0 && (

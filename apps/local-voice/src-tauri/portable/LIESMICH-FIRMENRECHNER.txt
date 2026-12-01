@@ -1,0 +1,48 @@
+Local Voice AI - Paket mit Firmenprofil
+
+Vor dem ersten Start von der IT freigeben lassen. Dieses Paket ersetzt keine
+Freigabe fuer einen verwalteten Rechner. Die IT sollte auch das Sicherheitsdatenblatt
+(E8, Issue #880) des jeweiligen Freigabestands heranziehen.
+
+richtlinie.json neben der EXE fordert das Abschalten von Programm-Downloads,
+Selbstupdate, Autostart, systemweiten Tastatur-Hooks, automatischer
+Besprechungserkennung durch Prozessabfragen und der Aufnahme des Systemtons an.
+Nur Schalter in der Ausgabeliste durchgesetzt wirken tatsaechlich. Das vollstaendige
+Firmenprofil weist alle sechs Schalter als durchgesetzt aus.
+Mikrofoneingabe und RegisterHotKey bleiben der vorgesehene Weg.
+Sprachmodelle sind Daten; die CPU-Laufzeit der lokalen KI liegt bei.
+Vorlesestimmen sind nicht enthalten: Das Paket verzichtet ganz auf Phonon und Fish,
+weil das deutsche Phonon-Modell und Fish nur fuer nicht-kommerzielle Nutzung
+lizenziert sind. Vorlesen ist in diesem Paket deshalb nicht eingerichtet.
+Was enthalten ist, steht in INHALT.txt; LIZENZEN-MODELLE.txt beschreibt alle Pakete.
+Alle ZIP-Teile in denselben Ordner entpacken, wie in LIESMICH-PORTABLE.txt beschrieben.
+
+Bedrohungsmodell: richtlinie.json ist eine Voreinstellung, kein Schutz gegen den
+Benutzer. Wer den Paketordner beschreiben darf, kann die Datei aendern oder loeschen.
+Ein Austausch des Ordners zwischen Pfadaufloesung und Lesen ermoeglicht deshalb
+nichts Neues. Gegen Aenderung schuetzt erst eine Ablage, die der Benutzer nicht
+beschreiben darf (z. B. von der IT nach C:\Program Files verteilt), oder eine
+Maschinenrichtlinie (geplant in Issue #881).
+
+Vor dem Start pruefen:
+  .\local-voice-ai.exe --richtlinie-zeigen
+Die JSON-Ausgabe muss alle sechs Schalter mit true und herkunft mit datei melden.
+Fuer ein vollstaendiges Firmenprofil muss durchgesetzt alle sechs Namen enthalten.
+Der Zusatz -unvollstaendig im ZIP-Namen kennzeichnet einen lokalen Abnahmestand:
+Mindestens ein Schalter wirkt noch nicht oder die EXE konnte nicht geprueft werden.
+Eine fehlerhafte Richtliniendatei setzt alle Schalter auf true; auch dann gilt nur
+die unter durchgesetzt ausgewiesene Wirkung.
+
+SHA256SUMS-programmdateien.txt nennt SHA-256 und relativen Pfad jeder Programmdatei
+(MZ-Kopf, auch unter Data/ und ohne .exe-Endung). Die Liste liegt auch neben dem ZIP.
+Im entpackten Ordner pruefen, fuer jede Zeile der Liste:
+  Get-FileHash -Algorithm SHA256 -LiteralPath '.\local-voice-ai.exe'
+oder:
+  certutil -hashfile ".\local-voice-ai.exe" SHA256
+Den Beispielpfad durch den Pfad aus der jeweiligen Zeile ersetzen und den Hash mit
+dem ersten Feld vergleichen. Die Hashliste belegt nur Uebereinstimmung mit dieser
+Liste, keine Herkunft oder Vertrauenswuerdigkeit. Bezug und Signatur separat pruefen.
+
+Der Zusatz -unsigniert im ZIP-Namen bedeutet: Die Haupt-EXE hatte beim Paketbau
+keine gueltige Authenticode-Signatur. Auch ein signiertes Paket kann von
+Schutzsoftware gemeldet werden; eine ausbleibende Meldung wird nicht zugesagt.

@@ -311,25 +311,95 @@ fn candidates(cli: Cli) -> Vec<PathBuf> {
     if let Some(a) = &appdata {
         dirs.push(a.join("npm"));
     }
-    // Zielordner des offiziellen Codex-Installers (`open_setup`).
+    // Zielordner des offiziellen Codex-Installers (die App installiert nichts, erkennt aber diese Installation).
     if let Some(l) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        dirs.push(l.join("Programs").join("codex"));
         dirs.push(l.join("Programs").join("OpenAI").join("Codex").join("bin"));
     }
-    files_in(&dirs, names)
+    preferred_candidates(cli, configured_path(cli).as_deref(), files_in(&dirs, names))
+}
+
+static SELECTED_PATHS: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Beim Laden der Einstellungen spiegeln; locate wird auch ohne AppHandle verwendet.
+pub fn set_paths(paths: &std::collections::BTreeMap<String, String>) {
+    if let Ok(mut selected) = SELECTED_PATHS.lock() {
+        if *selected != *paths {
+            *selected = paths.clone();
+            forget_installed();
+        }
+    }
+}
+
+pub fn configured_path(cli: Cli) -> Option<PathBuf> {
+    SELECTED_PATHS.lock().ok()?.get(super::cli_netz::kind_of(cli)).map(PathBuf::from)
+}
+
+fn preferred_candidates(cli: Cli, preferred: Option<&Path>, mut found: Vec<PathBuf>) -> Vec<PathBuf> {
+    // Auch eine verworfene Auswahl aus der Suche entfernen, bevor ein Rueckfall gewaehlt wird.
+    if let Some(path) = preferred { found.retain(|p| p != path); }
+    #[cfg(windows)]
+    found.retain(|p| super::cli_install::sichere_ablage(p).is_ok() && p.is_file());
+    if let Some(path) = preferred.filter(|p| super::cli_install::valid_path(cli, p).is_ok()) {
+        found.insert(0, path.to_path_buf());
+    }
+    found
 }
 
 fn files_in(dirs: &[PathBuf], names: &[&str]) -> Vec<PathBuf> {
     dirs.iter()
         .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .filter(|p| !cfg!(windows) || super::cli_install::sichere_ablage(p).is_ok())
         .filter(|p| p.is_file())
         .collect()
 }
 
-/// Wo liegt die CLI? PATH zuerst, dann die ueblichen Installationsorte. Die
-/// erste Fundstelle gilt (unveraendert; die Vorschau waehlt mit
-/// [`locate_native_claude`]).
+/// Wo liegt die CLI? Gewaehlter Pfad zuerst, dann PATH und die ueblichen Orte. Die
+/// erste startbare Fundstelle gilt; ohne startbaren Kandidaten bleibt der erste
+/// Fund fuer die Fehlermeldung erhalten. Die Vorschau nutzt [`locate_native_claude`].
 pub fn locate(cli: Cli) -> Option<PathBuf> {
-    candidates(cli).into_iter().next()
+    pick_launchable(candidates(cli))
+}
+
+fn pick_launchable(found: Vec<PathBuf>) -> Option<PathBuf> {
+    // Ein unaufloesbarer Batch-Starter darf eine nutzbare Installation nicht verdecken.
+    found.iter().find(|p| check_cli_program(launcher(p).0.as_os_str()).is_ok())
+        .cloned().or_else(|| found.into_iter().next())
+}
+
+/// Wie lange ein Ergebnis von [`installed_cached`] gilt.
+const INSTALLED_TTL: Duration = Duration::from_secs(30);
+
+static INSTALLED: std::sync::Mutex<Vec<(Cli, std::time::Instant, bool)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Ist die CLI auf diesem Rechner installiert? Kurz zwischengespeichert, weil
+/// jede Modellaufloesung (`AppSettings::active_llm_model`) fragt; ohne CLI
+/// faellt die App auf ein anderes freigegebenes Modell zurueck.
+pub fn installed_cached(cli: Cli) -> bool {
+    let now = std::time::Instant::now();
+    if let Ok(cache) = INSTALLED.lock() {
+        if let Some((_, at, found)) = cache.iter().find(|(c, _, _)| *c == cli) {
+            if now.duration_since(*at) < INSTALLED_TTL {
+                return *found;
+            }
+        }
+    }
+    let found = locate(cli).is_some();
+    if let Ok(mut cache) = INSTALLED.lock() {
+        cache.retain(|(c, _, _)| *c != cli);
+        cache.push((cli, now, found));
+    }
+    found
+}
+
+/// Vergisst die zwischengespeicherte Antwort (nach `cli_missing`, nach der
+/// Einrichtung), damit die naechste Aufloesung neu sucht.
+pub fn forget_installed() {
+    if let Ok(mut cache) = INSTALLED.lock() {
+        cache.clear();
+    }
 }
 
 /// Sortierschluessel eines Versionsnamens (`2.1.50`): numerische Teile, ein
@@ -367,6 +437,7 @@ fn newest_version_file(versions: &Path, names: &[&str]) -> Option<PathBuf> {
 fn pick_native(found: &[PathBuf]) -> Result<PathBuf, String> {
     if let Some(native) = found
         .iter()
+        .filter(|p| !cfg!(windows) || super::cli_install::sichere_ablage(p).is_ok())
         .find(|p| super::preview::check_native(p).is_ok())
     {
         return Ok(native.clone());
@@ -523,11 +594,11 @@ pub fn status_detail(cli: Cli) -> (CliStatus, AuthKind) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
     }
-    let out = cmd
-        .spawn()
+    let out = check_cli_program(cmd.get_program())
         .ok()
+        .and_then(|()| cmd.spawn().ok())
         .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
         .map(|out| {
             (
@@ -560,69 +631,6 @@ fn login_command_line(program: &Path, argv: &[String]) -> String {
     format!("/S /C \"{} || pause\"", quoted.join(" "))
 }
 
-/// PowerShell-Skript fuer [`open_setup`]: der dokumentierte Installer des
-/// Anbieters (keine Adminrechte), danach dessen eigene Anmeldung im Browser.
-/// Die App liefert das Programm nicht mit und veraendert es nicht; so bleibt
-/// es bei der Anmeldung am unveraenderten Programm, wie Anthropic sie erlaubt
-/// (code.claude.com/docs/en/legal-and-compliance, geprueft 05.11.2026).
-fn setup_script(cli: Cli) -> &'static str {
-    match cli {
-        Cli::Claude => {
-            "$ErrorActionPreference = 'Stop'; \
-             irm https://claude.ai/install.ps1 | iex; \
-             & \"$env:USERPROFILE\\.local\\bin\\claude.exe\" auth login; \
-             exit $LASTEXITCODE"
-        }
-        // Ohne die Variable fragt der Installer am Ende "Start Codex now?".
-        Cli::Codex => {
-            "$ErrorActionPreference = 'Stop'; \
-             $env:CODEX_NON_INTERACTIVE = '1'; \
-             irm https://chatgpt.com/codex/install.ps1 | iex; \
-             & \"$env:LOCALAPPDATA\\Programs\\OpenAI\\Codex\\bin\\codex.exe\" login; \
-             exit $LASTEXITCODE"
-        }
-    }
-}
-
-/// Befehlszeile fuer `cmd`. Das Skript geht als `-EncodedCommand`, damit es
-/// keine zwei Quotierungsebenen durchlaufen muss.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn setup_command_line(cli: Cli) -> String {
-    use base64::Engine;
-    let utf16: Vec<u8> = setup_script(cli)
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16);
-    format!(
-        "/S /C \"powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded} || pause\""
-    )
-}
-
-/// Laedt die CLI ueber den offiziellen Installer und startet ihre Anmeldung,
-/// beides in einem eigenen Konsolenfenster.
-#[cfg(windows)]
-pub fn open_setup(cli: Cli) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    Command::new("cmd")
-        .raw_arg(setup_command_line(cli))
-        .creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("cli_failed: {e}"))
-}
-
-#[cfg(not(windows))]
-pub fn open_setup(cli: Cli) -> Result<(), String> {
-    Err(format!(
-        "cli_failed: Bitte im Terminal installieren: {}",
-        match cli {
-            Cli::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
-            Cli::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-        }
-    ))
-}
-
 /// Oeffnet die Anmeldung der CLI in einem eigenen Konsolenfenster. Sie laeuft
 /// ganz in der CLI und im Browser; die App sieht davon nichts.
 #[cfg(windows)]
@@ -632,12 +640,60 @@ pub fn open_login(cli: Cli) -> Result<(), String> {
         .ok_or_else(|| "cli_missing: Die CLI des Anbieters ist nicht installiert".to_string())?;
     let (program, mut argv) = launcher(&binary);
     argv.extend(login_args(cli).iter().map(|s| s.to_string()));
-    Command::new("cmd")
-        .raw_arg(login_command_line(&program, &argv))
-        .creation_flags(0x0000_0010) // CREATE_NEW_CONSOLE
-        .spawn()
+    let mut cmd = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        native_login_command(&program, &argv)
+    } else {
+        let mut cmd = Command::new("cmd");
+        cmd.raw_arg(login_command_line(&program, &argv));
+        cmd
+    };
+    cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
+                                      // Proxy nur fuer diesen Kindprozess (lva#739): die Anmeldung der CLI geht ueber den Firmenproxy.
+    super::cli_netz::anwenden(&mut cmd, cli);
+    cmd.spawn()
         .map(|_| ())
-        .map_err(|e| format!("cli_failed: {e}"))
+        .map_err(login_spawn_error)
+}
+
+/// Download-Anmeldung startet genau die noch gesperrte EXE, ohne erneute Suche oder Launcher.
+pub fn open_download_login(cli: Cli, binary: &Path, cancel: &super::cli_install::Abbruch)
+    -> Result<(), super::cli_install::InstallFehler>
+{
+    use super::cli_install::InstallFehler;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let argv = login_args(cli).iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut cmd = native_login_command(binary, &argv);
+        cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
+        super::cli_netz::anwenden(&mut cmd, cli);
+        cancel.start_login(|| cmd.spawn().map(|_| ()).map_err(|e| {
+            if super::cli_install::io_fehler(e) == InstallFehler::Blockiert {
+                InstallFehler::Blockiert
+            } else { InstallFehler::Anmelden }
+        }))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (cli, binary, cancel);
+        Err(InstallFehler::Ungueltig)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn login_spawn_error(error: std::io::Error) -> String {
+    if super::cli_install::io_fehler(error) == super::cli_install::InstallFehler::Blockiert {
+        "cli_program_blocked".to_string()
+    } else {
+        "cli_failed: Anmeldung konnte nicht gestartet werden".to_string()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn native_login_command(program: &Path, argv: &[String]) -> Command {
+    let mut command = Command::new(program);
+    command.args(argv);
+    command
 }
 
 #[cfg(not(windows))]
@@ -727,10 +783,10 @@ fn args_without_effort(cli: Cli, model: &str, system: Option<&str>) -> Vec<Strin
         // bekannte Werkzeug einzeln ab -- Shell (`shell_tool`, `unified_exec`),
         // Bildbetrachter (liest lokale Dateien), Websuche, Browser/Computer,
         // Plugins/Apps, MCP. Dazu Read-only-Sandbox und ein frischer, leerer
-        // Arbeitsordner je Aufruf (`call_with_timeout`).
+        // Arbeitsordner je Aufruf (`llm_versand::transport::cli::call_with_timeout`).
         // `mcp_servers={}` allein reicht NICHT: Codex fuehrt Tabellen rekursiv
         // zusammen, eine leere Tabelle loescht die Server der Nutzerkonfiguration
-        // nicht. Deshalb setzt `call_with_timeout` zusaetzlich
+        // nicht. Deshalb setzt `llm_versand::transport::cli::call_with_timeout` zusaetzlich
         // [`codex_isolation_args`] ein (`--ignore-user-config` oder jeden
         // Server einzeln aus).
         // Was das NICHT leistet: ein Werkzeug, das eine kuenftige Codex-Version
@@ -1160,11 +1216,11 @@ pub fn relay_ready(cli: Cli) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
     }
-    let Some(out) = cmd
-        .spawn()
+    let Some(out) = check_cli_program(cmd.get_program())
         .ok()
+        .and_then(|()| cmd.spawn().ok())
         .and_then(|child| run_with_timeout(child, None, STATUS_TIMEOUT).ok())
     else {
         return false;
@@ -1220,38 +1276,6 @@ pub(crate) fn classify_error(msg: &str) -> String {
     }
 }
 
-/// Ein Aufruf. Blockiert -- auf einem Blocking-Thread ausfuehren.
-pub fn call(
-    cli: Cli,
-    binary: &Path,
-    model: &str,
-    system: Option<&str>,
-    user: &str,
-) -> Result<CliReply, String> {
-    call_with_timeout(cli, binary, model, system, user, CALL_TIMEOUT)
-}
-
-/// Wie [`call`] mit eigener Zeitgrenze (der Probelauf fuer neue Modelle
-/// wartet hoechstens Sekunden, nicht Minuten).
-pub fn call_with_timeout(
-    cli: Cli,
-    binary: &Path,
-    model: &str,
-    system: Option<&str>,
-    user: &str,
-    timeout: Duration,
-) -> Result<CliReply, String> {
-    call_with_options(
-        cli,
-        binary,
-        model,
-        system,
-        user,
-        timeout,
-        &CallOptions::default(),
-    )
-}
-
 /// Zusaetze eines Aufrufs.
 #[derive(Debug, Clone, Default)]
 pub struct CallOptions {
@@ -1278,74 +1302,41 @@ pub struct CallOptions {
     /// Vorschau-Schalter live: vor dem Start, waehrend des Laufs (Prozessbaum
     /// beenden) und vor der Rueckgabe geprueft; „aus“ verwirft das Ergebnis.
     pub preview_switch: Option<super::preview::PreviewSwitch>,
+    /// Gesetzt: jede vollstaendige stdout-Zeile geht schon waehrend des Laufs hierhin (Denkschritte
+    /// der Codex-CLI fuer die Denk-Anzeige, lva#485). Nur ohne Vorschau; das Ergebnis aendert sich nicht.
+    pub stdout_zeile: Option<Zeilenabgriff>,
+}
+
+/// Empfaenger fuer stdout-Zeilen eines laufenden CLI-Aufrufs.
+#[derive(Clone)]
+pub struct Zeilenabgriff(pub std::sync::Arc<dyn Fn(&str) + Send + Sync>);
+
+impl std::fmt::Debug for Zeilenabgriff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Zeilenabgriff")
+    }
+}
+
+/// Denktext einer Zeile von `codex exec --json` (`item.completed` mit `item.type = reasoning`).
+pub(crate) fn codex_gedanke(zeile: &str) -> Option<String> {
+    let ev: serde_json::Value = serde_json::from_str(zeile.trim()).ok()?;
+    if ev.get("type").and_then(|t| t.as_str()) != Some("item.completed") {
+        return None;
+    }
+    let item = ev.get("item")?;
+    if item.get("type").and_then(|t| t.as_str()) != Some("reasoning") {
+        return None;
+    }
+    item.get("text")
+        .and_then(|t| t.as_str())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
 }
 
 /// Ob ein Fehler ein Abbruch war (dann kein Wiederholen).
 pub fn is_cancelled(err: &str) -> bool {
     err.starts_with("cli_cancelled")
-}
-
-/// Wie [`call_with_timeout`], mit [`CallOptions`].
-pub fn call_with_options(
-    cli: Cli,
-    binary: &Path,
-    model: &str,
-    system: Option<&str>,
-    user: &str,
-    timeout: Duration,
-    opts: &CallOptions,
-) -> Result<CliReply, String> {
-    let result = call_inner(cli, binary, model, system, user, timeout, opts);
-    if let (Some(check), Err(e)) = (&opts.preview, &result) {
-        // Ablehnungen sind schon im Audit; hier die uebrigen Fehler (nur der Code).
-        if !e.starts_with(super::preview::REJECTED_PREFIX) {
-            let code = e.split(':').next().unwrap_or("error");
-            log::info!(
-                "{}",
-                super::preview::audit_line(&check.binding, model, None, &format!("error:{code}"))
-            );
-        }
-    }
-    result
-}
-
-/// Audit-Zeile (ohne Inhalt) einer Ablehnung der Vorschau.
-fn audit_rejection(
-    check: &super::preview::PreviewCheck,
-    requested: &str,
-    actual: Option<&str>,
-    reason: &str,
-) {
-    log::info!(
-        "{}",
-        super::preview::audit_line(
-            &check.binding,
-            requested,
-            actual,
-            &format!("rejected:{reason}")
-        )
-    );
-}
-
-/// Gemeinsame Pruefung der Vorschau: Antwort verwenden oder verwerfen, mit
-/// Audit-Zeile (ohne Inhalt) in beiden Faellen.
-fn verify_preview(
-    check: &super::preview::PreviewCheck,
-    requested: &str,
-    reply: CliReply,
-    input_bytes: usize,
-) -> Result<CliReply, String> {
-    use super::preview;
-    let verdict = preview::verify(check, &reply, input_bytes);
-    let status = match &verdict {
-        Ok(()) => "ok".to_string(),
-        Err(r) => format!("rejected:{}", r.reason),
-    };
-    log::info!(
-        "{}",
-        preview::audit_line(&check.binding, requested, reply.model.as_deref(), &status)
-    );
-    verdict.map(|()| reply).map_err(|r| r.error())
 }
 
 /// Zusaetzliche Claude-Argumente der Vorschau: alle Hooks aus (`--settings`
@@ -1392,295 +1383,6 @@ pub(crate) fn ancestors_clean(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Setzt `--output-format stream-json` in die Claude-Argumente.
-fn claude_stream_args(argv: &mut [String]) {
-    if let Some(i) = argv.iter().position(|a| a == "--output-format") {
-        if let Some(v) = argv.get_mut(i + 1) {
-            *v = "stream-json".to_string();
-        }
-    }
-}
-
-/// Beobachtet waehrend des Laufs Schalter und Abbruch und setzt dann `kill`.
-struct Watch {
-    kill: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    switched: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Watch {
-    fn start(opts: &CallOptions) -> Self {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::Arc;
-        // Mit dem AKTUELLEN Wert des Originalsignals starten (Relay-/Desktop-Abbruch,
-        // Vorschau-Schalter): ein schon gesetzter Abbruch gilt sofort und synchron,
-        // nicht erst nach dem ersten Takt des Beobachter-Threads.
-        let off = switch_is_off(opts);
-        let cancelled = opts
-            .cancel
-            .as_ref()
-            .is_some_and(|c| c.load(Ordering::SeqCst));
-        let kill = Arc::new(AtomicBool::new(off || cancelled));
-        let done = Arc::new(AtomicBool::new(false));
-        let switched = Arc::new(AtomicBool::new(off));
-        let handle = {
-            let (kill, done, switched) = (kill.clone(), done.clone(), switched.clone());
-            let cancel = opts.cancel.clone();
-            let switch = opts.preview_switch.clone();
-            std::thread::spawn(move || {
-                while !done.load(Ordering::SeqCst) {
-                    if switch.as_ref().is_some_and(|s| !s.is_on()) {
-                        switched.store(true, Ordering::SeqCst);
-                        kill.store(true, Ordering::SeqCst);
-                        return;
-                    }
-                    if cancel.as_ref().is_some_and(|c| c.load(Ordering::SeqCst)) {
-                        kill.store(true, Ordering::SeqCst);
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            })
-        };
-        Self {
-            kill,
-            done,
-            switched,
-            handle: Some(handle),
-        }
-    }
-
-    /// Beendet die Beobachtung; `true`, wenn der Schalter ausgeschaltet wurde.
-    fn stop(mut self) -> bool {
-        use std::sync::atomic::Ordering;
-        self.done.store(true, Ordering::SeqCst);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-        self.switched.load(Ordering::SeqCst)
-    }
-}
-
-fn switch_is_off(opts: &CallOptions) -> bool {
-    opts.preview_switch.as_ref().is_some_and(|s| !s.is_on())
-}
-
-/// Vorab-Pruefungen der Vorschau: Codex (immer gesperrt), Schalter, Budget und
-/// Bindung ans Programm. Gibt das gehaltene Original zurueck, das allein gestartet wird.
-fn preview_precheck(
-    cli: Cli,
-    binary: &Path,
-    check: &super::preview::PreviewCheck,
-    input_bytes: usize,
-    opts: &CallOptions,
-) -> Result<super::preview::Pinned, super::preview::Rejection> {
-    use super::preview;
-    if cli != Cli::Claude {
-        return Err(preview::CODEX_BLOCKED);
-    }
-    if switch_is_off(opts) {
-        return Err(preview::SWITCH_OFF);
-    }
-    preview::precheck(check, input_bytes)?;
-    // Dieselbe Wahl wie bei der Bindung: die native Claude-Datei.
-    #[cfg(not(test))]
-    let source = locate_native_claude().unwrap_or_else(|_| binary.to_path_buf());
-    #[cfg(test)]
-    let source = binary.to_path_buf();
-    preview::Pinned::prepare(&source, check)
-}
-
-fn call_inner(
-    cli: Cli,
-    binary: &Path,
-    model: &str,
-    system: Option<&str>,
-    user: &str,
-    timeout: Duration,
-    opts: &CallOptions,
-) -> Result<CliReply, String> {
-    use super::preview;
-    let requested = model.to_string();
-    let input_bytes = system.map_or(0, str::len) + user.len();
-    let mut launch: Option<preview::Pinned> = None;
-    if let Some(check) = &opts.preview {
-        match preview_precheck(cli, binary, check, input_bytes, opts) {
-            Ok(copy) => launch = Some(copy),
-            Err(r) => {
-                audit_rejection(check, &requested, None, r.reason);
-                return Err(r.error());
-            }
-        }
-    }
-    // Die Vorschau startet AUSSCHLIESSLICH das gehaltene, verifizierte Original.
-    // Unter Linux ueber `/proc/self/fd/<fd>` des gehaltenen, gehashten Handles
-    // (kein Austauschfenster zwischen Pruefung und Start).
-    let exec_path = launch.as_ref().map(preview::Pinned::exec_path);
-    let binary: &Path = exec_path.as_deref().unwrap_or(binary);
-    // `modell@effort~fast`; auf die Kommandozeile kommt nur, was die Regeln erlaubt.
-    let fast = split_fast(model).1;
-    let (model, effort) = split_spec(model);
-    if !valid_model_name(model) {
-        return Err(format!("cli_model_not_in_plan: {model}"));
-    }
-    if let Some(e) = effort.filter(|e| !valid_effort(e)) {
-        return Err(format!("cli_failed: unbekannte Effort-Stufe {e}"));
-    }
-    // Frischer, leerer Arbeitsordner je Aufruf; wird beim Verlassen geloescht.
-    let work = tempfile::Builder::new()
-        .prefix("local-voice-cli-")
-        .tempdir()
-        .map_err(|e| format!("cli_failed: {e}"))?;
-    // Vorschau: kein Repo und keine Anweisungsdatei ueber dem Arbeitsordner.
-    if opts.preview.is_some() {
-        ancestors_clean(work.path())?;
-    }
-    // Codex erhaelt den Systemtext vor der Aufgabe -- `exec` kennt keinen
-    // eigenen Systemprompt.
-    let stdin_text = match (cli, system) {
-        (Cli::Codex, Some(sys)) => format!("{sys}\n\n{user}"),
-        _ => user.to_string(),
-    };
-    let (program, mut argv) = launcher(binary);
-    let prefix = argv.clone();
-    argv.extend(args_with(cli, model, effort, fast, system));
-    if cli == Cli::Claude && opts.preview.is_some() {
-        claude_stream_args(&mut argv);
-        argv.extend(CLAUDE_PREVIEW_ARGS.iter().map(|a| a.to_string()));
-    }
-    if cli == Cli::Codex {
-        // Vor dem abschliessenden "-" (Prompt aus stdin).
-        let at = argv.len() - 1;
-        let isolation = codex_isolation_args(&program, &prefix)?;
-        argv.splice(at..at, isolation);
-        if let Some(n) = opts.max_tokens {
-            let at = argv.len() - 1;
-            argv.splice(at..at, max_tokens_args(n));
-        }
-    }
-    let mut cmd = Command::new(program);
-    if cli == Cli::Claude {
-        if let Some(n) = opts.max_tokens {
-            cmd.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", n.to_string());
-        }
-        if opts.preview.is_some() {
-            cmd.envs(CLAUDE_PREVIEW_ENV.iter().copied());
-        }
-    }
-    cmd.args(&argv)
-        .current_dir(work.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    // Vorschau, Unix: eigene Prozessgruppe, damit Widerruf, Abbruch und
-    // Zeitablauf den ganzen Baum treffen (`kill(-pgid, ...)`). Windows: Job-Objekt.
-    #[cfg(unix)]
-    if opts.preview.is_some() {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    // Pruefung (1): Endpfade der gehaltenen Handles direkt vor dem Start (Windows:
-    // Umbenennen wird erkannt, nicht verhindert; siehe `Pinned::check_paths`).
-    if let (Some(pinned), Some(check)) = (launch.as_ref(), opts.preview.as_ref()) {
-        if let Err(r) = pinned.check_paths() {
-            audit_rejection(check, &requested, None, r.reason);
-            return Err(r.error());
-        }
-    }
-    let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
-    let Some(check) = &opts.preview else {
-        let output = run_cancellable(
-            child,
-            Some(stdin_text.into_bytes()),
-            timeout,
-            opts.cancel.as_deref(),
-        )?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let reply = match cli {
-            Cli::Claude => parse_claude(&stdout),
-            Cli::Codex => parse_codex(&stdout),
-        };
-        return match reply {
-            Ok(r) if opts.require_usage => check_usage(r),
-            Ok(r) => Ok(r),
-            Err(e) if e.starts_with("cli_bad_output") && !output.status.success() => {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                Err(classify_error(stderr.lines().last().unwrap_or("")))
-            }
-            Err(e) => Err(e),
-        };
-    };
-
-    // ---- Vorschau: laufen lassen, beobachten, danach alles pruefen. ----
-    let watch = Watch::start(opts);
-    // Pruefung (2): direkt nach dem Spawn; Abweichung beendet den Prozessbaum.
-    let moved = launch
-        .as_ref()
-        .and_then(|p| p.check_paths().err())
-        .inspect(|_| watch.kill.store(true, std::sync::atomic::Ordering::SeqCst));
-    let ran = run_cancellable_in(
-        child,
-        Some(stdin_text.into_bytes()),
-        timeout,
-        Some(watch.kill.as_ref()),
-        true,
-    );
-    let switched = watch.stop();
-    let reject = |r: preview::Rejection, actual: Option<&str>| {
-        audit_rejection(check, &requested, actual, r.reason);
-        r.error()
-    };
-    if let Some(r) = moved {
-        return Err(reject(r, None));
-    }
-    let output = match ran {
-        Err(_) if switched => return Err(reject(preview::SWITCH_OFF, None)),
-        Err(e) => return Err(e),
-        Ok(o) => o,
-    };
-    // Nach dem Aufruf, vor allem anderen: Schalter und Programm.
-    if switched || switch_is_off(opts) {
-        return Err(reject(preview::SWITCH_OFF, None));
-    }
-    if let Some(Err(r)) = launch.as_ref().map(preview::Pinned::verify) {
-        return Err(reject(r, None));
-    }
-    // Exit-Code <> 0 ist nie ein Erfolg, auch wenn Text vorliegt.
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(
-            match stderr.lines().last().filter(|l| !l.trim().is_empty()) {
-                Some(line) => classify_error(line),
-                None => "cli_failed: Die CLI endete mit einem Fehlercode".to_string(),
-            },
-        );
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let reply = parse_claude_stream(&stdout).map_err(|e| {
-        // Ablehnungen des Parsers (Ereignisvertrag, Modellwechsel, Kompaktierung)
-        // gehoeren ins Audit wie die der Pruefung.
-        if let Some(reason) = e
-            .strip_prefix("cli_preview_rejected:")
-            .and_then(|r| r.split(':').nth(1))
-        {
-            audit_rejection(check, &requested, None, reason);
-        }
-        e
-    })?;
-    let reply = verify_preview(check, &requested, reply, input_bytes)?;
-    // Vor der Rueckgabe (Anzeige, Speichern, Relay) ein letztes Mal.
-    if switch_is_off(opts) {
-        return Err(reject(preview::SWITCH_OFF, None));
-    }
-    Ok(reply)
-}
-
 /// Fail-closed: eine Antwort ohne gueltige Nutzungsangabe ist unbrauchbar.
 pub(crate) fn check_usage(r: CliReply) -> Result<CliReply, String> {
     if r.prompt_tokens == 0 || r.completion_tokens == 0 {
@@ -1700,13 +1402,10 @@ pub(crate) fn max_tokens_args(n: u32) -> Vec<String> {
 ///
 /// `codex` ist unter Windows ein npm-Skript (`codex.cmd`), das nur
 /// `node …\node_modules\@openai\codex\bin\codex.js` aufruft. Das tun wir
-/// direkt. Fehlt Node im PATH, startet Rusts `Command` das Skript selbst --
-/// es maskiert die Argumente fuer Stapeldateien sicher oder lehnt ab
-/// (Schutz seit Rust 1.77).
+/// direkt. Fehlt der direkte Starter, lehnt `check_cli_program` den Batch-Pfad
+/// fuer verwaltete Laeufe ab.
 pub(crate) fn launcher(binary: &Path) -> (PathBuf, Vec<String>) {
-    let is_script = binary
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let is_script = is_batch(binary);
     if cfg!(windows) && is_script {
         let script = binary.parent().map(|d| {
             d.join("node_modules")
@@ -1720,6 +1419,20 @@ pub(crate) fn launcher(binary: &Path) -> (PathBuf, Vec<String>) {
         }
     }
     (binary.to_path_buf(), Vec::new())
+}
+
+fn is_batch(binary: &Path) -> bool {
+    binary.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"))
+}
+
+/// Auch std::process wuerde Batch-Dateien implizit ueber den Interpreter
+/// starten. Dieser Weg ist ausschliesslich fuer open_login erlaubt.
+pub(crate) fn check_cli_program(program: &std::ffi::OsStr) -> Result<(), String> {
+    if cfg!(windows) && is_batch(Path::new(program)) {
+        return Err("cli_missing: Gefunden wurde nur ein Batch-Starter (.cmd/.bat), den die App nicht ohne Eingabeaufforderung starten kann. Bitte das CLI als Programmdatei (.exe) installieren und die App neu starten; bei Codex genügt auch Node.js im PATH.".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn find_node() -> Option<PathBuf> {
@@ -1744,7 +1457,7 @@ pub(crate) fn wait_with_timeout(
 /// Start. Laeuft sie ab (auch weil ein Enkelprozess eine Pipe offen haelt),
 /// wird der Prozessbaum beendet: unter Windows ueber ein Job-Objekt mit
 /// KILL_ON_JOB_CLOSE (faengt auch Enkel, die nach dem Start entstehen;
-/// scheitert das Anhaengen, `taskkill /T` auf die eigene Kind-PID). Ausserhalb
+/// Zuordnung vor dem Fortsetzen des angehalten gestarteten Kindes). Ausserhalb
 /// von Windows nur das Kind selbst. Ein unvollstaendig geschriebener Prompt
 /// ist ein Fehler, nie ein Erfolg.
 pub(crate) fn run_with_timeout(
@@ -1837,11 +1550,24 @@ fn wait_rx<T>(
 /// Wie [`run_cancellable`]; mit `group` wurde das Kind in einer eigenen Unix-
 /// Prozessgruppe gestartet und wird samt Gruppe beendet.
 pub(crate) fn run_cancellable_in(
+    child: std::process::Child,
+    input: Option<Vec<u8>>,
+    timeout: Duration,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    group: bool,
+) -> Result<std::process::Output, String> {
+    run_mit_abgriff(child, input, timeout, cancel, group, None)
+}
+
+/// Wie [`run_cancellable_in`]; mit `abgriff` geht jede vollstaendige stdout-Zeile schon waehrend
+/// des Laufs an den Abgriff (die gesammelte Ausgabe bleibt gleich).
+pub(crate) fn run_mit_abgriff(
     mut child: std::process::Child,
     input: Option<Vec<u8>>,
     timeout: Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
     group: bool,
+    abgriff: Option<&Zeilenabgriff>,
 ) -> Result<std::process::Output, String> {
     #[cfg(not(unix))]
     let _ = group;
@@ -1851,29 +1577,16 @@ pub(crate) fn run_cancellable_in(
     use std::time::Instant;
 
     let deadline = Instant::now() + timeout;
-    // Grenze: das Job-Objekt wird erst nach dem Start zugeordnet -- was das
-    // Kind davor schon startet, faengt es nicht. Ausserhalb von Windows wird
-    // bei Zeitueberschreitung nur das Kind beendet, nicht seine Kinder.
-    let job = crate::process_guard::ProcessGuard::attach(&child, None, 100);
+    // Alle produktiven Aufrufer starten unter Windows mit CREATE_SUSPENDED.
+    // Anmeldefenster gehen absichtlich nicht durch diesen Weg.
+    let job = crate::process_guard::ProcessGuard::attach_suspended(&mut child, None, 100)?;
     let kill_tree = |child: &mut std::process::Child,
                      job: Option<crate::process_guard::ProcessGuard>| {
-        #[cfg(windows)]
-        if job.is_none() && matches!(child.try_wait(), Ok(None)) {
-            let _ = Command::new("taskkill")
-                .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .output();
-        }
-        // Drop des Job-Objekts beendet den ganzen Baum.
-        drop(job);
         #[cfg(unix)]
         if group {
             kill_group(child);
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        crate::process_guard::kill_tree(child, job);
     };
 
     fn spawn_into<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> mpsc::Receiver<T> {
@@ -1907,7 +1620,36 @@ pub(crate) fn run_cancellable_in(
         (Some(data), Some(mut stdin)) => Some(spawn_into(move || stdin.write_all(&data))),
         _ => None,
     };
-    let out_rx = drain(child.stdout.take());
+    fn drain_zeilen(
+        pipe: Option<impl Read + Send + 'static>,
+        abgriff: Zeilenabgriff,
+    ) -> mpsc::Receiver<Vec<u8>> {
+        spawn_into(move || {
+            let mut buf = Vec::new();
+            let mut gemeldet = 0;
+            if let Some(mut p) = pipe {
+                let mut stueck = [0u8; 8192];
+                loop {
+                    match p.read(&mut stueck) {
+                        Ok(0) => break,
+                        Ok(n) => buf.extend_from_slice(&stueck[..n]),
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                    while let Some(pos) = buf[gemeldet..].iter().position(|b| *b == b'\n') {
+                        let ende = gemeldet + pos;
+                        (abgriff.0)(&String::from_utf8_lossy(&buf[gemeldet..ende]));
+                        gemeldet = ende + 1;
+                    }
+                }
+            }
+            buf
+        })
+    }
+    let out_rx = match abgriff {
+        Some(a) => drain_zeilen(child.stdout.take(), a.clone()),
+        None => drain(child.stdout.take()),
+    };
     let err_rx = drain(child.stderr.take());
 
     let timed_out = || -> Result<std::process::Output, String> {
@@ -1993,9 +1735,13 @@ pub(crate) fn run_cancellable_in(
 /// (`mcp_servers.<name>.enabled=false`). Grenze dieses Rueckfalls: er wirkt
 /// nur auf MCP-Server, nicht auf Plugins/Hooks der Nutzerkonfiguration.
 /// Scheitert beides, wird nicht aufgerufen (Fehler statt ungeschuetzt).
-fn codex_isolation_args(program: &Path, prefix: &[String]) -> Result<Vec<String>, String> {
+pub(crate) fn codex_isolation_args(
+    program: &Path,
+    prefix: &[String],
+) -> Result<Vec<String>, String> {
     static SUPPORTS: std::sync::Mutex<Vec<(PathBuf, bool)>> = std::sync::Mutex::new(Vec::new());
     let probe = |args: &[&str]| -> Result<String, String> {
+        check_cli_program(program.as_os_str())?;
         let mut cmd = Command::new(program);
         cmd.args(prefix)
             .args(args)
@@ -2005,7 +1751,7 @@ fn codex_isolation_args(program: &Path, prefix: &[String]) -> Result<Vec<String>
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            cmd.creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED);
         }
         let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
         let out = wait_with_timeout(child, Duration::from_secs(30))?;
@@ -2068,7 +1814,82 @@ pub(crate) fn mcp_disable_args(list_json: &str) -> Result<Vec<String>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn an_unresolved_batch_shim_does_not_hide_a_native_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("codex.cmd");
+        let native = dir.path().join("native").join("codex.exe");
+        std::fs::write(&shim, b"@echo off").unwrap();
+        std::fs::create_dir(native.parent().unwrap()).unwrap();
+        std::fs::write(&native, b"synthetische-exe").unwrap();
+        assert_eq!(pick_launchable(vec![shim.clone(), native.clone()]), Some(native.clone()));
+        assert_eq!(pick_launchable(vec![native.clone(), shim.clone()]), Some(native));
+        // Ohne Alternative bleibt der Fund fuer die verstaendliche Fehlermeldung erhalten.
+        assert_eq!(pick_launchable(vec![shim.clone()]), Some(shim.clone()));
+        let (program, _) = launcher(&shim);
+        assert!(check_cli_program(program.as_os_str()).unwrap_err().starts_with("cli_missing:"));
+        assert_eq!(pick_launchable(Vec::new()), None);
+    }
+
+    #[test]
+    fn native_anmeldung_reicht_den_ausgewaehlten_pfad_ohne_shell_weiter() {
+        let program = Path::new(r"C:\synthetisch\%TEMP% & lokal\codex.exe");
+        let command = native_login_command(program, &["login".to_string()]);
+        assert_eq!(command.get_program(), program.as_os_str());
+        assert_eq!(command.get_args().collect::<Vec<_>>(), vec![std::ffi::OsStr::new("login")]);
+        // Gegenprobe: ein Shell-Aufruf waere weder dieses Programm noch dieses Argument.
+        assert_ne!(command.get_program(), std::ffi::OsStr::new("cmd"));
+        assert_eq!(login_spawn_error(std::io::Error::from_raw_os_error(225)), "cli_program_blocked");
+        assert_ne!(login_spawn_error(std::io::Error::from(std::io::ErrorKind::NotFound)), "cli_program_blocked");
+    }
+
+    #[test]
+    fn ausgewaehlte_exe_geht_vor_suche_ungueltiger_pfad_faellt_zurueck() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("claude.exe");
+        let fallback = dir.path().join("PATH-claude.exe");
+        std::fs::write(&fallback, b"MZsynthetisch").unwrap();
+        std::fs::write(&chosen, b"MZsynthetisch").unwrap();
+        let found = vec![fallback.clone()];
+        assert_eq!(preferred_candidates(Cli::Claude, Some(&chosen), found.clone()),
+            vec![chosen.clone(), fallback.clone()]);
+        assert_eq!(preferred_candidates(Cli::Codex, Some(&chosen), found.clone()), found);
+        std::fs::remove_file(&chosen).unwrap();
+        assert_eq!(preferred_candidates(Cli::Claude, Some(&chosen), found.clone()), found);
+        assert_eq!(preferred_candidates(Cli::Claude, None, found.clone()), found);
+    }
+
+    #[test]
+    fn verworfene_auswahl_kommt_nicht_aus_der_suche_zurueck() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("codex.exe");
+        std::fs::write(&chosen, b"ungueltig").unwrap();
+        assert!(preferred_candidates(Cli::Codex, Some(&chosen), vec![chosen.clone()]).is_empty());
+        std::fs::write(&chosen, b"MZsynthetisch").unwrap();
+        assert_eq!(preferred_candidates(Cli::Codex, Some(&chosen), vec![chosen.clone()]), vec![chosen]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_suche_verwirft_junction_auch_ohne_auswahl() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("codex.exe"), b"MZsynthetisch").unwrap();
+        assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"])
+            .arg(&link).arg(&real).output().unwrap().status.success());
+        assert_eq!(files_in(&[link.clone(), real.clone()], &["codex.exe"]), vec![real.join("codex.exe")]);
+        for preferred in [None, Some(link.join("codex.exe"))] {
+            let found = preferred_candidates(Cli::Codex, preferred.as_deref(),
+                vec![link.join("codex.exe"), real.join("codex.exe")]);
+            assert_eq!(found, vec![real.join("codex.exe")]);
+        }
+        std::fs::remove_dir(&link).unwrap();
+    }
+
     #[cfg(unix)]
     fn write_exec(path: &Path, bytes: &[u8]) {
         use std::os::unix::fs::PermissionsExt;
@@ -2128,6 +1949,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn normal_cli_calls_never_implicitly_start_a_batch_interpreter() {
+        assert!(check_cli_program(std::ffi::OsStr::new("synthetisch.exe")).is_ok());
+        for name in ["synthetisch.CmD", "synthetisch.BaT"] {
+            assert_eq!(check_cli_program(std::ffi::OsStr::new(name)).is_err(), cfg!(windows));
+        }
+    }
 
     #[test]
     fn the_login_state_is_read_from_both_clis() {
@@ -2278,6 +2107,59 @@ mod tests {
         assert_eq!(missing_relay_flags(Cli::Codex, "--json"), vec!["--config"]);
     }
 
+    #[test]
+    fn codex_reasoning_lines_become_thoughts_and_nothing_else_does() {
+        let gedanke = r#"{"type":"item.completed","item":{"id":"i0","type":"reasoning","text":"**Plan**\n\nErst die Termine lesen."}}"#;
+        assert_eq!(
+            codex_gedanke(gedanke).as_deref(),
+            Some("**Plan**\n\nErst die Termine lesen.")
+        );
+        let antwort = r#"{"type":"item.completed","item":{"type":"agent_message","text":"Hallo"}}"#;
+        assert_eq!(codex_gedanke(antwort), None);
+        assert_eq!(
+            codex_gedanke(r#"{"type":"item.started","item":{"type":"reasoning","text":"x"}}"#),
+            None
+        );
+        assert_eq!(codex_gedanke("kein json"), None);
+        assert_eq!(
+            codex_gedanke(r#"{"type":"item.completed","item":{"type":"reasoning","text":"  "}}"#),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_line_tap_sees_each_line_while_the_output_stays_whole() {
+        use std::sync::{Arc, Mutex};
+        let child = Command::new("sh")
+            .args(["-c", "printf 'eins\n'; sleep 0.2; printf 'zwei\ndrei'"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let zeilen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let z = zeilen.clone();
+        let abgriff = Zeilenabgriff(Arc::new(move |l: &str| {
+            z.lock().unwrap().push(l.to_string())
+        }));
+        let out = run_mit_abgriff(
+            child,
+            None,
+            Duration::from_secs(10),
+            None,
+            false,
+            Some(&abgriff),
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "eins\nzwei\ndrei");
+        // Die letzte Zeile ohne Umbruch ist nicht vollstaendig und wird nicht gemeldet.
+        assert_eq!(
+            *zeilen.lock().unwrap(),
+            vec!["eins".to_string(), "zwei".to_string()]
+        );
+    }
+
     /// Ein Abbruch beendet den Prozess, statt auf die Zeitgrenze zu warten.
     #[cfg(unix)]
     #[test]
@@ -2322,42 +2204,6 @@ mod tests {
             line,
             r#"/S /C ""C:\Program Files\claude.exe" "auth" "login" || pause""#
         );
-    }
-
-    #[test]
-    fn setup_runs_the_official_installer_and_then_the_login() {
-        // Ohne `Stop` endete ein gescheiterter Download mit Exit 0, und das
-        // Fenster schloss sich ohne Meldung.
-        for cli in [Cli::Claude, Cli::Codex] {
-            assert!(setup_script(cli).starts_with("$ErrorActionPreference = 'Stop';"));
-        }
-        assert!(setup_script(Cli::Claude).contains("irm https://claude.ai/install.ps1 | iex;"));
-        assert!(setup_script(Cli::Claude).contains("claude.exe\" auth login;"));
-        assert!(
-            setup_script(Cli::Codex).contains("irm https://chatgpt.com/codex/install.ps1 | iex;")
-        );
-        assert!(setup_script(Cli::Codex).contains("CODEX_NON_INTERACTIVE"));
-        assert!(setup_script(Cli::Codex).contains("codex.exe\" login;"));
-
-        use base64::Engine;
-        let line = setup_command_line(Cli::Codex);
-        let encoded = line
-            .split("-EncodedCommand ")
-            .nth(1)
-            .and_then(|r| r.split(' ').next())
-            .unwrap();
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .unwrap();
-        let units: Vec<u16> = bytes
-            .chunks(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        assert_eq!(
-            String::from_utf16(&units).unwrap(),
-            setup_script(Cli::Codex)
-        );
-        assert!(line.ends_with(" || pause\""));
     }
 
     #[test]
@@ -2438,8 +2284,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_grandchild_holding_the_pipe_hits_the_timeout() {
+        use std::os::windows::process::CommandExt;
         let child = Command::new("cmd")
             .args(["/C", "start /B ping -n 60 127.0.0.1"])
+            .creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2455,8 +2303,10 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_incomplete_prompt_is_an_error() {
+        use std::os::windows::process::CommandExt;
         let child = Command::new("cmd")
             .args(["/C", "exit 0"])
+            .creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2472,7 +2322,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn full_stderr_does_not_block_the_reader() {
+        use std::os::windows::process::CommandExt;
         let child = Command::new("cmd")
+            .creation_flags(0x0800_0000 | crate::process_guard::CREATE_SUSPENDED)
             .args([
                 "/C",
                 "for /L %i in (1,1,6000) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx 1>&2",
@@ -2523,59 +2375,6 @@ mod tests {
         assert_eq!(c.last().map(String::as_str), Some("-"));
     }
 
-    /// Gegen die echten CLIs mit dem Login des Nutzers (nur von Hand):
-    /// `cargo test --lib real_cli_calls -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn real_cli_calls() {
-        for (cli, model) in [(Cli::Claude, "sonnet@low"), (Cli::Codex, "gpt-6-astra@low")] {
-            let bin = locate(cli).expect("CLI installiert");
-            let t = std::time::Instant::now();
-            let r = call(
-                cli,
-                &bin,
-                model,
-                Some("Du schreibst knappe deutsche Protokolle. Antworte nur mit dem Ergebnis."),
-                "Fasse in einem Satz zusammen: Das Release wird auf Freitag verschoben, Anna repariert die Tests.",
-            );
-            println!("{cli:?} {} in {:?}: {r:?}", bin.display(), t.elapsed());
-            let r = r.expect("Antwort");
-            assert!(r.text.contains("Freitag"), "{}", r.text);
-            assert!(r.prompt_tokens > 0);
-        }
-    }
-
-    /// Sicherheitsbefund 06.10.2026: kein Start ueber `cmd /C`, keine fremden
-    /// Modellnamen auf der Kommandozeile.
-    #[test]
-    fn never_launches_through_cmd_and_rejects_unknown_models() {
-        let dir = tempfile::tempdir().unwrap();
-        let shim = dir.path().join("codex.cmd");
-        std::fs::write(&shim, b"@echo off").unwrap();
-        let (program, args) = launcher(&shim);
-        assert_ne!(program.file_name().and_then(|n| n.to_str()), Some("cmd"));
-        assert!(!args.iter().any(|a| a.eq_ignore_ascii_case("/C")));
-
-        // Mit codex.js daneben: node + Skript (sofern Node im PATH liegt).
-        let js = dir.path().join("node_modules/@openai/codex/bin");
-        std::fs::create_dir_all(&js).unwrap();
-        std::fs::write(js.join("codex.js"), b"").unwrap();
-        let (program, args) = launcher(&shim);
-        if find_node().is_some() {
-            assert!(
-                program
-                    .to_string_lossy()
-                    .to_lowercase()
-                    .ends_with("node.exe")
-                    || program.ends_with("node")
-            );
-            assert!(args[0].ends_with("codex.js"));
-        }
-
-        let err = call(Cli::Codex, &shim, "gpt-6 & calc", None, "x").unwrap_err();
-        assert!(err.starts_with("cli_model_not_in_plan"), "{err}");
-    }
-
     #[test]
     fn effort_goes_to_the_right_flag_and_the_prompt_stays_last() {
         let a = args(Cli::Claude, "opus", Some("high"), None);
@@ -2597,22 +2396,6 @@ mod tests {
         assert_eq!(split_spec("gpt-6-luna~fast"), ("gpt-6-luna", None));
         assert_eq!(split_fast("gpt-6-luna@low~fast"), ("gpt-6-luna@low", true));
         assert_eq!(split_fast("gpt-6-luna@low"), ("gpt-6-luna@low", false));
-    }
-
-    #[test]
-    fn names_and_efforts_are_checked_before_the_command_line() {
-        for ok in ["gpt-6.1-sol", "claude-haiku-4-5-20251001", "fable"] {
-            assert!(valid_model_name(ok), "{ok}");
-        }
-        for bad in ["", "gpt-6 & calc", "a\"b", "x;y", "../x", &"a".repeat(65)] {
-            assert!(!valid_model_name(bad), "{bad}");
-        }
-        assert!(valid_effort("ultra") && !valid_effort("high; rm"));
-        let dir = tempfile::tempdir().unwrap();
-        let shim = dir.path().join("claude.exe");
-        std::fs::write(&shim, b"").unwrap();
-        let err = call(Cli::Claude, &shim, "opus@turbo", None, "x").unwrap_err();
-        assert!(err.contains("Effort"), "{err}");
     }
 
     #[test]
@@ -2670,10 +2453,10 @@ mod tests {
 
     // ---- Abo-Vorschau im Buch-Gespraech (lva#334): Fake-CLIs, kein echter Aufruf ----
 
-    use super::super::preview::{self, binding_for, fixtures, PreviewCheck, PreviewSwitch, Tri};
+    use super::super::preview::Tri;
 
     /// Claude-Ereignisstrom (`--output-format stream-json --verbose`).
-    const GOOD_CLAUDE: &str = concat!(
+    pub(crate) const GOOD_CLAUDE: &str = concat!(
         r#"{"type":"system","subtype":"init","model":"claude-sonnet-5-5","tools":[]}"#,
         "\n",
         r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Antwort"}]}}"#,
@@ -2681,180 +2464,6 @@ mod tests {
         r#"{"type":"result","subtype":"success","is_error":false,"result":"Antwort","stop_reason":"end_turn","usage":{"input_tokens":3000,"cache_creation_input_tokens":20000,"cache_read_input_tokens":10000,"output_tokens":200},"modelUsage":{"claude-sonnet-5-5":{"outputTokens":200}}}"#,
         "\n"
     );
-
-    /// Alles, was ein Test zur Fake-CLI braucht.
-    #[cfg(unix)]
-    struct Fake {
-        dir: tempfile::TempDir,
-        bin: PathBuf,
-    }
-
-    #[cfg(unix)]
-    impl Fake {
-        /// Fake-Programm: antwortet auf `--version`, `exec --help` und
-        /// `mcp list`; sonst protokolliert es Argumente, Umgebung, Arbeitsordner
-        /// und `CODEX_HOME` in `log.txt`, wartet `sleep` Sekunden, liest stdin,
-        /// legt `finished` an und gibt `reply.txt` aus (Exit-Code aus `exit`).
-        fn new(reply: &str, help: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt;
-            preview::TEST_ALLOW_SCRIPT.with(|f| f.set(true));
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("reply.txt"), reply).unwrap();
-            std::fs::write(dir.path().join("help.txt"), help).unwrap();
-            let bin = dir.path().join("fakecli");
-            // Der Ordner steht fest im Skript: die Vorschau startet eine KOPIE
-            // an anderer Stelle, die ihre Dateien trotzdem hier findet.
-            let body = r#"#!/bin/sh
-D="@@DIR@@"
-case "$1" in --version) echo "9.9.9 (Fake)"; exit 0 ;; esac
-case "$1 $2" in
-  "exec --help") cat "$D/help.txt"; exit 0 ;;
-  "mcp list") echo "[]"; exit 0 ;;
-esac
-{
-  for a in "$@"; do printf 'ARG:%s\n' "$a"; done
-  printf 'SELF:%s\n' "$0"
-  printf 'ENV_MDS:%s\n' "$CLAUDE_CODE_DISABLE_CLAUDE_MDS"
-  printf 'ENV_MEM:%s\n' "$CLAUDE_CODE_DISABLE_AUTO_MEMORY"
-  printf 'PWD:%s\n' "$(pwd)"
-  printf 'FILES:%s\n' "$(ls -A | wc -l | tr -d ' ')"
-  env | cut -d= -f1 | sort | while read -r n; do printf 'VAR:%s\n' "$n"; done
-} > "$D/log.txt"
-[ -f "$D/spawn_child" ] && { sleep 60 & echo $! > "$D/child.pid"; }
-[ -f "$D/sleep" ] && sleep "$(cat "$D/sleep")"
-if [ -f "$D/capture_stdin" ]; then cat > "$D/stdin.txt"; else cat > /dev/null; fi
-touch "$D/finished"
-cat "$D/reply.txt"
-exit "$(cat "$D/exit" 2>/dev/null || echo 0)"
-"#;
-            std::fs::write(&bin, body.replace("@@DIR@@", &dir.path().to_string_lossy())).unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            Self { dir, bin }
-        }
-
-        fn log(&self) -> String {
-            std::fs::read_to_string(self.dir.path().join("log.txt")).unwrap_or_default()
-        }
-
-        fn started(&self) -> bool {
-            self.dir.path().join("log.txt").exists()
-        }
-
-        fn set(&self, name: &str, content: &str) {
-            std::fs::write(self.dir.path().join(name), content).unwrap();
-        }
-
-        fn binding(&self, cli: Cli, model: &str) -> preview::PreviewBinding {
-            binding_for(cli, model, &preview::identity(&self.bin).unwrap())
-        }
-
-        fn check(&self, cli: Cli, model: &str, reported: &str, context: u32) -> PreviewCheck {
-            fixtures::check(self.binding(cli, model), reported, context)
-        }
-
-        fn call(
-            &self,
-            cli: Cli,
-            model: &str,
-            check: PreviewCheck,
-            switch: Option<PreviewSwitch>,
-        ) -> Result<CliReply, String> {
-            call_with_options(
-                cli,
-                &self.bin,
-                model,
-                Some("Systemtext"),
-                "user: Frage",
-                Duration::from_secs(30),
-                &CallOptions {
-                    max_tokens: Some(600),
-                    preview: Some(check),
-                    preview_switch: switch,
-                    ..CallOptions::default()
-                },
-            )
-        }
-    }
-
-    fn on() -> Option<PreviewSwitch> {
-        Some(PreviewSwitch::new(|| true))
-    }
-
-    #[cfg(unix)]
-    fn claude_fake(reply: &str) -> Fake {
-        Fake::new(reply, "")
-    }
-
-    #[cfg(unix)]
-    fn claude_call(f: &Fake, reply_model: &str) -> Result<CliReply, String> {
-        f.call(
-            Cli::Claude,
-            "sonnet",
-            f.check(Cli::Claude, "sonnet", reply_model, 200_000),
-            on(),
-        )
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_claude_preview_streams_hardens_and_accepts_a_clean_reply() {
-        let f = claude_fake(GOOD_CLAUDE);
-        let r = claude_call(&f, "claude-sonnet-5-5").expect("saubere Antwort");
-        assert_eq!(r.text, "Antwort");
-        // Claude: input + cache_creation + cache_read.
-        assert_eq!(r.prompt_tokens, 33_000);
-        assert_eq!((r.compacted, r.truncated), (Tri::No, Tri::No));
-        let log = f.log();
-        for want in [
-            "ARG:--output-format\nARG:stream-json",
-            "ARG:--verbose",
-            "ARG:--tools\nARG:\n",
-            "ARG:--no-session-persistence",
-            "ARG:--setting-sources\nARG:\n",
-            "ARG:--strict-mcp-config",
-            r#"ARG:{"mcpServers":{}}"#,
-            "ARG:--disable-slash-commands",
-            "ARG:--settings\nARG:{\"disableAllHooks\":true}",
-            "ENV_MDS:1",
-            "ENV_MEM:1",
-            "FILES:0",
-        ] {
-            assert!(log.contains(want), "{want:?} fehlt:\n{log}");
-        }
-        assert!(
-            !log.contains("ARG:json"),
-            "kein Ergebnisobjekt in der Vorschau"
-        );
-        assert!(!log.contains("ARG:--bare"), "kein --bare (OAuth-Anmeldung)");
-        // Gestartet wurde das installierte Original (keine Kopie, kein Cache).
-        let me = log.lines().find_map(|l| l.strip_prefix("SELF:")).unwrap();
-        assert_eq!(Path::new(me), std::fs::canonicalize(&f.bin).unwrap());
-        let pwd = log.lines().find_map(|l| l.strip_prefix("PWD:")).unwrap();
-        assert!(!Path::new(pwd).starts_with(f.dir.path()), "frischer Ordner");
-        assert!(!Path::new(pwd).exists(), "Arbeitsordner danach geloescht");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn other_callers_keep_the_old_isolation_and_json_output() {
-        let f = claude_fake(
-            r#"{"type":"result","is_error":false,"result":"A","usage":{"input_tokens":5,"output_tokens":3}}"#,
-        );
-        call_with_options(
-            Cli::Claude,
-            &f.bin,
-            "sonnet",
-            Some("S"),
-            "u",
-            Duration::from_secs(30),
-            &CallOptions::default(),
-        )
-        .unwrap();
-        let log = f.log();
-        assert!(!log.contains("ARG:--settings\n"), "{log}");
-        assert!(log.contains("ARG:--output-format\nARG:json"), "{log}");
-        assert!(!log.contains("ENV_MDS:1"), "{log}");
-    }
 
     #[cfg(unix)]
     #[test]
@@ -2881,38 +2490,6 @@ exit "$(cat "$D/exit" 2>/dev/null || echo 0)"
         assert!(err.starts_with("cli_cancelled"), "{err}");
         std::thread::sleep(Duration::from_millis(300));
         let got = std::fs::read(&sink).unwrap_or_default();
-        assert!(
-            got.is_empty(),
-            "stdin blieb nicht leer: {} Bytes",
-            got.len()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_cancel_set_before_the_preview_call_sends_nothing_to_stdin() {
-        let f = claude_fake(GOOD_CLAUDE);
-        f.set("capture_stdin", "1");
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let err = call_with_options(
-            Cli::Claude,
-            &f.bin,
-            "sonnet",
-            Some("Systemtext"),
-            "user: VERTRAULICHE Frage",
-            Duration::from_secs(30),
-            &CallOptions {
-                max_tokens: Some(600),
-                preview: Some(f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000)),
-                preview_switch: on(),
-                cancel: Some(cancel),
-                ..CallOptions::default()
-            },
-        )
-        .unwrap_err();
-        assert!(err.contains("cancel"), "{err}");
-        std::thread::sleep(Duration::from_millis(300));
-        let got = std::fs::read(f.dir.path().join("stdin.txt")).unwrap_or_default();
         assert!(
             got.is_empty(),
             "stdin blieb nicht leer: {} Bytes",
@@ -3007,593 +2584,10 @@ exit "$(cat "$D/exit" 2>/dev/null || echo 0)"
     }
 
     #[cfg(unix)]
-    fn stream_with(replace: &[(&str, &str)]) -> String {
+    pub(crate) fn stream_with(replace: &[(&str, &str)]) -> String {
         replace
             .iter()
             .fold(GOOD_CLAUDE.to_string(), |acc, (a, b)| acc.replace(a, b))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_claude_preview_reply_is_dropped_unless_everything_checks_out() {
-        let compact = format!(
-            "{}\n{GOOD_CLAUDE}",
-            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":150000}}"#
-        );
-        let metadata_only = format!("{}\n{GOOD_CLAUDE}", r#"{"type":"x","compact_metadata":{}}"#);
-        let cases: Vec<(&str, String, &str)> = vec![
-            (
-                "compact_boundary",
-                compact,
-                "cli_preview_rejected:budget:compaction",
-            ),
-            (
-                "compact_metadata",
-                metadata_only,
-                "cli_preview_rejected:budget:compaction",
-            ),
-            (
-                "max_tokens im Ergebnis",
-                stream_with(&[(
-                    r#""stop_reason":"end_turn","usage""#,
-                    r#""stop_reason":"max_tokens","usage""#,
-                )]),
-                "cli_preview_rejected:budget:truncated",
-            ),
-            (
-                "max_tokens in der Nachricht",
-                stream_with(&[(
-                    r#""stop_reason":"end_turn","content""#,
-                    r#""stop_reason":"max_tokens","content""#,
-                )]),
-                "cli_preview_rejected:budget:truncated",
-            ),
-            (
-                "max_tokens in einer frueheren von zwei Nachrichten, Ergebnis end_turn",
-                {
-                    let lines: Vec<&str> = GOOD_CLAUDE.lines().collect();
-                    let cut = lines[1].replace(
-                        r#""stop_reason":"end_turn""#,
-                        r#""stop_reason":"max_tokens""#,
-                    );
-                    format!("{}\n{cut}\n{}\n{}\n", lines[0], lines[1], lines[2])
-                },
-                "cli_preview_rejected:budget:truncated",
-            ),
-            (
-                "max_tokens an einem Nutzer-Ereignis, Ergebnis end_turn",
-                {
-                    let lines: Vec<&str> = GOOD_CLAUDE.lines().collect();
-                    format!(
-                        "{}\n{}\n{}\n{}\n",
-                        lines[0],
-                        r#"{"type":"user","message":{"stop_reason":"max_tokens","content":"Frage"}}"#,
-                        lines[1],
-                        lines[2]
-                    )
-                },
-                "cli_preview_rejected:budget:truncated",
-            ),
-            (
-                "aussen end_turn, in der Nachricht max_tokens (keine Prioritaet)",
-                stream_with(&[(
-                    r#"{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn""#,
-                    r#"{"type":"assistant","stop_reason":"end_turn","message":{"role":"assistant","stop_reason":"max_tokens""#,
-                )]),
-                "cli_preview_rejected:budget:truncated",
-            ),
-            (
-                "unbekannter stop_reason in der Nachricht",
-                stream_with(&[(
-                    r#""role":"assistant","stop_reason":"end_turn""#,
-                    r#""role":"assistant","stop_reason":"refusal""#,
-                )]),
-                "cli_preview_rejected:budget:truncated",
-            ),
-            (
-                "aborted",
-                stream_with(&[(
-                    r#""stop_reason":"end_turn","usage""#,
-                    r#""stop_reason":"aborted","usage""#,
-                )]),
-                "cli_preview_rejected:budget:truncated",
-            ),
-            (
-                "Cache-Feld als String",
-                stream_with(&[(
-                    r#""cache_creation_input_tokens":20000"#,
-                    r#""cache_creation_input_tokens":"20000""#,
-                )]),
-                "cli_preview_rejected:llm_failed:usage_invalid",
-            ),
-            (
-                "Cache-Feld negativ",
-                stream_with(&[(
-                    r#""cache_read_input_tokens":10000"#,
-                    r#""cache_read_input_tokens":-1"#,
-                )]),
-                "cli_preview_rejected:llm_failed:usage_invalid",
-            ),
-            (
-                "Cache-Feld als Kommazahl",
-                stream_with(&[(
-                    r#""cache_read_input_tokens":10000"#,
-                    r#""cache_read_input_tokens":1.5"#,
-                )]),
-                "cli_preview_rejected:llm_failed:usage_invalid",
-            ),
-            (
-                "Cache-Feld null",
-                stream_with(&[(
-                    r#""cache_creation_input_tokens":20000"#,
-                    r#""cache_creation_input_tokens":null"#,
-                )]),
-                "cli_preview_rejected:llm_failed:usage_invalid",
-            ),
-            (
-                "Cache-Feld ueber 2^53-1",
-                stream_with(&[(
-                    r#""cache_read_input_tokens":10000"#,
-                    r#""cache_read_input_tokens":9007199254740992"#,
-                )]),
-                "cli_preview_rejected:llm_failed:usage_invalid",
-            ),
-            (
-                "Summe ueber 2^53-1 (Ueberlauf)",
-                stream_with(&[
-                    (r#""input_tokens":3000"#, r#""input_tokens":9007199254740991"#),
-                    (
-                        r#""cache_read_input_tokens":10000"#,
-                        r#""cache_read_input_tokens":9007199254740991"#,
-                    ),
-                ]),
-                "cli_preview_rejected:llm_failed:usage_invalid",
-            ),
-            (
-                "Summe ueber u64 (checked_add)",
-                stream_with(&[
-                    (r#""input_tokens":3000"#, r#""input_tokens":18446744073709551615"#),
-                    (r#""cache_read_input_tokens":10000"#, r#""cache_read_input_tokens":1"#),
-                ]),
-                "cli_preview_rejected:llm_failed:usage_invalid",
-            ),
-            (
-                "ohne stop_reason: unbekannt sperrt",
-                stream_with(&[(r#""stop_reason":"end_turn","usage""#, r#""usage""#)]),
-                "cli_preview_rejected:budget:truncated_unknown",
-            ),
-            (
-                "ohne Nutzungsangabe",
-                stream_with(&[(r#""output_tokens":200}"#, r#""output_tokens":0}"#)]),
-                "cli_preview_rejected:llm_failed:usage_missing",
-            ),
-            (
-                "ohne Modell",
-                stream_with(&[
-                    (
-                        r#","modelUsage":{"claude-sonnet-5-5":{"outputTokens":200}}"#,
-                        "",
-                    ),
-                    (r#""model":"claude-sonnet-5-5","tools""#, r#""tools""#),
-                ]),
-                "cli_preview_rejected:llm_failed:model_missing",
-            ),
-            (
-                "Modellwechsel in der Nachricht",
-                stream_with(&[(
-                    r#""role":"assistant","stop_reason""#,
-                    r#""role":"assistant","model":"claude-haiku-4-5-20251001","stop_reason""#,
-                )]),
-                "cli_preview_rejected:llm_failed:model_mismatch",
-            ),
-            (
-                "Modellwechsel im Init",
-                stream_with(&[(
-                    r#""subtype":"init","model":"claude-sonnet-5-5""#,
-                    r#""subtype":"init","model":"claude-opus-5-5""#,
-                )]),
-                "cli_preview_rejected:llm_failed:model_mismatch",
-            ),
-            (
-                "zwei Modelle in modelUsage (kein meiste Token)",
-                stream_with(&[(
-                    r#""modelUsage":{"claude-sonnet-5-5":{"outputTokens":200}}"#,
-                    r#""modelUsage":{"claude-sonnet-5-5":{"outputTokens":200},"claude-haiku-4-5-20251001":{"outputTokens":1}}"#,
-                )]),
-                "cli_preview_rejected:llm_failed:model_mismatch",
-            ),
-            (
-                "unbekanntes Ereignis",
-                stream_with(&[(
-                    r#"{"type":"assistant","message""#,
-                    "{\"type\":\"stream_event\"}\n{\"type\":\"assistant\",\"message\"",
-                )]),
-                "cli_preview_rejected:llm_failed:event_unknown",
-            ),
-            (
-                "unbekannter Untertyp",
-                stream_with(&[(
-                    r#"{"type":"assistant","message""#,
-                    "{\"type\":\"system\",\"subtype\":\"hook_started\"}\n{\"type\":\"assistant\",\"message\"",
-                )]),
-                "cli_preview_rejected:llm_failed:event_unknown",
-            ),
-            (
-                "Fehlerereignis vor dem Erfolg",
-                stream_with(&[(
-                    r#"{"type":"assistant","message""#,
-                    r#"{"type":"assistant","error":"rate_limit","message""#,
-                )]),
-                "cli_preview_rejected:llm_failed:error_event",
-            ),
-            (
-                "is_error am Ereignis vor dem Erfolg",
-                stream_with(&[(
-                    r#"{"type":"assistant","message""#,
-                    r#"{"type":"assistant","is_error":true,"message""#,
-                )]),
-                "cli_preview_rejected:llm_failed:error_event",
-            ),
-            (
-                "tool_use",
-                stream_with(&[(
-                    r#""content":[{"type":"text","text":"Antwort"}]"#,
-                    r#""content":[{"type":"tool_use","name":"Read","input":{}}]"#,
-                )]),
-                "cli_preview_rejected:llm_failed:tool_use",
-            ),
-            (
-                "tool_result",
-                format!(
-                    "{}\n{}",
-                    GOOD_CLAUDE.lines().take(2).collect::<Vec<_>>().join("\n"),
-                    r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]}}"#
-                ) + "\n"
-                    + GOOD_CLAUDE.lines().nth(2).unwrap(),
-                "cli_preview_rejected:llm_failed:tool_use",
-            ),
-            (
-                "Ereignis nach dem Ergebnis",
-                format!(
-                    "{GOOD_CLAUDE}{}\n",
-                    r#"{"type":"assistant","message":{"content":[{"type":"text","text":"mehr"}]}}"#
-                ),
-                "cli_preview_rejected:llm_failed:event_after_result",
-            ),
-            (
-                "zweites Ergebnis",
-                format!("{GOOD_CLAUDE}{}", GOOD_CLAUDE.lines().nth(2).unwrap().to_string() + "\n"),
-                "cli_preview_rejected:llm_failed:event_after_result",
-            ),
-            (
-                "unbekannter Inhaltsblock",
-                stream_with(&[(
-                    r#""content":[{"type":"text","text":"Antwort"}]"#,
-                    r#""content":[{"type":"image"}]"#,
-                )]),
-                "cli_preview_rejected:llm_failed:content_unknown",
-            ),
-            (
-                "Init nicht zuerst",
-                GOOD_CLAUDE.lines().skip(1).collect::<Vec<_>>().join("\n") + "\n",
-                "cli_preview_rejected:llm_failed:event_order",
-            ),
-            (
-                "Teilstring-Modell",
-                stream_with(&[(
-                    "claude-sonnet-5-5\":{\"outputTokens",
-                    "claude-sonnet-5-5-preview\":{\"outputTokens",
-                )]),
-                "cli_preview_rejected:llm_failed:model_mismatch",
-            ),
-            (
-                "ueber dem Kontext",
-                stream_with(&[(r#""input_tokens":3000"#, r#""input_tokens":170000"#)]),
-                "cli_preview_rejected:budget:context_exceeded",
-            ),
-        ];
-        for (name, reply, expected) in &cases {
-            let f = claude_fake(reply);
-            let err = claude_call(&f, "claude-sonnet-5-5").expect_err(name);
-            assert!(err.starts_with(expected), "{name}: {err}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn broken_lines_error_results_and_exit_codes_never_succeed() {
-        let broken_line = format!("{GOOD_CLAUDE}{{kaputt\n");
-        let err_result = stream_with(&[(
-            r#""subtype":"success","is_error":false"#,
-            r#""subtype":"error_during_execution","is_error":true"#,
-        )]);
-        let is_error_only = stream_with(&[(r#""is_error":false"#, r#""is_error":true"#)]);
-        let no_result = GOOD_CLAUDE.lines().take(2).collect::<Vec<_>>().join("\n");
-        let no_is_error = stream_with(&[(r#""is_error":false,"#, "")]);
-        for (name, reply) in [
-            ("beschaedigte Zeile", broken_line),
-            ("Fehler-Ergebnis", err_result),
-            ("is_error", is_error_only),
-            ("ohne Ergebnis", no_result),
-            ("is_error fehlt", no_is_error),
-        ] {
-            let f = claude_fake(&reply);
-            let err = claude_call(&f, "claude-sonnet-5-5").expect_err(name);
-            assert!(
-                err.starts_with("cli_bad_output") || err.starts_with("cli_failed"),
-                "{name}: {err}"
-            );
-            assert!(!err.contains("Antwort"), "kein Inhalt im Fehler: {err}");
-        }
-        // Exit-Code <> 0 trotz sauberem Strom und Text.
-        let f = claude_fake(GOOD_CLAUDE);
-        f.set("exit", "3");
-        let err = claude_call(&f, "claude-sonnet-5-5").unwrap_err();
-        assert!(err.starts_with("cli_failed"), "{err}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_budget_and_the_binding_are_checked_before_the_cli_is_started() {
-        // Zu knapp: nie gestartet.
-        let f = claude_fake(GOOD_CLAUDE);
-        let err = f
-            .call(
-                Cli::Claude,
-                "sonnet",
-                f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 40_000),
-                on(),
-            )
-            .unwrap_err();
-        assert_eq!(err, "cli_preview_rejected:budget:budget_precheck");
-        assert!(!f.started());
-        // Programm nach der Bindung getauscht (z. B. Auto-Update): nie gestartet.
-        let f = claude_fake(GOOD_CLAUDE);
-        let check = f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000);
-        let mut script = std::fs::read_to_string(&f.bin).unwrap();
-        script.push_str("\n# Update\n");
-        std::fs::write(&f.bin, script).unwrap();
-        let err = f.call(Cli::Claude, "sonnet", check, on()).unwrap_err();
-        assert_eq!(err, "cli_preview_rejected:llm_failed:binding_changed");
-        assert!(!f.started());
-        // Programm fehlt: nicht bestimmbar.
-        let check = fixtures::check(
-            binding_for(
-                Cli::Claude,
-                "sonnet",
-                &preview::Identity {
-                    version: "9.9.9 (Fake)".into(),
-                    sha256: "00".repeat(32),
-                },
-            ),
-            "claude-sonnet-5-5",
-            200_000,
-        );
-        let err = call_with_options(
-            Cli::Claude,
-            Path::new("/nicht/vorhanden/claude"),
-            "sonnet",
-            Some("S"),
-            "u",
-            Duration::from_secs(5),
-            &CallOptions {
-                preview: Some(check),
-                ..CallOptions::default()
-            },
-        )
-        .unwrap_err();
-        assert_eq!(err, "cli_preview_rejected:llm_failed:payload_unknown");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_original_changed_during_the_call_voids_the_reply() {
-        // Das Original wird waehrend des Laufs veraendert (gleicher Nutzer, in place).
-        let f = claude_fake(GOOD_CLAUDE);
-        let check = f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000);
-        let copy = f.bin.clone();
-        let swapper = std::thread::spawn({
-            let log = f.dir.path().join("log.txt");
-            move || {
-                for _ in 0..200 {
-                    if log.exists() {
-                        let mut s = std::fs::read_to_string(&copy).unwrap();
-                        s.push_str("\n# getauscht\n");
-                        std::fs::write(&copy, s).unwrap();
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-        });
-        f.set("sleep", "1");
-        let err = f.call(Cli::Claude, "sonnet", check, on()).unwrap_err();
-        swapper.join().unwrap();
-        assert_eq!(err, "cli_preview_rejected:llm_failed:binding_changed");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn codex_is_always_blocked_in_the_preview() {
-        // Auch mit Schalter, Tupel, Belegen und einer Fake-CLI, die Erfolg meldete.
-        let f = Fake::new(r#"{"type":"turn.completed"}"#, "--ignore-user-config");
-        let b = binding_for(
-            Cli::Codex,
-            "gpt-6.1-sol",
-            &preview::identity(&f.bin).unwrap(),
-        );
-        let check = fixtures::check(b, "gpt-6.1-sol", 272_000);
-        let err = f.call(Cli::Codex, "gpt-6.1-sol", check, on()).unwrap_err();
-        assert_eq!(
-            err,
-            "cli_preview_rejected:llm_failed:codex_preview_not_available"
-        );
-        assert!(!f.started(), "nie gestartet");
-    }
-
-    #[cfg(unix)]
-    fn pid_alive(pid: i32) -> bool {
-        // SAFETY: Signal 0 prueft nur, ob der Prozess existiert.
-        unsafe { libc::kill(pid, 0) == 0 }
-    }
-
-    #[cfg(unix)]
-    fn wait_gone(pid: i32) -> bool {
-        for _ in 0..100 {
-            let mut status = 0;
-            // SAFETY: Eingesammelt wird nur ein Waisenkind, das init uebernommen
-            // hat; Fehler heisst „nicht unser Kind“, dann zaehlt `kill`.
-            unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-            if !pid_alive(pid) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
-    }
-
-    #[cfg(unix)]
-    fn child_pid(f: &Fake) -> i32 {
-        for _ in 0..100 {
-            if let Ok(t) = std::fs::read_to_string(f.dir.path().join("child.pid")) {
-                if let Ok(pid) = t.trim().parse() {
-                    return pid;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("Kindprozess nicht gestartet");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_process_group_ends_the_child_process_on_timeout_and_revocation() {
-        // Zeitablauf: das Fake-Skript startet ein Kind (`sleep 60`) und wartet.
-        let f = claude_fake(GOOD_CLAUDE);
-        f.set("spawn_child", "1");
-        f.set("sleep", "30");
-        let check = f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000);
-        let err = call_with_options(
-            Cli::Claude,
-            &f.bin,
-            "sonnet",
-            Some("S"),
-            "u",
-            Duration::from_secs(2),
-            &CallOptions {
-                preview: Some(check),
-                preview_switch: on(),
-                ..CallOptions::default()
-            },
-        )
-        .unwrap_err();
-        assert!(err.starts_with("cli_timeout"), "{err}");
-        let pid = child_pid(&f);
-        assert!(wait_gone(pid), "Kindprozess lebt nach dem Zeitablauf noch");
-
-        // Widerruf (Schalter aus) mitten im Lauf: ebenfalls Kind und Enkel weg.
-        let f = claude_fake(GOOD_CLAUDE);
-        f.set("spawn_child", "1");
-        f.set("sleep", "30");
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let switch = {
-            let flag = flag.clone();
-            PreviewSwitch::new(move || flag.load(std::sync::atomic::Ordering::SeqCst))
-        };
-        let dir = f.dir.path().to_path_buf();
-        let flipper = std::thread::spawn(move || {
-            for _ in 0..400 {
-                if dir.join("child.pid").exists() {
-                    std::thread::sleep(Duration::from_millis(200));
-                    flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        });
-        let err = f
-            .call(
-                Cli::Claude,
-                "sonnet",
-                f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000),
-                Some(switch),
-            )
-            .unwrap_err();
-        flipper.join().unwrap();
-        assert_eq!(err, "cli_preview_rejected:cancelled:switch_off");
-        let pid = child_pid(&f);
-        assert!(wait_gone(pid), "Kindprozess lebt nach dem Widerruf noch");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn switching_the_preview_off_stops_the_call_and_drops_the_result() {
-        // Vor dem Aufruf: nie gestartet.
-        let f = claude_fake(GOOD_CLAUDE);
-        let err = f
-            .call(
-                Cli::Claude,
-                "sonnet",
-                f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000),
-                Some(PreviewSwitch::new(|| false)),
-            )
-            .unwrap_err();
-        assert_eq!(err, "cli_preview_rejected:cancelled:switch_off");
-        assert!(!f.started());
-
-        // Mitten im Lauf: der Prozess wird beendet, lange vor dem Ende seiner Wartezeit.
-        let f = claude_fake(GOOD_CLAUDE);
-        f.set("sleep", "20");
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let switch = {
-            let flag = flag.clone();
-            PreviewSwitch::new(move || flag.load(std::sync::atomic::Ordering::SeqCst))
-        };
-        let dir = f.dir.path().to_path_buf();
-        let flipper = std::thread::spawn(move || {
-            for _ in 0..400 {
-                if dir.join("log.txt").exists() {
-                    std::thread::sleep(Duration::from_millis(200));
-                    flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        });
-        let started = std::time::Instant::now();
-        let err = f
-            .call(
-                Cli::Claude,
-                "sonnet",
-                f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000),
-                Some(switch),
-            )
-            .unwrap_err();
-        flipper.join().unwrap();
-        assert_eq!(err, "cli_preview_rejected:cancelled:switch_off");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "Prozess nicht beendet"
-        );
-        assert!(
-            !f.dir.path().join("finished").exists(),
-            "Prozess lief nicht zu Ende"
-        );
-
-        // Am Ende des Laufs, vor der Rueckgabe: die CLI ist fertig, die Antwort
-        // ist gut, trotzdem wird sie verworfen.
-        let f = claude_fake(GOOD_CLAUDE);
-        let marker = f.dir.path().join("finished");
-        let err = f
-            .call(
-                Cli::Claude,
-                "sonnet",
-                f.check(Cli::Claude, "sonnet", "claude-sonnet-5-5", 200_000),
-                Some(PreviewSwitch::new(move || !marker.exists())),
-            )
-            .unwrap_err();
-        assert_eq!(err, "cli_preview_rejected:cancelled:switch_off");
-        assert!(f.dir.path().join("finished").exists());
     }
 
     #[test]

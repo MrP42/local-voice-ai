@@ -521,7 +521,12 @@ test("Export: Word/PDF ueber das gespeicherte Dokument mit Briefkopf", async ({
     (window as any).__savePath = "C:/Ablage/Kundentermin Meyer.pdf";
   });
   await openDocuments(page);
-  await page.getByTestId("minutes-export").click();
+  // Seit Y1 (#1023): Menue "Kopieren" > "Protokoll speichern …".
+  await page.getByTestId("meeting-copy-menu").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page
+    .getByTestId("copy-menu-minutes-save")
+    .evaluate((el) => (el as HTMLElement).click());
   await expect
     .poll(async () => (await calls(page, "meetings_export_document_as")).length)
     .toBe(1);

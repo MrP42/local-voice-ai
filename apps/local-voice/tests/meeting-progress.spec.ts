@@ -417,20 +417,23 @@ test.describe("Statusbereich der Detailansicht", () => {
     await expect(page.getByTestId("job-stop")).toBeEnabled();
 
     await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
-    const generate = page.getByRole("button", {
-      name: "Erzeugen",
-      exact: true,
-    });
-    await expect(generate).toBeDisabled();
+    // lva#1023: „Protokoll neu erzeugen“ steht im Menü „Mehr“ des Kopfes.
+    const expectGenerate = async (enabled: boolean) => {
+      await page.getByTestId("meeting-menu").click();
+      const item = page.getByTestId("menu-regen-minutes");
+      if (enabled) await expect(item).toBeEnabled();
+      else await expect(item).toBeDisabled();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    };
+    await expectGenerate(false);
     await expect(page.getByTestId("minutes-running")).toBeVisible();
 
     // Reiter weg und zurück: der Laufzustand ist nicht verloren, der Knopf bleibt gesperrt.
     await page.getByRole("tab", { name: "Notizen", exact: true }).click();
     await expect(panel(page)).toBeVisible();
     await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
-    await expect(
-      page.getByRole("button", { name: "Erzeugen", exact: true }),
-    ).toBeDisabled();
+    await expectGenerate(false);
     await expect(page.getByTestId("minutes-running")).toBeVisible();
     await expect(panel(page)).toBeVisible();
 
@@ -455,9 +458,7 @@ test.describe("Statusbereich der Detailansicht", () => {
       phase: "minutes",
       stopped: false,
     });
-    await expect(
-      page.getByRole("button", { name: "Erzeugen", exact: true }),
-    ).toBeEnabled();
+    await expectGenerate(true);
     await expect(panel(page)).toHaveCount(0);
   });
 
@@ -566,12 +567,24 @@ test.describe("Pause und Fortsetzen", () => {
   }) => {
     await openDetail(page);
     await emit(page, progress());
-    await page.evaluate(() => ((window as any).__jobError = "no_job"));
+    await page.evaluate(() => ((window as any).__jobError = "not_pausable"));
     await page.getByTestId("job-pause").click();
     await expect(page.getByTestId("job-error")).toContainText(
-      "Die Verarbeitung ist inzwischen beendet.",
+      "In dieser Phase lässt sich die Verarbeitung nicht pausieren.",
     );
     await expect(page.getByTestId("job-pause")).toBeEnabled();
+  });
+
+  test("no_job: die Karte verschwindet sofort, kein roter Fehler (lva#675)", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await emit(page, progress());
+    await expect(page.getByTestId("job-panel")).toBeVisible();
+    await page.evaluate(() => ((window as any).__jobError = "no_job"));
+    await page.getByTestId("job-pause").click();
+    await expect(page.getByTestId("job-panel")).toHaveCount(0);
+    await expect(page.getByTestId("job-error")).toHaveCount(0);
   });
 });
 

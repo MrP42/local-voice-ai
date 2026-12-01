@@ -158,7 +158,13 @@ impl RecordingControl for AppRecording {
         let capture_system = crate::settings::get_settings(&self.app).meeting_capture_system;
         // Die Einwilligung hat der Nutzer im Hinweisfenster gegeben: der Baustein ruft
         // dies nur ueber eine eingeloeste Freigabe (`RunCtx::approved`).
-        let meeting = recorder.start_into(plan.title.clone(), true, capture_system, None)?;
+        let meeting = recorder.start_for_event(
+            plan.title.clone(),
+            true,
+            capture_system,
+            None,
+            plan.event.as_ref(),
+        )?;
         let now = chrono::Utc::now().timestamp_millis();
         for problem in finish_start(&store, &meeting.id, &plan, "auto", now) {
             log::warn!("workflows: Aufnahme gestartet, aber: {problem}");
@@ -265,6 +271,8 @@ impl WorkflowHub {
 
     /// Beendet die Arbeiter (siehe Moduldoku). Mehrfaches Rufen ist harmlos.
     pub fn shutdown(&self) {
+        // Ein laufender Ordner-Scan hasht nicht weiter: das Hashen fragt den Abbruch vor jedem Block.
+        self.folders.abbrechen();
         let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
             if handle.stop_within(SHUTDOWN_WAIT) {

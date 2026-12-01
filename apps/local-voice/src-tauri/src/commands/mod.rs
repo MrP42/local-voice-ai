@@ -1,6 +1,9 @@
 pub mod agent_bridge; // A7
 pub mod audio;
+pub mod aufbereitung; // lva#701 A2a
+pub mod besprechungsplanung; // lva#534 (P3)
 pub mod big_stack; // Hotfix 0.21.1: lange Auftraege auf eigenem Thread mit grossem Stack
+pub mod bild; // lva#619: Bildauswertung, Abbruch, Temp-Dateien
 pub mod book_folder; // lva#365 P3b: Notizen und Anhänge im Buch-Ordner
 pub mod calendar; // M5-P5b
 pub mod compliance; // Regelwerk + Schild
@@ -8,7 +11,9 @@ pub mod history;
 pub mod integration_targets; // A6
 pub mod integrations; // A4
 pub mod integrations_m365; // A5
+pub mod polls; // TF2
 pub mod library_layout; // lva#365 P2a: Buch-Ordner-Ablage (Tauri-Hüllen)
+pub mod library_transcription; // lva#806 P1a
 pub mod llm;
 pub mod meeting_chat; // M4-P4c
 pub mod meeting_diarization; // Sprechertrennung: Modell laden (05.11.2026)
@@ -37,6 +42,7 @@ pub mod presenter; // Etappe 4: Uebergabe an den WAI Presenter
 pub mod project_minutes; // G3 (#70)
 pub mod provenance; // A1
 pub mod sprachdienst; // ADR-0021 S2
+pub mod text_aufbereiten; // lva#658 A1 3b
 pub mod transcription;
 pub mod tts;
 pub mod tts_providers;
@@ -218,12 +224,17 @@ pub fn initialize_enigo(app: AppHandle) -> Result<(), String> {
 /// Marker state to track if shortcuts have been initialized.
 pub struct ShortcutsInitialized;
 
+static SHORTCUT_INITIALIZATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Initialize keyboard shortcuts.
 /// On macOS, this should be called after accessibility permissions are granted.
 /// This is idempotent - calling it multiple times is safe.
 #[specta::specta]
 #[tauri::command]
 pub fn initialize_shortcuts(app: AppHandle) -> Result<(), String> {
+    let _initialization = SHORTCUT_INITIALIZATION
+        .try_lock()
+        .map_err(|_| String::from("Shortcut initialization busy or lock poisoned"))?;
     // Check if already initialized
     if app.try_state::<ShortcutsInitialized>().is_some() {
         log::debug!("Shortcuts already initialized");
@@ -231,11 +242,11 @@ pub fn initialize_shortcuts(app: AppHandle) -> Result<(), String> {
     }
 
     // Initialize shortcuts
-    crate::shortcut::init_shortcuts(&app);
+    let result = crate::shortcut::init_shortcuts(&app);
 
-    // Mark as initialized
-    app.manage(ShortcutsInitialized);
-
-    log::info!("Shortcuts initialized successfully");
-    Ok(())
+    if result.is_ok() {
+        app.manage(ShortcutsInitialized);
+        log::info!("Shortcuts initialized successfully");
+    }
+    result
 }
