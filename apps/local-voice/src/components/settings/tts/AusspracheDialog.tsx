@@ -14,6 +14,7 @@ import {
   dokumentFuerVorschlaege,
   gleich,
   hatFehler,
+  nfc,
   ohneLeerzeilen,
   vorschlaegeUebernehmen,
   type LexikonBefund,
@@ -53,7 +54,7 @@ function zielFuer(
 }
 
 async function abspielen(text: string): Promise<void> {
-  const res = await commands.ttsWortProbe(text);
+  const res = await commands.ttsWortProbe(nfc(text));
   if (res.status !== "ok") throw new Error(res.error);
   const url = URL.createObjectURL(
     new Blob([new Uint8Array(res.data)], { type: "audio/wav" }),
