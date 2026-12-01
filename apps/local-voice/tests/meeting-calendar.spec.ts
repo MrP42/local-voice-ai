@@ -82,6 +82,21 @@ const consentAndStart = async (page: Page) => {
 test.describe("Kalender Logik", () => {
   const ev = (over = {}) => calEvent(over) as any;
 
+  // Die reine Logik laeuft in Node und rechnet in der Zeitzone des Prozesses;
+  // `test.use({ timezoneId })` gilt nur fuer den Browserkontext. Die Erwartungen
+  // oben sind MESZ-Zeitpunkte, also den Prozess auf Europe/Berlin festnageln
+  // (Node liest process.env.TZ bei jeder Aenderung neu ein) und danach
+  // zuruecksetzen (#1060).
+  let tzVorher: string | undefined;
+  test.beforeAll(() => {
+    tzVorher = process.env.TZ;
+    process.env.TZ = "Europe/Berlin";
+  });
+  test.afterAll(() => {
+    if (tzVorher === undefined) delete process.env.TZ;
+    else process.env.TZ = tzVorher;
+  });
+
   test("Teilnehmende zählen je Adresse einmal, Organisator eingerechnet", () => {
     expect(distinctAttendees(ev())).toBe(3);
     expect(
