@@ -170,6 +170,7 @@ test("Notizen lassen sich sofort tippen und werden gespeichert", async ({
   await setup(page);
   await createInProject(page, "f2");
   await page.getByTestId("meeting-title-input").press("Enter");
+  await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(page.getByTestId("my-notes")).toBeVisible();
   const starter = page.getByTestId("note-starter");
   await starter.click();

@@ -4374,6 +4374,12 @@
     "unavailable": "Microphone level unavailable — access denied or no device."
   },
   "meetings": {
+    "sheet": {
+      "myNotes": "My notes",
+      "document": "Document",
+      "protocolViews": "Minutes views",
+      "openPlayback": "Open playback"
+    },
     "playDock": {
       "label": "Playback",
       "track": "Audio track",

@@ -469,14 +469,14 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
 
       {/* Die Unterlinie gehört zu den Reitern und läuft unter den Symbolen weiter; die
           Symbole sind nicht höher als die Reiter (das Band behält seine Höhe). */}
-      <div className="flex">
+      <div className="flex min-w-0 flex-wrap">
         <TabList
           compact
           tabs={tabs}
           value={tab}
           onChange={onTab}
           ariaLabel={tabsLabel}
-          className="min-w-0 flex-1 border-b border-mid-gray/20"
+          className="min-w-0 flex-1 overflow-x-auto border-b border-mid-gray/20"
         />
         {tabsEnd && (
           <div

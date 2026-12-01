@@ -261,7 +261,7 @@ test("AK9: Namen, Rollen und Verweise - jeder Reiter der Arbeitsflaeche und der 
   page,
 }) => {
   await openM2(page, 1920, 1050);
-  for (const area of ["rec-content", "rec-controls"]) {
+  for (const area of ["rec-detail-head"]) {
     const tabs = page.getByTestId(area).getByRole("tab");
     const n = await tabs.count();
     expect(n).toBeGreaterThan(1);
@@ -269,6 +269,14 @@ test("AK9: Namen, Rollen und Verweise - jeder Reiter der Arbeitsflaeche und der 
       await tabs.nth(i).click();
       expect(await audit(page), `${area} Reiter ${i}`).toEqual([]);
     }
+  }
+  await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+  const views = page.getByRole("tablist", { name: "Protokollansichten", exact: true }).getByRole("tab");
+  await expect(views).toHaveText(["Dokument", "KI-Notizen"]);
+  for (let i = 0; i < await views.count(); i++) {
+    await views.nth(i).click();
+    await expect(views.nth(i)).toHaveAttribute("aria-selected", "true");
+    expect(await audit(page), `Protokoll Unteransicht ${i}`).toEqual([]);
   }
 });
 
@@ -280,6 +288,7 @@ test("AK9: Namen, Rollen und Verweise - ohne Auswahl und waehrend einer Aufnahme
   const live = await page.context().newPage();
   await installRecMock(live, { recording: true });
   await openRecordings(live, 1366, 768);
+  await live.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(live.getByTestId("live-notes-pad")).toBeVisible();
   expect(await audit(live)).toEqual([]);
   await live.close();
@@ -289,7 +298,7 @@ test("AK9: Landmarken - drei benannte Bereiche, die Seite hat genau ein main", a
   page,
 }) => {
   await openM2(page, 1920, 1050);
-  for (const id of ["rec-sessions", "rec-content", "rec-controls"]) {
+  for (const id of ["rec-sessions", "rec-content"]) {
     const area = page.getByTestId(id);
     await expect(area).toHaveAttribute("role", "region");
     expect(
@@ -339,7 +348,7 @@ test("AK9: die Griffe sind per Tab erreichbar und zeigen den Fokus", async ({
   await openM2(page, 1920, 1050);
   await noTransitions(page);
   await page.keyboard.press("Shift");
-  for (const id of ["resize-sessions", "resize-right"]) {
+  for (const id of ["resize-sessions"]) {
     const handle = page.getByTestId(id);
     await expect(handle).toHaveAttribute("tabindex", "0");
     await handle.focus();

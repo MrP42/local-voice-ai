@@ -59,8 +59,17 @@ const BlockRow: React.FC<BlockRowProps> = ({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
+    const measure = () => {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight}px`;
+    };
+    measure();
+    // Y2 haelt das Notizblatt auch verborgen eingehaengt. Beim Einblenden und
+    // bei neuer Breite muss die Zeilenhoehe ohne Texteingabe nachgezogen werden.
+    if (typeof ResizeObserver === "undefined" || !el.parentElement) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el.parentElement);
+    return () => observer.disconnect();
   }, [block.text, block.kind]);
 
   const textClass =
