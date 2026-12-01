@@ -1174,12 +1174,12 @@ impl MeetingStore {
 
         // lva#862: das Hoerbuchschema unabhaengig von `user_version` pruefen und Fehlendes
         // nachholen (ein Zwischenstand des P5-Zweigs kann bei der heutigen Version stehen, ohne
-        // dass die Hoerbuch-Schritte je gelaufen sind). Additiv und idempotent; ein Fehler sperrt
-        // niemanden aus, der naechste Start versucht es erneut.
-        match super::audiobook_schema::repair_audiobook_schema(&mut conn) {
-            Ok(true) => info!("Meetings database: missing audiobook schema objects restored"),
-            Ok(false) => {}
-            Err(e) => warn!("Could not check or restore the audiobook schema: {e}"),
+        // dass die Hoerbuch-Schritte je gelaufen sind). Additiv und idempotent. Ein Fehler bricht
+        // den Start ab (die Datenbank bleibt unveraendert): normale Importe lesen
+        // `audiobook_control` ebenfalls (`queue_mark_running`), ein unvollstaendiges Schema
+        // braeche sie erst zur Laufzeit.
+        if super::audiobook_schema::repair_audiobook_schema(&mut conn)? {
+            info!("Meetings database: missing audiobook schema objects restored");
         }
         Ok(())
     }

@@ -734,7 +734,7 @@ fn i_der_pfad_7c50_fa3c_kopf_landet_im_schema_einer_frischen_datenbank() {
 #[test]
 fn j_fehlende_hoerbuchobjekte_in_der_heutigen_version_werden_einzeln_nachgeholt() {
     // (Name, was fehlt, Steuertabelle / Bloecke / Claim bleiben mit ihren Zeilen).
-    let faelle: [(&str, &str, bool, bool, bool); 5] = [
+    let faelle: [(&str, &str, bool, bool, bool); 6] = [
         ("alles", HOERBUCH_WEG, false, false, true),
         (
             "nur die Trigger",
@@ -764,6 +764,13 @@ fn j_fehlende_hoerbuchobjekte_in_der_heutigen_version_werden_einzeln_nachgeholt(
             true,
             true,
         ),
+        (
+            "nur der Einfuegetrigger",
+            "DROP TRIGGER audiobook_part_insert;",
+            true,
+            true,
+            true,
+        ),
     ];
     let frisch = frisches_schema();
     for (name, kaputt, control_bleibt, chunk_bleibt, adoption_bleibt) in faelle {
@@ -779,6 +786,13 @@ fn j_fehlende_hoerbuchobjekte_in_der_heutigen_version_werden_einzeln_nachgeholt(
             );
             conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
             conn.execute_batch(kaputt).unwrap();
+            // Ein Hoerbuch-Teil, der waehrend der Luecke dazukam: ohne Einfuegetrigger (oder ohne
+            // Steuertabelle) bekam er keine Steuerzeile; das Nachholen fuellt sie zurueck.
+            conn.execute(
+                "INSERT INTO import_part (meeting_id, kind) VALUES ('B3', 'audiobook')",
+                [],
+            )
+            .unwrap();
             zeilen
         };
 
@@ -786,12 +800,21 @@ fn j_fehlende_hoerbuchobjekte_in_der_heutigen_version_werden_einzeln_nachgeholt(
         let conn = store.get_connection().unwrap();
         assert_eq!(zustand_ohne_daten(&conn), frisch, "{name}: Schema");
         hoerbuch_tabellen_da(&conn);
+        let ctl3 = store.audiobook_control("B3").unwrap().unwrap();
+        assert_eq!(
+            (
+                ctl3.desired_state.as_str(),
+                ctl3.generation,
+                ctl3.next_sample
+            ),
+            ("running", 0, None),
+            "{name}: Teil aus der Luecke zurueckgefuellt"
+        );
         if control_bleibt {
-            assert_eq!(
-                hoerbuch_zeilen(&conn, "audiobook_control"),
-                control,
-                "{name}"
-            );
+            let nachher = hoerbuch_zeilen(&conn, "audiobook_control");
+            for zeile in &control {
+                assert!(nachher.contains(zeile), "{name}: Steuerzeile bleibt");
+            }
         } else {
             let ctl = store.audiobook_control("B1").unwrap().unwrap();
             assert_eq!(
@@ -848,7 +871,7 @@ fn l_ein_stand_vor_der_letzten_version_wird_nicht_vorweggenommen() {
 }
 
 #[test]
-fn m_ein_fehler_beim_nachholen_rollt_alles_zurueck_und_sperrt_niemanden_aus() {
+fn m_ein_fehler_beim_nachholen_rollt_alles_zurueck_und_bricht_den_start_laut_ab() {
     let dir = tempfile::tempdir().unwrap();
     let path = stand(&dir, MIGRATIONS.len());
     {
@@ -867,9 +890,17 @@ fn m_ein_fehler_beim_nachholen_rollt_alles_zurueck_und_sperrt_niemanden_aus() {
     assert!(!has_table(&conn, "audiobook_control"));
     drop(conn);
 
-    // Der Start gelingt trotzdem (Besprechungen und Aufnahmen bleiben nutzbar), die Datenbank
-    // bleibt unveraendert.
-    drop(MeetingStore::open_at(&path).unwrap());
+    // Der Start scheitert laut und die Datenbank bleibt unveraendert: der Kernpfad der Warteschlange
+    // (`queue_mark_running`, `queue_recover`) liest `audiobook_control` und `audiobook_adoption`,
+    // mit einem unvollstaendigen Schema scheiterten auch normale Importe erst zur Laufzeit.
+    let fehler = match MeetingStore::open_at(&path) {
+        Ok(_) => panic!("ein gescheitertes Nachholen darf den Start nicht durchlassen"),
+        Err(e) => e,
+    };
+    assert!(
+        fehler.to_string().contains("audiobook_chunk"),
+        "der Fehler nennt die Ursache: {fehler}"
+    );
     assert_eq!(
         zustand_ohne_daten(&Connection::open(&path).unwrap()),
         vorher

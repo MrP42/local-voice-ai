@@ -15,8 +15,9 @@
 //!
 //! Nur additiv und idempotent: es werden nur FEHLENDE Objekte angelegt (Tabellen, Trigger), kein
 //! vorhandenes Objekt und keine vorhandene Zeile wird veraendert oder geloescht (auch nicht die
-//! Zeilen in `audiobook_adoption`). Fehlt die Steuertabelle, wird sie wie im Schritt aus den
-//! vorhandenen Hoerbuch-Teilen der Warteschlange zurueckgefuellt. Alles in EINER Transaktion unter
+//! Zeilen in `audiobook_adoption`). Nach jedem Nachholen werden fehlende Steuerzeilen wie im
+//! Schritt aus den vorhandenen Hoerbuch-Teilen der Warteschlange zurueckgefuellt (auch bei
+//! vorhandener Tabelle mit fehlendem Einfuegetrigger). Alles in EINER Transaktion unter
 //! der Schreibsperre: bei einem Fehler oder Abbruch bleibt die Datenbank wie vorher.
 
 use std::collections::HashSet;
@@ -27,11 +28,8 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use super::audiobook::MIGRATION as AUDIOBOOK_MIGRATION;
 use super::store::{AUDIOBOOK_ADOPTION_MIGRATION, MIGRATIONS};
 
-/// Die Steuertabelle, die der Schritt aus den vorhandenen Hoerbuch-Teilen fuellt.
-const CONTROL_TABLE: &str = "audiobook_control";
-
 /// Rueckfuellung wie im Schritt (`audiobook.sql`), nur als `INSERT OR IGNORE`: eine Zeile, die es
-/// schon gibt, bleibt unberuehrt.
+/// schon gibt, bleibt unberuehrt. Laeuft bei jedem Nachholen, nicht nur mit der Steuertabelle.
 const BACKFILL: &str = "INSERT OR IGNORE INTO audiobook_control (meeting_id)
     SELECT meeting_id FROM import_part WHERE kind = 'audiobook';";
 
@@ -92,8 +90,11 @@ fn user_version(conn: &Connection) -> Result<i64> {
 /// bei der letzten Version steht (dann legen die Migrationen die Objekte selbst an; sie
 /// vorwegzunehmen liesse den Schritt scheitern).
 ///
-/// Wird NACH `to_latest` aufgerufen. Ein `Err` ist kein Grund, den Start abzubrechen: die Pruefung
-/// laeuft bei jedem Start erneut, und ohne Hoerbuch bleiben Besprechungen und Aufnahmen nutzbar.
+/// Wird NACH `to_latest` aufgerufen. Ein `Err` laesst die Datenbank unveraendert (eine
+/// Transaktion) und ist ein Grund, den Start abzubrechen, wie bei der P5-Angleichung: der Kernpfad
+/// der Warteschlange (`queue_mark_running`, `queue_recover`) liest `audiobook_control` und
+/// `audiobook_adoption`, mit einem unvollstaendigen Schema scheiterten auch normale Importe erst
+/// zur Laufzeit. Der Fehler nennt die Ursache, der naechste Start versucht es erneut.
 pub(super) fn repair_audiobook_schema(conn: &mut Connection) -> Result<bool> {
     let soll = soll_schema()?;
     // Schneller Vorabtest ohne Sperre: fast jede Datenbank ist vollstaendig.
@@ -110,12 +111,9 @@ pub(super) fn repair_audiobook_schema(conn: &mut Connection) -> Result<bool> {
     for objekt in &fehlend {
         tx.execute_batch(&objekt.sql)?;
     }
-    if fehlend
-        .iter()
-        .any(|o| o.art == "table" && o.name == CONTROL_TABLE)
-    {
-        tx.execute(BACKFILL, params![])?;
-    }
+    // Jeder Hoerbuch-Teil gehoert zu einer Steuerzeile. Sie fehlt fuer Teile, die ankamen, als die
+    // Steuertabelle oder der Einfuegetrigger fehlte; vorhandene Zeilen bleiben (`OR IGNORE`).
+    tx.execute(BACKFILL, params![])?;
     tx.commit()?;
     Ok(true)
 }
