@@ -11,6 +11,7 @@ const SHOT_DIR = process.env.LV_SHOT_DIR ?? "docs/vorschau/aussprache-lexikon";
 type Theme = "light" | "dark";
 type Lex = {
   kontexte: { buch_id: string | null; seite_id: string | null }[];
+  eingang: string[];
   gespeichert: { ziel: string; eintraege: unknown[] }[];
   vorschlagTexte: number[];
 };
@@ -30,7 +31,19 @@ async function bruecke(page: Page, theme: Theme = "light") {
       // Künstliche Wartezeit (ms) für Vorschläge und Speichern, je Test setzbar.
       const verzoegerung = { vorschlaege: 0, speichern: 0 };
       // true: lexikon_kontext schlägt fehl (Kontext lässt sich nicht einstellen).
-      const stoerung = { kontext: false };
+      // haengt: lexikon_kontext antwortet nie. erstes: nur der erste Aufruf mit Buch schlaegt fehl.
+      // rueckfallVerz: Antwortzeit (ms) des globalen Rueckfalls (buch_id und seite_id null).
+      // zweiteSeite: pages_list/library_list kennen zusaetzlich Seite p2 (zweite Fassung von Buch b1).
+      const stoerung = {
+        kontext: false,
+        haengt: false,
+        erstes: false,
+        rueckfallVerz: 0,
+        zweiteSeite: false,
+      };
+      let kontextAufrufe = 0;
+      let erstesGescheitert = false;
+      const eingang: string[] = [];
       const gespeichert: unknown[] = [];
       const vorschlagTexte: number[] = [];
       const lexika: Record<string, unknown[]> = {
@@ -90,6 +103,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
       Object.assign(window, {
         __lexikon: {
           kontexte,
+          eingang,
           gespeichert,
           vorschlagTexte,
           lexika,
@@ -152,7 +166,34 @@ async function bruecke(page: Page, theme: Theme = "light") {
             calls.push(cmd);
             switch (cmd) {
               case "lexikon_kontext":
+                kontextAufrufe += 1;
+                {
+                  const k0 = args?.kontext as {
+                    buch_id: string | null;
+                    seite_id: string | null;
+                  };
+                  eingang.push(`${k0.buch_id}|${k0.seite_id}`);
+                }
+                if (stoerung.haengt) return new Promise(() => {});
                 if (stoerung.kontext) throw "kontext_gestoert";
+                if (
+                  stoerung.erstes &&
+                  (args?.kontext as { buch_id: string | null }).buch_id &&
+                  !erstesGescheitert
+                ) {
+                  erstesGescheitert = true;
+                  throw "kontext_gestoert";
+                }
+                {
+                  const k = args?.kontext as {
+                    buch_id: string | null;
+                    seite_id: string | null;
+                  };
+                  if (!k.buch_id && !k.seite_id && stoerung.rueckfallVerz)
+                    await new Promise((r) =>
+                      setTimeout(r, stoerung.rueckfallVerz),
+                    );
+                }
                 kontexte.push(args?.kontext);
                 return null;
               case "lexikon_laden": {
@@ -216,9 +257,31 @@ async function bruecke(page: Page, theme: Theme = "light") {
               case "tts_server_status":
                 return { phase: "stopped", message: null };
               case "library_list":
-                return [buch];
+                return stoerung.zweiteSeite
+                  ? [
+                      {
+                        ...buch,
+                        editions: [
+                          {
+                            id: "e2",
+                            lang: "en",
+                            title: "Fiktivas Idee (zweite Fassung)",
+                            text: { ...buch.text, page_id: "p2" },
+                            audio_paths: [],
+                          },
+                        ],
+                      },
+                    ]
+                  : [buch];
               case "pages_list":
-                return [{ id: "p1", title: "Fiktivas Idee" }];
+                return stoerung.zweiteSeite
+                  ? [
+                      { id: "p1", title: "Fiktivas Idee" },
+                      { id: "p2", title: "Zweite Fassung" },
+                    ]
+                  : [{ id: "p1", title: "Fiktivas Idee" }];
+              case "plugin:dialog|save":
+                return "C:/projects/p1/export.wav";
               case "books_list":
               case "books_templates":
               case "books_memory_read":
@@ -439,6 +502,70 @@ test("Kontext lässt sich nicht einstellen: Vorlesen startet nicht", async ({
     () => (window as unknown as { __lexikon: { calls: string[] } }).__lexikon.calls,
   );
   expect(calls.filter((c) => c.startsWith("tts_speak"))).toEqual([]);
+});
+
+test("Rückfall gegen späteren Seitenwechsel: der neue Buchkontext gewinnt", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.erstes = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  const vorher = (await lex(page)).eingang.filter((e) => e === "null|null")
+    .length;
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.rueckfallVerz = 2000;
+  });
+  await page.getByTestId("reader-play").click();
+  // Der Rückfall ist unterwegs (antwortet erst nach 2 s); jetzt Seite wechseln.
+  await expect
+    .poll(
+      async () =>
+        (await lex(page)).eingang.filter((e) => e === "null|null").length,
+      { timeout: 8000 },
+    )
+    .toBeGreaterThan(vorher);
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1), { timeout: 8000 })
+    .toEqual({ buch_id: "b1", seite_id: "p2" });
+  await page.waitForTimeout(2500);
+  expect((await lex(page)).kontexte.at(-1)).toEqual({
+    buch_id: "b1",
+    seite_id: "p2",
+  });
+});
+
+test("Kontext hängt: Export endet mit Meldung und Speichern-Zustand ist zurückgesetzt", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: { haengt: boolean } } }
+    ).__lexikon.stoerung.haengt = true;
+  });
+  await openEditor(page);
+  const speichern = page.getByTestId("tts-action-save");
+  await speichern.click();
+  await expect(page.getByText(/Vorlesen nicht gestartet/).first()).toBeVisible({
+    timeout: 12000,
+  });
+  await expect(speichern).toBeEnabled();
+  const calls = await page.evaluate(
+    () => (window as unknown as { __lexikon: { calls: string[] } }).__lexikon.calls,
+  );
+  expect(calls.filter((c) => c === "tts_speak_to_file")).toEqual([]);
 });
 
 async function aufnahme(
