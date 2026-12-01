@@ -1,11 +1,45 @@
 import { test, expect } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { calls, installRecMock, openRecordings, pickMeeting } from "./recLayoutMock";
+import { calls, emitMeeting, installRecMock, openRecordings, pickMeeting } from "./recLayoutMock";
 
 // lva#1024: Gegenprobe ist die bisherige Ansicht: kein Reiter Meine Notizen,
 // eine rechte Bedienspalte und kein Menueeintrag zum Oeffnen der Wiedergabe.
 for (const width of [1440, 390]) {
+  for (const enabled of [true, false]) {
+    // Gegenprobe: Der bisherige Knopf sitzt in rec-live, ausserhalb des Blatts.
+    test(`Teilnehmerhinweis vor dem Blattkopf, Funktion ${enabled ? "an" : "aus"} (${width})`, async ({ page }) => {
+      await installRecMock(page, { recording: true });
+      await page.addInitScript((enabled) => {
+        (window as any).__settings.meeting_notice = { enabled };
+      }, enabled);
+      await openRecordings(page, width, 900);
+      const noticeId = enabled ? "recording-notice-open" : "recording-chat-notice-copy";
+      const notice = page.getByTestId("rec-content").getByTestId(noticeId);
+      await expect(notice).toBeVisible();
+      await expect(page.getByTestId(noticeId)).toHaveCount(1);
+      await expect(page.getByTestId("rec-live").getByTestId(noticeId)).toHaveCount(0);
+      expect(await notice.evaluate((el) => !!(el.compareDocumentPosition(
+        document.querySelector('[data-testid="rec-detail-head"]')!,
+      ) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+      // Reiterwechsel, Pause und die Auswahl einer alten Aufnahme lassen den
+      // Hinweis zur laufenden Aufnahme erreichbar; niemals Nachweise an m2.
+      await page.getByTestId("rec-detail-head").getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+      await emitMeeting(page, { kind: "state", meeting_id: "m1", status: "recording", paused: true });
+      await expect(notice).toBeVisible();
+      const statusBefore = (await calls(page, "meeting_notice_status")).length;
+      await pickMeeting(page, "m2");
+      await expect(notice).toBeVisible();
+      if (enabled) {
+        await expect.poll(async () => (await calls(page, "meeting_notice_status")).length).toBeGreaterThan(statusBefore);
+        const status = await calls(page, "meeting_notice_status");
+        expect(status[status.length - 1].args.meetingId).toBe("m1");
+      }
+      await emitMeeting(page, { kind: "state", meeting_id: "m1", status: "ready", paused: false });
+      await expect(page.getByTestId(noticeId)).toHaveCount(0);
+    });
+  }
+
   // Gegenprobe: Der Provider aus #505 schickt die Karte in den verborgenen
   // alten Notizbereich; der vorbereitete Blatt-Slot bleibt dann leer.
   test(`Vorbereitung oben in Meine Notizen, Zustand bleibt erhalten (${width})`, async ({ page }) => {

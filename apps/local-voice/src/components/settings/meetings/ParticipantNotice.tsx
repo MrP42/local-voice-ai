@@ -399,7 +399,7 @@ interface ParticipantNoticeButtonProps {
 }
 
 /**
- * Während der Aufnahme: ein Symbolknopf in der Bedienspalte, der den Hinweis
+ * Während der Aufnahme: ein Symbolknopf über dem Blatt, der den Hinweis
  * in einem Dialog öffnet (kopieren, einfügen, "mündlich informiert") und mit
  * einem Häkchen zeigt, dass ein Nachweis vorliegt. Ohne die Funktion bleibt der
  * einfache Kopierknopf.

@@ -1204,7 +1204,8 @@ const NOTICE_TEXT =
 const openRecordingNotice = async (page: Page) => {
   await startRecording(page);
   await openRecordings(page);
-  await page.getByTestId("recording-notice-open").click();
+  await expect(page.getByTestId("rec-live").getByTestId("recording-notice-open")).toHaveCount(0);
+  await page.getByTestId("rec-content").getByTestId("recording-notice-open").click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByTestId("recording-notice")).toBeVisible();
   return dialog;

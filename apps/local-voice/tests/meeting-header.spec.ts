@@ -713,7 +713,7 @@ test.describe("Bedienung oben rechts", () => {
     });
   });
 
-  test("laufende Aufnahme: Zeile mit rotem Punkt, Uhr, Pegel, Pause, Stopp und Hinweis - der Chip zeigt den Laufzustand, nicht 'Besprechungen'", async ({
+  test("laufende Aufnahme: Zeile mit rotem Punkt, Uhr, Pegel, Pause und Stopp; Hinweis im Blatt - der Chip zeigt den Laufzustand, nicht 'Besprechungen'", async ({
     page,
   }) => {
     await installRecMock(page, { recording: true });
@@ -735,8 +735,9 @@ test.describe("Bedienung oben rechts", () => {
       "aria-label",
       "Beenden",
     );
-    // G2: der Hinweis an Teilnehmende; der Zustand steht im Namen des Knopfs.
-    await expect(live.getByTestId("recording-notice-open")).toHaveAttribute(
+    // G2/Y2: der Hinweis steht vor dem Blattkopf; sein Zustand bleibt im Namen.
+    await expect(live.getByTestId("recording-notice-open")).toHaveCount(0);
+    await expect(page.getByTestId("rec-content").getByTestId("recording-notice-open")).toHaveAttribute(
       "aria-label",
       "Hinweis an Teilnehmende, noch nicht bereitgestellt",
     );

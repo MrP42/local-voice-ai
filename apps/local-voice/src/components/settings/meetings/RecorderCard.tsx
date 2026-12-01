@@ -137,6 +137,8 @@ type EventChoice = { event: CalEvent; mode: "auto" | "prompt" };
 const CALENDAR_REFRESH_MS = 60_000;
 
 interface RecorderCardProps {
+  /** Ohne gewaehltes Blatt bleibt der Teilnehmerhinweis an der Aufnahmezeile. */
+  showParticipantNotice?: boolean;
   /** Die Aufnahme laeuft: die neue Besprechung wird zur gewaehlten. */
   onStarted?: (meeting: Meeting) => void;
   /** Der eine Importweg (Symbol "Datei importieren"). */
@@ -149,6 +151,7 @@ interface RecorderCardProps {
 }
 
 export const RecorderCard: React.FC<RecorderCardProps> = ({
+  showParticipantNotice = true,
   onStarted,
   importApi,
   target = null,
@@ -689,7 +692,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
                 onClick={() => void stop()}
                 disabled={busy}
               />
-              {recordingIdRef.current && (
+              {showParticipantNotice && recordingIdRef.current && (
                 <ParticipantNoticeButton meetingId={recordingIdRef.current} />
               )}
             </div>

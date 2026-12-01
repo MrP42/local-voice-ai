@@ -263,7 +263,7 @@ test("Aufnahme starten fuellt denselben Eintrag (Einwilligung bleibt Pflicht, Pr
   await shoot(page, "g1-aufnahme-laeuft");
 });
 
-test("Die Aufnahmekarte rechts startet ebenfalls in den gewaehlten leeren Eintrag", async ({
+test("Die Aufnahmezeile ueber dem Blatt startet ebenfalls in den gewaehlten leeren Eintrag", async ({
   page,
 }) => {
   await setup(page);
