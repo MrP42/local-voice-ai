@@ -1680,20 +1680,17 @@ test("Mitlesen: der gehörte Absatz ist hervorgehoben, Klick springt, gemeinsame
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   // Gemeinsame Position: der Textfortschritt steht am Beginn von Absatz 3.
   const { text, sync } = followText();
+  // Beide Grenzen gemeinsam abwarten: der alte Stand aus Absatz 7 erfüllt
+  // die Untergrenze bereits, bevor seeked die neue Stelle gesichert hat.
   await expect
-    .poll(() =>
-      page.evaluate(() => {
+    .poll(async () => {
+      const offset = await page.evaluate(() => {
         const raw = window.localStorage.getItem("lva.ui.progress.text:page_m:original");
         return raw ? (JSON.parse(raw).offset as number) : null;
-      }),
-    )
-    .toBeGreaterThanOrEqual(sync[2].chars - 2);
-  const offset = await page.evaluate(
-    () =>
-      JSON.parse(window.localStorage.getItem("lva.ui.progress.text:page_m:original") ?? "{}")
-        .offset,
-  );
-  expect(offset).toBeLessThan(sync[3].chars);
+      });
+      return offset !== null && offset >= sync[2].chars - 2 && offset < sync[3].chars;
+    })
+    .toBe(true);
   expect(
     await page.evaluate(() => window.localStorage.getItem("lva.ui.tts.resume.page_m:original")),
   ).not.toBeNull();
@@ -1841,9 +1838,19 @@ test("Textzeile über der Hörleiste: ruhiger Abschnitt, gehörter Satz markiert
   expect(h).toBeGreaterThanOrEqual(44);
   // Weiterhören innerhalb des Abschnitts: der Text bleibt stehen, nur die
   // Markierung wandert (kein Umblättern im Halbsatztakt).
-  await page.getByTestId("library-audiobar-toggle").click();
-  await expect(now).toHaveText(/^Der Text läuft hier/, { timeout: 5000 });
-  await pause(page);
+  // Einen normalen Zeitfortschritt melden, ohne seeking und ohne Abhängigkeit
+  // von der Echtzeit-Wiedergabe im parallelen Chromium-Lauf. Teil 2: 6 s = 16 s.
+  const audio = page.locator('[data-testid="library-audiobar"] audio');
+  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => !el.seeking)).toBe(true);
+  await audio.evaluate((el: HTMLAudioElement) => {
+    Object.defineProperty(el, "currentTime", { configurable: true, value: 6 });
+    try {
+      el.dispatchEvent(new Event("timeupdate"));
+    } finally {
+      delete (el as unknown as { currentTime?: number }).currentTime;
+    }
+  });
+  await expect(now).toHaveText(/^Der Text läuft hier/);
   expect(await passage.innerText()).toBe(before);
   expect((await line.boundingBox())!.height).toBe(h);
   await expect(page.locator(".library-audiobar__done")).toHaveCount(1);
