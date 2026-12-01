@@ -6,6 +6,8 @@ import {
   FIND_KEY_MAC,
   isFindKey,
   isFindKeyRepeat,
+  escapeOwnedByOverlay,
+  markEscapeOwnership,
   modalOpen,
   type FindLine,
 } from "./transcriptFind";
@@ -24,14 +26,6 @@ const editorWithFindOpen = (): boolean =>
 /** Wo Esc jemand anderem gehört, wenn der Fokus dort liegt. */
 const ESC_OWNERS =
   'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="dialog"], [role="menu"], [role="listbox"], [role="combobox"]';
-
-/** Sichtbares Popover, Menü oder Liste (ohne das schwebende Fragen-Feld, das Esc nur im Feld hat). */
-const overlayOpen = (): boolean =>
-  Array.from(
-    document.querySelectorAll(
-      '[role="dialog"]:not([data-testid="ask-float"]), [role="menu"], [role="listbox"]',
-    ),
-  ).some((el) => el.getClientRects().length > 0);
 
 /** Testkennung des Suchsymbols im Reiterband (Rückfallziel für den Fokus). */
 export const FIND_TRIGGER_TESTID = "transcript-find-toggle";
@@ -144,14 +138,11 @@ export function useTranscriptFind({ lines, active, showTranscript }: Options) {
   // Taste festgehalten (Aufnahmephase), bevor dessen eigener Handler es schließt.
   useEffect(() => {
     if (!active || !open) return;
-    const popoverOwned = new WeakSet<Event>();
-    const onCapture = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && overlayOpen()) popoverOwned.add(event);
-    };
+    const onCapture = markEscapeOwnership;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (event.isComposing || event.keyCode === 229) return;
-      if (popoverOwned.has(event)) return;
+      if (escapeOwnedByOverlay(event)) return;
       if (modalOpen() || editorWithFindOpen()) return;
       const target = event.target;
       if (target instanceof Element && target.closest(ESC_OWNERS)) return;

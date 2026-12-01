@@ -32,6 +32,30 @@ export const modalOpen = (): boolean =>
     (modal) => modal.getClientRects().length > 0,
   );
 
+/** Sichtbares Popover, Menü oder Liste (ohne das schwebende Fragen-Feld, das Esc nur im Feld hat). */
+const overlayOpen = (): boolean =>
+  Array.from(
+    document.querySelectorAll(
+      '[role="dialog"]:not([data-testid="ask-float"]), [role="menu"], [role="listbox"]',
+    ),
+  ).some((el) => el.getClientRects().length > 0);
+
+const overlayEsc = new WeakSet<Event>();
+
+/**
+ * lva#1061: Aufnahmephase am Dokument. Hält fest, ob beim Eintreffen von Esc ein Popover,
+ * Menü, eine Liste oder ein Modal offen war, bevor deren eigener Handler es schließt (React
+ * entfernt es sonst noch zwischen zwei Listenern). Gilt für Suchzeile und Dokument-Handler.
+ */
+export const markEscapeOwnership = (event: KeyboardEvent): void => {
+  if (event.key === "Escape" && (overlayOpen() || modalOpen()))
+    overlayEsc.add(event);
+};
+
+/** Gehört dieses Esc einem offenen Popover, Menü, einer Liste oder einem Modal? */
+export const escapeOwnedByOverlay = (event: Event): boolean =>
+  overlayEsc.has(event);
+
 const isFindCombo = (event: KeyboardEvent): boolean => {
   if (event.defaultPrevented) return false;
   if (event.isComposing || event.keyCode === 229) return false;
