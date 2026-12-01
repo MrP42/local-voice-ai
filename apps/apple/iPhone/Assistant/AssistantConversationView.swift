@@ -673,13 +673,11 @@ struct AssistantConversationView: View {
         switch action {
         case .chooseModel:
             Menu { modelChoices } label: { noticeLabel(action) }
-                .menuStyle(.button)
                 .buttonStyle(.bordered)
                 .accessibilityLabel(actionTitle(action))
                 .accessibilityIdentifier(actionIdentifier(action))
         case .openAreas:
             Menu { areaToggles } label: { noticeLabel(action) }
-                .menuStyle(.button)
                 .buttonStyle(.bordered)
                 .accessibilityLabel(actionTitle(action))
                 .accessibilityIdentifier(actionIdentifier(action))
@@ -756,7 +754,6 @@ struct AssistantConversationView: View {
                 .accessibilityHint("Stellt diese Frage")
         } else {
             Menu { modelChoices } label: { suggestionLabel(text) }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
                 .accessibilityLabel(text)
                 .accessibilityHint("Kein Modell bereit. Öffnet die Modellauswahl")
@@ -1172,7 +1169,6 @@ struct AssistantConversationView: View {
         let layout = accessible ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return layout {
             Menu { modelChoices } label: { chooseModelLabel }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
                 .disabled(talk.loading)
                 .accessibilityLabel("Modell auswählen")
