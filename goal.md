@@ -28,8 +28,9 @@ oder **Vorschlag** gekennzeichnet.
    iOS-Redesign). Rahmen am Desktop Fluent 2 und Segoe UI, am iPhone die Apple-Richtlinien.
 6. Die App ist firmentauglich: keine bekannten EDR-Auslöser, signierte Programmdateien, Firmenprofil mit
    strengen Voreinstellungen (#872).
-7. Auslieferung in kleinen Schritten über den Hotfix-Kanal; ein Minor-Release nur für Migrationen, neue
-   Modelle oder Abhängigkeiten.
+7. Auslieferung in kleinen Schritten über den Hotfix-Kanal (Standardweg seit 26.11.2026); ein Minor-Release nur,
+   wenn etwas nicht hotfix-fähig ist (Migration, neues Modell oder neue Abhängigkeit, größeres Feature) oder
+   Mac/iOS es verlangen (`apps/local-voice/AGENTS.md`, Abschnitt „Hotfixes“).
 8. Zusammenarbeit (gemeinsamer Besprechungsraum #1034) ist Ende-zu-Ende verschlüsselt, abschaltbar und
    selbst hostbar.
 
@@ -188,7 +189,7 @@ Windows-Tor auf demselben Kopf.
 |---|---|---|---|---|---|---|---|
 | E-Abschluss | #873, #874, #877, #882 | Windows | Restpunkte der gemergten Pakete prüfen, Issues schließen | je Issue: Rest benannt oder geschlossen | – | entfällt | Codex |
 | E3b | #891 | Windows | Hub-Sync über WinHTTP statt `curl.exe` | Sperrklinke meldet `ENTFALLEN` für `curl`; Sync-Tests grün | – | ja (Vermutung) | Codex |
-| E10 | #883, #1045 | Desktop | Inhaltsrichtlinie setzen, Asset-Bereich begrenzen | `app.security.csp` ist nicht `null`; Asset-Scope nennt nur benötigte Ordner; Playwright-Lauf ohne CSP-Verstoß | – | ja (Vermutung) | Codex |
+| E10 | #883, #1045 | Desktop | Inhaltsrichtlinie setzen, Asset-Bereich begrenzen | `app.security.csp` ist gesetzt und restriktiv: `default-src 'self'`; `script-src` ohne `'unsafe-inline'`, `'unsafe-eval'` und ohne Platzhalter `*`; `object-src 'none'`; `base-uri 'self'`; `frame-ancestors 'none'`; `connect-src`, `img-src` und `media-src` nennen nur Tauri-IPC, das Asset-Protokoll und ausdrücklich begründete Ziele (keine Schema-Platzhalter wie `https:` oder `data:` in `script-src`/`connect-src`); ein Test liest die Richtlinie aus `tauri.conf.json` und schlägt bei jeder dieser Lockerungen fehl; Negativtest: eingeschleustes Inline-Skript und Abruf einer fremden Adresse werden blockiert und als Verstoß gemeldet; Asset-Scope nennt nur benötigte Ordner, Zugriff auf eine Datei außerhalb schlägt im Test fehl; Playwright-Lauf der bestehenden Kernflüsse ohne CSP-Verstoß | – | ja (Vermutung) | Codex |
 | E4 | #875, #916 | Windows | nur signierte Programme starten, Laufzeiten mitliefern | kein Start einer unsignierten Datei aus dem Datenordner; Schalter gegen Programm-Downloads wirkt | E5 | nein | Codex |
 | E5 | #876 | Windows | Authenticode für alle Programmdateien, harte Prüfung im Release-Lauf | Release-Lauf bricht ab, wenn eine EXE oder DLL ohne gültige Signatur ist | Zertifikat (7.3) | nein | Codex |
 | E6 | #881 | Windows | maschinenweite Installation, Maschinenrichtlinie | Installation unter `C:\Program Files`; Richtlinie für Benutzer nicht schreibbar | E5 | nein | Codex |
