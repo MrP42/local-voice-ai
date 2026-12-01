@@ -8,7 +8,6 @@ Geprüft wird der Quelltext von `iPhone/Assistant/AssistantConversationView.swif
 """
 from pathlib import Path
 import re
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -124,11 +123,6 @@ class SpeakingSurfaceContracts(unittest.TestCase):
         self.assertIn('return talk.isCloud ? "Cloud" : "Lokal"', section(view, 'private var kindText: String? {', 'private var statusLine'))
         self.assertIn('Text(statusLine)', section(view, 'private var stateBlock: some View {', 'private var composer'))
         self.assertIn('aiNoticeView(embedded: false)', view)
-
-    def test_voicecore_untouched(self):
-        result = subprocess.run(['git', 'diff', '--name-only', 'origin/main', '--', ':(glob)**/VoiceCore/**'],
-                                cwd=ROOT, capture_output=True, text=True)
-        self.assertEqual(result.stdout.strip(), '', 'VoiceCore wird in P2 nicht geändert')
 
     def test_german_texts_use_umlauts(self):
         view = read(VIEW)

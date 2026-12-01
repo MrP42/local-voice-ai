@@ -522,10 +522,9 @@ struct TextIntakeSources: ViewModifier {
                 photoItems = []
                 // Ohne offenen Entwurf direkt als Seite mit Aufnahmen; im Prüfblatt an den Entwurf anhängen.
                 if TextIntakeModel.routesToReadingPages && intake.draft == nil {
-                    Task {
-                        if let page = await ReadingPagesModel.shared.createPage(from: items.map { .photo($0) }, source: "Fotos (Texterkennung)") {
-                            intake.openPageID = page.id
-                        }
+                    // R4: Seite öffnet sofort, die Erkennung läuft dort mit „Bild n von m“ und Abbrechen.
+                    if let page = ReadingPagesModel.shared.startPage(from: items.map { .photo($0) }, source: "Fotos (Texterkennung)") {
+                        intake.openPageID = page.id
                     }
                     return
                 }
@@ -540,11 +539,9 @@ struct TextIntakeSources: ViewModifier {
                         case .cancelled: return
                         case .failed: intake.error = "Der Scan ist fehlgeschlagen. Bitte erneut versuchen."
                         case .scanned(let scan):
-                            Task {
-                                if let page = await ReadingPagesModel.shared.createPage(
-                                    from: (0..<scan.pageCount).map { .scanPage(scan, $0) }, source: "Scan (Texterkennung)") {
-                                    intake.openPageID = page.id
-                                }
+                            if let page = ReadingPagesModel.shared.startPage(
+                                from: (0..<scan.pageCount).map { .scanPage(scan, $0) }, source: "Scan (Texterkennung)") {
+                                intake.openPageID = page.id
                             }
                         }
                         return

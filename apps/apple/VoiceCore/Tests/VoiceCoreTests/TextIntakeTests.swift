@@ -287,3 +287,15 @@ final class TextIntakeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: bad.path))
     }
 }
+
+final class RecognitionProgressTests: XCTestCase {
+    func testCountsAndCancelStopsBeforeNextImage() {
+        var p = RecognitionProgress(pageID: "a", total: 3)
+        XCTAssertEqual(p.label, "Bild 1 von 3")
+        p.advance(); XCTAssertEqual(p.current, 2)
+        XCTAssertTrue(p.mayContinue)
+        p.cancel(); XCTAssertFalse(p.mayContinue)
+        p.advance(); p.advance(); XCTAssertEqual(p.current, 3)
+        XCTAssertEqual(RecognitionProgress(pageID: "b", total: 0).current, 0)
+    }
+}
