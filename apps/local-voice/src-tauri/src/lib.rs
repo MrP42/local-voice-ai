@@ -45,6 +45,7 @@ mod llm_keys;
 mod llm_versand; // lva#604: Versandvertrag für Modellaufrufe (Infrastruktur, TP1)
 mod local_update;
 mod update_gate;
+mod update_vermerk; // lva#941: SemVer-Vergleich und Vermerk-Zugriffe ohne Tauri
 mod managers;
 pub mod mcp; // M6-P6e
 mod media;
