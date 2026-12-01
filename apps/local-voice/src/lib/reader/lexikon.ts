@@ -86,7 +86,9 @@ export const hatFehler = (b: ZeilenBefund[]) =>
 
 /** Leerzeilen (beide Felder leer) gelten als nicht angelegt und werden nicht gespeichert. */
 export const ohneLeerzeilen = (liste: LexikonEintrag[]) =>
-  liste.filter((e) => e.wort.trim() !== "" || e.aussprache.trim() !== "");
+  liste
+    .filter((e) => e.wort.trim() !== "" || e.aussprache.trim() !== "")
+    .map((e) => ({ ...e, wort: nfc(e.wort), aussprache: nfc(e.aussprache) }));
 
 /** Gleiche Liste? Reihenfolge zählt, wie im gespeicherten Lexikon. */
 export function gleich(a: LexikonEintrag[], b: LexikonEintrag[]): boolean {

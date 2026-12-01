@@ -27,8 +27,9 @@ pub struct LexikonKontext {
     pub seite_id: Option<String>,
 }
 
-/// Page-`state.json` gehoert der Oberflaeche und kann den ganzen Text enthalten.
-const MAX_SEITENSTAND_BYTES: u64 = 64 * 1024 * 1024;
+/// Page-`state.json` gehoert der Oberflaeche; `page_state_save` kennt keine Grenze, der
+/// Paketimport erlaubt bis zu dieser Groesse. Keine kleinere, kuenstliche Sperre.
+const MAX_SEITENSTAND_BYTES: u64 = crate::commands::pages_package::MAX_ENTRY_BYTES;
 
 /// Grenze VOR dem Einlesen: erst die Metadaten, dann hoechstens `max + 1` Bytes lesen
 /// (faengt auch Dateien ab, die nach der Metadatenabfrage wachsen).
@@ -211,6 +212,17 @@ mod tests {
         assert_eq!(begrenzt_lesen(&klein, 10).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(begrenzt_lesen(&klein, 11).unwrap(), "x".repeat(11));
         assert_eq!(begrenzt_lesen(&dir.path().join("fehlt"), 10).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn grosser_seitenstand_wird_nicht_kuenstlich_gesperrt() {
+        // page_state_save und der Paketimport (bis 512 MiB) kennen keine kleinere Grenze.
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("state.json");
+        let text = "x".repeat(65 * 1024 * 1024);
+        std::fs::write(&pfad, format!(r#"{{"text":"{text}","fremd":1}}"#)).unwrap();
+        assert_eq!(seitenstand(&pfad).unwrap()["fremd"], 1);
+        assert!(seite_lesen(&pfad).unwrap().is_empty());
     }
 
     #[test]

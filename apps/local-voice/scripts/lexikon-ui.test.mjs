@@ -87,3 +87,8 @@ test("NFC: zerlegte Eingaben gelten wie zusammengesetzte (wie das Backend)", () 
   const mit = l.vorschlaegeUebernehmen([e("K\u00fcndigung", "a")], [e(zerlegt, "b", true)]);
   assert.equal(mit.length, 1);
 });
+
+test("NFC: gespeicherte Liste ist normalisiert, Leerzeilen fallen weg", () => {
+  const liste = l.ohneLeerzeilen([e("Ku\u0308ndigung", "Ku\u0308n"), e("", "")]);
+  assert.deepEqual(liste, [e("K\u00fcndigung", "K\u00fcn")]);
+});

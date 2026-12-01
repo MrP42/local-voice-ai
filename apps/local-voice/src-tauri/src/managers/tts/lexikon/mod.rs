@@ -69,9 +69,12 @@ fn ist_aussprache(text: &str) -> bool {
         && text.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '’' | '\'' | '.' | ','))
 }
 
-pub(crate) fn probe_schutz(text: &str) -> Result<Schutz, String> {
-    if !ist_aussprache(text) { return Err("Aussprache-Probe: ungültiger Text.".into()); }
-    Ok(Schutz::aus_bereichen(vec![0..text.len()]))
+/// Liefert den normalisierten (NFC) Probetext samt Schutz; gesprochen wird genau dieser Text.
+pub(crate) fn probe_schutz(text: &str) -> Result<(String, Schutz), String> {
+    let text = nfc(text);
+    if !ist_aussprache(&text) { return Err("Aussprache-Probe: ungültiger Text.".into()); }
+    let schutz = Schutz::aus_bereichen(vec![0..text.len()]);
+    Ok((text, schutz))
 }
 
 pub fn validieren(liste: &[LexikonEintrag]) -> Result<(), String> {

@@ -16,7 +16,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 #[tauri::command]
 #[specta::specta]
 pub async fn tts_wort_probe(app: AppHandle, text: String) -> Result<Vec<u8>, String> {
-    let schutz = crate::managers::tts::lexikon::probe_schutz(&text)?;
+    let (text, schutz) = crate::managers::tts::lexikon::probe_schutz(&text)?;
     let _update_start = crate::update_gate::pruefe_start(&app, crate::update_gate::Grund::Vorlesen)?;
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tts.synthesize_wav(&text, &schutz, None).await

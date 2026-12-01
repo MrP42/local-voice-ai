@@ -18,7 +18,8 @@ fn ganze_woerter_flexion_und_gross_klein() {
 #[test]
 fn probe_schuetzt_den_fertigen_text_und_begrenzt_eingaben_ohne_inhaltsfehler() {
     let text = "Es-A-Pe ca. 31.5.";
-    let schutz = probe_schutz(text).unwrap();
+    let (probe, schutz) = probe_schutz(text).unwrap();
+    assert_eq!(probe, text);
     assert_eq!(abbreviations::expand_if_german_geschuetzt(text, &schutz), text);
     assert_eq!(aussprache::stuecke(text, &schutz), vec![text]);
     assert!(probe_schutz(&"a".repeat(160)).is_ok());
@@ -173,4 +174,11 @@ fn decode_und_parser_normalisieren() {
     assert_eq!(kand, vec![format!("K{ZUSAMMEN_U}ndigung")]);
     let v = parse_vorschlaege(&format!("K{ZUSAMMEN_U}ndigung|K{ZERLEGT_U}n\n"), &kand).unwrap();
     assert_eq!(v[0].aussprache, format!("K{ZUSAMMEN_U}n"));
+}
+
+#[test]
+fn probe_normalisiert_und_schuetzt_den_normalisierten_text() {
+    let (text, schutz) = probe_schutz(&format!("K{ZERLEGT_U}n-di-gung")).unwrap();
+    assert_eq!(text, format!("K{ZUSAMMEN_U}n-di-gung"));
+    assert_eq!(schutz.bereiche(), &[0..text.len()]);
 }
