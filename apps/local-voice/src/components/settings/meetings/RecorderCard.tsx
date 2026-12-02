@@ -17,7 +17,7 @@ import { openSettingsTab } from "@/lib/openSettingsTab";
 import { IconAction } from "../../ui/IconAction";
 import { Alert } from "../../ui/Alert";
 import { translateMeetingError } from "./meetingErrors";
-import { MeetingChatNotice } from "./MeetingChatNotice";
+import { ParticipantNoticeButton } from "./ParticipantNotice";
 import { MeetingImportAction } from "./MeetingImportAction";
 import { PrepCard } from "./people/PrepCard";
 import { YoutubeLinkAction } from "./youtube/YoutubeLinkAction";
@@ -137,6 +137,8 @@ type EventChoice = { event: CalEvent; mode: "auto" | "prompt" };
 const CALENDAR_REFRESH_MS = 60_000;
 
 interface RecorderCardProps {
+  /** Ohne gewaehltes Blatt bleibt der Teilnehmerhinweis an der Aufnahmezeile. */
+  showParticipantNotice?: boolean;
   /** Die Aufnahme laeuft: die neue Besprechung wird zur gewaehlten. */
   onStarted?: (meeting: Meeting) => void;
   /** Der eine Importweg (Symbol "Datei importieren"). */
@@ -149,6 +151,7 @@ interface RecorderCardProps {
 }
 
 export const RecorderCard: React.FC<RecorderCardProps> = ({
+  showParticipantNotice = true,
   onStarted,
   importApi,
   target = null,
@@ -376,7 +379,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
     });
   };
 
-  const confirmStart = async () => {
+  const confirmStart = async (noticeToken: string | null) => {
     setBusy(true);
     setError(null);
     setStartNotice(null);
@@ -393,6 +396,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
           typed && typed !== eventChoice.event.title ? typed : null,
           eventChoice.mode,
           targetId,
+          noticeToken,
         )
       : await commands.meetingsStart(
           // Ohne Eingabe der Standardtitel, nicht der Platzhaltertext des Feldes
@@ -401,6 +405,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
           true,
           captureSetting,
           targetId,
+          noticeToken,
         );
     setBusy(false);
     setConsentOpen(false);
@@ -687,7 +692,9 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
                 onClick={() => void stop()}
                 disabled={busy}
               />
-              <MeetingChatNotice testId="recording" compact />
+              {showParticipantNotice && recordingIdRef.current && (
+                <ParticipantNoticeButton meetingId={recordingIdRef.current} />
+              )}
             </div>
           </div>
         )}
@@ -719,7 +726,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
         open={consentOpen}
         onOpenChange={setConsentOpen}
         busy={busy}
-        onConfirm={() => void confirmStart()}
+        onConfirm={(token) => void confirmStart(token)}
         title={title}
         onTitleChange={setTitle}
         eventChoice={eventChoice?.event ?? null}

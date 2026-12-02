@@ -29,6 +29,7 @@ import {
 import { RecorderCard } from "./RecorderCard";
 import { MeetingList } from "./MeetingList";
 import { MeetingDetail } from "./MeetingDetail";
+import { ParticipantNoticeButton } from "./ParticipantNotice";
 import { YoutubeLinkHost } from "./youtube/YoutubeLinkHost";
 import { RecWorkspace } from "./RecWorkspace";
 import {
@@ -931,6 +932,7 @@ export const MeetingsSettings: React.FC = () => {
         }
         controls={
           <RecorderCard
+            showParticipantNotice={selected === null}
             target={emptyTarget}
             onStarted={startedHere}
             importApi={{
@@ -987,6 +989,14 @@ export const MeetingsSettings: React.FC = () => {
         <MeetingDetail
           key={selected.id}
           meeting={selected}
+          participantNoticeSlot={
+            recording.active && recording.meetingId ? (
+              <ParticipantNoticeButton
+                key={recording.meetingId}
+                meetingId={recording.meetingId}
+              />
+            ) : null
+          }
           slots={{
             content: contentEl,
             controls: controlsEl,

@@ -28,6 +28,8 @@ const ownKey = (table: Record<string, string>, code: string) =>
  */
 const ERROR_KEY_MAP: Record<string, string> = {
   consent_required: "meetings.errors.consentRequired",
+  // G2 (#497)
+  notice_required: "meetings.errors.noticeRequired",
   dictation_active: "meetings.errors.dictationActive",
   delta_store_failed: "meetings.errors.deltaStoreFailed",
   chunk_transcription_failed: "meetings.errors.chunkTranscriptionFailed",
@@ -185,6 +187,16 @@ export const translateMeetingError = (code: string, t: TFunction): string => {
   const key = ownKey(ERROR_KEY_MAP, normalized);
   return key ? t(key) : code;
 };
+
+/**
+ * Fehler eines Starts ohne Startdialog (Hinweisfenster, Ablauf, Agent): Dort gibt
+ * es keine Stelle für den Hinweis an Teilnehmende. Fehlt er bei Pflicht, führt die
+ * Meldung zur Seite "Aufnahmen" (G2, #497); alles andere übersetzt wie sonst.
+ */
+export const translateStartError = (code: string, t: TFunction): string =>
+  code.split(":")[0].trim() === "notice_required"
+    ? t("meetings.errors.noticeRequiredElsewhere")
+    : translateMeetingError(code, t);
 
 /**
  * Text zu einem gescheiterten Loeschen (lva#538): Die beiden Codes, bei denen NICHTS geloescht
