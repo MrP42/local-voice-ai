@@ -57,7 +57,7 @@ export const AddBookDialog: React.FC<{
   const [checking, setChecking] = useState(false);
   const [attach, setAttach] = useState(true);
   const [candidate, setCandidate] = useState<MetadataCandidate | null>(null);
-  const [transcribe, setTranscribe] = useState(true);
+  const [transcribe, setTranscribe] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -71,7 +71,7 @@ export const AddBookDialog: React.FC<{
     setDuplicate(null);
     setAttach(true);
     setCandidate(null);
-    setTranscribe(true);
+    setTranscribe(false);
     setError(null);
   }, [open]);
 

@@ -735,7 +735,7 @@ test("Hörbuch zu vorhandenem Buch: wird angehängt, kein zweiter Eintrag", asyn
   expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
 });
 
-test("Neues Hörbuch: eigener Eintrag und Transkription in der Warteschlange", async ({
+test("Neues Hörbuch: ausdrückliche Auswahl stellt Transkription in die Warteschlange", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -748,6 +748,8 @@ test("Neues Hörbuch: eigener Eintrag und Transkription in der Warteschlange", a
   await expect(page.getByTestId("library-add-title")).toHaveValue("Der Prozess");
   await expect(page.getByTestId("library-add-authors")).toHaveValue("Franz Kafka");
   await expect(page.getByTestId("library-duplicate")).toHaveCount(0);
+  await expect(page.getByTestId("library-add-transcribe")).not.toBeChecked();
+  await page.getByTestId("library-add-transcribe").check();
   await page.getByTestId("library-add-submit").click();
   await expect
     .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
@@ -758,6 +760,35 @@ test("Neues Hörbuch: eigener Eintrag und Transkription in der Warteschlange", a
     saves.some((a) => (a.book as { audio?: { transcript_job?: string } }).audio?.transcript_job === "m2"),
   ).toBe(true);
 });
+
+for (const startButton of ["library-detail-transcribe", "kurzbuch-transcribe"]) {
+  test(`Import ohne Transkript: ${startButton} startet erst auf Wunsch`, async ({ page }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { __pick: string }).__pick = "C:/synthetic/Example - Sample.m4b";
+    });
+    await page.goto("/");
+    await page.getByTestId("library-add").click();
+    await page.getByTestId("library-add-pick").click();
+    await expect(page.getByTestId("library-add-transcribe")).not.toBeChecked();
+    await page.getByTestId("library-add-submit").click();
+    await expect(page.getByTestId("library-detail")).toBeVisible();
+    await expect(page.getByTestId("library-detail-transcribe")).toHaveText("Transkript erstellen");
+    await expect(page.getByTestId("kurzbuch-transcribe")).toHaveText("Transkript erstellen");
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await page.evaluate(() => {
+      const book = (window as unknown as { __books: { id: string; text: unknown }[] }).__books.find((b) => b.id === "book_new");
+      return book?.text;
+    })).toBeNull();
+    await page.getByTestId(startButton).click();
+    await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(1);
+    await expect(page.getByTestId("library-detail-transcribe")).toHaveCount(0);
+    await expect(page.getByTestId("kurzbuch-transcribe")).toHaveCount(0);
+    await page.getByRole("button", { name: "Bibliothek", exact: true }).click();
+    await page.getByTestId("library-add").click();
+    await page.getByTestId("library-add-pick").click();
+    await expect(page.getByTestId("library-add-transcribe")).not.toBeChecked();
+  });
+}
 
 test("390 px: zwei Spalten, keine waagerechte Scrollleiste", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -932,7 +963,7 @@ test("Ablegen auf freie Fläche: bekanntes Werk → Rückfrage, Anhängen hängt
     .toEqual(["book_1"]);
 });
 
-test("Ablegen auf freie Fläche: unbekanntes Hörbuch wird sofort neues Buch mit Transkription", async ({
+test("Ablegen auf freie Fläche: unbekanntes Hörbuch wird ohne Transkription aufgenommen", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -945,7 +976,8 @@ test("Ablegen auf freie Fläche: unbekanntes Hörbuch wird sofort neues Buch mit
     paths: ["C:/Hoerbuecher/Franz Kafka - Der Prozess.m4b"],
     position: free,
   });
-  await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(1);
+  await expect.poll(async () => (await calls(page, "library_audio_import")).length).toBe(1);
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
   expect(await page.getByTestId("library-drop-question").count()).toBe(0);
   const saves = await calls(page, "library_save");
   expect((saves[0].book as { id: string; title: string }).id).toBe("");
@@ -969,6 +1001,7 @@ test("Vorlesen: Buch ablegen öffnet es, Hörbuch geht in die Bibliothek", async
   await dragTo(page, at, ["C:/Hoerbuecher/Franz Kafka - Der Prozess.mp3"]);
   await expect.poll(async () => (await calls(page, "library_audio_import")).length).toBe(1);
   await expect(page.getByText("in die Bibliothek aufgenommen")).toBeVisible();
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
   const action = page.getByRole("button", { name: "Zur Bibliothek" });
   await expect(action).toBeVisible();
   // Toast samt Aktion vollständig über der Statusleiste.
@@ -1210,7 +1243,7 @@ const richDadFiles = () => {
   return files;
 };
 
-test("Ablegen von 36 Dateien einer CD-Box: ein Buch mit 36 Teilen, ein Auftrag je Teil", async ({
+test("Ablegen von 36 Dateien einer CD-Box: Import ohne Transkript, Start im Buch auf Wunsch", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -1220,7 +1253,8 @@ test("Ablegen von 36 Dateien einer CD-Box: ein Buch mit 36 Teilen, ein Auftrag j
   const free = await centerOf(page, page.getByRole("heading", { name: /Alle Titel/ }));
   // Durcheinander abgelegt: die Reihenfolge stellt das Gruppieren her.
   await dragTo(page, { x: free.x + 400, y: free.y }, [...files].reverse());
-  await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(36);
+  await expect.poll(async () => (await calls(page, "library_audio_import_tracks")).length).toBe(1);
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
   const imports = await calls(page, "library_audio_import_tracks");
   expect(imports).toHaveLength(1);
   expect(imports[0].paths).toEqual(files);
@@ -1233,6 +1267,14 @@ test("Ablegen von 36 Dateien einer CD-Box: ein Buch mit 36 Teilen, ein Auftrag j
     title: "Rich Dad Poor Dad",
     authors: ["Robert Kiyosaki"],
   });
+  const cards = page.getByTestId("library-card").filter({ hasText: "Rich Dad Poor Dad" });
+  await expect(cards).toHaveCount(1);
+  await cards.locator(".library-card__open").click();
+  await expect(page.getByTestId("library-detail-transcribe")).toHaveText("Transkript erstellen");
+  await page.getByTestId("library-detail-transcribe").click();
+  await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(36);
+  await expect(page.getByTestId("library-detail-transcribe")).toHaveCount(0);
+  await expect(page.getByTestId("kurzbuch-transcribe")).toHaveCount(0);
   // Die Aufträge landen je Teil am Buch.
   await expect
     .poll(async () => {
@@ -1244,7 +1286,7 @@ test("Ablegen von 36 Dateien einer CD-Box: ein Buch mit 36 Teilen, ein Auftrag j
     })
     .toBe(36);
   // Ein Eintrag, Status „Transkription 0 von 36“.
-  const cards = page.getByTestId("library-card").filter({ hasText: "Rich Dad Poor Dad" });
+  await page.getByRole("button", { name: "Bibliothek", exact: true }).click();
   await expect(cards).toHaveCount(1);
   await expect(cards).toContainText("Transkription 0 von 36");
   await expect(page.getByTestId("library-merge-bar")).toHaveCount(0);
@@ -1464,6 +1506,7 @@ test("Dialog „Hinzufügen“ mit Mehrfachauswahl: eine Gruppe wird ein Buch mi
   await expect(page.getByTestId("library-add-title")).toHaveValue("Rich Dad Poor Dad");
   await expect(page.getByTestId("library-add-authors")).toHaveValue("Robert Kiyosaki");
   await expect(page.locator(".library-add__drop")).toContainText("4 Dateien");
+  await page.getByTestId("library-add-transcribe").check();
   await page.getByTestId("library-add-submit").click();
   await expect
     .poll(async () => await calls(page, "library_audio_import_tracks"))
@@ -2447,7 +2490,7 @@ const transcriptBook = (jobOnFirst: string | null = null): Extra =>
     ),
   });
 
-test("Anhängen an ein Buch mit Transkript: nur die neuen Teile werden transkribiert", async ({
+test("Anhängen an ein Buch mit Transkript: neue Teile bleiben ohne Transkriptionsauftrag", async ({
   page,
 }) => {
   await addBooks(page, [transcriptBook()]);
@@ -2458,9 +2501,8 @@ test("Anhängen an ein Buch mit Transkript: nur die neuen Teile werden transkrib
     "C:/Downloads/Prozess - Teil 3.mp3",
   ]);
   await page.getByTestId("library-drop-append").click();
-  await expect
-    .poll(async () => (await calls(page, "meetings_import_audiobook_part")).map((a) => a.path))
-    .toEqual(["C:/lib/book_m/audio/teil_003.mp3"]);
+  await expect.poll(async () => (await calls(page, "library_audio_import_tracks")).length).toBe(1);
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
 });
 
 test("Ersetzen des Hörbuchs löscht Aufträge und die Transkript-Seite des alten Hörbuchs", async ({
@@ -2692,6 +2734,7 @@ test("Lange Einzeldatei: bis zu vier Abschnitte, ein Hörbuch-Auftrag je Bereich
   await page.goto("/");
   await page.getByTestId("library-add").click();
   await page.getByTestId("library-add-pick").click();
+  await page.getByTestId("library-add-transcribe").check();
   await page.getByTestId("library-add-submit").click();
   await expect
     .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
@@ -2737,6 +2780,7 @@ test("Kurze Einzeldatei (30 min): ein Auftrag für die ganze Datei, kein Bereich
   await page.goto("/");
   await page.getByTestId("library-add").click();
   await page.getByTestId("library-add-pick").click();
+  await page.getByTestId("library-add-transcribe").check();
   await page.getByTestId("library-add-submit").click();
   await expect
     .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)

@@ -10050,7 +10050,7 @@
     "generateHint": "Im Vorlesen mit einer Stimme vertonen.",
     "openReader": "Im Vorlesen öffnen",
     "transcribeHint": "Das Hörbuch lokal transkribieren; der Text erscheint danach im Reader.",
-    "transcribe": "Transkribieren",
+    "transcribe": "Transkript erstellen",
     "noText": "Keine Textfassung.",
     "importedAudio": "Importiertes Hörbuch ({{file}})",
     "noAudio": "Noch nicht vertont.",

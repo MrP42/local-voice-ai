@@ -10050,7 +10050,7 @@
     "generateHint": "Narrate it with a voice in Read aloud.",
     "openReader": "Open in Read aloud",
     "transcribeHint": "Transcribe the audiobook locally; the text then appears in the reader.",
-    "transcribe": "Transcribe",
+    "transcribe": "Create transcript",
     "noText": "No text version.",
     "importedAudio": "Imported audiobook ({{file}})",
     "noAudio": "Not narrated yet.",

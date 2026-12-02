@@ -40,6 +40,7 @@ import {
   isFinished,
   kindOfFile,
   openInReader,
+  pendingJobs,
   tracksOf,
   type BookView,
 } from "@/lib/library/books";
@@ -203,7 +204,7 @@ export const BookDetail: React.FC<Props> = ({
       if (!audio.length) return;
       // Hörreihenfolge: Disc, Track, Name.
       const paths = groupAudioFiles(audio).flatMap((g) => g.paths);
-      await importAudioParts(book, paths, append, (m) => toast.error(m));
+      await importAudioParts(book, paths, append);
       await onChanged();
     });
 
@@ -227,6 +228,8 @@ export const BookDetail: React.FC<Props> = ({
       await onChanged();
     });
 
+  const transcribing = pendingJobs(book).length > 0 || job !== undefined;
+  const canTranscribe = !!book.audio_path && !!book.audio && !book.text && !transcribing;
   const missingParts =
     !book.text && tracksOf(book.audio).some((x) => !jobsOfTrack(x).length);
   const canResume =
@@ -369,6 +372,16 @@ export const BookDetail: React.FC<Props> = ({
           </dl>
         </div>
         <div className="library-actions">
+          {canTranscribe && (
+            <Button
+              size="lg"
+              onClick={() => void transcribe()}
+              disabled={busy !== null}
+              data-testid="library-detail-transcribe"
+            >
+              {t("library.transcribe")}
+            </Button>
+          )}
           {view.audioSource && (
             <Button
               variant="primary"
@@ -517,7 +530,7 @@ export const BookDetail: React.FC<Props> = ({
         <div className="library-detail">
           <KurzbuchCard
             book={book}
-            transcribing={view.transcription === "running" || job !== undefined}
+            transcribing={transcribing}
             busy={busy !== null}
             onTranscribe={() => void transcribe()}
             job={job}
@@ -590,7 +603,7 @@ export const BookDetail: React.FC<Props> = ({
                   </Button>
                 )}
               </>
-            ) : book.audio_path ? (
+            ) : canTranscribe ? (
               <>
                 <span className="library-meta">{t("library.transcribeHint")}</span>
                 <Button onClick={() => void transcribe()} disabled={busy !== null}>
