@@ -1,0 +1,14 @@
+/* Der Blattreiter hat genau einen Indikator, auch nach schnellen Wechseln.
+   Fluent berechnet sonst den Versatz des vorherigen Reiters im Portal. */
+.meeting-sheet-tabs [role="tab"]::before,
+.meeting-sheet-tabs [role="tab"][aria-selected="false"]::after {
+  display: none;
+}
+
+.meeting-sheet-tabs [role="tab"][aria-selected="true"]::after {
+  inset-inline: 8px;
+  width: auto;
+  transform: none;
+  transition: none;
+  animation: none;
+}

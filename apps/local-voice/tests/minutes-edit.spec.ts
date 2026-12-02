@@ -314,7 +314,7 @@ const openRecordings = async (page: Page, width = 1280, height = 900) => {
       .getByRole("button", { name: /^Besprechung oder Aufnahme/ })
       .click();
   else
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
 };
 
 const openMinutes = async (page: Page, width = 1280, height = 900) => {

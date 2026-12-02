@@ -89,6 +89,7 @@ import {
   type MeetingTarget,
 } from "./command/CommandSearch";
 import { useCommandSearch } from "./command/useCommandSearch";
+import { useStableSlot } from "./useStableSlot";
 
 type JumpRequest = { citation: Citation; nonce: number };
 /** lva#1029: Suche im Transkript einer Aufnahme mit diesem Text öffnen. */
@@ -218,6 +219,8 @@ export const MeetingsSettings: React.FC = () => {
   // lva#1026: Platz der schwebenden Wiedergabe-Leiste.
   const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
   const [prepSlot, setPrepSlot] = useState<HTMLDivElement | null>(null);
+  const [overviewPrepSlot, setOverviewPrepSlot] = useState<HTMLDivElement | null>(null);
+  const overview = useStableSlot("min-h-0 w-full");
 
   // Gemerkte Besprechung beim Start laden; gibt es sie nicht mehr, vergessen.
   // Hat inzwischen etwas anderes die Auswahl uebernommen (eine laufende
@@ -802,7 +805,14 @@ export const MeetingsSettings: React.FC = () => {
   };
   const goToProject = (id: string) => {
     projects.select(id);
-    if (layout.mode === "narrow") layout.drawer.setOpen(true);
+    showOverview();
+  };
+  const showOverview = () => {
+    select(null);
+    setOpenPm(null);
+    setOpenSuite(null);
+    setRightTab(notesTabRef.current);
+    layout.drawer.setOpen(false);
   };
 
   const hint = (text: string) => (
@@ -851,7 +861,7 @@ export const MeetingsSettings: React.FC = () => {
   );
 
   return (
-    <PrepSlotContext.Provider value={prepSlot}>
+    <PrepSlotContext.Provider value={selected ? prepSlot : overviewPrepSlot}>
     <PageShell
       fill
       title={t("workspace.recordings")}
@@ -881,7 +891,8 @@ export const MeetingsSettings: React.FC = () => {
             selection={projects.selection}
             onPick={(id) => {
               projects.select(id);
-              open();
+              showOverview();
+              if (layout.mode === "wide") open();
             }}
           />
         )}
@@ -911,8 +922,16 @@ export const MeetingsSettings: React.FC = () => {
             onOpenProjectRun={openPmRun}
             onOpenSuiteProject={openSuiteProject}
             activeProjectMinutes={openPm}
+            overviewEl={overview.el}
+            onOverviewPrepSlot={setOverviewPrepSlot}
+            onOverview={showOverview}
+            onAskAll={() => {
+              askAll();
+              layout.drawer.setOpen(false);
+            }}
             commandSearch={
               <CommandSearchButton
+                field
                 open={command.open}
                 onOpen={command.openSearch}
               />
@@ -920,6 +939,7 @@ export const MeetingsSettings: React.FC = () => {
           />
         }
         detailActive={selected !== null}
+        overview={selected === null && !suiteContent && !pmContent && rightTab !== "chat"}
         slotRefs={{
           content: setContentEl,
           controls: setControlsEl,
@@ -927,7 +947,7 @@ export const MeetingsSettings: React.FC = () => {
           dock: setDockEl,
         }}
         idleContent={
-          suiteContent ?? pmContent ?? hint(t("meetings.layout.emptyContent"))
+          suiteContent ?? pmContent ?? <div ref={overview.host} />
         }
         controls={
           <RecorderCard

@@ -232,7 +232,7 @@ const toasts = (page: Page) => page.locator("[data-sonner-toast]");
 const openExport = async (page: Page) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await page.getByText("Kundentermin: Meyer/Nord", { exact: true }).click();
   await page.getByTestId("export-open").click();
   await expect(page.getByTestId("export-dialog")).toBeVisible();

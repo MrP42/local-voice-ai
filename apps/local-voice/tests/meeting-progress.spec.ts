@@ -229,7 +229,7 @@ const setMeetings = (page: Page, patch: Record<string, unknown>) =>
 const openList = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   // Die Liste steht immer links; eine gemerkte Auswahl zeigt den Titel auch
   // in der Arbeitsflaeche (daher der erste Treffer).
   await expect(

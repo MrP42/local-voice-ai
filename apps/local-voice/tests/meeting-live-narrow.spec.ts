@@ -163,10 +163,16 @@ test("schmal: Kopf, Aufnahmezeile und ein Reiterband ohne Bedienspalte", async (
   await expect(pad(page)).toBeVisible();
 });
 
-test("schmal: der waagerechte Griff wirkt mit Maus und Tasten, Doppelklick = halbe-halbe, und bleibt nach dem Neuladen", async ({
+test("schmal: im Fragenbereich wirkt der waagerechte Griff mit Maus und Tasten, Doppelklick = halbe-halbe, und bleibt nach dem Neuladen", async ({
   page,
 }) => {
   await openRecordings(page, 480, 800);
+  // Y6: Die Uebersicht fuellt die Arbeitsflaeche; geteilt bleibt der Fragenbereich.
+  await expect(page.getByTestId("meeting-overview")).toBeVisible();
+  await expect(page.getByTestId("resize-split")).toHaveCount(0);
+  await page.getByTestId("sessions-open").click();
+  await page.getByTestId("module-ask").click();
+  await expect(page.getByTestId("rec-chat")).toBeVisible();
   const handle = page.getByTestId("resize-split");
   await expect(handle).toHaveAttribute("aria-valuenow", "50");
   const height = async () =>
@@ -437,9 +443,13 @@ test("Start scheitert (Mikrofon fehlt): Fehler im Dialog-Umfeld, nichts wird gew
   await expect(pad(page)).toHaveCount(0);
   await expect(page.getByTestId("rec-live")).toHaveCount(0);
   await expect(page.getByTestId("rec-start")).toBeVisible();
-  await expect(page.getByTestId("rec-content")).toContainText(
-    "Wähle eine Aufnahme",
-  );
+  // Y6: Ohne Auswahl bleibt die Tagesuebersicht statt des alten Leerhinweises.
+  const overview = page.getByTestId("rec-content").getByTestId("meeting-overview");
+  await expect(overview).toBeVisible();
+  await expect(overview.getByTestId("meeting-row")).toHaveCount(6);
+  await expect(page.getByTestId("meeting-one-sheet")).toHaveCount(0);
+  await expect(page.locator('[data-meeting-id][aria-current="true"]')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem("lva.ui.meetings.selected"))).toBe("");
 });
 
 // ---------------------------------------------------------------------------

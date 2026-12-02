@@ -292,7 +292,7 @@ test("all five content pages share one head", async ({ page }) => {
   await page.goto("/");
   const pages: [string, string][] = [
     ["Verlauf", "history"],
-    ["Aufnahmen", "meetings"],
+    ["Gespräche", "meetings"],
     ["Modelle", "models"],
     ["Vorlesen", "tts"],
     ["Einstellungen", "settings"],
@@ -349,7 +349,7 @@ test("every content page opens its context help from the head", async ({ page })
   await page.goto("/");
   for (const [label, heading] of [
     ["Verlauf", "Verlauf"],
-    ["Aufnahmen", "Aufnahmen"],
+    ["Gespräche", "Gespräche"],
     ["Modelle", "Modelle"],
     ["Einstellungen", "Einstellungen"],
   ] as const) {

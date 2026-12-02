@@ -50,6 +50,7 @@ import type { BriefInfo } from "@/bindings";
 import { ProjectRow } from "./projects/ProjectRow";
 import { ProjectFilter, activeFilterCount } from "./projects/ProjectFilter";
 import { NextUp } from "./projects/NextUp";
+import { groupByDay, projectColor, relativeDay } from "./projects/overviewModel";
 import type { ProjectsApi } from "./projects/useProjects";
 import type { useMeetingDrag } from "./projects/useMeetingDrag";
 import { ALL_PROJECTS, NO_PROJECT } from "./projects/projectModel";
@@ -159,12 +160,16 @@ interface MeetingListProps {
   activeProjectMinutes?: OpenProjectMinutes | null;
   /** lva#1029: Knopf „Suche und Befehle“ neben dem Suchfeld. */
   commandSearch?: React.ReactNode;
+  overviewEl: HTMLElement;
+  onOverview: () => void;
+  onAskAll: () => void;
+  onOverviewPrepSlot: (el: HTMLDivElement | null) => void;
 }
 
 /**
- * Projekte-Spalte der Aufnahmen-Seite (Variante B): "Alle Aufnahmen", die
- * Projekte (= Ordner der obersten Ebene) und "Ohne Projekt"; unter der
- * gewaehlten Zeile stehen ihre Besprechungen. Suche und Filter wirken
+ * Modulleiste und Tagesuebersicht: "Alle Aufnahmen", die Projekte (= Ordner
+ * der obersten Ebene), "Ohne Projekt" und die letzten Aufnahmen. Die
+ * Besprechungen der Auswahl stehen in der Arbeitsflaeche. Suche und Filter wirken
  * innerhalb der Auswahl. Besprechungen lassen sich auf ein Projekt ziehen
  * (Strg = hinzufuegen, n:m) oder ueber das Kontextmenue zuordnen.
  */
@@ -187,6 +192,10 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   onOpenProjectRun,
   activeProjectMinutes = null,
   commandSearch,
+  overviewEl,
+  onOverview,
+  onAskAll,
+  onOverviewPrepSlot,
 }) => {
   const { t, i18n } = useTranslation();
   // P8a: laufende Verarbeitungen (Fortschritt, Restdauer) statt nur "Wird verarbeitet".
@@ -195,6 +204,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   const queue = useImportQueue();
   // Ohne Suche/Filter tragen die Eintraege kein Snippet.
   const [items, setItems] = useState<MeetingSearchItem[]>([]);
+  const [recent, setRecent] = useState<Meeting[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
@@ -442,7 +452,21 @@ export const MeetingList: React.FC<MeetingListProps> = ({
 
   const loadPageRef = useRef(loadPage);
   loadPageRef.current = loadPage;
-  useMeetingsChanged(() => void loadPageRef.current(0));
+  const loadRecent = useCallback(async () => {
+    try {
+      const result = await commands.meetingsList(0, 5);
+      if (result.status === "ok") setRecent((result.data ?? []).slice(0, 5));
+    } catch {
+      // Die Übersicht meldet Ladefehler; zuletzt geladene Kurzliste behalten.
+    }
+  }, []);
+  useEffect(() => {
+    void loadRecent();
+  }, [loadRecent]);
+  useMeetingsChanged(() => {
+    void loadPageRef.current(0);
+    void loadRecent();
+  });
 
   // Refresh from the current recording/import/generation lifecycle. The
   // import path in particular emits no state events at all — its command
@@ -452,6 +476,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     const un = events.meetingEvent.listen((e) => {
       if (e.payload.kind === "state") {
         void loadPage(0);
+        void loadRecent();
         void projects.reload();
       }
     });
@@ -459,7 +484,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
       un.then((f) => f());
     };
     // `projects.reload` ist stabil; der Hook liefert ein neues Objekt je Aenderung.
-  }, [loadPage, projects.reload]);
+  }, [loadPage, loadRecent, projects.reload]);
 
   useEffect(() => {
     if (loading) return;
@@ -565,12 +590,9 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   };
 
   const activate = (id: string) => {
-    if (selection === id) {
-      setListOpen((o) => !o);
-      return;
-    }
     projects.select(id);
     setListOpen(true);
+    onOverview();
   };
 
   const searching = query !== "";
@@ -580,6 +602,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   const meetingRow = (
     { meeting, snippet, hit_source }: MeetingSearchItem,
     nested: boolean,
+    isRecent = false,
   ) => {
     const timestamp = meeting.started_at ?? meeting.created_at;
     const date = new Date(timestamp * 1000);
@@ -592,9 +615,9 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     const label = t("meetings.chat.list.selectRow", { title: meeting.title });
     // G3: im Auswahlmodus "Gemeinsam protokollieren" sind nur Aufnahmen mit
     // Transkript waehlbar; die anderen stehen ausgegraut mit ihrem Grund da.
-    const checkable = selecting || pmMode;
-    const candidate = pmMode ? pmCandidateById.get(meeting.id) : undefined;
-    const pickable = !pmMode || candidate?.eligible === true;
+    const checkable = !isRecent && (selecting || pmMode);
+    const candidate = pmMode && !isRecent ? pmCandidateById.get(meeting.id) : undefined;
+    const pickable = !pmMode || isRecent || candidate?.eligible === true;
     const reason =
       pmMode && candidate && !candidate.eligible ? candidate.reason : null;
     const checked = pmMode
@@ -613,8 +636,9 @@ export const MeetingList: React.FC<MeetingListProps> = ({
         aria-disabled={pmMode && !pickable ? true : undefined}
         aria-label={checkable ? label : undefined}
         tabIndex={0}
-        data-meeting-id={meeting.id}
-        data-testid="meeting-row"
+        data-meeting-id={isRecent && !selected ? undefined : meeting.id}
+        data-recent-id={isRecent ? meeting.id : undefined}
+        data-testid={isRecent && !selected ? "recent-meeting-row" : "meeting-row"}
         data-pickable={pmMode ? String(pickable) : undefined}
         title={
           reason
@@ -765,17 +789,42 @@ export const MeetingList: React.FC<MeetingListProps> = ({
       );
     }
     return (
-      <div role="list" aria-label={selectionName}>
+      <div>
         {truncated && (
           <p className="px-2 py-1 text-xs text-text/60">
             {t("meetings.search.truncated")}
           </p>
         )}
-        {items.map((item) => (
-          <div role="listitem" key={item.meeting.id}>
-            {meetingRow(item, nested)}
-          </div>
-        ))}
+        {groupByDay(
+          items.map((item) => ({
+            ...item,
+            started_at: item.meeting.started_at,
+            created_at: item.meeting.created_at,
+          })),
+        ).map((group) => {
+          const relative = relativeDay(group.date);
+          return (
+            <section key={group.date.getTime()} data-testid="meeting-day">
+              <h3 className="px-2 pb-2 pt-5 text-sm font-semibold text-text/70">
+                {relative
+                  ? t(`meetings.overview.${relative}`)
+                  : group.date.toLocaleDateString(i18n.language, {
+                      weekday: "long",
+                      day: "numeric",
+                      month: "long",
+                      year: "numeric",
+                    })}
+              </h3>
+              <div role="list" aria-label={group.date.toLocaleDateString(i18n.language)}>
+                {group.items.map((item) => (
+                  <div role="listitem" key={item.meeting.id}>
+                    {meetingRow(item, nested)}
+                  </div>
+                ))}
+              </div>
+            </section>
+          );
+        })}
       </div>
     );
   };
@@ -802,17 +851,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           onClick={() => onNewMeeting(folderId, selection)}
         />
       )}
-      <IconAction
-        size="sm"
-        icon={Plus}
-        label={t("meetings.projects.new")}
-        description={t("meetings.projects.newHint")}
-        testId="projects-add"
-        onClick={() => {
-          setRenamingId(null);
-          setCreating(true);
-        }}
-      />
       {onAsk && (
         <IconAction
           size="sm"
@@ -846,6 +884,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               setPmMode(false);
               setSelecting((on) => !on);
               setSelectedIds([]);
+              onOverview();
             },
           },
           ...(onStartProjectMinutes
@@ -864,6 +903,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                     setSelecting(false);
                     setPmIds([]);
                     setPmMode((on) => !on);
+                    onOverview();
                   },
                 },
               ]
@@ -877,16 +917,29 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     <div className="flex h-full min-h-0 flex-col gap-2 rounded-md">
       {actionsEl && createPortal(actions, actionsEl)}
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <SearchBar
-          onSearch={setQuery}
-          placeholder={t("meetings.projects.searchIn", {
-            name: selectionName,
-          })}
-        />
-        {commandSearch}
-        <ProjectFilter value={filter} onChange={setFilter} />
-      </div>
+      {commandSearch}
+
+      {createPortal(
+        <div data-testid="meeting-overview" className="mx-auto w-full max-w-[820px] space-y-3 px-4 py-5">
+          <h2 className="text-2xl font-semibold">{selectionName}</h2>
+          <NextUp onPrepare={onPrepare} overview prepSlotRef={onOverviewPrepSlot} />
+          <div className="flex items-center gap-2">
+            <SearchBar
+              onSearch={setQuery}
+              placeholder={t("meetings.projects.searchIn", { name: selectionName })}
+            />
+            <ProjectFilter value={filter} onChange={setFilter} />
+          </div>
+          {listError && <Alert variant="error">{listError}</Alert>}
+          {searching && (
+            <p data-testid="search-scope" className="text-xs text-text/60">
+              {t("meetings.projects.hitsIn", { count: total ?? items.length, name: selectionName })}
+            </p>
+          )}
+          {meetingsBlock(false)}
+          <div ref={sentinelRef} className="h-1" />
+        </div>, overviewEl,
+      )}
 
       {pmMode && (
         <div
@@ -1043,20 +1096,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
         data-testid="projects-scroll"
         className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
       >
-        {searching ? (
-          <>
-            <p
-              className="px-2 pb-1 text-xs text-text/60"
-              data-testid="search-scope"
-            >
-              {t("meetings.projects.hitsIn", {
-                count: total ?? items.length,
-                name: selectionName,
-              })}
-            </p>
-            {meetingsBlock(false)}
-          </>
-        ) : (
           <nav aria-label={t("meetings.projects.title")}>
             <ProjectRow
               id={ALL_PROJECTS}
@@ -1074,7 +1113,10 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   : undefined
               }
             />
-            {selection === ALL_PROJECTS && listOpen && meetingsBlock(true)}
+            <button type="button" data-testid="module-ask" onClick={onAskAll} className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-start text-sm hover:bg-mid-gray/10">
+              <MessageSquare width={16} height={16} aria-hidden="true" />{t("meetings.chat.ask")}
+            </button>
+            <h3 className="px-2 pb-1 pt-4 text-xs font-semibold text-text/60">{t("meetings.projects.title")}</h3>
             {folders.map((folder) => (
               <React.Fragment key={folder.id}>
                 <ProjectRow
@@ -1082,6 +1124,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   kind="project"
                   name={folder.name}
                   count={folder.meeting_count}
+                  color={projectColor(folder.id, folder.color)}
                   selected={selection === folder.id}
                   open={listOpen}
                   dropTarget
@@ -1122,7 +1165,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                         onOpenRun={() => onOpenProjectRun?.(folder.id)}
                       />
                     )}
-                    {meetingsBlock(true)}
                   </>
                 )}
               </React.Fragment>
@@ -1144,6 +1186,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   if (!failed) {
                     setCreating(false);
                     setListOpen(true);
+                    onOverview();
                   }
                   return failed;
                 }}
@@ -1166,13 +1209,16 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   : undefined
               }
             />
-            {selection === NO_PROJECT && listOpen && meetingsBlock(true)}
+            <button type="button" data-testid="projects-add" onClick={() => { setRenamingId(null); setCreating(true); }} className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-start text-sm text-text/70 hover:bg-mid-gray/10">
+              <Plus width={16} height={16} aria-hidden="true" />{t("meetings.projects.new")}
+            </button>
+            <section data-testid="module-recent">
+              <h3 className="px-2 pb-1 pt-4 text-xs font-semibold text-text/60">{t("meetings.overview.recent")}</h3>
+              {(selected ? [selected, ...recent.filter((m) => m.id !== selected.id)].slice(0, 5) : recent).map((meeting) => meetingRow({ meeting, snippet: null, hit_source: null }, false, true))}
+            </section>
           </nav>
-        )}
-        <div ref={sentinelRef} className="h-1" />
       </div>
 
-      <NextUp onPrepare={onPrepare} />
 
       {rowMenu && (
         <ContextMenu
@@ -1238,6 +1284,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                     onSelect: () => {
                       // Das Projekt waehlen; der Wechsel beendet eine laufende
                       // Auswahl, danach beginnt die neue.
+                      onOverview();
                       setSelecting(false);
                       setPmIds([]);
                       if (folderId === projectMenuTarget.id) {

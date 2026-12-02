@@ -374,7 +374,7 @@ const withAudio = (page: Page) =>
 const openDetail = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await page.getByText("Kundentermin Meyer", { exact: true }).click();
   await expect(page.locator('[data-segment-index="1"]')).toBeVisible();
 };
@@ -726,7 +726,7 @@ test.describe("Mein Name", () => {
       (await calls(page, "change_meeting_self_name_setting"))[0].args,
     ).toEqual({ name: "Patrick Wolff" });
 
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
     await page.getByText("Kundentermin Meyer", { exact: true }).click();
     await expect(who(page, 0)).toHaveText("Patrick Wolff");
 
@@ -744,7 +744,7 @@ test.describe("Mein Name", () => {
       (await calls(page, "change_meeting_self_name_setting"))[1].args,
     ).toEqual({ name: null });
     // Die Besprechung bleibt geöffnet.
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
     await expect(who(page, 0)).toHaveText("Ich");
   });
 

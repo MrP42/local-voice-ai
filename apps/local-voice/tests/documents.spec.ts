@@ -364,7 +364,7 @@ const emit = (page: Page, event: string, payload: unknown) =>
 const openDocuments = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await page.getByText("Kundentermin Meyer", { exact: true }).click();
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
   await expect(page.getByTestId("documents-panel")).toBeVisible();

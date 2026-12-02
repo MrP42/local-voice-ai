@@ -443,7 +443,7 @@ const rejectAsk = (page: Page, error: string) =>
 const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await expect(page.getByText("Kundentermin Meyer")).toBeVisible();
 };
 
@@ -1322,7 +1322,7 @@ test("Live: die laufende Besprechung ist gewählt, Fragen schweben, Recipe „Wa
   });
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await expect(page.getByRole("tab", { name: "Transkript", exact: true })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(page.getByTestId("live-notes-pad")).toBeVisible();
