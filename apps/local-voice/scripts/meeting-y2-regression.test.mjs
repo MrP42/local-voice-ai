@@ -4,7 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 
-const read = (file) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+const read = (file) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
 const settings = read("components/settings/meetings/MeetingsSettings.tsx");
 const detail = read("components/settings/meetings/MeetingDetail.tsx");
 const progress = read("components/settings/meetings/ProgressLine.tsx");
@@ -115,20 +115,33 @@ test("Gegenprobe: alte Verteilung verbirgt die gewaehlten Notizen", () => {
 });
 
 // #505: Der Blatt-Slot und der bisherige Platz teilen sich denselben Kontext.
-const checkPrep = (source) => {
+const checkPrep = (source, settingsSource = settings) => {
   const pane = source.match(/data-testid="mid-panel-notes"[\s\S]*?(?=<div hidden=\{centerTab !== "minutes"\})/)?.[0];
   assert.ok(pane);
   assert.ok(/ref=\{onPrepSlot\}[\s\S]*?data-testid="meeting-prep-slot"/.test(pane));
   assert.ok(/aria-live="polite"/.test(pane));
   assert.equal(source.includes("errorCodesSlot"), false);
-  assert.ok(/<PrepSlotContext.Provider value=\{prepSlot\}>/.test(settings));
-  assert.ok(/onPrepSlot=\{setPrepSlot\}/.test(settings));
+  const expression = settingsSource.match(/<PrepSlotContext.Provider value=\{([^}]+)\}>/)?.[1];
+  assert.ok(expression, "Vorbereitungs-Provider fehlt");
+  const prepSlot = { id: "sheet" };
+  const overviewPrepSlot = { id: "overview" };
+  for (const [selected, wanted] of [["synthetic-meeting", prepSlot], [null, overviewPrepSlot]]) {
+    assert.equal(runInNewContext(`(${expression})`, { selected, prepSlot, overviewPrepSlot }), wanted);
+  }
+  assert.ok(/onPrepSlot=\{setPrepSlot\}/.test(settingsSource));
+  assert.ok(/onOverviewPrepSlot=\{setOverviewPrepSlot\}/.test(settingsSource));
 };
 test("Vorbereitung nutzt den PrepSlotContext-Anschluss in Meine Notizen", () => checkPrep(detail));
 test("Gegenprobe: ohne Notiz-Slot fehlt der Anschluss fuer PrepCard", () => {
   const broken = detail.replace('data-testid="meeting-prep-slot"', 'data-testid="removed"');
   assert.ok(broken !== detail, "Gegenprobe muss den Vorbereitungs-Slot entfernen");
   assert.throws(() => checkPrep(broken));
+});
+
+test("Gegenprobe: nur der Blatt-Slot verliert die Vorbereitung in der Uebersicht", () => {
+  const broken = settings.replace("selected ? prepSlot : overviewPrepSlot", "prepSlot");
+  assert.notEqual(broken, settings, "Gegenprobe muss den Uebersichts-Slot entfernen");
+  assert.throws(() => checkPrep(detail, broken), { code: "ERR_ASSERTION" });
 });
 
 const workspace = read("components/settings/meetings/RecWorkspace.tsx");
@@ -138,21 +151,27 @@ const checkPrepRouting = (source) => {
   assert.ok(expression, "Vorbereitungs-Provider fehlt");
   const sheetPrepSlot = { id: "sheet" };
   const prepSlot = { id: "legacy" };
-  for (const [detailActive, sheet, wanted] of [
-    [true, sheetPrepSlot, sheetPrepSlot],
-    [false, sheetPrepSlot, prepSlot],
-    [true, null, null],
+  for (const [detailActive, overview, sheet, wanted] of [
+    [true, false, sheetPrepSlot, sheetPrepSlot],
+    [false, true, sheetPrepSlot, sheetPrepSlot],
+    [false, false, sheetPrepSlot, prepSlot],
+    [true, false, null, null],
+    [false, true, null, null],
+    [false, false, null, prepSlot],
   ]) {
     assert.equal(runInNewContext(`(${expression})`, {
-      detailActive, sheetPrepSlot: sheet, prepSlot,
+      detailActive, overview, sheetPrepSlot: sheet, prepSlot,
     }), wanted);
   }
 };
-test("PrepCard erreicht im Blatt den aeusseren Slot, sonst den bisherigen Platz", () => checkPrepRouting(workspace));
+test("PrepCard erreicht in Blatt und Uebersicht den aeusseren Slot, sonst den bisherigen Platz", () => checkPrepRouting(workspace));
 test("Gegenprobe: der innere Provider verdeckt den Blatt-Anschluss", () => {
   const broken = workspace.replace(/<PrepSlotContext.Provider value=\{[^}]+\}>/, '<PrepSlotContext.Provider value={prepSlot}>');
   assert.notEqual(broken, workspace, "Gegenprobe muss den Provider veraendern");
   assert.throws(() => checkPrepRouting(broken));
+  const overviewBroken = workspace.replace("detailActive || overview ? sheetPrepSlot : prepSlot", "detailActive ? sheetPrepSlot : prepSlot");
+  assert.notEqual(overviewBroken, workspace, "Gegenprobe muss das Uebersichts-Routing entfernen");
+  assert.throws(() => checkPrepRouting(overviewBroken));
 });
 
 const checkPrepPosition = (source) => {

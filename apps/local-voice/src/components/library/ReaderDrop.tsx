@@ -16,7 +16,7 @@ const toLibrary = () =>
  * Drag & Drop im Vorlesen (lva#152): Bücher und Dokumente öffnen wie über
  * „Hinzufügen“ (eigene Seite, wenn schon Text da ist); Hörbücher kommen in
  * die Bibliothek – an ein vorhandenes Werk ohne Audio angehängt, sonst als
- * neues Buch – und werden dort transkribiert.
+ * neues Buch. Ein Transkript lässt sich dort auf Wunsch erstellen.
  */
 export const ReaderDrop: React.FC<{
   onDocument(path: string): Promise<void>;

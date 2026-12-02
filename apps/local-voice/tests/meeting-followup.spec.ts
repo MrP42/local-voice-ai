@@ -246,7 +246,7 @@ const openDetail = async (page: Page, remote = false) => {
   }
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await page.getByText("Kundentermin Meyer", { exact: true }).click();
   await expect(page.getByTestId("followup-open")).toBeEnabled();
 };

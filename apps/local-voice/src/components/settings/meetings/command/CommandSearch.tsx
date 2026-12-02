@@ -661,7 +661,8 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
 export const CommandSearchButton: React.FC<{
   open: boolean;
   onOpen: () => void;
-}> = ({ open, onOpen }) => {
+  field?: boolean;
+}> = ({ open, onOpen, field = false }) => {
   const { t } = useTranslation();
   const keyLabel = useCommandKeyLabel();
   const label = t("meetings.command.trigger");
@@ -675,11 +676,12 @@ export const CommandSearchButton: React.FC<{
       aria-expanded={open}
       aria-keyshortcuts={COMMAND_KEY_ARIA}
       data-testid={COMMAND_TRIGGER_TESTID}
-      className={`inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-text/80 transition-colors hover:bg-mid-gray/15 hover:text-text ${FOCUS_RING} ${
+      className={`inline-flex h-8 ${field ? "w-full gap-2 border border-mid-gray/30 px-2" : "w-8"} shrink-0 cursor-pointer items-center justify-center rounded-md text-text/80 transition-colors hover:bg-mid-gray/15 hover:text-text ${FOCUS_RING} ${
         open ? "bg-logo-primary/15 text-text" : ""
       }`}
     >
       <Search width={16} height={16} aria-hidden="true" />
+      {field && <><span className="min-w-0 flex-1 truncate text-start text-sm">{t("meetings.overview.search")}</span><kbd className="text-xs text-text/60">{keyLabel}</kbd></>}
     </button>
   );
 };

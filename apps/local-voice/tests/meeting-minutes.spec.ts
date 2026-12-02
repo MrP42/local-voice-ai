@@ -274,7 +274,7 @@ const emit = (page: Page, event: string, payload: unknown) =>
 const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
 };
 
 const openMinutes = async (page: Page) => {

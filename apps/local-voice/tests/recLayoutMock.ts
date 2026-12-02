@@ -532,7 +532,7 @@ export const openRecordings = async (
 };
 
 export const goToRecordings = async (page: Page) => {
-  const nav = page.getByRole("button", { name: "Aufnahmen", exact: true });
+    const nav = page.getByRole("button", { name: "Gespräche", exact: true });
   if (!(await nav.isVisible())) {
     // Schmales Fenster: Menue ggf. zuerst aufklappen.
     const toggle = page.getByRole("button", { name: /Menü/ }).first();
@@ -544,7 +544,7 @@ export const goToRecordings = async (page: Page) => {
 
 /** Besprechung in der Liste waehlen (die Liste ist ggf. in der Schublade). */
 export const pickMeeting = async (page: Page, id: string) => {
-  const row = page.locator(`[data-meeting-id="${id}"]`);
+    const row = page.locator(`[data-meeting-id="${id}"], [data-recent-id="${id}"]`).first();
   if (!(await row.isVisible())) {
     // Mittel: Leiste mit Knopf; schmal: Knopf im Seitenkopf.
     const rail = page.getByTestId("sessions-expand");

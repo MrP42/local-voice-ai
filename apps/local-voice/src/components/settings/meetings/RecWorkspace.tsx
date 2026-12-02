@@ -113,6 +113,8 @@ interface RecWorkspaceProps {
   projectsRail: (open: () => void) => React.ReactNode;
   /** Gewaehlte Besprechung: die Detailansicht haengt ihre Teile in die Slots. */
   detailActive: boolean;
+  /** Y6: Übersicht nutzt die ganze Arbeitsfläche, Start/Import bleiben darüber. */
+  overview?: boolean;
   slotRefs: RecSlotRefs;
   /** Arbeitsflaeche ohne gewaehlte Besprechung (Hinweis). */
   idleContent: React.ReactNode;
@@ -171,6 +173,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   projectsActionsRef,
   projectsRail,
   detailActive,
+  overview = false,
   slotRefs,
   idleContent,
   contentOnly = false,
@@ -285,11 +288,11 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   // verborgen: ein Chat haelt eine laufende Antwort, der Notizblock ungespeicherte
   // Zeichen -- beides ginge beim Reiterwechsel verloren.
   // Den Chat gibt es erst nach dem ersten Oeffnen (er laedt beim Einhaengen).
-  const [chatSeen, setChatSeen] = useState(rightTab === "chat");
-  const chatMounted = chatSeen || rightTab === "chat" || askOpen;
-  useEffect(() => {
-    if (rightTab === "chat" || askOpen) setChatSeen(true);
-  }, [rightTab, askOpen]);
+  // Schon im ersten offenen Render merken: ein schnelles Esc darf nicht
+  // vor dem passiven Effekt den Chat samt Entwurf wieder aushaengen.
+  const chatSeen = useRef(rightTab === "chat");
+  if (rightTab === "chat" || askOpen) chatSeen.current = true;
+  const chatMounted = chatSeen.current;
 
   // Das Feld selbst bleibt unverändert; es steht in einer Fläche, die über der
   // Wiedergabe-Leiste endet (nur das Feld nimmt Zeigereingaben an).
@@ -325,7 +328,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
     >
       <div className="flex items-center justify-between px-1">
         <h2 className="text-xs font-semibold text-text/60">
-          {projectsTitle}
+          {t("workspace.recordings")}
         </h2>
         <div className="flex items-center gap-1">
           <div
@@ -408,6 +411,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
         >
           {detailActive ? (
             <div
+              key="meeting-detail"
               ref={slotRefs.content}
               className="mx-auto flex h-full min-h-0 w-full max-w-[820px] flex-col gap-2 px-4 py-5"
               style={dockPad ? { paddingBottom: dockPad } : undefined}
@@ -581,7 +585,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   );
 
   return (
-    <PrepSlotContext.Provider value={detailActive ? sheetPrepSlot : prepSlot}>
+    <PrepSlotContext.Provider value={detailActive || overview ? sheetPrepSlot : prepSlot}>
       <div
         ref={hostWorkspace}
         data-mode={mode}
@@ -610,13 +614,19 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             onChange={sessions.set}
           />
         )}
-        {detailActive || contentOnly ? (
-          <div data-testid={contentOnly ? "trash-workspace" : "meeting-one-sheet"} className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+        {detailActive || overview || contentOnly ? (
+          <div data-testid={contentOnly ? "trash-workspace" : detailActive ? "meeting-one-sheet" : undefined} className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
             {/* lva#1024: Aufnahme und Warnungen bleiben in ihrem festen Knoten;
                 die alte Bedienspalte und die untere Teilung entfallen. */}
-            <div ref={controlsSlot.host} className="shrink-0" />
+            <div
+              ref={controlsSlot.host}
+              data-testid={narrow && !detailActive ? "rec-strip" : undefined}
+              role={narrow && !detailActive ? "region" : undefined}
+              aria-label={narrow && !detailActive ? t("meetings.layout.controls") : undefined}
+              className="shrink-0"
+            />
             <div ref={contentSlot.host} className="flex min-h-0 min-w-0 flex-1 flex-col" />
-            {narrow && (
+            {detailActive && narrow && (
               <>
                 <div ref={hostDock} data-testid="play-dock-area" className="flex shrink-0 justify-center empty:hidden" />
                 {statusLine}
@@ -734,7 +744,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
       </div>
       {createPortal(contentCard, contentSlot.el)}
       {createPortal(controlsPiece, controlsSlot.el)}
-      {!detailActive && createPortal(lowerCard, lowerSlot.el)}
+      {!detailActive && !overview && createPortal(lowerCard, lowerSlot.el)}
       {chatMounted && createPortal(chatBody, chatSlot.el)}
     </PrepSlotContext.Provider>
   );

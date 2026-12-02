@@ -11,6 +11,7 @@ import { formatMeetingDate } from "@/lib/meetingDate";
 import type { QueuePlace } from "@/lib/meetingQueue";
 import { Input } from "../../ui/Input";
 import { TabList, type TabListItem } from "../../ui/TabList";
+import "./sheetTabs.css";
 import { TooltipTrigger } from "../../ui/TooltipTrigger";
 import { MARK, MARK_BUTTON, MARK_ICON } from "./headerMark";
 
@@ -476,7 +477,7 @@ export const MeetingHeader: React.FC<MeetingHeaderProps> = ({
           value={tab}
           onChange={onTab}
           ariaLabel={tabsLabel}
-          className="min-w-0 flex-1 overflow-x-auto border-b border-mid-gray/20"
+          className="meeting-sheet-tabs min-w-0 flex-1 overflow-x-auto border-b border-mid-gray/20"
         />
         {tabsEnd && (
           <div

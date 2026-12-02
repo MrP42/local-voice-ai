@@ -158,7 +158,7 @@ const health = (page: Page, channel: number, state: string) =>
 const openRecording = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   // Aufnahme laeuft: der Stopp-Knopf ist da, der Hoerer ist angemeldet.
   await expect(page.getByRole("button", { name: "Beenden" })).toBeVisible();
 };

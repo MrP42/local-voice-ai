@@ -92,6 +92,7 @@ import {
 import { useCommandSearch } from "./command/useCommandSearch";
 import { TrashView } from "./TrashView";
 import { ALL_PROJECTS } from "./projects/projectModel";
+import { useStableSlot } from "./useStableSlot";
 
 type JumpRequest = { citation: Citation; nonce: number };
 /** lva#1029: Suche im Transkript einer Aufnahme mit diesem Text öffnen. */
@@ -164,8 +165,8 @@ export const MeetingsSettings: React.FC = () => {
     (meeting: Meeting | null) => {
       setSelected(meeting);
       setSelectedId(meeting?.id ?? "");
+      setTrashOpen(false);
       if (meeting) {
-        setTrashOpen(false);
         setOpenPm(null);
         setOpenSuite(null);
       }
@@ -207,12 +208,12 @@ export const MeetingsSettings: React.FC = () => {
   const openTrash = () => {
     const active = document.activeElement;
     trashOpener.current = active instanceof HTMLElement ? active : null;
-    select(null);
+    showOverview();
     setTrashOpen(true);
     layout.drawer.setOpen(false);
   };
   const closeTrash = () => {
-    setTrashOpen(false);
+    showOverview();
     projects.select(ALL_PROJECTS);
     requestAnimationFrame(() => {
       const previous = trashOpener.current;
@@ -250,6 +251,8 @@ export const MeetingsSettings: React.FC = () => {
   // lva#1026: Platz der schwebenden Wiedergabe-Leiste.
   const [dockEl, setDockEl] = useState<HTMLDivElement | null>(null);
   const [prepSlot, setPrepSlot] = useState<HTMLDivElement | null>(null);
+  const [overviewPrepSlot, setOverviewPrepSlot] = useState<HTMLDivElement | null>(null);
+  const overview = useStableSlot("min-h-0 w-full");
 
   // Gemerkte Besprechung beim Start laden; gibt es sie nicht mehr, vergessen.
   // Hat inzwischen etwas anderes die Auswahl uebernommen (eine laufende
@@ -395,7 +398,10 @@ export const MeetingsSettings: React.FC = () => {
     (filter: ScopeFilter | null) => {
       setBriefRun(null);
       setGlobalFilter(filter);
-      if (filter) setRightTab("chat");
+      if (filter) {
+        setTrashOpen(false);
+        setRightTab("chat");
+      }
     },
     [setRightTab],
   );
@@ -407,6 +413,7 @@ export const MeetingsSettings: React.FC = () => {
   const openBrief = useCallback(
     (info: BriefInfo) => {
       const nonce = Date.now();
+      setTrashOpen(false);
       setGlobalFilter(info.filter);
       setRightTab("chat");
       setBriefRun(
@@ -835,7 +842,14 @@ export const MeetingsSettings: React.FC = () => {
   const goToProject = (id: string) => {
     setTrashOpen(false);
     projects.select(id);
-    if (layout.mode === "narrow") layout.drawer.setOpen(true);
+    showOverview();
+  };
+  const showOverview = () => {
+    select(null);
+    setOpenPm(null);
+    setOpenSuite(null);
+    setRightTab(notesTabRef.current);
+    layout.drawer.setOpen(false);
   };
 
   const hint = (text: string) => (
@@ -884,7 +898,7 @@ export const MeetingsSettings: React.FC = () => {
   );
 
   return (
-    <PrepSlotContext.Provider value={prepSlot}>
+    <PrepSlotContext.Provider value={selected ? prepSlot : overviewPrepSlot}>
     <PageShell
       fill
       title={t("workspace.recordings")}
@@ -916,13 +930,13 @@ export const MeetingsSettings: React.FC = () => {
             onPick={(id) => {
               setTrashOpen(false);
               projects.select(id);
-              open();
+              showOverview();
+              if (layout.mode === "wide") open();
             }}
           />
         )}
         projectsBody={
           <MeetingList
-            onBrowse={() => setTrashOpen(false)}
             onTrash={openTrash}
             projects={projects}
             drag={drag}
@@ -948,8 +962,16 @@ export const MeetingsSettings: React.FC = () => {
             onOpenProjectRun={openPmRun}
             onOpenSuiteProject={openSuiteProject}
             activeProjectMinutes={openPm}
+            overviewEl={overview.el}
+            onOverviewPrepSlot={setOverviewPrepSlot}
+            onOverview={showOverview}
+            onAskAll={() => {
+              askAll();
+              layout.drawer.setOpen(false);
+            }}
             commandSearch={
               <CommandSearchButton
+                field
                 open={command.open}
                 onOpen={command.openSearch}
               />
@@ -958,6 +980,7 @@ export const MeetingsSettings: React.FC = () => {
         }
         detailActive={selected !== null}
         contentOnly={trashOpen}
+        overview={!trashOpen && selected === null && !suiteContent && !pmContent && rightTab !== "chat"}
         slotRefs={{
           content: setContentEl,
           controls: setControlsEl,
@@ -967,7 +990,7 @@ export const MeetingsSettings: React.FC = () => {
         idleContent={
           trashOpen ? (
             <TrashView onClose={closeTrash} />
-          ) : suiteContent ?? pmContent ?? hint(t("meetings.layout.emptyContent"))
+          ) : suiteContent ?? pmContent ?? <div ref={overview.host} />
         }
         controls={
           <RecorderCard

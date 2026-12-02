@@ -4422,6 +4422,13 @@
       "restoreFailed": "Die Aufnahme konnte nicht wiederhergestellt werden. Versuchen Sie es im Papierkorb erneut.",
       "purgeFailed": "Die Aufnahme konnte nicht endgültig gelöscht werden. Bitte versuchen Sie es erneut."
     },
+    "overview": {
+      "search": "Suchen",
+      "recent": "Zuletzt",
+      "today": "Heute",
+      "yesterday": "Gestern",
+      "join": "Beitreten"
+    },
     "sheet": {
       "myNotes": "Meine Notizen",
       "document": "Dokument",
@@ -6756,7 +6763,7 @@
     "settingsHint": "Tastenkürzel, Audio und App anpassen.",
     "modelsHint": "Lokale Sprachmodelle verwalten.",
     "skip": "Zum Inhalt",
-    "recordings": "Aufnahmen",
+    "recordings": "Gespräche",
     "voiceStyle": "Ausdruck & Sprechstil",
     "voiceOptions": "Weitere Einstellungen zum Vorlesen",
     "voices": "Stimmen anhören & verwalten",
@@ -10039,7 +10046,7 @@
       "adoptionUnclear": "Übernahme unklar. Bitte prüfe den Text, bevor du erneut versuchst, das Transkript anzuhängen.",
       "unknownDuration": "Die Dauer eines früheren Teils ist unbekannt; der Text lässt sich nicht anfügen."
     },
-    "back": "Bibliothek",
+    "back": "Zur Bibliothek",
     "by": "von {{authors}}",
     "tabs": "Buchansicht",
     "bookFiles": {
@@ -10071,7 +10078,7 @@
     "generateHint": "Im Vorlesen mit einer Stimme vertonen.",
     "openReader": "Im Vorlesen öffnen",
     "transcribeHint": "Das Hörbuch lokal transkribieren; der Text erscheint danach im Reader.",
-    "transcribe": "Transkribieren",
+    "transcribe": "Transkript erstellen",
     "noText": "Keine Textfassung.",
     "importedAudio": "Importiertes Hörbuch ({{file}})",
     "noAudio": "Noch nicht vertont.",
