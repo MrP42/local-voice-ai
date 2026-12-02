@@ -270,7 +270,13 @@ const openDetail = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  // Y6: derselbe Titel steht auch unter "Zuletzt" in der Modulleiste.
+  const meeting = page
+    .getByTestId("meeting-overview")
+    .getByText("Kundentermin Meyer", { exact: true });
+  await expect(meeting).toHaveCount(1);
+  await meeting.click();
+  await page.getByRole("tab", { name: "Transkript", exact: true }).click();
   await expect(page.locator('[data-segment-index="1"]')).toBeVisible();
 };
 
