@@ -380,10 +380,11 @@ test.describe("Ruhiger Kopf", () => {
     await expect(more).toBeFocused();
     await page.keyboard.press("ArrowUp");
     await expect(items.last()).toBeFocused();
-    // Der letzte Eintrag ist „Löschen“: Enter öffnet die Rückfrage.
+    // Y9: Enter verschiebt direkt, Rueckgaengig ersetzt die Rueckfrage.
     await expect(items.last()).toHaveAttribute("data-testid", "menu-delete");
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("meeting-delete-confirm")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Rückgängig", exact: true })).toBeVisible();
+    await expect(page.getByTestId("meeting-delete-confirm")).toHaveCount(0);
   });
 
   test("schmal (390): Aktionen nur als Symbol mit Namen, Marken brechen um, nichts ragt hinaus", async ({

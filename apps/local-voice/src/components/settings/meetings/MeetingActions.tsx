@@ -321,7 +321,7 @@ export const MeetingActions: React.FC<MeetingActionsProps> = ({
     },
     {
       id: "delete",
-      label: t("meetings.actions.delete"),
+      label: t("meetings.trash.move"),
       icon: Trash2,
       iconClassName: "text-red-500",
       onSelect: onDelete,

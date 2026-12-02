@@ -113,6 +113,8 @@ interface RecWorkspaceProps {
   projectsRail: (open: () => void) => React.ReactNode;
   /** Gewaehlte Besprechung: die Detailansicht haengt ihre Teile in die Slots. */
   detailActive: boolean;
+  /** Y9: Papierkorb nutzt dieselbe ungeteilte Arbeitsflaeche. */
+  standalone?: boolean;
   slotRefs: RecSlotRefs;
   /** Arbeitsflaeche ohne gewaehlte Besprechung (Hinweis). */
   idleContent: React.ReactNode;
@@ -169,6 +171,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   projectsActionsRef,
   projectsRail,
   detailActive,
+  standalone = false,
   slotRefs,
   idleContent,
   controls,
@@ -465,7 +468,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
         }
         data-testid="rec-notes"
       >
-        {detailActive ? (
+        {detailActive || standalone ? (
           <div ref={slotRefs.notes} className="space-y-2 px-3 py-1.5" />
         ) : (
           idleNotes

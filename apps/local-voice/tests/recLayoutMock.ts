@@ -298,6 +298,29 @@ export const installRecMock = async (
                   (m: any) => m.id !== args.meetingId,
                 );
                 return null;
+              case "meetings_trash": {
+                if (w.__trashFail) throw "synthetic_failure";
+                const item = w.__meetings.find((m: any) => m.id === args.meetingId);
+                if (!item || ["recording", "processing", "queued"].includes(item.status)) throw "meeting_not_found_or_busy";
+                w.__trash = [...(w.__trash ?? []), { ...item, deleted_at: 1790000010 }];
+                w.__meetings = w.__meetings.filter((m: any) => m.id !== args.meetingId);
+                return null;
+              }
+              case "meetings_trash_list":
+                if (w.__trashListFail) throw "synthetic_failure";
+                return w.__trash ?? [];
+              case "meetings_restore": {
+                if (w.__restoreFail) throw "synthetic_failure";
+                const item = (w.__trash ?? []).find((m: any) => m.id === args.meetingId);
+                if (!item) throw "meeting_not_found";
+                w.__meetings.push({ ...item, deleted_at: null });
+                w.__trash = w.__trash.filter((m: any) => m.id !== args.meetingId);
+                return null;
+              }
+              case "meetings_trash_delete":
+                if (w.__trashDeleteFail) throw "synthetic_failure";
+                w.__trash = (w.__trash ?? []).filter((m: any) => m.id !== args.meetingId);
+                return null;
               case "meetings_set_folders":
                 w.__folderMap[args.meetingId] = args.folderIds;
                 return null;

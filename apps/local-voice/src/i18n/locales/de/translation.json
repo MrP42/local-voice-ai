@@ -4401,6 +4401,22 @@
     "unavailable": "Mikrofonpegel nicht verfügbar — Zugriff verweigert oder kein Gerät."
   },
   "meetings": {
+    "trash": {
+      "title": "Papierkorb",
+      "move": "In den Papierkorb",
+      "moved": "In den Papierkorb verschoben",
+      "undo": "Rückgängig",
+      "restore": "Wiederherstellen",
+      "restored": "Aufnahme wiederhergestellt",
+      "delete": "Endgültig löschen",
+      "confirmTitle": "Endgültig löschen?",
+      "confirm": "„{{title}}“ wird mit zugehörigen Daten und Audio endgültig gelöscht. Das lässt sich nicht rückgängig machen.",
+      "hint": "Aufnahmen wiederherstellen oder endgültig löschen. Die Aufbewahrungsfristen für Audio gelten weiterhin. Früher gelöschte Aufnahmen können nicht wiederhergestellt werden.",
+      "empty": "Der Papierkorb ist leer.",
+      "failed": "Die Aktion konnte nicht abgeschlossen werden. Bitte erneut versuchen.",
+      "retry": "Erneut versuchen",
+      "deletedAt": "Am {{date}} in den Papierkorb verschoben"
+    },
     "sheet": {
       "myNotes": "Meine Notizen",
       "document": "Dokument",

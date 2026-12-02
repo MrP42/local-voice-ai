@@ -28,6 +28,7 @@ import {
 } from "@/bindings";
 import { RecorderCard } from "./RecorderCard";
 import { MeetingList } from "./MeetingList";
+import { MeetingTrash } from "./MeetingTrash";
 import { MeetingDetail } from "./MeetingDetail";
 import { ParticipantNoticeButton } from "./ParticipantNotice";
 import { YoutubeLinkHost } from "./youtube/YoutubeLinkHost";
@@ -141,6 +142,7 @@ export const MeetingsSettings: React.FC = () => {
   const [autoRenameId, setAutoRenameId] = useState<string | null>(null);
   // Die gewaehlte Besprechung bleibt ueber Neuladen, Seitenwechsel und
   // Neustart (nur die ID; der Datensatz kommt frisch aus dem Backend).
+  const [trashOpen, setTrashOpen] = useState(false);
   const [selectedId, setSelectedId] = usePersistentState<string>(
     "meetings.selected",
     "",
@@ -160,6 +162,7 @@ export const MeetingsSettings: React.FC = () => {
   const select = useCallback(
     (meeting: Meeting | null) => {
       setSelected(meeting);
+      setTrashOpen(false);
       setSelectedId(meeting?.id ?? "");
       if (meeting) {
         setOpenPm(null);
@@ -168,6 +171,20 @@ export const MeetingsSettings: React.FC = () => {
     },
     [setSelectedId],
   );
+  // Y9: nach dem Entfernen verschwindet der Ausloeser. Wie beim Fragen-Feld
+  // bekommt ein sichtbarer Moduleinstieg den Fokus (schmal: Schubladenknopf).
+  const deleted = (id: string) => {
+    if (selected?.id === id) select(null);
+    requestAnimationFrame(() => {
+      for (const testId of ["open-trash", "sessions-expand", "sessions-open"]) {
+        const target = document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+        if (target?.isConnected && target.getClientRects().length > 0) {
+          target.focus({ preventScroll: true });
+          break;
+        }
+      }
+    });
+  };
   // Chat ueber viele Besprechungen: steht im Reiter "Fragen" der rechten
   // Spalte und bleibt stehen, wenn ein Beleg die Besprechung daneben oeffnet.
   const [globalFilter, setGlobalFilter] = useState<ScopeFilter | null>(null);
@@ -881,6 +898,7 @@ export const MeetingsSettings: React.FC = () => {
             counts={projects.counts}
             selection={projects.selection}
             onPick={(id) => {
+              setTrashOpen(false);
               projects.select(id);
               open();
             }}
@@ -888,6 +906,14 @@ export const MeetingsSettings: React.FC = () => {
         )}
         projectsBody={
           <MeetingList
+            onShowRecordings={() => setTrashOpen(false)}
+            onOpenTrash={() => {
+              select(null);
+              setOpenPm(null);
+              setOpenSuite(null);
+              setTrashOpen(true);
+              layout.drawer.setOpen(false);
+            }}
             projects={projects}
             drag={drag}
             actionsEl={projectsActionsEl}
@@ -896,9 +922,7 @@ export const MeetingsSettings: React.FC = () => {
               layout.drawer.setOpen(false);
             }}
             selected={selected}
-            onDeleted={(id) => {
-              if (selected?.id === id) select(null);
-            }}
+            onDeleted={deleted}
             onAsk={openGlobal}
             onPrepare={openBrief}
             liveId={recording.active ? recording.meetingId : null}
@@ -921,6 +945,7 @@ export const MeetingsSettings: React.FC = () => {
           />
         }
         detailActive={selected !== null}
+        standalone={trashOpen}
         slotRefs={{
           content: setContentEl,
           controls: setControlsEl,
@@ -928,7 +953,7 @@ export const MeetingsSettings: React.FC = () => {
           dock: setDockEl,
         }}
         idleContent={
-          suiteContent ?? pmContent ?? hint(t("meetings.layout.emptyContent"))
+          trashOpen ? <MeetingTrash /> : suiteContent ?? pmContent ?? hint(t("meetings.layout.emptyContent"))
         }
         controls={
           <RecorderCard
@@ -1011,7 +1036,7 @@ export const MeetingsSettings: React.FC = () => {
           chatOpen={chatOpen}
           onChatToggle={toggleChat}
           onMeetingChange={setSelected}
-          onDeleted={() => select(null)}
+          onDeleted={deleted}
           jumpRequest={jump}
           findRequest={findRequest}
           onPersonFilter={setPersonFilter}

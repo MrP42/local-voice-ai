@@ -486,27 +486,20 @@ test.describe("Symbolzeile und Menue", () => {
       .toContain("[0:04]: Guten Morgen zusammen");
   });
 
-  test("Menue: Loeschen fragt nach, Abbrechen loescht nichts, Bestaetigen loescht und schliesst die Ansicht", async ({
+  test("Menue: Y9 verschiebt ohne Rueckfrage in den Papierkorb und schliesst die Ansicht", async ({
     page,
   }) => {
     await openM2(page);
     await chooseMenu(page, "menu-delete");
-    const dialog = page.getByRole("dialog", { name: "Besprechung löschen?" });
-    await expect(dialog).toBeVisible();
-    // Fusszeile (das Kreuz oben traegt denselben Namen).
-    await dialog.getByRole("button", { name: "Abbrechen" }).last().click();
-    expect(await calls(page, "meetings_delete")).toHaveLength(0);
-    await expect(head(page)).toBeVisible();
-
-    await chooseMenu(page, "menu-delete");
-    await page.getByTestId("meeting-delete-confirm").click();
     await expect
-      .poll(async () => (await calls(page, "meetings_delete")).length)
+      .poll(async () => (await calls(page, "meetings_trash")).length)
       .toBe(1);
-    expect((await calls(page, "meetings_delete"))[0].args).toEqual({
+    expect((await calls(page, "meetings_trash"))[0].args).toEqual({
       meetingId: "m2",
     });
     await expect(head(page)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Rückgängig", exact: true })).toBeVisible();
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
   });
 });
 

@@ -427,6 +427,25 @@ impl<S> RunCore<S> {
         Ok(())
     }
 
+    /// Y9: reservieren, ohne eine laufende Sitzung abzubrechen.
+    pub(crate) fn reserve_trash(&self, meeting_id: &str) -> Result<(), String> {
+        let mut inner = self.lock();
+        let busy = match &inner.phase {
+            Phase::Starting(s) => s.meeting_id.as_deref() == Some(meeting_id),
+            Phase::Recording(run) => run.meeting_id == meeting_id,
+            Phase::Stopping { meeting_id: id, .. } => id == meeting_id,
+            Phase::Idle => false,
+        };
+        if busy || inner.finalizing.iter().any(|id| id == meeting_id) {
+            return Err(RECORDING_BUSY.to_string());
+        }
+        if inner.deleting.iter().any(|id| id == meeting_id) {
+            return Err("delete_in_progress".to_string());
+        }
+        inner.deleting.push(meeting_id.to_string());
+        Ok(())
+    }
+
     /// Gibt die Reservierung frei (nach dem Tombstone, oder wenn das Loeschen scheitert).
     pub(crate) fn release_delete(&self, meeting_id: &str) {
         let mut inner = self.lock();
@@ -677,6 +696,27 @@ mod tests {
     use std::time::Duration;
 
     type Core = RunCore<&'static str>;
+
+    #[test]
+    fn y9_trash_reservation_keeps_recording_and_blocks_new_starts() {
+        let core = Core::new();
+        recording(&core, "synthetic");
+        assert!(core.reserve_trash("synthetic").is_err());
+        assert_eq!(core.with_session(|s| s.copied()), Some("sitzung"));
+        core.reserve_trash("other").unwrap();
+        assert!(core.reserve_trash("other").is_err());
+        core.release_delete("other");
+        let (_, ticket) = running(&core);
+        let finalizing = ticket.finish();
+        assert!(core.reserve_trash("synthetic").is_err());
+        drop(finalizing);
+        core.reserve_trash("synthetic").unwrap();
+        assert!(core.begin_start(None, Some("synthetic")).is_err());
+        core.release_delete("synthetic");
+        let starting = core.begin_start(None, Some("synthetic")).unwrap();
+        assert!(core.reserve_trash("synthetic").is_err());
+        drop(starting);
+    }
 
     /// Wartet (ohne Schlafzeit), bis `n` Threads in der Condvar des Kerns stehen: danach geht
     /// kein Aufwecken mehr verloren, und das Ergebnis haengt von keiner Zeit ab.

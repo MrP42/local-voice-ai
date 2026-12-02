@@ -4401,6 +4401,22 @@
     "unavailable": "Microphone level unavailable — access denied or no device."
   },
   "meetings": {
+    "trash": {
+      "title": "Trash",
+      "move": "Move to trash",
+      "moved": "Moved to trash",
+      "undo": "Undo",
+      "restore": "Restore",
+      "restored": "Recording restored",
+      "delete": "Delete permanently",
+      "confirmTitle": "Delete permanently?",
+      "confirm": "“{{title}}” and its associated data and audio will be deleted permanently. This cannot be undone.",
+      "hint": "Restore recordings or delete them permanently. Audio retention periods still apply. Previously deleted recordings cannot be restored.",
+      "empty": "The trash is empty.",
+      "failed": "The action could not be completed. Please try again.",
+      "retry": "Try again",
+      "deletedAt": "Moved to trash on {{date}}"
+    },
     "sheet": {
       "myNotes": "My notes",
       "document": "Document",

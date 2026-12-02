@@ -384,6 +384,54 @@ pub async fn meetings_get_documents(
 #[tauri::command]
 #[specta::specta]
 pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    delete_meeting(app, meeting_id, false).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_trash_list(app: tauri::AppHandle) -> Result<Vec<Meeting>, String> {
+    store_of(&app)?.list_trash().map_err(store_err)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_trash(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    let store = store_of(&app)?;
+    // Dieselbe Recorder-Reservierung wie beim Loeschen schuetzt gegen einen
+    // gleichzeitigen Start. Der neue Pfad entfernt weder Kinder noch Dateien.
+    let _reservation = match app.try_state::<Arc<MeetingRecorderManager>>() {
+        Some(recorder) => {
+            let recorder = Arc::clone(&recorder);
+            let id = meeting_id.clone();
+            Some(tauri::async_runtime::spawn_blocking(move || recorder.reserve_trash(&id))
+                .await.map_err(|_| "recording_busy".to_string())??)
+        }
+        None => None,
+    };
+    // Atomar gegen neue Verarbeitungen reservieren, nicht nur den Zustand lesen.
+    let _job = job::global().try_start(&meeting_id, Arc::new(|_| {}))
+        .map_err(|e| e.code().to_string())?;
+    store.trash_meeting(&meeting_id).map_err(store_err)?;
+    indexer::submit(&app, IndexJob::Deleted(meeting_id));
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_restore(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    let store = store_of(&app)?;
+    store.restore_meeting(&meeting_id).map_err(store_err)?;
+    indexer::submit(&app, IndexJob::Meeting(meeting_id));
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_trash_delete(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    delete_meeting(app, meeting_id, true).await
+}
+
+async fn delete_meeting(app: tauri::AppHandle, meeting_id: String, trashed: bool) -> Result<(), String> {
     let store = store_of(&app)?;
     let queue = queue_of(&app)?;
     let _reservation = match app.try_state::<Arc<MeetingRecorderManager>>() {
@@ -391,7 +439,13 @@ pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Resul
             let recorder = Arc::clone(&recorder);
             let id = meeting_id.clone();
             Some(
-                tauri::async_runtime::spawn_blocking(move || recorder.reserve_delete(&id))
+                tauri::async_runtime::spawn_blocking(move || {
+                    if trashed {
+                        recorder.reserve_trash(&id)
+                    } else {
+                        recorder.reserve_delete(&id)
+                    }
+                })
                     .await
                     .map_err(|e| format!("meetings_delete panicked: {e}"))??,
             )
@@ -400,11 +454,28 @@ pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Resul
     };
     // P8a: eine laufende Verarbeitung (Import, Enddurchlauf, Notizen ...) endet,
     // bevor ihre Audiodateien verschwinden. Ohne Auftrag ist das ein leerer Aufruf.
-    let _ = job::global().stop(&meeting_id);
+    let _job = if trashed {
+        // Ein veralteter Papierkorbdialog darf einen inzwischen wiederhergestellten
+        // Auftrag weder stoppen noch aus der Warteschlange nehmen.
+        Some(job::global().try_start(&meeting_id, Arc::new(|_| {}))
+            .map_err(|e| e.code().to_string())?)
+    } else {
+        let _ = job::global().stop(&meeting_id);
+        None
+    };
     // U7: aus der Warteschlange nehmen (ein laufender Import endet, ein wartender
     // wird nie mehr gestartet).
-    queue.forget(&meeting_id);
-    let paths = store.soft_delete_meeting(&meeting_id).map_err(store_err)?;
+    if !trashed {
+        queue.forget(&meeting_id);
+    }
+    let paths = if trashed {
+        store.delete_trashed_meeting(&meeting_id)
+    } else {
+        store.soft_delete_meeting(&meeting_id)
+    }.map_err(store_err)?;
+    if trashed {
+        queue.forget(&meeting_id);
+    }
     indexer::submit(&app, IndexJob::Deleted(meeting_id.clone())); // M4-P4b
     super::meeting_voiceprint::forget_meeting(&meeting_id); // Stimmprofile 2a
     delete_audio_files(&paths);

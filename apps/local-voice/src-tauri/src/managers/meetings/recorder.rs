@@ -2524,6 +2524,15 @@ impl MeetingRecorderManager {
         }
     }
 
+    /// Y9: eine beendete Aufnahme reservieren, ohne laufende Captures anzutasten.
+    pub fn reserve_trash(self: &Arc<Self>, meeting_id: &str) -> Result<DeleteReservation, String> {
+        self.core.reserve_trash(meeting_id)?;
+        Ok(DeleteReservation {
+            recorder: Arc::clone(self),
+            meeting_id: meeting_id.to_string(),
+        })
+    }
+
     /// lva#538: VOR dem Loeschen der Besprechung `meeting_id` (`meetings_delete`). Reserviert das
     /// Loeschen und bringt die Besprechung in einen Zustand, in dem ihre Dateien weg duerfen:
     /// ein laufender Start in sie endet mit `meeting_not_found` und hat aufgeraeumt, eine

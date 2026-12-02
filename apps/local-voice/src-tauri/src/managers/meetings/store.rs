@@ -2166,7 +2166,7 @@ impl MeetingStore {
         let now = Utc::now().timestamp();
         let updated = conn.execute(
             "UPDATE meetings SET mic_audio_path = ?1, system_audio_path = ?2, duration_ms = ?3, updated_at = ?4
-             WHERE id = ?5 AND deleted_at IS NULL",
+             WHERE id = ?5 AND (deleted_at IS NULL OR json_extract(metadata_json, '$.trash_v1') = 1)",
             params![mic, system, duration_ms.map(|v| v as i64), now, id],
         )?;
         if updated == 0 {
@@ -2314,7 +2314,7 @@ impl MeetingStore {
         let now = Utc::now().timestamp();
         let updated = conn.execute(
             "UPDATE meetings SET audio_retention_until = ?1, updated_at = ?2
-             WHERE id = ?3 AND deleted_at IS NULL",
+             WHERE id = ?3 AND (deleted_at IS NULL OR json_extract(metadata_json, '$.trash_v1') = 1)",
             params![until, now, id],
         )?;
         if updated == 0 {
@@ -2323,9 +2323,9 @@ impl MeetingStore {
         Ok(())
     }
 
-    /// Meetings whose audio is due for hard-deletion: not soft-deleted (that
-    /// cascade already hard-deletes on its own path) and past their
-    /// `audio_retention_until`. Task 12 (`retention::purge_due_audio`).
+    /// Meetings whose audio is past `audio_retention_until`, including Y9
+    /// trash. Legacy tombstones belong to the destructive cascade instead.
+    /// Task 12 (`retention::purge_due_audio`).
     pub fn meetings_with_due_audio(&self, now_unix: i64) -> Result<Vec<Meeting>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(
@@ -2333,7 +2333,7 @@ impl MeetingStore {
                     mic_audio_path, system_audio_path, duration_ms, consent_confirmed_at,
                     audio_retention_until, source_path, description, created_at, deleted_at
              FROM meetings
-             WHERE deleted_at IS NULL
+             WHERE (deleted_at IS NULL OR json_extract(metadata_json, '$.trash_v1') = 1)
                AND audio_retention_until IS NOT NULL
                AND audio_retention_until <= ?1",
         )?;
@@ -2372,6 +2372,71 @@ impl MeetingStore {
             .query_map(params![limit, offset], Self::map_meeting)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(meetings)
+    }
+
+    /// Y9: nur der neue Pfad markiert wiederherstellbare Eintraege. Kinder,
+    /// Projekte und Audio bleiben erhalten; alte Tombstones bekommen den Marker nie.
+    pub fn trash_meeting(&self, id: &str) -> Result<()> {
+        let conn = self.get_connection()?;
+        let changed = conn.execute(
+            "UPDATE meetings SET deleted_at = ?1, updated_at = ?1,
+             metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.trash_v1', 1)
+             WHERE id = ?2 AND deleted_at IS NULL AND status NOT IN ('recording', 'processing', 'queued')",
+            params![Utc::now().timestamp(), id],
+        )?;
+        if changed != 1 {
+            return Err(anyhow!("meeting_not_found_or_busy"));
+        }
+        crate::managers::people::prep::cache_clear();
+        Ok(())
+    }
+
+    pub fn list_trash(&self) -> Result<Vec<Meeting>> {
+        let conn = self.get_connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, status, source, started_at, ended_at, language,
+                    mic_audio_path, system_audio_path, duration_ms, consent_confirmed_at,
+                    audio_retention_until, source_path, description, created_at, deleted_at
+             FROM meetings WHERE deleted_at IS NOT NULL AND json_extract(metadata_json, '$.trash_v1') = 1
+             ORDER BY deleted_at DESC, id",
+        )?;
+        let rows = stmt.query_map([], Self::map_meeting)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn restore_meeting(&self, id: &str) -> Result<()> {
+        let conn = self.get_connection()?;
+        let changed = conn.execute(
+            "UPDATE meetings SET deleted_at = NULL, updated_at = ?1,
+             metadata_json = json_remove(metadata_json, '$.trash_v1')
+             WHERE id = ?2 AND deleted_at IS NOT NULL AND json_extract(metadata_json, '$.trash_v1') = 1",
+            params![Utc::now().timestamp(), id],
+        )?;
+        if changed != 1 {
+            return Err(anyhow!("meeting_not_found"));
+        }
+        Ok(())
+    }
+
+    /// Die bestehende Kaskade innerhalb derselben Transaktion ausfuehren:
+    /// kein anderer Leser sieht den Eintrag zwischenzeitlich als lebend.
+    pub fn delete_trashed_meeting(&self, id: &str) -> Result<Vec<String>> {
+        let mut conn = self.get_connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE meetings SET deleted_at = NULL,
+             metadata_json = json_remove(metadata_json, '$.trash_v1')
+             WHERE id = ?1 AND deleted_at IS NOT NULL AND json_extract(metadata_json, '$.trash_v1') = 1",
+            params![id],
+        )?;
+        if changed != 1 {
+            return Err(anyhow!("meeting_not_found"));
+        }
+        let paths = Self::soft_delete_in_tx(&tx, id, Utc::now().timestamp())?;
+        tx.commit()?;
+        crate::managers::people::prep::cache_clear();
+        Ok(paths)
     }
 
     /// Soft-deletes a meeting and all of its child rows. Returns the audio
@@ -3972,6 +4037,41 @@ impl MeetingStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn y9_trash_preserves_children_and_never_restores_legacy_deletions() {
+        let s = store();
+        let m = s.create_meeting("synthetic", MeetingSource::Live, Some(1)).unwrap();
+        let old = s.create_meeting("synthetic old", MeetingSource::Live, Some(1)).unwrap();
+        let conn = s.get_connection().unwrap();
+        conn.execute("UPDATE meetings SET status = 'ready'", []).unwrap();
+        s.set_metadata_key(&m.id, "synthetic", serde_json::json!(42)).unwrap();
+        s.set_audio_paths(&m.id, Some("synthetic.wav"), None, Some(100)).unwrap();
+        s.set_retention_until(&m.id, Some(10)).unwrap();
+        conn.execute("INSERT INTO meeting_notes (meeting_id, blocks_json, revision, created_at, updated_at) VALUES (?1, '[]', 1, 1, 1)", params![m.id]).unwrap();
+        s.soft_delete_meeting(&old.id).unwrap();
+        s.trash_meeting(&m.id).unwrap();
+        assert!(s.get_meeting(&m.id).unwrap().is_none());
+        assert_eq!(s.list_trash().unwrap().iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec![m.id.as_str()]);
+        assert!(s.restore_meeting(&old.id).is_err());
+        assert!(s.delete_trashed_meeting(&old.id).is_err());
+        let child_deleted: Option<i64> = conn.query_row("SELECT deleted_at FROM meeting_notes WHERE meeting_id = ?1", params![m.id], |r| r.get(0)).unwrap();
+        assert_eq!(child_deleted, None);
+        assert_eq!(s.meetings_with_due_audio(10).unwrap().iter().filter(|row| row.id == m.id).count(), 1);
+        // Gegenprobe: die alten WHERE deleted_at IS NULL lassen beide Updates scheitern.
+        s.set_audio_paths(&m.id, None, None, Some(100)).unwrap();
+        s.set_retention_until(&m.id, None).unwrap();
+        s.restore_meeting(&m.id).unwrap();
+        assert_eq!(s.metadata_json(&m.id).unwrap().unwrap()["synthetic"], 42);
+        assert!(s.get_meeting(&m.id).unwrap().unwrap().mic_audio_path.is_none());
+        assert!(s.delete_trashed_meeting(&m.id).is_err());
+        s.trash_meeting(&m.id).unwrap();
+        s.delete_trashed_meeting(&m.id).unwrap();
+        assert!(s.list_trash().unwrap().is_empty());
+        assert!(s.restore_meeting(&m.id).is_err());
+        let child_deleted: Option<i64> = conn.query_row("SELECT deleted_at FROM meeting_notes WHERE meeting_id = ?1", params![m.id], |r| r.get(0)).unwrap();
+        assert!(child_deleted.is_some());
+    }
 
     fn store() -> MeetingStore {
         // open_at mit Tempdir-Datei — In-Memory geht nicht, weil der Store pro Aufruf öffnet (History-Muster)
