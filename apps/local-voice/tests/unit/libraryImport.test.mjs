@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
+
+// Ohne installiertes Vitest auch direkt mit node --test ausführbar.
+const { test } = await import("vitest").catch((error) => {
+  if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  return import("node:test");
+});
+const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+const source = read("src/lib/library/importFile.ts");
+const tracksOf = (audio) => audio?.tracks?.length ? audio.tracks : audio ? [audio] : [];
+
+// Nur die Systemgrenze ersetzen: Import und Auftragsstart laufen im Original.
+function library(code = source, initial = null) {
+  let book = initial;
+  const started = [];
+  const deleted = [];
+  const context = {
+    tracksOf,
+    pendingJobs: (b) => tracksOf(b.audio).flatMap((t) => t.transcript_job ? [t.transcript_job] : []),
+    jobsOfTrack: (t) => t.transcript_job ? [{ job: t.transcript_job }] : [],
+    planSections: () => [],
+    kindOfFile: () => "audio",
+    fileNameOf: (path) => path.split("/").at(-1),
+    primaryAudioKey: () => "synthetic-progress",
+    removeProgress() {},
+    commands: {
+      libraryList: async () => ({ status: "ok", data: book ? [book] : [] }),
+      librarySave: async (next) => {
+        book = { ...next, id: "synthetic-book" };
+        return { status: "ok", data: book };
+      },
+      libraryAudioImport: async (_id, path) => {
+        book = { ...book, audio: { file: path, duration_ms: 1000, transcript_job: null }, audio_path: path };
+        return { status: "ok", data: book };
+      },
+      libraryAudioImportTracks: async (_id, paths, append) => {
+        book = {
+          ...book,
+          audio: { tracks: [
+            ...(append ? tracksOf(book.audio) : []),
+            ...paths.map((path) => ({ file: path, duration_ms: 1000, transcript_job: null })),
+          ] },
+          audio_path: paths[0],
+          audio_paths: [...(append ? book.audio_paths ?? [] : []), ...paths],
+        };
+        return { status: "ok", data: book };
+      },
+      libraryCoverFromAudio: async () => ({ status: "ok", data: book }),
+      meetingsImportAudiobookPart: async (path) => {
+        started.push(path);
+        return { status: "ok", data: `synthetic-job-${started.length}` };
+      },
+      meetingsDelete: async (id) => deleted.push(id),
+    },
+  };
+  const executable = code.replace(/import[\s\S]*?from "[^"]+";/g, "").replace(/^export /gm, "");
+  runInNewContext(stripTypeScriptTypes(executable), context);
+  return { api: context, started, deleted, book: () => book };
+}
+
+const file = { path: "synthetic/one.mp3", name: "one.mp3", kind: "audio", title: "Synthetic", authors: [] };
+const group = { paths: [file.path, "synthetic/two.mp3"], title: file.title, authors: [] };
+
+for (const [name, invoke] of [
+  ["Einzeldatei", (api, options) => api.addToLibrary(file, options)],
+  ["Gruppe", (api, options) => api.addAudioGroup(group, options)],
+  ["Gruppe mit einer Datei", (api, options) => api.addAudioGroup({ ...group, paths: [file.path] }, options)],
+]) {
+  test(`${name}: Import ohne Auftrag; ausdrückliche Auswahl startet Transkription`, async () => {
+    const plain = library();
+    await invoke(plain.api);
+    assert.equal(plain.started.length, 0);
+    assert.equal(plain.book().text, null);
+    assert.ok(plain.book().audio);
+    const optedIn = library();
+    await invoke(optedIn.api, { transcribe: true });
+    assert.ok(optedIn.started.length > 0);
+    // Gegenprobe: die bisherige Vorgabe startet ungefragt.
+    const old = library(source.replaceAll("transcribe = false", "transcribe = true"));
+    await invoke(old.api);
+    assert.ok(old.started.length > 0);
+  });
+}
+
+test("Anhängen an ein Transkript startet weder im Drop noch im Detail neue Aufträge", async () => {
+  for (const detail of [false, true]) {
+    const setup = library();
+    await setup.api.addAudioGroup(group, { transcribe: false });
+    const before = { ...setup.book(), text: { page_id: "synthetic-page", origin: "transcript" } };
+    const current = library(source, before);
+    if (detail) await current.api.importAudioParts(before, ["synthetic/three.mp3"], true);
+    else await current.api.addAudioGroup({ ...group, paths: ["synthetic/three.mp3"] }, { attachTo: before, append: true });
+    assert.equal(current.started.length, 0);
+    assert.equal(tracksOf(current.book().audio).length, 3);
+    assert.equal(current.book().text.page_id, "synthetic-page");
+    const oldSource = detail
+      ? source.replace("  return withCover;", `
+  if (append && before.text?.origin === "transcript") {
+    const next = await transcribeTracks(book.id, undefined, tracksOf(before.audio).length);
+    if (next) return next;
+  }
+  return withCover;`)
+      : source.replaceAll("transcribe = false", "transcribe = true");
+    const old = library(oldSource, before);
+    if (detail) await old.api.importAudioParts(before, ["synthetic/three.mp3"], true);
+    else await old.api.addAudioGroup({ ...group, paths: ["synthetic/three.mp3"] }, { attachTo: before, append: true });
+    assert.equal(old.started.length, 1);
+  }
+});
+
+test("Expliziter Start übernimmt vorhandene Aufträge und ergänzt nur fehlende Teile", async () => {
+  const current = library();
+  await current.api.addAudioGroup(group, { transcribe: false });
+  current.book().audio.tracks[0].transcript_job = "synthetic-existing";
+  await current.api.transcribeTracks("synthetic-book");
+  assert.deepEqual(current.started, ["synthetic/two.mp3"]);
+  assert.equal(current.book().audio.tracks[0].transcript_job, "synthetic-existing");
+  assert.equal(current.deleted.length, 0);
+});
+
+test("Dialog startet und öffnet erneut ohne Transkript-Auswahl", () => {
+  const dialog = read("src/components/library/AddBookDialog.tsx");
+  const initial = dialog.match(/\[transcribe, setTranscribe\] = useState\((true|false)\)/)?.[1];
+  assert.equal(initial, "false");
+  assert.match(dialog, /setTranscribe\(false\)/);
+  assert.notEqual(dialog.replace("[transcribe, setTranscribe] = useState(false)", "[transcribe, setTranscribe] = useState(true)").match(/\[transcribe, setTranscribe\] = useState\((true|false)\)/)?.[1], "false");
+});
+
+test("Startknopf nur bei Audio ohne Text und ohne vorhandenen Auftrag", () => {
+  const detail = read("src/components/library/BookDetail.tsx");
+  const declarations = detail.match(/  const transcribing = [^\n]+\n  const canTranscribe = [^\n]+/)?.[0];
+  assert.ok(declarations);
+  const canStart = runInNewContext(`(book, job) => { ${declarations} return canTranscribe; }`, {
+    pendingJobs: (b) => tracksOf(b.audio).flatMap((t) => t.transcript_job ? [t.transcript_job] : []),
+  });
+  const book = { audio_path: "synthetic/one.mp3", audio: { transcript_job: null }, text: null };
+  assert.equal(canStart(book), true);
+  assert.equal(canStart({ ...book, text: { origin: "transcript" } }), false);
+  assert.equal(canStart({ ...book, audio: { transcript_job: "synthetic-existing" } }), false);
+  assert.equal(canStart(book, { status: "processing" }), false);
+  assert.equal(canStart({ ...book, audio_path: null }), false);
+  assert.match(detail, /\{canTranscribe && \([\s\S]*?onClick=\{\(\) => void transcribe\(\)\}/);
+  // Gegenprobe: ein fehlender Auftrags-Guard bietet einen zweiten Start an.
+  const old = runInNewContext(`(book, job) => { ${declarations.replace(" && !transcribing", "")} return canTranscribe; }`, { pendingJobs: () => ["synthetic-existing"] });
+  assert.equal(old(book), true);
+});

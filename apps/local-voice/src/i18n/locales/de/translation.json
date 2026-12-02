@@ -10029,7 +10029,7 @@
       "adoptionUnclear": "Übernahme unklar. Bitte prüfe den Text, bevor du erneut versuchst, das Transkript anzuhängen.",
       "unknownDuration": "Die Dauer eines früheren Teils ist unbekannt; der Text lässt sich nicht anfügen."
     },
-    "back": "Bibliothek",
+    "back": "Zur Bibliothek",
     "by": "von {{authors}}",
     "tabs": "Buchansicht",
     "bookFiles": {
@@ -10061,7 +10061,7 @@
     "generateHint": "Im Vorlesen mit einer Stimme vertonen.",
     "openReader": "Im Vorlesen öffnen",
     "transcribeHint": "Das Hörbuch lokal transkribieren; der Text erscheint danach im Reader.",
-    "transcribe": "Transkribieren",
+    "transcribe": "Transkript erstellen",
     "noText": "Keine Textfassung.",
     "importedAudio": "Importiertes Hörbuch ({{file}})",
     "noAudio": "Noch nicht vertont.",

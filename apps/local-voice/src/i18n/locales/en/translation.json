@@ -10029,7 +10029,7 @@
       "adoptionUnclear": "Transcript adoption is unclear. Please check the text before trying to append the transcript again.",
       "unknownDuration": "The duration of an earlier part is unknown; the text cannot be appended."
     },
-    "back": "Library",
+    "back": "Back to library",
     "by": "by {{authors}}",
     "tabs": "Book view",
     "bookFiles": {
@@ -10061,7 +10061,7 @@
     "generateHint": "Narrate it with a voice in Read aloud.",
     "openReader": "Open in Read aloud",
     "transcribeHint": "Transcribe the audiobook locally; the text then appears in the reader.",
-    "transcribe": "Transcribe",
+    "transcribe": "Create transcript",
     "noText": "No text version.",
     "importedAudio": "Imported audiobook ({{file}})",
     "noAudio": "Not narrated yet.",

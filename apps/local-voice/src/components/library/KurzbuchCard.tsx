@@ -352,7 +352,7 @@ export function KurzbuchCard({
           </Button>
         ) : (
           !transcribing && (
-            <Button onClick={onTranscribe} disabled={busy}>
+            <Button onClick={onTranscribe} disabled={busy} data-testid="kurzbuch-transcribe">
               {t("library.transcribe")}
             </Button>
           )
