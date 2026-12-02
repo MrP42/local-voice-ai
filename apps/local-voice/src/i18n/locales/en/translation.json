@@ -5059,7 +5059,18 @@
       "titleLabel": "Meeting title",
       "autoscroll": "Scroll along automatically",
       "autoscrollPaused": "Auto-scroll paused – scroll to the end to resume.",
-      "toLiveEnd": "Jump to live"
+      "toLiveEnd": "Jump to latest"
+    },
+    "capsule": {
+      "title": "Current recording",
+      "options": "Recording options",
+      "optionsHint": "Choose microphone and automatic AI notes",
+      "nextMicrophone": "Microphone for the next recording",
+      "refreshMicrophones": "Refresh microphones",
+      "autoNotes": "Automatic AI notes",
+      "warnings_one": "{{count}} recording notice",
+      "warnings_other": "{{count}} recording notices",
+      "provisional": "Provisional"
     },
     "status": {
       "recording": "Recording",
