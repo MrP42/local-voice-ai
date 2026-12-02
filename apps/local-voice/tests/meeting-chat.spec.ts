@@ -444,12 +444,12 @@ const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await expect(page.getByText("Kundentermin Meyer")).toBeVisible();
+  await expect(page.getByTestId("meeting-overview").getByText("Kundentermin Meyer")).toBeVisible();
 };
 
 const openDetail = async (page: Page) => {
   await openRecordings(page);
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await page.getByTestId("meeting-overview").getByText("Kundentermin Meyer", { exact: true }).click();
   await expect(
     page.getByTestId("status-ask"),
   ).toBeVisible();
