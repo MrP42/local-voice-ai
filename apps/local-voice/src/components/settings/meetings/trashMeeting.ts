@@ -19,6 +19,7 @@ export async function trashMeeting(id: string, t: TFunction): Promise<boolean> {
     if (result.status === "error") throw new Error("trash_failed");
     notifyMeetingsChanged();
     toast.success(t("meetings.trash.moved"), {
+      id: `meeting-trash-${id}`,
       duration: 10000,
       action: {
         label: t("meetings.trash.undo"),

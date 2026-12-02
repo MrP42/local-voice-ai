@@ -70,7 +70,7 @@ export const TrashView: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         <Button onClick={onClose}>{t("meetings.trash.back")}</Button>
       </div>
       <p className="my-4 text-sm text-text/70">{t("meetings.trash.retention")}</p>
-      {error && <Alert variant="error">{error}</Alert>}
+      {error && <div role="alert"><Alert variant="error">{error}</Alert></div>}
       {error && <Button onClick={() => void load()}>{t("meetings.trash.retry")}</Button>}
       {loading ? <p role="status">{t("meetings.trash.loading")}</p> : items.length === 0 && !error ? (
         <p role="status" className="py-8 text-text/70">{t("meetings.trash.empty")}</p>
@@ -94,7 +94,7 @@ export const TrashView: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <Button variant="danger" disabled={busy} data-testid="trash-purge-confirm" onClick={() => { if (target) void act(target, true); }}>{t("meetings.trash.purge")}</Button>
         </>}>
         <p>{t("meetings.trash.confirm", { title: target?.title ?? "" })}</p>
-        {error && <Alert variant="error">{error}</Alert>}
+        {error && <div role="alert"><Alert variant="error">{error}</Alert></div>}
       </Dialog>
     </section>
   );

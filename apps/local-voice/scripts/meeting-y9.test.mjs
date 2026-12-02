@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 const source = readFileSync(new URL("../src/components/settings/meetings/trashMeeting.ts", import.meta.url), "utf8");
 
-function rig(code = source) {
+function rig(code = source, sonner) {
   const calls = [];
   const notices = [];
   let action;
@@ -23,7 +23,7 @@ function rig(code = source) {
     },
   ]));
   const imports = {
-    sonner: { toast: {
+    sonner: sonner ?? { toast: {
       success: (message, options) => { notices.push(message); action = options?.action ?? action; },
       error: (message) => notices.push(message),
     } },
@@ -37,8 +37,35 @@ function rig(code = source) {
   };
   const js = ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(js, context);
-  return { calls, notices, state, move: () => context.exports.trashMeeting("synthetic-id", (key) => key), undo: () => action.onClick() };
+  return { calls, notices, state, move: (id = "synthetic-id") => context.exports.trashMeeting(id, (key) => key), undo: () => action.onClick() };
 }
+
+async function checkUndoCount(code) {
+  // Echter Sonner-Speicher: wiederholtes Verschieben ersetzt dieselbe Aktion,
+  // verschiedene Aufnahmen behalten ihre eigenen Rueckgaengig-Handlungen.
+  const sonner = require("sonner");
+  sonner.toast.dismiss();
+  try {
+    const r = rig(code, sonner);
+    await r.move();
+    await sonner.toast.getToasts().find((item) => item.action)?.action.onClick();
+    await new Promise(setImmediate);
+    await r.move();
+    assert.equal(sonner.toast.getToasts().filter((item) => item.action).length, 1);
+    await r.move("synthetic-other");
+    assert.equal(sonner.toast.getToasts().filter((item) => item.action).length, 2);
+  } finally {
+    sonner.toast.dismiss();
+  }
+}
+
+test("Y9 erneutes Verschieben derselben Aufnahme bietet genau ein Undo", () => checkUndoCount(source));
+
+test("Gegenprobe: ohne feste Meldungs-ID entstehen doppelte Undo-Aktionen", async () => {
+  const broken = source.replace(/      id: `meeting-trash-\$\{id\}`,\n/, "");
+  assert.notEqual(broken, source);
+  await assert.rejects(() => checkUndoCount(broken), assert.AssertionError);
+});
 
 test("Y9 sichert Notizen vor dem eigenen Backendpfad, Undo stellt wieder her", async () => {
   const r = rig();
@@ -110,6 +137,7 @@ test("Y9 geaenderte TS-Dateien sind syntaktisch lesbar, en/de-Schluessel stimmen
     "src/components/settings/meetings/projects/ProjectsRail.tsx",
     "tests/recLayoutMock.ts",
     "tests/meeting-y9.spec.ts",
+    "tests/meeting-live-narrow.spec.ts",
     "tests/meeting-empty-entry.spec.ts",
     "tests/meeting-header.spec.ts",
     "tests/meeting-quiet-header.spec.ts",

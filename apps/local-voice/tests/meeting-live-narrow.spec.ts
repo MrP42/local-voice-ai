@@ -157,7 +157,8 @@ test("schmal: Kopf, Aufnahmezeile und ein Reiterband ohne Bedienspalte", async (
   await expect(page.getByTestId("rec-actions")).toHaveCount(0);
   await expect(page.getByTestId("resize-split")).toHaveCount(0);
   await content.getByTestId("meeting-menu").click();
-  await expect(page.getByRole("menuitem", { name: /Besprechung löschen/ })).toBeDisabled();
+  await expect(page.getByRole("menuitem", { name: "In den Papierkorb", exact: true })).toBeDisabled();
+  expect(await calls(page, "meetings_trash")).toHaveLength(0);
   await page.keyboard.press("Escape");
   await content.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   await expect(pad(page)).toBeVisible();
