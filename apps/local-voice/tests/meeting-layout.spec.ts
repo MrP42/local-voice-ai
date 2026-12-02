@@ -68,6 +68,9 @@ test("AK2: Auswahl zeigt ein Blatt mit allen Inhalten, die Liste bleibt stehen",
   await openRecordings(page, 1920, 1050);
   await pickMeeting(page, "m2");
   const content = page.getByTestId("rec-content");
+  // Gegenprobe: ein wiederverwendeter Portal-Host behaelt die Tagesliste im Blatt.
+  await expect(page.getByTestId("meeting-overview")).toHaveCount(0);
+  await expect(page.locator('[data-meeting-id="m2"]')).toHaveCount(1);
   await expect(content.getByRole("heading", { name: TITLE_M2 })).toBeVisible();
   await expect(page.getByTestId("rec-controls")).toHaveCount(0);
   for (const name of ["Transkript", "Meine Notizen", "Protokoll"]) {
@@ -397,7 +400,8 @@ test("AK8: widths and collapsed state survive reload and page switch", async ({
 
   const check = async () => {
     expect((await box(page, "rec-sessions")).width).toBeCloseTo(298, 0);
-    await page.getByTestId("module-ask").click();
+    // Y6: "Fragen" oeffnet die Spalte absichtlich. Den gemerkten Zustand
+    // pruefen, ohne ihn durch diesen erneuten Auftrag zu veraendern.
     await expect(page.getByTestId("right-expand")).toBeVisible();
   };
   await check();
@@ -454,12 +458,23 @@ test("AK8: a remembered recording that no longer exists is forgotten", async ({
     localStorage.setItem("lva.ui.meetings.selected", "gone");
   });
   await openRecordings(page, 1920, 1050);
-  await expect(page.getByTestId("rec-content")).toContainText(
-    "Wähle eine Aufnahme",
-  );
+  // Y6: Ohne Auswahl erscheint die Tagesuebersicht statt des alten Leerhinweises.
+  await expect(page.getByTestId("meeting-overview")).toBeVisible();
+  await expect(page.getByTestId("meeting-day")).toHaveCount(6);
+  await expect(page.getByTestId("meeting-one-sheet")).toHaveCount(0);
+  await expect(page.locator('[data-meeting-id="gone"]')).toHaveCount(0);
   await expect
     .poll(() =>
       page.evaluate(() => localStorage.getItem("lva.ui.meetings.selected")),
     )
     .toBe("");
+});
+
+test("Y6: Fragen oeffnet eine gemerkt eingeklappte Bedienspalte", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("lva.ui.meetings.ui.rightCollapsed", "1"));
+  await openRecordings(page, 1920, 1050);
+  await page.getByTestId("module-ask").click();
+  await expect(page.getByTestId("rec-chat")).toBeVisible();
+  await expect(page.getByTestId("right-collapse")).toBeVisible();
+  await expect(page.getByTestId("right-expand")).toHaveCount(0);
 });
