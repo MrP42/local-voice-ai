@@ -420,6 +420,35 @@ enum DeleteKind {
     Purge,
 }
 
+fn purge_trashed_meeting(
+    store: &MeetingStore,
+    meeting_id: &str,
+    base: &std::path::Path,
+) -> Result<(), String> {
+    store
+        .purge_trash(meeting_id, |paths| {
+            for path in paths.iter().flat_map(|p| {
+                std::iter::once(p.clone())
+                    .chain(crate::managers::meetings::derived_audio_paths(p))
+            }) {
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(anyhow::anyhow!(
+                            "meeting_audio_remove_failed: {}",
+                            e.kind()
+                        ));
+                    }
+                }
+            }
+            remove_meeting_dir(base, meeting_id).map_err(anyhow::Error::msg)?;
+            Ok(())
+        })
+        .map_err(store_err)?;
+    Ok(())
+}
+
 async fn delete_or_trash(
     app: tauri::AppHandle,
     meeting_id: String,
@@ -462,10 +491,14 @@ async fn delete_or_trash(
         indexer::submit(&app, IndexJob::Deleted(meeting_id));
         return Ok(());
     }
-    let paths = match kind {
-        DeleteKind::Purge => store.purge_trash(&meeting_id),
-        _ => store.soft_delete_meeting(&meeting_id),
-    }.map_err(store_err)?;
+    if matches!(kind, DeleteKind::Purge) {
+        let base = crate::managers::meetings::meetings_data_dir(&app).map_err(store_err)?;
+        purge_trashed_meeting(&store, &meeting_id, &base)?;
+        indexer::submit(&app, IndexJob::Deleted(meeting_id.clone()));
+        super::meeting_voiceprint::forget_meeting(&meeting_id);
+        return Ok(());
+    }
+    let paths = store.soft_delete_meeting(&meeting_id).map_err(store_err)?;
     indexer::submit(&app, IndexJob::Deleted(meeting_id.clone())); // M4-P4b
     super::meeting_voiceprint::forget_meeting(&meeting_id); // Stimmprofile 2a
     delete_audio_files(&paths);
@@ -930,6 +963,110 @@ pub async fn meetings_start_from_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purge_errors_keep_the_trash_entry_and_allow_retry() {
+        use crate::managers::meetings::search::chunking::ChunkSource;
+        use crate::managers::meetings::search::index::tests::{draft, state};
+        use crate::managers::meetings::store::{MeetingSource, MeetingStatus};
+
+        // Ein Verzeichnis am Dateipfad scheitert unter Windows und Unix,
+        // ohne Berechtigungen oder echte Audiodaten vorauszusetzen.
+        for failure in ["audio", "derived_audio", "folder", "index"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
+            let meeting = store
+                .create_meeting("Synthetic purge", MeetingSource::Live, Some(1))
+                .unwrap();
+            store.set_status(&meeting.id, MeetingStatus::Ready).unwrap();
+            let audio = dir.path().join("mic.wav");
+            let derived = dir.path().join("mic_aec.wav");
+            let folder = dir.path().join(&meeting.id);
+            std::fs::write(&audio, b"synthetic audio").unwrap();
+            std::fs::write(&derived, b"synthetic derived audio").unwrap();
+            store
+                .set_audio_paths(&meeting.id, audio.to_str(), None, Some(1000))
+                .unwrap();
+            let chunks = store
+                .replace_meeting_chunks(
+                    &meeting.id,
+                    &[ChunkSource::Title],
+                    &[draft(ChunkSource::Title, "Synthetic purge")],
+                    &state("lexical"),
+                )
+                .unwrap();
+            store
+                .put_vectors("synthetic", &[(chunks[0], vec![1.0, 0.0])])
+                .unwrap();
+            let index_counts = || {
+                store
+                    .get_connection()
+                    .unwrap()
+                    .query_row(
+                        "SELECT (SELECT COUNT(*) FROM meeting_chunks),
+                            (SELECT COUNT(*) FROM meeting_chunk_vectors)",
+                        [],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                    )
+                    .unwrap()
+            };
+            store.trash_meeting(&meeting.id).unwrap();
+            let blocked = match failure {
+                "audio" => &audio,
+                "derived_audio" => &derived,
+                _ => &folder,
+            };
+            if failure == "index" {
+                store
+                    .get_connection()
+                    .unwrap()
+                    .execute_batch(
+                        "CREATE TRIGGER fail_purge_index BEFORE DELETE ON meeting_chunks
+                     BEGIN SELECT RAISE(ABORT, 'synthetic index failure'); END;",
+                    )
+                    .unwrap();
+            } else if failure == "folder" {
+                std::fs::write(blocked, b"synthetic obstruction").unwrap();
+            } else {
+                std::fs::remove_file(blocked).unwrap();
+                std::fs::create_dir(blocked).unwrap();
+            }
+
+            let error = purge_trashed_meeting(&store, &meeting.id, dir.path()).unwrap_err();
+            assert!(error.starts_with("store_failed:"), "{failure}: {error}");
+            let trash = store.list_trash().unwrap();
+            assert_eq!(trash.len(), 1, "{failure}: Papierkorbeintrag behalten");
+            assert_eq!(trash[0].id, meeting.id);
+            assert_eq!(trash[0].mic_audio_path.as_deref(), audio.to_str());
+            assert_eq!(index_counts(), (1, 1));
+            assert!(store.index_state(&meeting.id).unwrap().is_some());
+            assert!(store.search_index_is_consistent().unwrap());
+
+            if failure == "index" {
+                assert!(audio.exists());
+                assert!(derived.exists());
+                store
+                    .get_connection()
+                    .unwrap()
+                    .execute_batch("DROP TRIGGER fail_purge_index;")
+                    .unwrap();
+            } else if failure == "folder" {
+                std::fs::remove_file(blocked).unwrap();
+            } else {
+                std::fs::remove_dir(blocked).unwrap();
+            }
+            // Bereits entfernte Dateien sind beim Wiederholen kein Fehler.
+            purge_trashed_meeting(&store, &meeting.id, dir.path()).unwrap();
+            assert!(store.list_trash().unwrap().is_empty());
+            assert!(store.restore_meeting(&meeting.id).is_err());
+            assert_eq!(index_counts(), (0, 0));
+            assert!(store.index_state(&meeting.id).unwrap().is_none());
+            assert!(store.search_index_is_consistent().unwrap());
+            assert!(!audio.exists());
+            assert!(!derived.exists());
+            assert!(!folder.exists());
+        }
+    }
 
     #[test]
     fn missing_meetings_state_becomes_a_readable_code_not_a_tauri_extraction_error() {

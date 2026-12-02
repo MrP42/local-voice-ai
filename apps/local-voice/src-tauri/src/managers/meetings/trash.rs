@@ -84,7 +84,13 @@ impl MeetingStore {
 
     /// Pruefung und destruktive Kaskade in EINER Transaktion: ein zeitgleiches
     /// Wiederherstellen darf keine lebende Besprechung endgueltig loeschen.
-    pub fn purge_trash(&self, id: &str) -> Result<Vec<String>> {
+    /// Die Dateiloeschung laeuft vor dem Commit; bei einem Fehler bleiben
+    /// Papierkorbmarker, Kinddaten und Suchindex fuer einen neuen Versuch stehen.
+    pub fn purge_trash(
+        &self,
+        id: &str,
+        remove_files: impl FnOnce(&[String]) -> Result<()>,
+    ) -> Result<Vec<String>> {
         let mut conn = self.get_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let eligible: bool = tx.query_row(PURGE_GUARD_SQL, params![id], |r| r.get(0))?;
@@ -95,6 +101,7 @@ impl MeetingStore {
         // freigeben. Kein anderer Leser sieht die Aufnahme zwischenzeitlich.
         tx.execute(RESTORE_SQL, params![Utc::now().timestamp(), id])?;
         let paths = Self::soft_delete_in_tx(&tx, id, Utc::now().timestamp())?;
+        remove_files(&paths)?;
         tx.commit()?;
         crate::managers::people::prep::cache_clear();
         Ok(paths)
@@ -125,9 +132,9 @@ mod tests {
         assert!(store.trash_meeting(&m.id).is_err());
         store.restore_meeting(&m.id).unwrap();
         assert_eq!(store.get_segments(&m.id).unwrap()[0].text, "Synthetic transcript");
-        assert!(store.purge_trash(&m.id).is_err(), "lebende Aufnahme bleibt erhalten");
+        assert!(store.purge_trash(&m.id, |_| Ok(())).is_err(), "lebende Aufnahme bleibt erhalten");
         store.trash_meeting(&m.id).unwrap();
-        assert_eq!(store.purge_trash(&m.id).unwrap(), vec!["synthetic.wav"]);
+        assert_eq!(store.purge_trash(&m.id, |_| Ok(())).unwrap(), vec!["synthetic.wav"]);
         assert!(store.list_trash().unwrap().is_empty());
         assert!(store.restore_meeting(&m.id).is_err());
         assert!(store.get_segments(&m.id).unwrap().is_empty());
@@ -155,7 +162,7 @@ mod tests {
         store.soft_delete_meeting(&old.id).unwrap();
         assert!(store.list_trash().unwrap().is_empty());
         assert!(store.restore_meeting(&old.id).is_err());
-        assert!(store.purge_trash(&old.id).is_err());
+        assert!(store.purge_trash(&old.id, |_| Ok(())).is_err());
 
         let m = store.create_meeting("Synthetic retention", MeetingSource::Live, Some(1)).unwrap();
         store.set_status(&m.id, MeetingStatus::Ready).unwrap();
