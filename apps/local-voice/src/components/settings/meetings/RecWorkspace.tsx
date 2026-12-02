@@ -277,11 +277,10 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   // verborgen: ein Chat haelt eine laufende Antwort, der Notizblock ungespeicherte
   // Zeichen -- beides ginge beim Reiterwechsel verloren.
   // Den Chat gibt es erst nach dem ersten Oeffnen (er laedt beim Einhaengen).
-  const [chatSeen, setChatSeen] = useState(rightTab === "chat");
-  const chatMounted = chatSeen || rightTab === "chat" || askOpen;
-  useEffect(() => {
-    if (rightTab === "chat" || askOpen) setChatSeen(true);
-  }, [rightTab, askOpen]);
+  // Sofort merken: schnelles Schliessen darf nicht auf einen passiven Effekt warten.
+  const chatSeen = useRef(rightTab === "chat");
+  if (rightTab === "chat" || askOpen) chatSeen.current = true;
+  const chatMounted = chatSeen.current;
 
   // Das Feld selbst bleibt unverändert; es steht in einer Fläche, die über der
   // Wiedergabe-Leiste endet (nur das Feld nimmt Zeigereingaben an).
