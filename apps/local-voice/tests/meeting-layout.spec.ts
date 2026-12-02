@@ -44,40 +44,24 @@ const navTo = (page: Page, name: string) =>
     .getByRole("button", { name, exact: true })
     .click();
 
-test("AK2: three areas side by side, projects left, controls right", async ({
+test("AK2: Y6 Modulleiste links, Tagesübersicht nutzt die Arbeitsfläche", async ({
   page,
 }) => {
   await openRecordings(page, 1920, 1050);
   const sessions = await box(page, "rec-sessions");
   const content = await box(page, "rec-content");
-  const controls = await box(page, "rec-controls");
   expect(sessions.x + sessions.width).toBeLessThanOrEqual(content.x + 1);
-  expect(content.x + content.width).toBeLessThanOrEqual(controls.x + 1);
   expect(sessions.width).toBeCloseTo(248, 0);
-  expect(controls.width).toBeCloseTo(420, 0);
   // Die Arbeitsflaeche nimmt den Rest.
   expect(content.width).toBeGreaterThan(900);
   await expect(page.getByTestId("rec-sessions")).toContainText("Alle Aufnahmen");
   await expect(
     page.getByTestId("rec-sessions").getByRole("heading", { name: "Projekte" }),
   ).toBeVisible();
-  // Die Aufnahmekarte sitzt in der Bedienung, darunter die Reiter (G4: Notizen,
-  // KI-Notizen, Fragen).
-  await expect(
-    page
-      .getByTestId("rec-controls")
-      .getByRole("button", { name: /Aufnahme starten/ }),
-  ).toBeVisible();
-  await expect(
-    page
-      .getByTestId("rec-controls")
-      .getByRole("tab", { name: "Notizen", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
-  for (const name of ["KI-Notizen", "Fragen"]) {
-    await expect(
-      page.getByTestId("rec-controls").getByRole("tab", { name, exact: true }),
-    ).toBeVisible();
-  }
+  await expect(page.getByTestId("rec-controls")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Aufnahme starten/ })).toBeVisible();
+  await expect(page.getByTestId("meeting-overview")).toBeVisible();
+  await expect(page.getByTestId("meeting-day")).toHaveCount(6);
 });
 
 test("AK2: Auswahl zeigt ein Blatt mit allen Inhalten, die Liste bleibt stehen", async ({ page }) => {
@@ -134,6 +118,8 @@ test("AK2: right handle - drag, arrow keys, double click, limits", async ({
   page,
 }) => {
   await openRecordings(page, 1920, 1050);
+  // Die verstellbare rechte Spalte bleibt nur für den globalen Chat erhalten.
+  await page.getByTestId("module-ask").click();
   const width = async () => (await box(page, "rec-controls")).width;
   expect(await width()).toBeCloseTo(420, 0);
 
@@ -166,8 +152,8 @@ test("AK2: the workspace keeps at least 380 px in a narrow window", async ({
   page,
 }) => {
   await openRecordings(page, 1280, 800);
-  await drag(page, "resize-right", -900);
   await drag(page, "resize-sessions", 900);
+  await expect(page.getByTestId("resize-right")).toHaveCount(0);
   const content = await box(page, "rec-content");
   expect(content.width).toBeGreaterThanOrEqual(378);
   expect(
@@ -179,6 +165,7 @@ test("AK2: the workspace keeps at least 380 px in a narrow window", async ({
 
 test("AK2: both side columns collapse and expand", async ({ page }) => {
   await openRecordings(page, 1920, 1050);
+  await page.getByTestId("module-ask").click();
   const before = await box(page, "rec-content");
 
   await page.getByTestId("sessions-collapse").click();
@@ -375,7 +362,7 @@ test("responsive: medium keeps projects in a rail with a drawer", async ({
   await expect(page.getByTestId("sessions-expand")).toBeVisible();
   // Auswahl in der Schublade schliesst sie.
   await page.getByTestId("sessions-expand").click();
-  await page.locator('[data-meeting-id="m2"]').click();
+  await page.locator('[data-recent-id="m2"]').click();
   await expect(page.getByTestId("sessions-expand")).toBeVisible();
   await expect(
     page.getByTestId("rec-content").getByRole("heading", { name: TITLE_M2 }),
@@ -404,11 +391,13 @@ test("AK8: widths and collapsed state survive reload and page switch", async ({
 }) => {
   await openRecordings(page, 1920, 1050);
   await drag(page, "resize-sessions", 50);
+  await page.getByTestId("module-ask").click();
   await drag(page, "resize-right", -40);
   await page.getByTestId("right-collapse").click();
 
   const check = async () => {
     expect((await box(page, "rec-sessions")).width).toBeCloseTo(298, 0);
+    await page.getByTestId("module-ask").click();
     await expect(page.getByTestId("right-expand")).toBeVisible();
   };
   await check();
@@ -420,7 +409,7 @@ test("AK8: widths and collapsed state survive reload and page switch", async ({
   // Seitenwechsel und zurueck.
   await navTo(page, "Verlauf");
   await expect(page.getByTestId("rec-content")).toHaveCount(0);
-  await navTo(page, "Aufnahmen");
+  await navTo(page, "Gespräche");
   await page.getByTestId("rec-content").waitFor();
   await check();
 
@@ -449,7 +438,7 @@ test("AK8: Auswahl, Blattreiter und Protokollansicht ueberstehen Neuladen und Se
   await goToRecordings(page);
   await check();
   await navTo(page, "Verlauf");
-  await navTo(page, "Aufnahmen");
+  await navTo(page, "Gespräche");
   await check();
   await tabOf(page, "rec-content", "Meine Notizen").click();
   await page.reload();

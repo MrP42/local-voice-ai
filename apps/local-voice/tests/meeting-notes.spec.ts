@@ -465,7 +465,7 @@ const calls = (page: Page, cmd: string) =>
 const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   if (await page.evaluate(() => (window as any).__recording)) {
     await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
   }

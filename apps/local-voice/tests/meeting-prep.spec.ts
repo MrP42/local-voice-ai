@@ -66,8 +66,8 @@ const setup = async (page: Page, init: Init = {}) => {
           source_id: "ics-1",
           uid: "uid-1",
           title: "Jour fixe Vertrieb",
-          starts_at: 1790589600000,
-          ends_at: 1790593200000,
+          starts_at: Date.now() + 600_000,
+          ends_at: Date.now() + 3_600_000,
           all_day: false,
           cancelled: false,
           location: null,
@@ -83,6 +83,8 @@ const setup = async (page: Page, init: Init = {}) => {
             },
           ],
         };
+        // Y6 zeigt den Termin samt Vorbereitung unter „Als Nächstes“.
+        w.__upcoming = [w.__suggest];
       }
       w.__prep = prep ?? null;
       w.__prepClick = prepClick ?? null;
@@ -96,7 +98,7 @@ const setup = async (page: Page, init: Init = {}) => {
 };
 
 const openRecordings = async (page: Page) => {
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
 };
 
 test.describe("Terminvorbereitung: Karte", () => {
@@ -234,13 +236,13 @@ test.describe("Terminvorbereitung: Karte", () => {
     await expect(page.getByTestId("prep-summarize")).toHaveCount(0);
   });
 
-  test("Eintreffen und Einklappen verschieben die Schreibfläche nicht; Zugänglichkeit", async ({
+  test("Y6: Vorbereitung unter Als Nächstes; Modulleiste bleibt stehen, Zugänglichkeit", async ({
     page,
   }) => {
     await setup(page, { event: true, prep: PREP, prepDelay: 800 });
     await openRecordings(page);
-    const lower = page.getByTestId("rec-lower");
-    const notes = page.getByTestId("rec-notes");
+    const lower = page.getByTestId("rec-sessions");
+    const notes = page.getByTestId("module-recent");
     await expect(lower).toBeVisible();
     const before = {
       lower: await lower.boundingBox(),
@@ -265,14 +267,14 @@ test.describe("Terminvorbereitung: Karte", () => {
     await page.getByTestId("prep-toggle").click();
     expect(await notes.boundingBox()).toEqual(before.notes);
 
-    // Die Karte liegt innerhalb des unteren Bereichs, am unteren Rand.
+    // Y6: Die Karte liegt vor den Aufnahmen in „Als Nächstes“.
     const box = (await card.boundingBox())!;
-    expect(box.y + box.height).toBeLessThanOrEqual(
-      before.lower!.y + before.lower!.height,
-    );
+    const next = (await page.getByTestId("next-up").boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(next.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(next.y + next.height);
 
     // Zugänglichkeit: höfliche Ansage, Umschalter steuert den Inhalt.
-    await expect(page.getByTestId("prep-slot")).toHaveAttribute(
+    await expect(page.getByTestId("overview-prep-slot")).toHaveAttribute(
       "aria-live",
       "polite",
     );

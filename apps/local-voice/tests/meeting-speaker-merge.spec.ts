@@ -415,7 +415,7 @@ const open = async (
   await page.goto("/");
   if (width < 600)
     await page.getByRole("button", { name: "Menü öffnen" }).click();
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   if (width < 600)
     await page.getByRole("button", { name: "Projekte öffnen" }).click();
   await page.getByText("Projektrunde", { exact: true }).first().click();

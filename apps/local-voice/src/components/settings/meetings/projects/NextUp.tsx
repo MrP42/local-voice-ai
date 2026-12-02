@@ -29,6 +29,8 @@ const startOfDay = (ms: number) => {
 interface NextUpProps {
   /** M5-P5e: "Vorbereiten" an einem Termin (oeffnet den Brief im Chat). */
   onPrepare?: (info: BriefInfo) => void;
+  overview?: boolean;
+  prepSlotRef?: (el: HTMLDivElement | null) => void;
 }
 
 /**
@@ -39,7 +41,7 @@ interface NextUpProps {
  * des Tages stehen darunter unter "Weitere Termine heute", jeweils mit
  * "Vorbereiten" und Aufnehmen. Ohne Kalenderquelle erscheint nichts.
  */
-export const NextUp: React.FC<NextUpProps> = ({ onPrepare }) => {
+export const NextUp: React.FC<NextUpProps> = ({ onPrepare, overview = false, prepSlotRef }) => {
   const { t, i18n } = useTranslation();
   const recording = useRecordingActive();
   const [hasCalendar, setHasCalendar] = useState(false);
@@ -151,6 +153,14 @@ export const NextUp: React.FC<NextUpProps> = ({ onPrepare }) => {
               onOpen={onPrepare}
               testId="upcoming-brief"
             />
+          )}
+          {overview && event.join_url && /^https:\/\/.+/i.test(event.join_url.trim()) && (
+            <button type="button" className="min-h-9 rounded-md border border-mid-gray/30 px-3 text-sm hover:bg-mid-gray/10" onClick={() => void commands.calendarOpenJoinUrl(event.key)}>
+              {t("meetings.overview.join")}
+            </button>
+          )}
+          {overview && (
+            <div ref={prepSlotRef} aria-live="polite" data-testid="overview-prep-slot" />
           )}
         </div>
       ) : (

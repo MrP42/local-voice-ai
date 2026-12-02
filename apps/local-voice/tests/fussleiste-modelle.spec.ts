@@ -443,7 +443,7 @@ test("Bibliothek, Vorlesen und Aufnahmen zeigen das Modell gleich", async ({
   const vorlesen = await aufbau(page);
   await zu(page, 1440, "Bibliothek");
   const bibliothek = await aufbau(page);
-  await zu(page, 1440, "Aufnahmen");
+  await zu(page, 1440, "Gespräche");
   const aufnahmen = await aufbau(page);
   expect(vorlesen).toBe(bibliothek);
   expect(aufnahmen).toBe(bibliothek);
@@ -483,7 +483,7 @@ test.describe("Abnahmebilder gleiche Modellanzeige", () => {
         await page.keyboard.press("Escape");
         for (const [name, datei] of [
           ["Bibliothek", "bibliothek"],
-          ["Aufnahmen", "aufnahmen"],
+          ["Gespräche", "aufnahmen"],
         ] as const) {
           await zu(page, width, name);
           await leiste.screenshot({
@@ -538,7 +538,7 @@ test.describe("Touchziele gleiche Modellanzeige", () => {
           item,
         );
       await page.keyboard.press("Escape");
-      for (const name of ["Bibliothek", "Aufnahmen"]) {
+      for (const name of ["Bibliothek", "Gespräche"]) {
         await zu(page, breite, name);
         const k = bar(page)
           .getByTestId("fuss-modelle")

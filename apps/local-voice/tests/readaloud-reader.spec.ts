@@ -1618,7 +1618,7 @@ test("nach dem Wechsel in einen anderen App-Bereich steht dieselbe Seite, ohne U
   await flow.focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByTestId("reader-book")).toHaveAttribute("data-page", "1");
-  await page.getByRole("navigation").getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "Gespräche", exact: true }).click();
   await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
   await expect(page.getByTestId("reader-book")).toHaveAttribute("data-page", "1");
   await expect(page.getByTestId("reader-flow")).not.toHaveClass(/reader-flow--turning/);
@@ -2079,7 +2079,7 @@ test("Bereichswechsel beim Vorlesen: Hervorhebung bleibt, Pause/Play setzt an de
   await emit(page, "tts-current-sentence", { context: "speak", index: 23, text: absatz(20) });
   await expect(page.locator(".reader-cur").first()).toContainText("Absatz 20:");
 
-  await goTo(page, "Aufnahmen");
+  await goTo(page, "Gespräche");
   await page.evaluate(() => {
     (window as unknown as { __ttsPhase: string }).__ttsPhase = "speaking";
   });
@@ -2199,7 +2199,7 @@ test("Bereichswechsel beim Vorlesen der Übersetzung: zurück im Übersetzungsre
     text: "Paragraph 3: The hours dragged on while Mara listened to the sea.",
   });
   await expect(page.locator(".reader-cur").first()).toContainText("Paragraph 3:");
-  await goTo(page, "Aufnahmen");
+  await goTo(page, "Gespräche");
   await emit(page, "tts-current-sentence", {
     context: "speak",
     index: 5,
@@ -2226,7 +2226,7 @@ test("Stopp, dann Bereichswechsel: nach der Rückkehr nichts markiert, Play begi
   await expect(page.locator(".reader-cur").first()).toContainText("Absatz 20:");
   await page.getByTestId("reader-more").click();
   await page.getByTestId("reader-stop").click();
-  await goTo(page, "Aufnahmen");
+  await goTo(page, "Gespräche");
   // Eine fremde Wiedergabe (z. B. die Aufnahmen) schreibt nichts in die Sitzung.
   await emit(page, "tts-speak-progress", { position: 3, total: 9 });
   await emit(page, "tts-current-sentence", { context: "speak", index: 3, text: absatz(30) });
