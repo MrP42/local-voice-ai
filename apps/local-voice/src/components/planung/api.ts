@@ -80,6 +80,8 @@ export const api = {
         null,
         "prompt",
         targetMeetingId,
+        // Die Planung hat keinen Hinweis-Startdialog; bei Pflicht sperrt das Backend.
+        null,
       ),
     ),
   /** Übergabe an Outlook: vermerkt sie (Status `uebergeben`), anders als die Vorschau. */
