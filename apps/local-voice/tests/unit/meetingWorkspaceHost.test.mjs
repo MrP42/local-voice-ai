@@ -59,3 +59,86 @@ test("Gegenprobe: passiver Chat-Merker verliert die erste schnelle Eingabe", () 
   keepsChat(source);
   assert.throws(() => keepsChat(baseline), /schnellen Schliessen/);
 });
+
+// Nur Hooks und Portal-Anschluesse ersetzen; die Layout-Zweige kommen aus
+// RecWorkspace. Start und Import sind synthetische Kinder der Aufnahmekarte.
+function renderWorkspace(text, { mode = "narrow", detailActive = false, overview = true } = {}) {
+  const slots = [];
+  const portals = [];
+  const noop = () => {};
+  const react = {
+    ...React,
+    useRef: (current) => ({ current }),
+    useState: (value) => [value, noop],
+    useEffect: noop,
+    useLayoutEffect: noop,
+    useCallback: (fn) => fn,
+    useContext: () => null,
+  };
+  const imports = {
+    react,
+    "react-dom": { createPortal: (children, target) => { portals.push({ children, target }); return null; } },
+    "react-i18next": { useTranslation: () => ({ t: (key) => key }) },
+    "lucide-react": Object.fromEntries(["PanelLeftClose", "PanelLeftOpen", "PanelRightClose", "PanelRightOpen", "ChevronDown", "ChevronUp", "X"].map((name) => [name, "svg"])),
+    "../../ui/IconButton": { IconButton: "button" },
+    "../../ui/ResizeHandle": { ResizeHandle: "separator" },
+    "../../ui/TabList": { TabList: "tabs" },
+    "./people/prepSlot": { PrepSlotContext: { Provider: "provider" } },
+    "./ask/AskFloat": { AskFloat: "ask" },
+    "./useStableSlot": { useStableSlot: () => {
+      const slot = { host: noop.bind(null), el: {} };
+      slots.push(slot);
+      return slot;
+    } },
+  };
+  const compiled = ts.transpileModule(text, {
+    compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+  }).outputText;
+  const module = { exports: {} };
+  new Function("require", "module", "exports", compiled)((id) => {
+    assert.ok(id in imports, `Unerwarteter Import: ${id}`);
+    return imports[id];
+  }, module, module.exports);
+  const controls = React.createElement("div", null,
+    React.createElement("button", { "data-testid": "synthetic-start" }),
+    React.createElement("button", { "data-testid": "synthetic-import" }));
+  const tree = module.exports.RecWorkspace({
+    layout: { mode, ref: noop, sessions: {}, right: {}, split: { value: 50 }, drawer: { open: false, setOpen: noop }, sessionsColumn: false },
+    detailActive, overview, controls, slotRefs: {}, rightTab: "notes",
+    projectsRail: noop,
+  });
+  const nodes = [];
+  const visit = (node) => {
+    if (!React.isValidElement(node)) return;
+    nodes.push(node);
+    React.Children.forEach(node.props.children, visit);
+  };
+  visit(tree);
+  return { nodes, slots, portals, controls };
+}
+
+function narrowOverviewControls(text) {
+  const { nodes, slots, portals, controls } = renderWorkspace(text);
+  const strip = nodes.filter((node) => node.props["data-testid"] === "rec-strip");
+  assert.equal(strip.length, 1, "Schmale Uebersicht braucht eine Aufnahmezeile");
+  assert.equal(strip[0].props.role, "region");
+  assert.equal(strip[0].props["aria-label"], "meetings.layout.controls");
+  assert.equal(strip[0].ref, slots[1].host, "Die Aufnahmezeile muss den Bedienungs-Host tragen");
+  const portal = portals.find((entry) => entry.target === slots[1].el);
+  assert.equal(portal.children.props.children[0], controls, "Start und Import muessen in diesem Host bleiben");
+}
+
+test("Schmale Uebersicht behaelt Start und Import in der benannten Aufnahmezeile", () => narrowOverviewControls(source));
+
+test("Gegenprobe: ohne Aufnahmezeile fehlen Start und Import im schmalen Bedienbereich", () => {
+  const baseline = source.replace('data-testid={narrow && !detailActive ? "rec-strip" : undefined}', "");
+  assert.ok(baseline !== source, "Gegenprobe muss die Aufnahmezeile entfernen");
+  assert.throws(() => narrowOverviewControls(baseline), /braucht eine Aufnahmezeile/);
+});
+
+test("Breite Uebersicht und Detailblatt bekommen keine schmale Aufnahmezeile", () => {
+  for (const props of [{ mode: "wide" }, { detailActive: true, overview: false }]) {
+    const { nodes } = renderWorkspace(source, props);
+    assert.equal(nodes.filter((node) => node.props["data-testid"] === "rec-strip").length, 0);
+  }
+});

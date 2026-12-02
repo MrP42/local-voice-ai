@@ -615,7 +615,13 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
           <div data-testid={detailActive ? "meeting-one-sheet" : undefined} className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
             {/* lva#1024: Aufnahme und Warnungen bleiben in ihrem festen Knoten;
                 die alte Bedienspalte und die untere Teilung entfallen. */}
-            <div ref={controlsSlot.host} className="shrink-0" />
+            <div
+              ref={controlsSlot.host}
+              data-testid={narrow && !detailActive ? "rec-strip" : undefined}
+              role={narrow && !detailActive ? "region" : undefined}
+              aria-label={narrow && !detailActive ? t("meetings.layout.controls") : undefined}
+              className="shrink-0"
+            />
             <div ref={contentSlot.host} className="flex min-h-0 min-w-0 flex-1 flex-col" />
             {detailActive && narrow && (
               <>
