@@ -138,7 +138,7 @@ export interface AddOptions {
   authors?: string[];
   /** Ausgabe aus Open Library (Metadaten und Cover). */
   candidate?: MetadataCandidate | null;
-  /** Hörbuch ohne Text: lokal transkribieren (Vorgabe: ja). */
+  /** Hörbuch ohne Text: auf Wunsch lokal transkribieren (Vorgabe: nein). */
   transcribe?: boolean;
   /** Fehler, die das Aufnehmen nicht verhindern (z. B. Transkription). */
   onWarning?(message: string): void;
@@ -148,7 +148,7 @@ export async function addToLibrary(
   file: PreparedFile,
   options: AddOptions = {},
 ): Promise<{ book: LibraryBook; attached: boolean }> {
-  const { attachTo, candidate, transcribe = true, onWarning } = options;
+  const { attachTo, candidate, transcribe = false, onWarning } = options;
   const title = (options.title ?? file.title).trim() || file.name;
   const authors = options.authors ?? file.authors;
   const description = file.description ?? (candidate?.work_key
@@ -559,7 +559,7 @@ export async function addAudioGroup(
   group: Pick<AudioGroup, "paths" | "title" | "authors">,
   options: GroupOptions = {},
 ): Promise<{ book: LibraryBook; attached: boolean }> {
-  const { attachTo, append = false, candidate, transcribe = true, onWarning } = options;
+  const { attachTo, append = false, candidate, transcribe = false, onWarning } = options;
   const paths = group.paths;
   for (const path of paths) {
     const kind = kindOfFile(path);
@@ -645,15 +645,13 @@ export async function cleanupReplaced(before: LibraryBook): Promise<void> {
 
 /**
  * Hörbuch eines vorhandenen Buchs ersetzen oder Teile anhängen (Detailansicht).
- * Ersetzen räumt danach auf ({@link cleanupReplaced}); Anhängen an ein
- * Transkript startet die Transkription der neuen Teile, deren Text das
- * Transkript am Ende ergänzt.
+ * Ersetzen räumt danach auf ({@link cleanupReplaced}); neue Teile werden
+ * ohne Transkriptionsauftrag aufgenommen.
  */
 export async function importAudioParts(
   book: LibraryBook,
   paths: string[],
   append: boolean,
-  onWarning?: (message: string) => void,
 ): Promise<LibraryBook> {
   const before = (await freshBook(book.id)) ?? book;
   const r =
@@ -665,10 +663,6 @@ export async function importAudioParts(
   // Nur beim ersten Hörbuch: wer das Cover bewusst entfernt hat, bekommt es
   // beim Anhängen oder Ersetzen nicht ungefragt zurück.
   const withCover = before.audio ? r.data : await adoptAudioCover(r.data);
-  if (append && before.text?.origin === "transcript") {
-    const next = await transcribeTracks(book.id, onWarning, tracksOf(before.audio).length);
-    if (next) return next;
-  }
   return withCover;
 }
 

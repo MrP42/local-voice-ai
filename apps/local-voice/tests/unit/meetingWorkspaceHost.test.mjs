@@ -6,7 +6,20 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
 const React = require("react");
-const source = readFileSync(new URL("../../src/components/settings/meetings/RecWorkspace.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../src/components/settings/meetings/RecWorkspace.tsx", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+
+function parsesWorkspace(text) {
+  const parsed = ts.createSourceFile("RecWorkspace.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  assert.deepEqual(parsed.parseDiagnostics.map((diagnostic) => diagnostic.code), [], "Workspace muss gueltiges TSX sein");
+}
+
+test("Zusammengefuehrter Workspace ist gueltiges TSX", () => parsesWorkspace(source));
+
+test("Gegenprobe: Konfliktmarker machen den Workspace ungueltig", () => {
+  const baseline = source.replace("  const chatSeen =", "<<<<<<< HEAD\n=======\n>>>>>>> origin/main\n  const chatSeen =");
+  assert.notEqual(baseline, source, "Gegenprobe muss Konfliktmarker einfuegen");
+  assert.throws(() => parsesWorkspace(baseline), /gueltiges TSX/);
+});
 
 // Die echten JSX-Zweige auswerten: React darf einen Portal-Host mit manuell
 // eingehaengten Kindern nicht fuer einen anderen Inhalt wiederverwenden.
