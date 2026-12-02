@@ -62,3 +62,38 @@ test("Gegenprobe: globale Titel-Locators sind bei zwei Anzeigen mehrdeutig", asy
   assert.ok(baseline !== chat, "Gegenprobe muss den Suchbereich entfernen");
   await assert.rejects(opensOverviewMeeting(baseline), /genau einen Treffer/);
 });
+
+// Die echte Ordner-Pruefung ausfuehren: „Zuletzt“ bleibt projektuebergreifend,
+// die Uebersicht muss dagegen genau den zugeordneten Termin enthalten.
+async function checksFolderOverview(source, overviewTitles = ["Kundentermin Meyer"]) {
+  const folderTest = source.slice(source.indexOf('test("„Alle Besprechungen fragen“'));
+  const checks = folderTest.match(/\.click\(\);\n([^]*?)    await page/)?.[1];
+  assert.ok(checks, "Ordner-Pruefung fehlt");
+  const rows = [
+    ...overviewTitles.map((text) => ({ region: "meeting-overview", text })),
+    { region: "module-recent", text: "Kundentermin Meyer" },
+    { region: "module-recent", text: "Teamrunde" },
+  ];
+  const locator = (matches) => ({
+    getByText: (text) => locator(matches.filter((row) => row.text === text)),
+    getByTestId: (id) => locator(matches.filter((row) => row.region === id)),
+    count: () => matches.length,
+  });
+  const expect = (target) => ({
+    toHaveCount: async (count) => assert.equal(target.count(), count, "Ordneruebersicht muss genau die zugeordneten Termine zeigen"),
+  });
+  await new Function("page", "expect", `return (async () => { ${checks} })();`)(locator(rows), expect);
+}
+
+test("Chat prueft den Ordner unabhaengig von Zuletzt", () => checksFolderOverview(chat));
+
+test("Gegenprobe: ungefilterte und leere Ordneruebersichten bleiben rot", async () => {
+  await assert.rejects(checksFolderOverview(chat, ["Kundentermin Meyer", "Teamrunde"]), /genau die zugeordneten/);
+  await assert.rejects(checksFolderOverview(chat, []), /genau die zugeordneten/);
+});
+
+test("Gegenprobe: globale Ordner-Pruefung zaehlt Zuletzt mit", async () => {
+  const baseline = chat.replace('overview.getByText("Teamrunde")', 'page.getByText("Teamrunde")');
+  assert.ok(baseline !== chat, "Gegenprobe muss den Suchbereich entfernen");
+  await assert.rejects(checksFolderOverview(baseline), /genau die zugeordneten/);
+});

@@ -1170,7 +1170,9 @@ test.describe("Chat über viele Besprechungen", () => {
       .getByTestId("project-row")
       .filter({ hasText: "Vertrieb" })
       .click();
-    await expect(page.getByText("Teamrunde")).toHaveCount(0);
+    const overview = page.getByTestId("meeting-overview");
+    await expect(overview.getByText("Kundentermin Meyer")).toHaveCount(1);
+    await expect(overview.getByText("Teamrunde")).toHaveCount(0);
     await page
       .getByRole("button", { name: "Alle Besprechungen fragen" })
       .click();
