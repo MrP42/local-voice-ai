@@ -11,7 +11,7 @@ import { geheZu } from "./profilmenue";
 const PAGES = [
   { name: "Start", nav: "Start" },
   { name: "Verlauf", nav: "Verlauf" },
-  { name: "Aufnahmen", nav: "Aufnahmen" },
+  { name: "Gespräche", nav: "Gespräche" },
   { name: "Vorlesen", nav: "Vorlesen" },
   { name: "Modelle", nav: "Modelle" },
   { name: "Integrationen", nav: "Integrationen" },
@@ -71,7 +71,7 @@ for (const theme of THEMES) {
         await page.goto("/");
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await goTo(page, target.nav);
-        if (target.name === "Aufnahmen") {
+        if (target.name === "Gespräche") {
           await page.getByTestId("rec-content").waitFor();
           await pickMeeting(page, "m2");
           await expect(page.locator('[data-segment-index="0"]')).toBeVisible();

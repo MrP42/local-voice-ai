@@ -4401,6 +4401,13 @@
     "unavailable": "Mikrofonpegel nicht verfügbar — Zugriff verweigert oder kein Gerät."
   },
   "meetings": {
+    "overview": {
+      "search": "Suchen",
+      "recent": "Zuletzt",
+      "today": "Heute",
+      "yesterday": "Gestern",
+      "join": "Beitreten"
+    },
     "sheet": {
       "myNotes": "Meine Notizen",
       "document": "Dokument",
@@ -6746,7 +6753,7 @@
     "settingsHint": "Tastenkürzel, Audio und App anpassen.",
     "modelsHint": "Lokale Sprachmodelle verwalten.",
     "skip": "Zum Inhalt",
-    "recordings": "Aufnahmen",
+    "recordings": "Gespräche",
     "voiceStyle": "Ausdruck & Sprechstil",
     "voiceOptions": "Weitere Einstellungen zum Vorlesen",
     "voices": "Stimmen anhören & verwalten",

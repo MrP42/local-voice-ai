@@ -4401,6 +4401,13 @@
     "unavailable": "Microphone level unavailable — access denied or no device."
   },
   "meetings": {
+    "overview": {
+      "search": "Search",
+      "recent": "Recent",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "join": "Join"
+    },
     "sheet": {
       "myNotes": "My notes",
       "document": "Document",
@@ -6746,7 +6753,7 @@
     "settingsHint": "Adjust shortcuts, audio and app preferences.",
     "modelsHint": "Manage local speech models.",
     "skip": "Skip to content",
-    "recordings": "Recordings",
+    "recordings": "Conversations",
     "voiceStyle": "Expression & speaking style",
     "voiceOptions": "More read-aloud settings",
     "voices": "Listen to & manage voices",

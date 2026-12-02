@@ -240,7 +240,7 @@ test.describe("Projekte als Räume im Chat", () => {
     });
     await page.getByTestId("projekt-raum-eingabe").fill("Späte Frage");
     await page.getByTestId("projekt-raum-eingabe").press("Enter");
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
     await page.evaluate(() => (window as any).__weiter());
     await page.waitForTimeout(500);
     const calls = await page.evaluate(() =>
@@ -299,7 +299,7 @@ test.describe("Projekte als Räume im Chat", () => {
     });
     await page.getByTestId("projekt-raum-eingabe").fill("Späte Frage");
     await page.getByTestId("projekt-raum-eingabe").press("Enter");
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
     await page.getByRole("button", { name: "Start", exact: true }).click();
     await expect(page.getByTestId("projekt-raum")).toBeVisible();
     await page.evaluate(() => (window as any).__weiter());

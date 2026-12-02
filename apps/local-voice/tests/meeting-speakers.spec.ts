@@ -269,8 +269,14 @@ const calls = (page: Page, cmd: string) =>
 const openDetail = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
+  // Y6: derselbe Titel steht auch unter "Zuletzt" in der Modulleiste.
+  const meeting = page
+    .getByTestId("meeting-overview")
+    .getByText("Kundentermin Meyer", { exact: true });
+  await expect(meeting).toHaveCount(1);
+  await meeting.click();
+  await page.getByRole("tab", { name: "Transkript", exact: true }).click();
   await expect(page.locator('[data-segment-index="1"]')).toBeVisible();
 };
 
@@ -487,7 +493,7 @@ test.describe("Aufnahme und Einstellung", () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 1000 });
     await page.goto("/");
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
     await openStart(page);
     const box = page.getByTestId("diarize-mic");
     await expect(box).not.toBeChecked();
@@ -508,7 +514,7 @@ test.describe("Aufnahme und Einstellung", () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 1000 });
     await page.goto("/");
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
     await startNow(page);
     await expect
       .poll(async () => (await calls(page, "meetings_start")).length)
@@ -524,7 +530,7 @@ test.describe("Aufnahme und Einstellung", () => {
     });
     await page.setViewportSize({ width: 1280, height: 1000 });
     await page.goto("/");
-    await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+    await page.getByRole("button", { name: "Gespräche", exact: true }).click();
     await openStart(page);
     await expect(page.getByTestId("capture-system")).not.toBeChecked();
     await expect(page.getByTestId("diarize-mic")).toHaveCount(0);

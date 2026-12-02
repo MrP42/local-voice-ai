@@ -373,7 +373,7 @@ test("Keine Titelzeile im Modul: Inhalt beginnt direkt unter der Titelleiste", a
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Hauptnavigation" });
-  for (const label of ["Verlauf", "Aufnahmen", "Vorlesen", "Bibliothek"]) {
+  for (const label of ["Verlauf", "Gespräche", "Vorlesen", "Bibliothek"]) {
     await nav.getByRole("button", { name: label, exact: true }).click();
     const titel = page.getByRole("heading", { level: 1, name: label, exact: true });
     await expect(titel).toHaveCount(1);
@@ -427,7 +427,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: "Hauptnavigation" });
-    for (const [label, id] of [["Einstellungen", "einstellungen"], ["Vorlesen", "vorlesen"], ["Aufnahmen", "aufnahmen"]] as const) {
+    for (const [label, id] of [["Einstellungen", "einstellungen"], ["Vorlesen", "vorlesen"], ["Gespräche", "aufnahmen"]] as const) {
       if (label === "Einstellungen") await geheZu(page, "Einstellungen");
       else await nav.getByRole("button", { name: label, exact: true }).click();
       await expect(page.locator("#page-title")).toHaveText(label);

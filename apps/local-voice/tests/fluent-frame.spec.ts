@@ -186,7 +186,7 @@ async function setup(
 const PAGES: [string, string][] = [
   ["Start", "home"],
   ["Verlauf", "history"],
-  ["Aufnahmen", "meetings"],
+  ["Gespräche", "meetings"],
   ["Vorlesen", "tts"],
   ["Modelle", "models"],
   ["Integrationen", "integrations"],
