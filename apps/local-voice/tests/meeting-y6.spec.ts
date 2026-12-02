@@ -7,6 +7,7 @@ test.use({ timezoneId: "Europe/Berlin" });
 
 const withUpcoming = (page: Page) => page.addInitScript(() => {
   const w = window as any;
+  w.__settings.meeting_prep_enabled = true;
   const event = {
     key: "synthetic:event", source_id: "synthetic", uid: "event", title: "Synthetischer Termin",
     starts_at: Date.now() + 600_000, ends_at: Date.now() + 3_600_000,

@@ -6094,7 +6094,7 @@
       "modeModel": "Picked and shortened from your notes by your chosen model.",
       "summarize": "Summarize with AI",
       "summarizing": "Summarizing …",
-      "summarizeHint": "Sends these points from your notes to your chosen cloud model.",
+      "summarizeHint": "Sends these points from your notes to your chosen model.",
       "summarizeUnavailable": "The summary is not available right now. The points are shown as written.",
       "settings": {
         "enabled": "Preparation before appointments",

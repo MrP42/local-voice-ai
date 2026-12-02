@@ -1080,8 +1080,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub meeting_reminder_all_events: bool,
     /// G4 (#499): vor einem Termin zwei bis drei offene Punkte aus den eigenen
-    /// frueheren Notizen zeigen („Vorbereitet aus deinen letzten Notizen“). Standard an.
-    #[serde(default = "default_true")]
+    /// frueheren Notizen zeigen („Vorbereitet aus deinen letzten Notizen“). Standard aus.
+    #[serde(default)]
     pub meeting_prep_enabled: bool,
     /// G4 (#499): die Vorbereitung vorab fuer die Termine des Tages erzeugen (nach dem
     /// ersten Kalenderabruf des Tages), nur mit einem lokalen Modell. Standard aus.
@@ -2077,7 +2077,7 @@ pub fn get_default_settings() -> AppSettings {
         document_letterhead_id: default_document_letterhead_id(),
         meeting_reminder_lead_s: default_meeting_reminder_lead_s(),
         meeting_reminder_all_events: false,
-        meeting_prep_enabled: true,
+        meeting_prep_enabled: false,
         meeting_prep_prefetch: false,
         meeting_mcp_enabled: false,
         meeting_mcp_include_transcript: true,
@@ -4527,24 +4527,26 @@ mod tests {
         assert!(chosen.meeting_reminder_all_events);
     }
 
-    /// G4 (#499): die Terminvorbereitung ist ohne den Schluessel an, die Vorab-Erzeugung aus;
+    /// G4 (#499): Terminvorbereitung und Vorab-Erzeugung sind ohne den Schluessel aus;
     /// eine Wahl bleibt erhalten.
     #[test]
     fn meeting_prep_defaults_and_keeps_a_choice() {
         let d = get_default_settings();
-        assert!(d.meeting_prep_enabled);
+        assert!(!d.meeting_prep_enabled);
         assert!(!d.meeting_prep_prefetch);
         let old: AppSettings =
             serde_json::from_value(serde_json::json!({ "meeting_language": "de" })).unwrap();
-        assert!(old.meeting_prep_enabled, "nicht false wie beim bool-Typ");
+        assert!(!old.meeting_prep_enabled);
         assert!(!old.meeting_prep_prefetch);
-        let chosen: AppSettings = serde_json::from_value(serde_json::json!({
-            "meeting_prep_enabled": false,
-            "meeting_prep_prefetch": true,
-        }))
-        .unwrap();
-        assert!(!chosen.meeting_prep_enabled);
-        assert!(chosen.meeting_prep_prefetch);
+        for enabled in [false, true] {
+            let chosen: AppSettings = serde_json::from_value(serde_json::json!({
+                "meeting_prep_enabled": enabled,
+                "meeting_prep_prefetch": enabled,
+            }))
+            .unwrap();
+            assert_eq!(chosen.meeting_prep_enabled, enabled);
+            assert_eq!(chosen.meeting_prep_prefetch, enabled);
+        }
     }
 
     /// G9a-2: eigene Domänen leer und „Cloud bei Externen“ aus, auch bei älterer settings.json.

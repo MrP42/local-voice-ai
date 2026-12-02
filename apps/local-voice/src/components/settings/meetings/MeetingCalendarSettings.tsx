@@ -68,7 +68,7 @@ export const MeetingCalendarSettings: React.FC = () => {
       </div>
       <div data-testid="meeting-prep-settings">
         <ToggleSwitch
-          checked={getSetting("meeting_prep_enabled") ?? true}
+          checked={getSetting("meeting_prep_enabled") ?? false}
           onChange={(v) => void updateSetting("meeting_prep_enabled", v)}
           isUpdating={isUpdating("meeting_prep_enabled")}
           label={t("meetings.prep.settings.enabled")}
@@ -80,7 +80,7 @@ export const MeetingCalendarSettings: React.FC = () => {
           checked={getSetting("meeting_prep_prefetch") ?? false}
           onChange={(v) => void updateSetting("meeting_prep_prefetch", v)}
           isUpdating={isUpdating("meeting_prep_prefetch")}
-          disabled={(getSetting("meeting_prep_enabled") ?? true) === false}
+          disabled={(getSetting("meeting_prep_enabled") ?? false) === false}
           label={t("meetings.prep.settings.prefetch")}
           description={t("meetings.prep.settings.prefetchDescription")}
           descriptionMode="tooltip"

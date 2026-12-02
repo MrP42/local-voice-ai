@@ -31,8 +31,8 @@ const isTypingElsewhere = (event: Event, card: HTMLElement | null): boolean => {
  * frühere Notiz (oder bei ausgeschalteter Funktion) erscheint nichts, kein
  * Fülltext. Sobald der Nutzer in die Notizen schreibt, klappt die Karte ein.
  *
- * Beim bloßen Anzeigen entstehen die Punkte aus den Regeln oder mit einem lokalen
- * Modell. Läge ein Cloud-Modell bereit, bietet die Karte "Mit KI zusammenfassen"
+ * Beim bloßen Anzeigen entstehen die Punkte aus den Regeln. Läge ein erlaubtes
+ * Modell bereit, bietet die Karte "Mit KI zusammenfassen"
  * an: erst der Klick sendet etwas (das Backend erzwingt das über den Auslöser).
  *
  * Kein Layoutsprung: Im Arbeitsbereich schwebt die Karte über dem unteren Rand der
@@ -44,7 +44,7 @@ export const PrepCard: React.FC<PrepCardProps> = ({ eventKey }) => {
   const { t, i18n } = useTranslation();
   const { getSetting } = useSettings();
   const slot = useContext(PrepSlotContext);
-  const enabled = getSetting("meeting_prep_enabled") !== false;
+  const enabled = getSetting("meeting_prep_enabled") === true;
   const [prep, setPrep] = useState<Prep | null>(null);
   const [expanded, setExpanded] = useState(true);
   const [summarizing, setSummarizing] = useState(false);

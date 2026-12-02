@@ -12,6 +12,7 @@ for (const width of [1440, 390]) {
     await installRecMock(page);
     await page.addInitScript(() => {
       const w = window as any;
+      w.__settings.meeting_prep_enabled = true;
       w.__suggest = {
         key: "ics-test:termin-test:1790589600000",
         source_id: "ics-test", uid: "termin-test", title: "Synthetischer Termin",
