@@ -10018,7 +10018,7 @@
       "adoptionUnclear": "Transcript adoption is unclear. Please check the text before trying to append the transcript again.",
       "unknownDuration": "The duration of an earlier part is unknown; the text cannot be appended."
     },
-    "back": "Library",
+    "back": "Back to library",
     "by": "by {{authors}}",
     "tabs": "Book view",
     "bookFiles": {

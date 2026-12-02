@@ -783,7 +783,9 @@ for (const startButton of ["library-detail-transcribe", "kurzbuch-transcribe"]) 
     await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(1);
     await expect(page.getByTestId("library-detail-transcribe")).toHaveCount(0);
     await expect(page.getByTestId("kurzbuch-transcribe")).toHaveCount(0);
-    await page.getByRole("button", { name: "Bibliothek", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Bibliothek", exact: true })).toHaveCount(1);
+    await page.getByRole("button", { name: "Zur Bibliothek", exact: true }).click();
+    await expect(page.getByTestId("library-detail")).toHaveCount(0);
     await page.getByTestId("library-add").click();
     await page.getByTestId("library-add-pick").click();
     await expect(page.getByTestId("library-add-transcribe")).not.toBeChecked();
@@ -1286,7 +1288,9 @@ test("Ablegen von 36 Dateien einer CD-Box: Import ohne Transkript, Start im Buch
     })
     .toBe(36);
   // Ein Eintrag, Status „Transkription 0 von 36“.
-  await page.getByRole("button", { name: "Bibliothek", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Bibliothek", exact: true })).toHaveCount(1);
+  await page.getByRole("button", { name: "Zur Bibliothek", exact: true }).click();
+  await expect(page.getByTestId("library-detail")).toHaveCount(0);
   await expect(cards).toHaveCount(1);
   await expect(cards).toContainText("Transkription 0 von 36");
   await expect(page.getByTestId("library-merge-bar")).toHaveCount(0);
