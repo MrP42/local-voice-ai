@@ -55,7 +55,7 @@ for (const [name, kind, inDialog] of [
   test(`Teilnehmerhinweis-Attrappe: ${name}`, () => checkFixture(source, kind, inDialog));
   test(`Gegenprobe ohne Hinweisbefehle: ${name}`, async () => {
     const baseline = source.replace(/            case "meeting_notice_dialog_open":[^]*?(?=            case "get_selected_model":)/, "");
-    assert.notEqual(baseline, source, "Gegenprobe muss die neuen Befehle entfernen");
+    assert.ok(baseline !== source, "Gegenprobe muss die neuen Befehle entfernen");
     await assert.rejects(checkFixture(baseline, kind, inDialog), /Vorschau muss|Startdialog braucht/);
   });
 }

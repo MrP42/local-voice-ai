@@ -1,5 +1,6 @@
 import path from "node:path";
 import { test, expect, type Page } from "@playwright/test";
+import type { NoticeRecord, PostProcessProvider } from "../src/bindings";
 import {
   blockFromMarkdownPrefix,
   formatAt,
@@ -64,6 +65,31 @@ test.beforeEach(async ({ page }) => {
       })),
     });
     w.__settings = settings;
+    // G2 (#497): Der Teilnehmerhinweis ist standardmaessig aktiv. Die
+    // Attrappe bildet Vorschau, Kopieren und dialoggebundene Nachweise ab.
+    const noticeRecords = new Map<string, NoticeRecord[]>();
+    let noticeDialogToken: string | null = null;
+    let noticeDialogSeq = 0;
+    const noticeText = () => {
+      const s = w.__settings;
+      const provider = s.post_process_providers.find(
+        (p: PostProcessProvider) => p.id === s.post_process_provider_id,
+      );
+      const local =
+        !provider ||
+        provider.id === "local" ||
+        provider.base_url.replace(/\/+$/, "") === "http://127.0.0.1:0/v1";
+      const processing = local
+        ? "Es werden keine Daten an Dritte übertragen."
+        : `Für die Notizen wird der Text an ${provider.label} übermittelt.`;
+      return `Hinweis: Diese Besprechung wird mit Local Voice lokal auf meinem Rechner mitgeschrieben, um Notizen und ein Protokoll zu erstellen. ${processing} Wenn Sie damit nicht einverstanden sind, sagen Sie es bitte jetzt, dann beende ich die Mitschrift.`;
+    };
+    const noticeTarget = (args: Record<string, unknown>) => {
+      if (args.meetingId) return `meeting:${args.meetingId}`;
+      if (!noticeDialogToken || args.dialogToken !== noticeDialogToken)
+        throw "notice_dialog_gone";
+      return `dialog:${noticeDialogToken}`;
+    };
     w.__calls = [];
     w.__recording = false;
     w.__position = null;
@@ -171,6 +197,43 @@ test.beforeEach(async ({ page }) => {
                 handlerOf.delete(args.eventId as number);
               }
               return null;
+            }
+            case "meeting_notice_dialog_open":
+              if (noticeDialogToken)
+                noticeRecords.delete(`dialog:${noticeDialogToken}`);
+              noticeDialogToken = `notice-dialog-${++noticeDialogSeq}`;
+              return noticeDialogToken;
+            case "meeting_notice_dialog_close":
+              if (args.dialogToken === noticeDialogToken) {
+                noticeRecords.delete(`dialog:${noticeDialogToken}`);
+                noticeDialogToken = null;
+              }
+              return null;
+            case "meeting_notice_preview":
+              return noticeText();
+            case "meeting_notice_status":
+              return {
+                records: noticeRecords.get(noticeTarget(args)) ?? [],
+                paste_available: false,
+              };
+            case "meeting_notice_copy": {
+              const target = noticeTarget(args);
+              const text = noticeText();
+              await navigator.clipboard.writeText(text);
+              const record: NoticeRecord = {
+                at: Math.floor(Date.now() / 1000),
+                way: "clipboard",
+                app: args.noticeApp as NoticeRecord["app"],
+                lang: args.lang as NoticeRecord["lang"],
+                text,
+                in_export: true,
+                target: null,
+              };
+              noticeRecords.set(target, [
+                ...(noticeRecords.get(target) ?? []),
+                record,
+              ]);
+              return { record, fallback: null };
             }
             case "get_selected_model":
               return "";
@@ -1028,9 +1091,9 @@ test("Vorlagen: ungueltige Eingabe wird vor dem Speichern abgefangen", async ({
 // ---------------------------------------------------------------------------
 
 const LOCAL_NOTICE =
-  "Hinweis: Ich transkribiere diese Besprechung lokal auf meinem Rechner mit Local Voice AI, um Notizen zu erstellen. Es werden keine Daten an Dritte übertragen.";
+  "Hinweis: Diese Besprechung wird mit Local Voice lokal auf meinem Rechner mitgeschrieben, um Notizen und ein Protokoll zu erstellen. Es werden keine Daten an Dritte übertragen. Wenn Sie damit nicht einverstanden sind, sagen Sie es bitte jetzt, dann beende ich die Mitschrift.";
 const REMOTE_NOTICE =
-  "Hinweis: Ich transkribiere diese Besprechung lokal auf meinem Rechner mit Local Voice AI, um Notizen zu erstellen. Für die Notizen wird der Text an OpenAI übermittelt.";
+  "Hinweis: Diese Besprechung wird mit Local Voice lokal auf meinem Rechner mitgeschrieben, um Notizen und ein Protokoll zu erstellen. Für die Notizen wird der Text an OpenAI übermittelt. Wenn Sie damit nicht einverstanden sind, sagen Sie es bitte jetzt, dann beende ich die Mitschrift.";
 
 /** Aktiver Anbieter im Einstellungsstand der Attrappe (`local` oder ein entfernter). */
 const useProvider = async (page: Page, kind: "local" | "remote") => {
@@ -1080,17 +1143,24 @@ test.describe("Hinweis Meeting-Chat", () => {
     await useProvider(page, "local");
     await startRecording(page);
     await openRecordings(page);
-    const notice = page.getByTestId("recording-chat-notice");
+    await page.getByTestId("recording-notice-open").click();
+    const notice = page.getByTestId("recording-notice");
     await expect(notice).toBeVisible();
-    await expect(page.getByTestId("recording-chat-notice-text")).toHaveText(
+    await expect(page.getByTestId("recording-notice-text")).toHaveText(
       LOCAL_NOTICE,
     );
-    await page.getByTestId("recording-chat-notice-copy").click();
-    // Der Symbolknopf hat keinen Text: die Rueckmeldung steht im Namen.
-    await expect(
-      page.getByTestId("recording-chat-notice-copy"),
-    ).toHaveAttribute("aria-label", "Hinweis kopiert");
+    await page.getByTestId("recording-notice-copy").click();
+    await expect(page.getByTestId("recording-notice-status")).toHaveAttribute(
+      "data-state",
+      "clipboard",
+    );
     expect(await readClipboard(page)).toBe(LOCAL_NOTICE);
+    expect((await calls(page, "meeting_notice_copy"))[0].args).toEqual({
+      meetingId: "m1",
+      dialogToken: null,
+      noticeApp: "neutral",
+      lang: "de",
+    });
   });
 
   test("Hinweis kopieren: externer Anbieter nennt den Empfaenger", async ({
@@ -1101,14 +1171,25 @@ test.describe("Hinweis Meeting-Chat", () => {
     await useProvider(page, "remote");
     await startRecording(page);
     await openRecordings(page);
-    await expect(page.getByTestId("recording-chat-notice-text")).toHaveText(
+    await page.getByTestId("recording-notice-open").click();
+    await expect(page.getByTestId("recording-notice-text")).toHaveText(
       REMOTE_NOTICE,
     );
     await expect(
-      page.getByTestId("recording-chat-notice-text"),
+      page.getByTestId("recording-notice-text"),
     ).not.toContainText("keine Daten an Dritte");
-    await page.getByTestId("recording-chat-notice-copy").click();
+    await page.getByTestId("recording-notice-copy").click();
+    await expect(page.getByTestId("recording-notice-status")).toHaveAttribute(
+      "data-state",
+      "clipboard",
+    );
     expect(await readClipboard(page)).toBe(REMOTE_NOTICE);
+    expect((await calls(page, "meeting_notice_copy"))[0].args).toEqual({
+      meetingId: "m1",
+      dialogToken: null,
+      noticeApp: "neutral",
+      lang: "de",
+    });
   });
 
   test("Hinweis kopieren: auch im Einwilligungsdialog", async ({
@@ -1119,17 +1200,24 @@ test.describe("Hinweis Meeting-Chat", () => {
     await useProvider(page, "remote");
     await openRecordings(page);
     // Vor dem Start gibt es die Zeile nicht, nur im Dialog.
-    await expect(page.getByTestId("recording-chat-notice")).toHaveCount(0);
+    await expect(page.getByTestId("recording-notice-open")).toHaveCount(0);
     await page.getByRole("button", { name: "Aufnahme starten" }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByTestId("consent-chat-notice-text")).toHaveText(
+    await expect(dialog.getByTestId("consent-notice-text")).toHaveText(
       REMOTE_NOTICE,
     );
-    await dialog.getByTestId("consent-chat-notice-copy").click();
-    await expect(dialog.getByTestId("consent-chat-notice-copy")).toHaveText(
-      "Kopiert",
+    await dialog.getByTestId("consent-notice-copy").click();
+    await expect(dialog.getByTestId("consent-notice-status")).toHaveAttribute(
+      "data-state",
+      "clipboard",
     );
     expect(await readClipboard(page)).toBe(REMOTE_NOTICE);
+    expect((await calls(page, "meeting_notice_copy"))[0].args).toEqual({
+      meetingId: null,
+      dialogToken: expect.any(String),
+      noticeApp: "neutral",
+      lang: "de",
+    });
   });
 
   test("Hinweis: ohne eingerichteten Anbieter gilt die lokale Fassung", async ({
@@ -1137,7 +1225,8 @@ test.describe("Hinweis Meeting-Chat", () => {
   }) => {
     await startRecording(page);
     await openRecordings(page);
-    await expect(page.getByTestId("recording-chat-notice-text")).toHaveText(
+    await page.getByTestId("recording-notice-open").click();
+    await expect(page.getByTestId("recording-notice-text")).toHaveText(
       LOCAL_NOTICE,
     );
   });
