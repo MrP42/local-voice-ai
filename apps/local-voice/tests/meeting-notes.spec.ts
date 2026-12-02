@@ -65,8 +65,8 @@ test.beforeEach(async ({ page }) => {
       })),
     });
     w.__settings = settings;
-    // G2 (#497): Der Teilnehmerhinweis ist standardmaessig aktiv. Die
-    // Attrappe bildet Vorschau, Kopieren und dialoggebundene Nachweise ab.
+    // G2 (#497): Die Attrappe bildet Vorschau, Kopieren und dialoggebundene
+    // Nachweise ab. Hinweistests schalten die Funktion explizit ein.
     const noticeRecords = new Map<string, NoticeRecord[]>();
     let noticeDialogToken: string | null = null;
     let noticeDialogSeq = 0;
@@ -1135,6 +1135,10 @@ const readClipboard = (page: Page) =>
   page.evaluate(() => navigator.clipboard.readText());
 
 test.describe("Hinweis Meeting-Chat", () => {
+  test.beforeEach(async ({ page }) => {
+    await withSettings(page, { meeting_notice: { enabled: true } });
+  });
+
   test("Hinweis kopieren: lokaler Anbieter, waehrend der Aufnahme", async ({
     page,
     baseURL,
@@ -1143,7 +1147,7 @@ test.describe("Hinweis Meeting-Chat", () => {
     await useProvider(page, "local");
     await startRecording(page);
     await openRecordings(page);
-    await page.getByTestId("recording-notice-open").click();
+    await page.getByTestId("rec-live").getByTestId("recording-notice-open").click();
     const notice = page.getByTestId("recording-notice");
     await expect(notice).toBeVisible();
     await expect(page.getByTestId("recording-notice-text")).toHaveText(
@@ -1171,7 +1175,7 @@ test.describe("Hinweis Meeting-Chat", () => {
     await useProvider(page, "remote");
     await startRecording(page);
     await openRecordings(page);
-    await page.getByTestId("recording-notice-open").click();
+    await page.getByTestId("rec-live").getByTestId("recording-notice-open").click();
     await expect(page.getByTestId("recording-notice-text")).toHaveText(
       REMOTE_NOTICE,
     );
@@ -1225,7 +1229,7 @@ test.describe("Hinweis Meeting-Chat", () => {
   }) => {
     await startRecording(page);
     await openRecordings(page);
-    await page.getByTestId("recording-notice-open").click();
+    await page.getByTestId("rec-live").getByTestId("recording-notice-open").click();
     await expect(page.getByTestId("recording-notice-text")).toHaveText(
       LOCAL_NOTICE,
     );
