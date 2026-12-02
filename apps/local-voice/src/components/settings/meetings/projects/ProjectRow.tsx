@@ -18,6 +18,7 @@ interface ProjectRowProps {
   kind: ProjectKind;
   name: string;
   count: number | null;
+  color?: string | null;
   selected: boolean;
   /** Aufgeklappt (nur sinnvoll, wenn gewaehlt): die Besprechungen stehen darunter. */
   open: boolean;
@@ -53,6 +54,7 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   kind,
   name,
   count,
+  color,
   selected,
   open,
   dropActive,
@@ -215,6 +217,8 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
         height={16}
         aria-hidden="true"
         className="shrink-0 text-text/60"
+        data-testid={kind === "project" ? "project-color" : undefined}
+        style={color ? { color } : undefined}
       />
       <span className="min-w-0 flex-1 truncate">{name}</span>
       {count !== null && (

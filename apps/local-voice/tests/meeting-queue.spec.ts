@@ -458,7 +458,7 @@ test("Hydrierung: nach dem Wechsel der Seite und zurueck zeigen die wartenden Da
   await expect(page.getByTestId("rec-content")).toHaveCount(0);
   await page
     .getByRole("navigation")
-    .getByRole("button", { name: "Aufnahmen", exact: true })
+    .getByRole("button", { name: "Gespräche", exact: true })
     .click();
   await expect(chipOf(page, "m-imp2")).toHaveText("Wartet · Platz 1 von 2");
   await expect(chipOf(page, "m-imp3")).toHaveText("Wartet · Platz 2 von 2");

@@ -156,10 +156,12 @@ for (const width of [1440, 390]) {
     const ask = page.getByRole("dialog", { name: "Fragen stellen" });
     await expect(ask).toBeVisible();
     await ask.getByRole("textbox", { name: "Frage", exact: true }).fill("Synthetische Frage Y2");
+    await ask.getByRole("textbox", { name: "Frage", exact: true }).evaluate((el) => el.setAttribute("data-y2-question", "same"));
     await page.keyboard.press("Escape");
     await expect(ask).toHaveCount(0);
     await page.getByTestId("status-ask").click();
     await expect(ask.getByRole("textbox", { name: "Frage", exact: true })).toHaveValue("Synthetische Frage Y2");
+    await expect(ask.getByRole("textbox", { name: "Frage", exact: true })).toHaveAttribute("data-y2-question", "same");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }

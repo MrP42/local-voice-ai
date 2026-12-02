@@ -263,7 +263,7 @@ test("Spalte: Alle Aufnahmen, Projekte mit Anzahl, Ohne Projekt", async ({
     "aria-current",
     "true",
   );
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(6);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(6);
 });
 
 test("Projekt wählen zeigt seine Besprechungen, n:m: eine Besprechung steht in jedem ihrer Projekte", async ({
@@ -275,30 +275,30 @@ test("Projekt wählen zeigt seine Besprechungen, n:m: eine Besprechung steht in 
     "aria-current",
     "true",
   );
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(2);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(2);
   await expect(meetingRow(page, "m2")).toBeVisible();
   await expect(meetingRow(page, "m5")).toBeVisible();
   const search = (await callsOf(page, "meetings_search")).at(-1)!;
   expect(search.args.filter.folder_id).toBe("f2");
 
   await row(page, "Kunde Stadtwerke").click();
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(1);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(1);
   await expect(meetingRow(page, "m2")).toBeVisible();
 
   // Ohne Projekt: nur Besprechungen ohne lebendes Projekt.
   await row(page, "Ohne Projekt").click();
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(1);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(1);
   await expect(meetingRow(page, "m3")).toBeVisible();
   expect(
     (await callsOf(page, "meetings_search")).at(-1)!.args.filter,
   ).toMatchObject({ unfiled: true, folder_id: null });
 
-  // Ein zweiter Klick auf die gewaehlte Zeile klappt sie zu.
+  // Y6: Auch ein zweiter Klick zeigt die Übersicht dieses Projekts.
   await row(page, "Ohne Projekt").click();
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(0);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(1);
   await expect(row(page, "Ohne Projekt")).toHaveAttribute(
     "aria-expanded",
-    "false",
+    "true",
   );
 
   // Eine Besprechung oeffnet die Arbeitsflaeche.
@@ -340,7 +340,7 @@ test("Anlegen: Plus, Name, Enter; doppelter Name bleibt in der Eingabe", async (
     row(page, "Weiterbildung").getByTestId("project-count"),
   ).toHaveText("0");
   await expect(
-    sessions(page).getByText("Noch leer. Ziehe eine Besprechung hierher."),
+    page.getByTestId("meeting-overview").getByText("Noch leer. Ziehe eine Besprechung hierher."),
   ).toBeVisible();
 
   // Escape und leerer Name verwerfen.
@@ -475,7 +475,7 @@ test("Löschen des gewählten Projekts fällt auf Alle Aufnahmen zurück", async
     "aria-current",
     "true",
   );
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(6);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(6);
 });
 
 test("Ziehen verschiebt: aus dem gewählten Projekt heraus, in das Ziel hinein", async ({
@@ -483,7 +483,7 @@ test("Ziehen verschiebt: aus dem gewählten Projekt heraus, in das Ziel hinein",
 }) => {
   await openRecordings(page, 1366, 768);
   await row(page, "Privat").click();
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(2);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(2);
 
   await dragTo(page, meetingRow(page, "m1"), row(page, "Geschäftlich"));
   await expect
@@ -492,7 +492,7 @@ test("Ziehen verschiebt: aus dem gewählten Projekt heraus, in das Ziel hinein",
   const set = (await callsOf(page, "meetings_set_folders")).at(-1)!;
   expect(set.args).toEqual({ meetingId: "m1", folderIds: ["f2"] });
   // Die Besprechung ist aus Privat verschwunden, die Zaehler stimmen.
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(1);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(1);
   await expect(meetingRow(page, "m1")).toHaveCount(0);
   await expect(row(page, "Privat").getByTestId("project-count")).toHaveText(
     "1",
@@ -565,7 +565,7 @@ test("Ziehen aus Ohne Projekt und auf Ohne Projekt", async ({ page }) => {
     meetingId: "m3",
     folderIds: ["f4"],
   });
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(0);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(0);
 
   // Auf "Ohne Projekt": danach in keinem Projekt.
   await row(page, "Geschäftlich").click();
@@ -650,9 +650,9 @@ test("Suche wirkt innerhalb des gewählten Projekts (Titel und Transkript)", asy
 
   // Transkript: "Speicher" steht nur im Transkript von m2.
   await box.fill("Speicher");
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(1);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(1);
   await expect(meetingRow(page, "m2")).toBeVisible();
-  await expect(sessions(page).getByTestId("search-scope")).toHaveText(
+  await expect(page.getByTestId("meeting-overview").getByTestId("search-scope")).toHaveText(
     "1 Treffer in „Geschäftlich“",
   );
   const search = (await callsOf(page, "meetings_search")).at(-1)!;
@@ -662,7 +662,7 @@ test("Suche wirkt innerhalb des gewählten Projekts (Titel und Transkript)", asy
   // Titel: m1 passt zum Suchwort, liegt aber nicht in Geschäftlich.
   await box.fill("Jour fixe");
   await expect(
-    sessions(page).getByText("Keine Treffer.", { exact: false }),
+    page.getByTestId("meeting-overview").getByText("Keine Treffer.", { exact: false }),
   ).toBeVisible();
   await expect(meetingRow(page, "m1")).toHaveCount(0);
 
@@ -671,12 +671,12 @@ test("Suche wirkt innerhalb des gewählten Projekts (Titel und Transkript)", asy
   await row(page, "Privat").click();
   await box.fill("Jour fixe");
   await expect(meetingRow(page, "m1")).toBeVisible();
-  await expect(sessions(page).getByTestId("search-scope")).toHaveText(
+  await expect(page.getByTestId("meeting-overview").getByTestId("search-scope")).toHaveText(
     "1 Treffer in „Privat“",
   );
 
-  // Während der Suche stehen die Projektzeilen nicht im Weg.
-  await expect(sessions(page).getByTestId("project-row")).toHaveCount(0);
+  // Y6: Die Modulleiste bleibt während der Suche erreichbar.
+  await expect(sessions(page).getByTestId("project-row")).toHaveCount(6);
   await box.fill("");
   await expect(sessions(page).getByTestId("project-row")).toHaveCount(6);
 });
@@ -685,7 +685,7 @@ test("Filter-Popover: Zeitraum, Quelle und Notizen hinter einem Symbol", async (
   page,
 }) => {
   await openRecordings(page, 1366, 768);
-  const filter = sessions(page).getByTestId("projects-filter");
+  const filter = page.getByTestId("meeting-overview").getByTestId("projects-filter");
   await expect(filter).toBeVisible();
   await expect(page.getByTestId("projects-filter-popover")).toHaveCount(0);
   await expect(page.getByTestId("projects-filter-count")).toHaveCount(0);
@@ -742,19 +742,19 @@ test("Persistenz: das gewählte Projekt übersteht Neuladen und Seitenwechsel", 
   await expect(meetingRow(page, "m2")).toBeVisible();
 
   await page.reload();
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await expect(row(page, "Kunde Stadtwerke")).toHaveAttribute(
     "aria-current",
     "true",
   );
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(1);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(1);
 
   // Seitenwechsel: Vorlesen und zurueck.
   await page
     .getByRole("navigation")
     .getByRole("button", { name: "Vorlesen", exact: true })
     .click();
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await expect(row(page, "Kunde Stadtwerke")).toHaveAttribute(
     "aria-current",
     "true",
@@ -765,7 +765,7 @@ test("Persistenz: das gewählte Projekt übersteht Neuladen und Seitenwechsel", 
     localStorage.setItem("lva.ui.meetings.project", "gibt-es-nicht"),
   );
   await page.reload();
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
   await expect(row(page, "Alle Aufnahmen")).toHaveAttribute(
     "aria-current",
     "true",
@@ -777,14 +777,14 @@ test("Meldung „Liste geändert“ (meetingsBus) lädt Liste und Zähler neu", 
 }) => {
   await openRecordings(page, 1366, 768);
   await row(page, "Geschäftlich").click();
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(2);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(2);
   // Anderswo (Detailkopf, Bedienspalte) wird eine Besprechung verschoben.
   await page.evaluate(() => {
     const w = window as any;
     w.__assigned.m3 = ["f2"];
     window.dispatchEvent(new CustomEvent("lva:meetings-changed"));
   });
-  await expect(sessions(page).getByTestId("meeting-row")).toHaveCount(3);
+  await expect(page.getByTestId("meeting-overview").getByTestId("meeting-row")).toHaveCount(3);
   await expect(meetingRow(page, "m3")).toBeVisible();
   await expect(
     row(page, "Geschäftlich").getByTestId("project-count"),
@@ -884,7 +884,6 @@ test("Tastatur: Zeilen sind fokussierbar, Enter wählt, die Menütaste öffnet d
     "Neues Projekt",
     "Alle Besprechungen fragen",
     "Mehr",
-    "Filter",
   ]) {
     await expect(
       sessions(page).getByRole("button", { name, exact: true }),
@@ -929,10 +928,10 @@ test.describe("Als Nächstes", () => {
     );
     await expect(next).toContainText("Heute 10:00");
     await expect(next).toContainText("2 Teilnehmende");
-    // Fest am Fuss der Spalte, ausserhalb der scrollenden Liste.
+    // Y6: Vor den Tagesgruppen in der Arbeitsfläche.
     const n = (await next.boundingBox())!;
-    const s = (await sessions(page).boundingBox())!;
-    expect(n.y + n.height).toBeLessThanOrEqual(s.y + s.height + 1);
+    const s = (await page.getByTestId("meeting-overview").getByTestId("meeting-day").first().boundingBox())!;
+    expect(n.y + n.height).toBeLessThanOrEqual(s.y);
     await expect(
       page.getByTestId("projects-scroll").getByTestId("next-up"),
     ).toHaveCount(0);
@@ -976,9 +975,7 @@ for (const [label, size] of Object.entries(VIEWPORTS)) {
     expect(r.documentScrollHeight).toBeLessThanOrEqual(r.innerHeight + 1);
     expect(r.nested, JSON.stringify(r.scrollers)).toEqual([]);
     // Die Kopfzeile mit Suche bleibt stehen, nur die Liste scrollt.
-    const search = page.getByRole("searchbox", {
-      name: "Besprechungen durchsuchen",
-    });
+    const search = sessions(page).getByTestId("command-search-open");
     await expect(search).toBeInViewport();
     const list = page.getByTestId("projects-scroll");
     const before = (await search.boundingBox())!.y;
@@ -1019,7 +1016,7 @@ test.describe("Bilder", () => {
     await page.keyboard.press("Escape");
     await page.mouse.up();
 
-    await sessions(page).getByTestId("projects-filter").click();
+    await page.getByTestId("meeting-overview").getByTestId("projects-filter").click();
     await page
       .getByTestId("projects-filter-popover")
       .getByRole("button", { name: "30 Tage", exact: true })

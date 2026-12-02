@@ -55,7 +55,7 @@ const openSettings = async (page: Page) => {
 };
 
 const openRecordings = async (page: Page) => {
-  await page.getByRole("button", { name: "Aufnahmen", exact: true }).click();
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
 };
 
 // Titel, Projekt und Vorlage stehen seit M4 im Startdialog.
