@@ -5080,7 +5080,18 @@
       "titleLabel": "Titel der Besprechung",
       "autoscroll": "Automatisch mitscrollen",
       "autoscrollPaused": "Mitscrollen pausiert – ans Ende scrollen setzt es fort.",
-      "toLiveEnd": "Zum Live-Ende"
+      "toLiveEnd": "Zum Neuesten"
+    },
+    "capsule": {
+      "title": "Laufende Aufnahme",
+      "options": "Aufnahmeoptionen",
+      "optionsHint": "Mikrofon und automatische KI-Notizen wählen",
+      "nextMicrophone": "Mikrofon für die nächste Aufnahme",
+      "refreshMicrophones": "Mikrofone aktualisieren",
+      "autoNotes": "Automatische KI-Notizen",
+      "warnings_one": "{{count}} Hinweis zur Aufnahme",
+      "warnings_other": "{{count}} Hinweise zur Aufnahme",
+      "provisional": "Vorläufig"
     },
     "status": {
       "recording": "Aufnahme läuft",

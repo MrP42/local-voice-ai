@@ -25,16 +25,17 @@ function contract(name, path, check, before, after = "") {
 }
 
 const recorder = "src-tauri/src/managers/meetings/recorder.rs";
-contract("Blatt bekommt den Hinweis der laufenden statt der gewaehlten Aufnahme", "src/components/settings/meetings/MeetingsSettings.tsx", (source) => {
-  const detail = section(source, "        <MeetingDetail", "      )}");
-  assert.match(detail, /participantNoticeSlot=\{[\s\S]*?recording\.active && recording\.meetingId[\s\S]*?<ParticipantNoticeButton[\s\S]*?meetingId=\{recording\.meetingId\}/);
-  assert.match(source, /<RecorderCard\s+showParticipantNotice=\{selected === null\}/);
-}, "          participantNoticeSlot={", "          unusedNoticeSlot={");
+// Y5: Der Hinweis lebt einmalig an der Kapsel statt am wechselnden Blatt.
+contract("Kapsel bekommt den Hinweis der laufenden statt der gewaehlten Aufnahme", "src/components/settings/meetings/RecorderCard.tsx", (source) => {
+  const capsule = section(source, "          <RecordingCapsule>", "          </RecordingCapsule>");
+  assert.match(capsule, /recordingIdRef\.current && \(\s*<ParticipantNoticeButton meetingId=\{recordingIdRef\.current\}/);
+  assert.doesNotMatch(read("src/components/settings/meetings/MeetingsSettings.tsx"), /<ParticipantNoticeButton/);
+}, "<ParticipantNoticeButton meetingId={recordingIdRef.current}", "<ParticipantNoticeButton meetingId={target?.id}");
 
-contract("Aufnahmezeile zeigt den Hinweis nur ohne Blatt ein zweites Mal", "src/components/settings/meetings/RecorderCard.tsx", (source) => {
-  assert.match(source, /showParticipantNotice = true/);
-  assert.match(source, /showParticipantNotice && recordingIdRef\.current && \(\s*<ParticipantNoticeButton/);
-}, "showParticipantNotice && recordingIdRef.current &&", "recordingIdRef.current &&");
+contract("Kapsel nutzt den festen Dockknoten statt den wechselnden Blattkopf", "src/components/settings/meetings/RecordingCapsule.tsx", (source) => {
+  assert.match(source, /useContext\(RecordingCapsuleSlot\)/);
+  assert.match(source, /createPortal\(children, slot\)/);
+}, "createPortal(children, slot)", "children");
 
 contract("Befehlsmodule fuer Hinweis UND Vorbereitung bleiben erreichbar", "src-tauri/src/commands/mod.rs", (source) => {
   assert.doesNotMatch(source, /^(?:<<<<<<<|=======|>>>>>>>)/m);

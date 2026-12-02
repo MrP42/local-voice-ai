@@ -19,6 +19,7 @@ import { useStableSlot } from "./useStableSlot";
 import { PrepSlotContext } from "./people/prepSlot";
 import { AskFloat } from "./ask/AskFloat";
 import type { AskSize } from "./ask/useAskFloat";
+import { RecordingCapsuleSlot } from "./RecordingCapsule";
 
 /** Die Stellen, an denen die Detailansicht ihre Teile einhaengt. */
 export interface RecSlotRefs {
@@ -210,6 +211,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   // lva#1025: der Chat in einem festen Knoten; er haengt im Reiter "Fragen" oder im
   // schwebenden Feld, ohne neu gebaut zu werden.
   const chatSlot = useStableSlot("flex min-h-0 min-w-0 flex-1 flex-col");
+  const capsuleSlot = useStableSlot("pointer-events-auto flex max-w-full justify-center empty:hidden");
   const askOpen = detailActive && ask?.open === true;
 
   // lva#1026: die Wiedergabe-Leiste und das Fragen-Feld liegen nie übereinander. Das
@@ -233,8 +235,9 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
     (el: HTMLDivElement | null) => {
       setDockHost(el);
       dockRef?.(el);
+      capsuleSlot.host(el);
     },
-    [dockRef],
+    [dockRef, capsuleSlot.host],
   );
   useLayoutEffect(() => {
     const frame = narrow ? workspaceEl : askAreaRef.current;
@@ -420,11 +423,11 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             idleContent
           )}
         </div>
-        {detailActive && !narrow && (
+        {!narrow && (
           <div
             ref={hostDock}
             data-testid="play-dock-area"
-            className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex justify-center"
+            className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-center gap-2"
           />
         )}
         {!narrow && askFloat}
@@ -437,10 +440,10 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   );
 
   const controlsPiece = (
-    <>
+    <RecordingCapsuleSlot.Provider value={capsuleSlot.el}>
       {controls}
       {detailActive && <div ref={slotRefs.controls} className="space-y-3" />}
-    </>
+    </RecordingCapsuleSlot.Provider>
   );
 
   const lowerTabs = [
@@ -628,7 +631,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             <div ref={contentSlot.host} className="flex min-h-0 min-w-0 flex-1 flex-col" />
             {detailActive && narrow && (
               <>
-                <div ref={hostDock} data-testid="play-dock-area" className="flex shrink-0 justify-center empty:hidden" />
+                <div ref={hostDock} data-testid="play-dock-area" className="z-20 flex shrink-0 flex-col items-center gap-2 empty:hidden" />
                 {statusLine}
               </>
             )}
@@ -711,13 +714,11 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
                         : "flex min-h-0 flex-1 flex-col"
                   }
                 />
-                {detailActive && (
-                  <div
-                    ref={hostDock}
-                    data-testid="play-dock-area"
-                    className="flex shrink-0 justify-center pt-2 empty:hidden"
-                  />
-                )}
+                <div
+                  ref={hostDock}
+                  data-testid="play-dock-area"
+                  className="flex shrink-0 flex-col items-center gap-2 empty:hidden"
+                />
                 {detailActive && statusLine}
               </div>
             </div>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Mic, Pause, Play, Square } from "lucide-react";
+import { AlertTriangle, Mic, Pause, Play, Square } from "lucide-react";
 import {
   commands,
   events,
@@ -24,6 +24,8 @@ import { YoutubeLinkAction } from "./youtube/YoutubeLinkAction";
 import { NO_PROJECT, StartRecordingDialog } from "./StartRecordingDialog";
 import { flushAllNotes } from "./notes/useNotesAutosave";
 import { useStartDialogRequest } from "./emptyEntry";
+import { RecordingCapsule } from "./RecordingCapsule";
+import { RecordingOptions } from "./RecordingOptions";
 import {
   getSelectedProject,
   setSelectedProject,
@@ -137,8 +139,6 @@ type EventChoice = { event: CalEvent; mode: "auto" | "prompt" };
 const CALENDAR_REFRESH_MS = 60_000;
 
 interface RecorderCardProps {
-  /** Ohne gewaehltes Blatt bleibt der Teilnehmerhinweis an der Aufnahmezeile. */
-  showParticipantNotice?: boolean;
   /** Die Aufnahme laeuft: die neue Besprechung wird zur gewaehlten. */
   onStarted?: (meeting: Meeting) => void;
   /** Der eine Importweg (Symbol "Datei importieren"). */
@@ -151,7 +151,6 @@ interface RecorderCardProps {
 }
 
 export const RecorderCard: React.FC<RecorderCardProps> = ({
-  showParticipantNotice = true,
   onStarted,
   importApi,
   target = null,
@@ -205,6 +204,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
   const [elapsedMs, setElapsedMs] = useState(0);
   const [autoNotes, setAutoNotes] = useState<AutoNotes | null>(null);
   const [health, setHealth] = useState<HealthView>(NO_HEALTH);
+  const noticesRef = useRef<HTMLDivElement>(null);
   // Kalender (M5-P5b): Vorschlag aus laufendem/naechstem Termin (+-15 min) und
   // gewaehlter Termin. Die Liste der Termine steht links ("Als Naechstes").
   const [suggestion, setSuggestion] = useState<CalEvent | null>(null);
@@ -272,6 +272,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
         setSystemLevel(payload.system);
       } else if (payload.kind === "error") {
         if (payload.message === "delta_store_failed") {
+          if (recordingIdRef.current !== null && payload.meeting_id !== recordingIdRef.current) return;
           setStoreNotice(payload.meeting_id);
           return;
         }
@@ -293,6 +294,7 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
         setError(translateMeetingError(payload.message, tRef.current));
         setBusy(false);
       } else if (payload.kind === "health") {
+        if (payload.meeting_id !== recordingIdRef.current) return;
         setHealth((v) => applyHealth(v, payload.channel, payload.state));
       }
     });
@@ -570,24 +572,57 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
       : t("meetings.record.autoNotes.failed.generic");
   };
 
+  const healthWarnings = active ? healthTexts() : [];
+  const warningCount = healthWarnings.length +
+    [notesWarning, error, storeNotice, storeLoss, active && startNotice].filter(Boolean).length;
+
   return (
     <div data-testid="rec-recorder">
       <div className="space-y-3">
-        {notesWarning && (
-          <Alert variant="warning">{t("meetings.notes.notSaved")}</Alert>
-        )}
-        {error && <Alert variant="error">{error}</Alert>}
-        {storeNotice && (
-          <Alert variant="error">{t("meetings.errors.deltaStoreFailed")}</Alert>
-        )}
-        {storeLoss && (
-          <Alert variant="error">{translateMeetingError(storeLoss.message, t)}</Alert>
-        )}
-        {active && startNotice && (
-          <div data-testid="start-notice">
-            <Alert variant="warning">{startNotice}</Alert>
-          </div>
-        )}
+        <div
+          ref={noticesRef}
+          tabIndex={-1}
+          role="region"
+          aria-label={t("meetings.capsule.warnings", { count: warningCount })}
+          aria-live="polite"
+          data-testid="recording-notices"
+          className="space-y-2 empty:hidden"
+        >
+          {notesWarning && (
+            <Alert variant="warning">{t("meetings.notes.notSaved")}</Alert>
+          )}
+          {error && <Alert variant="error">{error}</Alert>}
+          {storeNotice && (
+            <Alert variant="error">{t("meetings.errors.deltaStoreFailed")}</Alert>
+          )}
+          {storeLoss && (
+            <Alert variant="error">{translateMeetingError(storeLoss.message, t)}</Alert>
+          )}
+          {active && startNotice && (
+            <div data-testid="start-notice">
+              <Alert variant="warning">{startNotice}</Alert>
+            </div>
+          )}
+          {healthWarnings.length > 0 && (
+            <div data-testid="health-warnings" className="space-y-2">
+              {healthWarnings.map((text) => (
+                <div key={text} data-testid="health-warning">
+                  <Alert variant="warning">{text}</Alert>
+                </div>
+              ))}
+              {micTrouble && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="health-choose-mic"
+                  onClick={() => openSettingsTab("input", "microphone")}
+                >
+                  {t("meetings.record.health.chooseMic")}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
         {!active && autoNotes && (
           <div data-testid="auto-notes-status" data-state={autoNotes.kind}>
             <Alert
@@ -625,101 +660,101 @@ export const RecorderCard: React.FC<RecorderCardProps> = ({
               onPick={importApi.pick}
             />
             <YoutubeLinkAction />
+            <RecordingOptions active={false} />
           </div>
         ) : (
-          <div
-            className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-mid-gray/30 px-3 py-2"
-            data-testid="rec-live"
-            data-state={paused ? "paused" : "recording"}
-          >
-            <span
-              className="inline-flex items-center gap-1.5 text-sm font-medium"
-              data-testid="rec-state-chip"
+          <RecordingCapsule>
+            <div
+              role="region"
+              aria-label={t("meetings.capsule.title")}
+              className="pointer-events-auto flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-2 rounded-3xl border border-mid-gray/30 bg-background px-3 py-2 shadow-lg"
+              data-testid="rec-live"
+              data-state={paused ? "paused" : "recording"}
             >
               <span
-                aria-hidden="true"
-                className={`h-2.5 w-2.5 rounded-full bg-red-500 ${
-                  paused ? "opacity-50" : "animate-pulse"
-                }`}
+                className="inline-flex items-center gap-1.5 text-sm font-medium"
+                data-testid="rec-state-chip"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-2.5 w-2.5 rounded-full bg-red-500 ${
+                    paused ? "opacity-50" : "motion-safe:animate-pulse"
+                  }`}
+                />
+                {paused
+                  ? t("meetings.recorder.paused")
+                  : t("meetings.recorder.running")}
+              </span>
+              <span
+                className="text-sm tabular-nums text-text/80"
+                data-testid="rec-clock"
+                title={t("meetings.recorder.clock")}
+              >
+                {formatClock(elapsedMs)}
+              </span>
+              <MiniLevels
+                mic={micLevel}
+                system={systemLevel}
+                showSystem={showSystem}
+                title={`${t("meetings.recorder.levelsName")}: ${t(
+                  "meetings.recorder.levelsHint",
+                )}`}
               />
-              {paused
-                ? t("meetings.recorder.paused")
-                : t("meetings.recorder.running")}
-            </span>
-            <span
-              className="text-sm tabular-nums text-text/80"
-              data-testid="rec-clock"
-              title={t("meetings.recorder.clock")}
-            >
-              {formatClock(elapsedMs)}
-            </span>
-            <MiniLevels
-              mic={micLevel}
-              system={systemLevel}
-              showSystem={showSystem}
-              title={`${t("meetings.recorder.levelsName")}: ${t(
-                "meetings.recorder.levelsHint",
-              )}`}
-            />
-            <span className="flex-1" aria-hidden="true" />
-            <div
-              className="flex items-center gap-2"
-              role="group"
-              aria-label={t("meetings.title")}
-            >
-              <IconAction
-                icon={paused ? Play : Pause}
-                label={
-                  paused
-                    ? t("meetings.record.resume")
-                    : t("meetings.record.pause")
-                }
-                description={
-                  paused
-                    ? t("meetings.recorder.resumeHint")
-                    : t("meetings.recorder.pauseHint")
-                }
-                testId={paused ? "rec-resume" : "rec-pause"}
-                onClick={paused ? resume : pause}
-                disabled={busy}
-              />
-              <IconAction
-                icon={Square}
-                iconClassName="text-red-500"
-                label={t("meetings.record.stop")}
-                description={t("meetings.recorder.stopHint")}
-                testId="rec-stop"
-                onClick={() => void stop()}
-                disabled={busy}
-              />
-              {showParticipantNotice && recordingIdRef.current && (
-                <ParticipantNoticeButton meetingId={recordingIdRef.current} />
+              <div
+                className="flex items-center gap-2"
+                role="group"
+                aria-label={t("meetings.title")}
+              >
+                <IconAction
+                  icon={paused ? Play : Pause}
+                  label={
+                    paused
+                      ? t("meetings.record.resume")
+                      : t("meetings.record.pause")
+                  }
+                  description={
+                    paused
+                      ? t("meetings.recorder.resumeHint")
+                      : t("meetings.recorder.pauseHint")
+                  }
+                  testId={paused ? "rec-resume" : "rec-pause"}
+                  onClick={paused ? resume : pause}
+                  disabled={busy}
+                />
+                <IconAction
+                  icon={Square}
+                  iconClassName="text-red-500"
+                  label={t("meetings.record.stop")}
+                  description={t("meetings.recorder.stopHint")}
+                  testId="rec-stop"
+                  onClick={() => void stop()}
+                  disabled={busy}
+                />
+                <RecordingOptions active />
+                {recordingIdRef.current && (
+                  <ParticipantNoticeButton meetingId={recordingIdRef.current} />
+                )}
+              </div>
+              {warningCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="rec-warning-link"
+                  className="flex max-w-full items-center gap-1 rounded-md bg-yellow-500/10 px-2 py-1 text-xs text-text hover:bg-yellow-500/20 focus-visible:outline focus-visible:outline-logo-primary"
+                  onClick={() => {
+                    noticesRef.current?.focus({ preventScroll: true });
+                    noticesRef.current?.scrollIntoView({ block: "nearest" });
+                  }}
+                >
+                  <AlertTriangle width={14} height={14} aria-hidden="true" />
+                  {t("meetings.capsule.warnings", { count: warningCount })}
+                </button>
               )}
             </div>
-          </div>
+          </RecordingCapsule>
         )}
 
         {prepEvent && <PrepCard eventKey={prepEvent.key} />}
 
-        {active && (
-          <div data-testid="health-warnings" className="space-y-2">
-            {healthTexts().map((text) => (
-              <div key={text} data-testid="health-warning">
-                <Alert variant="warning">{text}</Alert>
-              </div>
-            ))}
-            {micTrouble && (
-              <Button
-                variant="secondary"
-                size="sm"
-                data-testid="health-choose-mic"
-                onClick={() => openSettingsTab("input", "microphone")}
-              >
-                {t("meetings.record.health.chooseMic")}
-              </Button>
-            )}
-          </div>
-        )}
       </div>
 
       <StartRecordingDialog

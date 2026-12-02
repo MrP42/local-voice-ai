@@ -729,9 +729,9 @@ test.describe("Bedienung oben rechts", () => {
       "aria-label",
       "Beenden",
     );
-    // G2/Y2: der Hinweis steht vor dem Blattkopf; sein Zustand bleibt im Namen.
-    await expect(live.getByTestId("recording-notice-open")).toHaveCount(0);
-    await expect(page.getByTestId("rec-content").getByTestId("recording-notice-open")).toHaveAttribute(
+    // Y5: der Hinweis steht in der Kapsel; sein Zustand bleibt im Namen.
+    await expect(page.getByTestId("recording-notice-open")).toHaveCount(1);
+    await expect(live.getByTestId("recording-notice-open")).toHaveAttribute(
       "aria-label",
       "Hinweis an Teilnehmende, noch nicht bereitgestellt",
     );
@@ -767,7 +767,7 @@ test.describe("Bedienung oben rechts", () => {
       .toBe(1);
   });
 
-  test("laufende Aufnahme: die Zeile passt in die Spaltenbreite (480)", async ({
+  test("laufende Aufnahme: die Kapsel passt in das Dock (480)", async ({
     page,
   }) => {
     await installRecMock(page, { recording: true });
@@ -777,7 +777,12 @@ test.describe("Bedienung oben rechts", () => {
     expect(live.x + live.width).toBeLessThanOrEqual(
       controls.x + controls.width + 1,
     );
-    expect(live.height).toBeLessThanOrEqual(60);
+    expect(live.x).toBeGreaterThanOrEqual(controls.x - 1);
+    // Y5: die Optionen und der Teilnehmerhinweis duerfen schmal auf eine
+    // zweite Zeile umbrechen; die Kapsel bleibt vollstaendig im Dock.
+    const dock = (await page.getByTestId("play-dock-area").boundingBox())!;
+    expect(live.y).toBeGreaterThanOrEqual(dock.y - 1);
+    expect(live.y + live.height).toBeLessThanOrEqual(dock.y + dock.height + 1);
   });
 });
 
