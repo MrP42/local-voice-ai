@@ -2551,6 +2551,15 @@ impl MeetingRecorderManager {
         }
     }
 
+    /// Y9: nur reservieren, niemals einen Start oder eine Aufnahme abbrechen.
+    pub fn reserve_trash(self: &Arc<Self>, meeting_id: &str) -> Result<DeleteReservation, String> {
+        self.core.reserve_trash(meeting_id)?;
+        Ok(DeleteReservation {
+            recorder: Arc::clone(self),
+            meeting_id: meeting_id.to_string(),
+        })
+    }
+
     /// Beendet eine laufende Aufnahme, deren Besprechung geloescht wird: Captures zu, DSP und
     /// Worker beenden und JOINEN (der Rest der Warteschlange wird abgeworfen, nichts mehr
     /// gespeichert), WAV-Writer zu, kein Status, kein Enddurchlauf. Die Dateien loescht der

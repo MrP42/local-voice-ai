@@ -116,6 +116,8 @@ interface RecWorkspaceProps {
   slotRefs: RecSlotRefs;
   /** Arbeitsflaeche ohne gewaehlte Besprechung (Hinweis). */
   idleContent: React.ReactNode;
+  /** Y9: Papierkorbliste nutzt die ganze Arbeitsflaeche ohne Notizen-Spalte. */
+  contentOnly?: boolean;
   /** Bedienung oben rechts (Aufnahmekarte). */
   controls: React.ReactNode;
   rightTab: LowerTab;
@@ -171,6 +173,7 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
   detailActive,
   slotRefs,
   idleContent,
+  contentOnly = false,
   controls,
   rightTab,
   onRightTab,
@@ -607,8 +610,8 @@ export const RecWorkspace: React.FC<RecWorkspaceProps> = ({
             onChange={sessions.set}
           />
         )}
-        {detailActive ? (
-          <div data-testid="meeting-one-sheet" className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+        {detailActive || contentOnly ? (
+          <div data-testid={contentOnly ? "trash-workspace" : "meeting-one-sheet"} className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2">
             {/* lva#1024: Aufnahme und Warnungen bleiben in ihrem festen Knoten;
                 die alte Bedienspalte und die untere Teilung entfallen. */}
             <div ref={controlsSlot.host} className="shrink-0" />

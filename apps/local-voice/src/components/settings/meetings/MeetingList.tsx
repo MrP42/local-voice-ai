@@ -1,4 +1,4 @@
-import { discardNotesDraft } from "./notes/useNotesAutosave";
+import { trashMeeting } from "./trashMeeting";
 import React, {
   useCallback,
   useEffect,
@@ -31,6 +31,7 @@ import {
   Combine,
   Plus,
   X,
+  Trash2,
 } from "lucide-react";
 import { SearchBar, SearchSnippet } from "./search/SearchBar";
 import { EMPTY_FILTER, type ListFilter } from "./search/FilterChips";
@@ -39,7 +40,7 @@ import { formatMeetingDate } from "@/lib/meetingDate";
 import type { PersonRef } from "./people/PersonPopover";
 import { FolderPickerDialog } from "./search/FolderPickerDialog";
 import { JobBar } from "./JobProgress";
-import { deleteErrorText, translateMeetingError } from "./meetingErrors";
+import { translateMeetingError } from "./meetingErrors";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import { useImportQueue } from "@/hooks/useImportQueue";
 import { heldForRecording, queuePlace } from "@/lib/meetingQueue";
@@ -159,6 +160,8 @@ interface MeetingListProps {
   activeProjectMinutes?: OpenProjectMinutes | null;
   /** lva#1029: Knopf „Suche und Befehle“ neben dem Suchfeld. */
   commandSearch?: React.ReactNode;
+  onTrash?: () => void;
+  onBrowse?: () => void;
 }
 
 /**
@@ -187,6 +190,8 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   onOpenProjectRun,
   activeProjectMinutes = null,
   commandSearch,
+  onTrash,
+  onBrowse,
 }) => {
   const { t, i18n } = useTranslation();
   // P8a: laufende Verarbeitungen (Fortschritt, Restdauer) statt nur "Wird verarbeitet".
@@ -198,8 +203,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   const [total, setTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
-  const [deleteTarget, setDeleteTarget] = useState<Meeting | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const loadingRef = useRef(false);
@@ -494,22 +497,11 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     );
   }, [selected]);
 
-  const confirmDelete = async () => {
-    if (!deleteTarget) return;
-    const id = deleteTarget.id;
-    setDeleteTarget(null);
+  const confirmDelete = async (meeting: Meeting) => {
+    const id = meeting.id;
+    if (!(await trashMeeting(id, t))) return;
     onDeleted?.(id);
-    setDeleteError(null);
     setItems((prev) => prev.filter((item) => item.meeting.id !== id));
-    const result = await commands.meetingsDelete(id);
-    if (result.status === "error") {
-      setDeleteError(deleteErrorText(result.error, t));
-      void loadPage(0);
-    } else {
-      discardNotesDraft(id);
-    }
-    // Die Zaehler zaehlen nur lebende Besprechungen.
-    notifyMeetingsChanged();
   };
 
   // Projekt und Zeitraum der Liste gelten auch fuer den Chat; Quelle und
@@ -565,6 +557,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   };
 
   const activate = (id: string) => {
+    onBrowse?.();
     if (selection === id) {
       setListOpen((o) => !o);
       return;
@@ -1037,7 +1030,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
         </div>
       )}
       {listError && <Alert variant="error">{listError}</Alert>}
-      {deleteError && <Alert variant="error">{deleteError}</Alert>}
 
       <div
         data-testid="projects-scroll"
@@ -1172,6 +1164,11 @@ export const MeetingList: React.FC<MeetingListProps> = ({
         <div ref={sentinelRef} className="h-1" />
       </div>
 
+      {onTrash && (
+        <Button variant="ghost" data-testid="meeting-trash-open" className="shrink-0 justify-start max-sm:min-h-[44px]" icon={<Trash2 width={16} height={16} aria-hidden="true" />} onClick={onTrash}>
+          {t("meetings.trash.title")}
+        </Button>
+      )}
       <NextUp onPrepare={onPrepare} />
 
       {rowMenu && (
@@ -1204,12 +1201,11 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               onSelect: () => setPickerTarget(rowMenu.meeting),
             },
             {
-              label: t("meetings.list.deleteButton"),
-              danger: true,
+              label: t("meetings.trash.move"),
               // Die laufende Aufnahme erst beenden: sonst schreibt das Backend
               // weiter in eine geloeschte Besprechung.
               disabled: rowMenu.meeting.id === liveId,
-              onSelect: () => setDeleteTarget(rowMenu.meeting),
+              onSelect: () => void confirmDelete(rowMenu.meeting),
             },
           ]}
         />
@@ -1375,28 +1371,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
         </p>
       </Dialog>
 
-      <Dialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
-        }}
-        title={t("meetings.list.deleteConfirmTitle")}
-        closeLabel={t("meetings.list.cancel")}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setDeleteTarget(null)}>
-              {t("meetings.list.cancel")}
-            </Button>
-            <Button variant="danger" onClick={confirmDelete}>
-              {t("meetings.list.deleteButton")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-text/80">
-          {t("meetings.list.deleteConfirm")}
-        </p>
-      </Dialog>
     </div>
   );
 };

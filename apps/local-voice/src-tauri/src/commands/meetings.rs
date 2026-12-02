@@ -384,14 +384,67 @@ pub async fn meetings_get_documents(
 #[tauri::command]
 #[specta::specta]
 pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    delete_or_trash(app, meeting_id, DeleteKind::Legacy).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_trash(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    delete_or_trash(app, meeting_id, DeleteKind::Trash).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_purge(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    delete_or_trash(app, meeting_id, DeleteKind::Purge).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_list_trash(app: tauri::AppHandle) -> Result<Vec<Meeting>, String> {
+    store_of(&app)?.list_trash().map_err(store_err)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn meetings_restore(app: tauri::AppHandle, meeting_id: String) -> Result<(), String> {
+    store_of(&app)?.restore_meeting(&meeting_id).map_err(store_err)?;
+    indexer::submit(&app, IndexJob::Restored(meeting_id));
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum DeleteKind {
+    Legacy,
+    Trash,
+    Purge,
+}
+
+async fn delete_or_trash(
+    app: tauri::AppHandle,
+    meeting_id: String,
+    kind: DeleteKind,
+) -> Result<(), String> {
     let store = store_of(&app)?;
+    if matches!(kind, DeleteKind::Trash)
+        && store.get_meeting(&meeting_id).map_err(store_err)?
+            .is_some_and(|m| m.status == "recording")
+    {
+        return Err("recording_busy".into());
+    }
     let queue = queue_of(&app)?;
     let _reservation = match app.try_state::<Arc<MeetingRecorderManager>>() {
         Some(recorder) => {
             let recorder = Arc::clone(&recorder);
             let id = meeting_id.clone();
             Some(
-                tauri::async_runtime::spawn_blocking(move || recorder.reserve_delete(&id))
+                tauri::async_runtime::spawn_blocking(move || {
+                    if matches!(kind, DeleteKind::Trash) {
+                        recorder.reserve_trash(&id)
+                    } else {
+                        recorder.reserve_delete(&id)
+                    }
+                })
                     .await
                     .map_err(|e| format!("meetings_delete panicked: {e}"))??,
             )
@@ -404,7 +457,15 @@ pub async fn meetings_delete(app: tauri::AppHandle, meeting_id: String) -> Resul
     // U7: aus der Warteschlange nehmen (ein laufender Import endet, ein wartender
     // wird nie mehr gestartet).
     queue.forget(&meeting_id);
-    let paths = store.soft_delete_meeting(&meeting_id).map_err(store_err)?;
+    if matches!(kind, DeleteKind::Trash) {
+        store.trash_meeting(&meeting_id).map_err(store_err)?;
+        indexer::submit(&app, IndexJob::Deleted(meeting_id));
+        return Ok(());
+    }
+    let paths = match kind {
+        DeleteKind::Purge => store.purge_trash(&meeting_id),
+        _ => store.soft_delete_meeting(&meeting_id),
+    }.map_err(store_err)?;
     indexer::submit(&app, IndexJob::Deleted(meeting_id.clone())); // M4-P4b
     super::meeting_voiceprint::forget_meeting(&meeting_id); // Stimmprofile 2a
     delete_audio_files(&paths);

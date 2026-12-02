@@ -79,6 +79,8 @@ pub enum IndexJob {
     /// Besprechung geloescht: Queue und Vektor-Cache bereinigen (die Zeilen
     /// entfernt `soft_delete_meeting` schon in seiner Transaktion).
     Deleted(String),
+    /// Y9: auch vorhandene Vektoren nach dem Wiederherstellen neu einlesen.
+    Restored(String),
     /// App-Start: alle veralteten Besprechungen nachholen.
     Backfill,
     /// Vektoren fuer alle Chunks ohne Vektor nachholen (Modell geladen,
@@ -451,6 +453,10 @@ impl IndexerCore {
                     self.queue.retain(|q| q != &id);
                 }
                 self.cache.update(|index| index.remove_meeting(&id));
+            }
+            IndexJob::Restored(id) => {
+                self.cache.invalidate();
+                self.enqueue(id);
             }
             IndexJob::Backfill => {
                 match self.store.stale_meetings(u32::MAX) {
@@ -1878,6 +1884,27 @@ Ansprechpartnerin Frau Lindner",
         // Ein spaeter eintreffender Auftrag fuer die geloeschte Besprechung ist harmlos.
         r.core.handle(IndexJob::Meeting(gone.id.clone()), t0);
         assert_eq!(r.core.run_lexical(t0), 0);
+    }
+
+    #[test]
+    fn y9_restore_reloads_existing_vectors_into_the_warm_cache() {
+        let mut r = rig();
+        let m = meeting_with_content(&r.store, "Synthetic Y9");
+        let t0 = Instant::now();
+        r.core.handle(IndexJob::Meeting(m.id.clone()), t0);
+        assert_eq!(r.core.run_lexical(t0), 1);
+        assert_eq!(run_all_vectors(&mut r.core, t0), VectorStep::Done);
+        let before = r.cache.with_index(&r.store, MODEL, |i| i.len()).unwrap();
+        assert!(before > 0);
+        r.store.trash_meeting(&m.id).unwrap();
+        r.core.handle(IndexJob::Deleted(m.id.clone()), t0);
+        assert_eq!(r.cache.with_index(&r.store, MODEL, |i| i.len()).unwrap(), 0);
+        r.store.restore_meeting(&m.id).unwrap();
+        r.core.handle(IndexJob::Restored(m.id.clone()), t0);
+        r.core.run_lexical(t0);
+        // Gegenprobe: ein normales Meeting-Ereignis laesst bei unveraendertem
+        // Inhalt den zuvor geleerten RAM-Index leer, obwohl DB-Vektoren da sind.
+        assert_eq!(r.cache.with_index(&r.store, MODEL, |i| i.len()).unwrap(), before);
     }
 
     #[test]

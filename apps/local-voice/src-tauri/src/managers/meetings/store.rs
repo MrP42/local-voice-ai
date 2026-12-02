@@ -2314,7 +2314,7 @@ impl MeetingStore {
         let now = Utc::now().timestamp();
         let updated = conn.execute(
             "UPDATE meetings SET audio_retention_until = ?1, updated_at = ?2
-             WHERE id = ?3 AND deleted_at IS NULL",
+             WHERE id = ?3 AND (deleted_at IS NULL OR CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$._trash_y9') END = 1)",
             params![until, now, id],
         )?;
         if updated == 0 {
@@ -2323,9 +2323,8 @@ impl MeetingStore {
         Ok(())
     }
 
-    /// Meetings whose audio is due for hard-deletion: not soft-deleted (that
-    /// cascade already hard-deletes on its own path) and past their
-    /// `audio_retention_until`. Task 12 (`retention::purge_due_audio`).
+    /// Audio-Aufbewahrung gilt auch im Y9-Papierkorb. Alte Tombstones bleiben
+    /// ausgeschlossen: deren destruktive Kaskade hat Audio bereits entfernt.
     pub fn meetings_with_due_audio(&self, now_unix: i64) -> Result<Vec<Meeting>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(
@@ -2333,7 +2332,7 @@ impl MeetingStore {
                     mic_audio_path, system_audio_path, duration_ms, consent_confirmed_at,
                     audio_retention_until, source_path, description, created_at, deleted_at
              FROM meetings
-             WHERE deleted_at IS NULL
+             WHERE (deleted_at IS NULL OR CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$._trash_y9') END = 1)
                AND audio_retention_until IS NOT NULL
                AND audio_retention_until <= ?1",
         )?;
