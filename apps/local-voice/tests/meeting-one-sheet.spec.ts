@@ -7,21 +7,17 @@ import { calls, emitMeeting, installRecMock, openRecordings, pickMeeting } from 
 // eine rechte Bedienspalte und kein Menueeintrag zum Oeffnen der Wiedergabe.
 for (const width of [1440, 390]) {
   for (const enabled of [true, false]) {
-    // Gegenprobe: Der bisherige Knopf sitzt in rec-live, ausserhalb des Blatts.
-    test(`Teilnehmerhinweis vor dem Blattkopf, Funktion ${enabled ? "an" : "aus"} (${width})`, async ({ page }) => {
+    // Y5 verlegt den unveraenderten Hinweis vom Blattkopf in die Kapsel.
+    test(`Teilnehmerhinweis in der Kapsel, Funktion ${enabled ? "an" : "aus"} (${width})`, async ({ page }) => {
       await installRecMock(page, { recording: true });
       await page.addInitScript((enabled) => {
         (window as any).__settings.meeting_notice = { enabled };
       }, enabled);
       await openRecordings(page, width, 900);
       const noticeId = enabled ? "recording-notice-open" : "recording-chat-notice-copy";
-      const notice = page.getByTestId("rec-content").getByTestId(noticeId);
+      const notice = page.getByTestId("rec-live").getByTestId(noticeId);
       await expect(notice).toBeVisible();
       await expect(page.getByTestId(noticeId)).toHaveCount(1);
-      await expect(page.getByTestId("rec-live").getByTestId(noticeId)).toHaveCount(0);
-      expect(await notice.evaluate((el) => !!(el.compareDocumentPosition(
-        document.querySelector('[data-testid="rec-detail-head"]')!,
-      ) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
       // Reiterwechsel, Pause und die Auswahl einer alten Aufnahme lassen den
       // Hinweis zur laufenden Aufnahme erreichbar; niemals Nachweise an m2.
       await page.getByTestId("rec-detail-head").getByRole("tab", { name: "Meine Notizen", exact: true }).click();
@@ -31,7 +27,8 @@ for (const width of [1440, 390]) {
       await pickMeeting(page, "m2");
       await expect(notice).toBeVisible();
       if (enabled) {
-        await expect.poll(async () => (await calls(page, "meeting_notice_status")).length).toBeGreaterThan(statusBefore);
+        // Die Kapsel bleibt eingehaengt: der Blattwechsel braucht keinen neuen Abruf.
+        expect((await calls(page, "meeting_notice_status")).length).toBe(statusBefore);
         const status = await calls(page, "meeting_notice_status");
         expect(status[status.length - 1].args.meetingId).toBe("m1");
       }

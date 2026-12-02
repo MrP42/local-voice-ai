@@ -237,8 +237,6 @@ interface MeetingDetailProps {
   /** G1: der Titel ist gleich nach dem Anzeigen umbenennbar (eben angelegt). */
   autoRename?: boolean;
   onAutoRenameStarted?: () => void;
-  /** lva#504: Hinweis an Teilnehmende, oberhalb des Blatts. */
-  participantNoticeSlot?: React.ReactNode;
   /** lva#505: Portalziel fuer PrepCard im Reiter Meine Notizen (PrepSlotContext). */
   onPrepSlot?: (element: HTMLDivElement | null) => void;
 }
@@ -263,7 +261,6 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   fill,
   autoRename = false,
   onAutoRenameStarted,
-  participantNoticeSlot,
   onPrepSlot,
 }) => {
   const { t, i18n } = useTranslation();
@@ -572,8 +569,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
   };
 
-  /** "Zum Live-Ende": wieder mitlaufen und ans Ende springen. */
+  /** "Zum Neuesten": wieder mitlaufen und ans Ende springen. */
   const toLiveEnd = () => {
+    setAutoScrollPref("on");
     setFollowing(true);
     const el = transcriptRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -1667,8 +1665,16 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
                   ) : (
                     <>
                       {/* lva#1026: der Text lässt sich auswählen (die App sperrt das
-                          sonst); eine Auswahl springt nicht (`onRowClick`). */}
-                      <p className="text-text/90 break-words flex-1 select-text">
+                          sonst); eine Auswahl springt nicht (`onRowClick`).
+                          Y5: ohne Wort-Zwischenereignis markiert die letzte gespeicherte
+                          Live-Zeile den vorlaeufigen Stand der Aufnahme. */}
+                      <p
+                        data-testid={live && segment === segments[segments.length - 1] ? "live-provisional" : undefined}
+                        className={`${live && segment === segments[segments.length - 1] ? "text-text/60" : "text-text/90"} break-words flex-1 select-text`}
+                      >
+                        {live && segment === segments[segments.length - 1] && (
+                          <span className="mb-1 block text-xs">{t("meetings.capsule.provisional")}</span>
+                        )}
                         <FindMarks
                           store={find.store}
                           segment={segment.segment_index}
@@ -1721,7 +1727,6 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   /** Kopf der Besprechung samt Reitern (Transkript, Protokoll) und deren Inhalt (Mitte). */
   const contentPart = (
     <>
-      {participantNoticeSlot}
       {youtube.panel}
       <MeetingHeader
         meeting={meeting}

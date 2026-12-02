@@ -300,7 +300,7 @@ test("Live: Zum Live-Ende erscheint, wenn man hochscrollt, und holt das Mitlaufe
   });
   const follow = page.getByTestId("follow-live");
   await expect(follow).toBeVisible();
-  await expect(follow).toHaveText("Zum Live-Ende");
+  await expect(follow).toHaveText("Zum Neuesten");
   // Neue Saetze verschieben die Ansicht nicht.
   await emitLive(page, "m-neu", [seg(40, "Live-Satz 40")]);
   await expect(page.getByTestId("autoscroll-paused")).toBeVisible();
