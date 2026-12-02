@@ -972,7 +972,13 @@ mod tests {
 
         // Ein Verzeichnis am Dateipfad scheitert unter Windows und Unix,
         // ohne Berechtigungen oder echte Audiodaten vorauszusetzen.
-        for failure in ["audio", "derived_audio", "folder", "index"] {
+        for failure in [
+            "audio",
+            "derived_audio",
+            "folder",
+            "index",
+            "index_already_removed",
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
             let meeting = store
@@ -1016,7 +1022,10 @@ mod tests {
                 "derived_audio" => &derived,
                 _ => &folder,
             };
-            if failure == "index" {
+            let index_failure = failure.starts_with("index");
+            if index_failure {
+                std::fs::create_dir(&folder).unwrap();
+                std::fs::write(folder.join("synthetic.txt"), b"synthetic content").unwrap();
                 store
                     .get_connection()
                     .unwrap()
@@ -1042,14 +1051,29 @@ mod tests {
             assert!(store.index_state(&meeting.id).unwrap().is_some());
             assert!(store.search_index_is_consistent().unwrap());
 
-            if failure == "index" {
-                assert!(audio.exists());
-                assert!(derived.exists());
+            if index_failure {
+                assert!(!audio.exists(), "Audio vor der Indexloeschung entfernt");
+                assert!(!derived.exists(), "Abgeleitetes Audio ebenfalls entfernt");
+                assert!(!folder.exists(), "Besprechungsordner ebenfalls entfernt");
                 store
                     .get_connection()
                     .unwrap()
                     .execute_batch("DROP TRIGGER fail_purge_index;")
                     .unwrap();
+                if failure == "index_already_removed" {
+                    // Auch eine zwischen den Versuchen bereits erfolgte
+                    // Indexbereinigung darf den zweiten Lauf nicht verhindern.
+                    store
+                        .get_connection()
+                        .unwrap()
+                        .execute_batch(
+                            "DELETE FROM meeting_chunks;
+                             DELETE FROM meeting_index_state;",
+                        )
+                        .unwrap();
+                    assert_eq!(index_counts(), (0, 0));
+                    assert!(store.index_state(&meeting.id).unwrap().is_none());
+                }
             } else if failure == "folder" {
                 std::fs::remove_file(blocked).unwrap();
             } else {

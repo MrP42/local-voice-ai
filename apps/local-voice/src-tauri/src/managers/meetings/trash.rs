@@ -84,7 +84,7 @@ impl MeetingStore {
 
     /// Pruefung und destruktive Kaskade in EINER Transaktion: ein zeitgleiches
     /// Wiederherstellen darf keine lebende Besprechung endgueltig loeschen.
-    /// Die Dateiloeschung laeuft vor dem Commit; bei einem Fehler bleiben
+    /// Die Dateiloeschung laeuft vor der Indexloeschung; bei einem Fehler bleiben
     /// Papierkorbmarker, Kinddaten und Suchindex fuer einen neuen Versuch stehen.
     pub fn purge_trash(
         &self,
@@ -97,11 +97,19 @@ impl MeetingStore {
         if !eligible {
             return Err(anyhow!("meeting_not_in_trash"));
         }
+        let (mic, system): (Option<String>, Option<String>) = tx.query_row(
+            "SELECT mic_audio_path, system_audio_path FROM meetings WHERE id = ?1",
+            params![id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let paths: Vec<String> = mic.into_iter().chain(system).collect();
+        // Dateien sind nicht rueckrollbar. Ihre Pfade bleiben bei einem spaeteren
+        // Index-/Commitfehler erhalten; der Aufrufer akzeptiert fehlende Dateien.
+        remove_files(&paths)?;
         // Nur innerhalb der Schreibtransaktion fuer die bestehende Kaskade
         // freigeben. Kein anderer Leser sieht die Aufnahme zwischenzeitlich.
         tx.execute(RESTORE_SQL, params![Utc::now().timestamp(), id])?;
-        let paths = Self::soft_delete_in_tx(&tx, id, Utc::now().timestamp())?;
-        remove_files(&paths)?;
+        Self::soft_delete_in_tx(&tx, id, Utc::now().timestamp())?;
         tx.commit()?;
         crate::managers::people::prep::cache_clear();
         Ok(paths)
