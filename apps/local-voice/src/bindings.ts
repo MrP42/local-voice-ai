@@ -14310,7 +14310,11 @@ export type MeetingSearchItem = { meeting: Meeting;
 /**
  * HTML-sicher: alles ausser den Treffermarkierungen `<mark>...</mark>` ist maskiert.
  */
-snippet: string | null; hit_source: ChunkSource | null }
+snippet: string | null; hit_source: ChunkSource | null;
+/**
+ * Beginn des gefundenen Transkript-Chunks (ms); sonst keine Sprungmarke.
+ */
+hit_start_ms: number | null }
 export type MeetingSearchPage = { items: MeetingSearchItem[]; 
 /**
  * Besprechungen mit Treffern. Bei `truncated` eine Untergrenze.

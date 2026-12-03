@@ -119,6 +119,8 @@ pub struct MeetingSearchItem {
     /// HTML-sicher: alles ausser den Treffermarkierungen `<mark>...</mark>` ist maskiert.
     pub snippet: Option<String>,
     pub hit_source: Option<ChunkSource>,
+    /// Beginn des gefundenen Transkript-Chunks (ms); sonst keine Sprungmarke.
+    pub hit_start_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -937,21 +939,29 @@ impl MeetingStore {
             24
         };
         let mut snippet_stmt = conn.prepare(&format!(
-            "SELECT snippet({table}, 0, char(1), char(2), '…', {window}) FROM {table}
-             WHERE {table} MATCH ?1 AND rowid = ?2"
+            "SELECT snippet({table}, 0, char(1), char(2), '…', {window}), c.start_ms
+             FROM {table} JOIN meeting_chunks c ON c.id = {table}.rowid
+             WHERE {table} MATCH ?1 AND {table}.rowid = ?2"
         ))?;
         let mut items = Vec::with_capacity(page.len());
         for (meeting_id, chunk_id, source) in page {
             let Some(meeting) = meetings.remove(*meeting_id) else {
                 continue;
             };
-            let snippet: Option<String> = snippet_stmt
-                .query_row(params![primary, chunk_id], |row| row.get(0))
-                .optional()?;
+            let (snippet, start_ms): (Option<String>, Option<u64>) = snippet_stmt
+                .query_row(params![primary, chunk_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+                .unwrap_or_default();
+            let hit_source = ChunkSource::parse(source);
             items.push(MeetingSearchItem {
                 meeting,
                 snippet: snippet.map(|s| html_escape_snippet(&s)),
-                hit_source: ChunkSource::parse(source),
+                hit_source,
+                hit_start_ms: if hit_source == Some(ChunkSource::Transcript) {
+                    start_ms
+                } else {
+                    None
+                },
             });
         }
         Ok(MeetingSearchPage {
@@ -998,6 +1008,7 @@ impl MeetingStore {
                     meeting,
                     snippet: None,
                     hit_source: None,
+                    hit_start_ms: None,
                 })
             })
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1860,6 +1871,46 @@ pub(crate) mod tests {
             &state(STATUS_LEXICAL),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn search_returns_time_of_winning_transcript_chunk() {
+        let (_d, s) = tmp_store();
+        let m = ready_meeting(&s, "Termin", 1_000);
+        let mut first = draft(ChunkSource::Transcript, "Anfang ohne Suchwort");
+        first.start_ms = Some(0);
+        let mut later = draft(ChunkSource::Transcript, "Budget am Ende");
+        later.start_ms = Some(42_000);
+        s.replace_meeting_chunks(
+            &m.id,
+            &[ChunkSource::Transcript],
+            &[first, later],
+            &state(STATUS_LEXICAL),
+        )
+        .unwrap();
+        for (query, expected) in [("Budget", Some(42_000)), ("Anfang", Some(0)), ("", None)] {
+            let page = s
+                .search_meetings(query, &MeetingFilter::default(), 0, 20)
+                .unwrap();
+            assert_eq!(page.items.len(), 1);
+            // JSON prueft auch den Vertrag mit dem Frontend. Ohne das neue Feld rot.
+            let item = serde_json::to_value(&page.items[0]).unwrap();
+            assert_eq!(item.get("hit_start_ms"), Some(&serde_json::json!(expected)));
+        }
+        let mut note = draft(ChunkSource::UserNotes, "Notiztreffer");
+        note.start_ms = Some(9_000);
+        s.replace_meeting_chunks(
+            &m.id,
+            &[ChunkSource::UserNotes],
+            &[note],
+            &state(STATUS_LEXICAL),
+        )
+        .unwrap();
+        let page = s
+            .search_meetings("Notiztreffer", &MeetingFilter::default(), 0, 20)
+            .unwrap();
+        let item = serde_json::to_value(&page.items[0]).unwrap();
+        assert_eq!(item.get("hit_start_ms"), Some(&serde_json::Value::Null));
     }
 
     fn scalar(s: &MeetingStore, sql: &str) -> i64 {

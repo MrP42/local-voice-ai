@@ -375,6 +375,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             meeting,
             snippet: null,
             hit_source: null,
+            hit_start_ms: null,
           }));
           more = data.length === PAGE_SIZE;
         } else {
@@ -1214,7 +1215,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             </button>
             <section data-testid="module-recent">
               <h3 className="px-2 pb-1 pt-4 text-xs font-semibold text-text/60">{t("meetings.overview.recent")}</h3>
-              {(selected ? [selected, ...recent.filter((m) => m.id !== selected.id)].slice(0, 5) : recent).map((meeting) => meetingRow({ meeting, snippet: null, hit_source: null }, false, true))}
+              {(selected ? [selected, ...recent.filter((m) => m.id !== selected.id)].slice(0, 5) : recent).map((meeting) => meetingRow({ meeting, snippet: null, hit_source: null, hit_start_ms: null }, false, true))}
             </section>
           </nav>
       </div>

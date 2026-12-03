@@ -52,6 +52,7 @@ export interface MeetingTarget {
   meeting: Meeting;
   source: ChunkSource | null;
   query: string;
+  startMs: number | null;
 }
 
 interface CommandSearchProps {
@@ -215,7 +216,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
         options: recent.map((meeting) => ({
           key: `recent:${meeting.id}`,
           kind: "meeting" as const,
-          item: { meeting, snippet: null, hit_source: null },
+          item: { meeting, snippet: null, hit_source: null, hit_start_ms: null },
           group: "recent" as const,
         })),
       });
@@ -261,6 +262,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
           meeting: option.item.meeting,
           source: option.group === "recent" ? null : option.item.hit_source,
           query: results.query,
+          startMs: option.item.hit_start_ms ?? null,
         });
         onClose();
         return;

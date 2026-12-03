@@ -93,7 +93,12 @@ import { useStableSlot } from "./useStableSlot";
 
 type JumpRequest = { citation: Citation; nonce: number };
 /** lva#1029: Suche im Transkript einer Aufnahme mit diesem Text öffnen. */
-type FindRequest = { meetingId: string; query: string; nonce: number };
+type FindRequest = {
+  meetingId: string;
+  query: string;
+  startMs: number | null;
+  nonce: number;
+};
 
 /** Was der Chat in der Seitenleiste beim Oeffnen eines Briefs tun soll (M5-P5e). */
 type BriefRun = {
@@ -790,14 +795,13 @@ export const MeetingsSettings: React.FC = () => {
       run: askAll,
     },
   ];
-  const openFromCommand = ({ meeting, source, query }: MeetingTarget) => {
+  const openFromCommand = ({ meeting, source, query, startMs }: MeetingTarget) => {
     select(meeting);
     layout.drawer.setOpen(false);
     if (source === "transcript") {
-      // Reiter Transkript, Suche im Transkript mit dem Suchwort (springt zum ersten
-      // Treffer, spielt nicht ab).
+      // lva#1061: direkt zur Fundzeit; ohne Sprungmarke bleibt die Textsuche.
       setCenterTab("transcript");
-      setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
+      setFindRequest({ meetingId: meeting.id, query, startMs, nonce: Date.now() });
     } else if (source === "user_notes" || source === "ai_notes") {
       setRightTab(source === "ai_notes" ? "ai" : "notes");
       setCenterTab(source === "ai_notes" ? "minutes" : "notes");

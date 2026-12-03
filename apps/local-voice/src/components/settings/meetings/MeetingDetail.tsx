@@ -210,10 +210,15 @@ interface MeetingDetailProps {
   jumpRequest?: { citation: Citation; nonce: number } | null;
   /**
    * lva#1029: aus „Suche und Befehle“ die Suche im Transkript mit diesem Text
-   * öffnen (Reiter Transkript, erster Treffer im Blick, keine Wiedergabe); `nonce` je
+   * öffnen (Fundzeit, sonst Textsuche; keine Wiedergabe); `nonce` je
    * Auswahl neu.
    */
-  findRequest?: { meetingId: string; query: string; nonce: number } | null;
+  findRequest?: {
+    meetingId: string;
+    query: string;
+    startMs: number | null;
+    nonce: number;
+  } | null;
   /** M5-P5d: Popover einer Person -> Liste auf ihre Besprechungen eingrenzen. */
   onPersonFilter?: (person: PersonRef) => void;
   /** M5-P5d: Popover einer Person -> Chat ueber alle Besprechungen mit ihr. */
@@ -593,7 +598,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     transcriptRef.current
       ?.querySelector<HTMLElement>(`[data-segment-index="${highlightIndex}"]`)
       ?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [highlightIndex, slots.content, centerTab]);
+  }, [highlightIndex, slots.content, centerTab, findRequest?.nonce]);
 
   // M4-P4e: Chat (Strg+J) und Belegsprung.
   // M6-P6c: Follow-up-Mail
@@ -806,6 +811,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   // lva#1029: Transkriptstelle aus „Suche und Befehle“, erst wenn die Segmente da sind.
   const handledFind = useRef<number | null>(null);
   const openFindWith = find.openFindWith;
+  const closeFind = find.closeFind;
   useEffect(() => {
     if (
       !findRequest ||
@@ -815,8 +821,24 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     )
       return;
     handledFind.current = findRequest.nonce;
+    // lva#1061: Chunk-Beginn direkt zeigen, ohne die Wiedergabe zu starten.
+    const target =
+      findRequest.startMs == null
+        ? undefined
+        : segments.find((segment) => segment.start_ms === findRequest.startMs);
+    if (target) {
+      closeFind();
+      setCenterTab("transcript");
+      setHighlightIndex(target.segment_index);
+      if (highlightTimer.current) clearTimeout(highlightTimer.current);
+      highlightTimer.current = setTimeout(
+        () => setHighlightIndex(null),
+        SOURCE_HIGHLIGHT_MS,
+      );
+      return;
+    }
     openFindWith(findRequest.query);
-  }, [findRequest, loading, meetingId, openFindWith]);
+  }, [findRequest, loading, meetingId, openFindWith, closeFind, segments]);
 
   // Live mitlesen: Import, Aufnahme und Neu-Transkription schreiben Block
   // fuer Block und melden jeden ueber `meetingEvent`. Ohne diesen Hoerer

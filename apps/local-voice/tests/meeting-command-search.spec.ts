@@ -26,7 +26,7 @@ import {
 const SHOT_DIR = process.env.LV_SHOT_DIR ?? "test-results/aufnahmen-ruhig";
 mkdirSync(SHOT_DIR, { recursive: true });
 
-type Hit = { id: string; source: string | null; snippet: string | null };
+type Hit = { id: string; source: string | null; snippet: string | null; startMs?: number };
 
 /**
  * Synthetische Antworten der Listensuche je Suchtext (klein geschrieben). Das
@@ -34,6 +34,9 @@ type Hit = { id: string; source: string | null; snippet: string | null };
  * (Zeilen 1, 11, 21 …).
  */
 const RESULTS: Record<string, Hit[]> = {
+  fundzeit: [
+    { id: "m4", source: "transcript", snippet: "<mark>Fundzeit</mark>", startMs: 613000 },
+  ],
   lastgang: [
     {
       id: "m2",
@@ -96,11 +99,13 @@ const install = async (
             id: string;
             source: string | null;
             snippet: string | null;
+            startMs?: number;
           }[];
           const items = hits.map((h) => ({
             meeting: w.__meetings.find((m: any) => m.id === h.id),
             snippet: h.snippet,
             hit_source: h.source,
+            hit_start_ms: h.startMs ?? null,
           }));
           return { items, total: items.length, truncated: false };
         }
@@ -155,11 +160,11 @@ test.describe("Logik", () => {
   test("Gruppen, Filter, Hervorhebung und Blättern", () => {
     const meeting = { id: "x" } as never;
     const grouped = groupHits([
-      { meeting, snippet: null, hit_source: "transcript" },
-      { meeting, snippet: null, hit_source: "title" },
-      { meeting, snippet: null, hit_source: "ai_notes" },
-      { meeting, snippet: null, hit_source: null },
-      { meeting, snippet: null, hit_source: "slide" },
+      { meeting, snippet: null, hit_source: "transcript", hit_start_ms: null },
+      { meeting, snippet: null, hit_source: "title", hit_start_ms: null },
+      { meeting, snippet: null, hit_source: "ai_notes", hit_start_ms: null },
+      { meeting, snippet: null, hit_source: null, hit_start_ms: null },
+      { meeting, snippet: null, hit_source: "slide", hit_start_ms: null },
     ]);
     expect(grouped.map((g) => [g.group, g.items.length])).toEqual([
       ["title", 2],
@@ -338,7 +343,27 @@ test.describe("Öffnen und Bedienung", () => {
     );
   });
 
-  test("Transkriptstelle öffnet die Aufnahme im Reiter Transkript an der Stelle, ohne abzuspielen", async ({
+  test("Fundzeit springt direkt zur späteren Transkriptzeile ohne Textsuche oder Wiedergabe", async ({ page }) => {
+    await install(page);
+    await open(page);
+    await trigger(page).click();
+    await input(page).fill("Fundzeit");
+    await group(page, "Transkript").getByRole("option").click();
+    await expect(dialog(page)).toHaveCount(0);
+    const target = page.locator('[data-segment-index="21"]');
+    await expect(target).toHaveAttribute("data-highlighted", "true");
+    await expect(target).toBeInViewport();
+    await expect(page.getByRole("search", { name: "Suche im Transkript" })).toHaveCount(0);
+    await expect(page.locator('[data-playing="true"]')).toHaveCount(0);
+    // Auch bei derselben bereits geladenen Aufnahme erneut springen.
+    await page.keyboard.press("Control+k");
+    await input(page).fill("Fundzeit");
+    await group(page, "Transkript").getByRole("option").click();
+    await expect(target).toHaveAttribute("data-highlighted", "true");
+    await expect(target).toBeInViewport();
+  });
+
+  test("Transkriptstelle ohne Fundzeit öffnet die Textsuche, ohne abzuspielen", async ({
     page,
   }) => {
     await install(page);
