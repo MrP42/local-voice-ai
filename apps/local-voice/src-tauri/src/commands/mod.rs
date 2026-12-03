@@ -69,6 +69,48 @@ pub fn is_portable() -> bool {
     crate::portable::is_portable()
 }
 
+/// lva#1091: System-Doppelklickzeit fuer Transkriptzeilen, in Millisekunden.
+#[tauri::command]
+#[specta::specta]
+pub fn get_double_click_time_ms() -> f64 {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: GetDoubleClickTime hat keine Parameter oder Vorbedingungen.
+        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() as f64 }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_void};
+
+        #[link(name = "AppKit", kind = "framework")]
+        extern "C" {}
+        #[link(name = "objc")]
+        extern "C" {
+            fn objc_getClass(name: *const c_char) -> *mut c_void;
+            fn sel_registerName(name: *const c_char) -> *mut c_void;
+            // NSEvent.doubleClickInterval liefert NSTimeInterval (double).
+            // Auf Intel x86_64 und Apple Silicon benutzt double objc_msgSend.
+            #[link_name = "objc_msgSend"]
+            fn double_click_interval(class: *mut c_void, selector: *mut c_void) -> f64;
+        }
+
+        // SAFETY: AppKit ist gelinkt, Namen sind NUL-terminiert. Die bekannte
+        // Klassenmethode hat keine Argumente und liefert Sekunden als double.
+        unsafe {
+            let class = objc_getClass(c"NSEvent".as_ptr());
+            if class.is_null() {
+                return 500.0;
+            }
+            let selector = sel_registerName(c"doubleClickInterval".as_ptr());
+            double_click_interval(class, selector) * 1000.0
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        500.0
+    }
+}
+
 /// Subscribe the main window to microphone level events.
 ///
 /// Off by default: the levels fire at audio-callback rate, and delivering them

@@ -2283,6 +2283,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             show_main_window_command,
             commands::cancel_operation,
             commands::is_portable,
+            commands::get_double_click_time_ms,
             commands::set_level_monitoring,
             commands::get_app_dir_path,
             commands::get_app_settings,

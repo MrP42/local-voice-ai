@@ -18,7 +18,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   commands,
@@ -172,11 +172,9 @@ export interface MeetingDetailSlots {
 }
 
 /**
- * lva#1026, lva#1058: so lange wartet ein Klick auf eine Transkriptzeile, bevor er
- * abspielt. Ein Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen
- * Sprung aus. Die Doppelklickzeit des Systems lässt sich im WebView nicht lesen; 500 ms
- * ist der Standard von Windows und macOS (der Browser zählt `detail` nach derselben
- * Zeit), deshalb reicht eine Wartezeit in dieser Höhe auch für langsame Doppelklicks.
+ * lva#1091: Rueckfall, solange die Doppelklickzeit des Systems noch nicht vorliegt
+ * oder nicht gelesen werden kann. Doppel- und Dreifachklicks waehlen Text aus,
+ * ohne die Wiedergabe zu versetzen.
  */
 const ROW_CLICK_DELAY_MS = 500;
 
@@ -481,6 +479,18 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       : null;
   });
   const rowClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rowClickDelay = useRef(ROW_CLICK_DELAY_MS);
+  useEffect(() => {
+    void invoke<number>("get_double_click_time_ms")
+      .then((ms) => {
+        if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
+          rowClickDelay.current = Math.ceil(ms);
+        }
+      })
+      .catch(() => {
+        // Ohne Systemwert bleibt die bisherige Wartezeit erhalten.
+      });
+  }, []);
   useEffect(
     () => () => {
       if (rowClickTimer.current) clearTimeout(rowClickTimer.current);
@@ -515,7 +525,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       rowClickTimer.current = null;
       if (selectsIn(row)) return;
       playerRef.current.seek(segment.start_ms, segment.channel);
-    }, ROW_CLICK_DELAY_MS);
+    }, rowClickDelay.current);
   };
   const slideMarksBySegment = useMemo(
     () => marksBySegment(segments, slideMarks(slides)),
