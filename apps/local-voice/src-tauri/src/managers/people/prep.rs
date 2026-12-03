@@ -509,6 +509,8 @@ fn fingerprint(event_key: &str, ranked: &[Ranked]) -> String {
     event_key.hash(&mut h);
     for r in ranked {
         r.source.meeting_id.hash(&mut h);
+        r.source.title.hash(&mut h);
+        r.assignee.hash(&mut h);
         r.key.hash(&mut h);
     }
     format!("{:016x}", h.finish())
@@ -1566,6 +1568,24 @@ mod tests {
                 vec![cand(PrepKind::Question, "Wer zahlt die Schulung?", false)],
             ),
         ])
+    }
+
+    #[test]
+    fn the_fingerprint_changes_with_assignee_or_source_title() {
+        let ranked = ranked_fixture();
+        let original = fingerprint("evt:fingerprint", &ranked);
+        assert_eq!(original, fingerprint("evt:fingerprint", &ranked));
+
+        let mut reassigned = ranked.clone();
+        reassigned[0].assignee = Some("Testperson".into());
+        assert_ne!(original, fingerprint("evt:fingerprint", &reassigned));
+        let assigned = fingerprint("evt:fingerprint", &reassigned);
+        reassigned[0].assignee = Some("Andere Testperson".into());
+        assert_ne!(assigned, fingerprint("evt:fingerprint", &reassigned));
+
+        let mut renamed = ranked.clone();
+        renamed[0].source.title = "Neuer Quelltitel".into();
+        assert_ne!(original, fingerprint("evt:fingerprint", &renamed));
     }
 
     #[test]

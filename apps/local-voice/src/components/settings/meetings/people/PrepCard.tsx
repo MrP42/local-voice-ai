@@ -84,17 +84,26 @@ export const PrepCard: React.FC<PrepCardProps> = ({ eventKey }) => {
     const key = eventKey;
     setSummarizing(true);
     setUnavailable(false);
-    void commands.meetingPrepGet(key, "click").then((result) => {
-      if (keyRef.current !== key) return;
-      setSummarizing(false);
-      if (result.status !== "ok") {
+    void commands
+      .meetingPrepGet(key, "click")
+      .then((result) => {
+        if (keyRef.current !== key) return;
+        if (result.status !== "ok") {
+          setUnavailable(true);
+          return;
+        }
+        setPrep(result.data);
+        // Das Modell war nicht erreichbar oder lieferte nichts Brauchbares.
+        setUnavailable(result.data.mode !== "model");
+      })
+      .catch(() => {
+        if (keyRef.current !== key) return;
         setUnavailable(true);
-        return;
-      }
-      setPrep(result.data);
-      // Das Modell war nicht erreichbar oder lieferte nichts Brauchbares.
-      setUnavailable(result.data.mode !== "model");
-    });
+      })
+      .finally(() => {
+        if (keyRef.current !== key) return;
+        setSummarizing(false);
+      });
   };
 
   const dateOf = (seconds: number) =>
