@@ -81,8 +81,9 @@ pub fn hash(value: &Value) -> String {
 /// Stand gelten.
 ///
 /// Zweiter Wert: Seiten, die im Index stehen, deren Ordner aber gerade nicht
-/// eindeutig zu finden ist (fehlt oder liegt doppelt, lva#365). Sie werden in
-/// diesem Lauf weder hochgeladen (ein leerer Stand überschriebe den Text auf
+/// eindeutig zu finden ist (fehlt oder liegt doppelt, lva#365) oder deren Stand
+/// unlesbar oder ungültig ist (#1095). Sie werden in diesem Lauf weder
+/// hochgeladen (ein leerer Stand überschriebe den Text auf
 /// den anderen Geräten) noch als gelöscht gemeldet, und sie halten den Sync
 /// der übrigen Seiten nicht an.
 pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), String> {
@@ -98,7 +99,13 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
                 continue;
             }
         };
-        let state = read_state_file(&dir);
+        let state = match read_state_file(&dir) {
+            Ok(state) => state,
+            Err(_) => {
+                held.push(page.id.clone());
+                continue;
+            }
+        };
         out.push(LocalObject {
             collection: COLLECTION_PAGE,
             id: page.id.clone(),
@@ -107,7 +114,7 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
     }
     if !held.is_empty() {
         log::warn!(
-            "Sync: {} Seite(n) ohne eindeutigen Ordner, in diesem Lauf zurückgehalten",
+            "Sync: {} Seite(n) ohne eindeutigen Ordner oder lesbaren Stand, in diesem Lauf zurückgehalten",
             held.len()
         );
     }
@@ -133,19 +140,20 @@ pub fn settings_subset(all: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Arbeitsstand einer Seite aus `dir/state.json`; fehlend oder unlesbar ist `null`.
-fn read_state_file(dir: &std::path::Path) -> Value {
-    std::fs::read_to_string(dir.join("state.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .unwrap_or(Value::Null)
+/// Arbeitsstand für den Upload: fehlend ist `null`, kaputt wird zurückgehalten.
+fn read_state_file(dir: &std::path::Path) -> Result<Value, String> {
+    match read_local_state(dir)? {
+        LocalState::Absent => Ok(Value::Null),
+        LocalState::Valid(state) => Ok(state),
+        LocalState::Broken(_) => Err("Seitenzustand ist kein gültiges JSON".into()),
+    }
 }
 
 /// Was lokal in `state.json` steht, ohne etwas zu verschleiern: eine unlesbare
 /// oder ungültige Datei ist KEIN leerer Stand (#907, Review Runde 3).
 #[derive(Debug, PartialEq)]
 enum LocalState {
-    /// Keine Datei (oder nur Leerraum): nichts zu retten.
+    /// Keine Datei (oder nur Leerraum): kein Arbeitsstand, aber ggf. ein Titel.
     Absent,
     Valid(Value),
     /// Datei da, aber kein gültiges JSON: die Rohbytes sind rettbar.
@@ -187,7 +195,11 @@ fn apply_state_to_dir(
     let mut conflict = false;
     if let Some(title) = local_title {
         let rescue: Option<Option<Vec<u8>>> = match read_local_state(dir)? {
-            LocalState::Absent => None,
+            LocalState::Absent => {
+                let fresh = json!({ "title": title, "state": null });
+                let unsynced = synced_hash.is_none_or(|h| h != hash(&fresh));
+                (unsynced && fresh.get("title") != value.get("title")).then_some(None)
+            }
             LocalState::Broken(raw) => Some(Some(raw)),
             LocalState::Valid(state) => {
                 let fresh = json!({ "title": title, "state": state });
@@ -238,6 +250,7 @@ pub fn read_page(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
     };
     let state = pages::page_lookup(app, id)?
         .map(|dir| read_state_file(&dir))
+        .transpose()?
         .unwrap_or(Value::Null);
     Ok(Some(json!({ "title": page.title, "state": state })))
 }
@@ -406,6 +419,40 @@ mod tests {
         ));
     }
 
+    /// #1095: Kaputte oder unlesbare Dateien dürfen nicht als `state: null` hochgehen.
+    #[test]
+    fn upload_haelt_kaputten_und_unlesbaren_stand_zurueck() {
+        for bytes in [&b"{\"text\": \"halb"[..], &b"\xff"[..]] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("state.json");
+            std::fs::write(&path, bytes).unwrap();
+            assert!(read_state_file(d.path()).is_err());
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("state.json");
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_state_file(d.path()).is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn upload_laesst_fehlenden_leeren_und_gueltigen_stand_zu() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(read_state_file(d.path()).unwrap(), Value::Null);
+        for (bytes, erwartet) in [
+            ("  \n", Value::Null),
+            ("null", Value::Null),
+            (
+                r#"{"text":"lokal","aufnahmen":[{"id":"a1"}]}"#,
+                json!({"text": "lokal", "aufnahmen": [{"id": "a1"}]}),
+            ),
+        ] {
+            std::fs::write(d.path().join("state.json"), bytes).unwrap();
+            assert_eq!(read_state_file(d.path()).unwrap(), erwartet);
+        }
+    }
+
     /// #907: unbekannte Felder (iPhone-Aufnahme-Metadaten) sind kein Konflikt,
     /// ändern aber den Hash (sie werden synchronisiert).
     #[test]
@@ -432,7 +479,7 @@ mod tests {
             std::fs::write(dir.path().join("state.json"), lokal.to_string()).unwrap();
             let fern = json!({"title": "T", "state": fern_state});
             write_received_state(dir.path(), fern.get("state").unwrap()).unwrap();
-            let gelesen = json!({"title": "T", "state": read_state_file(dir.path())});
+            let gelesen = json!({"title": "T", "state": read_state_file(dir.path()).unwrap()});
             assert_eq!(hash(&gelesen), hash(&fern), "{fern_state}");
         }
         // Ohne vorhandene Datei bleibt `null` fehlerfrei.
@@ -454,6 +501,69 @@ mod tests {
             Ok("kopie".to_string())
         });
         (r, kopien)
+    }
+
+    /// #1095: Auch ohne Arbeitsstand kann ein unbestätigter Titel verloren gehen.
+    #[test]
+    fn anwenden_sichert_unbestaetigten_titel_ohne_stand() {
+        for bytes in [None, Some(&b"  \n"[..])] {
+            for fern_state in [Value::Null, json!({"text": "fern"})] {
+                for bestaetigt in [false, true] {
+                    let d = tempfile::tempdir().unwrap();
+                    if let Some(bytes) = bytes {
+                        std::fs::write(d.path().join("state.json"), bytes).unwrap();
+                    }
+                    let h = hash(&json!({"title": "Alt", "state": null}));
+                    let fern = json!({"title": "Fern", "state": fern_state});
+                    let (r, kopien) = anwenden(
+                        d.path(),
+                        Some("Lokal"),
+                        &fern,
+                        bestaetigt.then_some(h.as_str()),
+                    );
+                    assert!(r.unwrap());
+                    assert_eq!(kopien, vec![("Lokal".to_string(), None)]);
+                    assert_eq!(read_state_file(d.path()).unwrap(), fern_state);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn anwenden_ohne_stand_und_titelkonflikt_braucht_keine_kopie() {
+        for (titel, synced) in [(Some("Lokal"), true), (Some("Fern"), false), (None, false)] {
+            let d = tempfile::tempdir().unwrap();
+            let h = hash(&json!({"title": "Lokal", "state": null}));
+            let (r, kopien) = anwenden(
+                d.path(),
+                titel,
+                &json!({"title": "Fern", "state": {"text": "fern"}}),
+                synced.then_some(h.as_str()),
+            );
+            assert!(!r.unwrap());
+            assert!(kopien.is_empty());
+        }
+    }
+
+    #[test]
+    fn titelkonflikt_ohne_stand_bricht_bei_fehlgeschlagener_kopie_ab() {
+        let d = tempfile::tempdir().unwrap();
+        let mut versucht = false;
+        let r = apply_state_to_dir(
+            d.path(),
+            Some("Lokal"),
+            &json!({"title": "Fern", "state": {"text": "fern"}}),
+            None,
+            &mut |titel, bytes| {
+                versucht = true;
+                assert_eq!(titel, "Lokal");
+                assert_eq!(bytes, None);
+                Err("synthetischer Fehler".into())
+            },
+        );
+        assert!(versucht);
+        assert!(r.is_err());
+        assert!(!d.path().join("state.json").exists());
     }
 
     /// #907, Review Runde 3: Konfliktkopie und Entfernen/Schreiben laufen zusammen
