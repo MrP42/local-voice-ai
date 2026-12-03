@@ -895,6 +895,12 @@ pub(crate) mod tests {
     }
 
     fn write_fake_piper(dir: &Path, fake: Fake) -> PathBuf {
+        if matches!(fake, Fake::Heartbeat | Fake::Orphan) {
+            return super::super::providers::phonon_fake::tree_fake(
+                dir,
+                matches!(fake, Fake::Orphan),
+            );
+        }
         let template = dir.join("vorlage.wav");
         let mut wav = b"RIFF".to_vec();
         wav.extend_from_slice(&[0u8; 4096]);
@@ -912,27 +918,7 @@ pub(crate) mod tests {
                 Fake::Fail => {
                     "@echo off\r\necho Modelldatei nicht lesbar 1>&2\r\nexit /b 3\r\n".to_string()
                 }
-                // Liest stdin nie; ein Kindprozess (`start /b`) schreibt
-                // jede Sekunde einen Herzschlag, der Elternprozess wartet.
-                Fake::Heartbeat => format!(
-                    "@echo off\r\nif \"%~1\"==\"hb\" goto loop\r\n\
-                     start /b \"\" cmd /c \"%~f0\" hb\r\n\
-                     ping -n 120 127.0.0.1 > nul\r\nexit /b\r\n\
-                     :loop\r\necho x>> \"{hb}\"\r\nping -n 2 127.0.0.1 > nul\r\ngoto loop\r\n",
-                    hb = dir.join("hb").display()
-                ),
-                // Startet SOFORT ein Herzschlag-Kind mit geerbten Pipes und
-                // endet, sobald der erste Herzschlag geschrieben ist. Ohne
-                // Verzögerung: der angehaltene Start muss das Kind in den Job
-                // bringen, nicht eine Wartezeit (Codex Runde 7).
-                Fake::Orphan => format!(
-                    "@echo off\r\nif \"%~1\"==\"hb\" goto loop\r\n\
-                     start /b \"\" cmd /c \"%~f0\" hb\r\n\
-                     :warte\r\nif exist \"{hb}\" exit /b 0\r\n\
-                     ping -n 2 127.0.0.1 > nul\r\ngoto warte\r\n\
-                     :loop\r\necho x>> \"{hb}\"\r\nping -n 2 127.0.0.1 > nul\r\ngoto loop\r\n",
-                    hb = dir.join("hb").display()
-                ),
+                Fake::Heartbeat | Fake::Orphan => unreachable!("nativer Prozess-Fake"),
             };
             std::fs::write(&script, body).unwrap();
             script
@@ -947,19 +933,7 @@ pub(crate) mod tests {
                 Fake::Fail => {
                     "#!/bin/sh\necho 'Modelldatei nicht lesbar' >&2\nexit 3\n".to_string()
                 }
-                // Liest stdin nie; ein Kindprozess im Hintergrund schreibt
-                // alle 50 ms einen Herzschlag, der Elternprozess wartet.
-                Fake::Heartbeat => format!(
-                    "#!/bin/sh\n( while true; do echo x >> \"{hb}\"; sleep 0.05; done ) &\nwait\n",
-                    hb = dir.join("hb").display()
-                ),
-                // Herzschlag-Kind mit geerbten Pipes; der Elternprozess endet,
-                // sobald der erste Herzschlag geschrieben ist.
-                Fake::Orphan => format!(
-                    "#!/bin/sh\n( while true; do echo x >> \"{hb}\"; sleep 0.05; done ) &\n\
-                     while [ ! -s \"{hb}\" ]; do sleep 0.02; done\nexit 0\n",
-                    hb = dir.join("hb").display()
-                ),
+                Fake::Heartbeat | Fake::Orphan => unreachable!("nativer Prozess-Fake"),
             };
             std::fs::write(&script, body).unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1011,10 +985,11 @@ pub(crate) mod tests {
     /// Hänger als Fehlschlag statt als stehender Testlauf sichtbar wird.
     #[test]
     fn abbruch_beendet_den_prozessbaum_auch_bei_blockiertem_stdin() {
+        use super::super::providers::phonon_fake::TestProcess;
         use std::sync::atomic::{AtomicBool, Ordering};
         let dir = tempfile::tempdir().unwrap();
         let paths = fake_paths(dir.path(), Fake::Heartbeat);
-        let hb = dir.path().join("hb");
+        let ready = dir.path().join("ready.pid");
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         {
@@ -1026,15 +1001,7 @@ pub(crate) mod tests {
                 let _ = tx.send((res, started.elapsed()));
             });
         }
-        let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        let until = std::time::Instant::now() + Duration::from_secs(15);
-        while len(&hb) == 0 {
-            assert!(
-                std::time::Instant::now() < until,
-                "Herzschlag startet nicht"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let mut child = TestProcess::wait_started(&ready);
         cancel.store(true, Ordering::Release);
         let (res, elapsed) = rx
             .recv_timeout(Duration::from_secs(20))
@@ -1044,16 +1011,7 @@ pub(crate) mod tests {
             super::super::providers::pipeline::CANCELLED_MESSAGE
         );
         assert!(elapsed < PIPER_TIMEOUT, "nicht erst nach dem Timeout");
-        // Ein überlebender Kindprozess schriebe weiter.
-        let settle = Duration::from_millis(if cfg!(windows) { 2500 } else { 300 });
-        std::thread::sleep(settle);
-        let before = len(&hb);
-        std::thread::sleep(settle);
-        assert_eq!(
-            len(&hb),
-            before,
-            "Kindprozess läuft nach dem Abbruch weiter"
-        );
+        child.wait_stopped();
     }
 
     /// Codex-Auflage Runde 6: Der Elternprozess endet regulär, ein Kind hält
@@ -1061,9 +1019,10 @@ pub(crate) mod tests {
     /// dem Einsammeln beendet, Warten mit Frist), und das Kind läuft nicht weiter.
     #[test]
     fn elternende_mit_kind_an_den_pipes_blockiert_nicht() {
+        use super::super::providers::phonon_fake::TestProcess;
         let dir = tempfile::tempdir().unwrap();
         let paths = fake_paths(dir.path(), Fake::Orphan);
-        let hb = dir.path().join("hb");
+        let ready = dir.path().join("ready.pid");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let started = std::time::Instant::now();
@@ -1076,17 +1035,7 @@ pub(crate) mod tests {
         let err = res.unwrap_err();
         assert!(err.contains("kein WAV"), "war: {err}");
         assert!(elapsed < PIPER_TIMEOUT, "nicht erst nach dem Timeout");
-        let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        assert!(len(&hb) > 0, "Kind hatte vor dem Elternende geschrieben");
-        let settle = Duration::from_millis(if cfg!(windows) { 2500 } else { 300 });
-        std::thread::sleep(settle);
-        let before = len(&hb);
-        std::thread::sleep(settle);
-        assert_eq!(
-            len(&hb),
-            before,
-            "Kindprozess läuft nach dem Elternende weiter"
-        );
+        TestProcess::from_ready(&ready).wait_stopped();
     }
 
     /// Codex-Auflage Runde 7/8 (nur Windows): Ohne Job-Zuordnung (attach wird
@@ -1098,14 +1047,13 @@ pub(crate) mod tests {
     fn ohne_job_objekt_laeuft_piper_nie_an() {
         let dir = tempfile::tempdir().unwrap();
         let paths = fake_paths(dir.path(), Fake::Orphan);
-        let hb = dir.path().join("hb");
+        let ready = dir.path().join("ready.pid");
         super::FORCE_NO_JOB.with(|f| f.set(true));
         let res = run_piper_blocking(&paths, "Hallo.", None, PIPER_TIMEOUT);
         super::FORCE_NO_JOB.with(|f| f.set(false));
         let err = res.unwrap_err();
         assert!(err.starts_with(super::ERR_NO_PROCESS_GUARD), "war: {err}");
-        std::thread::sleep(Duration::from_millis(2500));
-        assert!(!hb.exists(), "Prozess ist trotz fehlendem Job angelaufen");
+        assert!(!ready.exists(), "Prozess ist trotz fehlendem Job angelaufen");
     }
 
     #[test]

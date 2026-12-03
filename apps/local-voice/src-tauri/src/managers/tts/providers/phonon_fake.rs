@@ -24,6 +24,8 @@
 //! | `marker` | Datei, die NACH der Verzögerung entsteht (fehlt sie, wurde der Prozess vorher beendet) |
 //! | `fail_code`, `fail_stderr` | mit diesem Code und dieser Meldung auf stderr enden |
 //! | `mode` | `no_output` (Erfolg ohne Datei), `bad_wav` (Müll), `empty_wav` (Kopf ohne Daten), `streaming_header` (Längenfelder `0xFFFFFFFF`) |
+//! | `mode=wait` | meldet `ready.pid` nach dem Aufrufprotokoll und wartet auf die Datei `release` |
+//! | `mode=piper_tree`, `mode=piper_orphan` | startet ein wartendes Kind mit geerbten Pipes; der Elternprozess wartet bzw. endet nach dessen Startsignal |
 //!
 //! Der Fake verhält sich wie ein `clap`-CLI: ein Argument mit führendem `-`
 //! außerhalb eines Optionswerts ist ein Fehler (Exit 2) — so fällt ein
@@ -40,6 +42,19 @@ use super::phonon::fnv1a64;
 /// Quelltext des Fake-Programms (nur `std`, Edition 2021).
 const FAKE_SRC: &str = r####"
 use std::io::Write;
+
+fn ready(dir: &std::path::Path) {
+    std::fs::write(dir.join("ready.tmp"), std::process::id().to_string()).unwrap();
+    std::fs::rename(dir.join("ready.tmp"), dir.join("ready.pid")).unwrap();
+}
+
+fn wait_for_release(dir: &std::path::Path) {
+    // Notbremse fuer fehlgeschlagene Tests; kein regulaeres Testereignis.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !dir.join("release").exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
 
 fn env_or_unset(k: &str) -> String {
     std::env::var(k).unwrap_or_else(|_| "unset".to_string())
@@ -58,6 +73,25 @@ fn main() {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+
+    if args.iter().any(|a| a == "--tree-child") {
+        ready(&dir);
+        wait_for_release(&dir);
+        return;
+    }
+    if matches!(get("mode").as_deref(), Some("piper_tree" | "piper_orphan")) {
+        // Pipes und Prozessgruppe/Job werden bewusst an das Kind vererbt.
+        let mut child = std::process::Command::new(&exe)
+            .arg("--tree-child").spawn().unwrap();
+        if get("mode").as_deref() == Some("piper_orphan") {
+            while !dir.join("ready.pid").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        } else {
+            let _ = child.wait();
+        }
+        return;
+    }
 
     if let Some(log) = get("log") {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
@@ -126,6 +160,10 @@ fn main() {
         std::process::exit(2);
     };
 
+    if get("mode").as_deref() == Some("wait") {
+        ready(&dir);
+        wait_for_release(&dir);
+    }
     if let Some(ms) = get("delay_ms") {
         std::thread::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0)));
     }
@@ -287,6 +325,146 @@ fn compiled_template() -> &'static PathBuf {
         let _ = std::fs::remove_file(&tmp);
         exe
     })
+}
+
+/// Nativer Fake-Piper: ein Kind haelt die Pipes offen und meldet seine PID.
+pub(crate) fn tree_fake(dir: &Path, orphan: bool) -> PathBuf {
+    let exe = dir.join(if cfg!(windows) { "piper.exe" } else { "piper" });
+    std::fs::copy(compiled_template(), &exe).unwrap();
+    std::fs::write(
+        dir.join("fake.cfg"),
+        if orphan {
+            "mode=piper_orphan\n"
+        } else {
+            "mode=piper_tree\n"
+        },
+    )
+    .unwrap();
+    exe
+}
+
+/// Beobachtet nur die synthetische PID, nie die globale Prozessliste.
+pub(crate) struct TestProcess {
+    pid: sysinfo::Pid,
+    started: u64,
+    system: sysinfo::System,
+}
+
+impl TestProcess {
+    fn from_pid(pid: u32) -> Self {
+        let mut process = Self {
+            pid: sysinfo::Pid::from_u32(pid),
+            started: 0,
+            system: sysinfo::System::new(),
+        };
+        process.refresh();
+        if let Some(p) = process.system.process(process.pid) {
+            process.started = p.start_time();
+        }
+        process
+    }
+
+    fn refresh(&mut self) {
+        self.system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[self.pid]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+    }
+
+    fn stopped(&mut self) -> bool {
+        self.refresh();
+        self.system.process(self.pid).is_none_or(|p| {
+            p.start_time() != self.started || p.status() == sysinfo::ProcessStatus::Zombie
+        })
+    }
+
+    pub fn wait_started(path: &Path) -> Self {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if let Some(pid) = Self::read_pid(path) {
+                let mut process = Self::from_pid(pid);
+                assert!(
+                    !process.stopped(),
+                    "Gegenprobe: Fake muss vor Abbruch leben"
+                );
+                return process;
+            }
+            assert!(std::time::Instant::now() < until, "Fake startet nicht");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    pub async fn wait_started_async(path: &Path) -> Self {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            if let Some(pid) = Self::read_pid(path) {
+                let mut process = Self::from_pid(pid);
+                assert!(
+                    !process.stopped(),
+                    "Gegenprobe: Fake muss vor Abbruch leben"
+                );
+                return process;
+            }
+            assert!(std::time::Instant::now() < until, "Fake startet nicht");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    fn read_pid(path: &Path) -> Option<u32> {
+        std::fs::read_to_string(path).ok()?.parse().ok()
+    }
+
+    /// Beim regulaeren Elternende kann das Kind bereits beendet sein.
+    pub fn from_ready(path: &Path) -> Self {
+        Self::from_pid(Self::read_pid(path).expect("Kind hat sich vor Elternende gemeldet"))
+    }
+
+    pub fn wait_stopped(&mut self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.stopped() {
+            assert!(std::time::Instant::now() < until, "Kindprozess laeuft weiter");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    pub async fn wait_stopped_async(&mut self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.stopped() {
+            assert!(std::time::Instant::now() < until, "Kindprozess laeuft weiter");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[test]
+fn prozessbeobachtung_unterscheidet_lebenden_und_beendeten_fake() {
+    let fake = fake_ptts(FakeOpts::mode("wait"));
+    let mut child = std::process::Command::new(&fake.exe)
+        .args(["synthetisch", "-o"])
+        .arg(fake.dir.path().join("out.wav"))
+        .spawn()
+        .unwrap();
+    let mut process = TestProcess::wait_started(&fake.dir.path().join("ready.pid"));
+    assert!(
+        !process.stopped(),
+        "lebender Fake darf nicht als beendet gelten"
+    );
+    std::fs::write(fake.dir.path().join("release"), b"").unwrap();
+    process.wait_stopped();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn elternende_allein_beendet_den_fake_enkel_nicht() {
+    let dir = TempDir::new().unwrap();
+    let exe = tree_fake(dir.path(), true);
+    let mut parent = std::process::Command::new(exe).spawn().unwrap();
+    let mut child = TestProcess::wait_started(&dir.path().join("ready.pid"));
+    assert!(parent.wait().unwrap().success());
+    assert!(!child.stopped(), "Gegenprobe ohne Prozessbaum-Abbruch");
+    std::fs::write(dir.path().join("release"), b"").unwrap();
+    child.wait_stopped();
 }
 
 /// Ein Fake-`ptts` mit eigenem Ordner anlegen.

@@ -1754,7 +1754,7 @@ impl TtsProvider for PhononProvider {
 mod tests {
     use super::*;
     use crate::managers::tts::providers::contract_tests::{contract_suite, ContractExpect};
-    use crate::managers::tts::providers::phonon_fake::{fake_ptts, FakeOpts, FakePtts};
+    use crate::managers::tts::providers::phonon_fake::{fake_ptts, FakeOpts, FakePtts, TestProcess};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -2965,21 +2965,18 @@ mod tests {
     #[tokio::test]
     async fn abbruch_beendet_den_kindprozess_und_raeumt_auf() {
         let model = model_dir(&[]);
-        let fake = fake_ptts(FakeOpts {
-            delay_ms: Some(2500),
-            ..Default::default()
-        });
+        let fake = fake_ptts(FakeOpts::mode("wait"));
         let p = Arc::new(provider(&fake, &model));
         let cancel = CancelToken::new("kill-test");
         let c2 = cancel.clone();
+        let task = tokio::spawn(async move { p.synthesize("Ein Satz.", &opts(), &c2).await });
+        let mut child = TestProcess::wait_started_async(&fake.dir.path().join("ready.pid")).await;
         let started = Instant::now();
-        let canceller = async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            c2.cancel();
-        };
-        let (r, ()) =
-            futures_util::future::join(p.synthesize("Ein Satz.", &opts(), &cancel), canceller)
-                .await;
+        cancel.cancel();
+        let r = tokio::time::timeout(Duration::from_secs(20), task)
+            .await
+            .expect("Synthese kehrt nach Abbruch zurueck")
+            .unwrap();
         assert_eq!(r.unwrap_err().kind, TtsErrorKind::Cancelled);
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -2991,7 +2988,7 @@ mod tests {
         let out = PathBuf::from(calls[0].value_of("-o").unwrap());
         // ... aber er wurde beendet, bevor er den Marker schrieb, und der
         // Arbeitsordner ist weg.
-        tokio::time::sleep(Duration::from_millis(2600)).await;
+        child.wait_stopped_async().await;
         assert!(
             !fake.marker.exists(),
             "Kindprozess lief nach dem Abbruch weiter"
@@ -3038,20 +3035,17 @@ mod tests {
     async fn abgebrochenes_future_beendet_ebenfalls_den_prozess() {
         // Task-Abbruch statt Token (z. B. App-Ende): Drop des Futures genügt.
         let model = model_dir(&[]);
-        let fake = fake_ptts(FakeOpts {
-            delay_ms: Some(2500),
-            ..Default::default()
-        });
+        let fake = fake_ptts(FakeOpts::mode("wait"));
         let p = Arc::new(provider(&fake, &model));
         let p2 = p.clone();
         let task = tokio::spawn(async move {
             p2.synthesize("Ein Satz.", &opts(), &CancelToken::detached())
                 .await
         });
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        let mut child = TestProcess::wait_started_async(&fake.dir.path().join("ready.pid")).await;
         task.abort();
         let _ = task.await;
-        tokio::time::sleep(Duration::from_millis(2600)).await;
+        child.wait_stopped_async().await;
         assert!(!fake.marker.exists());
     }
 

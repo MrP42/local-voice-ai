@@ -669,60 +669,40 @@ mod tests {
         );
     }
 
-    /// Wartet, bis der Fake-Piper seinen Herzschlag schreibt.
-    async fn heartbeat_started(hb: &Path) {
-        let until = std::time::Instant::now() + Duration::from_secs(15);
-        while std::fs::metadata(hb).map(|m| m.len()).unwrap_or(0) == 0 {
-            assert!(
-                std::time::Instant::now() < until,
-                "Herzschlag startet nicht"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
-    /// Prüft, dass kein Prozess des Baums mehr schreibt.
-    async fn heartbeat_stopped(hb: &Path) {
-        let len = || std::fs::metadata(hb).map(|m| m.len()).unwrap_or(0);
-        let settle = Duration::from_millis(if cfg!(windows) { 2500 } else { 300 });
-        tokio::time::sleep(settle).await;
-        let before = len();
-        tokio::time::sleep(settle).await;
-        assert_eq!(len(), before, "Piper-Prozessbaum läuft weiter");
-    }
-
     /// Codex-Auflage: auch der Provider-Pfad (`provider:piper`) beendet den
     /// Prozess bei Abbruch, statt ihn bis zum Timeout laufen zu lassen.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn piper_provider_abbruch_beendet_den_prozess() {
+        use super::super::phonon_fake::TestProcess;
         use crate::managers::tts::piper::tests::{fake_paths, Fake};
         let dir = TempDir::new().unwrap();
         let paths = fake_paths(dir.path(), Fake::Heartbeat);
-        let hb = dir.path().join("hb");
+        let ready = dir.path().join("ready.pid");
         let cancel = CancelToken::detached();
         let c2 = cancel.clone();
         let text = "wort ".repeat(400_000);
         let run = tokio::spawn(async move {
             run_piper_guarded(paths, text, None, Duration::from_secs(60), &c2).await
         });
-        heartbeat_started(&hb).await;
+        let mut child = TestProcess::wait_started_async(&ready).await;
         cancel.cancel();
         let res = tokio::time::timeout(Duration::from_secs(20), run)
             .await
             .expect("Provider kehrt nach dem Abbruch zurück")
             .unwrap();
         assert_eq!(res.unwrap_err().kind, TtsErrorKind::Cancelled);
-        heartbeat_stopped(&hb).await;
+        child.wait_stopped_async().await;
     }
 
     /// Wird das Provider-Future fallen gelassen (Auftrag verworfen), endet
     /// der Prozess ebenfalls.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn piper_provider_drop_beendet_den_prozess() {
+        use super::super::phonon_fake::TestProcess;
         use crate::managers::tts::piper::tests::{fake_paths, Fake};
         let dir = TempDir::new().unwrap();
         let paths = fake_paths(dir.path(), Fake::Heartbeat);
-        let hb = dir.path().join("hb");
+        let ready = dir.path().join("ready.pid");
         let cancel = CancelToken::detached();
         let run = tokio::spawn(async move {
             run_piper_guarded(
@@ -734,10 +714,10 @@ mod tests {
             )
             .await
         });
-        heartbeat_started(&hb).await;
+        let mut child = TestProcess::wait_started_async(&ready).await;
         run.abort();
         let _ = run.await;
-        heartbeat_stopped(&hb).await;
+        child.wait_stopped_async().await;
     }
 
     #[test]
