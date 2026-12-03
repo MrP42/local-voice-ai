@@ -151,6 +151,7 @@ mod tests {
 
     fn required() -> MeetingNoticeSettings {
         MeetingNoticeSettings {
+            enabled: true,
             required: true,
             ..Default::default()
         }

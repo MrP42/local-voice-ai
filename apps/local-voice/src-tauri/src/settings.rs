@@ -4814,9 +4814,9 @@ mod tests {
     }
 
     #[test]
-    fn meeting_notice_defaults_on_not_required_and_keeps_a_choice() {
+    fn meeting_notice_defaults_off_not_required_and_keeps_a_choice() {
         let d = get_default_settings().meeting_notice;
-        assert!(d.enabled && !d.required && d.export_line);
+        assert!(!d.enabled && !d.required && d.export_line);
         let old: AppSettings =
             serde_json::from_value(serde_json::json!({ "meeting_language": "de" })).unwrap();
         assert_eq!(old.meeting_notice, d, "aeltere settings.json: Standard");
@@ -4824,11 +4824,18 @@ mod tests {
             "meeting_notice": { "required": true, "default_app": "webex" }
         }))
         .unwrap();
-        assert!(set.meeting_notice.required && set.meeting_notice.enabled);
+        assert!(set.meeting_notice.required && !set.meeting_notice.enabled);
         assert_eq!(
             set.meeting_notice.default_app,
             crate::managers::compliance::notice::NoticeApp::Webex
         );
+        for enabled in [false, true] {
+            let chosen: AppSettings = serde_json::from_value(serde_json::json!({
+                "meeting_notice": { "enabled": enabled }
+            }))
+            .unwrap();
+            assert_eq!(chosen.meeting_notice.enabled, enabled);
+        }
     }
 
     #[test]

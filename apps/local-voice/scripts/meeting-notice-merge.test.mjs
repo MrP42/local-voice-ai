@@ -25,6 +25,22 @@ function contract(name, path, check, before, after = "") {
 }
 
 const recorder = "src-tauri/src/managers/meetings/recorder.rs";
+contract("Hinweis ist im Rust-Standard ausgeschaltet", "src-tauri/src/managers/compliance/notice.rs", (source) => {
+  const defaults = section(source, "impl Default for MeetingNoticeSettings", "impl MeetingNoticeSettings");
+  assert.match(defaults, /enabled: false,/);
+}, "            enabled: false,", "            enabled: true,");
+
+contract("Hinweis ist auch im TS-Fallback ausgeschaltet", "src/lib/meetingNotice.ts", (source) => {
+  const defaults = section(source, "export const DEFAULT_MEETING_NOTICE", "export const NOTICE_APPS");
+  assert.match(defaults, /enabled: false,/);
+  assert.match(source, /\.\.\.DEFAULT_MEETING_NOTICE, \.\.\.\(raw \?\? \{\}\)/);
+}, "  enabled: false,", "  enabled: true,");
+
+const capsuleNote = "Gespräche: Die laufende Aufnahme erscheint als kompakte Kapsel mit Uhr, Pegel, Pause und Beenden; Warnungen zum Mikrofon stehen direkt darüber.";
+contract("Hotfix nennt die Aufnahmekapsel", "../../docs/releases/0.31.18.md", (source) => {
+  assert.ok(source.includes(capsuleNote));
+}, capsuleNote);
+
 // Y5: Der Hinweis lebt einmalig an der Kapsel statt am wechselnden Blatt.
 contract("Kapsel bekommt den Hinweis der laufenden statt der gewaehlten Aufnahme", "src/components/settings/meetings/RecorderCard.tsx", (source) => {
   const capsule = section(source, "          <RecordingCapsule>", "          </RecordingCapsule>");
