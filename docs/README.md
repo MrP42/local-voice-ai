@@ -8,6 +8,7 @@ Was hier liegt, in der Reihenfolge, in der man es braucht.
 |---|---|
 | [SO-STARTEN-SIE.md](SO-STARTEN-SIE.md) | Installation, erste Schritte, Fish-Speech für das Vorlesen mit eigener Stimme |
 | [BESPRECHUNGEN.md](BESPRECHUNGEN.md) | Besprechungen: Aufnahme mit Notizen, KI-Notizen, Sprecher, Chat und Suche, Kalender, Export, Datenschutz |
+| [Datenschutz-Muster](datenschutz/README.md) | Entwürfe: DSFA, Information, getrennte Einwilligungen und TOM; vor Einsatz durch Datenschutz prüfen |
 | [AUTOMATIONEN.md](AUTOMATIONEN.md) | Abläufe mit Auslösern und Schritten: Vorlagen, Rechte (Aus/Fragen/Erlaubt), Trockenlauf, Einwilligung |
 | [AGENTEN-ANBINDEN.md](AGENTEN-ANBINDEN.md) | Programme anbinden: MCP, Kommandozeile `ctl`, Rechte je Werkzeug, Freigaben |
 | [releases/0.21.0.md](releases/0.21.0.md) | Release-Notizen 0.21.0 für Anwender |
