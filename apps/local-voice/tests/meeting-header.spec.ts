@@ -611,6 +611,9 @@ test.describe("Bedienung oben rechts", () => {
   test("Startdialog: Titel, Projekt, Vorlage, System-Audio, mehrere Personen und Einwilligung; gestartet wird erst nach der Bestaetigung", async ({
     page,
   }) => {
+    await page.addInitScript(() => {
+      (window as any).__settings.meeting_notice = { enabled: true };
+    });
     await openRecordings(page, 1366, 768);
     await page.getByRole("button", { name: /Aufnahme starten/ }).click();
     const dialog = page.getByRole("dialog", { name: "Aufnahme starten" });
@@ -717,6 +720,9 @@ test.describe("Bedienung oben rechts", () => {
     page,
   }) => {
     await installRecMock(page, { recording: true });
+    await page.addInitScript(() => {
+      (window as any).__settings.meeting_notice = { enabled: true };
+    });
     await openRecordings(page, 1366, 768);
     const live = page.getByTestId("rec-live");
     await expect(live).toBeVisible();
