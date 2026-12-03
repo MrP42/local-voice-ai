@@ -993,6 +993,127 @@ async function failedSaveCheck(source) {
 test("Ungemountet beginnt Existenzpruefung erst nach fehlgeschlagenem Save", () =>
   failedSaveCheck(read(hookPath)));
 
+const planungPath = "apps/local-voice/src/components/planung/PlanungDetail.tsx";
+
+// lva#1090: echte Entwuerfe und echter Beenden-Handler; nur React, Zeit und IPC sind Attrappen.
+async function planungBeendenContract(notesSource, planungSource) {
+  const h = harness(notesSource);
+  const eigene = h.mount("m_eigene");
+  const fremde = h.mount("m_fremde");
+  await tick();
+  const saved = new Map();
+  let fremdFehler = true;
+  h.commands.meetingNotesSave = async (id, blocks, revision) => {
+    h.saves.push({ id, blocks, revision });
+    if (id === "m_fremde" && fremdFehler)
+      return { status: "error", error: "store_failed" };
+    saved.set(id, blocks);
+    return ok(revision + 1);
+  };
+  fremde.render().setBlocks(block("Fremder Entwurf"));
+  assert.equal(h.saves.length, 0, "Debounce speichert nicht sofort");
+  await h.fireTimer(logic.AUTOSAVE_DEBOUNCE_MS);
+  assert.equal(h.saves.length, 1);
+  assert.equal(fremde.render().status, "error");
+  fremde.unmount();
+  await tick();
+  assert.equal(h.saves.length, 2, "Unmount versucht den echten Entwurf erneut");
+  const fremderEntwurf = h.inspectDraft("m_fremde");
+  assert.ok(fremderEntwurf?.dirty, "Unmount muss ungesicherte Notizen behalten");
+  const fremderTimer = fremderEntwurf.timer;
+  assert.ok(h.timers.has(fremderTimer));
+
+  eigene.render().setBlocks(block("Eigener Entwurf"));
+  assert.equal(h.saves.length, 2, "Eigener Debounce ist noch offen");
+  const eigenerTimer = h.inspectDraft("m_eigene").timer;
+  assert.ok(h.timers.has(eigenerTimer));
+  const pending = deferred();
+  const save = h.commands.meetingNotesSave;
+  h.commands.meetingNotesSave = async (...args) => {
+    if (args[0] === "m_eigene") await pending.promise;
+    return save(...args);
+  };
+
+  const start = planungSource.indexOf("  const beenden = async () => {");
+  const end = planungSource.indexOf("  const meldeLaufStand", start);
+  assert.ok(start >= 0 && end > start);
+  const state = { stops: 0, lauf: true, offen: true, fehler: null };
+  const run = runInNewContext(
+    `(async () => { ${planungSource.slice(start, end)} await beenden(); })()`,
+    {
+      lauf: { meetingId: "m_eigene", art: "transkription" },
+      beendenSperre: { current: false },
+      flushNotesFor: h.flushNotesFor,
+      flushAllNotes: h.flushAllNotes,
+      api: {
+        aufnahmeBeenden: async (id) => {
+          assert.equal(id, "m_eigene");
+          assert.equal(saved.get(id)?.[0].text, "Eigener Entwurf");
+          state.stops++;
+        },
+      },
+      setBeendet() {},
+      setBeendenFehler: (v) => {
+        state.fehler = v;
+      },
+      setBeendenOffen: (v) => {
+        state.offen = v;
+      },
+      setLauf: (v) => {
+        state.lauf = v !== null;
+      },
+      setLaufLive() {},
+      neuLaden() {},
+      toast: { success() {} },
+      t: (key) => key,
+    },
+  );
+  await tick();
+  assert.equal(state.stops, 0, "Stopp wartet auf die eigene Sicherung");
+  assert.equal(h.timers.has(eigenerTimer), false);
+  pending.resolve();
+  await run;
+  assert.deepEqual(state, { stops: 1, lauf: false, offen: false, fehler: null });
+  assert.deepEqual(h.saves.map(({ id }) => id), [
+    "m_fremde", "m_fremde", "m_eigene",
+  ]);
+  assert.equal(h.inspectDraft("m_fremde"), fremderEntwurf);
+  assert.equal(fremderEntwurf.status, "error");
+  assert.equal(fremderEntwurf.blocks[0].text, "Fremder Entwurf");
+  assert.equal(
+    fremderEntwurf.timer, fremderTimer,
+    "Beenden verschiebt keine fremde Wiederholung",
+  );
+  assert.ok(h.timers.has(fremderTimer));
+  eigene.unmount();
+  await tick();
+  assert.equal(h.inspectDraft("m_eigene"), undefined);
+  assert.equal(h.saves.length, 3, "Unmount sichert bestaetigte Notizen nicht doppelt");
+  fremdFehler = false;
+  await h.fireTimer(h.delays.get(fremderTimer));
+  assert.equal(saved.get("m_fremde")?.[0].text, "Fremder Entwurf");
+  assert.equal(h.inspectDraft("m_fremde"), undefined);
+  assert.equal(h.timers.size, 0);
+}
+
+test("Planung beenden: zwei echte Entwuerfe mit Debounce und Unmount (lva#1090)", () =>
+  planungBeendenContract(read(hookPath), read(planungPath)));
+
+for (const [name, path, from, to] of [
+  ["globales Sichern beim Beenden", planungPath, "flushNotesFor(lauf.meetingId)", "flushAllNotes()"],
+  ["fremder dirty-Entwurf blockiert", hookPath, "!gehoert(d.id) || (!d.dirty && !d.inflight)", "!d.dirty && !d.inflight"],
+  ["Unmount verwirft Entwurf", hookPath, "d?.listeners.delete(update);", "d?.listeners.delete(update); if (d) discardNotesDraft(d.id);"],
+]) {
+  test(`Gegenprobe lva#1090: ${name}`, async () => {
+    const source = read(path).replace(from, to);
+    assert.notEqual(source, read(path));
+    await assert.rejects(() => planungBeendenContract(
+      path === hookPath ? source : read(hookPath),
+      path === planungPath ? source : read(planungPath),
+    ), { code: "ERR_ASSERTION" });
+  });
+}
+
 for (const [name, from, to, contract] of [
   ["Normalweg mit Existenzabfrage", "(notesTooLarge(d.blocks) || d.status === \"error\")", "true", normalSave],
   ["gemountete Entwuerfe pruefen", "d.dirty && !d.listeners.size", "d.dirty", (s) => mountedRetention(s, true)],
