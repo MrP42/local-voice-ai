@@ -753,6 +753,173 @@ test("Notizen einer anderen Besprechung blockieren den Stopp nicht (lva#871)", a
   expect(await sicherungen(page, "__fremdOk")).toBe(0);
 });
 
+test("Beenden sichert nur den eigenen von zwei echten Notiz-Entwürfen mit Debounce und Unmount (lva#1090)", async ({
+  page,
+}) => {
+  await installMock(page);
+  await oeffne(page, "Planung Quartal 1");
+  await startMitTranskription(page);
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 1000);
+
+  // Nur die IPC-Grenze ist ersetzt: Entwürfe, Debounce, Register und Unmount
+  // laufen über zwei echte Instanzen von useNotesAutosave.
+  await page.evaluate(async () => {
+    const reactPath = "/node_modules/.vite/deps/react.js";
+    const domPath = "/node_modules/.vite/deps/react-dom_client.js";
+    const notesPath =
+      "/src/components/settings/meetings/notes/useNotesAutosave.ts";
+    const { default: React } = (await import(/* @vite-ignore */ reactPath)) as {
+      default: typeof import("react");
+    };
+    const { default: ReactDOM } = (await import(
+      /* @vite-ignore */ domPath
+    )) as { default: typeof import("react-dom/client") };
+    const { useNotesAutosave } = (await import(
+      /* @vite-ignore */ notesPath
+    )) as typeof import("../src/components/settings/meetings/notes/useNotesAutosave");
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (
+          cmd: string,
+          args?: Record<string, unknown>,
+        ) => Promise<unknown>;
+      };
+      __calls: [string, unknown][];
+      __notizSaves: Record<string, unknown>[];
+      __fremdeNotizFehler: boolean;
+      __notizUnmount: () => void;
+    };
+    w.__notizSaves = [];
+    w.__fremdeNotizFehler = true;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === "meeting_notes_get") return { blocks: [], revision: 0 };
+      if (cmd === "meeting_notes_save") {
+        w.__calls.push([cmd, args]);
+        w.__notizSaves.push(args!);
+        if (args?.meetingId === "m_andere" && w.__fremdeNotizFehler)
+          throw new Error("store_failed");
+        return 1;
+      }
+      // Der verwaiste Entwurf gehört weiterhin einer existierenden Besprechung.
+      if (cmd === "meetings_get" && args?.meetingId === "m_andere")
+        return { id: "m_andere" };
+      return invoke(cmd, args);
+    };
+    const Editor = ({ id }: { id: string }) => {
+      const notes = useNotesAutosave(id);
+      return React.createElement("textarea", {
+        "data-testid": `entwurf-${id}`,
+        "data-loaded": String(notes.loaded),
+        "data-status": notes.status,
+        value: notes.blocks[0]?.text ?? "",
+        onChange: (event: import("react").ChangeEvent<HTMLTextAreaElement>) =>
+          notes.setBlocks([
+            {
+              id: `block-${id}`,
+              kind: "paragraph",
+              text: event.target.value,
+              at_ms: null,
+              checked: false,
+            },
+          ]),
+      });
+    };
+    for (const id of ["m_aufnahme", "m_andere"]) {
+      const host = document.createElement("div");
+      host.style.cssText = `position:fixed;bottom:8px;left:${id === "m_aufnahme" ? 8 : 240}px;z-index:10000`;
+      document.body.append(host);
+      const root = ReactDOM.createRoot(host);
+      root.render(React.createElement(Editor, { id }));
+      if (id === "m_andere")
+        w.__notizUnmount = () => {
+          root.unmount();
+          host.remove();
+        };
+    }
+  });
+  const eigene = page.getByTestId("entwurf-m_aufnahme");
+  const fremde = page.getByTestId("entwurf-m_andere");
+  for (const editor of [eigene, fremde])
+    await expect(editor).toHaveAttribute("data-loaded", "true");
+  const saves = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __notizSaves: Record<string, unknown>[] })
+          .__notizSaves,
+    );
+  await fremde.fill("Fremder Entwurf bleibt erhalten");
+  await page.clock.runFor(699);
+  expect(await saves()).toHaveLength(0);
+  await page.clock.runFor(1);
+  await expect(fremde).toHaveAttribute("data-status", "error");
+  await page.evaluate(() =>
+    (window as unknown as { __notizUnmount: () => void }).__notizUnmount(),
+  );
+  await expect(fremde).toHaveCount(0);
+  // Unmount versucht sofort zu sichern, der fehlgeschlagene Entwurf bleibt registriert.
+  await expect.poll(async () => (await saves()).length).toBe(2);
+  await eigene.fill("Eigene Notiz vor dem Beenden");
+  expect(await saves()).toHaveLength(2);
+  await page.getByTestId("planung-beenden").click();
+  await page.getByTestId("planung-beenden-ja").click();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  await expect(page.getByTestId("planung-lauf")).toHaveCount(0);
+  await expect(eigene).toHaveAttribute("data-status", "saved");
+  expect(await saves()).toEqual([
+    expect.objectContaining({ meetingId: "m_andere" }),
+    expect.objectContaining({ meetingId: "m_andere" }),
+    {
+      meetingId: "m_aufnahme",
+      baseRevision: 0,
+      blocks: [
+        {
+          id: "block-m_aufnahme",
+          kind: "paragraph",
+          text: "Eigene Notiz vor dem Beenden",
+          at_ms: null,
+          checked: false,
+        },
+      ],
+    },
+  ]);
+  const reihenfolge = await page.evaluate(() =>
+    (window as unknown as { __calls: [string, unknown][] }).__calls
+      .map(([cmd]) => cmd)
+      .filter(
+        (cmd) =>
+          cmd === "meeting_notes_save" || cmd === "meetings_stop_erwartet",
+      ),
+  );
+  expect(reihenfolge).toEqual([
+    "meeting_notes_save",
+    "meeting_notes_save",
+    "meeting_notes_save",
+    "meetings_stop_erwartet",
+  ]);
+  // Der eigene Debounce darf nicht nachschreiben; der fremde Retry bleibt unabhängig aktiv.
+  await page.clock.runFor(700);
+  expect(await saves()).toHaveLength(3);
+  await setze(page, "__fremdeNotizFehler", false);
+  await page.clock.runFor(9300);
+  await expect.poll(async () => (await saves()).length).toBe(4);
+  expect((await saves())[3]).toEqual({
+    meetingId: "m_andere",
+    baseRevision: 0,
+    blocks: [
+      {
+        id: "block-m_andere",
+        kind: "paragraph",
+        text: "Fremder Entwurf bleibt erhalten",
+        at_ms: null,
+        checked: false,
+      },
+    ],
+  });
+  expect(await aufrufeVon(page, "meetings_stop_erwartet")).toBe(1);
+});
+
 test("Fehler beim Stopp: Meldung sichtbar, der Lauf bleibt", async ({
   page,
 }) => {
