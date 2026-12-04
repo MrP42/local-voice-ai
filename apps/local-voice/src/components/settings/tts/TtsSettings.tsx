@@ -110,6 +110,7 @@ import { ReaderDrop } from "@/components/library/ReaderDrop";
 import {
   getReaderOrigin,
   originCovers,
+  publishReaderEnded,
   publishReaderNowPlaying,
   requestLibraryBook,
   setReaderOrigin,
@@ -1592,6 +1593,7 @@ export const TtsSettings = () => {
       endPartSession(session);
       setLastError(result.error);
     } else {
+      if (onlyOne && readerOrigin) publishReaderEnded();
       continueWithNextPart(session);
       if (followFrom !== null) await followTranslation(followFrom, token);
     }
@@ -1741,6 +1743,7 @@ export const TtsSettings = () => {
    * decken sie sich, gehoert Stopp weg.
    */
   const stopSpeaking = () => {
+    if (readerOrigin && readerSession.active) publishReaderEnded();
     speakToken.current += 1;
     setWaitingForTranslation(false);
     void commands.ttsCancel();
@@ -3050,9 +3053,15 @@ export const TtsSettings = () => {
     const next = nextPartRef.current;
     if (!progress || progress.total === 0 || progress.position < progress.total)
       return;
-    if (activePageRef.current !== session.page || !next) return;
-    if (sessionTab.current !== "original" || tabRef.current !== "original")
+    if (
+      activePageRef.current !== session.page ||
+      !next ||
+      sessionTab.current !== "original" ||
+      tabRef.current !== "original"
+    ) {
+      if (readerOrigin) publishReaderEnded();
       return;
+    }
     autoplayPage.current = next.id;
     setActivePage(next.id);
     toast(t("tts.parts.next", { title: next.title }));

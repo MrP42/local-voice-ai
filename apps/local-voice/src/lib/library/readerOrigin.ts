@@ -66,6 +66,7 @@ export interface ReaderNowPlaying {
 }
 
 let nowPlaying: ReaderNowPlaying | null = null;
+let readerEnded = false;
 let toggle: (() => void) | null = null;
 const playingListeners = new Set<() => void>();
 
@@ -83,7 +84,9 @@ export function publishReaderNowPlaying(
   onToggle: (() => void) | null,
 ): void {
   toggle = onToggle;
-  if (samePlaying(nowPlaying, next)) return;
+  const clearEnded = next !== null && readerEnded;
+  if (next !== null) readerEnded = false;
+  if (samePlaying(nowPlaying, next) && !clearEnded) return;
   nowPlaying = next;
   for (const listener of playingListeners) listener();
 }
@@ -102,6 +105,17 @@ const getPlaying = () => nowPlaying;
 
 export function useReaderNowPlaying(): ReaderNowPlaying | null {
   return useSyncExternalStore(subscribePlaying, getPlaying, getPlaying);
+}
+
+/** Erst nach der Entscheidung über das automatische Weiterlesen melden. */
+export function publishReaderEnded(): void {
+  readerEnded = true;
+  for (const listener of playingListeners) listener();
+}
+
+const getEnded = () => readerEnded;
+export function useReaderEnded(): boolean {
+  return useSyncExternalStore(subscribePlaying, getEnded, getEnded);
 }
 
 /**
