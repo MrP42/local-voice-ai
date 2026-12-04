@@ -96,7 +96,8 @@ struct ReadingPagesTab: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .searchable(text: $query, prompt: "Titel oder Text")
+        // Suchfeld bleibt beim Scrollen stehen (Mac-Bilder #1129: sonst erst ganz oben wieder erreichbar).
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Titel oder Text")
         .overlay {
             if searching && visible.isEmpty { ContentUnavailableView.search(text: query) }
         }
@@ -222,6 +223,7 @@ private struct ReadingPageQuickStartLabel: View {
     let title: String
     let symbol: String
     let stacked: Bool
+    @ScaledMetric(relativeTo: .title3) private var symbolHeight: CGFloat = 28
 
     var body: some View {
         if stacked {
@@ -235,7 +237,9 @@ private struct ReadingPageQuickStartLabel: View {
             .frame(maxWidth: .infinity, minHeight: 44)
         } else {
             VStack(spacing: 6) {
+                // Feste Symbolhöhe: sonst sitzt die Beschriftung je nach Symbol unterschiedlich tief (Mac-Bilder #1129).
                 Image(systemName: symbol).font(.title3).foregroundStyle(VoicePalette.accent).accessibilityHidden(true)
+                    .frame(height: symbolHeight)
                 Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
