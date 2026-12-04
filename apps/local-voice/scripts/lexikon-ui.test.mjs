@@ -2,8 +2,10 @@
 // Die Regeln müssen dem Backend entsprechen (managers/tts/lexikon/mod.rs: ist_wort,
 // ist_aussprache, validieren). Lauf: node --test scripts/lexikon-ui.test.mjs (Node >= 22.6).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as modul from "node:module";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 modul.register("./test-stubs/hooks.mjs", import.meta.url);
 
@@ -12,6 +14,27 @@ const e = (wort, aussprache, gross_klein = false) => ({
   wort,
   aussprache,
   gross_klein,
+});
+
+test("Neuladen in derselben Sekunde erhöht die Ladezählung", () => {
+  // Nur den echten Modul-Initialisierer ausführen, ohne React oder Tauri zu starten.
+  const quelle = readFileSync(
+    new URL("../src/components/settings/tts/TtsSettings.tsx", import.meta.url),
+    "utf8",
+  );
+  const initialisierer = quelle.match(
+    /const LEXIKON_SITZUNG = [\s\S]+?localStorage\.setItem\([^;]+;/,
+  )[0];
+  const speicher = new Map();
+  const laden = () =>
+    runInNewContext(`${initialisierer}\nLEXIKON_SITZUNG`, {
+      Date: { now: () => 1800000000123 },
+      localStorage: {
+        getItem: (key) => speicher.get(key) ?? null,
+        setItem: (key, wert) => speicher.set(key, wert),
+      },
+    });
+  assert.deepEqual([laden(), laden(), laden()], [1, 2, 3]);
 });
 
 test("Wort: gültige Formen", () => {
