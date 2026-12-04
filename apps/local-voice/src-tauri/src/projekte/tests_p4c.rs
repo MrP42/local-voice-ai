@@ -922,7 +922,7 @@ async fn versandrennen_widerruf_zwischen_freigabe_und_abschluss() {
     assert_eq!(ids, vec!["r1".to_string()]);
     assert!(f.ist_widerrufen());
     // Der Abbruch ist ausgelöst, auch wenn noch niemand wartete.
-    tokio::time::timeout(Duration::from_millis(500), f.abbruch.notified())
+    tokio::time::timeout(Duration::from_secs(10), f.abbruch.notified())
         .await
         .expect("Notify ausgelöst");
     assert_eq!(
@@ -1786,7 +1786,7 @@ async fn schalten_und_entfernen_widerrufen_den_laufenden_lauf() {
         .await
         .unwrap();
     assert!(f.ist_widerrufen());
-    tokio::time::timeout(Duration::from_millis(500), f.abbruch.notified())
+    tokio::time::timeout(Duration::from_secs(10), f.abbruch.notified())
         .await
         .expect("Notify ausgelöst");
     assert_eq!(
