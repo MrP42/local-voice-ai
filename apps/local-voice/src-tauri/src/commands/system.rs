@@ -5,7 +5,7 @@ pub fn system_doppelklickzeit() -> u32 {
     #[cfg(target_os = "windows")]
     {
         // SAFETY: GetDoubleClickTime hat keine Parameter oder Vorbedingungen.
-        unsafe { windows::Win32::UI::WindowsAndMessaging::GetDoubleClickTime() }
+        unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
     }
     #[cfg(target_os = "macos")]
     {
@@ -50,7 +50,7 @@ mod tests {
         let ms = super::system_doppelklickzeit();
         #[cfg(target_os = "windows")]
         assert_eq!(ms, unsafe {
-            windows::Win32::UI::WindowsAndMessaging::GetDoubleClickTime()
+            windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
         });
         #[cfg(target_os = "macos")]
         assert!(ms > 0);
