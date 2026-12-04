@@ -292,17 +292,21 @@ const storedActivePage = (): string | null => {
 /** Obergrenze für das Warten auf den Aussprache-Kontext im Kern (lva#992). */
 const LEXIKON_ZEITLIMIT_MS = 3000;
 type LexikonKontextWahl = { buch_id: string | null; seite_id: string | null };
-/** Ladezählung über Reloads hinweg; 0 bleibt für Clients ohne Sitzungsangabe reserviert. */
+/** Pro Seitenladung eine Sitzung vom weiterlaufenden Kern (lva#1122). */
+let lexikonSitzung: Promise<number> | undefined;
 const ladeLexikonSitzung = () => {
-  try {
-    const sitzung = Number(localStorage.getItem("lexikon-sitzung") ?? 0) + 1;
-    localStorage.setItem("lexikon-sitzung", String(sitzung));
-    return sitzung;
-  } catch {
-    return crypto.getRandomValues(new Uint32Array(1))[0] || 1;
-  }
+  lexikonSitzung ??= commands
+    .lexikonSitzung()
+    .then((r) => {
+      if (r.status !== "ok") throw new Error(r.error);
+      return r.data;
+    })
+    .catch((e: unknown) => {
+      lexikonSitzung = undefined;
+      throw e;
+    });
+  return lexikonSitzung;
 };
-const LEXIKON_SITZUNG = ladeLexikonSitzung();
 let lexikonEpoche = 0;
 const naechsteLexikonEpoche = () => ++lexikonEpoche;
 
@@ -2041,11 +2045,13 @@ export const TtsSettings = () => {
   // neuen nie überschreiben, auch nicht nach Ablauf eines Zeitlimits.
   const lexikonSenden = (kontext: LexikonKontextWahl) => {
     const epoche = naechsteLexikonEpoche();
-    const antwort = commands.lexikonKontext({
-      ...kontext,
-      sitzung: LEXIKON_SITZUNG,
-      epoche,
-    });
+    const antwort = ladeLexikonSitzung().then((sitzung) =>
+      commands.lexikonKontext({
+        ...kontext,
+        sitzung,
+        epoche,
+      }),
+    );
     return { antwort, epoche };
   };
   useEffect(() => {

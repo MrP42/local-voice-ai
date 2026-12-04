@@ -2632,6 +2632,14 @@ async fn run_translate_job(
 }
 
 impl TtsManager {
+    pub(crate) fn lexikon_sitzung(&self) -> Result<u32, String> {
+        self.lexikon_epoche
+            .lock()
+            .unwrap()
+            .neue_sitzung()
+            .ok_or_else(|| "Lexikon-Sitzungszähler erschöpft".to_string())
+    }
+
     pub(crate) fn lexikon_kontext_setzen(&self, kontext: lexikon::LexikonKontext) -> Result<(), String> {
         {
             let mut epoche = self.lexikon_epoche.lock().unwrap();
