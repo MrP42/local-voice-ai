@@ -138,13 +138,15 @@ def no_action_sheets_guard(views, intake):
 
 
 def list_quickstart_guard(views, model, library):
-    # Vorlesen-Redesign R3: Schnellstart mit PasteButton legt sofort eine Seite an und öffnet sie;
+    # Vorlesen-Redesign R3: Schnellstart „Einfügen“ legt sofort eine Seite an und öffnet sie;
     # jede Zeile zeigt Lesestand und „läuft“; AX-Größen stapeln die Knöpfe.
+    # Patrick 04.12.2026: eigener Knopf mit UIPasteboard statt PasteButton (gleiche Optik, deutsch).
     tab = section(views, "struct ReadingPagesTab: View {", "struct ReadingPageQuickStart: View {")
     assert "confirmationDialog" not in tab
     paste = section(tab, "private func paste(", "\n    }\n}")
-    assert "TextIntakeSheet.loadString(provider)" in paste
-    assert "pages.createPage(pasted:" in paste
+    assert "(UIPasteboard.general.strings ?? [])" in paste and 'parts.joined(separator: "\\n\\n")' in paste
+    assert "pages.createPage(pasted: text)" in paste
+    assert paste.index("UIPasteboard.general.strings") < paste.index("pages.createPage(pasted:")
     assert "path = [page.id]" in paste
     assert paste.index("pages.createPage(pasted:") < paste.index("path = [page.id]")
     assert "ContentUnavailableView.search(text: query)" in tab
@@ -153,9 +155,16 @@ def list_quickstart_guard(views, model, library):
     assert "heard: pages.heardFraction(page.id)" in row
     assert 'accessibilityAction(named: "Vorlesen")' in row and 'accessibilityAction(named: "Löschen")' in row
     quick = section(views, "struct ReadingPageQuickStart: View {", "private struct ReadingPageQuickStartLabel")
-    assert "PasteButton(supportedContentTypes:" in quick and "onPaste(providers)" in quick
+    assert "PasteButton(" not in quick
+    assert 'Button { onPaste() } label: {' in quick
+    assert 'title: stacked ? "Text einfügen" : "Einfügen"' in quick
+    assert ".disabled(!clipboardHasText)" in quick
+    assert "clipboardHasText = UIPasteboard.general.hasStrings" in quick
+    assert "UIPasteboard.changedNotification" in quick
+    assert ".buttonStyle(ReadingQuickStartButtonStyle())" in quick
     assert "typeSize.isAccessibilitySize" in quick
-    assert "minHeight: stacked ? 44 : 64" in quick
+    label = section(views, "private struct ReadingPageQuickStartLabel", "/// Vorlesen-Redesign R4")
+    assert "minHeight: 64" in label and "minHeight: 44" in label
     for ident in ['identifier + "Scan"', 'identifier + "Photos"', 'identifier + "Paste"']:
         assert ident in quick
     rowView = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
@@ -171,7 +180,55 @@ def list_quickstart_guard(views, model, library):
     assert "return ReadingPagePlaybackSource.progressPrefix + String(book.id.dropFirst(5))" in key
 
 
+def list_text_guard(views, core):
+    # Patrick 04.12.2026: Vorschau ohne Markup, kein leerer Kopfstreifen, lange Dauer in Stunden.
+    # Verhalten: ReadingPageListTextTests (VoiceCore, Mac-Gate).
+    tab = section(views, "struct ReadingPagesTab: View {", "private var list: some View {")
+    assert ".navigationTitle(\"Vorlesen\")\n            .toolbarTitleDisplayMode(.inlineLarge)" in tab
+    row = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
+    preview = section(row, "private var preview: String? {", "\n    }\n")
+    assert "ReadingPageListText.preview(text: page.text, title: page.title)" in preview
+    assert "if let preview {" in row
+    meta = section(row, "static func meta(", "\n    }\n")
+    assert "ReadingPageListText.readingTime(characters: characters)" in meta
+    assert "Min. Vorlesen\")" not in meta
+    lt = section(core, "public enum ReadingPageListText {", "\n}\n")
+    plain = section(lt, "public static func plain(", "return s.trimmingCharacters")
+    for rule in ['#"<[^<>\\n]{0,80}>"#', '#"\\[[^\\[\\]\\n]{0,80}\\]"#', '#{1,6}', '(#"\\s+"#, " ")']:
+        assert rule in plain, rule
+    pv = section(lt, "public static func preview(", "/// Eine Zeile ohne Markup")
+    assert "afterTitle(clean, titleCore)" in pv and "return nil" in pv
+    rt = section(lt, "public static func readingTime(", "\n    }\n")
+    assert "guard minutes >= 60" in rt and "Std." in rt
+
+
 class ReadingPageConnectionTests(unittest.TestCase):
+    def test_list_text_header_preview_and_duration(self):
+        views = read("iPhone/Library/ReadingPagesViews.swift")
+        core = read("VoiceCore/Sources/VoiceCore/ReadingPageEditing.swift")
+        list_text_guard(views, core)
+        for old, new in [
+            ("            .toolbarTitleDisplayMode(.inlineLarge)\n", ""),
+            ("ReadingPageListText.preview(text: page.text, title: page.title)", "page.text"),
+            ("            if let preview {\n", "            do {\n"),
+            ("ReadingPageListText.readingTime(characters: characters).map { $0 + \" Vorlesen\" } ?? \"leer\"",
+             "\"ca. \\(characters / 900) Min. Vorlesen\""),
+        ]:
+            changed = views.replace(old, new)
+            self.assertNotEqual(changed, views, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                list_text_guard(changed, core)
+        for old, new in [
+            ('            (#"<[^<>\\n]{0,80}>"#, " "),', ""),
+            ('            (#"\\[[^\\[\\]\\n]{0,80}\\]"#, " "),', ""),
+            ("if titleCore.count >= 2, let rest = afterTitle(clean, titleCore) { clean = rest }", ""),
+            ("guard minutes >= 60 else", "guard true else"),
+        ]:
+            changed = core.replace(old, new)
+            self.assertNotEqual(changed, core, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                list_text_guard(views, changed)
+
     def test_deleting_the_playing_page_stops_playback_first(self):
         model = read("iPhone/Library/ReadingPagesModel.swift")
         playback = read("iPhone/Library/LibraryPlayback.swift")
@@ -195,10 +252,15 @@ class ReadingPageConnectionTests(unittest.TestCase):
         library = read("iPhone/Library/PhoneLibrary.swift")
         list_quickstart_guard(views, model, library)
         for old, new in [
-            ("            path = [page.id]\n", ""),
+            ("        path = [page.id]\n", ""),
             ("pages.createPage(pasted:", "pages.createPage(other:"),
             ("playback.pageID == page.id", "false"),
             ("heard: pages.heardFraction(page.id)", "heard: 0"),
+            ("(UIPasteboard.general.strings ?? [])", "[UIPasteboard.general.string ?? \"\"]"),
+            ("Button { onPaste() } label: {", "PasteButton(supportedContentTypes: [.plainText]) { _ in onPaste() }; Button {} label: {"),
+            ('title: stacked ? "Text einfügen" : "Einfügen"', 'title: "Paste"'),
+            (".disabled(!clipboardHasText)", ""),
+            (".buttonStyle(ReadingQuickStartButtonStyle())", ".buttonStyle(.bordered)"),
             ("typeSize.isAccessibilitySize", "false"),
             ('case .playing: return "läuft"', 'case .playing: return nil'),
             ('.accessibilityAction(named: "Vorlesen") { pages.readAloud(page.id) }', ""),

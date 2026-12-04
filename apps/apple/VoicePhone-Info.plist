@@ -8,6 +8,8 @@
 		<string>de.localvoice.prototype.process-meetings</string>
 		<string>de.localvoice.prototype.meeting.*</string>
 	</array>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>de</string>
 	<key>CFBundleDisplayName</key>
 	<string>Local Voice</string>
 	<key>CFBundleDocumentTypes</key>

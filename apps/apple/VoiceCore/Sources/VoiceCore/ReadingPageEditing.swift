@@ -256,3 +256,64 @@ public final class ReadingPageEditor {
         guard text.utf16.count <= TextIntake.maxCharacters else { throw ReadingPageError.tooLarge }
     }
 }
+
+/// Text der Seitenliste im Reiter Vorlesen: Vorschauzeile ohne Markup und lesbare Vorlesedauer.
+/// Rein und ohne Zustand, damit ReadingPageTests sie ohne App prüfen.
+public enum ReadingPageListText {
+    /// Erste lesbare Zeile ohne Markdown-Zeichen, Sprecher-Tags (`<Name>`) und Regie-Tags (`[break]`).
+    /// Wiederholt sie nur den Titel, folgt die nächste Zeile; `nil`, wenn kein Text bleibt.
+    /// Erst bereinigen, dann kürzen (Codex-Review #1129): führender Leerraum zählt nicht, lange Links bleiben ganz.
+    public static let scanLines = 200, rawLimit = 4000, previewLimit = 300
+
+    public static func preview(text: String, title: String) -> String? {
+        let titleCore = plain(title).trimmingCharacters(in: CharacterSet(charactersIn: "…. "))
+        var scanned = 0
+        for line in text.split(whereSeparator: \.isNewline) {
+            scanned += 1
+            if scanned > scanLines { break }
+            var clean = plain(String(line.drop(while: \.isWhitespace).prefix(rawLimit)))
+            if titleCore.count >= 2, let rest = afterTitle(clean, titleCore) { clean = rest }
+            if !clean.isEmpty { return String(clean.prefix(previewLimit)) }
+        }
+        return nil
+    }
+
+    /// Eine Zeile ohne Markup, Leerraum zusammengefasst.
+    public static func plain(_ line: String) -> String {
+        var s = line
+        let rules: [(String, String)] = [
+            (#"!\[[^\]\n]*\]\([^)\n]*\)"#, " "),          // Bild
+            (#"\[([^\[\]\n]*)\]\([^)\n]*\)"#, "$1"),      // Link: Linktext bleibt
+            (#"\[([^\[\]\n]*)\]\([^)\n]*$"#, "$1"),        // am Zeilenlimit abgeschnittener Link
+            (#"<[^<>\n]{0,80}>"#, " "),                   // Sprecher- und HTML-Tags
+            (#"\[[^\[\]\n]{0,80}\]"#, " "),               // Regie-Tags wie [break]
+            (#"^(?:\s*(?:#{1,6}|>|[-*+•·]|\d{1,3}[.)])(?=\s|$))+"#, " "),  // Überschrift, Zitat, Liste
+            (#"^\s*[-*_=]{3,}\s*$"#, " "),                // Trennlinie
+            (#"[*`~]+"#, ""),                             // Hervorhebung, Code, Durchstreichen
+            (#"(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])"#, ""),  // _kursiv_, aber nicht snake_case
+            (#"\s+"#, " "),
+        ]
+        for (pattern, template) in rules {
+            s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+        }
+        return s.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Rest der Zeile hinter dem Titel, wenn sie mit ihm an einer Wortgrenze beginnt; sonst `nil`.
+    private static func afterTitle(_ line: String, _ title: String) -> String? {
+        guard let range = line.range(of: title, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) else { return nil }
+        let rest = line[range.upperBound...]
+        if let next = rest.first, next.isLetter || next.isNumber { return nil }
+        return rest.trimmingCharacters(in: CharacterSet(charactersIn: " .,;:|–—-…"))
+    }
+
+    /// „ca. 12 Min.“ bis 59 Minuten, darüber „ca. 7 Std. 29 Min.“; `nil` bei leerem Text.
+    /// 900 Zeichen je Minute wie bisher in der Liste.
+    public static func readingTime(characters: Int) -> String? {
+        guard characters > 0 else { return nil }
+        let minutes = max(1, Int((Double(characters) / 900).rounded()))
+        guard minutes >= 60 else { return "ca. \(minutes)\u{00A0}Min." }
+        let hours = minutes / 60, rest = minutes % 60
+        return rest == 0 ? "ca. \(hours)\u{00A0}Std." : "ca. \(hours)\u{00A0}Std. \(rest)\u{00A0}Min."
+    }
+}
