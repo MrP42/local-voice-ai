@@ -291,8 +291,9 @@ const storedActivePage = (): string | null => {
 /** Obergrenze für das Warten auf den Aussprache-Kontext im Kern (lva#992). */
 const LEXIKON_ZEITLIMIT_MS = 3000;
 type LexikonKontextWahl = { buch_id: string | null; seite_id: string | null };
-/** Zufällige Kennung je Laden (u32); 0 bleibt für Clients ohne Sitzungsangabe reserviert. */
-const LEXIKON_SITZUNG = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+/** Ladezählung über Reloads hinweg; 0 bleibt für Clients ohne Sitzungsangabe reserviert. */
+const LEXIKON_SITZUNG = Number(localStorage.getItem("lexikon-sitzung") ?? 0) + 1;
+localStorage.setItem("lexikon-sitzung", String(LEXIKON_SITZUNG));
 let lexikonEpoche = 0;
 const naechsteLexikonEpoche = () => ++lexikonEpoche;
 

@@ -24,7 +24,7 @@ pub enum LexikonZiel {
 pub struct LexikonKontext {
     pub buch_id: Option<String>,
     pub seite_id: Option<String>,
-    /// Zufällige Kennung der Oberflächen-Sitzung je Laden und laufende
+    /// Über Reloads fortlaufende Ladezählung der Oberfläche und laufende
     /// Nummer des Aufrufs (lva#992): ein verspätet eintreffender älterer Aufruf
     /// wird verworfen. 0 = ohne Angabe.
     #[serde(default)]

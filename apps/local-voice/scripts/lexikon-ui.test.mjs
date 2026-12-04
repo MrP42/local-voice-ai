@@ -16,30 +16,25 @@ const e = (wort, aussprache, gross_klein = false) => ({
   gross_klein,
 });
 
-test("Neuladen in derselben Sekunde erhält eine neue u32-Sitzungskennung", () => {
+test("Neuladen in derselben Sekunde erhöht die Ladezählung", () => {
   // Nur den echten Modul-Initialisierer ausführen, ohne React oder Tauri zu starten.
   const quelle = readFileSync(
     new URL("../src/components/settings/tts/TtsSettings.tsx", import.meta.url),
     "utf8",
   );
-  const initialisierer = quelle.match(/const LEXIKON_SITZUNG = ([^;]+);/)[1];
-  const zufall = [0xfffffff0, 17, 0];
+  const initialisierer = quelle.match(
+    /const LEXIKON_SITZUNG = [\s\S]+?localStorage\.setItem\([^;]+;/,
+  )[0];
+  const speicher = new Map();
   const laden = () =>
-    runInNewContext(initialisierer, {
+    runInNewContext(`${initialisierer}\nLEXIKON_SITZUNG`, {
       Date: { now: () => 1800000000123 },
-      crypto: {
-        getRandomValues: (werte) => {
-          werte[0] = zufall.shift();
-          return werte;
-        },
+      localStorage: {
+        getItem: (key) => speicher.get(key) ?? null,
+        setItem: (key, wert) => speicher.set(key, wert),
       },
     });
-  const vorher = laden();
-  const nachher = laden();
-  assert.notEqual(nachher, vorher, "Reload darf die Sitzung nicht wiederverwenden");
-  for (const sitzung of [vorher, nachher, laden()]) {
-    assert.ok(Number.isInteger(sitzung) && sitzung > 0 && sitzung <= 0xffffffff);
-  }
+  assert.deepEqual([laden(), laden(), laden()], [1, 2, 3]);
 });
 
 test("Wort: gültige Formen", () => {

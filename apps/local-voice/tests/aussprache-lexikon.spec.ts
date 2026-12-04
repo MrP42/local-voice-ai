@@ -12,6 +12,7 @@ type Theme = "light" | "dark";
 type Lex = {
   kontexte: { buch_id: string | null; seite_id: string | null }[];
   eingang: string[];
+  wartend: string[];
   abgelehnt: { buch_id: string | null; seite_id: string | null }[];
   startKontext: ({ buch_id: string | null; seite_id: string | null } | null)[];
   gespeichert: { ziel: string; eintraege: unknown[] }[];
@@ -46,10 +47,18 @@ async function bruecke(page: Page, theme: Theme = "light") {
         // Antwortzeit (ms) von library_list (Buchbezug der Seite steht noch aus).
         bibliothekVerz: 0,
         zweiteSeite: false,
+        // Diese Kontexte erst durch kontextFreigeben abschließen.
+        kontextHalten: [] as string[],
       };
       let kontextAufrufe = 0;
       let kern = { sitzung: 0, epoche: 0 };
-      const ausgemustert = new Set<number>();
+      const wartend: string[] = [];
+      const freigaben = new Map<string, (() => void)[]>();
+      const kontextFreigeben = (key: string) => {
+        stoerung.kontextHalten = stoerung.kontextHalten.filter((k) => k !== key);
+        for (const freigeben of freigaben.get(key) ?? []) freigeben();
+        freigaben.delete(key);
+      };
       const abgelehnt: unknown[] = [];
       const startKontext: unknown[] = [];
       let erstesGescheitert = false;
@@ -113,6 +122,8 @@ async function bruecke(page: Page, theme: Theme = "light") {
       Object.assign(window, {
         __lexikon: {
           kontexte,
+          wartend,
+          kontextFreigeben,
           abgelehnt,
           startKontext,
           eingang,
@@ -203,6 +214,15 @@ async function bruecke(page: Page, theme: Theme = "light") {
                     buch_id: string | null;
                     seite_id: string | null;
                   };
+                  const key = `${k.buch_id}|${k.seite_id}`;
+                  if (stoerung.kontextHalten.includes(key)) {
+                    await new Promise<void>((resolve) => {
+                      const offen = freigaben.get(key) ?? [];
+                      offen.push(resolve);
+                      freigaben.set(key, offen);
+                      wartend.push(key);
+                    });
+                  }
                   if (!k.buch_id && !k.seite_id && stoerung.rueckfallVerz)
                     await new Promise((r) =>
                       setTimeout(r, stoerung.rueckfallVerz),
@@ -212,7 +232,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
                     await new Promise((r) => setTimeout(r, sv));
                 }
                 {
-                  // Wie der Kern: ausgemusterte Sitzungen und kleinere Epochen
+                  // Wie der Kern: kleinere Ladezählungen und kleinere Epochen
                   // derselben Sitzung werden verworfen.
                   const k = args?.kontext as {
                     buch_id: string | null;
@@ -223,14 +243,12 @@ async function bruecke(page: Page, theme: Theme = "light") {
                   const sitzung = k.sitzung ?? 0;
                   const epoche = k.epoche ?? 0;
                   if (
-                    (sitzung !== kern.sitzung &&
-                      (sitzung === 0 || ausgemustert.has(sitzung))) ||
+                    sitzung < kern.sitzung ||
                     (sitzung === kern.sitzung && epoche < kern.epoche)
                   ) {
                     abgelehnt.push({ buch_id: k.buch_id, seite_id: k.seite_id });
                     return null;
                   }
-                  if (sitzung !== kern.sitzung) ausgemustert.add(kern.sitzung);
                   kern = { sitzung, epoche };
                   kontexte.push({ buch_id: k.buch_id, seite_id: k.seite_id });
                 }
@@ -650,36 +668,47 @@ test("Spät eintreffende ältere Kontexte (Rückfall, p2) verwirft der Kern: p3 
   await expect
     .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
     .toBe(true);
-  const vorher = (await lex(page)).eingang.filter((e) => e === "null|null")
-    .length;
   await page.evaluate(() => {
     const st = (
       window as unknown as {
-        __lexikon: {
-          stoerung: { rueckfallVerz: number; seiteVerz: Record<string, number> };
-        };
+        __lexikon: { stoerung: { kontextHalten: string[] } };
       }
     ).__lexikon.stoerung;
-    st.rueckfallVerz = 5000;
-    st.seiteVerz = { p2: 2500 };
+    st.kontextHalten = ["null|null", "b1|p2"];
   });
   await page.getByTestId("reader-play").click();
   await expect
-    .poll(
-      async () =>
-        (await lex(page)).eingang.filter((e) => e === "null|null").length,
-      { timeout: 8000 },
-    )
-    .toBeGreaterThan(vorher);
+    .poll(async () => (await lex(page)).wartend)
+    .toContain("null|null");
   await page.getByText("Zweite Fassung", { exact: true }).first().click();
-  // Der Rückfall antwortet nach 5 s (zu spät); die Reparatur für p2 braucht 2,5 s.
-  await page.waitForTimeout(5700);
+  await expect
+    .poll(async () => (await lex(page)).wartend)
+    .toContain("b1|p2");
   await page.getByText("Dritte Fassung", { exact: true }).first().click();
-  await page.waitForTimeout(9000);
-  expect((await lex(page)).kontexte.at(-1)).toEqual({
-    buch_id: "b1",
-    seite_id: "p3",
-  });
+  const p3 = { buch_id: "b1", seite_id: "p3" };
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1))
+    .toEqual(p3);
+  const angenommen = (await lex(page)).kontexte.length;
+  // Erst nach bestätigtem p3 die alten Aufrufe freigeben, einzeln prüfen.
+  for (const [key, kontext] of [
+    ["b1|p2", { buch_id: "b1", seite_id: "p2" }],
+    ["null|null", { buch_id: null, seite_id: null }],
+  ] as const) {
+    await page.evaluate((key) => {
+      (
+        window as unknown as {
+          __lexikon: { kontextFreigeben: (key: string) => void };
+        }
+      ).__lexikon.kontextFreigeben(key);
+    }, key);
+    await expect
+      .poll(async () => (await lex(page)).abgelehnt)
+      .toContainEqual(kontext);
+    const l = await lex(page);
+    expect(l.kontexte).toHaveLength(angenommen);
+    expect(l.kontexte.at(-1)).toEqual(p3);
+  }
 });
 
 test("Hängender alter Kontext trifft nach dem neuen ein: der Kern verwirft ihn", async ({
