@@ -38,7 +38,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
       // true: lexikon_kontext schlägt fehl (Kontext lässt sich nicht einstellen).
       // haengt: lexikon_kontext antwortet nie. erstes: nur der erste Aufruf mit Buch schlaegt fehl.
       // rueckfallVerz: Antwortzeit (ms) des globalen Rueckfalls (buch_id und seite_id null).
-      // zweiteSeite: pages_list/library_list kennen zusaetzlich Seite p2 (zweite Fassung von Buch b1).
+      // zweiteSeite: pages_list/library_list kennen zusätzlich p2/p3 mit Buchkontext b1.
       const stoerung = {
         kontext: false,
         haengt: false,
@@ -322,28 +322,12 @@ async function bruecke(page: Page, theme: Theme = "light") {
                   await new Promise((r) =>
                     setTimeout(r, stoerung.bibliothekVerz),
                   );
+                // Der Hotfix sucht nur in b.text: jede Testseite dort mit b1 verknüpfen.
                 return stoerung.zweiteSeite
-                  ? [
-                      {
-                        ...buch,
-                        editions: [
-                          {
-                            id: "e2",
-                            lang: "en",
-                            title: "Fiktivas Idee (zweite Fassung)",
-                            text: { ...buch.text, page_id: "p2" },
-                            audio_paths: [],
-                          },
-                          {
-                            id: "e3",
-                            lang: "fr",
-                            title: "Fiktivas Idee (dritte Fassung)",
-                            text: { ...buch.text, page_id: "p3" },
-                            audio_paths: [],
-                          },
-                        ],
-                      },
-                    ]
+                  ? ["p1", "p2", "p3"].map((page_id) => ({
+                      ...buch,
+                      text: { ...buch.text, page_id },
+                    }))
                   : [buch];
               case "pages_list":
                 return stoerung.zweiteSeite
