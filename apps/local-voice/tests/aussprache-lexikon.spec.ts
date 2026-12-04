@@ -33,6 +33,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
       const calls: string[] = [];
       const kontexte: unknown[] = [];
       const sitzungen: number[] = [];
+      let sitzung = 0;
       // Künstliche Wartezeit (ms) für Vorschläge und Speichern, je Test setzbar.
       const verzoegerung = { vorschlaege: 0, speichern: 0 };
       // true: lexikon_kontext schlägt fehl (Kontext lässt sich nicht einstellen).
@@ -193,6 +194,8 @@ async function bruecke(page: Page, theme: Theme = "light") {
             if (cmd.startsWith("tts_speak"))
               startKontext.push(kontexte.at(-1) ?? null);
             switch (cmd) {
+              case "lexikon_sitzung":
+                return ++sitzung;
               case "lexikon_kontext":
                 kontextAufrufe += 1;
                 {
