@@ -141,7 +141,10 @@ struct ReadingPagesTab: View {
     /// Schnellstart „Einfügen“: Text wird sofort eine Seite, die Seite öffnet. Fehler zeigt `ReadingPagesFeedback`.
     /// `nil` heißt: Einfügen in der Systemabfrage abgelehnt oder kein Text mehr da – dann bleibt alles, wie es ist.
     private func paste() {
-        guard let text = UIPasteboard.general.string else { return }
+        // Alle Textelemente der Zwischenablage, nicht nur das erste (Codex-Review #1129).
+        let parts = (UIPasteboard.general.strings ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !parts.isEmpty else { return }
+        let text = parts.joined(separator: "\n\n")
         guard let page = pages.createPage(pasted: text) else { return }
         query = ""
         path = [page.id]

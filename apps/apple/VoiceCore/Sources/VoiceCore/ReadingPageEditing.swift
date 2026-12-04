@@ -262,15 +262,18 @@ public final class ReadingPageEditor {
 public enum ReadingPageListText {
     /// Erste lesbare Zeile ohne Markdown-Zeichen, Sprecher-Tags (`<Name>`) und Regie-Tags (`[break]`).
     /// Wiederholt sie nur den Titel, folgt die nächste Zeile; `nil`, wenn kein Text bleibt.
+    /// Erst bereinigen, dann kürzen (Codex-Review #1129): führender Leerraum zählt nicht, lange Links bleiben ganz.
+    public static let scanLines = 200, rawLimit = 4000, previewLimit = 300
+
     public static func preview(text: String, title: String) -> String? {
         let titleCore = plain(title).trimmingCharacters(in: CharacterSet(charactersIn: "…. "))
         var scanned = 0
         for line in text.split(whereSeparator: \.isNewline) {
             scanned += 1
-            if scanned > 200 { break }
-            var clean = plain(String(line.prefix(600)))
+            if scanned > scanLines { break }
+            var clean = plain(String(line.drop(while: \.isWhitespace).prefix(rawLimit)))
             if titleCore.count >= 2, let rest = afterTitle(clean, titleCore) { clean = rest }
-            if !clean.isEmpty { return clean }
+            if !clean.isEmpty { return String(clean.prefix(previewLimit)) }
         }
         return nil
     }
@@ -281,6 +284,7 @@ public enum ReadingPageListText {
         let rules: [(String, String)] = [
             (#"!\[[^\]\n]*\]\([^)\n]*\)"#, " "),          // Bild
             (#"\[([^\[\]\n]*)\]\([^)\n]*\)"#, "$1"),      // Link: Linktext bleibt
+            (#"\[([^\[\]\n]*)\]\([^)\n]*$"#, "$1"),        // am Zeilenlimit abgeschnittener Link
             (#"<[^<>\n]{0,80}>"#, " "),                   // Sprecher- und HTML-Tags
             (#"\[[^\[\]\n]{0,80}\]"#, " "),               // Regie-Tags wie [break]
             (#"^(?:\s*(?:#{1,6}|>|[-*+•·]|\d{1,3}[.)])(?=\s|$))+"#, " "),  // Überschrift, Zitat, Liste

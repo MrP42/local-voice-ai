@@ -144,9 +144,9 @@ def list_quickstart_guard(views, model, library):
     tab = section(views, "struct ReadingPagesTab: View {", "struct ReadingPageQuickStart: View {")
     assert "confirmationDialog" not in tab
     paste = section(tab, "private func paste(", "\n    }\n}")
-    assert "guard let text = UIPasteboard.general.string else { return }" in paste
+    assert "(UIPasteboard.general.strings ?? [])" in paste and 'parts.joined(separator: "\\n\\n")' in paste
     assert "pages.createPage(pasted: text)" in paste
-    assert paste.index("UIPasteboard.general.string") < paste.index("pages.createPage(pasted:")
+    assert paste.index("UIPasteboard.general.strings") < paste.index("pages.createPage(pasted:")
     assert "path = [page.id]" in paste
     assert paste.index("pages.createPage(pasted:") < paste.index("path = [page.id]")
     assert "ContentUnavailableView.search(text: query)" in tab
@@ -256,7 +256,7 @@ class ReadingPageConnectionTests(unittest.TestCase):
             ("pages.createPage(pasted:", "pages.createPage(other:"),
             ("playback.pageID == page.id", "false"),
             ("heard: pages.heardFraction(page.id)", "heard: 0"),
-            ("guard let text = UIPasteboard.general.string else { return }", "let text = \"\""),
+            ("(UIPasteboard.general.strings ?? [])", "[UIPasteboard.general.string ?? \"\"]"),
             ("Button { onPaste() } label: {", "PasteButton(supportedContentTypes: [.plainText]) { _ in onPaste() }; Button {} label: {"),
             ('title: stacked ? "Text einfügen" : "Einfügen"', 'title: "Paste"'),
             (".disabled(!clipboardHasText)", ""),
