@@ -25,6 +25,13 @@ pub enum LexikonZiel {
 pub struct LexikonKontext {
     pub buch_id: Option<String>,
     pub seite_id: Option<String>,
+    /// Über Reloads fortlaufende Ladezählung der Oberfläche und laufende
+    /// Nummer des Aufrufs (lva#992): ein verspätet eintreffender älterer Aufruf
+    /// wird verworfen. 0 = ohne Angabe.
+    #[serde(default)]
+    pub sitzung: u32,
+    #[serde(default)]
+    pub epoche: u32,
 }
 
 /// Page-`state.json` gehoert der Oberflaeche; `page_state_save` kennt keine Grenze, der
