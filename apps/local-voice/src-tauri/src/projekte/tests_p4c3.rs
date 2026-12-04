@@ -1515,30 +1515,39 @@ async fn abgebrochenes_dokument_traegt_den_registereintrag_aus() {
     let d = d_bauen(env_mit_ablage().await, Klasse::Internal).await;
     let pfad = d.e.ordner.join(tor_herkunft::DATEI);
     let sah = Arc::new(AtomicBool::new(false));
+    let erreicht = Arc::new(tokio::sync::Notify::new());
     {
         let (pfad, sah) = (pfad.clone(), sah.clone());
+        let erreicht = erreicht.clone();
         *d.ablage.vorher.lock().unwrap() = Some(Box::new(move || {
             if std::fs::read_to_string(&pfad).is_ok_and(|t| t.contains("dok_")) {
                 sah.store(true, Ordering::SeqCst);
             }
+            erreicht.notify_one();
         }));
     }
     d.ablage.haengt.store(true, Ordering::SeqCst);
-    let ergebnis = tokio::time::timeout(Duration::from_millis(500), d.erstellen()).await;
-    assert!(ergebnis.is_err(), "die Ablage hängt");
+    {
+        let erstellen = d.erstellen();
+        tokio::pin!(erstellen);
+        // Die Frist ist nur eine Notbremse; abgebrochen wird erst im Ablage-Hook.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                _ = erreicht.notified() => {},
+                ergebnis = &mut erstellen => panic!("die Ablage muss hängen: {ergebnis:?}"),
+            }
+        })
+        .await
+        .expect("der Aufruf erreicht die Ablage");
+    } // Das fallen gelassene Future stößt die asynchrone Austragung an.
     assert!(
         sah.load(Ordering::SeqCst),
         "der Eintrag stand nach dem Urteil im Register"
     );
-    let mut weg = false;
-    for _ in 0..100 {
-        if !std::fs::read_to_string(&pfad).is_ok_and(|t| t.contains("dok_")) {
-            weg = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(weg, "ein abgebrochener Aufruf lässt keinen Eintrag zurück");
+    assert!(
+        warte_bis(|| !std::fs::read_to_string(&pfad).is_ok_and(|t| t.contains("dok_"))).await,
+        "ein abgebrochener Aufruf lässt keinen Eintrag zurück"
+    );
     assert_eq!(ablage_dateien(&d.e), 0);
     assert_eq!(d.e.tor.offene_laeufe(), 0);
 }
