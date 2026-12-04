@@ -423,12 +423,16 @@ for (const methode of ["getItem", "setItem"] as const) {
   }) => {
     await bruecke(page);
     await page.addInitScript((methode) => {
+      const original = localStorage[methode].bind(localStorage);
       Object.defineProperty(localStorage, methode, {
-        value() {
-          throw new DOMException(
-            "Speicherquote überschritten",
-            "QuotaExceededError",
-          );
+        value(key: string, value: string) {
+          if (key === "lexikon-sitzung") {
+            throw new DOMException(
+              "Speicherquote überschritten",
+              "QuotaExceededError",
+            );
+          }
+          return original(key, value);
         },
       });
     }, methode);
