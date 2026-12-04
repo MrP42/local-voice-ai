@@ -1997,6 +1997,7 @@ mod tests {
             join_url: None,
             description: None,
             attendees,
+            instance_start: None,
         }
     }
 
