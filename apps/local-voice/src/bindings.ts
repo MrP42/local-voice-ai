@@ -11,6 +11,12 @@ async richtlinieLesen() : Promise<RichtlinienAusgabe> {
 async deepLinkReady() : Promise<void> {
     await TAURI_INVOKE("deep_link_ready");
 },
+/**
+ * Doppelklickzeit des Systems in Millisekunden (lva#1091).
+ */
+async systemDoppelklickzeit() : Promise<number> {
+    return await TAURI_INVOKE("system_doppelklickzeit");
+},
 async changeBinding(id: string, binding: string) : Promise<Result<BindingResponse, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_binding", { id, binding }) };
