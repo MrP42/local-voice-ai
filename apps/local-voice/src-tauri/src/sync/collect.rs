@@ -81,33 +81,20 @@ pub fn hash(value: &Value) -> String {
 /// Stand gelten.
 ///
 /// Zweiter Wert: Seiten, die im Index stehen, deren Ordner aber gerade nicht
-/// eindeutig zu finden ist (fehlt oder liegt doppelt, lva#365). Sie werden in
+/// eindeutig zu finden ist (fehlt oder liegt doppelt, lva#365) oder deren
+/// `state.json` nicht lesbar oder ungültig ist. Sie werden in
 /// diesem Lauf weder hochgeladen (ein leerer Stand überschriebe den Text auf
 /// den anderen Geräten) noch als gelöscht gemeldet, und sie halten den Sync
 /// der übrigen Seiten nicht an.
 pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), String> {
     let _guard = pages::lock();
-    let mut out = Vec::new();
-    let mut held = Vec::new();
     let index = pages::load_index(app)?;
-    for page in &index.pages {
-        let dir = match pages::page_lookup_in(app, &page.id, Some(page.buch.as_deref())) {
-            Ok(Some(dir)) => dir,
-            Ok(None) | Err(_) => {
-                held.push(page.id.clone());
-                continue;
-            }
-        };
-        let state = read_state_file(&dir);
-        out.push(LocalObject {
-            collection: COLLECTION_PAGE,
-            id: page.id.clone(),
-            value: json!({ "title": page.title, "state": state }),
-        });
-    }
+    let (mut out, held) = collect_pages(&index.pages, |page| {
+        pages::page_lookup_in(app, &page.id, Some(page.buch.as_deref()))
+    });
     if !held.is_empty() {
         log::warn!(
-            "Sync: {} Seite(n) ohne eindeutigen Ordner, in diesem Lauf zurückgehalten",
+            "Sync: {} Seite(n) ohne eindeutigen Ordner oder lesbaren Zustand, in diesem Lauf zurückgehalten",
             held.len()
         );
     }
@@ -119,6 +106,29 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
         ),
     });
     Ok((out, held))
+}
+
+fn collect_pages(
+    index: &[pages::PageInfo],
+    mut lookup: impl FnMut(&pages::PageInfo) -> Result<Option<std::path::PathBuf>, String>,
+) -> (Vec<LocalObject>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut held = Vec::new();
+    for page in index {
+        let state = lookup(page).and_then(|dir| {
+            let dir = dir.ok_or_else(|| "Seitenordner fehlt".to_string())?;
+            read_state_file(&dir)
+        });
+        match state {
+            Ok(state) => out.push(LocalObject {
+                collection: COLLECTION_PAGE,
+                id: page.id.clone(),
+                value: json!({ "title": page.title, "state": state }),
+            }),
+            Err(_) => held.push(page.id.clone()),
+        }
+    }
+    (out, held)
 }
 
 pub fn settings_subset(all: &Value) -> Value {
@@ -133,12 +143,13 @@ pub fn settings_subset(all: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Arbeitsstand einer Seite aus `dir/state.json`; fehlend oder unlesbar ist `null`.
-fn read_state_file(dir: &std::path::Path) -> Value {
-    std::fs::read_to_string(dir.join("state.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .unwrap_or(Value::Null)
+/// Upload-Stand: fehlend oder leer ist `null`, kaputt wird zurückgehalten.
+fn read_state_file(dir: &std::path::Path) -> Result<Value, String> {
+    match read_local_state(dir)? {
+        LocalState::Absent => Ok(Value::Null),
+        LocalState::Valid(state) => Ok(state),
+        LocalState::Broken(_) => Err("Seitenzustand enthält ungültiges JSON".into()),
+    }
 }
 
 /// Was lokal in `state.json` steht, ohne etwas zu verschleiern: eine unlesbare
@@ -187,7 +198,11 @@ fn apply_state_to_dir(
     let mut conflict = false;
     if let Some(title) = local_title {
         let rescue: Option<Option<Vec<u8>>> = match read_local_state(dir)? {
-            LocalState::Absent => None,
+            LocalState::Absent => {
+                let fresh = json!({ "title": title, "state": null });
+                let unsynced = synced_hash.is_none_or(|h| h != hash(&fresh));
+                (unsynced && fresh.get("title") != value.get("title")).then_some(None)
+            }
             LocalState::Broken(raw) => Some(Some(raw)),
             LocalState::Valid(state) => {
                 let fresh = json!({ "title": title, "state": state });
@@ -231,14 +246,15 @@ fn write_received_state(dir: &std::path::Path, state: &Value) -> Result<(), Stri
 /// Frischer Stand EINER Seite (Titel + Arbeitsstand), oder None, wenn sie
 /// nicht (mehr) im Index steht. Für den Konfliktvergleich unmittelbar vor dem
 /// Anwenden — ein Schnappschuss vom Zyklusanfang kann veraltet sein.
+/// Ein fehlender Ordner oder kaputter Arbeitsstand liefert einen Fehler,
+/// damit die Seite nicht als leer hochgeladen wird.
 pub fn read_page(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
     let index = pages::load_index(app)?;
     let Some(page) = index.pages.iter().find(|p| p.id == id) else {
         return Ok(None);
     };
-    let state = pages::page_lookup(app, id)?
-        .map(|dir| read_state_file(&dir))
-        .unwrap_or(Value::Null);
+    let dir = pages::page_lookup(app, id)?.ok_or_else(|| "Seitenordner fehlt".to_string())?;
+    let state = read_state_file(&dir)?;
     Ok(Some(json!({ "title": page.title, "state": state })))
 }
 
@@ -432,7 +448,7 @@ mod tests {
             std::fs::write(dir.path().join("state.json"), lokal.to_string()).unwrap();
             let fern = json!({"title": "T", "state": fern_state});
             write_received_state(dir.path(), fern.get("state").unwrap()).unwrap();
-            let gelesen = json!({"title": "T", "state": read_state_file(dir.path())});
+            let gelesen = json!({"title": "T", "state": read_state_file(dir.path()).unwrap()});
             assert_eq!(hash(&gelesen), hash(&fern), "{fern_state}");
         }
         // Ohne vorhandene Datei bleibt `null` fehlerfrei.
@@ -440,6 +456,103 @@ mod tests {
     }
 
     type Kopien = Vec<(String, Option<Vec<u8>>)>;
+
+    #[test]
+    fn kaputter_stand_wird_zurueckgehalten_statt_hochgeladen() {
+        for bytes in [b"{\"text\": \"halb".as_slice(), &[0xff]] {
+            let d = tempfile::tempdir().unwrap();
+            let path = d.path().join("state.json");
+            std::fs::write(&path, bytes).unwrap();
+            let seiten = vec![
+                pages::PageInfo {
+                    id: "kaputt".into(),
+                    ..Default::default()
+                },
+                pages::PageInfo {
+                    id: "heil".into(),
+                    title: "Heil".into(),
+                    ..Default::default()
+                },
+            ];
+            let heil = tempfile::tempdir().unwrap();
+            let (objekte, held) = collect_pages(&seiten, |p| {
+                Ok(Some(
+                    if p.id == "kaputt" {
+                        d.path()
+                    } else {
+                        heil.path()
+                    }
+                    .to_path_buf(),
+                ))
+            });
+            assert_eq!(held, vec!["kaputt"]);
+            assert_eq!(
+                objekte,
+                vec![LocalObject {
+                    collection: COLLECTION_PAGE,
+                    id: "heil".into(),
+                    value: json!({"title": "Heil", "state": null}),
+                }]
+            );
+            // Derselbe Leser schützt auch `read_page` vor einem Upload als null.
+            assert!(read_state_file(d.path()).is_err());
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn unlesbarer_stand_wird_zurueckgehalten() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("state.json")).unwrap();
+        let seiten = [pages::PageInfo {
+            id: "unlesbar".into(),
+            ..Default::default()
+        }];
+        let (objekte, held) = collect_pages(&seiten, |_| Ok(Some(d.path().to_path_buf())));
+        assert!(objekte.is_empty());
+        assert_eq!(held, vec!["unlesbar"]);
+        assert!(read_state_file(d.path()).is_err());
+        assert!(d.path().join("state.json").is_dir());
+    }
+
+    #[test]
+    fn fehlender_stand_loest_ohne_titelkonflikt_keine_kopie_aus() {
+        for bytes in [None, Some("  \n")] {
+            for (titel, synced) in [
+                ("Fern", None),
+                (
+                    "Lokal",
+                    Some(hash(&json!({"title": "Lokal", "state": null}))),
+                ),
+            ] {
+                let d = tempfile::tempdir().unwrap();
+                if let Some(bytes) = bytes {
+                    std::fs::write(d.path().join("state.json"), bytes).unwrap();
+                }
+                let fern = json!({"title": "Fern", "state": {"text": "fern"}});
+                let (r, kopien) = anwenden(d.path(), Some(titel), &fern, synced.as_deref());
+                assert!(!r.unwrap());
+                assert!(kopien.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn fehlender_stand_sichert_unbestaetigten_titel() {
+        for bytes in [None, Some("  \n")] {
+            for synced in [None, Some(hash(&json!({"title": "Alt", "state": null})))] {
+                let d = tempfile::tempdir().unwrap();
+                if let Some(bytes) = bytes {
+                    std::fs::write(d.path().join("state.json"), bytes).unwrap();
+                }
+                let fern = json!({"title": "Fern", "state": {"text": "fern"}});
+                let (r, kopien) = anwenden(d.path(), Some("Lokal"), &fern, synced.as_deref());
+                assert!(r.unwrap());
+                assert_eq!(kopien, vec![("Lokal".to_string(), None)]);
+                assert_eq!(read_state_file(d.path()).unwrap(), fern["state"]);
+            }
+        }
+    }
 
     /// Anwenden mit Konfliktkopie als Aufzeichnung (statt Index/AppHandle).
     fn anwenden(
