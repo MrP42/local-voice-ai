@@ -1990,6 +1990,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .commands(collect_commands![
             richtlinie::richtlinie_lesen,
             deep_link::deep_link_ready,
+            commands::system::system_doppelklickzeit,
             shortcut::change_binding,
             shortcut::reset_binding,
             shortcut::change_ptt_setting,
