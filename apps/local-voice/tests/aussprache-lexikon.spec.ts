@@ -10,6 +10,7 @@ const SHOTS = process.env.LEXIKON_SHOTS === "1";
 const SHOT_DIR = process.env.LV_SHOT_DIR ?? "docs/vorschau/aussprache-lexikon";
 type Theme = "light" | "dark";
 type Lex = {
+  sitzungen: number[];
   kontexte: { buch_id: string | null; seite_id: string | null }[];
   eingang: string[];
   wartend: string[];
@@ -31,6 +32,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
       let callback = 0;
       const calls: string[] = [];
       const kontexte: unknown[] = [];
+      const sitzungen: number[] = [];
       // Künstliche Wartezeit (ms) für Vorschläge und Speichern, je Test setzbar.
       const verzoegerung = { vorschlaege: 0, speichern: 0 };
       // true: lexikon_kontext schlägt fehl (Kontext lässt sich nicht einstellen).
@@ -121,6 +123,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
       };
       Object.assign(window, {
         __lexikon: {
+          sitzungen,
           kontexte,
           wartend,
           kontextFreigeben,
@@ -241,6 +244,7 @@ async function bruecke(page: Page, theme: Theme = "light") {
                     epoche?: number;
                   };
                   const sitzung = k.sitzung ?? 0;
+                  sitzungen.push(sitzung);
                   const epoche = k.epoche ?? 0;
                   if (
                     sitzung < kern.sitzung ||
@@ -408,6 +412,38 @@ async function oeffnen(page: Page) {
   await expect(dialog).toBeVisible();
   await expect(page.getByTestId("lexikon-wort-0")).toBeVisible();
   return dialog;
+}
+
+for (const methode of ["getItem", "setItem"] as const) {
+  test(`App startet bei QuotaExceededError in localStorage.${methode}`, async ({
+    page,
+  }) => {
+    await bruecke(page);
+    await page.addInitScript((methode) => {
+      const original = localStorage[methode].bind(localStorage);
+      Object.defineProperty(localStorage, methode, {
+        value(key: string, value: string) {
+          if (key === "lexikon-sitzung") {
+            throw new DOMException(
+              "Speicherquote überschritten",
+              "QuotaExceededError",
+            );
+          }
+          return original(key, value);
+        },
+      });
+    }, methode);
+    const editor = await openEditor(page);
+    await expect(editor).toBeVisible();
+    await expect
+      .poll(async () => (await lex(page)).sitzungen.length)
+      .toBeGreaterThan(0);
+    for (const sitzung of (await lex(page)).sitzungen) {
+      expect(Number.isInteger(sitzung)).toBe(true);
+      expect(sitzung).toBeGreaterThan(0);
+      expect(sitzung).toBeLessThanOrEqual(0xffffffff);
+    }
+  });
 }
 
 test("Kontext: Buch der Seite geht vor dem Vorlesen an den Kern", async ({
