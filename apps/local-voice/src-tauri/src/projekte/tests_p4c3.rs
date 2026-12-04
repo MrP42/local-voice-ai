@@ -1199,8 +1199,17 @@ async fn modellfehler_zeigt_keinen_anbietertext() {
 async fn abgebrochene_recherche_traegt_den_lauf_aus() {
     let r = aufbau(Klasse::Internal).await;
     r.weg.modus(Modus::Haengt);
-    let ergebnis = tokio::time::timeout(Duration::from_millis(300), r.start()).await;
-    assert!(ergebnis.is_err(), "das Modell hängt");
+    {
+        let start = r.start();
+        tokio::pin!(start);
+        // Die Frist ist nur eine Notbremse; abgebrochen wird erst im Modellweg.
+        tokio::select! {
+            erreicht = warte_bis(|| r.weg.zaehl() > 0) => {
+                assert!(erreicht, "der Aufruf erreicht den Modellweg");
+            },
+            ergebnis = &mut start => panic!("das Modell muss hängen: {ergebnis:?}"),
+        }
+    } // Das fallen gelassene Future trägt den Lauf aus.
     assert_eq!(r.weg.zaehl(), 1, "der Lauf war im Tor");
     assert_eq!(
         r.e.tor.offene_laeufe(),
