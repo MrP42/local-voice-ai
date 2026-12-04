@@ -322,11 +322,17 @@ async function bruecke(page: Page, theme: Theme = "light") {
                   await new Promise((r) =>
                     setTimeout(r, stoerung.bibliothekVerz),
                   );
-                // Der Hotfix sucht nur in b.text: jede Testseite dort mit b1 verknüpfen.
+                // b.text liefert den Kontext; editions hält alle Seiten im selben Buchordner sichtbar.
                 return stoerung.zweiteSeite
                   ? ["p1", "p2", "p3"].map((page_id) => ({
                       ...buch,
                       text: { ...buch.text, page_id },
+                      editions: ["p1", "p2", "p3"].map((id) => ({
+                        id: `e_${id}`,
+                        lang: "de",
+                        text: { ...buch.text, page_id: id },
+                        audio_paths: [],
+                      })),
                     }))
                   : [buch];
               case "pages_list":
