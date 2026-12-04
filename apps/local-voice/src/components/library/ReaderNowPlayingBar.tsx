@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BookOpen, Pause, Play } from "lucide-react";
 import type { LibraryBook } from "@/bindings";
 import {
   toggleReaderPlayback,
+  useReaderEnded,
   useReaderNowPlaying,
 } from "@/lib/library/readerOrigin";
 import { BookCover } from "./BookCover";
@@ -13,20 +13,12 @@ import { Button } from "../ui/Button";
  * Dauerhaft eingehängte Statusregion der Bibliothek (lva#1033, Folge aus dem
  * Codex-Review #1021): Endet das Vorlesen regulär, setzt der Leser den Stand
  * auf `null`, und die Wiedergabeleiste samt ihrer Live-Region verschwindet.
- * Diese Region bleibt stehen und sagt dann „Vorlesen beendet“ an. Angesagt
- * wird nur der Wechsel von Vorlesen/Pause auf nichts, nie der Satzzähler.
+ * Diese Region bleibt stehen und sagt das endgültige Sitzungsende an,
+ * nicht die Ladepause zwischen Buchteilen oder den Satzzähler.
  */
 export function ReaderEndedStatus() {
   const { t } = useTranslation();
-  const playing = useReaderNowPlaying();
-  const wasPlaying = useRef(false);
-  const [ended, setEnded] = useState(false);
-  const isPlaying = playing !== null;
-  useEffect(() => {
-    if (wasPlaying.current && !isPlaying) setEnded(true);
-    if (isPlaying) setEnded(false);
-    wasPlaying.current = isPlaying;
-  }, [isPlaying]);
+  const ended = useReaderEnded();
   return (
     <div
       className="sr-only"
