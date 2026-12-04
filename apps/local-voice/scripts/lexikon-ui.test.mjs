@@ -23,7 +23,7 @@ test("Neuladen in derselben Sekunde erhöht die Ladezählung", () => {
     "utf8",
   );
   const initialisierer = quelle.match(
-    /const LEXIKON_SITZUNG = [\s\S]+?localStorage\.setItem\([^;]+;/,
+    /const ladeLexikonSitzung = [\s\S]+?const LEXIKON_SITZUNG = ladeLexikonSitzung\(\);/,
   )[0];
   const speicher = new Map();
   const laden = () =>
