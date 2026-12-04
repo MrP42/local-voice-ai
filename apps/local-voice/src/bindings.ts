@@ -7094,7 +7094,7 @@ async peopleBriefPending() : Promise<string | null> {
 },
 /**
  * Die Vorbereitung zu einem Termin. `view`: die Karte wird angezeigt (nur Regeln
- * oder ein lokales Modell); `click`: der Nutzer hat „Mit KI zusammenfassen“
+ * oder ein vorhandenes Ergebnis); `click`: der Nutzer hat „Mit KI zusammenfassen“
  * gedrueckt (erst dann geht etwas an ein nicht-lokales Modell). Leer (`points`
  * leer), wenn die Funktion aus ist oder es keinen frueheren Stoff gibt: die
  * Oberflaeche zeigt dann nichts. `calendar_event_not_found` bei unbekanntem Termin.
@@ -7108,7 +7108,7 @@ async meetingPrepGet(eventKey: string, trigger: PrepTrigger) : Promise<Result<Pr
 }
 },
 /**
- * Einstellung „Vorbereitung vor dem Termin“ (Standard an).
+ * Einstellung „Vorbereitung vor dem Termin“ (Standard aus).
  */
 async changeMeetingPrepEnabledSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
@@ -11163,7 +11163,7 @@ meeting_reminder_lead_s?: number;
 meeting_reminder_all_events?: boolean; 
 /**
  * G4 (#499): vor einem Termin zwei bis drei offene Punkte aus den eigenen
- * frueheren Notizen zeigen („Vorbereitet aus deinen letzten Notizen“). Standard an.
+ * frueheren Notizen zeigen („Vorbereitet aus deinen letzten Notizen“). Standard aus.
  */
 meeting_prep_enabled?: boolean; 
 /**
@@ -13625,7 +13625,7 @@ export type Letterhead = { schema: string; id: string; name: string;
  */
 builtin?: boolean; firma: Firma; logo?: Logo | null; farben: Farben; fusszeile: Fusszeile }
 export type LexikonEintrag = { wort: string; aussprache: string; gross_klein: boolean }
-export type LexikonKontext = { buch_id: string | null; seite_id: string | null;
+export type LexikonKontext = { buch_id: string | null; seite_id: string | null; 
 /**
  * Über Reloads fortlaufende Ladezählung der Oberfläche und laufende
  * Nummer des Aufrufs (lva#992): ein verspätet eintreffender älterer Aufruf
@@ -14241,7 +14241,7 @@ export type MeetingNotesEvent = { kind: "progress"; meeting_id: string; step: nu
 /**
  * Einstellungen des Hinweises (`AppSettings::meeting_notice`).
  * 
- * Standard des persoenlichen Profils: an, nicht Pflicht. Die Pflicht gehoert
+ * Standard des persoenlichen Profils: aus, nicht Pflicht. Die Pflicht gehoert
  * zum Regelwerk (Einstellungen > Regeln) und wirkt nur bei eingeschalteter
  * Funktion.
  */
@@ -15294,6 +15294,13 @@ export type PrepSource = { meeting_id: string; title: string;
  */
 at: number }
 /**
+ * Wohin „Text aufbereiten“ (lva#783) den Text schickt: das Vorlese-Modell,
+ * wie es `tts_tidy_text` und `tts_prep_spelling` nutzen. `key` benennt
+ * Verbindung, Adresse und Modell; die Oberfläche holt die Zustimmung für
+ * genau diesen Schlüssel und prüft ihn vor jedem KI-Aufruf erneut.
+ */
+export type PrepTarget = { local: boolean; label: string; key: string }
+/**
  * Was die Oberflaeche melden darf: nur Anzeigen oder Klick. Vorab gibt es von
  * dort nicht, damit das Backend die Regel („nicht-lokal nur auf Klick“) selbst
  * durchsetzt und nicht der Aufrufer.
@@ -15307,13 +15314,6 @@ export type PrepTrigger =
  * Der Nutzer hat „Mit KI zusammenfassen“ gedrueckt.
  */
 "click"
-/**
- * Wohin „Text aufbereiten“ (lva#783) den Text schickt: das Vorlese-Modell,
- * wie es `tts_tidy_text` und `tts_prep_spelling` nutzen. `key` benennt
- * Verbindung, Adresse und Modell; die Oberfläche holt die Zustimmung für
- * genau diesen Schlüssel und prüft ihn vor jedem KI-Aufruf erneut.
- */
-export type PrepTarget = { local: boolean; label: string; key: string }
 /**
  * Das Tupel, an das die Freigabe gebunden ist. Aendert sich eines der Felder,
  * ist die Freigabe ungueltig und muss erneut bestaetigt werden.
