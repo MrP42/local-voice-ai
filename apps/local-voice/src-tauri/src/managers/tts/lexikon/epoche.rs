@@ -1,6 +1,6 @@
 //! Reihenfolge der Kontext-Aufrufe (lva#992). Die Oberfläche nummeriert jeden
 //! `lexikon_kontext`-Aufruf beim Senden fortlaufend (`epoche`) und trägt eine
-//! über Reloads fortlaufende Ladezählung (`sitzung`). Ein Aufruf derselben Sitzung, der
+//! vom Kern pro Seitenladung vergebene Ladezählung (`sitzung`). Ein Aufruf derselben Sitzung, der
 //! nach einem neueren eintrifft, trägt eine kleinere Epoche und wird verworfen:
 //! so kann ein verspätet antwortender alter Kontext nie den neuen überschreiben.
 //! Nur eine höhere Ladezählung darf die aktuelle Sitzung ablösen.
@@ -13,6 +13,15 @@ pub struct EpochenSchloss {
 }
 
 impl EpochenSchloss {
+    /// Vergibt unabhängig vom Browser-Speicher die nächste Sitzung. Bereits bei
+    /// der Vergabe bleiben alte Aufrufe ausgesperrt; die neue Epoche beginnt bei 0.
+    /// Bei erschöpftem u32-Raum niemals auf eine alte Sitzung zurückspringen.
+    pub fn neue_sitzung(&mut self) -> Option<u32> {
+        self.sitzung = self.sitzung.checked_add(1)?;
+        self.zuletzt = 0;
+        Some(self.sitzung)
+    }
+
     /// `true`: der Aufruf ist aktuell und wird angewendet. Nur eine nachweislich
     /// neuere Sitzung (höhere Ladezählung) löst die bisherige ab, auch wenn die
     /// ältere noch nie angenommen wurde. Innerhalb derselben Sitzung zählt die
@@ -34,6 +43,32 @@ impl EpochenSchloss {
 #[cfg(test)]
 mod tests {
     use super::EpochenSchloss;
+
+    #[test]
+    fn backend_vergabe_ersetzt_auch_eine_grosse_alte_zufallszahl() {
+        let mut s = EpochenSchloss::default();
+        assert_eq!(s.neue_sitzung(), Some(1));
+        assert!(s.annehmen(1, 500));
+        assert_eq!(s.neue_sitzung(), Some(2));
+        assert!(!s.annehmen(1, 501));
+        assert!(s.annehmen(2, 1));
+        assert!(s.annehmen(4_000_000_000, 99));
+        assert_eq!(s.neue_sitzung(), Some(4_000_000_001));
+        assert!(!s.annehmen(4_000_000_000, 100));
+        assert!(s.annehmen(4_000_000_001, 1));
+        assert_eq!(s.neue_sitzung(), Some(4_000_000_002));
+        assert!(s.annehmen(4_000_000_002, 1));
+    }
+
+    #[test]
+    fn sitzungsvergabe_laeuft_nicht_auf_null_ueber() {
+        let mut s = EpochenSchloss::default();
+        assert!(s.annehmen(u32::MAX, 42));
+        assert_eq!(s.neue_sitzung(), None);
+        assert!(!s.annehmen(0, 0));
+        assert!(!s.annehmen(u32::MAX, 41));
+        assert!(s.annehmen(u32::MAX, 43));
+    }
 
     #[test]
     fn neuerer_aufruf_gewinnt_gegen_verspaeteten_aelteren() {

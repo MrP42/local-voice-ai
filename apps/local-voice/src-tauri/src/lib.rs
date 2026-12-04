@@ -2712,6 +2712,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::tts::tts_wort_probe,
             managers::tts::lexikon::speicher::lexikon_laden,
             managers::tts::lexikon::speicher::lexikon_speichern,
+            managers::tts::lexikon::speicher::lexikon_sitzung,
             managers::tts::lexikon::speicher::lexikon_kontext,
             managers::tts::lexikon::lexikon_vorschlaege,
             commands::tts::tts_speak_clipboard,

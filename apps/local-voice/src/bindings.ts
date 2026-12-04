@@ -7169,6 +7169,17 @@ async lexikonSpeichern(ziel: LexikonZiel, eintraege: LexikonEintrag[]) : Promise
 }
 },
 /**
+ * Vergibt pro Seitenladung eine neue, vom Browser-Speicher unabhängige Sitzung.
+ */
+async lexikonSitzung() : Promise<Result<number, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("lexikon_sitzung") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Vor einem Vorlese-/Vorpuffer-/Exportauftrag setzen; leer bedeutet ausschliesslich global.
  * Kein Erraten anhand des Textes, keine dauerhafte Einstellung in der App-Konfiguration.
  */
@@ -13627,7 +13638,7 @@ builtin?: boolean; firma: Firma; logo?: Logo | null; farben: Farben; fusszeile: 
 export type LexikonEintrag = { wort: string; aussprache: string; gross_klein: boolean }
 export type LexikonKontext = { buch_id: string | null; seite_id: string | null; 
 /**
- * Über Reloads fortlaufende Ladezählung der Oberfläche und laufende
+ * Vom Kern vergebene Ladezählung der Oberfläche und laufende
  * Nummer des Aufrufs (lva#992): ein verspätet eintreffender älterer Aufruf
  * wird verworfen. 0 = ohne Angabe.
  */

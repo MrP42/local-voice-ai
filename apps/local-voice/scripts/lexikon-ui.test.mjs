@@ -16,25 +16,81 @@ const e = (wort, aussprache, gross_klein = false) => ({
   gross_klein,
 });
 
-test("Neuladen in derselben Sekunde erhöht die Ladezählung", () => {
-  // Nur den echten Modul-Initialisierer ausführen, ohne React oder Tauri zu starten.
-  const quelle = readFileSync(
-    new URL("../src/components/settings/tts/TtsSettings.tsx", import.meta.url),
-    "utf8",
-  );
-  const initialisierer = quelle.match(
-    /const ladeLexikonSitzung = [\s\S]+?const LEXIKON_SITZUNG = ladeLexikonSitzung\(\);/,
-  )[0];
-  const speicher = new Map();
-  const laden = () =>
-    runInNewContext(`${initialisierer}\nLEXIKON_SITZUNG`, {
-      Date: { now: () => 1800000000123 },
-      localStorage: {
-        getItem: (key) => speicher.get(key) ?? null,
-        setItem: (key, wert) => speicher.set(key, wert),
+// Den echten Sitzungs-Lader ausführen, ohne React oder Tauri zu starten.
+const quelle = readFileSync(
+  new URL("../src/components/settings/tts/TtsSettings.tsx", import.meta.url),
+  "utf8",
+);
+const initialisierer = modul.stripTypeScriptTypes(
+  quelle.match(/let lexikonSitzung[\s\S]+?(?=let lexikonEpoche = 0;)/)[0],
+);
+const seitenladung = (commands, speicher = new Map(), gesperrt = false) =>
+  runInNewContext(`${initialisierer}\nladeLexikonSitzung`, {
+    commands,
+    localStorage: {
+      getItem: (key) => {
+        if (gesperrt) throw new Error("Speicher gesperrt");
+        return speicher.get(key) ?? null;
       },
-    });
-  assert.deepEqual([laden(), laden(), laden()], [1, 2, 3]);
+      setItem: (key, wert) => speicher.set(key, wert),
+    },
+    crypto: {
+      getRandomValues: (werte) => {
+        werte[0] = 4_000_000_000;
+        return werte;
+      },
+    },
+  });
+
+for (const wert of [null, "NaN", "ungültig", "4000000000"]) {
+  test(`Sitzung folgt dem laufenden Backend bei Speicherwert ${wert}`, async () => {
+    let aktuell = 17;
+    const commands = {
+      lexikonSitzung: async () => ({ status: "ok", data: ++aktuell }),
+    };
+    const speicher = new Map(wert === null ? [] : [["lexikon-sitzung", wert]]);
+    const laden = seitenladung(commands, speicher);
+    assert.equal(await laden(), 18);
+    assert.equal(await laden(), 18, "eine Sitzung pro Seitenladung");
+    speicher.clear();
+    assert.equal(await seitenladung(commands, speicher)(), 19);
+  });
+}
+
+test("Gesperrter Speicher erzeugt keinen zufälligen Sitzungssprung", async () => {
+  let aktuell = 3;
+  const commands = {
+    lexikonSitzung: async () => ({ status: "ok", data: ++aktuell }),
+  };
+  assert.equal(await seitenladung(commands, new Map(), true)(), 4);
+  assert.equal(await seitenladung(commands)(), 5);
+});
+
+test("Gleichzeitige Kontexte teilen eine noch ausstehende Sitzung", async () => {
+  let aufloesen;
+  const laden = seitenladung({
+    lexikonSitzung: () =>
+      new Promise((r) => {
+        aufloesen = r;
+      }),
+  });
+  const a = laden();
+  const b = laden();
+  assert.equal(a, b);
+  aufloesen({ status: "ok", data: 23 });
+  assert.equal(await a, 23);
+});
+
+test("Fehlgeschlagene Sitzungsvergabe kann erneut versucht werden", async () => {
+  let versuch = 0;
+  const laden = seitenladung({
+    lexikonSitzung: async () =>
+      ++versuch === 1
+        ? { status: "error", error: "vorübergehend" }
+        : { status: "ok", data: 8 },
+  });
+  await assert.rejects(async () => laden(), /vorübergehend/);
+  assert.equal(await laden(), 8);
 });
 
 test("Wort: gültige Formen", () => {
