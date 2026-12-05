@@ -577,7 +577,9 @@ final class LiveMeetingModel: ObservableObject {
 }
 
 /// Small views observe this object, never the transcript or level publisher.
-/// A single value publishes one coherent update per phase/presentation change.
+/// Phase/presentation changes publish immediately so pause/end are visible at once.
+/// Only duration-only updates are limited to one per second; finished flushes the
+/// latest duration in the same snapshot, bypassing that limit.
 @MainActor
 final class LiveMeetingStatus: ObservableObject {
     struct Snapshot: Equatable, Sendable {
@@ -598,6 +600,7 @@ final class LiveMeetingStatus: ObservableObject {
     func setPhase(_ phase: LiveMeetingModel.Phase) {
         var next = snapshot
         next.phase = phase
+        if phase == .finished { next.durationSeconds = throttle.flush() }
         publish(next)
     }
 

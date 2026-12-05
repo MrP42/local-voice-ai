@@ -50,4 +50,24 @@ final class AudioSessionOwnershipTests: XCTestCase {
         XCTAssertNil(clock.update(-1, now: 9))
         XCTAssertEqual(clock.update(4, now: 9), 4)
     }
+
+    func testFinishFlushesLatestDurationInsideThrottleWindow() {
+        var clock = LiveDurationThrottle()
+        XCTAssertEqual(clock.update(1.1, now: 1), 1)
+        XCTAssertNil(clock.update(2.2, now: 1.2))
+        XCTAssertNil(clock.update(3.9, now: 1.3))
+        XCTAssertEqual(clock.seconds, 1)
+        XCTAssertEqual(clock.flush(), 3)
+        XCTAssertEqual(clock.seconds, 3)
+    }
+
+    func testInvalidDurationDoesNotReplacePendingEndDuration() {
+        var clock = LiveDurationThrottle()
+        XCTAssertEqual(clock.update(1, now: 1), 1)
+        XCTAssertNil(clock.update(2.9, now: 1.2))
+        XCTAssertNil(clock.update(.infinity, now: 1.3))
+        XCTAssertNil(clock.update(-1, now: 1.3))
+        XCTAssertNil(clock.update(10, now: .nan))
+        XCTAssertEqual(clock.flush(), 2)
+    }
 }

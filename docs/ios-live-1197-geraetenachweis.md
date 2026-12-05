@@ -9,6 +9,11 @@ Swift-6-Kompilierung noch einen Lauf auf einem physischen iPhone.
   eine neue oder die bestehende Sitzung, `minimize()` schließt nur das Vollbild,
   `returnToMeeting()` kehrt zurück. `model`, `isRunning`, `duration` und
   `isPresented` sind abfragbar; Modelländerungen werden an Beobachter weitergegeben.
+- `liveMeeting.status.snapshot` bündelt Phase, laufend/verkleinert und Dauer für
+  kleine Ansichten. Phase und Verkleinerungszustand erscheinen sofort, damit
+  Pause und Ende ohne Verzögerung sichtbar sind. Nur reine Daueraktualisierungen
+  sind auf höchstens eine pro Sekunde begrenzt; bei `.finished` wird die zuletzt
+  eingegangene Enddauer (in ganzen Sekunden) sofort mitveröffentlicht.
 - `LiveMeetingScreen(model:)` verwendet dieses Modell. Bei Rückkehr startet kein
   neues Einwilligungsblatt; eine Stopp-Abfrage ist keine Eigenschaft der Sitzung.
 - KI-Änderung: `requestScopeChange(aiAnalysis:)`, dann bei der Nutzerbestätigung

@@ -148,6 +148,8 @@ class LiveSessionContracts(unittest.TestCase):
             duration = body(status, "func updateDuration(")
             self.assertIn("throttle.update(duration, now: ProcessInfo.processInfo.systemUptime)", duration)
             self.assertIn("guard let seconds", duration)
+            phase = body(status, "func setPhase(")
+            self.assertIn("if phase == .finished { next.durationSeconds = throttle.flush() }", phase)
             self.assertIn("if snapshot != next { snapshot = next }", body(status, "private func publish("))
             self.assertNotIn("Task {", status)
         source = self.sources[MODEL]
@@ -155,6 +157,7 @@ class LiveSessionContracts(unittest.TestCase):
         for signature, before, after in [
             ("func present()", "next.$phase.removeDuplicates()", "next.objectWillChange"),
             ("func updateDuration(", "throttle.update(duration, now: ProcessInfo.processInfo.systemUptime)", "Int(duration)"),
+            ("func setPhase(", "if phase == .finished { next.durationSeconds = throttle.flush() }", ""),
             ("private func publish(", "if snapshot != next { snapshot = next }", "snapshot = next"),
         ]:
             target = body(source, signature)
