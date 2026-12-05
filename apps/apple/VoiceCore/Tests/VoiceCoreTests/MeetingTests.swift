@@ -2,6 +2,39 @@ import XCTest
 @testable import VoiceCore
 
 final class MeetingTests: XCTestCase {
+    func testExplicitLocalFallbackWithoutModelsClearsExternalChoiceForLaterRecreation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.wav")
+        try Data([1, 2, 3]).write(to: source)
+        let archive = try MeetingArchive(root: root.appendingPathComponent("archive"), quota: 100)
+        let external = ModelChoice(route: .endpoint(id: UUID()), label: "API", contextTokens: 4096)
+        let consent = ConsentLog(records: [.init(confirmedAt: Date(timeIntervalSince1970: 0), channel: .import,
+            reason: .start, scopes: [.recording, .transcription, .aiAnalysis],
+            purpose: "Test", controller: "Test", retentionDays: 1)])
+        let imported = try await archive.importMedia(source, duration: 1,
+            live: .init(consent: consent, live: nil, segments: [], notes: nil), minutesRouteKey: external.id)
+        try await archive.appendChunk(imported.id, offset: 0, nextOffset: 1,
+            segments: [.init(index: 0, start: 0, end: 1, text: "Das wurde beschlossen.")])
+        try await archive.saveMinutesCheckpoint(imported.id, checkpoint: .init(binding: "external", parts: ["map:0": MinutesResult()]))
+        let selected = try await archive.load(imported.id)
+        XCTAssertThrowsError(try selected.minutesCandidates(choices: []))
+        XCTAssertTrue(try selected.minutesCandidates(choices: [], forceLocal: true).isEmpty)
+        // Ausdrückliche lokale Aktion gilt auch, wenn noch kein lokales Modell bereitsteht.
+        try await archive.selectAutomaticLocalMinutes(imported.id)
+        let local = try await archive.load(imported.id)
+        XCTAssertNil(local.minutesRouteKey)
+        XCTAssertNil(local.minutesCheckpoint)
+        try await archive.savePipelineMinutes(imported.id, result: MinutesFallback.build(segments: local.minutesSegments()),
+            event: .init(operation: "Ohne KI", model: "Regeln", completedAt: Date(), durationMS: 0, isAI: false))
+        let reopened = try MeetingArchive(root: root.appendingPathComponent("archive"), quota: 100)
+        let fallback = try await reopened.load(imported.id)
+        XCTAssertTrue(fallback.minutes?.generatedWithoutAI == true)
+        let downloaded = ModelChoice(route: .local(modelId: "downloaded"), label: "Lokal", contextTokens: 4096)
+        XCTAssertEqual(try fallback.minutesCandidates(choices: [downloaded]), [downloaded])
+    }
+
     func testAutomaticMinutesCanSwitchLocalCheckpointButUnknownRoutesNeedDecision() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -35,6 +68,16 @@ final class MeetingTests: XCTestCase {
         XCTAssertEqual(try legacy.minutesCandidates(choices: choices), choices)
         XCTAssertEqual(try legacy.minutesCandidates(choices: [qwen3]), [qwen3])
         XCTAssertEqual(try legacy.minutesCandidates(choices: []), [])
+        // Derselbe automatische Weg behält Teile und bleibt ungebunden. Ein echter Wegwechsel löscht sie.
+        try await reopened.selectMinutesRoute(imported.id, route: qwen25.route, automatic: true)
+        let sameAutomatic = try await reopened.load(imported.id)
+        XCTAssertNil(sameAutomatic.minutesRouteKey)
+        XCTAssertEqual(sameAutomatic.minutesCheckpoint, checkpoint)
+        try await reopened.selectMinutesRoute(imported.id, route: qwen3.route, automatic: true)
+        let otherAutomatic = try await reopened.load(imported.id)
+        XCTAssertNil(otherAutomatic.minutesRouteKey)
+        XCTAssertNil(otherAutomatic.minutesCheckpoint)
+        try await reopened.saveMinutesCheckpoint(imported.id, checkpoint: checkpoint)
         let path = folder.appendingPathComponent(imported.id.uuidString).appendingPathComponent("meeting.json")
         let before = try Data(contentsOf: path)
         do { try await reopened.selectMinutesRoute(imported.id, route: qwen3.route); XCTFail("implicit model switch") }
@@ -44,6 +87,13 @@ final class MeetingTests: XCTestCase {
         let resumed = try await reopened.load(imported.id)
         XCTAssertEqual(resumed.minutesRouteKey, qwen25.id)
         XCTAssertEqual(resumed.minutesCheckpoint, checkpoint)
+        do {
+            try await reopened.selectMinutesRoute(imported.id, route: qwen3.route, automatic: true)
+            XCTFail("Eine ausdrückliche Wahl darf nicht automatisch überschrieben werden")
+        } catch { XCTAssertEqual(error as? ModelFailure, .unavailable) }
+        let stillExplicit = try await reopened.load(imported.id)
+        XCTAssertEqual(stillExplicit.minutesRouteKey, qwen25.id)
+        XCTAssertEqual(stillExplicit.minutesCheckpoint, checkpoint)
 
         try await reopened.selectMinutesRoute(imported.id, route: qwen3.route, explicitLocal: true, automatic: true)
         let automatic = try await reopened.load(imported.id)

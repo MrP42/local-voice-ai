@@ -659,6 +659,7 @@ final class MeetingLibrary: ObservableObject {
         let candidates = try doc.minutesCandidates(choices: choices, forceLocal: forceLocal)
         try await loadModelConsents(doc.id)
         let id = doc.id
+        if forceLocal { try await archive.selectAutomaticLocalMinutes(id) }
         var checkpoint = forceLocal ? nil : doc.minutesCheckpoint
         var previousRoute = checkpoint?.recoveredLocalRouteKey
         var previousFailure = "unavailable"
@@ -715,7 +716,7 @@ final class MeetingLibrary: ObservableObject {
         }
         let result = MinutesFallback.build(segments: source)
         let reason = candidates.isEmpty
-            ? "Apple Intelligence ist nicht verfügbar (ausgeschaltet oder auf diesem iPhone nicht unterstützt); kein geeignetes lokales Modell geladen. Aktiviere Apple Intelligence oder lade unter Modelle ein Modell."
+            ? LocalModelProvider.minutesUnavailableReason
             : "Die verfügbaren lokalen Modelle konnten das Protokoll nicht auswerten."
         try await archive.savePipelineMinutes(id, result: result, event: ProcessingEvent(
             operation: "Auswertung · ohne KI erstellt", model: "Transkriptregeln", completedAt: Date(), durationMS: 0, isAI: false),

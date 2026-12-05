@@ -467,6 +467,14 @@ public actor MeetingArchive {
         try save(doc)
     }
 
+    /// Ausdrückliche lokale Aktion: auch ohne geladenes Modell den bisherigen externen Weg verlassen.
+    public func selectAutomaticLocalMinutes(_ id: UUID) throws {
+        var doc = try load(id)
+        doc.minutesRouteKey = nil
+        doc.minutesCheckpoint = nil
+        try save(doc)
+    }
+
     /// Vor dem ersten Modellaufruf sichern. Automatische lokale Wegwechsel verwerfen fremde Teilstände.
     public func selectMinutesRoute(_ id: UUID, route: ModelRoute, explicitLocal: Bool = false, automatic: Bool = false) throws {
         var doc = try load(id)

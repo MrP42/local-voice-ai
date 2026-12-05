@@ -69,6 +69,19 @@ public enum MinutesRecovery {
     }
 }
 
+/// Drei Drosseln pro Modellaufruf; das Archiv-Wiederholungsbudget bleibt unberührt.
+public struct MinutesThrottle: Sendable {
+    private var count = 0
+    public init() {}
+    public var isExhausted: Bool { count == 3 }
+    public mutating func nextDelay() -> Int? {
+        guard !isExhausted else { return nil }
+        let delay = [2, 10, 30][count]
+        count += 1
+        return delay
+    }
+}
+
 public struct MinutesSection: Codable, Equatable, Sendable {
     public static func timestamp(_ seconds: Double) -> String {
         let value = Int(max(0, min(seconds.isFinite ? seconds : 0, 31_536_000)))
@@ -309,12 +322,18 @@ public struct MinutesPipeline: Sendable {
         let request = ModelRequest(purpose: session.purpose,
             messages: [.init(role: .system, text: template.instructions), .init(role: .user, text: input)],
             maxTokens: outputTokens, jsonSchema: MinutesTemplate.schema)
+        func decoded(_ text: String) throws -> MinutesResult {
+            let result = try MinutesResult.decode(text, segments: evidence, originalQuotes: originalQuotes)
+            // Vollständig unbelegte Antworten sind unbrauchbar; eine bewusst leere Kategorie bleibt erlaubt.
+            guard result.rejected == 0 || !result.items.isEmpty else { throw ModelFailure.provider(.invalidResponse) }
+            return result
+        }
         // Eine unlesbare Antwort einmal neu anfordern; der Map-Aufrufer markiert danach nur diesen Abschnitt.
         do {
-            return try MinutesResult.decode(try await session.complete(request), segments: evidence, originalQuotes: originalQuotes)
+            return try decoded(try await session.complete(request))
         } catch ModelFailure.provider(.invalidResponse) {
             try Task.checkCancellation()
-            return try MinutesResult.decode(try await session.complete(request), segments: evidence, originalQuotes: originalQuotes)
+            return try decoded(try await session.complete(request))
         }
     }
 
@@ -341,8 +360,11 @@ public struct MinutesPipeline: Sendable {
                 await onProgress(MinutesProgress(phase: "Auswertung", section: i + 1, total: maps.count))
                 let key = "map:\(i)"
                 let part: MinutesResult
-                if let cached = saved.parts[key] { part = cached.validated(segments: group) }
+                if let cached = saved.parts[key]?.validated(segments: group), !cached.items.isEmpty || cached.rejected == 0 { part = cached }
                 else {
+                    // Ein neu ausgewerteter (zuvor etwa übersprungener) Abschnitt ändert Reduce-Eingaben.
+                    // Vor dem Speichern des Map-Teils löschen, damit auch ein weiterer Abbruch sicher bleibt.
+                    saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }
                     do {
                         part = try await call(encode(group), evidence: group, template: template)
                     } catch ModelFailure.provider(.invalidResponse) {
@@ -398,8 +420,11 @@ public struct MinutesPipeline: Sendable {
                         } catch ModelFailure.contextExceeded { return concatenated() }
                         catch ModelFailure.provider(.contextTooLong) { return concatenated() }
                         catch ModelFailure.provider(.invalidResponse) { return concatenated() }
+                        guard !part.items.isEmpty else { return concatenated() }
                         saved.parts[key] = part; try await onCheckpoint(saved)
                     }
+                    // Eine leere oder vollständig verworfene Verdichtung darf belegte Map-Ergebnisse nicht löschen.
+                    guard !part.items.isEmpty else { return concatenated() }
                     reduced.append(part)
                     rejected += part.rejected
                 }

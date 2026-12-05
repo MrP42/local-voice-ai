@@ -45,6 +45,22 @@ struct LocalModelProvider: ModelProvider {
         return result
     }
 
+    static var minutesUnavailableReason: String {
+        let apple: String
+        switch SystemLanguageModel.default.availability {
+        case .available: apple = "Das Apple-Systemmodell ist verfügbar, konnte die Auswertung aber nicht abschließen."
+        case .unavailable(let reason):
+            switch reason {
+            case .appleIntelligenceNotEnabled: apple = "Apple Intelligence ist ausgeschaltet. Aktiviere es in den iOS-Einstellungen."
+            case .deviceNotEligible: apple = "Dieses iPhone unterstützt Apple Intelligence nicht."
+            case .modelNotReady: apple = "Das Apple-Systemmodell ist noch nicht geladen. Warte, bis iOS es bereitgestellt hat."
+            @unknown default: apple = "Das Apple-Systemmodell ist derzeit nicht verfügbar."
+            }
+        @unknown default: apple = "Das Apple-Systemmodell ist derzeit nicht verfügbar."
+        }
+        return apple + " Kein geeignetes lokales Modell geladen. Lade unter Modelle ein Modell."
+    }
+
     func countTokens(_ text: String) async -> Int? {
         guard case .local(let id) = route, id != "apple.foundation" else { return nil }
         let cancellation = InferenceCancellation()
@@ -61,7 +77,7 @@ struct LocalModelProvider: ModelProvider {
                     guard case .local(let id) = route else { throw ModelFailure.localOnly }
                     if id == "apple.foundation" {
                         guard SystemLanguageModel.default.availability == .available else { throw ModelFailure.unavailable }
-                        var throttles = 0
+                        var throttles = MinutesThrottle()
                         while true {
                             do {
                                 let sent = try await appleResponse(request, authorization: authorization)
@@ -70,11 +86,10 @@ struct LocalModelProvider: ModelProvider {
                             } catch let error as LanguageModelSession.GenerationError {
                                 guard case .provider(.rateLimited) = Self.failure(error),
                                       await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { throw error }
-                                let delay = [2, 10, 30][throttles]
-                                throttles += 1
+                                guard let delay = throttles.nextDelay() else { throw error }
                                 // Beim Rückoff ist die Sperre frei; kein Verbrauch des Archiv-Wiederholungsbudgets.
                                 try await Task.sleep(for: .seconds(delay))
-                                if throttles == 3 { throw error }
+                                if throttles.isExhausted { throw error }
                             }
                         }
                     } else {

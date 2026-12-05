@@ -33,7 +33,7 @@ class MinutesContracts(unittest.TestCase):
                       'MeetingMinutes.containsAttribution($0, in: quote)',
                       'originalQuotes.contains(where:', 'item.isSupported(by: byID)',
                       'originalQuotes: group', ':v2:',
-                      'cached.validated(segments: group)',
+                      'saved.parts[key]?.validated(segments: group)',
                       'cached.validated(segments: source, originalQuotes: group)'):
             self.assertIn(token, core)
         for token in ('item.isSupported(by: byID)', 'assignee: item.assignee, due: item.due',
@@ -177,7 +177,7 @@ class Counterprobes(unittest.TestCase):
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'MeetingMinutes.containsAttribution($0, in: quote)', 'true', 'test_review_quote_attribution_and_consent_guards'),
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'MeetingMinutes.containsQuote(text, in: quote)', 'true', 'test_review_quote_attribution_and_consent_guards'),
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'originalQuotes: group', 'originalQuotes: nil', 'test_review_quote_attribution_and_consent_guards'),
-            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'cached.validated(segments: group)', 'cached', 'test_review_quote_attribution_and_consent_guards'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'saved.parts[key]?.validated(segments: group)', 'saved.parts[key]', 'test_review_quote_attribution_and_consent_guards'),
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'cached.validated(segments: source, originalQuotes: group)', 'cached', 'test_review_quote_attribution_and_consent_guards'),
             ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'item.isSupported(by: byID)', 'true', 'test_review_quote_attribution_and_consent_guards'),
             ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'numbers(value).isSubset(of: numbers(text))', 'true', 'test_review_quote_attribution_and_consent_guards'),
