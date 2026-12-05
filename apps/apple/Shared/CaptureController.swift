@@ -4,6 +4,12 @@ import AVFoundation
 import WatchKit
 #endif
 
+// Keep the recorder alive for identity comparison in exactly one MainActor task;
+// the delegate callback only wraps it and does not access it afterwards.
+private struct RecorderCallback: @unchecked Sendable {
+    let recorder: AVAudioRecorder
+}
+
 /// Owns microphone intent, recording and durable capture completion independently of delivery.
 @MainActor
 final class CaptureController: NSObject, AVAudioRecorderDelegate {
@@ -125,8 +131,9 @@ final class CaptureController: NSObject, AVAudioRecorderDelegate {
         recorder = nil
     }
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        let callback = RecorderCallback(recorder: recorder)
         Task { @MainActor in
-            guard self.recorder === recorder else { return }
+            guard self.recorder === callback.recorder else { return }
             self.meterTask?.cancel(); self.meterTask = nil
             self.recording = false
             // Even an interrupted recorder can leave a readable, finalized audio container.

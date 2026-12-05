@@ -65,12 +65,12 @@ final class VoiceTransport: NSObject, WCSessionDelegate {
            let entry = entries.last, let packet = try? store?.packet(for: entry),
            let data = try? encoder.encode(Wire(capture: packet)) {
             debugReplaySent = true
-            WCSession.default.sendMessageData(data, replyHandler: { response in
+            WCSession.default.sendMessageData(data, replyHandler: { @Sendable response in
                 Task { @MainActor in
                     self.receive(response)
                     self.recordDiagnostic(response.isEmpty ? "duplicate_failed" : "duplicate_replayed")
                 }
-            }, errorHandler: { _ in Task { @MainActor in self.recordDiagnostic("duplicate_transport_failed") } })
+            }, errorHandler: { @Sendable _ in Task { @MainActor in self.recordDiagnostic("duplicate_transport_failed") } })
         }
         #endif
         // A Watch message can wake the companion in the background. A stale
@@ -90,7 +90,7 @@ final class VoiceTransport: NSObject, WCSessionDelegate {
                 } else if canAttemptInteractive && inFlight.isEmpty {
                     inFlight.insert(entry.id)
                     let start = Date()
-                    WCSession.default.sendMessageData(data, replyHandler: { response in
+                    WCSession.default.sendMessageData(data, replyHandler: { @Sendable response in
                         Task { @MainActor in
                             self.inFlight.remove(entry.id)
                             self.receive(response)
@@ -100,7 +100,7 @@ final class VoiceTransport: NSObject, WCSessionDelegate {
                             let advanced = self.entries.first(where: { $0.id == entry.id }).map { $0.state != .saved } ?? false
                             if !response.isEmpty && advanced && self.entries.contains(where: { $0.state == .saved }) { self.retry() }
                         }
-                    }, errorHandler: { _ in
+                    }, errorHandler: { @Sendable _ in
                         Task { @MainActor in self.inFlight.remove(entry.id); self.queuePendingFiles() }
                     })
                 } else { queueFile(entry, data: data) }
@@ -124,7 +124,7 @@ final class VoiceTransport: NSObject, WCSessionDelegate {
         let part = parts[position]
         do {
             let data = try encoder.encode(Wire(chunk: part))
-            WCSession.default.sendMessageData(data, replyHandler: { response in
+            WCSession.default.sendMessageData(data, replyHandler: { @Sendable response in
                 Task { @MainActor in
                     do {
                         let wire = try JSONDecoder().decode(Wire.self, from: response)
@@ -145,10 +145,11 @@ final class VoiceTransport: NSObject, WCSessionDelegate {
                         self.status = "gespeichert – Verarbeitung folgt"
                     }
                 }
-            }, errorHandler: { error in
+            }, errorHandler: { @Sendable error in
+                let errorCode = (error as NSError).code
                 Task { @MainActor in
                     self.inFlight.remove(entry.id)
-                    self.recordDiagnostic("chunk_transport_error_\((error as NSError).code)")
+                    self.recordDiagnostic("chunk_transport_error_\(errorCode)")
                     self.queuePendingFiles()
                 }
             })
@@ -272,12 +273,12 @@ final class VoiceTransport: NSObject, WCSessionDelegate {
             queueAnswer(entry.id, data: data)
             if WCSession.default.isReachable {
                 inFlightReplies.insert(entry.id)
-                WCSession.default.sendMessageData(data, replyHandler: { response in
+                WCSession.default.sendMessageData(data, replyHandler: { @Sendable response in
                     Task { @MainActor in
                         self.inFlightReplies.remove(entry.id)
                         self.receive(response)
                     }
-                }, errorHandler: { _ in
+                }, errorHandler: { @Sendable _ in
                     Task { @MainActor in
                         self.inFlightReplies.remove(entry.id)
                         self.queueAnswer(entry.id, data: data)

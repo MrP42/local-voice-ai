@@ -339,13 +339,19 @@ private final class StartFlag: @unchecked Sendable {
     var value: Bool { lock.lock(); defer { lock.unlock() }; return started }
 }
 
+// Exactly one MainActor task consumes this retained utterance. The delegate
+// only wraps it; retaining it prevents address reuse before the identity check.
+private struct SystemSpeechCallback: @unchecked Sendable {
+    let utterance: AVSpeechUtterance
+}
+
 /// Systemstimme als Rückfall (kein Phonon-Modell, Simulator, Fehler). Beendet jede Äußerung genau einmal.
 @MainActor
 private final class SystemSpeech: NSObject, AVSpeechSynthesizerDelegate {
     private let synth = AVSpeechSynthesizer()
     private var waiting: CheckedContinuation<Bool, Never>?
     /// Nur Rückmeldungen der laufenden Äußerung zählen (eine verspätete `didCancel` darf die nächste nicht beenden).
-    private var current: ObjectIdentifier?
+    private var current: AVSpeechUtterance?
 
     override init() {
         super.init()
@@ -362,7 +368,7 @@ private final class SystemSpeech: NSObject, AVSpeechSynthesizerDelegate {
             let begin = {
                 self.waiting?.resume(returning: false)
                 self.waiting = continuation
-                self.current = ObjectIdentifier(utterance)
+                self.current = utterance
                 self.synth.speak(utterance)
             }
             guard let start else { begin(); return }
@@ -386,20 +392,20 @@ private final class SystemSpeech: NSObject, AVSpeechSynthesizerDelegate {
         waiting = nil
     }
 
-    private func finished(_ id: ObjectIdentifier, completed: Bool) {
-        guard current == id else { return }
+    private func finished(_ utterance: AVSpeechUtterance, completed: Bool) {
+        guard current === utterance else { return }
         current = nil
         waiting?.resume(returning: completed)
         waiting = nil
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
-        Task { @MainActor in self.finished(id, completed: true) }
+        let callback = SystemSpeechCallback(utterance: utterance)
+        Task { @MainActor in self.finished(callback.utterance, completed: true) }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
-        Task { @MainActor in self.finished(id, completed: false) }
+        let callback = SystemSpeechCallback(utterance: utterance)
+        Task { @MainActor in self.finished(callback.utterance, completed: false) }
     }
 }

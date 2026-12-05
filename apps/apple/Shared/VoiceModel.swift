@@ -6,6 +6,12 @@ import Combine
 import WatchKit
 #endif
 
+// Retain the delegate object until exactly one MainActor task consumes it. The
+// callback never accesses it again; only MainActor reads it or compares identity.
+private struct AudioDelegateValue<Value: AnyObject>: @unchecked Sendable {
+    let value: Value
+}
+
 private final class AudioInterruptionObservation {
     private let token: NSObjectProtocol
     init(_ handler: @escaping @Sendable (Notification) -> Void) {
@@ -529,15 +535,17 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         stopOriginalPlayback(); originalPlaybackIssueId = id; originalPlaybackError = message; status = message
     }
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let callback = AudioDelegateValue(value: player)
         Task { @MainActor in
-            guard self.originalPlayer === player else { return }
+            guard self.originalPlayer === callback.value else { return }
             if !flag, let id = self.playingRecordingId { self.originalPlaybackFailed(id, message: "Wiedergabe unterbrochen – Original bleibt gespeichert") }
             else { self.stopOriginalPlayback(); self.status = "Bereit" }
         }
     }
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        let callback = AudioDelegateValue(value: player)
         Task { @MainActor in
-            guard self.originalPlayer === player else { return }
+            guard self.originalPlayer === callback.value else { return }
             if let id = self.playingRecordingId { self.originalPlaybackFailed(id, message: "Audio nicht lesbar – Original bleibt gespeichert") }
         }
     }
@@ -736,11 +744,11 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         } catch { previewingVoiceID = nil; status = "Hörprobe konnte nicht gestartet werden" }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
-        // Only identity crosses actors; the retained utterance stays on MainActor.
-        let utteranceID = ObjectIdentifier(utterance)
+        let callback = AudioDelegateValue(value: utterance)
         Task { @MainActor in
-            if let current = self.currentUtterance, ObjectIdentifier(current) == utteranceID { self.lastSpeechStart = Date() }
-            if let (id, started, utterance) = self.speechAttempts[utteranceID] {
+            let utterance = callback.value
+            if self.currentUtterance === utterance { self.lastSpeechStart = Date() }
+            if let (id, started, utterance) = self.speechAttempts[ObjectIdentifier(utterance)] {
                 try? self.store?.update(id, state: .answered, timing: ("tts_start_ms", Date().timeIntervalSince(started) * 1000), event: ProcessingEvent(operation: "Sprachausgabe gestartet", model: "Apple AVSpeechSynthesizer · " + (utterance.voice?.identifier ?? "Systemstimme"), completedAt: Date(), durationMS: Date().timeIntervalSince(started) * 1000, isAI: false))
                 if let entry = try? self.store?.entries().first(where: { $0.id == id }), entry.timings["tts_e2e_ms"] == nil,
                    let origin = entry.timings["capture_end_at_ms"] ?? entry.timings["capture_saved_at_ms"] {
@@ -752,16 +760,16 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
-        Task { @MainActor in self.finishSpeech(utteranceID, cancelled: false) }
+        let callback = AudioDelegateValue(value: utterance)
+        Task { @MainActor in self.finishSpeech(callback.value, cancelled: false) }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        let utteranceID = ObjectIdentifier(utterance)
-        Task { @MainActor in self.finishSpeech(utteranceID, cancelled: true) }
+        let callback = AudioDelegateValue(value: utterance)
+        Task { @MainActor in self.finishSpeech(callback.value, cancelled: true) }
     }
-    private func finishSpeech(_ utteranceID: ObjectIdentifier, cancelled: Bool) {
-        speechAttempts.removeValue(forKey: utteranceID)
-        guard let current = currentUtterance, ObjectIdentifier(current) == utteranceID else { return }
+    private func finishSpeech(_ utterance: AVSpeechUtterance, cancelled: Bool) {
+        speechAttempts.removeValue(forKey: ObjectIdentifier(utterance))
+        guard currentUtterance === utterance else { return }
         previewingVoiceID = nil
         let completedId = speakingId
         currentUtterance = nil; speakingId = nil
