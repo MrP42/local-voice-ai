@@ -194,10 +194,25 @@
       "summary": "Alt."
     },
     {
-      "step_id": "neu",
-      "writer": "pc",
+      "step_id": "handover",
+      "writer": "phone",
       "writer_epoch": 2,
       "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "phone",
+      "epoche": 2,
+      "bestaetigt_bis": {
+        "pc": 0
+      }
+    },
+    {
+      "step_id": "neu",
+      "writer": "phone",
+      "writer_epoch": 2,
+      "sequence": 2,
       "author": "modell",
       "predecessors": [],
       "evidence": [
@@ -217,7 +232,7 @@
     "verworfen": [
       {
         "schritt_id": "alt",
-        "grund": "stale_epoch"
+        "grund": "veraltete_epoche"
       }
     ]
   },

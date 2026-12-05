@@ -15,13 +15,44 @@ Jede JSON-Datei enthält:
 - `merge: true` optional: beide Tests prüfen zusätzlich **jede Permutation** der Ankunft,
   materialisieren jeden Zwischenstand und spielen anschließend alle Schritte nochmals ein.
 
-36 Vektoren decken die Abnahme und zusätzliche Randfälle ab: alle Eintragsarten,
+55 Vektoren decken die Abnahme und zusätzliche Randfälle ab: alle Eintragsarten,
 fehlende/ungültige Belege, Modellvorschlag und Personbestätigung, Empfehlung und
 Übernahme/Verwerfen, doppelte IDs einschließlich widersprüchlicher Nutzlasten,
 Epochenwechsel, Offline-Schreiber, unbekannte Ziele/Vorgänger, transitive Ablehnung,
 Zyklen, Agenda, wörtliche Zuständigkeit/Termin, Blockabschluss und Wiederöffnen,
 Kurzfassung, Sonderzeichen und verlustfreie, wiederholbare v1-Migration. Zwei
 Dezimalgrenzen verhindern plattformabhängige Zeitrundung beim v1-Öffnen.
+
+## Schreibautorität und Textregeln
+
+Ein Stand hat eine gemeinsame Schreibautorität. Der Personenschritt
+`schreibrecht_uebernehmen {neuer_schreiber, epoche, bestaetigt_bis}` überträgt sie
+mit streng steigender Epoche; `writer` und `writer_epoch` entsprechen dem neuen
+Schreiber und der neuen Epoche. Die Map `bestaetigt_bis` ordnet Schreiber-IDs ihre
+letzte anerkannte Nummer zu (fehlend: 0). Ein alter Schritt wird nur innerhalb
+seiner Schreibphase und bis zur Grenze der ersten folgenden Übergabe akzeptiert.
+Diese bestätigte Historie bleibt bei jeder weiteren Übergabe erhalten. Auch
+Personenschritte oberhalb der Grenze werden mit `veraltete_epoche` verworfen.
+Gleichzeitige Übergaben gleicher Epoche wählen die nach UTF-8-Bytes kleinere neue
+Schreiber-ID, danach Schritt-ID; der Verlierer wird verworfen und bestätigt nichts.
+Ungültige oder kausal scheiternde Übergaben setzen keine Sperre. Der v1-Import ist
+keine Schreibautorität und wird durch Übergaben nicht gesperrt.
+
+Die Fälle 10, 11 und 32 sind an dieses Modell angepasst; alle bisherigen Fallkennungen
+bleiben erhalten. Fälle 37–40 und 47–55 prüfen insbesondere verspätete Schritte vor
+und nach der Grenze, zwei Übergaben, konkurrierende Übergaben, Personenschritte,
+fehlende/verworfene Vorgänger und unberechtigte Epochen. Die markierten Fälle laufen
+auf Rust und Swift durch sämtliche Ankunftspermutationen mit Präfixmaterialisierung.
+
+Für Trim und Leerheit gilt ausschließlich **U+0009–U+000D, U+0020, U+0085, U+00A0,
+U+1680, U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000**. U+200B zählt
+als Inhalt. Satztrenner sind ausschließlich `.`, `!`, `?`; nur nichtleere Teile
+zählen. Kurzfassungen sind auf fünf Teile und 1000 Unicode-Skalare begrenzt. Die
+Migration trimmt, liest bis zu dieser Skalar-/Satzgrenze und trimmt abschließend;
+der Originaltext bleibt im Archiv. NFD wird nicht normalisiert. Fälle 41–46 und 49
+prüfen diese Regeln einschließlich kombinierender Zeichen. Die Swift-Goldentests
+vergleichen `Data(utf8)`, damit kanonische String-Gleichheit keine Byteabweichung
+verdeckt. Die vollständige Anfangsautoritäts- und Replay-Regel steht im Vertrag.
 
 `build_vectors.py` schreibt die Dateien aus **expliziten Erwartungen**, nicht aus
 dem produktiven Reducer. Es braucht nur Python-Standardbibliothek. Nach Änderungen

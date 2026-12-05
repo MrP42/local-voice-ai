@@ -27,7 +27,6 @@ public enum StandReducer {
         return standLess(a.step_id, b.step_id)
     }
     public static func reduce(_ steps: [StandStep], segments: [StandSegment], initial: StandLegacyState? = nil) throws -> StandApplyResult {
-        var stand = initial.map(StandMigration.migrate) ?? LiveStandV2()
         // Data keys preserve byte identity; Swift String equality normalizes Unicode.
         var unique: [Data: StandStep] = [:]
         for step in steps {
@@ -35,18 +34,80 @@ public enum StandReducer {
             if let old = unique[id], !standLess(try standCanonical(step), try standCanonical(old)) { continue }
             unique[id] = step
         }
-        var epochs: [Data: Int64] = [:]
-        for s in unique.values {
-            let writer = Data(s.writer.utf8)
-            epochs[writer] = max(epochs[writer] ?? s.writer_epoch, s.writer_epoch)
+        var excluded: [Data: String] = [:]
+        while true {
+            let (base, transfers) = authorityPlan(unique, excluded: excluded, segments: segments)
+            let result = replay(unique, segments: segments, initial: initial,
+                                base: base, transfers: transfers, excluded: excluded)
+            let failed = result.rejections.filter { r in
+                transfers.contains { standEqual($0.step_id, r.schritt_id) }
+            }
+            if failed.isEmpty { return result }
+            for r in failed { excluded[Data(r.schritt_id.utf8)] = r.grund }
         }
+    }
+    private static func envelope(_ s: StandStep) -> Bool {
+        !s.step_id.isEmpty && !s.writer.isEmpty && s.writer_epoch >= 0
+            && s.sequence >= 1 && ["modell", "person"].contains(s.author)
+    }
+    private static func transferError(_ s: StandStep, segments: [StandSegment]) -> String? {
+        guard envelope(s) else { return "invalid_step" }
+        guard s.author == "person" else { return "person_required" }
+        guard let writer = s.neuer_schreiber, standEqual(writer, s.writer), s.epoche == s.writer_epoch,
+              let limits = s.bestaetigt_bis,
+              !limits.values.contains(where: { $0.key.isEmpty || $0.value < 0 }) else { return "invalid_payload" }
+        guard valid(s.evidence, segments) else { return "invalid_evidence" }
+        return nil
+    }
+    private static func authorityPlan(_ unique: [Data: StandStep], excluded: [Data: String],
+                                      segments: [StandSegment]) -> (StandStep?, [StandStep]) {
+        let candidates = unique.values.filter {
+            $0.op == "schreibrecht_uebernehmen" && $0.writer_epoch > 0
+                && transferError($0, segments: segments) == nil
+        }.sorted { a, b in
+            if a.writer_epoch != b.writer_epoch { return a.writer_epoch < b.writer_epoch }
+            if !standEqual(a.writer, b.writer) { return standLess(a.writer, b.writer) }
+            return standLess(a.step_id, b.step_id)
+        }
+        let base = unique.values.filter { s in
+            envelope(s) && s.op != "import_v1" && s.op != "schreibrecht_uebernehmen"
+                && !candidates.contains {
+                    s.writer_epoch == $0.writer_epoch && standEqual(s.writer, $0.writer) && s.sequence > $0.sequence
+                }
+        }.min(by: keyLess)
+        var epoch = base?.writer_epoch ?? 0
+        var transfers: [StandStep] = []
+        for s in candidates where s.writer_epoch > epoch && excluded[Data(s.step_id.utf8)] == nil {
+            epoch = s.writer_epoch; transfers.append(s)
+        }
+        return (base, transfers)
+    }
+    private static func authorized(_ s: StandStep, base: StandStep?, transfers: [StandStep]) -> Bool {
+        if s.op == "import_v1" { return true }
+        if s.op == "schreibrecht_uebernehmen" {
+            return transfers.contains { standEqual($0.step_id, s.step_id) }
+        }
+        guard let phase = transfers.last(where: { $0.writer_epoch <= s.writer_epoch }) ?? base,
+              phase.writer_epoch == s.writer_epoch, standEqual(phase.writer, s.writer) else { return false }
+        guard let next = transfers.first(where: { $0.writer_epoch > s.writer_epoch }) else { return true }
+        return s.sequence <= (next.bestaetigt_bis?.limit(s.writer) ?? 0)
+    }
+    private static func replay(_ unique: [Data: StandStep], segments: [StandSegment], initial: StandLegacyState?,
+                               base: StandStep?, transfers: [StandStep], excluded: [Data: String]) -> StandApplyResult {
+        var stand = initial.map(StandMigration.migrate) ?? LiveStandV2()
         var rejected: [Data: String] = [:], pending = Set<Data>(), accepted = Set<Data>()
         var staleEpochs: Int64 = 0
         for (id, s) in unique {
-            if s.writer_epoch < (epochs[Data(s.writer.utf8)] ?? s.writer_epoch) {
-                rejected[id] = "stale_epoch"; staleEpochs += 1
-            } else if s.predecessors.contains(where: { unique[Data($0.utf8)] == nil }) {
-                rejected[id] = "unknown_predecessor"
+            let reason: String?
+            if let error = excluded[id] { reason = error }
+            else if !envelope(s) { reason = "invalid_step" }
+            else if s.op == "schreibrecht_uebernehmen", let error = transferError(s, segments: segments) { reason = error }
+            else if !authorized(s, base: base, transfers: transfers) { reason = "veraltete_epoche" }
+            else if s.predecessors.contains(where: { unique[Data($0.utf8)] == nil }) { reason = "unknown_predecessor" }
+            else { reason = nil }
+            if let reason {
+                rejected[id] = reason
+                if reason == "veraltete_epoche" { staleEpochs += 1 }
             } else { pending.insert(id) }
         }
         while !pending.isEmpty {
@@ -99,12 +160,12 @@ public enum StandReducer {
         stand.blocks.contains { standEqual($0.id, id) } || position(stand, id) != nil
             || stand.agenda.contains { standEqual($0.id, id) } || stand.recommendations.contains { standEqual($0.id, id) }
     }
-    private static func nonempty(_ s: String) -> Bool { !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private static func nonempty(_ s: String) -> Bool { !StandText.trim(s).isEmpty }
 
     /// Returns a rejection reason. Caller applies changes only on success.
     private static func apply(_ stand: inout LiveStandV2, _ s: StandStep, segments: [StandSegment]) -> String? {
-        guard !s.step_id.isEmpty, !s.writer.isEmpty, s.writer_epoch >= 0, s.sequence >= 1,
-              ["modell", "person"].contains(s.author) else { return "invalid_step" }
+        guard envelope(s) else { return "invalid_step" }
+        if s.op == "schreibrecht_uebernehmen" { return transferError(s, segments: segments) }
         if s.op == "import_v1" {
             guard s.writer == "migration/v1", s.author == "person", stand == LiveStandV2() else { return "invalid_import" }
             guard let legacy = s.legacy_v1 else { return "invalid_payload" }
@@ -208,9 +269,7 @@ public enum StandReducer {
             stand.recommendations[index].status = s.op == "adopt_recommendation" ? "adopted" : "discarded"
         case "set_summary":
             guard let summary = s.summary else { return "invalid_payload" }
-            let count = summary.components(separatedBy: CharacterSet(charactersIn: ".!?"))
-                .filter { nonempty($0) }.count
-            guard count <= 5 else { return "summary_too_long" }
+            guard StandText.sentenceCount(summary) <= 5, summary.unicodeScalars.count <= 1000 else { return "summary_too_long" }
             stand.summary = summary; stand.summary_evidence = s.evidence
         default: return "unknown_operation"
         }

@@ -1,4 +1,4 @@
-use super::{migrate, model::*};
+use super::{migrate, model::*, text};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Keep the union, not the last materialized stand: late predecessors and epoch
@@ -29,7 +29,6 @@ fn key(s: &Step) -> (i64, i64, &str, &str) {
 }
 
 pub fn reduce(steps: &[Step], segments: &[Segment], initial: Option<&LegacyState>) -> ApplyResult {
-    let mut stand = initial.map(migrate).unwrap_or_default();
     // Equal IDs are idempotent. Conflicting payloads are resolved by the smallest
     // canonical payload, so even malformed peers cannot make arrival order win.
     let mut unique: BTreeMap<String, Step> = BTreeMap::new();
@@ -42,22 +41,166 @@ pub fn reduce(steps: &[Step], segments: &[Segment], initial: Option<&LegacyState
             }
         }
     }
-    let mut epochs: BTreeMap<&str, i64> = BTreeMap::new();
-    for s in unique.values() {
-        epochs
-            .entry(&s.writer)
-            .and_modify(|e| *e = (*e).max(s.writer_epoch))
-            .or_insert(s.writer_epoch);
+    // A transfer with failed causal prerequisites cannot fence other steps.
+    // Remove such candidates and replay until the authority plan is stable.
+    let mut excluded = BTreeMap::new();
+    loop {
+        let (base, transfers) = authority_plan(&unique, &excluded, segments);
+        let result = replay(&unique, segments, initial, base, &transfers, &excluded);
+        let failed: Vec<_> = result
+            .rejections
+            .iter()
+            .filter(|r| transfers.iter().any(|s| s.step_id == r.schritt_id))
+            .cloned()
+            .collect();
+        if failed.is_empty() {
+            return result;
+        }
+        for r in failed {
+            excluded.insert(r.schritt_id, r.grund);
+        }
     }
+}
+
+fn envelope(s: &Step) -> bool {
+    !s.step_id.is_empty()
+        && !s.writer.is_empty()
+        && s.writer_epoch >= 0
+        && s.sequence >= 1
+        && matches!(s.author.as_str(), "modell" | "person")
+}
+
+fn transfer_error(s: &Step, segments: &[Segment]) -> Option<&'static str> {
+    if !envelope(s) {
+        return Some("invalid_step");
+    }
+    if s.author != "person" {
+        return Some("person_required");
+    }
+    if s.neuer_schreiber.as_deref() != Some(s.writer.as_str())
+        || s.epoche != Some(s.writer_epoch)
+        || s.bestaetigt_bis
+            .as_ref()
+            .is_none_or(|m| m.iter().any(|(w, n)| w.is_empty() || *n < 0))
+    {
+        return Some("invalid_payload");
+    }
+    if !valid_refs(&s.evidence, segments) {
+        return Some("invalid_evidence");
+    }
+    None
+}
+
+type Base<'a> = Option<&'a Step>;
+fn authority_plan<'a>(
+    unique: &'a BTreeMap<String, Step>,
+    excluded: &BTreeMap<String, String>,
+    segments: &[Segment],
+) -> (Base<'a>, Vec<&'a Step>) {
+    let mut candidates: Vec<_> = unique
+        .values()
+        .filter(|s| {
+            s.op == "schreibrecht_uebernehmen"
+                && s.writer_epoch > 0
+                && transfer_error(s, segments).is_none()
+        })
+        .collect();
+    candidates.sort_by(|a, b| {
+        (a.writer_epoch, &a.writer, &a.step_id).cmp(&(b.writer_epoch, &b.writer, &b.step_id))
+    });
+    // Before the first explicit transfer, the minimum ordinary step establishes
+    // the initial authority. The reserved migration step is never a writer lease.
+    let base = unique
+        .values()
+        .filter(|s| {
+            envelope(s)
+                && s.op != "import_v1"
+                && s.op != "schreibrecht_uebernehmen"
+                && !candidates.iter().any(|t| {
+                    s.writer_epoch == t.writer_epoch
+                        && s.writer == t.writer
+                        && s.sequence > t.sequence
+                })
+        })
+        .min_by_key(|s| key(s));
+    let mut epoch = base.map_or(0, |s| s.writer_epoch);
+    let mut transfers = vec![];
+    for s in candidates {
+        if excluded.contains_key(&s.step_id) {
+            continue;
+        }
+        if s.writer_epoch > epoch {
+            epoch = s.writer_epoch;
+            transfers.push(s);
+        }
+    }
+    (base, transfers)
+}
+
+fn authorized(s: &Step, base: Base<'_>, transfers: &[&Step]) -> bool {
+    if s.op == "import_v1" {
+        return true;
+    }
+    if s.op == "schreibrecht_uebernehmen" {
+        return transfers.iter().any(|t| t.step_id == s.step_id);
+    }
+    let phase = transfers
+        .iter()
+        .copied()
+        .rev()
+        .find(|t| t.writer_epoch <= s.writer_epoch)
+        .or(base);
+    let Some(phase) = phase else {
+        return false;
+    };
+    if phase.writer_epoch != s.writer_epoch || phase.writer != s.writer {
+        return false;
+    }
+    transfers
+        .iter()
+        .find(|t| t.writer_epoch > s.writer_epoch)
+        .is_none_or(|next| {
+            s.sequence
+                <= next
+                    .bestaetigt_bis
+                    .as_ref()
+                    .and_then(|m| m.get(&s.writer))
+                    .copied()
+                    .unwrap_or(0)
+        })
+}
+
+fn replay(
+    unique: &BTreeMap<String, Step>,
+    segments: &[Segment],
+    initial: Option<&LegacyState>,
+    base: Base<'_>,
+    transfers: &[&Step],
+    excluded: &BTreeMap<String, String>,
+) -> ApplyResult {
+    let mut stand = initial.map(migrate).unwrap_or_default();
     let mut rejected: BTreeMap<String, String> = BTreeMap::new();
     let mut stale_epochs = 0;
     let mut pending = BTreeSet::new();
     for s in unique.values() {
-        if s.writer_epoch < epochs[&*s.writer] {
-            rejected.insert(s.step_id.clone(), "stale_epoch".into());
-            stale_epochs += 1;
+        let reason = if let Some(reason) = excluded.get(&s.step_id) {
+            Some(reason.as_str())
+        } else if !envelope(s) {
+            Some("invalid_step")
+        } else if s.op == "schreibrecht_uebernehmen" && transfer_error(s, segments).is_some() {
+            transfer_error(s, segments)
+        } else if !authorized(s, base, transfers) {
+            Some("veraltete_epoche")
         } else if s.predecessors.iter().any(|id| !unique.contains_key(id)) {
-            rejected.insert(s.step_id.clone(), "unknown_predecessor".into());
+            Some("unknown_predecessor")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            rejected.insert(s.step_id.clone(), reason.into());
+            if reason == "veraltete_epoche" {
+                stale_epochs += 1;
+            }
         } else {
             pending.insert(s.step_id.clone());
         }
@@ -161,13 +304,11 @@ fn item_kind(kind: &str) -> bool {
 }
 
 fn apply(stand: &mut Stand, s: &Step, segments: &[Segment]) -> Result<(), &'static str> {
-    if s.step_id.is_empty()
-        || s.writer.is_empty()
-        || s.writer_epoch < 0
-        || s.sequence < 1
-        || !matches!(s.author.as_str(), "modell" | "person")
-    {
+    if !envelope(s) {
         return Err("invalid_step");
+    }
+    if s.op == "schreibrecht_uebernehmen" {
+        return transfer_error(s, segments).map_or(Ok(()), Err);
     }
     if s.op == "import_v1" {
         if s.writer != "migration/v1" || s.author != "person" || stand != &Stand::default() {
@@ -205,7 +346,7 @@ fn apply(stand: &mut Stand, s: &Step, segments: &[Segment]) -> Result<(), &'stat
     let attributed = |value: &Option<String>| {
         value
             .as_ref()
-            .filter(|v| !v.trim().is_empty() && source.contains(v.as_str()))
+            .filter(|v| !text::trim(v).is_empty() && source.contains(v.as_str()))
             .cloned()
     };
     match s.op.as_str() {
@@ -229,7 +370,7 @@ fn apply(stand: &mut Stand, s: &Step, segments: &[Segment]) -> Result<(), &'stat
             if b.id.is_empty() || id_exists(stand, &b.id) {
                 return Err("duplicate_target");
             }
-            if b.title.trim().is_empty() || b.start < 0 {
+            if text::trim(&b.title).is_empty() || b.start < 0 {
                 return Err("invalid_payload");
             }
             b.items.clear();
@@ -259,7 +400,7 @@ fn apply(stand: &mut Stand, s: &Step, segments: &[Segment]) -> Result<(), &'stat
         }
         "add" | "change" => {
             let mut item = s.item.clone().ok_or("invalid_payload")?;
-            if !item_kind(&item.kind) || item.text.trim().is_empty() {
+            if !item_kind(&item.kind) || text::trim(&item.text).is_empty() {
                 return Err("invalid_payload");
             }
             if s.op == "add" {
@@ -334,7 +475,7 @@ fn apply(stand: &mut Stand, s: &Step, segments: &[Segment]) -> Result<(), &'stat
                 if a.id.is_empty()
                     || a.id != target
                     || id_exists(stand, &a.id)
-                    || a.title.trim().is_empty()
+                    || text::trim(&a.title).is_empty()
                 {
                     return Err("invalid_payload");
                 }
@@ -358,7 +499,8 @@ fn apply(stand: &mut Stand, s: &Step, segments: &[Segment]) -> Result<(), &'stat
             if r.id.is_empty() || id_exists(stand, &r.id) {
                 return Err("duplicate_target");
             }
-            if !matches!(r.kind.as_str(), "open_question" | "next_step") || r.text.trim().is_empty()
+            if !matches!(r.kind.as_str(), "open_question" | "next_step")
+                || text::trim(&r.text).is_empty()
             {
                 return Err("invalid_payload");
             }
@@ -418,11 +560,7 @@ fn apply(stand: &mut Stand, s: &Step, segments: &[Segment]) -> Result<(), &'stat
         }
         "set_summary" => {
             let summary = s.summary.as_ref().ok_or("invalid_payload")?;
-            let count = summary
-                .split(['.', '!', '?'])
-                .filter(|part| !part.trim().is_empty())
-                .count();
-            if count > 5 {
+            if text::sentence_count(summary) > 5 || summary.chars().count() > 1000 {
                 return Err("summary_too_long");
             }
             stand.summary = summary.clone();

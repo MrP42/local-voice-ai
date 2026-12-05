@@ -144,6 +144,9 @@ pub struct Step {
     pub status: Option<String>,
     pub summary: Option<String>,
     pub legacy_v1: Option<LegacyState>,
+    pub neuer_schreiber: Option<String>,
+    pub epoche: Option<i64>,
+    pub bestaetigt_bis: Option<std::collections::BTreeMap<String, i64>>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejection {

@@ -17,7 +17,7 @@ Optionale Felder werden als `null` geschrieben. Zeiten sind vorzeichenbehaftete
 
 | Feld | Inhalt |
 |---|---|
-| `summary`, `summary_evidence` | Kurzfassung, höchstens fünf Sätze, und Belege |
+| `summary`, `summary_evidence` | Kurzfassung, höchstens fünf Satzteile und 1000 Unicode-Skalare, und Belege |
 | `blocks` | Themenblöcke nach `(start, id)`: `id`, `title`, `start`, `end`, `status` (`open`, `closed`), `evidence`, `items` |
 | `blocks[].items` | `id`, `kind` (`statement`, `question`, `decision`, `task`), `text`, `status`, `owner`, `due`, `evidence`, `answer_evidence` |
 | `agenda` | `id`, `title`, `appointment_id` (Herkunft aus der Planung), `status` (`covered`, `open`, `unplanned`), `evidence` |
@@ -31,8 +31,20 @@ müssen im übergebenen Register vorkommen, der nichtnegative Zeitbereich muss g
 im Segment liegen. Namen und Termine müssen wörtlich, einschließlich Großschreibung,
 in Text oder Sprecherfeld der **zitierten** Segmente vorkommen; unbelegte Werte
 werden nicht gesetzt. Ein Eintrag beginnt immer `open`; Abschlüsse sind eigene Schritte.
-Für die deterministische Satzgrenze werden `.`, `!`, `?` verwendet; leere Teile
-zählen nicht. Kürzel mit Punkten können deshalb mehrere Teile belegen.
+Für die deterministische Satzgrenze werden ausschließlich die Skalare U+002E (`.`),
+U+0021 (`!`), U+003F (`?`) verwendet; nach dem Trimmen leere Teile zählen nicht.
+Ein letzter Teil ohne Satzzeichen zählt ebenfalls. Kürzel mit Punkten können deshalb
+mehrere Teile belegen. Zeichen werden als **Unicode-Skalare** gezählt, nicht als
+UTF-8-Bytes, UTF-16-Codeeinheiten oder Grapheme. NFD bleibt unverändert: `A` und ein
+kombinierendes Trema sind zwei Skalare.
+
+Trimmen und Leer-Prüfung verwenden in beiden Implementierungen diese feste
+Unicode-White_Space-Menge, unabhängig von Foundation oder Rusts Unicode-Version:
+**U+0009–U+000D, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028,
+U+2029, U+202F, U+205F, U+3000**. U+200B gehört ausdrücklich nicht dazu und zählt
+als Inhalt. Diese Regel gilt für Titel, Eintragstexte, Empfehlungen, Zuständigkeit,
+Termin und Kurzfassung. Inhaltsfelder werden nur auf Leerheit geprüft; ihr Text
+wird dabei nicht verändert.
 
 ## Schritte
 
@@ -54,7 +66,8 @@ wegen Offline-Transport nicht zusammenhängend eintreffen.
 | `add_recommendation` | `recommendation`; wird stets als Vorschlag angelegt |
 | `discard_recommendation` | `target_id`, nur `person` |
 | `adopt_recommendation` | `target_id`, `block_id`, `item` mit neuer ID, nur `person` |
-| `set_summary` | `summary` und Belege; mehr als fünf Sätze verwirft den Schritt |
+| `set_summary` | `summary` und Belege; mehr als fünf Satzteile oder 1000 Skalare verwirft den Schritt |
+| `schreibrecht_uebernehmen` | `neuer_schreiber`, `epoche`, `bestaetigt_bis` (Map Schreiber-ID → letzte anerkannte `sequence`), nur `person` |
 
 `appointment_id` wird von der Planungsanbindung geliefert, nicht aus Modelltext
 abgeleitet. Ohne diese Herkunft bleibt ein Agenda-Punkt immer `unplanned`, auch
@@ -80,10 +93,59 @@ erneut Belege. Ein übernommener/verworfener Vorschlag bleibt als solcher sichtb
 unbekannter Vorgänger kann nach späterer Ankunft gültig werden. Nur den materialisierten
 Stand fortzuschreiben reicht für Offline-Abgleich nicht aus.
 
+### Gemeinsame Schreibautorität
+
+Je Stand gibt es **eine gemeinsame Schreibautorität**, keine unabhängige höchste
+Epoche pro Gerät. Ein Übergabeschritt wird vom neuen Schreiber geschrieben:
+`writer == neuer_schreiber`, `writer_epoch == epoche`; seine Epoche muss streng
+größer als die vorherige sein. `bestaetigt_bis` ist erforderlich, enthält nur
+nichtleere Schreiber-IDs und nichtnegative Ganzzahlen; fehlende Schreiber haben
+Grenze 0. Die Übergabe benötigt keinen Transkriptbeleg, mitgelieferte Belege müssen
+aber gültig sein. Sie ändert keine Inhalts- oder Fortschrittsfelder.
+
+Beispiel PC → iPhone: `op: "schreibrecht_uebernehmen"`, `writer: "iphone"`,
+`writer_epoch: 2`, `neuer_schreiber: "iphone"`, `epoche: 2`,
+`bestaetigt_bis: {"pc": 12}`. PC-Schritte aus der vorigen Schreibphase mit Nummer
+≤ 12 bleiben erhalten oder werden nach späterer Ankunft aufgenommen. PC-Schritte
+darüber werden als `veraltete_epoche` verworfen. **Personenschritte unterliegen
+derselben Sperre**; `author: "person"` umgeht sie nicht.
+
+Die Grenze der ersten folgenden gültigen Übergabe schließt eine Schreibphase
+dauerhaft ab. Eine zweite Übergabe iPhone → Tablet sperrt die iPhone-Phase mit
+deren eigener Grenze; sie entfernt niemals bereits bestätigte PC-Schritte, auch
+wenn ihre Map keinen PC mehr nennt oder dessen kleinere Nummer enthält. Jede
+historische Phase behält ihre Abschlussgrenze. Übergabeschritte selbst bleiben
+Teil der Historie. Bloß vorläufig materialisierte Schritte ohne Bestätigung dürfen
+beim Eintreffen einer Übergabe oberhalb ihrer Grenze entfallen; bestätigte Historie
+wird durch spätere Epochenwechsel nicht rückwirkend entfernt.
+
+Vor der ersten expliziten Übergabe bestimmt das Minimum nach
+`(writer_epoch, sequence, writer, step_id)` unter den gewöhnlichen Schritten mit
+gültigem Umschlag die Anfangsautorität. Schritte, deren Paar `(writer_epoch, writer)`
+einem gültigen Übergabekandidaten entspricht und deren `sequence` größer als dessen
+Nummer ist, gehören zu dessen neuer Schreibphase und bestimmen diese Anfangsautorität
+nicht. Kleinere/gleiche Nummern können eine bereits vorhandene Anfangsautorität
+nachweisen: Eine Übergabe in derselben Epoche ist dann nicht streng steigend und
+wird verworfen. Auch ein später wegen kausaler Fehler ausgeschlossener Kandidat
+erteilt seiner Folgephase kein implizites Anfangsschreibrecht. Ohne übrige Schritte startet die
+Übergabefolge bei Epoche 0 ohne Schreiber.
+Ohne Übergaben bestimmt dasselbe Minimum die Anfangsautorität der gesamten Menge.
+`import_v1` vergibt kein Schreibrecht und bleibt von der Epochensperre ausgenommen.
+Eine höhere Epoche in einem Inhaltsschritt allein erteilt kein Schreibrecht.
+
+Bei konkurrierenden Übergaben derselben Epoche gewinnt die nach UTF-8-Bytes
+kleinere neue Schreiber-ID, danach die kleinere Schritt-ID. Verlierer und ihre
+Inhaltsschritte werden mit `veraltete_epoche` verworfen; ihre Bestätigungs-Maps
+werden nicht vereinigt. Dies ist eine deterministische Konfliktregel im Datenvertrag,
+keine Identitätsprüfung durch einen Transportdienst.
+
 1. Gleiche Schritt-ID einmal berücksichtigen. Bei widersprüchlicher Nutzlast gewinnt
    die nach UTF-8-Bytes kleinste kanonische Schritt-Nutzlast, unabhängig von Ankunft.
-2. Höchste Epoche jedes Schreibers über die gesamte Menge bestimmen; ältere Schritte
-   als `stale_epoch` verwerfen und zählen.
+2. Übergaben mit gültigem Umschlag, Person als Urheber, gültiger Nutzlast und gültigen
+   Belegen nach `(epoche, neuer_schreiber, step_id)` sortieren. Pro Epoche den ersten
+   Kandidaten nehmen, nur streng steigende Epochen oberhalb 0 zulassen. Daraus die
+   Schreibphasen und ihre Abschlussgrenzen bestimmen. Unberechtigte Schritte als
+   `veraltete_epoche` verwerfen und in `stale_epochs` zählen.
 3. Unbekannte Vorgänger als `unknown_predecessor` verwerfen. Ein verworfener Vorgänger
    verwirft abhängig folgende Schritte transitiv als `rejected_predecessor`.
 4. Unter den kausal verfügbaren Schritten jeweils das Minimum nach
@@ -94,6 +156,14 @@ Stand fortzuschreiben reicht für Offline-Abgleich nicht aus.
    Fortschrittsmetadaten unverändert. Unbekanntes Ziel: `unknown_target`; weitere
    Gründe beispielsweise `missing_evidence`, `invalid_evidence`, `invalid_payload`,
    `person_required`, `summary_too_long`. Zähler/Ablehnungsbericht ändern sich trotzdem.
+
+Scheitert eine ausgewählte Übergabe wegen ihrer kausalen Vorgänger, wird sie mit
+diesem Ablehnungsgrund aus der Kandidatenmenge entfernt und die Auswertung wiederholt,
+bis keine ausgewählte Übergabe mehr scheitert. Eine Übergabe auf unbekannter,
+verworfener oder zyklischer Basis darf keine Sperre anderer Schritte erzeugen.
+Die Wiederholung entfernt mindestens einen Kandidaten und terminiert. Alle Regeln
+arbeiten auf der vollständigen eindeutigen Menge und sind unabhängig von der
+Ankunftsreihenfolge; auch verspätete Vorgänger werden bei jedem `result` neu bewertet.
 
 Ziel-IDs erzeugender Schritte sollten als kausale Vorgänger angegeben werden;
 der Reducer erfindet keine Kausalbeziehung aus einer Ziel-ID. Der Ablehnungsbericht
@@ -107,7 +177,12 @@ und `migration_steps()` öffnen denselben v1-Stand. `topic` wird zum Block, folg
 zum Block „Ohne Thema“. `suggestion` wird ausschließlich zur Empfehlung. Status,
 Antwortbelege, alle Originalfelder, `tick`, Zähler und Zusammenfassung bleiben im
 `legacy_v1`-Archiv erhalten. Eine zu lange alte Kurzfassung wird für die v2-Ansicht
-auf fünf Sätze gekürzt; der vollständige Text bleibt archiviert.
+auf fünf Satzteile und 1000 Unicode-Skalare gekürzt; der vollständige Text bleibt
+archiviert. Zuerst wird mit der festen White_Space-Menge getrimmt, dann werden
+höchstens 1000 Skalare gelesen. Sobald fünf nichtleere Teile durch `.`, `!`, `?`
+abgeschlossen sind, endet das Lesen vor dem nächsten Nicht-Leerraum-Skalar.
+Abschließend wird erneut mit derselben Menge getrimmt. Es gibt keine Normalisierung
+und keine nachträglich angehängten Auslassungszeichen.
 
 Das Archiv verwendet ebenfalls snake_case und Millisekunden. Zusätzliche
 `start_seconds_bits`, `end_seconds_bits` und `processed_through_seconds_bits` sind

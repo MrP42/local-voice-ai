@@ -346,6 +346,9 @@ public struct StandStep: Codable, Equatable, Sendable {
     public var agenda: StandAgenda?
     public var status: String?
     public var summary: String?
+    public var neuer_schreiber: String?
+    public var epoche: Int64?
+    public var bestaetigt_bis: StandWriterLimits?
     public var legacy_v1: StandLegacyState?
     public init(
         step_id: String = "",
@@ -364,6 +367,9 @@ public struct StandStep: Codable, Equatable, Sendable {
         agenda: StandAgenda? = nil,
         status: String? = nil,
         summary: String? = nil,
+        neuer_schreiber: String? = nil,
+        epoche: Int64? = nil,
+        bestaetigt_bis: StandWriterLimits? = nil,
         legacy_v1: StandLegacyState? = nil
     ) {
         self.step_id = step_id
@@ -382,9 +388,12 @@ public struct StandStep: Codable, Equatable, Sendable {
         self.agenda = agenda
         self.status = status
         self.summary = summary
+        self.neuer_schreiber = neuer_schreiber
+        self.epoche = epoche
+        self.bestaetigt_bis = bestaetigt_bis
         self.legacy_v1 = legacy_v1
     }
-    private enum CodingKeys: String, CodingKey { case step_id, writer, writer_epoch, sequence, author, predecessors, evidence, op, target_id, block_id, item, block, recommendation, agenda, status, summary, legacy_v1 }
+    private enum CodingKeys: String, CodingKey { case step_id, writer, writer_epoch, sequence, author, predecessors, evidence, op, target_id, block_id, item, block, recommendation, agenda, status, summary, legacy_v1, neuer_schreiber, epoche, bestaetigt_bis }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         step_id = try c.decode(String.self, forKey: .step_id)
@@ -403,6 +412,9 @@ public struct StandStep: Codable, Equatable, Sendable {
         agenda = try c.decodeIfPresent(StandAgenda.self, forKey: .agenda)
         status = try c.decodeIfPresent(String.self, forKey: .status)
         summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        neuer_schreiber = try c.decodeIfPresent(String.self, forKey: .neuer_schreiber)
+        epoche = try c.decodeIfPresent(Int64.self, forKey: .epoche)
+        bestaetigt_bis = try c.decodeIfPresent(StandWriterLimits.self, forKey: .bestaetigt_bis)
         legacy_v1 = try c.decodeIfPresent(StandLegacyState.self, forKey: .legacy_v1)
     }
     public func encode(to encoder: Encoder) throws {
@@ -423,6 +435,9 @@ public struct StandStep: Codable, Equatable, Sendable {
         try c.encode(agenda, forKey: .agenda)
         try c.encode(status, forKey: .status)
         try c.encode(summary, forKey: .summary)
+        try c.encode(neuer_schreiber, forKey: .neuer_schreiber)
+        try c.encode(epoche, forKey: .epoche)
+        try c.encode(bestaetigt_bis, forKey: .bestaetigt_bis)
         try c.encode(legacy_v1, forKey: .legacy_v1)
     }
 }
@@ -594,3 +609,31 @@ public struct StandLegacyState: Codable, Equatable, Sendable {
     }
 }
 
+
+// String-keyed dictionaries normalize Unicode equality. Writer IDs must retain
+// byte identity, including distinct NFC/NFD keys in an acknowledgement map.
+struct StandMapKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+}
+
+public struct StandWriterLimits: Codable, Equatable, Sendable {
+    var values: [Data: Int64]
+    public init(_ values: [String: Int64] = [:]) {
+        self.values = Dictionary(uniqueKeysWithValues: values.map { (Data($0.key.utf8), $0.value) })
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: StandMapKey.self)
+        values = [:]
+        for key in c.allKeys { values[Data(key.stringValue.utf8)] = try c.decode(Int64.self, forKey: key) }
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: StandMapKey.self)
+        for (writer, number) in values {
+            try c.encode(number, forKey: StandMapKey(stringValue: String(decoding: writer, as: UTF8.self)))
+        }
+    }
+    func limit(_ writer: String) -> Int64 { values[Data(writer.utf8)] ?? 0 }
+}

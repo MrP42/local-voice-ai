@@ -19,26 +19,7 @@ pub fn migrate(v1: &LegacyState) -> Stand {
         legacy_v1: Some(v1.clone()),
         ..Stand::default()
     };
-    // Legacy summary may exceed five sentences. Preserve the full original in
-    // legacy_v1 and expose only the first five in the v2 summary.
-    let mut sentences = 0;
-    let mut content = false;
-    let mut summary = String::new();
-    for c in v1.summary.chars() {
-        if sentences == 5 && !c.is_whitespace() {
-            break;
-        }
-        summary.push(c);
-        if matches!(c, '.' | '!' | '?') {
-            if content {
-                sentences += 1;
-                content = false;
-            }
-        } else if !c.is_whitespace() {
-            content = true;
-        }
-    }
-    stand.summary = summary.trim().into();
+    stand.summary = super::text::short_summary(&v1.summary);
     let mut block: Option<usize> = None;
     for old in &v1.items {
         let refs = evidence(&old.evidence);

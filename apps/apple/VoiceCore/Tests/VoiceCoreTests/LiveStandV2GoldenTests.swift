@@ -30,18 +30,18 @@ final class LiveStandV2GoldenTests: XCTestCase {
             _ = try log.result()
         }
         let result = try log.result()
-        XCTAssertEqual(try result.stand.canonicalJSON(), fixture.erwartet.stand, fixture.name)
+        XCTAssertEqual(Data(try result.stand.canonicalJSON().utf8), Data(fixture.erwartet.stand.utf8), fixture.name)
         XCTAssertEqual(result.rejections, fixture.erwartet.verworfen, fixture.name)
         log.merge(steps)
-        XCTAssertEqual(try log.result().stand.canonicalJSON(), fixture.erwartet.stand, "duplicate log: \(fixture.name)")
+        XCTAssertEqual(Data(try log.result().stand.canonicalJSON().utf8), Data(fixture.erwartet.stand.utf8), "duplicate log: \(fixture.name)")
         if let v1 = fixture.ausgang, let archived = initial {
             let migrated = try v1.standV2()
             let opened = try StandMigration.open(JSONEncoder().encode(v1))
-            XCTAssertEqual(try opened.canonicalJSON(), migrated.canonicalJSON(), "open native v1")
+            XCTAssertEqual(Data(try opened.canonicalJSON().utf8), Data(try migrated.canonicalJSON().utf8), "open native v1")
             let reopened = try StandMigration.open(Data(migrated.canonicalJSON().utf8))
-            XCTAssertEqual(try reopened.canonicalJSON(), migrated.canonicalJSON(), "v1 twice")
+            XCTAssertEqual(Data(try reopened.canonicalJSON().utf8), Data(try migrated.canonicalJSON().utf8), "v1 twice")
             let replayed = try StandReducer.reduce(v1.standV2Steps(), segments: [])
-            XCTAssertEqual(try replayed.stand.canonicalJSON(), migrated.canonicalJSON(), "migration steps")
+            XCTAssertEqual(Data(try replayed.stand.canonicalJSON().utf8), Data(try migrated.canonicalJSON().utf8), "migration steps")
             XCTAssertEqual(migrated.legacy_v1, archived)
         }
     }

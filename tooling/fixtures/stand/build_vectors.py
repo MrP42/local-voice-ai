@@ -92,6 +92,22 @@ def step(id, op, n, **changes):
     return out
 
 
+def takeover(id, writer, epoch, acknowledged, **changes):
+    return step(
+        id,
+        "schreibrecht_uebernehmen",
+        1,
+        writer=writer,
+        writer_epoch=epoch,
+        author="person",
+        evidence=[],
+        neuer_schreiber=writer,
+        epoche=epoch,
+        bestaetigt_bis=acknowledged,
+        **changes,
+    )
+
+
 OPEN = step("01", "open_block", 1, block=block())
 ADD = step("02", "add", 2, block_id="b1", item=item(), predecessors=["01"])
 BASE = state(blocks=[block(items=[item()])], processed_through=1000)
@@ -235,18 +251,23 @@ emit(
 )
 emit(
     "10-veraltete-epoche",
-    "Höchste Epoche sperrt alte Schritte, auch bei späterer Ankunft",
-    [OPEN, step("neu", "open_block", 1, writer_epoch=2, block=block("b2"))],
-    state(blocks=[block("b2")], processed_through=1000, stale_epochs=1, rejected=1),
-    [("01", "stale_epoch")],
+    "Übergabe erhält bestätigte Historie und sperrt spätere alte Schritte",
+    [
+        OPEN,
+        takeover("handover", "phone", 2, {"pc": 1}),
+        step("alt", "set_summary", 2, summary="Veraltet."),
+    ],
+    state(blocks=[block()], processed_through=1000, stale_epochs=1, rejected=1),
+    [("alt", "veraltete_epoche")],
     merge=True,
 )
 emit(
     "11-offline-merge",
-    "Kausal zuerst, danach feste Ordnung bei zwei Offline-Schreibern",
+    "Offline-Schreiber übernimmt ausdrücklich und erhält PC-Historie",
     [
         OPEN,
         ADD,
+        takeover("handover", "phone", 2, {"pc": 3}),
         step(
             "pc-change",
             "change",
@@ -258,14 +279,15 @@ emit(
         step(
             "phone-change",
             "change",
-            1,
+            2,
             writer="phone",
+            writer_epoch=2,
             target_id="q1",
             item=item(text="Telefon-Frage?"),
             predecessors=["02"],
         ),
     ],
-    state(blocks=[block(items=[item(text="PC-Frage?")])], processed_through=1000),
+    state(blocks=[block(items=[item(text="Telefon-Frage?")])], processed_through=1000),
     merge=True,
 )
 emit(
@@ -753,10 +775,11 @@ emit(
             legacy_v1=archive,
         ),
         step("alt", "set_summary", 1, summary="Alt.", writer_epoch=1),
-        step("neu", "set_summary", 1, summary="Neu.", writer_epoch=2),
+        takeover("handover", "phone", 2, {"pc": 0}),
+        step("neu", "set_summary", 2, summary="Neu.", writer="phone", writer_epoch=2),
     ],
     dict(old_state, summary="Neu.", summary_evidence=[EV], stale_epochs=1, rejected=5),
-    [("alt", "stale_epoch")],
+    [("alt", "veraltete_epoche")],
     merge=True,
 )
 emit(
@@ -870,4 +893,296 @@ emit(
         legacy_v1=boundary_archive,
     ),
     initial=boundary_v1,
+)
+
+
+emit(
+    "37-pc-iphone-grenze",
+    "Später PC-Inhalt bis Grenze bleibt; Personenschritt darüber wird gesperrt",
+    [
+        OPEN,
+        ADD,
+        takeover("handover", "iphone", 2, {"pc": 2}),
+        step(
+            "late-person",
+            "answer",
+            3,
+            target_id="q1",
+            author="person",
+            evidence=[],
+            predecessors=["02"],
+        ),
+    ],
+    dict(BASE, rejected=1, stale_epochs=1),
+    [("late-person", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "38-zwei-uebernahmen",
+    "Zweite Übergabe entfernt niemals schon bestätigte PC-Historie",
+    [
+        OPEN,
+        ADD,
+        takeover("h1", "iphone", 2, {"pc": 2}),
+        step(
+            "answer",
+            "answer",
+            2,
+            writer="iphone",
+            writer_epoch=2,
+            author="person",
+            evidence=[],
+            target_id="q1",
+            predecessors=["02", "h1"],
+        ),
+        takeover("h2", "tablet", 3, {"iphone": 2}, predecessors=["h1"]),
+        step("late", "set_summary", 3, writer="iphone", writer_epoch=2, summary="Alt."),
+    ],
+    state(
+        blocks=[block(items=[item(status="answered")])],
+        processed_through=1000,
+        rejected=1,
+        stale_epochs=1,
+    ),
+    [("late", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "39-konkurrierende-uebernahmen",
+    "Kleinere Schreiber-ID gewinnt gleiche Epoche; Verlierer und Inhalt gesperrt",
+    [
+        OPEN,
+        takeover("h-phone", "phone", 2, {"pc": 1}),
+        takeover("h-iphone", "iphone", 2, {"pc": 1}),
+        step(
+            "loser", "set_summary", 2, writer="phone", writer_epoch=2, summary="Falsch."
+        ),
+        step(
+            "winner",
+            "set_summary",
+            2,
+            writer="iphone",
+            writer_epoch=2,
+            summary="Richtig.",
+        ),
+    ],
+    state(
+        blocks=[block()],
+        summary="Richtig.",
+        summary_evidence=[EV],
+        processed_through=1000,
+        rejected=2,
+        stale_epochs=2,
+    ),
+    [("h-phone", "veraltete_epoche"), ("loser", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "40-gleicher-schreiber-neue-epoche",
+    "Auch eigener Epochenwechsel braucht Übergabe und erhält bestätigte Schritte",
+    [
+        OPEN,
+        takeover("h", "pc", 2, {"pc": 1}),
+        step("neu", "set_summary", 2, writer_epoch=2, summary="Neu."),
+    ],
+    state(
+        blocks=[block()], summary="Neu.", summary_evidence=[EV], processed_through=1000
+    ),
+    merge=True,
+)
+for number, space, label, empty in [
+    (41, "\u200b", "zero-width", False),
+    (42, "\u00a0", "nbsp", True),
+    (43, "\u3000", "ideographic", True),
+]:
+    emit(
+        f"{number}-leerraum-{label}",
+        "Feste White_Space-Menge für Titel und Satzteile",
+        [
+            step("open", "open_block", 1, block=block(title=space)),
+            step(
+                "summary",
+                "set_summary",
+                2,
+                summary="Eins. Zwei. Drei. Vier. Fünf." + space,
+            ),
+        ],
+        state(
+            blocks=[] if empty else [block(title=space)],
+            summary="Eins. Zwei. Drei. Vier. Fünf." + space if empty else "",
+            summary_evidence=[EV] if empty else [],
+            processed_through=1000,
+            rejected=1,
+        ),
+        [("open", "invalid_payload")] if empty else [("summary", "summary_too_long")],
+    )
+
+nfd = "A\u0308"
+for number, text, summary in [
+    (
+        44,
+        "\u00a0" + nfd + ". Zwei. Drei. Vier. Fünf.\u3000\u200bSechs.",
+        nfd + ". Zwei. Drei. Vier. Fünf.",
+    ),
+    (45, nfd * 501, nfd * 500),
+]:
+    legacy = dict(
+        summary=text,
+        items=[],
+        transcriptVersion=1,
+        processedThrough=0,
+        tick=0,
+        rejected=0,
+    )
+    archived = dict(
+        summary=text,
+        items=[],
+        transcript_version=1,
+        processed_through=0,
+        processed_through_seconds_bits=bits(0),
+        tick=0,
+        rejected=0,
+    )
+    emit(
+        f"{number}-v1-unicode-skalar",
+        "Migration zählt Skalare und bewahrt NFD unverändert",
+        [],
+        state(summary=summary, legacy_v1=archived),
+        initial=legacy,
+    )
+emit(
+    "46-summary-skalar-grenze",
+    "1001 Skalare werden abgelehnt, auch bei nur 501 Graphemen",
+    [
+        step("ok", "set_summary", 1, summary=nfd * 500),
+        step("long", "set_summary", 2, summary=nfd * 500 + "x"),
+    ],
+    state(summary=nfd * 500, summary_evidence=[EV], processed_through=1000, rejected=1),
+    [("long", "summary_too_long")],
+)
+emit(
+    "47-ungueltige-uebergabe",
+    "Modell und unbekannte Vorgänger dürfen keine Schreibsperre setzen",
+    [
+        OPEN,
+        dict(takeover("model", "iphone", 2, {}), author="modell"),
+        takeover("missing", "tablet", 3, {}, predecessors=["absent"]),
+    ],
+    state(blocks=[block()], processed_through=1000, rejected=2),
+    [("model", "person_required"), ("missing", "unknown_predecessor")],
+    merge=True,
+)
+emit(
+    "48-epoche-null-sperrt-nicht",
+    "Eine nicht steigende Übergabe darf die Anfangsautorität nicht verdrängen",
+    [OPEN, takeover("zero", "iphone", 0, {})],
+    state(blocks=[block()], processed_through=1000, rejected=1, stale_epochs=1),
+    [("zero", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "49-leerraum-alle-inhalte",
+    "U+200B ist Inhalt, U+00A0 und U+3000 sind in allen Inhaltstypen leer",
+    [
+        OPEN,
+        step("item", "add", 2, block_id="b1", item=item(text="\u200b")),
+        step("empty-item", "add", 3, block_id="b1", item=item("q2", text="\u00a0")),
+        step("rec", "add_recommendation", 4, recommendation=rec(text="\u200b")),
+        step(
+            "empty-rec",
+            "add_recommendation",
+            5,
+            recommendation=rec("r2", text="\u3000"),
+        ),
+        step(
+            "agenda",
+            "set_agenda_status",
+            6,
+            target_id="a1",
+            status="open",
+            agenda=dict(agenda[0], title="\u200b"),
+        ),
+        step(
+            "empty-agenda",
+            "set_agenda_status",
+            7,
+            target_id="a2",
+            status="open",
+            agenda=dict(agenda[1], title="\u00a0\u3000"),
+        ),
+    ],
+    state(
+        blocks=[block(items=[item(text="\u200b")])],
+        recommendations=[rec(text="\u200b")],
+        agenda=[dict(agenda[0], title="\u200b", status="open")],
+        processed_through=1000,
+        rejected=3,
+    ),
+    [
+        ("empty-item", "invalid_payload"),
+        ("empty-rec", "invalid_payload"),
+        ("empty-agenda", "invalid_payload"),
+    ],
+)
+emit(
+    "50-verlierer-bestaetigt-nichts",
+    "Die Bestätigungsgrenze des Verlierers darf alte Schritte nicht freigeben",
+    [
+        OPEN,
+        ADD,
+        takeover("h-phone", "phone", 2, {"pc": 99}),
+        takeover("h-iphone", "iphone", 2, {"pc": 1}),
+    ],
+    state(blocks=[block()], processed_through=1000, rejected=2, stale_epochs=2),
+    [("02", "veraltete_epoche"), ("h-phone", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "51-epoche-ohne-uebergabe",
+    "Eine höhere Epoche in gewöhnlichen Schritten erteilt kein Schreibrecht",
+    [OPEN, step("rogue", "set_summary", 2, writer_epoch=2, summary="Falsch.")],
+    state(blocks=[block()], processed_through=1000, rejected=1, stale_epochs=1),
+    [("rogue", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "52-uebergabe-abgelehnter-vorgaenger",
+    "Übergabe auf verworfener Basis setzt keine rückwirkende Sperre",
+    [
+        OPEN,
+        step("bad", "set_summary", 2, evidence=[], summary="Falsch."),
+        takeover("h", "iphone", 2, {"pc": 2}, predecessors=["bad"]),
+    ],
+    state(blocks=[block()], processed_through=1000, rejected=2),
+    [("bad", "missing_evidence"), ("h", "rejected_predecessor")],
+    merge=True,
+)
+emit(
+    "53-uebergabe-muss-steigen",
+    "Eine Übergabe mit gleicher Epoche verdrängt die bisherige Autorität nicht",
+    [OPEN, takeover("h", "iphone", 1, {"pc": 1})],
+    state(blocks=[block()], processed_through=1000, rejected=1, stale_epochs=1),
+    [("h", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "54-eigene-uebergabe-muss-steigen",
+    "Auch beim selben Schreiber darf die Übergabe nicht in derselben Epoche bleiben",
+    [OPEN, dict(takeover("h", "pc", 1, {"pc": 1}), sequence=2)],
+    state(blocks=[block()], processed_through=1000, rejected=1, stale_epochs=1),
+    [("h", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "55-ungueltige-uebergabe-erteilt-nichts",
+    "Eine kausal ungültige Anfangsübergabe erteilt auch implizit kein Schreibrecht",
+    [
+        takeover("h", "iphone", 2, {}, predecessors=["missing"]),
+        step(
+            "data", "set_summary", 2, writer="iphone", writer_epoch=2, summary="Falsch."
+        ),
+    ],
+    state(rejected=2, stale_epochs=1),
+    [("h", "unknown_predecessor"), ("data", "veraltete_epoche")],
+    merge=True,
 )

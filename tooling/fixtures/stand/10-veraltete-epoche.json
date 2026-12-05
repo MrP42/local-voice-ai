@@ -1,6 +1,6 @@
 {
   "name": "10-veraltete-epoche",
-  "beschreibung": "Höchste Epoche sperrt alte Schritte, auch bei späterer Ankunft",
+  "beschreibung": "Übergabe erhält bestätigte Historie und sperrt spätere alte Schritte",
   "ausgang": null,
   "segmente": [
     {
@@ -47,10 +47,25 @@
       }
     },
     {
-      "step_id": "neu",
-      "writer": "pc",
+      "step_id": "handover",
+      "writer": "phone",
       "writer_epoch": 2,
       "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "phone",
+      "epoche": 2,
+      "bestaetigt_bis": {
+        "pc": 1
+      }
+    },
+    {
+      "step_id": "alt",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 2,
       "author": "modell",
       "predecessors": [],
       "evidence": [
@@ -61,31 +76,16 @@
           "end": 1000
         }
       ],
-      "op": "open_block",
-      "block": {
-        "id": "b2",
-        "title": "Bericht",
-        "start": 0,
-        "end": null,
-        "status": "open",
-        "evidence": [
-          {
-            "transcript_version": 1,
-            "segment_id": "s1",
-            "start": 0,
-            "end": 1000
-          }
-        ],
-        "items": []
-      }
+      "op": "set_summary",
+      "summary": "Veraltet."
     }
   ],
   "erwartet": {
-    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b2\",\"items\":[],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":1,\"schema\":\"lva.stand/2\",\"stale_epochs\":1,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b1\",\"items\":[],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":1,\"schema\":\"lva.stand/2\",\"stale_epochs\":1,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
     "verworfen": [
       {
-        "schritt_id": "01",
-        "grund": "stale_epoch"
+        "schritt_id": "alt",
+        "grund": "veraltete_epoche"
       }
     ]
   },

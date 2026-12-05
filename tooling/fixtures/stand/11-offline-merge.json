@@ -1,6 +1,6 @@
 {
   "name": "11-offline-merge",
-  "beschreibung": "Kausal zuerst, danach feste Ordnung bei zwei Offline-Schreibern",
+  "beschreibung": "Offline-Schreiber übernimmt ausdrücklich und erhält PC-Historie",
   "ausgang": null,
   "segmente": [
     {
@@ -84,6 +84,21 @@
       }
     },
     {
+      "step_id": "handover",
+      "writer": "phone",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "phone",
+      "epoche": 2,
+      "bestaetigt_bis": {
+        "pc": 3
+      }
+    },
+    {
       "step_id": "pc-change",
       "writer": "pc",
       "writer_epoch": 1,
@@ -123,8 +138,8 @@
     {
       "step_id": "phone-change",
       "writer": "phone",
-      "writer_epoch": 1,
-      "sequence": 1,
+      "writer_epoch": 2,
+      "sequence": 2,
       "author": "modell",
       "predecessors": [
         "02"
@@ -159,7 +174,7 @@
     }
   ],
   "erwartet": {
-    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b1\",\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"q1\",\"kind\":\"question\",\"owner\":null,\"status\":\"open\",\"text\":\"PC-Frage?\"}],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b1\",\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"q1\",\"kind\":\"question\",\"owner\":null,\"status\":\"open\",\"text\":\"Telefon-Frage?\"}],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
     "verworfen": []
   },
   "merge": true

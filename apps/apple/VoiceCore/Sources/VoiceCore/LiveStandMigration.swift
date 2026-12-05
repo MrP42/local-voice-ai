@@ -31,16 +31,7 @@ public enum StandMigration {
     public static func migrate(_ old: StandLegacyState) -> LiveStandV2 {
         var stand = LiveStandV2(summary: old.summary, transcript_version: old.transcript_version,
             processed_through: old.processed_through, rejected: old.rejected, legacy_v1: old)
-        var sentences = 0, content = false, summary = ""
-        for scalar in old.summary.unicodeScalars {
-            let whitespace = CharacterSet.whitespacesAndNewlines.contains(scalar)
-            if sentences == 5 && !whitespace { break }
-            summary.unicodeScalars.append(scalar)
-            if [46, 33, 63].contains(scalar.value) {
-                if content { sentences += 1; content = false }
-            } else if !whitespace { content = true }
-        }
-        stand.summary = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        stand.summary = StandText.shortSummary(old.summary)
         var block: Int?
         for oldItem in old.items {
             let evidence = refs(oldItem.evidence)
