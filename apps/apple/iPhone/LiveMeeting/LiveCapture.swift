@@ -69,6 +69,9 @@ final class LiveCapture: @unchecked Sendable {
     private var accepting = false
     private var currentLevel: Double = 0
     private var limitReported = false
+    private var storageReported = false
+    private var metadataBytes = 0
+    private let storageBudget: RecordingStorageBudget
 
     /// Höchstdauer, im Aufnahmepfad über die geschriebenen Frames durchgesetzt.
     static let maxSeconds: Double = 2 * 60 * 60 - 0.5
@@ -84,10 +87,30 @@ final class LiveCapture: @unchecked Sendable {
     var onInterrupted: (@MainActor @Sendable (String) -> Void)?
     /// Höchstdauer erreicht: es wird nichts mehr angenommen.
     var onLimit: (@MainActor @Sendable () -> Void)?
+    var onStorageLimit: (@MainActor @Sendable () -> Void)?
 
-    init(fileURL: URL, maximumDuration: Double? = LiveCapture.maxSeconds) {
+    init(fileURL: URL, maximumDuration: Double? = LiveCapture.maxSeconds, storageBudget: RecordingStorageBudget) {
         precondition(maximumDuration == nil || (maximumDuration!.isFinite && maximumDuration! > 0))
         self.fileURL = fileURL; self.maximumDuration = maximumDuration
+        self.storageBudget = storageBudget
+    }
+
+    static func freeBytes(at url: URL) throws -> Int {
+        let values = try FileManager.default.attributesOfFileSystem(forPath: url.path)
+        guard let free = values[.systemFreeSize] as? NSNumber else { throw VoiceError.persistence }
+        return max(0, free.intValue)
+    }
+
+    /// Vor dem atomaren Sitzungsschreiben auch dessen wachsenden Platzbedarf einplanen.
+    func reserveMetadata(_ bytes: Int) throws {
+        lock.lock(); defer { lock.unlock() }
+        metadataBytes = max(metadataBytes, bytes)
+        guard storageBudget.allows(audioBytes: Int(writtenFrames) * 2, nextBytes: 0,
+                                   freeBytes: try Self.freeBytes(at: fileURL.deletingLastPathComponent()),
+                                   metadataBytes: metadataBytes) else {
+            storageLimitLocked()
+            throw VoiceError.full
+        }
     }
 
     /// Geschriebene Audiozeit in Sekunden.
@@ -158,7 +181,7 @@ final class LiveCapture: @unchecked Sendable {
     /// Fortsetzen; nach Routenwechsel mit neuem Mikrofonformat. Angenommen wird erst
     /// nach erfolgreicher Neukonfiguration.
     func resume() throws {
-        lock.lock(); let full = writtenFrames >= maxFrames; lock.unlock()
+        lock.lock(); let full = writtenFrames >= maxFrames || storageReported; lock.unlock()
         guard !full else { return }
         try AVAudioSession.sharedInstance().setActive(true)
         try installTapAndStart()
@@ -265,6 +288,11 @@ final class LiveCapture: @unchecked Sendable {
                 forAnalyzer.frameLength = min(forAnalyzer.frameLength, AVAudioFrameCount(Double(remaining) * format.sampleRate / fileFormat.sampleRate))
             }
         }
+        let free = (try? Self.freeBytes(at: fileURL.deletingLastPathComponent())) ?? 0
+        guard storageBudget.allows(audioBytes: Int(writtenFrames) * 2, nextBytes: Int(forFile.frameLength) * 2,
+                                   freeBytes: free, metadataBytes: metadataBytes) else {
+            return storageLimitLocked()
+        }
         do {
             try file.write(from: forFile)
         } catch {
@@ -279,6 +307,15 @@ final class LiveCapture: @unchecked Sendable {
         writtenFrames += AVAudioFramePosition(forFile.frameLength)
         if let forAnalyzer { input?.yield(AnalyzerInput(buffer: forAnalyzer)) }
         if last { limitLocked() }
+    }
+
+    /// Unter demselben Lock wie Schreiben und Pause: nach dem Signal fließt kein Audio mehr.
+    private func storageLimitLocked() {
+        accepting = false
+        appendBoundaryLocked()
+        guard !storageReported else { return }
+        storageReported = true
+        Task { @MainActor [weak self] in self?.onStorageLimit?() }
     }
 
     /// Unter `lock`: sperren, Engine auf dem Hauptthread pausieren, Unterbrechung melden.

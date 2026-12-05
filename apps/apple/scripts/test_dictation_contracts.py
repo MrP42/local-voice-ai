@@ -92,18 +92,38 @@ class DictationContracts(unittest.TestCase):
         join = model.split("func requestJoin()", 1)[1].split("func confirmJoin", 1)[0]
         self.assertLess(join.index("capture?.pause()"), join.index("requestJoin(at:"))
         confirm = model.split("func confirmJoin", 1)[1].split("var audioPosition:", 1)[0]
-        self.assertLess(confirm.index("confirmJoin(record)"), confirm.index("try await save()"))
+        self.assertLess(confirm.index("confirmingJoin(record)"), confirm.index("try await save()"))
         self.assertLess(confirm.index("try await save()"), confirm.index("resume()"))
         self.assertLess(confirm.index("try await save()"), confirm.index("consentGate = candidate"))
         self.assertIn("consentGate?.canRecord == true", model)
         self.assertIn("s.kind = kind", model)
         self.assertIn("consent = before.log; kind = before.kind", confirm)
+        gate = read(CORE).split("public func confirmingJoin", 1)[1]
+        self.assertLess(gate.index("try await persist(candidate)"), gate.index("return candidate"))
         library = read("iPhone/MeetingLibrary.swift")
         recovery = library.split("func recoverLive()", 1)[1].split("#if DEBUG", 1)[0]
         self.assertIn("LiveMeetingModel.abandoned()", recovery)
         self.assertIn("await importLive(url, session)", recovery)
         self.assertIn("JSONDecoder().decode(SessionFile.self", model)
         self.assertIn("var kind: MeetingKind? = nil", model)
+
+    def test_long_dictation_archive_and_recording_budget_are_wired(self):
+        archive = read("VoiceCore/Sources/VoiceCore/Meetings.swift")
+        self.assertIn("unlimited || live.segments.count <= 20_000", archive)
+        self.assertIn("document.consent?.captureDurationLimit == nil", archive)
+        self.assertIn("unlimited: doc.consent?.captureDurationLimit == nil", archive)
+        self.assertIn("func reserveCapture", archive)
+        self.assertIn("reservedBytes(excluding: fixedId)", archive)
+        model = read("iPhone/LiveMeeting/LiveMeetingModel.swift")
+        self.assertLess(model.index("reserveCapture"), model.index("try await capture.start()"))
+        self.assertIn("storageBudget: budget", model)
+        self.assertIn("var hint: String? { model.hint }", read(MODEL))
+        capture = read("iPhone/LiveMeeting/LiveCapture.swift")
+        handle = capture.split("private func handle(", 1)[1].split("private func failLocked", 1)[0]
+        self.assertLess(handle.index("storageBudget.allows"), handle.index("try file.write"))
+        self.assertIn("storageLimitLocked()", handle)
+        self.assertIn("self?.onStorageLimit?()", capture)
+        self.assertIn("await stop()", model.split("private func storageLimitReached", 1)[1])
 
     def test_restart_probe_checks_actual_download_state_before_termination(self):
         ui = read("UITests/VoiceUITests.swift")

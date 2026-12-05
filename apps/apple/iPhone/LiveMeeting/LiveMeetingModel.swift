@@ -51,6 +51,7 @@ final class LiveMeetingModel: ObservableObject {
 
     private var capture: LiveCapture?
     private var consentGate: RecordingConsentGate?
+    private var storageLimited = false
     private var refiner: LiveRefiner?
     private var deferredRefinement: [LiveRefinementRange] = []
     private var session: SessionFile?
@@ -90,16 +91,21 @@ final class LiveMeetingModel: ObservableObject {
         let id = UUID()
         // Vor dem ersten `await`: die Wiederherstellung darf diese Sitzung nicht übernehmen.
         Self.activeId = id
+        storageLimited = false
         phase = .starting
         let dir = Self.runningRoot.appendingPathComponent(id.uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(title) + ".caf"), maximumDuration: log.captureDurationLimit)
+            let free = try LiveCapture.freeBytes(at: dir)
+            let budget = try await MeetingLibrary.shared.reserveCapture(id, freeBytes: free)
+            let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(title) + ".caf"), maximumDuration: log.captureDurationLimit,
+                                      storageBudget: budget)
             capture.voiceProcessing = voiceProcessing
             capture.onUpdate = { [weak self] u in self?.receive(u) }
             capture.onError = { [weak self] e in self?.error = e.localizedDescription }
             capture.onInterrupted = { [weak self] why in self?.interrupted(why) }
             capture.onLimit = { [weak self] in self?.limitReached() }
+            capture.onStorageLimit = { [weak self] in self?.storageLimitReached() }
             let refiner = LiveRefiner(language: try LocalProviders.sttLanguage(), names: participantNames, emails: participantEmails)
             capture.onChunk = { [weak refiner] chunk in refiner?.enqueue(chunk) }
             capture.onRefinementGap = { [weak self] range in self?.deferRefinement(range) }
@@ -119,6 +125,7 @@ final class LiveMeetingModel: ObservableObject {
             self.capture = capture
             try await capture.start()
             phase = .recording
+            if storageLimited { await stop(); return }
             if awakeToken == nil { awakeToken = IdleTimerGuard.app.acquire("Live-Aufnahme") }
             startTimer()
         } catch {
@@ -128,6 +135,7 @@ final class LiveMeetingModel: ObservableObject {
             session = nil
             consentGate = nil
             try? FileManager.default.removeItem(at: dir)
+            try? await MeetingLibrary.shared.releaseCapture(id)
             Self.activeId = nil
             phase = .idle
         }
@@ -139,7 +147,7 @@ final class LiveMeetingModel: ObservableObject {
     }
 
     func resume() {
-        guard phase == .paused, consentGate?.canRecord == true else { return }
+        guard phase == .paused, consentGate?.canRecord == true, !storageLimited else { return }
         do { try capture?.resume(); hint = nil; phase = .recording } catch { self.error = error.localizedDescription }
     }
 
@@ -161,21 +169,25 @@ final class LiveMeetingModel: ObservableObject {
     /// Neue Bestätigung ab `audioPosition`; fortgesetzt wird erst nach dauerhaft gesichertem Nachweis.
     func confirmJoin(_ record: ConsentRecord) async {
         guard phase == .awaitingConsent else { return }
-        guard var candidate = consentGate else { return }
-        let before = candidate
-        do { try candidate.confirmJoin(record) } catch { self.error = "Einwilligung unvollständig oder falsche Audiostelle. Aufnahme bleibt angehalten."; return }
-        consent = candidate.log; kind = candidate.kind
-        phase = .savingConsent
-        do { try await save() } catch {
+        guard let before = consentGate else { return }
+        do {
+            let candidate = try await before.confirmingJoin(record) { candidate in
+                consent = candidate.log; kind = candidate.kind
+                phase = .savingConsent
+                try await save()
+            }
+            // Die Aufnahmeschranke selbst erst nach dem dauerhaften Schreiben freigeben.
+            consentGate = candidate
+        } catch {
             consentGate = before; consent = before.log; kind = before.kind
             phase = .awaitingConsent
-            self.error = "Der Einwilligungsnachweis konnte nicht gespeichert werden. Aufnahme bleibt angehalten."
+            self.error = error is ConsentLog.ConsentError
+                ? "Einwilligung unvollständig oder falsche Audiostelle. Aufnahme bleibt angehalten."
+                : "Der Einwilligungsnachweis konnte nicht gespeichert werden. Aufnahme bleibt angehalten."
             return
         }
-        // Die Aufnahmeschranke selbst erst nach dem dauerhaften Schreiben freigeben.
-        consentGate = candidate
         phase = .paused
-        resume()
+        if storageLimited { await stop() } else { resume() }
     }
 
     /// Audiostelle für eine neue Einwilligung („Person kommt hinzu“).
@@ -265,6 +277,13 @@ final class LiveMeetingModel: ObservableObject {
         Task { await stop() }
     }
 
+    private func storageLimitReached() {
+        storageLimited = true
+        hint = "Speicherbudget erreicht. Die Aufnahme wurde beendet und wird gesichert."
+        guard [.recording, .paused, .awaitingConsent].contains(phase) else { return }
+        Task { await stop() }
+    }
+
     private func markBreak() {
         let at = capture?.seconds ?? seconds
         if breaks.last != at { breaks.append(at) }
@@ -346,14 +365,18 @@ final class LiveMeetingModel: ObservableObject {
     /// Wartet, bis der aktuelle Stand auf dem Datenträger liegt; Fehler werden weitergegeben.
     private func save() async throws {
         guard let (s, r, url) = snapshot() else { return }
-        try await writer.write(s, revision: r, to: url)
+        let capture = capture
+        try await writer.write(s, revision: r, to: url) { bytes in try capture?.reserveMetadata(bytes) }
     }
 
     /// Checkpoint ohne Warten. Scheitert er, wird die Aufnahme pausiert statt still weiterzulaufen.
     private func checkpoint() {
         guard let (s, r, url) = snapshot() else { return }
+        let capture = capture
         Task { [weak self, writer] in
-            do { try await writer.write(s, revision: r, to: url) } catch { self?.saveFailed() }
+            do {
+                try await writer.write(s, revision: r, to: url) { bytes in try capture?.reserveMetadata(bytes) }
+            } catch { self?.saveFailed() }
         }
     }
 
@@ -386,9 +409,11 @@ final class LiveMeetingModel: ObservableObject {
 /// (niedrigere Revision) überschreiben nie neuere.
 actor SessionWriter {
     private var written = 0
-    func write(_ s: LiveMeetingModel.SessionFile, revision: Int, to url: URL) throws {
+    func write(_ s: LiveMeetingModel.SessionFile, revision: Int, to url: URL,
+               prepare: @Sendable (Int) throws -> Void = { _ in }) throws {
         guard revision > written else { return }
         let data = try JSONEncoder().encode(s)
+        try prepare(data.count)
         let dir = url.deletingLastPathComponent()
         let tmp = dir.appendingPathComponent(".sitzung-\(revision).tmp")
         defer { try? FileManager.default.removeItem(at: tmp) }

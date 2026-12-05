@@ -14,6 +14,14 @@ final class MeetingLibrary: ObservableObject {
     @Published private(set) var importBusy = false
     @Published var error: String?
     private var archive: MeetingArchive?
+    func reserveCapture(_ id: UUID, freeBytes: Int) async throws -> RecordingStorageBudget {
+        guard let archive else { throw VoiceError.persistence }
+        return try await archive.reserveCapture(id, freeBytes: freeBytes)
+    }
+    func releaseCapture(_ id: UUID) async throws {
+        guard let archive else { throw VoiceError.persistence }
+        try await archive.releaseCapture(id)
+    }
     /// Eingang in der App-Gruppe (Share-Extension, „Öffnen in“, Dateiauswahl).
     private var inbox: MeetingInbox?
     private var draining = false
@@ -232,7 +240,10 @@ final class MeetingLibrary: ObservableObject {
             let duration = (measured?.isFinite == true && measured! > 0) ? measured! : session.seconds
             guard duration.isFinite, duration > 0.5 else {
                 // Nur eine wirklich leere Sitzung wird verworfen, nie eine mit Inhalt.
-                if session.isEmpty { try? FileManager.default.removeItem(at: folder) }
+                if session.isEmpty {
+                    try FileManager.default.removeItem(at: folder)
+                    try await archive.releaseCapture(session.id)
+                }
                 else { self.error = "Die Aufnahme ist gesichert, aber nicht lesbar. Sie bleibt erhalten und wird erneut versucht." }
                 return
             }
@@ -253,6 +264,8 @@ final class MeetingLibrary: ObservableObject {
 
     /// Nach Absturz oder Beenden während einer Aufnahme: gesicherte Sitzungen übernehmen.
     func recoverLive() async {
+        try? await archive?.releaseUnstartedCaptures(runningRoot: LiveMeetingModel.runningRoot,
+                                                   activeId: LiveMeetingModel.activeId)
         for (url, session) in LiveMeetingModel.abandoned() { await importLive(url, session) }
     }
 
