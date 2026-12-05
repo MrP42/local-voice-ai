@@ -79,6 +79,8 @@ def reason_guard(runtime):
 
 def adoption_guard(runtime):
     adopt = body(runtime, 'public mutating func adoptRecommendation(')
+    assert adopt.startswith('guard let target = adoptTarget(id),')
+    assert adopt.endswith('return true') and adopt.count('return ') == 2
     assert 'let target = adoptTarget(id)' in adopt
     assert 'let b = blocks.firstIndex(where: { standEqual($0.id, target.blockID) })' in adopt
     assert 'let r = recommendations.firstIndex(where: { standEqual($0.id, id) })' in adopt
@@ -154,6 +156,7 @@ class Counterprobes(unittest.TestCase):
             (RUNTIME, reason_guard, 'else { return .keinThema }', 'else { return nil }'),
             (RUNTIME, reason_guard, 'else { return .keinBeleg }', 'else { return .keinThema }'),
             (RUNTIME, adoption_guard, 'let target = adoptTarget(id)', 'let target = runningTopic.map { ($0.id, $0.title) }'),
+            (RUNTIME, adoption_guard, 'public mutating func adoptRecommendation(_ id: String) -> Bool {', 'public mutating func adoptRecommendation(_ id: String) -> Bool { return false'),
             (RUNTIME, adoption_guard, 'standEqual($0.id, target.blockID)', 'standEqual($0.id, "other")'),
             (RUNTIME, adoption_guard, 'blocks[b].items.append(item)', 'blocks[0].items.append(item)'),
             (RUNTIME, adoption_guard, 'recommendations[r].status = "adopted"', 'recommendations[r].status = "proposed"'),
