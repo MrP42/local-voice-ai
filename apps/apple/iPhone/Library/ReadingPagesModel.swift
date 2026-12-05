@@ -6,7 +6,17 @@ import Combine
 final class ReadingPagesModel: ObservableObject {
     static let shared = ReadingPagesModel()
 
-    @Published private(set) var pages: [ReadingPage] = []
+    @Published private(set) var pages: [ReadingPage] = [] { didSet { relist() } }
+    /// Liste im Reiter „Vorlesen“: ohne Textfassungen von Bibliotheksbüchern (Patrick 05.12.: Bücher nur in der
+    /// Bibliothek). Nur Anzeige: `pages` behält alle Seiten für Sync, Player und Konvertierung.
+    @Published private(set) var listed: [ReadingPage] = []
+    /// Vorschau und Zeichenzahl je Seite, abseits des Hauptthreads berechnet. Vorher rechnete jede Zeile bei jedem
+    /// Zeichnen `ReadingPageListText.preview` und `text.count` über den ganzen Text (Bücher: über 500 000 Zeichen).
+    @Published private(set) var summaries: [String: ReadingPageSummary] = [:]
+    private var summaryKeys: [String: ReadingPageSummary.Key] = [:]
+    private var summaryTask: Task<Void, Never>?
+    private var bookPageIDs: Set<String> = []
+    private var libraryBooks: AnyCancellable?
     /// Erst nach dem ersten Laden (abseits des Hauptthreads) gilt eine leere Liste als „keine Seiten“.
     @Published private(set) var loaded = false
     private var initialLoad: Task<Void, Never>?
@@ -36,6 +46,47 @@ final class ReadingPagesModel: ObservableObject {
             else if self.error == self.lastDeletionError { self.error = nil }
             self.lastDeletionError = message
         }
+        libraryBooks = PhoneLibrary.shared.$books.sink { [weak self] books in
+            guard let self else { return }
+            let ids = ReadingPageBookFilter.bookPageIDs(books)
+            guard ids != self.bookPageIDs else { return }
+            self.bookPageIDs = ids
+            self.relist()
+        }
+    }
+
+    /// Liste neu bilden und fehlende oder veraltete Zusammenfassungen im Hintergrund nachrechnen.
+    private func relist() {
+        let shown = ReadingPageBookFilter.listed(pages, hiding: bookPageIDs)
+        listed = shown
+        var keys: [String: ReadingPageSummary.Key] = [:]
+        var todo: [(page: ReadingPage, key: ReadingPageSummary.Key)] = []
+        for page in shown {
+            let key = ReadingPageSummary.Key(page)
+            keys[page.id] = key
+            if summaryKeys[page.id] != key { todo.append((page, key)) }
+        }
+        if summaries.keys.contains(where: { keys[$0] == nil }) {
+            summaries = summaries.filter { keys[$0.key] != nil }
+            summaryKeys = summaryKeys.filter { keys[$0.key] != nil }
+        }
+        guard !todo.isEmpty else { return }
+        let first = summaries.isEmpty
+        summaryTask?.cancel()
+        summaryTask = Task { [weak self] in
+            // Beim Tippen im Editor nicht je Zeichen rechnen; die erste Liste ohne Wartezeit.
+            if !first { do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return } }
+            let done = await Task.detached(priority: .userInitiated) {
+                todo.map { ($0.page.id, $0.key, ReadingPageSummary(page: $0.page)) }
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            var summaries = self.summaries
+            for (id, key, summary) in done {
+                summaries[id] = summary
+                self.summaryKeys[id] = key
+            }
+            self.summaries = summaries
+        }
     }
 
     private func editor() throws -> ReadingPageEditor {
@@ -57,8 +108,14 @@ final class ReadingPagesModel: ObservableObject {
         defer { loaded = true }
         do {
             try prepareForRemote()
-            pages = try editor().store.pages()
+            adopt(try editor().store.pages())
         } catch { report(error) }
+    }
+
+    /// Nur bei echter Änderung veröffentlichen: Zurückgehen löste sonst zwei volle Neuzeichnungen aus
+    /// (`onDisappear` der Seite und `onAppear` der Liste). Unveränderte Seiten vergleichen über den Fingerabdruck.
+    private func adopt(_ fresh: [ReadingPage]) {
+        if fresh != pages { pages = fresh }
     }
 
     /// Editor-Ende und Szenenwechsel sichern ohne Warten auf die Entprellung.
@@ -69,7 +126,7 @@ final class ReadingPagesModel: ObservableObject {
             // Beim Start meldet die Szene zuerst „inaktiv“: Die Liste setzt dann `loadInitial` aus dem Vorladen. Sonst
             // parste dieser Aufruf alle Seiten auf dem Hauptthread (Release-Profil 27.11.: ~340 ms).
             guard loaded else { return }
-            pages = try editor().store.pages()
+            adopt(try editor().store.pages())
         } catch { report(error) }
     }
 
@@ -459,6 +516,34 @@ final class ReadingPagesModel: ObservableObject {
             error = "Der Text ist zu lang (höchstens 2 Millionen Zeichen)."
         } else {
             error = "Der Text konnte nicht gespeichert werden. Bitte freien Speicher prüfen."
+        }
+    }
+}
+
+/// Was eine Zeile der Seitenliste zeigt. Entsteht abseits des Hauptthreads (`ReadingPagesModel.relist`).
+struct ReadingPageSummary: Equatable, Sendable {
+    let preview: String?
+    let characters: Int
+
+    init(page: ReadingPage) {
+        let text = page.text
+        preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)
+        characters = text.count
+    }
+
+    /// Billiger Stand einer Seite (ohne den ganzen Text zu lesen): Titel, Länge in UTF-8 und Anfang des Texts.
+    struct Key: Equatable, Sendable {
+        let title: String
+        let length: Int
+        let head: Int
+
+        init(_ page: ReadingPage) {
+            let text = page.text
+            title = page.title
+            length = text.utf8.count
+            var hasher = Hasher()
+            for byte in text.utf8.prefix(8_192) { hasher.combine(byte) }
+            head = hasher.finalize()
         }
     }
 }
