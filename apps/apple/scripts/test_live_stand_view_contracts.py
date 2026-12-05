@@ -227,7 +227,7 @@ class LiveStandViewContracts(unittest.TestCase):
             "pendingSelection = nil; selection = next",
             "guard let target = LiveRefinement.displayTarget(for: id, in: content.segments) else { return }",
             "jumpTo = target; tab = .transcript",
-            "LiveTranscriptView(content: content, jumpTo: jumpTo, lead: lead)",
+            "LiveTranscriptView(content: content, jumpTo: jumpTo, lead: lead, clearJump: { jumpTo = nil })",
             "onMarker: actions.setMarker,",
             "onPause: { content.recording ? actions.pause() : actions.resume() },",
             "onClose: { tableMode = false })",
@@ -242,13 +242,38 @@ class LiveStandViewContracts(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(board.count(line), 1)
         transcript = screen.split("private struct LiveTranscriptView", 1)[1]
-        self.assertIn(".onChange(of: jumpTo, initial: true) { _, id in if let id { jump(to: id, with: proxy) } }", transcript)
+        self.assertIn(".onChange(of: jumpTo, initial: true) { _, id in if let id { following = false; jump(to: id, with: proxy) } }", transcript)
         # Der Sprung setzt nach: In einer Lazy-Liste landet ein einzelner Sprung zu einer fernen Stelle zu kurz.
-        jump = transcript.split("private func jump(to id: String, with proxy: ScrollViewProxy) {", 1)[1].split("private static let jumpPasses", 1)[0]
+        jump = transcript.split("private func jump(to id: String, anchor: UnitPoint = .center, with proxy: ScrollViewProxy) {", 1)[1].split("private static let jumpPasses", 1)[0]
         self.assertIn("for _ in 0..<Self.jumpPasses {", jump)
-        self.assertEqual(jump.count("proxy.scrollTo(id, anchor: .center)"), 2)
-        self.assertIn("withAnimation { proxy.scrollTo(id, anchor: .center) }", jump)
+        self.assertEqual(jump.count("proxy.scrollTo(id, anchor: anchor)"), 2)
+        self.assertIn("withAnimation { proxy.scrollTo(id, anchor: anchor) }", jump)
         self.assertIn("private static let jumpPasses = 3", transcript)
+        # Das Transkript folgt dem Gespräch (Patrick 05.12.2026: „kein Autoscrollen im Transkript“): Es öffnet am Ende,
+        # folgt neuen Sätzen und der Zeile, die noch erkannt wird, und ruht, sobald die Person selbst scrollt.
+        for line in (".defaultScrollAnchor(.bottom, for: .initialOffset)",
+                     ".onAppear { if jumpTo == nil { jump(to: Self.endID, anchor: .bottom, with: proxy) } }",
+                     ".onChange(of: shown.count) { _, _ in follow(proxy) }",
+                     ".onChange(of: content.volatile) { _, _ in follow(proxy) }",
+                     "guard following, jumpTo == nil else { return }",
+                     "proxy.scrollTo(Self.endID, anchor: .bottom)",
+                     "if phase == .interacting { following = false }",
+                     "if phase == .idle, nearEnd, jumpTo == nil { following = true }",
+                     ".overlay(alignment: .bottom) { if !following { endButton(proxy) } }",
+                     "clearJump(); following = true",
+                     'Label("Zum Ende", systemImage: "arrow.down")',
+                     '.accessibilityIdentifier("liveTranscriptEnd")',
+                     "Color.clear.frame(height: 1).id(Self.endID).accessibilityHidden(true)"):
+            with self.subTest(line=line):
+                self.assertEqual(transcript.count(line), 1)
+        # Der Endanker steht nach allem anderen, auch nach der Zeile, die noch erkannt wird.
+        self.assertLess(transcript.index('.id("volatile")'), transcript.index(".id(Self.endID)"))
+        self.assertLess(transcript.index("legend(shown)"), transcript.index(".id(Self.endID)"))
+        ui = read("UITests/VoiceUITests.swift")
+        for check in ('app.buttons["liveTranscriptEnd"]', "inside(newest, of: transcript)",
+                      "toEnd.waitForNonExistence(timeout: 5)", 'XCTAssertFalse(toEnd.exists'):
+            with self.subTest(check=check):
+                self.assertIn(check, ui)
         # Die Probe ist lang genug, dass der UI-Test einen fernen Sprung prüft.
         probe = read("iPhone/LiveMeeting/LiveStandProbe.swift")
         self.assertIn("private static let filler: [LiveSegment] = (0..<54).map { index in", probe)

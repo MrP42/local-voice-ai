@@ -253,7 +253,7 @@ struct LiveMeetingBoard: View {
             LiveStandView(display: display, aiAllowed: content.aiAllowed, select: { selection = $0 },
                           confirmDone: actions.confirmDone, openAgenda: { showAgenda = true }, lead: lead)
         case .transcript:
-            LiveTranscriptView(content: content, jumpTo: jumpTo, lead: lead)
+            LiveTranscriptView(content: content, jumpTo: jumpTo, lead: lead, clearJump: { jumpTo = nil })
         case .notes:
             notesPane
         }
@@ -432,41 +432,93 @@ private struct LiveTranscriptView: View {
     let content: LiveBoardContent
     let jumpTo: String?
     var lead: AnyView?
+    /// Verlässt die zitierte Stelle (die Marke gehört der Ansicht darüber).
+    var clearJump: () -> Void = {}
+    /// Das Transkript folgt dem Gespräch, bis die Person selbst wegscrollt oder ein Zitat eine Stelle zeigt.
+    @State private var following = true
+    @State private var nearEnd = true
 
     var body: some View {
         let shown = LiveRefinement.preferredSegments(content.segments)
         return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    if let lead { lead }
-                    if content.aiStatus.hasPrefix("KI pausiert") {
-                        Text("**\(content.aiStatus).** Aufnahme und Transkript laufen weiter.").font(.subheadline).voiceCard()
-                    }
-                    lines(shown)
-                    if hasBreak(before: shown.count, in: shown) { breakLabel }
-                    if !content.volatile.isEmpty {
-                        Text(content.volatile).italic().foregroundStyle(VoicePalette.secondaryText).id("volatile")
-                            .accessibilityLabel("Wird noch erkannt: " + content.volatile)
-                    }
-                    legend(shown)
-                }.padding(.horizontal, 16).padding(.bottom, 28)
-            }
-            .accessibilityIdentifier("liveTranscript")
-            .onChange(of: jumpTo, initial: true) { _, id in if let id { jump(to: id, with: proxy) } }
-            .onChange(of: shown.count) { _, _ in if jumpTo == nil, let last = shown.last { proxy.scrollTo(last.id, anchor: .bottom) } }
+            scroller(shown)
+                .accessibilityIdentifier("liveTranscript")
+                // Beim Öffnen steht das Neueste da, nicht der Anfang der Besprechung.
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentSize.height - geometry.visibleRect.maxY < Self.endSlack
+                } action: { _, near in nearEnd = near }
+                .onScrollPhaseChange { _, phase in settle(phase) }
+                .overlay(alignment: .bottom) { if !following { endButton(proxy) } }
+                .onChange(of: jumpTo, initial: true) { _, id in if let id { following = false; jump(to: id, with: proxy) } }
+                // Sicherheitsnetz zur Anfangslage: In langen Listen setzt der Sprung nach, bis das Ende wirklich dasteht.
+                .onAppear { if jumpTo == nil { jump(to: Self.endID, anchor: .bottom, with: proxy) } }
+                .onChange(of: shown.count) { _, _ in follow(proxy) }
+                .onChange(of: content.volatile) { _, _ in follow(proxy) }
         }
+    }
+
+    private func scroller(_ shown: [LiveSegment]) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if let lead { lead }
+                if content.aiStatus.hasPrefix("KI pausiert") {
+                    Text("**\(content.aiStatus).** Aufnahme und Transkript laufen weiter.").font(.subheadline).voiceCard()
+                }
+                lines(shown)
+                if hasBreak(before: shown.count, in: shown) { breakLabel }
+                if !content.volatile.isEmpty {
+                    Text(content.volatile).italic().foregroundStyle(VoicePalette.secondaryText).id("volatile")
+                        .accessibilityLabel("Wird noch erkannt: " + content.volatile)
+                }
+                legend(shown)
+                Color.clear.frame(height: 1).id(Self.endID).accessibilityHidden(true)
+            }.padding(.horizontal, 16).padding(.bottom, 28)
+        }
+    }
+
+    private static let endID = "liveTranscriptEndAnchor"
+    /// So nah am Ende gilt die Liste als „beim Neuesten“.
+    private static let endSlack: CGFloat = 120
+
+    /// Wer selbst scrollt, liest nach: Das Folgen ruht. Am Ende angekommen, folgt die Liste wieder.
+    private func settle(_ phase: ScrollPhase) {
+        if phase == .interacting { following = false }
+        if phase == .idle, nearEnd, jumpTo == nil { following = true }
+    }
+
+    /// Neuer Satz oder neue Wörter: ans Ende, solange die Liste folgt (auch die Zeile, die noch erkannt wird).
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard following, jumpTo == nil else { return }
+        proxy.scrollTo(Self.endID, anchor: .bottom)
+    }
+
+    private func endButton(_ proxy: ScrollViewProxy) -> some View {
+        Button {
+            clearJump(); following = true
+            jump(to: Self.endID, anchor: .bottom, with: proxy)
+        } label: {
+            Label("Zum Ende", systemImage: "arrow.down").font(.subheadline.weight(.semibold))
+                .foregroundStyle(VoicePalette.ink)
+                .padding(.horizontal, 16).frame(minHeight: 44)
+                .background(VoicePalette.brand, in: Capsule())
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain).padding(.bottom, 10)
+        .accessibilityHint("Zeigt das Neueste und folgt wieder dem Gespräch")
+        .accessibilityIdentifier("liveTranscriptEnd")
     }
 
     /// Die Liste legt Absätze erst beim Scrollen an und kennt die Lage weit entfernter Stellen vorher nur geschätzt:
     /// Ein einzelner Sprung landet in langen Transkripten zu kurz. Deshalb erst ohne Animation in die Nähe,
     /// nachsetzen, sobald die Absätze dort angelegt sind, und zum Schluss sichtbar ausrichten.
-    private func jump(to id: String, with proxy: ScrollViewProxy) {
+    private func jump(to id: String, anchor: UnitPoint = .center, with proxy: ScrollViewProxy) {
         Task { @MainActor in
             for _ in 0..<Self.jumpPasses {
-                proxy.scrollTo(id, anchor: .center)
+                proxy.scrollTo(id, anchor: anchor)
                 try? await Task.sleep(for: .milliseconds(120))
             }
-            withAnimation { proxy.scrollTo(id, anchor: .center) }
+            withAnimation { proxy.scrollTo(id, anchor: anchor) }
         }
     }
 

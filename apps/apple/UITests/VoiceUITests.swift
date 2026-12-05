@@ -57,6 +57,16 @@ final class VoiceUITests: XCTestCase {
     }
     #endif
 
+    /// Wartet, ohne zu scrollen, bis das Element ganz im sichtbaren Bereich des Behälters liegt.
+    private func inside(_ element: XCUIElement, of container: XCUIElement, timeout: TimeInterval = 8) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if element.exists, !element.frame.isEmpty, container.frame.contains(element.frame) { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return false
+    }
+
     func testVoiceCanBePreviewedSelectedAndRestoredAfterRelaunch() throws {
         let app = XCUIApplication(); app.launch()
         func openVoices() {
@@ -913,7 +923,23 @@ final class VoiceUITests: XCTestCase {
         }
         XCTAssertTrue(visible, "Die zitierte Stelle liegt nach dem Sprung im sichtbaren Bereich des Transkripts")
         keepScreenshot(app, name: "Live-Transkript-Stelle")
+        // An einer zitierten Stelle folgt die Liste nicht; „Zum Ende“ zeigt wieder das Neueste und nimmt die Marke weg.
+        let toEnd = app.buttons["liveTranscriptEnd"]
+        XCTAssertTrue(toEnd.waitForExistence(timeout: 5), "Abseits des Endes gibt es den Weg zurück zum Neuesten")
+        toEnd.tap()
+        let newest = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Kursiv = wird noch erkannt'")).firstMatch
+        XCTAssertTrue(inside(newest, of: transcript), "„Zum Ende“ bringt das Ende des Transkripts in den sichtbaren Bereich")
+        XCTAssertTrue(toEnd.waitForNonExistence(timeout: 5), "Am Ende folgt die Liste wieder; der Knopf verschwindet")
+        XCTAssertFalse(any["liveSegmentShown"].firstMatch.exists, "Die Marke der zitierten Stelle ist weg")
         let standTab = app.buttons["Stand"]
+        XCTAssertTrue(settle(standTab)); standTab.tap()
+        XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 5))
+        // Ohne Zitat geöffnet steht das Transkript beim Neuesten, nicht am Anfang der Besprechung.
+        let transcriptTab = app.buttons["Transkript"]
+        XCTAssertTrue(settle(transcriptTab)); transcriptTab.tap()
+        XCTAssertTrue(inside(newest, of: transcript), "Das Transkript öffnet am Ende")
+        XCTAssertFalse(toEnd.exists, "Am Ende braucht es keinen Knopf „Zum Ende“")
+        keepScreenshot(app, name: "Live-Transkript-Ende")
         XCTAssertTrue(settle(standTab)); standTab.tap()
         XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 5))
         // Agenda aus dem Termin.
