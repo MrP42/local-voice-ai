@@ -1147,14 +1147,14 @@ emit(
 )
 emit(
     "52-uebergabe-abgelehnter-vorgaenger",
-    "Übergabe auf verworfener Basis setzt keine rückwirkende Sperre",
+    "Übergabe mit Inhaltsvorgänger setzt keine rückwirkende Sperre",
     [
         OPEN,
         step("bad", "set_summary", 2, evidence=[], summary="Falsch."),
         takeover("h", "iphone", 2, {"pc": 2}, predecessors=["bad"]),
     ],
     state(blocks=[block()], processed_through=1000, rejected=2),
-    [("bad", "missing_evidence"), ("h", "rejected_predecessor")],
+    [("bad", "missing_evidence"), ("h", "ungueltige_uebernahme")],
     merge=True,
 )
 emit(
@@ -1189,7 +1189,7 @@ emit(
 
 emit(
     "56-ungueltiger-sieger-gueltige-folge",
-    "Ungültiges A darf B/2 und die davon abhängige Folgeübergabe C nicht sperren",
+    "Ungültiges A darf B/2 und die von B abhängige Folgeübergabe C nicht sperren",
     [
         takeover("A", "a", 2, {}, predecessors=["missing"]),
         takeover("B", "b", 2, {}),
@@ -1202,7 +1202,7 @@ emit(
             summary="B bestätigt.",
             predecessors=["B"],
         ),
-        takeover("C", "c", 3, {"b": 2}, predecessors=["B/2"]),
+        takeover("C", "c", 3, {"b": 2}, predecessors=["B"]),
     ],
     state(
         summary="B bestätigt.",
@@ -1215,10 +1215,10 @@ emit(
 )
 emit(
     "57-uebergabe-sperrt-eigene-basis",
-    "Zirkuläre Autorität: Übergabe würde den eigenen gültigen Vorgänger sperren",
+    "Inhaltsvorgänger sind auch bei gültigem Inhalt als Übergabebasis verboten",
     [OPEN, takeover("h", "iphone", 2, {}, predecessors=["01"])],
     state(blocks=[block()], processed_through=1000, rejected=1),
-    [("h", "causal_cycle")],
+    [("h", "ungueltige_uebernahme")],
     merge=True,
 )
 emit(
@@ -1233,16 +1233,16 @@ emit(
     "59-uebergabe-kausaler-zyklus",
     "Ein echter Vorgängerzyklus erteilt kein Schreibrecht",
     [
-        takeover("h", "iphone", 2, {"pc": 1}, predecessors=["data"]),
-        step("data", "set_summary", 1, summary="Zyklus.", predecessors=["h"]),
+        takeover("h", "iphone", 2, {}, predecessors=["data"]),
+        takeover("data", "tablet", 3, {}, predecessors=["h"]),
     ],
     state(rejected=2),
-    [("h", "causal_cycle"), ("data", "rejected_predecessor")],
+    [("h", "causal_cycle"), ("data", "causal_cycle")],
     merge=True,
 )
 emit(
     "60-folge-auf-verlierer-inhalt",
-    "Inhalt eines gültigen Wahlverlierers ist keine gültige Übergabebasis",
+    "Auch Inhalt eines Wahlverlierers führt als Übergabevorgänger zu ungueltige_uebernahme",
     [
         takeover("A", "a", 2, {}),
         takeover("B", "b", 2, {}),
@@ -1261,7 +1261,7 @@ emit(
     [
         ("B", "veraltete_epoche"),
         ("B/2", "veraltete_epoche"),
-        ("C", "rejected_predecessor"),
+        ("C", "ungueltige_uebernahme"),
     ],
     merge=True,
 )
@@ -1275,5 +1275,75 @@ emit(
     ],
     state(rejected=1, stale_epochs=1),
     [("B", "veraltete_epoche")],
+    merge=True,
+)
+
+
+emit(
+    "62-bestaetigter-inhalt-unabhaengige-autoritaet",
+    "A gewinnt Epoche 2; verworfenes B/2 mit demselben Block X darf A/3 und C nicht beeinflussen",
+    [
+        takeover("A", "a", 2, {}),
+        takeover("B", "b", 2, {}),
+        step(
+            "B/2",
+            "open_block",
+            2,
+            writer="b",
+            writer_epoch=2,
+            block=block("X"),
+            predecessors=["B"],
+        ),
+        step(
+            "A/3",
+            "open_block",
+            3,
+            writer="a",
+            writer_epoch=2,
+            block=block("X"),
+            predecessors=["A"],
+        ),
+        takeover("C", "c", 3, {"a": 3}, predecessors=["A"]),
+    ],
+    state(blocks=[block("X")], processed_through=1000, rejected=2, stale_epochs=2),
+    [("B", "veraltete_epoche"), ("B/2", "veraltete_epoche")],
+    merge=True,
+)
+
+emit(
+    "63-ungueltige-uebernahme-transitiv",
+    "Ein Inhaltsvorgänger macht auch davon abhängige Übergaben ungültig",
+    [
+        OPEN,
+        takeover("A", "a", 2, {}, predecessors=["01"]),
+        takeover("B", "b", 3, {}, predecessors=["A"]),
+    ],
+    state(blocks=[block()], processed_through=1000, rejected=2),
+    [("A", "ungueltige_uebernahme"), ("B", "rejected_predecessor")],
+    merge=True,
+)
+emit(
+    "64-mehrere-uebernahmevorgaenger",
+    "Die Epoche muss gegenüber jedem Übergabevorgänger streng steigen",
+    [
+        takeover("A", "a", 2, {}),
+        takeover("B", "b", 3, {}, predecessors=["A"]),
+        takeover("C", "c", 3, {}, predecessors=["A", "B"]),
+        takeover("D", "d", 4, {}, predecessors=["C"]),
+    ],
+    state(rejected=2, stale_epochs=1),
+    [("C", "veraltete_epoche"), ("D", "rejected_predecessor")],
+    merge=True,
+)
+emit(
+    "65-uebernahmewahl-schritt-id",
+    "Bei gleicher Schreiber-ID entscheidet die Schritt-ID, nicht die Nummer",
+    [
+        OPEN,
+        dict(takeover("A", "phone", 2, {"pc": 1}), sequence=9),
+        takeover("Z", "phone", 2, {}),
+    ],
+    state(blocks=[block()], processed_through=1000, rejected=1, stale_epochs=1),
+    [("Z", "veraltete_epoche")],
     merge=True,
 )

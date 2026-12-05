@@ -1,6 +1,6 @@
 {
   "name": "57-uebergabe-sperrt-eigene-basis",
-  "beschreibung": "Zirkuläre Autorität: Übergabe würde den eigenen gültigen Vorgänger sperren",
+  "beschreibung": "Inhaltsvorgänger sind auch bei gültigem Inhalt als Übergabebasis verboten",
   "ausgang": null,
   "segmente": [
     {
@@ -67,7 +67,7 @@
     "verworfen": [
       {
         "schritt_id": "h",
-        "grund": "causal_cycle"
+        "grund": "ungueltige_uebernahme"
       }
     ]
   },

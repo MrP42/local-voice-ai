@@ -1,6 +1,6 @@
 {
   "name": "56-ungueltiger-sieger-gueltige-folge",
-  "beschreibung": "Ungültiges A darf B/2 und die davon abhängige Folgeübergabe C nicht sperren",
+  "beschreibung": "Ungültiges A darf B/2 und die von B abhängige Folgeübergabe C nicht sperren",
   "ausgang": null,
   "segmente": [
     {
@@ -68,7 +68,7 @@
       "sequence": 1,
       "author": "person",
       "predecessors": [
-        "B/2"
+        "B"
       ],
       "evidence": [],
       "op": "schreibrecht_uebernehmen",

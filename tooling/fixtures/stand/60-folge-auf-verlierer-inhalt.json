@@ -1,6 +1,6 @@
 {
   "name": "60-folge-auf-verlierer-inhalt",
-  "beschreibung": "Inhalt eines gültigen Wahlverlierers ist keine gültige Übergabebasis",
+  "beschreibung": "Auch Inhalt eines Wahlverlierers führt als Übergabevorgänger zu ungueltige_uebernahme",
   "ausgang": null,
   "segmente": [
     {
@@ -90,7 +90,7 @@
       },
       {
         "schritt_id": "C",
-        "grund": "rejected_predecessor"
+        "grund": "ungueltige_uebernahme"
       }
     ]
   },

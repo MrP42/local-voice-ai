@@ -15,7 +15,7 @@ Jede JSON-Datei enthält:
 - `merge: true` optional: beide Tests prüfen zusätzlich **jede Permutation** der Ankunft,
   materialisieren jeden Zwischenstand und spielen anschließend alle Schritte nochmals ein.
 
-61 Vektoren decken die Abnahme und zusätzliche Randfälle ab: alle Eintragsarten,
+65 Vektoren decken die Abnahme und zusätzliche Randfälle ab: alle Eintragsarten,
 fehlende/ungültige Belege, Modellvorschlag und Personbestätigung, Empfehlung und
 Übernahme/Verwerfen, doppelte IDs einschließlich widersprüchlicher Nutzlasten,
 Epochenwechsel, Offline-Schreiber, unbekannte Ziele/Vorgänger, transitive Ablehnung,
@@ -35,25 +35,28 @@ Diese bestätigte Historie bleibt bei jeder weiteren Übergabe erhalten. Auch
 Personenschritte oberhalb der Grenze werden mit `veraltete_epoche` verworfen.
 Gleichzeitige Übergaben gleicher Epoche wählen die nach UTF-8-Bytes kleinere neue
 Schreiber-ID, danach Schritt-ID; der Verlierer wird verworfen und bestätigt nichts.
-Die zweistufige Auswertung prüft zunächst die kausale Gültigkeit **aller** Übergaben
-unabhängig vom Wahlsieg, einschließlich streng steigender Vorgängerepochen. Erst
-danach wählen gültige Übergaben die Autoritätskette. Hängt eine Übergabe von einem
-gewöhnlichen Schritt ab, dessen Annahme von der Wahl abhängt, werden die
-Gültigkeitsfehler synchron bis zum Fixpunkt neu berechnet. Vorläufig gescheiterte
-Kandidaten können wieder gültig werden. Nach höchstens `T + 1` Runden pro Versuch
-werden wechselnde Kandidaten als `causal_cycle` fixiert und der Versuch neu gestartet;
-insgesamt höchstens `(T + 1)²` Runden bei `T` eindeutigen Übergaben, identisch in
-Rust und Swift. Ungültige oder kausal scheiternde Übergaben setzen keine Sperre. Der v1-Import ist
+Übergaben dürfen kausal nur von anderen Übergaben abhängen. Ein Inhalts- oder
+Importvorgänger führt zu `ungueltige_uebernahme`; Inhalte werden ausschließlich
+über `bestaetigt_bis` bestätigt. Rust und Swift prüfen zunächst den reinen
+Übernahmegraphen, einschließlich streng steigender Epochen und gültiger Vorgänger,
+unabhängig vom Wahlsieg. Danach wird pro Epoche der deterministische Sieger gewählt.
+Inhalte werden einmal in fester kausaler Ordnung gegen diese feste Kette angewandt.
+Die Autorität bleibt so unabhängig von Inhaltsgültigkeit; Inhalts-Replay und
+Fixpunktiteration entfallen. Ungültige oder kausal scheiternde Übergaben setzen keine Sperre. Der v1-Import ist
 keine Schreibautorität und wird durch Übergaben nicht gesperrt.
 
 Die Fälle 10, 11 und 32 sind an dieses Modell angepasst; alle bisherigen Fallkennungen
 bleiben erhalten. Fälle 37–40 und 47–55 prüfen insbesondere verspätete Schritte vor
 und nach der Grenze, zwei Übergaben, konkurrierende Übergaben, Personenschritte,
 fehlende/verworfene Vorgänger und unberechtigte Epochen. Fälle 56–61 ergänzen das
-A/B/C-Gegenbeispiel (ungültiger Gewinner A in Epoche 2, gültiges B samt B/2 und
-Folgeübernahme C in Epoche 3), zirkuläre Autoritätsabhängigkeiten, streng steigende
-kausale Epochen, echte Vorgängerzyklen, Inhalt eines Wahlverlierers und die Gültigkeit
-eines Übergabevorgängers unabhängig von dessen Wahlsieg. Alle sechs
+A/B/C-Beispiel (ungültiges A in Epoche 2, gültiges B samt B/2 und
+Folgeübernahme C mit Vorgänger B in Epoche 3), verbotene Inhaltsvorgänger, streng
+steigende kausale Epochen, echte Übernahmezyklen und die Gültigkeit eines
+Übergabevorgängers unabhängig von dessen Wahlsieg. Fall 62 prüft das Gegenbeispiel:
+A gewinnt gegen B in Epoche 2, B/2 und A/3 erzeugen denselben Block X, C in Epoche 3
+hängt von A ab und bestätigt `a: 3`. X bleibt erhalten. Fälle 63–65 prüfen
+transitive Ablehnung, mehrere Übernahmevorgänger und den Gleichstand nach Schritt-ID.
+Alle zehn
 laufen einschließlich aller Permutationen, Präfixmaterialisierung und Duplikate.
 Die markierten Fälle laufen
 auf Rust und Swift durch sämtliche Ankunftspermutationen mit Präfixmaterialisierung.
@@ -66,7 +69,7 @@ Migration trimmt, liest bis zu dieser Skalar-/Satzgrenze und trimmt abschließen
 der Originaltext bleibt im Archiv. NFD wird nicht normalisiert. Fälle 41–46 und 49
 prüfen diese Regeln einschließlich kombinierender Zeichen. Die Swift-Goldentests
 vergleichen `Data(utf8)`, damit kanonische String-Gleichheit keine Byteabweichung
-verdeckt. Die vollständige Anfangsautoritäts- und Replay-Regel steht im Vertrag.
+verdeckt. Die vollständige Anfangsautoritäts- und Abgleichregel steht im Vertrag.
 
 `build_vectors.py` schreibt die Dateien aus **expliziten Erwartungen**, nicht aus
 dem produktiven Reducer. Es braucht nur Python-Standardbibliothek. Nach Änderungen

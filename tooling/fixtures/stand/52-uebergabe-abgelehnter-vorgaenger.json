@@ -1,6 +1,6 @@
 {
   "name": "52-uebergabe-abgelehnter-vorgaenger",
-  "beschreibung": "Übergabe auf verworfener Basis setzt keine rückwirkende Sperre",
+  "beschreibung": "Übergabe mit Inhaltsvorgänger setzt keine rückwirkende Sperre",
   "ausgang": null,
   "segmente": [
     {
@@ -84,7 +84,7 @@
       },
       {
         "schritt_id": "h",
-        "grund": "rejected_predecessor"
+        "grund": "ungueltige_uebernahme"
       }
     ]
   },

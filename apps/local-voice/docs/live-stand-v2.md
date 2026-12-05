@@ -141,60 +141,49 @@ keine Identitätsprüfung durch einen Transportdienst.
 
 1. Gleiche Schritt-ID einmal berücksichtigen. Bei widersprüchlicher Nutzlast gewinnt
    die nach UTF-8-Bytes kleinste kanonische Schritt-Nutzlast, unabhängig von Ankunft.
-2. **Stufe 1, kausale Gültigkeit:** Alle Übergaben unabhängig von der Autoritätswahl
-   prüfen, auch spätere Wahlverlierer. Umschlag, Person als Urheber, Nutzlast und
-   Belege müssen gültig sein. Alle Vorgänger müssen bekannt und selbst gültig sein.
-   Unbekannte Vorgänger heißen `unknown_predecessor`, verworfene Vorgänger führen
-   transitiv zu `rejected_predecessor`, verbleibende Vorgängerzyklen zu `causal_cycle`.
-   Die Übergabeepoche muss größer als 0, die Anfangsepoche und jede transitive
-   Vorgängerepoche sein; andernfalls gilt `veraltete_epoche`. Dafür wird beim
-   topologischen Anwenden die höchste Vorgängerepoche mitgeführt. In dieser ersten
-   Auswertung werden gewöhnliche Schritte ohne Autoritätssperre angewandt.
+2. **Übernahmegraph:** Übergaben dürfen ausschließlich andere Übergaben als
+   kausale Vorgänger haben. Ein bekannter Inhalts- oder Importvorgänger führt zu
+   `ungueltige_uebernahme`, unabhängig von dessen Inhaltsgültigkeit. Der Bezug auf
+   Inhalte läuft ausschließlich über `bestaetigt_bis`. Alle Übergaben werden vor
+   der Wahl topologisch geprüft: Umschlag, Person als Urheber, Nutzlast und Belege
+   müssen gültig sein, ebenso alle Vorgänger. Unbekannte Vorgänger heißen
+   `unknown_predecessor`, ungültige Vorgänger führen transitiv zu
+   `rejected_predecessor`, verbleibende Vorgängerzyklen zu `causal_cycle`.
+   Die Epoche muss größer als 0, die Anfangsepoche und die Epochen aller direkten
+   Vorgänger sein (`veraltete_epoche` andernfalls). Durch die Gültigkeit der
+   Vorgänger gilt der Anstieg auch transitiv. Hier wird kein Inhalt angewandt.
 3. **Stufe 2, Autoritätswahl:** Nur gültige Übergaben nach
    `(epoche, neuer_schreiber, step_id)` sortieren. Pro Epoche den ersten Kandidaten
    nehmen, nur streng steigende Epochen zulassen. Daraus die Schreibphasen und ihre
-   Abschlussgrenzen bestimmen und gewöhnliche Schritte mit diesen Sperren auswerten.
+   Abschlussgrenzen bestimmen. Diese Kette bleibt während der Inhaltsauswertung fest.
    Unberechtigte Schritte als `veraltete_epoche` verwerfen und in `stale_epochs`
    zählen. Die kausale Gültigkeit einer Übergabe erfordert keinen Wahlsieg ihrer
    Übergabevorgänger. Gewöhnliche Schritte benötigen dagegen erfolgreich angewandte
-   Vorgänger; Inhalt, der von einer verlorenen Übergabe abhängt, ist keine gültige
-   Basis einer weiteren Übergabe.
+   Vorgänger.
 4. Unter den kausal verfügbaren gewöhnlichen Schritten jeweils das Minimum nach
    **(Epoche, Nummer, Schreiber, Schritt-ID)** anwenden. Ein Schritt ist erst nach
-   allen erfolgreich angewandten Vorgängern verfügbar. Verbleibende Zyklen heißen
+   allen erfolgreich angewandten Vorgängern verfügbar. Er wird genau einmal gegen
+   die feste Kette ausgewertet: Schreiber und Epoche müssen zur Phase passen;
+   gibt es eine folgende Übergabe, darf seine Nummer deren `bestaetigt_bis`-Grenze
+   nicht überschreiten. Sonst gilt `veraltete_epoche`. Verbleibende Zyklen heißen
    `causal_cycle`.
 5. Jeder Schritt wird auf einer Kopie angewandt; bei Fehler bleibt der Inhalt samt
    Fortschrittsmetadaten unverändert. Unbekanntes Ziel: `unknown_target`; weitere
    Gründe beispielsweise `missing_evidence`, `invalid_evidence`, `invalid_payload`,
    `person_required`, `summary_too_long`. Zähler/Ablehnungsbericht ändern sich trotzdem.
 
-Eine Übergabe kann von einem gewöhnlichen Schritt abhängen, dessen Annahme erst
-durch die Autoritätswahl feststeht. Diese Rückkopplung wird in Rust und Swift mit
-derselben **synchronen Fixpunktiteration** aufgelöst. Start ist die Fehler-Map aus
-Stufe 1. Aus der aktuellen Map wird ein Plan gewählt; anschließend werden alle
-Übergaben erneut kausal geprüft, ohne Wahlsieg als Voraussetzung. Gewöhnliche
-Vorgänger unterliegen jetzt dem Plan. Die neue Fehler-Map **ersetzt** die vorige;
-vorläufige Fehler werden nicht gesammelt. Nur die autoritätsunabhängigen Fehler
-aus Stufe 1 bleiben fest. So kann eine vorläufig gescheiterte Übergabe wieder gültig
-werden. Stabilität bedeutet Gleichheit der gesamten Fehler-Map einschließlich Gründen.
-
-Bei `T` eindeutigen Übergaben werden je Versuch höchstens `T + 1` solcher Runden
-ausgeführt. Ist die Map dann nicht stabil, erhalten alle Übergaben, deren Eintrag
-(Anwesenheit oder Grund) innerhalb dieses Versuchs wechselte, fest `causal_cycle`.
-Danach startet der Versuch erneut mit den Fehlern aus Stufe 1 und diesen festen
-Zyklusfehlern. Jeder Neustart fixiert mindestens eine weitere Übergabe; nach
-höchstens `T + 1` Versuchen und damit `(T + 1)²` Runden ist die Map stabil. Diese
-konservative Obergrenze ist Teil des Vertrags, keine zeitabhängige Abbruchentscheidung.
-Am Fixpunkt wird die endgültige Autoritätskette gewählt. Ausgewählte Übergaben
-übernehmen ihr bereits geprüftes Gültigkeitsergebnis; gewöhnliche Schritte werden
-anschließend atomar und kausal angewandt. Die Prüfungsauswertungen verändern den
-Ergebnisstand und seine Zähler nicht.
+Die Autorität ist damit unabhängig von der Inhaltsgültigkeit. Es gibt weder
+Inhalts-Replay zur Prüfung von Übergaben noch Fixpunktiteration. Gewählte Übergaben
+übernehmen ihr geprüftes Gültigkeitsergebnis; gewöhnliche Schritte werden danach
+einmal atomar und kausal angewandt. Bestätigte Historie bleibt erhalten.
 
 Beispiel: A und B konkurrieren in Epoche 2, A gewinnt lexikographisch, nennt aber
 einen unbekannten Vorgänger. C in Epoche 3 bestätigt B bis Sequenz 2 und hängt von
-B/2 ab. A scheidet vor der Wahl aus. B, B/2 und C werden gültig; C behält keinen
-vorläufigen Fehler aus einem Plan mit A. Eine Übergabe auf unbekannter, verworfener
-oder zyklischer Basis erzeugt keine Sperre anderer Schritte. Alle Regeln arbeiten
+B-Übergabe ab. A scheidet vor der Wahl aus. B, B/2 und C werden gültig.
+Gegenbeispiel: Sind A und B gültig, gewinnt A. B/2 und A/3 erzeugen denselben Block
+X; C hängt von der A-Übergabe ab und bestätigt `a: 3`. B/2 wird vor der
+Inhaltsanwendung gesperrt, A/3 erzeugt X und bleibt nach C erhalten. Eine Übergabe
+auf unbekannter, ungültiger oder zyklischer Basis erzeugt keine Sperre anderer Schritte. Alle Regeln arbeiten
 auf der vollständigen eindeutigen Menge und sind unabhängig von der Ankunftsreihenfolge;
 auch verspätete Vorgänger werden bei jedem `result` neu bewertet.
 
