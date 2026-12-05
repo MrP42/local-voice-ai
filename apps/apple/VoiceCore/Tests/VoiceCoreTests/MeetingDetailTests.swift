@@ -75,16 +75,49 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try doc.updateNote(note.id, text: "x"))
     }
 
-    func testNamesRequireSpeakerAndLiteralEvidence() throws {
+    private func reply(_ doc: MeetingDocument, texts: [String], quotes: [String],
+                       version: String? = nil, start: Double = 10, speaker: String = "s1") throws -> Data {
+        let boundVersion = try version ?? doc.transcriptVersion()
+        let claims: [[String: Any]] = zip(texts, quotes).map { text, quote in
+            let evidence: [[String: Any]] = quote.isEmpty ? [] : [[
+                "segmentId": "final:7", "start": start, "end": 20, "speaker": speaker,
+                "quote": quote, "transcriptVersion": boundVersion
+            ]]
+            return ["text": text, "evidence": evidence]
+        }
+        return try JSONSerialization.data(withJSONObject: ["claims": claims, "calculation": ""])
+    }
+
+    func testSelfIntroductionIsOnlySuggestionAndUserAssignmentIsExported() throws {
         var doc = document()
-        XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "s1"))
         doc.segments[0].text = "Ich bin Anna. Anna übernimmt die Aufgabe."
         try doc.setSpeakerName("Anna", for: "s1")
-        XCTAssertEqual(doc.speakerNames?["s1"], "Anna")
-        XCTAssertThrowsError(try doc.setSpeakerName("Berta", for: "s1"))
-        XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "unknown"))
+        XCTAssertEqual(doc.suggestedSpeakerNames?["s1"], "Anna")
+        XCTAssertNil(doc.speakerNames?["s1"])
+        XCTAssertNil(doc.verifiedSpeakerName(for: "s1"))
+        XCTAssertFalse(MeetingExport.text(doc).contains("[Anna]"))
+        try doc.setSpeakerName("Berta", for: "s1", userAssigned: true)
         let restored = try JSONDecoder().decode(MeetingDocument.self, from: JSONEncoder().encode(doc))
-        XCTAssertEqual(restored.speakerNames, doc.speakerNames)
+        XCTAssertEqual(restored.verifiedSpeakerName(for: "s1"), "Berta")
+        XCTAssertTrue(MeetingExport.text(restored).contains("[Berta]"))
+        // Ein späterer automatischer Vorschlag darf die Nutzerzuordnung nicht überschreiben.
+        try doc.setSpeakerName("Anna", for: "s1")
+        XCTAssertEqual(doc.verifiedSpeakerName(for: "s1"), "Berta")
+        try doc.setSpeakerName(nil, for: "s1")
+        XCTAssertNil(doc.verifiedSpeakerName(for: "s1"))
+        XCTAssertNil(doc.suggestedSpeakerNames?["s1"])
+        XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "unknown", userAssigned: true))
+    }
+
+    func testLegacyUnassignedNameDecodesAsSuggestionEvenWithSelfIntroduction() throws {
+        var doc = document()
+        doc.segments[0].text = "Ich bin Anna, unserer Projektleiterin, gestern begegnet."
+        doc.speakerNames = ["s1": "Anna"]
+        let restored = try JSONDecoder().decode(MeetingDocument.self, from: JSONEncoder().encode(doc))
+        XCTAssertEqual(restored.suggestedSpeakerNames?["s1"], "Anna")
+        XCTAssertNil(restored.speakerNames?["s1"])
+        XCTAssertNil(restored.verifiedSpeakerName(for: "s1"))
+        XCTAssertFalse(MeetingExport.text(restored).contains("[Anna]"))
     }
 
     func testSelfIntroductionMustBelongToNamedSpeaker() throws {
@@ -92,33 +125,99 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         doc.segments.append(.init(index: 8, start: 20, end: 30, text: "Hier spricht Anna.", speaker: "s2"))
         XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "s1"))
         try doc.setSpeakerName("Anna", for: "s2")
-        XCTAssertEqual(doc.verifiedSpeakerName(for: "s2"), "Anna")
-        doc.segments[0].text = "Ich bin Anna begegnet."
-        XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "s1"))
+        XCTAssertEqual(doc.suggestedSpeakerNames?["s2"], "Anna")
+        XCTAssertNil(doc.verifiedSpeakerName(for: "s2"))
     }
 
-    func testUnsubstantiatedAnswerAndForgedEvidence() throws {
+    func testPassiveParaphraseIsCitedWithoutSemanticVerification() throws {
         let doc = document()
-        let unsupported = Data(#"{"text":"Unbekannt","evidence":[],"unsupported":true,"calculation":"Keine Quelle"}"#.utf8)
-        XCTAssertTrue(try MeetingQuestions.validate(unsupported, document: doc).unsupported)
-        let forged = Data(#"{"text":"Berta","evidence":[{"segmentId":"final:7","start":10,"end":20,"speaker":"s1","quote":"Berta"}],"unsupported":false,"calculation":""}"#.utf8)
-        XCTAssertThrowsError(try MeetingQuestions.validate(forged, document: doc))
-        let silent = Data(#"{"text":"Behauptung","evidence":[],"unsupported":false,"calculation":""}"#.utf8)
-        XCTAssertThrowsError(try MeetingQuestions.validate(silent, document: doc))
+        let data = try reply(doc, texts: ["Die Aufgabe wird von Anna übernommen."],
+                             quotes: ["ANNA, übernimmt   die Aufgabe!"])
+        let answer = try MeetingQuestions.validate(data, document: doc)
+        XCTAssertFalse(answer.unsupported)
+        XCTAssertTrue(answer.claims[0].cited)
+        XCTAssertEqual(answer.evidence.count, 1)
+    }
+
+    func testQuoteNormalizationPreservesSymbols() throws {
+        var doc = document()
+        doc.segments[0].text = "Kosten: 10 €."
+        let answer = try MeetingQuestions.validate(reply(doc, texts: ["Kosten"], quotes: ["Kosten: 10 $"]),
+                                                   document: doc)
+        XCTAssertTrue(answer.unsupported)
+        XCTAssertFalse(answer.claims[0].cited)
+    }
+
+    func testForgedMissingAndStaleQuotesAreUncited() throws {
+        let doc = document()
+        for (quote, version) in [("Berta übernimmt", try doc.transcriptVersion()),
+                                 ("", try doc.transcriptVersion()),
+                                 ("Anna übernimmt", "old-version")] {
+            let answer = try MeetingQuestions.validate(reply(doc, texts: ["Behauptung"], quotes: [quote],
+                                                             version: version), document: doc)
+            XCTAssertTrue(answer.unsupported)
+            XCTAssertFalse(answer.claims[0].cited)
+            XCTAssertTrue(answer.evidence.isEmpty)
+        }
+        let missingVersion = Data(#"{"claims":[{"text":"Anna","evidence":[{"segmentId":"final:7","start":10,"end":20,"speaker":"s1","quote":"Anna"}]}],"calculation":""}"#.utf8)
+        XCTAssertTrue(try MeetingQuestions.validate(missingVersion, document: doc).unsupported)
+    }
+
+    func testQuoteFromPriorTranscriptVersionIsUncitedEvenIfQuoteStillExists() throws {
+        var doc = document()
+        let data = try reply(doc, texts: ["Aufgabe übernommen"], quotes: ["Anna übernimmt"])
+        doc.segments[0].text += " Weitere Information."
+        let answer = try MeetingQuestions.validate(data, document: doc)
+        XCTAssertTrue(answer.unsupported)
+        XCTAssertFalse(answer.claims[0].cited)
+        XCTAssertEqual(answer.transcriptVersion, try doc.transcriptVersion())
+    }
+
+    func testMixedAnswerPreservesCitationStatusPerClaim() throws {
+        let doc = document()
+        let answer = try MeetingQuestions.validate(reply(doc, texts: ["Aufgabe übernommen", "Erfunden"],
+                                                         quotes: ["Anna übernimmt", "Berta"]), document: doc)
+        XCTAssertFalse(answer.unsupported)
+        XCTAssertEqual(answer.claims.map(\.cited), [true, false])
+        XCTAssertEqual(answer.claims[1].text, "Erfunden")
+        XCTAssertEqual(answer.evidence.count, 1)
+        XCTAssertTrue(answer.claims[1].evidence.isEmpty)
+        let restored = try JSONDecoder().decode(MeetingAnswer.self, from: JSONEncoder().encode(answer))
+        XCTAssertEqual(restored, answer)
+    }
+
+    func testValidCitationSurvivesInvalidCitationInSameClaim() throws {
+        let doc = document()
+        let data = try reply(doc, texts: ["Aufgabe"], quotes: ["Anna übernimmt"])
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var claims = try XCTUnwrap(object["claims"] as? [[String: Any]])
+        var evidence = try XCTUnwrap(claims[0]["evidence"] as? [[String: Any]])
+        var forged = evidence[0]; forged["quote"] = "Berta"
+        evidence.append(forged); claims[0]["evidence"] = evidence; object["claims"] = claims
+        let answer = try MeetingQuestions.validate(JSONSerialization.data(withJSONObject: object), document: doc)
+        XCTAssertTrue(answer.claims[0].cited)
+        XCTAssertEqual(answer.claims[0].evidence.count, 1)
+    }
+
+    func testEmptyAndBlankClaimsAreRejected() throws {
+        let doc = document()
+        for json in [#"{"claims":[],"calculation":""}"#,
+                     #"{"claims":[{"text":"  ","evidence":[]}],"calculation":""}"#] {
+            XCTAssertThrowsError(try MeetingQuestions.validate(Data(json.utf8), document: doc))
+        }
     }
 
     func testEvidenceVersionAndJumpSurviveRefinementByTimeNotIndex() throws {
         var doc = document()
-        let data = Data(#"{"text":"Anna übernimmt","evidence":[{"segmentId":"final:7","start":10,"end":20,"speaker":"s1","quote":"Anna übernimmt"}],"unsupported":false,"calculation":"Wörtliche Fundstelle"}"#.utf8)
+        let data = try reply(doc, texts: ["Anna übernimmt"], quotes: ["Anna übernimmt"])
         let answer = try MeetingQuestions.validate(data, document: doc)
-        XCTAssertEqual(answer.transcriptVersion, try doc.transcriptVersion())
         doc.segments = [.init(index: 99, start: 9, end: 15, text: "Anna übernimmt", speaker: "s1"),
                         .init(index: 100, start: 15, end: 22, text: "die Aufgabe.", speaker: "s1")]
-        XCTAssertNotEqual(answer.transcriptVersion, try doc.transcriptVersion())
         let jump = try answer.resolveEvidence(0, in: doc)
         XCTAssertEqual(jump.second, 10)
         XCTAssertEqual(jump.segmentIds, ["final:99", "final:100"])
         XCTAssertTrue(jump.transcriptChanged)
+        XCTAssertTrue(try MeetingQuestions.validate(data, document: doc).unsupported)
         doc.segments = []
         XCTAssertThrowsError(try answer.resolveEvidence(0, in: doc))
         XCTAssertThrowsError(try answer.resolveEvidence(0, in: document()))
@@ -126,25 +225,26 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
 
     func testRefinedLiveSegmentsReplaceCoveredFinalSegmentsAndRebindJump() throws {
         var doc = document()
-        let data = Data(#"{"text":"Anna","evidence":[{"segmentId":"final:7","start":10,"end":20,"speaker":"s1","quote":"Anna"}],"unsupported":false,"calculation":"Zitat"}"#.utf8)
+        let data = try reply(doc, texts: ["Anna"], quotes: ["Anna"])
         let answer = try MeetingQuestions.validate(data, document: doc)
         doc.liveSegments = [.init(id: "refined-a", start: 10, end: 14, text: "Anna", speaker: "s1", refined: true),
                             .init(id: "refined-b", start: 14, end: 20, text: "übernimmt die Aufgabe.", speaker: "s1", refined: true)]
         let jump = try answer.resolveEvidence(0, in: doc)
         XCTAssertEqual(jump.segmentIds, ["refined-a", "refined-b"])
         XCTAssertTrue(jump.transcriptChanged)
-        XCTAssertThrowsError(try MeetingQuestions.validate(data, document: doc))
+        XCTAssertTrue(try MeetingQuestions.validate(data, document: doc).unsupported)
     }
 
-    func testEvidenceRejectsWrongTimesSpeakerAndMissingConsent() throws {
+    func testEvidenceWithWrongTimesSpeakerOrMissingConsentIsUncited() throws {
         var doc = document()
-        let valid = #"{"text":"Anna","evidence":[{"segmentId":"final:7","start":10,"end":20,"speaker":"s1","quote":"Anna"}],"unsupported":false,"calculation":"Zitat"}"#
-        for invalid in [valid.replacingOccurrences(of: "\"start\":10", with: "\"start\":11"),
-                        valid.replacingOccurrences(of: "\"speaker\":\"s1\"", with: "\"speaker\":\"s2\"") ] {
-            XCTAssertThrowsError(try MeetingQuestions.validate(Data(invalid.utf8), document: doc))
+        let wrongTime = try reply(doc, texts: ["Anna"], quotes: ["Anna"], start: 11)
+        let wrongSpeaker = try reply(doc, texts: ["Anna"], quotes: ["Anna"], speaker: "s2")
+        let valid = try reply(doc, texts: ["Anna"], quotes: ["Anna"])
+        for invalid in [wrongTime, wrongSpeaker] {
+            XCTAssertTrue(try MeetingQuestions.validate(invalid, document: doc).unsupported)
         }
         doc.consent = nil
-        XCTAssertThrowsError(try MeetingQuestions.validate(Data(valid.utf8), document: doc))
+        XCTAssertTrue(try MeetingQuestions.validate(valid, document: doc).unsupported)
     }
 
     func testPlaybackBounds() {
@@ -164,13 +264,15 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         doc.segments.append(.init(index: 8, start: 20, end: 30, text: "Gesperrter Inhalt"))
         let probe = QuestionProbe()
         let model = QuestionModel(probe: probe,
-            reply: #"{"text":"Unbekannt","evidence":[],"unsupported":true,"calculation":"Keine Quelle"}"#)
+            reply: #"{"claims":[{"text":"Unbekannt","evidence":[]}],"calculation":"Keine Quelle"}"#)
         let session = try await ModelGate.open(model, purpose: .meetingMinutes, subjectId: doc.id.uuidString,
             dataCategories: ["Transkript", "Teilnehmernamen"], state: ModelAccessState())
         let result = try await MeetingQuestions.answer("Wer?", document: doc, session: session)
         XCTAssertTrue(result.unsupported)
         var requests = await probe.requests
         XCTAssertEqual(requests.count, 1)
+        XCTAssertTrue(requests[0].messages.first?.text.contains("claims") == true)
+        XCTAssertTrue(requests[0].messages.first?.text.contains(try doc.transcriptVersion()) == true)
         XCTAssertTrue(requests[0].messages.last?.text.contains("Anna übernimmt") == true)
         XCTAssertFalse(requests[0].messages.last?.text.contains("Gesperrter Inhalt") == true)
         let incomplete = try await ModelGate.open(model, purpose: .meetingMinutes, subjectId: doc.id.uuidString,
@@ -206,7 +308,7 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         let restored = try await reopened.load(doc.id)
         XCTAssertEqual(restored.notes.first?.text, "Geändert")
         XCTAssertEqual(restored.segments.count, 1)
-        XCTAssertEqual(restored.speakerNames?["s1"], "Anna")
+        XCTAssertEqual(restored.suggestedSpeakerNames?["s1"], "Anna")
         try await reopened.deleteNote(doc.id, noteId: note.id)
         let deleted = try await reopened.load(doc.id)
         XCTAssertTrue(deleted.notes.isEmpty)
@@ -226,9 +328,10 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         let requests = await probe.requests
         XCTAssertTrue(requests.isEmpty)
     }
-    func testAnswerWithDifferentNameThanQuoteIsUnsupported() throws {
-        let data = Data(#"{"text":"Berta übernimmt","evidence":[{"segmentId":"final:7","start":10,"end":20,"speaker":"s1","quote":"Anna übernimmt"}],"unsupported":false,"calculation":""}"#.utf8)
-        XCTAssertTrue(try MeetingQuestions.validate(data, document: document()).unsupported)
+    func testCitationDoesNotClaimSemanticTruth() throws {
+        let doc = document()
+        let data = try reply(doc, texts: ["Berta übernimmt"], quotes: ["Anna übernimmt"])
+        XCTAssertTrue(try MeetingQuestions.validate(data, document: doc).claims[0].cited)
     }
 
     func testExportRejectsLegacyMentionAndAcceptsExplicitUserAssignment() throws {
@@ -249,7 +352,7 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         doc.segments.append(.init(index: 99, start: 10, end: 20, text: "Anna übernimmt die Aufgabe."))
         let probe = QuestionProbe()
         let model = QuestionModel(probe: probe,
-            reply: #"{"text":"Unbekannt","evidence":[],"unsupported":true,"calculation":""}"#)
+            reply: #"{"claims":[{"text":"Unbekannt","evidence":[]}],"calculation":""}"#)
         let session = try await ModelGate.open(model, purpose: .meetingMinutes, subjectId: doc.id.uuidString,
             dataCategories: ["Transkript", "Teilnehmernamen"], state: ModelAccessState())
         _ = try await MeetingQuestions.answer("Welche Aufgabe übernimmt Anna?", document: doc,
@@ -284,7 +387,7 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         let state = ModelAccessState(policy: .open, targets: [external.route: ModelResolvedTarget(vendor: "Test",
             url: URL(string: "https://example.invalid/v1/chat/completions")!)])
         var attempted: [ModelRoute] = []
-        let reply = #"{"text":"Unbekannt","evidence":[],"unsupported":true,"calculation":""}"#
+        let reply = #"{"claims":[{"text":"Unbekannt","evidence":[]}],"calculation":""}"#
         let answer = try await MeetingQuestions.answer("Wer?", document: doc, candidates: [first, external, second]) { choice in
             attempted.append(choice.route)
             return try await ModelGate.open(QuestionModel(route: choice.route, probe: probe, reply: reply,
