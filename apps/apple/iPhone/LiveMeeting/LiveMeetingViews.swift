@@ -206,7 +206,7 @@ struct LiveMeetingScreen: View {
             if case .start = mode { Task { await model.start(title: title, consent: record, participantNames: model.calendarParticipantNames) } } else { Task { await model.confirmJoin(record) } }
         }, onCancel: {
             consentFor = nil
-            if case .start = mode { dismiss() }
+            if case .start = mode { model.cancelPreparation(); dismiss() }
         }).interactiveDismissDisabled()
     }
 

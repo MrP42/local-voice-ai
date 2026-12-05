@@ -8,6 +8,29 @@ public struct LiveMarker: Codable, Equatable, Sendable, Identifiable {
     public var evidence: [StandEvidence]
 }
 
+/// MainActor-owned checkpoint protection shared by consent saves and revocations.
+/// A provisional consent log may only be written by its explicit transaction.
+/// Release only AFTER restoring the authoritative consent log on either outcome.
+public struct LiveConsentCheckpoint: Sendable {
+    private var savingConsent = false
+    private var deferredCheckpoint = false
+    public init() {}
+
+    public mutating func beginConsent() { savingConsent = true }
+
+    public mutating func requestCheckpoint() -> Bool {
+        guard !savingConsent else { deferredCheckpoint = true; return false }
+        return true
+    }
+
+    /// Returns whether a checkpoint was deferred and must now be taken afresh.
+    public mutating func endConsent() -> Bool {
+        savingConsent = false
+        defer { deferredCheckpoint = false }
+        return deferredCheckpoint
+    }
+}
+
 /// Serial durable session writes, shared with the MainActor model and exercised
 /// by VoiceCore tests. A writer belongs to one recording session.
 public actor SessionWriter {

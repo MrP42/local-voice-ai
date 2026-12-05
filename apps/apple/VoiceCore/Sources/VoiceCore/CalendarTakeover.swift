@@ -108,6 +108,27 @@ public final class CalendarMeetingTakeover {
     }
 }
 
+/// An idle selection is scoped to one preparation, including all field grants.
+/// Discarding it also clears the title/stand used by an ordinary subsequent start.
+@MainActor
+public struct CalendarMeetingPreparation {
+    public private(set) var takeover: CalendarMeetingTakeover?
+    public init() {}
+
+    public mutating func prepare(_ event: CalendarEvent, permissions: CalendarSharingPermissions,
+                                 title: inout String, live: inout LiveStandV2) {
+        takeover = CalendarMeetingTakeover(event: event, permissions: permissions)
+        live = LiveStandV2()
+        title = takeover?.conversationFields.title ?? ""
+    }
+
+    public mutating func discard(title: inout String, live: inout LiveStandV2) {
+        takeover = nil
+        title = ""
+        live = LiveStandV2()
+    }
+}
+
 public enum CalendarTakeoverPrompt {
     public static func build(state: LiveStandV2, pending: [LiveSegment], older: [LiveSegment] = [],
                              context: CalendarModelContext?, budget: LiveTokenBudget = .init()) -> LivePrompt {

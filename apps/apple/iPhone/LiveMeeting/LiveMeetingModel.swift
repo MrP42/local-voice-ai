@@ -73,24 +73,29 @@ final class LiveMeetingModel: ObservableObject {
     private var awakeToken: IdleTimerGuard.Token?
     private var notesSave: Task<Void, Never>?
     private let writer = SessionWriter()
+    private var consentCheckpoint = LiveConsentCheckpoint()
     private var revision = 0
     private var lastTickAudio: Double?
     private var resumeAfterScopeChange = false
     private let policy = LiveTickPolicy()
     private let finish: Finish
-    private(set) var calendarTakeover: CalendarMeetingTakeover?
+    private var calendarPreparation = CalendarMeetingPreparation()
+    var calendarTakeover: CalendarMeetingTakeover? { calendarPreparation.takeover }
     var calendarParticipantNames: [String] { calendarTakeover?.conversationFields.participantNames ?? [] }
 
     /// State only; selection and grant controls are owned by the UI thread.
     func prepareCalendarMeeting(_ event: CalendarEvent, permissions: CalendarSharingPermissions) {
         guard phase == .idle else { return }
-        calendarTakeover = CalendarMeetingTakeover(event: event, permissions: permissions)
-        live = LiveStandV2()
-        title = calendarTakeover?.conversationFields.title ?? ""
+        calendarPreparation.prepare(event, permissions: permissions, title: &title, live: &live)
     }
 
-    /// Effective immediately, even while a model call is suspended. Persist the
-    /// replacement before reporting success; failed persistence pauses recording.
+    func cancelPreparation() {
+        guard phase == .idle else { return }
+        calendarPreparation.discard(title: &title, live: &live)
+    }
+
+    /// Effective immediately, even while a model call is suspended. During a
+    /// consent transaction, defer persistence until its authoritative log is restored.
     func updateCalendarPermissions(_ permissions: CalendarSharingPermissions) async throws {
         guard let calendarTakeover, ![.stopping, .finished].contains(phase) else { return }
         tickTask?.cancel()
@@ -101,6 +106,7 @@ final class LiveMeetingModel: ObservableObject {
         title = current.title; live = current.live
         if session != nil {
             session = current
+            guard consentCheckpoint.requestCheckpoint() else { return }
             do { try await save() } catch { saveFailed(); throw error }
         }
     }
@@ -246,8 +252,9 @@ final class LiveMeetingModel: ObservableObject {
         guard phase == .awaitingConsent, pendingConsentReason == .personJoined else { return }
         guard let flow else { return }
         await flow.confirmJoin(record, persist: { candidate in
-            consent = candidate.log; kind = candidate.kind
+            consentCheckpoint.beginConsent()
             phase = .savingConsent
+            consent = candidate.log; kind = candidate.kind
             try await save()
         }, settled: { gate, failure in
             consent = gate.log; kind = gate.kind
@@ -261,6 +268,7 @@ final class LiveMeetingModel: ObservableObject {
                 phase = .paused
                 if !storageLimited { resume() }
             }
+            if consentCheckpoint.endConsent() { checkpoint() }
         }, stop: { await self.stop() })
     }
 
@@ -296,8 +304,9 @@ final class LiveMeetingModel: ObservableObject {
               pendingConsentReason == .aiAnalysisGranted || pendingConsentReason == .aiAnalysisRevoked,
               let flow else { return }
         await flow.confirmScopeChange(record, persist: { candidate in
-            consent = candidate.log
+            consentCheckpoint.beginConsent()
             phase = .savingConsent
+            consent = candidate.log
             try await save()
         }, settled: { gate, failure in
             consent = gate.log
@@ -312,6 +321,7 @@ final class LiveMeetingModel: ObservableObject {
                 if resumeAfterScopeChange && !storageLimited { resume() }
                 resumeAfterScopeChange = false
             }
+            if consentCheckpoint.endConsent() { checkpoint() }
         }, stop: { await self.stop() })
     }
 
@@ -581,6 +591,7 @@ final class LiveMeetingModel: ObservableObject {
     private func checkpoint() {
         // Nur das explizite save() darf den noch vorläufigen Einwilligungsnachweis
         // schreiben. Späte Transkriptergebnisse dürfen dessen Fehler nicht überholen.
+        guard consentCheckpoint.requestCheckpoint() else { return }
         guard phase != .savingConsent else { return }
         guard let (s, r, url) = snapshot() else { return }
         let capture = capture
@@ -702,6 +713,7 @@ final class LiveMeetingSessionStore: ObservableObject {
                 self?.status.updateDuration(seconds)
             }
         }
+        if model?.phase == .idle { model?.cancelPreparation() }
         isPresented = true
     }
 

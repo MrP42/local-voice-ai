@@ -19,6 +19,96 @@ final class CalendarTakeoverTests: XCTestCase {
     }
     private var segments: [LiveSegment] { [.init(id: "a1", start: 0, end: 5, text: "Synthetisch gesprochen.")] }
 
+    func testCancelledPreparationLeavesNoCalendarContextForOrdinaryStart() {
+        var preparation = CalendarMeetingPreparation()
+        var title = ""
+        var live = LiveStandV2()
+        preparation.prepare(event(), permissions: permissions, title: &title, live: &live)
+        let appointmentID = preparation.takeover?.appointmentID
+        XCTAssertEqual(title, "Nur Gesprächstitel")
+        XCTAssertEqual(preparation.takeover?.conversationFields.participantNames, ["Synthetische Person"])
+        XCTAssertNotNil(preparation.takeover?.modelContext)
+        var prepared = session()
+        preparation.takeover?.install(in: &prepared)
+        live = prepared.live
+        XCTAssertEqual(live.agenda.count, 1)
+
+        preparation.discard(title: &title, live: &live)
+        XCTAssertNil(preparation.takeover, "Auswahl und sämtliche Freigaben müssen verfallen")
+        XCTAssertEqual(title, "")
+        var ordinary = session()
+        ordinary.title = title; ordinary.live = live
+        ordinary.participantNames = preparation.takeover?.conversationFields.participantNames
+        preparation.takeover?.install(in: &ordinary)
+        XCTAssertNil(ordinary.calendarOrigin)
+        XCTAssertNil(ordinary.participantNames)
+        XCTAssertTrue(ordinary.live.agenda.isEmpty)
+        XCTAssertNil(CalendarTakeoverPrompt.build(state: live, pending: segments,
+            context: preparation.takeover?.modelContext).input.range(of: "Freigegebene Modellagenda"))
+
+        // A subsequent selection also starts with default-deny grants and a new identity.
+        preparation.prepare(event(), permissions: .init(), title: &title, live: &live)
+        XCTAssertNotEqual(preparation.takeover?.appointmentID, appointmentID)
+        XCTAssertEqual(title, "")
+        XCTAssertNil(preparation.takeover?.conversationFields.participantNames)
+        XCTAssertNil(preparation.takeover?.modelContext)
+    }
+
+    func testCalendarWithdrawalWaitsForConsentSettlementIncludingFailedCandidate() async throws {
+        for fails in [true, false] {
+            let start = ConsentRecord(confirmedAt: now, channel: .app, reason: .start,
+                scopes: [.recording, .transcription], purpose: "Synthetische Besprechung",
+                controller: "Testperson", retentionDays: 30)
+            let flow = try RecordingFlow(start: start)
+            let takeover = CalendarMeetingTakeover(event: event(), permissions: permissions)
+            var protection = LiveConsentCheckpoint()
+            var current = session()
+            current.consent = flow.gate.log
+            takeover.install(in: &current)
+            let disk = FakePersistence()
+            disk.save(current)
+            let gate = FakeGate()
+            try flow.requestScopeChange(aiAnalysis: true, at: 5)
+            let record = ConsentRecord(confirmedAt: now.addingTimeInterval(5), channel: .app,
+                reason: .aiAnalysisGranted, scopes: [.recording, .transcription, .aiAnalysis],
+                purpose: start.purpose, controller: start.controller, retentionDays: 30, audioOffset: 5)
+            let transaction = Task { @MainActor in
+                await flow.confirmScopeChange(record, persist: { candidate in
+                    protection.beginConsent()
+                    current.consent = candidate.log
+                    try await disk.saveAfterGate(current, gate: gate, fails: fails)
+                }, settled: { settled, failure in
+                    // Same ordering as the model: restore the authoritative log first.
+                    current.consent = settled.log
+                    XCTAssertEqual(failure != nil, fails)
+                    if protection.endConsent() { disk.save(current) }
+                }, stop: {})
+            }
+            await gate.waitUntilSuspended()
+            takeover.updatePermissions(.init(), in: &current)
+            if protection.requestCheckpoint() { disk.save(current) }
+            XCTAssertNil(takeover.modelContext, "Widerruf wirkt vor Ende der Consent-Sicherung")
+            XCTAssertEqual(current.title, "")
+            XCTAssertNil(current.participantNames)
+            XCTAssertTrue(current.live.agenda.isEmpty)
+            XCTAssertEqual(disk.latest?.consent.records.count, 1, "Kein zweiter Snapshot des Kandidaten")
+            gate.release()
+            await transaction.value
+            XCTAssertEqual(disk.latest?.consent.records.count, fails ? 1 : 2)
+            if fails {
+                XCTAssertTrue(disk.saved.allSatisfy { $0.consent.records.count == 1 },
+                    "Der gescheiterte Kandidat darf in keinem Plattenstand vorkommen")
+            }
+            XCTAssertEqual(disk.latest?.consent.allows(.aiAnalysis, at: 5), !fails)
+            XCTAssertEqual(flow.gate.log.records.count, fails ? 1 : 2)
+            XCTAssertEqual(disk.latest?.title, "")
+            XCTAssertNil(disk.latest?.participantNames)
+            XCTAssertTrue(disk.latest?.live.agenda.isEmpty == true)
+            XCTAssertTrue(protection.requestCheckpoint(), "Schranke nach beiden Ausgängen wieder offen")
+            XCTAssertFalse(protection.endConsent(), "Nachgeholte Sicherung nur einmal anfordern")
+        }
+    }
+
     func testTakeoverPrefillsTitleNamesAndAgendaWithoutRawIdentifier() throws {
         let takeover = CalendarMeetingTakeover(event: event(), permissions: permissions)
         var s = session()
@@ -257,7 +347,16 @@ final class CalendarTakeoverTests: XCTestCase {
     }
     @MainActor private final class FakePersistence {
         var latest: LiveMeetingSession?
-        func save(_ session: LiveMeetingSession) { latest = session.localCalendarSafeSnapshot() }
+        var saved: [LiveMeetingSession] = []
+        func save(_ session: LiveMeetingSession) {
+            latest = session.localCalendarSafeSnapshot()
+            saved.append(session.localCalendarSafeSnapshot())
+        }
+        func saveAfterGate(_ session: LiveMeetingSession, gate: FakeGate, fails: Bool) async throws {
+            await gate.suspend()
+            if fails { throw CocoaError(.fileWriteOutOfSpace) }
+            save(session)
+        }
     }
     @MainActor private final class FakeStore: CalendarEventStore {
         var access = CalendarAccessState.fullAccess

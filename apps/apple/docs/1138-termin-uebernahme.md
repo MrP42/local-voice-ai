@@ -42,6 +42,12 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   Eingaben können nicht zurückgerufen werden. Das Systemmodell arbeitet lokal.
   Modellwiderruf allein entfernt keine weiterhin fürs Gespräch freigegebenen
   Felder; Gesprächswiderruf entfernt diese auch aus der lokalen Sicherung.
+- Kalenderwiderruf und gewöhnliche Checkpoints teilen `LiveConsentCheckpoint`.
+  Während einer Consent-Sicherung wird kein zusätzlicher Snapshot erstellt;
+  die Sicherungsanforderung wird vorgemerkt. Erst nach Rücksetzung auf den
+  gültigen Consent-Log (Fehler) bzw. Übernahme des gesicherten Logs (Erfolg)
+  entsteht ein neuer Checkpoint mit den inzwischen widerrufenen Feldern.
+  Das gilt für Umfangsänderungen und „Person kommt hinzu“ gleichermaßen.
 - Kalendernamen gehen in den Startzustand, aber **nicht** in den Whisper-Prompt:
   der langlebige STT-Kontext kann nicht feldweise widerrufen werden. Nur separat
   eingegebene Namen dürfen bei Aufnahmen ohne Terminübernahme dort wie bisher
@@ -89,6 +95,9 @@ try await owner.model?.updateCalendarPermissions(permissions)
 
 // Auswahl/Blattkopien bei Kalenderänderung oder Berechtigungswiderruf verwerfen:
 owner.calendarSuggestions.invalidate()
+
+// Vorbereitung abbrechen (nur .idle); das bestehende Startblatt ruft dies auf:
+owner.model?.cancelPreparation()
 ```
 
 `prepareCalendarMeeting(_:permissions:)` setzt Auswahl/Freigaben nur in `.idle`;
@@ -98,6 +107,14 @@ für diese Auswahl/Sitzung und werden weder aus EventKit-Rechten noch aus
 `ConsentRecord.scopes` abgeleitet. `ConsentRecord` bleibt unverändert: die
 bestehende Aufnahme-/Transkriptions-/KI-Einwilligung ist weiterhin zusätzlich
 erforderlich. Die Modellfelder alleine erlauben keine Anfrage.
+
+`CalendarMeetingPreparation` kapselt die flüchtige Auswahl. Beim Abbruch des
+Start-Einwilligungsblatts verwirft `cancelPreparation()` Auswahl, Titelvorbelegung,
+Namen, Stand und sämtliche Kalenderfreigaben. Auch `present()` verwirft eine
+alte Vorbereitung bei Wiederverwendung eines `.idle`-Modells, bevor eine etwaige
+neue Terminauswahl installiert wird. Ein folgender gewöhnlicher Start erhält
+dadurch keinen Kalenderkontext. Verkleinern einer laufenden Aufnahme bleibt
+unabhängig davon; dort greift die `.idle`-Schranke nicht.
 
 `CalendarMeetingTakeover` hält Rohereignis, Freigaben und Revision nur im Speicher.
 `conversationFields` und `modelFields` werden immer neu projiziert. Der Prompt
@@ -111,12 +128,18 @@ Takt). Vor Versand nach dem Inferenz-Gate und vor Ergebnisübernahme wird die
 Kalenderrevision erneut geprüft.
 
 `updateCalendarPermissions` wirkt im Speicher vor seinem ersten `await` und
-sichert dann die neue Fassung. Der UI-Thread soll den Aufruf abwarten und einen
-Speicherfehler anzeigen. Bei einem Schreibfehler bleibt die Freigabe im Speicher
-widerrufen und die Aufnahme pausiert; eine zuvor geschriebene Datei lässt sich
-bei einem defekten/vollen Datenträger nicht zuverlässig überschreiben. Nach
-erfolgreicher Sicherung können ältere wartende Revisionen den Widerruf nicht
-überholen. Der Sitzungswriter schreibt weiterhin atomar und seriell.
+sichert dann die neue Fassung. Läuft eine Consent-Transaktion, kehrt der Aufruf
+nach Vormerkung der Sicherung zurück: Die gemeinsame Checkpoint-Schranke hält
+zusätzliche Snapshots zurück, bis der vorläufige Consent-Kandidat verworfen oder
+bestätigt ist. Danach wird der aktuelle Widerruf mit dem gültigen Consent-Log
+gesichert, auch nach einem fehlgeschlagenen Consent-Schreibversuch. Der UI-Thread
+soll den Aufruf abwarten und direkte Speicherfehler anzeigen; Fehler eines
+nachgeholten Checkpoints meldet das Modell über `error`/`saveFailed()`. Bei einem
+Schreibfehler bleibt die Freigabe im Speicher widerrufen und die Aufnahme pausiert;
+eine zuvor geschriebene Datei lässt sich bei einem defekten/vollen Datenträger
+nicht zuverlässig überschreiben. Nach erfolgreicher Sicherung können ältere
+wartende Revisionen den Widerruf nicht überholen. Der Sitzungswriter schreibt
+weiterhin atomar und seriell.
 
 Herkunft bleibt bei einem im Einwilligungsblatt bearbeiteten Kalendertitel
 konservativ erhalten. Spätere Änderungen der Kalenderfreigaben projizieren den
@@ -131,12 +154,24 @@ Kalendertitel-Freigabe bleiben davon unberührt.
   Abgedeckt sind Standardverweigerung, alle fünf Feldgates, Teilwiderruf,
   Widerruf vor Versand und während einer Antwort, lokale Sicherung und
   Wiederanlauf-/Archivprojektion, Zeitfenstergrenzen, Verfall und Start ohne Lesen.
+  Ergänzt in dieser Fixrunde: Abbruch mit anschließendem gewöhnlichem Start
+  sowie suspendierte Consent-Sicherung mit gleichzeitigem Kalenderwiderruf
+  (Fake-Persistenz, Fehler- und Erfolgsausgang). Im Fehlerfall darf kein
+  gespeicherter Zwischenstand den Kandidaten enthalten; der Widerruf gilt sofort.
 - Angelegt: `scripts/test_calendar_takeover_contracts.py` mit Gegenproben im
   Speicher für Gesprächsfelder im Prompt, fehlenden Widerruf/Revisionsschutz,
   Kalenderlesen im Startpfad und Persistenz/Archivierung ohne Herkunftsschutz.
+  Zusätzliche Gegenproben entfernen Installation, Titelvorbelegung, Abbruch-
+  und Wiederverwendungsbereinigung oder die gemeinsame Consent-Schranke samt
+  nachgeholtem Checkpoint. Weitere Mutanten beschränken die Herkunftsaktualisierung
+  im Snapshot auf `.idle` (direkt und als äußerer Block). Die Aktualisierung muss
+  auch während der Aufnahme erfolgen, damit `modelInfluencedStand` bei Archivierung
+  den tatsächlichen Modelleinsatz abbildet.
   Diese Quellenverträge sind Stolperdrähte, kein Beweis des Laufzeitverhaltens.
-- Ausgeführt: Projektgenerator wegen neuer Produktionsquelle; Python-Dateien
-  ausschließlich per AST auf Syntax gelesen, Diff statisch gesichtet.
+- Vor dieser Fixrunde: Projektgenerator wegen neuer Produktionsquelle.
+  In dieser Fixrunde: Python-Vertragsdatei ausschließlich per AST auf Syntax
+  gelesen, Diff statisch gesichtet und `git diff --check` geprüft. Keine neue
+  Quelldatei; Generator und Projektdatei benötigen keine Anpassung.
 - **Nicht ausgeführt:** Swift-/Python-Tests, Swift-/Xcode-Build. Swift ist in
   dieser Windows-Arbeitskopie nicht verfügbar. Swift-6-Kompilierung und sämtliche
   Testläufe bleiben als Mac-Prüfung offen. Der bestehende Xcode-Generator setzt
