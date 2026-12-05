@@ -17,6 +17,30 @@ def read(path):
 
 
 class LiveRefinementContracts(unittest.TestCase):
+    def test_v2_session_and_actions_are_the_persisted_model_boundary(self):
+        model = read('iPhone/LiveMeeting/LiveMeetingModel.swift')
+        self.assertIn('@Published private(set) var live = LiveStandV2()', model)
+        self.assertIn('typealias SessionFile = LiveMeetingSession', model)
+        for action in ('func confirmDone(', 'func discard(', 'func setMarker(', 'func pause(', 'func evidence('):
+            self.assertIn(action, model)
+        session = read('VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift')
+        self.assertIn('StandMigration.decode(from:', session)
+        self.assertIn('public var live: LiveStandV2', session)
+        self.assertIn('public var markers:', session)
+        archive = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
+        self.assertIn('public var liveStand: LiveStandV2?', archive)
+        self.assertIn('doc.liveStand = live.liveStand', archive)
+        self.assertIn('liveStand: session.live', read('iPhone/MeetingLibrary.swift'))
+        self.assertIn('LiveRefinement.displayTarget(for: id, in: model.segments)', read('iPhone/LiveMeeting/LiveMeetingViews.swift'))
+
+    def test_v2_refinement_keeps_historical_evidence_and_resolves_prompt_pieces(self):
+        core = read('VoiceCore/Sources/VoiceCore/LiveRefinement.swift')
+        v2 = core.split('extension LiveStandV2 {', 1)[1].split('extension LiveState {', 1)[0]
+        self.assertIn('transcript_version += 1', v2)
+        self.assertIn('processed_through = min(processed_through', v2)
+        self.assertNotIn('.evidence =', v2)
+        self.assertIn('LivePromptBuilder.pieces(base).first(where: { $0.id == segmentId })', core)
+
     def test_prompt_label_requires_line_acoustics(self):
         core = read('VoiceCore/Sources/VoiceCore/LiveHallucination.swift')
         self.assertNotIn('withoutPromptLabel', core)
@@ -149,7 +173,9 @@ class LiveRefinementContracts(unittest.TestCase):
                  'iPhone/MeetingLibrary.swift', 'iPhone/Engines/LVEngines.h',
                  'iPhone/Engines/WhisperBridge.mm']
         paths += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in
-                  ('LiveChunker', 'LiveLanguageLock', 'LiveHallucination', 'LiveRefinement')]
+                  ('LiveChunker', 'LiveLanguageLock', 'LiveHallucination', 'LiveRefinement',
+                   'LiveStandRuntime', 'LiveMeetingSession', 'LiveStandMigration')]
+        paths += ['VoiceCore/Tests/VoiceCoreTests/LiveStandSessionTests.swift']
         paths += ['iPhone/LiveMeeting/' + name + '.swift' for name in
                   ('LiveCapture', 'LiveRefiner', 'LiveMeetingModel', 'LiveSummarizer')]
         for path in paths:
@@ -231,7 +257,7 @@ class LiveRefinementContracts(unittest.TestCase):
         model = read('iPhone/LiveMeeting/LiveMeetingModel.swift')
         self.assertIn('transcription?.refine(', model)
         self.assertIn('live.replaceRefined', read('VoiceCore/Sources/VoiceCore/TranscriptionFlow.swift'))
-        self.assertIn('transcriptVersion == live.transcriptVersion', model)
+        self.assertIn('transcriptVersion == live.transcript_version', model)
         self.assertIn('preferredSegments', read('iPhone/LiveMeeting/LiveSummarizer.swift'))
         core = read('VoiceCore/Sources/VoiceCore/LiveMeeting.swift')
         self.assertIn('decodeIfPresent(Bool.self, forKey: .refined) ?? false', core)
@@ -256,9 +282,14 @@ class Counterprobes(unittest.TestCase):
         model = 'iPhone/LiveMeeting/LiveMeetingModel.swift'
         core = 'VoiceCore/Sources/VoiceCore/LiveRefinement.swift'
         mutations = [
+            (model, '@Published private(set) var live = LiveStandV2()', '@Published private(set) var live = LiveState()', 'test_v2_session_and_actions_are_the_persisted_model_boundary'),
+            ('VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift', 'StandMigration.decode(from:', 'LiveStandV2(from:', 'test_v2_session_and_actions_are_the_persisted_model_boundary'),
+            ('iPhone/MeetingLibrary.swift', 'liveStand: session.live', 'liveStand: nil', 'test_v2_session_and_actions_are_the_persisted_model_boundary'),
+            (core, 'transcript_version += 1', '// missing version advance', 'test_v2_refinement_keeps_historical_evidence_and_resolves_prompt_pieces'),
+            (core, 'LivePromptBuilder.pieces(base).first(where: { $0.id == segmentId })', 'nil', 'test_v2_refinement_keeps_historical_evidence_and_resolves_prompt_pieces'),
             (native, 'std::exp(double(score - best))', 'std::exp(double(score))', 'test_context_and_global_serialization'),
             (native, 'if (!acquire_whisper(lock, &deadline))', 'if (false)', 'test_all_native_mutations_take_gate'),
-            (model, 'transcriptVersion == live.transcriptVersion', 'true', 'test_replacement_and_stale_summary_guard'),
+            (model, 'transcriptVersion == live.transcript_version', 'true', 'test_replacement_and_stale_summary_guard'),
             (core, '!lines.isEmpty', 'true', 'test_short_ring_gap_and_empty_result_preserve_fallback'),
             ('iPhone/MeetingLibrary.swift', 'deferredRefinement: session.deferredRefinement', 'deferredRefinement: nil', 'test_deferred_ranges_survive_archive_import'),
             ('iPhone/LocalProviders.swift', 'string(forKey: "sttLanguage")', 'string(forKey: "primaryCode")', 'test_apple_keeps_region'),

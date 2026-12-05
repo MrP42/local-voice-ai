@@ -83,6 +83,17 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var rejected: Int = 0
     public init() {}
 
+    private enum CodingKeys: String, CodingKey { case summary, items, transcriptVersion, processedThrough, tick, rejected }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        items = try c.decodeIfPresent([LiveItem].self, forKey: .items) ?? []
+        transcriptVersion = try c.decodeIfPresent(Int.self, forKey: .transcriptVersion) ?? 1
+        processedThrough = try c.decodeIfPresent(Double.self, forKey: .processedThrough) ?? 0
+        tick = try c.decodeIfPresent(Int.self, forKey: .tick) ?? 0
+        rejected = try c.decodeIfPresent(Int.self, forKey: .rejected) ?? 0
+    }
+
     public func items(_ kind: LiveItem.Kind) -> [LiveItem] { items.filter { $0.kind == kind } }
 
     /// Verlustfreies Öffnen als Stand v2; v1 bleibt im Migrationsarchiv erhalten.
@@ -93,6 +104,21 @@ public struct LiveState: Codable, Equatable, Sendable {
     /// Derselbe Import als wiederholbare Schrittfolge für den Geräteabgleich.
     public func standV2Steps() throws -> [StandStep] {
         StandMigration.steps(try StandMigration.archive(self))
+    }
+}
+
+extension LiveItem {
+    private enum CodingKeys: String, CodingKey { case id, kind, text, owner, due, status, evidence, answerEvidence }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        text = try c.decode(String.self, forKey: .text)
+        owner = try c.decodeIfPresent(String.self, forKey: .owner)
+        due = try c.decodeIfPresent(String.self, forKey: .due)
+        status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .active
+        evidence = try c.decodeIfPresent([LiveEvidence].self, forKey: .evidence) ?? []
+        answerEvidence = try c.decodeIfPresent([LiveEvidence].self, forKey: .answerEvidence) ?? []
     }
 }
 

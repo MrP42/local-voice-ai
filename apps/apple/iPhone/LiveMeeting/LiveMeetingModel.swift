@@ -10,30 +10,16 @@ final class LiveMeetingModel: ObservableObject {
     enum Phase: Equatable { case idle, starting, recording, paused, awaitingConsent, savingConsent, stopping, finished }
 
     /// Gesichert nach jedem fertigen Segment und jedem Takt (`sitzung.json`).
-    struct SessionFile: Codable, Sendable {
-        var id: UUID
-        var title: String
-        var startedAt: Date
-        var consent: ConsentLog
-        var live: LiveState
-        var segments: [LiveSegment]
-        var notes: String
-        var seconds: Double
-        /// Audiostellen, an denen die Aufnahme pausiert oder unterbrochen wurde (Lücken im Gespräch).
-        var breaks: [Double]? = nil
-        var deferredRefinement: [LiveRefinementRange]? = nil
-        var participantNames: [String]? = nil
-        var kind: MeetingKind? = nil
-
-        /// Ohne Inhalt: kein Segment, keine Notiz. Nur solche Sitzungen dürfen verworfen werden.
-        var isEmpty: Bool { segments.isEmpty && notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-    }
+    typealias SessionFile = LiveMeetingSession
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var segments: [LiveSegment] = []
     var displayedSegments: [LiveSegment] { LiveRefinement.preferredSegments(segments) }
     @Published private(set) var volatile = ""
-    @Published private(set) var live = LiveState()
+    @Published private(set) var live = LiveStandV2()
+    /// Nur die bestehende Ansicht benötigt noch die flache V1-Projektion.
+    var legacyLive: LiveState { live.legacyView }
+    @Published private(set) var markers: [LiveMarker] = []
     @Published private(set) var seconds: Double = 0
     @Published private(set) var level: Double = 0
     @Published private(set) var kind: MeetingKind = .meeting
@@ -118,7 +104,7 @@ final class LiveMeetingModel: ObservableObject {
             self.transcription = transcription
             self.kind = flow.gate.kind
             self.consent = log; self.title = title
-            session = SessionFile(id: id, title: title, startedAt: Date(), consent: log, live: LiveState(), segments: [], notes: "", seconds: 0)
+            session = SessionFile(id: id, title: title, startedAt: Date(), consent: log, live: live, segments: [], notes: "", seconds: 0)
             session?.kind = kind
             session?.participantNames = participantNames.isEmpty ? nil : participantNames
             // Erst wenn der Nachweis gesichert ist, darf aufgenommen werden.
@@ -219,8 +205,20 @@ final class LiveMeetingModel: ObservableObject {
 
     // MARK: Nutzeraktionen im Live-Stand
 
-    func confirmDone(_ id: String) { live.confirmDone(id); checkpoint() }
-    func rejectAnswer(_ id: String) { live.rejectAnswer(id); checkpoint() }
+    func confirmDone(_ id: String) { if live.confirmDone(id) { checkpoint() } }
+    func discard(_ id: String) { if live.discard(id) { checkpoint() } }
+    func rejectAnswer(_ id: String) { if live.rejectAnswer(id) { checkpoint() } }
+
+    /// Merker braucht keinen KI-Takt und bleibt auch ohne Transkriptstelle erhalten.
+    func setMarker(_ text: String = "") {
+        guard [.recording, .paused].contains(phase), var s = session else { return }
+        s.live = live; s.segments = segments; s.seconds = audioPosition; s.markers = markers
+        guard s.setMarker(at: s.seconds, text: text) != nil else { return }
+        markers = s.markers
+        checkpoint()
+    }
+
+    func evidence(for id: String) -> [StandEvidence] { live.evidence(for: id) }
 
     /// Notizen: gebündelt sichern, nicht bei jedem Tastendruck.
     func saveNotes() {
@@ -288,7 +286,9 @@ final class LiveMeetingModel: ObservableObject {
 
     private func markBreak() {
         let at = capture?.seconds ?? seconds
-        if breaks.last != at { breaks.append(at) }
+        session?.breaks = breaks
+        session?.pause(at: at)
+        breaks = session?.breaks ?? breaks
     }
 
     private func startTimer() {
@@ -309,7 +309,7 @@ final class LiveMeetingModel: ObservableObject {
     private func heartbeat() {
         guard phase == .recording else { return }
         // Nur Abschnitte, für die zur jeweiligen Audiostelle eine KI-Einwilligung vorliegt.
-        let pending = segments.filter { $0.end > live.processedThrough && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }
+        let pending = segments.filter { $0.end > Double(live.processed_through) / 1000 && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }
         let words = pending.reduce(0) { $0 + $1.text.split(separator: " ").count }
         let decision = policy.decide(now: seconds, lastRun: lastTickAudio, newWords: words, running: tickTask != nil,
                                      thermal: LiveThermal(ProcessInfo.processInfo.thermalState),
@@ -332,17 +332,18 @@ final class LiveMeetingModel: ObservableObject {
 
     private func tick(pending: [LiveSegment], consentVersion: Int) async {
         lastTickAudio = seconds
-        let transcriptVersion = live.transcriptVersion
+        let transcriptVersion = live.transcript_version
         // Gezielt ältere Belege: Segmente, auf die offene Einträge verweisen.
-        let wanted = Set(live.items.filter { $0.status != .done }.flatMap { $0.evidence.map { LiveSegment.baseId($0.segmentId) } })
-        let older = segments.filter { wanted.contains($0.id) && $0.end <= live.processedThrough && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }.suffix(12)
+        let wanted = Set(live.blocks.flatMap(\.items).filter { ["open", "answer_proposed"].contains($0.status) }
+            .flatMap { $0.evidence.map { LiveSegment.baseId($0.segment_id) } })
+        let older = segments.filter { wanted.contains($0.id) && $0.end <= Double(live.processed_through) / 1000 && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }.suffix(12)
         do {
             let (delta, prompt) = try await LiveSummarizer.tick(state: live, pending: pending, older: Array(older))
             // Einwilligung inzwischen geändert oder Takt abgebrochen: Ergebnis verwerfen.
             guard !Task.isCancelled, phase == .recording || phase == .paused else { return }
-            guard transcriptVersion == live.transcriptVersion else { return }
+            guard transcriptVersion == live.transcript_version else { return }
             guard consentVersion == consent.version, aiAllowed else { aiStatus = "KI-Takt verworfen (Einwilligung geändert)"; return }
-            _ = live.apply(delta, segments: prompt.segments)
+            _ = try live.apply(delta, segments: prompt.segments)
             lastTick = Date(); aiStatus = ""
             checkpoint()
         } catch {
@@ -356,6 +357,8 @@ final class LiveMeetingModel: ObservableObject {
         guard var s = session else { return nil }
         s.live = live; s.segments = segments; s.notes = notes; s.consent = consent; s.title = title
         s.kind = kind
+        s.markers = markers
+        s.isPaused = phase != .recording
         s.seconds = capture?.seconds ?? seconds
         s.breaks = breaks.isEmpty ? nil : breaks
         s.deferredRefinement = deferredRefinement.isEmpty ? nil : deferredRefinement
