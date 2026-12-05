@@ -449,36 +449,56 @@ fn purge_trashed_meeting(
     Ok(())
 }
 
+/// Prüft die Vorbedingungen vor der Reservierung und jeder destruktiven Aktion.
+fn reserve_meeting_deletion<R>(
+    store: &MeetingStore,
+    meeting_id: &str,
+    kind: DeleteKind,
+    reserve_quietly: impl FnOnce() -> Result<R, String>,
+    reserve_destructively: impl FnOnce() -> Result<R, String>,
+) -> Result<R, String> {
+    if matches!(kind, DeleteKind::Purge) && !store.is_in_trash(meeting_id).map_err(store_err)? {
+        return Err("meeting_not_in_trash".into());
+    }
+    if matches!(kind, DeleteKind::Trash)
+        && store
+            .get_meeting(meeting_id)
+            .map_err(store_err)?
+            .is_some_and(|m| m.status == "recording")
+    {
+        return Err("recording_busy".into());
+    }
+    if matches!(kind, DeleteKind::Trash | DeleteKind::Purge) {
+        reserve_quietly()
+    } else {
+        reserve_destructively()
+    }
+}
+
 async fn delete_or_trash(
     app: tauri::AppHandle,
     meeting_id: String,
     kind: DeleteKind,
 ) -> Result<(), String> {
     let store = store_of(&app)?;
-    if matches!(kind, DeleteKind::Trash)
-        && store.get_meeting(&meeting_id).map_err(store_err)?
-            .is_some_and(|m| m.status == "recording")
-    {
-        return Err("recording_busy".into());
-    }
     let queue = queue_of(&app)?;
-    let _reservation = match app.try_state::<Arc<MeetingRecorderManager>>() {
-        Some(recorder) => {
-            let recorder = Arc::clone(&recorder);
-            let id = meeting_id.clone();
-            Some(
-                tauri::async_runtime::spawn_blocking(move || {
-                    if matches!(kind, DeleteKind::Trash) {
-                        recorder.reserve_trash(&id)
-                    } else {
-                        recorder.reserve_delete(&id)
-                    }
-                })
-                    .await
-                    .map_err(|e| format!("meetings_delete panicked: {e}"))??,
+    let _reservation = {
+        let store = Arc::clone(&store);
+        let recorder = app
+            .try_state::<Arc<MeetingRecorderManager>>()
+            .map(|state| Arc::clone(&state));
+        let id = meeting_id.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            reserve_meeting_deletion(
+                &store,
+                &id,
+                kind,
+                || recorder.as_ref().map(|r| r.reserve_trash(&id)).transpose(),
+                || recorder.as_ref().map(|r| r.reserve_delete(&id)).transpose(),
             )
-        }
-        None => None,
+        })
+        .await
+        .map_err(|e| format!("meetings_delete panicked: {e}"))??
     };
     // P8a: eine laufende Verarbeitung (Import, Enddurchlauf, Notizen ...) endet,
     // bevor ihre Audiodateien verschwinden. Ohne Auftrag ist das ein leerer Aufruf.
@@ -963,6 +983,92 @@ pub async fn meetings_start_from_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purge_of_live_recording_keeps_capture_and_pipeline_untouched() {
+        use crate::managers::meetings::lifecycle::{DeleteStep, RunCore};
+        use crate::managers::meetings::store::MeetingSource;
+        use std::cell::Cell;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
+        let meeting = store
+            .create_meeting("Synthetic live recording", MeetingSource::Live, Some(1))
+            .unwrap();
+        let core = RunCore::new();
+        let starting = core.begin_start(None, Some(&meeting.id)).unwrap();
+        core.publish_started(&starting, &meeting.id, "synthetic pipeline")
+            .unwrap();
+        drop(starting);
+        let pipeline_aborted = Cell::new(false);
+        let quiet_reservation_called = Cell::new(false);
+
+        let result = reserve_meeting_deletion(
+            &store,
+            &meeting.id,
+            DeleteKind::Purge,
+            || {
+                quiet_reservation_called.set(true);
+                core.reserve_trash(&meeting.id)
+            },
+            || {
+                core.reserve_delete(&meeting.id)?;
+                if let DeleteStep::Running(_, ticket) =
+                    core.delete_step(&meeting.id, Instant::now())?
+                {
+                    pipeline_aborted.set(true);
+                    drop(ticket.finish());
+                }
+                Ok(())
+            },
+        );
+
+        assert_eq!(result, Err("meeting_not_in_trash".to_string()));
+        assert!(!quiet_reservation_called.get(), "Prüfung vor Reservierung");
+        assert!(!pipeline_aborted.get());
+        assert_eq!(
+            core.with_session(|s| s.copied()),
+            Some("synthetic pipeline")
+        );
+        assert_eq!(
+            store.get_meeting(&meeting.id).unwrap().unwrap().status,
+            "recording"
+        );
+        // Keine liegengebliebene Reservierung nach dem abgewiesenen Purge.
+        core.reserve_delete(&meeting.id).unwrap();
+        core.release_delete(&meeting.id);
+    }
+
+    #[test]
+    fn purge_of_trashed_meeting_uses_reservation_without_recorder_cleanup() {
+        use crate::managers::meetings::lifecycle::RunCore;
+        use crate::managers::meetings::store::{MeetingSource, MeetingStatus};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
+        let meeting = store
+            .create_meeting("Synthetic trash", MeetingSource::Live, Some(1))
+            .unwrap();
+        store.set_status(&meeting.id, MeetingStatus::Ready).unwrap();
+        store.trash_meeting(&meeting.id).unwrap();
+        let core = RunCore::<()>::new();
+
+        reserve_meeting_deletion(
+            &store,
+            &meeting.id,
+            DeleteKind::Purge,
+            || core.reserve_trash(&meeting.id),
+            || panic!("Purge darf den Recorder nicht destruktiv aufräumen"),
+        )
+        .unwrap();
+        assert_eq!(
+            core.begin_start(None, Some(&meeting.id)).err(),
+            Some("meeting_not_found".to_string())
+        );
+        core.release_delete(&meeting.id);
+        assert!(core.begin_start(None, Some(&meeting.id)).is_ok());
+    }
 
     #[test]
     fn purge_errors_keep_the_trash_entry_and_allow_retry() {

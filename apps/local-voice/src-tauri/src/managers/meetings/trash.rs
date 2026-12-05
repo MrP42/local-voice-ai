@@ -25,6 +25,13 @@ const PURGE_GUARD_SQL: &str = "SELECT EXISTS(SELECT 1 FROM meetings
       AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$._trash_y9') END = 1)";
 
 impl MeetingStore {
+    /// Vorprüfung vor Recorder-/Pipeline-Eingriffen. `purge_trash` prüft erneut
+    /// unter der Schreibtransaktion, falls inzwischen wiederhergestellt wurde.
+    pub fn is_in_trash(&self, id: &str) -> Result<bool> {
+        let conn = self.get_connection()?;
+        Ok(conn.query_row(PURGE_GUARD_SQL, params![id], |r| r.get(0))?)
+    }
+
     /// Nur die Aufbewahrung darf Audiopfade im Papierkorb aktualisieren;
     /// normale Recorder-/Import-Schreiber behalten ihren Lebend-Check.
     pub(super) fn set_retained_audio_paths(
