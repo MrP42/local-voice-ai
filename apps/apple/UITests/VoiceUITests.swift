@@ -717,7 +717,9 @@ final class VoiceUITests: XCTestCase {
     #if targetEnvironment(simulator)
     func testModelDownloadIntentSurvivesProcessRestart() throws {
         let app = XCUIApplication(), modelID = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
-        app.launchArguments = ["--download-model-probe", modelID]; app.launch()
+        // „-held“: Der Auftrag steht 60 s als laufend da, bevor die Übertragung beginnt. An schnellen Leitungen war das Modell sonst
+        // geladen und geprüft, bevor der Test die Karte erreichte (kein Abbrechen-Knopf mehr). Der Neustart fällt so sicher in den Auftrag.
+        app.launchArguments = ["--download-model-probe-held", modelID]; app.launch()
         allowDownloadNotificationsIfPrompted()
         openSettings(app)
         XCTAssertTrue(reveal(app.buttons["cancel-download-" + modelID], in: app))

@@ -94,6 +94,22 @@ final class ModelDownloads: NSObject, ObservableObject, URLSessionDownloadDelega
             notificationHint = current.authorizationStatus == .denied ? "Mitteilungen sind deaktiviert. Der Status bleibt hier sichtbar." : ""
         }
     }
+    #if DEBUG
+    /// UI-Test `--download-model-probe-held`: Der Auftrag steht sofort als laufend im Verzeichnis, die Übertragung beginnt erst nach
+    /// `delay`. An schnellen Leitungen ist ein Modell sonst geladen und geprüft, bevor der Test die Karte erreicht. Endet der
+    /// Prozess in dieser Zeit, setzt `restore()` den Auftrag beim nächsten Start fort (laufender Eintrag ohne Übertragung).
+    func startHeld(_ model: LocalModel, delay: Duration = .seconds(60)) {
+        Task {
+            await restoration?.value
+            guard records[model.id]?.busy != true, verification[model.id] == nil else { return }
+            records[model.id] = ModelDownloadRecord(phase: .downloading, message: "Verbindung wird hergestellt …")
+            try? persist()
+            try? await Task.sleep(for: delay)
+            guard records[model.id]?.phase == .downloading, records[model.id]?.taskID == nil else { return }
+            enqueue(model)
+        }
+    }
+    #endif
     private func enqueue(_ model: LocalModel) {
         do {
             try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)

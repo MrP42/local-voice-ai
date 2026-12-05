@@ -386,6 +386,9 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
                 #if os(iOS)
                 if let index = arguments.firstIndex(of: "--download-model-probe"), arguments.indices.contains(index + 1),
                    let descriptor = LocalModel.all.first(where: { $0.id == arguments[index + 1] }) { downloadModel(descriptor) }
+                // Wie oben, aber die Übertragung beginnt verzögert: Der Test beendet die App, solange der Auftrag als laufend dasteht.
+                if let index = arguments.firstIndex(of: "--download-model-probe-held"), arguments.indices.contains(index + 1),
+                   let descriptor = LocalModel.all.first(where: { $0.id == arguments[index + 1] }) { ModelDownloads.shared.startHeld(descriptor) }
                 if arguments.contains("--cancel-inference-probe") { cancellationProbe(generation: arguments.contains("--cancel-generating")) }
                 if arguments.contains("--model-import-probe") { modelImportProbe(invalid: arguments.contains("--invalid-model")) }
                 #endif
