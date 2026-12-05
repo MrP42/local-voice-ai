@@ -2272,9 +2272,27 @@ final class AssistantController: ObservableObject {
         request.pending = pending
         request.greeting = greeting
         let latencyMarks = run.latencyMarks
+        let target = engine.target
         run.task = Task { [weak self] in
             await waiting?.value
             guard !run.abandoned else { return }
+            // Auch Vorarbeit läuft über diesen Weg. Ohne neuen Quellnachweis darf
+            // sie keinen Versand beginnen; die bestätigte Äußerung fragt einmal nach.
+            if greeting == nil, let target, let self {
+                let granted = await AssistantConsent.sourceIsGranted(target)
+                guard !run.abandoned, !run.cancelled, self.engine.target == target else { return }
+                if !granted {
+                    guard run.committed else { run.abandoned = true; return }
+                    self.notice = AssistantNotice(text: "Die Zustimmung fehlt oder der Quellumfang hat sich geändert. Bitte neu bestätigen.", action: nil)
+                    guard await self.askConsent(target, areas: self.areas, via: session) else {
+                        run.failure = .consentRequired
+                        run.finished = true
+                        self.deliverIfCurrent(run)
+                        return
+                    }
+                }
+            }
+            guard !run.abandoned, !run.cancelled, !Task.isCancelled else { return }
             for await event in session.events(request, latency: { latencyMarks.record($0) }) {
                 guard let self else { return }
                 self.receive(event, for: run)
@@ -3162,10 +3180,20 @@ final class AssistantController: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             let effective = await self.grantConsentInCore(request)
-            if effective { AssistantConsent.grant(request.target) }
+            var granted = effective
+            if effective {
+                AssistantConsent.grant(request.target)
+                do {
+                    let scope = try await AssistantConsent.sourceScope(request.target)
+                    try await AppModelCatalog.shared.accessState.grantSourceConsent(scope)
+                } catch {
+                    granted = false
+                    self.notice = AssistantNotice(text: "Die aktuelle Quelle konnte nicht freigegeben werden. Es wurde nichts gesendet.", action: nil)
+                }
+            }
             self.grantingConsent = false
             self.refreshReleaseAlert()
-            self.finishConsent(effective)
+            self.finishConsent(granted)
         }
     }
 

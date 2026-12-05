@@ -49,15 +49,19 @@ Live-Stand bleibt weiterhin lokal gesperrt für externe Wege; dessen Öffnung ge
 `setSourceProtection`: Protokoll und Live lesen die echten Einwilligungsintervalle aus
 `ConsentLog`, der Assistent aus den freigegebenen Quellbereichen, Buchgespräche aus dem
 vorhandenen Textbestand. Fehlende Altklassifizierung bedeutet `internal`, explizit unbekannte
-Klassen bleiben gesperrt. Eine vorhandene, weiterhin gültige Zustimmung je Gespräch bindet
-den Schutzstand an das tatsächlich konfigurierte Ziel. Widerruf, Zweck-/Zielwechsel oder
-fehlender Quellstand erlauben keinen externen Versand. Eine Modellzustimmung ersetzt keine
-Aufnahme-Einwilligung. Quelländerungen entwerten Assistenten-Ergebnisse synchron über die
-Generation der bestehenden Meldestelle, auch vor einem nachgelagerten Actor-Update.
-Die Bindung an `sourceScope` wird je Zustimmungsnachweis genau einmal mit Migrationsmarke
-`version: 1` in den App-`UserDefaults` gespeichert. Der Altadapter ohne eigenen Zeitstempel
-speichert auch den übernommenen Nachweis einmalig. Weitere Prüfungen und App-Neustarts
-verwenden diese Bindung; ein geänderter Quellumfang verlangt eine neue bewusste Zustimmung.
+Klassen bleiben gesperrt. Der Nachweis bindet das tatsächlich konfigurierte Ziel,
+eine stabile fachliche Quell-ID und den SHA-256 des aktuellen `sourceScope`.
+Altzustimmungen ohne diesen neuen Nachweis werden nicht migriert: vor dem ersten
+externen Versand muss die Person erneut bestätigen. Bis dahin bleibt der Versand
+mit `consentMissing` gesperrt. „Freigeben“ erstellt einen neuen Nachweis für den
+aktuellen Umfang; bloßes Öffnen, Prüfen und Neustarten erstellt keinen Nachweis.
+Neue Nachweise stehen in `modelConsent.sourceProof.v2.*`; alte Migrationsmarken
+werden ignoriert. Änderungen von Quellen, Klassen oder Intervallen machen den
+Nachweis unpassend. Die Swift-Tests prüfen Speicherung, Neustart und erneute Freigabe.
+Die gemeinsamen Vektoren prüfen fehlenden Nachweis, geänderten Umfang bei stabiler
+Buch-ID, andere Quell-ID sowie die bewusste Freigabe des neuen Umfangs.
+Eine Modellzustimmung ersetzt keine Aufnahme-Einwilligung. Quelländerungen
+entwerten laufende Ergebnisse zusätzlich synchron über die Generation der Meldestelle.
 
 Assistent-Endpunkt und produktive Buch-/Assistenten-Relays verwenden `ModelSession`;
 auch der alte Relay-Drahtvertrag startet seinen vorbereiteten Upload unmittelbar nach

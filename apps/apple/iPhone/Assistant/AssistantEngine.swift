@@ -136,6 +136,25 @@ enum AssistantReleaseFiles {
 }
 
 enum AssistantConsent {
+    @MainActor
+    static func sourceScope(_ target: AssistantCloudTarget) async throws -> ModelConsentScope {
+        let proof = await AssistantSources.shared.modelProtection()
+        switch target {
+        case .endpoint(let expected):
+            guard AssistantEndpointStore.shared.endpoint == expected else { throw ModelFailure.unavailable }
+            return try await AssistantEndpointStore.shared.sourceConsentScope(protection: proof)
+        case .relay(let info):
+            let route = ModelRoute.pcRelay(provider: info.provider.rawValue, model: info.id)
+            return try await BookTalkRelayStore.shared.sourceConsentScope(info,
+                subjectId: ModelSourceIdentity.assistant(targetKey: route.key), protection: proof)
+        }
+    }
+
+    @MainActor
+    static func sourceIsGranted(_ target: AssistantCloudTarget) async -> Bool {
+        guard let scope = try? await sourceScope(target) else { return false }
+        return await AppModelCatalog.shared.accessState.hasSourceConsent(scope)
+    }
     /// Zustimmung gilt nur, wenn sie für dieses Ziel gegeben wurde (Zustandsdatei), ihre Bereiche die jetzigen umfassen (weniger
     /// Bereiche brauchen keine neue Frage, mehr schon) und der Speicher des Ziels sie (noch) kennt: ein Widerruf in den
     /// Einstellungen macht sie ungültig. Maßgeblich ist der BESTÄTIGTE Stand der Datei; eine Zustimmung, deren Sicherung scheiterte,
@@ -372,7 +391,10 @@ struct AssistantEngine {
         guard let info = relays.info(id), let model = relays.makeModel(info) else {
             return .unavailable("Dieses Abo-Modell ist am PC nicht freigegeben oder dein PC hat es nicht veröffentlicht.")
         }
-        return AssistantEngine(model: relays.protectedModel(model, info: info, source: { await AssistantSources.shared.modelProtection() }),
+        let route = ModelRoute.pcRelay(provider: info.provider.rawValue, model: info.id)
+        return AssistantEngine(model: relays.protectedModel(model, info: info,
+                               subjectId: ModelSourceIdentity.assistant(targetKey: route.key),
+                               source: { await AssistantSources.shared.modelProtection() }),
                                config: AssistantConfig(modelLabel: info.label, isCloud: true, contextTokens: info.contextTokens, maxAnswerTokens: 700,
                                                        userName: nil, timeout: 75),
                                choice: .relay(id), note: nil, detail: nil, llama: nil, target: .relay(info))

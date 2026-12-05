@@ -1,5 +1,11 @@
 import Foundation
 
+/// Fachliche Identität; unabhängig von Adapterinstanz und Prozesslauf.
+public enum ModelSourceIdentity {
+    public static func assistant(targetKey: String) -> String { "assistant:" + targetKey }
+    public static func book(_ id: String) -> String { "book:" + id }
+}
+
 /// Inhaltsfreier Schutzstand aus dem Speicher, je Gegenstand und Aufruf.
 /// Zeiten sind ganzzahlige Millisekunden, Intervalle halboffen [start, end).
 public struct ModelProtection: Codable, Equatable, Sendable {
@@ -37,14 +43,16 @@ public struct ModelProtection: Codable, Equatable, Sendable {
     public var external_allowed: Bool?
     public var consent: Consent?
     public var data_scope: String?
+    /// Inhaltsfreier, dauerhaft reproduzierbarer Quellstand des Adapters.
+    public var source_revision: String? = nil
     /// Prozesslokale Quellgeneration; gehört nicht in den gespeicherten/Draht-Vertrag.
     public var generation: ModelEndpointGeneration.Snapshot? = nil
     private enum CodingKeys: String, CodingKey {
         case purpose, classes, requires_consent, pieces, intervals, revoked, deleted, epoch, current_epoch
-        case online, external_allowed, consent, data_scope
+        case online, external_allowed, consent, data_scope, source_revision
     }
 
-    /// Migrationsregel für eigene Texte: alte gültige Modellzustimmung bleibt wirksam.
+    /// Schutzstand für eigene Texte; externe Zustimmung wird separat neu bestätigt.
     /// Fehlende Klassifizierung im Altbestand bedeutet „intern“, unbekannte Werte bleiben gesperrt.
     /// Aufnahmen müssen stattdessen ihre echten Einwilligungsintervalle liefern.
     public static func ownText(purpose: ModelPurpose, classes: [String] = ["internal"], epoch: UInt64 = 0,
@@ -58,7 +66,7 @@ public struct ModelProtection: Codable, Equatable, Sendable {
         var source = self
         source.consent = nil; source.data_scope = nil
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        return (try? encoder.encode(source)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return (try? encoder.encode(source)).map { BookTalkHash.hex(BookTalkHash.sha256(Array($0))) } ?? ""
     }
 
     /// Aufnahmeintervalle stammen ausschließlich aus dem vorhandenen Einwilligungslog.
@@ -79,9 +87,12 @@ public struct ModelProtection: Codable, Equatable, Sendable {
             guard let next, start < next else { return nil }
             return .init(start: start, end: next, purpose: purpose.rawValue)
         }
-        return Self(purpose: purpose.rawValue, classes: classes, requiresConsent: true, pieces: pieces, intervals: intervals,
+        var result = Self(purpose: purpose.rawValue, classes: classes, requiresConsent: true, pieces: pieces, intervals: intervals,
             revoked: !consent.canRecord, deleted: false, epoch: UInt64(consent.version), currentEpoch: UInt64(consent.version),
             online: true, externalAllowed: true)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        result.source_revision = (try? encoder.encode(segments)).map { BookTalkHash.hex(BookTalkHash.sha256(Array($0))) }
+        return result
     }
 
     public init(purpose: String?, classes: [String], requiresConsent: Bool, pieces: [Interval], intervals: [ConsentInterval],

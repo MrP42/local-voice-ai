@@ -122,16 +122,37 @@ final class AssistantSources: ObservableObject {
         let generation = watch.modelGeneration.snapshot()
         guard !watch.isStale else { return nil }
         let mark = watch.mark
-        var result = ModelProtection.ownText(purpose: .talk, epoch: UInt64(max(0, mark)))
+        var result = ModelProtection.ownText(purpose: .talk)
         result.generation = generation
+        // Dauerhaft reproduzierbar: Prozessmarken dürfen nach Neustart keine alte
+        // Quellbindung für einen anderen Bestand passend erscheinen lassen.
+        var revisions = AssistantArea.allCases.filter(areas.contains).map { String(describing: $0) }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        if areas.contains(.books) {
+            for book in PhoneLibrary.shared.books.sorted(by: { $0.id < $1.id }) {
+                guard let text = try? String(contentsOf: PhoneLibrary.shared.textURL(book), encoding: .utf8) else { return nil }
+                revisions += [book.id, LiveTranslationSupport.sourceHash(text)]
+                for record in [PhoneLibrary.shared.record(PhoneLibrary.shared.textKey(book)),
+                               PhoneLibrary.shared.record(PhoneLibrary.shared.audioKey(book))] {
+                    revisions.append(record.flatMap { try? encoder.encode($0) }
+                        .map { BookTalkHash.hex(BookTalkHash.sha256(Array($0))) } ?? "")
+                }
+            }
+        }
+        if areas.contains(.notes) {
+            for note in Self.noteJobs().sorted(by: { $0.id < $1.id }) {
+                revisions += [note.id, LiveTranslationSupport.sourceHash(note.transcript), LiveTranslationSupport.sourceHash(note.reply)]
+            }
+        }
         // Die Cloud-Ablagesuche liefert ausschließlich öffentliche Dokumente.
         if areas.contains(.files) { result.classes.append("public") }
         if areas.contains(.transcripts) {
             guard let archive = try? MeetingArchive(root: MeetingDirectory.root),
                   let documents = try? await archive.list() else { return nil }
             var offset: UInt64 = 0
-            for doc in documents {
+            for doc in documents.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
                 guard var proof = doc.minutesProtection() else { return nil }
+                revisions += [doc.id.uuidString, proof.sourceScope]
                 if proof.pieces.isEmpty { continue }
                 proof.purpose = ModelPurpose.talk.rawValue
                 proof.intervals = proof.intervals.map { .init(start: $0.start, end: $0.end, purpose: ModelPurpose.talk.rawValue) }
@@ -147,6 +168,8 @@ final class AssistantSources: ObservableObject {
             result.requires_consent = !result.pieces.isEmpty
         }
         guard watch.mark == mark, generation.isCurrent, !watch.isStale else { return nil }
+        guard let revision = try? encoder.encode(revisions) else { return nil }
+        result.source_revision = BookTalkHash.hex(BookTalkHash.sha256(Array(revision)))
         return result
     }
 

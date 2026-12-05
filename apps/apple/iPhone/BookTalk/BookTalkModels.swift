@@ -244,7 +244,7 @@ struct BookTalkEngine {
     /// Baut das Modell zur Wahl. `durchgefallen` sperrt das Tupel auch in der Vorschau (Plan §11.5).
     @MainActor
     static func make(choice: BookTalkModelChoice, enabled: Bool, relays: BookTalkRelayStore = .shared,
-                     subjectId: String = UUID().uuidString,
+                     subjectId: String,
                      source: @escaping @Sendable () async -> ModelProtection? = { nil }) async -> BookTalkEngine {
         let built = await build(choice: choice, enabled: enabled, relays: relays, subjectId: subjectId, source: source)
         guard built.evalStatus == .failed, built.hasModel else { return built }

@@ -71,7 +71,7 @@ public enum ModelFailure: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unavailable: return "Das gewählte Modell ist gerade nicht erreichbar."
-        case .consentMissing: return "Für diesen Anbieter fehlt deine Zustimmung."
+        case .consentMissing: return "Für dieses Ziel und den aktuellen Quellumfang fehlt deine Zustimmung. Bitte neu bestätigen."
         case .blockedByPolicy: return "Externe Modelle sind in diesem Profil gesperrt."
         case .localOnly: return "Diese Auswertung läuft nur auf dem Gerät."
         case .insecureDestination: return "Die Adresse des Anbieters ist nicht sicher (https nötig, ohne Zugangsdaten in der Adresse)."

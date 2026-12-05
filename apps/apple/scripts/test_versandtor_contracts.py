@@ -101,7 +101,7 @@ def verify_source_protection(files):
     gate = files[CONSENT]
     for token in ("sourceProtection.contains(subjectId)", "consents[scope.storageKey]?.scope == scope",
                   "scope.storageKey + value.sourceScope", "value.generation?.isCurrent != false",
-                  "!revokedScopes.contains(scope.storageKey)", "!migrationRevokedSubjects.contains(scope.subjectId)"):
+                  "!revokedScopes.contains(scope.storageKey)", "!revokedSubjects.contains(scope.subjectId)"):
         assert token in gate, token
     for path, token in (
         ("iPhone/MeetingLibrary.swift", "setSourceProtection(doc.minutesProtection()"),
@@ -114,32 +114,37 @@ def verify_source_protection(files):
         assert token in files[path], path
 
 
-def verify_one_time_migration(files):
+def verify_fresh_source_consent(files):
     gate = files[CONSENT]
-    check = gate[gate.index("private func checkProtection("):gate.index("public init(policy:")]
-    assert "try migratedSourceScope(for: record, sourceScope: value.sourceScope)" in check
-    assert "value.data_scope = scope.storageKey + value.sourceScope" in check
-    assert "dataScope: scope.storageKey + migratedScope" in check
-    migration = gate[gate.index("private func migratedSourceScope("):gate.index("fileprivate func resultClass(")]
-    assert migration.index("defaults.data(forKey: key)") < migration.index("SourceConsentMigration(")
-    assert "return migration.sourceScope" in migration
-    assert "migration.version == 1" in migration
-    assert "defaults.set(try JSONEncoder().encode(migration), forKey: key)" in migration
-    adopt = gate[gate.index("public func adoptExistingConsent("):gate.index("public func revoke(")]
-    assert "defaults.data(forKey: key)" in adopt
-    assert "JSONDecoder().decode(ModelConsentRecord.self" in adopt
+    assert "migratedSourceScope" not in gate
+    assert "SourceConsentMigration" not in gate
+    assert "public let sourceScopeHash: String?" in gate
+    assert "sourceScopeHash: sourceProtection.contains(subjectId)" in gate
+    assert "boundScope == value.sourceScope" in gate
+    restore = gate[gate.index("public func restoreSourceConsent("):gate.index("public func revoke(")]
+    assert "JSONDecoder().decode(ModelConsentRecord.self" in restore
+    assert "Date()" not in restore
+    assert "existing.scope == scope" in restore
+    for path in ("iPhone/Assistant/AssistantEndpointModel.swift", "iPhone/BookTalk/BookTalkRelayHub.swift"):
+        assert "subjectId: String = UUID().uuidString" not in files[path]
+        assert "adoptExistingConsent" not in files[path]
+    assistant = files["iPhone/Assistant/AssistantController.swift"]
+    send = assistant[assistant.index("private func makeRun("):assistant.index("private func abandon(")]
+    assert send.index("AssistantConsent.sourceIsGranted(target)") < send.index("session.events(request")
+    for path in ("iPhone/Assistant/AssistantController.swift", "iPhone/BookTalk/BookTalkController.swift"):
+        assert "accessState.grantSourceConsent(scope)" in files[path]
 
 
 class VersandtorContracts(unittest.TestCase):
-    def test_source_consent_migrates_only_once(self):
+    def test_source_consent_requires_fresh_proof(self):
         files = sources()
-        verify_one_time_migration(files)
-        for old in ("return migration.sourceScope", "migration.version == 1",
-                    "dataScope: scope.storageKey + migratedScope"):
+        verify_fresh_source_consent(files)
+        for token in ("public let sourceScopeHash: String?", "boundScope == value.sourceScope",
+                      "existing.scope == scope"):
             changed = dict(files)
-            changed[CONSENT] = changed[CONSENT].replace(old, "REMOVED")
-            with self.subTest(token=old), self.assertRaises(AssertionError):
-                verify_one_time_migration(changed)
+            changed[CONSENT] = changed[CONSENT].replace(token, "REMOVED")
+            with self.subTest(token=token), self.assertRaises(AssertionError):
+                verify_fresh_source_consent(changed)
 
     def test_external_model_boundary(self):
         verify(sources())

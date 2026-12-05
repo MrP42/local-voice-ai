@@ -67,87 +67,111 @@ final class ModelProtectionTests: XCTestCase {
             XCTFail("Unbekannter Schutzstand darf nichts freigeben")
         } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
     }
-    func testExistingConversationConsentMigratesAndRevocationBlocks() async throws {
+    func testLegacyConsentRequiresConfirmationExactlyOnceAndSurvivesRestart() async throws {
+        let suite = "source-proof-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let route = ModelRoute.pcRelay(provider: "test", model: "test")
-        let state = ModelAccessState(policy: .open, targets: [route: ModelResolvedTarget(vendor: "test", url: nil)])
-        let (scope, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: "s", dataCategories: ["text"])!
-        await state.record(.init(scope: scope, grantedAt: Date()))
-        await state.setSourceProtection(.ownText(purpose: .talk), subjectId: "s")
-        let provider = ProtectionEcho(route: route)
-        let session = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
-        XCTAssertEqual(session.resultDataClass, .intern)
-        _ = try await session.complete(.init(purpose: .talk, messages: []))
-        await state.revoke(scope)
-        await state.adoptExistingConsent(scope) // Ein alter Speicherstand darf den Widerruf nicht überholen.
-        do {
-            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
-            XCTFail("Widerruf darf durch die Migration nicht wiederbelebt werden")
-        } catch { XCTAssertEqual(error as? ModelFailure, .consentMissing) }
-        await state.record(.init(scope: scope, grantedAt: Date())) // Eine neue bewusste Erteilung bleibt möglich.
-        _ = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
+        let target = ModelResolvedTarget(vendor: "test", url: nil)
+        let subject = ModelSourceIdentity.book("stable-book")
+        let state = ModelAccessState(policy: .open, targets: [route: target], consentSuiteName: suite)
+        let (legacy, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: subject, dataCategories: ["text"])!
+        await state.record(.init(scope: legacy, grantedAt: Date()))
+        await state.setSourceProtection(.ownText(purpose: .talk), subjectId: subject)
+        let (fresh, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: subject, dataCategories: ["text"])!
+        XCTAssertNil(legacy.sourceScopeHash)
+        XCTAssertEqual(fresh.sourceScopeHash?.count, 64)
+        // Auch die Migrationsartefakte früherer Runden sind keine neue Freigabe.
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.set(try JSONEncoder().encode(ModelConsentRecord(scope: fresh, grantedAt: Date())),
+            forKey: "modelConsent.adoptedLegacy." + fresh.storageKey)
+        for _ in 0..<2 {
+            await state.restoreSourceConsent(fresh)
+            do {
+                _ = try await ModelGate.open(ProtectionEcho(route: route), purpose: .talk,
+                    subjectId: subject, dataCategories: ["text"], state: state)
+                XCTFail("Altbestand muss bis zur Bestätigung gesperrt bleiben")
+            } catch { XCTAssertEqual(error as? ModelFailure, .consentMissing) }
+        }
+        // Auch vor der Bestätigung erzeugt Neustart keine neue Gültigkeit.
+        let legacyRestart = ModelAccessState(policy: .open, targets: [route: target],
+            consents: await state.consentRecords(), consentSuiteName: suite)
+        await legacyRestart.setSourceProtection(.ownText(purpose: .talk), subjectId: subject)
+        let missing = await legacyRestart.hasSourceConsent(fresh)
+        XCTAssertFalse(missing)
+        try await state.grantSourceConsent(fresh)
+        let records = await state.consentRecords()
+        for _ in 0..<2 {
+            await state.restoreSourceConsent(fresh)
+            _ = try await ModelGate.open(ProtectionEcho(route: route), purpose: .talk,
+                subjectId: subject, dataCategories: ["text"], state: state)
+        }
+        let unchanged = await state.consentRecords()
+        XCTAssertEqual(records, unchanged)
+        let restarted = ModelAccessState(policy: .open, targets: [route: target], consentSuiteName: suite)
+        await restarted.setSourceProtection(.ownText(purpose: .talk), subjectId: subject)
+        let restored = await restarted.hasSourceConsent(fresh)
+        XCTAssertTrue(restored)
+        _ = try await ModelGate.open(ProtectionEcho(route: route), purpose: .talk,
+            subjectId: subject, dataCategories: ["text"], state: restarted)
+        await restarted.revoke(fresh)
+        await restarted.restoreSourceConsent(fresh)
+        let revoked = await restarted.hasSourceConsent(fresh)
+        XCTAssertFalse(revoked)
     }
 
-    func testMigrationPersistsAndRejectsChangedSourceScopes() async throws {
-        let suite = "model-consent-migration-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+    func testFreshGrantAfterSourceChangeBindsCurrentScope() async throws {
+        let suite = "source-change-\(UUID().uuidString)"
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let route = ModelRoute.pcRelay(provider: "test", model: "test")
         let target = ModelResolvedTarget(vendor: "test", url: nil)
         let original = ModelProtection.ownText(purpose: .talk)
         var classes = original; classes.classes = ["public"]
-        var sources = original; sources.epoch = 1; sources.current_epoch = 1
+        var sources = original; sources.source_revision = "different-book-content"
         var intervals = original
         intervals.requires_consent = true
         intervals.pieces = [.init(start: 0, end: 10)]
         intervals.intervals = [.init(start: 0, end: 10, purpose: ModelPurpose.talk.rawValue)]
         for (index, changed) in [classes, sources, intervals].enumerated() {
-            let subject = "migration-\(index)"
-            let state = ModelAccessState(policy: .open, targets: [route: target], migrationSuiteName: suite)
-            let (scope, _) = try await state.consentScope(route: route, purpose: .talk,
-                subjectId: subject, dataCategories: ["text"])!
-            await state.adoptExistingConsent(scope)
+            let subject = ModelSourceIdentity.book("book-\(index)")
+            let state = ModelAccessState(policy: .open, targets: [route: target], consentSuiteName: suite)
             await state.setSourceProtection(original, subjectId: subject)
-            let provider = ProtectionEcho(route: route)
-            let session = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
-                dataCategories: ["text"], state: state)
-            _ = try await session.complete(.init(purpose: .talk, messages: []))
-            // Auch nach erneutem Laden desselben Quellstands bleibt die Zustimmung gültig.
-            await state.setSourceProtection(original, subjectId: subject)
-            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
-                dataCategories: ["text"], state: state)
-            let saved = try JSONEncoder().encode(await state.consentRecords())
-            let restored = try JSONDecoder().decode([ModelConsentRecord].self, from: saved)
-            let reopened = ModelAccessState(policy: .open, targets: [route: target], consents: restored,
-                migrationSuiteName: suite)
-            await reopened.setSourceProtection(original, subjectId: subject)
-            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
-                dataCategories: ["text"], state: reopened)
-            for current in [state, reopened] {
-                await current.setSourceProtection(changed, subjectId: subject)
-                for _ in 0..<2 {
-                    do {
-                        _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
-                            dataCategories: ["text"], state: current)
-                        XCTFail("Geänderter Umfang darf den Nachweis nicht neu binden")
-                    } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
-                }
-            }
-            // Auch der Adapter ohne gespeicherten Zeitstempel behält nach Neustart die alte Bindung.
-            let legacyReopened = ModelAccessState(policy: .open, targets: [route: target], migrationSuiteName: suite)
-            await legacyReopened.adoptExistingConsent(scope)
-            let adopted = await legacyReopened.consentRecords()
-            XCTAssertEqual(adopted, restored)
-            await legacyReopened.setSourceProtection(changed, subjectId: subject)
+            let (oldScope, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: subject, dataCategories: ["text"])!
+            try await state.grantSourceConsent(oldScope)
+            await state.setSourceProtection(changed, subjectId: subject)
+            let (newScope, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: subject, dataCategories: ["text"])!
+            XCTAssertNotEqual(oldScope, newScope)
             do {
-                _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
-                    dataCategories: ["text"], state: legacyReopened)
-                XCTFail("Neustart darf die Migration nicht wiederholen")
-            } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
-            // Erst eine bewusste neue Zustimmung erlaubt den geänderten Umfang.
-            await legacyReopened.record(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 42)))
-            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
-                dataCategories: ["text"], state: legacyReopened)
+                try await state.grantSourceConsent(oldScope)
+                XCTFail("Ein veralteter Dialog darf keinen Nachweis für neue Quellen erzeugen")
+            } catch { XCTAssertEqual(error as? ModelFailure, .consentMissing) }
+            for current in [state, ModelAccessState(policy: .open, targets: [route: target], consentSuiteName: suite)] {
+                await current.setSourceProtection(changed, subjectId: subject)
+                await current.restoreSourceConsent(newScope)
+                do {
+                    _ = try await ModelGate.open(ProtectionEcho(route: route), purpose: .talk,
+                        subjectId: subject, dataCategories: ["text"], state: current)
+                    XCTFail("Alter Nachweis darf geänderte Quellen auch nach Neustart nicht freigeben")
+                } catch { XCTAssertEqual(error as? ModelFailure, .consentMissing) }
+            }
+            // Auch mit identischem Zeitstempel darf record keine alte Quellbindung umdeuten.
+            await state.record(.init(scope: oldScope, grantedAt: Date(timeIntervalSince1970: 42)))
+            let stale = await state.hasSourceConsent(newScope)
+            XCTAssertFalse(stale)
+            try await state.grantSourceConsent(newScope)
+            _ = try await ModelGate.open(ProtectionEcho(route: route), purpose: .talk,
+                subjectId: subject, dataCategories: ["text"], state: state)
         }
+    }
+
+    func testStableSourceIdentitiesAndScopeHash() {
+        XCTAssertEqual(ModelSourceIdentity.book("123"), "book:123")
+        XCTAssertEqual(ModelSourceIdentity.assistant(targetKey: "endpoint-key"), "assistant:endpoint-key")
+        XCTAssertNotEqual(ModelSourceIdentity.book("123"), ModelSourceIdentity.book("124"))
+        XCTAssertNotEqual(ModelSourceIdentity.assistant(targetKey: "one"), ModelSourceIdentity.assistant(targetKey: "two"))
+        let proof = ModelProtection.ownText(purpose: .talk)
+        XCTAssertEqual(proof.sourceScope, ModelProtection.ownText(purpose: .talk).sourceScope)
+        var changed = proof; changed.source_revision = "new-source"
+        XCTAssertNotEqual(proof.sourceScope, changed.sourceScope)
     }
 
     func testExistingMinutesConsentUsesRecordingIntervals() async throws {
@@ -162,6 +186,8 @@ final class ModelProtectionTests: XCTestCase {
             segments: [.init(id: "a", start: 0, end: 10, text: "Synthetisch")])
         XCTAssertEqual(proof.intervals, [.init(start: 0, end: 10_000, purpose: ModelPurpose.meetingMinutes.rawValue)])
         await state.setSourceProtection(proof, subjectId: "s")
+        let (currentScope, _) = try await state.consentScope(route: route, purpose: .meetingMinutes, subjectId: "s", dataCategories: ["text"])!
+        await state.record(.init(scope: currentScope, grantedAt: Date()))
         let session = try await ModelGate.open(ProtectionEcho(route: route), purpose: .meetingMinutes,
             subjectId: "s", dataCategories: ["text"], state: state)
         _ = try await session.complete(.init(purpose: .meetingMinutes, messages: []))
@@ -174,14 +200,14 @@ final class ModelProtectionTests: XCTestCase {
         } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
     }
 
-    func testMigrationPreservesHigherClassAndConsentIntervals() async throws {
+    func testSourceProtectionPreservesHigherClassAndConsentIntervals() async throws {
         let state = ModelAccessState(policy: .open)
         var source = try vectors().first { $0.id == "interval-gap-local" }!.state
         await state.setSourceProtection(source, subjectId: "s")
         do {
             _ = try await ModelGate.open(ProtectionEcho(route: .local(modelId: "test")), purpose: .meetingMinutes,
                 subjectId: "s", dataCategories: ["text"], state: state)
-            XCTFail("Migration darf keine Intervalllücke schließen")
+            XCTFail("Quellschutz darf keine Intervalllücke schließen")
         } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
         source = .ownText(purpose: .talk, classes: ["internal", "personal"])
         await state.setSourceProtection(source, subjectId: "s")
@@ -215,6 +241,8 @@ final class ModelProtectionTests: XCTestCase {
         var source = ModelProtection.ownText(purpose: .talk)
         source.generation = watch.modelGeneration.snapshot()
         await state.setSourceProtection(source, subjectId: "s")
+        let (currentScope, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: "s", dataCategories: ["text"])!
+        await state.record(.init(scope: currentScope, grantedAt: Date()))
         let provider = ProtectionEcho(route: route, afterConfirm: { _ = watch.willChange() })
         let session = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
         var received = 0
@@ -254,7 +282,7 @@ private struct ProtectionEcho: ModelProvider {
 
 extension ModelAccessState {
     /// Expliziter synthetischer Nachweis für bestehende Provider-Tests. Die produktive
-    /// Migration liest Aufnahme-Einwilligung und Klassifizierung aus den Quellspeichern.
+    /// Quellprüfung liest Aufnahme-Einwilligung und Klassifizierung aus den Quellspeichern.
     func recordWithProtectionForTest(_ record: ModelConsentRecord, fingerprint: String) async {
         let scope = record.scope
         let proof: [String: Any] = [

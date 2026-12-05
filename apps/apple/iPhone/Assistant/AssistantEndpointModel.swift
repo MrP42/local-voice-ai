@@ -90,11 +90,12 @@ struct AssistantEndpointModel: BookTalkModel {
 
     @MainActor
     init(endpoint: AssistantEndpoint, apiKey: String?, authorized: @escaping @Sendable () -> Bool = { false },
-         purpose: ModelPurpose = .talk, subjectId: String = UUID().uuidString,
+         purpose: ModelPurpose = .talk, subjectId: String? = nil,
          source: @escaping @Sendable () async -> ModelProtection? = { nil }, route: ModelRoute? = nil) {
         self.purpose = purpose
         let state = AppModelCatalog.shared.accessState
         let selectedRoute = route ?? .endpoint(id: UUID())
+        let subjectId = subjectId ?? ModelSourceIdentity.assistant(targetKey: selectedRoute.key)
         let generation = ModelEndpointGeneration()
         openSession = {
             let clean = try AssistantEndpointStore.validated(endpoint)
@@ -108,11 +109,12 @@ struct AssistantEndpointModel: BookTalkModel {
             }
             let categories = ["Gespräch", "Freigegebene Quellen"]
             guard authorized() else { throw ModelFailure.consentMissing }
+            await state.setSourceProtection(await source(), subjectId: subjectId)
             if let (scope, _) = try await state.consentScope(route: selectedRoute, purpose: purpose,
                 subjectId: subjectId, dataCategories: categories) {
-                await state.adoptExistingConsent(scope)
+                if route == nil { try await state.grantSourceConsent(scope) } // Bewusst gestarteter Verbindungstest.
+                await state.restoreSourceConsent(scope)
             }
-            await state.setSourceProtection(await source(), subjectId: subjectId)
             let provider = EndpointChatProvider(route: selectedRoute, url: url, model: clean.model,
                 transport: EndpointURLTransport(), key: {
                     guard authorized() else { throw ModelFailure.consentMissing }

@@ -1583,6 +1583,251 @@
       },
       "expected": "consent_scope",
       "expected_result_class": "internal"
+    },
+    {
+      "id": "legacy-consent-reconfirm",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": null,
+        "data_scope": "{\"sourceScopeHash\":\"11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437\",\"subjectId\":\"book:stable\"}"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "consent_scope"
+    },
+    {
+      "id": "fresh-source-proof",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "{\"sourceScopeHash\":\"11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437\",\"subjectId\":\"book:stable\"}"
+        },
+        "data_scope": "{\"sourceScopeHash\":\"11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437\",\"subjectId\":\"book:stable\"}"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "allowed"
+    },
+    {
+      "id": "stable-book-changed-source",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "{\"sourceScopeHash\":\"cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4\",\"subjectId\":\"book:stable\"}"
+        },
+        "data_scope": "{\"sourceScopeHash\":\"11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437\",\"subjectId\":\"book:stable\"}"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "consent_scope"
+    },
+    {
+      "id": "changed-source-id",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "{\"sourceScopeHash\":\"11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437\",\"subjectId\":\"book:old\"}"
+        },
+        "data_scope": "{\"sourceScopeHash\":\"11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437\",\"subjectId\":\"book:new\"}"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "consent_scope"
+    },
+    {
+      "id": "fresh-grant-after-source-change",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "{\"sourceScopeHash\":\"d67e2e944994496c8d8ec76eed0cf9f09679448d584b532bebf941852a37f5ed\",\"subjectId\":\"book:stable\"}"
+        },
+        "data_scope": "{\"sourceScopeHash\":\"d67e2e944994496c8d8ec76eed0cf9f09679448d584b532bebf941852a37f5ed\",\"subjectId\":\"book:stable\"}"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "allowed"
     }
   ]
 }

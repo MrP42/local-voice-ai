@@ -166,6 +166,19 @@ final class AssistantEndpointStore: ObservableObject {
 
     func modelTargetReady() async { await targetUpdate?.value }
 
+    func sourceConsentScope(protection: ModelProtection?) async throws -> ModelConsentScope {
+        await modelTargetReady()
+        _ = await AppModelCatalog.shared.refreshPolicy()
+        guard let route = modelChoice?.route else { throw ModelFailure.unavailable }
+        let subject = ModelSourceIdentity.assistant(targetKey: route.key)
+        let state = AppModelCatalog.shared.accessState
+        await state.setSourceProtection(protection, subjectId: subject)
+        guard let (scope, _) = try await state.consentScope(route: route, purpose: .talk,
+            subjectId: subject, dataCategories: ["Gespräch", "Freigegebene Quellen"]), scope.sourceScopeHash != nil
+        else { throw ModelFailure.consentMissing }
+        return scope
+    }
+
     /// Letztes eigenes await vor dem Einlösen liegt im Kern. Nie einen alten Schlüssel an eine neue Route geben.
     func modelKey(route: ModelRoute, endpoint expected: AssistantEndpoint) async throws -> String? {
         await modelTargetReady()

@@ -356,9 +356,9 @@ final class BookTalkRelayStore: ObservableObject {
                                   evalStatus: { BookTalkEval.status(provider: provider, model: $0, budget: budget) })
     }
 
-    /// Derselbe alte Modellnachweis, jetzt je Gespräch durch den Schutzvertrag gebunden.
+    /// Alter Gesprächsadapter mit ausschließlich neu bestätigten Quellnachweisen.
     func protectedModel(_ model: BookTalkRelayModel, info: BookTalkRelayModelInfo,
-                        subjectId: String = UUID().uuidString,
+                        subjectId: String,
                         source: @escaping @Sendable () async -> ModelProtection?) -> SessionBookTalkModel {
         let state = AppModelCatalog.shared.accessState
         let expected = enrollment
@@ -376,17 +376,35 @@ final class BookTalkRelayStore: ObservableObject {
             }
             await state.setTarget(target, for: model.route)
             let categories = ["Gespräch", "Freigegebene Quellen"]
+            await state.setSourceProtection(await source(), subjectId: subjectId)
             if let (scope, _) = try await state.consentScope(route: model.route, purpose: .talk,
                 subjectId: subjectId, dataCategories: categories) {
-                await state.adoptExistingConsent(scope)
+                await state.restoreSourceConsent(scope)
             }
-            await state.setSourceProtection(await source(), subjectId: subjectId)
             return try await ModelGate.open(model, purpose: .talk, subjectId: subjectId,
                 dataCategories: categories, state: state)
         }
     }
 
     func info(_ id: String) -> BookTalkRelayModelInfo? { models.first { $0.id == id } }
+
+    /// Derselbe aufgelöste Zielstand für Dialog und Versand, ohne Altzustimmungen zu übernehmen.
+    func sourceConsentScope(_ info: BookTalkRelayModelInfo, subjectId: String,
+                            protection: ModelProtection?) async throws -> ModelConsentScope {
+        guard usable, let e = enrollment, self.info(info.id) == info else { throw ModelFailure.unavailable }
+        let fields = [info.id, info.provider.rawValue, String(info.contextTokens), e.keyId, e.desktopDeviceId, e.deviceId]
+        let fingerprint = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
+        let route = ModelRoute.pcRelay(provider: info.provider.rawValue, model: info.id)
+        let state = AppModelCatalog.shared.accessState
+        _ = await AppModelCatalog.shared.refreshPolicy()
+        await state.setTarget(.init(vendor: info.provider.recipient, url: nil,
+            generation: uploadGeneration, configurationFingerprint: fingerprint), for: route)
+        await state.setSourceProtection(protection, subjectId: subjectId)
+        guard let (scope, _) = try await state.consentScope(route: route, purpose: .talk,
+            subjectId: subjectId, dataCategories: ["Gespräch", "Freigegebene Quellen"]), scope.sourceScopeHash != nil
+        else { throw ModelFailure.consentMissing }
+        return scope
+    }
 
     // MARK: Freigabe je Modell (R9, R10)
 

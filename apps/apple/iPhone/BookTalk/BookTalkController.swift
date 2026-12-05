@@ -193,16 +193,9 @@ final class BookTalkController: ObservableObject {
         engine.llama?.release()
         let choice = self.choice, enabled = self.enabled
         let bookId = book.id
-        let made = await BookTalkEngine.make(choice: choice, enabled: enabled, subjectId: "book:" + bookId, source: {
+        let made = await BookTalkEngine.make(choice: choice, enabled: enabled, subjectId: ModelSourceIdentity.book(bookId), source: {
             await MainActor.run { () -> ModelProtection? in
-                // Dieselbe vorhandene Quelle wie der Buchindex; gelöschte Bücher bleiben gesperrt.
-                _ = AssistantSources.shared
-                let watch = AssistantContentWatch.shared
-                let snapshot = watch.modelGeneration.snapshot()
-                guard PhoneLibrary.shared.books.contains(where: { $0.id == bookId }) else { return nil }
-                var proof = ModelProtection.ownText(purpose: .talk, epoch: UInt64(max(0, watch.mark)))
-                proof.generation = snapshot
-                return proof
+                Self.sourceProtection(bookId: bookId)
             }
         })
         guard generation == rebuildGeneration, opened else { made.llama?.release(); return }
@@ -274,7 +267,16 @@ final class BookTalkController: ObservableObject {
         guard let pending = pendingConsent else { return }
         pendingConsent = nil
         relays.grant(pending.model)
-        ask(pending.question, input: pending.input)
+        let mine = rebuildGeneration
+        Task {
+            do {
+                let scope = try await relays.sourceConsentScope(pending.model,
+                    subjectId: ModelSourceIdentity.book(book.id), protection: Self.sourceProtection(bookId: book.id))
+                try await AppModelCatalog.shared.accessState.grantSourceConsent(scope)
+                guard mine == rebuildGeneration, opened else { return }
+                ask(pending.question, input: pending.input)
+            } catch { notice = "Die aktuelle Quelle konnte nicht freigegeben werden. Es wurde nichts gesendet." }
+        }
     }
 
     func declineConsent() {
@@ -303,8 +305,39 @@ final class BookTalkController: ObservableObject {
     /// Abgebrochene Frage erneut stellen (neuer Bereich, nach dem Hintergrund).
     func reask(_ entry: BookTalkEntry) { ask(entry.question, input: entry.input) }
 
-    private func ask(_ question: String, input: BookTalkInput) {
+    private static func sourceProtection(bookId: String) -> ModelProtection? {
+        _ = AssistantSources.shared
+        let watch = AssistantContentWatch.shared
+        let snapshot = watch.modelGeneration.snapshot()
+        guard let book = PhoneLibrary.shared.books.first(where: { $0.id == bookId }),
+              let text = try? String(contentsOf: PhoneLibrary.shared.textURL(book), encoding: .utf8) else { return nil }
+        var proof = ModelProtection.ownText(purpose: .talk)
+        proof.source_revision = LiveTranslationSupport.sourceHash(text)
+        proof.generation = snapshot
+        return proof
+    }
+
+    private func ask(_ question: String, input: BookTalkInput, sourceChecked: Bool = false) {
         guard let session else { notice = "Das Gespräch ist noch nicht bereit."; return }
+        if let info = engine.relayInfo, engine.isCloud, !sourceChecked {
+            let mine = rebuildGeneration
+            Task {
+                guard let scope = try? await relays.sourceConsentScope(info,
+                    subjectId: ModelSourceIdentity.book(book.id), protection: Self.sourceProtection(bookId: book.id)) else {
+                    notice = "Die Quelle ist nicht verfügbar. Es wurde nichts gesendet."
+                    return
+                }
+                let granted = await AppModelCatalog.shared.accessState.hasSourceConsent(scope)
+                guard mine == rebuildGeneration, opened else { return }
+                guard granted else {
+                    notice = "Die Zustimmung fehlt oder die Quelle hat sich geändert. Bitte neu bestätigen."
+                    pendingConsent = PendingConsent(question: question, input: input, model: info)
+                    return
+                }
+                ask(question, input: input, sourceChecked: true)
+            }
+            return
+        }
         // Cloud-Modell: vor dem ersten Versand fragen (R9). Ohne Freigabe geht nichts über den Hub.
         if let info = engine.relayInfo, engine.isCloud, !relays.isConsented(info) {
             pendingConsent = PendingConsent(question: question, input: input, model: info)

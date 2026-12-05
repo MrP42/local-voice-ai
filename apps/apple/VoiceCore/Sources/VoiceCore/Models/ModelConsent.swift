@@ -65,13 +65,16 @@ public struct ModelConsentScope: Codable, Hashable, Sendable {
     public let configurationFingerprint: String?
     /// Sortiert, ohne Doppelte.
     public let dataCategories: [String]
+    /// Fehlt im Altbestand: vor externem Versand erneut bestätigen.
+    public let sourceScopeHash: String?
 
     init(subjectId: String, purpose: ModelPurpose, route: ModelRoute, vendor: String, destination: String, dataCategories: [String],
-         configurationFingerprint: String? = nil) {
+         configurationFingerprint: String? = nil, sourceScopeHash: String? = nil) {
         self.subjectId = subjectId; self.purpose = purpose; self.routeKey = route.key
         self.vendor = vendor.lowercased(); self.destination = destination
         self.dataCategories = Array(Set(dataCategories)).sorted()
         self.configurationFingerprint = configurationFingerprint
+        self.sourceScopeHash = sourceScopeHash
     }
 
     /// Eindeutiger Speicherschlüssel (JSON mit sortierten Schlüsseln, keine Trennzeichen-Mehrdeutigkeit).
@@ -104,37 +107,16 @@ public actor ModelAccessState {
     private var targets: [String: ModelResolvedTarget]
     private var consents: [String: ModelConsentRecord]
     private var revokedScopes: Set<String> = []
-    private var migrationRevokedSubjects: Set<String> = []
+    private var revokedSubjects: Set<String> = []
     private var protection: [String: ModelProtection] = [:]
     private var sourceProtection: Set<String> = []
-    private let migrationSuiteName: String?
-
-    private struct SourceConsentMigration: Codable {
-        let version: Int
-        let sourceScope: String
-    }
-
-    private var migrationDefaults: UserDefaults? {
-        if let migrationSuiteName { return UserDefaults(suiteName: migrationSuiteName) }
+    private let consentSuiteName: String?
+    private var consentDefaults: UserDefaults? {
+        if let consentSuiteName { return UserDefaults(suiteName: consentSuiteName) }
         return .standard
     }
-
-    /// Je erteiltem Nachweis genau einmal binden. Auch nach einem Neustart darf ein
-    /// Alt-Nachweis keinen inzwischen geänderten Quellumfang übernehmen.
-    private func migratedSourceScope(for record: ModelConsentRecord, sourceScope: String) throws -> String {
-        guard let defaults = migrationDefaults else {
-            throw ModelFailure.consentMissing
-        }
-        let key = "modelConsent.sourceMigration." + record.scope.storageKey + "."
-            + String(record.grantedAt.timeIntervalSinceReferenceDate.bitPattern)
-        if let data = defaults.data(forKey: key) {
-            let migration = try JSONDecoder().decode(SourceConsentMigration.self, from: data)
-            guard migration.version == 1 else { throw ModelFailure.consentMissing }
-            return migration.sourceScope
-        }
-        let migration = SourceConsentMigration(version: 1, sourceScope: sourceScope)
-        defaults.set(try JSONEncoder().encode(migration), forKey: key)
-        return migration.sourceScope
+    private func sourceConsentKey(_ scope: ModelConsentScope) -> String {
+        "modelConsent.sourceProof.v2." + BookTalkHash.hex(BookTalkHash.sha256(Array(scope.storageKey.utf8)))
     }
 
     /// Nur aus dem aktuellen Quell-/Raumstand befüllen, nicht aus Anzeigeangaben.
@@ -144,8 +126,7 @@ public actor ModelAccessState {
         protection[subjectId] = value; version &+= 1
     }
 
-    /// Produktive Quelladapter liefern ihren Stand. Nur die bereits gültige, exakt passende
-    /// Gesprächszustimmung wird migriert; ein Widerruf wird dadurch niemals neu erteilt.
+    /// Produktive Quelladapter liefern ihren Stand, ohne eine Zustimmung zu erteilen.
     public func setSourceProtection(_ value: ModelProtection?, subjectId: String) {
         guard protection[subjectId] != value || !sourceProtection.contains(subjectId) else { return }
         sourceProtection.insert(subjectId)
@@ -163,16 +144,18 @@ public actor ModelAccessState {
         guard value.generation?.isCurrent != false else { throw ModelFailure.stateChanged }
         let resolved = targets[route.key]
         if sourceProtection.contains(subjectId), !route.isLocal {
-            // Widerruf bei jeder Prüfung beachten; den einmal migrierten Umfang nie neu binden.
+            // Nur ein ausdrücklich bestätigter Nachweis für genau diesen Quellumfang gilt.
             guard let (scope, _) = try consentScope(route: route, purpose: purpose, subjectId: subjectId,
                 dataCategories: dataCategories), consents[scope.storageKey]?.scope == scope,
                 let record = consents[scope.storageKey] else {
                 throw ModelFailure.consentMissing
             }
-            let migratedScope = try migratedSourceScope(for: record, sourceScope: value.sourceScope)
+            guard let boundScope = record.scope.sourceScopeHash, boundScope == value.sourceScope else {
+                throw ModelFailure.consentMissing
+            }
             value.data_scope = scope.storageKey + value.sourceScope
             value.consent = .init(purpose: purpose.rawValue, target: route.key,
-                fingerprint: resolved?.protectionFingerprint ?? "", dataScope: scope.storageKey + migratedScope)
+                fingerprint: resolved?.protectionFingerprint ?? "", dataScope: scope.storageKey + boundScope)
         }
         let target = ModelProtection.Target(id: route.key,
             fingerprint: route.isLocal ? "local" : (resolved?.protectionFingerprint ?? ""),
@@ -183,8 +166,8 @@ public actor ModelAccessState {
 
 
     public init(policy: ModelPolicy = .unknown, targets: [ModelRoute: ModelResolvedTarget] = [:], consents: [ModelConsentRecord] = [],
-                migrationSuiteName: String? = nil) {
-        self.migrationSuiteName = migrationSuiteName
+                consentSuiteName: String? = nil) {
+        self.consentSuiteName = consentSuiteName
         self.policy = policy
         self.targets = Dictionary(uniqueKeysWithValues: targets.map { ($0.key.key, $0.value) })
         self.consents = Dictionary(consents.map { ($0.scope.storageKey, $0) }, uniquingKeysWith: { _, b in b })
@@ -200,39 +183,47 @@ public actor ModelAccessState {
     /// `nil` entfernt die Route (danach verboten).
     public func setTarget(_ target: ModelResolvedTarget?, for route: ModelRoute) { targets[route.key] = target; version &+= 1 }
     public func record(_ consent: ModelConsentRecord) {
-        // Bewusste neue Erteilungen schon an den beim Dialog bekannten Umfang binden.
-        if sourceProtection.contains(consent.scope.subjectId), let value = protection[consent.scope.subjectId] {
-            guard (try? migratedSourceScope(for: consent, sourceScope: value.sourceScope)) != nil else { return }
-        }
         revokedScopes.remove(consent.scope.storageKey)
         consents[consent.scope.storageKey] = consent; version &+= 1
     }
-    /// Nur Quelladapter nach Prüfung ihrer gespeicherten Altzustimmung aufrufen.
-    /// Wiederholtes Öffnen ändert einen bestehenden Nachweis nicht.
-    public func adoptExistingConsent(_ scope: ModelConsentScope) {
-        guard consents[scope.storageKey] == nil, !revokedScopes.contains(scope.storageKey),
-              !migrationRevokedSubjects.contains(scope.subjectId) else { return }
-        // Der alte Gesprächsadapter besitzt keinen Zeitstempel. Diesen ebenfalls nur
-        // einmal erzeugen, sonst bekäme jede neue App-Sitzung eine neue Migration.
-        guard let defaults = migrationDefaults else { return }
-        let key = "modelConsent.adoptedLegacy." + scope.storageKey
-        if let data = defaults.data(forKey: key) {
-            guard let existing = try? JSONDecoder().decode(ModelConsentRecord.self, from: data),
-                  existing.scope == scope else { return }
-            record(existing)
-        } else {
-            let existing = ModelConsentRecord(scope: scope, grantedAt: Date())
-            guard let data = try? JSONEncoder().encode(existing) else { return }
-            defaults.set(data, forKey: key)
-            record(existing)
-        }
+    /// Nur bei bewusster Freigabe aufrufen. Ein inzwischen geänderter Quellstand
+    /// wird abgewiesen; Nachweise werden nie aus Altzustimmungen erzeugt.
+    public func grantSourceConsent(_ scope: ModelConsentScope) throws {
+        guard sourceProtection.contains(scope.subjectId), let value = protection[scope.subjectId],
+              value.generation?.isCurrent != false, scope.sourceScopeHash == value.sourceScope,
+              value.purpose == scope.purpose.rawValue, let target = targets[scope.routeKey],
+              target.generation?.isCurrent != false, target.protectionFingerprint == scope.configurationFingerprint,
+              let defaults = consentDefaults else { throw ModelFailure.consentMissing }
+        let record = ModelConsentRecord(scope: scope, grantedAt: Date())
+        defaults.set(try JSONEncoder().encode(record), forKey: sourceConsentKey(scope))
+        revokedSubjects.remove(scope.subjectId)
+        self.record(record)
+    }
+
+    /// Liest nur neue, explizite Nachweise. Alte Migrationsmarken werden ignoriert.
+    public func restoreSourceConsent(_ scope: ModelConsentScope) {
+        guard scope.sourceScopeHash != nil, consents[scope.storageKey] == nil,
+              !revokedScopes.contains(scope.storageKey), !revokedSubjects.contains(scope.subjectId),
+              let data = consentDefaults?.data(forKey: sourceConsentKey(scope)),
+              let existing = try? JSONDecoder().decode(ModelConsentRecord.self, from: data),
+              existing.scope == scope else { return }
+        record(existing)
+    }
+
+    public func hasSourceConsent(_ scope: ModelConsentScope) -> Bool {
+        restoreSourceConsent(scope)
+        return scope.sourceScopeHash != nil && consents[scope.storageKey]?.scope == scope
     }
     public func revoke(_ scope: ModelConsentScope) {
+        consentDefaults?.removeObject(forKey: sourceConsentKey(scope))
         revokedScopes.insert(scope.storageKey)
         consents[scope.storageKey] = nil; version &+= 1
     }
     public func revokeAll(subjectId: String) {
-        migrationRevokedSubjects.insert(subjectId)
+        for record in consents.values where record.scope.subjectId == subjectId {
+            consentDefaults?.removeObject(forKey: sourceConsentKey(record.scope))
+        }
+        revokedSubjects.insert(subjectId)
         consents = consents.filter { $0.value.scope.subjectId != subjectId }; version &+= 1
     }
     public func consentRecords() -> [ModelConsentRecord] { consents.values.sorted { $0.grantedAt < $1.grantedAt } }
@@ -259,7 +250,8 @@ public actor ModelAccessState {
         }
         let scope = ModelConsentScope(subjectId: subjectId, purpose: purpose, route: route, vendor: target.vendor,
                                       destination: destination, dataCategories: dataCategories,
-                                      configurationFingerprint: target.configurationFingerprint)
+                                      configurationFingerprint: target.protectionFingerprint,
+                                      sourceScopeHash: sourceProtection.contains(subjectId) ? protection[subjectId]?.sourceScope : nil)
         return (scope, target)
     }
 
