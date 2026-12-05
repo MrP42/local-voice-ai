@@ -1,0 +1,706 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Ein Gespräch als ein Blatt (I2, lva#1137): Titel und Eckdaten, Reiterband Transkript · Meine Notizen · Protokoll,
+/// darunter schwebend der Player und das Feld „Fragen“. „Kopieren“ und „Mehr“ sind Menüs in der Kopfzeile.
+struct MeetingDetailView: View {
+    enum Pane: Hashable { case transcript, notes, minutes }
+
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var voice: VoiceModel
+    let original: MeetingDocument
+
+    @State private var pane: Pane
+    @State private var files: [URL] = []
+    @State private var originalURL: URL?
+    @State private var copied = false
+    @State private var exportError = false
+    @State private var renaming = false
+    @State private var renameText = ""
+    @State private var confirmDelete = false
+    @State private var showAblage = false
+    @State private var showQuestions = false
+    @State private var showSpeakers = false
+    @State private var asked: [AskedQuestion] = []
+    /// Zeitbereich eines Belegs; die überdeckten Absätze sind markiert.
+    @State private var focus: ClosedRange<Double>?
+    @State private var transcriptChanged = false
+    @State private var scrollTarget: Int?
+    @State private var scrub: Double?
+    @State private var noteDraft = ""
+    @State private var editingNote: MeetingNote?
+    @State private var editText = ""
+    @State private var notice: String?
+    @Environment(\.dismiss) private var dismiss
+
+    init(library: MeetingLibrary, voice: VoiceModel, original: MeetingDocument) {
+        self.library = library; self.voice = voice; self.original = original
+        _pane = State(initialValue: original.minutes != nil ? .minutes : .transcript)
+    }
+
+    private var doc: MeetingDocument { library.documents.first(where: { $0.id == original.id }) ?? original }
+    private var isCurrent: Bool { voice.playingRecordingId == doc.id }
+    private var playing: Bool { isCurrent && !voice.recordingPlaybackPaused }
+    private var position: Double { isCurrent ? voice.recordingPlaybackTime : 0 }
+    private var speakers: [String] { Array(Set(doc.segments.compactMap(\.speaker))).sorted() }
+    private var exportKey: String {
+        let notes = doc.notes.reduce(0) { $0 &+ $1.text.hashValue }
+        return "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil):\(doc.minutes?.generatedWithoutAI ?? false):\(doc.processingEvents?.count ?? 0):\(doc.notes.count):\(notes):\((doc.speakerNames ?? [:]).hashValue)"
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    MeetingHeader(doc: doc)
+                    if exportError { Text("Export konnte nicht vorbereitet werden.").font(.caption).foregroundStyle(VoicePalette.secondaryText) }
+                    statusLine
+                    ProcessingDisclosure(events: doc.processingEvents ?? [])
+                    Picker("Ansicht", selection: $pane) {
+                        Text("Transkript").tag(Pane.transcript)
+                        Text("Meine Notizen").tag(Pane.notes)
+                        Text("Protokoll").tag(Pane.minutes)
+                    }
+                    .pickerStyle(.segmented).accessibilityIdentifier("meetingPane")
+                    switch pane {
+                    case .transcript: transcript
+                    case .notes: notes
+                    case .minutes: analysis
+                    }
+                    DisclosureGroup("Verarbeitungszeiten") {
+                        ForEach([("import", "Import"), ("audio", "Audiospur"), ("stt", "Transkription"), ("minutes", "Auswertung")], id: \.0) { key, label in
+                            LabeledContent(label, value: String(format: "%.1f s", (doc.timings?[key] ?? 0) / 1000))
+                        }.font(.caption)
+                    }.font(.subheadline).voiceCard()
+                }.padding(16)
+            }
+            .onChange(of: scrollTarget) { _, target in
+                guard let target else { return }
+                Task { @MainActor in
+                    // Erst nach dem Wechsel des Reiters stehen die Absätze im Baum.
+                    try? await Task.sleep(for: .milliseconds(200))
+                    withAnimation { proxy.scrollTo(target, anchor: .center) }
+                    scrollTarget = nil
+                }
+            }
+        }
+        .background(VoicePalette.background)
+        .safeAreaInset(edge: .bottom, spacing: 0) { floating }
+        .navigationTitle("").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                AblageButton(shown: $showAblage)
+                copyMenu
+                manageMenu
+            }
+        }
+        .navigationDestination(isPresented: $showAblage) { AblageStart() }
+        .sheet(isPresented: $showQuestions) {
+            MeetingQuestionSheet(library: library, doc: doc, asked: $asked) { answer, index in jump(answer, index) }
+        }
+        .sheet(isPresented: $showSpeakers) { SpeakerNamesSheet(library: library, doc: doc, speakers: speakers) }
+        .alert("Besprechung umbenennen", isPresented: $renaming) {
+            TextField("Titel", text: $renameText)
+            Button("Abbrechen", role: .cancel) {}
+            Button("Sichern") { let id = doc.id, text = renameText; Task { await library.rename(id, to: text) } }
+        } message: { Text("Leer lassen für den automatischen Titel.") }
+        .alert("Notiz bearbeiten", isPresented: Binding(get: { editingNote != nil }, set: { if !$0 { editingNote = nil } })) {
+            TextField("Notiz", text: $editText)
+            Button("Abbrechen", role: .cancel) {}
+            Button("Sichern") { saveEdit() }
+        }
+        .alert("Hinweis", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(notice ?? "") }
+        .confirmationDialog("„\(MeetingListing.title(doc))“ löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Löschen", role: .destructive) {
+                let id = doc.id
+                dismiss()
+                Task { await library.delete(id) }
+            }
+        } message: { Text("Original, Transkript und Protokoll werden vom iPhone entfernt. Das lässt sich nicht rückgängig machen.") }
+        .task(id: exportKey) { await prepareExports() }
+        .onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }
+    }
+
+    // MARK: Kopfzeile
+
+    private var copyMenu: some View {
+        Menu {
+            Button("Alles", systemImage: "doc.on.doc") { copy(MeetingExport.text(doc), html: true) }
+            Button("Transkript", systemImage: "text.alignleft") { copy(transcriptText, html: false) }
+            if let tasks = tasksText { Button("Aufgaben", systemImage: "checklist") { copy(tasks, html: false) } }
+        } label: {
+            Label(copied ? "Kopiert" : "Kopieren", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+        .accessibilityIdentifier("meetingCopy")
+    }
+
+    private var manageMenu: some View {
+        Menu {
+            Button("Umbenennen", systemImage: "pencil") {
+                renameText = doc.titleIsUser == true ? (doc.title ?? "") : MeetingListing.title(doc); renaming = true
+            }
+            if !speakers.isEmpty { Button("Sprecher benennen", systemImage: "person.2") { showSpeakers = true } }
+            Menu("Teilen", systemImage: "square.and.arrow.up") {
+                ForEach(files, id: \.self) { file in ShareLink(file.pathExtension.uppercased(), item: file) }
+                if let originalURL { ShareLink("Originaldatei", item: originalURL) }
+            }.disabled(files.isEmpty)
+            Button("Löschen", systemImage: "trash", role: .destructive) { confirmDelete = true }
+        } label: {
+            Label("Mehr", systemImage: "ellipsis.circle")
+        }
+        .accessibilityIdentifier("meetingManage")
+    }
+
+    private var transcriptText: String {
+        doc.segments.map { item in
+            let speaker = item.speaker.map { "[" + (doc.speakerNames?[$0] ?? $0) + "] " } ?? ""
+            return Self.clock(item.start) + " " + speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.joined(separator: "\n")
+    }
+
+    private var tasksText: String? {
+        guard let tasks = doc.minutes?.tasks, !tasks.isEmpty else { return nil }
+        return tasks.map { "– " + $0.text + " · " + ($0.assignee ?? "Zuständig: offen") + " · " + ($0.due ?? "Termin: offen") }
+            .joined(separator: "\n")
+    }
+
+    private func copy(_ text: String, html: Bool) {
+        var item: [String: Any] = [UTType.utf8PlainText.identifier: text]
+        if html { item[UTType.html.identifier] = Data(MeetingExport.html(text).utf8) }
+        UIPasteboard.general.items = [item]
+        copied = true
+    }
+
+    // MARK: Statuszeile
+
+    @ViewBuilder private var statusLine: some View {
+        if library.running == doc.id {
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(library.status).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .background(VoicePalette.brand.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityElement(children: .combine).accessibilityIdentifier("meetingStatus")
+        }
+    }
+
+    // MARK: Transkript
+
+    @ViewBuilder private var transcript: some View {
+        if doc.segments.isEmpty { Text("gespeichert – Verarbeitung folgt").foregroundStyle(VoicePalette.secondaryText) }
+        if transcriptChanged, focus != nil {
+            Text("Das Transkript wurde seit dieser Antwort überarbeitet. Die Stelle ist über die Zeit zugeordnet.")
+                .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+        }
+        ForEach(doc.segments, id: \.index) { item in segmentRow(item).id(item.index) }
+        Text("Keine belegte Sprecherzuordnung: Für gemischte Aufnahmen werden keine Redeanteile geschätzt.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
+    }
+
+    private func active(_ item: MeetingSegment) -> Bool {
+        if let focus, item.start < focus.upperBound, item.end > focus.lowerBound { return true }
+        return isCurrent && position >= item.start && position < item.end
+    }
+
+    private func segmentRow(_ item: MeetingSegment) -> some View {
+        let marked = active(item)
+        return VStack(alignment: .leading, spacing: 2) {
+            Button { focus = nil; play(at: item.start) } label: {
+                HStack(spacing: 8) {
+                    if let speaker = item.speaker {
+                        Text(doc.speakerNames?[speaker] ?? speaker).font(.caption.weight(.semibold))
+                    }
+                    Text(Self.clock(item.start)).font(.caption.monospacedDigit()).foregroundStyle(VoicePalette.secondaryText)
+                    if originalURL != nil { Image(systemName: "play.fill").font(.caption2).foregroundStyle(VoicePalette.secondaryText).accessibilityHidden(true) }
+                }
+                .frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled(originalURL == nil)
+            .accessibilityLabel((item.speaker.map { (doc.speakerNames?[$0] ?? $0) + ", " } ?? "") + Self.clock(item.start))
+            .accessibilityHint("Spielt das Original ab dieser Stelle")
+            Text(item.text).textSelection(.enabled)
+        }
+        .padding(.horizontal, 10).padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(marked ? VoicePalette.brand.opacity(0.18) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .leading) {
+            if marked { RoundedRectangle(cornerRadius: 1.5).fill(VoicePalette.accent).frame(width: 3).padding(.vertical, 6) }
+        }
+        .accessibilityIdentifier("meetingSegment")
+    }
+
+    // MARK: Meine Notizen
+
+    private var sortedNotes: [MeetingNote] {
+        doc.notes.sorted { a, b in
+            switch (a.second, b.second) {
+            case let (x?, y?): return x == y ? a.createdAt < b.createdAt : x < y
+            case (.some, .none): return true
+            case (.none, .some): return false
+            case (.none, .none): return a.createdAt < b.createdAt
+            }
+        }
+    }
+
+    @ViewBuilder private var notes: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Notiz schreiben …", text: $noteDraft, axis: .vertical).lineLimit(1...4)
+                .padding(.horizontal, 12).padding(.vertical, 11)
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(VoicePalette.border, lineWidth: 1))
+                .accessibilityIdentifier("meetingNoteField")
+            Button { addNote() } label: {
+                Image(systemName: "arrow.up.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .tint(VoicePalette.accent)
+            .disabled(noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("Notiz sichern").accessibilityIdentifier("meetingNoteAdd")
+        }
+        if isCurrent {
+            Text("Die Notiz wird bei \(Self.clock(position)) eingeordnet.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
+        }
+        if doc.notes.isEmpty {
+            Text("Noch keine Notizen. Was du hier schreibst, bleibt bei diesem Gespräch.").foregroundStyle(VoicePalette.secondaryText)
+        }
+        ForEach(sortedNotes) { note in noteRow(note) }
+    }
+
+    private func noteRow(_ note: MeetingNote) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            if let second = note.second {
+                Button { focus = nil; play(at: second) } label: {
+                    Text(Self.clock(second)).font(.caption.weight(.semibold).monospacedDigit())
+                        .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
+                        .background(VoicePalette.border, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain).disabled(originalURL == nil)
+                .accessibilityLabel("Stelle \(Self.clock(second))").accessibilityHint("Spielt das Original ab dieser Stelle")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(note.text).textSelection(.enabled)
+                if note.second == nil {
+                    Text(note.createdAt, format: .dateTime.day().month().hour().minute())
+                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            Menu {
+                Button("Bearbeiten", systemImage: "pencil") { editText = note.text; editingNote = note }
+                Button("Löschen", systemImage: "trash", role: .destructive) { deleteNote(note) }
+            } label: {
+                Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Notiz verwalten")
+        }
+        .accessibilityIdentifier("meetingNote")
+    }
+
+    private func addNote() {
+        let text = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let second: Double? = isCurrent ? min(max(0, position), doc.duration) : nil
+        let id = doc.id
+        Task { @MainActor in
+            do { try await library.addNote(id, text: text, at: second); noteDraft = "" }
+            catch { notice = "Die Notiz konnte nicht gesichert werden." }
+        }
+    }
+
+    private func saveEdit() {
+        guard let note = editingNote else { return }
+        let text = editText.trimmingCharacters(in: .whitespacesAndNewlines), id = doc.id
+        editingNote = nil
+        guard !text.isEmpty else { return }
+        Task { @MainActor in
+            do { try await library.updateNote(id, noteId: note.id, text: text) }
+            catch { notice = "Die Notiz konnte nicht geändert werden." }
+        }
+    }
+
+    private func deleteNote(_ note: MeetingNote) {
+        let id = doc.id
+        Task { @MainActor in
+            do { try await library.deleteNote(id, noteId: note.id) }
+            catch { notice = "Die Notiz konnte nicht gelöscht werden." }
+        }
+    }
+
+    // MARK: Protokoll
+
+    @ViewBuilder private var analysis: some View {
+        if let report = doc.minutes {
+            if report.generatedWithoutAI {
+                MeetingSection("Ohne KI erstellt") {
+                    Text(report.fallbackReason ?? "Regelbasiertes Protokoll aus dem Transkript.")
+                    FallbackMinutesAction(library: library, doc: doc)
+                    ForEach(Array((report.sectionOutline ?? []).enumerated()), id: \.offset) { _, entry in
+                        if let segment = doc.minutesSegments().first(where: { $0.id == entry.segmentId }) {
+                            Text("\(MinutesSection.timestamp(entry.start))–\(MinutesSection.timestamp(entry.end))").font(.caption)
+                            Text(segment.text).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            ForEach(Array((report.skippedSections ?? []).enumerated()), id: \.offset) { _, section in
+                Text(section.message).foregroundStyle(VoicePalette.secondaryText).voiceCard()
+            }
+            if !report.generatedWithoutAI || !report.summary.isEmpty {
+                MeetingSection("Zusammenfassung") { Text(report.summary.isEmpty ? "Keine belegte Kurzfassung verfügbar." : report.summary).textSelection(.enabled) }
+            }
+            if !report.scope.isEmpty && !report.summary.contains(report.scope) {
+                MeetingSection("Kontext") { Text(report.scope).textSelection(.enabled) }
+            }
+            if !report.decisions.isEmpty {
+                MeetingSection("Entscheidungen") { ForEach(Array(report.decisions.enumerated()), id: \.offset) { _, item in Text(item.text + (item.context.isEmpty ? "" : "\n" + item.context)).textSelection(.enabled) } }
+            }
+            if !report.tasks.isEmpty {
+                MeetingSection("Aufgaben") { ForEach(Array(report.tasks.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.text).textSelection(.enabled)
+                        Text("\(item.assignee ?? "Zuständig: offen") · \(item.due ?? "Termin: offen")").font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                    }
+                } }
+            }
+            if !report.next_steps.isEmpty {
+                MeetingSection("Nächste Schritte") { ForEach(Array(report.next_steps.enumerated()), id: \.offset) { _, item in Text(item.text + (item.owner.map { " · " + $0 } ?? "")).textSelection(.enabled) } }
+            }
+            if !report.follow_ups.isEmpty {
+                MeetingSection("Handlungsempfehlungen") { ForEach(Array(report.follow_ups.enumerated()), id: \.offset) { _, item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.text).textSelection(.enabled)
+                        Text("Bezug: " + item.reason).font(.caption).foregroundStyle(VoicePalette.secondaryText).textSelection(.enabled)
+                    }
+                } }
+            }
+            if !report.open_questions.isEmpty {
+                MeetingSection("Offene Fragen") { ForEach(Array(report.open_questions.enumerated()), id: \.offset) { _, item in Text(item.text).textSelection(.enabled) } }
+            }
+            Text("Aus belegten Originalstellen erstellt. Handlungsempfehlungen sind Vorschläge. Das Transkript bleibt zur Prüfung erhalten.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
+        } else if doc.requiresMinutesConsent {
+            Text("Einwilligungsnachweis fehlt. Vorhandene Teilauswertungen bleiben erhalten; keine neue KI-Auswertung.")
+                .foregroundStyle(VoicePalette.secondaryText).voiceCard()
+            ForEach(Array((doc.summaryParts ?? []).enumerated()), id: \.offset) { _, part in
+                MeetingSection("Gespeicherte Teilauswertung") { Text(part.summary).textSelection(.enabled) }
+            }
+        } else { Text("gespeichert – Verarbeitung folgt").foregroundStyle(VoicePalette.secondaryText).voiceCard() }
+    }
+
+    // MARK: Player und Fragen
+
+    private var floating: some View {
+        VStack(spacing: 8) {
+            if originalURL != nil { playerBar }
+            Button { showQuestions = true } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles").accessibilityHidden(true)
+                    Text("Frage zu diesem Gespräch …").lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(VoicePalette.secondaryText)
+                .padding(.horizontal, 16).frame(minHeight: 46)
+                .background(.regularMaterial, in: Capsule())
+                .overlay(Capsule().stroke(VoicePalette.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain).disabled(doc.segments.isEmpty)
+            .accessibilityLabel("Frage zu diesem Gespräch stellen").accessibilityIdentifier("meetingAsk")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    private var playerBar: some View {
+        HStack(spacing: 8) {
+            Button { togglePlay() } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel(playing ? "Pause" : "Abspielen").accessibilityIdentifier("meetingPlay")
+            Text(Self.clock(scrub ?? position)).font(.caption.monospacedDigit())
+            Slider(value: Binding(get: { scrub ?? position }, set: { value in
+                scrub = value
+                if isCurrent { voice.seekOriginalPlayback(to: value) }
+            }), in: 0...max(doc.duration, 1), onEditingChanged: { editing in
+                guard !editing, let value = scrub else { return }
+                if !isCurrent { play(at: value) }
+                scrub = nil
+            })
+            .tint(VoicePalette.accent)
+            .accessibilityLabel("Position").accessibilityValue(Self.clock(scrub ?? position))
+            Text(Self.clock(doc.duration)).font(.caption.monospacedDigit())
+            Menu {
+                ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                    Button(Self.rateLabel(rate)) { voice.setOriginalPlaybackRate(rate) }
+                }
+            } label: {
+                Text(Self.rateLabel(voice.recordingPlaybackRate)).font(.caption.weight(.semibold).monospacedDigit())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Tempo").accessibilityValue(Self.rateLabel(voice.recordingPlaybackRate))
+        }
+        .padding(.horizontal, 8)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(VoicePalette.border, lineWidth: 1))
+        // Die Leiste bleibt einzeilig; größere Stufen würden Zeiten und Regler verdrängen.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityIdentifier("meetingPlayer")
+    }
+
+    private func togglePlay() {
+        if isCurrent { voice.toggleOriginalPlayback(doc.id) } else { play(at: 0) }
+    }
+
+    private func play(at second: Double) {
+        guard let originalURL else { return }
+        voice.playMeetingOriginal(doc.id, url: originalURL, at: second)
+        if voice.playingRecordingId == doc.id, voice.recordingPlaybackPaused { voice.toggleOriginalPlayback(doc.id) }
+    }
+
+    /// Springt zum Beleg einer Antwort: Reiter Transkript, Stelle markieren und abspielen.
+    private func jump(_ answer: MeetingAnswer, _ index: Int) {
+        do {
+            let target = try answer.resolveEvidence(index, in: doc)
+            let end = max(answer.evidence[index].end, target.second)
+            focus = target.second...end
+            transcriptChanged = target.transcriptChanged
+            pane = .transcript
+            scrollTarget = doc.segments.first(where: { $0.start < end && $0.end > target.second })?.index
+            play(at: target.second)
+        } catch { notice = "Diese Stelle ist im Transkript nicht mehr auffindbar." }
+    }
+
+    static func clock(_ seconds: Double) -> String {
+        let total = Int(max(0, seconds.isFinite ? seconds : 0))
+        let hours = total / 3600, minutes = (total % 3600) / 60, rest = total % 60
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
+    }
+
+    static func rateLabel(_ rate: Double) -> String {
+        rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
+
+    private func prepareExports() async {
+        copied = false; files = []; exportError = false
+        do {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-" + doc.id.uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let text = MeetingExport.text(doc)
+            let values: [(String, Data)] = [("txt", Data(text.utf8)), ("html", Data(MeetingExport.html(text).utf8)), ("srt", Data(MeetingExport.srt(doc.segments).utf8)), ("json", try JSONEncoder().encode(doc))]
+            var result: [URL] = []
+            for (ext, data) in values {
+                let url = folder.appendingPathComponent("Ergebnisse." + ext)
+                try data.write(to: url, options: .atomic); result.append(url)
+            }
+            let original = try await library.original(doc.id)
+            try Task.checkCancellation()
+            originalURL = original; files = result; exportError = false
+        } catch { if !Task.isCancelled { exportError = true } }
+    }
+}
+
+/// Eine gestellte Frage mit Antwort oder Fehlertext; bleibt nur, solange das Gespräch geöffnet ist.
+struct AskedQuestion: Identifiable {
+    let id = UUID()
+    let question: String
+    var answer: MeetingAnswer?
+    var error: String?
+}
+
+/// Blatt „Fragen“: Antworten nennen ihre Belege; ein Tipp springt im Transkript zur Stelle.
+private struct MeetingQuestionSheet: View {
+    @ObservedObject var library: MeetingLibrary
+    let doc: MeetingDocument
+    @Binding var asked: [AskedQuestion]
+    let jump: (MeetingAnswer, Int) -> Void
+    @State private var draft = ""
+    @State private var busy = false
+    @State private var running: Task<Void, Never>?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    if asked.isEmpty && !busy {
+                        Text("Stelle eine Frage zu diesem Gespräch. Die Antwort nennt die Stellen im Transkript, auf die sie sich stützt.")
+                            .foregroundStyle(VoicePalette.secondaryText)
+                    }
+                    if busy {
+                        HStack(spacing: 10) { ProgressView(); Text("Antwort wird erstellt …") }
+                            .accessibilityElement(children: .combine)
+                    }
+                    ForEach(asked) { item in card(item) }
+                }.padding(16)
+            }
+            .background(VoicePalette.background)
+            .safeAreaInset(edge: .bottom, spacing: 0) { input }
+            .navigationTitle("Fragen").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+        }
+        .onDisappear { running?.cancel() }
+    }
+
+    private var input: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            TextField("Frage zu diesem Gespräch …", text: $draft, axis: .vertical).lineLimit(1...4)
+                .padding(.horizontal, 12).padding(.vertical, 11)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(VoicePalette.border, lineWidth: 1))
+                .submitLabel(.send).onSubmit { ask() }
+                .accessibilityIdentifier("meetingQuestionField")
+            Button { ask() } label: {
+                Image(systemName: "arrow.up.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .tint(VoicePalette.accent)
+            .disabled(busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel("Frage stellen").accessibilityIdentifier("meetingQuestionSend")
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    private func card(_ item: AskedQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(item.question).font(.headline)
+            if let error = item.error { Text(error).foregroundStyle(VoicePalette.danger) }
+            if let answer = item.answer {
+                Text(answer.text).textSelection(.enabled)
+                if answer.unsupported {
+                    Label("Im Transkript nicht belegt", systemImage: "questionmark.circle")
+                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                }
+                ForEach(Array(answer.evidence.enumerated()), id: \.offset) { index, evidence in
+                    Button { jump(answer, index); dismiss() } label: {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "play.circle").font(.title3).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("„" + evidence.quote + "“").lineLimit(3).multilineTextAlignment(.leading)
+                                Text(caption(evidence)).font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Springt im Transkript zu dieser Stelle").accessibilityIdentifier("meetingEvidence")
+                }
+                if !answer.calculation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("Erläuterung des Modells, nicht geprüft: " + answer.calculation)
+                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                }
+            }
+        }
+        .voiceCard()
+    }
+
+    private func caption(_ evidence: MeetingAnswer.Evidence) -> String {
+        let speaker = evidence.speaker.map { (doc.speakerNames?[$0] ?? $0) + " · " } ?? ""
+        return speaker + MeetingDetailView.clock(evidence.start)
+    }
+
+    private func ask() {
+        let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !busy else { return }
+        draft = ""; busy = true
+        let id = doc.id
+        running = Task { @MainActor in
+            var item = AskedQuestion(question: question)
+            do { item.answer = try await library.askQuestion(id, question: question) }
+            catch { item.error = Self.message(error) }
+            busy = false
+            guard !Task.isCancelled else { return }
+            asked.insert(item, at: 0)
+        }
+    }
+
+    static func message(_ error: Error) -> String {
+        if let failure = error as? ModelFailure {
+            switch failure {
+            case .consentMissing:
+                return "Für dieses Gespräch fehlt die Einwilligung zur Auswertung mit einem Sprachmodell. Fragen sind deshalb nicht möglich."
+            case .stateChanged:
+                return "Das Gespräch hat sich während der Antwort geändert. Bitte stelle die Frage noch einmal."
+            default:
+                return failure.errorDescription ?? "Die Frage konnte nicht beantwortet werden."
+            }
+        }
+        return "Die Antwort ließ sich nicht am Transkript belegen und wurde verworfen. Bitte stelle die Frage anders."
+    }
+}
+
+/// Blatt „Sprecher benennen“: Ein Name gilt nur, wenn er an einer Stelle dieses Sprechers belegt ist.
+private struct SpeakerNamesSheet: View {
+    @ObservedObject var library: MeetingLibrary
+    let doc: MeetingDocument
+    let speakers: [String]
+    @State private var names: [String: String]
+    @State private var failed: Set<String> = []
+    @Environment(\.dismiss) private var dismiss
+
+    init(library: MeetingLibrary, doc: MeetingDocument, speakers: [String]) {
+        self.library = library; self.doc = doc; self.speakers = speakers
+        _names = State(initialValue: doc.speakerNames ?? [:])
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ForEach(speakers, id: \.self) { speaker in
+                        VStack(alignment: .leading, spacing: 4) {
+                            LabeledContent(speaker) {
+                                TextField("Name", text: Binding(get: { names[speaker] ?? "" }, set: { names[speaker] = $0 }))
+                                    .multilineTextAlignment(.trailing).textInputAutocapitalization(.words)
+                            }
+                            if failed.contains(speaker) {
+                                Text("Dieser Name kommt an keiner Stelle dieses Sprechers im Transkript vor.")
+                                    .font(.caption).foregroundStyle(VoicePalette.danger)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text("Ein Name wird nur übernommen, wenn er an einer Stelle dieses Sprechers im Transkript belegt ist. Ein leeres Feld entfernt den Namen.")
+                }
+            }
+            .navigationTitle("Sprecher benennen").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Abbrechen") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Sichern") { save() } }
+            }
+        }
+    }
+
+    private func save() {
+        let id = doc.id, old = doc.speakerNames ?? [:]
+        Task { @MainActor in
+            var bad: Set<String> = []
+            for speaker in speakers {
+                let name = (names[speaker] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard name != (old[speaker] ?? "") else { continue }
+                do { try await library.setSpeakerName(id, speaker: speaker, name: name.isEmpty ? nil : name) }
+                catch { bad.insert(speaker) }
+            }
+            failed = bad
+            if bad.isEmpty { dismiss() }
+        }
+    }
+}
+
+private struct FallbackMinutesAction: View {
+    @ObservedObject var library: MeetingLibrary
+    let doc: MeetingDocument
+    @State private var available = false
+    @State private var creating = false
+    @Environment(\.scenePhase) private var scenePhase
+    var body: some View {
+        Button("Mit KI neu erstellen") {
+            creating = true
+            Task { await library.recreateWithAI(doc.id); creating = false }
+        }
+        .disabled(!available || creating || library.running != nil)
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                available = await library.canRecreateWithAI(doc)
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
+}

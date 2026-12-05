@@ -61,6 +61,38 @@ class MeetingDetailContracts(unittest.TestCase):
                          "func setOriginalPlaybackRate(", "player.enableRate = true"):
             self.assertIn(required, source)
 
+    def test_detail_sheet_is_wired_to_logic_and_project(self):
+        """I2 (lva#1137): ein Blatt mit Reiterband, Notizen, Fragen mit Belegen und Player."""
+        project = (ROOT / "LocalVoice.xcodeproj/project.pbxproj").read_text("utf-8")
+        with patch.object(pathlib.Path, "write_bytes"), patch.object(pathlib.Path, "mkdir"):
+            objects = runpy.run_path(str(ROOT / "scripts/generate_project.py"))["objects"]
+        membership(self, objects, project, "VoicePhone", "iPhone/MeetingDetail.swift")
+        view = (ROOT / "iPhone/MeetingDetail.swift").read_text("utf-8")
+        library = (ROOT / "iPhone/MeetingLibrary.swift").read_text("utf-8")
+        self.assertNotIn("struct MeetingDetailView", library)
+        self.assertIn("MeetingDetailView(library: library, voice: voice, original: doc)", library)
+        band = view.split('Picker("Ansicht"', 1)[1].split(".pickerStyle(.segmented)", 1)[0]
+        order = [band.index('Text("' + name + '")') for name in ("Transkript", "Meine Notizen", "Protokoll")]
+        self.assertEqual(order, sorted(order))
+        for required in ("library.addNote(", "library.updateNote(", "library.deleteNote(",
+                         "library.askQuestion(", "resolveEvidence(", "library.setSpeakerName(",
+                         "voice.playMeetingOriginal(", "voice.seekOriginalPlayback(",
+                         "voice.setOriginalPlaybackRate(", "FallbackMinutesAction(library: library, doc: doc)"):
+            self.assertIn(required, view)
+        # Alles, was die frühere Detailseite konnte, bleibt erreichbar.
+        manage = view.split("private var manageMenu", 1)[1].split("private var transcriptText", 1)[0]
+        for required in ('"Umbenennen"', 'Menu("Teilen"', 'ShareLink("Originaldatei"', '"Löschen"',
+                         'accessibilityIdentifier("meetingManage")'):
+            self.assertIn(required, manage)
+        copy = view.split("private var copyMenu", 1)[1].split("private var manageMenu", 1)[0]
+        for required in ("MeetingExport.text(doc)", 'accessibilityIdentifier("meetingCopy")'):
+            self.assertIn(required, copy)
+        # Eine unbelegte oder fehlgeschlagene Antwort wird als solche gezeigt, nie als Beleg.
+        self.assertIn("answer.unsupported", view)
+        self.assertIn("ModelFailure", view)
+        # Die Wiedergabe endet mit dem Verlassen des Blatts; es gibt dort keine Bedienung mehr dafür.
+        self.assertIn(".onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }", view)
+
 
 if __name__ == "__main__":
     unittest.main()
