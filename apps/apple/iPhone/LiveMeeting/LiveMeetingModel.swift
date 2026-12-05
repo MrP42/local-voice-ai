@@ -52,7 +52,7 @@ final class LiveMeetingModel: ObservableObject {
     private var capture: LiveCapture?
     private var flow: RecordingFlow?
     private var storageLimited: Bool { flow?.storageLimited == true }
-    private var refiner: LiveRefiner?
+    private var transcription: TranscriptionFlow?
     private var deferredRefinement: [LiveRefinementRange] = []
     private var session: SessionFile?
     private var timer: Timer?
@@ -107,14 +107,15 @@ final class LiveMeetingModel: ObservableObject {
             capture.onLimit = { [weak self] in self?.limitReached() }
             capture.onStorageLimit = { [weak self] in self?.storageLimitReached() }
             let refiner = LiveRefiner(language: try LocalProviders.sttLanguage(), names: participantNames, emails: participantEmails)
-            capture.onChunk = { [weak refiner] chunk in refiner?.enqueue(chunk) }
+            let transcription = TranscriptionFlow(recognizer: refiner)
+            capture.onChunk = { chunk in transcription.enqueue(chunk) }
             capture.onRefinementGap = { [weak self] range in self?.deferRefinement(range) }
             refiner.onDeferred = { [weak self] range in self?.deferRefinement(range) }
-            refiner.onRefined = { [weak self] range, lines in self?.receiveRefinement(range, lines) }
+            transcription.onRefined = { [weak self] range, lines in self?.receiveRefinement(range, lines) }
             refiner.onLanguage = { [weak capture] language in
                 Task { @MainActor in await capture?.followLanguage(language) }
             }
-            self.refiner = refiner
+            self.transcription = transcription
             self.kind = flow.gate.kind
             self.consent = log; self.title = title
             session = SessionFile(id: id, title: title, startedAt: Date(), consent: log, live: LiveState(), segments: [], notes: "", seconds: 0)
@@ -129,7 +130,7 @@ final class LiveMeetingModel: ObservableObject {
             if awakeToken == nil { awakeToken = IdleTimerGuard.app.acquire("Live-Aufnahme") }
             startTimer()
         } catch {
-            await refiner?.stop(); refiner = nil
+            await transcription?.stop(); transcription = nil
             self.error = error.localizedDescription
             self.capture = nil
             session = nil
@@ -202,7 +203,7 @@ final class LiveMeetingModel: ObservableObject {
         await flow.complete(finalize: {
             await capture.stop()
         }, transcribe: {
-            await refiner?.stop(); refiner = nil
+            await transcription?.stop(); transcription = nil
         }, adopt: {
             notesSave?.cancel(); notesSave = nil
             seconds = capture.seconds
@@ -237,15 +238,14 @@ final class LiveMeetingModel: ObservableObject {
 
     private func receive(_ u: LiveCapture.Update) {
         if !u.finals.isEmpty {
-            segments += u.finals
-            segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+            if let transcription { transcription.collect(u.finals, into: &segments) }
             volatile = ""; checkpoint()
         } else { volatile = u.volatile }
     }
 
     private func receiveRefinement(_ range: LiveRefinementRange, _ lines: [LiveSegment]) {
         tickTask?.cancel()
-        live.replaceRefined(segments: &segments, from: range.start, to: range.end, lines: lines)
+        transcription?.refine(range, lines: lines, live: &live, segments: &segments)
         checkpoint()
     }
 

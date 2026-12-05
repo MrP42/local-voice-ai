@@ -332,29 +332,43 @@ final class DictationTests: XCTestCase {
         buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
         let flow = try RecordingFlow(start: own())
         var chunker = LiveChunker(), chunks: [LiveChunk] = []
+        let recognizer = FixtureRecognizer(source: source)
+        let transcription = TranscriptionFlow(recognizer: recognizer)
+        var transcript: [LiveSegment] = []
+        var liveState = LiveState()
+        transcription.onRefined = { [weak transcription] range, lines in
+            transcription?.refine(range, lines: lines, live: &liveState, segments: &transcript)
+        }
         for at in 0..<600 {
             XCTAssertEqual(try flow.processPCM(allowed: { true }, write: {
                 try file?.write(from: buffer)
             }, transcribe: {
-                chunks += chunker.push(track: "mic", startFrame: Int64(at * 16_000),
-                                       samples: [Float](repeating: 0.1, count: 16_000))
+                let emitted = chunker.push(track: "mic", startFrame: Int64(at * 16_000),
+                                           samples: [Float](repeating: 0.1, count: 16_000))
+                chunks += emitted
+                for chunk in emitted { transcription.enqueue(chunk) }
             }), .written)
         }
         let folder = root.appendingPathComponent("Archiv")
         let archive = try MeetingArchive(root: folder)
         let id = UUID(), log = flow.gate.log
-        var transcript: [LiveSegment] = []
         var adopted = 0
         await flow.complete(finalize: {
             file = nil
-            chunks += chunker.flush()
+            let tail = chunker.flush()
+            chunks += tail
+            for chunk in tail { transcription.enqueue(chunk) }
         }, transcribe: {
-            // Injizierter Fixture-Transkribierer erhält die tatsächlich geschriebenen PCM-Chunks.
+            await transcription.stop()
             XCTAssertEqual(try? AVAudioFile(forReading: source).length, 600 * 16_000)
-            XCTAssertEqual(chunks.reduce(0) { $0 + $1.samples.count }, 600 * 16_000)
-            transcript = chunks.enumerated().map { index, chunk in
-                LiveSegment(id: "w\(index)", start: chunk.start, end: chunk.end,
-                            text: "Eigene Stimme Abschnitt \(index)", refined: true)
+            XCTAssertEqual(recognizer.liveFrames, 600 * 16_000)
+            XCTAssertEqual(recognizer.liveStarts, chunks.map(\.startFrame))
+            XCTAssertEqual(transcript.count, 46)
+            XCTAssertEqual(transcript.count, chunks.count)
+            XCTAssertEqual(transcript.map(\.text), chunks.map { "Eigene Stimme ab Frame \($0.startFrame)" })
+            XCTAssertEqual(transcript.first?.start, 0)
+            for pair in zip(transcript, transcript.dropFirst()) {
+                XCTAssertEqual(pair.0.end, pair.1.start, accuracy: 0.0001)
             }
         }, adopt: {
             XCTAssertEqual(transcript.last?.end, 600)
@@ -366,14 +380,81 @@ final class DictationTests: XCTestCase {
         })
         await flow.complete(finalize: { XCTFail("Doppelter Abschluss") },
                             transcribe: { XCTFail("Doppelte Transkription") }, adopt: { adopted += 1 })
+        var finalOffsets: [Double] = []
+        try await TranscriptionFlow.transcribeRemaining(offset: 0, duration: 600, recognizer: recognizer) {
+            lines, offset, end in
+            try await archive.appendChunk(id, offset: offset, nextOffset: end, segments: lines.map {
+                MeetingSegment(index: $0.index, start: offset + $0.start, end: offset + $0.end, text: $0.text)
+            })
+            finalOffsets.append(offset)
+            return try await archive.load(id).nextOffset
+        }
+        XCTAssertEqual(finalOffsets, stride(from: 0.0, to: 600.0, by: 30).map { $0 })
+        XCTAssertEqual(recognizer.finalOffsets, finalOffsets)
+        XCTAssertEqual(recognizer.finalFrames, 600 * 16_000)
+        XCTAssertTrue(recognizer.stopped)
         let reopened = try MeetingArchive(root: folder)
         let complete = try await reopened.load(id)
+        XCTAssertEqual(complete.nextOffset, 600)
+        XCTAssertEqual(complete.segments.count, 20)
+        XCTAssertEqual(complete.segments.map(\.text), (0..<20).map { "Nachtranskription Abschnitt \($0)" })
+        XCTAssertEqual(complete.segments.first?.start, 0)
+        XCTAssertEqual(complete.segments.last?.end, 600)
+        XCTAssertEqual(complete.liveSegments, transcript)
         XCTAssertEqual(complete.kind, .dictation)
         XCTAssertEqual(complete.liveSegments?.last?.end, 600)
         XCTAssertEqual(complete.consent, log)
         XCTAssertEqual(adopted, 1)
         let documents = try await reopened.list()
         XCTAssertEqual(documents.count, 1)
+    }
+
+    @MainActor
+    func testLiveFinalsAreCollectedInAudioOrder() {
+        let transcription = TranscriptionFlow(recognizer: FixtureRecognizer(source: nil))
+        var segments: [LiveSegment] = []
+        transcription.collect([LiveSegment(id: "a2", start: 2, end: 3, text: "dritter")], into: &segments)
+        transcription.collect([LiveSegment(id: "a1", start: 1, end: 2, text: "zweiter"),
+                               LiveSegment(id: "a0", start: 0, end: 1, text: "erster")], into: &segments)
+        XCTAssertEqual(segments.map(\.text), ["erster", "zweiter", "dritter"])
+    }
+
+    @MainActor
+    func testEndTranscriptionCancellationDoesNotAdoptOrContinue() async throws {
+        for cancelDuringRecognition in [false, true] {
+            let recognizer = FixtureRecognizer(source: nil)
+            recognizer.cancelDuringRecognition = cancelDuringRecognition
+            var adopted = 0
+            let task = Task { @MainActor in
+                if !cancelDuringRecognition { withUnsafeCurrentTask { $0?.cancel() } }
+                do {
+                    try await TranscriptionFlow.transcribeRemaining(offset: 0, duration: 600, recognizer: recognizer) {
+                        _, _, end in
+                        adopted += 1
+                        return end
+                    }
+                    XCTFail("Abgebrochener Endlauf darf nicht erfolgreich sein")
+                } catch is CancellationError {
+                    // Erwartet: weder Übernahme noch ein weiterer Erkennungsaufruf.
+                } catch { XCTFail("\(error)") }
+            }
+            await task.value
+            XCTAssertEqual(adopted, 0)
+            XCTAssertEqual(recognizer.finalOffsets, cancelDuringRecognition ? [0] : [])
+        }
+    }
+
+    @MainActor
+    func testEndTranscriptionResumesFromCheckpointAndKeepsShortTail() async throws {
+        var adopted: [Double] = []
+        let recognizer = ClosureSliceRecognizer { (offset: Double, end: Double) in [offset, end] }
+        try await TranscriptionFlow.transcribeRemaining(offset: 30, duration: 65, recognizer: recognizer) {
+            result, offset, end in
+            XCTAssertEqual(result, [offset, end])
+            adopted += result
+            return end
+        }
+        XCTAssertEqual(adopted, [30, 60, 60, 65])
     }
 
     @MainActor
@@ -521,5 +602,48 @@ final class DictationTests: XCTestCase {
         }
         let documents = try await archive.list()
         XCTAssertTrue(documents.isEmpty)
+    }
+}
+
+@MainActor
+private final class FixtureRecognizer: LivePCMRecognizer, TranscriptionSliceRecognizer {
+    var onRefined: ((LiveRefinementRange, [LiveSegment]) -> Void)?
+    var liveStarts: [Int64] = []
+    var liveFrames = 0
+    var finalOffsets: [Double] = []
+    var finalFrames: Int64 = 0
+    var stopped = false
+    var cancelDuringRecognition = false
+    let source: URL?
+    init(source: URL?) { self.source = source }
+
+    func enqueue(_ chunk: LiveChunk) {
+        XCTAssertFalse(stopped)
+        XCTAssertFalse(chunk.samples.isEmpty)
+        XCTAssertTrue(chunk.samples.allSatisfy { $0 == 0.1 })
+        liveStarts.append(chunk.startFrame)
+        liveFrames += chunk.samples.count
+        onRefined?(LiveRefinementRange(start: chunk.start, end: chunk.end), [LiveSegment(id: "fixture-\(chunk.startFrame)", start: chunk.start, end: chunk.end,
+            text: "Eigene Stimme ab Frame \(chunk.startFrame)", refined: true)])
+    }
+
+    func stop() async { stopped = true }
+
+    func recognize(offset: Double, end: Double) async throws -> [MeetingSegment] {
+        finalOffsets.append(offset)
+        if cancelDuringRecognition {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return []
+        }
+        let file = try AVAudioFile(forReading: XCTUnwrap(source))
+        file.framePosition = Int64(offset * 16_000)
+        let count = AVAudioFrameCount((end - offset) * 16_000)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count))
+        try file.read(into: buffer, frameCount: count)
+        XCTAssertEqual(buffer.frameLength, count)
+        XCTAssertGreaterThan(abs(buffer.floatChannelData![0][0]), 0.09)
+        finalFrames += Int64(buffer.frameLength)
+        return [MeetingSegment(index: 0, start: 0, end: end - offset,
+                               text: "Nachtranskription Abschnitt \(Int(offset / 30))")]
     }
 }
