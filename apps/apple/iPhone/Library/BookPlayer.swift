@@ -268,8 +268,8 @@ struct ReadAlongText: View {
             out += AttributedString(s[cursor..<a])
             if let label = edit.label {
                 var name = AttributedString(edit.replacement)
-                name.font = .footnote.weight(.semibold)
-                name.foregroundColor = speakerColor(label, known: edit.known)
+                name[AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .footnote.weight(.semibold)
+                name[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = speakerColor(label, known: edit.known)
                 out += name
             }
             cursor = b
@@ -299,20 +299,20 @@ struct ReadAlongText: View {
         var s = AttributedString(p.text)
         if let found, let range = Range(found, in: p.text), let a = AttributedString.Index(range.lowerBound, within: s),
            let b = AttributedString.Index(range.upperBound, within: s) {
-            s[a..<b].backgroundColor = VoicePalette.brand.opacity(0.35)
-            s[a..<b].underlineStyle = .single
+            s[a..<b][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = VoicePalette.brand.opacity(0.35)
+            s[a..<b][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
         }
         guard follow, let mark, mark.precise else { return s }
         if let r = mark.sentence, let range = Range(r, in: p.text), let a = AttributedString.Index(range.lowerBound, within: s),
            let b = AttributedString.Index(range.upperBound, within: s) {
-            s[a..<b].backgroundColor = look.sentenceBackground
+            s[a..<b][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = look.sentenceBackground
         }
         if let r = mark.word, let range = Range(r, in: p.text), let a = AttributedString.Index(range.lowerBound, within: s),
            let b = AttributedString.Index(range.upperBound, within: s) {
-            s[a..<b].backgroundColor = look.wordBackground
-            s[a..<b].foregroundColor = look.wordText
+            s[a..<b][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = look.wordBackground
+            s[a..<b][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = look.wordText
             // Nicht nur Farbe: In hellen Themen liegen Wort- und Satzfläche in der Helligkeit nah beieinander.
-            s[a..<b].underlineStyle = .single
+            s[a..<b][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
         }
         return s
     }
@@ -325,10 +325,10 @@ struct ReadAlongText: View {
                   let b = AttributedString.Index(range.upperBound, within: s) else { return nil }
             return a..<b
         }
-        for i in live.pending { if let r = live.range(forSentence: i), let x = span(r) { s[x].foregroundColor = look.muted } }
+        for i in live.pending { if let r = live.range(forSentence: i), let x = span(r) { s[x][AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = look.muted } }
         if follow, let r = mark?.sentence, let i = playback.sentences(inParagraph: paragraph).firstIndex(of: r),
            let d = live.range(forSentence: i), let x = span(d) {
-            s[x].backgroundColor = look.sentenceBackground
+            s[x][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = look.sentenceBackground
         }
         return s
     }

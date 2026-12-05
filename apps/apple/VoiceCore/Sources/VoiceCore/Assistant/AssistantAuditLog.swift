@@ -834,8 +834,8 @@ final class AssistantAuditWriter: @unchecked Sendable {
     /// Anfragen, über die verdichtet wird (die letzten).
     static let maxUnits = AssistantAuditLog.maxEntries
 
-    init(directory: URL, reader: @escaping @Sendable (URL) throws -> Data? = AssistantAuditWriter.readFile,
-         appender: @escaping @Sendable (URL, Data) throws -> Void = AssistantAuditWriter.appendFile,
+    init(directory: URL, reader: @escaping @Sendable (URL) throws -> Data? = { try AssistantAuditWriter.readFile($0) },
+         appender: @escaping @Sendable (URL, Data) throws -> Void = { try AssistantAuditWriter.appendFile($0, $1) },
          rewriter: (@Sendable (URL, Data) throws -> Void)? = nil,
          fileSystem: any AssistantStoreFileSystem = AssistantPosixStoreFileSystem()) {
         self.directory = directory
@@ -1334,7 +1334,7 @@ public struct AssistantAuditLog: Sendable {
 
     /// Nur für Tests: eigener Schreiber (nicht in der Registry) mit austauschbarem Lesen und Schreiben.
     init(directory: URL, reader: @escaping @Sendable (URL) throws -> Data?,
-         appender: @escaping @Sendable (URL, Data) throws -> Void = AssistantAuditWriter.appendFile,
+         appender: @escaping @Sendable (URL, Data) throws -> Void = { try AssistantAuditWriter.appendFile($0, $1) },
          rewriter: (@Sendable (URL, Data) throws -> Void)? = nil,
          fileSystem: any AssistantStoreFileSystem = AssistantPosixStoreFileSystem()) {
         self.directory = directory

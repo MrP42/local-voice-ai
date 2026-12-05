@@ -155,8 +155,8 @@ struct BookFindSheet: View {
 
     private func snippet(_ hit: BookSearchHit) -> AttributedString {
         var match = AttributedString(hit.match)
-        match.font = .callout.weight(.semibold)
-        match.backgroundColor = VoicePalette.brand.opacity(0.35)
+        match[AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .callout.weight(.semibold)
+        match[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = VoicePalette.brand.opacity(0.35)
         return AttributedString(hit.before) + match + AttributedString(hit.after)
     }
 

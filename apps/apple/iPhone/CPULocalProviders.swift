@@ -1,5 +1,7 @@
 import Foundation
 import AVFoundation
+@preconcurrency import AVFAudio
+import Synchronization
 import CryptoKit
 import UIKit
 
@@ -127,11 +129,11 @@ actor CPULocalProviders {
         try file.read(into: input)
         let capacity = AVAudioFrameCount(ceil(Double(input.frameLength) * 16000 / file.processingFormat.sampleRate)) + 1024
         guard let converted = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { throw VoiceError.invalid }
-        var supplied = false
+        let source = ConverterInput(input)
         var error: NSError?
         let result = converter.convert(to: converted, error: &error) { _, state in
-            if supplied { state.pointee = .endOfStream; return nil }
-            supplied = true; state.pointee = .haveData; return input
+            guard let next = source.take() else { state.pointee = .endOfStream; return nil }
+            state.pointee = .haveData; return next
         }
         guard error == nil, result != .error, let samples = converted.floatChannelData?[0] else { throw VoiceError.invalid }
         switch AudioSignal.assess(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength))) {
@@ -186,4 +188,18 @@ actor CPULocalProviders {
         #endif
     }
 
+}
+
+/// One input per conversion. The buffer is not mutated after construction and is handed to the converter
+/// exactly once. Atomic exchange avoids a waiting lock on the realtime tap thread; no buffer is shared
+/// between conversions. No access to the original input overlaps the synchronous convert call.
+private final class ConverterInput: @unchecked Sendable {
+    private let consumed = Atomic<Bool>(false)
+    private let buffer: AVAudioPCMBuffer
+
+    init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+
+    func take() -> AVAudioPCMBuffer? {
+        consumed.exchange(true, ordering: .relaxed) ? nil : buffer
+    }
 }

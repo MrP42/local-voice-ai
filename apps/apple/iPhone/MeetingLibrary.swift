@@ -57,7 +57,7 @@ final class MeetingLibrary: ObservableObject {
             self.backgroundPaused = true
         }
         runtime.onResume = { [weak self] deferred in
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 guard let self else { return }
                 if deferred { self.failed.removeAll() }
                 await self.refresh(); self.start()
@@ -170,7 +170,7 @@ final class MeetingLibrary: ObservableObject {
         draining = true; defer { draining = false }
         for item in (try? inbox.pending()) ?? [] {
             do {
-                _ = try await inbox.take(item) { url, item in
+                _ = try await inbox.take(item) { @Sendable url, item in
                     let asset = AVURLAsset(url: url)
                     guard !(try await asset.loadTracks(withMediaType: .audio)).isEmpty else { throw VoiceError.invalid }
                     let duration = try await asset.load(.duration).seconds
@@ -190,7 +190,7 @@ final class MeetingLibrary: ObservableObject {
                 let doc = try? await archive.load(item.id)
                 let sameTerms = doc?.consent?.records.first.map { $0.sameTerms(as: item.consent) } ?? false
                 let intact = (try? await archive.verifyCommitted(item.id, digest: item.digest)) ?? false
-                if sameTerms, intact, (try? await inbox.take(item) { _, _ in () }) != nil {
+                if sameTerms, intact, (try? await inbox.take(item) { @Sendable _, _ in () }) != nil {
                     self.error = "„\(item.originalName)“ war bereits übernommen. Es gilt die damalige Einwilligung; zum Ändern das Dokument löschen und neu teilen."
                 } else if intact, !sameTerms {
                     self.error = "„\(item.originalName)“ liegt bereits mit einer anderen Einwilligung im Archiv. Zum Ändern das Dokument löschen und neu teilen."
