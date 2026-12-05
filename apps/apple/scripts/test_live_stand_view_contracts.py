@@ -178,6 +178,21 @@ class LiveStandViewContracts(unittest.TestCase):
                      '"Zu diesem Vorschlag gibt es keine Stelle im Transkript. Deshalb lässt er sich nicht übernehmen."'):
             with self.subTest(part=part):
                 self.assertEqual(note.count(part), 1)
+        # Jeder Grund hat seinen eigenen Satz: Vertauschte Texte fallen auf.
+        branches = {}
+        for chunk in note.split("case .")[1:]:
+            name, body = chunk.split(":", 1)
+            branches[name] = body
+        self.assertEqual(sorted(branches), ["keinBeleg", "keinThema", "nichtVorgeschlagen", "none"])
+        for name, text in (("none", '"Übernehmen setzt den Vorschlag als " + kind + topic + "."'),
+                           ("keinThema", '"Übernehmen geht, sobald wieder ein Thema läuft."'),
+                           ("keinBeleg", '"Zu diesem Vorschlag gibt es keine Stelle im Transkript. Deshalb lässt er sich nicht übernehmen."'),
+                           ("nichtVorgeschlagen", '"Dieser Vorschlag lässt sich nicht übernehmen."')):
+            with self.subTest(branch=name):
+                self.assertIn("return " + text, branches[name])
+                for other, body in branches.items():
+                    if other != name:
+                        self.assertNotIn(text, body)
         core = read("VoiceCore/Sources/VoiceCore/LiveStandDisplay.swift")
         self.assertIn("adoptBlock: stand.adoptBlockReason(recommendation.id), target: stand.adoptTarget(recommendation.id)?.title)", core)
         self.assertIn("public var canAdopt: Bool { adoptBlock == nil }", core)
