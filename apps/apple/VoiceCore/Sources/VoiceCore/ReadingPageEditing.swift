@@ -268,9 +268,15 @@ public enum ReadingPageListText {
     public static func preview(text: String, title: String) -> String? {
         let titleCore = plain(title).trimmingCharacters(in: CharacterSet(charactersIn: "…. "))
         var scanned = 0
-        for line in text.split(whereSeparator: \.isNewline) {
+        // Zeilen einzeln abholen statt `split` über den ganzen Text: bei Seiten mit Hunderttausenden Zeichen
+        // zerlegte `split` sonst jedes Mal den ganzen Text, obwohl höchstens `scanLines` Zeilen zählen.
+        var rest = text[...]
+        while !rest.isEmpty, scanned < scanLines {
+            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            let line = rest[..<end]
+            rest = end == rest.endIndex ? rest[end...] : rest[rest.index(after: end)...]
+            if line.isEmpty { continue }
             scanned += 1
-            if scanned > scanLines { break }
             var clean = plain(String(line.drop(while: \.isWhitespace).prefix(rawLimit)))
             if titleCore.count >= 2, let rest = afterTitle(clean, titleCore) { clean = rest }
             if !clean.isEmpty { return String(clean.prefix(previewLimit)) }
@@ -315,5 +321,92 @@ public enum ReadingPageListText {
         guard minutes >= 60 else { return "ca. \(minutes)\u{00A0}Min." }
         let hours = minutes / 60, rest = minutes % 60
         return rest == 0 ? "ca. \(hours)\u{00A0}Std." : "ca. \(hours)\u{00A0}Std. \(rest)\u{00A0}Min."
+    }
+}
+
+/// Bücher gehören in die Bibliothek, nicht in „Vorlesen“ (Patrick 05.12.2026).
+/// Am Desktop ist der Text jedes Buchs (und jeder Sprachfassung) ebenfalls eine Seite: `buch.json`
+/// verweist über `text.page_id` und `editions[].text.page_id` auf sie, und der Sync schickt alle Seiten des
+/// Desktop-Index in der Sammlung `page`, ohne Buchkennzeichen. Die Liste blendet diese Seiten nur aus;
+/// gespeichert, abgeglichen und für den Player erreichbar bleiben sie unverändert.
+public enum ReadingPageBookFilter {
+    /// Seiten, die ein Buch der Bibliothek als Textfassung führt (auch Fassungen mit Grabstein).
+    public static func bookPageIDs(_ books: [LibraryBook]) -> Set<String> {
+        var ids = Set<String>()
+        for book in books {
+            if let id = book.text?.pageId { ids.insert(id) }
+            for edition in book.editions?.arrayValue ?? [] {
+                if let id = edition["text"]?["page_id"]?.stringValue { ids.insert(id) }
+            }
+        }
+        return ids
+    }
+
+    /// Seiten für die Liste im Reiter „Vorlesen“, Reihenfolge unverändert.
+    public static func listed(_ pages: [ReadingPage], hiding bookPages: Set<String>) -> [ReadingPage] {
+        bookPages.isEmpty ? pages : pages.filter { !bookPages.contains($0.id) }
+    }
+}
+
+/// Leseansicht einer Seite: Text in Absätzen, damit nur sichtbare Absätze gesetzt werden (LazyVStack) und
+/// kein einzelnes Textelement Hunderttausende Zeichen trägt. Absätze trennt eine Leerzeile; einfache
+/// Zeilenumbrüche (z. B. aus der Texterkennung) bleiben im Absatz. Überlange Absätze werden an einem
+/// Zeilenumbruch, Satzende oder Leerzeichen in der zweiten Hälfte des Fensters geteilt.
+public enum ReadingPageReadingText {
+    public static let blockLimit = 1_500
+
+    public static func blocks(_ text: String, maxCharacters: Int = blockLimit) -> [String] {
+        var out: [String] = []
+        var current: [Substring] = []
+        func flush() {
+            guard !current.isEmpty else { return }
+            chunk(current.joined(separator: "\n"), limit: max(maxCharacters, 2), into: &out)
+            current.removeAll(keepingCapacity: true)
+        }
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            // Abgebrochen (Seite verlassen, neuer Stand): Teilergebnis, der Aufrufer verwirft es.
+            if Task.isCancelled { return out }
+            if line.allSatisfy(\.isWhitespace) { flush() } else { current.append(line) }
+        }
+        flush()
+        return out
+    }
+
+    private static func chunk(_ block: String, limit: Int, into out: inout [String]) {
+        var rest = Substring(block)
+        while let end = rest.index(rest.startIndex, offsetBy: limit, limitedBy: rest.endIndex), end < rest.endIndex {
+            let window = rest[rest.index(rest.startIndex, offsetBy: limit / 2)..<end]
+            let cut = window.lastIndex(where: \.isNewline).map { rest.index(after: $0) }
+                ?? window.lastIndex(where: { ".!?…".contains($0) }).map { rest.index(after: $0) }
+                ?? window.lastIndex(where: \.isWhitespace).map { rest.index(after: $0) }
+                ?? end
+            append(rest[..<cut], to: &out)
+            rest = rest[cut...]
+        }
+        append(rest, to: &out)
+    }
+
+    private static func append(_ piece: Substring, to out: inout [String]) {
+        let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { out.append(trimmed) }
+    }
+}
+
+/// Was eine Zeile der Seitenliste zeigt. Entsteht abseits des Hauptthreads (`ReadingPagesModel.relist`).
+public struct ReadingPageSummary: Equatable, Sendable {
+    public let preview: String?
+    public let characters: Int
+
+    public init(page: ReadingPage) {
+        let text = page.text
+        preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)
+        characters = text.count
+    }
+
+    /// Stand einer Seite ohne den Text zu lesen: der Fingerabdruck des vollständigen Inhalts (Codex-Review #1134;
+    /// Kopf + Länge übersah gleich lange Änderungen hinter dem Kopf, z. B. ASCII → Emoji).
+    public struct Key: Equatable, Sendable {
+        public let revision: Int
+        public init(_ page: ReadingPage) { revision = page.contentRevision }
     }
 }

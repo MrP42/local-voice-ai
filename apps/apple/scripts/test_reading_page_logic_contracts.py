@@ -137,36 +137,39 @@ def no_action_sheets_guard(views, intake):
     assert "Bibliothek" not in routed
 
 
-def list_quickstart_guard(views, model, library):
-    # Vorlesen-Redesign R3: Schnellstart „Einfügen“ legt sofort eine Seite an und öffnet sie;
-    # jede Zeile zeigt Lesestand und „läuft“; AX-Größen stapeln die Knöpfe.
-    # Patrick 04.12.2026: eigener Knopf mit UIPasteboard statt PasteButton (gleiche Optik, deutsch).
-    tab = section(views, "struct ReadingPagesTab: View {", "struct ReadingPageQuickStart: View {")
+def list_add_guard(views, model, library):
+    # Vorlesen-Redesign R3: „Einfügen“ legt sofort eine Seite an und öffnet sie; jede Zeile zeigt Lesestand
+    # und „läuft“. Patrick 05.12.2026: Die großen Schnellstart-Kacheln (R3, #1129) sind bewusst entfernt – das
+    # Plus oben rechts ist der einzige Einstieg wie im Rest der App; der Leerzustand zeigt dieselben drei Wege
+    # nur als kleine Links. „Einfügen“ im Plus nutzt weiter UIPasteboard (kein englischer PasteButton).
+    tab = section(views, "struct ReadingPagesTab: View {", "final class ReadingNowPlaying")
     assert "confirmationDialog" not in tab
+    assert "ReadingPageQuickStart" not in views and "ReadingQuickStartButtonStyle" not in views
+    assert "PasteButton(" not in views
+    assert "ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste)" in tab
     paste = section(tab, "private func paste(", "\n    }\n}")
+    assert "guard UIPasteboard.general.hasStrings else { intake.startEmpty(); return }" in paste
     assert "(UIPasteboard.general.strings ?? [])" in paste and 'parts.joined(separator: "\\n\\n")' in paste
     assert "pages.createPage(pasted: text)" in paste
     assert paste.index("UIPasteboard.general.strings") < paste.index("pages.createPage(pasted:")
     assert "path = [page.id]" in paste
     assert paste.index("pages.createPage(pasted:") < paste.index("path = [page.id]")
     assert "ContentUnavailableView.search(text: query)" in tab
+    empty = section(tab, "private var empty: some View {", "private func searchText(")
+    assert "ContentUnavailableView {" in empty and "asLinks: true" in empty and ".buttonStyle(.borderless)" in empty
     row = section(tab, "private func row(", "private var empty")
-    assert "playback.pageID == page.id" in row
+    assert "nowPlaying.pageID == page.id" in row
     assert "heard: pages.heardFraction(page.id)" in row
     assert 'accessibilityAction(named: "Vorlesen")' in row and 'accessibilityAction(named: "Löschen")' in row
-    quick = section(views, "struct ReadingPageQuickStart: View {", "private struct ReadingPageQuickStartLabel")
-    assert "PasteButton(" not in quick
-    assert 'Button { onPaste() } label: {' in quick
-    assert 'title: stacked ? "Text einfügen" : "Einfügen"' in quick
-    assert ".disabled(!clipboardHasText)" in quick
-    assert "clipboardHasText = UIPasteboard.general.hasStrings" in quick
-    assert "UIPasteboard.changedNotification" in quick
-    assert ".buttonStyle(ReadingQuickStartButtonStyle())" in quick
-    assert "typeSize.isAccessibilitySize" in quick
-    label = section(views, "private struct ReadingPageQuickStartLabel", "/// Vorlesen-Redesign R4")
-    assert "minHeight: 64" in label and "minHeight: 44" in label
-    for ident in ['identifier + "Scan"', 'identifier + "Photos"', 'identifier + "Paste"']:
-        assert ident in quick
+    items = section(views, "struct ReadingPageAddItems: View {", "struct ReadingPageRow: View {")
+    assert 'Button("Text einfügen", systemImage: "doc.on.clipboard") { onPaste() }' in items
+    assert "if asLinks { button.frame(minHeight: 44) } else { button }" in items
+    # Der Player meldet beim Vorlesen jedes Wort; die Liste hört nur auf Seite, Zustand und Mini-Player.
+    assert "@ObservedObject var playback" not in tab
+    assert "@ObservedObject var nowPlaying = ReadingNowPlaying.shared" in tab
+    now = section(views, "final class ReadingNowPlaying", "/// Vorlesen-Redesign R4")
+    assert ".removeDuplicates()" in now
+    assert all(noisy not in now for noisy in ("$positionMs", "$wordRange", "$sentenceRange", "$paragraphIndex"))
     rowView = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
     assert 'case .playing: return "läuft"' in rowView
     assert ".accessibilityValue(accessibilityValueText)" in rowView
@@ -180,15 +183,40 @@ def list_quickstart_guard(views, model, library):
     assert "return ReadingPagePlaybackSource.progressPrefix + String(book.id.dropFirst(5))" in key
 
 
-def list_text_guard(views, core):
+def list_text_guard(views, core, model):
     # Patrick 04.12.2026: Vorschau ohne Markup, kein leerer Kopfstreifen, lange Dauer in Stunden.
+    # Patrick 05.12.2026: Suche wie ursprünglich (Standardplatzierung, erscheint beim Herunterziehen); Zeilen
+    # kompakt wie „Transkripte“. Vorschau und Zeichenzahl rechnet das Modell im Hintergrund (Einfrieren:
+    # vorher je Zeile und Zeichnen über den ganzen Text, bei Büchern über 500 000 Zeichen).
     # Verhalten: ReadingPageListTextTests (VoiceCore, Mac-Gate).
     tab = section(views, "struct ReadingPagesTab: View {", "private var list: some View {")
     assert ".navigationTitle(\"Vorlesen\")\n            .toolbarTitleDisplayMode(.inlineLarge)" in tab
+    assert '.searchable(text: $query, prompt: "Titel oder Text")' in views
+    assert "navigationBarDrawer" not in views
     row = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
     preview = section(row, "private var preview: String? {", "\n    }\n")
-    assert "ReadingPageListText.preview(text: page.text, title: page.title)" in preview
+    assert "summary?.preview" in preview
+    assert "ReadingPageListText.preview(" not in row and "text.count" not in row
     assert "if let preview {" in row
+    assert "lineLimit(large ? 3 : 1)" in row and ".font(.body.weight(.semibold))" in row
+    summary = section(core, "struct ReadingPageSummary", "struct Key")
+    assert "ReadingPageListText.preview(text: text, title: page.title)" in summary
+    assert "characters = text.count" in summary
+    relist = section(model, "private func relist() {", "private func editor()")
+    assert "cancellableDetached" in relist and "ReadingPageSummary(page:" in relist
+    assert relist.index("cancellableDetached") < relist.index("ReadingPageSummary(page:")
+    # Codex-Review #1134: alte Berechnung immer abbrechen, nur passende Stände übernehmen, Suche invalidieren
+    assert "summaryTask?.cancel()" in relist and "guard !todo.isEmpty" in relist
+    assert relist.index("summaryTask?.cancel()") < relist.index("guard !todo.isEmpty")
+    assert "where self.currentKeys[id] == key" in relist
+    # Suchinvalidierung über den vollständigen Seitenstand, nicht über den Kopf-Hash (Katze → Hunde hinter 8 KB)
+    assert "if shown != listed { listRevision &+= 1 }" in relist
+    assert relist.index("if shown != listed") < relist.index("listed = shown")
+    # Summary-Schlüssel aus dem Fingerabdruck des ganzen Inhalts (Codex-Review #1134); XCTest deckt den Emoji-Fall ab
+    assert "revision = page.contentRevision" in section(core, "public struct Key", "\n    }\n}")
+    assert "if Task.isCancelled { break }" in relist
+    assert "withTaskCancellationHandler" in model and "task.cancel()" in model
+    assert "SearchKey(query: trimmedQuery, revision: pages.listRevision)" in views
     meta = section(row, "static func meta(", "\n    }\n")
     assert "ReadingPageListText.readingTime(characters: characters)" in meta
     assert "Min. Vorlesen\")" not in meta
@@ -202,32 +230,107 @@ def list_text_guard(views, core):
     assert "guard minutes >= 60" in rt and "Std." in rt
 
 
+def page_guard(views, model, core):
+    # Patrick 05.12.2026: Öffnen und Zurückgehen froren ein, und es gab zwei senkrechte Scrollleisten. Ursache:
+    # TextEditor mit dem ganzen Text in einer äußeren ScrollView (volle Höhe = ganzer Text gesetzt, im Hauptthread)
+    # plus Rechnungen über den ganzen Text je Durchlauf. Lesen jetzt als faule Absätze, Bearbeiten nur auf Wunsch.
+    detail = section(views, "struct ReadingPageDetail: View {", "struct ReadingPageEditView: View {")
+    assert "TextEditor" not in detail
+    content = section(detail, "private func content(", "/// Ohne Bilder nichts")
+    assert "ScrollView {\n            LazyVStack(" in content and "textBlocks" in content
+    # Ohne Bilder keine große gestrichelte Kachel; Anhängen über das Plus.
+    assert "if !shots.isEmpty || busy { capturesRow(shots) }" in content
+    assert "addTile" not in views and "Foto oder Scan" not in views
+    split = section(detail, "private func split(", "@ToolbarContentBuilder")
+    assert "await cancellableDetached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }" in split
+    assert ".navigationDestination(isPresented: $editing) { ReadingPageEditView(pageID: pageID) }" in detail
+    reading = detail.split("private func pasteAppend(", 1)[0]
+    assert "trimmingCharacters" not in reading and "text.count" not in reading
+    editor = section(views, "struct ReadingPageEditView: View {", "// MARK: - Aufnahmen")
+    body = section(editor, "var body: some View {", "private func load()")
+    # Der Editor füllt den Platz und scrollt selbst: keine äußere ScrollView, also eine Scrollleiste.
+    assert body.lstrip().startswith("VStack(spacing: 0) {")
+    assert "TextEditor(text: textBinding)" in body and "ScrollView" not in body
+    assert "text.count" not in editor
+    assert "rescue(text: new, title: nil, deleted: false)" in editor
+    adopt = section(model, "private func adopt(", "\n    }\n")
+    assert "if fresh != pages { pages = fresh }" in adopt
+    reload = section(model, "func reload() {", "private func adopt(")
+    flush = section(model, "func flushPending(", "func prepareForRemote")
+    assert "adopt(try editor().store.pages())" in reload and "adopt(try editor().store.pages())" in flush
+    blocks = section(core, "public static func blocks(", "private static func chunk(")
+    assert "if line.allSatisfy(\\.isWhitespace) { flush() }" in blocks
+    chunk = section(core, "private static func chunk(", "private static func append(")
+    assert "limitedBy" in chunk and "lastIndex(where: \\.isNewline)" in chunk
+
+
+def book_filter_guard(views, model, core):
+    # Patrick 05.12.2026: Bücher nur in der Bibliothek. Ihre Textfassungen sind am Desktop Seiten und kommen über
+    # die Sync-Sammlung `page`; die Liste blendet sie aus, gespeichert und abgeglichen bleiben sie.
+    tab = section(views, "struct ReadingPagesTab: View {", "final class ReadingNowPlaying")
+    assert "pages.pages" not in tab
+    assert "guard !q.isEmpty else { return pages.listed }" in tab
+    assert "ForEach(visible) { page in row(page) }" in tab
+    assert "else if pages.listed.isEmpty { empty }" in tab
+    assert "@Published private(set) var pages: [ReadingPage] = [] { didSet { relist() } }" in model
+    relist = section(model, "private func relist() {", "private func editor()")
+    assert "let shown = ReadingPageBookFilter.listed(pages, hiding: bookPageIDs)" in relist
+    assert "listed = shown" in relist and "delete" not in relist
+    assert "libraryBooks = PhoneLibrary.shared.$books.sink" in model
+    sink = section(model, "libraryBooks = PhoneLibrary.shared.$books.sink", "/// Liste neu bilden")
+    assert "ReadingPageBookFilter.bookPageIDs(books)" in sink and "self.relist()" in sink
+    f = section(core, "public enum ReadingPageBookFilter {", "\n}\n")
+    assert "if let id = book.text?.pageId { ids.insert(id) }" in f
+    assert 'if let id = edition["text"]?["page_id"]?.stringValue { ids.insert(id) }' in f
+    assert "pages.filter { !bookPages.contains($0.id) }" in f
+
+
 class ReadingPageConnectionTests(unittest.TestCase):
     def test_list_text_header_preview_and_duration(self):
         views = read("iPhone/Library/ReadingPagesViews.swift")
         core = read("VoiceCore/Sources/VoiceCore/ReadingPageEditing.swift")
-        list_text_guard(views, core)
+        model = read("iPhone/Library/ReadingPagesModel.swift")
+        list_text_guard(views, core, model)
         for old, new in [
             ("            .toolbarTitleDisplayMode(.inlineLarge)\n", ""),
-            ("ReadingPageListText.preview(text: page.text, title: page.title)", "page.text"),
+            ('.searchable(text: $query, prompt: "Titel oder Text")',
+             '.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Titel oder Text")'),
+            ("return summary?.preview", "return ReadingPageListText.preview(text: page.text, title: page.title)"),
             ("            if let preview {\n", "            do {\n"),
+            ("lineLimit(large ? 3 : 1)", "lineLimit(2)"),
             ("ReadingPageListText.readingTime(characters: characters).map { $0 + \" Vorlesen\" } ?? \"leer\"",
              "\"ca. \\(characters / 900) Min. Vorlesen\""),
         ]:
             changed = views.replace(old, new)
             self.assertNotEqual(changed, views, old)
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
-                list_text_guard(changed, core)
+                list_text_guard(changed, core, model)
         for old, new in [
             ('            (#"<[^<>\\n]{0,80}>"#, " "),', ""),
             ('            (#"\\[[^\\[\\]\\n]{0,80}\\]"#, " "),', ""),
             ("if titleCore.count >= 2, let rest = afterTitle(clean, titleCore) { clean = rest }", ""),
             ("guard minutes >= 60 else", "guard true else"),
+            ("preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)",
+             "preview = text.isEmpty ? nil : String(text.prefix(80))"),
+            ("revision = page.contentRevision", "revision = page.text.utf8.count"),
         ]:
             changed = core.replace(old, new)
             self.assertNotEqual(changed, core, old)
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
-                list_text_guard(views, changed)
+                list_text_guard(views, changed, model)
+        for old, new in [
+            ("let done = await cancellableDetached(priority: .userInitiated) {", "let done = await Task { @MainActor in"),
+            ("        summaryTask?.cancel()\n        summaryTask = nil\n        guard !todo.isEmpty else { return }",
+             "        guard !todo.isEmpty else { return }\n        summaryTask?.cancel()"),
+            (" where self.currentKeys[id] == key", ""),
+            ("if shown != listed { listRevision &+= 1 }", "if keys != currentKeys { listRevision &+= 1 }"),
+            ("        if shown != listed { listRevision &+= 1 }\n        listed = shown\n",
+             "        listed = shown\n        if shown != listed { listRevision &+= 1 }\n"),
+        ]:
+            changed = model.replace(old, new)
+            self.assertNotEqual(changed, model, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                list_text_guard(views, core, changed)
 
     def test_deleting_the_playing_page_stops_playback_first(self):
         model = read("iPhone/Library/ReadingPagesModel.swift")
@@ -246,22 +349,28 @@ class ReadingPageConnectionTests(unittest.TestCase):
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
                 delete_stops_playback_guard(model, playback.replace(old, ""))
 
-    def test_list_quickstart_progress_and_running_page(self):
+    def test_list_add_menu_progress_and_running_page(self):
         views = read("iPhone/Library/ReadingPagesViews.swift")
         model = read("iPhone/Library/ReadingPagesModel.swift")
         library = read("iPhone/Library/PhoneLibrary.swift")
-        list_quickstart_guard(views, model, library)
+        list_add_guard(views, model, library)
         for old, new in [
             ("        path = [page.id]\n", ""),
             ("pages.createPage(pasted:", "pages.createPage(other:"),
-            ("playback.pageID == page.id", "false"),
+            ("guard UIPasteboard.general.hasStrings else { intake.startEmpty(); return }", ""),
+            ("nowPlaying.pageID == page.id", "false"),
             ("heard: pages.heardFraction(page.id)", "heard: 0"),
             ("(UIPasteboard.general.strings ?? [])", "[UIPasteboard.general.string ?? \"\"]"),
-            ("Button { onPaste() } label: {", "PasteButton(supportedContentTypes: [.plainText]) { _ in onPaste() }; Button {} label: {"),
-            ('title: stacked ? "Text einfügen" : "Einfügen"', 'title: "Paste"'),
-            (".disabled(!clipboardHasText)", ""),
-            (".buttonStyle(ReadingQuickStartButtonStyle())", ".buttonStyle(.bordered)"),
-            ("typeSize.isAccessibilitySize", "false"),
+            ('Button("Text einfügen", systemImage: "doc.on.clipboard") { onPaste() }',
+             'PasteButton(supportedContentTypes: [.plainText]) { _ in onPaste() }'),
+            ("ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste)\n",
+             "ReadingPageQuickStart(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste)\n"),
+            ("if asLinks { button.frame(minHeight: 44) } else { button }", "button"),
+            ("asLinks: true", "asLinks: false"),
+            ("@ObservedObject var nowPlaying = ReadingNowPlaying.shared",
+             "@ObservedObject var playback = LibraryPlayback.shared\n    @ObservedObject var nowPlaying = ReadingNowPlaying.shared"),
+            ("            .removeDuplicates()\n", ""),
+            ("Publishers.CombineLatest4(playback.$pageID,", "Publishers.CombineLatest4(playback.$wordRange.map { _ in playback.pageID },"),
             ('case .playing: return "läuft"', 'case .playing: return nil'),
             ('.accessibilityAction(named: "Vorlesen") { pages.readAloud(page.id) }', ""),
             ("ContentUnavailableView.search(text: query)", "Text(query)"),
@@ -269,7 +378,7 @@ class ReadingPageConnectionTests(unittest.TestCase):
             changed = views.replace(old, new)
             self.assertNotEqual(changed, views, old)
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
-                list_quickstart_guard(changed, model, library)
+                list_add_guard(changed, model, library)
         for old, new in [
             ("ReadingPageLocalProgress.record(ReadingPagePlaybackSource.progressPrefix + pageID)",
              "ReadingPageLocalProgress.record(\"page:\" + pageID)"),
@@ -278,11 +387,74 @@ class ReadingPageConnectionTests(unittest.TestCase):
             changed = model.replace(old, new)
             self.assertNotEqual(changed, model, old)
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
-                list_quickstart_guard(views, changed, library)
+                list_add_guard(views, changed, library)
         with self.assertRaises(AssertionError):
-            list_quickstart_guard(views, model, library.replace(
+            list_add_guard(views, model, library.replace(
                 "return ReadingPagePlaybackSource.progressPrefix + String(book.id.dropFirst(5))",
                 "return \"reading:\" + String(book.id.dropFirst(5))"))
+
+    def test_page_reads_lazily_and_edits_only_on_request(self):
+        views = read("iPhone/Library/ReadingPagesViews.swift")
+        model = read("iPhone/Library/ReadingPagesModel.swift")
+        core = read("VoiceCore/Sources/VoiceCore/ReadingPageEditing.swift")
+        page_guard(views, model, core)
+        for old, new in [
+            ("            LazyVStack(alignment: .leading, spacing: 12) {\n                Text(page.title)",
+             "            VStack(alignment: .leading, spacing: 12) {\n                Text(page.title)"),
+            ("await cancellableDetached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }",
+             "ReadingPageReadingText.blocks(text)"),
+            (".navigationDestination(isPresented: $editing) { ReadingPageEditView(pageID: pageID) }", ""),
+            ("                textBlocks\n", "                TextEditor(text: .constant(page.text))\n"),
+            ("private var hasText: Bool { page.map { Self.readable($0.text) } ?? false }",
+             "private var hasText: Bool { !(page?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }"),
+            ("        VStack(spacing: 0) {\n            TextField(\"Titel\"", "        ScrollView {\n            TextField(\"Titel\""),
+            ("if !shots.isEmpty || busy { capturesRow(shots) }", "capturesRow(shots)"),
+        ]:
+            changed = views.replace(old, new)
+            self.assertNotEqual(changed, views, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                page_guard(changed, model, core)
+        for old, new in [("        if fresh != pages { pages = fresh }\n", "        pages = fresh\n"),
+                         ("adopt(try editor().store.pages())\n        } catch { report(error) }\n    }\n\n    /// Nur",
+                          "pages = try editor().store.pages()\n        } catch { report(error) }\n    }\n\n    /// Nur")]:
+            changed = model.replace(old, new)
+            self.assertNotEqual(changed, model, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                page_guard(views, changed, core)
+        changed = core.replace("            if line.allSatisfy(\\.isWhitespace) { flush() } else { current.append(line) }\n",
+                               "            current.append(line)\n")
+        self.assertNotEqual(changed, core)
+        with self.assertRaises(AssertionError):
+            page_guard(views, model, changed)
+
+    def test_library_books_are_hidden_from_the_reading_list(self):
+        views = read("iPhone/Library/ReadingPagesViews.swift")
+        model = read("iPhone/Library/ReadingPagesModel.swift")
+        core = read("VoiceCore/Sources/VoiceCore/ReadingPageEditing.swift")
+        book_filter_guard(views, model, core)
+        for old, new in [("ForEach(visible) { page in row(page) }", "ForEach(pages.pages) { page in row(page) }"),
+                         ("guard !q.isEmpty else { return pages.listed }", "guard !q.isEmpty else { return pages.pages }"),
+                         ("else if pages.listed.isEmpty { empty }", "else if pages.pages.isEmpty { empty }")]:
+            changed = views.replace(old, new)
+            self.assertNotEqual(changed, views, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                book_filter_guard(changed, model, core)
+        for old, new in [("let shown = ReadingPageBookFilter.listed(pages, hiding: bookPageIDs)", "let shown = pages"),
+                         ("libraryBooks = PhoneLibrary.shared.$books.sink", "libraryBooks = PhoneLibrary.shared.$progress.sink"),
+                         ("            self.relist()\n        }\n    }", "        }\n    }"),
+                         ("    @Published private(set) var pages: [ReadingPage] = [] { didSet { relist() } }",
+                          "    @Published private(set) var pages: [ReadingPage] = []")]:
+            changed = model.replace(old, new)
+            self.assertNotEqual(changed, model, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                book_filter_guard(views, changed, core)
+        for old, new in [("if let id = book.text?.pageId { ids.insert(id) }", ""),
+                         ('if let id = edition["text"]?["page_id"]?.stringValue { ids.insert(id) }', ""),
+                         ("pages.filter { !bookPages.contains($0.id) }", "pages")]:
+            changed = core.replace(old, new)
+            self.assertNotEqual(changed, core, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                book_filter_guard(views, model, changed)
 
     def test_reading_pages_use_alerts_and_the_page_footnote(self):
         views = read("iPhone/Library/ReadingPagesViews.swift")

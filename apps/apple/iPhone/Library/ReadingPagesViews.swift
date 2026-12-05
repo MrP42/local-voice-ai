@@ -1,6 +1,7 @@
 import SwiftUI
 import PhotosUI
 import UIKit
+import Combine
 import UniformTypeIdentifiers
 
 // Reiter „Vorlesen“ (lva#786, S2b): Seiten aus Fotos, Scans und eingefügtem Text.
@@ -10,35 +11,51 @@ import UniformTypeIdentifiers
 
 // MARK: - Reiter
 
-// Vorlesen-Redesign R3: Liste mit Schnellstart (Scannen, Fotos, Einfügen), Lesestand und „läuft“ je Zeile.
-// „Einfügen“ ist ein eigener Knopf mit `UIPasteboard` (nicht `PasteButton`): nur so sehen die drei Knöpfe gleich aus
-// und die Beschriftung ist deutsch. iOS fragt beim Lesen der Zwischenablage einmal nach; die Seite entsteht ohne
-// Prüfblatt und öffnet sofort (Zwischenablage → Seite → „Vorlesen“ in zwei Tipps).
-// Titel als `.inlineLarge`: großer Titel und Plus in einer Zeile, kein leerer Streifen über dem Titel.
+// Patrick 05.12.2026: Liste wie „Transkripte“ – eingefügte Gruppenliste, kompakte Zeilen, Suche erscheint erst beim
+// Herunterziehen (Standardplatzierung, runde Form). Neue Seiten nur über das Plus oben rechts (Scannen, Fotos,
+// Einfügen) wie im Rest der App; die großen Schnellstart-Kacheln sind entfallen. Bücher der Bibliothek stehen
+// nicht hier (`ReadingPagesModel.listed`). Titel als `.inlineLarge` wie in allen Reitern: großer Titel und Knöpfe
+// in einer Zeile, kein leerer Streifen.
+// Die Liste beobachtet den Player nicht als Ganzes: Er meldet beim Vorlesen laufend Wort und Position, und jede
+// Meldung zeichnete sonst die ganze Liste neu. `ReadingNowPlaying` gibt nur weiter, was die Zeilen zeigen.
 
 struct ReadingPagesTab: View {
     @ObservedObject var pages = ReadingPagesModel.shared
     @ObservedObject var intake = TextIntakeModel.shared
-    @ObservedObject var playback = LibraryPlayback.shared
+    @ObservedObject var nowPlaying = ReadingNowPlaying.shared
     @State private var path: [String] = []
     @State private var query = ""
+    @State private var textSearch: TextSearch?
     @State private var pickingPhotos = false
     @State private var scanning = false
     @State private var confirmDelete: ReadingPage?
 
-    private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    /// Treffer im Text, im Hintergrund gesucht (Seiten können sehr lang sein); gilt nur für genau diese Suche.
+    private struct SearchKey: Equatable {
+        let query: String
+        let revision: Int
+    }
+
+    private struct TextSearch: Equatable {
+        let query: String
+        let hits: Set<String>
+    }
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searching: Bool { !trimmedQuery.isEmpty }
 
     private var visible: [ReadingPage] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return pages.pages }
-        return pages.pages.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.text.localizedCaseInsensitiveContains(q) }
+        let q = trimmedQuery
+        guard !q.isEmpty else { return pages.listed }
+        let hits = textSearch?.query == q ? textSearch?.hits ?? [] : []
+        return pages.listed.filter { $0.title.localizedCaseInsensitiveContains(q) || hits.contains($0.id) }
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
                 if !pages.loaded { ProgressView().frame(maxWidth: .infinity, minHeight: 120) }
-                else if pages.pages.isEmpty { empty } else { list }
+                else if pages.listed.isEmpty { empty } else { list }
             }
             .background(VoicePalette.background)
             .navigationTitle("Vorlesen")
@@ -46,24 +63,25 @@ struct ReadingPagesTab: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning)
+                        ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste)
                     } label: {
                         Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Seite hinzufügen")
                     .accessibilityIdentifier("pagesAdd")
                 }
+                ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
             }
             .navigationDestination(for: String.self) { id in ReadingPageDetail(pageID: id) }
         }
         .modifier(ReadingPageSources(pickingPhotos: $pickingPhotos, scanning: $scanning, target: nil))
         .modifier(ReadingPagesFeedback())
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if playback.book != nil && !playback.presented {
+            if nowPlaying.showsMiniPlayer {
                 LibraryMiniPlayer().padding(.horizontal, 8).padding(.bottom, 6)
             }
         }
-        .onAppear { pages.reload(); playback.warmUp() }
+        .onAppear { pages.reload(); LibraryPlayback.shared.warmUp() }
         .onChange(of: intake.openPageID, initial: true) { _, id in
             guard let id else { return }
             intake.openPageID = nil
@@ -82,34 +100,27 @@ struct ReadingPagesTab: View {
 
     private var list: some View {
         List {
-            if !searching {
-                Section {
-                    ReadingPageQuickStart(pickingPhotos: $pickingPhotos, scanning: $scanning, identifier: "pagesQuick",
-                                          alwaysStacked: false, onPaste: paste)
-                }
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                .listRowBackground(Color.clear)
-            }
             Section {
                 ForEach(visible) { page in row(page) }
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        // Suchfeld bleibt beim Scrollen stehen (Mac-Bilder #1129: sonst erst ganz oben wieder erreichbar).
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Titel oder Text")
+        // Wie „Transkripte“ und die übrigen Reiter: Standardplatzierung, erscheint beim Herunterziehen.
+        .searchable(text: $query, prompt: "Titel oder Text")
         .overlay {
-            if searching && visible.isEmpty { ContentUnavailableView.search(text: query) }
+            if searching && textSearch?.query == trimmedQuery && visible.isEmpty { ContentUnavailableView.search(text: query) }
         }
         .refreshable { await LibrarySync.shared.run(); pages.reload() }
+        .task(id: SearchKey(query: trimmedQuery, revision: pages.listRevision)) { await searchText(trimmedQuery) }
     }
 
     private func row(_ page: ReadingPage) -> some View {
-        let state = ReadingPageRow.state(active: playback.pageID == page.id, playing: playback.playing,
-                                         preparing: playback.preparing)
+        let state = ReadingPageRow.state(active: nowPlaying.pageID == page.id, playing: nowPlaying.playing,
+                                         preparing: nowPlaying.preparing)
         return NavigationLink(value: page.id) {
-            ReadingPageRow(page: page, captures: pages.captures(of: page.id).count, recognizing: pages.recognizing == page.id,
-                           heard: pages.heardFraction(page.id), state: state)
+            ReadingPageRow(page: page, summary: pages.summaries[page.id], captures: pages.captures(of: page.id).count,
+                           recognizing: pages.recognizing == page.id, heard: pages.heardFraction(page.id), state: state)
         }
         .accessibilityIdentifier("pageRow")
         .swipeActions(edge: .trailing) {
@@ -127,22 +138,43 @@ struct ReadingPagesTab: View {
         .accessibilityAction(named: "Löschen") { confirmDelete = page }
     }
 
+    /// Schlichter Hinweis auf das Plus; dieselben drei Wege als kleine Links, keine Kacheln.
     private var empty: some View {
         ContentUnavailableView {
             Label("Noch keine Seiten", systemImage: "doc.plaintext")
         } description: {
-            Text("Scanne oder fotografiere einen Text, oder füge ihn aus der Zwischenablage ein. Daraus entsteht eine Seite, die du dir vorlesen lassen kannst.")
+            Text("Über das Plus oben rechts scannst du einen Text, liest ihn aus Fotos oder fügst ihn ein. Daraus entsteht eine Seite zum Vorlesen.")
         } actions: {
-            ReadingPageQuickStart(pickingPhotos: $pickingPhotos, scanning: $scanning, identifier: "pagesEmpty",
-                                  alwaysStacked: true, onPaste: paste)
-                .frame(maxWidth: 360)
+            VStack(alignment: .leading, spacing: 0) {
+                ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste, asLinks: true)
+            }
+            .buttonStyle(.borderless)
+            .font(.subheadline)
         }
     }
 
-    /// Schnellstart „Einfügen“: Text wird sofort eine Seite, die Seite öffnet. Fehler zeigt `ReadingPagesFeedback`.
-    /// `nil` heißt: Einfügen in der Systemabfrage abgelehnt oder kein Text mehr da – dann bleibt alles, wie es ist.
+    private func searchText(_ q: String) async {
+        guard !q.isEmpty else { textSearch = nil; return }
+        do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+        let candidates = pages.listed.map { ($0.id, $0.text) }
+        let hits = await cancellableDetached(priority: .userInitiated) {
+            var found = Set<String>()
+            for (id, text) in candidates {
+                if Task.isCancelled { break }
+                if text.localizedCaseInsensitiveContains(q) { found.insert(id) }
+            }
+            return found
+        }
+        guard !Task.isCancelled else { return }
+        textSearch = TextSearch(query: q, hits: hits)
+    }
+
+    /// „Text einfügen“ im Plus: Text wird sofort eine Seite, die Seite öffnet (Zwischenablage → Seite → „Vorlesen“
+    /// in zwei Tipps). Fehler zeigt `ReadingPagesFeedback`. Ohne Text in der Zwischenablage öffnet das leere
+    /// Eingabeblatt; `hasStrings` fragt dabei nicht nach (nur das Lesen von `strings` löst die Systemabfrage aus).
     private func paste() {
-        // Alle Textelemente der Zwischenablage, nicht nur das erste (Codex-Review #1129).
+        guard UIPasteboard.general.hasStrings else { intake.startEmpty(); return }
+        // Alle Textelemente der Zwischenablage, nicht nur das erste (Codex-Review #1129). Abgelehnt: nichts tun.
         let parts = (UIPasteboard.general.strings ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !parts.isEmpty else { return }
         let text = parts.joined(separator: "\n\n")
@@ -152,100 +184,34 @@ struct ReadingPagesTab: View {
     }
 }
 
-/// Drei gleichrangige Wege zu einer neuen Seite. Nebeneinander als Symbol + Wort; ab den AX-Schriftgrößen
-/// (und im Leerzustand) untereinander mit voller Breite, damit nichts abgeschnitten wird.
-struct ReadingPageQuickStart: View {
-    @Binding var pickingPhotos: Bool
-    @Binding var scanning: Bool
-    let identifier: String
-    let alwaysStacked: Bool
-    let onPaste: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
-    /// `hasStrings` fragt nicht nach (nur das Lesen von `string` löst die Systemabfrage aus).
-    @State private var clipboardHasText = UIPasteboard.general.hasStrings
+/// Was die Liste vom Player braucht: welche Seite läuft und ob der Mini-Player sichtbar ist. Ändert sich nur, wenn
+/// sich diese Werte ändern, nicht bei jedem gesprochenen Wort (`LibraryPlayback.wordRange`, `positionMs`).
+@MainActor
+final class ReadingNowPlaying: ObservableObject {
+    static let shared = ReadingNowPlaying()
 
-    private var stacked: Bool { alwaysStacked || typeSize.isAccessibilitySize }
-
-    var body: some View {
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
-        layout {
-            if DocumentScanner.isSupported {
-                Button { scanning = true } label: {
-                    ReadingPageQuickStartLabel(title: stacked ? "Text scannen" : "Scannen", symbol: "doc.viewfinder", stacked: stacked)
-                }
-                .accessibilityLabel("Text scannen")
-                .accessibilityIdentifier(identifier + "Scan")
-            }
-            Button { pickingPhotos = true } label: {
-                ReadingPageQuickStartLabel(title: stacked ? "Text aus Fotos" : "Fotos", symbol: "photo.on.rectangle", stacked: stacked)
-            }
-            .accessibilityLabel("Text aus Fotos")
-            .accessibilityIdentifier(identifier + "Photos")
-            // Eigener Knopf statt `PasteButton` (#1096/7, Patrick 04.12.): der Systemknopf lässt sich nicht wie die
-            // Nachbarn gestalten. Aktiv nur, wenn die Zwischenablage Text enthält.
-            Button { onPaste() } label: {
-                ReadingPageQuickStartLabel(title: stacked ? "Text einfügen" : "Einfügen", symbol: "doc.on.clipboard", stacked: stacked)
-            }
-            .disabled(!clipboardHasText)
-            .accessibilityLabel("Text einfügen")
-            .accessibilityHint(clipboardHasText ? "Legt aus dem Text in der Zwischenablage sofort eine Seite an."
-                                                : "Die Zwischenablage enthält keinen Text.")
-            .accessibilityIdentifier(identifier + "Paste")
-        }
-        .buttonStyle(ReadingQuickStartButtonStyle())
-        // Gleiche Höhe nebeneinander: jede Kachel füllt die Höhe der höchsten.
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, stacked ? 0 : 4)
-        .onAppear { refreshClipboard() }
-        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in refreshClipboard() }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refreshClipboard() }
+    struct Snapshot: Equatable {
+        var pageID: String?
+        var playing = false
+        var preparing = false
+        var showsMiniPlayer = false
     }
 
-    private func refreshClipboard() { clipboardHasText = UIPasteboard.general.hasStrings }
-}
+    @Published private(set) var state = Snapshot()
+    var pageID: String? { state.pageID }
+    var playing: Bool { state.playing }
+    var preparing: Bool { state.preparing }
+    var showsMiniPlayer: Bool { state.showsMiniPlayer }
+    private var subscription: AnyCancellable?
 
-/// Ruhige Kachel wie die Listenzeilen: Fläche der gruppierten Liste, Symbol im Akzent, Text in Textfarbe.
-private struct ReadingQuickStartButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(isEnabled ? VoicePalette.text : VoicePalette.secondaryText)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground)))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(VoicePalette.border, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.55)
-    }
-}
-
-private struct ReadingPageQuickStartLabel: View {
-    let title: String
-    let symbol: String
-    let stacked: Bool
-    @ScaledMetric(relativeTo: .title3) private var symbolHeight: CGFloat = 28
-
-    var body: some View {
-        if stacked {
-            // #1096/8: bei AX-Größen untereinander und umbrechen statt abschneiden.
-            HStack(spacing: 12) {
-                Image(systemName: symbol).foregroundStyle(VoicePalette.accent).accessibilityHidden(true)
-                Text(title).font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 44)
-        } else {
-            VStack(spacing: 6) {
-                // Feste Symbolhöhe: sonst sitzt die Beschriftung je nach Symbol unterschiedlich tief (Mac-Bilder #1129).
-                Image(systemName: symbol).font(.title3).foregroundStyle(VoicePalette.accent).accessibilityHidden(true)
-                    .frame(height: symbolHeight)
-                Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.vertical, 10).padding(.horizontal, 4)
-            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: .infinity)
-        }
+    init(playback: LibraryPlayback = .shared) {
+        let mini = playback.$book.map { $0 != nil }.combineLatest(playback.$presented).map { $0 && !$1 }
+        subscription = Publishers.CombineLatest4(playback.$pageID, playback.$playing, playback.$preparing, mini)
+            .map { Snapshot(pageID: $0, playing: $1, preparing: $2, showsMiniPlayer: $3) }
+            .removeDuplicates()
+            // `@Published` meldet vor dem Setzen; erst im nächsten Durchlauf übernehmen.
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.state = $0 }
     }
 }
 
@@ -291,21 +257,28 @@ struct ReadingRecognitionBar: View {
     }
 }
 
-/// Menüeinträge zum Anlegen einer Seite; dieselben drei Wege wie im Plus-Menü der Bibliothek.
+/// Die drei Wege zu einer neuen Seite: im Plus-Menü (einziger Einstieg) und im Leerzustand als kleine Links.
 struct ReadingPageAddItems: View {
     @Binding var pickingPhotos: Bool
     @Binding var scanning: Bool
-    @ObservedObject var intake = TextIntakeModel.shared
+    let onPaste: () -> Void
+    /// Außerhalb eines Menüs: Zeilen mit mindestens 44 pt Höhe.
+    var asLinks = false
 
     var body: some View {
         if DocumentScanner.isSupported {
-            Button("Text scannen", systemImage: "doc.viewfinder") { scanning = true }
-                .accessibilityIdentifier("pagesScan")
+            item(Button("Text scannen", systemImage: "doc.viewfinder") { scanning = true }
+                .accessibilityIdentifier(asLinks ? "pagesEmptyScan" : "pagesScan"))
         }
-        Button("Text aus Fotos", systemImage: "photo.on.rectangle") { pickingPhotos = true }
-            .accessibilityIdentifier("pagesPhotos")
-        Button("Text einfügen", systemImage: "doc.on.clipboard") { intake.startEmpty() }
-            .accessibilityIdentifier("pagesPaste")
+        item(Button("Text aus Fotos", systemImage: "photo.on.rectangle") { pickingPhotos = true }
+            .accessibilityIdentifier(asLinks ? "pagesEmptyPhotos" : "pagesPhotos"))
+        item(Button("Text einfügen", systemImage: "doc.on.clipboard") { onPaste() }
+            .accessibilityHint("Legt aus dem Text in der Zwischenablage sofort eine Seite an.")
+            .accessibilityIdentifier(asLinks ? "pagesEmptyPaste" : "pagesPaste"))
+    }
+
+    @ViewBuilder private func item(_ button: some View) -> some View {
+        if asLinks { button.frame(minHeight: 44) } else { button }
     }
 }
 
@@ -313,10 +286,13 @@ struct ReadingPageRow: View {
     enum PlaybackState { case idle, preparing, playing, paused }
 
     let page: ReadingPage
+    /// Vorschau und Zeichenzahl aus `ReadingPagesModel.summaries`; `nil`, solange sie im Hintergrund entstehen.
+    let summary: ReadingPageSummary?
     let captures: Int
     let recognizing: Bool
     var heard: Double = 0
     var state: PlaybackState = .idle
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Wie der Player: solange er die Seite vorbereitet, weder „läuft“ noch „pausiert“ (Codex-Review #1067).
     static func state(active: Bool, playing: Bool, preparing: Bool) -> PlaybackState {
@@ -325,15 +301,16 @@ struct ReadingPageRow: View {
         return playing ? .playing : .paused
     }
 
-    /// Ohne Markdown, Sprecher- und Regie-Tags; ohne Wiederholung des Titels (ReadingPageListText, VoiceCore).
+    /// Ohne Markdown, Sprecher- und Regie-Tags; ohne Wiederholung des Titels (`ReadingPageSummary`, VoiceCore).
     private var preview: String? {
         if page.text.isEmpty { return "Noch kein Text" }
-        return ReadingPageListText.preview(text: page.text, title: page.title)
+        return summary?.preview
     }
 
     private var metaLine: String {
-        [Self.meta(captures: captures, characters: page.text.count), Self.heardText(heard)]
-            .compactMap { $0 }.joined(separator: " · ")
+        let size = summary.map { Self.meta(captures: captures, characters: $0.characters) }
+            ?? (page.text.isEmpty ? Self.meta(captures: captures, characters: 0) : nil)
+        return [size, Self.heardText(heard)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var accessibilityValueText: String {
@@ -341,16 +318,19 @@ struct ReadingPageRow: View {
     }
 
     var body: some View {
+        // Wie die Zeilen in „Transkripte“: Titel halbfett in Textgröße, eine Zeile Vorschau, Angaben klein.
+        // Ab den Bedienungshilfen-Größen ohne Zeilengrenze, damit nichts abgeschnitten wird.
+        let large = typeSize.isAccessibilitySize
         VStack(alignment: .leading, spacing: 4) {
-            Text(page.title).font(.headline).foregroundStyle(VoicePalette.text).lineLimit(2)
+            Text(page.title).font(.body.weight(.semibold)).foregroundStyle(VoicePalette.text).lineLimit(large ? nil : 2)
             if let preview {
-                Text(preview).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(2)
+                Text(preview).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(large ? 3 : 1)
             }
             HStack(spacing: 6) {
                 if recognizing {
                     ProgressView().controlSize(.mini)
                     Text("Text wird erkannt …")
-                } else {
+                } else if !metaLine.isEmpty {
                     Text(metaLine)
                 }
             }
@@ -362,10 +342,10 @@ struct ReadingPageRow: View {
                     .foregroundStyle(VoicePalette.accent)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([page.title, preview, recognizing ? "Text wird erkannt" : Self.meta(captures: captures, characters: page.text.count)]
-            .compactMap { $0 }.joined(separator: ". "))
+        .accessibilityLabel([page.title, preview, recognizing ? "Text wird erkannt" : metaLine]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". "))
         .accessibilityValue(accessibilityValueText)
     }
 
@@ -396,7 +376,239 @@ struct ReadingPageRow: View {
 
 // MARK: - Seite
 
+// Patrick 05.12.2026: Öffnen und Zurückgehen froren ein. Ursache war die frühere Seitenansicht: Der ganze Text stand
+// in einem `TextEditor` mit `minHeight: 280` in einer äußeren `ScrollView`. Ohne feste Höhe meldet der Editor seine
+// volle Inhaltshöhe; TextKit setzte also beim Öffnen den kompletten Text (Bücher: über 500 000 Zeichen) synchron auf
+// dem Hauptthread, und Editor und äußere ScrollView zeigten zwei senkrechte Scrollleisten. Jeder Durchlauf rechnete
+// dazu `text.count` und dreimal `trimmingCharacters` über den ganzen Text. Beim Zurückgehen veröffentlichten
+// `onDisappear` (flushPending) und das `onAppear` der Liste je eine neue Seitenliste, und jede Zeile rechnete Vorschau
+// und Zeichenzahl wieder über den ganzen Text.
+// Jetzt: Lesen als Absätze in einer `LazyVStack` (im Hintergrund zerlegt, nur sichtbare Absätze werden gesetzt),
+// Bearbeiten nur auf Wunsch in `ReadingPageEditView`, wo der Editor allein den Platz füllt und selbst scrollt.
+
 struct ReadingPageDetail: View {
+    let pageID: String
+    @ObservedObject var pages = ReadingPagesModel.shared
+    @Environment(\.dismiss) private var dismiss
+    /// Absätze der Leseansicht; `nil`, bis sie zum ersten Mal zerlegt sind.
+    @State private var blocks: [String]?
+    @State private var pickingPhotos = false
+    @State private var scanning = false
+    @State private var insertAfter: String?
+    @State private var arranging = false
+    @State private var editing = false
+    @State private var confirmDelete = false
+    @State private var confirmDeleteCapture: ReadingCapture?
+    @State private var showing: ReadingCapture?
+    @State private var preparing = false
+
+    private var page: ReadingPage? { pages.pages.first { $0.id == pageID } }
+    private var busy: Bool { pages.recognizing == pageID }
+    /// Bricht beim ersten sichtbaren Zeichen ab, statt den ganzen Text bereinigt zu kopieren.
+    private var hasText: Bool { page.map { Self.readable($0.text) } ?? false }
+
+    static func readable(_ text: String) -> Bool {
+        text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    var body: some View {
+        Group {
+            if let page { content(page) } else { gone }
+        }
+        .background(VoicePalette.background)
+        .navigationTitle(page?.title ?? "Seite")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { toolbar }
+        .modifier(ReadingPageSources(pickingPhotos: $pickingPhotos, scanning: $scanning, target: (pageID, insertAfter)))
+        .navigationDestination(isPresented: $editing) { ReadingPageEditView(pageID: pageID) }
+        .task(id: page?.text) { await split(page?.text) }
+        .sheet(isPresented: $arranging) { ReadingCapturesArrange(pageID: pageID) }
+        .sheet(item: $showing) { capture in ReadingCaptureViewer(pageID: pageID, capture: capture) }
+        .sheet(isPresented: $preparing) { ReadingTextPrepareSheet(pageID: pageID) }
+        // Alert statt Aktionsblatt: iOS 26 zeigt dort den Knopf mit cancel-Rolle nicht mehr.
+        .alert("Seite löschen?", isPresented: $confirmDelete) {
+            Button("Löschen", role: .destructive) { pages.deletePage(pageID); dismiss() }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Die Seite wird auf dem iPhone und auf verbundenen Geräten gelöscht. Die Fotos der Seite werden entfernt.")
+        }
+        .alert("Bild entfernen?", isPresented: Binding(get: { confirmDeleteCapture != nil }, set: { if !$0 { confirmDeleteCapture = nil } }),
+               presenting: confirmDeleteCapture) { capture in
+            Button("Entfernen", role: .destructive) { pages.deleteCapture(pageID, captureID: capture.id) }
+            Button("Abbrechen", role: .cancel) {}
+        } message: { _ in
+            Text("Das Foto wird von der Seite entfernt und lässt sich in der App nicht wiederherstellen. Bearbeiteten Text ändert die App nicht ohne Nachfrage.")
+        }
+    }
+
+    /// Eine einzige senkrechte Scrollfläche: Kopf, Bilderzeile (waagerecht) und Absätze in derselben `LazyVStack`.
+    private func content(_ page: ReadingPage) -> some View {
+        let shots = pages.captures(of: pageID)
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                Text(page.title).font(.title3.weight(.semibold)).foregroundStyle(VoicePalette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("pageTitle")
+                Button { pages.readAloud(pageID) } label: {
+                    Label("Vorlesen", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(VoicePalette.brand)
+                .foregroundStyle(VoicePalette.ink)
+                .disabled(!hasText || busy)
+                .accessibilityIdentifier("pageRead")
+                if let summary = pages.summaries[pageID] {
+                    Text(ReadingPageRow.meta(captures: shots.count, characters: summary.characters))
+                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                }
+                if !shots.isEmpty || busy { capturesRow(shots) }
+                textBlocks
+            }
+            .padding(16)
+        }
+    }
+
+    /// Ohne Bilder nichts (Anhängen über das Plus); mit Bildern eine kompakte Miniaturzeile.
+    private func capturesRow(_ shots: [ReadingCapture]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !shots.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(shots.enumerated()), id: \.element.id) { index, capture in
+                            ReadingCaptureThumb(pageID: pageID, capture: capture, number: index + 1)
+                                .onTapGesture { showing = capture }
+                                .contextMenu { captureMenu(capture) }
+                                .accessibilityAddTraits(.isButton)
+                                .accessibilityAction(named: "Neu erkennen") { Task { await pages.rerecognize(pageID, captureID: capture.id) } }
+                                .accessibilityAction(named: "Entfernen") { confirmDeleteCapture = capture }
+                        }
+                        if shots.count > 1 {
+                            Button("Anordnen") { arranging = true }
+                                .font(.subheadline).lineLimit(1).fixedSize()
+                                .frame(minHeight: 44).padding(.horizontal, 4)
+                                .disabled(busy)
+                                .accessibilityLabel("Bilder anordnen")
+                                .accessibilityIdentifier("pageArrange")
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            if busy { ReadingRecognitionBar(pageID: pageID) }
+        }
+    }
+
+    @ViewBuilder private func captureMenu(_ capture: ReadingCapture) -> some View {
+        Button("Ansehen", systemImage: "eye") { showing = capture }
+        Button("Neu erkennen", systemImage: "text.viewfinder") { Task { await pages.rerecognize(pageID, captureID: capture.id) } }
+        Menu("Danach einfügen", systemImage: "text.insert") {
+            if DocumentScanner.isSupported {
+                Button("Scannen", systemImage: "doc.viewfinder") { insertAfter = capture.id; scanning = true }
+            }
+            Button("Fotos", systemImage: "photo.on.rectangle") { insertAfter = capture.id; pickingPhotos = true }
+        }
+        Divider()
+        Button("Entfernen", systemImage: "trash", role: .destructive) { confirmDeleteCapture = capture }
+    }
+
+    /// Lesetext: nicht editierbar, als Absätze, die die `LazyVStack` erst beim Hinscrollen setzt.
+    @ViewBuilder private var textBlocks: some View {
+        if let blocks {
+            if blocks.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(busy ? "Der Text erscheint, sobald die Bilder erkannt sind."
+                              : "Noch kein Text. Über das Plus oben Fotos oder einen Scan anhängen oder den Text selbst eingeben.")
+                        .font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !busy {
+                        Button("Text eingeben", systemImage: "pencil") { editing = true }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("pageEditEmpty")
+                    }
+                }
+            } else {
+                ForEach(blocks.indices, id: \.self) { index in
+                    Text(blocks[index])
+                        .font(.body)
+                        .foregroundStyle(VoicePalette.text)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity, minHeight: 80)
+        }
+    }
+
+    /// Absätze abseits des Hauptthreads bilden; beim ersten Öffnen sofort, danach (Erkennung, Sync, Editor) entprellt.
+    private func split(_ text: String?) async {
+        guard let text else { blocks = []; return }
+        if blocks != nil { do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return } }
+        let result = await cancellableDetached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }
+        guard !Task.isCancelled else { return }
+        blocks = result
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button { editing = true } label: {
+                Image(systemName: "pencil").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .disabled(busy || page == nil)
+            .accessibilityLabel("Bearbeiten")
+            .accessibilityHint("Öffnet Titel und Text zum Bearbeiten.")
+            .accessibilityIdentifier("pageEdit")
+        }
+        // Hinzufügen steht oben wie in der Bibliothek (Patrick 26.11.2026): Scans, Fotos und Text anhängen.
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                if DocumentScanner.isSupported {
+                    Button("Weiter scannen", systemImage: "doc.viewfinder") { insertAfter = nil; scanning = true }
+                }
+                Button("Fotos anhängen", systemImage: "photo.on.rectangle") { insertAfter = nil; pickingPhotos = true }
+                Button("Text aus Zwischenablage anhängen", systemImage: "doc.on.clipboard") { pasteAppend() }
+                    .disabled(!UIPasteboard.general.hasStrings)
+            } label: {
+                Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .disabled(busy)
+            .accessibilityLabel("Scan, Fotos oder Text anhängen")
+            .accessibilityIdentifier("pageAdd")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                Button("Text aufbereiten", systemImage: "wand.and.stars") { preparing = true }
+                    .disabled(!hasText)
+                    .accessibilityIdentifier("pagePrepare")
+                ShareLink(item: page?.text ?? "", subject: Text(page?.title ?? "")) { Label("Text teilen", systemImage: "square.and.arrow.up") }
+                Divider()
+                Button("Seite löschen", systemImage: "trash", role: .destructive) { confirmDelete = true }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .disabled(busy)
+            .accessibilityLabel("Weitere Aktionen")
+            .accessibilityIdentifier("pageMore")
+        }
+    }
+
+    private var gone: some View {
+        ContentUnavailableView("Seite nicht mehr vorhanden", systemImage: "doc.badge.ellipsis",
+                               description: Text("Sie wurde gelöscht, eventuell auf einem anderen Gerät."))
+    }
+
+    private func pasteAppend() {
+        let parts = (UIPasteboard.general.strings ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !parts.isEmpty else { return }
+        pages.flushPending(pageID)
+        pages.append(text: parts.joined(separator: "\n\n"), to: pageID)
+    }
+}
+
+/// Bearbeiten nur auf Wunsch: Titel oben, darunter füllt der Editor den ganzen Platz und scrollt selbst (eine einzige
+/// senkrechte Scrollleiste, keine äußere ScrollView). Die Sicherungslogik ist unverändert aus der früheren Seitenansicht.
+struct ReadingPageEditView: View {
     let pageID: String
     @ObservedObject var pages = ReadingPagesModel.shared
     @Environment(\.dismiss) private var dismiss
@@ -411,31 +623,51 @@ struct ReadingPageDetail: View {
     /// Rettung nach dem Löschen höchstens einmal je Seite, auch wenn mehrere Eingaben vor dem Neuzeichnen kommen.
     @State private var rescuedAfterDelete = false
     @State private var loaded = false
-    @State private var pickingPhotos = false
-    @State private var scanning = false
-    @State private var insertAfter: String?
-    @State private var arranging = false
-    @State private var confirmDelete = false
-    @State private var confirmDeleteCapture: ReadingCapture?
-    @State private var showing: ReadingCapture?
-    @State private var preparing = false
     @FocusState private var focus: Field?
 
     private enum Field { case title, text }
 
     private var page: ReadingPage? { pages.pages.first { $0.id == pageID } }
-    private var captures: [ReadingCapture] { pages.captures(of: pageID) }
-    private var busy: Bool { pages.recognizing == pageID }
 
     var body: some View {
-        Group {
-            if page != nil { content } else { gone }
+        VStack(spacing: 0) {
+            TextField("Titel", text: titleBinding, axis: .vertical)
+                .lineLimit(1...3)
+                .font(.headline)
+                .foregroundStyle(VoicePalette.text)
+                .focused($focus, equals: .title)
+                .submitLabel(.next)
+                .onSubmit { focus = .text }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Titel der Seite")
+                .accessibilityIdentifier("pageTitleField")
+            Divider()
+            TextEditor(text: textBinding)
+                .focused($focus, equals: .text)
+                .font(.body)
+                .foregroundStyle(VoicePalette.text)
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, 11)
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text("Text eingeben oder einfügen").foregroundStyle(VoicePalette.secondaryText)
+                            .padding(.horizontal, 16).padding(.vertical, 8).allowsHitTesting(false)
+                    }
+                }
+                .accessibilityLabel("Text der Seite")
+                .accessibilityIdentifier("pageText")
         }
         .background(VoicePalette.background)
-        .navigationTitle(title.isEmpty ? "Seite" : title)
+        .navigationTitle("Bearbeiten")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { toolbar }
-        .modifier(ReadingPageSources(pickingPhotos: $pickingPhotos, scanning: $scanning, target: (pageID, insertAfter)))
+        .toolbar(.hidden, for: .tabBar)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Fertig") { focus = nil; pages.flushPending(pageID); dismiss() }
+                    .accessibilityIdentifier("pageEditDone")
+            }
+        }
         .onAppear(perform: load)
         .onChange(of: page?.text) { _, new in
             // Fremde Änderung: immer übernehmen, auch während getippt wird. Jede Eingabe geht synchron über
@@ -462,198 +694,6 @@ struct ReadingPageDetail: View {
             pages.flushPending(pageID)
         }
         .onDisappear { pages.flushPending(pageID) }
-        .sheet(isPresented: $arranging) { ReadingCapturesArrange(pageID: pageID) }
-        .sheet(item: $showing) { capture in ReadingCaptureViewer(pageID: pageID, capture: capture) }
-        .sheet(isPresented: $preparing) { ReadingTextPrepareSheet(pageID: pageID) }
-        // Alert statt Aktionsblatt: iOS 26 zeigt dort den Knopf mit cancel-Rolle nicht mehr.
-        .alert("Seite löschen?", isPresented: $confirmDelete) {
-            Button("Löschen", role: .destructive) { pages.deletePage(pageID); dismiss() }
-            Button("Abbrechen", role: .cancel) {}
-        } message: {
-            Text("Die Seite wird auf dem iPhone und auf verbundenen Geräten gelöscht. Die Fotos der Seite werden entfernt.")
-        }
-        .alert("Bild entfernen?", isPresented: Binding(get: { confirmDeleteCapture != nil }, set: { if !$0 { confirmDeleteCapture = nil } }),
-               presenting: confirmDeleteCapture) { capture in
-            Button("Entfernen", role: .destructive) { pages.deleteCapture(pageID, captureID: capture.id) }
-            Button("Abbrechen", role: .cancel) {}
-        } message: { _ in
-            Text("Das Foto wird von der Seite entfernt und lässt sich in der App nicht wiederherstellen. Bearbeiteten Text ändert die App nicht ohne Nachfrage.")
-        }
-    }
-
-    private var content: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                TextField("Titel", text: titleBinding, axis: .vertical)
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(VoicePalette.text)
-                    .focused($focus, equals: .title)
-                    .submitLabel(.done)
-                    .onSubmit { focus = nil }
-                    .accessibilityIdentifier("pageTitle")
-
-                Button { pages.readAloud(pageID) } label: {
-                    Label("Vorlesen", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(VoicePalette.brand)
-                .foregroundStyle(VoicePalette.ink)
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
-                .accessibilityIdentifier("pageRead")
-
-                capturesSection
-                textSection
-            }
-            .padding(16)
-        }
-        .scrollDismissesKeyboard(.interactively)
-    }
-
-    @ViewBuilder private var capturesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                // Versalien nur als Darstellung; VoiceOver liest das Wort und findet den Abschnitt im Rotor „Überschriften“.
-                Text("Bilder").textCase(.uppercase).font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
-                    .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if captures.count > 1 {
-                    Button("Anordnen") { arranging = true }.font(.subheadline).lineLimit(1).fixedSize()
-                        .accessibilityIdentifier("pageArrange")
-                }
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(Array(captures.enumerated()), id: \.element.id) { index, capture in
-                        ReadingCaptureThumb(pageID: pageID, capture: capture, number: index + 1)
-                            .onTapGesture { showing = capture }
-                            .contextMenu { captureMenu(capture) }
-                            .accessibilityAddTraits(.isButton)
-                            .accessibilityAction(named: "Neu erkennen") { Task { await pages.rerecognize(pageID, captureID: capture.id) } }
-                            .accessibilityAction(named: "Entfernen") { confirmDeleteCapture = capture }
-                    }
-                    // Mit Aufnahmen liegt das Anhängen oben im Plus-Menü; die Kachel bleibt nur als Einstieg.
-                    if captures.isEmpty { addTile }
-                }
-                .padding(.vertical, 2)
-            }
-            if busy { ReadingRecognitionBar(pageID: pageID) }
-        }
-    }
-
-    @ViewBuilder private func captureMenu(_ capture: ReadingCapture) -> some View {
-        Button("Ansehen", systemImage: "eye") { showing = capture }
-        Button("Neu erkennen", systemImage: "text.viewfinder") { Task { await pages.rerecognize(pageID, captureID: capture.id) } }
-        Menu("Danach einfügen", systemImage: "text.insert") {
-            if DocumentScanner.isSupported {
-                Button("Scannen", systemImage: "doc.viewfinder") { insertAfter = capture.id; scanning = true }
-            }
-            Button("Fotos", systemImage: "photo.on.rectangle") { insertAfter = capture.id; pickingPhotos = true }
-        }
-        Divider()
-        Button("Entfernen", systemImage: "trash", role: .destructive) { confirmDeleteCapture = capture }
-    }
-
-    private var addTile: some View {
-        Menu {
-            if DocumentScanner.isSupported {
-                Button("Weiter scannen", systemImage: "doc.viewfinder") { insertAfter = nil; scanning = true }
-            }
-            Button("Fotos anhängen", systemImage: "photo.on.rectangle") { insertAfter = nil; pickingPhotos = true }
-        } label: {
-            VStack(spacing: 6) {
-                Image(systemName: "plus").font(.title2)
-                Text(captures.isEmpty ? "Foto oder Scan" : "Anhängen").font(.caption)
-                    .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.6)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            }
-            .frame(width: ReadingCaptureThumb.width, height: ReadingCaptureThumb.height)
-            .foregroundStyle(VoicePalette.accent)
-            .background(RoundedRectangle(cornerRadius: 10).strokeBorder(VoicePalette.border, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])))
-        }
-        .disabled(busy)
-        .accessibilityLabel(captures.isEmpty ? "Foto oder Scan hinzufügen" : "Weitere Fotos oder Scans anhängen")
-        .accessibilityIdentifier("pageAppend")
-    }
-
-    private var textSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Text").textCase(.uppercase).font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
-                    .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button { focus = nil; preparing = true } label: {
-                    ViewThatFits(in: .horizontal) {
-                        Label("Text aufbereiten", systemImage: "wand.and.stars").lineLimit(1)
-                        Image(systemName: "wand.and.stars")
-                    }
-                }
-                .font(.subheadline)
-                .accessibilityLabel("Text aufbereiten")
-                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
-                .accessibilityIdentifier("pagePrepare")
-            }
-            TextEditor(text: textBinding)
-                .focused($focus, equals: .text)
-                .font(.body)
-                .foregroundStyle(VoicePalette.text)
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 280)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemGroupedBackground)))
-                .overlay(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text("Text eingeben oder Fotos anhängen").foregroundStyle(VoicePalette.secondaryText)
-                            .padding(.horizontal, 13).padding(.vertical, 16).allowsHitTesting(false)
-                    }
-                }
-                .accessibilityLabel("Text der Seite")
-                .accessibilityIdentifier("pageText")
-            Text(ReadingPageRow.meta(captures: 0, characters: text.count))
-                .font(.caption).foregroundStyle(VoicePalette.secondaryText)
-        }
-    }
-
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        // Hinzufügen steht oben wie in der Bibliothek (Patrick 26.11.2026): Scans, Fotos und Text anhängen.
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                if DocumentScanner.isSupported {
-                    Button("Weiter scannen", systemImage: "doc.viewfinder") { insertAfter = nil; scanning = true }
-                }
-                Button("Fotos anhängen", systemImage: "photo.on.rectangle") { insertAfter = nil; pickingPhotos = true }
-                Button("Text aus Zwischenablage anhängen", systemImage: "doc.on.clipboard") { pasteAppend() }
-                    .disabled(!UIPasteboard.general.hasStrings)
-            } label: {
-                Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }
-            .disabled(busy)
-            .accessibilityLabel("Scan, Fotos oder Text anhängen")
-            .accessibilityIdentifier("pageAdd")
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button("Text aufbereiten", systemImage: "wand.and.stars") { focus = nil; preparing = true }
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                ShareLink(item: text, subject: Text(title)) { Label("Text teilen", systemImage: "square.and.arrow.up") }
-                Divider()
-                Button("Seite löschen", systemImage: "trash", role: .destructive) { confirmDelete = true }
-            } label: {
-                Image(systemName: "ellipsis.circle").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }
-            .disabled(busy)
-            .accessibilityLabel("Weitere Aktionen")
-            .accessibilityIdentifier("pageMore")
-        }
-        ToolbarItem(placement: .keyboard) {
-            HStack { Spacer(); Button("Fertig") { focus = nil } }
-        }
-    }
-
-    private var gone: some View {
-        ContentUnavailableView("Seite nicht mehr vorhanden", systemImage: "doc.badge.ellipsis",
-                               description: Text("Sie wurde gelöscht, eventuell auf einem anderen Gerät."))
     }
 
     private func load() {
@@ -663,6 +703,7 @@ struct ReadingPageDetail: View {
         base = page.text
         titleBase = page.title
         loaded = true
+        if page.text.isEmpty { focus = .text }
     }
 
     /// Jede Eingabe geht im Setter, also im selben Schritt wie der Tastendruck, an das Modell. Zwischen
@@ -730,44 +771,41 @@ struct ReadingPageDetail: View {
     private func saveTitle() {
         if let page { title = page.title; titleBase = page.title }
     }
-
-    private func pasteAppend() {
-        guard let pasted = UIPasteboard.general.string, !pasted.isEmpty else { return }
-        pages.flushPending(pageID)
-        pages.append(text: pasted, to: pageID)
-        if let new = page?.text { text = new }
-    }
 }
 
 // MARK: - Aufnahmen
 
+/// Kompakte Miniatur (Patrick 05.12.: platzsparend); Tippen öffnet das Bild, lange drücken zeigt die Aktionen.
 struct ReadingCaptureThumb: View {
-    static let width: CGFloat = 84
-    static let height: CGFloat = 112
+    static let width: CGFloat = 48
+    static let height: CGFloat = 64
     let pageID: String
     let capture: ReadingCapture
     let number: Int
 
     var body: some View {
-        ReadingCaptureImage(pageID: pageID, capture: capture, size: CGSize(width: Self.width * 2, height: Self.height * 2))
+        ReadingCaptureImage(pageID: pageID, capture: capture, size: CGSize(width: Self.width * 3, height: Self.height * 3))
             .frame(width: Self.width, height: Self.height)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(VoicePalette.border))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(VoicePalette.border))
             .overlay(alignment: .bottomLeading) {
                 Text("\(number)").font(.caption2.weight(.semibold).monospacedDigit())
-                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
                     .background(.ultraThinMaterial, in: Capsule())
-                    .padding(5)
+                    .padding(3)
             }
             .overlay(alignment: .topTrailing) {
                 if capture.recognizedText.isEmpty {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption)
-                        .foregroundStyle(VoicePalette.danger).padding(5)
+                    Image(systemName: "exclamationmark.triangle.fill").font(.caption2)
+                        .foregroundStyle(VoicePalette.danger).padding(3)
                         .accessibilityHidden(true)
                 }
             }
+            .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Bild \(number)" + (capture.recognizedText.isEmpty ? ", kein Text erkannt" : ""))
+            .accessibilityHint("Öffnet das Bild mit dem erkannten Text.")
             .accessibilityIdentifier("pageCapture")
     }
 }

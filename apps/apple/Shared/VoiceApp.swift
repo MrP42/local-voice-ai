@@ -172,8 +172,9 @@ private struct VoiceHome: View {
                     }.padding(16)
                 }
                 .background(VoicePalette.background)
-                .navigationTitle("Local Voice")
-                .navigationBarTitleDisplayMode(.inline)
+                // Kopfzeile wie in allen Reitern: Reitername als großer Titel oben in der Leiste.
+                .navigationTitle("Sprechen")
+                .toolbarTitleDisplayMode(.inlineLarge)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { showHistory = true } label: {

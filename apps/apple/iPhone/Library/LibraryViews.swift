@@ -258,13 +258,6 @@ struct LibraryShelf: View {
         let shown = visible  // einmal je Durchlauf, das Regal zeichnet beim Hören laufend neu
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(VoicePalette.secondaryText)
-                    TextField("Titel oder Autor suchen", text: $query).submitLabel(.search)
-                }
-                .padding(.horizontal, 12).frame(minHeight: 44)
-                .background(VoicePalette.border.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(ShelfFilter.allCases) { f in
@@ -338,6 +331,10 @@ struct LibraryShelf: View {
         .modifier(MiniPlayerClearance())
         .background(VoicePalette.background)
         .navigationTitle("Bibliothek")
+        // Kopfzeile und Suche wie in allen Reitern (Patrick 05.12.2026): großer Titel oben in der Leiste,
+        // Suche in Standardplatzierung (rund, erscheint beim Herunterziehen) statt eines eigenen Suchfelds im Inhalt.
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .searchable(text: $query, prompt: "Titel oder Autor suchen")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
