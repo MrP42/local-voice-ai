@@ -235,6 +235,7 @@ final class MeetingLibrary: ObservableObject {
     /// und Live-Stand in einem Schritt ins Archiv. Erst danach wird der Laufend-Ordner
     /// entfernt; scheitert etwas, bleibt er für den nächsten Versuch.
     func importLive(_ url: URL, _ session: LiveMeetingModel.SessionFile) async {
+        let session = session.withoutCalendarForArchive()
         guard let archive, !importingLive.contains(session.id) else { return }
         importingLive.insert(session.id); defer { importingLive.remove(session.id) }
         let folder = url.deletingLastPathComponent()
@@ -258,7 +259,8 @@ final class MeetingLibrary: ObservableObject {
             let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live.legacyView, segments: session.segments, notes: session.notes,
                                                  deferredRefinement: session.deferredRefinement, title: session.title,
                                                  participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind,
-                                                 liveStand: session.live, markers: session.markers)
+                                                 liveStand: session.live, markers: session.markers,
+                                                 calendarDerivedFieldsRemoved: session.calendarDerivedFieldsRemoved)
             // Feste Kennung = Sitzungskennung: nach einem Absturz liefert die Wiederholung dasselbe Dokument.
             _ = try await archive.importMedia(url, duration: duration, live: live, id: session.id,
                 minutesRouteKey: UserDefaults.standard.string(forKey: ModelSelection.settingsKey(.meetingMinutes)))

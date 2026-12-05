@@ -42,7 +42,7 @@ for name, platform, bundle in [('VoicePhone','iphoneos','de.localvoice.prototype
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in ['ReadingPage','ReadingPageStore','ReadingPageEditing']]
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in ['TextAufbereiten','TextAufbereitenPaste','TextAufbereitenFormat']]
     # I3/E7: Kalenderlogik nur am iPhone, ohne sichtbare Verdrahtung oder Hintergrundzugriff.
-    if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/CalendarEvent.swift','VoiceCore/Sources/VoiceCore/CalendarReader.swift','iPhone/Calendar/EventKitCalendarStore.swift']
+    if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/CalendarEvent.swift','VoiceCore/Sources/VoiceCore/CalendarReader.swift','VoiceCore/Sources/VoiceCore/CalendarTakeover.swift','iPhone/Calendar/EventKitCalendarStore.swift']
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in ['CalendarAgenda','MeetingPlanDraft']] + ['iPhone/Calendar/' + name + '.swift' for name in ['CalendarChange','CalendarDraftStore','CalendarSheetModel','CalendarSheet','CalendarDraftForm','CalendarProbe']]
     if platform == 'iphoneos': sources += ['iPhone/Library/ReadingPagesModel.swift']
     if platform == 'iphoneos': sources += ['iPhone/Library/ReadingPagesViews.swift']

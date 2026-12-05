@@ -18,6 +18,12 @@ struct ConsentSheet: View {
     @State private var ai = false
     @State private var title = ""
 
+    init(mode: Mode, initialTitle: String = "", onConfirm: @escaping (ConsentRecord, String) -> Void,
+         onCancel: @escaping () -> Void) {
+        self.mode = mode; self.onConfirm = onConfirm; self.onCancel = onCancel
+        _title = State(initialValue: initialTitle)
+    }
+
     private var isStart: Bool { if case .start = mode { return true }; return false }
     private var record: ConsentRecord {
         let offset: Double = { if case .personJoined(let s) = mode { return s }; return 0 }()
@@ -195,12 +201,12 @@ struct LiveMeetingScreen: View {
     }
 
     private func consentSheet(_ mode: ConsentSheet.Mode) -> some View {
-        ConsentSheet(mode: mode, onConfirm: { record, title in
+        ConsentSheet(mode: mode, initialTitle: model.title, onConfirm: { record, title in
             consentFor = nil
-            if case .start = mode { Task { await model.start(title: title, consent: record) } } else { Task { await model.confirmJoin(record) } }
+            if case .start = mode { Task { await model.start(title: title, consent: record, participantNames: model.calendarParticipantNames) } } else { Task { await model.confirmJoin(record) } }
         }, onCancel: {
             consentFor = nil
-            if case .start = mode { dismiss() }
+            if case .start = mode { model.cancelPreparation(); dismiss() }
         }).interactiveDismissDisabled()
     }
 
