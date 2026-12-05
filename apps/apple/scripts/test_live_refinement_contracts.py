@@ -17,6 +17,24 @@ def read(path):
 
 
 class LiveRefinementContracts(unittest.TestCase):
+    def test_v2_runtime_updates_items_and_confirmation_status(self):
+        runtime = read('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift')
+        # Check the writes in their executable branches, not just API names.
+        self.assertRegex(runtime, r'if let \(b, i\) = itemPosition\(item.id\) \{\s*'
+                         r'let kind = blocks\[b\].items\[i\].kind\s*'
+                         r'blocks\[b\].items\[i\] = item\s*'
+                         r'blocks\[b\].items\[i\].kind = kind')
+        confirm = runtime.split('public mutating func confirmDone(', 1)[-1].split('public mutating func discard(', 1)[0]
+        self.assertRegex(confirm, r'else \{ return false \}\s*'
+                         r'blocks\[b\].items\[i\].status = blocks\[b\].items\[i\].kind == "question" \? "answered" : "done"\s*'
+                         r'return true')
+
+    def test_v2_recommendation_actions_checkpoint_only_accepted_changes(self):
+        model = read('iPhone/LiveMeeting/LiveMeetingModel.swift')
+        for action in ('adoptRecommendation', 'discardRecommendation'):
+            self.assertRegex(model, r'func ' + action + r'\(_ id: String\) \{ if live\.' + action
+                             + r'\(id\) \{ checkpoint\(\) \} \}')
+
     def test_v2_session_and_actions_are_the_persisted_model_boundary(self):
         model = read('iPhone/LiveMeeting/LiveMeetingModel.swift')
         self.assertIn('@Published private(set) var live = LiveStandV2()', model)
@@ -180,7 +198,8 @@ class LiveRefinementContracts(unittest.TestCase):
                   ('LiveCapture', 'LiveRefiner', 'LiveMeetingModel', 'LiveSummarizer')]
         for path in paths:
             with self.subTest(path=path):
-                self.assertFalse(b'\r' in (ROOT / path).read_bytes(), path)
+                # Windows checkouts may use CRLF; only stray CR is a defect.
+                self.assertFalse(b'\r' in (ROOT / path).read_bytes().replace(b'\r\n', b'\n'), path)
         ast.parse(read('scripts/generate_project.py'))
 
     def test_deferred_ranges_survive_archive_import(self):
@@ -282,6 +301,11 @@ class Counterprobes(unittest.TestCase):
         model = 'iPhone/LiveMeeting/LiveMeetingModel.swift'
         core = 'VoiceCore/Sources/VoiceCore/LiveRefinement.swift'
         mutations = [
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'blocks[b].items[i] = item', '// item update disabled', 'test_v2_runtime_updates_items_and_confirmation_status'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'if let (b, i) = itemPosition(item.id) {', 'if false, let (b, i) = itemPosition(item.id) {', 'test_v2_runtime_updates_items_and_confirmation_status'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'blocks[b].items[i].status = blocks[b].items[i].kind == "question" ? "answered" : "done"', '// confirmation status disabled', 'test_v2_runtime_updates_items_and_confirmation_status'),
+            (model, 'if live.adoptRecommendation(id) { checkpoint() }', 'if live.adoptRecommendation(id) { }', 'test_v2_recommendation_actions_checkpoint_only_accepted_changes'),
+            (model, 'if live.discardRecommendation(id) { checkpoint() }', 'if live.discardRecommendation(id) { }', 'test_v2_recommendation_actions_checkpoint_only_accepted_changes'),
             (model, '@Published private(set) var live = LiveStandV2()', '@Published private(set) var live = LiveState()', 'test_v2_session_and_actions_are_the_persisted_model_boundary'),
             ('VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift', 'StandMigration.decode(from:', 'LiveStandV2(from:', 'test_v2_session_and_actions_are_the_persisted_model_boundary'),
             ('iPhone/MeetingLibrary.swift', 'liveStand: session.live', 'liveStand: nil', 'test_v2_session_and_actions_are_the_persisted_model_boundary'),
