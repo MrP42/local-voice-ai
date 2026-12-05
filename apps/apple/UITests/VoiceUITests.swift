@@ -752,8 +752,17 @@ final class VoiceUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Gespräche"].waitForExistence(timeout: 15))
         // Liste (lva#837): der Eintrag trägt den Status „Protokoll fertig“ in seiner Beschriftung.
+        // Die Probe legt keine zweite Besprechung an, wenn die Datei schon übernommen ist. Auf einem benutzten
+        // Simulator steht der Eintrag dann weit unten in der gemischten Liste, und die Liste legt Zeilen erst beim
+        // Scrollen an. Deshalb: auf „Importiert“ einschränken und zum Eintrag scrollen.
+        let imported = app.buttons["meetingFilter-Importiert"]
+        if imported.waitForExistence(timeout: 10) { imported.tap() }
         let ready = app.buttons.matching(NSPredicate(format: "identifier == 'meetingEntry' AND label CONTAINS 'Protokoll fertig'")).firstMatch
-        XCTAssertTrue(ready.waitForExistence(timeout: 180))
+        if !ready.waitForExistence(timeout: 20) && !reveal(ready, in: app) {
+            // Frischer Simulator: Der neue Eintrag steht oben und wird erst noch verarbeitet.
+            for _ in 0..<12 { app.swipeDown() }
+            XCTAssertTrue(ready.waitForExistence(timeout: 180), "Die importierte Besprechung erreicht „Protokoll fertig“")
+        }
         keepScreenshot(app, name: "Besprechungsliste")
         ready.tap()
         XCTAssertTrue(app.buttons["meetingManage"].waitForExistence(timeout: 10), "Detailansicht zeigt das Menü „Mehr“")
