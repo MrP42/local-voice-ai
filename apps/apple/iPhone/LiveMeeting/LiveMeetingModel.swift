@@ -23,6 +23,7 @@ final class LiveMeetingModel: ObservableObject {
         var breaks: [Double]? = nil
         var deferredRefinement: [LiveRefinementRange]? = nil
         var participantNames: [String]? = nil
+        var kind: MeetingKind? = nil
 
         /// Ohne Inhalt: kein Segment, keine Notiz. Nur solche Sitzungen dürfen verworfen werden.
         var isEmpty: Bool { segments.isEmpty && notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -34,6 +35,8 @@ final class LiveMeetingModel: ObservableObject {
     @Published private(set) var volatile = ""
     @Published private(set) var live = LiveState()
     @Published private(set) var seconds: Double = 0
+    @Published private(set) var level: Double = 0
+    @Published private(set) var kind: MeetingKind = .meeting
     @Published private(set) var aiStatus = ""
     @Published private(set) var lastTick: Date?
     @Published private(set) var consent = ConsentLog()
@@ -47,6 +50,7 @@ final class LiveMeetingModel: ObservableObject {
     @Published var jumpTo: String?
 
     private var capture: LiveCapture?
+    private var consentGate: RecordingConsentGate?
     private var refiner: LiveRefiner?
     private var deferredRefinement: [LiveRefinementRange] = []
     private var session: SessionFile?
@@ -72,10 +76,16 @@ final class LiveMeetingModel: ObservableObject {
 
     // MARK: Start, Pause, Person kommt hinzu, Ende
 
+    /// Ohne Blatt: ausschließlich eigene Stimme, Aufnahme und Transkription.
+    func startDictation(controller: String = "Aufnehmende Person", retentionDays: Int = 90) async {
+        await start(title: "Diktat", consent: .ownVoice(controller: controller, retentionDays: retentionDays))
+    }
+
     func start(title: String, consent record: ConsentRecord, participantNames: [String] = [], participantEmails: [String] = [], voiceProcessing: Bool = false) async {
         guard phase == .idle, Self.activeId == nil else { return }
-        var log = ConsentLog()
-        do { try log.append(record) } catch { self.error = "Einwilligung unvollständig. Aufnahme und Transkription, Zweck und Verantwortlichen angeben."; return }
+        let gate: RecordingConsentGate
+        do { gate = try RecordingConsentGate(start: record) } catch { self.error = "Einwilligung unvollständig. Aufnahme und Transkription, Zweck und Verantwortlichen angeben."; return }
+        let log = gate.log
         guard log.canRecord else { self.error = "Einwilligung unvollständig."; return }
         let id = UUID()
         // Vor dem ersten `await`: die Wiederherstellung darf diese Sitzung nicht übernehmen.
@@ -84,7 +94,7 @@ final class LiveMeetingModel: ObservableObject {
         let dir = Self.runningRoot.appendingPathComponent(id.uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(title) + ".caf"))
+            let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(title) + ".caf"), maximumDuration: log.captureDurationLimit)
             capture.voiceProcessing = voiceProcessing
             capture.onUpdate = { [weak self] u in self?.receive(u) }
             capture.onError = { [weak self] e in self?.error = e.localizedDescription }
@@ -99,8 +109,10 @@ final class LiveMeetingModel: ObservableObject {
                 Task { @MainActor in await capture?.followLanguage(language) }
             }
             self.refiner = refiner
+            self.consentGate = gate; self.kind = gate.kind
             self.consent = log; self.title = title
             session = SessionFile(id: id, title: title, startedAt: Date(), consent: log, live: LiveState(), segments: [], notes: "", seconds: 0)
+            session?.kind = kind
             session?.participantNames = participantNames.isEmpty ? nil : participantNames
             // Erst wenn der Nachweis gesichert ist, darf aufgenommen werden.
             try await save()
@@ -114,6 +126,7 @@ final class LiveMeetingModel: ObservableObject {
             self.error = error.localizedDescription
             self.capture = nil
             session = nil
+            consentGate = nil
             try? FileManager.default.removeItem(at: dir)
             Self.activeId = nil
             phase = .idle
@@ -126,7 +139,7 @@ final class LiveMeetingModel: ObservableObject {
     }
 
     func resume() {
-        guard phase == .paused else { return }
+        guard phase == .paused, consentGate?.canRecord == true else { return }
         do { try capture?.resume(); hint = nil; phase = .recording } catch { self.error = error.localizedDescription }
     }
 
@@ -137,6 +150,10 @@ final class LiveMeetingModel: ObservableObject {
         if phase == .recording { capture?.pause(); markBreak() }
         tickTask?.cancel()
         phase = .awaitingConsent
+        level = 0
+        do { try consentGate?.requestJoin(at: audioPosition) } catch {
+            self.error = "Die Pausenstelle konnte nicht bestätigt werden. Aufnahme bleibt angehalten."
+        }
         hint = "Person kommt hinzu: Aufnahme angehalten, bis die Einwilligung bestätigt ist."
         checkpoint()
     }
@@ -144,15 +161,19 @@ final class LiveMeetingModel: ObservableObject {
     /// Neue Bestätigung ab `audioPosition`; fortgesetzt wird erst nach dauerhaft gesichertem Nachweis.
     func confirmJoin(_ record: ConsentRecord) async {
         guard phase == .awaitingConsent else { return }
-        let before = consent
-        do { try consent.append(record) } catch { self.error = "Einwilligung unvollständig. Aufnahme bleibt angehalten."; return }
+        guard var candidate = consentGate else { return }
+        let before = candidate
+        do { try candidate.confirmJoin(record) } catch { self.error = "Einwilligung unvollständig oder falsche Audiostelle. Aufnahme bleibt angehalten."; return }
+        consent = candidate.log; kind = candidate.kind
         phase = .savingConsent
         do { try await save() } catch {
-            consent = before
+            consentGate = before; consent = before.log; kind = before.kind
             phase = .awaitingConsent
             self.error = "Der Einwilligungsnachweis konnte nicht gespeichert werden. Aufnahme bleibt angehalten."
             return
         }
+        // Die Aufnahmeschranke selbst erst nach dem dauerhaften Schreiben freigeben.
+        consentGate = candidate
         phase = .paused
         resume()
     }
@@ -172,6 +193,7 @@ final class LiveMeetingModel: ObservableObject {
         await refiner?.stop(); refiner = nil
         notesSave?.cancel(); notesSave = nil
         seconds = capture.seconds
+        level = 0
         do { try await save() } catch { self.error = "Der letzte Stand konnte nicht gesichert werden; die Aufnahme wird trotzdem übernommen." }
         IdleTimerGuard.app.release(awakeToken); awakeToken = nil
         if let session { await finish(capture.fileURL, session) }
@@ -258,6 +280,7 @@ final class LiveMeetingModel: ObservableObject {
     private func clock() {
         guard let capture else { return }
         seconds = capture.seconds
+        level = phase == .recording ? capture.level : 0
         beats += 1
         if beats % 5 == 0 { heartbeat() }
     }
@@ -311,6 +334,7 @@ final class LiveMeetingModel: ObservableObject {
     private func snapshot() -> (SessionFile, Int, URL)? {
         guard var s = session else { return nil }
         s.live = live; s.segments = segments; s.notes = notes; s.consent = consent; s.title = title
+        s.kind = kind
         s.seconds = capture?.seconds ?? seconds
         s.breaks = breaks.isEmpty ? nil : breaks
         s.deferredRefinement = deferredRefinement.isEmpty ? nil : deferredRefinement

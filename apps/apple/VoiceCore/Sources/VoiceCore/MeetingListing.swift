@@ -160,7 +160,12 @@ public enum MeetingListing {
     /// In der App aufgenommen (Aufnahmebeginn oder Live-Zeilen). Importe tragen höchstens einen leeren Live-Stand
     /// mit dem Einwilligungsnachweis der Übernahme.
     public static func isRecording(_ doc: MeetingDocument) -> Bool {
-        doc.recordedAt != nil || !(doc.liveSegments ?? []).isEmpty
+        if let kind = doc.kind { return kind != .imported }
+        return doc.recordedAt != nil || !(doc.liveSegments ?? []).isEmpty
+    }
+
+    public static func kind(_ doc: MeetingDocument) -> MeetingKind {
+        doc.kind ?? (isRecording(doc) ? .meeting : .imported)
     }
 
     /// Suche ohne Groß-/Kleinschreibung und Akzente über Titel, Dateiname, Teilnehmende, Protokoll und Transkript.

@@ -433,7 +433,7 @@ public enum LivePromptBuilder {
 public struct ConsentRecord: Codable, Equatable, Sendable {
     public enum Channel: String, Codable, Sendable { case app, watch, `import`, shortcut }
     public enum Scope: String, Codable, Sendable, CaseIterable { case recording, transcription, aiAnalysis }
-    public enum Reason: String, Codable, Sendable { case start, personJoined, `import` }
+    public enum Reason: String, Codable, Sendable { case start, personJoined, `import`, ownVoice }
     public let confirmedAt: Date
     public let channel: Channel
     public let reason: Reason
@@ -456,7 +456,8 @@ public struct ConsentRecord: Codable, Equatable, Sendable {
     }
     public var isComplete: Bool {
         // Kein reiner Aufnahmemodus: die Live-Erkennung läuft immer mit.
-        scopes.contains(.recording) && scopes.contains(.transcription) && !purpose.trimmingCharacters(in: .whitespaces).isEmpty
+        (reason != .ownVoice || (audioOffset == 0 && Set(scopes) == Set([Scope.recording, .transcription])))
+            && scopes.contains(.recording) && scopes.contains(.transcription) && !purpose.trimmingCharacters(in: .whitespaces).isEmpty
             && !controller.trimmingCharacters(in: .whitespaces).isEmpty && retentionDays > 0 && audioOffset.isFinite && audioOffset >= 0
     }
 }

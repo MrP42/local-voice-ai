@@ -52,6 +52,7 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     @Published private(set) var recordingPlaybackPaused = false
     @Published private(set) var recordingPlaybackTime: TimeInterval = 0
     @Published private(set) var recordingPlaybackDuration: TimeInterval = 0
+    @Published private(set) var recordingPlaybackRate: Double = 1
     @Published private(set) var originalPlaybackIssueId: UUID?
     @Published private(set) var originalPlaybackError: String?
     private var originalPlayer: AVAudioPlayer?
@@ -467,6 +468,31 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         stopAllSpeech()
         stopOriginalPlayback()
         guard let url = recordingURL(id) else { originalPlaybackFailed(id, message: "Originalaufnahme auf diesem Gerät nicht verfügbar"); return }
+        startOriginalPlayback(id, url: url)
+    }
+    #if os(iOS)
+    func playMeetingOriginal(_ id: UUID, url: URL, at second: Double = 0) {
+        guard second.isFinite else { return }
+        if playingRecordingId != id || originalPlayer == nil {
+            previewingVoiceID = nil; currentUtterance = nil; speakingId = nil
+            endConversation(); stopAllSpeech(); stopOriginalPlayback()
+            startOriginalPlayback(id, url: url)
+        }
+        seekOriginalPlayback(to: second)
+    }
+    func seekOriginalPlayback(to second: Double) {
+        guard let player = originalPlayer,
+              let position = MeetingPlayback.position(second, duration: player.duration) else { return }
+        player.currentTime = position
+        recordingPlaybackTime = position
+    }
+    func setOriginalPlaybackRate(_ rate: Double) {
+        guard let rate = MeetingPlayback.rate(rate) else { return }
+        recordingPlaybackRate = rate
+        originalPlayer?.rate = Float(rate)
+    }
+    #endif
+    private func startOriginalPlayback(_ id: UUID, url: URL) {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
             #if os(iOS)
@@ -474,6 +500,8 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
             #endif
             let player = try AVAudioPlayer(contentsOf: url)
             player.delegate = self
+            player.enableRate = true
+            player.rate = Float(recordingPlaybackRate)
             guard player.play() else { throw VoiceError.invalid }
             originalPlayer = player; playingRecordingId = id
             recordingPlaybackDuration = player.duration; recordingPlaybackTime = player.currentTime

@@ -226,6 +226,8 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public let digest: String
     public let bytes: Int
     public let duration: Double
+    /// `nil` in Altarchiven: Aufnahmebeginn/Live-Zeilen bestimmen die bisherige Art.
+    public var kind: MeetingKind?
     public var nextOffset: Double = 0
     public var segments: [MeetingSegment] = []
     public var minutes: MeetingMinutes?
@@ -243,6 +245,10 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     /// Live-Transkript (Apple und Whisper), bleibt neben dem Endlauf erhalten.
     public var liveSegments: [LiveSegment]?
     public var liveNotes: String?
+    /// Getippte Notizen bleiben von automatisch erzeugten Live-Notizen getrennt.
+    public var personalNotes: [MeetingNote]?
+    /// Nur durch Transkriptstellen belegte Zuordnungen; fehlt in Altarchiven.
+    public var speakerNames: [String: String]?
     /// Im Live-Lauf ausgelassene Bereiche; der Abschluss-Pass liest weiterhin das ganze Original.
     public var deferredRefinement: [LiveRefinementRange]?
     public var minutesCheckpoint: MinutesCheckpoint?
@@ -303,11 +309,13 @@ public actor MeetingArchive {
         public var title: String?
         public var participantNames: [String]?
         public var startedAt: Date?
+        public var kind: MeetingKind?
         public init(consent: ConsentLog, live: LiveState?, segments: [LiveSegment], notes: String?, deferredRefinement: [LiveRefinementRange]? = nil,
-                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil) {
+                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil, kind: MeetingKind? = nil) {
             self.consent = consent; self.live = live; self.segments = segments; self.notes = notes
             self.deferredRefinement = deferredRefinement
             self.title = title; self.participantNames = participantNames; self.startedAt = startedAt
+            self.kind = kind
         }
     }
 
@@ -330,6 +338,7 @@ public actor MeetingArchive {
                   size == existing.bytes, try Self.sha256(of: archived) == existing.digest,
                   try Self.sha256(of: source) == existing.digest,
                   existing.consent == live?.consent, existing.live == live?.live,
+                  existing.kind == live?.kind,
                   (existing.liveSegments ?? []) == (live?.segments ?? []),
                   (existing.deferredRefinement ?? []) == (live?.deferredRefinement ?? []),
                   existing.liveNotes == live?.notes.flatMap({ $0.isEmpty ? nil : String($0.prefix(100_000)) }) else { throw VoiceError.conflict }
@@ -340,10 +349,15 @@ public actor MeetingArchive {
             try commitSync(root)
             return existing
         }
-        guard duration.isFinite, duration > 0, duration <= 7200 else { throw VoiceError.invalid }
+        let unlimited = live?.consent.records.first?.reason == .ownVoice
+        guard duration.isFinite, duration > 0, unlimited || duration <= 7200 else { throw VoiceError.invalid }
         if let live { guard live.consent.canRecord, live.segments.count <= 20_000 else { throw VoiceError.invalid } }
+        if let live, let kind = live.kind, kind != .imported {
+            guard kind == live.consent.recordingKind else { throw VoiceError.invalid }
+        }
         let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize, bytes > 0, bytes <= 2 * 1024 * 1024 * 1024 else { throw VoiceError.invalid }
+        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize,
+              live?.consent.allowsOriginalSize(bytes) ?? (bytes > 0 && bytes <= 2 * 1024 * 1024 * 1024) else { throw VoiceError.invalid }
         // Count actual files, including interrupted imports and damaged metadata.
         var used = 0
         if let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
@@ -372,6 +386,7 @@ public actor MeetingArchive {
             digest: hash.finalize().map { String(format: "%02x", $0) }.joined(), bytes: bytes, duration: duration)
         doc.minutesRouteKey = minutesRouteKey
         if let live {
+            doc.kind = live.kind
             doc.consent = live.consent; doc.live = live.live; doc.liveSegments = live.segments
             doc.deferredRefinement = live.deferredRefinement
             doc.liveNotes = live.notes.flatMap { $0.isEmpty ? nil : String($0.prefix(100_000)) }
@@ -435,6 +450,23 @@ public actor MeetingArchive {
         doc.title = cleaned; doc.titleIsUser = cleaned == nil ? nil : true
         try save(doc)
         return doc
+    }
+
+    @discardableResult
+    public func addNote(_ id: UUID, text: String, at second: Double? = nil) throws -> MeetingNote {
+        var doc = try load(id)
+        let note = try doc.addNote(text: text, at: second)
+        try save(doc)
+        return note
+    }
+    public func updateNote(_ id: UUID, noteId: UUID, text: String) throws {
+        var doc = try load(id); try doc.updateNote(noteId, text: text); try save(doc)
+    }
+    public func deleteNote(_ id: UUID, noteId: UUID) throws {
+        var doc = try load(id); try doc.deleteNote(noteId); try save(doc)
+    }
+    public func setSpeakerName(_ id: UUID, speaker: String, name: String?) throws {
+        var doc = try load(id); try doc.setSpeakerName(name, for: speaker); try save(doc)
     }
 
     /// Besprechung samt Original endgültig löschen: erst unsichtbar machen (ein Rename), dann entfernen.
@@ -661,8 +693,16 @@ public enum MeetingExport {
     public static func text(_ doc: MeetingDocument) -> String {
         var lines = [doc.originalName, "", "Transkript", ""]
         lines += doc.segments.map { item in
-            let speaker = item.speaker.map { "[" + $0 + "] " } ?? ""
+            let speaker = item.speaker.map { "[" + (doc.speakerNames?[$0] ?? $0) + "] " } ?? ""
             return speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !doc.notes.isEmpty {
+            lines += ["", "Meine Notizen"]
+            let formatter = ISO8601DateFormatter()
+            lines += doc.notes.map { note in
+                let position = note.second.map { String(format: " · %.1f s", $0) } ?? ""
+                return formatter.string(from: note.createdAt) + position + " · " + note.text
+            }
         }
         if let report = doc.minutes {
             if report.generatedWithoutAI { lines += ["", "Ohne KI erstellt", report.fallbackReason ?? ""] }
