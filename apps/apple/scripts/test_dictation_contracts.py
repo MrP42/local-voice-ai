@@ -160,7 +160,10 @@ class DictationContracts(unittest.TestCase):
         self.assertIn("LiveMeetingModel.abandoned()", recovery)
         self.assertIn("await importLive(url, session)", recovery)
         self.assertIn("JSONDecoder().decode(SessionFile.self", model)
-        self.assertIn("var kind: MeetingKind? = nil", model)
+        self.assertIn("typealias SessionFile = LiveMeetingSession", model)
+        session = read("VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift")
+        self.assertIn("public var kind: MeetingKind?", session)
+        self.assertIn("decodeIfPresent(MeetingKind.self, forKey: .kind)", session)
 
     def test_long_dictation_archive_and_recording_budget_are_wired(self):
         archive = read("VoiceCore/Sources/VoiceCore/Meetings.swift")

@@ -250,9 +250,10 @@ final class MeetingLibrary: ObservableObject {
                 else { self.error = "Die Aufnahme ist gesichert, aber nicht lesbar. Sie bleibt erhalten und wird erneut versucht." }
                 return
             }
-            let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live, segments: session.segments, notes: session.notes,
+            let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live.legacyView, segments: session.segments, notes: session.notes,
                                                  deferredRefinement: session.deferredRefinement, title: session.title,
-                                                 participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind)
+                                                 participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind,
+                                                 liveStand: session.live, markers: session.markers)
             // Feste Kennung = Sitzungskennung: nach einem Absturz liefert die Wiederholung dasselbe Dokument.
             _ = try await archive.importMedia(url, duration: duration, live: live, id: session.id,
                 minutesRouteKey: UserDefaults.standard.string(forKey: ModelSelection.settingsKey(.meetingMinutes)))
@@ -1139,6 +1140,9 @@ struct MeetingLibraryView: View {
                             .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
                         SettingsMenuItem()
                     } label: {
+                        // Bild mit eigenem 44-pt-Rahmen, in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
+                        // Label als Etikett setzt iOS 26 den kleinen Titel nach dem Scrollen mittig und der Knopf misst nur 37×36 pt;
+                        // mit diesem Etikett bleibt der Titel links. Die Kopfleiste legt dafür eine namenlose Hülle um das Menü.
                         Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Aufnehmen oder importieren")

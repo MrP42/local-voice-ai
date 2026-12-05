@@ -298,7 +298,7 @@ public struct LiveStandV2: Codable, Equatable, Sendable {
         self.stale_epochs = stale_epochs
         self.legacy_v1 = legacy_v1
     }
-    private enum CodingKeys: String, CodingKey { case schema, summary, summary_evidence, blocks, agenda, recommendations, transcript_version, processed_through, rejected, stale_epochs, legacy_v1 }
+    enum CodingKeys: String, CodingKey, CaseIterable { case schema, summary, summary_evidence, blocks, agenda, recommendations, transcript_version, processed_through, rejected, stale_epochs, legacy_v1 }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schema = try c.decode(String.self, forKey: .schema)

@@ -242,6 +242,9 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var modelConsents: [ModelConsentRecord]?
     /// Laufendes Protokoll während der Aufnahme (Entwurf mit Belegen).
     public var live: LiveState?
+    /// Authoritative live stand; `live` remains the compatibility projection.
+    public var liveStand: LiveStandV2?
+    public var liveMarkers: [LiveMarker]?
     /// Live-Transkript (Apple und Whisper), bleibt neben dem Endlauf erhalten.
     public var liveSegments: [LiveSegment]?
     public var liveNotes: String?
@@ -290,6 +293,12 @@ extension MeetingDocument {
         consent = try values.decodeIfPresent(ConsentLog.self, forKey: .consent)
         modelConsents = try values.decodeIfPresent([ModelConsentRecord].self, forKey: .modelConsents)
         live = try values.decodeIfPresent(LiveState.self, forKey: .live)
+        if values.contains(.liveStand), try !values.decodeNil(forKey: .liveStand) {
+            // Match session recovery: unknown/malformed schemas fail closed.
+            // A legacy projection must never hide an unsupported stand.
+            liveStand = try StandMigration.decode(from: values.superDecoder(forKey: .liveStand))
+        } else { liveStand = try live?.standV2() }
+        liveMarkers = try values.decodeIfPresent([LiveMarker].self, forKey: .liveMarkers)
         liveSegments = try values.decodeIfPresent([LiveSegment].self, forKey: .liveSegments)
         liveNotes = try values.decodeIfPresent(String.self, forKey: .liveNotes)
         personalNotes = try values.decodeIfPresent([MeetingNote].self, forKey: .personalNotes)
@@ -353,6 +362,8 @@ public actor MeetingArchive {
     public struct LiveImport: Sendable {
         public var consent: ConsentLog
         public var live: LiveState?
+        public var liveStand: LiveStandV2?
+        public var markers: [LiveMarker]
         public var segments: [LiveSegment]
         public var notes: String?
         public var deferredRefinement: [LiveRefinementRange]?
@@ -361,11 +372,13 @@ public actor MeetingArchive {
         public var startedAt: Date?
         public var kind: MeetingKind?
         public init(consent: ConsentLog, live: LiveState?, segments: [LiveSegment], notes: String?, deferredRefinement: [LiveRefinementRange]? = nil,
-                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil, kind: MeetingKind? = nil) {
+                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil, kind: MeetingKind? = nil,
+                    liveStand: LiveStandV2? = nil, markers: [LiveMarker] = []) {
             self.consent = consent; self.live = live; self.segments = segments; self.notes = notes
             self.deferredRefinement = deferredRefinement
             self.title = title; self.participantNames = participantNames; self.startedAt = startedAt
             self.kind = kind
+            self.liveStand = liveStand; self.markers = markers
         }
     }
 
@@ -379,6 +392,7 @@ public actor MeetingArchive {
     public func importMedia(_ source: URL, duration: Double, live: LiveImport? = nil, id fixedId: UUID? = nil, name: String? = nil,
                             minutesRouteKey: String? = nil) throws -> MeetingDocument {
         let displayName = String((name ?? source.lastPathComponent).prefix(255))
+        let incomingStand = try live?.liveStand ?? live?.live?.standV2()
         if let fixedId, fm.fileExists(atPath: folder(fixedId).path) {
             // Wiederholung: nur dasselbe Original mit denselben Sitzungsdaten gilt als schon übernommen.
             let existing = try load(fixedId)
@@ -387,7 +401,9 @@ public actor MeetingArchive {
             guard existing.originalName == displayName,
                   size == existing.bytes, try Self.sha256(of: archived) == existing.digest,
                   try Self.sha256(of: source) == existing.digest,
-                  existing.consent == live?.consent, existing.live == live?.live,
+                  existing.consent == live?.consent,
+                  (live?.liveStand != nil || existing.live == live?.live), existing.liveStand == incomingStand,
+                  (existing.liveMarkers ?? []) == (live?.markers ?? []),
                   existing.kind == live?.kind,
                   (existing.liveSegments ?? []) == (live?.segments ?? []),
                   (existing.deferredRefinement ?? []) == (live?.deferredRefinement ?? []),
@@ -443,6 +459,8 @@ public actor MeetingArchive {
         if let live {
             doc.kind = live.kind
             doc.consent = live.consent; doc.live = live.live; doc.liveSegments = live.segments
+            doc.liveStand = live.liveStand ?? incomingStand
+            doc.liveMarkers = live.markers.isEmpty ? nil : live.markers
             doc.deferredRefinement = live.deferredRefinement
             doc.liveNotes = live.notes.flatMap { $0.isEmpty ? nil : String($0.prefix(100_000)) }
             doc.title = MeetingListing.cleanTitle(live.title)

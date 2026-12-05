@@ -57,6 +57,22 @@ final class VoiceUITests: XCTestCase {
     }
     #endif
 
+    /// Wartet, ohne zu scrollen, bis das Element ganz im sichtbaren Bereich des Behälters liegt und dort bleibt:
+    /// drei gleiche Messungen hintereinander, damit ein Durchlauf während des Scrollens nicht als Endlage zählt.
+    private func inside(_ element: XCUIElement, of container: XCUIElement, timeout: TimeInterval = 10) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = CGRect.null, steady = 0
+        while Date() < deadline {
+            let frame = element.exists ? element.frame : .null
+            let within = !frame.isNull && !frame.isEmpty && container.frame.contains(frame)
+            steady = within && frame == last ? steady + 1 : 0
+            if steady >= 2 { return true }
+            last = within ? frame : .null
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        return false
+    }
+
     func testVoiceCanBePreviewedSelectedAndRestoredAfterRelaunch() throws {
         let app = XCUIApplication(); app.launch()
         func openVoices() {
@@ -229,6 +245,73 @@ final class VoiceUITests: XCTestCase {
         }
         return element.waitForExistence(timeout: 10)
     }
+    /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
+    /// zwei Symbole, Ablage und Plus, also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
+    /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
+    /// Der kleine Titel nach dem Scrollen ist nur erreichbar, wenn die Liste lang genug ist; der Test hält fest,
+    /// welcher Zustand gemessen wurde (lange Testlisten: Folgepunkt in lva#1194).
+    func testTabHeadersCarryTwoSymbolsAndTitlesSitLeft() {
+        let app = XCUIApplication()
+        // Feste Sprache: Die Reiter und Titel werden über ihre deutschen Namen gesucht.
+        app.launchArguments = ["--original-playback-probe", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
+        app.launch()
+        for (tab, plus) in [("Gespräche", "conversationsAdd"), ("Vorlesen", "pagesAdd"), ("Bibliothek", "libraryAdd")] {
+            let button = app.tabBars.buttons[tab]
+            XCTAssertTrue(button.waitForExistence(timeout: 15), "Reiter \(tab) fehlt"); button.tap()
+            let fresh = checkHeader(app, tab: tab, plus: plus, state: "frisch")
+            keepScreenshot(app, name: "Kopfzeile-\(tab)-frisch")
+            app.swipeUp()
+            let scrolled = checkHeader(app, tab: tab, plus: plus, state: "gescrollt")
+            // Der Wechsel vom großen zum kleinen Titel zeigt sich an der Höhe der Titelzeile.
+            let small = scrolled < fresh - 4
+            XCTContext.runActivity(named: "\(tab): nach dem Scrollen \(small ? "kleiner Titel" : "großer Titel, Liste zu kurz zum Scrollen") gemessen (\(fresh) → \(scrolled) pt)") { _ in }
+            keepScreenshot(app, name: "Kopfzeile-\(tab)-" + (small ? "klein" : "gescrollt"))
+            app.swipeDown()
+        }
+    }
+    /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt die Höhe des Titels zurück.
+    @discardableResult
+    private func checkHeader(_ app: XCUIApplication, tab: String, plus: String, state: String,
+                             file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+        let bar = app.navigationBars.firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 10), "\(tab) (\(state)): Die Kopfleiste fehlt", file: file, line: line)
+        // Nur der Titel in der Kopfleiste zählt, und nur, wenn er sichtbar ist und still steht.
+        let title = bar.staticTexts[tab].firstMatch
+        XCTAssertTrue(settle(title), "\(tab) (\(state)): Der Titel steht nicht sichtbar in der Kopfleiste", file: file, line: line)
+        XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
+        let symbols = bar.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+        // Um ein Menü mit eigenem Etikett legt die Kopfleiste eine Hülle ohne Namen und Kennung, deckungsgleich mit dem
+        // Menü (am Mac gemessen, lva#1198). Sie ist kein drittes Symbol; ein namenloser Knopf, der das Menü nur berührt
+        // oder an anderer Stelle steht, schon.
+        let menu = app.buttons[plus].frame
+        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && Self.covers($0.frame, menu)) }
+        let names = shown.map { $0.identifier.isEmpty ? "„" + $0.label + "“ bei \($0.frame)" : $0.identifier }.sorted()
+        XCTAssertEqual(names, ["ablageButton", plus].sorted(),
+                       "\(tab) (\(state)): In der Kopfleiste stehen genau Ablage und Plus", file: file, line: line)
+        // Beide Symbole sind mindestens 44 pt breit. Die Höhe gibt die Kopfleiste vor: iOS 26 meldet für ihre Knöpfe
+        // 36 pt, auch beim Ablage-Knopf mit 44-pt-Rahmen (am Mac gemessen, lva#1198); weniger wäre ein Fehler.
+        for symbol in shown {
+            let size = symbol.frame.size
+            XCTContext.runActivity(named: "\(tab) (\(state)): \(symbol.identifier) misst \(size.width)×\(size.height) pt") { _ in }
+            XCTAssertGreaterThanOrEqual(size.width, 44 - 0.5,
+                                        "\(tab) (\(state)): \(symbol.identifier) ist schmaler als 44 pt (\(symbol.frame))", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(size.height, 36 - 0.5,
+                                        "\(tab) (\(state)): \(symbol.identifier) ist niedriger als 36 pt (\(symbol.frame))", file: file, line: line)
+        }
+        // Links gesetzt beginnt der Titel am Inhaltsrand (16 bis 20 pt); mittig gesetzt begänne er weit rechts davon.
+        // Die führende Kante hängt nicht von der Länge des Titels ab.
+        let frame = title.frame
+        XCTAssertLessThanOrEqual(frame.minX, bar.frame.minX + 32,
+                                 "\(tab) (\(state)): Der Titel beginnt links am Inhaltsrand, nicht mittig (Rahmen \(frame))", file: file, line: line)
+        return frame.height
+    }
+    /// Zwei Rahmen decken sich, wenn ihre Schnittfläche mindestens 80 % des kleineren ausmacht (Rundung, Hülle mit Rand).
+    private static func covers(_ one: CGRect, _ other: CGRect) -> Bool {
+        let shared = one.intersection(other)
+        let smaller = min(one.width * one.height, other.width * other.height)
+        guard !shared.isNull, smaller > 0 else { return false }
+        return shared.width * shared.height >= 0.8 * smaller
+    }
     /// Wartet, bis ein Element antippbar ist und sich nicht mehr bewegt (Blatt schließt, Liste scrollt nach).
     private func settle(_ element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
         guard element.waitForExistence(timeout: timeout) else { return false }
@@ -239,6 +322,23 @@ final class VoiceUITests: XCTestCase {
             if element.isHittable, frame == last { return true }
             last = frame
             Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
+    /// Zieht den Inhalt in kleinen Schritten nach oben, bis das Element antippbar ist und still steht. Mit `above`
+    /// zählt stattdessen, dass es ganz über diesem Element steht (für Text, der kein Knopf ist).
+    private func bring(_ element: XCUIElement, in app: XCUIApplication, at y: CGFloat = 0.7, above bar: XCUIElement? = nil, drags: Int = 30) -> Bool {
+        for _ in 0..<drags {
+            if element.exists {
+                if let bar {
+                    if element.frame.minY > 0, element.frame.maxY <= bar.frame.minY { return true }
+                } else if element.isHittable {
+                    return settle(element)
+                }
+            }
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y - 0.15))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         return false
     }
@@ -852,6 +952,204 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["JSON"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Originaldatei"].exists)
         keepScreenshot(app, name: "Aufzeichnung-Export")
+    }
+    /// I6 (lva#1141): Live-Ansicht mit erfundenem Stand. Die Probe nimmt nichts auf und ruft kein Modell.
+    func testLiveStandShowsTopicsQuoteAndTableMode() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--live-stand-probe", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let record = app.buttons["recordMeeting"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10)); record.tap()
+        let any = app.descendants(matching: .any)
+        XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 10), "Der Reiter „Stand“ zeigt die Kurzfassung")
+        XCTAssertTrue(app.buttons["liveAgendaBar"].exists, "Mit Agenda aus dem Termin steht die Agenda-Leiste da")
+        XCTAssertTrue(app.scrollViews["liveStand"].exists, "Die Kennung des Stands trägt die Liste selbst")
+        XCTAssertEqual(any.matching(identifier: "liveStand").count, 1)
+        XCTAssertFalse(app.buttons["consentConfirm"].exists, "Die Probe fragt keine Einwilligung ab, weil sie nichts aufnimmt")
+        keepScreenshot(app, name: "Live-Stand")
+        // Eine Frage, die die KI für beantwortet hält: Das Blatt zeigt die Stelle, die Person entscheidet.
+        let question = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner'")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertTrue(question.label.contains("vielleicht beantwortet"))
+        question.tap()
+        // Die Kennung des Blatts trägt genau ein Element, die scrollende Liste; ihre Kinder behalten die eigenen Kennungen.
+        let sheet = app.scrollViews["liveItemSheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertEqual(any.matching(identifier: "liveItemSheet").count, 1)
+        let answerQuote = sheet.buttons["liveItemAnswerQuote"].firstMatch
+        XCTAssertTrue(answerQuote.waitForExistence(timeout: 5), "Die mögliche Antwort steht mit ihrer eigenen Stelle da")
+        XCTAssertTrue(answerQuote.label.contains("Die Scanner liefert der Dienstleister"), "Es ist die Stelle der Antwort, nicht die der Frage")
+        XCTAssertTrue(sheet.staticTexts["liveItemText"].exists)
+        XCTAssertTrue(sheet.buttons["liveItemDone"].exists)
+        keepScreenshot(app, name: "Live-Eintrag")
+        let done = app.buttons["liveItemDone"]
+        XCTAssertTrue(bring(done, in: app), "Die Entscheidung steht unter der möglichen Antwort")
+        XCTAssertEqual(done.label, "Ja, abschließen")
+        XCTAssertTrue(app.buttons["liveItemReopen"].exists)
+        XCTAssertTrue(app.buttons["liveItemDiscard"].exists)
+        let questionQuote = app.buttons["liveItemQuote"].firstMatch
+        XCTAssertTrue(questionQuote.exists, "Darunter steht die Stelle der Frage")
+        XCTAssertTrue(questionQuote.label.contains("eines wartet noch auf die Scanner"))
+        done.tap()
+        let answered = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner' AND label ENDSWITH ', beantwortet' AND NOT (label CONTAINS 'vielleicht')")).firstMatch
+        XCTAssertTrue(answered.waitForExistence(timeout: 5), "Nach „Ja, abschließen“ gilt die Frage als beantwortet")
+        // Eine Entscheidung hat keine Knöpfe; ihr Zitat führt ins Transkript. Die Stelle liegt spät (23:00, hinter
+        // rund fünfzig Absätzen): Der Sprung muss sie wirklich in den sichtbaren Bereich bringen.
+        let decision = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Zwei Gruppen statt einer'")).firstMatch
+        XCTAssertTrue(bring(decision, in: app)); decision.tap()
+        let quote = app.buttons["liveItemQuote"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["liveItemDone"].exists, "Abhaken gibt es nur für Aufgaben und Fragen")
+        quote.tap()
+        XCTAssertTrue(any["liveSegmentShown"].firstMatch.waitForExistence(timeout: 5), "Das Zitat führt zur markierten Stelle im Transkript")
+        let transcript = app.scrollViews["liveTranscript"]
+        XCTAssertTrue(transcript.exists, "Die Kennung des Transkripts trägt die scrollende Liste")
+        XCTAssertEqual(any.matching(identifier: "liveTranscript").count, 1)
+        // Nur beobachten, nicht scrollen: Der zitierte Absatz steht nach dem Sprung ganz im sichtbaren Transkript.
+        // Die Zeile ist ein zusammengefasstes Element (Zeit und Satz), deshalb über die Kennung der Marke.
+        let spoken = transcript.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'liveSegmentShown' AND label CONTAINS 'zwei Gruppen statt einer'")).firstMatch
+        XCTAssertTrue(spoken.waitForExistence(timeout: 8), "Der Sprung legt den zitierten Absatz an und markiert ihn")
+        XCTAssertTrue(inside(spoken, of: transcript), "Die zitierte Stelle liegt nach dem Sprung stabil im sichtbaren Bereich des Transkripts")
+        keepScreenshot(app, name: "Live-Transkript-Stelle")
+        // An einer zitierten Stelle folgt die Liste nicht; „Zum Ende“ zeigt wieder das Neueste und nimmt die Marke weg.
+        let toEnd = app.buttons["liveTranscriptEnd"]
+        XCTAssertTrue(toEnd.waitForExistence(timeout: 5), "Abseits des Endes gibt es den Weg zurück zum Neuesten")
+        toEnd.tap()
+        let newest = transcript.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Kursiv = wird noch erkannt'")).firstMatch
+        XCTAssertTrue(inside(newest, of: transcript), "„Zum Ende“ bringt das Ende des Transkripts in den sichtbaren Bereich")
+        XCTAssertTrue(toEnd.waitForNonExistence(timeout: 5), "Am Ende folgt die Liste wieder; der Knopf verschwindet")
+        XCTAssertFalse(any["liveSegmentShown"].firstMatch.exists, "Die Marke der zitierten Stelle ist weg")
+        let standTab = app.buttons["Stand"]
+        XCTAssertTrue(settle(standTab)); standTab.tap()
+        XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 5))
+        // Ohne Zitat geöffnet steht das Transkript beim Neuesten, nicht am Anfang der Besprechung.
+        let transcriptTab = app.buttons["Transkript"]
+        XCTAssertTrue(settle(transcriptTab)); transcriptTab.tap()
+        XCTAssertTrue(inside(newest, of: transcript), "Das Transkript öffnet am Ende")
+        XCTAssertFalse(toEnd.exists, "Am Ende braucht es keinen Knopf „Zum Ende“")
+        keepScreenshot(app, name: "Live-Transkript-Ende")
+        XCTAssertTrue(settle(standTab)); standTab.tap()
+        XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 5))
+        // Agenda aus dem Termin.
+        app.buttons["liveAgendaBar"].tap()
+        XCTAssertTrue(app.buttons["liveAgendaPoint"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(any.matching(identifier: "liveAgendaSheet").count, 1)
+        XCTAssertTrue(any["liveAgendaSheet"].firstMatch.buttons["liveAgendaPoint"].firstMatch.exists)
+        keepScreenshot(app, name: "Live-Agenda")
+        app.buttons["Fertig"].firstMatch.tap()
+        // Eine Aufgabe verwerfen: Sie steht danach nicht mehr im Stand.
+        let task = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Termine mit dem Personalrat'")).firstMatch
+        let bar = app.buttons["liveNote"]   // erst antippbar, wenn kein Blatt mehr darüber liegt
+        XCTAssertTrue(settle(bar)); XCTAssertTrue(bring(task, in: app)); task.tap()
+        let discard = app.buttons["liveItemDiscard"]
+        XCTAssertTrue(bring(discard, in: app))
+        XCTAssertEqual(app.buttons["liveItemDone"].label, "Erledigt")
+        XCTAssertFalse(app.buttons["liveItemReopen"].exists, "„Noch offen“ gibt es nur bei einer vorgeschlagenen Antwort")
+        discard.tap()
+        XCTAssertTrue(task.waitForNonExistence(timeout: 5), "Verworfenes steht nicht mehr im Stand")
+        // Vorschläge der KI stehen getrennt; in den Stand kommt nur, was die Person übernimmt.
+        let proposal = app.buttons.matching(NSPredicate(format: "identifier == 'liveProposal' AND label CONTAINS 'Einladung für beide Schulungsgruppen'")).firstMatch
+        XCTAssertTrue(settle(bar)); XCTAssertTrue(bring(proposal, in: app))
+        keepScreenshot(app, name: "Live-Vorschlaege")
+        proposal.tap()
+        let adopt = app.buttons["liveProposalAdopt"]
+        XCTAssertTrue(bring(adopt, in: app))
+        XCTAssertTrue(app.buttons["liveProposalDiscard"].exists)
+        XCTAssertTrue(any["liveProposalNote"].firstMatch.label.contains("ins Thema „Schulung“"), "Das Blatt nennt das Thema, in das der Vorschlag kommt")
+        XCTAssertFalse(app.buttons["liveItemDone"].exists, "Ein Vorschlag lässt sich nicht abhaken")
+        keepScreenshot(app, name: "Live-Vorschlag")
+        adopt.tap()
+        XCTAssertTrue(proposal.waitForNonExistence(timeout: 5), "Übernommenes steht nicht mehr bei den Vorschlägen")
+        let adopted = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label BEGINSWITH 'Aufgabe, Einladung für beide Schulungsgruppen'")).firstMatch
+        XCTAssertTrue(adopted.waitForExistence(timeout: 5), "Der übernommene Vorschlag steht als offene Aufgabe im Stand")
+        let other = app.buttons.matching(NSPredicate(format: "identifier == 'liveProposal' AND label CONTAINS 'Wer entscheidet über den Scandienst'")).firstMatch
+        XCTAssertTrue(settle(bar)); XCTAssertTrue(bring(other, in: app)); other.tap()
+        let drop = app.buttons["liveProposalDiscard"]
+        XCTAssertTrue(bring(drop, in: app)); drop.tap()
+        XCTAssertTrue(any["liveProposals"].firstMatch.waitForNonExistence(timeout: 5), "Ohne offene Vorschläge gibt es den Bereich nicht")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer entscheidet über den Scandienst'")).firstMatch.exists,
+                       "Ein verworfener Vorschlag kommt nicht in den Stand")
+        // Merker und Tischmodus.
+        let marker = app.buttons["liveMarker"]
+        XCTAssertTrue(settle(marker)); marker.tap()
+        XCTAssertTrue(any["liveMarkerCount"].firstMatch.waitForExistence(timeout: 5), "Der Merker wird gezählt")
+        app.buttons["liveTableOpen"].tap()
+        let topic = any["liveTableTopic"].firstMatch
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        XCTAssertEqual(topic.label, "Schulung", "Der Tischmodus zeigt das laufende Thema")
+        XCTAssertTrue(any["liveTableMarkers"].firstMatch.exists, "Der Merker aus der Übersicht steht auch hier")
+        // Der Behälter trägt seine Kennung allein; jeder Knopf darin ist einzeln auffindbar.
+        XCTAssertEqual(any.matching(identifier: "liveTable").count, 1)
+        for (id, name) in [("liveTableMarker", "Merker"), ("liveTablePause", "Pause"), ("liveTableClose", "Tischmodus beenden")] {
+            XCTAssertEqual(app.buttons.matching(identifier: id).count, 1, id)
+            XCTAssertEqual(app.buttons[id].label, name)
+            XCTAssertTrue(any["liveTable"].firstMatch.buttons[id].exists, "\(id) liegt im Tischmodus")
+        }
+        XCTAssertFalse(app.buttons["liveStop"].exists, "Im Tischmodus gibt es nur Merker und Pause")
+        keepScreenshot(app, name: "Live-Tischmodus")
+        let pause = app.buttons["liveTablePause"]
+        XCTAssertEqual(pause.label, "Pause"); pause.tap()
+        XCTAssertEqual(app.buttons["liveTablePause"].label, "Weiter")
+        app.buttons["liveTableClose"].tap()
+        XCTAssertTrue(app.buttons["liveStop"].waitForExistence(timeout: 5))
+        app.buttons["liveStop"].tap()
+        XCTAssertTrue(app.buttons["conversationsAdd"].waitForExistence(timeout: 10), "Beenden schließt die Probe")
+        #endif
+    }
+    /// I6 (lva#1141): dieselbe Ansicht in der größten Schrift der Bedienungshilfen (`AccessibilityXXXL`).
+    /// Lesetext wächst mit und scrollt; alle Knöpfe bleiben erreichbar.
+    func testLiveStandStaysUsableAtLargestTextSize() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--live-stand-probe", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let record = app.buttons["recordMeeting"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10)); record.tap()
+        let any = app.descendants(matching: .any)
+        // Titel, Status und Hinweis stehen bei größter Schrift ungekürzt als Kopf im scrollenden Inhalt.
+        XCTAssertTrue(app.staticTexts["TEST Jour fixe Digitalisierung"].waitForExistence(timeout: 10))
+        for id in ["liveMarker", "livePersonJoined", "liveStop", "livePause", "liveNote", "liveTableOpen"] {
+            XCTAssertTrue(app.buttons[id].isHittable, "\(id) bleibt bei größter Schrift erreichbar")
+        }
+        keepScreenshot(app, name: "Live-Stand-AX5")
+        // Frage mit möglicher Antwort: Stelle der Antwort und Entscheidung sind erreichbar.
+        let question = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner'")).firstMatch
+        XCTAssertTrue(bring(question, in: app)); question.tap()
+        XCTAssertTrue(app.buttons["liveItemAnswerQuote"].firstMatch.waitForExistence(timeout: 5))
+        keepScreenshot(app, name: "Live-Eintrag-AX5")
+        let done = app.buttons["liveItemDone"]
+        XCTAssertTrue(bring(done, in: app), "„Ja, abschließen“ ist bei größter Schrift erreichbar"); done.tap()
+        let answered = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner' AND label ENDSWITH ', beantwortet'")).firstMatch
+        XCTAssertTrue(answered.waitForExistence(timeout: 5))
+        // Tischmodus: Das Thema wächst mit der Schrift (Standard 27 pt), die Knöpfe stehen untereinander.
+        let open = app.buttons["liveTableOpen"]
+        XCTAssertTrue(settle(open)); open.tap()
+        let topic = any["liveTableTopic"].firstMatch
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        XCTAssertEqual(topic.label, "Schulung")
+        XCTAssertGreaterThan(topic.frame.height, 50, "Lesetext im Tischmodus ist nicht gedeckelt")
+        let pause = app.buttons["liveTablePause"], marker = app.buttons["liveTableMarker"], close = app.buttons["liveTableClose"]
+        XCTAssertTrue(pause.isHittable); XCTAssertTrue(marker.isHittable); XCTAssertTrue(close.isHittable)
+        XCTAssertLessThanOrEqual(marker.frame.maxY, pause.frame.minY, "Bei größter Schrift stehen die Knöpfe untereinander")
+        keepScreenshot(app, name: "Live-Tischmodus-AX5")
+        // Der letzte Eintrag des Themas lässt sich ganz über die Knöpfe ziehen; nichts bleibt darunter verdeckt.
+        let last = any.matching(NSPredicate(format: "identifier == 'liveTableEntry' AND label CONTAINS 'Personalrat'")).firstMatch
+        XCTAssertTrue(bring(last, in: app, at: 0.5, above: marker), "Der Inhalt scrollt über den Knöpfen")
+        XCTAssertTrue(close.isHittable, "„Tischmodus beenden“ scrollt nicht weg")
+        marker.tap()
+        XCTAssertEqual(pause.label, "Pause"); pause.tap()
+        XCTAssertEqual(app.buttons["liveTablePause"].label, "Weiter")
+        close.tap()
+        XCTAssertTrue(any["liveMarkerCount"].firstMatch.waitForExistence(timeout: 5), "Der Merker aus dem Tischmodus ist gezählt")
+        let stop = app.buttons["liveStop"]
+        XCTAssertTrue(settle(stop)); stop.tap()
+        XCTAssertTrue(app.buttons["conversationsAdd"].waitForExistence(timeout: 10))
+        #endif
     }
     func testRetryReconstructsComponentsAfterSetupFailure() throws {
         let app = XCUIApplication(); app.launchArguments = ["--setup-failure-probe", "--no-handsfree"]; app.launch()
