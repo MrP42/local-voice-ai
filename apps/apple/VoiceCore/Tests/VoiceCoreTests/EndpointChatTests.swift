@@ -57,9 +57,9 @@ final class EndpointChatTests: XCTestCase, @unchecked Sendable {
         let generation = ModelEndpointGeneration()
         let state = ModelAccessState(policy: .open, targets: [route:
             .init(vendor: "Test", url: url, generation: generation.snapshot())])
-        let (scope, _) = try await state.consentScope(route: route, purpose: .meetingMinutes,
+        let (scope, target) = try await state.consentScope(route: route, purpose: .meetingMinutes,
             subjectId: "synthetic", dataCategories: ["Transkript"])!
-        await state.record(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)))
+        await state.recordWithProtectionForTest(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)), fingerprint: target.protectionFingerprint)
         let allowed = EndpointChatProvider(route: route, url: url, model: "test",
             transport: EndpointFakeTransport(probe: EndpointProbe()), key: { nil })
         let baseline = try await run(allowed, state: state)
@@ -133,9 +133,9 @@ final class EndpointChatTests: XCTestCase, @unchecked Sendable {
 
     private func state() async throws -> ModelAccessState {
         let state = ModelAccessState(policy: .open, targets: [route: .init(vendor: "Test", url: url)])
-        let (scope, _) = try await state.consentScope(route: route, purpose: .meetingMinutes,
+        let (scope, target) = try await state.consentScope(route: route, purpose: .meetingMinutes,
             subjectId: "synthetic", dataCategories: ["Transkript"])!
-        await state.record(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)))
+        await state.recordWithProtectionForTest(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)), fingerprint: target.protectionFingerprint)
         return state
     }
 

@@ -352,6 +352,11 @@ impl ModellQuelle for AppModelle {
                 let aufgeloest = aufgeloest.clone();
                 Box::pin(async move {
                     let (provider, modell, schluessel) = aufgeloest?;
+                    // R2a: Dieser Altadapter hat keinen gebundenen Schutzstand. Extern darf
+                    // ausschließlich der über ProjektTor freigegebene Modellweg senden.
+                    if !lokal {
+                        return Err("projekt.schutzvertrag".to_string());
+                    }
                     let antwort = crate::llm_versand::uebergang::send_chat_completion_checked(
                         crate::managers::usage::Purpose::Chat,
                         &provider,

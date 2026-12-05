@@ -39,6 +39,7 @@ pub mod kontext;
 pub mod quellen;
 pub mod quellenraum;
 pub mod recherche;
+pub mod schutzvertrag;
 pub mod texte;
 pub mod tor;
 pub mod tor_herkunft;
@@ -128,3 +129,6 @@ pub fn lokaler_principal() -> Principal {
     };
     resolve_principal(&session, &ClientClaims::default()).expect("feste Sitzung ist gueltig")
 }
+
+#[cfg(test)]
+mod schutzvertrag_tests;

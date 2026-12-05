@@ -292,10 +292,10 @@ pub enum Teilnahme {
 }
 
 fn klasse_teilnahme(k: Klasse) -> Teilnahme {
-    match k {
-        Klasse::Public | Klasse::Internal => Teilnahme::Sync,
-        Klasse::Confidential | Klasse::Personal => Teilnahme::Lokal,
-        Klasse::Unbekannt => Teilnahme::Halten,
+    match crate::projekte::schutzvertrag::abgleich(&[k.text().to_string()]) {
+        "sync" => Teilnahme::Sync,
+        "local" => Teilnahme::Lokal,
+        _ => Teilnahme::Halten,
     }
 }
 

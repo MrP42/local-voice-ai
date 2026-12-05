@@ -42,6 +42,10 @@ public struct ModelResolvedTarget: Equatable, Sendable {
     public let region: String?
     public let generation: ModelEndpointGeneration.Snapshot?
     public let configurationFingerprint: String?
+    /// Vollständiges konfiguriertes Ziel, einschließlich Pfad; nie ein Wert aus dem Picker.
+    public var protectionFingerprint: String {
+        configurationFingerprint ?? "\(vendor.lowercased())|\(url?.absoluteString ?? "pc-relay")"
+    }
     public init(vendor: String, url: URL?, region: String? = nil, generation: ModelEndpointGeneration.Snapshot? = nil,
                 configurationFingerprint: String? = nil) {
         self.vendor = vendor; self.url = url; self.region = region; self.generation = generation
@@ -99,6 +103,30 @@ public actor ModelAccessState {
     private var policy: ModelPolicy
     private var targets: [String: ModelResolvedTarget]
     private var consents: [String: ModelConsentRecord]
+    private var protection: [String: ModelProtection] = [:]
+
+    /// Nur aus dem aktuellen Quell-/Raumstand befüllen, nicht aus Anzeigeangaben.
+    /// Jede Änderung entwertet ausgestellte Berechtigungen und laufende Ergebnisse.
+    public func setProtection(_ value: ModelProtection?, subjectId: String) {
+        protection[subjectId] = value; version &+= 1
+    }
+
+    fileprivate func resultClass(subjectId: String) -> ModelDataClass? { protection[subjectId]?.highestClass }
+
+    private func checkProtection(route: ModelRoute, purpose: ModelPurpose, subjectId: String) throws {
+        guard let value = protection[subjectId] else {
+            if route.isLocal { return } // Bestehende lokale Wege ohne zeitgebundene Gesprächsquellen.
+            throw ModelFailure.blockedByPolicy
+        }
+        guard value.purpose == purpose.rawValue else { throw ModelFailure.consentMissing }
+        let resolved = targets[route.key]
+        let target = ModelProtection.Target(id: route.key,
+            fingerprint: route.isLocal ? "local" : (resolved?.protectionFingerprint ?? ""),
+            kind: route.isLocal ? "local" : "relay", available: route.isLocal || resolved != nil)
+        guard policy.permits(route: route, vendor: resolved?.vendor, classes: value.classes),
+              value.decision(for: target) == "allowed" else { throw ModelFailure.blockedByPolicy }
+    }
+
 
     public init(policy: ModelPolicy = .unknown, targets: [ModelRoute: ModelResolvedTarget] = [:], consents: [ModelConsentRecord] = []) {
         self.policy = policy
@@ -149,11 +177,15 @@ public actor ModelAccessState {
     /// Bewertet den aktuellen Stand (ohne Suspension).
     fileprivate func evaluate(route: ModelRoute, purpose: ModelPurpose, subjectId: String, dataCategories: [String]) throws -> ModelGrant {
         guard let resolved = try consentScope(route: route, purpose: purpose, subjectId: subjectId, dataCategories: dataCategories) else {
-            return ModelGrant(route: route, purpose: purpose, subjectId: subjectId, destination: nil, vendor: nil, scope: nil)
+            try checkProtection(route: route, purpose: purpose, subjectId: subjectId)
+            return ModelGrant(route: route, purpose: purpose, subjectId: subjectId, destination: nil, vendor: nil, scope: nil,
+                              dataClass: protection[subjectId]?.highestClass)
         }
         let (scope, target) = resolved
         guard let record = consents[scope.storageKey], record.scope == scope else { throw ModelFailure.consentMissing }
-        return ModelGrant(route: route, purpose: purpose, subjectId: subjectId, destination: target.url, vendor: target.vendor, scope: scope)
+        try checkProtection(route: route, purpose: purpose, subjectId: subjectId)
+        return ModelGrant(route: route, purpose: purpose, subjectId: subjectId, destination: target.url, vendor: target.vendor, scope: scope,
+                          dataClass: protection[subjectId]?.highestClass)
     }
 
     /// Stellt eine Berechtigung aus (atomar). Nur `ModelSession` ruft das auf.
@@ -171,7 +203,22 @@ public actor ModelAccessState {
         let now = try evaluate(route: authorization.grant.route, purpose: authorization.grant.purpose,
                                subjectId: authorization.grant.subjectId, dataCategories: authorization.dataCategories)
         guard now == authorization.grant else { throw ModelFailure.consentMissing }
+        confirmed.insert(authorization.id)
     }
+    fileprivate func validateResult(_ authorization: ModelAuthorization) throws {
+        guard authorization.version == version else { throw ModelFailure.stateChanged }
+        let now = try evaluate(route: authorization.grant.route, purpose: authorization.grant.purpose,
+            subjectId: authorization.grant.subjectId, dataCategories: authorization.dataCategories)
+        guard now == authorization.grant else { throw ModelFailure.stateChanged }
+    }
+    fileprivate func wasConfirmed(_ authorization: ModelAuthorization) -> Bool { confirmed.contains(authorization.id) }
+    /// Prüfung und Freigabe ohne Suspension im selben Actor-Schritt wie der Widerruf.
+    fileprivate func releaseResult(_ authorization: ModelAuthorization, events: [ModelEvent],
+                                   into continuation: AsyncThrowingStream<ModelEvent, Error>.Continuation) throws {
+        try validateResult(authorization)
+        for event in events { continuation.yield(event) }
+    }
+    private var confirmed: Set<UUID> = []
     private var redeemed: Set<UUID> = []
 }
 
@@ -183,6 +230,7 @@ fileprivate struct ModelGrant: Equatable, Sendable {
     let destination: URL?
     let vendor: String?
     let scope: ModelConsentScope?
+    let dataClass: ModelDataClass?
 }
 
 /// Ausgestellt nur von `ModelSession` über `ModelAccessState`. Provider senden nur nach `confirm()` und nur an `destination`.
@@ -203,6 +251,7 @@ public struct ModelAuthorization: Sendable {
     /// Endpunkt: geprüfte Zieladresse. Lokal und PC-Relay: `nil`.
     public var destination: URL? { grant.destination }
     public var vendor: String? { grant.vendor }
+    public var resultDataClass: ModelDataClass? { grant.dataClass }
     public var configurationFingerprint: String? { grant.scope?.configurationFingerprint }
 
     /// Unmittelbar vor dem Senden aufrufen (nach dem letzten eigenen `await`). Einmalig; prüft atomar,
@@ -228,7 +277,9 @@ public enum ModelGate {
     /// Öffnet eine Sitzung und prüft sofort (frühe Fehlermeldung). Jeder Aufruf prüft erneut.
     public static func open(_ provider: any ModelProvider, purpose: ModelPurpose, subjectId: String, dataCategories: [String],
                             state: ModelAccessState) async throws -> ModelSession {
-        let session = ModelSession(provider: provider, purpose: purpose, subjectId: subjectId, dataCategories: dataCategories, state: state)
+        let dataClass = await state.resultClass(subjectId: subjectId)
+        let session = ModelSession(provider: provider, purpose: purpose, subjectId: subjectId, dataCategories: dataCategories,
+                                   resultDataClass: dataClass, state: state)
         try await session.check()
         return session
     }
@@ -296,10 +347,14 @@ public struct ModelSession: Sendable {
     public let purpose: ModelPurpose
     public let subjectId: String
     public let dataCategories: [String]
+    /// Höchste Klasse sämtlicher Quellen einschließlich Raum und übernommener Ergebnisse.
+    public let resultDataClass: ModelDataClass?
     private let state: ModelAccessState
 
-    fileprivate init(provider: any ModelProvider, purpose: ModelPurpose, subjectId: String, dataCategories: [String], state: ModelAccessState) {
+    fileprivate init(provider: any ModelProvider, purpose: ModelPurpose, subjectId: String, dataCategories: [String],
+                     resultDataClass: ModelDataClass?, state: ModelAccessState) {
         self.provider = provider; self.purpose = purpose; self.subjectId = subjectId; self.dataCategories = dataCategories; self.state = state
+        self.resultDataClass = resultDataClass
     }
 
     /// Prüft jetzt, ohne zu senden.
@@ -320,17 +375,34 @@ public struct ModelSession: Sendable {
                     while true {
                         attempt += 1
                         var yielded = false
+                        var issued: ModelAuthorization?
                         do {
                             let authorization = try await session.state.issue(route: session.provider.route, purpose: session.purpose,
                                                                               subjectId: session.subjectId, dataCategories: session.dataCategories)
+                            issued = authorization
+                            guard authorization.resultDataClass == session.resultDataClass else { throw ModelFailure.stateChanged }
                             try Task.checkCancellation()
+                            var buffered: [ModelEvent] = []
+                            var bufferedBytes = 0
                             for try await event in session.provider.stream(request, authorization: authorization) {
                                 try Task.checkCancellation()
-                                yielded = true
-                                continuation.yield(event)
+                                try await session.state.validateResult(authorization)
+                                if session.provider.route.isLocal {
+                                    yielded = true
+                                    continuation.yield(event)
+                                } else {
+                                    if case .delta(let text) = event { bufferedBytes += text.utf8.count }
+                                    guard bufferedBytes <= 4 * 1024 * 1024, buffered.count < 16_384 else {
+                                        throw ModelFailure.contextExceeded
+                                    }
+                                    buffered.append(event)
+                                }
                             }
+                            try await session.state.releaseResult(authorization, events: buffered, into: continuation)
                             break
-                        } catch ModelFailure.stateChanged where !yielded && attempt < 2 {
+                        } catch ModelFailure.stateChanged {
+                            guard !yielded, attempt < 2, let issued else { throw ModelFailure.stateChanged }
+                            guard !(await session.state.wasConfirmed(issued)) else { throw ModelFailure.stateChanged }
                             continue
                         }
                     }

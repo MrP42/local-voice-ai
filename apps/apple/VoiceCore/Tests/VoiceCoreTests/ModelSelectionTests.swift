@@ -56,8 +56,8 @@ final class ModelSelectionTests: XCTestCase {
 
     private func grant(_ s: ModelAccessState, _ route: ModelRoute, subject: String = "m1", purpose: ModelPurpose = .meetingMinutes,
                        categories: [String]? = nil) async throws {
-        let (scope, _) = try await s.consentScope(route: route, purpose: purpose, subjectId: subject, dataCategories: categories ?? cats)!
-        await s.record(ModelConsentRecord(scope: scope, grantedAt: Date()))
+        let (scope, target) = try await s.consentScope(route: route, purpose: purpose, subjectId: subject, dataCategories: categories ?? cats)!
+        await s.recordWithProtectionForTest(ModelConsentRecord(scope: scope, grantedAt: Date()), fingerprint: target.protectionFingerprint)
     }
 
     private func expect(_ failure: ModelFailure, line: UInt = #line, _ body: () async throws -> Void) async {
@@ -194,8 +194,8 @@ final class ModelSelectionTests: XCTestCase {
         let route = ModelRoute.endpoint(id: ep), categories = cats
         let provider = Echo(route: route, spy: spy, beforeConfirm: {
             await s.setTarget(ModelResolvedTarget(vendor: "OpenAI", url: other), for: route)
-            if let (scope, _) = try? await s.consentScope(route: route, purpose: .meetingMinutes, subjectId: "m1", dataCategories: categories) {
-                await s.record(ModelConsentRecord(scope: scope, grantedAt: Date()))
+            if let (scope, target) = try? await s.consentScope(route: route, purpose: .meetingMinutes, subjectId: "m1", dataCategories: categories) {
+                await s.recordWithProtectionForTest(ModelConsentRecord(scope: scope, grantedAt: Date()), fingerprint: target.protectionFingerprint)
             }
         })
         await expect(.stateChanged) { _ = try await self.run(s, provider) }   // Versionsbindung greift vor dem Zielvergleich

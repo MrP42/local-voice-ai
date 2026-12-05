@@ -33,6 +33,7 @@
 use super::dienst::{ki_freigegeben, klasse_aus_text, proj_aus, ProjektDienst, SuiteProjekt};
 use super::herkunft::suite_id_gueltig;
 use super::kontext::{self, Kontext};
+use super::schutzvertrag::{self, Schutz, Ziel as SchutzZiel};
 use super::tor_herkunft::{Bestand, Eintrag, Lage, Neu, Register};
 use super::tor_ziel::{CODE_FENSTER, CODE_ZIEL_LOKAL};
 use super::{Fehler, Res};
@@ -53,6 +54,9 @@ use wai_projekte::Klasse;
 /// Ersatz einer Antwort, deren Quelle nicht mehr gilt oder die das Tor nicht kennt.
 pub const ENTZOGEN_ANTWORT_PROJEKT: &str =
     "(Diese Antwort beruhte auf Projektinhalten, die nicht mehr freigegeben sind; Inhalt entfernt.)";
+
+/// Fehlender oder nicht mehr gültiger Schutzstand.
+pub const CODE_SCHUTZ: &str = "projekt.schutzvertrag";
 
 /// Code, wenn die Klasse eines Inhalts für das Ziel zu hoch ist.
 pub const CODE_KLASSE: &str = "projekt.klasse_ziel";
@@ -316,6 +320,10 @@ pub struct Versandschein {
     ablage_marken: Vec<String>,
     verweise: Vec<String>,
     anbieter: ZielAnbieter,
+    schutz: Option<Schutz>,
+    schutz_ziel: SchutzZiel,
+    funktion: String,
+    modellwahl: Option<String>,
     klasse_projekt: Klasse,
     klasse_ablage: Option<AblageKlasse>,
     /// Nur mit Gespräch wird die Antwort ins Register eingetragen.
@@ -521,6 +529,17 @@ pub(super) trait KontextQuelle: Send + Sync {
     fn freigegeben(&self) -> bool;
     async fn kontext(&self, projekt: &str) -> Res<Kontext>;
     async fn projekt(&self, projekt: &str) -> Res<SuiteProjekt>;
+    /// R2a: aus dem Quellspeicher, niemals aus der Oberfläche. Bis R1 Nachweise liefert,
+    /// ist der Stand unbekannt und externe Projektaufrufe bleiben gesperrt.
+    async fn schutz(
+        &self,
+        _projekt: &str,
+        _gespraech: &str,
+        _zweck: &str,
+        _ziel: &SchutzZiel,
+    ) -> Res<Option<Schutz>> {
+        Ok(None)
+    }
 }
 
 #[async_trait]
@@ -883,6 +902,49 @@ pub struct ProjektTor {
 }
 
 impl ProjektTor {
+    async fn schutz_pruefen(
+        &self,
+        projekt: &str,
+        gespraech: &str,
+        weg: Weg,
+        ziel: &SchutzZiel,
+        projektklasse: Klasse,
+        ablageklasse: Option<AblageKlasse>,
+    ) -> Result<Option<Schutz>, Abbruch> {
+        let zweck = match weg {
+            Weg::Chat => "chat",
+            Weg::Sprache => "talk",
+            Weg::Dokument | Weg::Stapel => "document",
+            Weg::Recherche => "research",
+        };
+        let stand = self
+            .kontext
+            .schutz(projekt, gespraech, zweck, ziel)
+            .await
+            .map_err(|_| Abbruch::ZielUnklar { code: CODE_SCHUTZ })?;
+        let Some(mut stand) = stand else {
+            return if ziel.kind == "local" {
+                Ok(None)
+            } else {
+                Err(Abbruch::ZielUnklar { code: CODE_SCHUTZ })
+            };
+        };
+        if stand.purpose.as_deref() != Some(zweck) {
+            return Err(Abbruch::ZielUnklar { code: CODE_SCHUTZ });
+        }
+        // Raumklasse und sämtliche tatsächlich verwendeten Quellen erhöhen die Ergebnis-Klasse.
+        stand
+            .classes
+            .push(projekt_in_ablage(projektklasse).text().to_string());
+        if let Some(k) = ablageklasse {
+            stand.classes.push(k.text().to_string());
+        }
+        if schutzvertrag::entscheiden(&stand, ziel) != "allowed" {
+            return Err(Abbruch::ZielUnklar { code: CODE_SCHUTZ });
+        }
+        Ok(Some(stand))
+    }
+
     /// `ordner` ist der Projektordner der App (dort liegt `ki-herkunft.json`). Nur innerhalb von
     /// `projekte` aufrufbar: Die Quellen sind nicht von außen nennbar.
     pub(super) fn neu(
@@ -973,7 +1035,11 @@ impl ProjektTor {
         wache.pruefen()?;
 
         // 5. Klassen: Je Text gilt max(Eintrags-, Projektklasse), mit Art. 9 mindestens Special.
-        let mut klasse_projekt = Klasse::Public;
+        let mut klasse_projekt =
+            klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
+        if !klasse_zulaessig(klasse_projekt, &ziel) {
+            return Err(Abbruch::Klasse { code: CODE_KLASSE });
+        }
         for t in &kontext.texte {
             let k = klasse_wirksam(t.klasse, projekt_klasse, projekt.special_category);
             if !klasse_zulaessig(k, &ziel) {
@@ -1264,6 +1330,17 @@ impl ProjektTor {
         // Der Schein wird in einem Zug mit der letzten Prüfung auf Widerruf ausgestellt.
         let nutzt_ablage =
             !kontext.ablage.is_empty() || !marken.is_empty() || !ablage_marken.is_empty();
+        let schutz_ziel = schutz_ziel(&ziel);
+        let schutz = self
+            .schutz_pruefen(
+                &bindung.projekt,
+                &gespraech,
+                weg,
+                &schutz_ziel,
+                klasse_projekt,
+                klasse_ablage,
+            )
+            .await?;
         wache.ausstellen(nutzt_ablage, (klasse_projekt, klasse_ablage))?;
         let stand = kontext.uebersicht.stand.clone();
         let sitzung = sitzung_von(&gespraech, &stand);
@@ -1280,6 +1357,10 @@ impl ProjektTor {
                 ablage_marken: ablage_marken.into_iter().collect(),
                 verweise: kontext.ablage,
                 anbieter: ziel.anbieter.clone(),
+                schutz,
+                schutz_ziel,
+                funktion: funktion.to_string(),
+                modellwahl: modell.map(str::to_string),
                 klasse_projekt,
                 klasse_ablage,
                 registrieren,
@@ -1309,6 +1390,31 @@ impl ProjektTor {
     /// selbst ebenfalls). Gemeinsam für [`Self::abschliessen`] und [`Self::fortsetzen`].
     async fn schein_pruefen(&self, s: &Versandschein) -> Result<(), Abbruch> {
         if s.wache.veraltet() {
+            return Err(Abbruch::Verspaetet);
+        }
+        if s.schutz_ziel.kind != "local" {
+            let aktuell = self
+                .ziele
+                .ziel(&s.funktion, s.modellwahl.as_deref())
+                .await
+                .map_err(|_| Abbruch::Verspaetet)?;
+            let aktuell = schutz_ziel(&aktuell);
+            if aktuell.id != s.schutz_ziel.id || aktuell.fingerprint != s.schutz_ziel.fingerprint {
+                return Err(Abbruch::Verspaetet);
+            }
+        }
+        let schutz = self
+            .schutz_pruefen(
+                &s.projekt,
+                &s.gespraech,
+                s.weg,
+                &s.schutz_ziel,
+                s.klasse_projekt,
+                s.klasse_ablage,
+            )
+            .await
+            .map_err(|_| Abbruch::Verspaetet)?;
+        if schutz != s.schutz {
             return Err(Abbruch::Verspaetet);
         }
         let projekt = self
@@ -1649,6 +1755,19 @@ impl ProjektTor {
                 code: CODE_ZIEL_LOKAL,
             });
         }
+        let frisch = schutz_ziel(&ziel);
+        if frisch.id != s.schutz_ziel.id || frisch.fingerprint != s.schutz_ziel.fingerprint {
+            return Err(Abbruch::StandVeraltet);
+        }
+        self.schutz_pruefen(
+            &s.projekt,
+            &s.gespraech,
+            s.weg,
+            &frisch,
+            s.klasse_projekt,
+            s.klasse_ablage,
+        )
+        .await?;
         let ablage_ok = s
             .klasse_ablage
             .is_none_or(|k| ki::klasse_erlaubt(k, &ziel.anbieter, true));
@@ -1776,4 +1895,32 @@ impl Versandschein {
 /// Map aus Marken auf Urteile, für Tests.
 pub fn urteile_map(u: &[HerkunftPruefung]) -> BTreeMap<&str, Urteil> {
     u.iter().map(|x| (x.marke.as_str(), x.urteil)).collect()
+}
+
+fn schutz_ziel(ziel: &Ziel) -> SchutzZiel {
+    let mut hash = Sha256::new();
+    for wert in [
+        ziel.provider.id.as_str(),
+        ziel.provider.base_url.as_str(),
+        ziel.modell.as_str(),
+        ziel.schluessel.as_deref().unwrap_or(""),
+        ziel.pinned_local.as_deref().unwrap_or(""),
+    ] {
+        hash.update((wert.len() as u64).to_le_bytes());
+        hash.update(wert.as_bytes());
+    }
+    hash.update(ziel.fenster.to_le_bytes());
+    hash.update(ziel.ausgabe.to_le_bytes());
+    SchutzZiel {
+        id: ziel.provider.id.clone(),
+        fingerprint: format!("{:x}", hash.finalize()),
+        kind: if ziel.anbieter.lokal {
+            "local"
+        } else {
+            "cloud"
+        }
+        .into(),
+        rank: 0,
+        available: true,
+    }
 }

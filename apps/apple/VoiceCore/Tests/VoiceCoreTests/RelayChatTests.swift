@@ -85,9 +85,9 @@ final class RelayChatTests: XCTestCase, @unchecked Sendable {
         for revoked in [false, true] {
             let state = ModelAccessState(policy: .open, targets: [route: .init(vendor: "Example", url: nil,
                 configurationFingerprint: "synthetic-fingerprint")])
-            let (scope, _) = try await state.consentScope(route: route, purpose: .meetingMinutes,
+            let (scope, target) = try await state.consentScope(route: route, purpose: .meetingMinutes,
                 subjectId: "synthetic", dataCategories: ["Transkript"])!
-            await state.record(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)))
+            await state.recordWithProtectionForTest(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)), fingerprint: target.protectionFingerprint)
             let probe = RelayUploadProbe()
             let provider = RelayChatProvider(route: route, enrollment: enrollment,
                 channel: RelayTestChannel(probe: probe, revoke: revoked ? state : nil),
@@ -118,9 +118,9 @@ final class RelayChatTests: XCTestCase, @unchecked Sendable {
         let route = ModelRoute.pcRelay(provider: "synthetic-provider", model: "synthetic-model")
         let state = ModelAccessState(policy: .open, targets: [route: .init(vendor: "Example", url: nil,
             configurationFingerprint: "old-target")])
-        let (oldScope, _) = try await state.consentScope(route: route, purpose: .meetingMinutes,
+        let (oldScope, target) = try await state.consentScope(route: route, purpose: .meetingMinutes,
             subjectId: "synthetic", dataCategories: ["Transkript"])!
-        await state.record(.init(scope: oldScope, grantedAt: Date(timeIntervalSince1970: 1)))
+        await state.recordWithProtectionForTest(.init(scope: oldScope, grantedAt: Date(timeIntervalSince1970: 1)), fingerprint: target.protectionFingerprint)
         let enrollment = BookTalkRelayEnrollment(keyId: "synthetic-key", key: Array(repeating: 7, count: 32),
             desktopDeviceId: "synthetic-pc", desktopName: "PC", deviceId: "synthetic-phone", expiresAt: Int.max)
         let provider = RelayChatProvider(route: route, enrollment: enrollment,
@@ -145,9 +145,9 @@ final class RelayChatTests: XCTestCase, @unchecked Sendable {
         for fingerprint in ["old-target", "new-target"] {
             let state = ModelAccessState(policy: .open, targets: [route: .init(vendor: "Example", url: nil,
                 configurationFingerprint: "old-target")])
-            let (scope, _) = try await state.consentScope(route: route, purpose: .meetingMinutes,
+            let (scope, target) = try await state.consentScope(route: route, purpose: .meetingMinutes,
                 subjectId: "synthetic", dataCategories: ["Transkript"])!
-            await state.record(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)))
+            await state.recordWithProtectionForTest(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 1)), fingerprint: target.protectionFingerprint)
             let probe = RelayUploadProbe()
             let provider = RelayChatProvider(route: route, enrollment: enrollment,
                 channel: RelayTestChannel(probe: probe), configurationFingerprint: fingerprint)

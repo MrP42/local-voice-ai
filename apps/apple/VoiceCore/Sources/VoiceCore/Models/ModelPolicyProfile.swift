@@ -3,7 +3,8 @@ import Foundation
 /// Woher das Kundenprofil der Modellwahl kommt (lva#801 T3b).
 ///
 /// 1. Verwaltete App-Konfiguration (MDM, `UserDefaults` „com.apple.configuration.managed“), Schlüssel `modelPolicy`:
-///    `{"externalAllowed": Bool, "allowedVendors": [String]}`. Gilt gesperrt; der Nutzer kann es nicht ändern.
+///    `{"externalAllowed": Bool, "allowedVendors": [String], "allowedDataClasses": [String]}`.
+///    Gilt gesperrt; der Nutzer kann es nicht ändern.
 ///    Ist der Schlüssel vorhanden, aber unlesbar, gilt `.localOnly` (geschlossen statt offen).
 ///    Verwaltete Konfiguration ohne `modelPolicy` gilt ebenfalls als `.localOnly`.
 /// 2. Sonst die eigene Einstellung „Externe Modelle erlauben“ (Standard aus), nicht gesperrt.
@@ -25,7 +26,14 @@ public enum ModelPolicyProfile {
             guard let list = value as? [String] else { return .localOnly }
             vendors = Set(list.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         }
-        return ModelPolicy(externalAllowed: external, allowedVendors: vendors, locked: true)
+        var classes: Set<ModelDataClass> = [.public, .intern]
+        if let value = profile["allowedDataClasses"] {
+            guard let list = value as? [String] else { return .localOnly }
+            let known = list.compactMap(ModelDataClass.init(rawValue:))
+            guard known.count == list.count else { return .localOnly }
+            classes = Set(known)
+        }
+        return ModelPolicy(externalAllowed: external, allowedVendors: vendors, locked: true, allowedDataClasses: classes)
     }
 
     /// Erklärung für die Einstellungen; ohne Inhalte.

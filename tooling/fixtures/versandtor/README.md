@@ -1,0 +1,98 @@
+# Versandtor: Schutzvertrag R2a (#1150, Etappe 0)
+
+Maßgeblich ist das Zielbild Fassung 4 aus Commit
+`c3dc6825b462154eed302800e1b917055694f8e6`, Abschnitte 4.1, 5.2, 8.1, 9.1 und 14.
+Rust (`projekte/schutzvertrag.rs`) und Swift (`ModelProtection.swift`) lesen dieselbe
+`vectors.json`. Die Daten sind vollständig synthetisch und enthalten keine Gesprächsinhalte.
+
+## Vertrag und Einbindung
+
+- Der Quellspeicher liefert Zweck, sämtliche Quellklassen einschließlich Raum und Herkunft
+  übernommener Ergebnisse, Nachweisintervalle, Widerruf, Löschung und aktuelle Schreiber-Epoche.
+  Fehlende Pflichtfelder sind ein Lesefehler; unbekannte Werte sind keine Freigabe.
+- Klassen heißen auf dem Draht `public`, `internal`, `confidential`, `personal`.
+  **„intern“ heißt im bestehenden `sync/ablage.rs` tatsächlich `internal`.** Swift nennt den
+  Fall `intern`, sein Rohwert ist `internal`; es wird kein zweiter Speicherwert eingeführt.
+- `classes` enthält alle Quellen, keine Vorauswahl nach Modellrang. Das Maximum gilt auch
+  für das Ergebnis. Unbekannte oder leere Klassen sperren. `personal` und `confidential`
+  bleiben für externe Modellwege und Abgleich lokal; auch ein PC-Relay ist extern.
+  Die bestehenden Ablage-Ausnahmen werden damit nicht auf neue Sammlungen ausgeweitet.
+- `requires_consent` darf nur für Quellen ohne Einwilligungspflicht falsch sein, etwa eigene
+  Texte. Ein Modellzustimmungsdialog ersetzt niemals den Aufnahmenachweis. Jeder verwendete
+  Abschnitt muss vollständig von Einwilligungsintervallen zum selben Zweck gedeckt sein,
+  auch bei lokaler Auswertung. Zeiten sind Millisekunden, Intervalle halboffen `[start,end)`.
+  Angrenzende Intervalle zählen zusammen, Lücken und leere Abschnitte sperren.
+- Externe Zustimmung bindet Zweck, konfiguriertes Ziel, Konfigurationsfingerabdruck und
+  `data_scope`. Letzteres ist eine vom Quellspeicher bestimmte Fassung des Datenumfangs:
+  Quellfassungen, Klassen und verwendete Abschnitte müssen darin berücksichtigt werden.
+  Ändert sich einer dieser Werte, ist eine alte Zustimmung unbrauchbar.
+- `waehlen`/`select` filtern zuerst sämtliche Schutzregeln und vergleichen erst danach
+  Modellränge. Die bestehenden Tore lösen ihre ausdrücklich gewählten Ziele weiterhin aus
+  der Konfiguration auf; der Vertrag führt keinen automatischen Modellwechsel ein.
+- `abgleich`/`syncParticipation`: `public` und `internal` → `sync`, höhere Klassen → `local`,
+  unbekannt/leer → `hold`. Die vorhandene Desktop-Ablage benutzt dieselbe Regel.
+
+Desktop: `ProjektTor` liest den Schutzstand über seine interne `KontextQuelle`, prüft ihn beim
+Ausstellen, Fortsetzen und Abschließen und vergleicht den Abschlussstand mit dem Schein.
+Der konfigurierte externe Anbieter wird beim Abschluss erneut aufgelöst. Raumklasse gilt
+auch ohne bisher ausgewählte Kontexttexte. Der alte Rechercheadapter ohne Tor darf nur lokal senden.
+
+iPhone: `ModelAccessState.setProtection` nimmt den aus dem Speicher gelesenen Stand je
+Gegenstand entgegen. `ModelPolicy` prüft zusätzlich die erlaubten Klassen. Ausstellen,
+einmaliges Einlösen und Ergebnisprüfung prüfen erneut. Externe Ergebnisse werden begrenzt
+gepuffert und innerhalb eines Actor-Schritts mit der letzten Prüfung freigegeben. Nach einem
+bestätigten Versand gibt es bei Zustandswechsel keinen automatischen Neuversand.
+`ModelSession.resultDataClass` bindet die Ergebnis-Klasse; eine neue Klasse verlangt eine neue Sitzung.
+Live-Stand bleibt weiterhin lokal gesperrt für externe Wege; dessen Öffnung gehört I5.
+
+**Betriebliche Folge:** Bestehende Modellzustimmungen allein sind kein vollständiger Schutzstand.
+Bis der Quellspeicher solche Nachweise liefert, bleiben externe Projektwege und externe
+ModelGate-Sitzungen gesperrt. Es gibt keine automatische Nachweis-Erzeugung und keine neue
+Datenfreigabe. Bestehende lokale Wege ohne zeitgebundene Gesprächsquellen bleiben nutzbar;
+sobald ein Schutzstand vorliegt, gelten dessen Intervallregeln auch lokal.
+
+## Testkatalog Abschnitt 14, Fälle 1–8
+
+| Fall | Schutzentscheidung dieser Etappe | Spätere Integration |
+|---|---|---|
+| 1 Offline | extern gesperrt, zulässige lokale Verarbeitung möglich | vollständiger, einmaliger Nachabgleich (S1) |
+| 2 Widerruf | weiterer externer Versand gesperrt, laufendes Ergebnis verwerfen | Geräteverteilung des Widerrufs (S1/I5) |
+| 3 Einwilligungsintervall | Lücken sperren auch lokale Auswertung | Aufnahme-/Stückspeicher liefert Nachweise |
+| 4 Konflikt | alte Schreiber-Epoche sperrt | Wahl der Epoche, Duplikatbehandlung (S2) |
+| 5 Gerätewechsel | Ergebnisse alter Epoche sperren | Wechsel PC/Mac und Mitrechner (S2) |
+| 6 Klasse | `personal` weder externer Modellweg noch Abgleich | neue Sammlungen müssen die Regel aufrufen (S1) |
+| 7 Löschen | gelöschte Quelle sperrt auch Ergebnisübernahme | Löschkaskade und Wiederanlauf (S1/S2) |
+| 8 Konfiguration | falsches Ziel/Fingerabdruck entwertet Zustimmung | Rückfall auf lokalen Rechner (I5) |
+
+Die Vektoren prüfen die Schutzentscheidungen, nicht den noch ungebauten Geräteabgleich.
+Zusätzlich enthalten sie positive Gegenproben, unbekannte Zustände, vertrauliche Relay-Daten,
+angrenzende Intervalle, Profil- und Ziel-Sperren. Rust- und Swift-Tests verlangen Fälle 1–8 vollständig.
+
+## Prüfung und Grenzen
+
+```powershell
+$env:CARGO_TARGET_DIR = 'D:/tmp/codex/target-i4'
+cargo test --offline --locked --lib projekte::schutzvertrag
+cargo test --offline --locked --lib projekte::tests_p4c
+cargo test --offline --locked --lib sync::ablage
+python -m pytest apps/apple/scripts/test_versandtor_contracts.py
+```
+
+Die Cargo-Befehle laufen in `apps/local-voice/src-tauri`. Auf dem Mac:
+`swift test --package-path apps/apple/VoiceCore --filter ModelProtectionTests`, danach die
+betroffenen Provider-Tests. Unter Windows wird Swift nicht gebaut.
+
+Die Quelltests sind Stolperdrähte für die Projektmodellwege und die gemeinsamen iPhone-Provider,
+einschließlich Gegenproben durch entfernte Prüfungen und einen zusätzlichen Swift-Aufruf.
+Sie sind kein Beweis gegen beliebig neu erfundene Netztransporte. Desktop-Modellpfade außerhalb
+der Projekträume verwenden teils noch die Übergangsfassade aus #601; deren vollständige Migration
+wird hier nicht als erledigt behauptet.
+
+Bereits gesendete Daten sind nicht rückholbar. Ein Widerruf nach der letzten Versandprüfung
+kann den begonnenen Transport nicht ungeschehen machen; erneute Prüfung verwirft dessen Ergebnis.
+Quellspeicher müssen Änderungen monoton versionieren und laufende Projektläufe wie bisher
+widerrufen; ein nur vorübergehend veränderter und ohne Versionsänderung zurückgesetzter Speicher
+kann durch zwei Lesungen allein nicht erkannt werden.
+
+Bewusst Teil b: iPhone-Protokoll ohne Inhalte, Aufbewahrungsfristen und Raum-Paket mit Export/Import.
+Keine UI, Migration, Abhängigkeit oder zusätzliche Ausnahmefreigabe wird eingeführt.

@@ -175,6 +175,8 @@ pub(crate) fn suite_projekt(klasse: &str) -> SuiteProjekt {
 
 pub(crate) struct FakeKontext {
     frei: AtomicBool,
+    schutz_unbekannt: AtomicBool,
+    schutz_widerrufen: AtomicBool,
     projekt: Mutex<SuiteProjekt>,
     kontext: Mutex<Kontext>,
     aufrufe: AtomicU32,
@@ -199,6 +201,20 @@ impl KontextQuelle for FakeKontext {
 
     async fn projekt(&self, _projekt: &str) -> Res<SuiteProjekt> {
         Ok(self.projekt.lock().unwrap().clone())
+    }
+    async fn schutz(
+        &self,
+        _projekt: &str,
+        _gespraech: &str,
+        zweck: &str,
+        ziel: &super::schutzvertrag::Ziel,
+    ) -> Res<Option<super::schutzvertrag::Schutz>> {
+        if self.schutz_unbekannt.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut stand = synthetischer_schutz(zweck, ziel);
+        stand.revoked = Some(self.schutz_widerrufen.load(Ordering::SeqCst));
+        Ok(Some(stand))
     }
 }
 
@@ -303,6 +319,8 @@ fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -
     let dir = tempfile::tempdir().unwrap();
     let kontext = Arc::new(FakeKontext {
         frei: AtomicBool::new(true),
+        schutz_unbekannt: AtomicBool::new(false),
+        schutz_widerrufen: AtomicBool::new(false),
         projekt: Mutex::new(projekt),
         kontext: Mutex::new(kontext_von(
             &[("t1", Klasse::Internal, "Erlaubter Text")],
@@ -418,6 +436,15 @@ struct TestQuelle(Arc<ProjektDienst>);
 
 #[async_trait]
 impl KontextQuelle for TestQuelle {
+    async fn schutz(
+        &self,
+        _projekt: &str,
+        _gespraech: &str,
+        zweck: &str,
+        ziel: &super::schutzvertrag::Ziel,
+    ) -> Res<Option<super::schutzvertrag::Schutz>> {
+        Ok(Some(synthetischer_schutz(zweck, ziel)))
+    }
     fn freigegeben(&self) -> bool {
         true
     }
@@ -537,7 +564,9 @@ async fn env_baut(art: Quelle, mit_ablage: bool) -> Env {
         d = d.with_dokumentenablage(ablage_dir.clone());
     }
     let dienst = Arc::new(d);
-    let ziele = FakeZiel::neu(ziel(false));
+    // Der echte Dienst hat noch keine R2-Nachweise: seine Kontext-Abnahmen laufen lokal.
+    // Externe Testwege haben ausdrücklich synthetische Schutzstände in TestQuelle.
+    let ziele = FakeZiel::neu(ziel(matches!(&art, Quelle::Echt)));
     let quelle: Arc<dyn KontextQuelle> = match art {
         Quelle::Test => Arc::new(TestQuelle(dienst.clone())),
         Quelle::Echt => dienst.clone(),
@@ -2997,4 +3026,90 @@ async fn datei_ablage_ohne_ordner_liefert_fehler_statt_inhalte() {
     let z = ziel(false).anbieter;
     let u = nichts.herkunft_pruefen(&["dokument:x".into()], &[], &z);
     assert!(u.iter().all(|x| x.urteil == Urteil::Entzogen));
+}
+
+fn synthetischer_schutz(
+    zweck: &str,
+    ziel: &super::schutzvertrag::Ziel,
+) -> super::schutzvertrag::Schutz {
+    serde_json::from_value(serde_json::json!({
+        "purpose": zweck, "classes": ["internal"], "requires_consent": false,
+        "pieces": [], "intervals": [], "revoked": false, "deleted": false,
+        "epoch": 1, "current_epoch": 1, "online": true, "external_allowed": true,
+        "data_scope": "synthetischer-test",
+        "consent": { "purpose": zweck, "target": ziel.id, "fingerprint": ziel.fingerprint,
+            "data_scope": "synthetischer-test" }
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn r2a_unbekannter_schutzstand_sperrt_extern_und_laesst_lokal() {
+    let s = szene();
+    s.kontext.schutz_unbekannt.store(true, Ordering::SeqCst);
+    let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+    assert_eq!(
+        r.err(),
+        Some(Abbruch::ZielUnklar {
+            code: super::tor::CODE_SCHUTZ
+        })
+    );
+    s.ziele.setzen(ziel(true));
+    assert!(s
+        .tor
+        .vor_versand(auftrag("r2", "g1", vec![], "F"))
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn r2a_widerruf_im_quellspeicher_verwirft_antwort() {
+    let s = szene();
+    let f = s
+        .tor
+        .vor_versand(auftrag("r1", "g1", vec![], "F"))
+        .await
+        .unwrap();
+    s.kontext.schutz_widerrufen.store(true, Ordering::SeqCst);
+    assert_eq!(
+        s.tor.abschliessen(f.schein, "Antwort").await.err(),
+        Some(Abbruch::Verspaetet)
+    );
+}
+
+#[tokio::test]
+async fn r2a_konfigurationswechsel_verwirft_laufendes_ergebnis() {
+    let s = szene();
+    let f = s
+        .tor
+        .vor_versand(auftrag("r1", "g1", vec![], "F"))
+        .await
+        .unwrap();
+    let mut neu = ziel(false);
+    neu.modell = "neues-modell".into();
+    s.ziele.setzen(neu);
+    assert_eq!(
+        s.tor.abschliessen(f.schein, "Antwort").await.err(),
+        Some(Abbruch::Verspaetet)
+    );
+}
+
+#[tokio::test]
+async fn r2a_echter_dienst_ohne_nachweis_sperrt_extern() {
+    if !freigeschaltet() {
+        return;
+    }
+    let e = env_echt().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    e.ziele.setzen(ziel(false));
+    let r = e
+        .tor
+        .vor_versand(real_auftrag("r1", &p, "g1", vec![], "F"))
+        .await;
+    assert_eq!(
+        r.err(),
+        Some(Abbruch::ZielUnklar {
+            code: super::tor::CODE_SCHUTZ
+        })
+    );
 }
