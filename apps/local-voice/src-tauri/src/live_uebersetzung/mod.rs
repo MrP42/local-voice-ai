@@ -138,6 +138,8 @@ struct Zielstand {
     ergebnis: Option<Result<String, Fehler>>,
     ausgegeben: bool,
     sichtbar: bool,
+    /// Letzte veröffentlichte Fassung, unabhängig vom laufenden Übersetzungsjob.
+    letzte_ausgabe: Option<Untertitel>,
 }
 
 struct Einheit {
@@ -332,6 +334,7 @@ impl Kern {
                 for (sprache, z) in &alt.ziele {
                     if let Some(neu) = neu.ziele.get_mut(sprache) {
                         neu.sichtbar = z.sichtbar;
+                        neu.letzte_ausgabe = z.letzte_ausgabe.clone();
                     }
                 }
                 self.offen.retain(|_, a| a.nr != nr);
@@ -360,6 +363,7 @@ impl Kern {
                         ergebnis: Some(Ok(String::new())),
                         ausgegeben: false,
                         sichtbar: z.sichtbar,
+                        letzte_ausgabe: z.letzte_ausgabe.clone(),
                     };
                 }
             }
@@ -456,8 +460,25 @@ impl Kern {
 
     /// Ausgabe je Zielsprache in Quellreihenfolge, auch bei vertauschter
     /// Fertigstellung. Fehler überspringen eine Einheit, blockieren aber nicht.
+    /// Der gesamte Rückgabewert ist atomar anzuwenden: Zuerst wechseln alle
+    /// veröffentlichten Fassungen auf die aktuelle Zeitachse, unabhängig von
+    /// offenen Jobs. Erst danach folgen fertige Texte in Quellreihenfolge.
     pub fn ereignisse(&mut self) -> Vec<Untertitel> {
         let mut out = Vec::new();
+        // Zeit und Text haben getrennte Veröffentlichungsstände. Eine reine
+        // Zeitkorrektur behält auch den alten Stand (insbesondere vorläufig).
+        for sprache in &self.ziele {
+            for u in &mut self.einheiten {
+                let z = u.ziele.get_mut(sprache).expect("configured target");
+                if let Some(alt) = &mut z.letzte_ausgabe {
+                    if alt.von_ms != u.von_ms || alt.bis_ms != u.bis_ms {
+                        alt.von_ms = u.von_ms;
+                        alt.bis_ms = u.bis_ms;
+                        out.push(alt.clone());
+                    }
+                }
+            }
+        }
         for sprache in &self.ziele {
             for u in &mut self.einheiten {
                 let z = u.ziele.get_mut(sprache).expect("configured target");
@@ -474,7 +495,7 @@ impl Kern {
                 };
                 if let Some(text) = text {
                     let zurueckziehen = ergebnis.is_err();
-                    out.push(Untertitel {
+                    let ausgabe = Untertitel {
                         strom: self.strom.clone(),
                         epoche: self.epoche.wert(),
                         nr: u.nr,
@@ -493,7 +514,11 @@ impl Kern {
                             text: text.to_owned(),
                         },
                         stand: u.stand,
-                    });
+                    };
+                    if z.letzte_ausgabe.as_ref() != Some(&ausgabe) {
+                        z.letzte_ausgabe = Some(ausgabe.clone());
+                        out.push(ausgabe);
+                    }
                     z.sichtbar = !text.is_empty();
                 }
                 z.ausgegeben = true;
