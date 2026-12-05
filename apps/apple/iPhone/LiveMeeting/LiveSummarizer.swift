@@ -75,7 +75,7 @@ enum LiveSummarizer {
     /// Anweisungen, Eingabe und das JSON-kodierte Antwortschema; dazu die feste
     /// Ausgabegrenze und 10 % Sicherheitsabstand. Passt es nicht, wird das Budget
     /// verkleinert und neu gebaut; nach vier Versuchen fällt der Takt aus.
-    static func tick(state: LiveState, pending: [LiveSegment], older: [LiveSegment], budget: LiveTokenBudget = LiveTokenBudget()) async throws -> (LiveDelta, LivePrompt) {
+    static func tick(state: LiveStandV2, pending: [LiveSegment], older: [LiveSegment], budget: LiveTokenBudget = LiveTokenBudget()) async throws -> (LiveDelta, LivePrompt) {
         let model = SystemLanguageModel.default
         // Das Schema geht als JSON-Schema in den Prompt (`includeSchemaInPrompt`). Gezählt wird
         // seine JSON-Kodierung; ist sie nicht verfügbar, fällt der Takt aus (nie schätzen).
@@ -85,7 +85,7 @@ enum LiveSummarizer {
         var b = budget
         for _ in 0..<4 {
             try Task.checkCancellation()
-            let prompt = LivePromptBuilder.build(state: state, pending: LiveRefinement.preferredSegments(pending),
+            let prompt = LivePromptBuilder.build(state: state.legacyView, pending: LiveRefinement.preferredSegments(pending),
                                                  older: LiveRefinement.preferredSegments(older), budget: b)
             guard !prompt.segments.isEmpty else { throw CancellationError() }
             let measured = try await tokens(prompt.instructions, model) + tokens(prompt.input, model) + tokens(schemaText, model)

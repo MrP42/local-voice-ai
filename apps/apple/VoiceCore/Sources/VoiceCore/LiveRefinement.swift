@@ -152,6 +152,16 @@ public enum LiveRefinement {
         }.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
     }
 
+    /// Resolve a historical proof to a visible line without changing the proof.
+    public static func displayTarget(for segmentId: String, in segments: [LiveSegment]) -> String? {
+        let id = LiveSegment.baseId(segmentId)
+        let shown = preferredSegments(segments)
+        if let exact = shown.first(where: { $0.id == segmentId || $0.id == id }) { return exact.id }
+        guard let base = segments.first(where: { $0.id == segmentId || $0.id == id }) else { return nil }
+        let source = LivePromptBuilder.pieces(base).first(where: { $0.id == segmentId }) ?? base
+        return shown.first { $0.start < source.end && $0.end > source.start }?.id
+    }
+
     /// Der Tokenizer wird vom geladenen Whisper-Modell gestellt; nie schätzen.
     public static func prompt(names: [String], emails: [String], glossary: String, count: (String) -> Int) -> String {
         let freemail: Set<String> = ["gmail", "googlemail", "outlook", "hotmail", "live", "msn", "yahoo", "ymail", "icloud", "me", "mac", "aol", "gmx", "web", "mail", "proton", "protonmail", "pm", "t-online", "freenet", "posteo", "mailbox", "fastmail", "hey", "zoho", "yandex", "qq", "163"]
@@ -174,6 +184,19 @@ public enum LiveRefinement {
             if size >= 0 && size <= 200 { result = candidate }
         }
         return result
+    }
+}
+
+extension LiveStandV2 {
+    /// V2 evidence identifies a transcript *version*. Keep it and its original
+    /// segments intact; a refinement is a new version, never a rewrite of proof.
+    public mutating func replaceRefined(segments: inout [LiveSegment], from: Double, to: Double, lines: [LiveSegment]) {
+        guard let boundary = try? StandMigration.milliseconds(from), to.isFinite, to > from, !lines.isEmpty,
+              transcript_version < Int64.max else { return }
+        segments += lines
+        segments.sort { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        transcript_version += 1
+        processed_through = min(processed_through, boundary)
     }
 }
 

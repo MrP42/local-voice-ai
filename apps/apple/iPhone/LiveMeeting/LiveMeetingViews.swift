@@ -91,7 +91,7 @@ struct LiveMeetingScreen: View {
             }.pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 10)
             Group {
                 switch tab {
-                case 0: LiveStateView(model: model, jump: { id in model.jumpTo = LiveSegment.baseId(id); tab = 1 })
+                case 0: LiveStateView(model: model, jump: { id in model.jumpTo = LiveRefinement.displayTarget(for: id, in: model.segments); tab = 1 })
                 case 1: LiveTranscriptView(model: model)
                 default: TextEditor(text: $model.notes).padding(12).onChange(of: model.notes) { _, _ in model.saveNotes() }
                         .accessibilityLabel("Eigene Notizen")
@@ -200,13 +200,13 @@ private struct LiveStateView: View {
                 if !model.aiAllowed {
                     Text("KI-Auswertung ist für diese Aufnahme nicht freigegeben. Transkript und Notizen laufen weiter.").font(.subheadline).voiceCard()
                 }
-                if model.live.summary.isEmpty && model.live.items.isEmpty && model.aiAllowed {
+                if model.legacyLive.summary.isEmpty && model.legacyLive.items.isEmpty && model.aiAllowed {
                     Text("Der Stand erscheint nach den ersten Minuten.").font(.subheadline).foregroundStyle(VoicePalette.secondaryText).voiceCard()
                 }
-                if !model.live.summary.isEmpty {
+                if !model.legacyLive.summary.isEmpty {
                     card("Aktueller Stand") {
-                        Text(model.live.summary)
-                        let refs = Self.unique(model.live.items.filter { $0.kind != .suggestion }.flatMap(\.evidence)).prefix(4)
+                        Text(model.legacyLive.summary)
+                        let refs = Self.unique(model.legacyLive.items.filter { $0.kind != .suggestion }.flatMap(\.evidence)).prefix(4)
                         if !refs.isEmpty { HStack(spacing: 4) { Text("Belege").font(.caption).foregroundStyle(VoicePalette.secondaryText); ForEach(Array(refs), id: \.segmentId) { EvidenceChip(evidence: $0, jump: jump) } } }
                     }
                 }
@@ -214,7 +214,7 @@ private struct LiveStateView: View {
                 section("Entscheidungen", .decision)
                 section("Offene Punkte", .open)
                 section("Themen", .topic)
-                let suggestions = model.live.items(.suggestion).filter { $0.status != .done }
+                let suggestions = model.legacyLive.items(.suggestion).filter { $0.status != .done }
                 if !suggestions.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack { Text("JETZT ANSPRECHEN?").font(.caption.weight(.bold)); Text("Vorschlag der KI").font(.caption2.weight(.bold)).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 6).stroke()) }
@@ -237,7 +237,7 @@ private struct LiveStateView: View {
     }
 
     @ViewBuilder private func section(_ title: String, _ kind: LiveItem.Kind) -> some View {
-        let items = model.live.items(kind).filter { $0.status != .done }
+        let items = model.legacyLive.items(kind).filter { $0.status != .done }
         if !items.isEmpty {
             card("\(title) · \(items.count)") {
                 ForEach(items) { item in row(item) }

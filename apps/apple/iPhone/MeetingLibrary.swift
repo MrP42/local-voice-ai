@@ -248,9 +248,10 @@ final class MeetingLibrary: ObservableObject {
                 else { self.error = "Die Aufnahme ist gesichert, aber nicht lesbar. Sie bleibt erhalten und wird erneut versucht." }
                 return
             }
-            let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live, segments: session.segments, notes: session.notes,
+            let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live.legacyView, segments: session.segments, notes: session.notes,
                                                  deferredRefinement: session.deferredRefinement, title: session.title,
-                                                 participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind)
+                                                 participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind,
+                                                 liveStand: session.live, markers: session.markers)
             // Feste Kennung = Sitzungskennung: nach einem Absturz liefert die Wiederholung dasselbe Dokument.
             _ = try await archive.importMedia(url, duration: duration, live: live, id: session.id,
                 minutesRouteKey: UserDefaults.standard.string(forKey: ModelSelection.settingsKey(.meetingMinutes)))
