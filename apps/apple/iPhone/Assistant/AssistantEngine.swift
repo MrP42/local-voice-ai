@@ -238,9 +238,17 @@ struct AssistantEngine {
     @MainActor
     static func prewarmApple() {
         guard FoundationBookTalkModel.isAvailable else { return }
-        let session = LanguageModelSession(instructions: "Antworte kurz auf Deutsch.")
-        session.prewarm()
-        prewarmed = session
+        Task { @MainActor in
+            do {
+                try await AppleInferenceGate.shared.acquire()
+                defer { lv_inference_release() }
+                try Task.checkCancellation()
+                guard FoundationBookTalkModel.isAvailable else { return }
+                let session = LanguageModelSession(instructions: "Antworte kurz auf Deutsch.")
+                session.prewarm()
+                prewarmed = session
+            } catch { /* Vorladen ist optional; Abbruch gibt die Sperre frei. */ }
+        }
     }
 
     @MainActor private static var prewarmed: LanguageModelSession?

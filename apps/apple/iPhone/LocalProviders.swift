@@ -94,6 +94,9 @@ enum LocalProviders {
         let previous = history.map { "Nutzer: " + $0.user + "\nAssistent: " + $0.assistant }.joined(separator: "\n")
         let prompt = previous.isEmpty ? String(transcript.prefix(2000)) : "Bisheriges Gespräch (nur Kontext):\n" + previous + "\nAktuelle Nachricht:\n" + String(transcript.prefix(2000))
         let generation = Task {
+            try await AppleInferenceGate.shared.acquire()
+            defer { lv_inference_release() }
+            try Task.checkCancellation()
             let result = try await session.respond(to: prompt, options: GenerationOptions(maximumResponseTokens: 128))
             try Task.checkCancellation()
             return String(result.content.prefix(500))

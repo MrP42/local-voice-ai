@@ -23,6 +23,9 @@ struct FoundationBookTalkModel: BookTalkModel {
             let task = Task {
                 do {
                     guard Self.isAvailable else { throw BookTalkModelError.unavailable }
+                    try await AppleInferenceGate.shared.acquire()
+                    defer { lv_inference_release() }
+                    try Task.checkCancellation()
                     let session = LanguageModelSession(instructions: instructions)
                     var sent = ""
                     let stream = session.streamResponse(to: prompt, options: GenerationOptions(maximumResponseTokens: maxTokens))

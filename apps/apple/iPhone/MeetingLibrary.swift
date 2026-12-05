@@ -304,10 +304,10 @@ final class MeetingLibrary: ObservableObject {
     private func scheduleRetry(_ id: UUID, after error: Error) -> UInt64? {
         // Ein alter Zeitgeber darf einen späteren, nicht vorübergehenden Fehler nie überschreiben.
         retryTasks.removeValue(forKey: id)?.cancel()
-        let attempt = retryAttempts[id, default: 0]
+        let attempt = Self.isThrottled(error) ? 0 : retryAttempts[id, default: 0]
         guard Self.isTransient(error), attempt < Self.retryDelays.count else { return nil }
         let delay = Self.retryDelays[attempt]
-        retryAttempts[id] = attempt + 1
+        if !Self.isThrottled(error) { retryAttempts[id] = attempt + 1 }
         retryTasks[id]?.cancel()
         retryTasks[id] = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
@@ -371,6 +371,31 @@ final class MeetingLibrary: ObservableObject {
         retryTasks.removeValue(forKey: id)?.cancel(); transientFailures.remove(id)
         localMinutesRequested.insert(id); localMinutesAvailable.remove(id)
         failed.remove(id); error = nil; start(userInitiated: true)
+    }
+
+    func canRecreateWithAI(_ doc: MeetingDocument) async -> Bool {
+        guard doc.minutes?.generatedWithoutAI == true, !doc.requiresMinutesConsent else { return false }
+        let choices = await LocalModelProvider.available().map(\.choice)
+        return (try? doc.minutesCandidates(choices: choices).isEmpty) == false
+    }
+
+    func recreateWithAI(_ id: UUID) async {
+        guard worker == nil, let archive, let doc = documents.first(where: { $0.id == id }),
+              await canRecreateWithAI(doc) else { return }
+        // Reserviert denselben Worker wie die automatische Verarbeitung, auch während Modell-Wartezeiten.
+        guard worker == nil, background.allowStart(userInitiated: true), background.beginWorker() else { return }
+        running = id
+        worker = Task {
+            var succeeded = false
+            do { try await createLocalMinutes(doc, archive: archive); succeeded = true }
+            catch {
+                if !Task.isCancelled { self.error = Self.failureMessage(error, transcribed: true, retryIn: nil) }
+            }
+            background.endWorker(id, completed: !Task.isCancelled, success: succeeded)
+            running = nil; worker = nil
+            await refresh(); start()
+        }
+        await worker?.value
     }
 
     /// T3 speichert vor der Freigabe im gemeinsamen Zustand; fehlgeschlagene Sicherung erlaubt kein Senden.
@@ -622,6 +647,7 @@ final class MeetingLibrary: ObservableObject {
               doc.minutesSegments().contains(where: { consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }) else {
             try await archive.savePipelineMinutes(doc.id, result: MinutesResult(), event: ProcessingEvent(
                 operation: "Auswertung ausgelassen · keine KI-Einwilligung", model: "–", completedAt: Date(), durationMS: 0, isAI: false))
+            PhoneDiagnostics.note("auswertung ergebnis \(PhoneDiagnostics.short(doc.id)) weg=ausgelassen abschnitte=0/0 übersprungen=0")
             return
         }
         let choices = await modelCatalog.choices(for: .meetingMinutes)
@@ -631,11 +657,13 @@ final class MeetingLibrary: ObservableObject {
         // Auch eine gelöschte oder gesperrte ausdrückliche Wahl bleibt ein klarer Fehler.
         if key != nil && selected == nil { throw ModelFailure.unavailable }
         let candidates = try doc.minutesCandidates(choices: choices, forceLocal: forceLocal)
-        guard !candidates.isEmpty else { throw ModelFailure.unavailable }
         try await loadModelConsents(doc.id)
         let id = doc.id
-        for (index, choice) in candidates.enumerated() {
-            let provider = try modelCatalog.provider(for: choice)
+        if forceLocal { try await archive.selectAutomaticLocalMinutes(id) }
+        var checkpoint = forceLocal ? nil : doc.minutesCheckpoint
+        var previousRoute = checkpoint?.recoveredLocalRouteKey
+        var previousFailure = "unavailable"
+        for choice in candidates {
             try Task.checkCancellation()
             status = "Auswerten · \(choice.label)"
             minutesLocal = choice.route.isLocal
@@ -643,13 +671,18 @@ final class MeetingLibrary: ObservableObject {
             background.update(phase: "Auswerten", subtitle: MeetingListing.title(doc), document: doc.id, units: 800)
             let startTime = ContinuousClock.now
             do {
-                try await archive.selectMinutesRoute(id, route: choice.route, explicitLocal: forceLocal)
+                if let previousRoute, previousRoute != choice.route.key {
+                    checkpoint = nil
+                    PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→\(choice.route.key) grund=\(previousFailure)")
+                }
+                try await archive.selectMinutesRoute(id, route: choice.route, explicitLocal: forceLocal, automatic: key == nil)
+                let provider = try modelCatalog.provider(for: choice)
                 localMinutesRequested.remove(id)
                 let session = try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: id.uuidString,
                     dataCategories: Self.minutesDataCategories, state: modelAccessState)
                 let pipeline = MinutesPipeline(session: session, contextTokens: choice.contextTokens)
                 let result = try await pipeline.run(segments: doc.minutesSegments(), consent: consent,
-                    checkpoint: forceLocal ? nil : doc.minutesCheckpoint,
+                    checkpoint: checkpoint,
                     onProgress: { [weak self] progress in
                         await self?.minutesProgress(progress, model: choice.label)
                     }, onCheckpoint: { checkpoint in
@@ -657,17 +690,38 @@ final class MeetingLibrary: ObservableObject {
                         try await archive.saveMinutesCheckpoint(id, checkpoint: checkpoint)
                     })
                 try Task.checkCancellation()
+                if result.items.isEmpty { throw ModelFailure.provider(.invalidResponse) }
                 try await archive.savePipelineMinutes(id, result: result, event: ProcessingEvent(
                     operation: "Auswertung · \(choice.route.isLocal ? "lokal" : "API") · Map-Reduce", model: choice.label,
                     completedAt: Date(), durationMS: elapsed(startTime), isAI: true, route: provider.route.key))
+                PhoneDiagnostics.note("auswertung ergebnis \(PhoneDiagnostics.short(id)) weg=\(choice.route.key) abschnitte=\((result.totalSections ?? 0) - (result.skippedSections?.count ?? 0))/\(result.totalSections ?? 0) übersprungen=\(result.skippedSections?.count ?? 0)")
                 try await archive.recordTiming(id, phase: "minutes", milliseconds: elapsed(startTime))
                 localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
                 return
-            } catch ModelFailure.unavailable where forceLocal && index + 1 < candidates.count {
-                continue // Die ausdrückliche lokale Aktion erlaubt verfügbare lokale Alternativen.
+            } catch {
+                try Task.checkCancellation()
+                guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error) else { throw error }
+                checkpoint = nil
+                previousRoute = choice.route.key
+                previousFailure = Self.failureKind(error)
             }
         }
-        throw ModelFailure.unavailable
+        try Task.checkCancellation()
+        if let previousRoute {
+            PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→regelbasiert grund=\(previousFailure)")
+        }
+        let source = doc.minutesSegments().filter {
+            consent.allows(.aiAnalysis, from: $0.start, to: $0.end)
+        }
+        let result = MinutesFallback.build(segments: source)
+        let reason = candidates.isEmpty
+            ? LocalModelProvider.minutesUnavailableReason
+            : "Die verfügbaren lokalen Modelle konnten das Protokoll nicht auswerten."
+        try await archive.savePipelineMinutes(id, result: result, event: ProcessingEvent(
+            operation: "Auswertung · ohne KI erstellt", model: "Transkriptregeln", completedAt: Date(), durationMS: 0, isAI: false),
+            fallbackReason: reason)
+        PhoneDiagnostics.note("auswertung ergebnis \(PhoneDiagnostics.short(id)) weg=regelbasiert abschnitte=\(result.totalSections ?? 0)/\(result.totalSections ?? 0) übersprungen=0")
+        localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
     }
 
     private func minutesProgress(_ progress: MinutesProgress, model: String) {
@@ -1064,11 +1118,28 @@ private struct MeetingDetailView: View {
                 Task { await library.delete(id) }
             }
         } message: { Text("Original, Transkript und Protokoll werden vom iPhone entfernt. Das lässt sich nicht rückgängig machen.") }
-        .task(id: "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil)") { await prepareExports() }
+        .task(id: "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil):\(doc.minutes?.generatedWithoutAI ?? false):\(doc.processingEvents?.count ?? 0)") { await prepareExports() }
     }
     @ViewBuilder private var analysis: some View {
         if let report = doc.minutes {
-            MeetingSection("Zusammenfassung") { Text(report.summary.isEmpty ? "Keine Sprache erkannt." : report.summary).textSelection(.enabled) }
+            if report.generatedWithoutAI {
+                MeetingSection("Ohne KI erstellt") {
+                    Text(report.fallbackReason ?? "Regelbasiertes Protokoll aus dem Transkript.")
+                    FallbackMinutesAction(library: library, doc: doc)
+                    ForEach(Array((report.sectionOutline ?? []).enumerated()), id: \.offset) { _, entry in
+                        if let segment = doc.minutesSegments().first(where: { $0.id == entry.segmentId }) {
+                            Text("\(MinutesSection.timestamp(entry.start))–\(MinutesSection.timestamp(entry.end))").font(.caption)
+                            Text(segment.text).textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            ForEach(Array((report.skippedSections ?? []).enumerated()), id: \.offset) { _, section in
+                Text(section.message).foregroundStyle(VoicePalette.secondaryText).voiceCard()
+            }
+            if !report.generatedWithoutAI || !report.summary.isEmpty {
+                MeetingSection("Zusammenfassung") { Text(report.summary.isEmpty ? "Keine belegte Kurzfassung verfügbar." : report.summary).textSelection(.enabled) }
+            }
             if !report.scope.isEmpty && !report.summary.contains(report.scope) {
                 MeetingSection("Kontext") { Text(report.scope).textSelection(.enabled) }
             }
@@ -1133,4 +1204,26 @@ struct ModelConsentRequest: Identifiable {
     let scope: ModelConsentScope
     let target: ModelResolvedTarget
     let localAvailable: Bool
+}
+
+private struct FallbackMinutesAction: View {
+    @ObservedObject var library: MeetingLibrary
+    let doc: MeetingDocument
+    @State private var available = false
+    @State private var creating = false
+    @Environment(\.scenePhase) private var scenePhase
+    var body: some View {
+        Button("Mit KI neu erstellen") {
+            creating = true
+            Task { await library.recreateWithAI(doc.id); creating = false }
+        }
+        .disabled(!available || creating || library.running != nil)
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                available = await library.canRecreateWithAI(doc)
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
+    }
 }
