@@ -140,10 +140,16 @@ class AudioSessionContracts(unittest.TestCase):
                     check(broken)
 
     def test_audio_session_mutations_are_centralized(self):
+        # Nur Quellen des Repos: Vendor/ (nachgeladene Fremdquellen) und Bauordner stehen in .gitignore und liegen
+        # nur auf eingerichteten Rechnern; dort darf fremder Code die Prüfung des App-Codes nicht rot färben.
+        outside = {"Tests", "Vendor", "DerivedData", ".build", "build"}
+        checked = 0
         for path in ROOT.rglob("*.swift"):
-            if "Tests" in path.parts or path.name == "AudioSessionCoordinator.swift":
+            if outside.intersection(path.relative_to(ROOT).parts) or path.name == "AudioSessionCoordinator.swift":
                 continue
+            checked += 1
             self.assertNotRegex(path.read_text(encoding="utf-8"), r"\.setCategory\(|(?:session|audio|AVAudioSession\.sharedInstance\(\))\.setActive\(", str(path))
+        self.assertGreater(checked, 50, "Die Prüfung muss die App-Quellen erreichen")
 
     def test_live_capture_requires_lease_on_start_resume_and_tap(self):
         source = read("iPhone/LiveMeeting/LiveCapture.swift")
