@@ -1,6 +1,6 @@
 # Zielbild: Von der Erfassung zum Wissen (iPhone, Watch, Desktop)
 
-Stand 05.12.2026, Fassung 1 (Entwurf zur Codex-Prüfung). Auftrag Patrick 05.12.2026, 04:55 und 05:00 MEZ.
+Stand 05.12.2026, Fassung 3 (Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
 Gilt für `apps/apple` (iPhone, Watch) und `apps/local-voice` (Windows, macOS). Dieses Dokument ist der Plan;
 die Umsetzung läuft über das Epic #1135 und seine Pakete (Abschnitt 11).
 
@@ -26,20 +26,25 @@ Lesart zweier Diktatfehler im Auftrag: „porch“ = pptx, „Claus Modelle“ =
 | Projekte | Am Desktop vorhanden: Suite-Projekte (ADR-0026, `wai-projekte`), Räume im Start-Chat (#826), Versandtor, Kontextschalter, Protokoll ohne Inhalte | Projekte gibt es am iPhone nicht; Kontextschalter sind gerätelokal; Wissen je Raum ist nur geplant (#827) |
 | Wissen | Bausteine: Ablage-Index (FTS5 und e5-small), Notizbuch-Zugang (#396), Gedächtnis-Plan (#492) | Kein Modul, keine gemeinsame Ansicht |
 | Abgleich | Bücher, Seiten, Lesefortschritt, Ablage, Modell-Relay | Gespräche, Stand, Projekte und Planung werden nicht abgeglichen |
-| Modellwege am iPhone | Lokal, API-Endpunkt, PC-Relay (`model_chat`) für Protokolle (#801 T4) | Für den Live-Stand gesperrt („immer lokal“) |
+| Modellwege am iPhone | Lokal, API-Endpunkt, PC-Relay (`model_chat`) für Protokolle (#801 T4) | Für den Live-Stand gesperrt („immer lokal“); der Weg wird von Hand gewählt, es gibt keinen Rückfall; Protokolle am iPhone entstehen derzeit gar nicht (Reparatur im Thread „Protokoll am iPhone reparieren“) |
+| Transkription am iPhone | Sofortanzeige (Apple) und Feinfassung (whisper turbo) nur auf dem iPhone | langsam; ein erreichbarer PC wird nicht genutzt |
 
 ## 3. Leitgedanken
 
 1. **Ein Weg statt fünf Eingänge.** Erfassen, verstehen, zuordnen, wissen, erzeugen, ablegen. Jede Erfassung
    durchläuft dieselben Stufen, egal ob sie eine Sprachnotiz, ein Foto oder eine zweistündige Besprechung ist.
-2. **Erst aufnehmen, dann einordnen.** Der Aufnahmeknopf fragt nichts. Art, Termin und Projekt schlägt die App
-   danach vor; ein Tipp bestätigt. Was unbestätigt bleibt, liegt im Eingang und geht nicht verloren.
+2. **Erst aufnehmen, dann einordnen.** Das eigene Diktat startet ohne Rückfrage. Termin, Raum und Thema schlägt
+   die App danach vor; ein Tipp bestätigt. Was unbestätigt bleibt, liegt im Eingang und geht nicht verloren.
+   Sobald andere Personen zu hören sein können, steht die Einwilligung vor der Aufnahme, nicht danach.
 3. **Der Projektraum ist die Klammer.** Termin, Thema und Projekt sind Sichten auf denselben Raum. Der Raum
    trägt Wissen, Rechte, Datenklasse und Modellfreigaben für alle Module (Abschnitt 5).
 4. **Der Stand ist ein Objekt, kein Bildschirm.** Der Live-Stand einer Besprechung ist ein versioniertes,
    abgeglichenes Objekt. Welches Gerät ihn rechnet, ist eine Einstellung. Jedes Gerät kann ihn zeigen.
-5. **Lokal zuerst, extern nur mit Zustimmung.** Transkription bleibt immer auf dem Gerät. Alles darüber
-   hinaus darf lokal, am eigenen PC oder in der Cloud laufen, wenn Richtlinie und Zustimmung es erlauben.
+5. **Es funktioniert immer, und so schnell und gut wie erlaubt.** Jede Aufgabe (Feintranskription, Stand,
+   Protokoll, Fragen) nimmt den schnellsten und besten Weg, der gerade erreichbar und erlaubt ist: erst der
+   eigene PC oder Mac, dann je nach Einstellung die Cloud. Das iPhone allein ist der Rückfall, der immer
+   bereitsteht. Was das Gerät verlässt, braucht Datenklasse, Richtlinie und Zustimmung; Verschlüsselung
+   allein ist keine Freigabe zur Übertragung, und ein unbekannter Stand sperrt den externen Weg, nie die Aufgabe.
 6. **Markdown als Wahrheit.** Wissen liegt als lesbare Markdown-Dateien vor. Indizes sind abgeleitet und
    werden nie abgeglichen.
 7. **Gleiche Namen, gleiches Bild.** „Gespräche“, „Wissen“, „Ablage“, „Projekt“ heißen und funktionieren
@@ -62,14 +67,18 @@ beim Herunterziehen, Plus-Menü statt Kacheln, kompakte Zeilen, eine Scrollleist
 
 **Gespräche im Einzelnen**
 
-- Aufnahme-Kapsel unten: ein Tipp startet sofort. Keine Längengrenze (die 30 s gelten nur noch für den
-  Sprechbeitrag an den Assistenten und für die Watch-Sprachnotiz).
-- Die Art ergibt sich: kurz und eine Stimme = Notiz; lang oder mehrere Stimmen = Besprechung (mit
-  Einwilligungsschritt wie heute, sobald andere Personen zu hören sind). Plus-Menü für den bewussten Start:
-  Besprechung aufnehmen, Mit Assistent sprechen, Audio importieren, Foto oder Scan, Text einfügen.
+- Aufnahme-Kapsel unten mit zwei Wegen. **Diktat** (nur die eigene Stimme): ein Tipp startet sofort, ohne
+  Längengrenze (die 30 s gelten nur noch für den Sprechbeitrag an den Assistenten und für die
+  Watch-Sprachnotiz). **Besprechung**: startet erst nach dem Einwilligungsnachweis; ohne Nachweis gibt es
+  weder Aufnahme noch Transkription (bestehender Nachweis `ConsentRecord` in VoiceCore).
+- Die Arterkennung ordnet nur ein (Notiz, Aufgabe, Erinnerung, längeres Diktat). Sie ersetzt das Tor nicht.
+  Hört die App im Diktat weitere Stimmen, pausiert sie und verlangt den Nachweis, bevor es weitergeht
+  (Regel aus #247: „Person kommt hinzu“ = pausieren und neu bestätigen).
+- Plus-Menü: Besprechung aufnehmen, Mit Assistent sprechen, Audio importieren, Foto oder Scan, Text einfügen.
 - Kalender-Symbol oben rechts: Blatt „Termine“ mit geplanten Terminen (aus der Besprechungsplanung und aus
-  dem Gerätekalender, nur lesend) und „Termin planen“. Aus einem Termin heraus startet die Aufnahme mit
-  Titel, Teilnehmenden, Agenda und Projekt.
+  dem Gerätekalender, nur lesend, nach ausdrücklicher Erlaubnis) und „Termin planen“. Aus einem Termin heraus
+  startet die Aufnahme mit Titel, Teilnehmenden, Agenda und Raum. Was aus dem Termin ins Gespräch übernommen
+  und was davon an ein Modell weitergegeben wird, ist getrennt einstellbar (Titel, Teilnehmende, Agenda).
 - Detailseite wie am Desktop: ein Blatt mit dem Reiterband Transkript · Meine Notizen · Protokoll,
   Statuszeile, Feld „Fragen“, schwebender Player, Menüs „Kopieren“ und „Mehr“.
 
@@ -114,13 +123,14 @@ Raum (Projekt, wai://projekte/projekt/<ULID>)
 
 | Aufgabe | Regel | Baustein (vorhanden / neu) |
 |---|---|---|
-| Kontext an ein Modell geben | nur über das Versandtor des Raums; Ziel kommt aus der Konfiguration, nie aus der Oberfläche; Klassen werden vor dem Ranking gefiltert | `ProjektTor::vor_versand` (vorhanden), am iPhone `ModelGate` (vorhanden) → gemeinsamer Vertrag (neu) |
-| Kontextschalter „Als Kontext“ | je Mitgliedschaft; künftig abgeglichen statt gerätelokal, Sperre gewinnt | `projekte/kontext.json` (vorhanden, gerätelokal) → Abgleich (neu) |
+| Kontext an ein Modell geben | nur über das gemeinsame Versandtor; es prüft auf jedem Gerät vor jedem externen Aufruf Zweck, Einwilligungsintervalle, Datenklassen und Widerruf; Ziel kommt aus der Konfiguration, nie aus der Oberfläche; unbekannter Stand sperrt | `ProjektTor::vor_versand` (vorhanden), am iPhone `ModelGate` (vorhanden; `ModelPolicy` prüft heute keine Datenklassen) → gemeinsamer Schutzvertrag (neu, R2) |
+| Kontextschalter „Als Kontext“ | je Mitgliedschaft, abgeglichen; „aus“ gewinnt bei Widerspruch, späteres bewusstes Einschalten bleibt möglich; getrennt von der Ablage-Freigabe an/aus/gesperrt | `projekte/kontext.json` (vorhanden, gerätelokal) → Abgleich (neu) |
 | Datenklasse | je Raum und Ordner; „personal“ nie Cloud, „confidential“ nur mit Ausnahme; die höchste Klasse der Quellen gilt für das Ergebnis | ADR-0029 (vorhanden) → gilt auch für Gespräche und Wissen (neu) |
+| Teilnahme am Abgleich | folgt der Ablage: „personal“ bleibt auf dem Gerät, „confidential“ nur mit ausdrücklicher Ausnahme je Raum; gilt für jede neue Sammlung, für den Mitrechner und für Aufträge | `sync/ablage.rs` (vorhanden) → gemeinsame Regel für alle Sammlungen (neu) |
 | Zustimmung und Einwilligung | Modellweg je Gespräch, Aufnahme-Einwilligung je Sitzung; Nachweis reist mit dem Gespräch | `ModelConsentRecord`, `ki_freigabe` (vorhanden) → im Abgleich (neu) |
 | Protokoll ohne Inhalte | jede KI-Nutzung und jede Erzeugung mit Lauf, Raum, Ziel, Dauer | `projekte/audit.rs` (vorhanden) → am iPhone (neu) |
 | Abgleich | Ende-zu-Ende über den eigenen Hub; Raum, Mitgliedschaften, Wissen, Gespräche | Sammlungen neu (Abschnitt 9) |
-| Aufbewahrung und Löschen | Fristen je Raum; Papierkorb mit Rückgängig; Löschen wirkt auf allen Geräten und im Index | #1109, Y9 (in Arbeit) |
+| Aufbewahrung und Löschen | Fristen je Raum; Papierkorb mit Rückgängig; Löschen wirkt auf allen Geräten und im Index; Kaskade nach 9.2 | #1109, Y9 (in Arbeit) |
 | Sicherung und Umzug | Raum als Paket exportieren und einlesen (Markdown, Dateien, Verweise) | neu |
 
 Am iPhone erscheint der Raum an drei Stellen: als Filter und Marke in Gespräche, als Notizbuch in Wissen und
@@ -131,7 +141,7 @@ als Ordner in der Ablage. Es gibt keinen sechsten Reiter „Projekte“.
 | Stufe | Was geschieht | Wo |
 |---|---|---|
 | 1 Erfassen | Ton, Text, Foto oder Scan, Datei, E-Mail (Teilen-Menü) | iPhone, Watch, Desktop |
-| 2 Verstehen | Transkription auf dem Gerät; Texterkennung für Bilder; Textfassung für Dateien | Gerät (Dateien: Desktop) |
+| 2 Verstehen | Sofortanzeige auf dem Gerät; Feintranskription auf dem schnellsten erlaubten Weg (8.1); Texterkennung für Bilder; Textfassung für Dateien | Gerät, PC, Cloud nach 8.1 |
 | 3 Zuordnen | Vorschlag Termin (zeitliche Überschneidung), Projekt, Thema; Bestätigung mit einem Tipp; sonst Eingang | Gerät, lokal |
 | 4 Auswerten | Stand: Zusammenfassung, Verlauf nach Themen, Fragen, Entscheidungen, Aufgaben, Empfehlungen | gewählter Modellweg |
 | 5 Wissen | Seite im Notizbuch des Raums; Aufgaben und offene Fragen in den Raum; Merksätze als Vorschlag | Gerät, abgeglichen |
@@ -168,8 +178,13 @@ Regeln (aus #247 übernommen und erweitert):
 - Empfehlungen sind kein Gesprächsinhalt. Sie stehen getrennt, sind als Vorschlag gekennzeichnet und
   wandern nur nach einem Tipp ins Protokoll.
 - „Erledigt“ und „beantwortet“ setzt nur die Person oder ein Beleg, nie das Modell allein.
-- Der Stand wird als Folge von Änderungen fortgeschrieben (hinzufügen, ändern, beantworten). So lässt er
-  sich abgleichen, zusammenführen und Schritt für Schritt nachvollziehen.
+- Der Stand wird als Folge von Schritten fortgeschrieben (hinzufügen, ändern, beantworten, Block öffnen und
+  schließen). Jeder Schritt hat eine stabile ID, nennt die Schritte, auf denen er aufbaut, und verweist auf
+  Belege mit fester Transkriptfassung. Dieselben Schritte ergeben auf jedem Gerät denselben Stand.
+- **Ein Schreiber je Epoche.** Das aufnehmende Gerät besitzt die Sitzung und vergibt Schreiber-Epochen. Ein
+  Mitrechner schreibt nur mit gültiger Epoche. Übernimmt das iPhone nach einem Ausfall, beginnt eine neue
+  Epoche; verspätete Schritte der alten Epoche werden nicht angewandt. Wiederholte Schritte erkennt die ID.
+- Fassung 1 (`LiveItem`) wird verlustfrei und wiederholbar umgerechnet.
 - Am Ende entsteht aus dem Stand und der Feinfassung des Transkripts das Protokoll (bestehende Vorlagen).
   Der Stand bleibt als Verlauf erhalten.
 
@@ -182,25 +197,72 @@ in Stücken auf, das iPhone transkribiert und rechnet, die Watch zeigt nur Dauer
 
 ## 8. Modellwege und Erzeugung
 
-### 8.1 Modellwege für alles über das Transkript hinaus
+### 8.1 Rechenverteilung und Modellwege
+
+Patrick 05.12., 05:11 MEZ: Wenn der PC deutlich schneller ist, übernimmt er (wenn erreichbar), sonst je nach
+Einstellung die Cloud; der langsame Weg auf dem iPhone nur, wenn es nicht anders geht. Es muss immer
+funktionieren.
+
+**Verteiler.** Eine Stelle in VoiceCore entscheidet je Aufgabe, wer rechnet. Die Oberfläche fragt nicht,
+sie zeigt nur an, wer gerade rechnet.
+
+| Aufgabe | Bevorzugt | Dann | Rückfall, immer bereit |
+|---|---|---|---|
+| Sofortanzeige des Gesagten | iPhone (Apple-Erkennung) | – | – |
+| Feintranskription (Zwei-Pass, Sprecher) | eigener PC oder Mac: großes Modell, Sprechertrennung | Cloud-Erkennung, nur wenn ausdrücklich eingeschaltet | iPhone (whisper turbo) |
+| Live-Stand | eigener PC (lokales Modell oder Abo) | Cloud direkt | iPhone (Apple-Modell) |
+| Protokoll und Erzeugung | eigener PC | Cloud direkt | iPhone (lokales Modell, Abschnitt für Abschnitt) |
+| Fragen an Gespräch und Wissen | eigener PC (mit Bedeutungssuche) | Cloud direkt | iPhone (Stichwortsuche, lokales Modell) |
+
+Regeln des Verteilers:
+
+- **Einstellung „Rechnen“** mit drei Stufen: Automatisch (schnellster erlaubter Weg, Standard), Nur eigene
+  Geräte, Nur dieses iPhone. Je Aufgabe und je Gespräch änderbar. Raum, Datenklasse und Kundenprofil
+  schränken die Auswahl ein, nie erweitern sie sie.
+- **Leistung messen statt raten.** Jedes gekoppelte Gerät meldet je Aufgabe einen gemessenen Wert (Sekunden
+  Rechenzeit je Minute Ton, Token je Sekunde). Der Verteiler wählt den Weg mit der kürzesten erwarteten
+  Zeit bis zum Ergebnis, Übertragung eingerechnet. Ein anderer Weg gewinnt erst bei deutlichem Vorsprung
+  (Schwelle festlegen und messen), damit die Wahl nicht pendelt.
+- **Frist und Übernahme.** Jeder Auftrag hat eine Frist bis zum ersten Teilergebnis. Verstreicht sie, bricht
+  die Verbindung ab oder wird die Freigabe widerrufen, übernimmt der nächste Weg mit dem bisherigen
+  Zwischenstand. Der iPhone-Weg ist nie gesperrt und braucht kein Netz.
+- **Erst schnell, dann besser.** Liefert der Rückfall zuerst, bleibt das Ergebnis gültig. Wird später ein
+  besserer Weg erreichbar, entsteht eine neue Fassung (Feintranskript, Protokoll); nichts wird überschrieben,
+  und von Hand Geändertes bleibt führend.
+- **Herkunft sichtbar.** Jedes Ergebnis nennt Gerät, Modell und Weg. Die Statuszeile zeigt den laufenden Weg
+  und jeden Wechsel.
+- **Ton ist die empfindlichste Fracht.** Ton geht nur an den eigenen PC, wenn die Datenklasse es erlaubt, die
+  Kopplung das Recht trägt und der Hinweis an die Teilnehmenden es nennt. Ton an eine Cloud-Erkennung
+  verlangt zusätzlich die ausdrückliche Einstellung und ist bei „confidential“ und „personal“ gesperrt
+  (Entscheid E10). Der PC löscht den übertragenen Ton nach der Rückgabe, sofern das Gespräch nicht ohnehin
+  mit Ton abgeglichen wird.
+
+**Modellwege** (für alles, was ein Sprachmodell rechnet):
 
 | Weg | Rechnet | Transport | Wann |
 |---|---|---|---|
-| A Lokal am iPhone | Apple-Modell oder geladenes lokales Modell | keiner | Standard, offline |
-| B Eigener PC oder Mac | lokales Modell am PC oder Abo-CLI (Claude, Codex) am PC | Ende-zu-Ende verschlüsselt über den Hub (`model_chat` vorhanden), später direkter Kanal | wenn der PC läuft und gekoppelt ist |
+| A Lokal am iPhone | Apple-Modell oder geladenes lokales Modell | keiner | Rückfall, offline, immer bereit |
+| B1 Eigener PC oder Mac, lokal | lokales Modell am PC | Ende-zu-Ende verschlüsselt über den Hub (`model_chat` vorhanden), später direkter Kanal | wenn der PC läuft und gekoppelt ist |
+| B2 Eigener PC als Brücke zur Cloud | Abo-CLI (Claude, Codex) am PC | wie B1, dann vom PC zum Anbieter | zählt als Cloud: gleiche Zustimmung, gleicher Hinweis, gleiche Sperren wie C |
 | C Cloud direkt vom iPhone | API-Endpunkt (Anthropic, OpenAI-kompatibel) | TLS zum Anbieter | unterwegs ohne PC, mit eigenem Schlüssel |
 
 - Die Wahl gilt je Zweck (Live-Stand, Protokoll, Fragen) und kann je Gespräch geändert werden. Der Picker,
   die Zustimmung und die Richtlinie stammen aus #801 T4 und #810 und werden für den Live-Stand geöffnet.
-  Das hebt die bisherige Festlegung „Live-Stand immer lokal“ auf Patricks Wort vom 05.12. auf.
-- Abos (Claude, Codex) lassen sich nach heutigem Stand nur über die CLI am PC oder Mac nutzen (Weg B, wie
+  Das hebt die bisherige Festlegung „Live-Stand immer lokal“ auf Patricks Wort vom 05.12. auf. Voraussetzung
+  ist der Schutzvertrag aus R2: Erst wenn das gemeinsame Versandtor Datenklassen, Einwilligungsintervalle und
+  Widerruf prüft, wird ein externer Weg für den Live-Stand freigeschaltet.
+- Die Zustimmung ist gebunden an Zweck, Anbieter, Ziel, Konfiguration (Fingerabdruck) und Datenumfang. Ändert
+  sich eines davon, gilt sie nicht mehr.
+- Abos (Claude, Codex) lassen sich nach heutigem Stand nur über die CLI am PC oder Mac nutzen (Weg B2, wie
   #804). Direkt vom iPhone geht die Cloud über einen API-Schlüssel (Weg C). Sobald ein Anbieter die
   Abo-Anmeldung für Dritt-Apps erlaubt, kommt sie als weiterer Endpunkt hinzu.
 - Weg B rechnet nicht je Anfrage, sondern als **Mitrechner**: Der PC abonniert die laufende Sitzung, liest
   die neuen Transkriptstücke aus dem Abgleich, schreibt Schritte in den Stand und das iPhone zeigt sie an.
-  Fällt der PC aus, übernimmt Weg A ohne Unterbrechung; beide Wege schreiben dasselbe Format.
-- Externe Wege verlangen die Zustimmung je Gespräch und den Hinweis an die Teilnehmenden (Aufnahme,
-  Transkription, KI, Anbieter). Ein Kundenprofil kann B und C sperren.
+  Der Mitrechner braucht ein eigenes Recht je Kopplung (wie `model_chat_models`, Standard aus) und eine
+  gültige Schreiber-Epoche (Abschnitt 7). Fällt der PC aus, übernimmt Weg A in einer neuen Epoche.
+- Alle Wege außer A sind Übertragungen. Sie verlangen die Zustimmung je Gespräch, die passende Datenklasse
+  und den Hinweis an die Teilnehmenden (Aufnahme, Transkription, KI, Anbieter). Ein Kundenprofil und die
+  Regeln des Raums können B1, B2 und C einzeln sperren.
 
 ### 8.2 Dokumente erzeugen
 
@@ -211,22 +273,29 @@ in Stücken auf, das iPhone transkribiert und rechnet, die Watch zeigt nur Dauer
   entstehen immer als Entwurf, nie als Versand.
 - **Am iPhone:** md, pdf und eml entstehen direkt. docx und pptx erzeugt der PC als Auftrag über den
   Abgleich; die Datei erscheint danach in der Ablage. Ohne erreichbaren PC bleibt der Auftrag sichtbar wartend.
+  Ein Auftrag ist gebunden an Zielgerät, Quellfassung und Freigabestand, hat ein Ablaufdatum, lässt sich
+  widerrufen und ergibt bei Wiederholung dieselbe Datei statt einer zweiten.
+- **Schreibvertrag der Ablage** (Paket A1) ist Voraussetzung für beides: Wer darf wohin schreiben, mit
+  welcher Klasse, als welche Fassung.
 - **Ablageordnung:** `Projekte/<Raum>/<JJJJ-MM-TT Titel>/<Art> <Titel>.<Endung>`, ohne Raum
   `Eingang/<JJJJ-MM>/...`. Nie überschreiben, neue Fassung statt Ersatz (ADR-0029). Die Datenklasse des
   Ordners ist mindestens die höchste Klasse der Quellen.
 
 ## 9. Abgleich
 
-Neue Ende-zu-Ende-verschlüsselte Sammlungen im bestehenden Konto-Abgleich über den Hub:
+### 9.1 Sammlungen
+
+Neue Ende-zu-Ende-verschlüsselte Sammlungen im bestehenden Konto-Abgleich über den Hub. Jedes Objekt trägt
+eine Schema-Version; Löschmarken sind authentisiert (versiegelte Grabsteine wie in der Ablage). Welche
+Objekte überhaupt teilnehmen, entscheidet die Datenklasse (5.2).
 
 | Sammlung | Inhalt | Besonderheit |
 |---|---|---|
 | `raum` | Raum, Mitgliedschaften, Regeln, Kontextschalter | Sperre gewinnt vor Freigabe |
 | `gespraech` | Kopf: Art, Titel, Zeit, Gerät, Raum, Termin, Teilnehmende, Status, Einwilligungs- und Zustimmungsnachweis | klein, sofort |
 | `gespraech_teil` | Transkriptstücke, Notizen, Merker, Anhänge des Stroms (Blobs) | nur anhängen, fortlaufende Nummer |
-| `gespraech_stand` | Schrittfolge des Stands | nur anhängen; Lamport-Zähler wie Ablage |
-| `wissen_seite` | Markdown-Seiten mit Fassungen | Konflikt = zweite Fassung, nie Verlust |
-| `auftrag` | Erzeugungsaufträge und Mitrechner-Anmeldung | läuft ab, wird quittiert |
+| `gespraech_stand` | Schrittfolge des Stands | nur anhängen; Schreiber-Epochen, Schritt-IDs, Abhängigkeiten (Abschnitt 7) |
+| `auftrag` | Erzeugungsaufträge und Mitrechner-Anmeldung | gebunden an Zielgerät, Quellfassung, Freigabestand; läuft ab, widerrufbar, quittiert |
 | `planung` (lesend am iPhone) | Termine und Agenda | führend bleibt die Planung am Desktop |
 
 - Ton wird nicht automatisch abgeglichen. Einstellung „Ton auf andere Geräte laden“: aus, bei Bedarf, im WLAN.
@@ -235,6 +304,21 @@ Neue Ende-zu-Ende-verschlüsselte Sammlungen im bestehenden Konto-Abgleich über
 - Der gemeinsame Besprechungsraum für andere Personen (Epic #1034) bleibt getrennt (Link, eigener
   Schlüssel, CRDT). Er übernimmt das Stand-Format, nicht den Konto-Abgleich.
 - Indizes (FTS5, Vektoren) bleiben gerätelokal und abgeleitet.
+- Wissensseiten haben keine eigene Sammlung. Sie sind Dateien der Ablage (`ablage_datei`) in einer
+  reservierten Wurzel, mit stabiler Seiten-ID im Dateikopf. Es gibt genau eine maßgebliche Fassung.
+
+### 9.2 Löschen über Sammlungen
+
+| Gelöscht wird | Folgt mit | Bleibt |
+|---|---|---|
+| Gespräch | Teile, Ton, Stand, offene Aufträge, Indexeinträge, die abgeleitete Gesprächsseite im Wissen, übernommene Aufgaben und Fragen mit diesem Beleg | bewusst erzeugte Dokumente in der Ablage (Vermerk „Quelle gelöscht“, eigene Frist) |
+| Wissensseite | Indexeintrag, Verweise darauf | das Gespräch |
+| Raum | Mitgliedschaften, Regeln, Kontextschalter | die Einträge selbst; sie fallen in den Eingang |
+
+- Die Löschmarke gewinnt immer. Ein Gerät, das offline war, stellt Gelöschtes nicht wieder her.
+- Verspätete Schritte, Antworten eines Mitrechners und Ergebnisse alter Aufträge zu Gelöschtem werden
+  verworfen und nie neu verarbeitet; der Hub weist sie wie in der Ablage ab.
+- Abgeleitete Inhalte tragen ihre Herkunft, damit die Kaskade sie findet.
 
 ## 10. Das Modul „Wissen“
 
@@ -243,9 +327,9 @@ Neue Ende-zu-Ende-verschlüsselte Sammlungen im bestehenden Konto-Abgleich über
 - **Seitenarten:** Notiz (frei), Gesprächsseite (Zusammenfassung mit Verweis auf das Gespräch), Gedächtnis
   (Merksätze des Assistenten nach #492, nur nach Freigabe), Quelle (Verweis auf Datei, Buch, Webseite),
   Aufgaben und offene Fragen des Raums.
-- **Speicher:** Markdown-Dateien, je Seite eine Datei mit Kopf (Art, Raum, Herkunft, Zeit). Empfehlung:
-  in einer reservierten Wurzel der Ablage, damit Fassungen, Konflikte, Textfassung und Index
-  wiederverwendet werden (Entscheid E1).
+- **Speicher:** Markdown-Dateien, je Seite eine Datei mit Kopf (Seiten-ID, Art, Raum, Herkunft, Zeit), in
+  einer reservierten Wurzel der Ablage. Fassungen, Konflikte, Textfassung, Index und Abgleich kommen aus
+  der Ablage; es gibt keine zweite Wahrheit daneben (Entscheid E1).
 - **Abruf:** kombiniert Stichwort und Bedeutung (`wai-retrieval`, `ablage/semantik`); im Raum zuerst das
   Raumwissen, dann Mein Wissen; Antwort mit Quelle oder ehrlich „kein Beleg“. Am iPhone Stichwortsuche
   lokal (FTS5 vorhanden), Bedeutungssuche über den PC, wenn erreichbar.
@@ -260,10 +344,15 @@ Claude-Worker nach HTML-Vorschau; Codex prüft alles. iOS-Merge nach Mac-Tor und
 
 | Etappe | Ergebnis für den Nutzer | Pakete |
 |---|---|---|
-| 1 Live am iPhone | Ein Reiter Gespräche, Kalender oben rechts, Stand mit Verlauf und Empfehlungen, Modellweg wählbar | I1, I2, I3, I4, I5, I6 |
-| 2 Über Geräte | Gespräche und Stand auf allen Geräten, PC rechnet mit, Dokumente landen sortiert in der Ablage | S1, S2, S3, D2, D5, I8 |
-| 3 Räume und Wissen | Projekträume am iPhone, Modul Wissen auf allen Geräten, Zuordnung mit Vorschlag | R1, R2, D1, D4, I7, I9 |
-| 4 Automatik und Strom | Regeln erzeugen Dokumente, Watch als Tischmikrofon, Fotos, Dateien und Mails im Strom | D3, D6, I10, #252 |
+| 0 Grundlagen | Schutzvertrag und Stand-Vertrag stehen, bevor etwas das Gerät verlässt | R2 Teil a, I4 |
+| 1 Live am iPhone | Ein Reiter Gespräche, Kalender oben rechts (lokal), Stand mit Verlauf und Empfehlungen, danach Rechenverteilung mit Rückfall für Stand und Protokoll | I1, I2, I3, I6, dann I5 und V1 |
+| 2 Räume | Projekträume auf allen Geräten, Regeln und Klassen gelten überall | R1, R2 Teil b |
+| 3 Über Geräte | Gespräche und Stand auf allen Geräten, PC rechnet mit und transkribiert, Dokumente landen sortiert in der Ablage | S1, dann S2, D2 und V2; S3; A1, dann I8 und D5 |
+| 4 Wissen | Modul Wissen auf allen Geräten, Zuordnung mit Vorschlag | D1, D4, I7, I9 |
+| 5 Automatik und Strom | Regeln erzeugen Dokumente, Watch als Tischmikrofon, Fotos, Dateien und Mails im Strom | D3, D6, I10, #252 |
+
+Vor der Umsetzung von S1, S2, I5 und V1 werden die Fälle Offline, Widerruf, Konflikt und Gerätewechsel als
+Prüffälle festgeschrieben (Abschnitt 14) und in die Testvektoren übernommen.
 
 Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 
@@ -290,20 +379,24 @@ Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 | D4 | #1154 | Desktop: Modul Wissen |
 | D5 | #1155 | Desktop: Erzeugen und Ablageordnung |
 | D6 | #1156 | Desktop: Regeln und Zuordnung |
+| A1 | #1166 | Schreibvertrag der Ablage (iPhone, Aufträge) |
+| V1 | #1167 | Rechenverteilung: schnellster erlaubter Weg mit Rückfall |
+| V2 | #1168 | Feintranskription am PC für iPhone-Aufnahmen |
 
-## 12. Entscheide für Codex
+## 12. Entscheide (Codex-Urteil 05.12.: alle JA mit Auflagen)
 
-| Nr. | Frage | Empfehlung |
+| Nr. | Entscheid | Auflage |
 |---|---|---|
-| E1 | Speicher des Wissens | Markdown in reservierter Ablage-Wurzel (Fassungen, Konflikte, Index vorhanden) statt eigener Datenbank |
-| E2 | Abgleich der Gespräche | eigene Sammlungen im Konto-Abgleich (Abschnitt 9), nicht Ablage-Dateien und nicht der Besprechungsraum |
-| E3 | Kanal für den Mitrechner | zuerst Abgleich über den Hub (vorhanden, Takt etwa 10 s), direkter Kanal im Heimnetz als Folgepaket |
-| E4 | docx und pptx am iPhone | Auftrag an den PC; am iPhone nur md, pdf, eml |
-| E5 | Diktatverlauf und Sprachgespräche am Desktop | Diktate ziehen nach Gespräche um; Sprachgespräche bleiben im Start-Chat und erscheinen in Gespräche als Art |
-| E6 | Live-Stand über externe Wege | öffnen wie in 8.1; Richtlinie und Zustimmung je Gespräch, Kundenprofil kann sperren |
-| E7 | Termine am iPhone | Gerätekalender nur lesend; Planen legt einen Planungsentwurf an, Einladungen versendet der Desktop |
-| E8 | Stand-Vertrag | `lva.stand/2` als Schrittfolge mit Themenblöcken; Fassung 1 wird beim Öffnen umgerechnet |
-| E9 | Kontextschalter | abgleichen; bei Widerspruch gewinnt „aus“ und „gesperrt“ |
+| E1 | Wissen als Markdown in reservierter Ablage-Wurzel | eine maßgebliche Fassung mit stabiler Seiten-ID; keine zweite Sammlung neben `ablage_datei` |
+| E2 | Eigene Sammlungen für Gespräche im Konto-Abgleich | Schema-Version, authentisierte Löschmarken, Teilnahme am Abgleich je Datenklasse |
+| E3 | Mitrechner zuerst über den Hub, direkter Kanal später | Kopplungsrechte erhalten, Wiederholungen erkennen, Wechsel des Mitrechners gegen verspätete Schreibzugriffe sichern |
+| E4 | docx und pptx am iPhone als Auftrag an den PC | Auftrag an Zielgerät, Quellfassung und Freigabestand binden; wiederholbar ohne Doppel, widerrufbar, mit Ablaufdatum |
+| E5 | Diktate ziehen am Desktop nach Gespräche; Sprachgespräche als Verweise | bestehende IDs, Verweise, Audiodateien und Löschregeln bleiben |
+| E6 | Live-Stand über externe Wege | gemeinsames Versandtor vor der Freischaltung; Zustimmung an Zweck, Anbieter, Ziel, Konfiguration, Datenumfang binden; PC mit Cloud-CLI zählt als Cloud |
+| E7 | Gerätekalender am iPhone nur lesend | Zugriff ausdrücklich erlauben; Übernahme und Weitergabe von Titel, Teilnehmenden, Agenda getrennt begrenzen |
+| E8 | `lva.stand/2` als Schrittfolge | stabile Schritt-IDs, kausale Abhängigkeiten, deterministische Zusammenführung, versionsfeste Belege; Umrechnung von Fassung 1 verlustfrei und wiederholbar |
+| E9 | Kontextschalter abgleichen | „aus“ gewinnt; späteres bewusstes Einschalten möglich; Mitgliedschaftsschalter und Ablage-Freigabe an/aus/gesperrt getrennt |
+| E10 | Ton zur Feintranskription an den eigenen PC, Cloud-Erkennung nur ausdrücklich (neu in Fassung 3, Urteil offen) | Empfehlung: eigener PC bei Klasse bis „intern“ mit Kopplungsrecht und Hinweis; Cloud-Erkennung nur mit eigener Einstellung, bei „confidential“ und „personal“ gesperrt; Ton am PC nach Rückgabe löschen |
 
 ## 13. Abgrenzung zu laufenden Strängen
 
@@ -316,6 +409,44 @@ Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 | #396 Notizbuch für den Assistenten, #492 Gedächtnis | werden Seitenarten im Wissen (D4) |
 | #395 Ablage | bleibt Speicher und Index; neu sind Schreibweg am iPhone (I8) und Ablageordnung (D5) |
 | #247, #252, #253 iOS und Watch live | #252 wird in Etappe 4 fortgeführt; #248 (Stand) wird durch I4 abgelöst |
-| #801 Transkription und Modellwahl | Grundlage für I5; keine Änderung an der Transkription |
+| #801 Transkription und Modellwahl | Grundlage für I5 und V1; V2 ergänzt die Feintranskription am PC |
+| Thread „Protokoll am iPhone reparieren“ | behebt den heutigen Ausfall der Protokollerzeugung; V1 baut den Verteiler darauf, ohne den Fehlerpfad doppelt anzufassen |
 | #1134 iOS Vorlesen, Kopfzeilen | I1 baut auf den vereinheitlichten Kopfzeilen auf |
 | #1011 Bibliothek und Vorlesen-Abgleich | unberührt |
+
+## 14. Auflagen der Codex-Prüfung und Prüffälle
+
+Befunde zu Fassung 1 (Kopf bfb909d8) und wo sie eingearbeitet sind:
+
+| Stufe | Befund | Eingearbeitet in |
+|---|---|---|
+| KRITISCH | Einwilligung erst nach Erkennung weiterer Stimmen ist zu spät | 3 (Leitgedanke 2), 4.1 |
+| KRITISCH | Neue Sammlungen dürfen die gerätelokale Haltung von „personal“ und „confidential“ nicht umgehen | 3 (Leitgedanke 5), 5.2, 9.1 |
+| KRITISCH | Versandtor muss auf beiden Geräten Zweck, Einwilligungsintervalle, Klassen und Widerruf prüfen | 5.2, 8.1, Paket R2 Teil a vor I5 |
+| HOCH | Gleichzeitiges Schreiben von PC und iPhone bei Netztrennung | 7 (Schreiber-Epochen), 9.1 |
+| HOCH | Löschkaskaden über Sammlungen und abgeleitete Seiten | 9.2 |
+| Reihenfolge | Schutzvertrag und Stand-Vertrag zuerst, Räume vor geräteübergreifenden Gesprächen, Schreibvertrag der Ablage vor Erzeugung | 11 |
+
+Prüffälle, die vor S1, S2 und I5 als Tests feststehen:
+
+1. **Offline:** iPhone nimmt ohne Netz auf; nach Rückkehr erscheinen Gespräch und Stand vollständig und einmal.
+2. **Widerruf:** Zustimmung wird mitten in der Sitzung widerrufen; ab dem Widerruf verlässt kein Stück das
+   Gerät, laufende Anfragen werden verworfen, der Stand rechnet lokal weiter.
+3. **Einwilligungsintervall:** Stücke aus einer Zeit ohne Nachweis gehen an kein Modell, auch nicht lokal
+   in die Auswertung.
+4. **Konflikt:** PC und iPhone schreiben nach einer Netztrennung beide; es gilt nur die aktuelle Epoche,
+   kein Eintrag doppelt, keiner verloren, der zum gültigen Schreiber gehört.
+5. **Gerätewechsel:** Mitrechner wechselt von PC zu Mac; verspätete Schritte des PC werden nicht angewandt.
+6. **Klasse:** Gespräch in einem Raum der Klasse „personal“ erscheint auf keinem anderen Gerät und in
+   keinem Auftrag.
+7. **Löschen:** Gespräch wird am iPhone gelöscht, während der PC offline einen Auftrag dazu bearbeitet; das
+   Ergebnis wird verworfen, nichts taucht wieder auf.
+8. **Konfigurationswechsel:** Modell oder Ziel am PC ändert sich während der Sitzung; die Zustimmung gilt
+   nicht mehr, der externe Weg hält an, bis neu zugestimmt ist, das iPhone rechnet weiter.
+9. **Übernahme:** Der PC verschwindet mitten in Protokoll oder Feintranskription; das iPhone liefert ohne
+   Zutun ein vollständiges Ergebnis. Kehrt der PC zurück, entsteht eine bessere Fassung, ohne Handänderungen
+   zu verlieren.
+10. **Ton und Klasse:** Ton eines Gesprächs der Klasse „personal“ oder „confidential“ erreicht weder PC noch
+    Cloud; die Aufgabe läuft trotzdem auf dem iPhone durch.
+11. **Kein Weg erlaubt, kein Netz, voller Speicher:** Das Protokoll entsteht trotzdem (abschnittsweise), oder
+    die App sagt genau, was fehlt, und setzt ohne Verlust fort.
