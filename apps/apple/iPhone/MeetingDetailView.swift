@@ -109,6 +109,11 @@ struct MeetingDetailView: View {
         Task { @MainActor in
             // Erst nach dem Wechsel des Reiters stehen die Absätze im Baum.
             try? await Task.sleep(for: .milliseconds(200))
+            // Die Liste legt Absätze erst beim Scrollen an, ein einzelner Sprung landet bei fernen Stellen zu kurz.
+            for _ in 0..<3 {
+                proxy.scrollTo(target, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(120))
+            }
             withAnimation { proxy.scrollTo(target, anchor: .center) }
             scrollTarget = nil
         }
