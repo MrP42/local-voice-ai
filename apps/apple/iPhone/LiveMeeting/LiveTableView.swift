@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Tischmodus (I6, lva#1141; Vorschau Bildschirme 4 und 24): Das iPhone liegt auf dem Tisch und zeigt groß und ruhig
 /// das laufende Thema. Zwei Knöpfe: Merker und Pause. Der Bildschirm bleibt wach, solange die Aufnahme läuft
-/// (`IdleTimerGuard` im Modell).
+/// (`IdleTimerGuard` im Modell). Lesetext wächst mit der Schrifteinstellung; begrenzt ist nur die Beschriftung der Knöpfe.
 struct LiveTableView: View {
     let seconds: Double
     let recording: Bool
@@ -16,33 +16,43 @@ struct LiveTableView: View {
     let onClose: () -> Void
 
     /// Schriftgrade für 60 cm Leseabstand (Vorschau): Thema 27 pt, Einträge 19 pt, Etikett 13 pt.
-    /// Sie wachsen mit der Schrifteinstellung bis 38, 27 und 17 pt; darüber passen auf dem liegenden
-    /// iPhone weniger als drei Wörter in eine Zeile.
-    static let topicSize: CGFloat = 27, topicCap: CGFloat = 38
-    static let entrySize: CGFloat = 19, entryCap: CGFloat = 27
-    static let labelSize: CGFloat = 13, labelCap: CGFloat = 17
-    static let clockSize: CGFloat = 54, clockSizeLargeType: CGFloat = 44
+    /// Lesetext wächst ohne Deckel mit der Schrifteinstellung bis zur größten Stufe und bricht um; der Inhalt scrollt.
+    static let topicSize: CGFloat = 27
+    static let entrySize: CGFloat = 19
+    static let labelSize: CGFloat = 13
+    /// Die Uhr steht fest bei 54 pt: größer als Fließtext in der größten Schrifteinstellung (53 pt).
+    static let clockSize: CGFloat = 54
+    /// Nur die Beschriftung der beiden Knöpfe ist begrenzt, damit beide auf den Bildschirm passen;
+    /// beim Gedrückthalten erscheint sie groß.
+    static let buttonSize: CGFloat = 19, buttonCap: CGFloat = 27
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title) private var topicScaled = LiveTableView.topicSize
     @ScaledMetric(relativeTo: .title3) private var entryScaled = LiveTableView.entrySize
     @ScaledMetric(relativeTo: .footnote) private var labelScaled = LiveTableView.labelSize
+    @ScaledMetric(relativeTo: .title3) private var buttonScaled = LiveTableView.buttonSize
 
-    private var topicFont: Font { .system(size: min(topicScaled, Self.topicCap), weight: .bold) }
-    private var entryFont: Font { .system(size: min(entryScaled, Self.entryCap)) }
-    private var labelFont: Font { .system(size: min(labelScaled, Self.labelCap), weight: .bold) }
+    private var topicFont: Font { .system(size: topicScaled, weight: .bold) }
+    private var entryFont: Font { .system(size: entryScaled) }
+    private var labelFont: Font { .system(size: labelScaled, weight: .bold) }
+    private var buttonFont: Font { .system(size: min(buttonScaled, Self.buttonCap), weight: .bold) }
     private var large: Bool { typeSize.isAccessibilitySize }
+    /// Bei sehr großer Schrift bekommt der Text mehr Breite.
+    private var side: CGFloat { large ? 16 : 24 }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                clockRow
+                markerNote
                 if let topic = display.current { current(topic) } else { waiting }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24).padding(.top, 6).padding(.bottom, 16)
+            .padding(.horizontal, side).padding(.top, 6).padding(.bottom, 16)
         }
         .background(VoicePalette.background)
+        // Uhr und „Tischmodus beenden“ stehen fest über dem Inhalt, die beiden Knöpfe fest darunter:
+        // Bei großer Schrift scrollt nur der Lesetext.
+        .safeAreaInset(edge: .top, spacing: 0) { clockBar }
         .safeAreaInset(edge: .bottom, spacing: 0) { controls }
         .accessibilityIdentifier("liveTable")
     }
@@ -52,33 +62,49 @@ struct LiveTableView: View {
         return recording ? "Aufnahme läuft, " + time : "Aufnahme pausiert bei " + time
     }
 
+    private var clockBar: some View {
+        clockRow.padding(.horizontal, side).padding(.top, 6).padding(.bottom, 4)
+            // Deckende Fläche bis unter die Statusleiste: Der Inhalt scheint sonst durch.
+            .background { VoicePalette.background.ignoresSafeArea(edges: .top) }
+    }
+
     private var clockRow: some View {
         HStack(alignment: .center, spacing: 12) {
             Circle().fill(recording ? VoicePalette.danger : VoicePalette.text.opacity(0.4)).frame(width: 14, height: 14).accessibilityHidden(true)
             Text(LiveMeetingScreen.clock(seconds))
-                .font(.system(size: large ? Self.clockSizeLargeType : Self.clockSize, weight: .bold).monospacedDigit())
+                .font(.system(size: Self.clockSize, weight: .bold).monospacedDigit())
                 .minimumScaleFactor(0.6).lineLimit(1)
                 .accessibilityLabel(clockSpoken)
             Spacer(minLength: 0)
             Button(action: onClose) {
-                Image(systemName: "arrow.down.right.and.arrow.up.left").font(.title3.weight(.semibold))
+                // Feste Größe: Das Symbol bleibt im Kreis; der Name erscheint bei großer Schrift beim Gedrückthalten.
+                Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 20, weight: .semibold))
                     .frame(width: 48, height: 48).background(VoicePalette.text.opacity(0.08), in: Circle()).contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Tischmodus beenden")
+            .accessibilityShowsLargeContentViewer { Label("Tischmodus beenden", systemImage: "arrow.down.right.and.arrow.up.left") }
             .accessibilityIdentifier("liveTableClose")
         }
     }
 
+    /// Zahl und Zeit der Merker stehen als Lesetext oben im Inhalt, nicht in der Knopfleiste.
+    @ViewBuilder private var markerNote: some View {
+        if let last = markers.last {
+            Label(Self.markerLine(count: markers.count, last: last.at), systemImage: "flag.fill")
+                .font(labelFont).foregroundStyle(VoicePalette.secondaryText).padding(.bottom, 8)
+                .accessibilityIdentifier("liveTableMarkers")
+        }
+    }
+
     @ViewBuilder private func current(_ topic: LiveStandDisplay.Topic) -> some View {
-        label((recording ? "JETZT" : "PAUSIERT") + number(topic))
+        label((recording ? "JETZT" : "PAUSIERT") + number(topic)).padding(.top, 4)
         Text(topic.title).font(topicFont).padding(.top, 6).padding(.bottom, 12)
             .accessibilityAddTraits(.isHeader).accessibilityIdentifier("liveTableTopic")
         ForEach(shownEntries(topic)) { entry in
             row(LiveStandStyle.icon(entry), entry.text, mark: entry.owner, spoken: LiveStandStyle.spoken(entry))
         }
-        // Bei sehr großer Schrift steht nur das laufende Thema da; nichts wird abgeschnitten.
-        if !large { asides(topic) }
+        asides(topic)
     }
 
     @ViewBuilder private func asides(_ topic: LiveStandDisplay.Topic) -> some View {
@@ -141,12 +167,7 @@ struct LiveTableView: View {
     // MARK: Knöpfe
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let last = markers.last {
-                Text(Self.markerLine(count: markers.count, last: last.at))
-                    .font(labelFont).foregroundStyle(VoicePalette.secondaryText)
-                    .accessibilityIdentifier("liveTableMarkers")
-            }
+        Group {
             // Bei sehr großer Schrift stehen die Knöpfe untereinander.
             if large {
                 VStack(spacing: 10) { markerButton; pauseButton }
@@ -154,7 +175,7 @@ struct LiveTableView: View {
                 HStack(spacing: 14) { markerButton; pauseButton }
             }
         }
-        .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 8)
+        .padding(.horizontal, side).padding(.top, 10).padding(.bottom, 8)
         // Deckende Fläche: Der Inhalt scheint sonst unter den Knöpfen durch.
         .background { VoicePalette.background.ignoresSafeArea(edges: .bottom) }
     }
@@ -167,6 +188,7 @@ struct LiveTableView: View {
     private var markerButton: some View {
         Button(action: onMarker) { bigLabel("Merker", "flag", primary: false) }
             .buttonStyle(.plain)
+            .accessibilityShowsLargeContentViewer { Label("Merker", systemImage: "flag") }
             .accessibilityHint("Markiert diese Stelle der Aufnahme")
             .accessibilityIdentifier("liveTableMarker")
     }
@@ -174,12 +196,13 @@ struct LiveTableView: View {
     private var pauseButton: some View {
         Button(action: onPause) { bigLabel(recording ? "Pause" : "Weiter", recording ? "pause.fill" : "play.fill", primary: true) }
             .buttonStyle(.plain)
+            .accessibilityShowsLargeContentViewer { Label(recording ? "Pause" : "Weiter", systemImage: recording ? "pause.fill" : "play.fill") }
             .accessibilityIdentifier("liveTablePause")
     }
 
     private func bigLabel(_ title: String, _ icon: String, primary: Bool) -> some View {
         Label(title, systemImage: icon)
-            .font(.system(size: min(entryScaled, Self.entryCap), weight: .bold))
+            .font(buttonFont)
             .frame(maxWidth: .infinity, minHeight: 68)
             .foregroundStyle(primary ? VoicePalette.ink : VoicePalette.text)
             .background(primary ? VoicePalette.brand : VoicePalette.text.opacity(0.08), in: Capsule())

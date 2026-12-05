@@ -98,6 +98,26 @@ final class LiveStandDisplayTests: XCTestCase {
         XCTAssertEqual(display.openQuestions.map(\.id), ["q1"])
     }
 
+    func testAnswerQuotesAreNotCrowdedOutByQuestionQuotes() throws {
+        // Drei Stellen zur Frage und eine spätere zur Antwort: Die Antwortstelle darf nicht an der Obergrenze scheitern.
+        var stand = stand()
+        stand.blocks[2].items[0].evidence = [ref("f1", 1000, 2000), ref("f2", 3000, 4000), ref("f3", 5000, 6000)]
+        stand.blocks[2].items[0].answer_evidence = [ref("f4", 9000, 9500)]
+        let segments = [
+            LiveSegment(id: "f1", start: 1, end: 2, text: "Erste Stelle der Frage."),
+            LiveSegment(id: "f2", start: 3, end: 4, text: "Zweite Stelle der Frage."),
+            LiveSegment(id: "f3", start: 5, end: 6, text: "Dritte Stelle der Frage."),
+            LiveSegment(id: "f4", start: 9, end: 9.5, text: "Die Antwort.")
+        ]
+        let question = try XCTUnwrap(LiveStandDisplay(stand).entry("q1"))
+        XCTAssertEqual(LiveStandDisplay.quotes(for: question.evidence, in: segments).map(\.id), ["f1", "f2", "f3"])
+        XCTAssertEqual(LiveStandDisplay.quotes(for: question.answerEvidence, in: segments).map(\.text), ["Die Antwort."])
+        // Gemeinsam begrenzt fiele genau die Antwort weg; deshalb führt der Eintrag beide Listen getrennt.
+        XCTAssertEqual(LiveStandDisplay.quotes(for: stand.evidence(for: "q1"), in: segments).map(\.id), ["f1", "f2", "f3"])
+        // Antwortstellen gibt es nur an Fragen.
+        XCTAssertEqual(LiveStandDisplay(stand).entry("a1")?.answerEvidence, [])
+    }
+
     func testClosingThroughTheStandChangesTheDisplay() {
         var stand = stand()
         XCTAssertTrue(stand.confirmDone("q1"))

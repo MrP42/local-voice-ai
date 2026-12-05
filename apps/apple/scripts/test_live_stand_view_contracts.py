@@ -85,6 +85,8 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertIn("LiveMeetingBoard(content: content, actions: actions, notes: $model.notes)", frame)
         for action in ("confirmDone: { id in model.confirmDone(id) }", "discard: { id in model.discard(id) }",
                        "rejectAnswer: { id in model.rejectAnswer(id) }", "setMarker: { model.setMarker() }",
+                       "adoptProposal: { id in model.adoptRecommendation(id) }",
+                       "discardProposal: { id in model.discardRecommendation(id) }",
                        "pause: { model.pause() }", "resume: { model.resume() }"):
             self.assertIn(action, frame)
         self.assertIn("stand: model.live", frame)
@@ -110,13 +112,12 @@ class LiveStandViewContracts(unittest.TestCase):
                          "ForEach(display.topics) { topic in topicBlock(topic) }",
                          "if !display.proposals.isEmpty { proposalArea }", 'select(.entry(entry.id))',
                          'Label("Vorschläge der KI", systemImage: "sparkles")', "dash: [5, 4]",
-                         '"Vorschläge stehen nicht im Protokoll."'):
+                         '"Vorschläge stehen erst im Stand, wenn du sie übernimmst."'):
             self.assertIn(required, body)
-        # Ohne Termin gibt es keine Agenda-Leiste; Vorschläge werden hier nicht übernommen.
-        self.assertNotIn("adopt", views)
         # Abhaken und Verwerfen nur für offene Aufgaben und Fragen; „Noch offen“ nur bei vorgeschlagener Antwort.
         sheet = views.split("struct LiveStandItemSheet: View", 1)[1].split("struct LiveAgendaSheet: View", 1)[0]
-        self.assertIn("if let entry = detail.entry, entry.canClose { actions(entry) }", sheet)
+        self.assertIn("if let entry = detail.entry, entry.canClose { actions(entry, answerShown: !detail.answerQuotes.isEmpty) }", sheet)
+        self.assertEqual(sheet.count(".accessibilityIdentifier(id)"), 2)  # Zitat und Knopf tragen die übergebene Kennung
         proposed = sheet.split("if entry.state == .answerProposed {", 1)[1].split("} else {", 1)[0]
         self.assertIn("rejectAnswer(entry.id)", proposed)
         self.assertEqual(sheet.count("rejectAnswer(entry.id)"), 1)
@@ -138,35 +139,189 @@ class LiveStandViewContracts(unittest.TestCase):
         for bad in ('Text("Belegt")', 'Text("von der KI geprüft")', 'Label("Verifiziert", systemImage: "x")'):
             self.assertTrue(any(re.search(r"verifizier|geprüft|belegt|bewiesen", t, re.I) for t in literals(bad)))
 
-    def test_table_mode_sizes_are_readable_from_sixty_centimetres(self):
-        """Abnahme lva#1141: Schriftgrad belegt. Vorschau Bildschirme 4 und 24."""
+    def test_every_control_is_wired_to_its_own_action(self):
+        """Gegenproben aus der Prüfung: vertauschte Aktionen, ein Zitat ohne Sprung, eine wirkungslose Pause
+        oder eine verworfene Auswahl fallen hier auf. Jede Zeile nennt Knopf und Aktion zusammen."""
+        views, table = read(VIEWS[0]), read(VIEWS[1])
+        screen = read("iPhone/LiveMeeting/LiveMeetingViews.swift")
+        sheet = views.split("struct LiveStandItemSheet: View", 1)[1].split("struct LiveAgendaSheet: View", 1)[0]
+        for line in (
+            'actionButton(answerShown ? "Ja, abschließen" : "Beantwortet", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }',
+            'actionButton("Noch offen", "arrow.uturn.backward", primary: false, id: "liveItemReopen") { rejectAnswer(entry.id) }',
+            'actionButton(entry.kind == .question ? "Beantwortet" : "Erledigt", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }',
+            'actionButton("Verwerfen", "xmark", primary: false, id: "liveItemDiscard") { discard(entry.id) }',
+            'actionButton("Übernehmen", "plus", primary: true, id: "liveProposalAdopt") { adoptProposal(proposal.id) }',
+            'actionButton("Verwerfen", "xmark", primary: false, id: "liveProposalDiscard") { discardProposal(proposal.id) }',
+            "Button { action(); dismiss() } label: {",
+            "Button { jump(quote.id); dismiss() } label: {",
+            'ForEach(detail.quotes) { quote in quoteRow(quote, id: "liveItemQuote") }',
+            'ForEach(quotes) { quote in quoteRow(quote, id: "liveItemAnswerQuote") }',
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(sheet.count(line), 1)
+        # Jede Aktion hat genau ihre Knöpfe; keine steht zusätzlich an einem fremden.
+        for call, count in (("confirmDone(entry.id)", 2), ("discard(entry.id)", 1), ("rejectAnswer(entry.id)", 1),
+                            ("adoptProposal(proposal.id)", 1), ("discardProposal(proposal.id)", 1), ("jump(", 1)):
+            with self.subTest(call=call):
+                self.assertEqual(sheet.count(call), count)
+        stand = views.split("struct LiveStandView: View", 1)[1].split("/// Inhalt des Blatts", 1)[0]
+        for line in ("Button(action: openAgenda) {", "Button { select(.topic(topic.id)) } label: {",
+                     "Button { confirmDone(entry.id) } label: {", "Button { select(.entry(entry.id)) } label: { entryLabel(entry) }",
+                     "Button { select(.proposal(proposal.id)) } label: {"):
+            with self.subTest(line=line):
+                self.assertEqual(stand.count(line), 1)
+        # In der Liste selbst wird nichts verworfen und kein Vorschlag übernommen: Das geht nur im Blatt.
+        for absent in ("discard", "adopt", "rejectAnswer"):
+            self.assertNotIn(absent, stand)
+        self.assertIn("Button { dismiss(); select(.agenda(point.id)) } label: {", views)
+        board = screen.split("struct LiveMeetingBoard: View", 1)[1].split("private struct LiveTranscriptView", 1)[0]
+        for line in (
+            ".sheet(item: $selection) { selection in",
+            "LiveStandItemSheet(detail: LiveStandDetail.resolve(selection, display: display, stand: content.stand, segments: content.segments),",
+            "confirmDone: actions.confirmDone, discard: actions.discard, rejectAnswer: actions.rejectAnswer,",
+            "adoptProposal: actions.adoptProposal, discardProposal: actions.discardProposal, jump: jump)",
+            "LiveStandView(display: display, aiAllowed: content.aiAllowed, select: { selection = $0 },",
+            "confirmDone: actions.confirmDone, openAgenda: { showAgenda = true }, lead: lead)",
+            ".sheet(isPresented: $showAgenda, onDismiss: showPending) {",
+            "LiveAgendaSheet(display: display) { pendingSelection = $0 }",
+            "pendingSelection = nil; selection = next",
+            "guard let target = LiveRefinement.displayTarget(for: id, in: content.segments) else { return }",
+            "jumpTo = target; tab = .transcript",
+            "LiveTranscriptView(content: content, jumpTo: jumpTo, lead: lead)",
+            "onMarker: actions.setMarker,",
+            "onPause: { content.recording ? actions.pause() : actions.resume() },",
+            "onClose: { tableMode = false })",
+            "Button { tableMode = true } label: {",
+            'barButton("Merker", "flag", id: "liveMarker", action: actions.setMarker)',
+            'barButton("Weiter", "play.fill", id: "livePause", action: actions.resume)',
+            'barButton("Pause", "pause.fill", id: "livePause", action: actions.pause)',
+            'barButton("Notiz", "square.and.pencil", id: "liveNote") { tab = .notes }',
+            "Button(action: actions.stop) {",
+            "Button(action: action) {",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(board.count(line), 1)
+        transcript = screen.split("private struct LiveTranscriptView", 1)[1]
+        self.assertIn(".onChange(of: jumpTo, initial: true) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }", transcript)
+        self.assertIn('.accessibilityIdentifier(jumpTo == s.id ? "liveSegmentShown" : "liveSegment")', transcript)
+        for line in ('Button(action: onMarker) { bigLabel("Merker", "flag", primary: false) }',
+                     'Button(action: onPause) { bigLabel(recording ? "Pause" : "Weiter", recording ? "pause.fill" : "play.fill", primary: true) }',
+                     "Button(action: onClose) {"):
+            with self.subTest(line=line):
+                self.assertEqual(table.count(line), 1)
+
+    def test_answer_places_have_their_own_section_before_the_decision(self):
+        """Die Stellen der Frage verdrängen die Stelle der Antwort nie; wer abschließt, sieht sie vorher."""
+        views = read(VIEWS[0])
+        core = read("VoiceCore/Sources/VoiceCore/LiveStandDisplay.swift")
+        self.assertIn("evidence: item.evidence, answerEvidence: kind == .question ? item.answer_evidence : [])", core)
+        resolve = views.split("static func resolve(", 1)[1].split("/// Blatt zu einem Eintrag", 1)[0]
+        entry = resolve.split("case .entry(let id):", 1)[1].split("case .topic(let id):", 1)[0]
+        self.assertIn("quotes: LiveStandDisplay.quotes(for: entry.evidence, in: segments), entry: entry)", entry)
+        self.assertIn("detail.answerQuotes = LiveStandDisplay.quotes(for: entry.answerEvidence, in: segments)", entry)
+        self.assertIn('detail.answerTitle = entry.state == .answerProposed ? "Mögliche Antwort" : "Antwort"', entry)
+        # Die gemischte Liste des Stands (Frage und Antwort zusammen) speist kein Blatt eines Eintrags.
+        self.assertNotIn("stand.evidence(for:", entry)
+        content = views.split("@ViewBuilder private func content(_ detail: LiveStandDetail) -> some View {", 1)[1].split("private func heading", 1)[0]
+        order = [content.index(part) for part in (
+            "if let title = detail.answerTitle { answer(title, detail.answerQuotes) }",
+            "if let entry = detail.entry, entry.canClose { actions(entry, answerShown: !detail.answerQuotes.isEmpty) }",
+            "if let proposal = detail.proposal { proposalActions(proposal) }",
+            "heading(detail.quoteTitle)")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('"Die Stelle der möglichen Antwort steht nicht mehr im Transkript."', views)
+        # VoiceOver nennt, wer es gesagt hat.
+        self.assertIn('let who: String = quote.speaker.map { "Zitat von " + $0 } ?? "Zitat"', views)
+        self.assertIn('return who + ": " + quote.text + ", bei " + time', views)
+        self.assertIn(".accessibilityLabel(Self.spoken(quote))", views)
+
+    def test_largest_text_size_keeps_controls_fixed_and_text_whole(self):
+        """Bilder zu 6ce33771: Bei größter Schrift brach die Uhr um, der Titel war gekürzt, Kopf und Hinweis nahmen
+        den halben Bildschirm, und ein langer Knopfname lief aus dem Knopf."""
+        screen = read("iPhone/LiveMeeting/LiveMeetingViews.swift")
+        board = screen.split("struct LiveMeetingBoard: View", 1)[1].split("private struct LiveTranscriptView", 1)[0]
+        self.assertIn("if large { compactHeader } else { header; hintBanner }", board)
+        self.assertIn("Text(LiveMeetingScreen.clock(content.seconds)).font(.headline.monospacedDigit()).lineLimit(1).fixedSize()", board)
+        compact = board.split("private var compactHeader: some View", 1)[1].split("@ViewBuilder private var hintBanner", 1)[0]
+        self.assertIn("clock", compact)
+        self.assertIn("tableButton", compact)
+        self.assertNotIn("titleText", compact)
+        lead = board.split("private var lead: AnyView? {", 1)[1].split("/// Statuszeile", 1)[0]
+        self.assertIn("guard large else { return nil }", lead)
+        self.assertIn("Text(titleText).font(.headline).accessibilityAddTraits(.isHeader)", lead)
+        self.assertIn("marks", lead)
+        self.assertIn("Text(hint)", lead)
+        self.assertNotIn(".lineLimit(", lead)
+        # Der Kopf scrollt in allen drei Reitern mit.
+        self.assertIn("if let lead { lead }", read(VIEWS[0]).split("struct LiveStandView: View", 1)[1].split("@ViewBuilder private var notices", 1)[0])
+        self.assertIn("if let lead { lead }", screen.split("private struct LiveTranscriptView", 1)[1])
+        self.assertIn("VStack(alignment: .leading, spacing: 12) { lead; notesEditor.frame(minHeight: 320) }", board)
+        # Bedienknöpfe mit festem Symbol nennen ihren Namen beim Gedrückthalten.
+        self.assertIn('.accessibilityShowsLargeContentViewer { Label("Tischmodus", systemImage: "arrow.up.left.and.arrow.down.right") }', board)
+        views = read(VIEWS[0])
+        button = views.split("private func actionButton(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("if typeSize.isAccessibilitySize { Text(title).multilineTextAlignment(.center) } else { Label(title, systemImage: icon) }", button)
+        self.assertIn(".padding(.horizontal, 16).padding(.vertical, 8)", button)
+        self.assertNotIn("Capsule()", button)
+        # Blätter decken in halber Höhe.
+        self.assertEqual(views.count(".presentationBackground(VoicePalette.background)"), 2)
+        self.assertIn(".scrollContentBackground(.hidden).background(VoicePalette.background)", views)
+
+    def test_table_mode_reading_text_grows_without_a_cap(self):
+        """Abnahme lva#1141: Schriftgrad für 60 cm, Vorschau Bildschirme 4 und 24. Lesetext wächst bis zur
+        größten Schrifteinstellung und bricht um; begrenzt ist nur die Beschriftung der zwei Knöpfe."""
         table = read(VIEWS[1])
-        self.assertIn("static let topicSize: CGFloat = 27, topicCap: CGFloat = 38", table)
-        self.assertIn("static let entrySize: CGFloat = 19, entryCap: CGFloat = 27", table)
-        self.assertIn("static let clockSize: CGFloat = 54, clockSizeLargeType: CGFloat = 44", table)
-        # Die Schrift wächst mit der Einstellung und ist erst oberhalb der Vorschau-Werte gedeckelt.
-        self.assertIn("@ScaledMetric(relativeTo: .title) private var topicScaled = LiveTableView.topicSize", table)
-        self.assertIn("@ScaledMetric(relativeTo: .title3) private var entryScaled = LiveTableView.entrySize", table)
-        self.assertIn(".system(size: min(topicScaled, Self.topicCap), weight: .bold)", table)
-        self.assertIn(".system(size: min(entryScaled, Self.entryCap))", table)
-        # Einträge stehen nie kleiner da als der Fließtext der größten Standardstufe (xxxL: 23 pt bei 17 pt Basis).
-        self.assertGreaterEqual(19 * 26 / 20, 23)
-        # Nichts wird abgeschnitten: Inhalt scrollt, Texte haben keine Zeilengrenze außer der Uhr.
+        for line in ("static let topicSize: CGFloat = 27", "static let entrySize: CGFloat = 19", "static let labelSize: CGFloat = 13",
+                     "static let clockSize: CGFloat = 54", "static let buttonSize: CGFloat = 19, buttonCap: CGFloat = 27",
+                     "@ScaledMetric(relativeTo: .title) private var topicScaled = LiveTableView.topicSize",
+                     "@ScaledMetric(relativeTo: .title3) private var entryScaled = LiveTableView.entrySize",
+                     "@ScaledMetric(relativeTo: .footnote) private var labelScaled = LiveTableView.labelSize",
+                     "private var topicFont: Font { .system(size: topicScaled, weight: .bold) }",
+                     "private var entryFont: Font { .system(size: entryScaled) }",
+                     "private var labelFont: Font { .system(size: labelScaled, weight: .bold) }",
+                     "private var buttonFont: Font { .system(size: min(buttonScaled, Self.buttonCap), weight: .bold) }"):
+            with self.subTest(line=line):
+                self.assertIn(line, table)
+        code = "\n".join(line.split("//", 1)[0] for line in table.splitlines())
+        # Genau ein Deckel, und er gehört den Knöpfen.
+        self.assertEqual(code.count("min("), 1)
+        self.assertEqual(set(re.findall(r"\b\w+Cap\b", code)), {"buttonCap"})
+        self.assertEqual(code.count("buttonFont"), 2)
+        self.assertIn(".font(buttonFont)", table.split("private func bigLabel", 1)[1])
+        self.assertEqual(table.count(".accessibilityShowsLargeContentViewer {"), 3)  # Merker, Pause, Tischmodus beenden
+        self.assertIn('Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 20, weight: .semibold))', table)
+        # Die Uhr steht fest und ist größer als Fließtext in der größten Schrifteinstellung (53 pt).
+        self.assertGreater(54, 53)
+        # Nichts wird abgeschnitten oder bei großer Schrift weggelassen: Inhalt scrollt, nur die Uhr ist einzeilig.
         self.assertIn("ScrollView {", table)
         self.assertEqual(table.count(".lineLimit("), 1)
         self.assertIn(".minimumScaleFactor(0.6).lineLimit(1)", table)
         self.assertNotIn(".dynamicTypeSize(", table)
+        self.assertNotIn(".truncationMode(", table)
+        self.assertNotIn("if !large", code)
+        current = table.split("@ViewBuilder private func current(", 1)[1].split("@ViewBuilder private func asides(", 1)[0]
+        self.assertIn("\n        asides(topic)\n", current)
+        self.assertIn("private var side: CGFloat { large ? 16 : 24 }", table)
 
-    def test_table_mode_has_two_buttons_on_an_opaque_bar(self):
+    def test_table_mode_keeps_its_controls_fixed_on_opaque_bars(self):
         table = read(VIEWS[1])
         controls = table.split("private var controls: some View", 1)[1].split("static func markerLine", 1)[0]
         self.assertIn("VStack(spacing: 10) { markerButton; pauseButton }", controls)
         self.assertIn("HStack(spacing: 14) { markerButton; pauseButton }", controls)
         self.assertIn(".background { VoicePalette.background.ignoresSafeArea(edges: .bottom) }", controls)
+        # In der Knopfleiste steht kein Lesetext; die Merker-Zeile gehört in den scrollenden Inhalt.
+        self.assertNotIn("Text(", controls)
+        self.assertNotIn("liveTableMarkers", controls)
+        scroll = table.split("ScrollView {", 1)[1].split(".background(VoicePalette.background)", 1)[0]
+        self.assertIn("markerNote", scroll)
+        self.assertNotIn("clockRow", scroll)
+        self.assertIn(".safeAreaInset(edge: .top, spacing: 0) { clockBar }", table)
         self.assertIn(".safeAreaInset(edge: .bottom, spacing: 0) { controls }", table)
+        bar = table.split("private var clockBar: some View", 1)[1].split("private var clockRow: some View", 1)[0]
+        self.assertIn(".background { VoicePalette.background.ignoresSafeArea(edges: .top) }", bar)
         self.assertEqual(table.count("Button("), 3)  # Merker, Pause, Tischmodus beenden
         self.assertIn(".frame(maxWidth: .infinity, minHeight: 68)", table)
-        self.assertIn("if !large { asides(topic) }", table)
+        self.assertIn(".frame(width: 48, height: 48)", table)
         # Wach bleibt der Bildschirm über den Wächter des Modells, solange die Aufnahme läuft.
         model = read("iPhone/LiveMeeting/LiveMeetingModel.swift")
         self.assertIn('awakeToken = IdleTimerGuard.app.acquire("Live-Aufnahme")', model)
@@ -210,7 +365,8 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertIn('static let title = "TEST Jour fixe Digitalisierung"', probe)
         self.assertIn('hint: "Probe mit erfundenen Daten. Es wird nichts aufgenommen."', probe)
         # Die Probe ändert den Stand nur über dessen eigene Funktionen.
-        for action in ("stand.confirmDone(id)", "stand.discard(id)", "stand.rejectAnswer(id)"):
+        for action in ("stand.confirmDone(id)", "stand.discard(id)", "stand.rejectAnswer(id)",
+                       "stand.adoptRecommendation(id)", "stand.discardRecommendation(id)"):
             self.assertIn(action, probe)
         screen = read("iPhone/LiveMeeting/LiveMeetingViews.swift")
         self.assertEqual(screen.count("LiveStandProbe"), 2)
@@ -221,12 +377,22 @@ class LiveStandViewContracts(unittest.TestCase):
         case = tests.split("func testLiveStandShowsTopicsQuoteAndTableMode()", 1)[1].split("\n    func ", 1)[0]
         self.assertIn('"--live-stand-probe", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"', case)
         self.assertIn('XCTAssertFalse(app.buttons["consentConfirm"].exists', case)
-        for identifier in ("liveSummary", "liveAgendaBar", "liveEntry", "liveItemQuote", "liveItemDone", "liveSegmentShown",
-                           "liveAgendaPoint", "liveMarker", "liveMarkerCount", "liveTableOpen", "liveTableTopic",
-                           "liveTablePause", "liveTableClose", "liveStop"):
+        for identifier in ("liveSummary", "liveAgendaBar", "liveEntry", "liveItemQuote", "liveItemAnswerQuote", "liveItemDone",
+                           "liveItemDiscard", "liveItemReopen", "liveSegmentShown", "liveAgendaPoint", "liveProposal",
+                           "liveProposalAdopt", "liveProposalDiscard", "liveProposals", "liveMarker", "liveMarkerCount",
+                           "liveTableOpen", "liveTableTopic", "liveTableMarkers", "liveTablePause", "liveTableClose", "liveStop"):
             with self.subTest(identifier=identifier):
                 self.assertIn(identifier, case)
                 self.assertTrue(any('"' + identifier + '"' in read(path) for path in PHONE), identifier)
+        # Dieselbe Probe in der größten Schrift der Bedienungshilfen.
+        large = tests.split("func testLiveStandStaysUsableAtLargestTextSize()", 1)[1].split("\n    func ", 1)[0]
+        self.assertIn('"--live-stand-probe", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"', large)
+        for identifier in ("liveMarker", "livePersonJoined", "liveStop", "livePause", "liveNote", "liveTableOpen", "liveItemAnswerQuote",
+                           "liveItemDone", "liveTableTopic", "liveTableEntry", "liveTableMarker", "liveTablePause", "liveTableClose"):
+            with self.subTest(identifier=identifier):
+                self.assertIn(identifier, large)
+                self.assertTrue(any('"' + identifier + '"' in read(path) for path in PHONE), identifier)
+        self.assertIn("XCTAssertGreaterThan(topic.frame.height, 50", large)
 
 
 if __name__ == "__main__":

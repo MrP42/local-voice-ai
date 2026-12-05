@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Probe für UI-Test und Simulatorbilder der Live-Ansicht (I6, lva#1141): `--live-stand-probe`.
 /// Zeigt die echte Ansicht mit erfundenem Stand. Es wird nichts aufgenommen, nichts gespeichert und kein
-/// Modell gerufen; Abhaken, Verwerfen und „Noch offen“ laufen über dieselben Funktionen des Stands wie in der Aufnahme.
+/// Modell gerufen; Abhaken, Verwerfen, „Noch offen“ und das Übernehmen eines Vorschlags laufen über dieselben
+/// Funktionen des Stands wie in der Aufnahme.
 enum LiveStandProbe {
     static var active: Bool { ProcessInfo.processInfo.arguments.contains("--live-stand-probe") }
 
@@ -49,7 +50,7 @@ enum LiveStandProbe {
         ]
         let proposals = [
             StandRecommendation(id: "pr1", kind: "open_question", text: "Wer entscheidet über den Scandienst, und bis wann?", status: "proposed", is_proposal: true, evidence: ref("p3")),
-            StandRecommendation(id: "pr2", kind: "next_step", text: "Starttermin an die Amtsleitungen melden.", status: "proposed", is_proposal: true, evidence: ref("p2")),
+            StandRecommendation(id: "pr2", kind: "next_step", text: "Einladung für beide Schulungsgruppen verschicken.", status: "proposed", is_proposal: true, evidence: ref("p5")),
         ]
         return LiveStandV2(summary: "Die Pilotämter starten am 1. Februar. Offen ist, wer die Altakten scannt. Die Schulung wird in zwei Gruppen geteilt.",
                            blocks: [pilot, files, training], agenda: agenda, recommendations: proposals)
@@ -81,6 +82,8 @@ struct LiveStandProbeScreen: View {
             confirmDone: { id in _ = stand.confirmDone(id) },
             discard: { id in _ = stand.discard(id) },
             rejectAnswer: { id in _ = stand.rejectAnswer(id) },
+            adoptProposal: { id in _ = stand.adoptRecommendation(id) },
+            discardProposal: { id in _ = stand.discardRecommendation(id) },
             notesChanged: {})
     }
 

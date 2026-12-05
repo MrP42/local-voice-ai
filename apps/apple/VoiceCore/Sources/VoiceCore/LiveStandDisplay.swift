@@ -14,6 +14,11 @@ public struct LiveStandDisplay: Equatable, Sendable {
         public let due: String?
         public let state: State
         public let topic: String
+        /// Stellen, aus denen der Eintrag stammt.
+        public let evidence: [StandEvidence]
+        /// Stellen, an denen eine Frage nach Ansicht der KI beantwortet wurde; getrennt geführt,
+        /// damit sie neben den Stellen der Frage nie unter eine gemeinsame Obergrenze fallen.
+        public let answerEvidence: [StandEvidence]
         /// Abhaken und Verwerfen gibt es nur für offene Aufgaben und Fragen.
         public var canClose: Bool { (kind == .task || kind == .question) && state != .closed }
     }
@@ -146,7 +151,8 @@ public struct LiveStandDisplay: Equatable, Sendable {
         }
         let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        return Entry(id: item.id, kind: kind, text: text, owner: clean(item.owner), due: clean(item.due), state: state, topic: topic)
+        return Entry(id: item.id, kind: kind, text: text, owner: clean(item.owner), due: clean(item.due), state: state, topic: topic,
+                     evidence: item.evidence, answerEvidence: kind == .question ? item.answer_evidence : [])
     }
 
     private static func clean(_ value: String?) -> String? {

@@ -85,10 +85,13 @@ struct LiveStandView: View {
     let select: (LiveStandSelection) -> Void
     let confirmDone: (String) -> Void
     let openAgenda: () -> Void
+    /// Bei sehr großer Schrift: Titel, Status und Hinweis der Aufnahme als Kopf des scrollenden Inhalts.
+    var lead: AnyView?
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
+                if let lead { lead }
                 if !display.planned.isEmpty { agendaBar }
                 notices
                 if !display.summary.isEmpty { summaryCard }
@@ -226,7 +229,7 @@ struct LiveStandView: View {
         VStack(alignment: .leading, spacing: 4) {
             Label("Vorschläge der KI", systemImage: "sparkles").font(.caption.weight(.bold))
             ForEach(display.proposals) { proposal in proposalRow(proposal) }
-            Text("Vorschläge stehen nicht im Protokoll.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
+            Text("Vorschläge stehen erst im Stand, wenn du sie übernimmst.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(VoicePalette.brand.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
@@ -249,7 +252,7 @@ extension LiveStandView {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(spoken)
-        .accessibilityHint("Zeigt den Anlass im Transkript")
+        .accessibilityHint("Zeigt den Anlass im Transkript. Dort übernimmst oder verwirfst du den Vorschlag.")
         .accessibilityIdentifier("liveProposal")
     }
 }
@@ -261,40 +264,56 @@ struct LiveStandDetail: Equatable {
     var marks: [String] = []
     var quoteTitle = "Stelle im Transkript"
     var quotes: [LiveStandDisplay.Quote] = []
+    /// Stellen einer möglichen Antwort stehen in einem eigenen Abschnitt mit eigener Obergrenze:
+    /// Die Stellen der Frage verdrängen sie nie.
+    var answerTitle: String?
+    var answerQuotes: [LiveStandDisplay.Quote] = []
     var entry: LiveStandDisplay.Entry?
+    var proposal: LiveStandDisplay.Proposal?
 
     static func resolve(_ selection: LiveStandSelection, display: LiveStandDisplay, stand: LiveStandV2, segments: [LiveSegment]) -> LiveStandDetail? {
-        let quotes = LiveStandDisplay.quotes(for: stand.evidence(for: selection.standId), in: segments)
         switch selection {
         case .entry(let id):
             guard let entry = display.entry(id) else { return nil }
-            return LiveStandDetail(kind: LiveStandStyle.name(entry.kind), text: entry.text,
-                                   marks: LiveStandStyle.marks(entry) + ["Thema " + entry.topic], quotes: quotes, entry: entry)
+            var detail = LiveStandDetail(kind: LiveStandStyle.name(entry.kind), text: entry.text,
+                                         marks: LiveStandStyle.marks(entry) + ["Thema " + entry.topic],
+                                         quotes: LiveStandDisplay.quotes(for: entry.evidence, in: segments), entry: entry)
+            if entry.kind == .question, entry.state != .open, entry.state == .answerProposed || !entry.answerEvidence.isEmpty {
+                detail.answerTitle = entry.state == .answerProposed ? "Mögliche Antwort" : "Antwort"
+                detail.answerQuotes = LiveStandDisplay.quotes(for: entry.answerEvidence, in: segments)
+            }
+            return detail
         case .topic(let id):
             guard let topic = display.topics.first(where: { $0.id == id }) else { return nil }
-            return LiveStandDetail(kind: "Thema", text: topic.title, marks: topic.isCurrent ? ["läuft"] : [], quotes: quotes)
+            return LiveStandDetail(kind: "Thema", text: topic.title, marks: topic.isCurrent ? ["läuft"] : [],
+                                   quotes: LiveStandDisplay.quotes(for: stand.evidence(for: id), in: segments))
         case .proposal(let id):
             guard let proposal = display.proposals.first(where: { $0.id == id }) else { return nil }
             return LiveStandDetail(kind: "Vorschlag der KI", text: proposal.text,
-                                   marks: [proposal.isQuestion ? "Noch klären" : "Nächster Schritt"], quoteTitle: "Anlass", quotes: quotes)
+                                   marks: [proposal.isQuestion ? "Noch klären" : "Nächster Schritt"], quoteTitle: "Anlass",
+                                   quotes: LiveStandDisplay.quotes(for: stand.evidence(for: id), in: segments), proposal: proposal)
         case .agenda(let id):
             guard let point = (display.planned + display.unplanned).first(where: { $0.id == id }) else { return nil }
             let planned = display.planned.contains(point)
             return LiveStandDetail(kind: "Agendapunkt", text: point.title,
-                                   marks: [planned ? (point.covered ? "behandelt" : "offen") : "nicht geplant"], quotes: quotes)
+                                   marks: [planned ? (point.covered ? "behandelt" : "offen") : "nicht geplant"],
+                                   quotes: LiveStandDisplay.quotes(for: stand.evidence(for: id), in: segments))
         }
     }
 }
 
 /// Blatt zu einem Eintrag (Vorschau Bildschirm 21): woher er kommt, und was die Person damit tun kann.
-/// „Erledigt“ setzt nur die Person, nie die KI.
+/// „Erledigt“ setzt nur die Person, nie die KI; ein Vorschlag kommt nur in den Stand, wenn die Person ihn übernimmt.
 struct LiveStandItemSheet: View {
     let detail: LiveStandDetail?
     let confirmDone: (String) -> Void
     let discard: (String) -> Void
     let rejectAnswer: (String) -> Void
+    let adoptProposal: (String) -> Void
+    let discardProposal: (String) -> Void
     let jump: (String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -311,6 +330,8 @@ struct LiveStandItemSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+        // Deckend: In halber Höhe scheint die Ansicht dahinter sonst durch.
+        .presentationBackground(VoicePalette.background)
         .accessibilityIdentifier("liveItemSheet")
     }
 
@@ -322,16 +343,33 @@ struct LiveStandItemSheet: View {
                 VStack(alignment: .leading, spacing: 4) { ForEach(detail.marks, id: \.self) { LiveMark(text: $0) } }
             }
         }
-        if let entry = detail.entry, entry.canClose { actions(entry) }
-        Text(detail.quoteTitle.uppercased()).font(.caption.weight(.bold)).foregroundStyle(VoicePalette.secondaryText)
+        // Erst die mögliche Antwort, dann die Entscheidung darüber: Niemand schließt ab, ohne die Stelle zu sehen.
+        if let title = detail.answerTitle { answer(title, detail.answerQuotes) }
+        if let entry = detail.entry, entry.canClose { actions(entry, answerShown: !detail.answerQuotes.isEmpty) }
+        if let proposal = detail.proposal { proposalActions(proposal) }
+        heading(detail.quoteTitle)
         if detail.quotes.isEmpty {
             Text("Zu diesem Eintrag gibt es keine Stelle im Transkript.").foregroundStyle(VoicePalette.secondaryText)
                 .accessibilityIdentifier("liveItemNoQuote")
         }
-        ForEach(detail.quotes) { quote in quoteRow(quote) }
+        ForEach(detail.quotes) { quote in quoteRow(quote, id: "liveItemQuote") }
     }
 
-    private func quoteRow(_ quote: LiveStandDisplay.Quote) -> some View {
+    private func heading(_ title: String) -> some View {
+        Text(title.uppercased()).font(.caption.weight(.bold)).foregroundStyle(VoicePalette.secondaryText)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private func answer(_ title: String, _ quotes: [LiveStandDisplay.Quote]) -> some View {
+        heading(title)
+        if quotes.isEmpty {
+            Text("Die Stelle der möglichen Antwort steht nicht mehr im Transkript.").foregroundStyle(VoicePalette.secondaryText)
+                .accessibilityIdentifier("liveItemNoAnswerQuote")
+        }
+        ForEach(quotes) { quote in quoteRow(quote, id: "liveItemAnswerQuote") }
+    }
+
+    private func quoteRow(_ quote: LiveStandDisplay.Quote, id: String) -> some View {
         Button { jump(quote.id); dismiss() } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("„" + quote.text + "“").multilineTextAlignment(.leading)
@@ -348,18 +386,21 @@ struct LiveStandItemSheet: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Self.spoken(quote))
         .accessibilityHint("Zeigt die Stelle im Transkript")
-        .accessibilityIdentifier("liveItemQuote")
+        .accessibilityIdentifier(id)
     }
 
+    /// VoiceOver nennt auch, wer es gesagt hat, wenn das Transkript es weiß.
     static func spoken(_ quote: LiveStandDisplay.Quote) -> String {
         let time: String = LiveMeetingScreen.clock(quote.start)
-        return "Zitat: " + quote.text + ", bei " + time
+        let who: String = quote.speaker.map { "Zitat von " + $0 } ?? "Zitat"
+        return who + ": " + quote.text + ", bei " + time
     }
 
-    @ViewBuilder private func actions(_ entry: LiveStandDisplay.Entry) -> some View {
+    @ViewBuilder private func actions(_ entry: LiveStandDisplay.Entry, answerShown: Bool) -> some View {
         if entry.state == .answerProposed {
             Text("Die KI meint, diese Frage wurde beantwortet. Du entscheidest.").font(.subheadline)
-            actionButton("Ja, abschließen", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }
+            // „Ja, abschließen“ bezieht sich auf die gezeigte Stelle; ohne sie schließt die Person aus eigenem Wissen ab.
+            actionButton(answerShown ? "Ja, abschließen" : "Beantwortet", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }
             actionButton("Noch offen", "arrow.uturn.backward", primary: false, id: "liveItemReopen") { rejectAnswer(entry.id) }
         } else {
             actionButton(entry.kind == .question ? "Beantwortet" : "Erledigt", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }
@@ -367,12 +408,24 @@ struct LiveStandItemSheet: View {
         actionButton("Verwerfen", "xmark", primary: false, id: "liveItemDiscard") { discard(entry.id) }
     }
 
+    @ViewBuilder private func proposalActions(_ proposal: LiveStandDisplay.Proposal) -> some View {
+        Text(proposal.isQuestion ? "Übernehmen setzt den Vorschlag als offene Frage in den Stand."
+                                 : "Übernehmen setzt den Vorschlag als offene Aufgabe in den Stand.").font(.subheadline)
+        actionButton("Übernehmen", "plus", primary: true, id: "liveProposalAdopt") { adoptProposal(proposal.id) }
+        actionButton("Verwerfen", "xmark", primary: false, id: "liveProposalDiscard") { discardProposal(proposal.id) }
+    }
+
     private func actionButton(_ title: String, _ icon: String, primary: Bool, id: String, action: @escaping () -> Void) -> some View {
         Button { action(); dismiss() } label: {
-            Label(title, systemImage: icon).font(.body.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .foregroundStyle(primary ? VoicePalette.ink : VoicePalette.text)
-                .background(primary ? VoicePalette.brand : VoicePalette.text.opacity(0.08), in: Capsule())
+            // Bei sehr großer Schrift steht nur der Name da und bricht um; das Symbol nähme ihm die Breite.
+            Group {
+                if typeSize.isAccessibilitySize { Text(title).multilineTextAlignment(.center) } else { Label(title, systemImage: icon) }
+            }
+            .font(.body.weight(.semibold))
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .foregroundStyle(primary ? VoicePalette.ink : VoicePalette.text)
+            .background(primary ? VoicePalette.brand : VoicePalette.text.opacity(0.08), in: RoundedRectangle(cornerRadius: 23))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
@@ -397,10 +450,12 @@ struct LiveAgendaSheet: View {
                     Section("Nicht geplant") { ForEach(display.unplanned) { point in row(point, planned: false) } }
                 }
             }
+            .scrollContentBackground(.hidden).background(VoicePalette.background)
             .navigationTitle("Agenda").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+        .presentationBackground(VoicePalette.background)
         .accessibilityIdentifier("liveAgendaSheet")
     }
 

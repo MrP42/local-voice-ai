@@ -98,6 +98,8 @@ struct LiveBoardActions {
     var confirmDone: (String) -> Void
     var discard: (String) -> Void
     var rejectAnswer: (String) -> Void
+    var adoptProposal: (String) -> Void
+    var discardProposal: (String) -> Void
     var notesChanged: () -> Void
 }
 
@@ -138,6 +140,8 @@ struct LiveMeetingScreen: View {
             confirmDone: { id in model.confirmDone(id) },
             discard: { id in model.discard(id) },
             rejectAnswer: { id in model.rejectAnswer(id) },
+            adoptProposal: { id in model.adoptRecommendation(id) },
+            discardProposal: { id in model.discardRecommendation(id) },
             notesChanged: { model.saveNotes() })
     }
 
@@ -200,7 +204,8 @@ struct LiveMeetingBoard: View {
         .onChange(of: tab) { _, tab in if tab != .transcript { jumpTo = nil } }
         .sheet(item: $selection) { selection in
             LiveStandItemSheet(detail: LiveStandDetail.resolve(selection, display: display, stand: content.stand, segments: content.segments),
-                               confirmDone: actions.confirmDone, discard: actions.discard, rejectAnswer: actions.rejectAnswer, jump: jump)
+                               confirmDone: actions.confirmDone, discard: actions.discard, rejectAnswer: actions.rejectAnswer,
+                               adoptProposal: actions.adoptProposal, discardProposal: actions.discardProposal, jump: jump)
         }
         .sheet(isPresented: $showAgenda, onDismiss: showPending) {
             LiveAgendaSheet(display: display) { pendingSelection = $0 }
@@ -228,14 +233,9 @@ struct LiveMeetingBoard: View {
 
     private func overview(_ display: LiveStandDisplay) -> some View {
         VStack(spacing: 0) {
-            header
-            if let hint = content.hint {
-                Label(hint, systemImage: "exclamationmark.triangle")
-                    .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.15))
-                    .accessibilityAddTraits(.isStaticText)
-            }
+            // Bei sehr großer Schrift stehen oben nur Uhr und Tischmodus fest; Titel, Status und Hinweis
+            // scrollen mit dem Inhalt, damit sie ganz lesbar sind und dem Stand keinen Platz nehmen.
+            if large { compactHeader } else { header; hintBanner }
             Picker("Ansicht", selection: $tab) {
                 Text("Stand").tag(Tab.stand); Text("Transkript").tag(Tab.transcript); Text("Notizen").tag(Tab.notes)
             }
@@ -250,12 +250,26 @@ struct LiveMeetingBoard: View {
         switch tab {
         case .stand:
             LiveStandView(display: display, aiAllowed: content.aiAllowed, select: { selection = $0 },
-                          confirmDone: actions.confirmDone, openAgenda: { showAgenda = true })
+                          confirmDone: actions.confirmDone, openAgenda: { showAgenda = true }, lead: lead)
         case .transcript:
-            LiveTranscriptView(content: content, jumpTo: jumpTo)
+            LiveTranscriptView(content: content, jumpTo: jumpTo, lead: lead)
         case .notes:
-            TextEditor(text: $notes).padding(12).onChange(of: notes) { _, _ in actions.notesChanged() }
-                .accessibilityLabel("Eigene Notizen").accessibilityIdentifier("liveNotes")
+            notesPane
+        }
+    }
+
+    private var notesEditor: some View {
+        TextEditor(text: $notes).onChange(of: notes) { _, _ in actions.notesChanged() }
+            .accessibilityLabel("Eigene Notizen").accessibilityIdentifier("liveNotes")
+    }
+
+    @ViewBuilder private var notesPane: some View {
+        if let lead {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) { lead; notesEditor.frame(minHeight: 320) }.padding(.horizontal, 16)
+            }
+        } else {
+            notesEditor.padding(12)
         }
     }
 
@@ -265,24 +279,38 @@ struct LiveMeetingBoard: View {
         content.recording ? "Aufnahme läuft, " + LiveMeetingScreen.clock(content.seconds) : "Aufnahme pausiert"
     }
 
+    private var large: Bool { typeSize.isAccessibilitySize }
+
+    private var clock: some View {
+        HStack(spacing: 6) {
+            Circle().fill(content.recording ? VoicePalette.danger : Color.gray).frame(width: 10, height: 10)
+            // Die Uhr bricht nie um und wird nie gekürzt.
+            Text(LiveMeetingScreen.clock(content.seconds)).font(.headline.monospacedDigit()).lineLimit(1).fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(clockSpoken)
+    }
+
+    private var titleText: String { content.title.isEmpty ? "Besprechung" : content.title }
+
+    /// Das Symbol hat eine feste Größe; der Name erscheint bei großer Schrift beim Gedrückthalten.
+    private var tableButton: some View {
+        Button { tableMode = true } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 18, weight: .semibold))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(!content.running)
+        .accessibilityLabel("Tischmodus").accessibilityHint("Zeigt das laufende Thema groß")
+        .accessibilityShowsLargeContentViewer { Label("Tischmodus", systemImage: "arrow.up.left.and.arrow.down.right") }
+        .accessibilityIdentifier("liveTableOpen")
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Circle().fill(content.recording ? VoicePalette.danger : Color.gray).frame(width: 10, height: 10)
-                    Text(LiveMeetingScreen.clock(content.seconds)).font(.headline.monospacedDigit())
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(clockSpoken)
-                Text(content.title.isEmpty ? "Besprechung" : content.title).font(.headline).lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Button { tableMode = true } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.body.weight(.semibold))
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).disabled(!content.running)
-                .accessibilityLabel("Tischmodus").accessibilityHint("Zeigt das laufende Thema groß")
-                .accessibilityIdentifier("liveTableOpen")
+                clock
+                Text(titleText).font(.headline).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                tableButton
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) { marks }
@@ -290,6 +318,39 @@ struct LiveMeetingBoard: View {
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    private var compactHeader: some View {
+        HStack(spacing: 10) {
+            clock
+            Spacer(minLength: 0)
+            tableButton
+        }
+        .padding(.horizontal, 16).padding(.vertical, 4)
+    }
+
+    @ViewBuilder private var hintBanner: some View {
+        if let hint = content.hint {
+            Label(hint, systemImage: "exclamationmark.triangle")
+                .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Color.orange.opacity(0.15))
+                .accessibilityAddTraits(.isStaticText)
+        }
+    }
+
+    /// Kopf des scrollenden Inhalts bei sehr großer Schrift: Titel ungekürzt, Status, Hinweis.
+    private var lead: AnyView? {
+        guard large else { return nil }
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            Text(titleText).font(.headline).accessibilityAddTraits(.isHeader)
+            marks
+            if let hint = content.hint {
+                Text(hint).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10).background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .accessibilityIdentifier("liveLead"))
     }
 
     /// Statuszeile: wer rechnet, und wie viele Merker gesetzt sind.
@@ -368,12 +429,14 @@ struct LiveMeetingBoard: View {
 private struct LiveTranscriptView: View {
     let content: LiveBoardContent
     let jumpTo: String?
+    var lead: AnyView?
 
     var body: some View {
         let shown = LiveRefinement.preferredSegments(content.segments)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    if let lead { lead }
                     if content.aiStatus.hasPrefix("KI pausiert") {
                         Text("**\(content.aiStatus).** Aufnahme und Transkript laufen weiter.").font(.subheadline).voiceCard()
                     }
