@@ -437,6 +437,8 @@ private struct LiveTranscriptView: View {
     /// Das Transkript folgt dem Gespräch, bis die Person selbst wegscrollt oder ein Zitat eine Stelle zeigt.
     @State private var following = true
     @State private var nearEnd = true
+    /// Der laufende Sprung. Ein neuer Sprung, eigenes Scrollen und das Verlassen der Ansicht brechen ihn ab.
+    @State private var jumpTask: Task<Void, Never>?
 
     var body: some View {
         let shown = LiveRefinement.preferredSegments(content.segments)
@@ -453,6 +455,7 @@ private struct LiveTranscriptView: View {
                 .onChange(of: jumpTo, initial: true) { _, id in if let id { following = false; jump(to: id, with: proxy) } }
                 // Sicherheitsnetz zur Anfangslage: In langen Listen setzt der Sprung nach, bis das Ende wirklich dasteht.
                 .onAppear { if jumpTo == nil { jump(to: Self.endID, anchor: .bottom, with: proxy) } }
+                .onDisappear { jumpTask?.cancel(); jumpTask = nil }
                 .onChange(of: shown.count) { _, _ in follow(proxy) }
                 .onChange(of: content.volatile) { _, _ in follow(proxy) }
         }
@@ -483,7 +486,7 @@ private struct LiveTranscriptView: View {
 
     /// Wer selbst scrollt, liest nach: Das Folgen ruht. Am Ende angekommen, folgt die Liste wieder.
     private func settle(_ phase: ScrollPhase) {
-        if phase == .interacting { following = false }
+        if phase == .interacting { following = false; jumpTask?.cancel() }
         if phase == .idle, nearEnd, jumpTo == nil { following = true }
     }
 
@@ -512,12 +515,16 @@ private struct LiveTranscriptView: View {
     /// Die Liste legt Absätze erst beim Scrollen an und kennt die Lage weit entfernter Stellen vorher nur geschätzt:
     /// Ein einzelner Sprung landet in langen Transkripten zu kurz. Deshalb erst ohne Animation in die Nähe,
     /// nachsetzen, sobald die Absätze dort angelegt sind, und zum Schluss sichtbar ausrichten.
+    /// Es läuft immer höchstens ein Sprung: Der neue ersetzt den alten, und vor jedem Schritt wird geprüft, ob er noch gilt.
     private func jump(to id: String, anchor: UnitPoint = .center, with proxy: ScrollViewProxy) {
-        Task { @MainActor in
+        jumpTask?.cancel()
+        jumpTask = Task { @MainActor in
             for _ in 0..<Self.jumpPasses {
+                guard !Task.isCancelled else { return }
                 proxy.scrollTo(id, anchor: anchor)
-                try? await Task.sleep(for: .milliseconds(120))
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
             }
+            guard !Task.isCancelled else { return }
             withAnimation { proxy.scrollTo(id, anchor: anchor) }
         }
     }

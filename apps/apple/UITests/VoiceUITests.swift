@@ -57,12 +57,18 @@ final class VoiceUITests: XCTestCase {
     }
     #endif
 
-    /// Wartet, ohne zu scrollen, bis das Element ganz im sichtbaren Bereich des Behälters liegt.
-    private func inside(_ element: XCUIElement, of container: XCUIElement, timeout: TimeInterval = 8) -> Bool {
+    /// Wartet, ohne zu scrollen, bis das Element ganz im sichtbaren Bereich des Behälters liegt und dort bleibt:
+    /// drei gleiche Messungen hintereinander, damit ein Durchlauf während des Scrollens nicht als Endlage zählt.
+    private func inside(_ element: XCUIElement, of container: XCUIElement, timeout: TimeInterval = 10) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
+        var last = CGRect.null, steady = 0
         while Date() < deadline {
-            if element.exists, !element.frame.isEmpty, container.frame.contains(element.frame) { return true }
-            Thread.sleep(forTimeInterval: 0.2)
+            let frame = element.exists ? element.frame : .null
+            let within = !frame.isNull && !frame.isEmpty && container.frame.contains(frame)
+            steady = within && frame == last ? steady + 1 : 0
+            if steady >= 2 { return true }
+            last = within ? frame : .null
+            Thread.sleep(forTimeInterval: 0.3)
         }
         return false
     }
@@ -915,13 +921,7 @@ final class VoiceUITests: XCTestCase {
         // Die Zeile ist ein zusammengefasstes Element (Zeit und Satz), deshalb über die Kennung der Marke.
         let spoken = transcript.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'liveSegmentShown' AND label CONTAINS 'zwei Gruppen statt einer'")).firstMatch
         XCTAssertTrue(spoken.waitForExistence(timeout: 8), "Der Sprung legt den zitierten Absatz an und markiert ihn")
-        var visible = false
-        let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, !visible {
-            visible = spoken.exists && !spoken.frame.isEmpty && transcript.frame.contains(spoken.frame)
-            if !visible { Thread.sleep(forTimeInterval: 0.2) }
-        }
-        XCTAssertTrue(visible, "Die zitierte Stelle liegt nach dem Sprung im sichtbaren Bereich des Transkripts")
+        XCTAssertTrue(inside(spoken, of: transcript), "Die zitierte Stelle liegt nach dem Sprung stabil im sichtbaren Bereich des Transkripts")
         keepScreenshot(app, name: "Live-Transkript-Stelle")
         // An einer zitierten Stelle folgt die Liste nicht; „Zum Ende“ zeigt wieder das Neueste und nimmt die Marke weg.
         let toEnd = app.buttons["liveTranscriptEnd"]

@@ -246,6 +246,14 @@ class LiveStandViewContracts(unittest.TestCase):
         # Der Sprung setzt nach: In einer Lazy-Liste landet ein einzelner Sprung zu einer fernen Stelle zu kurz.
         jump = transcript.split("private func jump(to id: String, anchor: UnitPoint = .center, with proxy: ScrollViewProxy) {", 1)[1].split("private static let jumpPasses", 1)[0]
         self.assertIn("for _ in 0..<Self.jumpPasses {", jump)
+        # Höchstens ein Sprung: Der neue ersetzt den alten; Abbruch wirkt vor jedem Schritt und wird nicht verschluckt.
+        self.assertLess(jump.index("jumpTask?.cancel()"), jump.index("jumpTask = Task { @MainActor in"))
+        self.assertEqual(jump.count("guard !Task.isCancelled else { return }"), 2)
+        self.assertIn("do { try await Task.sleep(for: .milliseconds(120)) } catch { return }", jump)
+        self.assertNotIn("try?", jump)
+        self.assertLess(jump.rindex("guard !Task.isCancelled else { return }"), jump.index("withAnimation {"))
+        self.assertIn(".onDisappear { jumpTask?.cancel(); jumpTask = nil }", transcript)
+        self.assertIn("if phase == .interacting { following = false; jumpTask?.cancel() }", transcript)
         self.assertEqual(jump.count("proxy.scrollTo(id, anchor: anchor)"), 2)
         self.assertIn("withAnimation { proxy.scrollTo(id, anchor: anchor) }", jump)
         self.assertIn("private static let jumpPasses = 3", transcript)
@@ -257,7 +265,6 @@ class LiveStandViewContracts(unittest.TestCase):
                      ".onChange(of: content.volatile) { _, _ in follow(proxy) }",
                      "guard following, jumpTo == nil else { return }",
                      "proxy.scrollTo(Self.endID, anchor: .bottom)",
-                     "if phase == .interacting { following = false }",
                      "if phase == .idle, nearEnd, jumpTo == nil { following = true }",
                      ".overlay(alignment: .bottom) { if !following { endButton(proxy) } }",
                      "clearJump(); following = true",
@@ -279,7 +286,8 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertIn("private static let filler: [LiveSegment] = (0..<54).map { index in", probe)
         self.assertIn("static let segments: [LiveSegment] = (spoken + filler).sorted { $0.start < $1.start }", probe)
         tests = read("UITests/VoiceUITests.swift")
-        self.assertIn("transcript.frame.contains(spoken.frame)", tests)
+        self.assertIn("inside(spoken, of: transcript)", tests)
+        self.assertIn("if steady >= 2 { return true }", tests)
         self.assertIn('.accessibilityIdentifier(jumpTo == s.id ? "liveSegmentShown" : "liveSegment")', transcript)
         for line in ('Button(action: onMarker) { bigLabel("Merker", "flag", primary: false) }',
                      'Button(action: onPause) { bigLabel(recording ? "Pause" : "Weiter", recording ? "pause.fill" : "play.fill", primary: true) }',
