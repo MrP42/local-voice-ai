@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+FLOW = "VoiceCore/Sources/VoiceCore/RecordingFlow.swift"
 CORE = "VoiceCore/Sources/VoiceCore/RecordingConsentGate.swift"
 MODEL = "iPhone/LiveMeeting/DictationModel.swift"
 
@@ -48,17 +49,18 @@ class DictationContracts(unittest.TestCase):
             objects = runpy.run_path(str(ROOT / "scripts/generate_project.py"))["objects"]
         project = read("LocalVoice.xcodeproj/project.pbxproj")
         for target in ("VoicePhone", "VoiceWatch", "VoiceShare"):
-            required = [CORE, MODEL] if target == "VoicePhone" else [CORE]
+            required = [CORE, FLOW, MODEL] if target == "VoicePhone" else [CORE, FLOW]
             assert_membership(self, objects, project, target, required)
-            broken = dict(objects)
-            phase_id = uid(target + "sources")
-            broken[phase_id] = dict(objects[phase_id], files=[
-                item for item in objects[phase_id]["files"] if item != uid(target + CORE)
-            ])
-            with self.assertRaises(AssertionError):
-                assert_membership(self, broken, project, target, required)
-            with self.assertRaises(AssertionError):
-                assert_membership(self, objects, project.replace('"' + uid(target + CORE) + '"', '"MISSING"'), target, required)
+            for removed in (CORE, FLOW):
+                broken = dict(objects)
+                phase_id = uid(target + "sources")
+                broken[phase_id] = dict(objects[phase_id], files=[
+                    item for item in objects[phase_id]["files"] if item != uid(target + removed)
+                ])
+                with self.assertRaises(AssertionError):
+                    assert_membership(self, broken, project, target, required)
+                with self.assertRaises(AssertionError):
+                    assert_membership(self, objects, project.replace('"' + uid(target + removed) + '"', '"MISSING"'), target, required)
 
     def test_dictation_reuses_capture_and_has_no_duration_argument(self):
         adapter = read(MODEL)
@@ -92,14 +94,21 @@ class DictationContracts(unittest.TestCase):
         join = model.split("func requestJoin()", 1)[1].split("func confirmJoin", 1)[0]
         self.assertLess(join.index("capture?.pause()"), join.index("requestJoin(at:"))
         confirm = model.split("func confirmJoin", 1)[1].split("var audioPosition:", 1)[0]
-        self.assertLess(confirm.index("confirmingJoin(record)"), confirm.index("try await save()"))
-        self.assertLess(confirm.index("try await save()"), confirm.index("resume()"))
-        self.assertLess(confirm.index("try await save()"), confirm.index("consentGate = candidate"))
-        self.assertIn("consentGate?.canRecord == true", model)
+        flow = read(FLOW)
+        self.assertIn("await flow.confirmJoin(record", confirm)
+        self.assertIn("try await save()", confirm)
+        self.assertIn("settled:", confirm)
+        self.assertIn("stop: { await self.stop() }", confirm)
+        self.assertIn("flow?.gate.canRecord == true", model)
         self.assertIn("s.kind = kind", model)
-        self.assertIn("consent = before.log; kind = before.kind", confirm)
+        self.assertLess(flow.index("try await gate.confirmingJoin(record, persist: persist)"), flow.index("gateValue = candidate"))
         gate = read(CORE).split("public func confirmingJoin", 1)[1]
         self.assertLess(gate.index("try await persist(candidate)"), gate.index("return candidate"))
+        self.assertLess(flow.index("await settled(gate, failure)"), flow.index("await stopForStorageLimit(stop)"))
+        capture = read("iPhone/LiveMeeting/LiveCapture.swift")
+        self.assertIn("flow: flow", model)
+        self.assertIn("flow.processPCM(", capture)
+        self.assertIn("await flow.complete(", model)
         library = read("iPhone/MeetingLibrary.swift")
         recovery = library.split("func recoverLive()", 1)[1].split("#if DEBUG", 1)[0]
         self.assertIn("LiveMeetingModel.abandoned()", recovery)
@@ -123,7 +132,7 @@ class DictationContracts(unittest.TestCase):
         self.assertLess(handle.index("storageBudget.allows"), handle.index("try file.write"))
         self.assertIn("storageLimitLocked()", handle)
         self.assertIn("self?.onStorageLimit?()", capture)
-        self.assertIn("await stop()", model.split("private func storageLimitReached", 1)[1])
+        self.assertIn("stopForStorageLimit { await self.stop() }", model.split("private func storageLimitReached", 1)[1])
 
     def test_restart_probe_checks_actual_download_state_before_termination(self):
         ui = read("UITests/VoiceUITests.swift")

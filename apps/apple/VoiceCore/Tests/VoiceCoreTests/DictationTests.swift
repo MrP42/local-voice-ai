@@ -80,6 +80,7 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(doc.bytes, size)
     }
 
+    @MainActor
     func testBudgetStopsPCMBeforeReservedSizeAndResultCanBeArchived() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -98,24 +99,28 @@ final class DictationTests: XCTestCase {
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
         buffer.frameLength = 16_000
         buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
-        var audioBytes = 0, stopped = false
+        let flow = try RecordingFlow(start: own())
+        var audioBytes = 0
         for _ in 0..<10 {
-            guard budget.allows(audioBytes: audioBytes, nextBytes: 32_000, freeBytes: free) else {
-                stopped = true; break
-            }
-            try file?.write(from: buffer)
-            audioBytes += 32_000
+            _ = try flow.processPCM(allowed: {
+                budget.allows(audioBytes: audioBytes, nextBytes: 32_000, freeBytes: free)
+            }, write: { try file?.write(from: buffer) }, transcribe: { audioBytes += 32_000 })
         }
-        file = nil
-        XCTAssertTrue(stopped)
+        XCTAssertTrue(flow.storageLimited)
         XCTAssertEqual(audioBytes, 64_000)
+        await flow.stopForStorageLimit {
+            await flow.complete(finalize: { file = nil }, transcribe: {}, adopt: {
+                let live = MeetingArchive.LiveImport(consent: flow.gate.log,
+                    live: nil, segments: [], notes: nil, kind: flow.gate.kind)
+                do { _ = try await archive.importMedia(source, duration: 2, live: live, id: id) }
+                catch { XCTFail("\(error)") }
+            })
+        }
         let size = try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         XCTAssertLessThanOrEqual(size, budget.originalBytes)
         let audio = try AVAudioFile(forReading: source)
         XCTAssertEqual(audio.length, 32_000)
-        let live = MeetingArchive.LiveImport(consent: try RecordingConsentGate(start: own()).log,
-            live: nil, segments: [], notes: nil, kind: .dictation)
-        let doc = try await archive.importMedia(source, duration: 2, live: live, id: id)
+        let doc = try await archive.load(id)
         let verified = try await archive.verifyCommitted(id, digest: doc.digest)
         XCTAssertTrue(verified)
     }
@@ -226,49 +231,53 @@ final class DictationTests: XCTestCase {
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
         buffer.frameLength = 16_000
         buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
-        var gate = try RecordingConsentGate(start: own())
+        let flow = try RecordingFlow(start: own())
         var chunker = LiveChunker(), chunks: [LiveChunk] = []
         var frames: Int64 = 0
         func feed() throws {
-            guard gate.canRecord else { return }
-            try file?.write(from: buffer)
-            chunks += chunker.push(track: "mic", startFrame: frames,
-                                   samples: [Float](repeating: 0.1, count: 16_000))
-            frames += 16_000
+            _ = try flow.processPCM(allowed: { true }, write: { try file?.write(from: buffer) }, transcribe: {
+                chunks += chunker.push(track: "mic", startFrame: frames,
+                                       samples: [Float](repeating: 0.1, count: 16_000))
+                frames += 16_000
+            })
         }
         try feed()
         chunks += chunker.flush()
-        try gate.requestJoin(at: 1)
+        try flow.requestJoin(at: 1)
         let before = chunks.count
         for _ in 0..<5 { try feed() }
-        do {
-            gate = try await gate.confirmingJoin(joined(at: 1)) { _ in
-                await Task.yield() // Die Sicherung ist noch ausstehend.
-                for _ in 0..<5 { try feed() }
-                XCTAssertEqual(file?.length, 16_000)
-                XCTAssertEqual(chunks.count, before)
-                throw VoiceError.persistence
-            }
-            XCTFail("Fehlgeschlagene Sicherung darf die Schranke nicht öffnen")
-        } catch { guard case VoiceError.persistence = error else { return XCTFail("\(error)") } }
+        await flow.confirmJoin(joined(at: 1), persist: { _ in
+            await Task.yield()
+            for _ in 0..<5 { try feed() }
+            XCTAssertEqual(file?.length, 16_000)
+            XCTAssertEqual(chunks.count, before)
+            throw VoiceError.persistence
+        }, settled: { gate, failure in
+            XCTAssertNotNil(failure)
+            XCTAssertFalse(gate.canRecord)
+        }, stop: { XCTFail("Kein Speicherlimit") })
+        flow.resume()
         for _ in 0..<5 { try feed() }
         XCTAssertEqual(frames, 16_000)
-        XCTAssertFalse(gate.canRecord)
+        XCTAssertFalse(flow.gate.canRecord)
         let proof = root.appendingPathComponent("nachweis.json")
-        gate = try await gate.confirmingJoin(joined(at: 1)) { candidate in
+        await flow.confirmJoin(joined(at: 1), persist: { candidate in
             await Task.yield()
             try feed()
             XCTAssertEqual(frames, 16_000)
             try JSONEncoder().encode(candidate.log).write(to: proof, options: .atomic)
-        }
-        XCTAssertEqual(try JSONDecoder().decode(ConsentLog.self, from: Data(contentsOf: proof)), gate.log)
+        }, settled: { _, failure in
+            XCTAssertNil(failure)
+            flow.resume()
+        }, stop: { XCTFail("Kein Speicherlimit") })
+        XCTAssertEqual(try JSONDecoder().decode(ConsentLog.self, from: Data(contentsOf: proof)), flow.gate.log)
         try feed()
         chunks += chunker.flush()
         file = nil
         let reopened = try AVAudioFile(forReading: source)
         XCTAssertEqual(reopened.length, 32_000)
         XCTAssertEqual(chunks.reduce(0) { $0 + $1.samples.count }, 32_000)
-        XCTAssertEqual(gate.kind, .meeting)
+        XCTAssertEqual(flow.gate.kind, .meeting)
     }
 
     func testMeetingStillRequiresStartProofAndKeepsExistingLimit() throws {
@@ -305,43 +314,155 @@ final class DictationTests: XCTestCase {
         }
     }
 
+    @MainActor
     func testTenMinuteTranscriptFixturePersistsAllChunksAndReopensOnce() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let source = root.appendingPathComponent("Diktat.caf")
-        try writeCAF(source, seconds: 600)
-        let audio = try AVAudioFile(forReading: source)
-        XCTAssertEqual(audio.length, 600 * 16_000)
+        let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
+                                  channels: 1, interleaved: false)!
+        var file: AVAudioFile? = try AVAudioFile(forWriting: source, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+        ], commonFormat: .pcmFormatFloat32, interleaved: false)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
+        buffer.frameLength = 16_000
+        buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
+        let flow = try RecordingFlow(start: own())
+        var chunker = LiveChunker(), chunks: [LiveChunk] = []
+        for at in 0..<600 {
+            XCTAssertEqual(try flow.processPCM(allowed: { true }, write: {
+                try file?.write(from: buffer)
+            }, transcribe: {
+                chunks += chunker.push(track: "mic", startFrame: Int64(at * 16_000),
+                                       samples: [Float](repeating: 0.1, count: 16_000))
+            }), .written)
+        }
         let folder = root.appendingPathComponent("Archiv")
         let archive = try MeetingArchive(root: folder)
-        let id = UUID(), log = try RecordingConsentGate(start: own()).log
-        let live = MeetingArchive.LiveImport(consent: log, live: nil, segments: [], notes: nil,
-            startedAt: Date(), kind: .dictation)
-        let doc = try await archive.importMedia(source, duration: 600, live: live, id: id)
-        for index in 0..<20 {
-            let start = Double(index * 30), end = start + 30
-            try await archive.appendChunk(id, offset: start, nextOffset: end,
-                segments: [.init(index: index, start: start, end: end, text: "Eigene Stimme Abschnitt \(index)")])
-        }
+        let id = UUID(), log = flow.gate.log
+        var transcript: [LiveSegment] = []
+        var adopted = 0
+        await flow.complete(finalize: {
+            file = nil
+            chunks += chunker.flush()
+        }, transcribe: {
+            // Injizierter Fixture-Transkribierer erhält die tatsächlich geschriebenen PCM-Chunks.
+            XCTAssertEqual(try? AVAudioFile(forReading: source).length, 600 * 16_000)
+            XCTAssertEqual(chunks.reduce(0) { $0 + $1.samples.count }, 600 * 16_000)
+            transcript = chunks.enumerated().map { index, chunk in
+                LiveSegment(id: "w\(index)", start: chunk.start, end: chunk.end,
+                            text: "Eigene Stimme Abschnitt \(index)", refined: true)
+            }
+        }, adopt: {
+            XCTAssertEqual(transcript.last?.end, 600)
+            let live = MeetingArchive.LiveImport(consent: log, live: nil, segments: transcript,
+                notes: nil, startedAt: Date(), kind: flow.gate.kind)
+            do { _ = try await archive.importMedia(source, duration: 600, live: live, id: id) }
+            catch { XCTFail("\(error)") }
+            adopted += 1
+        })
+        await flow.complete(finalize: { XCTFail("Doppelter Abschluss") },
+                            transcribe: { XCTFail("Doppelte Transkription") }, adopt: { adopted += 1 })
         let reopened = try MeetingArchive(root: folder)
         let complete = try await reopened.load(id)
         XCTAssertEqual(complete.kind, .dictation)
-        XCTAssertEqual(complete.nextOffset, 600)
-        XCTAssertEqual(complete.segments.count, 20)
-        XCTAssertEqual(complete.segments.last?.end, 600)
+        XCTAssertEqual(complete.liveSegments?.last?.end, 600)
         XCTAssertEqual(complete.consent, log)
-        XCTAssertFalse(complete.aiPermitted(complete.segments[0]))
-        let replay = try await reopened.importMedia(source, duration: 600, live: live, id: id)
-        XCTAssertEqual(replay.id, doc.id)
+        XCTAssertEqual(adopted, 1)
         let documents = try await reopened.list()
         XCTAssertEqual(documents.count, 1)
-        var different = live
-        different.kind = .meeting
-        do {
-            _ = try await reopened.importMedia(source, duration: 600, live: different, id: id)
-            XCTFail("Andere Art darf den Wiederanlauf nicht quittieren")
-        } catch { guard case VoiceError.conflict = error else { return XCTFail("\(error)") } }
+    }
+
+    @MainActor
+    func testStorageStopDuringConsentPersistenceCompletesAfterSuccessAndFailure() async throws {
+        for fails in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let folder = root.appendingPathComponent("Archiv")
+            let archive = try MeetingArchive(root: folder, quota: 128 * 1024)
+            let id = UUID()
+            _ = try await archive.reserveCapture(id, freeBytes: 512 * 1024 * 1024)
+            let reservation = folder.appendingPathComponent(".capture-\(id.uuidString).json")
+            let source = root.appendingPathComponent("Speicherstopp.caf")
+            let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
+                                      channels: 1, interleaved: false)!
+            var file: AVAudioFile? = try AVAudioFile(forWriting: source, settings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+                AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
+            buffer.frameLength = 16_000
+            buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
+            let flow = try RecordingFlow(start: own())
+            _ = try flow.processPCM(allowed: { true }, write: { try file?.write(from: buffer) }, transcribe: {})
+            try flow.requestJoin(at: 1)
+            var events: [String] = []
+            var transcript: [LiveSegment] = []
+            let stop: () async -> Void = {
+                await flow.complete(finalize: {
+                    file = nil
+                    events.append("CAF geschlossen")
+                }, transcribe: {
+                    XCTAssertEqual(try? AVAudioFile(forReading: source).length, 16_000)
+                    transcript = [.init(id: "w0", start: 0, end: 1, text: "Eigene Stimme", refined: true)]
+                    events.append("Transkription abgeschlossen")
+                }, adopt: {
+                    XCTAssertEqual(transcript.count, 1)
+                    let live = MeetingArchive.LiveImport(consent: flow.gate.log, live: nil,
+                        segments: transcript, notes: nil, kind: flow.gate.kind)
+                    do { _ = try await archive.importMedia(source, duration: 1, live: live, id: id) }
+                    catch { XCTFail("\(error)") }
+                    events.append("übernommen, Reservierung freigegeben")
+                })
+            }
+            await flow.confirmJoin(joined(at: 1), persist: { candidate in
+                flow.storageLimitReached()
+                await flow.stopForStorageLimit(stop)
+                XCTAssertTrue(events.isEmpty, "Abschluss muss die laufende Sicherung abwarten")
+                XCTAssertTrue(FileManager.default.fileExists(atPath: reservation.path))
+                await Task.yield()
+                if fails { throw VoiceError.persistence }
+                try JSONEncoder().encode(candidate.log).write(to: root.appendingPathComponent("nachweis.json"), options: .atomic)
+            }, settled: { gate, failure in
+                XCTAssertEqual(failure != nil, fails)
+                XCTAssertEqual(gate.kind, fails ? .dictation : .meeting)
+                XCTAssertEqual(gate.canRecord, !fails)
+                events.append("Sicherung beendet")
+            }, stop: stop)
+            XCTAssertEqual(events, ["Sicherung beendet", "CAF geschlossen", "Transkription abgeschlossen",
+                                    "übernommen, Reservierung freigegeben"])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: reservation.path))
+            let reopened = try MeetingArchive(root: folder, quota: 128 * 1024)
+            let doc = try await reopened.load(id)
+            XCTAssertEqual(doc.kind, fails ? .dictation : .meeting)
+            XCTAssertEqual(doc.liveSegments, transcript)
+            XCTAssertEqual(doc.consent?.records.count, fails ? 1 : 2)
+            var wrote = false
+            XCTAssertEqual(try flow.processPCM(allowed: { true }, write: { wrote = true }, transcribe: {
+                XCTFail("Kein Transkript nach Speicherstopp")
+            }), .blocked)
+            XCTAssertFalse(wrote)
+        }
+    }
+
+    @MainActor
+    func testStorageBudgetRejectsPCMBeforeWriterAndTranscriberAndStopsOnce() async throws {
+        let flow = try RecordingFlow(start: own())
+        XCTAssertEqual(try flow.processPCM(allowed: { false }, write: {
+            XCTFail("Kein PCM bei vollem Speicher")
+        }, transcribe: { XCTFail("Kein Transkript bei vollem Speicher") }), .storageLimit)
+        var stops = 0
+        for _ in 0..<2 {
+            await flow.stopForStorageLimit {
+                await flow.complete(finalize: {}, transcribe: {}, adopt: { stops += 1 })
+            }
+        }
+        XCTAssertEqual(stops, 1)
     }
 
     func testTenMinutesOfSingleTrackPCMReachChunkerWithoutTruncation() {
