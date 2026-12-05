@@ -478,6 +478,7 @@ private struct LiveTranscriptView: View {
             if hasBreak(before: i, in: shown) { breakLabel }
             LiveSegmentRow(segment: s, badge: LiveTranscriptDisplay.badge(for: s, main: main))
                 .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(jumpTo == s.id ? Color.yellow.opacity(0.4) : .clear))
                 .id(s.id)
                 .accessibilityIdentifier(jumpTo == s.id ? "liveSegmentShown" : "liveSegment")
