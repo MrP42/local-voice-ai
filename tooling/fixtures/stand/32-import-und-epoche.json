@@ -1,0 +1,240 @@
+{
+  "name": "32-import-und-epoche",
+  "beschreibung": "Alte Epochen verhindern den initialen v1-Importschritt nicht",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "migration/v1",
+      "writer": "migration/v1",
+      "writer_epoch": 0,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "import_v1",
+      "legacy_v1": {
+        "summary": "Eins. Zwei. Drei. Vier. Fünf. Sechs.",
+        "items": [
+          {
+            "id": "orphan",
+            "kind": "open",
+            "text": "Vorab?",
+            "owner": null,
+            "due": null,
+            "status": "active",
+            "evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ],
+            "answer_evidence": []
+          },
+          {
+            "id": "topic",
+            "kind": "topic",
+            "text": "Alt-Thema",
+            "owner": null,
+            "due": null,
+            "status": "done",
+            "evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ],
+            "answer_evidence": []
+          },
+          {
+            "id": "dec",
+            "kind": "decision",
+            "text": "Beschluss",
+            "owner": null,
+            "due": null,
+            "status": "active",
+            "evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ],
+            "answer_evidence": []
+          },
+          {
+            "id": "todo",
+            "kind": "todo",
+            "text": "Arbeit",
+            "owner": "Alt",
+            "due": "Gestern",
+            "status": "done",
+            "evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ],
+            "answer_evidence": []
+          },
+          {
+            "id": "open",
+            "kind": "open",
+            "text": "Frage?",
+            "owner": null,
+            "due": null,
+            "status": "answerProposed",
+            "evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ],
+            "answer_evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ]
+          },
+          {
+            "id": "done",
+            "kind": "open",
+            "text": "Geklärt?",
+            "owner": null,
+            "due": null,
+            "status": "done",
+            "evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ],
+            "answer_evidence": [
+              {
+                "transcript_version": 3,
+                "segment_id": "alt",
+                "start": 1000,
+                "end": 2125,
+                "start_seconds_bits": "3ff00068db8bac71",
+                "end_seconds_bits": "4001000000000000"
+              }
+            ]
+          },
+          {
+            "id": "sug",
+            "kind": "suggestion",
+            "text": "Idee",
+            "owner": null,
+            "due": null,
+            "status": "active",
+            "evidence": [],
+            "answer_evidence": []
+          }
+        ],
+        "transcript_version": 3,
+        "processed_through": 2125,
+        "processed_through_seconds_bits": "4001000000000000",
+        "tick": 7,
+        "rejected": 4
+      }
+    },
+    {
+      "step_id": "alt",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 1,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "set_summary",
+      "summary": "Alt."
+    },
+    {
+      "step_id": "handover",
+      "writer": "phone",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "phone",
+      "epoche": 2,
+      "bestaetigt_bis": {
+        "pc": 0
+      }
+    },
+    {
+      "step_id": "neu",
+      "writer": "phone",
+      "writer_epoch": 2,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "set_summary",
+      "summary": "Neu."
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[],\"id\":\"migration/without-topic\",\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"id\":\"orphan\",\"kind\":\"question\",\"owner\":null,\"status\":\"open\",\"text\":\"Vorab?\"}],\"start\":1000,\"status\":\"open\",\"title\":\"Ohne Thema\"},{\"end\":2125,\"evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"id\":\"topic\",\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"id\":\"dec\",\"kind\":\"decision\",\"owner\":null,\"status\":\"open\",\"text\":\"Beschluss\"},{\"answer_evidence\":[],\"due\":\"Gestern\",\"evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"id\":\"todo\",\"kind\":\"task\",\"owner\":\"Alt\",\"status\":\"done\",\"text\":\"Arbeit\"},{\"answer_evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"due\":null,\"evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"id\":\"open\",\"kind\":\"question\",\"owner\":null,\"status\":\"answer_proposed\",\"text\":\"Frage?\"},{\"answer_evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"due\":null,\"evidence\":[{\"end\":2125,\"segment_id\":\"alt\",\"start\":1000,\"transcript_version\":3}],\"id\":\"done\",\"kind\":\"question\",\"owner\":null,\"status\":\"answered\",\"text\":\"Geklärt?\"}],\"start\":1000,\"status\":\"closed\",\"title\":\"Alt-Thema\"}],\"legacy_v1\":{\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"id\":\"orphan\",\"kind\":\"open\",\"owner\":null,\"status\":\"active\",\"text\":\"Vorab?\"},{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"id\":\"topic\",\"kind\":\"topic\",\"owner\":null,\"status\":\"done\",\"text\":\"Alt-Thema\"},{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"id\":\"dec\",\"kind\":\"decision\",\"owner\":null,\"status\":\"active\",\"text\":\"Beschluss\"},{\"answer_evidence\":[],\"due\":\"Gestern\",\"evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"id\":\"todo\",\"kind\":\"todo\",\"owner\":\"Alt\",\"status\":\"done\",\"text\":\"Arbeit\"},{\"answer_evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"due\":null,\"evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"id\":\"open\",\"kind\":\"open\",\"owner\":null,\"status\":\"answerProposed\",\"text\":\"Frage?\"},{\"answer_evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"due\":null,\"evidence\":[{\"end\":2125,\"end_seconds_bits\":\"4001000000000000\",\"segment_id\":\"alt\",\"start\":1000,\"start_seconds_bits\":\"3ff00068db8bac71\",\"transcript_version\":3}],\"id\":\"done\",\"kind\":\"open\",\"owner\":null,\"status\":\"done\",\"text\":\"Geklärt?\"},{\"answer_evidence\":[],\"due\":null,\"evidence\":[],\"id\":\"sug\",\"kind\":\"suggestion\",\"owner\":null,\"status\":\"active\",\"text\":\"Idee\"}],\"processed_through\":2125,\"processed_through_seconds_bits\":\"4001000000000000\",\"rejected\":4,\"summary\":\"Eins. Zwei. Drei. Vier. Fünf. Sechs.\",\"tick\":7,\"transcript_version\":3},\"processed_through\":2125,\"recommendations\":[{\"evidence\":[],\"id\":\"sug\",\"is_proposal\":true,\"kind\":\"next_step\",\"status\":\"proposed\",\"text\":\"Idee\"}],\"rejected\":5,\"schema\":\"lva.stand/2\",\"stale_epochs\":1,\"summary\":\"Neu.\",\"summary_evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"transcript_version\":3}",
+    "verworfen": [
+      {
+        "schritt_id": "alt",
+        "grund": "veraltete_epoche"
+      }
+    ]
+  },
+  "merge": true
+}

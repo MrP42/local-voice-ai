@@ -1,0 +1,66 @@
+{
+  "name": "21-verwerfen",
+  "beschreibung": "Person verwirft Empfehlung mit vorhandenen Belegen",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "02",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add_recommendation",
+      "recommendation": {
+        "id": "r1",
+        "kind": "next_step",
+        "text": "Bericht gemeinsam prüfen",
+        "status": "proposed",
+        "is_proposal": true,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ]
+      }
+    },
+    {
+      "step_id": "03",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 3,
+      "author": "person",
+      "predecessors": [
+        "02"
+      ],
+      "evidence": [],
+      "op": "discard_recommendation",
+      "target_id": "r1"
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[{\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"r1\",\"is_proposal\":true,\"kind\":\"next_step\",\"status\":\"discarded\",\"text\":\"Bericht gemeinsam prüfen\"}],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": []
+  }
+}

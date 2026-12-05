@@ -1,0 +1,240 @@
+{
+  "name": "02-verlauf",
+  "beschreibung": "Block, vier Eintragsarten, Abschluss und Kurzfassung",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "01",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 1,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "open_block",
+      "block": {
+        "id": "b1",
+        "title": "Bericht",
+        "start": 0,
+        "end": null,
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "items": []
+      }
+    },
+    {
+      "step_id": "02",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [
+        "01"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add",
+      "block_id": "b1",
+      "item": {
+        "id": "q1",
+        "kind": "question",
+        "text": "Welche Farbe?",
+        "status": "open",
+        "owner": null,
+        "due": null,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    },
+    {
+      "step_id": "03",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 3,
+      "author": "modell",
+      "predecessors": [
+        "01"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add",
+      "block_id": "b1",
+      "item": {
+        "id": "d1",
+        "kind": "decision",
+        "text": "Blau",
+        "status": "open",
+        "owner": null,
+        "due": null,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    },
+    {
+      "step_id": "04",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 4,
+      "author": "modell",
+      "predecessors": [
+        "01"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add",
+      "block_id": "b1",
+      "item": {
+        "id": "t1",
+        "kind": "task",
+        "text": "Bericht",
+        "status": "open",
+        "owner": "Anna",
+        "due": "Freitag",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    },
+    {
+      "step_id": "05",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 5,
+      "author": "modell",
+      "predecessors": [
+        "01"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add",
+      "block_id": "b1",
+      "item": {
+        "id": "k1",
+        "kind": "statement",
+        "text": "Der Bericht entsteht.",
+        "status": "open",
+        "owner": null,
+        "due": null,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    },
+    {
+      "step_id": "06",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 6,
+      "author": "modell",
+      "predecessors": [
+        "01"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "close_block",
+      "target_id": "b1"
+    },
+    {
+      "step_id": "07",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 7,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "set_summary",
+      "summary": "Der Bericht entsteht. Blau ist beschlossen."
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":1000,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b1\",\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"q1\",\"kind\":\"question\",\"owner\":null,\"status\":\"open\",\"text\":\"Welche Farbe?\"},{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"d1\",\"kind\":\"decision\",\"owner\":null,\"status\":\"open\",\"text\":\"Blau\"},{\"answer_evidence\":[],\"due\":\"Freitag\",\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"t1\",\"kind\":\"task\",\"owner\":\"Anna\",\"status\":\"open\",\"text\":\"Bericht\"},{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"k1\",\"kind\":\"statement\",\"owner\":null,\"status\":\"open\",\"text\":\"Der Bericht entsteht.\"}],\"start\":0,\"status\":\"closed\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"Der Bericht entsteht. Blau ist beschlossen.\",\"summary_evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"transcript_version\":1}",
+    "verworfen": []
+  }
+}

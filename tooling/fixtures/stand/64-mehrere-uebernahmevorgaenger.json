@@ -1,0 +1,90 @@
+{
+  "name": "64-mehrere-uebernahmevorgaenger",
+  "beschreibung": "Die Epoche muss gegenüber jedem Übergabevorgänger streng steigen",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "A",
+      "writer": "a",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "a",
+      "epoche": 2,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "B",
+      "writer": "b",
+      "writer_epoch": 3,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [
+        "A"
+      ],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "b",
+      "epoche": 3,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "C",
+      "writer": "c",
+      "writer_epoch": 3,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [
+        "A",
+        "B"
+      ],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "c",
+      "epoche": 3,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "D",
+      "writer": "d",
+      "writer_epoch": 4,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [
+        "C"
+      ],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "d",
+      "epoche": 4,
+      "bestaetigt_bis": {}
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[],\"legacy_v1\":null,\"processed_through\":0,\"recommendations\":[],\"rejected\":2,\"schema\":\"lva.stand/2\",\"stale_epochs\":1,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": [
+      {
+        "schritt_id": "C",
+        "grund": "veraltete_epoche"
+      },
+      {
+        "schritt_id": "D",
+        "grund": "rejected_predecessor"
+      }
+    ]
+  },
+  "merge": true
+}

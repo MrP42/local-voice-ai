@@ -1,0 +1,120 @@
+{
+  "name": "13-agenda",
+  "beschreibung": "Terminherkunft bestimmt geplant; spontaner Punkt bleibt nicht geplant",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "1",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 1,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "set_agenda_status",
+      "target_id": "a1",
+      "agenda": {
+        "id": "a1",
+        "title": "Bericht",
+        "appointment_id": "termin-1",
+        "status": "covered",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ]
+      },
+      "status": "covered"
+    },
+    {
+      "step_id": "2",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "set_agenda_status",
+      "target_id": "a2",
+      "agenda": {
+        "id": "a2",
+        "title": "Budget",
+        "appointment_id": "termin-1",
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ]
+      },
+      "status": "open"
+    },
+    {
+      "step_id": "3",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 3,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "set_agenda_status",
+      "target_id": "a3",
+      "agenda": {
+        "id": "a3",
+        "title": "Spontan",
+        "appointment_id": null,
+        "status": "unplanned",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ]
+      },
+      "status": "covered"
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[{\"appointment_id\":\"termin-1\",\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"a1\",\"status\":\"covered\",\"title\":\"Bericht\"},{\"appointment_id\":\"termin-1\",\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"a2\",\"status\":\"open\",\"title\":\"Budget\"},{\"appointment_id\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"a3\",\"status\":\"unplanned\",\"title\":\"Spontan\"}],\"blocks\":[],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": []
+  }
+}

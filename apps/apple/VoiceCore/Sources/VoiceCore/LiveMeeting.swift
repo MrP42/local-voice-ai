@@ -84,6 +84,16 @@ public struct LiveState: Codable, Equatable, Sendable {
     public init() {}
 
     public func items(_ kind: LiveItem.Kind) -> [LiveItem] { items.filter { $0.kind == kind } }
+
+    /// Verlustfreies Öffnen als Stand v2; v1 bleibt im Migrationsarchiv erhalten.
+    public func standV2() throws -> LiveStandV2 {
+        StandMigration.migrate(try StandMigration.archive(self))
+    }
+
+    /// Derselbe Import als wiederholbare Schrittfolge für den Geräteabgleich.
+    public func standV2Steps() throws -> [StandStep] {
+        StandMigration.steps(try StandMigration.archive(self))
+    }
 }
 
 // MARK: - Delta (Ausgabe des Modells)

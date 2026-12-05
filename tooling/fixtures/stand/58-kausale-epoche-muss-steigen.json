@@ -1,0 +1,55 @@
+{
+  "name": "58-kausale-epoche-muss-steigen",
+  "beschreibung": "Eine Übergabe darf nicht dieselbe Epoche wie ihr gültiger Vorgänger haben",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "A",
+      "writer": "a",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "a",
+      "epoche": 2,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "B",
+      "writer": "b",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [
+        "A"
+      ],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "b",
+      "epoche": 2,
+      "bestaetigt_bis": {}
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[],\"legacy_v1\":null,\"processed_through\":0,\"recommendations\":[],\"rejected\":1,\"schema\":\"lva.stand/2\",\"stale_epochs\":1,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": [
+      {
+        "schritt_id": "B",
+        "grund": "veraltete_epoche"
+      }
+    ]
+  },
+  "merge": true
+}
