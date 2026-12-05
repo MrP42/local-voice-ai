@@ -448,9 +448,12 @@ public actor MeetingArchive {
         return try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url))
     }
     private func reservedBytes(excluding id: UUID?) throws -> Int {
-        let excluded = id.map { reservationURL($0) }
+        // Verzeichniseinträge und angehängte URLs können dieselbe Datei mit
+        // unterschiedlichen Basis-URLs/Pfaden darstellen (z. B. /var und /private/var).
+        // Innerhalb dieses einen Archivordners identifiziert der Dateiname die Reservierung.
+        let excluded = id.map { reservationURL($0).lastPathComponent }
         return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix(".capture-") && $0 != excluded }
+            .filter { $0.lastPathComponent.hasPrefix(".capture-") && $0.lastPathComponent != excluded }
             .reduce(0) { total, url in
                 let bytes = try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url)).originalBytes
                 guard bytes > 0, bytes <= quota, total <= quota - bytes else { throw VoiceError.full }

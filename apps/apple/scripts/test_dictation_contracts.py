@@ -135,6 +135,30 @@ class DictationContracts(unittest.TestCase):
         self.assertIn("self?.onStorageLimit?()", capture)
         self.assertIn("stopForStorageLimit { await self.stop() }", model.split("private func storageLimitReached", 1)[1])
 
+    def test_import_probe_uses_consented_inbox_and_retries_legacy_fixture(self):
+        def check(library):
+            probe = library.split("func importProbe()", 1)[1].split("#endif", 1)[0]
+            self.assertIn('name.hasPrefix("TEST-")', probe)
+            self.assertIn("!$0.requiresMinutesConsent", probe)
+            self.assertIn("ConsentRecord(confirmedAt:", probe)
+            self.assertIn("channel: .import, reason: .import", probe)
+            self.assertIn("scopes: ConsentRecord.Scope.allCases", probe)
+            self.assertIn("await deposit(url, from: .files, consent: consent)", probe)
+            self.assertNotIn("await importMedia(url)", probe)
+
+        library = read("iPhone/MeetingLibrary.swift")
+        check(library)
+        for before, after in (
+            ('name.hasPrefix("TEST-")', 'true'),
+            ("!$0.requiresMinutesConsent", "true"),
+            ("scopes: ConsentRecord.Scope.allCases", "scopes: [.recording, .transcription]"),
+            ("await deposit(url, from: .files, consent: consent)", "await importMedia(url)"),
+        ):
+            with self.subTest(removed=before):
+                self.assertIn(before, library)
+                with self.assertRaises(AssertionError):
+                    check(library.replace(before, after))
+
     def test_transcription_uses_shared_control_and_detects_bypasses(self):
         def check(sources):
             core = sources[TRANSCRIPTION]
