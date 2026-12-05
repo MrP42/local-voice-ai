@@ -35,7 +35,9 @@ final class LiveCapture: @unchecked Sendable {
     }
 
     let fileURL: URL
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
+    // Nur Lebenszyklus auf der Main-Queue; der Tap greift nicht auf die Engine zu.
+    private var needsEngineRebuild = false
     private var analyzer: SpeechAnalyzer?
     private var results: Task<Void, Never>?
     private var analyzerFormat: AVAudioFormat?
@@ -52,7 +54,7 @@ final class LiveCapture: @unchecked Sendable {
     private var chunker = LiveChunker()
     private var ring = LiveAudioRing()
     /// Nur bei Lautsprecher-Wiedergabe während der Aufnahme einschalten.
-    var voiceProcessing = false
+    private let settings: LiveRecordingSettings
     var onChunk: (@MainActor @Sendable (LiveChunk) -> Void)?
     var onRefinementGap: (@MainActor @Sendable (LiveRefinementRange) -> Void)?
     private let fileFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
@@ -90,11 +92,13 @@ final class LiveCapture: @unchecked Sendable {
     var onLimit: (@MainActor @Sendable () -> Void)?
     var onStorageLimit: (@MainActor @Sendable () -> Void)?
 
-    init(fileURL: URL, maximumDuration: Double? = LiveCapture.maxSeconds, storageBudget: RecordingStorageBudget, flow: RecordingFlow) {
+    init(fileURL: URL, maximumDuration: Double? = LiveCapture.maxSeconds, storageBudget: RecordingStorageBudget,
+         flow: RecordingFlow, settings: LiveRecordingSettings) {
         precondition(maximumDuration == nil || (maximumDuration!.isFinite && maximumDuration! > 0))
         self.fileURL = fileURL; self.maximumDuration = maximumDuration
         self.storageBudget = storageBudget
         self.flow = flow
+        self.settings = settings
     }
 
     static func freeBytes(at url: URL) throws -> Int64 {
@@ -122,7 +126,7 @@ final class LiveCapture: @unchecked Sendable {
     @MainActor
     func start() async throws {
         ending = false
-        let locale = try await LocalProviders.speechLocale()
+        let locale = try await LocalProviders.speechLocale(selection: settings.language)
         guard await AVAudioApplication.requestRecordPermission() else { throw CaptureError.microphone }
         var transcriber: SpeechTranscriber?
         // Nie stillschweigend Assets laden oder Serverkennung nutzen.
@@ -148,13 +152,17 @@ final class LiveCapture: @unchecked Sendable {
     @MainActor
     private func startPipeline(_ transcriber: SpeechTranscriber?) async throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .spokenAudio, options: [.allowBluetooth, .defaultToSpeaker])
+        // Aufnahme bleibt die aktive Audio-Session, auch bei Bildschirm aus.
+        // default ist für diesen Mikrofonstrom passend, spokenAudio für Wiedergabe.
+        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
         try session.setActive(true)
 
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
                                        AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
         let written = try AVAudioFile(forWriting: fileURL, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: fileURL.path)
+        // Ein fehlgeschlagener Schutzwechsel darf später unter Bildschirmsperre
+        // nicht erst als scheinbar intakte Aufnahme mit Schreibfehler auffallen.
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: fileURL.path)
 
         lock.withLock { file = written }
         if let transcriber {
@@ -185,6 +193,13 @@ final class LiveCapture: @unchecked Sendable {
     func resume() throws {
         lock.lock(); let full = writtenFrames >= maxFrames || storageReported; lock.unlock()
         guard !full else { return }
+        if needsEngineRebuild {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+            engine = AVAudioEngine()
+            needsEngineRebuild = false
+        }
+        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
         try AVAudioSession.sharedInstance().setActive(true)
         try installTapAndStart()
     }
@@ -230,7 +245,7 @@ final class LiveCapture: @unchecked Sendable {
 
     private func installTapAndStart() throws {
         engine.inputNode.removeTap(onBus: 0)
-        let processing = voiceProcessing && AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
+        let processing = settings.voiceProcessing && AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
         if engine.inputNode.isVoiceProcessingEnabled != processing { try engine.inputNode.setVoiceProcessingEnabled(processing) }
         let micFormat = engine.inputNode.outputFormat(forBus: 0)
         guard micFormat.sampleRate > 0,
@@ -247,6 +262,12 @@ final class LiveCapture: @unchecked Sendable {
 
     private func observe() {
         let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.suspend()
+            self.needsEngineRebuild = true
+            Task { @MainActor in self.onInterrupted?("Audiodienst neu gestartet. Aufnahme pausiert; zum Fortsetzen „Weiter“ tippen.") }
+        })
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let self, let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
@@ -260,8 +281,8 @@ final class LiveCapture: @unchecked Sendable {
             self.suspend()
             Task { @MainActor in self.onInterrupted?("Mikrofon gewechselt. Zum Fortsetzen „Weiter“ tippen.") }
         })
-        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            guard let self else { return }
+        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
+            guard let self, let changed = note.object as? AVAudioEngine, changed === self.engine else { return }
             self.suspend()
             Task { @MainActor in self.onInterrupted?("Audiogerät gewechselt. Zum Fortsetzen „Weiter“ tippen.") }
         })
@@ -415,7 +436,7 @@ final class LiveCapture: @unchecked Sendable {
 
     @MainActor
     private func replaceRecognitionLanguage(_ language: String) async {
-        let selected = UserDefaults.standard.string(forKey: "sttLanguage") ?? "auto"
+        let selected = settings.language
         let explicitRegion = selected != "auto" && Locale(identifier: selected).region != nil
         let requested = explicitRegion ? selected : language
         if analyzer != nil, let recognitionLanguage,

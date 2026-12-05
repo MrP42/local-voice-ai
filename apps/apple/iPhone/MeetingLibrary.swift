@@ -6,6 +6,10 @@ import UserNotifications
 @MainActor
 final class MeetingLibrary: ObservableObject {
     static let shared = MeetingLibrary()
+    /// Bleibt beim Schließen des Vollbilds und beim Wechsel des Reiters im Besitz der App.
+    lazy var liveMeeting = LiveMeetingSessionStore(finish: { [weak self] url, session in
+        await self?.importLive(url, session)
+    })
     @Published private(set) var documents: [MeetingDocument] = [] { didSet { searchIndex = Dictionary(uniqueKeysWithValues: documents.map { ($0.id, MeetingListing.searchText($0)) }) } }
     /// Gefalteter Suchtext je Besprechung (lva#837), neu nur bei geändertem Bestand.
     private(set) var searchIndex: [UUID: String] = [:]
@@ -100,6 +104,7 @@ final class MeetingLibrary: ObservableObject {
         } catch { self.error = "Aufnahmespeicher konnte nicht geöffnet werden." }
     }
     func scene(active: Bool, inactive: Bool = false) {
+        liveMeeting.scene(active: active)
         // .inactive liegt noch vor .background; nur hier darf erneut eingereicht werden.
         if active { foreground = true } else if !inactive { foreground = false }
         if inactive, Self.backgroundEnabled, let doc = pendingDocument {
@@ -877,7 +882,7 @@ struct MeetingLibraryView: View {
     let startAssistant: () -> Void
     @StateObject private var library = MeetingLibrary.shared
     @State private var importer = false
-    @State private var recordLive = false
+    @ObservedObject private var liveMeeting = MeetingLibrary.shared.liveMeeting
     @ObservedObject private var incoming = IncomingFiles.shared
     /// Datei, die gerade bestätigt wird: aus der Dateiauswahl oder per „Öffnen in“.
     @State private var confirming: PendingImport?
@@ -1081,7 +1086,7 @@ struct MeetingLibraryView: View {
                 ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("Besprechung aufnehmen", systemImage: "record.circle") { recordLive = true }
+                        Button("Besprechung aufnehmen", systemImage: "record.circle") { liveMeeting.present() }
                             .accessibilityIdentifier("recordMeeting")
                         Button("Mit dem Assistenten sprechen", systemImage: "bubble.left.and.bubble.right") { startAssistant() }
                             .accessibilityIdentifier("startAssistant")
@@ -1096,7 +1101,9 @@ struct MeetingLibraryView: View {
                 }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }
-            .fullScreenCover(isPresented: $recordLive) { LiveMeetingScreen(library: library) }
+            .fullScreenCover(isPresented: $liveMeeting.isPresented) {
+                if let model = liveMeeting.model { LiveMeetingScreen(model: model) }
+            }
             .fileImporter(isPresented: $importer, allowedContentTypes: [.audio, .movie], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):

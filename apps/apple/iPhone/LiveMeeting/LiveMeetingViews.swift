@@ -66,14 +66,15 @@ struct ConsentSheet: View {
 
 /// Vollbild während der Aufnahme: Stand, Transkript, Notizen und Aktionsleiste.
 struct LiveMeetingScreen: View {
-    @StateObject private var model: LiveMeetingModel
+    @ObservedObject var model: LiveMeetingModel
     @Environment(\.dismiss) private var dismiss
     @State private var tab = 0
-    @State private var consentFor: ConsentSheet.Mode? = .start
+    @State private var consentFor: ConsentSheet.Mode?
     @State private var confirmStop = false
 
-    init(library: MeetingLibrary) {
-        _model = StateObject(wrappedValue: LiveMeetingModel(finish: { url, session in await library.importLive(url, session) }))
+    init(model: LiveMeetingModel) {
+        self.model = model
+        _consentFor = State(initialValue: model.phase == .idle ? .start : nil)
     }
 
     var body: some View {

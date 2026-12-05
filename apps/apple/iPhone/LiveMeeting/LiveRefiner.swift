@@ -36,9 +36,11 @@ final class LiveRefiner: LivePCMRecognizer {
     private var activeRange: LiveRefinementRange?
     private let names: [String]
     private let emails: [String]
+    private let settings: LiveRecordingSettings
 
-    init(language: String, names: [String], emails: [String]) {
-        languageLock = LiveLanguageLock(fixed: language)
+    init(settings: LiveRecordingSettings, names: [String], emails: [String]) {
+        self.settings = settings
+        languageLock = LiveLanguageLock(fixed: settings.whisperLanguage)
         self.names = names; self.emails = emails
     }
 
@@ -74,10 +76,10 @@ final class LiveRefiner: LivePCMRecognizer {
             guard LiveThermal(ProcessInfo.processInfo.thermalState) < .serious else { deferChunk(chunk); continue }
             do {
                 if session == nil {
-                    session = try await CPULocalProviders.shared.openLiveWhisper(cancellation: cancellation)
+                    session = try await CPULocalProviders.shared.openLiveWhisper(selected: settings.modelName, cancellation: cancellation)
                     guard !stopped, let session else { deferChunk(chunk); return }
                     prompt = await CPULocalProviders.shared.livePrompt(session, names: names, emails: emails,
-                        glossary: UserDefaults.standard.string(forKey: "sttGlossary") ?? "")
+                        glossary: settings.glossary)
                 }
                 guard !stopped, let session else { deferChunk(chunk); return }
                 let had = languageLock.language(track: chunk.track)

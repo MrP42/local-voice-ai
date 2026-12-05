@@ -9,9 +9,9 @@ final class DictationModel: ObservableObject {
 
     private var model: LiveMeetingModel
     private var observation: AnyCancellable?
-    private let finish: (URL, LiveMeetingModel.SessionFile) async -> Void
+    private let finish: LiveMeetingModel.Finish
 
-    init(finish: @escaping (URL, LiveMeetingModel.SessionFile) async -> Void = { url, session in
+    init(finish: @escaping LiveMeetingModel.Finish = { url, session in
         await MeetingLibrary.shared.importLive(url, session)
     }) {
         self.finish = finish

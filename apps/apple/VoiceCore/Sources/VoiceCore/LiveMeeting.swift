@@ -433,7 +433,8 @@ public enum LivePromptBuilder {
 public struct ConsentRecord: Codable, Equatable, Sendable {
     public enum Channel: String, Codable, Sendable { case app, watch, `import`, shortcut }
     public enum Scope: String, Codable, Sendable, CaseIterable { case recording, transcription, aiAnalysis }
-    public enum Reason: String, Codable, Sendable { case start, personJoined, `import`, ownVoice }
+    // Additive Raw-Werte: alte Nachweise bleiben ohne Migration dekodierbar.
+    public enum Reason: String, Codable, Sendable { case start, personJoined, `import`, ownVoice, aiAnalysisGranted, aiAnalysisRevoked }
     public let confirmedAt: Date
     public let channel: Channel
     public let reason: Reason
@@ -442,7 +443,7 @@ public struct ConsentRecord: Codable, Equatable, Sendable {
     public let purpose: String
     public let controller: String
     public let retentionDays: Int
-    /// Audioposition der Bestätigung (0 beim Start; bei „Person kommt hinzu“ die Pausenstelle).
+    /// Audioposition der Bestätigung (0 beim Start; bei Person/Umfangsänderung die Pausenstelle).
     public let audioOffset: Double
     public init(confirmedAt: Date, channel: Channel, reason: Reason, noticeVersion: String = ConsentNotice.version,
                 scopes: [Scope], purpose: String, controller: String, retentionDays: Int, audioOffset: Double = 0) {
@@ -486,9 +487,21 @@ public struct ConsentLog: Codable, Equatable, Sendable {
     public mutating func append(_ r: ConsentRecord) throws {
         guard r.isComplete else { throw ConsentError.incomplete }
         if records.isEmpty {
-            guard r.reason != .personJoined else { throw ConsentError.notStart }
+            guard [.start, .import, .ownVoice].contains(r.reason) else { throw ConsentError.notStart }
         } else {
-            guard r.reason == .personJoined, let last = records.last, r.audioOffset >= last.audioOffset, r.confirmedAt >= last.confirmedAt else { throw ConsentError.outOfOrder }
+            guard [.personJoined, .aiAnalysisGranted, .aiAnalysisRevoked].contains(r.reason),
+                  let last = records.last, r.audioOffset >= last.audioOffset,
+                  r.confirmedAt >= last.confirmedAt else { throw ConsentError.outOfOrder }
+            if r.reason == .aiAnalysisGranted || r.reason == .aiAnalysisRevoked {
+                // Nur der KI-Umfang darf wechseln; keine beiläufige Änderung von Zweck,
+                // Verantwortlichen oder Löschfrist unter dem Anlass einer KI-Freigabe.
+                guard recordingKind == .meeting,
+                      r.scopes.contains(.aiAnalysis) == (r.reason == .aiAnalysisGranted),
+                      last.scopes.contains(.aiAnalysis) != r.scopes.contains(.aiAnalysis),
+                      r.channel == last.channel, r.noticeVersion == last.noticeVersion,
+                      r.purpose == last.purpose, r.controller == last.controller,
+                      r.retentionDays == last.retentionDays else { throw ConsentError.incomplete }
+            }
         }
         records.append(r)
     }
@@ -499,8 +512,8 @@ public struct ConsentLog: Codable, Equatable, Sendable {
     /// Zählt jede Änderung; ein KI-Takt mit älterer Version wird verworfen.
     public var version: Int { records.count }
 
-    /// Gilt ein Umfang ab einer Audioposition? Jede neue Bestätigung (Person kommt
-    /// hinzu) legt den Umfang ab ihrer Stelle neu fest.
+    /// Gilt ein Umfang ab einer Audioposition? Jede neue Bestätigung (Person oder
+    /// Umfangsänderung) legt den Umfang ab ihrer Stelle neu fest.
     public func allows(_ scope: ConsentRecord.Scope, at offset: Double = .infinity) -> Bool {
         guard let current = records.last(where: { $0.audioOffset <= offset }) else { return false }
         return current.scopes.contains(scope)

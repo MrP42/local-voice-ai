@@ -27,6 +27,23 @@ public enum MeetingKind: String, Codable, Equatable, Sendable {
     case dictation, meeting, imported
 }
 
+/// Laufende Pipeline bleibt reproduzierbar. Globale Defaults dürfen für spätere
+/// Aufnahmen geändert werden, die aktive Sitzung übernimmt diese Änderungen nicht.
+public enum LiveRecordingSetting: CaseIterable, Sendable {
+    case recognitionLanguage, recognitionModel, glossary, microphoneProcessing, consentTerms
+    case aiAnalysis, appearance, playback, futureMeetings
+    public enum Access: Equatable, Sendable { case editable, locked, requiresConsent }
+    public func access(duringRecording: Bool) -> Access {
+        guard duringRecording else { return .editable }
+        switch self {
+        case .recognitionLanguage, .recognitionModel, .glossary, .microphoneProcessing, .consentTerms:
+            return .locked
+        case .aiAnalysis: return .requiresConsent
+        case .appearance, .playback, .futureMeetings: return .editable
+        }
+    }
+}
+
 extension ConsentRecord {
     /// Selbsterklärung für die eigene Stimme; kein Nachweis für andere Personen und keine KI-Freigabe.
     public static func ownVoice(confirmedAt: Date = Date(), controller: String = "Aufnehmende Person",
@@ -58,8 +75,10 @@ extension ConsentLog {
 /// `confirmJoin` wird erst nach dauerhaftem Speichern wirksam im Recorder.
 public struct RecordingConsentGate: Sendable {
     public private(set) var log: ConsentLog
-    public private(set) var pendingJoinOffset: Double?
-    public var canRecord: Bool { log.canRecord && pendingJoinOffset == nil }
+    public private(set) var pendingConsentOffset: Double?
+    public private(set) var pendingConsentReason: ConsentRecord.Reason?
+    public var pendingJoinOffset: Double? { pendingConsentReason == .personJoined ? pendingConsentOffset : nil }
+    public var canRecord: Bool { log.canRecord && pendingConsentOffset == nil }
     public var kind: MeetingKind { log.recordingKind }
 
     public init(start: ConsentRecord) throws {
@@ -70,16 +89,46 @@ public struct RecordingConsentGate: Sendable {
     }
 
     public mutating func requestJoin(at offset: Double) throws {
+        try request(.personJoined, at: offset)
+    }
+
+    private mutating func request(_ reason: ConsentRecord.Reason, at offset: Double) throws {
         guard offset.isFinite, offset >= (log.records.last?.audioOffset ?? 0),
-              pendingJoinOffset == nil || pendingJoinOffset == offset else { throw ConsentLog.ConsentError.outOfOrder }
-        pendingJoinOffset = offset
+              pendingConsentOffset == nil || (pendingConsentOffset == offset && pendingConsentReason == reason)
+        else { throw ConsentLog.ConsentError.outOfOrder }
+        pendingConsentOffset = offset
+        pendingConsentReason = reason
     }
 
     public mutating func confirmJoin(_ record: ConsentRecord) throws {
-        guard let offset = pendingJoinOffset, record.reason == .personJoined,
+        guard record.reason == .personJoined else { throw ConsentLog.ConsentError.outOfOrder }
+        try confirm(record)
+    }
+
+    public mutating func requestScopeChange(aiAnalysis: Bool, at offset: Double) throws {
+        guard kind == .meeting, log.allows(.aiAnalysis) != aiAnalysis else { throw ConsentLog.ConsentError.incomplete }
+        try request(aiAnalysis ? .aiAnalysisGranted : .aiAnalysisRevoked, at: offset)
+    }
+
+    public mutating func confirmScopeChange(_ record: ConsentRecord) throws {
+        guard record.reason == .aiAnalysisGranted || record.reason == .aiAnalysisRevoked
+        else { throw ConsentLog.ConsentError.outOfOrder }
+        try confirm(record)
+    }
+
+    private mutating func confirm(_ record: ConsentRecord) throws {
+        guard let offset = pendingConsentOffset, record.reason == pendingConsentReason,
               record.audioOffset == offset else { throw ConsentLog.ConsentError.outOfOrder }
         try log.append(record)
-        pendingJoinOffset = nil
+        pendingConsentOffset = nil
+        pendingConsentReason = nil
+    }
+
+    /// Nur Umfangsänderungen sind abbrechbar. „Person kommt“ bleibt gesperrt.
+    public mutating func cancelScopeChange() {
+        guard pendingConsentReason == .aiAnalysisGranted || pendingConsentReason == .aiAnalysisRevoked else { return }
+        pendingConsentOffset = nil
+        pendingConsentReason = nil
     }
 
     /// Liefert die geöffnete Schranke erst nach erfolgreicher dauerhafter Sicherung.
@@ -88,6 +137,14 @@ public struct RecordingConsentGate: Sendable {
                                persist: (Self) async throws -> Void) async throws -> Self {
         var candidate = self
         try candidate.confirmJoin(record)
+        try await persist(candidate)
+        return candidate
+    }
+
+    public func confirmingScopeChange(_ record: ConsentRecord, isolation: isolated (any Actor)? = #isolation,
+                                     persist: (Self) async throws -> Void) async throws -> Self {
+        var candidate = self
+        try candidate.confirmScopeChange(record)
         try await persist(candidate)
         return candidate
     }

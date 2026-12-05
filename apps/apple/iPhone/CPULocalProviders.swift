@@ -10,13 +10,13 @@ actor CPULocalProviders {
     /// Gemeinsame Größen-/Hashprüfung vor dem Laden eines Protokollmodells.
     func minutesModelURL(_ name: String) throws -> URL { try modelURL(name) }
     /// Derselbe Actor wie Datei-Transkription; die Bridge sperrt zusätzlich prozessweit.
-    func openLiveWhisper(cancellation: InferenceCancellation) async throws -> LiveWhisperSession {
-        let selected = LocalModel.selectedSTTModel()
+    func openLiveWhisper(selected: String, cancellation: InferenceCancellation) async throws -> LiveWhisperSession {
         guard ["ggml-base.bin", "ggml-small.bin", LocalModel.turboName].contains(selected) else { throw VoiceError.invalid }
         let model = try modelURL(selected)
-        let allowGPU = await MainActor.run { UIApplication.shared.applicationState == .active }
+        // Diese Session überlebt Sperren/App-Wechsel. Eine im Vordergrund geladene
+        // Metal-Session wäre im Hintergrund unzulässig; Live-Erkennung bleibt CPU.
         try Task.checkCancellation()
-        guard let context = lv_whisper_load(model.path, allowGPU ? 1 : 0, cancellation.pointer) else { throw VoiceError.invalid }
+        guard let context = lv_whisper_load(model.path, 0, cancellation.pointer) else { throw VoiceError.invalid }
         return LiveWhisperSession(context)
     }
 

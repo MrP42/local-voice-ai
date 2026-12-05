@@ -23,6 +23,20 @@ public final class RecordingFlow: @unchecked Sendable {
         }
     }
 
+    public func requestScopeChange(aiAnalysis: Bool, at offset: Double) throws {
+        try lock.withLock {
+            try gateValue.requestScopeChange(aiAnalysis: aiAnalysis, at: offset)
+            paused = true
+        }
+    }
+
+    @MainActor
+    public func cancelScopeChange() {
+        guard !savingConsent else { return }
+        lock.withLock { gateValue.cancelScopeChange() }
+        // Fortsetzen bleibt eine Entscheidung des Modells (vorher ggf. manuell pausiert).
+    }
+
     public func resume() {
         lock.withLock { if gateValue.canRecord && !limited && !completed { paused = false } }
     }
@@ -49,10 +63,30 @@ public final class RecordingFlow: @unchecked Sendable {
                             persist: (RecordingConsentGate) async throws -> Void,
                             settled: (RecordingConsentGate, Error?) async -> Void,
                             stop: () async -> Void) async {
+        guard !savingConsent else { return }
         savingConsent = true
         var failure: Error?
         do {
             let candidate = try await gate.confirmingJoin(record, persist: persist)
+            lock.withLock { gateValue = candidate }
+        } catch { failure = error }
+        savingConsent = false
+        await settled(gate, failure)
+        await stopForStorageLimit(stop)
+    }
+
+    /// Gleiche dauerhafte Schranke wie beim Hinzukommen, mit eigenem Anlass.
+    /// Auch ein KI-Widerruf lässt PCM erst nach gesichertem Nachweis wieder zu.
+    @MainActor
+    public func confirmScopeChange(_ record: ConsentRecord,
+                                   persist: (RecordingConsentGate) async throws -> Void,
+                                   settled: (RecordingConsentGate, Error?) async -> Void,
+                                   stop: () async -> Void) async {
+        guard !savingConsent else { return }
+        savingConsent = true
+        var failure: Error?
+        do {
+            let candidate = try await gate.confirmingScopeChange(record, persist: persist)
             lock.withLock { gateValue = candidate }
         } catch { failure = error }
         savingConsent = false
