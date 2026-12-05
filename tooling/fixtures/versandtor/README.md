@@ -54,6 +54,10 @@ den Schutzstand an das tatsächlich konfigurierte Ziel. Widerruf, Zweck-/Zielwec
 fehlender Quellstand erlauben keinen externen Versand. Eine Modellzustimmung ersetzt keine
 Aufnahme-Einwilligung. Quelländerungen entwerten Assistenten-Ergebnisse synchron über die
 Generation der bestehenden Meldestelle, auch vor einem nachgelagerten Actor-Update.
+Die Bindung an `sourceScope` wird je Zustimmungsnachweis genau einmal mit Migrationsmarke
+`version: 1` in den App-`UserDefaults` gespeichert. Der Altadapter ohne eigenen Zeitstempel
+speichert auch den übernommenen Nachweis einmalig. Weitere Prüfungen und App-Neustarts
+verwenden diese Bindung; ein geänderter Quellumfang verlangt eine neue bewusste Zustimmung.
 
 Assistent-Endpunkt und produktive Buch-/Assistenten-Relays verwenden `ModelSession`;
 auch der alte Relay-Drahtvertrag startet seinen vorbereiteten Upload unmittelbar nach

@@ -87,6 +87,69 @@ final class ModelProtectionTests: XCTestCase {
         _ = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
     }
 
+    func testMigrationPersistsAndRejectsChangedSourceScopes() async throws {
+        let suite = "model-consent-migration-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let route = ModelRoute.pcRelay(provider: "test", model: "test")
+        let target = ModelResolvedTarget(vendor: "test", url: nil)
+        let original = ModelProtection.ownText(purpose: .talk)
+        var classes = original; classes.classes = ["public"]
+        var sources = original; sources.epoch = 1; sources.current_epoch = 1
+        var intervals = original
+        intervals.requires_consent = true
+        intervals.pieces = [.init(start: 0, end: 10)]
+        intervals.intervals = [.init(start: 0, end: 10, purpose: ModelPurpose.talk.rawValue)]
+        for (index, changed) in [classes, sources, intervals].enumerated() {
+            let subject = "migration-\(index)"
+            let state = ModelAccessState(policy: .open, targets: [route: target], migrationSuiteName: suite)
+            let (scope, _) = try await state.consentScope(route: route, purpose: .talk,
+                subjectId: subject, dataCategories: ["text"])!
+            await state.adoptExistingConsent(scope)
+            await state.setSourceProtection(original, subjectId: subject)
+            let provider = ProtectionEcho(route: route)
+            let session = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
+                dataCategories: ["text"], state: state)
+            _ = try await session.complete(.init(purpose: .talk, messages: []))
+            // Auch nach erneutem Laden desselben Quellstands bleibt die Zustimmung gültig.
+            await state.setSourceProtection(original, subjectId: subject)
+            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
+                dataCategories: ["text"], state: state)
+            let saved = try JSONEncoder().encode(await state.consentRecords())
+            let restored = try JSONDecoder().decode([ModelConsentRecord].self, from: saved)
+            let reopened = ModelAccessState(policy: .open, targets: [route: target], consents: restored,
+                migrationSuiteName: suite)
+            await reopened.setSourceProtection(original, subjectId: subject)
+            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
+                dataCategories: ["text"], state: reopened)
+            for current in [state, reopened] {
+                await current.setSourceProtection(changed, subjectId: subject)
+                for _ in 0..<2 {
+                    do {
+                        _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
+                            dataCategories: ["text"], state: current)
+                        XCTFail("Geänderter Umfang darf den Nachweis nicht neu binden")
+                    } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
+                }
+            }
+            // Auch der Adapter ohne gespeicherten Zeitstempel behält nach Neustart die alte Bindung.
+            let legacyReopened = ModelAccessState(policy: .open, targets: [route: target], migrationSuiteName: suite)
+            await legacyReopened.adoptExistingConsent(scope)
+            let adopted = await legacyReopened.consentRecords()
+            XCTAssertEqual(adopted, restored)
+            await legacyReopened.setSourceProtection(changed, subjectId: subject)
+            do {
+                _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
+                    dataCategories: ["text"], state: legacyReopened)
+                XCTFail("Neustart darf die Migration nicht wiederholen")
+            } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
+            // Erst eine bewusste neue Zustimmung erlaubt den geänderten Umfang.
+            await legacyReopened.record(.init(scope: scope, grantedAt: Date(timeIntervalSince1970: 42)))
+            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: subject,
+                dataCategories: ["text"], state: legacyReopened)
+        }
+    }
+
     func testExistingMinutesConsentUsesRecordingIntervals() async throws {
         let route = ModelRoute.pcRelay(provider: "test", model: "test")
         let state = ModelAccessState(policy: .open, targets: [route: ModelResolvedTarget(vendor: "test", url: nil)])

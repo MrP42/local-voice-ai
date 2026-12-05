@@ -114,7 +114,33 @@ def verify_source_protection(files):
         assert token in files[path], path
 
 
+def verify_one_time_migration(files):
+    gate = files[CONSENT]
+    check = gate[gate.index("private func checkProtection("):gate.index("public init(policy:")]
+    assert "try migratedSourceScope(for: record, sourceScope: value.sourceScope)" in check
+    assert "value.data_scope = scope.storageKey + value.sourceScope" in check
+    assert "dataScope: scope.storageKey + migratedScope" in check
+    migration = gate[gate.index("private func migratedSourceScope("):gate.index("fileprivate func resultClass(")]
+    assert migration.index("defaults.data(forKey: key)") < migration.index("SourceConsentMigration(")
+    assert "return migration.sourceScope" in migration
+    assert "migration.version == 1" in migration
+    assert "defaults.set(try JSONEncoder().encode(migration), forKey: key)" in migration
+    adopt = gate[gate.index("public func adoptExistingConsent("):gate.index("public func revoke(")]
+    assert "defaults.data(forKey: key)" in adopt
+    assert "JSONDecoder().decode(ModelConsentRecord.self" in adopt
+
+
 class VersandtorContracts(unittest.TestCase):
+    def test_source_consent_migrates_only_once(self):
+        files = sources()
+        verify_one_time_migration(files)
+        for old in ("return migration.sourceScope", "migration.version == 1",
+                    "dataScope: scope.storageKey + migratedScope"):
+            changed = dict(files)
+            changed[CONSENT] = changed[CONSENT].replace(old, "REMOVED")
+            with self.subTest(token=old), self.assertRaises(AssertionError):
+                verify_one_time_migration(changed)
+
     def test_external_model_boundary(self):
         verify(sources())
 

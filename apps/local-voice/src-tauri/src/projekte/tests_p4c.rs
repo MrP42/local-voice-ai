@@ -3082,7 +3082,7 @@ async fn r2a_schutzklasse_erhoeht_ergebnis_und_herkunft() {
             .vor_versand(auftrag("r1", "g1", vec![], "F"))
             .await
             .unwrap();
-        assert_eq!(f.schein.klasse_ablage, Some(klasse));
+        assert_eq!(f.schein.klasse_ablage(), Some(klasse));
         s.tor
             .abschliessen(f.schein, "Geschützte Antwort")
             .await
