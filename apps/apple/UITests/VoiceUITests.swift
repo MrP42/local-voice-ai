@@ -748,7 +748,7 @@ final class VoiceUITests: XCTestCase {
     #endif
     func testMeetingResultsCopyAndExport() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff"]
+        app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff", "--meeting-answer-probe"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Gespräche"].waitForExistence(timeout: 15))
         // Liste (lva#837): der Eintrag trägt den Status „Protokoll fertig“ in seiner Beschriftung.
@@ -767,6 +767,18 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["meetingSegment"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
         keepScreenshot(app, name: "Aufzeichnung-Transkript")
+        // Fragen: Die Probe zeigt eine zitierte und eine unzitierte Aussage, ohne Modellaufruf.
+        app.buttons["Protokoll"].tap()
+        app.buttons["meetingAsk"].tap()
+        let evidence = app.buttons["meetingEvidence"].firstMatch
+        XCTAssertTrue(evidence.waitForExistence(timeout: 5), "Die zitierte Aussage nennt ihre Stelle")
+        XCTAssertTrue(app.descendants(matching: .any)["meetingClaimCited"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["meetingClaimUncited"].firstMatch.exists)
+        keepScreenshot(app, name: "Aufzeichnung-Fragen")
+        // Ein Tipp auf das Zitat schließt das Blatt und zeigt die Stelle im Transkript.
+        evidence.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["meetingSegment"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
         app.buttons["Meine Notizen"].tap()
         let noteField = app.descendants(matching: .any)["meetingNoteField"].firstMatch
         XCTAssertTrue(noteField.waitForExistence(timeout: 5))

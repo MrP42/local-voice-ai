@@ -106,13 +106,27 @@ struct MeetingDetailView: View {
         ProcessingDisclosure(events: doc.processingEvents ?? [])
     }
 
-    private var paneBand: some View {
+    private var paneOptions: some View {
         Picker("Ansicht", selection: $pane) {
             Text("Transkript").tag(Pane.transcript)
             Text("Meine Notizen").tag(Pane.notes)
             Text("Protokoll").tag(Pane.minutes)
         }
-        .pickerStyle(.segmented).accessibilityIdentifier("meetingPane")
+    }
+
+    /// Das Segmentband des Systems wächst nicht mit der Schrift. Bei den Bedienungshilfen-Größen
+    /// steht deshalb ein Menü mit dem gewählten Reiter in voller Schriftgröße.
+    @ViewBuilder private var paneBand: some View {
+        if typeSize.isAccessibilitySize {
+            paneOptions.pickerStyle(.menu).tint(VoicePalette.text)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .padding(.horizontal, 8)
+                .background(MeetingField.fill, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(MeetingField.border, lineWidth: 1))
+                .accessibilityIdentifier("meetingPane")
+        } else {
+            paneOptions.pickerStyle(.segmented).accessibilityIdentifier("meetingPane")
+        }
     }
 
     @ViewBuilder private var paneContent: some View {
@@ -348,10 +362,9 @@ struct MeetingDetailView: View {
 
     @ViewBuilder private var notes: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Notiz schreiben …", text: $noteDraft, axis: .vertical).lineLimit(1...4)
-                .padding(.horizontal, 12).padding(.vertical, 11)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(VoicePalette.border, lineWidth: 1))
-                .accessibilityIdentifier("meetingNoteField")
+            TextField(typeSize.isAccessibilitySize ? "Notiz …" : "Notiz schreiben …", text: $noteDraft, axis: .vertical)
+                .lineLimit(1...4).meetingField()
+                .accessibilityLabel("Notiz schreiben").accessibilityIdentifier("meetingNoteField")
             Button { addNote() } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
@@ -497,38 +510,66 @@ struct MeetingDetailView: View {
 
     // MARK: Player und Fragen
 
+    /// Player und Fragen stehen auf einer eigenen Fläche über dem Inhalt. Sie reicht bis unter die Reiterleiste,
+    /// damit kein Text zwischen den Leisten durchscheint. Bei großer Schrift sitzt „Fragen“ als Knopf im Player,
+    /// damit die Leisten zusammen nur zwei Zeilen brauchen.
     private var floating: some View {
         VStack(spacing: 8) {
             if originalURL != nil { playerBar }
-            Button { showQuestions = true } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles").accessibilityHidden(true)
-                    Text("Frage zu diesem Gespräch …").lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(VoicePalette.secondaryText)
-                .padding(.horizontal, 16).frame(minHeight: 46)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(VoicePalette.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain).disabled(lines.isEmpty)
-            .accessibilityLabel("Frage zu diesem Gespräch stellen").accessibilityIdentifier("meetingAsk")
+            if originalURL == nil || !typeSize.isAccessibilitySize { askField }
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 8)
+        .background { floatingBackdrop }
     }
 
-    /// Bei großer Schrift bricht die Leiste um: oben Bedienung und Zeiten, darunter der Regler in voller Breite.
+    private var floatingBackdrop: some View {
+        LinearGradient(stops: [
+            Gradient.Stop(color: VoicePalette.background.opacity(0), location: 0),
+            Gradient.Stop(color: VoicePalette.background, location: 0.16),
+            Gradient.Stop(color: VoicePalette.background, location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+        .ignoresSafeArea(edges: .bottom)
+        .accessibilityHidden(true)
+    }
+
+    private var askField: some View {
+        Button { showQuestions = true } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "sparkles").accessibilityHidden(true)
+                Text(typeSize.isAccessibilitySize ? "Fragen …" : "Frage zu diesem Gespräch …").lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(VoicePalette.secondaryText)
+            .padding(.horizontal, 16).frame(minHeight: 46)
+            .background(MeetingField.bar, in: Capsule())
+            .overlay(Capsule().stroke(VoicePalette.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain).disabled(lines.isEmpty)
+        .accessibilityLabel("Frage zu diesem Gespräch stellen").accessibilityIdentifier("meetingAsk")
+    }
+
+    /// „Fragen“ als Knopf in der Player-Zeile; nur bei den Bedienungshilfen-Größen.
+    private var askButton: some View {
+        Button { showQuestions = true } label: {
+            Image(systemName: "sparkles").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .disabled(lines.isEmpty)
+        .accessibilityLabel("Frage zu diesem Gespräch stellen").accessibilityIdentifier("meetingAsk")
+    }
+
+    /// Bei großer Schrift bricht die Leiste um: oben Bedienung, Zeiten und „Fragen“, darunter der Regler in voller Breite.
     @ViewBuilder private var playerBar: some View {
         Group {
             if typeSize.isAccessibilitySize {
                 VStack(spacing: 0) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 4) {
                         playButton
                         Text("\(Self.clock(scrub ?? position)) / \(Self.clock(doc.duration))")
-                            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+                            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.5)
                             .accessibilityHidden(true)
                         Spacer(minLength: 0)
                         rateMenu
+                        askButton
                     }
                     positionSlider.padding(.horizontal, 8).padding(.bottom, 6)
                 }
@@ -543,7 +584,7 @@ struct MeetingDetailView: View {
             }
         }
         .padding(.horizontal, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(MeetingField.bar, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(VoicePalette.border, lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("meetingPlayer")
@@ -641,6 +682,23 @@ struct MeetingDetailView: View {
     }
 }
 
+/// Eingabefelder und Leisten des Gesprächsblatts: leichte Fläche und eine Kante, die sich auch im dunklen Modus
+/// mit mindestens 3:1 vom Hintergrund abhebt.
+enum MeetingField {
+    static var border: Color { VoicePalette.text.opacity(0.45) }
+    static var fill: Color { VoicePalette.text.opacity(0.06) }
+    /// Fläche der schwebenden Leisten (Player, Fragen) auf dem deckenden Hintergrund.
+    static var bar: Color { VoicePalette.text.opacity(0.08) }
+}
+
+private extension View {
+    func meetingField() -> some View {
+        self.padding(.horizontal, 12).padding(.vertical, 11)
+            .background(MeetingField.fill, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(MeetingField.border, lineWidth: 1))
+    }
+}
+
 /// Eine gestellte Frage mit Antwort oder Fehlertext; bleibt nur, solange das Gespräch geöffnet ist.
 struct AskedQuestion: Identifiable {
     let id = UUID()
@@ -649,7 +707,7 @@ struct AskedQuestion: Identifiable {
     var error: String?
 }
 
-/// Blatt „Fragen“: Antworten nennen ihre Belege; ein Tipp springt im Transkript zur Stelle.
+/// Blatt „Fragen“: Antworten zitieren ihre Stellen; ein Tipp springt im Transkript dorthin.
 private struct MeetingQuestionSheet: View {
     @ObservedObject var library: MeetingLibrary
     let doc: MeetingDocument
@@ -659,6 +717,7 @@ private struct MeetingQuestionSheet: View {
     @State private var busy = false
     @State private var running: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
@@ -680,17 +739,34 @@ private struct MeetingQuestionSheet: View {
             .navigationTitle("Fragen").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
         }
+        .onAppear { probe() }
         .onDisappear { running?.cancel() }
+    }
+
+    /// Nur für Simulatorbilder und UI-Tests (`--meeting-answer-probe`): eine Antwort mit einer zitierten und
+    /// einer unzitierten Aussage, gebaut aus dem ersten Absatz dieses Gesprächs. Kein Modellaufruf.
+    private func probe() {
+        #if DEBUG
+        guard asked.isEmpty, ProcessInfo.processInfo.arguments.contains("--meeting-answer-probe"),
+              let first = doc.questionSegments().first, let version = try? doc.transcriptVersion() else { return }
+        let quote: String = first.text.split(separator: " ").prefix(6).joined(separator: " ")
+        let evidence = MeetingAnswer.Evidence(segmentId: first.id, start: first.start, end: first.end,
+                                              speaker: first.speaker, quote: quote, transcriptVersion: version)
+        let cited = MeetingAnswer.Claim(text: "Probe: Diese Aussage hat ein Zitat.", evidence: [evidence])
+        let uncited = MeetingAnswer.Claim(text: "Probe: Diese Aussage hat kein Zitat.", evidence: [])
+        let answer = MeetingAnswer(claims: [cited, uncited], documentId: doc.id, transcriptVersion: version,
+                                   text: cited.text + "\n" + uncited.text, evidence: [evidence],
+                                   unsupported: false, calculation: "")
+        asked = [AskedQuestion(question: "Probe: Was wurde besprochen?", answer: answer, error: nil)]
+        #endif
     }
 
     private var input: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Frage zu diesem Gespräch …", text: $draft, axis: .vertical).lineLimit(1...4)
-                .padding(.horizontal, 12).padding(.vertical, 11)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(VoicePalette.border, lineWidth: 1))
+            TextField(typeSize.isAccessibilitySize ? "Frage …" : "Frage zu diesem Gespräch …", text: $draft, axis: .vertical)
+                .lineLimit(1...4).meetingField()
                 .submitLabel(.send).onSubmit { ask() }
-                .accessibilityIdentifier("meetingQuestionField")
+                .accessibilityLabel("Frage zu diesem Gespräch").accessibilityIdentifier("meetingQuestionField")
             Button { ask() } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
@@ -699,6 +775,8 @@ private struct MeetingQuestionSheet: View {
             .accessibilityLabel("Frage stellen").accessibilityIdentifier("meetingQuestionSend")
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
+        // Deckend, damit die Antworten nicht durch das Feld scheinen.
+        .background { VoicePalette.background.ignoresSafeArea(edges: .bottom) }
     }
 
     private func card(_ item: AskedQuestion) -> some View {

@@ -162,6 +162,25 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertNotIn(".dynamicTypeSize(...", view)
         self.assertIn("typeSize.isAccessibilitySize", view)
 
+    def test_floating_bars_do_not_cover_readable_content(self):
+        """Befunde aus den Simulatorbildern zu PR #1192 (Mac, 05.12.2026)."""
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
+        floating = view.split("private var floating: some View", 1)[1].split("private var askField", 1)[0]
+        # Deckende Fläche bis unter die Reiterleiste; bei großer Schrift nur eine Leiste.
+        self.assertIn(".background { floatingBackdrop }", floating)
+        self.assertIn(".ignoresSafeArea(edges: .bottom)", floating)
+        self.assertIn("if originalURL == nil || !typeSize.isAccessibilitySize { askField }", floating)
+        player = view.split("private var playerBar: some View", 1)[1].split("private var playButton", 1)[0]
+        large = player.split("if typeSize.isAccessibilitySize", 1)[1].split("} else {", 1)[0]
+        self.assertIn("askButton", large)
+        # Das Reiterband wächst bei großer Schrift mit (Menü statt Segmentband).
+        band = view.split("private var paneBand: some View", 1)[1].split("@ViewBuilder private var paneContent", 1)[0]
+        self.assertIn("paneOptions.pickerStyle(.menu)", band)
+        self.assertIn("paneOptions.pickerStyle(.segmented)", band)
+        # Eingabefelder haben eine Kante mit genug Kontrast, auch im dunklen Modus.
+        self.assertEqual(view.count(".meetingField()"), 2)
+        self.assertIn("static var border: Color { VoicePalette.text.opacity(0.45) }", view)
+
     def test_answers_show_claims_as_cited_never_as_verified(self):
         """Fassung i2c: je Aussage der Status „zitiert“ mit Sprung ins Original; Namen nur aus eigener Zuordnung."""
         view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
