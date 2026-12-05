@@ -189,7 +189,8 @@ class TabHeaderTests(unittest.TestCase):
                 self.assertIn('} label: {', menu)
                 label = menu.split("} label: {", 1)[1]
                 self.assertIn('Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())', label)
-                self.assertNotRegex(label, r"\n\s*Label\(")
+                # Kein Label als Etikett, an keiner Stelle der Zeile; `.accessibilityLabel(` ist kein Label.
+                self.assertNotRegex(label, r"(?<![A-Za-z.])Label\(")
 
     def test_tab_headers_carry_exactly_two_symbols(self):
         """Patrick 05.12.2026 (Gerät): „Die drei Punkte oben rechts in Bibliothek öffnet nichts“. Ein drittes Symbol in der
