@@ -55,13 +55,12 @@ struct ReadingPagesTab: View {
 
     var body: some View {
         NavigationStack(path: $path) {
+            // Titel und Titelmodus hängen an jeder der drei Ansichten selbst (ReadingTabTitle), nicht an der Gruppe.
             Group {
-                if !pages.loaded { ProgressView().frame(maxWidth: .infinity, minHeight: 120) }
-                else if pages.listed.isEmpty { empty } else { list }
+                if !pages.loaded { ProgressView().frame(maxWidth: .infinity, minHeight: 120).modifier(ReadingTabTitle()) }
+                else if pages.listed.isEmpty { empty.modifier(ReadingTabTitle()) } else { list }
             }
             .background(VoicePalette.background)
-            .navigationTitle("Vorlesen")
-            .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -113,6 +112,7 @@ struct ReadingPagesTab: View {
         .scrollContentBackground(.hidden)
         // Wie „Transkripte“ und die übrigen Reiter: Standardplatzierung, erscheint beim Herunterziehen.
         .searchable(text: $query, prompt: "Titel oder Text")
+        .modifier(ReadingTabTitle())
         .overlay {
             if searching && textSearch?.query == trimmedQuery && visible.isEmpty { ContentUnavailableView.search(text: query) }
         }
@@ -1237,5 +1237,16 @@ struct ReadingPrepareRow: View {
         ]
         let teile = regel.split(separator: "+").map { namen[String($0)] ?? String($0) }
         return teile.isEmpty ? "Änderung" : teile.joined(separator: ", ")
+    }
+}
+
+/// Überschrift des Reiters, direkt an der scrollenden Ansicht wie in „Gespräche“ und „Bibliothek“ (lva#1198):
+/// An der Gruppe um Lade-, Leer- und Listenzustand stand sie auf dem Gerät klein und mittig (Patrick 05.12.2026),
+/// im Simulator mit iOS 26.3 dagegen links.
+private struct ReadingTabTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle("Vorlesen")
+            .toolbarTitleDisplayMode(.inlineLarge)
     }
 }

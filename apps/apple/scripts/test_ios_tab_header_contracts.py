@@ -174,6 +174,18 @@ class TabHeaderTests(unittest.TestCase):
         self.assertIn("if sync.account != nil, sync.error != nil {", library)
         self.assertIn('.accessibilityIdentifier("librarySyncError")', library)
 
+    def test_reading_title_sits_on_each_view_not_on_the_group(self):
+        """lva#1198 (Patrick 05.12.2026, Gerät): „die Überschrift von vorlesen ist zentriert und nicht links“. Titel und
+        Titelmodus hängen wie in den anderen Reitern an der scrollenden Ansicht, nicht an der Gruppe um die Zustände."""
+        source = read("iPhone/Library/ReadingPagesViews.swift")
+        self.assertEqual(source.count('.navigationTitle("Vorlesen")'), 1)
+        self.assertEqual(source.count(".modifier(ReadingTabTitle())"), 3)
+        tab = source.split("struct ReadingPagesTab: View {", 1)[1]
+        group = tab.split("Group {", 1)[1].split(".toolbar {", 1)[0]
+        self.assertEqual(group.count(".modifier(ReadingTabTitle())"), 2)
+        self.assertNotIn(".toolbarTitleDisplayMode", group)
+        self.assertIn('.searchable(text: $query, prompt: "Titel oder Text")\n        .modifier(ReadingTabTitle())', tab)
+
     def test_every_header_opens_ablage_left_of_plus(self):
         sources = all_sources()
         ablage_access_guard(sources)
