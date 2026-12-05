@@ -3,14 +3,15 @@ import Foundation
 public enum StandMigrationError: Error { case invalidTime, unknownSchema }
 
 public enum StandMigration {
+    public static func milliseconds(_ seconds: Double) throws -> Int64 {
+        let value = (seconds * 1000).rounded(.toNearestOrAwayFromZero)
+        guard seconds.isFinite, seconds >= 0, value.isFinite, value < Double(Int64.max) else {
+            throw StandMigrationError.invalidTime
+        }
+        return Int64(value)
+    }
     /// Round seconds once at the native v1 boundary; preserve exact original bits.
     public static func archive(_ old: LiveState) throws -> StandLegacyState {
-        func milliseconds(_ seconds: Double) throws -> Int64 {
-            guard seconds.isFinite, seconds >= 0, seconds * 1000 < Double(Int64.max) else {
-                throw StandMigrationError.invalidTime
-            }
-            return Int64((seconds * 1000).rounded(.toNearestOrAwayFromZero))
-        }
         func bits(_ seconds: Double) -> String { String(format: "%016llx", seconds.bitPattern) }
         func refs(_ evidence: [LiveEvidence]) throws -> [StandLegacyEvidence] {
             try evidence.map { r in
@@ -68,13 +69,35 @@ public enum StandMigration {
         [StandStep(step_id: "migration/v1", writer: "migration/v1", writer_epoch: 0, sequence: 1,
             author: "person", op: "import_v1", legacy_v1: old)]
     }
-    private struct Schema: Decodable { let schema: String? }
-    public static func open(_ data: Data) throws -> LiveStandV2 {
-        let decoder = JSONDecoder()
-        if let schema = try decoder.decode(Schema.self, from: data).schema {
-            guard schema == "lva.stand/2" else { throw StandMigrationError.unknownSchema }
-            return try decoder.decode(LiveStandV2.self, from: data)
+    /// Schema is checked separately, including the legacy absent/null form.
+    /// All other V2-only wire keys prohibit the permissive V1 fallback.
+    /// Computed to avoid shared state or actor-isolated caches in Swift 6.
+    static var v2ExclusivePayloadKeys: [LiveStandV2.CodingKeys] {
+        LiveStandV2.CodingKeys.allCases.filter {
+            $0 != .schema && LiveState.CodingKeys(rawValue: $0.rawValue) == nil
         }
-        return migrate(try archive(decoder.decode(LiveState.self, from: data)))
+    }
+    /// Also used by the nested `live` field in a persisted session. Unknown or
+    /// malformed schemas fail closed; only absent legacy fields get defaults.
+    public static func decode(from decoder: Decoder) throws -> LiveStandV2 {
+        let fields = try decoder.container(keyedBy: LiveStandV2.CodingKeys.self)
+        if fields.contains(.schema), try !fields.decodeNil(forKey: .schema) {
+            guard let schema = try? fields.decode(String.self, forKey: .schema),
+                  schema == "lva.stand/2" else { throw StandMigrationError.unknownSchema }
+            return try LiveStandV2(from: decoder)
+        }
+        // Presence, including null, identifies V2. Keys unknown to both models
+        // remain compatible with V1; they provide no evidence of a V2 payload.
+        guard v2ExclusivePayloadKeys.allSatisfy({ !fields.contains($0) }) else {
+            throw StandMigrationError.unknownSchema
+        }
+        return migrate(try archive(LiveState(from: decoder)))
+    }
+    private struct Opened: Decodable {
+        let stand: LiveStandV2
+        init(from decoder: Decoder) throws { stand = try StandMigration.decode(from: decoder) }
+    }
+    public static func open(_ data: Data) throws -> LiveStandV2 {
+        try JSONDecoder().decode(Opened.self, from: data).stand
     }
 }

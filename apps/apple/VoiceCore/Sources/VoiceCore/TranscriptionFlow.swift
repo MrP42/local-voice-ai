@@ -50,6 +50,11 @@ public final class TranscriptionFlow {
         live.replaceRefined(segments: &segments, from: range.start, to: range.end, lines: lines)
     }
 
+    public func refine(_ range: LiveRefinementRange, lines: [LiveSegment],
+                       live: inout LiveStandV2, segments: inout [LiveSegment]) {
+        live.replaceRefined(segments: &segments, from: range.start, to: range.end, lines: lines)
+    }
+
     public func stop() async { await recognizer.stop() }
 
     public static func transcribeRemaining<R: TranscriptionSliceRecognizer>(

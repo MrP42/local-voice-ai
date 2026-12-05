@@ -83,6 +83,17 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var rejected: Int = 0
     public init() {}
 
+    enum CodingKeys: String, CodingKey { case summary, items, transcriptVersion, processedThrough, tick, rejected }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
+        items = try c.decodeIfPresent([LiveItem].self, forKey: .items) ?? []
+        transcriptVersion = try c.decodeIfPresent(Int.self, forKey: .transcriptVersion) ?? 1
+        processedThrough = try c.decodeIfPresent(Double.self, forKey: .processedThrough) ?? 0
+        tick = try c.decodeIfPresent(Int.self, forKey: .tick) ?? 0
+        rejected = try c.decodeIfPresent(Int.self, forKey: .rejected) ?? 0
+    }
+
     public func items(_ kind: LiveItem.Kind) -> [LiveItem] { items.filter { $0.kind == kind } }
 
     /// Verlustfreies Öffnen als Stand v2; v1 bleibt im Migrationsarchiv erhalten.
@@ -93,6 +104,21 @@ public struct LiveState: Codable, Equatable, Sendable {
     /// Derselbe Import als wiederholbare Schrittfolge für den Geräteabgleich.
     public func standV2Steps() throws -> [StandStep] {
         StandMigration.steps(try StandMigration.archive(self))
+    }
+}
+
+extension LiveItem {
+    private enum CodingKeys: String, CodingKey { case id, kind, text, owner, due, status, evidence, answerEvidence }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        text = try c.decode(String.self, forKey: .text)
+        owner = try c.decodeIfPresent(String.self, forKey: .owner)
+        due = try c.decodeIfPresent(String.self, forKey: .due)
+        status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .active
+        evidence = try c.decodeIfPresent([LiveEvidence].self, forKey: .evidence) ?? []
+        answerEvidence = try c.decodeIfPresent([LiveEvidence].self, forKey: .answerEvidence) ?? []
     }
 }
 
@@ -149,20 +175,27 @@ extension LiveState {
     /// gezeigt wurden (neue und gezielt nachgeladene ältere). Unbelegte Einträge
     /// werden verworfen und gezählt, der Rest wird übernommen.
     public mutating func apply(_ delta: LiveDelta, segments: [LiveSegment]) -> LiveApplyReport {
+        apply(delta, segments: segments, duplicate: nil)
+    }
+
+    /// The V2 bridge supplies occurrence-aware deduplication while retaining all
+    /// V1 validation. Standalone V1 callers retain their original policy.
+    mutating func apply(_ delta: LiveDelta, segments: [LiveSegment],
+                        duplicate: ((LiveItem, LiveDelta.Add, [LiveEvidence]) -> Bool)?) -> LiveApplyReport {
         var report = LiveApplyReport()
-        let byId = Dictionary(segments.filter(\.isFinal).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let byId = Dictionary(segments.filter(\.isFinal).map { (Data($0.id.utf8), $0) }, uniquingKeysWith: { a, _ in a })
         tick += 1
 
         func refs(_ ids: [String], _ label: String, required: Bool) -> [LiveEvidence]? {
-            var seen = Set<String>(), out: [LiveEvidence] = []
-            for id in ids where seen.insert(id).inserted {
-                guard let s = byId[id] else { report.rejections.append(.unknownEvidence(label)); return nil }
+            var seen = Set<Data>(), out: [LiveEvidence] = []
+            for id in ids where seen.insert(Data(id.utf8)).inserted {
+                guard let s = byId[Data(id.utf8)] else { report.rejections.append(.unknownEvidence(label)); return nil }
                 out.append(LiveEvidence(transcriptVersion: transcriptVersion, segmentId: s.id, start: s.start, end: s.end))
             }
             if required && out.isEmpty { report.rejections.append(.missingEvidence(label)); return nil }
             return out
         }
-        func source(_ ev: [LiveEvidence]) -> String { ev.compactMap { byId[$0.segmentId].map { ($0.speaker ?? "") + " " + $0.text } }.joined(separator: " ") }
+        func source(_ ev: [LiveEvidence]) -> String { ev.compactMap { byId[Data($0.segmentId.utf8)].map { ($0.speaker ?? "") + " " + $0.text } }.joined(separator: " ") }
         /// Namen und Termine nur, wenn sie im Beleg wörtlich vorkommen.
         func attributed(_ value: String?, _ ev: [LiveEvidence]) -> Bool {
             guard let value, !Self.norm(value).isEmpty else { return true }
@@ -180,7 +213,12 @@ extension LiveState {
             guard let ev = refs(add.evidence, text, required: add.kind != .suggestion) else { continue }
             let owner = clean(add.owner), due = clean(add.due)
             guard attributed(owner, ev), attributed(due, ev) else { report.rejections.append(.unattributed(text)); continue }
-            if let i = items.firstIndex(where: { $0.kind == add.kind && $0.status != .done && Self.norm($0.text) == Self.norm(text) }) {
+            if let i = items.firstIndex(where: {
+                duplicate?($0, add, ev) ?? ($0.kind == add.kind && $0.status != .done && Self.norm($0.text) == Self.norm(text))
+            }) {
+                // A matched terminal occurrence only consumes the replay. Freeze
+                // the projection too, so later adds cannot match expanded audio.
+                guard items[i].status != .done else { continue }
                 // Doppelt genannt: Belege zusammenführen statt neuer Zeile.
                 items[i].evidence = Self.merge(items[i].evidence, ev)
                 if items[i].owner == nil { items[i].owner = owner }
@@ -194,7 +232,7 @@ extension LiveState {
         }
 
         for up in delta.update {
-            guard let i = items.firstIndex(where: { $0.id == up.id }) else { report.rejections.append(.unknownItem(up.id)); continue }
+            guard let i = items.firstIndex(where: { standEqual($0.id, up.id) }) else { report.rejections.append(.unknownItem(up.id)); continue }
             guard items[i].status != .done else { report.rejections.append(.closedItem(up.id)); continue }
             guard let ev = refs(up.evidence, up.id, required: true) else { continue }
             let owner = clean(up.owner), due = clean(up.due)
@@ -210,7 +248,7 @@ extension LiveState {
         }
 
         for ans in delta.answered {
-            guard let i = items.firstIndex(where: { $0.id == ans.id }), items[i].kind == .open else { report.rejections.append(.unknownItem(ans.id)); continue }
+            guard let i = items.firstIndex(where: { standEqual($0.id, ans.id) }), items[i].kind == .open else { report.rejections.append(.unknownItem(ans.id)); continue }
             guard items[i].status == .active else { continue }
             guard let ev = refs(ans.evidence, ans.id, required: true) else { continue }
             items[i].status = .answerProposed
@@ -226,18 +264,18 @@ extension LiveState {
 
     /// Nutzer bestätigt „beantwortet“ (oder hakt ein To-do ab).
     public mutating func confirmDone(_ id: String) {
-        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = items.firstIndex(where: { standEqual($0.id, id) }) else { return }
         items[i].status = .done
     }
 
     /// Nutzer verwirft den Vorschlag „beantwortet“: Frage bleibt offen.
     public mutating func rejectAnswer(_ id: String) {
-        guard let i = items.firstIndex(where: { $0.id == id }), items[i].status == .answerProposed else { return }
+        guard let i = items.firstIndex(where: { standEqual($0.id, id) }), items[i].status == .answerProposed else { return }
         items[i].status = .active; items[i].answerEvidence = []
     }
 
     static func merge(_ a: [LiveEvidence], _ b: [LiveEvidence]) -> [LiveEvidence] {
-        var seen = Set(a.map(\.segmentId)); return a + b.filter { seen.insert($0.segmentId).inserted }
+        var seen = Set(a.map { Data($0.segmentId.utf8) }); return a + b.filter { seen.insert(Data($0.segmentId.utf8)).inserted }
     }
 
     static func norm(_ s: String) -> String {

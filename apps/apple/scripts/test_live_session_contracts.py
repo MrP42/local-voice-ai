@@ -16,6 +16,7 @@ CORE = "VoiceCore/Sources/VoiceCore/LiveMeeting.swift"
 CAPTURE = "iPhone/LiveMeeting/LiveCapture.swift"
 CPU = "iPhone/CPULocalProviders.swift"
 REFINER = "iPhone/LiveMeeting/LiveRefiner.swift"
+SESSION = "VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift"
 
 
 def read(path):
@@ -38,6 +39,11 @@ def check_owner(t, sources):
     t.assertNotIn("@StateObject private var model: LiveMeetingModel", view)
     t.assertIn("model.phase == .idle ? .start : nil", view)
     t.assertIn("UUID(uuidString: dir.lastPathComponent) != activeId", model)
+    t.assertNotIn("actor SessionWriter", model)
+    t.assertTrue(model.rstrip().endswith("model.scene(active: active)\n    }\n}"))
+    t.assertIn("typealias SessionFile = LiveMeetingSession", model)
+    t.assertIn("public actor SessionWriter", sources[SESSION])
+    t.assertIn("write(_ s: LiveMeetingSession", sources[SESSION])
 
 
 def check_scope(t, sources):
@@ -81,7 +87,12 @@ def check_background(t, sources):
     t.assertIn("publisher(for: UIApplication.didBecomeActiveNotification)", model)
     t.assertIn("withIntermediateDirectories: true, attributes:", model)
     t.assertIn(".protectionKey: FileProtectionType.completeUntilFirstUserAuthentication", model)
-    t.assertIn(".completeFileProtectionUntilFirstUserAuthentication", model)
+    t.assertIn(".completeFileProtectionUntilFirstUserAuthentication", sources[SESSION])
+    heartbeat = model.split("private func heartbeat(", 1)[1].split("private func tick(", 1)[0]
+    t.assertIn("if pending.isEmpty { return }", heartbeat)
+    t.assertIn("let applied = await self.tick(pending: pending, consentVersion: version)", heartbeat)
+    t.assertIn("self.catchUpRequested || (catchUp && applied)", heartbeat)
+    t.assertIn("if catchUpRequested { heartbeat(catchUp: true) }", model)
     t.assertIn("try FileManager.default.setAttributes", capture)
     t.assertNotIn("try? FileManager.default.setAttributes", capture)
     t.assertIn("mode: .default", capture)
@@ -111,7 +122,7 @@ def check_settings(t, sources):
 
 class LiveSessionContracts(unittest.TestCase):
     def setUp(self):
-        self.sources = {p: read(p) for p in (MODEL, VIEWS, LIBRARY, GATE, FLOW, CORE, CAPTURE, CPU, REFINER)}
+        self.sources = {p: read(p) for p in (MODEL, VIEWS, LIBRARY, GATE, FLOW, CORE, CAPTURE, CPU, REFINER, SESSION)}
 
     def test_owner_outlives_cover_and_return_does_not_restart_consent(self):
         check_owner(self, self.sources)
@@ -134,6 +145,8 @@ class LiveSessionContracts(unittest.TestCase):
             (MODEL, "private(set) var model: LiveMeetingModel?", "weak var model: LiveMeetingModel?", check_owner),
             (MODEL, "typealias Finish = @MainActor (URL, SessionFile) async -> Void", "typealias Finish = (URL, SessionFile) async -> Void", check_owner),
             (VIEWS, "model.phase == .idle ? .start : nil", ".start", check_owner),
+            (SESSION, "public actor SessionWriter", "actor OtherWriter", check_owner),
+            (MODEL, "final class LiveMeetingSessionStore", "actor SessionWriter {}\nfinal class LiveMeetingSessionStore", check_owner),
             (GATE, "record.audioOffset == offset", "record.audioOffset >= offset", check_scope),
             (GATE, "record.reason == pendingConsentReason", "true", check_scope),
             (GATE, "try candidate.confirmScopeChange(record)\n        try await persist(candidate)", "try candidate.confirmScopeChange(record)", check_scope),
@@ -146,6 +159,9 @@ class LiveSessionContracts(unittest.TestCase):
             (MODEL, "heartbeat(catchUp: true)", "heartbeat()", check_background),
             (CAPTURE, "try FileManager.default.setAttributes", "try? FileManager.default.setAttributes", check_background),
             (MODEL, "if catchUpInFlight { catchUpRequested = true }", "", check_background),
+            (SESSION, ".completeFileProtectionUntilFirstUserAuthentication", ".atomic", check_background),
+            (MODEL, "if pending.isEmpty { return }", "", check_background),
+            (MODEL, "self.catchUpRequested || (catchUp && applied)", "self.catchUpRequested || catchUp", check_background),
             (REFINER, "selected: settings.modelName", "selected: LocalModel.selectedSTTModel()", check_settings),
             (CAPTURE, "let selected = settings.language", 'let selected = UserDefaults.standard.string(forKey: "sttLanguage") ?? "auto"', check_settings),
         ]

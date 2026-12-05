@@ -12,6 +12,7 @@ Reiterleiste hat keine Ablage mehr. Jede Kopfzeile trägt `AblageButton` links v
 `AblageStart` in seinen eigenen Stapel (Zurück führt an die Ausgangsstelle). Die Ablage behält Titel und Suche.
 """
 import pathlib
+import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -105,6 +106,23 @@ def ablage_access_guard(sources):
     assert ".topBarLeading" not in start
 
 
+def two_symbols_guard(sources):
+    """Genau zwei Symbole je Reiter-Kopfzeile: erst die Ablage, dann das Plus als Menü; links nichts, kein drittes."""
+    item = "ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }"
+    destination = ".navigationDestination(isPresented: $showAblage) { AblageStart() }"
+    for name, (path, plus) in ABLAGE_ACCESS.items():
+        source = sources[path]
+        assert ".topBarLeading" not in source, name
+        before, after = source.split(item, 1)
+        # Die Ablage ist der erste Eintrag der Leiste; bis zur Ablage-Seite folgt genau ein weiterer: das Plus-Menü.
+        assert before.rstrip().endswith(".toolbar {"), name
+        bar = after.split(destination, 1)[0]
+        assert bar.count("ToolbarItem(") == 1, name
+        assert ".toolbar" not in bar, name
+        assert re.match(r"\s*ToolbarItem\(placement: \.topBarTrailing\) \{\s*Menu \{", bar), name
+        assert plus in bar, name
+
+
 def all_sources():
     paths = {path for path, _, _ in TABS.values()} | {path for path, _ in ABLAGE_ACCESS.values()} | {APP, BUTTON}
     return {path: read(path) for path in paths}
@@ -126,6 +144,35 @@ class TabHeaderTests(unittest.TestCase):
             self.assertNotEqual(changed[path], sources[path], old)
             with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
                 tab_bar_guard(changed)
+
+    def test_tab_headers_carry_exactly_two_symbols(self):
+        """Patrick 05.12.2026 (Gerät): „Die drei Punkte oben rechts in Bibliothek öffnet nichts“. Ein drittes Symbol in der
+        Leiste verdrängt iOS neben dem großen Titel in ein „…“. Deshalb: links nichts, rechts Ablage und Plus;
+        „Konto und Sync“ steht im Plus-Menü, ein Sync-Fehler im Inhalt."""
+        sources = all_sources()
+        two_symbols_guard(sources)
+        item = "ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }"
+        for name, (path, _) in ABLAGE_ACCESS.items():
+            source = sources[path]
+            before, after = source.split(item, 1)
+            broken = {
+                "drittes Symbol rechts": before + item + "\n            ToolbarItem(placement: .topBarTrailing) { Button(\"Mehr\") {} }" + after,
+                "Symbol links": before + item + "\n            ToolbarItem(placement: .topBarLeading) { Button(\"Mehr\") {} }" + after,
+                "Knopf statt Menü": before + item + after.replace("Menu {", "Button {", 1),
+                "Ablage nicht vorn": before + "ToolbarItem(placement: .topBarTrailing) { Button(\"Mehr\") {} }\n            " + item + after,
+                "zweite Leiste": before + item + after.replace("} label: {", "} label: {\n }.toolbar { ToolbarItem(placement: .topBarTrailing) { EmptyView() } }\n {", 1),
+            }
+            for what, text in broken.items():
+                changed = dict(sources)
+                changed[path] = text
+                self.assertNotEqual(text, source, what)
+                with self.subTest(tab=name, counterprobe=what), self.assertRaises(AssertionError):
+                    two_symbols_guard(changed)
+        library = sources["iPhone/Library/LibraryViews.swift"]
+        menu = library.split("TextIntakeMenuItems(importingFiles: $importing", 1)[1].split("SettingsMenuItem()", 1)[0]
+        self.assertIn('Button { showSync = true } label: { Label("Konto und Sync", systemImage: syncIcon) }', menu)
+        self.assertIn("if sync.account != nil, sync.error != nil {", library)
+        self.assertIn('.accessibilityIdentifier("librarySyncError")', library)
 
     def test_every_header_opens_ablage_left_of_plus(self):
         sources = all_sources()

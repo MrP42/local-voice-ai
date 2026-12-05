@@ -16,6 +16,8 @@ REQUIRED = {
     )
 }
 TARGETS = ("VoicePhone", "VoiceWatch", "VoiceShare")
+PHONE_REQUIRED = {f"VoiceCore/Sources/VoiceCore/{name}.swift" for name in
+                  ("LiveStandRuntime", "LiveMeetingSession", "LiveStandDisplay")}
 
 
 def uid(name):
@@ -31,8 +33,10 @@ class LiveStandProjectTests(unittest.TestCase):
             with self.subTest(target=target):
                 phase = objects[uid(target + "sources")]
                 paths = [objects[objects[entry]["fileRef"]]["path"] for entry in phase["files"]]
+                required = REQUIRED | (PHONE_REQUIRED if target == "VoicePhone" else set())
+                self.assertTrue(required.issubset(paths), required.difference(paths))
                 self.assertTrue(REQUIRED.issubset(paths), REQUIRED.difference(paths))
-                for path in REQUIRED:
+                for path in required:
                     self.assertEqual(paths.count(path), 1)
                     self.assertTrue((ROOT / path).is_file())
 
@@ -42,7 +46,7 @@ class LiveStandProjectTests(unittest.TestCase):
             with self.subTest(target=target):
                 phase = re.search(r'"' + uid(target + "sources") + r'" = \{ ([^{}]*)\}', project)
                 self.assertIsNotNone(phase)
-                for path in REQUIRED:
+                for path in REQUIRED | (PHONE_REQUIRED if target == "VoicePhone" else set()):
                     build_id = uid(target + path)
                     self.assertEqual(phase.group(1).count('"' + build_id + '"'), 1, path)
                     self.assertIn(
