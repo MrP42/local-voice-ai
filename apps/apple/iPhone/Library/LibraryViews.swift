@@ -593,7 +593,7 @@ struct LibraryBookDetail: View {
     /// Warum das Hörbuch (noch) nicht vom iPhone darf.
     @State private var offloadBlocked: AudioOffload.Verdict?
     @State private var removingAudio = false
-    @State private var removeBytes = 0
+    @State private var removeBytes: Int64 = 0
     @State private var confirmConvert = false
     @State private var convertFailed = false
     @ObservedObject var sync = LibrarySync.shared
@@ -902,7 +902,7 @@ struct AudioDownloadCard: View {
             .buttonStyle(.bordered).tint(VoicePalette.accent)
     }
 
-    private func fraction(_ done: Int, _ total: Int) -> Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
+    private func fraction(_ done: Int64, _ total: Int64) -> Double { total > 0 ? min(1, Double(done) / Double(total)) : 0 }
 }
 
 /// Scrollflächen reichen unter den Mini-Player. Der Rand sorgt dafür, dass das Letzte frei gescrollt werden kann.

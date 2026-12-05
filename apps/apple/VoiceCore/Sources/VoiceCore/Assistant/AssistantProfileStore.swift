@@ -128,8 +128,8 @@ public struct AssistantProfileStore: Sendable {
         let fail = { (code: AssistantProfileIssue.Code) in Result<Data, AssistantProfileFailure>.failure(AssistantProfileFailure([AssistantProfileIssue(path: "", code: code)])) }
         guard kind(of: url) == .regular,
               let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = (attributes[.size] as? NSNumber)?.intValue else { return fail(.json) }
-        if size > AssistantProfileStore.maxFileBytes { return fail(.length) }
+              let size = (attributes[.size] as? NSNumber)?.int64Value else { return fail(.json) }
+        if size > Int64(AssistantProfileStore.maxFileBytes) { return fail(.length) }
         guard let data = try? Data(contentsOf: url) else { return fail(.json) }
         if data.count > AssistantProfileStore.maxFileBytes { return fail(.length) }
         return .success(data)

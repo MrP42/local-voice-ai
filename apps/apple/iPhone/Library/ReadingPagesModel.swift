@@ -255,7 +255,7 @@ final class ReadingPagesModel: ObservableObject {
             let available = max(0, TextInbox.maxImages - existing.count)
             var notes: [String] = []
             if sources.count > available { notes.append("Nur die ersten \(available) Bilder wurden gelesen.") }
-            var total = try existing.reduce(0) { sum, capture in
+            var total = try existing.reduce(Int64(0)) { sum, capture in
                 sum + (TextInbox.fileSize(try e.store.imageURL(named: capture.image, for: pageID)) ?? 0)
             }
             let batch = Array(sources.prefix(available))
@@ -432,8 +432,8 @@ final class ReadingPagesModel: ObservableObject {
             beginRecognition(pageID)
             let ticket = recognitionGuard.ticket()
             defer { recognizing = nil }
-            var total = 0
-            let result: (text: String, bytes: Int)
+            var total: Int64 = 0
+            let result: (text: String, bytes: Int64)
             do { result = try await ImageSource.file(url, scoped: false).read(total: &total) }
             catch {
                 guard recognitionGuard.isValid(ticket), try e.page(pageID) != nil else { return }

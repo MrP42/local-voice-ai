@@ -147,9 +147,9 @@ enum ImageSource {
     case scanPage(VNDocumentCameraScan, Int)
 
     /// Größe vorab, wo sie ohne Laden bekannt ist.
-    var knownSize: Int? {
+    var knownSize: Int64? {
         switch self {
-        case .data(let d): return d.count
+        case .data(let d): return Int64(d.count)
         case .file(let url, let scoped):
             let ok = scoped && url.startAccessingSecurityScopedResource()
             defer { if ok { url.stopAccessingSecurityScopedResource() } }
@@ -158,7 +158,7 @@ enum ImageSource {
         }
     }
 
-    @MainActor func read(total: inout Int, saving: ((Data) throws -> Void)? = nil) async throws -> (text: String, bytes: Int) {
+    @MainActor func read(total: inout Int64, saving: ((Data) throws -> Void)? = nil) async throws -> (text: String, bytes: Int64) {
         switch self {
         case .data(let data):
             return try await Self.read(data, total: &total, saving: saving)
@@ -194,7 +194,7 @@ enum ImageSource {
         }
     }
 
-    @MainActor private static func read(_ url: URL, total: inout Int, saving: ((Data) throws -> Void)?) async throws -> (String, Int) {
+    @MainActor private static func read(_ url: URL, total: inout Int64, saving: ((Data) throws -> Void)?) async throws -> (String, Int64) {
         let size = TextInbox.fileSize(url)
         guard TextIntake.imageSizeAllowed(bytes: size, total: total), let size else {
             throw TextInbox.Failure.tooLarge
@@ -207,13 +207,13 @@ enum ImageSource {
         return (try await ImageTextReader.text(ofImageFile: url), size)
     }
 
-    @MainActor private static func read(_ data: Data, total: inout Int, saving: ((Data) throws -> Void)?) async throws -> (String, Int) {
-        guard TextIntake.imageSizeAllowed(bytes: data.count, total: total) else {
+    @MainActor private static func read(_ data: Data, total: inout Int64, saving: ((Data) throws -> Void)?) async throws -> (String, Int64) {
+        guard TextIntake.imageSizeAllowed(bytes: Int64(data.count), total: total) else {
             throw TextInbox.Failure.tooLarge
         }
-        total += data.count
+        total += Int64(data.count)
         try saving?(data)
-        return (try await ImageTextReader.text(ofImage: data), data.count)
+        return (try await ImageTextReader.text(ofImage: data), Int64(data.count))
     }
 }
 
@@ -316,7 +316,8 @@ final class TextIntakeModel: ObservableObject {
     private static func read(_ sources: [ImageSource]) async -> (text: String, note: String?, failed: Bool) {
         var parts: [String] = []
         var notes: [String] = []
-        var total = 0, unreadable = 0, tooBig = 0
+        var total: Int64 = 0
+        var unreadable = 0, tooBig = 0
         let used = sources.prefix(TextInbox.maxImages)
         if sources.count > TextInbox.maxImages { notes.append("Nur die ersten \(TextInbox.maxImages) Bilder wurden gelesen.") }
         for item in used {

@@ -3,6 +3,50 @@ import AVFoundation
 @testable import VoiceCore
 
 final class DictationTests: XCTestCase {
+    func testMultiGiBReservationsAreCountedAfterReopening() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let previous = UUID()
+        try Data(#"{"originalBytes":4294967296}"#.utf8)
+            .write(to: root.appendingPathComponent(".capture-\(previous.uuidString).json"))
+        let archive = try MeetingArchive(root: root, quota: Int64(8) << 30)
+        let next = try await archive.reserveCapture(UUID(), freeBytes: Int64(24) << 30)
+        XCTAssertEqual(next.originalBytes, Int64(4) << 30)
+        let reopened = try MeetingArchive(root: root, quota: Int64(8) << 30)
+        do {
+            _ = try await reopened.reserveCapture(UUID(), freeBytes: Int64(24) << 30)
+            XCTFail("Beide 4-GiB-Reservierungen müssen zählen")
+        } catch { guard case VoiceError.full = error else { return XCTFail("\(error)") } }
+    }
+
+    func testByteBudgetsAndLegacyJSONCrossSigned32BitBoundary() throws {
+        let boundary = Int64(2) << 30
+        let bounded = ConsentLog()
+        XCTAssertTrue(bounded.allowsOriginalSize(boundary))
+        XCTAssertFalse(bounded.allowsOriginalSize(boundary + 1))
+        XCTAssertFalse(bounded.allowsOriginalSize(-1))
+        let ownVoice = try RecordingConsentGate(start: own()).log
+        XCTAssertTrue(ownVoice.allowsOriginalSize(boundary + 1))
+
+        let budget = try JSONDecoder().decode(RecordingStorageBudget.self,
+            from: Data(#"{"originalBytes":4294967296}"#.utf8))
+        XCTAssertEqual(budget.originalBytes, Int64(4) << 30)
+        let audio = boundary + 32_000
+        XCTAssertTrue(budget.allows(audioBytes: audio, nextBytes: 32_000, freeBytes: Int64(8) << 30))
+        XCTAssertFalse(budget.allows(audioBytes: budget.originalBytes, nextBytes: 2, freeBytes: Int64.max))
+        XCTAssertFalse(budget.allows(audioBytes: 0, nextBytes: 2, freeBytes: Int64.max, metadataBytes: Int64.max))
+        XCTAssertEqual(try JSONDecoder().decode(RecordingStorageBudget.self,
+            from: Data(#"{"originalBytes":65537}"#.utf8)).originalBytes, 65_537)
+
+        let doc = MeetingDocument(id: UUID(), createdAt: Date(), originalName: "large.caf",
+            originalExtension: "caf", digest: "test", bytes: budget.originalBytes, duration: 1)
+        let json = try JSONEncoder().encode(doc)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        XCTAssertEqual((object["bytes"] as? NSNumber)?.int64Value, budget.originalBytes)
+        XCTAssertEqual(try JSONDecoder().decode(MeetingDocument.self, from: json).bytes, budget.originalBytes)
+    }
+
     private func writeCAF(_ url: URL, seconds: Int = 1) throws {
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
                                   channels: 1, interleaved: false)!
@@ -51,18 +95,18 @@ final class DictationTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let source = root.appendingPathComponent("Diktat.caf")
         try writeCAF(source, seconds: 3)
-        let size = try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let size = Int64(try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
         let folder = root.appendingPathComponent("Archiv"), id = UUID()
         let archive = try MeetingArchive(root: folder, quota: size)
         let budget = try await archive.reserveCapture(id, freeBytes: 512 * 1024 * 1024)
         XCTAssertEqual(budget.originalBytes, size)
         XCTAssertTrue(budget.allows(audioBytes: 0, nextBytes: 2, freeBytes: 512 * 1024 * 1024))
-        XCTAssertFalse(budget.allows(audioBytes: size, nextBytes: 2, freeBytes: Int.max))
+        XCTAssertFalse(budget.allows(audioBytes: size, nextBytes: 2, freeBytes: Int64.max))
         XCTAssertFalse(budget.allows(audioBytes: 0, nextBytes: 2, freeBytes: size))
         XCTAssertFalse(budget.allows(audioBytes: 0, nextBytes: 2,
                                     freeBytes: size + RecordingStorageBudget.safetyBytes + 1))
         XCTAssertFalse(budget.allows(audioBytes: 0, nextBytes: 2,
-                                    freeBytes: 512 * 1024 * 1024, metadataBytes: Int.max))
+                                    freeBytes: 512 * 1024 * 1024, metadataBytes: Int64.max))
         let reopened = try MeetingArchive(root: folder, quota: size)
         do {
             _ = try await reopened.importMedia(source, duration: 3)
@@ -86,7 +130,7 @@ final class DictationTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let source = root.appendingPathComponent("Diktat.caf")
         try writeCAF(source, seconds: 3)
-        let size = try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let size = Int64(try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
         let folder = root.appendingPathComponent("Archiv"), first = UUID(), second = UUID()
         let archive = try MeetingArchive(root: folder, quota: 3 * size)
         let free = RecordingStorageBudget.safetyBytes + 3 * size
@@ -142,7 +186,8 @@ final class DictationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let archive = try MeetingArchive(root: root.appendingPathComponent("Archiv"), quota: 128 * 1024)
-        let id = UUID(), free = 512 * 1024 * 1024
+        let id = UUID()
+        let free: Int64 = 512 * 1024 * 1024
         let budget = try await archive.reserveCapture(id, freeBytes: free)
         let source = root.appendingPathComponent("Budget.caf")
         let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
@@ -156,7 +201,7 @@ final class DictationTests: XCTestCase {
         buffer.frameLength = 16_000
         buffer.floatChannelData![0].update(repeating: 0.1, count: 16_000)
         let flow = try RecordingFlow(start: own())
-        var audioBytes = 0
+        var audioBytes: Int64 = 0
         for _ in 0..<10 {
             _ = try flow.processPCM(allowed: {
                 budget.allows(audioBytes: audioBytes, nextBytes: 32_000, freeBytes: free)
@@ -172,7 +217,7 @@ final class DictationTests: XCTestCase {
                 catch { XCTFail("\(error)") }
             })
         }
-        let size = try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let size = Int64(try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
         XCTAssertLessThanOrEqual(size, budget.originalBytes)
         let audio = try AVAudioFile(forReading: source)
         XCTAssertEqual(audio.length, 32_000)
@@ -185,7 +230,8 @@ final class DictationTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let archive = try MeetingArchive(root: root.appendingPathComponent("Archiv"), quota: 128 * 1024)
-        let id = UUID(), free = 512 * 1024 * 1024
+        let id = UUID()
+        let free: Int64 = 512 * 1024 * 1024
         _ = try await archive.reserveCapture(id, freeBytes: free)
         try await archive.releaseUnstartedCaptures(runningRoot: root.appendingPathComponent("Laufend"), activeId: id)
         do {
@@ -239,7 +285,7 @@ final class DictationTests: XCTestCase {
         XCTAssertTrue(gate.canRecord)
         XCTAssertEqual(gate.kind, .dictation)
         XCTAssertNil(gate.log.captureDurationLimit)
-        XCTAssertTrue(gate.log.allowsOriginalSize(2 * 1024 * 1024 * 1024 + 1))
+        XCTAssertTrue(gate.log.allowsOriginalSize((Int64(2) << 30) + 1))
         XCTAssertFalse(gate.log.allowsOriginalSize(0))
         XCTAssertTrue(gate.log.allows(.transcription, from: 0, to: 600))
         XCTAssertFalse(gate.log.allows(.aiAnalysis, from: 0, to: 600))
@@ -344,7 +390,7 @@ final class DictationTests: XCTestCase {
         var gate = try RecordingConsentGate(start: start)
         XCTAssertEqual(gate.kind, .meeting)
         XCTAssertEqual(gate.log.captureDurationLimit, 2 * 60 * 60 - 0.5)
-        XCTAssertFalse(gate.log.allowsOriginalSize(2 * 1024 * 1024 * 1024 + 1))
+        XCTAssertFalse(gate.log.allowsOriginalSize((Int64(2) << 30) + 1))
         XCTAssertThrowsError(try gate.requestJoin(at: -1))
         try gate.requestJoin(at: 12)
         try gate.requestJoin(at: 12) // Wiederholtes Signal verschiebt die Schranke nicht.

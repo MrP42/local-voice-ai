@@ -11,8 +11,8 @@ public struct StorageIssue: Identifiable, Sendable {
 public struct StorageInventory: Sendable {
     public var entries: [Entry] = []
     public var issues: [StorageIssue] = []
-    public var temporaryBytes = 0
-    public var totalBytes = 0
+    public var temporaryBytes: Int64 = 0
+    public var totalBytes: Int64 = 0
 }
 
 extension DurableStore {
@@ -71,7 +71,7 @@ extension DurableStore {
         let audio = folder.appendingPathComponent("audio.m4a")
         let attributes = try fm.attributesOfItem(atPath: audio.path)
         guard attributes[.type] as? FileAttributeType == .typeRegular,
-              let bytes = attributes[.size] as? NSNumber, bytes.intValue > 0, bytes.intValue <= 1024 * 1024 else { throw VoiceError.persistence }
+              let bytes = attributes[.size] as? NSNumber, bytes.int64Value > 0, bytes.int64Value <= 1024 * 1024 else { throw VoiceError.persistence }
         let data = try Data(contentsOf: audio)
         guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == entry.digest else { throw VoiceError.persistence }
         return entry
@@ -88,14 +88,14 @@ extension DurableStore {
         return entry
         } catch { invalidateInventory(); throw error }
     }
-    func diskBytes(at url: URL) throws -> Int {
+    func diskBytes(at url: URL) throws -> Int64 {
         let attributes = try fm.attributesOfItem(atPath: url.path)
         if attributes[.type] as? FileAttributeType == .typeDirectory {
             return try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil).reduce(0) { try $0 + diskBytes(at: $1) }
         }
         guard attributes[.type] as? FileAttributeType == .typeRegular,
               let bytes = attributes[.size] as? NSNumber else { throw VoiceError.persistence }
-        return bytes.intValue
+        return bytes.int64Value
     }
     /// Additive migration only: never replace a pre-existing identity manifest or metadata.
     public func migrateIdentities() throws {
@@ -131,7 +131,7 @@ extension DurableStore {
             try syncDirectory(root)
         }
     }
-    public func temporaryBytes(excludingIncomingParts: Bool = false) throws -> Int {
+    public func temporaryBytes(excludingIncomingParts: Bool = false) throws -> Int64 {
         try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix(".partial-") || $0.lastPathComponent.hasPrefix(".transfer-") || $0.lastPathComponent == ".incoming-parts" && !excludingIncomingParts }
             .reduce(0) { try $0 + diskBytes(at: $1) }
@@ -140,7 +140,7 @@ extension DurableStore {
         guard try entries().contains(where: { $0.id == id }) else { throw VoiceError.missing }
         let url = root.appendingPathComponent(".transfer-" + id.uuidString + ".json")
         // Include old bytes as well: an atomic replacement temporarily needs both copies.
-        guard try temporaryBytes() + data.count <= temporaryLimit else { throw VoiceError.full }
+        guard try temporaryBytes() + Int64(data.count) <= temporaryLimit else { throw VoiceError.full }
         try write(data, to: url)
         try syncDirectory(root)
         return url

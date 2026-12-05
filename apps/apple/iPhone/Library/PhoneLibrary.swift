@@ -88,7 +88,7 @@ final class PhoneLibrary: ObservableObject {
             progress = map
         } else if FileManager.default.fileExists(atPath: progressURL.path) {
             // Unlesbar: beiseitelegen statt beim nächsten Sichern überschreiben (wie am Desktop).
-            let aside = root.appendingPathComponent("fortschritt.json.defekt-\(Int(Date().timeIntervalSince1970 * 1000))")
+            let aside = root.appendingPathComponent("fortschritt.json.defekt-\(Int64(Date().timeIntervalSince1970 * 1000))")
             try? FileManager.default.moveItem(at: progressURL, to: aside)
             progress = [:]
         }
@@ -133,7 +133,7 @@ final class PhoneLibrary: ObservableObject {
     func audioDir(_ book: LibraryBook) -> URL { dir(book).appendingPathComponent(AudioOffload.audioFolder, isDirectory: true) }
 
     /// Je Teil in Hörreihenfolge die Größe der Datei auf dem iPhone, `nil` wenn sie fehlt.
-    func localAudioSizes(_ book: LibraryBook) -> [Int?] {
+    func localAudioSizes(_ book: LibraryBook) -> [Int64?] {
         (book.audio?.allTracks ?? []).enumerated().map { i, track in
             LibrarySync.fileSize(audioDir(book).appendingPathComponent(LibrarySync.audioFileName(track.file, index: i)))
         }
@@ -143,7 +143,7 @@ final class PhoneLibrary: ObservableObject {
     func hasLocalAudio(_ book: LibraryBook) -> Bool { !AudioOffload.audioItems(in: dir(book)).isEmpty }
 
     /// Belegter Platz durch das Hörbuch auf dem iPhone (mit unfertigen Downloads).
-    func localAudioBytes(_ book: LibraryBook) -> Int {
+    func localAudioBytes(_ book: LibraryBook) -> Int64 {
         AudioOffload.audioItems(in: dir(book)).reduce(0) { $0 + AudioOffload.bytes(at: $1) }
     }
 
@@ -285,13 +285,13 @@ final class PhoneLibrary: ObservableObject {
 
     /// Nur die flachen Hörbuchteile (Hauptfassung des Senders) samt `.part` und Staging entfernen; das Hörbuch weiterer
     /// Fassungen und lokale Importe bleiben. Liefert den frei gewordenen Platz.
-    func removeFlatAudio(_ book: LibraryBook) -> Int {
+    func removeFlatAudio(_ book: LibraryBook) -> Int64 {
         let flat = flatView(book)
         let fm = FileManager.default
         let m = meta(book)
         var names = Set(audioParts(m.files.audio).map(\.file))
         for (i, t) in (flat.audio?.allTracks ?? []).enumerated() { names.insert(LibrarySync.audioFileName(t.file, index: i)) }
-        var freed = 0
+        var freed: Int64 = 0
         for name in names {
             for url in [audioDir(book).appendingPathComponent(name), audioDir(book).appendingPathComponent(name).appendingPathExtension("part")] {
                 freed += LibrarySync.fileSize(url) ?? 0
@@ -1127,5 +1127,5 @@ final class PhoneLibrary: ObservableObject {
 
     static func nowMs() -> Double { (Date().timeIntervalSince1970 * 1000).rounded() }
     /// `book_<ms>` wie am Desktop, mit Zufallsanhang gegen Kollisionen im selben Import.
-    static func newId() -> String { "book_\(Int(nowMs()))_\(UUID().uuidString.prefix(6).lowercased())" }
+    static func newId() -> String { "book_\(Int64(nowMs()))_\(UUID().uuidString.prefix(6).lowercased())" }
 }

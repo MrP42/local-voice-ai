@@ -21,7 +21,7 @@ final class AudioDownloads: NSObject, ObservableObject, URLSessionDownloadDelega
         didSet { if oldValue.count != jobs.count || !oldValue.keys.allSatisfy({ jobs[$0] != nil }) { library.invalidateAudioState() } }
     }
     /// Geladene Bytes je Buch (fertige Teile plus angehängte Stücke).
-    @Published private(set) var done: [String: Int] = [:]
+    @Published private(set) var done: [String: Int64] = [:]
 
     private let library: PhoneLibrary
     /// Laufende Aufträge je Buch: Auftragsnummer → Stück. Rückmeldungen von
@@ -316,7 +316,7 @@ final class AudioDownloads: NSObject, ObservableObject, URLSessionDownloadDelega
 
     /// Ein Stück prüfen, entschlüsseln und an seine Stelle in `<teil>.part` schreiben. Liefert die neue Größe.
     nonisolated private static func append(staged: URL, to part: URL, key: [UInt8], userId: Int64, blob: String,
-                                           index: Int, chunkPlainBytes: Int) throws -> Int {
+                                           index: Int, chunkPlainBytes: Int64) throws -> Int64 {
         defer { try? FileManager.default.removeItem(at: staged) }
         let data = try Data(contentsOf: staged)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -330,10 +330,10 @@ final class AudioDownloads: NSObject, ObservableObject, URLSessionDownloadDelega
             fm.createFile(atPath: part.path, contents: nil, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         }
         let h = try FileHandle(forWritingTo: part); defer { try? h.close() }
-        try h.truncate(atOffset: UInt64(index * chunkPlainBytes))
+        try h.truncate(atOffset: UInt64(Int64(index) * chunkPlainBytes))
         try h.seekToEnd()
         try h.write(contentsOf: plain)
-        return index * chunkPlainBytes + plain.count
+        return Int64(index) * chunkPlainBytes + Int64(plain.count)
     }
 
     func networkChanged(expensive: Bool) { speed.noteNetwork(expensive: expensive) }

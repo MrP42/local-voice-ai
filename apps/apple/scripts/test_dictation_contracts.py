@@ -45,6 +45,51 @@ def assert_unlimited_wiring(test, adapter, model, capture, core):
 
 
 class DictationContracts(unittest.TestCase):
+    def test_recording_byte_contracts_are_independent_of_platform_int_width(self):
+        core = read(CORE)
+        self.assertIn("allowsOriginalSize(_ bytes: Int64)", core)
+        self.assertIn("Int64(2) << 30", core)
+        for field in ("originalBytes", "headerBytes", "safetyBytes"):
+            self.assertRegex(core, rf"let {field}: Int64")
+        for argument in ("audioBytes", "nextBytes", "freeBytes", "metadataBytes"):
+            self.assertIn(f"{argument}: Int64", core)
+        archive = read("VoiceCore/Sources/VoiceCore/Meetings.swift")
+        self.assertIn("quota: Int64 = Int64(4) << 30", archive)
+        self.assertIn("decode(Int64.self, forKey: .bytes)", archive)
+        intake = read("VoiceCore/Sources/VoiceCore/MeetingIntake.swift")
+        self.assertIn("byteCount(of url: URL) throws -> Int64?", intake)
+        self.assertIn("(attributes[.size] as? NSNumber)?.int64Value", intake)
+        self.assertNotIn(".fileSizeKey", archive)
+        capture = read("iPhone/LiveMeeting/LiveCapture.swift")
+        self.assertNotIn("free.intValue", capture)
+        self.assertNotIn("Int(writtenFrames) * 2", capture)
+        self.assertIn("Int64(forFile.frameLength) * 2", capture)
+
+    def test_file_storage_and_transfer_sizes_use_64_bit_values(self):
+        for path, declarations in {
+            "VoiceCore/Sources/VoiceCore/MeetingIntake.swift": ("let bytes: Int64", "Int64(2) << 30"),
+            "VoiceCore/Sources/VoiceCore/StorageInventory.swift": ("var totalBytes: Int64", "throws -> Int64"),
+            "VoiceCore/Sources/VoiceCore/Store.swift": ("limit: Int64", "temporaryLimit: Int64"),
+            "VoiceCore/Sources/VoiceCore/Chunks.swift": ("let byteCount: Int64", "() throws -> Int64"),
+            "VoiceCore/Sources/VoiceCore/AudioDownload.swift": ("totalBytes: Int64", "partialBytes: Int64"),
+            "VoiceCore/Sources/VoiceCore/AudioOffload.swift": ("bytes: Int64", "localSizes: [Int64?]"),
+            "VoiceCore/Sources/VoiceCore/LibrarySyncModel.swift": ("size: Int64", "audioBytes: Int64"),
+            "iPhone/Library/AudioDownloads.swift": ("done: [String: Int64]", "UInt64(Int64(index) * chunkPlainBytes)"),
+            "iPhone/Library/LibraryViews.swift": ("fraction(_ done: Int64, _ total: Int64)",),
+        }.items():
+            with self.subTest(path=path):
+                source = read(path)
+                for declaration in declarations:
+                    self.assertIn(declaration, source)
+
+    def test_binary_words_and_position_cap_fit_watch_int_width(self):
+        source = read("VoiceCore/Sources/VoiceCore/MeetingProcessing.swift")
+        self.assertIn("func rawWord(_ offset: Int, little: Bool = false) -> UInt32?", source)
+        self.assertIn("Int(exactly: $0)", source)
+        source = read("VoiceCore/Sources/VoiceCore/LiveTranslation.swift")
+        self.assertNotIn("let cap = 1 << 50", source)
+        self.assertIn("Double(Self.cap)", source)
+
     def test_target_membership_with_counterexample(self):
         with patch.object(pathlib.Path, "write_bytes"), patch.object(pathlib.Path, "mkdir"):
             objects = runpy.run_path(str(ROOT / "scripts/generate_project.py"))["objects"]
