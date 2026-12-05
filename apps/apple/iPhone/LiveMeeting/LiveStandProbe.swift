@@ -11,7 +11,17 @@ enum LiveStandProbe {
     static let seconds: Double = 1634
     static let title = "TEST Jour fixe Digitalisierung"
 
-    static let segments: [LiveSegment] = [
+    /// Erfundene Zwischensätze machen das Transkript so lang wie in einer echten Besprechung: Der Sprung zu einer
+    /// späten Stelle muss über viele noch nicht angelegte Absätze hinweg treffen.
+    private static let filler: [LiveSegment] = (0..<54).map { index in
+        let start = Double(15 + index * 30)
+        return LiveSegment(id: "f" + String(index), start: start, end: start + 6,
+                           text: "Erfundener Zwischensatz " + String(index + 1) + " ohne Bezug zum Stand.", refined: true)
+    }
+
+    static let segments: [LiveSegment] = (spoken + filler).sorted { $0.start < $1.start }
+
+    private static let spoken: [LiveSegment] = [
         LiveSegment(id: "p1", start: 120, end: 128, text: "Zwei Ämter sind technisch bereit, eines wartet noch auf die Scanner.", refined: true),
         LiveSegment(id: "p2", start: 300, end: 309, text: "Dann starten die Pilotämter am ersten Februar.", refined: true),
         LiveSegment(id: "p3", start: 840, end: 850, text: "Wer scannt eigentlich die Altakten, wir selbst oder ein Dienstleister?", refined: true),

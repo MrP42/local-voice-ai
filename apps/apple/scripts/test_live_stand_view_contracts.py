@@ -242,7 +242,19 @@ class LiveStandViewContracts(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(board.count(line), 1)
         transcript = screen.split("private struct LiveTranscriptView", 1)[1]
-        self.assertIn(".onChange(of: jumpTo, initial: true) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }", transcript)
+        self.assertIn(".onChange(of: jumpTo, initial: true) { _, id in if let id { jump(to: id, with: proxy) } }", transcript)
+        # Der Sprung setzt nach: In einer Lazy-Liste landet ein einzelner Sprung zu einer fernen Stelle zu kurz.
+        jump = transcript.split("private func jump(to id: String, with proxy: ScrollViewProxy) {", 1)[1].split("private static let jumpPasses", 1)[0]
+        self.assertIn("for _ in 0..<Self.jumpPasses {", jump)
+        self.assertEqual(jump.count("proxy.scrollTo(id, anchor: .center)"), 2)
+        self.assertIn("withAnimation { proxy.scrollTo(id, anchor: .center) }", jump)
+        self.assertIn("private static let jumpPasses = 3", transcript)
+        # Die Probe ist lang genug, dass der UI-Test einen fernen Sprung prüft.
+        probe = read("iPhone/LiveMeeting/LiveStandProbe.swift")
+        self.assertIn("private static let filler: [LiveSegment] = (0..<54).map { index in", probe)
+        self.assertIn("static let segments: [LiveSegment] = (spoken + filler).sorted { $0.start < $1.start }", probe)
+        tests = read("UITests/VoiceUITests.swift")
+        self.assertIn("transcript.frame.contains(spoken.frame)", tests)
         self.assertIn('.accessibilityIdentifier(jumpTo == s.id ? "liveSegmentShown" : "liveSegment")', transcript)
         for line in ('Button(action: onMarker) { bigLabel("Merker", "flag", primary: false) }',
                      'Button(action: onPause) { bigLabel(recording ? "Pause" : "Weiter", recording ? "pause.fill" : "play.fill", primary: true) }',
@@ -328,6 +340,7 @@ class LiveStandViewContracts(unittest.TestCase):
         tests = read("UITests/VoiceUITests.swift")
         case = tests.split("func testLiveStandShowsTopicsQuoteAndTableMode()", 1)[1].split("\n    func ", 1)[0]
         for check in ('app.scrollViews["liveStand"]', 'app.scrollViews["liveItemSheet"]', 'app.scrollViews["liveTranscript"]',
+                      'any.matching(identifier: "liveStand").count, 1',
                       'any.matching(identifier: "liveItemSheet").count, 1', 'any.matching(identifier: "liveTranscript").count, 1',
                       'any.matching(identifier: "liveAgendaSheet").count, 1', 'any.matching(identifier: "liveTable").count, 1',
                       'app.buttons.matching(identifier: id).count, 1'):

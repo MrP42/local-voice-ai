@@ -860,6 +860,7 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 10), "Der Reiter „Stand“ zeigt die Kurzfassung")
         XCTAssertTrue(app.buttons["liveAgendaBar"].exists, "Mit Agenda aus dem Termin steht die Agenda-Leiste da")
         XCTAssertTrue(app.scrollViews["liveStand"].exists, "Die Kennung des Stands trägt die Liste selbst")
+        XCTAssertEqual(any.matching(identifier: "liveStand").count, 1)
         XCTAssertFalse(app.buttons["consentConfirm"].exists, "Die Probe fragt keine Einwilligung ab, weil sie nichts aufnimmt")
         keepScreenshot(app, name: "Live-Stand")
         // Eine Frage, die die KI für beantwortet hält: Das Blatt zeigt die Stelle, die Person entscheidet.
@@ -888,9 +889,10 @@ final class VoiceUITests: XCTestCase {
         done.tap()
         let answered = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner' AND label ENDSWITH ', beantwortet' AND NOT (label CONTAINS 'vielleicht')")).firstMatch
         XCTAssertTrue(answered.waitForExistence(timeout: 5), "Nach „Ja, abschließen“ gilt die Frage als beantwortet")
-        // Eine Entscheidung hat keine Knöpfe; ihr Zitat führt ins Transkript.
-        let decision = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Start der Pilotämter'")).firstMatch
-        XCTAssertTrue(settle(decision)); decision.tap()
+        // Eine Entscheidung hat keine Knöpfe; ihr Zitat führt ins Transkript. Die Stelle liegt spät (23:00, hinter
+        // rund fünfzig Absätzen): Der Sprung muss sie wirklich in den sichtbaren Bereich bringen.
+        let decision = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Zwei Gruppen statt einer'")).firstMatch
+        XCTAssertTrue(bring(decision, in: app)); decision.tap()
         let quote = app.buttons["liveItemQuote"].firstMatch
         XCTAssertTrue(quote.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["liveItemDone"].exists, "Abhaken gibt es nur für Aufgaben und Fragen")
@@ -899,7 +901,17 @@ final class VoiceUITests: XCTestCase {
         let transcript = app.scrollViews["liveTranscript"]
         XCTAssertTrue(transcript.exists, "Die Kennung des Transkripts trägt die scrollende Liste")
         XCTAssertEqual(any.matching(identifier: "liveTranscript").count, 1)
-        XCTAssertTrue(transcript.descendants(matching: .any)["liveSegmentShown"].firstMatch.exists)
+        // Nur beobachten, nicht scrollen: Der zitierte Absatz steht nach dem Sprung ganz im sichtbaren Transkript.
+        // Die Zeile ist ein zusammengefasstes Element (Zeit und Satz), deshalb über die Kennung der Marke.
+        let spoken = transcript.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'liveSegmentShown' AND label CONTAINS 'zwei Gruppen statt einer'")).firstMatch
+        XCTAssertTrue(spoken.waitForExistence(timeout: 8), "Der Sprung legt den zitierten Absatz an und markiert ihn")
+        var visible = false
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, !visible {
+            visible = spoken.exists && !spoken.frame.isEmpty && transcript.frame.contains(spoken.frame)
+            if !visible { Thread.sleep(forTimeInterval: 0.2) }
+        }
+        XCTAssertTrue(visible, "Die zitierte Stelle liegt nach dem Sprung im sichtbaren Bereich des Transkripts")
         keepScreenshot(app, name: "Live-Transkript-Stelle")
         let standTab = app.buttons["Stand"]
         XCTAssertTrue(settle(standTab)); standTab.tap()

@@ -452,10 +452,25 @@ private struct LiveTranscriptView: View {
                 }.padding(.horizontal, 16).padding(.bottom, 28)
             }
             .accessibilityIdentifier("liveTranscript")
-            .onChange(of: jumpTo, initial: true) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
+            .onChange(of: jumpTo, initial: true) { _, id in if let id { jump(to: id, with: proxy) } }
             .onChange(of: shown.count) { _, _ in if jumpTo == nil, let last = shown.last { proxy.scrollTo(last.id, anchor: .bottom) } }
         }
     }
+
+    /// Die Liste legt Absätze erst beim Scrollen an und kennt die Lage weit entfernter Stellen vorher nur geschätzt:
+    /// Ein einzelner Sprung landet in langen Transkripten zu kurz. Deshalb erst ohne Animation in die Nähe,
+    /// nachsetzen, sobald die Absätze dort angelegt sind, und zum Schluss sichtbar ausrichten.
+    private func jump(to id: String, with proxy: ScrollViewProxy) {
+        Task { @MainActor in
+            for _ in 0..<Self.jumpPasses {
+                proxy.scrollTo(id, anchor: .center)
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            withAnimation { proxy.scrollTo(id, anchor: .center) }
+        }
+    }
+
+    private static let jumpPasses = 3
 
     @ViewBuilder private func lines(_ shown: [LiveSegment]) -> some View {
         let main = LiveTranscriptDisplay.mainLanguage(shown)
