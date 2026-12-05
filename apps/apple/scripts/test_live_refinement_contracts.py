@@ -47,11 +47,21 @@ class LiveRefinementContracts(unittest.TestCase):
 
     def test_v2_markers_cannot_fall_back_to_legacy_without_schema(self):
         migration = read('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift')
+        # Check executable code, not comments; derive markers from the same wire
+        # keys the decoders use. A second, hand-maintained list is not a contract.
+        migration = re.sub(r'/\*.*?\*/|//[^\n]*', '', migration, flags=re.S)
+        for name, path in (('LiveStandV2', 'LiveStandV2'), ('LiveState', 'LiveMeeting')):
+            model = read(f'VoiceCore/Sources/VoiceCore/{path}.swift').split(f'public struct {name}:', 1)[1].split('\n}', 1)[0]
+            model = re.sub(r'/\*.*?\*/|//[^\n]*', '', model, flags=re.S)
+            self.assertRegex(model, r'(?m)^    enum CodingKeys: String, CodingKey' + (r', CaseIterable' if name == 'LiveStandV2' else '') + r' \{')
+            self.assertIn('decoder.container(keyedBy: CodingKeys.self)', model)
+        self.assertRegex(migration, r'static var v2ExclusivePayloadKeys: \[LiveStandV2.CodingKeys\] \{\s*'
+                         r'LiveStandV2.CodingKeys.allCases.filter \{\s*'
+                         r'\$0 != \.schema && LiveState.CodingKeys\(rawValue: \$0.rawValue\) == nil\s*\}\s*\}')
         decode = migration.split('public static func decode(from decoder:', 1)[1].split('private struct Opened', 1)[0]
-        for marker in ('blocks', 'agenda', 'recommendations'):
-            self.assertIn(f'!fields.contains(.{marker})', decode)
-            self.assertLess(decode.index(f'!fields.contains(.{marker})'), decode.index('return migrate('))
-        self.assertRegex(decode, r'guard !fields.contains\(\.blocks\), !fields.contains\(\.agenda\), !fields.contains\(\.recommendations\) else \{\s*throw StandMigrationError.unknownSchema')
+        self.assertIn('decoder.container(keyedBy: LiveStandV2.CodingKeys.self)', decode)
+        self.assertRegex(decode, r'guard v2ExclusivePayloadKeys.allSatisfy\(\{ !fields.contains\(\$0\) \}\) else \{\s*throw StandMigrationError.unknownSchema')
+        self.assertLess(decode.index('guard v2ExclusivePayloadKeys'), decode.index('return migrate('))
         self.assertIn('fields.contains(.schema), try !fields.decodeNil(forKey: .schema)', decode)
         self.assertIn('schema == "lva.stand/2" else { throw StandMigrationError.unknownSchema }', decode)
         self.assertIn('return migrate(try archive(LiveState(from: decoder)))', decode)
@@ -348,9 +358,9 @@ class Counterprobes(unittest.TestCase):
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', 'if item.kind == .suggestion { return true }\n            return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', 'test_terminal_dedup_requires_original_audio_overlap'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'return overlaps(Double(block.start) / 1000, Double(end) / 1000)', 'return false', 'test_closed_topic_replay_uses_frozen_block_range'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', r'block.end ?? block.evidence.map(\.end).max() ?? block.start', 'block.start', 'test_closed_topic_replay_uses_frozen_block_range'),
-            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', '!fields.contains(.blocks)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
-            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', '!fields.contains(.agenda)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
-            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', '!fields.contains(.recommendations)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', 'LiveStandV2.CodingKeys.allCases.filter {\n            $0 != .schema && LiveState.CodingKeys(rawValue: $0.rawValue) == nil\n        }', '[.summary_evidence, .blocks, .agenda, .recommendations, .transcript_version, .processed_through, .stale_epochs, .legacy_v1]', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', 'LiveState.CodingKeys(rawValue: $0.rawValue) == nil', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', 'v2ExclusivePayloadKeys.allSatisfy({ !fields.contains($0) })', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
             ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', 'try !fields.decodeNil(forKey: .schema)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'blocks[b].items[i] = item', '// item update disabled', 'test_v2_runtime_updates_items_and_confirmation_status'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'if let (b, i) = itemPosition(item.id) {', 'if false, let (b, i) = itemPosition(item.id) {', 'test_v2_runtime_updates_items_and_confirmation_status'),

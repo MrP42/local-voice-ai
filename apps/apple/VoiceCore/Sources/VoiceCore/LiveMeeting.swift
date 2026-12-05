@@ -83,7 +83,7 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var rejected: Int = 0
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case summary, items, transcriptVersion, processedThrough, tick, rejected }
+    enum CodingKeys: String, CodingKey { case summary, items, transcriptVersion, processedThrough, tick, rejected }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""

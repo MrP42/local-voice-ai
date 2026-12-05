@@ -493,14 +493,15 @@ final class LiveStandSessionTests: XCTestCase {
             "digest": "test", "bytes": 1, "duration": 1, "nextOffset": 0, "segments": [], "live": ["summary": "Altstand"]]
         let schemas: [Any?] = [nil, NSNull(), "lva.stand/99", 2]
         let markerValues: [Any] = [[Any](), NSNull()]
-        for marker in ["blocks", "agenda", "recommendations"] {
+        for key in StandMigration.v2ExclusivePayloadKeys {
+            let marker = key.rawValue
             for schema in schemas {
                 // Key presence counts even when the marker itself is null.
                 for value in markerValues {
                     var payload: [String: Any] = [marker: value, "summary": "Nicht verlieren"]
                     if let schema { payload["schema"] = schema }
                     let data = try JSONSerialization.data(withJSONObject: payload)
-                    XCTAssertThrowsError(try StandMigration.open(data)) { error in
+                    XCTAssertThrowsError(try StandMigration.open(data), marker) { error in
                         guard case StandMigrationError.unknownSchema = error else { return XCTFail("\(error)") }
                     }
                     sessionJSON["live"] = payload
@@ -516,13 +517,27 @@ final class LiveStandSessionTests: XCTestCase {
                 }
             }
         }
+        let versionAndProgress = Data(#"{"schema":null,"transcript_version":7,"processed_through":12000}"#.utf8)
+        XCTAssertThrowsError(try StandMigration.open(versionAndProgress)) { error in
+            guard case StandMigrationError.unknownSchema = error else { return XCTFail("\(error)") }
+        }
         let old = oldState()
         for schema in [nil, NSNull()] as [Any?] {
             var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+            // Neither model knows this extension: retain permissive V1 decoding.
+            legacy["vendor_extension"] = ["note": "V1", "version": 7]
             if let schema { legacy["schema"] = schema }
             let migrated = try StandMigration.open(JSONSerialization.data(withJSONObject: legacy))
             XCTAssertEqual(migrated.legacy_v1, try StandMigration.archive(old))
             XCTAssertEqual(migrated.blocks.first?.items.count, 2)
+            sessionJSON["live"] = legacy
+            let restoredSession = try JSONDecoder().decode(LiveMeetingSession.self,
+                from: JSONSerialization.data(withJSONObject: sessionJSON))
+            XCTAssertEqual(restoredSession.live, migrated)
+            document["liveStand"] = legacy
+            let restoredDocument = try JSONDecoder().decode(MeetingDocument.self,
+                from: JSONSerialization.data(withJSONObject: document))
+            XCTAssertEqual(restoredDocument.liveStand, migrated)
         }
     }
 
