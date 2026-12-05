@@ -232,48 +232,65 @@ impl Uebersetzer for Lokal {
             return Err(Fehler::NichtLokal);
         }
         let quelle = AppFreigabeQuelle::aus_app(&self.app).map_err(|_| Fehler::Uebersetzung)?;
-        tauri::async_runtime::block_on(async {
-            let quellen = Quellen::keine();
-            let versand = crate::llm_versand::versenden(
-                &quelle,
-                &self.ziel,
-                &quellen,
-                Anfrage {
-                    zweck: crate::managers::usage::Purpose::Translation,
-                    anbieter: &self.provider,
-                    api_key: self.key.clone(),
-                    inhalt: Inhalt::ChatBegrenzt {
-                        max_bytes: 64 * 1024,
-                        chat: ChatInhalt {
-                            nutzer: crate::translator::translation_prompt(
-                                a.zielsprache(),
-                                a.text(),
-                            ),
-                            system: None,
-                            schema: None,
-                            reasoning_effort: Some("none".into()),
-                            reasoning: None,
-                        },
-                    },
-                },
-            );
-            let antwort = tokio::select! {
-                biased;
-                _ = async {
-                    while !self.abbruch.load(Ordering::Acquire) {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                } => return Err(Fehler::Abgeschlossen),
-                r = tokio::time::timeout(Duration::from_secs(30), versand) => r,
-            }
-            .map_err(|_| Fehler::Uebersetzung)?
-            .map_err(|_| Fehler::Uebersetzung)?;
-            if antwort.abgeschnitten || antwort.text.trim().is_empty() {
-                return Err(Fehler::Uebersetzung);
-            }
-            Ok(antwort.text.trim().to_owned())
-        })
+        tauri::async_runtime::block_on(uebersetzen_lokal(
+            &quelle,
+            &self.ziel,
+            &self.provider,
+            self.key.clone(),
+            &self.abbruch,
+            a,
+        ))
     }
+}
+
+/// Gemeinsamer Versand für Desktop und synthetischen Prüfstand ohne Tauri/Mikrofon.
+pub(crate) async fn uebersetzen_lokal(
+    quelle: &impl crate::llm_versand::FreigabeQuelle,
+    ziel: &Ziel,
+    provider: &PostProcessProvider,
+    key: String,
+    abbruch: &AtomicBool,
+    a: &Auftrag,
+) -> Result<String, Fehler> {
+    if !ziel.ist_lokal() {
+        return Err(Fehler::NichtLokal);
+    }
+    let quellen = Quellen::keine();
+    let versand = crate::llm_versand::versenden(
+        quelle,
+        ziel,
+        &quellen,
+        Anfrage {
+            zweck: crate::managers::usage::Purpose::Translation,
+            anbieter: provider,
+            api_key: key,
+            inhalt: Inhalt::ChatBegrenzt {
+                max_bytes: 64 * 1024,
+                chat: ChatInhalt {
+                    nutzer: crate::translator::translation_prompt(a.zielsprache(), a.text()),
+                    system: None,
+                    schema: None,
+                    reasoning_effort: Some("none".into()),
+                    reasoning: None,
+                },
+            },
+        },
+    );
+    let antwort = tokio::select! {
+        biased;
+        _ = async {
+            while !abbruch.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } => return Err(Fehler::Abgeschlossen),
+        r = tokio::time::timeout(Duration::from_secs(30), versand) => r,
+    }
+    .map_err(|_| Fehler::Uebersetzung)?
+    .map_err(|_| Fehler::Uebersetzung)?;
+    if antwort.abgeschnitten || antwort.text.trim().is_empty() {
+        return Err(Fehler::Uebersetzung);
+    }
+    Ok(antwort.text.trim().to_owned())
 }
 
 fn starten(
@@ -537,6 +554,11 @@ pub fn untertitel_starten(
     ziele: Vec<String>,
     quellsprache: Option<String>,
 ) -> Result<(), String> {
+    crate::untertitel::pruefe_quelle(
+        matches!(quelle, UntertitelQuelle::Systemton),
+        std::env::consts::OS,
+    )
+    .map_err(str::to_owned)?;
     let mut slot = state.0.lock().unwrap_or_else(|e| e.into_inner());
     let lokal = Lokal::waehlen(&app);
     slot.starten(lokal.is_ok(), || {

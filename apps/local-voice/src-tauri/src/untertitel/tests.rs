@@ -1,6 +1,18 @@
 use super::*;
 use crate::live_uebersetzung::{Route, Stand};
 
+#[test]
+fn systemton_nur_auf_windows_vor_jedem_start_verfuegbar() {
+    for plattform in ["macos", "linux", "ios", "android", "unbekannt"] {
+        assert_eq!(
+            pruefe_quelle(true, plattform),
+            Err("quelle_nicht_verfuegbar")
+        );
+        assert_eq!(pruefe_quelle(false, plattform), Ok(()));
+    }
+    assert_eq!(pruefe_quelle(true, "windows"), Ok(()));
+}
+
 struct Fake;
 impl Uebersetzer for Fake {
     fn route(&self) -> Route {

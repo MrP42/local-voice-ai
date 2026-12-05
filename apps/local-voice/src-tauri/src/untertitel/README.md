@@ -56,6 +56,37 @@ cargo run --offline --locked --example bindings_export -- ../src/bindings.ts
 
 ## Opt-in-Latenzprüfung mit echtem Modell
 
+### Synthetisches Tor ohne Mikrofon
+
+In `apps/local-voice/src-tauri` (Modell muss bereits in Ollama installiert sein):
+
+```powershell
+$env:CARGO_TARGET_DIR = 'D:/tmp/codex/target-i4'
+$env:LVA_UNTERTITEL_LATENZ_OLLAMA = 'http://localhost:11434'
+$env:LVA_UNTERTITEL_LATENZ_MODELL = 'mistral-nemo:12b' # optional, Vorgabe
+cargo test --offline --locked --lib untertitel_latenz_ollama -- --ignored --nocapture
+```
+
+Der ignorierte Test benötigt weder laufende Tauri-App noch Mikrofon oder ASR.
+Er schickt synthetische endgültige deutsche Erkennungsereignisse durch dieselbe
+Ü2-`Sitzung` und den Ü1-Kern. Desktop und Test teilen `uebersetzen_lokal`:
+`translator::translation_prompt` und begrenzter Chat über `llm_versand`.
+Nur HTTP(S) auf Loopback ist erlaubt; der lokale Transport nutzt weder Proxy
+noch Redirects. Keine Modelle werden heruntergeladen, kein Cloud-Rückfall.
+Die Freigabequelle ist eine reine Testquelle (keine App-Dateien/Datenbank);
+der Modelltransport ist echt. Zwei Warmlaufsätze werden ausgeschlossen.
+Danach folgen zwanzig unterschiedliche Sätze mit genau einem Modellaufruf und
+einem endgültigen Übersetzungsereignis je Satz; ein Cache-Treffer ist ein Fehler.
+Gemessen wird mit `Instant` vor dem Erkennungseingang bis zum Ereignis-Callback.
+Einzelwerte sowie p50/p95/Maximum werden ausgegeben; p95 muss ≤ 1500 ms sein.
+VAD, ASR und Audio sind damit ausdrücklich nicht Teil dieses synthetischen Tors.
+
+### Hardware-Messung
+
+Unter Einstellungen → Debug steht eine Quellenauswahl mit Messknopf bereit.
+Systemton wird außerhalb von Windows als „nicht verfügbar“ deaktiviert.
+Alternativ lässt sich die Messung wie bisher aus DevTools starten:
+
 App im Entwicklungsmodus mit `LVA_UNTERTITEL_LATENZ=1` starten (lokales
 Übersetzungsmodell/Server bereitstellen, ASR-Modell wählen). In der DevTools-Konsole:
 
@@ -78,6 +109,9 @@ Wortzeitgenauigkeit. Modell, Hardware und Messwerte für die Abnahme festhalten.
 Das Quellzeilenziel ≤ 500 ms hängt von der tatsächlichen ASR-Geschwindigkeit ab.
 
 **Plattformgrenze:** Mikrofon nutzt den plattformübergreifenden Meeting-Capture.
-Der vorhandene Systemton-Capture unterstützt Windows; auf macOS/Linux schlägt
-er fehl (`capture_failed`). Mac-Systemton und echte Latenzwerte bleiben offen.
+Der vorhandene Systemton-Capture unterstützt nur Windows. Auf macOS und allen
+anderen Plattformen antwortet `untertitel_starten` bei `quelle: "systemton"`
+sofort mit `quelle_nicht_verfuegbar`, vor Modellwahl, ASR und Capture.
+Die Plattformentscheidung wird cfg-unabhängig für Windows/macOS/Linux und
+weitere Plattformen getestet. Ein Fehler erzeugt keine Sitzung und belegt keinen Slot.
 Es wurde keine zweite Aufnahmepipeline eingeführt.

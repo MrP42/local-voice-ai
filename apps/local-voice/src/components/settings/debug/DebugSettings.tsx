@@ -10,6 +10,7 @@ import { AlwaysOnMicrophone } from "../AlwaysOnMicrophone";
 import { SoundPicker } from "../SoundPicker";
 import { ClamshellMicrophoneSelector } from "../ClamshellMicrophoneSelector";
 import { WhatsNewPreview } from "./WhatsNewPreview";
+import { UntertitelPruefstand } from "./UntertitelPruefstand";
 
 export const DebugSettings: React.FC = () => {
   const { t } = useTranslation();
@@ -36,6 +37,7 @@ export const DebugSettings: React.FC = () => {
         <AlwaysOnMicrophone descriptionMode="tooltip" grouped={true} />
         <ClamshellMicrophoneSelector descriptionMode="tooltip" grouped={true} />
         <LiveLogViewer descriptionMode="tooltip" grouped={true} />
+        <UntertitelPruefstand />
       </SettingsGroup>
     </div>
   );

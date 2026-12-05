@@ -1,4 +1,15 @@
 {
+  "untertitelPruefstand": {
+    "quelle": "Live-Untertitel: Messquelle",
+    "mikrofon": "Mikrofon",
+    "systemton": "Systemton",
+    "systemtonNichtVerfuegbar": "Systemton (nicht verfügbar)",
+    "hinweis": "Opt-in: App mit LVA_UNTERTITEL_LATENZ=1 starten und lokale Modelle bereitstellen. Während der 30 Sekunden vollständige deutsche Sätze mit Pausen sprechen oder abspielen.",
+    "starten": "Latenz 30 Sekunden messen",
+    "laeuft": "Messung läuft …",
+    "ergebnis": "{{anzahl}} Werte: p50 {{p50}} ms · p95 {{p95}} ms · Maximum {{max}} ms",
+    "fehler": "Messung fehlgeschlagen: {{code}}"
+  },
   "tray": {
     "meetingRecording": "Meeting-Aufnahme läuft",
     "settings": "Einstellungen...",

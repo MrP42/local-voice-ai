@@ -1,6 +1,15 @@
 //! Desktop-Sitzung um Ü1. Der Besitzer serialisiert Eingang, Ausgabe und Stopp.
 //! Audio, ASR und Übersetzung laufen außerhalb dieser Sperre.
 pub mod erkennung;
+
+/// Vor Modellwahl und Capture prüfen; explizite Plattform macht alle Zweige testbar.
+pub fn pruefe_quelle(systemton: bool, plattform: &str) -> Result<(), &'static str> {
+    if systemton && plattform != "windows" {
+        Err("quelle_nicht_verfuegbar")
+    } else {
+        Ok(())
+    }
+}
 use crate::live_uebersetzung::{
     Auftrag, CacheProfil, Erkennung, Fehler, Kern, Routenvorgabe, Text, Uebersetzer, Untertitel,
 };

@@ -5,6 +5,7 @@ import {
   type UntertitelLatenz,
   type UntertitelQuelle,
 } from "../bindings";
+import { platform } from "@tauri-apps/plugin-os";
 
 export async function pruefen(
   quelle: UntertitelQuelle = "mikrofon",
@@ -12,6 +13,9 @@ export async function pruefen(
   sekunden = 30,
   quellsprache: string | null = "de",
 ) {
+  if (quelle === "systemton" && platform() !== "windows") {
+    throw new Error("quelle_nicht_verfuegbar");
+  }
   if (!Number.isFinite(sekunden) || sekunden < 1 || sekunden > 600) {
     throw new Error("Die Messdauer muss zwischen 1 und 600 Sekunden liegen.");
   }

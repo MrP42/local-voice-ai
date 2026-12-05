@@ -1,4 +1,15 @@
 {
+  "untertitelPruefstand": {
+    "quelle": "Live captions: measurement source",
+    "mikrofon": "Microphone",
+    "systemton": "System audio",
+    "systemtonNichtVerfuegbar": "System audio (unavailable)",
+    "hinweis": "Opt in: start the app with LVA_UNTERTITEL_LATENZ=1 and prepare local models. Speak or play complete German sentences with pauses during the 30 seconds.",
+    "starten": "Measure latency for 30 seconds",
+    "laeuft": "Measuring …",
+    "ergebnis": "{{anzahl}} samples: p50 {{p50}} ms · p95 {{p95}} ms · maximum {{max}} ms",
+    "fehler": "Measurement failed: {{code}}"
+  },
   "tray": {
     "meetingRecording": "Meeting recording is running",
     "settings": "Settings...",

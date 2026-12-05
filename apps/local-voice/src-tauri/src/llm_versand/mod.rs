@@ -163,3 +163,6 @@ pub use ziel::{Ziel, ZielArt};
 
 #[cfg(test)]
 mod anwendung_tests;
+
+#[cfg(test)]
+mod untertitel_latenz_tests;
