@@ -160,6 +160,12 @@ class LiveStandViewContracts(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(sheet.count(line), 1)
         # Jede Aktion hat genau ihre Knöpfe; keine steht zusätzlich an einem fremden.
+        # Übernehmen gibt es nur, wenn der Stand den Vorschlag annimmt (laufendes Thema); sonst sagt das Blatt, warum nicht.
+        offer = sheet.split("if proposal.canAdopt {", 1)[1].split("actionButton(\"Verwerfen\", \"xmark\", primary: false, id: \"liveProposalDiscard\")", 1)[0]
+        self.assertIn('id: "liveProposalAdopt") { adoptProposal(proposal.id) }', offer.split("} else {", 1)[0])
+        self.assertIn('Text("Das geht, sobald ein Thema läuft.")', offer.split("} else {", 1)[1])
+        core = read("VoiceCore/Sources/VoiceCore/LiveStandDisplay.swift")
+        self.assertIn("canAdopt: probe.adoptRecommendation(recommendation.id))", core)
         for call, count in (("confirmDone(entry.id)", 2), ("discard(entry.id)", 1), ("rejectAnswer(entry.id)", 1),
                             ("adoptProposal(proposal.id)", 1), ("discardProposal(proposal.id)", 1), ("jump(", 1)):
             with self.subTest(call=call):

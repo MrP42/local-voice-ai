@@ -47,6 +47,8 @@ public struct LiveStandDisplay: Equatable, Sendable {
         public let text: String
         /// „Noch klären“ (offene Frage) oder „Nächster Schritt“.
         public let isQuestion: Bool
+        /// Übernehmen setzt den Vorschlag ins laufende Thema; ohne laufendes Thema nimmt der Stand ihn nicht an.
+        public let canAdopt: Bool
     }
 
     /// Wörtliche Stelle im Transkript zu einem Eintrag.
@@ -87,7 +89,12 @@ public struct LiveStandDisplay: Equatable, Sendable {
         }
         self.planned = planned; self.unplanned = unplanned
         proposals = stand.recommendations.filter { $0.status == "proposed" }
-            .map { Proposal(id: $0.id, text: $0.text, isQuestion: $0.kind == "open_question") }
+            .map { recommendation in
+                // Probe an einer Kopie: Die Regel steht nur im Stand selbst.
+                var probe = stand
+                return Proposal(id: recommendation.id, text: recommendation.text, isQuestion: recommendation.kind == "open_question",
+                                canAdopt: probe.adoptRecommendation(recommendation.id))
+            }
     }
 
     /// Noch nichts ausgewertet: weder Kurzfassung noch Themen, Agenda oder Vorschläge.

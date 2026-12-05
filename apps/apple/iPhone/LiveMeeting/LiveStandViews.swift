@@ -411,7 +411,12 @@ struct LiveStandItemSheet: View {
     @ViewBuilder private func proposalActions(_ proposal: LiveStandDisplay.Proposal) -> some View {
         Text(proposal.isQuestion ? "Übernehmen setzt den Vorschlag als offene Frage in den Stand."
                                  : "Übernehmen setzt den Vorschlag als offene Aufgabe in den Stand.").font(.subheadline)
-        actionButton("Übernehmen", "plus", primary: true, id: "liveProposalAdopt") { adoptProposal(proposal.id) }
+        if proposal.canAdopt {
+            actionButton("Übernehmen", "plus", primary: true, id: "liveProposalAdopt") { adoptProposal(proposal.id) }
+        } else {
+            Text("Das geht, sobald ein Thema läuft.").font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
+                .accessibilityIdentifier("liveProposalWait")
+        }
         actionButton("Verwerfen", "xmark", primary: false, id: "liveProposalDiscard") { discardProposal(proposal.id) }
     }
 

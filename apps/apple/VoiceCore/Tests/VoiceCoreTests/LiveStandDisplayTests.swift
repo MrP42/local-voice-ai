@@ -142,6 +142,36 @@ final class LiveStandDisplayTests: XCTestCase {
         XCTAssertEqual(display.proposals.first?.isQuestion, true)
     }
 
+    func testAdoptedProposalBecomesAnOpenEntryOfTheRunningTopic() throws {
+        var stand = stand()
+        stand.recommendations[0].evidence = [ref("s3", 850_000, 860_000)]
+        XCTAssertEqual(LiveStandDisplay(stand).proposals.first?.canAdopt, true)
+        XCTAssertTrue(stand.adoptRecommendation("r1"))
+        let display = LiveStandDisplay(stand)
+        XCTAssertTrue(display.proposals.isEmpty)
+        let adopted = try XCTUnwrap(display.current?.entries.last)
+        XCTAssertEqual(display.current?.title, "Schulung")
+        XCTAssertEqual(adopted.kind, .question)
+        XCTAssertEqual(adopted.state, .open)
+        XCTAssertEqual(adopted.text, "Wer entscheidet über den Scandienst?")
+        XCTAssertEqual(adopted.evidence, [ref("s3", 850_000, 860_000)])
+        XCTAssertTrue(adopted.canClose)
+    }
+
+    func testProposalCannotBeAdoptedWithoutARunningTopicButCanBeDiscarded() {
+        var stand = stand()
+        stand.recommendations[0].evidence = [ref("s3", 850_000, 860_000)]
+        stand.blocks[3].status = "closed"; stand.blocks[3].end = 1_500_000
+        let before = LiveStandDisplay(stand)
+        XCTAssertEqual(before.proposals.first?.canAdopt, false)
+        XCTAssertFalse(stand.adoptRecommendation("r1"))
+        XCTAssertEqual(LiveStandDisplay(stand), before, "Ein abgelehntes Übernehmen ändert nichts")
+        XCTAssertTrue(stand.discardRecommendation("r1"))
+        let after = LiveStandDisplay(stand)
+        XCTAssertTrue(after.proposals.isEmpty)
+        XCTAssertEqual(after.topics, before.topics, "Ein verworfener Vorschlag kommt nicht in den Stand")
+    }
+
     func testQuotesFollowDisplayedSegmentsInTimeOrderWithoutDuplicates() {
         let segments = [
             LiveSegment(id: "s3", start: 850, end: 860, text: " Wer scannt die Altakten? ", speaker: "Sprecher 1"),
