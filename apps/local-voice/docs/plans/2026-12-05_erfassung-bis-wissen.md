@@ -1,6 +1,6 @@
 # Zielbild: Von der Erfassung zum Wissen (iPhone, Watch, Desktop)
 
-Stand 05.12.2026, Fassung 5 (Ablage als Knopf oben statt Reiter, Patrick 05:32 MEZ; Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
+Stand 05.12.2026, Fassung 6 (Abschnitt 7 an den umgesetzten Stand-Vertrag aus I4 angeglichen; Kopfzeile mit zwei Symbolen und Kalender oben rechts in Gespräche, Abschnitt 4.1; Ablage als Knopf oben statt Reiter, Patrick 05:32 MEZ; Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
 Gilt für `apps/apple` (iPhone, Watch) und `apps/local-voice` (Windows, macOS). Dieses Dokument ist der Plan;
 die Umsetzung läuft über das Epic #1135 und seine Pakete (Abschnitt 11).
 
@@ -56,7 +56,7 @@ Lesart zweier Diktatfehler im Auftrag: „porch“ = pptx, „Claus Modelle“ =
 
 | Reiter neu | Entsteht aus | Inhalt |
 |---|---|---|
-| **Gespräche** | Sprechen + Transkripte | Eine kompakte Liste aller gesprochenen Erfassungen (Notiz, Diktat, Besprechung, Gespräch mit Assistent); Aufnahme-Kapsel; oben rechts Kalender, Plus, Einstellungen |
+| **Gespräche** | Sprechen + Transkripte | Eine kompakte Liste aller gesprochenen Erfassungen (Notiz, Diktat, Besprechung, Gespräch mit Assistent); Aufnahme-Kapsel; oben rechts Kalender und Plus (Ablage und Einstellungen im Plus-Menü) |
 | Vorlesen | unverändert (PR #1134) | Texte und Seiten |
 | Bibliothek | unverändert | Bücher und Hörbücher |
 | **Wissen** | neu | Notizbuch-Darstellung: Räume, Abschnitte, Seiten; Suchen und Fragen; Eingang; Gedächtnis |
@@ -64,8 +64,18 @@ Lesart zweier Diktatfehler im Auftrag: „porch“ = pptx, „Claus Modelle“ =
 
 Patrick 05.12., 05:32 MEZ: Die Ablage ist kein eigener Menüpunkt unten, sondern oben über einen Knopf
 erreichbar. Die Reiterleiste hat damit vier Einträge: Gespräche, Vorlesen, Bibliothek, Wissen. Der
-Ordner-Knopf steht in der Kopfzeile jedes Reiters an derselben Stelle (links von Plus und Einstellungen) und
-öffnet die Ablage als eigene Seite mit Zurück. Aus einem Gespräch oder einem Raum heraus öffnet er gleich
+Ordner-Knopf steht in der Kopfzeile links vom Plus und öffnet die Ablage als eigene Seite mit Zurück.
+
+Neben dem großen Titel ist nur Platz für zwei Symbole (gemessen an PR #1175: drei Symbole kürzen den Titel).
+Einstellungen liegen deshalb in jedem Reiter im Plus-Menü. In „Gespräche“ belegt das Kalender-Symbol den
+Platz oben rechts neben dem Plus, wie von Patrick gewünscht; die Ablage steht dort als eigener, klar
+beschrifteter Abschnitt „Ablage öffnen“ im Plus-Menü. Vorlesen, Bibliothek und Wissen behalten den
+sichtbaren Ordner-Knopf. Das ist eine bewusste Ausnahme von „an derselben Stelle“ (Codex-Entscheid 05.12.).
+
+Umsetzungsschritt in Paket I3: Der Vertragstest `apps/apple/scripts/test_ios_tab_header_contracts.py` verlangt
+heute „Ablage links vom Plus in jedem Reiter“. Er wird im selben PR wie der Kalender-Knopf geändert: in
+„Gespräche“ Kalender links vom Plus und „Ablage öffnen“ als eigener Abschnitt im Plus-Menü, in den anderen
+Reitern unverändert. Bis dahin gilt auf `main` der bisherige Vertrag (Ablage und Plus in jedem Reiter). Aus einem Gespräch oder einem Raum heraus öffnet er gleich
 den zugehörigen Ordner. Der Abgleichzustand der Ablage steht dort als Statuszeile, nicht mehr als Wolke.
 
 Kopfzeilen, Suche und Listenform folgen den iOS-Regeln vom 05.12. (#1134): Titel groß oben, runde Suche erst
@@ -80,8 +90,9 @@ beim Herunterziehen, Plus-Menü statt Kacheln, kompakte Zeilen, eine Scrollleist
 - Die Arterkennung ordnet nur ein (Notiz, Aufgabe, Erinnerung, längeres Diktat). Sie ersetzt das Tor nicht.
   Hört die App im Diktat weitere Stimmen, pausiert sie und verlangt den Nachweis, bevor es weitergeht
   (Regel aus #247: „Person kommt hinzu“ = pausieren und neu bestätigen).
-- Plus-Menü: Besprechung aufnehmen, Mit Assistent sprechen, Audio importieren, Foto oder Scan, Text einfügen.
-- Kalender-Symbol oben rechts: Blatt „Termine“ mit geplanten Terminen (aus der Besprechungsplanung und aus
+- Plus-Menü: Besprechung aufnehmen, Mit Assistent sprechen, Audio importieren, Foto oder Scan, Text einfügen,
+  Termin planen; darunter als eigene Abschnitte „Ablage öffnen“ und „Einstellungen“.
+- Kalender-Symbol oben rechts (Trefferfläche 44 × 44 pt, eigene VoiceOver-Beschriftung „Termine“): Blatt „Termine“ mit geplanten Terminen (aus der Besprechungsplanung und aus
   dem Gerätekalender, nur lesend, nach ausdrücklicher Erlaubnis) und „Termin planen“. Aus einem Termin heraus
   startet die Aufnahme mit Titel, Teilnehmenden, Agenda und Raum. Was aus dem Termin ins Gespräch übernommen
   und was davon an ein Modell weitergegeben wird, ist getrennt einstellbar (Titel, Teilnehmende, Agenda).
@@ -187,15 +198,43 @@ Regeln (aus #247 übernommen und erweitert):
 - Der Stand wird als Folge von Schritten fortgeschrieben (hinzufügen, ändern, beantworten, Block öffnen und
   schließen). Jeder Schritt hat eine stabile ID, nennt die Schritte, auf denen er aufbaut, und verweist auf
   Belege mit fester Transkriptfassung. Dieselben Schritte ergeben auf jedem Gerät denselben Stand.
-- **Ein Schreiber je Epoche.** Das aufnehmende Gerät besitzt die Sitzung und vergibt Schreiber-Epochen. Ein
-  Mitrechner schreibt nur mit gültiger Epoche. Übernimmt das iPhone nach einem Ausfall, beginnt eine neue
-  Epoche; verspätete Schritte der alten Epoche werden nicht angewandt. Wiederholte Schritte erkennt die ID.
+- **Ein Schreiber je Epoche.** Je Stand gibt es genau eine Schreibautorität, nicht eine höchste Epoche je
+  Gerät. Das aufnehmende Gerät besitzt die Sitzung. Ein Mitrechner schreibt nur in seiner gültigen Epoche.
+- **Übernahme als eigener Schritt.** Wechselt das Schreibrecht (zum Beispiel vom PC zurück zum iPhone nach
+  einem Ausfall), schreibt der neue Schreiber einen Schritt `schreibrecht_uebernehmen` mit streng höherer
+  Epoche. Urheber ist die Person, nie das Modell. Der Schritt nennt in `bestaetigt_bis` die letzte
+  anerkannte Nummer je Schreiber; ein Schreiber, der dort fehlt, hat die Grenze 0. Schritte bis zur Grenze
+  bleiben erhalten, auch wenn sie erst später eintreffen; Schritte darüber werden als `veraltete_epoche`
+  verworfen. Das gilt auch für Schritte der Person. Bestätigte Historie wird durch spätere Übernahmen
+  nie rückwirkend entfernt.
+- **Autorität vor Inhalt.** Übernahmen bauen kausal nur auf anderen Übernahmen auf; der Bezug zum Inhalt
+  läuft allein über `bestaetigt_bis`. Eine Übernahme mit einem Inhaltsschritt als Vorgänger ist ungültig
+  (`ungueltige_uebernahme`). Wer vor der ersten Übernahme schreibt, ergibt sich aus dem kleinsten
+  gewöhnlichen Schritt mit gültigem Umschlag nach (Epoche, Nummer, Schreiber, Schritt-ID); ohne Übernahmen
+  gilt das für die ganze Menge. Nicht mitgezählt werden dabei Schritte, die schon zur neuen Schreibphase
+  eines strukturell gültigen Übernahmekandidaten gehören (gleiche Epoche und gleicher Schreiber wie der
+  Kandidat, Nummer größer als seine). Sonst könnte eine neue Schreibphase ihre eigene Übernahme ungültig
+  machen. Jeder Wechsel danach ergibt sich allein aus den Übernahmen. Diese Kette der Schreibphasen
+  steht fest, bevor Inhalt angewandt wird. Danach wird jeder Inhaltsschritt genau einmal gegen sie
+  geprüft und angewandt. Konkurrieren zwei Übernahmen in derselben Epoche, gewinnt die nach Bytefolge
+  kleinere Schreiber-ID, danach die kleinere Schritt-ID; der Verlierer und seine Schritte entfallen.
+- **Abgleich über die Schrittmenge.** Geräte tauschen Schritte, nicht den fertigen Stand. Jedes Gerät
+  behält die vollständige Schrittmenge und berechnet den Stand daraus neu. Dieselbe Menge ergibt auf jedem
+  Gerät denselben Stand, unabhängig von der Reihenfolge der Ankunft. Wiederholte Schritte erkennt die ID;
+  ein Schritt mit noch unbekanntem Vorgänger kann gültig werden, wenn der Vorgänger später eintrifft, und
+  wird dann wie jeder andere geprüft.
 - Fassung 1 (`LiveItem`) wird verlustfrei und wiederholbar umgerechnet.
 - Am Ende entsteht aus dem Stand und der Feinfassung des Transkripts das Protokoll (bestehende Vorlagen).
   Der Stand bleibt als Verlauf erhalten.
 
 Heute kennt `LiveItem` die Arten Thema, Entscheidung, Aufgabe, offene Frage, Vorschlag. Neu sind der
 Themenblock als Klammer, der Agenda-Abgleich, die Art „nächster Schritt“ und die Schrittfolge für den Abgleich.
+
+Umgesetzt mit I4 (#1139, PR #1183). Der genaue Datenvertrag mit Feldern, Schrittarten, Ablehnungsgründen und
+der Reihenfolge der Auswertung steht in [`docs/live-stand-v2.md`](../live-stand-v2.md). Rust
+(`src-tauri/src/live_stand/`) und Swift (`VoiceCore`, `LiveStand*.swift`) rechnen gegen dieselben
+Testvektoren unter `tooling/fixtures/stand/`. Der Besprechungsraum (#1034) übernimmt diesen Vertrag und
+führt keinen eigenen Stand.
 
 **Tischmodus.** Liegt das iPhone auf dem Tisch, zeigt die Live-Ansicht den Stand groß und ruhig, hält den
 Bildschirm wach und bietet zwei Knöpfe: Merker und Pause. Mit der Watch als Mikrofon (#252) nimmt die Watch
