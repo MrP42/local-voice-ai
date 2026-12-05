@@ -234,6 +234,9 @@ private struct VoiceHome: View {
                 optionsMenu
                 capsuleRecordButton
             }
+            // Die Kapselzeile ist eine Leiste wie Kopf- und Reiterleiste: Sie wächst nur bis zur ersten Bedienungshilfen-Größe mit,
+            // sonst bricht „Sprachnotiz“ in drei Zeilen und die Kapsel verdeckt die halbe Liste. Die Optionen darüber wachsen voll mit.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
         .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 10)
         .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 20))

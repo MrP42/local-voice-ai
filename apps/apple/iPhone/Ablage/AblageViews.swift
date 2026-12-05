@@ -306,7 +306,9 @@ struct AblageStart: View {
         } description: {
             Text("Verbinde dieses iPhone mit deinem Konto, um die Ablage deines PCs zu sehen. Am PC unter Einstellungen › Konto & Geräte auf „Handy verbinden“ gehen.")
         } actions: {
-            Button("Konto & Sync") { showSync = true }.buttonStyle(.borderedProminent)
+            // Eigene Farben: Mit dem globalen Tint stand die Schrift dunkel auf dunkel (hell) bzw. hell auf Gelb (dunkel).
+            Button("Konto & Sync") { showSync = true }
+                .buttonStyle(.borderedProminent).tint(VoicePalette.brand).foregroundStyle(VoicePalette.ink)
         }.listRowBackground(Color.clear)
     }
 

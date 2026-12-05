@@ -15,8 +15,9 @@ struct SettingsButton: View {
     }
 }
 
-/// Einstellungen als Eintrag im Plus-Menü: Bei Bedienungshilfen-Schriftgrößen braucht der große Titel den Platz, dann entfällt der
-/// eigene Knopf in der Kopfzeile. Ablage und Plus bleiben immer als Knöpfe sichtbar (Auflage der Codex-Prüfung zu lva#1171).
+/// Einstellungen als Eintrag im Plus-Menü der drei Reiter: Der große Titel braucht den Platz (mit drei Symbolen kürzt die Leiste
+/// „Gespräche“ schon in Standardgröße). Ablage und Plus bleiben immer als Knöpfe sichtbar (Auflage der Codex-Prüfung zu lva#1171).
+/// Seiten mit kleinem Titel (Ablage, Detailseiten) behalten `SettingsButton`.
 struct SettingsMenuItem: View {
     var body: some View {
         Divider()

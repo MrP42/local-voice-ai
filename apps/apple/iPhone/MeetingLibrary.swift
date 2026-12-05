@@ -748,7 +748,6 @@ struct MeetingLibraryView: View {
     /// Angezeigter Zustimmungsdialog für eine externe Auswertung.
     @State private var consentShown: ModelConsentRequest?
     @State private var query = ""
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var kind = ConversationKind.all
     @State private var renaming: MeetingDocument?
     @State private var renameText = ""
@@ -927,7 +926,8 @@ struct MeetingLibraryView: View {
                     Task { await library.decide(decision, for: request) }
                 }
             }
-            // Kopfzeile: Ablage, Plus, Einstellungen; in allen Reitern in dieser Reihenfolge.
+            // Kopfzeile: Ablage und Plus, in allen Reitern in dieser Reihenfolge. Die Einstellungen stehen im Plus-Menü:
+            // Mit drei Symbolen kürzt die Leiste den großen Titel schon in Standardgröße („Gesprä…“).
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -938,16 +938,12 @@ struct MeetingLibraryView: View {
                             .accessibilityIdentifier("startAssistant")
                         Button("Audio oder Video importieren", systemImage: "square.and.arrow.down") { importer = true }
                             .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
-                        if typeSize.isAccessibilitySize { SettingsMenuItem() }
+                        SettingsMenuItem()
                     } label: {
                         Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Aufnehmen oder importieren")
                     .accessibilityIdentifier("conversationsAdd")
-                }
-                // Bei großer Schrift stehen die Einstellungen im Plus-Menü; Ablage und Plus bleiben sichtbar.
-                if !typeSize.isAccessibilitySize {
-                    ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }
                 }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }

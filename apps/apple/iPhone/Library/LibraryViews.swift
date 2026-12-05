@@ -342,15 +342,14 @@ struct LibraryShelf: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     TextIntakeMenuItems(importingFiles: $importing, pickingPhotos: $pickingPhotos, scanning: $scanning)
-                    if typeSize.isAccessibilitySize { SettingsMenuItem() }
+                    SettingsMenuItem()
                 } label: {
                     Label("Hinzufügen", systemImage: "plus")
                 }
                 .accessibilityLabel("Buch, Hörbuch oder Text hinzufügen")
                 .accessibilityIdentifier("libraryAdd")
             }
-            // Bei großer Schrift stehen die Einstellungen im Plus-Menü; Ablage und Plus bleiben sichtbar.
-            if !typeSize.isAccessibilitySize { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
+            // Die Einstellungen stehen im Plus-Menü (wie in „Gespräche“): Zwei Symbole lassen dem großen Titel Platz.
             ToolbarItem(placement: .topBarLeading) {
                 Button { showSync = true } label: {
                     Image(systemName: sync.account == nil ? "icloud.slash" : (sync.error != nil ? "exclamationmark.icloud" : "checkmark.icloud"))

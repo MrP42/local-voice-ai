@@ -61,7 +61,7 @@ final class VoiceUITests: XCTestCase {
         let app = XCUIApplication(); app.launch()
         func openVoices() {
             #if os(iOS)
-            app.buttons["settings"].tap()
+            openSettings(app)
             #else
             app.buttons["conversationControls"].tap()
             #endif
@@ -213,6 +213,13 @@ final class VoiceUITests: XCTestCase {
         XCTAssertEqual(record.label, "Sprechen")
     }
     /// Öffnet das Gespräch über die Sprech-Optionen der Aufnahme-Kapsel › Freisprechen › Hauptknopf (Freisprechen wird danach mit `closeAssistant` zurückgesetzt).
+    /// Die Einstellungen stehen im Plus-Menü der Kopfzeile (I11: oben bleiben nur Ablage und Plus, damit der Titel Platz hat).
+    private func openSettings(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), file: file, line: line); add.tap()
+        let item = app.buttons["settingsMenuItem"]
+        XCTAssertTrue(item.waitForExistence(timeout: 10), file: file, line: line); item.tap()
+    }
     private func openAssistant(_ app: XCUIApplication) {
         app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
@@ -662,7 +669,7 @@ final class VoiceUITests: XCTestCase {
     }
     func testModelDownloadStartsFromModelCard() throws {
         let app = XCUIApplication(); app.launch()
-        app.buttons["settings"].tap()
+        openSettings(app)
         let download = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "download-")).firstMatch
         guard download.waitForExistence(timeout: 10) else { throw XCTSkip("All models already installed") }
         let modelID = String(download.identifier.dropFirst("download-".count))
@@ -681,7 +688,7 @@ final class VoiceUITests: XCTestCase {
         let modelID = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
         app.launchArguments = ["--download-model-probe", modelID]; app.launch()
         allowDownloadNotificationsIfPrompted()
-        app.buttons["settings"].tap()
+        openSettings(app)
         let status = app.staticTexts["download-status-" + modelID]
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         keepScreenshot(app, name: "Modell-Hintergrundauftrag")
@@ -703,11 +710,11 @@ final class VoiceUITests: XCTestCase {
         let app = XCUIApplication(), modelID = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
         app.launchArguments = ["--download-model-probe", modelID]; app.launch()
         allowDownloadNotificationsIfPrompted()
-        app.buttons["settings"].tap()
+        openSettings(app)
         XCTAssertTrue(app.buttons["cancel-download-" + modelID].waitForExistence(timeout: 10))
         app.terminate()
         app.launchArguments = []; app.launch()
-        app.buttons["settings"].tap()
+        openSettings(app)
         let status = app.staticTexts["download-status-" + modelID]
         XCTAssertTrue(status.waitForExistence(timeout: 10))
         XCTAssertFalse(status.label.contains("Abgebrochen"))
@@ -754,7 +761,7 @@ final class VoiceUITests: XCTestCase {
     func testNotesInConversationsSearchAndModelDismissal() throws {
         // Die Probe legt eine beantwortete Sprachnotiz an; ein frischer Simulator hat sonst keine.
         let app = XCUIApplication(); app.launchArguments = ["--original-playback-probe"]; app.launch()
-        app.buttons["settings"].tap()
+        openSettings(app)
         XCTAssertTrue(app.buttons["Fertig"].waitForExistence(timeout: 10))
         app.buttons["Fertig"].tap()
         XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10))
@@ -771,7 +778,12 @@ final class VoiceUITests: XCTestCase {
         app.navigationBars["Ablage"].buttons.firstMatch.tap()
         XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10))
         let entry = app.buttons.matching(identifier: "historyEntry").firstMatch
-        XCTAssertTrue(entry.waitForExistence(timeout: 10)); entry.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        // Die Zeile zeigt die Antwort der Notiz, nicht nur ihren Stand.
+        XCTAssertTrue(app.staticTexts["Testantwort."].exists)
+        // Zwei Symbole in der Kopfzeile: Die Einstellungen sind kein eigener Knopf mehr.
+        XCTAssertFalse(app.buttons["settings"].exists)
+        entry.tap()
         XCTAssertTrue(app.staticTexts["Deine Aufnahme"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Antwort"].exists)
         keepScreenshot(app, name: "Sprachnotiz")
@@ -787,8 +799,7 @@ final class VoiceUITests: XCTestCase {
     }
     func testModelPanelShowsLocalModelChoices() throws {
         let app = XCUIApplication(); app.launch()
-        let button = app.buttons["settings"]
-        XCTAssertTrue(button.waitForExistence(timeout: 15)); button.tap()
+        openSettings(app)
         XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 10))
         // Der Abschnitt liegt unterhalb des sichtbaren Bereichs und kommt erst beim Scrollen in den Baum.
         let header = app.staticTexts["Lokale Sprachmodelle"]

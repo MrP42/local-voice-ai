@@ -89,12 +89,14 @@ def ablage_access_guard(sources):
         assert source.count(item) == 1, name
         assert plus in source and source.index(item) < source.index(plus), name
         assert source.count(".navigationDestination(isPresented: $showAblage) { AblageStart() }") == 1, name
-        # Große Schrift (Codex-Auflage): Einstellungen wandern ins Plus-Menü, Ablage und Plus bleiben eigene Knöpfe.
-        assert source.count("if typeSize.isAccessibilitySize { SettingsMenuItem() }") == 1, name
-        assert source.count("if !typeSize.isAccessibilitySize {") >= 1, name
-        settings = source.index("if !typeSize.isAccessibilitySize {")
-        assert "SettingsButton()" in source[settings:settings + 160], name
-        assert source.count("{ SettingsButton()") == 1, name
+        # Zwei Symbole je Kopfzeile (Mac-Bilder zu lva#1175: mit drei kürzt die Leiste den Titel zu „Gesprä…“):
+        # Die Einstellungen stehen immer im Plus-Menü, als letzter Eintrag; kein eigener Knopf in der Leiste.
+        assert source.count("SettingsMenuItem()") == 1, name
+        assert source.index(plus) < source.index("SettingsMenuItem()"), name
+        after = source[source.index("SettingsMenuItem()") + len("SettingsMenuItem()"):]
+        assert after.lstrip().startswith("} label: {"), name
+        assert "isAccessibilitySize { SettingsMenuItem() }" not in source, name
+        assert "SettingsButton()" not in source, name
     assert "struct SettingsMenuItem: View {" in button
     ablage = sources["iPhone/Ablage/AblageViews.swift"]
     start = ablage.split("struct AblageStart: View {", 1)[1].split("// MARK: Baum und Liste", 1)[0]
@@ -137,13 +139,13 @@ class TabHeaderTests(unittest.TestCase):
                   ("iPhone/Ablage/AblageViews.swift", "        List {\n            if konto.account == nil {", "        NavigationStack { List {\n            if konto.account == nil {")]
         for path, _ in ABLAGE_ACCESS.values():
             probes += [(path, item, ""), (path, destination, ""),
-                       (path, "if typeSize.isAccessibilitySize { SettingsMenuItem() }", ""),
-                       (path, "if !typeSize.isAccessibilitySize {", "if true {")]
-        # Knopf hinter dem Plus statt davor: in „Gespräche“ den Eintrag ans Ende der Leiste setzen.
+                       (path, "SettingsMenuItem()", ""),
+                       (path, "SettingsMenuItem()", "if typeSize.isAccessibilitySize { SettingsMenuItem() }"),
+                       (path, item, item + "\n                ToolbarItem(placement: .topBarTrailing) { SettingsButton() }")]
+        # Knopf hinter dem Plus statt davor: in „Gespräche“ den Eintrag hinter das Plus-Menü setzen.
         path, plus = ABLAGE_ACCESS["Gespräche"]
-        moved = sources[path].replace("                " + item + "\n", "", 1).replace(
-            '                ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }\n',
-            '                ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }\n                ' + item + "\n", 1)
+        end = '                    .accessibilityIdentifier("conversationsAdd")\n                }\n'
+        moved = sources[path].replace("                " + item + "\n", "", 1).replace(end, end + "                " + item + "\n", 1)
         self.assertNotEqual(moved, sources[path])
         with self.subTest(counterprobe="Knopf hinter dem Plus"), self.assertRaises(AssertionError):
             ablage_access_guard({**sources, path: moved})
@@ -164,11 +166,15 @@ class TabHeaderTests(unittest.TestCase):
             assert "private static let capsuleOptionsHeight: CGFloat = 260" in app
             # Hauptknopf und Stand stehen außerhalb des begrenzten Bereichs.
             assert capsule.index(".frame(maxHeight: Self.capsuleOptionsHeight)") < capsule.index("capsuleRecordButton")
+            # Die Kapselzeile wächst nur bis zur ersten Bedienungshilfen-Größe (Mac-Bilder: „Spra-ch-notiz“ in drei Zeilen).
+            assert capsule.count(".dynamicTypeSize(...DynamicTypeSize.accessibility1)") == 1
+            assert capsule.index("capsuleRecordButton") < capsule.index(".dynamicTypeSize(...DynamicTypeSize.accessibility1)")
         app = read(APP)
         guard(app)
         for old, new in [(".frame(maxHeight: Self.capsuleOptionsHeight)", ""),
                          ("                    ScrollView { conversationOptions }\n", ""),
-                         ("ViewThatFits(in: .vertical) {", "VStack {")]:
+                         ("ViewThatFits(in: .vertical) {", "VStack {"),
+                         ("            .dynamicTypeSize(...DynamicTypeSize.accessibility1)\n", "")]:
             changed = app.replace(old, new, 1)
             self.assertNotEqual(changed, app, old)
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
