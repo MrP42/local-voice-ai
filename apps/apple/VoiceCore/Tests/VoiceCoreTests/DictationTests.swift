@@ -80,6 +80,62 @@ final class DictationTests: XCTestCase {
         XCTAssertEqual(doc.bytes, size)
     }
 
+    func testCaptureImportConsumesOnlyOwnReservationAfterCommit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("Diktat.caf")
+        try writeCAF(source, seconds: 3)
+        let size = try XCTUnwrap(source.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let folder = root.appendingPathComponent("Archiv"), first = UUID(), second = UUID()
+        let archive = try MeetingArchive(root: folder, quota: 3 * size)
+        let free = RecordingStorageBudget.safetyBytes + 3 * size
+        let firstBudget = try await archive.reserveCapture(first, freeBytes: free)
+        let secondBudget = try await archive.reserveCapture(second, freeBytes: free)
+        XCTAssertEqual(firstBudget.originalBytes, size)
+        XCTAssertEqual(secondBudget.originalBytes, size)
+        let live = MeetingArchive.LiveImport(consent: try RecordingConsentGate(start: own()).log,
+            live: nil, segments: [], notes: nil, kind: .dictation)
+        let firstReservation = folder.appendingPathComponent(".capture-\(first.uuidString).json")
+        let secondReservation = folder.appendingPathComponent(".capture-\(second.uuidString).json")
+        let larger = root.appendingPathComponent("ZuGross.caf")
+        try writeCAF(larger, seconds: 4)
+        do {
+            _ = try await archive.importMedia(larger, duration: 4, live: live, id: first)
+            XCTFail("Eigener Import muss innerhalb seiner Reservierung bleiben")
+        } catch { guard case VoiceError.full = error else { return XCTFail("\(error)") } }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstReservation.path))
+        // Ein fremder Import darf nur das freie Drittel verwenden.
+        _ = try await archive.importMedia(source, duration: 3)
+        let reopened = try MeetingArchive(root: folder, quota: 3 * size)
+        do {
+            _ = try await reopened.importMedia(source, duration: 3)
+            XCTFail("Beide Reservierungen müssen nach Neustart geschützt sein")
+        } catch { guard case VoiceError.full = error else { return XCTFail("\(error)") } }
+        let committed = try await reopened.importMedia(source, duration: 3, live: live, id: first)
+        let verified = try await reopened.verifyCommitted(first, digest: committed.digest)
+        XCTAssertTrue(verified)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstReservation.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondReservation.path))
+        // Absturz nach Rename, vor Freigabe: Original und eigene Reservierung
+        // liegen gleichzeitig vor. Der Wiederanlauf muss den Commit erneut sichern.
+        try JSONEncoder().encode(firstBudget).write(to: firstReservation, options: .atomic)
+        let recovered = try MeetingArchive(root: folder, quota: 3 * size)
+        let repeated = try await recovered.importMedia(source, duration: 3, live: live, id: first)
+        XCTAssertEqual(repeated.id, first)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstReservation.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondReservation.path))
+        // Das Original zählt jetzt als used; Wiederholen verbraucht keinen zusätzlichen Platz.
+        do {
+            _ = try await recovered.importMedia(source, duration: 3)
+            XCTFail("Das archivierte Original und die fremde Reservierung belegen den Rest")
+        } catch { guard case VoiceError.full = error else { return XCTFail("\(error)") } }
+        _ = try await recovered.importMedia(source, duration: 3, live: live, id: second)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondReservation.path))
+        let documents = try await recovered.list()
+        XCTAssertEqual(documents.count, 3)
+    }
+
     @MainActor
     func testBudgetStopsPCMBeforeReservedSizeAndResultCanBeArchived() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

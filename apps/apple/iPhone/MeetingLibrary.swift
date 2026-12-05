@@ -275,11 +275,18 @@ final class MeetingLibrary: ObservableObject {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--meeting-import-probe"), args.indices.contains(index + 1) else { return }
         let name = args[index + 1]
-        guard name == URL(fileURLWithPath: name).lastPathComponent else { return }
+        guard name.hasPrefix("TEST-"), name == URL(fileURLWithPath: name).lastPathComponent else { return }
         await refresh()
-        if documents.contains(where: { $0.originalName == name }) { return }
+        if documents.contains(where: { $0.originalName == name && !$0.requiresMinutesConsent }) { return }
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("MeetingFixtures").appendingPathComponent(name)
-        await importMedia(url)
+        // Nur synthetische TEST-Dateien: denselben dauerhaften Eingang wie die
+        // Dateiauswahl nutzen. Ohne Nachweis bleibt der Worker absichtlich stehen.
+        // Fester Nachweis macht auch einen abgebrochenen Eingangs-Commit wiederholbar.
+        let consent = ConsentRecord(confirmedAt: Date(timeIntervalSince1970: 0), channel: .import, reason: .import,
+            scopes: ConsentRecord.Scope.allCases, purpose: "Synthetischer Importtest", controller: "UI-Test", retentionDays: 1)
+        // Alte Probe-Dokumente ohne Nachweis bleiben erhalten; sie dürfen einen
+        // neuen, vollständig bestätigten Fixture-Import nicht verhindern.
+        await deposit(url, from: .files, consent: consent)
     }
     #endif
     func retry() {
