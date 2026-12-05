@@ -44,6 +44,10 @@ def check_owner(t, sources):
     t.assertIn("typealias SessionFile = LiveMeetingSession", model)
     t.assertIn("public actor SessionWriter", sources[SESSION])
     t.assertIn("write(_ s: LiveMeetingSession", sources[SESSION])
+    store = model.split("final class LiveMeetingSessionStore: ObservableObject", 1)[1]
+    present = store.split("func present()", 1)[1].split("func minimize()", 1)[0]
+    t.assertIn("if model == nil || model?.phase == .finished {\n            let next = LiveMeetingModel(finish: finish)\n            model = next", present)
+    t.assertIn("observation = next.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }", present)
 
 
 def check_scope(t, sources):
@@ -65,7 +69,10 @@ def check_scope(t, sources):
     confirm = model.split("func confirmScopeChange", 1)[1].split("func cancelScopeChange", 1)[0]
     t.assertIn("try await save()", confirm)
     t.assertIn("consentVersion == consent.version", model)
-    t.assertIn("consent.allows(.aiAnalysis, from: $0.start, to: $0.end)", model)
+    heartbeat = model.split("private func heartbeat(", 1)[1].split("private func tick(", 1)[0]
+    tick = model.split("private func tick(", 1)[1].split("private func snapshot()", 1)[0]
+    t.assertRegex(heartbeat, r"let pending = segments\.filter \{[^}]*&& consent\.allows\(\.aiAnalysis, from: \$0\.start, to: \$0\.end\)")
+    t.assertRegex(tick, r"let older = segments\.filter \{[^}]*&& consent\.allows\(\.aiAnalysis, from: \$0\.start, to: \$0\.end\)")
     t.assertIn("r.scopes.contains(.aiAnalysis) == (r.reason == .aiAnalysisGranted)", core)
     t.assertIn("r.reason == .aiAnalysisRevoked", core)
     t.assertIn("r.purpose == last.purpose", core)
@@ -140,6 +147,29 @@ class LiveSessionContracts(unittest.TestCase):
     def test_settings_are_queryable_and_frozen_before_first_await(self):
         check_settings(self, self.sources)
 
+    def test_call_site_mutations_are_rejected(self):
+        mutations = [
+            ("new_segments_without_consent_filter",
+             "let pending = segments.filter { $0.end > Double(live.processed_through) / 1000 && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }",
+             "let pending = segments.filter { $0.end > Double(live.processed_through) / 1000 }", check_scope),
+            ("older_evidence_without_consent_filter",
+             "let older = segments.filter { wanted.contains($0.id) && $0.end <= Double(live.processed_through) / 1000 && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }.suffix(12)",
+             "let older = segments.filter { wanted.contains($0.id) && $0.end <= Double(live.processed_through) / 1000 }.suffix(12)", check_scope),
+            ("finished_model_is_reused",
+             "if model == nil || model?.phase == .finished {",
+             "if model == nil {", check_owner),
+            ("observation_retains_owner",
+             "observation = next.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }",
+             "observation = next.objectWillChange.sink { _ in self.objectWillChange.send() }", check_owner),
+        ]
+        for name, before, after, check in mutations:
+            with self.subTest(mutation=name):
+                check(self, self.sources)
+                self.assertEqual(self.sources[MODEL].count(before), 1)
+                broken = dict(self.sources, **{MODEL: self.sources[MODEL].replace(before, after, 1)})
+                with self.assertRaises(AssertionError):
+                    check(self, broken)
+
     def test_mutations_are_rejected(self):
         mutations = [
             (MODEL, "private(set) var model: LiveMeetingModel?", "weak var model: LiveMeetingModel?", check_owner),
@@ -153,7 +183,6 @@ class LiveSessionContracts(unittest.TestCase):
             (CORE, "r.purpose == last.purpose", "true", check_scope),
             (CORE, "guard [.start, .import, .ownVoice].contains(r.reason)", "guard r.reason != .personJoined", check_scope),
             (MODEL, "guard phase != .savingConsent else { return }", "", check_scope),
-            (MODEL, "consent.allows(.aiAnalysis, from: $0.start, to: $0.end)", "true", check_scope),
             (CPU, "lv_whisper_load(model.path, 0, cancellation.pointer)", "lv_whisper_load(model.path, 1, cancellation.pointer)", check_background),
             (LIBRARY, "liveMeeting.scene(active: active)", "", check_background),
             (MODEL, "heartbeat(catchUp: true)", "heartbeat()", check_background),
