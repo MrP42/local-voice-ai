@@ -38,7 +38,7 @@ class EndpointContracts(unittest.TestCase):
         core = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
         for token in ('public var minutesRouteKey: String?', 'func minutesCandidates(',
                       'minutesCheckpoint?.requiresRouteDecision', 'choices.first(where: { $0.id == key })',
-                      'doc.minutesRouteKey = route.key'):
+                      'doc.minutesRouteKey = automatic ? nil : route.key'):
             self.assertIn(token, core)
 
     def test_legacy_minutes_exact_model(self):
@@ -48,12 +48,13 @@ class EndpointContracts(unittest.TestCase):
         self.assertNotIn('binding.contains(', pipeline)
         core = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
         candidates = core.split('func minutesCandidates(', 1)[1].split('func minutesSegments()', 1)[0]
-        for token in ('!checkpoint.parts.isEmpty', 'checkpoint.recoveredRoute',
-                      'choices.filter { $0.route == route }', 'matches.count == 1', 'return matches'):
+        for token in ('minutesCheckpoint?.requiresRouteDecision != true', 'if let key = minutesRouteKey',
+                      'return [choice]', 'return choices.filter { $0.route.isLocal }'):
             self.assertIn(token, candidates)
         selection = core.split('func selectMinutesRoute(', 1)[1].split('func savePipelineMinutes(', 1)[0]
         self.assertIn('doc.minutesCandidates(choices:', selection)
-        self.assertLess(selection.index('doc.minutesCandidates(choices:'), selection.index('doc.minutesRouteKey ='))
+        self.assertIn('doc.minutesRouteKey = automatic ? nil : route.key', selection)
+        self.assertLess(selection.index('doc.minutesCandidates(choices:'), selection.index('doc.minutesRouteKey = automatic ? nil : route.key'))
 
     def test_transport_budget_and_timeout(self):
         app = read('iPhone/Models/EndpointModelProvider.swift')
@@ -165,14 +166,14 @@ class Counterprobes(unittest.TestCase):
     def test_missing_fix_is_red(self):
         cases = [
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'JSONDecoder().decode(ModelRoute.self', 'JSONDecoder().decode(String.self', 'test_legacy_minutes_exact_model'),
-            ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'choices.filter { $0.route == route }', 'choices.filter { $0.route.isLocal }', 'test_legacy_minutes_exact_model'),
-            ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'matches.count == 1', '!matches.isEmpty', 'test_legacy_minutes_exact_model'),
+            ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'return [choice]', 'return choices', 'test_legacy_minutes_exact_model'),
+            ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'minutesCheckpoint?.requiresRouteDecision != true', 'true', 'test_legacy_minutes_exact_model'),
             ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'doc.minutesCandidates(choices:', 'doc.removed(choices:', 'test_legacy_minutes_exact_model'),
             ('iPhone/Assistant/AssistantEndpointStore.swift', 'modelGeneration.invalidate()', 'removed()', 'test_generation_invalidated_before_publication'),
             ('VoiceCore/Sources/VoiceCore/Models/ModelConsent.swift', 'target.generation?.isCurrent != false', 'true', 'test_generation_invalidated_before_publication'),
             ('iPhone/MeetingLibrary.swift', 'doc.minutesCandidates(choices:', 'removed(choices:', 'test_persisted_minutes_route'),
             ('iPhone/MeetingLibrary.swift', 'try await archive.selectMinutesRoute', 'try await archive.removed', 'test_persisted_minutes_route'),
-            ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'doc.minutesRouteKey = route.key', 'doc.minutesRouteKey = nil', 'test_persisted_minutes_route'),
+            ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'doc.minutesRouteKey = automatic ? nil : route.key', 'doc.minutesRouteKey = nil', 'test_persisted_minutes_route'),
             ('iPhone/Models/EndpointModelProvider.swift', 'try budget.accept(data.count)', 'try removed(data.count)', 'test_transport_budget_and_timeout'),
             ('iPhone/Models/EndpointModelProvider.swift', 'bufferingPolicy: .bufferingOldest(EndpointTransportBudget.bufferedEvents)', 'bufferingPolicy: .unbounded', 'test_transport_budget_and_timeout'),
             ('VoiceCore/Sources/VoiceCore/Models/EndpointChat.swift', 'case .dropped', 'case .removed', 'test_transport_budget_and_timeout'),

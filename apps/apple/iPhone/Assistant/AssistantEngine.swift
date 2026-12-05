@@ -237,7 +237,8 @@ struct AssistantEngine {
     /// sagt dazu nichts). Das Laden ist ausdrücklich nicht garantiert (Hintergrund, Last).
     @MainActor
     static func prewarmApple() {
-        guard FoundationBookTalkModel.isAvailable else { return }
+        guard FoundationBookTalkModel.isAvailable, lv_inference_try_acquire() != 0 else { return }
+        defer { lv_inference_release() }
         let session = LanguageModelSession(instructions: "Antworte kurz auf Deutsch.")
         session.prewarm()
         prewarmed = session

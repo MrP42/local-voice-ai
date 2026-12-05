@@ -47,6 +47,30 @@ public struct MeetingMinutes: Codable, Equatable, Sendable {
     /// Feldpfad (z. B. `decisions.0`) auf Segment-IDs und Audiozeiten; fehlt in Altarchiven.
     public var evidence: [String: [LiveEvidence]]?
     public var quotes: [String: String]?
+    public var skippedSections: [MinutesSection]?
+    public var sectionOutline: [LiveEvidence]?
+    public var fallbackReason: String?
+    public var generatedWithoutAI: Bool = false
+    enum CodingKeys: String, CodingKey {
+        case summary, scope, decisions, tasks, next_steps, follow_ups, open_questions
+        case evidence, quotes, skippedSections, sectionOutline, fallbackReason, generatedWithoutAI
+    }
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try box.decode(String.self, forKey: .summary)
+        scope = try box.decode(String.self, forKey: .scope)
+        decisions = try box.decode([Decision].self, forKey: .decisions)
+        tasks = try box.decode([Task].self, forKey: .tasks)
+        next_steps = try box.decode([Step].self, forKey: .next_steps)
+        follow_ups = try box.decode([Recommendation].self, forKey: .follow_ups)
+        open_questions = try box.decode([Question].self, forKey: .open_questions)
+        evidence = try box.decodeIfPresent([String: [LiveEvidence]].self, forKey: .evidence)
+        quotes = try box.decodeIfPresent([String: String].self, forKey: .quotes)
+        skippedSections = try box.decodeIfPresent([MinutesSection].self, forKey: .skippedSections)
+        sectionOutline = try box.decodeIfPresent([LiveEvidence].self, forKey: .sectionOutline)
+        fallbackReason = try box.decodeIfPresent(String.self, forKey: .fallbackReason)
+        generatedWithoutAI = try box.decodeIfPresent(Bool.self, forKey: .generatedWithoutAI) ?? false
+    }
     public init(summary: String, scope: String, decisions: [Decision], tasks: [Task], next_steps: [Step], follow_ups: [Recommendation], open_questions: [Question]) {
         self.summary = summary; self.scope = scope; self.decisions = decisions; self.tasks = tasks
         self.next_steps = next_steps; self.follow_ups = follow_ups; self.open_questions = open_questions
@@ -153,14 +177,14 @@ public struct MeetingMinutes: Codable, Equatable, Sendable {
     public static func decode(_ data: Data) throws -> Self {
         guard data.count <= 128 * 1024,
               let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              Set(object.keys).subtracting(["evidence"]).subtracting(["quotes"]) == Set(["summary", "scope", "decisions", "tasks", "next_steps", "follow_ups", "open_questions"]) else { throw VoiceError.invalid }
+              Set(object.keys).subtracting(["evidence", "quotes", "generatedWithoutAI", "skippedSections", "sectionOutline", "fallbackReason"]) == Set(["summary", "scope", "decisions", "tasks", "next_steps", "follow_ups", "open_questions"]) else { throw VoiceError.invalid }
         func bounded(_ value: Any) -> Bool {
             if let text = value as? String { return text.count <= 8192 }
             if let array = value as? [Any] { return array.count <= 100 && array.allSatisfy(bounded) }
             if let dict = value as? [String: Any] { return dict.values.allSatisfy(bounded) }
             return value is NSNull
         }
-        guard bounded(object.filter { $0.key != "evidence" }) else { throw VoiceError.invalid }
+        guard bounded(object.filter { !["evidence", "generatedWithoutAI", "skippedSections", "sectionOutline"].contains($0.key) }) else { throw VoiceError.invalid }
         let fields: [String: Set<String>] = ["decisions": ["text", "context"], "tasks": ["text", "assignee", "due"], "next_steps": ["text", "owner"], "follow_ups": ["text", "reason"], "open_questions": ["text"]]
         for (key, keys) in fields {
             guard let items = object[key] as? [[String: Any]], items.allSatisfy({ Set($0.keys) == keys }) else { throw VoiceError.invalid }
@@ -170,7 +194,7 @@ public struct MeetingMinutes: Codable, Equatable, Sendable {
 }
 
 public struct MeetingDocument: Codable, Identifiable, Sendable {
-    /// Wiederaufnahme folgt der Auswertung, nie einer inzwischen geänderten globalen Wahl.
+    /// Ausdrückliche Wahl bleibt bindend; die Automatik darf lokale Checkpoint-Wege wechseln.
     public func minutesCandidates(choices: [ModelChoice], forceLocal: Bool = false) throws -> [ModelChoice] {
         if !forceLocal {
             if let key = minutesRouteKey {
@@ -178,12 +202,6 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
                 return [choice]
             }
             guard minutesCheckpoint?.requiresRouteDecision != true else { throw ModelFailure.unavailable }
-            if let checkpoint = minutesCheckpoint, !checkpoint.parts.isEmpty {
-                guard let route = checkpoint.recoveredRoute else { throw ModelFailure.unavailable }
-                let matches = choices.filter { $0.route == route }
-                guard matches.count == 1 else { throw ModelFailure.unavailable }
-                return matches
-            }
         }
         return choices.filter { $0.route.isLocal }
     }
@@ -449,23 +467,29 @@ public actor MeetingArchive {
         try save(doc)
     }
 
-    /// Vor dem ersten Modellaufruf sichern. Nur die ausdrückliche lokale Aktion verwirft fremde Teilstände.
-    public func selectMinutesRoute(_ id: UUID, route: ModelRoute, explicitLocal: Bool = false) throws {
+    /// Vor dem ersten Modellaufruf sichern. Automatische lokale Wegwechsel verwerfen fremde Teilstände.
+    public func selectMinutesRoute(_ id: UUID, route: ModelRoute, explicitLocal: Bool = false, automatic: Bool = false) throws {
         var doc = try load(id)
-        if explicitLocal {
+        if automatic {
+            guard route.isLocal, doc.minutesRouteKey == nil || explicitLocal,
+                  doc.minutesCheckpoint?.requiresRouteDecision != true || explicitLocal else { throw ModelFailure.unavailable }
+            if doc.minutesCheckpoint?.recoveredRoute != route { doc.minutesCheckpoint = nil }
+        } else if explicitLocal {
             guard route.isLocal else { throw ModelFailure.unavailable }
             doc.minutesCheckpoint = nil
         } else {
+            if let checkpoint = doc.minutesCheckpoint, !checkpoint.parts.isEmpty,
+               checkpoint.recoveredRoute != route { throw ModelFailure.unavailable }
             guard try !doc.minutesCandidates(choices: [.init(route: route, label: "", contextTokens: 0)]).isEmpty else {
                 throw ModelFailure.unavailable
             }
         }
-        doc.minutesRouteKey = route.key
+        doc.minutesRouteKey = automatic ? nil : route.key
         try save(doc)
     }
 
     /// Neuer Endlauf; Altbestände und das bisherige Protokollschema bleiben lesbar.
-    public func savePipelineMinutes(_ id: UUID, result: MinutesResult, event: ProcessingEvent) throws {
+    public func savePipelineMinutes(_ id: UUID, result: MinutesResult, event: ProcessingEvent, fallbackReason: String? = nil) throws {
         var doc = try load(id)
         guard doc.nextOffset == doc.duration else { throw VoiceError.conflict }
         guard doc.consent != nil else { throw VoiceError.invalid }
@@ -506,6 +530,12 @@ public actor MeetingArchive {
             }
             evidence[key] = item.evidence
             quotes[key] = item.quote
+        }
+        minutes.generatedWithoutAI = result.generatedWithoutAI ?? false
+        minutes.skippedSections = result.skippedSections
+        minutes.fallbackReason = minutes.generatedWithoutAI ? fallbackReason : nil
+        if minutes.generatedWithoutAI {
+            minutes.sectionOutline = source.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }.map { LiveEvidence(transcriptVersion: 1, segmentId: $0.id, start: $0.start, end: $0.end) }
         }
         minutes.summary = summaries.joined(separator: "\n")
         minutes.evidence = evidence
@@ -627,6 +657,15 @@ public enum MeetingExport {
             return speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if let report = doc.minutes {
+            if report.generatedWithoutAI { lines += ["", "Ohne KI erstellt", report.fallbackReason ?? ""] }
+            lines += (report.skippedSections ?? []).map(\.message)
+            if report.generatedWithoutAI {
+                for entry in report.sectionOutline ?? [] {
+                    if let segment = doc.minutesSegments().first(where: { $0.id == entry.segmentId }) {
+                        lines += ["\(MinutesSection.timestamp(entry.start))–\(MinutesSection.timestamp(entry.end))", segment.text]
+                    }
+                }
+            }
             lines += ["", "Zusammenfassung", report.summary, "", "Kontext", report.scope, "", "Entscheidungen"]
             lines += report.decisions.map { "• " + $0.text + " — " + $0.context }
             lines += ["", "Aufgaben"]

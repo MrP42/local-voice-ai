@@ -56,9 +56,87 @@ public struct MinutesStatement: Codable, Equatable, Sendable {
     }
 }
 
+/// Nur Modellfehler erlauben den nächsten lokalen Weg; Zustimmung und Abbruch bleiben bindend.
+public enum MinutesRecovery {
+    public static func canAdvance(after error: Error) -> Bool {
+        guard let failure = error as? ModelFailure else { return false }
+        switch failure {
+        case .unavailable, .contextExceeded, .timeout: return true
+        case .provider(.rateLimited), .provider(.invalidResponse), .provider(.contextTooLong),
+             .provider(.notInstalled), .provider(.server), .provider(.network): return true
+        default: return false
+        }
+    }
+}
+
+public struct MinutesSection: Codable, Equatable, Sendable {
+    public static func timestamp(_ seconds: Double) -> String {
+        let value = Int(max(0, min(seconds.isFinite ? seconds : 0, 31_536_000)))
+        return "\(value / 60):\(String(format: "%02d", value % 60))"
+    }
+    public let section: Int
+    public let total: Int
+    public let start: Double
+    public let end: Double
+    public var message: String {
+        "Abschnitt \(section) von \(total) konnte nicht ausgewertet werden (\(Self.timestamp(start))–\(Self.timestamp(end)))"
+    }
+}
+
+/// Regelbasierter, rein extraktiver Rückfall. Der Aufrufer filtert die Einwilligung wie bei der Pipeline.
+public enum MinutesFallback {
+    public static func build(segments: [LiveSegment]) -> MinutesResult {
+        var result = MinutesResult()
+        result.generatedWithoutAI = true
+        let source = LiveRefinement.preferredSegments(segments.filter {
+            $0.isFinal && $0.start.isFinite && $0.end.isFinite && $0.start >= 0 && $0.end > $0.start
+        }).sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        result.totalSections = source.count
+        let regex = try! NSRegularExpression(pattern: #"[^.!?]+[.!?]?"#)
+        for segment in source {
+            // Sätze mit Signalwörtern bleiben belegte Originalstellen. Lange Sätze an Wortgrenzen teilen.
+            let sentences = segment.text.components(separatedBy: .newlines).flatMap { line -> [String] in
+                return regex.matches(in: line, range: NSRange(line.startIndex..., in: line)).compactMap {
+                    Range($0.range, in: line).map { String(line[$0]) }
+                }
+            }
+            var pieces: [String] = []
+            for sentence in sentences {
+                var remaining = sentence.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+                while !remaining.isEmpty {
+                    let end = remaining.index(remaining.startIndex, offsetBy: min(400, remaining.count))
+                    if end == remaining.endIndex { pieces.append(String(remaining)); break }
+                    if let space = remaining[..<end].lastIndex(where: { $0.isWhitespace }) {
+                        pieces.append(String(remaining[..<space]))
+                        remaining = remaining[remaining.index(after: space)...]
+                    } else {
+                        // Ein einzelnes überlanges Wort bleibt in der Zeitgliederung vollständig erhalten.
+                        remaining = remaining.drop(while: { !$0.isWhitespace }).drop(while: { $0.isWhitespace })
+                    }
+                }
+            }
+            for piece in pieces {
+                guard piece.contains(where: { $0.isLetter || $0.isNumber }) else { continue }
+                let lower = piece.lowercased()
+                let kind: MinutesStatement.Kind
+                if piece.contains("?") || lower.range(of: #"\b(offen|unklar|frage|ungeklärt)\b"#, options: .regularExpression) != nil { kind = .open }
+                else if lower.range(of: #"\b(beschlossen|entschieden|entscheidung|beschließen)\b"#, options: .regularExpression) != nil { kind = .decision }
+                else if lower.range(of: #"\b(aufgabe|erledigen|kümmert|übernimmt|muss|soll)\b"#, options: .regularExpression) != nil { kind = .task }
+                else { kind = .summary }
+                result.items.append(MinutesStatement(kind: kind, text: piece,
+                    evidence: [LiveEvidence(transcriptVersion: 1, segmentId: segment.id, start: segment.start, end: segment.end)], quote: piece))
+            }
+        }
+        return result.validated(segments: source)
+    }
+}
+
 public struct MinutesResult: Codable, Equatable, Sendable {
     public var items: [MinutesStatement] = []
     public var rejected: Int = 0
+    public var skippedSections: [MinutesSection]?
+    public var totalSections: Int?
+    public var generatedWithoutAI: Bool?
     public init() {}
 
     func validated(segments: [LiveSegment], originalQuotes: [MinutesStatement]? = nil) -> Self {
@@ -168,6 +246,12 @@ public struct MinutesCheckpoint: Codable, Equatable, Sendable {
         return try? JSONDecoder().decode(ModelRoute.self, from: route)
     }
 
+    /// Nur ein lokaler Modellbezeichner, ohne Inhalt aus der Bindung.
+    public var recoveredLocalRouteKey: String? {
+        guard let route = recoveredRoute, route.isLocal else { return nil }
+        return route.key
+    }
+
     /// Externe oder nicht eindeutig lesbare Altbindungen verlangen eine Entscheidung.
     public var requiresRouteDecision: Bool {
         !parts.isEmpty && recoveredRoute?.isLocal != true
@@ -225,7 +309,7 @@ public struct MinutesPipeline: Sendable {
         let request = ModelRequest(purpose: session.purpose,
             messages: [.init(role: .system, text: template.instructions), .init(role: .user, text: input)],
             maxTokens: outputTokens, jsonSchema: MinutesTemplate.schema)
-        // Eine unlesbare Antwort einmal neu anfordern, bevor die Auswertung anhält (lva#960).
+        // Eine unlesbare Antwort einmal neu anfordern; der Map-Aufrufer markiert danach nur diesen Abschnitt.
         do {
             return try MinutesResult.decode(try await session.complete(request), segments: evidence, originalQuotes: originalQuotes)
         } catch ModelFailure.provider(.invalidResponse) {
@@ -251,6 +335,7 @@ public struct MinutesPipeline: Sendable {
             var saved = checkpoint?.binding == binding ? checkpoint! : MinutesCheckpoint(binding: binding, parts: [:])
             let maps = try await chunks(source, template: template)
             var parts: [MinutesResult] = []
+            var skippedSections: [MinutesSection] = []
             for (i, group) in maps.enumerated() {
                 try Task.checkCancellation()
                 await onProgress(MinutesProgress(phase: "Auswertung", section: i + 1, total: maps.count))
@@ -258,28 +343,46 @@ public struct MinutesPipeline: Sendable {
                 let part: MinutesResult
                 if let cached = saved.parts[key] { part = cached.validated(segments: group) }
                 else {
-                    part = try await call(encode(group), evidence: group, template: template)
-                    saved.parts[key] = part; try await onCheckpoint(saved)
+                    do {
+                        part = try await call(encode(group), evidence: group, template: template)
+                    } catch ModelFailure.provider(.invalidResponse) {
+                        var skipped = MinutesResult()
+                        skipped.skippedSections = [MinutesSection(section: i + 1, total: maps.count,
+                            start: group.map(\.start).min() ?? 0, end: group.map(\.end).max() ?? 0)]
+                        part = skipped
+                    }
+                    if part.skippedSections == nil { saved.parts[key] = part; try await onCheckpoint(saved) }
                 }
+                skippedSections += part.skippedSections ?? []
                 parts.append(part)
             }
-            var level = 0
+            guard skippedSections.count < maps.count else { throw ModelFailure.provider(.invalidResponse) }
             var rejected = parts.reduce(0) { $0 + $1.rejected }
+            // Zusammenhängen erhält alle belegten Aussagen, wenn weitere Verdichtung nicht möglich ist.
+            func concatenated() -> MinutesResult {
+                var result = MinutesResult()
+                result.items = parts.flatMap(\.items)
+                result.rejected = rejected
+                result.skippedSections = skippedSections
+                result.totalSections = maps.count
+                return result
+            }
+            var level = 0
             while parts.count > 1 {
                 try Task.checkCancellation()
                 level += 1
-                guard level <= 16 else { throw ModelFailure.contextExceeded }
+                guard level <= 16 else { return concatenated() }
                 var groups: [[MinutesStatement]] = [], current: [MinutesStatement] = []
                 for item in parts.flatMap(\.items) {
                     if try await fits(encode(current + [item]), template: template) { current.append(item) }
                     else {
-                        guard !current.isEmpty else { throw ModelFailure.contextExceeded }
+                        guard !current.isEmpty else { return concatenated() }
                         groups.append(current); current = [item]
-                        guard try await fits(encode(current), template: template) else { throw ModelFailure.contextExceeded }
+                        guard try await fits(encode(current), template: template) else { return concatenated() }
                     }
                 }
                 if !current.isEmpty { groups.append(current) }
-                if groups.isEmpty { var empty = MinutesResult(); empty.rejected = rejected; return empty }
+                if groups.isEmpty { return concatenated() }
                 var reduced: [MinutesResult] = []
                 for (i, group) in groups.enumerated() {
                     try Task.checkCancellation()
@@ -289,8 +392,12 @@ public struct MinutesPipeline: Sendable {
                     if let cached = saved.parts[key] { part = cached.validated(segments: source, originalQuotes: group) }
                     else {
                         let ids = Set(group.flatMap { $0.evidence.map(\.segmentId) })
-                        part = try await call(encode(group), evidence: source.filter { ids.contains($0.id) }, template: template,
-                                              originalQuotes: group)
+                        do {
+                            part = try await call(encode(group), evidence: source.filter { ids.contains($0.id) }, template: template,
+                                                  originalQuotes: group)
+                        } catch ModelFailure.contextExceeded { return concatenated() }
+                        catch ModelFailure.provider(.contextTooLong) { return concatenated() }
+                        catch ModelFailure.provider(.invalidResponse) { return concatenated() }
                         saved.parts[key] = part; try await onCheckpoint(saved)
                     }
                     reduced.append(part)
@@ -299,13 +406,15 @@ public struct MinutesPipeline: Sendable {
                 if reduced.count >= parts.count {
                     let before = try await session.provider.boundedTokens(encode(parts))
                     let after = try await session.provider.boundedTokens(encode(reduced))
-                    guard after < before else { throw ModelFailure.contextExceeded }
+                    guard after < before else { return concatenated() }
                 }
                 parts = reduced
             }
             try Task.checkCancellation()
             var result = parts.first ?? MinutesResult()
             result.rejected = rejected
+            result.skippedSections = skippedSections
+            result.totalSections = maps.count
             return result
         } catch { throw ModelFailure.sanitized(error) }
     }

@@ -107,7 +107,7 @@ class MinutesContracts(unittest.TestCase):
                       'LocalMinutesResources.canLoadQwen3', 'throw ModelFailure.unavailable'):
             self.assertIn(token, guard)
         self.assertIn('LocalMinutesResources.chatFailure(code: code)', full)
-        self.assertIn('catch ModelFailure.unavailable', read('iPhone/MeetingLibrary.swift'))
+        self.assertIn('MinutesRecovery.canAdvance(after: error)', read('iPhone/MeetingLibrary.swift'))
         load = full.split('guard let handle = lv_llama_load_cpu', 1)[1].split('defer', 1)[0]
         self.assertIn('throw ModelFailure.unavailable', load)
         core = read('VoiceCore/Sources/VoiceCore/Models/ModelProvider.swift')
@@ -155,7 +155,7 @@ class MinutesContracts(unittest.TestCase):
         self.assertNotIn('Classify the CURRENT numbered German transcript', read('iPhone/CPULocalProviders.swift'))
         self.assertIn('doc.consent?.allows(.aiAnalysis', archive)
         self.assertIn('e.start == segment.start && e.end == segment.end', archive)
-        self.assertIn('subtracting(["evidence"])', archive)
+        self.assertIn('subtracting(["evidence", "quotes", "generatedWithoutAI", "skippedSections", "sectionOutline", "fallbackReason"])', archive)
         catalog = read('iPhone/ModelLibrary.swift')
         for token in ('a06e946bb6b655725eafa393f4a9745d460374c9', '2497281120',
                       '3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597'):

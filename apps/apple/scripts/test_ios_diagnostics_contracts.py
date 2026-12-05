@@ -149,3 +149,27 @@ class DiagnosticsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def minutes_result_guard(source):
+    body = section(source, "private func createLocalMinutes(", "private func minutesProgress(")
+    assert body.count('PhoneDiagnostics.note("auswertung ergebnis ') == 3
+    for token in ["weg=", "abschnitte=", "übersprungen=", "auswertung weg gewechselt "]:
+        assert token in body
+    for line in body.splitlines():
+        if 'PhoneDiagnostics.note("auswertung ergebnis ' in line or 'PhoneDiagnostics.note("auswertung weg gewechselt ' in line:
+            for private in [".text", ".summary", ".binding", "localizedDescription"]:
+                assert private not in line
+
+
+def test_minutes_result_diagnostics_exclude_content():
+    source = read("iPhone/MeetingLibrary.swift")
+    minutes_result_guard(source)
+    for old, new in [("übersprungen=", "removed="), ("auswertung weg gewechselt ", "removed "),
+                     ("weg=regelbasiert", "weg=\\(doc.segments.first?.text ?? \"\")")]:
+        try:
+            minutes_result_guard(source.replace(old, new))
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"counterprobe did not fail: {old}")

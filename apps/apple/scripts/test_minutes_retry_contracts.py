@@ -1,4 +1,4 @@
-"""Offline guards for lva#960 (Protokoll hält bei unlesbarer Antwort an), not Swift behavior tests.
+"""Offline guards for lva#960/#1169, not Swift behavior tests.
 
 Behavior: MinutesPipelineTests (Mac gate). Each guard has a counterprobe.
 """
@@ -81,3 +81,76 @@ class MinutesRetryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def h1_guard(pipeline, meetings, library):
+    assert "skippedSections" in pipeline and "catch ModelFailure.provider(.invalidResponse)" in pipeline
+    assert "return concatenated()" in pipeline
+    assert "enum MinutesFallback" in pipeline
+    assert "generatedWithoutAI" in meetings
+    assert "if doc.minutesCheckpoint?.recoveredRoute != route { doc.minutesCheckpoint = nil }" in meetings
+    assert "guard skippedSections.count < maps.count" in pipeline
+    candidates = section(meetings, "public func minutesCandidates(", "/// Abschluss-Transkript")
+    assert "return matches" not in candidates
+    assert "if let key = minutesRouteKey" in candidates
+    assert "automatic: key == nil" in library
+    assert "MinutesFallback.build(segments:" in library
+    assert "Mit KI neu erstellen" in library
+
+
+def test_h1_fallback_and_recovery_contracts():
+    paths = ["VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift",
+             "VoiceCore/Sources/VoiceCore/Meetings.swift", "iPhone/MeetingLibrary.swift"]
+    sources = [read(path) for path in paths]
+    h1_guard(*sources)
+    for index, token in [(0, "return concatenated()"), (0, "enum MinutesFallback"),
+                         (1, "generatedWithoutAI"), (1, "if doc.minutesCheckpoint?.recoveredRoute != route { doc.minutesCheckpoint = nil }"),
+                         (0, "guard skippedSections.count < maps.count"), (2, "automatic: key == nil"),
+                         (2, "MinutesFallback.build(segments:"), (2, "Mit KI neu erstellen")]:
+        changed = sources.copy()
+        changed[index] = changed[index].replace(token, "REMOVED")
+        try:
+            h1_guard(*changed)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"counterprobe did not fail: {token}")
+
+
+def apple_gate_guard(provider, live, book, local, assistant, library):
+    assert "if (live || liveWaiters == 0), lv_inference_try_acquire() != 0" in provider
+    assert "let delay = [2, 10, 30][throttles]" in provider
+    assert "if throttles == 3 { throw error }" in provider
+    assert "defer { lv_inference_release() }" in provider
+    assert "AppleInferenceGate.shared.acquire(live: true)" in live
+    for source in [book, local]:
+        assert "AppleInferenceGate.shared.acquire()" in source
+        assert "defer { lv_inference_release() }" in source
+    assert "lv_inference_try_acquire() != 0" in assistant
+    assert "defer { lv_inference_release() }" in assistant
+    assert "if !Self.isThrottled(error) { retryAttempts[id] = attempt + 1 }" in library
+    assert "guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)" in library
+    assert "if !foreground && Self.isThrottled(error) { throw error }" in library
+
+
+def test_shared_apple_gate_live_priority_and_throttling():
+    paths = ["iPhone/Models/LocalModelProvider.swift", "iPhone/LiveMeeting/LiveSummarizer.swift",
+             "iPhone/BookTalk/BookTalkModels.swift", "iPhone/LocalProviders.swift",
+             "iPhone/Assistant/AssistantEngine.swift", "iPhone/MeetingLibrary.swift"]
+    sources = [read(path) for path in paths]
+    apple_gate_guard(*sources)
+    cases = [(0, "live || liveWaiters == 0"), (0, "[2, 10, 30]"), (0, "if throttles == 3 { throw error }"),
+             (1, "AppleInferenceGate.shared.acquire(live: true)"), (2, "AppleInferenceGate.shared.acquire()"),
+             (3, "defer { lv_inference_release() }"), (4, "lv_inference_try_acquire() != 0"),
+             (5, "if !Self.isThrottled(error) { retryAttempts[id] = attempt + 1 }"),
+             (5, "guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)"),
+             (5, "if !foreground && Self.isThrottled(error) { throw error }")]
+    for index, token in cases:
+        changed = sources.copy()
+        changed[index] = changed[index].replace(token, "REMOVED")
+        try:
+            apple_gate_guard(*changed)
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(f"counterprobe did not fail: {token}")

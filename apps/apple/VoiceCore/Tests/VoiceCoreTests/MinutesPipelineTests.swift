@@ -8,15 +8,20 @@ private actor MinutesProbe {
     var failAt: Int?
     var cancelAt: Int?
     var garbageAt: Set<Int> = []
+    var reduceOverflow = false
     func save(_ value: MinutesCheckpoint) { checkpoint = value }
     func record(_ request: ModelRequest) throws -> String {
         calls.append(request)
         if calls.count == failAt { throw ModelFailure.unavailable }
         if calls.count == cancelAt { throw CancellationError() }
         if garbageAt.contains(calls.count) { return "Leider kann ich das nicht als JSON liefern." }
+        if reduceOverflow && request.messages.last?.text.hasPrefix("[{\"evidence\":") == true {
+            throw ModelFailure.contextExceeded
+        }
         // Synthetischer Beleg, der in allen Testabschnitten vorhanden ist.
         return "{\"items\":[{\"kind\":\"summary\",\"text\":\"Test\",\"quote\":\"Test\",\"evidence\":[\"a\"]}]}"
     }
+    func overflowReduce() { reduceOverflow = true }
     func stop(at value: Int?) { failAt = value }
     func cancel(at value: Int) { cancelAt = value }
     func garbage(at values: Set<Int>) { garbageAt = values }
@@ -100,6 +105,79 @@ final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
         let session = try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: "test",
                                                dataCategories: ["Transkript", "Teilnehmernamen"], state: ModelAccessState())
         return MinutesPipeline(session: session, contextTokens: context, outputTokens: 256)
+    }
+
+    func testRecoveryAdvancesOnlyForModelFailures() {
+        for failure in [ModelFailure.unavailable, .provider(.rateLimited), .provider(.invalidResponse), .contextExceeded] {
+            XCTAssertTrue(MinutesRecovery.canAdvance(after: failure), "\(failure)")
+        }
+        for failure in [ModelFailure.consentMissing, .blockedByPolicy, .localOnly, .insecureDestination, .cancelled, .stateChanged,
+                                      .provider(.unauthorized)] {
+            XCTAssertFalse(MinutesRecovery.canAdvance(after: failure), "\(failure)")
+        }
+        XCTAssertFalse(MinutesRecovery.canAdvance(after: CancellationError()))
+    }
+
+    func testUnreadableSectionIsSkippedWithTimeAndSurvivesReduction() async throws {
+        let probe = MinutesProbe()
+        await probe.garbage(at: [1, 2])
+        let result = try await pipeline(probe).run(
+            segments: [segment(String(repeating: "Test ", count: 1400))], consent: consent)
+        XCTAssertFalse(result.items.isEmpty)
+        XCTAssertEqual(result.skippedSections?.count, 1)
+        XCTAssertEqual(result.skippedSections?.first?.section, 1)
+        XCTAssertEqual(result.skippedSections?.first?.start, 0)
+        XCTAssertEqual(result.skippedSections?.first?.end, 1)
+        XCTAssertEqual(result.skippedSections?.first?.total, result.totalSections)
+        XCTAssertTrue(result.skippedSections?.first?.message.contains("konnte nicht ausgewertet werden") == true)
+    }
+
+    func testReduceContextOverflowKeepsMapResults() async throws {
+        let probe = MinutesProbe()
+        await probe.overflowReduce()
+        let result = try await pipeline(probe).run(
+            segments: [segment(String(repeating: "Test ", count: 1400))], consent: consent)
+        XCTAssertGreaterThan(result.items.count, 1)
+        XCTAssertEqual(result.items.count, result.totalSections)
+        XCTAssertTrue(result.items.allSatisfy { $0.text == "Test" && $0.quote == "Test" })
+    }
+
+    func testCheckpointFromAnotherLocalModelIsDiscarded() async throws {
+        let probe = MinutesProbe()
+        let input = [segment()]
+        let pipeline = try await pipeline(probe)
+        _ = try await pipeline.run(segments: input, consent: consent, onCheckpoint: { await probe.save($0) })
+        let checkpoint = await probe.checkpoint
+        let otherProvider = MinutesFake(route: .local(modelId: "another"), probe: probe)
+        let other = try await ModelGate.open(otherProvider, purpose: .meetingMinutes, subjectId: "test",
+            dataCategories: ["Transkript", "Teilnehmernamen"], state: ModelAccessState())
+        _ = try await MinutesPipeline(session: other, contextTokens: 4096, outputTokens: 256)
+            .run(segments: input, consent: consent, checkpoint: checkpoint)
+        let calls = await probe.calls.count
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testFallbackIsDeterministicExtractiveAndClassifiesSentences() throws {
+        let input = [segment("Wir besprechen den Plan. Das wurde beschlossen. Mats übernimmt die Aufgabe. Was ist offen?")]
+        let result = MinutesFallback.build(segments: input)
+        XCTAssertEqual(result, MinutesFallback.build(segments: input))
+        XCTAssertEqual(result.generatedWithoutAI, true)
+        XCTAssertEqual(result.items.map(\.kind), [.summary, .decision, .task, .open])
+        XCTAssertEqual(result.validated(segments: input), result)
+        XCTAssertTrue(result.items.allSatisfy { $0.assignee == nil && $0.due == nil })
+        XCTAssertEqual(MinutesFallback.build(segments: []).generatedWithoutAI, true)
+        let long = [segment(String(repeating: "Ein längerer Satz mit Wörtern ", count: 100))]
+        let split = MinutesFallback.build(segments: long)
+        XCTAssertGreaterThan(split.items.count, 1)
+        XCTAssertEqual(split.rejected, 0)
+    }
+
+    func testOldMinutesDecodeWithoutFallbackFlag() throws {
+        let old = Data(#"{"summary":"Test","scope":"","decisions":[],"tasks":[],"next_steps":[],"follow_ups":[],"open_questions":[]}"#.utf8)
+        var minutes = try MeetingMinutes.decode(old)
+        XCTAssertFalse(minutes.generatedWithoutAI)
+        minutes.generatedWithoutAI = true
+        XCTAssertTrue(try MeetingMinutes.decode(JSONEncoder().encode(minutes)).generatedWithoutAI)
     }
 
     func testJSONRepairAndUnknownEvidenceAreNotAccepted() throws {

@@ -1,6 +1,22 @@
 import Foundation
 import FoundationModels
 import os
+import UIKit
+
+/// Wartende Live-Takte haben Vorrang. Die native Sperre umfasst auch llama.cpp-Anfragen.
+actor AppleInferenceGate {
+    static let shared = AppleInferenceGate()
+    private var liveWaiters = 0
+    func acquire(live: Bool = false) async throws {
+        if live { liveWaiters += 1 }
+        defer { if live { liveWaiters -= 1 } }
+        while true {
+            try Task.checkCancellation()
+            if (live || liveWaiters == 0), lv_inference_try_acquire() != 0 { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
 
 // Lokaler Adapter der gemeinsamen Modellwahl. Keine Downloads und kein externer Rückfall.
 struct LocalModelProvider: ModelProvider {
@@ -45,26 +61,22 @@ struct LocalModelProvider: ModelProvider {
                     guard case .local(let id) = route else { throw ModelFailure.localOnly }
                     if id == "apple.foundation" {
                         guard SystemLanguageModel.default.availability == .available else { throw ModelFailure.unavailable }
-                        // Die gemeinsame native Sperre bleibt über Suspensionen hinweg belegt.
-                        while lv_inference_try_acquire() == 0 {
-                            try Task.checkCancellation()
-                            try await Task.sleep(for: .milliseconds(20))
+                        var throttles = 0
+                        while true {
+                            do {
+                                let sent = try await appleResponse(request, authorization: authorization)
+                                continuation.yield(.delta(sent))
+                                break
+                            } catch let error as LanguageModelSession.GenerationError {
+                                guard case .provider(.rateLimited) = Self.failure(error),
+                                      await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { throw error }
+                                let delay = [2, 10, 30][throttles]
+                                throttles += 1
+                                // Beim Rückoff ist die Sperre frei; kein Verbrauch des Archiv-Wiederholungsbudgets.
+                                try await Task.sleep(for: .seconds(delay))
+                                if throttles == 3 { throw error }
+                            }
                         }
-                        defer { lv_inference_release() }
-                        try Task.checkCancellation()
-                        guard SystemLanguageModel.default.availability == .available else { throw ModelFailure.unavailable }
-                        let parts = try Self.messages(request)
-                        let session = LanguageModelSession(instructions: parts.0)
-                        try await ModelProviderCheck.confirm(self, request, authorization)
-                        let response = session.streamResponse(to: parts.1,
-                            options: GenerationOptions(temperature: request.temperature, maximumResponseTokens: request.maxTokens))
-                        var sent = ""
-                        for try await snapshot in response {
-                            try Task.checkCancellation()
-                            // Freier Text kann umgeschrieben werden; deshalb erst die fertige Antwort liefern.
-                            sent = snapshot.content
-                        }
-                        continuation.yield(.delta(sent))
                     } else {
                         try await runtime.generate(provider: self, request: request, authorization: authorization,
                                                    model: id, cancellation: cancellation, continuation: continuation)
@@ -77,6 +89,24 @@ struct LocalModelProvider: ModelProvider {
             }
             continuation.onTermination = { _ in cancellation.cancel(); task.cancel() }
         }
+    }
+
+    private func appleResponse(_ request: ModelRequest, authorization: ModelAuthorization) async throws -> String {
+        try await AppleInferenceGate.shared.acquire()
+        defer { lv_inference_release() }
+        try Task.checkCancellation()
+        guard SystemLanguageModel.default.availability == .available else { throw ModelFailure.unavailable }
+        let parts = try Self.messages(request)
+        let session = LanguageModelSession(instructions: parts.0)
+        try await ModelProviderCheck.confirm(self, request, authorization)
+        let response = session.streamResponse(to: parts.1,
+            options: GenerationOptions(temperature: request.temperature, maximumResponseTokens: request.maxTokens))
+        var sent = ""
+        for try await snapshot in response {
+            try Task.checkCancellation()
+            sent = snapshot.content
+        }
+        return sent
     }
 
     /// Apple Foundation Models nach Art abbilden statt pauschal „unbrauchbar“ (lva#960). Im Hintergrund drosselt
