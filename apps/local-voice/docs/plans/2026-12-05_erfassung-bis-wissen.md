@@ -1,6 +1,6 @@
 # Zielbild: Von der Erfassung zum Wissen (iPhone, Watch, Desktop)
 
-Stand 05.12.2026, Fassung 3 (Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
+Stand 05.12.2026, Fassung 4 (Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
 Gilt für `apps/apple` (iPhone, Watch) und `apps/local-voice` (Windows, macOS). Dieses Dokument ist der Plan;
 die Umsetzung läuft über das Epic #1135 und seine Pakete (Abschnitt 11).
 
@@ -234,8 +234,9 @@ Regeln des Verteilers:
 - **Ton ist die empfindlichste Fracht.** Ton geht nur an den eigenen PC, wenn die Datenklasse es erlaubt, die
   Kopplung das Recht trägt und der Hinweis an die Teilnehmenden es nennt. Ton an eine Cloud-Erkennung
   verlangt zusätzlich die ausdrückliche Einstellung und ist bei „confidential“ und „personal“ gesperrt
-  (Entscheid E10). Der PC löscht den übertragenen Ton nach der Rückgabe, sofern das Gespräch nicht ohnehin
-  mit Ton abgeglichen wird.
+  (Entscheid E10). Die Kopplung trägt dafür ein eigenes Recht zur Tonverarbeitung, Standard aus. Der PC
+  löscht vorübergehende Tonkopien nach der Rückgabe und ebenso bei Abbruch, Fristablauf und Widerruf. Ein
+  dauerhafter Abgleich des Tons ist eine gesonderte Freigabe (9.1).
 
 **Modellwege** (für alles, was ein Sprachmodell rechnet):
 
@@ -256,8 +257,11 @@ Regeln des Verteilers:
 - Abos (Claude, Codex) lassen sich nach heutigem Stand nur über die CLI am PC oder Mac nutzen (Weg B2, wie
   #804). Direkt vom iPhone geht die Cloud über einen API-Schlüssel (Weg C). Sobald ein Anbieter die
   Abo-Anmeldung für Dritt-Apps erlaubt, kommt sie als weiterer Endpunkt hinzu.
-- Weg B rechnet nicht je Anfrage, sondern als **Mitrechner**: Der PC abonniert die laufende Sitzung, liest
-  die neuen Transkriptstücke aus dem Abgleich, schreibt Schritte in den Stand und das iPhone zeigt sie an.
+- Weg B hat zwei Ausbaustufen. **Stufe 1 (Etappe 1): je Anfrage.** Das iPhone schickt je Takt eine Anfrage
+  über das bestehende `model_chat` an den PC und schreibt die Schritte selbst in den Stand. Dafür braucht es
+  weder abgeglichene Gespräche noch einen zweiten Schreiber. **Stufe 2 (Etappe 3, erst nach S1 und S2):
+  Mitrechner.** Der PC abonniert die laufende Sitzung, liest die neuen Transkriptstücke aus dem Abgleich,
+  schreibt Schritte in den Stand und das iPhone zeigt sie an.
   Der Mitrechner braucht ein eigenes Recht je Kopplung (wie `model_chat_models`, Standard aus) und eine
   gültige Schreiber-Epoche (Abschnitt 7). Fällt der PC aus, übernimmt Weg A in einer neuen Epoche.
 - Alle Wege außer A sind Übertragungen. Sie verlangen die Zustimmung je Gespräch, die passende Datenklasse
@@ -345,9 +349,9 @@ Claude-Worker nach HTML-Vorschau; Codex prüft alles. iOS-Merge nach Mac-Tor und
 | Etappe | Ergebnis für den Nutzer | Pakete |
 |---|---|---|
 | 0 Grundlagen | Schutzvertrag und Stand-Vertrag stehen, bevor etwas das Gerät verlässt | R2 Teil a, I4 |
-| 1 Live am iPhone | Ein Reiter Gespräche, Kalender oben rechts (lokal), Stand mit Verlauf und Empfehlungen, danach Rechenverteilung mit Rückfall für Stand und Protokoll | I1, I2, I3, I6, dann I5 und V1 |
+| 1 Live am iPhone | Ein Reiter Gespräche, Kalender oben rechts (lokal), Stand mit Verlauf und Empfehlungen, danach Rechenverteilung mit Rückfall für Stand und Protokoll; externe Wege nur je Anfrage über das bestehende `model_chat`, noch kein abonnierender Mitrechner | I1, I2, I3, I6, dann I5 und V1 |
 | 2 Räume | Projekträume auf allen Geräten, Regeln und Klassen gelten überall | R1, R2 Teil b |
-| 3 Über Geräte | Gespräche und Stand auf allen Geräten, PC rechnet mit und transkribiert, Dokumente landen sortiert in der Ablage | S1, dann S2, D2 und V2; S3; A1, dann I8 und D5 |
+| 3 Über Geräte | Gespräche und Stand auf allen Geräten, der PC wird abonnierender Mitrechner (erst jetzt freigeschaltet) und transkribiert laufend, Dokumente landen sortiert in der Ablage | S1, dann S2, D2 und V2; S3; A1, dann I8 und D5 |
 | 4 Wissen | Modul Wissen auf allen Geräten, Zuordnung mit Vorschlag | D1, D4, I7, I9 |
 | 5 Automatik und Strom | Regeln erzeugen Dokumente, Watch als Tischmikrofon, Fotos, Dateien und Mails im Strom | D3, D6, I10, #252 |
 
@@ -389,7 +393,7 @@ Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 | Nr. | Entscheid | Auflage |
 |---|---|---|
 | E1 | Wissen als Markdown in reservierter Ablage-Wurzel | eine maßgebliche Fassung mit stabiler Seiten-ID; keine zweite Sammlung neben `ablage_datei` |
-| E2 | Eigene Sammlungen für Gespräche im Konto-Abgleich | Schema-Version, authentisierte Löschmarken, Teilnahme am Abgleich je Datenklasse |
+| E2 | Eigene Sammlungen für Gespräche im Konto-Abgleich | Schema-Version, authentisierte Löschmarken, Teilnahme am Abgleich je Datenklasse. Auf main bleibt „confidential“ heute vollständig lokal; eine Ausnahme je Raum ist eine neue Umsetzung, kein Schalter |
 | E3 | Mitrechner zuerst über den Hub, direkter Kanal später | Kopplungsrechte erhalten, Wiederholungen erkennen, Wechsel des Mitrechners gegen verspätete Schreibzugriffe sichern |
 | E4 | docx und pptx am iPhone als Auftrag an den PC | Auftrag an Zielgerät, Quellfassung und Freigabestand binden; wiederholbar ohne Doppel, widerrufbar, mit Ablaufdatum |
 | E5 | Diktate ziehen am Desktop nach Gespräche; Sprachgespräche als Verweise | bestehende IDs, Verweise, Audiodateien und Löschregeln bleiben |
@@ -397,7 +401,7 @@ Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 | E7 | Gerätekalender am iPhone nur lesend | Zugriff ausdrücklich erlauben; Übernahme und Weitergabe von Titel, Teilnehmenden, Agenda getrennt begrenzen |
 | E8 | `lva.stand/2` als Schrittfolge | stabile Schritt-IDs, kausale Abhängigkeiten, deterministische Zusammenführung, versionsfeste Belege; Umrechnung von Fassung 1 verlustfrei und wiederholbar |
 | E9 | Kontextschalter abgleichen | „aus“ gewinnt; späteres bewusstes Einschalten möglich; Mitgliedschaftsschalter und Ablage-Freigabe an/aus/gesperrt getrennt |
-| E10 | Ton zur Feintranskription an den eigenen PC, Cloud-Erkennung nur ausdrücklich (neu in Fassung 3, Urteil offen) | Empfehlung: eigener PC bei Klasse bis „intern“ mit Kopplungsrecht und Hinweis; Cloud-Erkennung nur mit eigener Einstellung, bei „confidential“ und „personal“ gesperrt; Ton am PC nach Rückgabe löschen |
+| E10 | Ton zur Feintranskription an den eigenen PC, Cloud-Erkennung nur ausdrücklich (Codex 05.12.: JA mit Auflage) | eigenes Recht zur Tonverarbeitung je Kopplung, Standard aus; Ton an den PC nur bis Klasse „intern“ und mit Hinweis an die Teilnehmenden; Cloud-Erkennung getrennt einschalten, für „confidential“ und „personal“ gesperrt; vorübergehende Tonkopien auch bei Abbruch, Fristablauf und Widerruf löschen; dauerhafter Tonabgleich braucht eine gesonderte Freigabe |
 
 ## 13. Abgrenzung zu laufenden Strängen
 
@@ -427,6 +431,7 @@ Befunde zu Fassung 1 (Kopf bfb909d8) und wo sie eingearbeitet sind:
 | HOCH | Gleichzeitiges Schreiben von PC und iPhone bei Netztrennung | 7 (Schreiber-Epochen), 9.1 |
 | HOCH | Löschkaskaden über Sammlungen und abgeleitete Seiten | 9.2 |
 | Reihenfolge | Schutzvertrag und Stand-Vertrag zuerst, Räume vor geräteübergreifenden Gesprächen, Schreibvertrag der Ablage vor Erzeugung | 11 |
+| HOCH (zu Fassung 3) | Etappe 1 setzte für Weg B einen abonnierenden Mitrechner voraus, den es erst mit S1 und S2 gibt | 8.1 (zwei Ausbaustufen), 11 |
 
 Prüffälle, die vor S1, S2 und I5 als Tests feststehen:
 
