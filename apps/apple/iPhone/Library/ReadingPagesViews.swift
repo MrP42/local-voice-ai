@@ -19,17 +19,6 @@ import UniformTypeIdentifiers
 // Die Liste beobachtet den Player nicht als Ganzes: Er meldet beim Vorlesen laufend Wort und Position, und jede
 // Meldung zeichnete sonst die ganze Liste neu. `ReadingNowPlaying` gibt nur weiter, was die Zeilen zeigen.
 
-/// Überschrift des Reiters, direkt an der scrollenden Ansicht wie in „Gespräche“ und „Bibliothek“ (lva#1198):
-/// An der Gruppe um Lade-, Leer- und Listenzustand stand sie auf dem Gerät klein und mittig (Patrick 05.12.2026),
-/// im Simulator mit iOS 26.3 dagegen links.
-private struct ReadingTabTitle: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .navigationTitle("Vorlesen")
-            .toolbarTitleDisplayMode(.inlineLarge)
-    }
-}
-
 struct ReadingPagesTab: View {
     @ObservedObject var pages = ReadingPagesModel.shared
     @ObservedObject var intake = TextIntakeModel.shared
@@ -1248,5 +1237,16 @@ struct ReadingPrepareRow: View {
         ]
         let teile = regel.split(separator: "+").map { namen[String($0)] ?? String($0) }
         return teile.isEmpty ? "Änderung" : teile.joined(separator: ", ")
+    }
+}
+
+/// Überschrift des Reiters, direkt an der scrollenden Ansicht wie in „Gespräche“ und „Bibliothek“ (lva#1198):
+/// An der Gruppe um Lade-, Leer- und Listenzustand stand sie auf dem Gerät klein und mittig (Patrick 05.12.2026),
+/// im Simulator mit iOS 26.3 dagegen links.
+private struct ReadingTabTitle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle("Vorlesen")
+            .toolbarTitleDisplayMode(.inlineLarge)
     }
 }
