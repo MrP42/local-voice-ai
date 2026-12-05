@@ -40,6 +40,7 @@ mod konto; // ADR-0024 Paket 1: Suite-Profil (lokal)
 mod library; // lva#152: Bibliothek für Bücher und Hörbücher
 mod library_export; // lva#236: Fassungen einzeln exportieren (EPUB, PDF, Word, M4B, MP3)
 mod library_layout; // lva#365 P2a: Buch-Ordner-Ablage (Kern ohne Tauri)
+mod live_uebersetzung; // lva#1158 Ü1: gemeinsamer, noch unverdrahteter Live-Kern
 mod llm_client;
 mod llm_keys;
 mod llm_versand; // lva#604: Versandvertrag für Modellaufrufe (Infrastruktur, TP1)

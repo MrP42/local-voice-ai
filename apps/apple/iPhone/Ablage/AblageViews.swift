@@ -163,8 +163,9 @@ struct AblageStart: View {
         .scrollContentBackground(.hidden)
         .background(VoicePalette.background)
         .navigationTitle("Ablage")
-        .navigationBarTitleDisplayMode(.large)
-        .searchable(text: $frage, placement: .navigationBarDrawer(displayMode: .always), prompt: "Dateien und Inhalte suchen")
+        // Kopfzeile und Suche wie in allen Reitern: großer Titel oben in der Leiste, Suche beim Herunterziehen.
+        .toolbarTitleDisplayMode(.inlineLarge)
+        .searchable(text: $frage, prompt: "Dateien und Inhalte suchen")
         .autocorrectionDisabled()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
