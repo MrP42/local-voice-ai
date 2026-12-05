@@ -518,19 +518,24 @@ struct MeetingDetailView: View {
             if originalURL != nil { playerBar }
             if originalURL == nil || !typeSize.isAccessibilitySize { askField }
         }
-        .padding(.horizontal, 16).padding(.top, 18).padding(.bottom, 8)
+        .padding(.horizontal, 16).padding(.top, Self.floatingFade).padding(.bottom, 8)
         .background { floatingBackdrop }
     }
 
+    /// Deckend ab der Oberkante der ersten Leiste; nur der Streifen darüber (so hoch wie der obere Abstand) blendet aus.
+    /// Ein Verlauf über die ganze Fläche würde bis in die Leisten reichen, weil die Fläche unter die Reiterleiste wächst.
     private var floatingBackdrop: some View {
-        LinearGradient(stops: [
-            Gradient.Stop(color: VoicePalette.background.opacity(0), location: 0),
-            Gradient.Stop(color: VoicePalette.background, location: 0.16),
-            Gradient.Stop(color: VoicePalette.background, location: 1),
-        ], startPoint: .top, endPoint: .bottom)
+        VStack(spacing: 0) {
+            LinearGradient(colors: [VoicePalette.background.opacity(0), VoicePalette.background],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.floatingFade)
+            VoicePalette.background
+        }
         .ignoresSafeArea(edges: .bottom)
         .accessibilityHidden(true)
     }
+
+    private static let floatingFade: CGFloat = 18
 
     private var askField: some View {
         Button { showQuestions = true } label: {
@@ -879,7 +884,9 @@ private struct MeetingQuestionSheet: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "play.circle").font(.title3).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("„" + evidence.quote + "“").lineLimit(3).multilineTextAlignment(.leading)
+                            // Bei großer Schrift ungekürzt: Drei Zeilen fassen dort nur wenige Wörter.
+                            Text("„" + evidence.quote + "“").lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+                                .multilineTextAlignment(.leading)
                             Text(caption(evidence)).font(.caption).foregroundStyle(VoicePalette.secondaryText)
                         }
                         Spacer(minLength: 0)

@@ -186,6 +186,12 @@ class MeetingDetailContracts(unittest.TestCase):
         # Deckende Fläche bis unter die Reiterleiste; bei großer Schrift nur eine Leiste.
         self.assertIn(".background { floatingBackdrop }", floating)
         self.assertIn(".ignoresSafeArea(edges: .bottom)", floating)
+        # Der Verlauf liegt nur über den Leisten; dahinter ist die Fläche deckend (Bilder zu 10fba436).
+        self.assertIn(".frame(height: Self.floatingFade)", floating)
+        self.assertIn(".padding(.top, Self.floatingFade)", floating)
+        self.assertNotIn("Gradient.Stop", floating)
+        # Zitate stehen bei großer Schrift ungekürzt.
+        self.assertIn(".lineLimit(typeSize.isAccessibilitySize ? nil : 3)", view)
         self.assertIn("if originalURL == nil || !typeSize.isAccessibilitySize { askField }", floating)
         player = view.split("private var playerBar: some View", 1)[1].split("private var playButton", 1)[0]
         large = player.split("if typeSize.isAccessibilitySize", 1)[1].split("} else {", 1)[0]
