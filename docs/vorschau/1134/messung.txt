@@ -1,0 +1,16 @@
+Kopf f2970ff0de6793618e1aa3722ee63b7fda231dd8; iPhone 16e Simulator; XCUITest-Zeitstempel (Obergrenze, enthaelt XCUI-Leerlaufwartezeit)
+Seed: lange Seite ca. 499500 Zeichen, 3 Bilder, 3700 Absaetze; kurze Seite ca. 350 Zeichen
+--- Lauf 1
+lang 1: auf 2.15 s, zurueck 2.65 s
+lang 2: auf 2.85 s, zurueck 2.59 s
+lang 3: auf 2.82 s, zurueck 2.63 s
+kurz 1: auf 2.80 s, zurueck 2.64 s
+kurz 2: auf 2.83 s, zurueck 2.64 s
+kurz 3: auf 2.79 s, zurueck 2.64 s
+--- Lauf 2
+lang 1: auf 2.10 s, zurueck 2.65 s
+lang 2: auf 2.85 s, zurueck 2.65 s
+lang 3: auf 2.85 s, zurueck 2.59 s
+kurz 1: auf 2.75 s, zurueck 2.64 s
+kurz 2: auf 2.81 s, zurueck 2.66 s
+kurz 3: auf 2.81 s, zurueck 2.63 s
