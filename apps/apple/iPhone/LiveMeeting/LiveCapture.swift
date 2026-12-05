@@ -1,5 +1,7 @@
 import Foundation
 import AVFoundation
+@preconcurrency import AVFAudio
+import Synchronization
 import Speech
 
 /// Aufnahme einer Besprechung mit Live-Erkennung (Epic #247, P3).
@@ -535,11 +537,11 @@ final class LiveCapture: @unchecked Sendable {
         let ratio = format.sampleRate / buffer.format.sampleRate
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
         guard let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
-        var fed = false
+        let source = ConverterInput(buffer)
         var error: NSError?
         converter.convert(to: out, error: &error) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true; status.pointee = .haveData; return buffer
+            guard let next = source.take() else { status.pointee = .noDataNow; return nil }
+            status.pointee = .haveData; return next
         }
         return error == nil && out.frameLength > 0 ? out : nil
     }
@@ -603,5 +605,19 @@ extension LiveThermal {
         case .critical: self = .critical
         @unknown default: self = .serious
         }
+    }
+}
+
+/// One input per conversion. The buffer is not mutated after construction and is handed to the converter
+/// exactly once. Atomic exchange avoids a waiting lock on the realtime tap thread; no buffer is shared
+/// between conversions. No access to the original input overlaps the synchronous convert call.
+private final class ConverterInput: @unchecked Sendable {
+    private let consumed = Atomic<Bool>(false)
+    private let buffer: AVAudioPCMBuffer
+
+    init(_ buffer: AVAudioPCMBuffer) { self.buffer = buffer }
+
+    func take() -> AVAudioPCMBuffer? {
+        consumed.exchange(true, ordering: .relaxed) ? nil : buffer
     }
 }
