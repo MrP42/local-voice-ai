@@ -18,7 +18,7 @@ public actor SessionWriter {
                       prepare: @Sendable (Int64) throws -> Void = { _ in }) throws {
         try Task.checkCancellation()
         guard revision > written else { return }
-        let data = try JSONEncoder().encode(s)
+        let data = try JSONEncoder().encode(s.localCalendarSafeSnapshot())
         try prepare(Int64(data.count))
         try Task.checkCancellation()
         let dir = url.deletingLastPathComponent()
@@ -58,6 +58,9 @@ public struct LiveMeetingSession: Codable, Sendable {
     public var kind: MeetingKind?
     public var markers: [LiveMarker] = []
     public var isPaused = false
+    public var calendarOrigin: CalendarLocalOrigin?
+    /// Content-free marker; the archive receives no calendar values.
+    public var calendarDerivedFieldsRemoved: Bool?
 
     public init(id: UUID, title: String, startedAt: Date, consent: ConsentLog, live: LiveStandV2,
                 segments: [LiveSegment], notes: String, seconds: Double) {
@@ -93,7 +96,7 @@ public struct LiveMeetingSession: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, startedAt, consent, live, segments, notes, seconds, breaks
-        case deferredRefinement, participantNames, kind, markers, isPaused
+        case deferredRefinement, participantNames, kind, markers, isPaused, calendarOrigin, calendarDerivedFieldsRemoved
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -113,5 +116,7 @@ public struct LiveMeetingSession: Codable, Sendable {
         kind = try c.decodeIfPresent(MeetingKind.self, forKey: .kind)
         markers = try c.decodeIfPresent([LiveMarker].self, forKey: .markers) ?? []
         isPaused = try c.decodeIfPresent(Bool.self, forKey: .isPaused) ?? true
+        calendarOrigin = try c.decodeIfPresent(CalendarLocalOrigin.self, forKey: .calendarOrigin)
+        calendarDerivedFieldsRemoved = try c.decodeIfPresent(Bool.self, forKey: .calendarDerivedFieldsRemoved)
     }
 }

@@ -78,6 +78,32 @@ final class LiveMeetingModel: ObservableObject {
     private var resumeAfterScopeChange = false
     private let policy = LiveTickPolicy()
     private let finish: Finish
+    private(set) var calendarTakeover: CalendarMeetingTakeover?
+    var calendarParticipantNames: [String] { calendarTakeover?.conversationFields.participantNames ?? [] }
+
+    /// State only; selection and grant controls are owned by the UI thread.
+    func prepareCalendarMeeting(_ event: CalendarEvent, permissions: CalendarSharingPermissions) {
+        guard phase == .idle else { return }
+        calendarTakeover = CalendarMeetingTakeover(event: event, permissions: permissions)
+        live = LiveStandV2()
+        title = calendarTakeover?.conversationFields.title ?? ""
+    }
+
+    /// Effective immediately, even while a model call is suspended. Persist the
+    /// replacement before reporting success; failed persistence pauses recording.
+    func updateCalendarPermissions(_ permissions: CalendarSharingPermissions) async throws {
+        guard let calendarTakeover, ![.stopping, .finished].contains(phase) else { return }
+        tickTask?.cancel()
+        var current = session ?? SessionFile(id: UUID(), title: title, startedAt: Date(), consent: consent,
+                                             live: live, segments: segments, notes: notes, seconds: seconds)
+        current.live = live
+        calendarTakeover.updatePermissions(permissions, in: &current)
+        title = current.title; live = current.live
+        if session != nil {
+            session = current
+            do { try await save() } catch { saveFailed(); throw error }
+        }
+    }
 
     static let runningRoot = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Laufend", isDirectory: true)
     /// Sitzung, die gerade aufnimmt oder übernommen wird; die Wiederherstellung lässt sie in Ruhe.
@@ -135,14 +161,18 @@ final class LiveMeetingModel: ObservableObject {
                 [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             let free = try LiveCapture.freeBytes(at: dir)
             let budget = try await MeetingLibrary.shared.reserveCapture(id, freeBytes: free)
-            let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(title) + ".caf"), maximumDuration: log.captureDurationLimit,
+            // Calendar titles must not leak through originalName, filenames or diagnostics.
+            let captureTitle = calendarTakeover == nil ? title : "Besprechung"
+            let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(captureTitle) + ".caf"), maximumDuration: log.captureDurationLimit,
                                       storageBudget: budget, flow: flow, settings: settings, audioLease: audioLease)
             capture.onUpdate = { [weak self] u in self?.receive(u) }
             capture.onError = { [weak self] e in self?.error = e.localizedDescription }
             capture.onInterrupted = { [weak self] why in self?.interrupted(why) }
             capture.onLimit = { [weak self] in self?.limitReached() }
             capture.onStorageLimit = { [weak self] in self?.storageLimitReached() }
-            let refiner = LiveRefiner(settings: settings, names: participantNames, emails: participantEmails)
+            // STT retains its hint for the whole recording. Never seed it with
+            // revocable calendar values (even model-approved ones).
+            let refiner = LiveRefiner(settings: settings, names: calendarTakeover == nil ? participantNames : [], emails: participantEmails)
             let transcription = TranscriptionFlow(recognizer: refiner)
             capture.onChunk = { chunk in transcription.enqueue(chunk) }
             capture.onRefinementGap = { [weak self] range in self?.deferRefinement(range) }
@@ -157,6 +187,11 @@ final class LiveMeetingModel: ObservableObject {
             session = SessionFile(id: id, title: title, startedAt: Date(), consent: log, live: live, segments: [], notes: "", seconds: 0)
             session?.kind = kind
             session?.participantNames = participantNames.isEmpty ? nil : participantNames
+            if let calendarTakeover, var initial = session {
+                calendarTakeover.setTitleFromConsent(title)
+                calendarTakeover.install(in: &initial)
+                session = initial; self.title = initial.title; live = initial.live
+            }
             // Erst wenn der Nachweis gesichert ist, darf aufgenommen werden.
             try await save()
             self.capture = capture
@@ -494,15 +529,17 @@ final class LiveMeetingModel: ObservableObject {
     private func tick(pending: [LiveSegment], consentVersion: Int) async -> Bool {
         lastTickAudio = seconds
         let transcriptVersion = live.transcript_version
+        let calendarRevision = calendarTakeover?.revision
         // Gezielt ältere Belege: Segmente, auf die offene Einträge verweisen.
         let wanted = Set(live.blocks.flatMap(\.items).filter { ["open", "answer_proposed"].contains($0.status) }
             .flatMap { $0.evidence.map { LiveSegment.baseId($0.segment_id) } })
         let older = segments.filter { wanted.contains($0.id) && $0.end <= Double(live.processed_through) / 1000 && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }.suffix(12)
         do {
-            let (delta, prompt) = try await LiveSummarizer.tick(state: live, pending: pending, older: Array(older))
+            let (delta, prompt) = try await LiveSummarizer.tick(state: live, pending: pending, older: Array(older), calendar: calendarTakeover)
             // Einwilligung inzwischen geändert oder Takt abgebrochen: Ergebnis verwerfen.
             guard !Task.isCancelled, phase == .recording || phase == .paused else { return false }
             guard transcriptVersion == live.transcript_version else { return false }
+            guard calendarRevision == calendarTakeover?.revision else { return false }
             guard consentVersion == consent.version, aiAllowed else { aiStatus = "KI-Takt verworfen (Einwilligung geändert)"; return false }
             let before = live.processed_through
             _ = try live.apply(delta, segments: prompt.segments)
@@ -526,6 +563,8 @@ final class LiveMeetingModel: ObservableObject {
         s.seconds = capture?.seconds ?? seconds
         s.breaks = breaks.isEmpty ? nil : breaks
         s.deferredRefinement = deferredRefinement.isEmpty ? nil : deferredRefinement
+        if let calendarTakeover { s.calendarOrigin = calendarTakeover.origin }
+        s = s.localCalendarSafeSnapshot()
         session = s
         revision += 1
         return (s, revision, Self.runningRoot.appendingPathComponent(s.id.uuidString).appendingPathComponent("sitzung.json"))
@@ -630,6 +669,8 @@ final class LiveMeetingSessionStore: ObservableObject {
     @Published private(set) var model: LiveMeetingModel?
     @Published var isPresented = false { didSet { status.setMinimized(!isPresented) } }
     let status = LiveMeetingStatus()
+    /// Inert memory cache. No CalendarReader/EventKit store is owned here.
+    let calendarSuggestions = CalendarCurrentSuggestions()
     private let finish: LiveMeetingModel.Finish
     private var observation: AnyCancellable?
     private var durationObservation: AnyCancellable?
@@ -666,6 +707,13 @@ final class LiveMeetingSessionStore: ObservableObject {
 
     func minimize() { isPresented = false }
 
+    /// Called only after a deliberate appointment selection and field grants.
+    func presentCalendarMeeting(_ event: CalendarEvent, permissions: CalendarSharingPermissions) {
+        guard !isRunning, LiveMeetingModel.activeId == nil else { return }
+        present()
+        model?.prepareCalendarMeeting(event, permissions: permissions)
+    }
+
     func returnToMeeting() {
         guard isRunning else { return }
         isPresented = true
@@ -673,6 +721,7 @@ final class LiveMeetingSessionStore: ObservableObject {
     }
 
     func scene(active: Bool) {
+        if active { calendarSuggestions.invalidate() }
         guard let model, model.isRunning else { return }
         model.scene(active: active)
     }

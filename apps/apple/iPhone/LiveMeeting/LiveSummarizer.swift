@@ -75,7 +75,10 @@ enum LiveSummarizer {
     /// Anweisungen, Eingabe und das JSON-kodierte Antwortschema; dazu die feste
     /// Ausgabegrenze und 10 % Sicherheitsabstand. Passt es nicht, wird das Budget
     /// verkleinert und neu gebaut; nach vier Versuchen fällt der Takt aus.
-    static func tick(state: LiveStandV2, pending: [LiveSegment], older: [LiveSegment], budget: LiveTokenBudget = LiveTokenBudget()) async throws -> (LiveDelta, LivePrompt) {
+    @MainActor
+    static func tick(state: LiveStandV2, pending: [LiveSegment], older: [LiveSegment], calendar: CalendarMeetingTakeover? = nil,
+                     budget: LiveTokenBudget = LiveTokenBudget()) async throws -> (LiveDelta, LivePrompt) {
+        let calendarRevision = calendar?.revision
         let model = SystemLanguageModel.default
         // Das Schema geht als JSON-Schema in den Prompt (`includeSchemaInPrompt`). Gezählt wird
         // seine JSON-Kodierung; ist sie nicht verfügbar, fällt der Takt aus (nie schätzen).
@@ -85,8 +88,9 @@ enum LiveSummarizer {
         var b = budget
         for _ in 0..<4 {
             try Task.checkCancellation()
-            let prompt = LivePromptBuilder.build(state: state.legacyView, pending: LiveRefinement.preferredSegments(pending),
-                                                 older: LiveRefinement.preferredSegments(older), budget: b)
+            guard calendarRevision == calendar?.revision else { throw CancellationError() }
+            let prompt = CalendarTakeoverPrompt.build(state: state, pending: LiveRefinement.preferredSegments(pending),
+                                                      older: LiveRefinement.preferredSegments(older), context: calendar?.modelContext, budget: b)
             guard !prompt.segments.isEmpty else { throw CancellationError() }
             let measured = try await tokens(prompt.instructions, model) + tokens(prompt.input, model) + tokens(schemaText, model)
             let total = Int(Double(measured + b.output) * 1.1)
@@ -94,6 +98,10 @@ enum LiveSummarizer {
                 try await AppleInferenceGate.shared.acquire(live: true)
                 defer { lv_inference_release() }
                 try Task.checkCancellation()
+                // Permission may have changed during token counting or while
+                // waiting for inference ownership. Never submit the stale prompt.
+                guard calendarRevision == calendar?.revision else { throw CancellationError() }
+                calendar?.noteModelUse()
                 let session = LanguageModelSession(instructions: prompt.instructions)
                 let response = try await session.respond(to: prompt.input, generating: Delta.self, includeSchemaInPrompt: true,
                                                          options: GenerationOptions(temperature: 0.2, maximumResponseTokens: b.output))
@@ -112,6 +120,7 @@ enum LiveSummarizer {
     // hilft beim Kompilieren nicht. Erst mit einem SDK, das die Symbole enthält, die
     // Kompilierbedingung FOUNDATION_MODELS_TOKEN_API setzen. Bis dahin konservativ:
     // 4096 Token Kontext und die UTF-8-Bytezahl als obere Schranke der Tokenzahl.
+    @MainActor
     private static func contextSize(_ model: SystemLanguageModel) -> Int {
         #if FOUNDATION_MODELS_TOKEN_API
         if #available(iOS 26.4, *) { return model.contextSize }
@@ -119,6 +128,7 @@ enum LiveSummarizer {
         return 4096
     }
 
+    @MainActor
     private static func tokens(_ text: String, _ model: SystemLanguageModel) async throws -> Int {
         #if FOUNDATION_MODELS_TOKEN_API
         if #available(iOS 26.4, *) { return try await model.tokenCount(for: Prompt(text)) }
