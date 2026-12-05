@@ -748,7 +748,9 @@ final class VoiceUITests: XCTestCase {
     #endif
     func testMeetingResultsCopyAndExport() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff", "--meeting-answer-probe"]
+        // Feste Schriftgröße: Bei den Bedienungshilfen-Größen ist das Reiterband ein Menü (meetingPane).
+        app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff", "--meeting-answer-probe",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Gespräche"].waitForExistence(timeout: 15))
         // Liste (lva#837): der Eintrag trägt den Status „Protokoll fertig“ in seiner Beschriftung.

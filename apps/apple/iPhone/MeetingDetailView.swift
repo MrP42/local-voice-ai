@@ -682,10 +682,11 @@ struct MeetingDetailView: View {
     }
 }
 
-/// Eingabefelder und Leisten des Gesprächsblatts: leichte Fläche und eine Kante, die sich auch im dunklen Modus
-/// mit mindestens 3:1 vom Hintergrund abhebt.
+/// Eingabefelder und Leisten des Gesprächsblatts: leichte Fläche und eine Kante, die sich hell wie dunkel mit
+/// mindestens 3:1 abhebt. Gerechnet mit 60 % Textfarbe: hell 3,99:1 gegen den Hintergrund und 3,57:1 gegen die
+/// Feldfläche, dunkel 6,35:1 und 5,70:1.
 enum MeetingField {
-    static var border: Color { VoicePalette.text.opacity(0.45) }
+    static var border: Color { VoicePalette.text.opacity(0.6) }
     static var fill: Color { VoicePalette.text.opacity(0.06) }
     /// Fläche der schwebenden Leisten (Player, Fragen) auf dem deckenden Hintergrund.
     static var bar: Color { VoicePalette.text.opacity(0.08) }
@@ -743,20 +744,28 @@ private struct MeetingQuestionSheet: View {
         .onDisappear { running?.cancel() }
     }
 
-    /// Nur für Simulatorbilder und UI-Tests (`--meeting-answer-probe`): eine Antwort mit einer zitierten und
-    /// einer unzitierten Aussage, gebaut aus dem ersten Absatz dieses Gesprächs. Kein Modellaufruf.
+    /// Nur für Simulatorbilder und UI-Tests (`--meeting-answer-probe`): eine Antwort mit einer zitierten und einer
+    /// unzitierten Aussage, ohne Modellaufruf. Gilt ausschließlich für die synthetische TEST-Datei, die derselbe
+    /// Start über `--meeting-import-probe` übernimmt, und läuft wie jede Modellantwort durch
+    /// `MeetingQuestions.validate`: Ohne Einwilligung oder mit falschem Zitat bleibt die Aussage unzitiert.
     private func probe() {
         #if DEBUG
-        guard asked.isEmpty, ProcessInfo.processInfo.arguments.contains("--meeting-answer-probe"),
+        let args = ProcessInfo.processInfo.arguments
+        guard asked.isEmpty, args.contains("--meeting-answer-probe"),
+              let index = args.firstIndex(of: "--meeting-import-probe"), args.indices.contains(index + 1),
+              doc.originalName.hasPrefix("TEST-"), doc.originalName == args[index + 1],
               let first = doc.questionSegments().first, let version = try? doc.transcriptVersion() else { return }
+        struct ProbeClaim: Encodable { let text: String; let evidence: [MeetingAnswer.Evidence] }
+        struct ProbeReply: Encodable { let claims: [ProbeClaim]; let calculation: String }
         let quote: String = first.text.split(separator: " ").prefix(6).joined(separator: " ")
         let evidence = MeetingAnswer.Evidence(segmentId: first.id, start: first.start, end: first.end,
                                               speaker: first.speaker, quote: quote, transcriptVersion: version)
-        let cited = MeetingAnswer.Claim(text: "Probe: Diese Aussage hat ein Zitat.", evidence: [evidence])
-        let uncited = MeetingAnswer.Claim(text: "Probe: Diese Aussage hat kein Zitat.", evidence: [])
-        let answer = MeetingAnswer(claims: [cited, uncited], documentId: doc.id, transcriptVersion: version,
-                                   text: cited.text + "\n" + uncited.text, evidence: [evidence],
-                                   unsupported: false, calculation: "")
+        let reply = ProbeReply(claims: [
+            ProbeClaim(text: "Probe: Diese Aussage hat ein Zitat.", evidence: [evidence]),
+            ProbeClaim(text: "Probe: Diese Aussage hat kein Zitat.", evidence: []),
+        ], calculation: "")
+        guard let data = try? JSONEncoder().encode(reply),
+              let answer = try? MeetingQuestions.validate(data, document: doc) else { return }
         asked = [AskedQuestion(question: "Probe: Was wurde besprochen?", answer: answer, error: nil)]
         #endif
     }

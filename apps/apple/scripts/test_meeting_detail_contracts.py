@@ -26,6 +26,23 @@ def membership(test, objects, project, target, path):
     )
 
 
+def rgb(value):
+    return ((value >> 16) & 255, (value >> 8) & 255, value & 255)
+
+
+def blend(foreground, background, alpha):
+    return tuple(b * (1 - alpha) + f * alpha for f, b in zip(rgb(foreground), rgb(background)))
+
+
+def contrast(first, second):
+    def luminance(color):
+        channels = [c / 255 for c in color]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    high, low = sorted((luminance(first), luminance(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
 def status_words_guard(sheet):
     """Das Blatt „Fragen“ nennt Aussagen höchstens „zitiert“. Erlaubt bleibt nur der Hinweis „nicht geprüft“."""
     text = sheet.lower().replace("nicht geprüft", "")
@@ -179,7 +196,27 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertIn("paneOptions.pickerStyle(.segmented)", band)
         # Eingabefelder haben eine Kante mit genug Kontrast, auch im dunklen Modus.
         self.assertEqual(view.count(".meetingField()"), 2)
-        self.assertIn("static var border: Color { VoicePalette.text.opacity(0.45) }", view)
+        opacity = float(re.search(r"static var border: Color \{ VoicePalette\.text\.opacity\(([0-9.]+)\) \}", view).group(1))
+        for text, background in ((0x1F2937, 0xF8F9FB), (0xEDEDE7, 0x0B0B0C)):
+            edge = blend(text, background, opacity)
+            self.assertGreaterEqual(contrast(edge, rgb(background)), 3.0)
+            self.assertGreaterEqual(contrast(edge, blend(text, background, 0.06)), 3.0)
+        with self.assertRaises(AssertionError):
+            self.assertGreaterEqual(contrast(blend(0x1F2937, 0xF8F9FB, 0.45), rgb(0xF8F9FB)), 3.0)
+
+    def test_answer_probe_stays_on_the_synthetic_fixture_and_the_validation_path(self):
+        """Die DEBUG-Probe darf nie echten Text als „zitiert“ zeigen und nie an validate vorbei."""
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
+        probe = view.split("private func probe()", 1)[1].split("private var input: some View", 1)[0]
+        for required in ("#if DEBUG", 'args.contains("--meeting-answer-probe")', 'firstIndex(of: "--meeting-import-probe")',
+                         'doc.originalName.hasPrefix("TEST-")', "doc.originalName == args[index + 1]",
+                         "MeetingQuestions.validate(data, document: doc)"):
+            self.assertIn(required, probe)
+        self.assertNotIn("MeetingAnswer(claims:", view)
+        tests = (ROOT / "UITests/VoiceUITests.swift").read_text("utf-8")
+        case = tests.split("func testMeetingResultsCopyAndExport()", 1)[1].split("\n    func ", 1)[0]
+        # Der Test legt die Schriftgröße fest, weil das Reiterband bei großer Schrift ein Menü ist.
+        self.assertIn('"-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"', case)
 
     def test_answers_show_claims_as_cited_never_as_verified(self):
         """Fassung i2c: je Aussage der Status „zitiert“ mit Sprung ins Original; Namen nur aus eigener Zuordnung."""
