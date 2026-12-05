@@ -85,7 +85,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def h1_guard(pipeline, meetings, library):
+def h1_guard(pipeline, meetings, library, detail):
     assert "skippedSections" in pipeline and "catch ModelFailure.provider(.invalidResponse)" in pipeline
     assert "return concatenated()" in pipeline
     assert "enum MinutesFallback" in pipeline
@@ -102,12 +102,14 @@ def h1_guard(pipeline, meetings, library):
     assert "doc.minutesCheckpoint = nil" in local
     assert "try save(doc)" in local
     assert "MinutesFallback.build(segments:" in library
-    assert "Mit KI neu erstellen" in library
+    # Der Knopf sitzt seit I2 (lva#1137) im Gesprächsblatt.
+    assert "Mit KI neu erstellen" in detail
 
 
 def test_h1_fallback_and_recovery_contracts():
     paths = ["VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift",
-             "VoiceCore/Sources/VoiceCore/Meetings.swift", "iPhone/MeetingLibrary.swift"]
+             "VoiceCore/Sources/VoiceCore/Meetings.swift", "iPhone/MeetingLibrary.swift",
+             "iPhone/MeetingDetailView.swift"]
     sources = [read(path) for path in paths]
     h1_guard(*sources)
     for index, token in [(0, "return concatenated()"), (0, "enum MinutesFallback"),
@@ -115,7 +117,7 @@ def test_h1_fallback_and_recovery_contracts():
                          (0, "guard skippedSections.count < maps.count"), (2, "automatic: key == nil"),
                          (2, "if forceLocal { try await archive.selectAutomaticLocalMinutes(id) }"),
                          (1, "doc.minutesRouteKey = nil"),
-                         (2, "MinutesFallback.build(segments:"), (2, "Mit KI neu erstellen")]:
+                         (2, "MinutesFallback.build(segments:"), (3, "Mit KI neu erstellen")]:
         changed = sources.copy()
         changed[index] = changed[index].replace(token, "REMOVED")
         try:

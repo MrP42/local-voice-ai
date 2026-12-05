@@ -32,8 +32,9 @@ class EndpointContracts(unittest.TestCase):
     def test_persisted_minutes_route(self):
         app = read('iPhone/MeetingLibrary.swift')
         self.assertIn('doc.minutesCandidates(choices:', app)
-        self.assertIn('try await archive.selectMinutesRoute', app)
-        self.assertLess(app.index('try await archive.selectMinutesRoute'), app.index('let session = try await ModelGate.open'))
+        minutes = app.split('private func createLocalMinutes(', 1)[1].split('private func minutesProgress(', 1)[0]
+        self.assertIn('try await archive.selectMinutesRoute', minutes)
+        self.assertLess(minutes.index('try await archive.selectMinutesRoute'), minutes.index('let session = try await ModelGate.open'))
         self.assertEqual(app.count('minutesRouteKey: UserDefaults.standard.string'), 3)
         core = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
         for token in ('public var minutesRouteKey: String?', 'func minutesCandidates(',
@@ -114,7 +115,10 @@ class EndpointContracts(unittest.TestCase):
                       'modelConsentUpdate = update', 'try await update.value',
                       'await state.revoke(scope)', 'try await archive.updateModelConsent'):
             self.assertIn(token, app)
-        self.assertNotIn('Lokal aus Originalstellen erstellt', app)
+        # Der Ergebnishinweis steht seit I2 (lva#1137) auf der Detailseite.
+        detail = read('iPhone/MeetingDetailView.swift')
+        self.assertIn('Aus belegten Originalstellen erstellt', detail)
+        self.assertNotIn('Lokal aus Originalstellen erstellt', app + detail)
         archive = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
         atomic = archive.split('public func updateModelConsent', 1)[1].split('public func saveMinutesCheckpoint', 1)[0]
         self.assertNotIn('await ', atomic)
@@ -156,7 +160,7 @@ class EndpointContracts(unittest.TestCase):
                  'VoiceCore/Tests/VoiceCoreTests/EndpointChatTests.swift',
                  'VoiceCore/Tests/VoiceCoreTests/MeetingTests.swift',
                  'iPhone/Models/EndpointModelProvider.swift', 'iPhone/Models/ModelCatalog.swift',
-                 'iPhone/Assistant/AssistantEndpointStore.swift', 'iPhone/MeetingLibrary.swift',
+                 'iPhone/Assistant/AssistantEndpointStore.swift', 'iPhone/MeetingLibrary.swift', 'iPhone/MeetingDetailView.swift',
                  'scripts/test_endpoint_contracts.py']
         for path in paths:
             self.assertFalse(b'\r' in (ROOT / path).read_bytes(), path)
@@ -195,7 +199,7 @@ class Counterprobes(unittest.TestCase):
             ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'owner: item.assignee', 'owner: nil', 'test_steps_and_evidence'),
             ('LocalVoice.xcodeproj/project.pbxproj', 'EndpointModelProvider.swift', 'Missing.swift', 'test_project_matches_generator_without_writing'),
             ('iPhone/MeetingLibrary.swift', '_ = try? await previous?.value', '// removed ordering', 'test_consent_mutations_and_result_hint'),
-            ('iPhone/MeetingLibrary.swift', 'Aus belegten Originalstellen erstellt', 'Lokal aus Originalstellen erstellt', 'test_consent_mutations_and_result_hint'),
+            ('iPhone/MeetingDetailView.swift', 'Aus belegten Originalstellen erstellt', 'Lokal aus Originalstellen erstellt', 'test_consent_mutations_and_result_hint'),
         ]
         original = read
         for path, before, after, method in cases:

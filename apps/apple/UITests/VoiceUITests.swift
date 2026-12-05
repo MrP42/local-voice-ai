@@ -723,6 +723,15 @@ final class VoiceUITests: XCTestCase {
         allowDownloadNotificationsIfPrompted()
         openSettings(app)
         XCTAssertTrue(reveal(app.buttons["cancel-download-" + modelID], in: app))
+        // Vorbedingung: noch kein URLSession-Task. Ein gewöhnlicher laufender Download
+        // würde den Wiederanlauf eines bloß gespeicherten Auftrags nicht nachweisen.
+        let held = app.staticTexts["download-status-" + modelID]
+        let heldState = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "phase=downloading;taskID=nil"), object: held)
+        guard XCTWaiter.wait(for: [heldState], timeout: 5) == .completed else {
+            XCTFail("Neustart-Vorbedingung fehlt: \(String(describing: held.value))")
+            return
+        }
         app.terminate()
         app.launchArguments = []; app.launch()
         openSettings(app)
@@ -747,12 +756,33 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(ready.waitForExistence(timeout: 180))
         keepScreenshot(app, name: "Besprechungsliste")
         ready.tap()
-        XCTAssertTrue(app.buttons["meetingManage"].waitForExistence(timeout: 10), "Detailansicht trägt den Titel des Eintrags")
+        XCTAssertTrue(app.buttons["meetingManage"].waitForExistence(timeout: 10), "Detailansicht zeigt das Menü „Mehr“")
+        XCTAssertTrue(app.staticTexts["meetingTitle"].exists, "Der Titel steht auf dem Blatt")
+        // Mit fertigem Protokoll öffnet das Blatt auf dem Reiter „Protokoll“.
         XCTAssertTrue(app.staticTexts["Zusammenfassung"].exists)
+        XCTAssertTrue(app.buttons["meetingAsk"].exists, "Feld „Fragen“ schwebt über der Reiterleiste")
         keepScreenshot(app, name: "Aufzeichnung-Ergebnis")
-        app.buttons["Kopieren"].tap()
-        XCTAssertTrue(app.buttons["Kopiert"].exists)
-        app.buttons["Exportieren"].tap()
+        // I2 (lva#1137): Reiterband Transkript · Meine Notizen · Protokoll.
+        app.buttons["Transkript"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["meetingSegment"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
+        keepScreenshot(app, name: "Aufzeichnung-Transkript")
+        app.buttons["Meine Notizen"].tap()
+        let noteField = app.descendants(matching: .any)["meetingNoteField"].firstMatch
+        XCTAssertTrue(noteField.waitForExistence(timeout: 5))
+        noteField.tap(); noteField.typeText("Testnotiz zum Gespräch")
+        app.buttons["meetingNoteAdd"].tap()
+        XCTAssertTrue(app.staticTexts["Testnotiz zum Gespräch"].waitForExistence(timeout: 5), "Die Notiz steht in der Liste")
+        keepScreenshot(app, name: "Aufzeichnung-Notizen")
+        app.buttons["Protokoll"].tap()
+        XCTAssertTrue(app.staticTexts["Zusammenfassung"].waitForExistence(timeout: 5))
+        app.buttons["meetingCopy"].tap()
+        let copyAll = app.buttons["Alles"]
+        XCTAssertTrue(copyAll.waitForExistence(timeout: 5)); copyAll.tap()
+        XCTAssertTrue(app.buttons["Kopiert"].waitForExistence(timeout: 5))
+        app.buttons["meetingManage"].tap()
+        let share = app.buttons["Teilen"]
+        XCTAssertTrue(share.waitForExistence(timeout: 5)); share.tap()
         XCTAssertTrue(app.buttons["JSON"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Originaldatei"].exists)
         keepScreenshot(app, name: "Aufzeichnung-Export")

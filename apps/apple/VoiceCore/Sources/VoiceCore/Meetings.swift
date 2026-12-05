@@ -226,6 +226,8 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public let digest: String
     public let bytes: Int
     public let duration: Double
+    /// `nil` in Altarchiven: Aufnahmebeginn/Live-Zeilen bestimmen die bisherige Art.
+    public var kind: MeetingKind?
     public var nextOffset: Double = 0
     public var segments: [MeetingSegment] = []
     public var minutes: MeetingMinutes?
@@ -243,6 +245,14 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     /// Live-Transkript (Apple und Whisper), bleibt neben dem Endlauf erhalten.
     public var liveSegments: [LiveSegment]?
     public var liveNotes: String?
+    /// Getippte Notizen bleiben von automatisch erzeugten Live-Notizen getrennt.
+    public var personalNotes: [MeetingNote]?
+    /// Explizit nutzerzugeordnete Namen; unbestätigte Altwerte werden beim Dekodieren Vorschläge.
+    public var speakerNames: [String: String]?
+    /// Explizite Nutzerzuordnungen mit dem bestätigten Namen; Altwerte sind kein Identitätsbeleg.
+    public var speakerNameAssignments: [String: String]?
+    /// Automatische oder unbestätigte Altnamen; niemals als bestätigte Namen exportieren.
+    public var suggestedSpeakerNames: [String: String]?
     /// Im Live-Lauf ausgelassene Bereiche; der Abschluss-Pass liest weiterhin das ganze Original.
     public var deferredRefinement: [LiveRefinementRange]?
     public var minutesCheckpoint: MinutesCheckpoint?
@@ -257,6 +267,50 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var recordedAt: Date?
     /// Altbestände bleiben erhalten, bis ein Einwilligungsnachweis vorliegt.
     public var requiresMinutesConsent: Bool { consent == nil && minutes == nil }
+}
+
+extension MeetingDocument {
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        originalName = try values.decode(String.self, forKey: .originalName)
+        originalExtension = try values.decode(String.self, forKey: .originalExtension)
+        digest = try values.decode(String.self, forKey: .digest)
+        bytes = try values.decode(Int.self, forKey: .bytes)
+        duration = try values.decode(Double.self, forKey: .duration)
+        kind = try values.decodeIfPresent(MeetingKind.self, forKey: .kind)
+        nextOffset = try values.decode(Double.self, forKey: .nextOffset)
+        segments = try values.decode([MeetingSegment].self, forKey: .segments)
+        minutes = try values.decodeIfPresent(MeetingMinutes.self, forKey: .minutes)
+        summaryParts = try values.decodeIfPresent([MeetingMinutes].self, forKey: .summaryParts)
+        summarizedSegments = try values.decodeIfPresent(Int.self, forKey: .summarizedSegments)
+        processingEvents = try values.decodeIfPresent([ProcessingEvent].self, forKey: .processingEvents)
+        timings = try values.decodeIfPresent([String: Double].self, forKey: .timings)
+        consent = try values.decodeIfPresent(ConsentLog.self, forKey: .consent)
+        modelConsents = try values.decodeIfPresent([ModelConsentRecord].self, forKey: .modelConsents)
+        live = try values.decodeIfPresent(LiveState.self, forKey: .live)
+        liveSegments = try values.decodeIfPresent([LiveSegment].self, forKey: .liveSegments)
+        liveNotes = try values.decodeIfPresent(String.self, forKey: .liveNotes)
+        personalNotes = try values.decodeIfPresent([MeetingNote].self, forKey: .personalNotes)
+        speakerNames = try values.decodeIfPresent([String: String].self, forKey: .speakerNames)
+        speakerNameAssignments = try values.decodeIfPresent([String: String].self, forKey: .speakerNameAssignments)
+        suggestedSpeakerNames = try values.decodeIfPresent([String: String].self, forKey: .suggestedSpeakerNames)
+        deferredRefinement = try values.decodeIfPresent([LiveRefinementRange].self, forKey: .deferredRefinement)
+        minutesCheckpoint = try values.decodeIfPresent(MinutesCheckpoint.self, forKey: .minutesCheckpoint)
+        minutesRouteKey = try values.decodeIfPresent(String.self, forKey: .minutesRouteKey)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        titleIsUser = try values.decodeIfPresent(Bool.self, forKey: .titleIsUser)
+        participantNames = try values.decodeIfPresent([String].self, forKey: .participantNames)
+        recordedAt = try values.decodeIfPresent(Date.self, forKey: .recordedAt)
+        // Unbestätigte Namen aus Altarchiven werden ausschließlich als Vorschläge behandelt.
+        var suggestions = suggestedSpeakerNames ?? [:]
+        for (speaker, name) in speakerNames ?? [:] where speakerNameAssignments?[speaker] != name {
+            if suggestions[speaker] == nil { suggestions[speaker] = name }
+            speakerNames?[speaker] = nil
+        }
+        suggestedSpeakerNames = suggestions.isEmpty ? nil : suggestions
+    }
 }
 
 /// Separate from short Watch captures. Commit the original before acknowledging import.
@@ -280,8 +334,10 @@ public actor MeetingArchive {
     }
     public func load(_ id: UUID) throws -> MeetingDocument {
         let data = try Data(contentsOf: folder(id).appendingPathComponent("meeting.json"))
-        guard data.count <= 32 * 1024 * 1024 else { throw VoiceError.invalid }
         let document = try JSONDecoder().decode(MeetingDocument.self, from: data)
+        // Ein mit eigener Stimme begonnenes Diktat bleibt auch nach „Person kommt“ unbegrenzt.
+        guard data.count <= 32 * 1024 * 1024 ||
+              (document.consent?.canRecord == true && document.consent?.captureDurationLimit == nil) else { throw VoiceError.invalid }
         guard document.id == id else { throw VoiceError.conflict }
         return document
     }
@@ -303,11 +359,13 @@ public actor MeetingArchive {
         public var title: String?
         public var participantNames: [String]?
         public var startedAt: Date?
+        public var kind: MeetingKind?
         public init(consent: ConsentLog, live: LiveState?, segments: [LiveSegment], notes: String?, deferredRefinement: [LiveRefinementRange]? = nil,
-                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil) {
+                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil, kind: MeetingKind? = nil) {
             self.consent = consent; self.live = live; self.segments = segments; self.notes = notes
             self.deferredRefinement = deferredRefinement
             self.title = title; self.participantNames = participantNames; self.startedAt = startedAt
+            self.kind = kind
         }
     }
 
@@ -330,6 +388,7 @@ public actor MeetingArchive {
                   size == existing.bytes, try Self.sha256(of: archived) == existing.digest,
                   try Self.sha256(of: source) == existing.digest,
                   existing.consent == live?.consent, existing.live == live?.live,
+                  existing.kind == live?.kind,
                   (existing.liveSegments ?? []) == (live?.segments ?? []),
                   (existing.deferredRefinement ?? []) == (live?.deferredRefinement ?? []),
                   existing.liveNotes == live?.notes.flatMap({ $0.isEmpty ? nil : String($0.prefix(100_000)) }) else { throw VoiceError.conflict }
@@ -338,23 +397,31 @@ public actor MeetingArchive {
             try commitSync(folder(fixedId).appendingPathComponent("meeting.json"))
             try commitSync(folder(fixedId))
             try commitSync(root)
+            try releaseCapture(fixedId)
             return existing
         }
-        guard duration.isFinite, duration > 0, duration <= 7200 else { throw VoiceError.invalid }
-        if let live { guard live.consent.canRecord, live.segments.count <= 20_000 else { throw VoiceError.invalid } }
-        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize, bytes > 0, bytes <= 2 * 1024 * 1024 * 1024 else { throw VoiceError.invalid }
-        // Count actual files, including interrupted imports and damaged metadata.
-        var used = 0
-        if let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
-            for case let file as URL in walk where file.lastPathComponent.hasPrefix("original.") {
-                used += try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            }
+        let unlimited = live?.consent.records.first?.reason == .ownVoice
+        guard duration.isFinite, duration > 0, unlimited || duration <= 7200 else { throw VoiceError.invalid }
+        if let live { guard live.consent.canRecord, unlimited || live.segments.count <= 20_000 else { throw VoiceError.invalid } }
+        if let live, let kind = live.kind, kind != .imported {
+            guard kind == live.consent.recordingKind else { throw VoiceError.invalid }
         }
-        guard bytes <= quota - used else { throw VoiceError.full }
+        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize,
+              live?.consent.allowsOriginalSize(bytes) ?? (bytes > 0 && bytes <= 2 * 1024 * 1024 * 1024) else { throw VoiceError.invalid }
         let ext = source.pathExtension.lowercased()
         guard !ext.isEmpty, ext.count <= 10, ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { throw VoiceError.invalid }
-        let id = fixedId ?? UUID(), staging = root.appendingPathComponent(".import-" + UUID().uuidString)
+        let id = fixedId ?? UUID(), staging = root.appendingPathComponent(".import-" + id.uuidString)
+        // Derselbe Wiederanlauf ersetzt nur seine eigene unbestätigte Kopie. Sonst
+        // würde ein Absturz während des Kopierens das Kontingent dauerhaft doppelt belegen.
+        if fixedId != nil, fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+        // Count actual files, including interrupted imports and damaged metadata.
+        let used = try originalBytes()
+        let reserved = try reservedBytes(excluding: fixedId)
+        guard used <= quota, reserved <= quota - used, bytes <= quota - used - reserved else { throw VoiceError.full }
+        if let fixedId, let reservation = try captureReservation(fixedId) {
+            guard bytes <= reservation.originalBytes else { throw VoiceError.full }
+        }
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
         let target = staging.appendingPathComponent("original." + ext)
@@ -372,6 +439,7 @@ public actor MeetingArchive {
             digest: hash.finalize().map { String(format: "%02x", $0) }.joined(), bytes: bytes, duration: duration)
         doc.minutesRouteKey = minutesRouteKey
         if let live {
+            doc.kind = live.kind
             doc.consent = live.consent; doc.live = live.live; doc.liveSegments = live.segments
             doc.deferredRefinement = live.deferredRefinement
             doc.liveNotes = live.notes.flatMap { $0.isEmpty ? nil : String($0.prefix(100_000)) }
@@ -379,13 +447,78 @@ public actor MeetingArchive {
             doc.participantNames = live.participantNames.map { Array($0.prefix(200).map { String($0.prefix(120)) }) }.flatMap { $0.isEmpty ? nil : $0 }
             doc.recordedAt = live.startedAt
         }
-        try write(try JSONEncoder().encode(doc), at: staging.appendingPathComponent("meeting.json"))
+        try write(try JSONEncoder().encode(doc), at: staging.appendingPathComponent("meeting.json"),
+                  unlimited: doc.consent?.captureDurationLimit == nil && doc.consent?.canRecord == true)
         try commitSync(staging.appendingPathComponent("meeting.json"))
         try commitSync(staging)
         // Assistent (Klasse B): Mit dem Verschieben wird die Besprechung für den Bestand sichtbar (neue Quelle, auch aus dem Import).
         try AssistantContentWatch.shared.around { try fm.moveItem(at: staging, to: folder(id)) }
         try commitSync(root)
+        if let fixedId { try releaseCapture(fixedId) }
         return doc
+    }
+
+    /// Vor dem Start dauerhaft reservieren. Andere Importe berücksichtigen diese Datei
+    /// auch nach einem Prozessabbruch; Freigabe erst nach erfolgreichem Archiv-Commit.
+    public func reserveCapture(_ id: UUID, freeBytes: Int) throws -> RecordingStorageBudget {
+        guard freeBytes >= 0 else { throw VoiceError.full }
+        if let existing = try captureReservation(id) { return existing }
+        let available = quota - (try originalBytes()) - (try reservedBytes(excluding: nil))
+        let disk = max(0, freeBytes - RecordingStorageBudget.safetyBytes) / 3
+        let bytes = min(available, disk)
+        guard bytes > RecordingStorageBudget.headerBytes else { throw VoiceError.full }
+        let budget = RecordingStorageBudget(originalBytes: bytes)
+        try write(try JSONEncoder().encode(budget), at: reservationURL(id))
+        return budget
+    }
+
+    public func releaseCapture(_ id: UUID) throws {
+        let url = reservationURL(id)
+        if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url); try syncDirectory(root) }
+    }
+
+    /// Absturz zwischen Reservierung und Recorder-Start: ohne CAF gibt es kein
+    /// Original zu schützen. Laufende Starts bleiben von der Bereinigung ausgenommen.
+    public func releaseUnstartedCaptures(runningRoot: URL, activeId: UUID?) throws {
+        for url in try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        where url.lastPathComponent.hasPrefix(".capture-") && url.pathExtension == "json" {
+            let name = url.deletingPathExtension().lastPathComponent.dropFirst(".capture-".count)
+            guard let id = UUID(uuidString: String(name)), id != activeId else { continue }
+            let dir = runningRoot.appendingPathComponent(id.uuidString)
+            if fm.fileExists(atPath: dir.path) {
+                let files = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                if files.contains(where: { $0.pathExtension == "caf" }) { continue }
+            }
+            try releaseCapture(id)
+        }
+    }
+
+    private func reservationURL(_ id: UUID) -> URL { root.appendingPathComponent(".capture-\(id.uuidString).json") }
+    private func captureReservation(_ id: UUID) throws -> RecordingStorageBudget? {
+        let url = reservationURL(id)
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url))
+    }
+    private func reservedBytes(excluding id: UUID?) throws -> Int {
+        let excluded = id.map { reservationURL($0) }
+        return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".capture-") && $0 != excluded }
+            .reduce(0) { total, url in
+                let bytes = try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url)).originalBytes
+                guard bytes > 0, bytes <= quota, total <= quota - bytes else { throw VoiceError.full }
+                return total + bytes
+            }
+    }
+    private func originalBytes() throws -> Int {
+        var used = 0
+        if let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let file as URL in walk where file.lastPathComponent.hasPrefix("original.") {
+                let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard bytes <= quota, used <= quota - bytes else { throw VoiceError.full }
+                used += bytes
+            }
+        }
+        return used
     }
 
     /// Ist das Dokument vollständig im Archiv (Original vorhanden, Größe und Prüfsumme wie
@@ -435,6 +568,23 @@ public actor MeetingArchive {
         doc.title = cleaned; doc.titleIsUser = cleaned == nil ? nil : true
         try save(doc)
         return doc
+    }
+
+    @discardableResult
+    public func addNote(_ id: UUID, text: String, at second: Double? = nil) throws -> MeetingNote {
+        var doc = try load(id)
+        let note = try doc.addNote(text: text, at: second)
+        try save(doc)
+        return note
+    }
+    public func updateNote(_ id: UUID, noteId: UUID, text: String) throws {
+        var doc = try load(id); try doc.updateNote(noteId, text: text); try save(doc)
+    }
+    public func deleteNote(_ id: UUID, noteId: UUID) throws {
+        var doc = try load(id); try doc.deleteNote(noteId); try save(doc)
+    }
+    public func setSpeakerName(_ id: UUID, speaker: String, name: String?, userAssigned: Bool = false) throws {
+        var doc = try load(id); try doc.setSpeakerName(name, for: speaker, userAssigned: userAssigned); try save(doc)
     }
 
     /// Besprechung samt Original endgültig löschen: erst unsichtbar machen (ein Rename), dann entfernen.
@@ -603,10 +753,13 @@ public actor MeetingArchive {
     /// Jede Änderung einer Besprechung (Segmente, Protokoll, Stand der KI-Auswertung) läuft hier durch. Assistent (Klasse B): Die
     /// Meldung kommt VOR dem Schreiben; was der Assistent aus einer Besprechung ausgeben darf (`aiPermitted`, Protokoll), ändert sich hier.
     private func save(_ doc: MeetingDocument) throws {
-        try AssistantContentWatch.shared.around { try write(try JSONEncoder().encode(doc), at: folder(doc.id).appendingPathComponent("meeting.json")) }
+        try AssistantContentWatch.shared.around {
+            try write(try JSONEncoder().encode(doc), at: folder(doc.id).appendingPathComponent("meeting.json"),
+                      unlimited: doc.consent?.captureDurationLimit == nil && doc.consent?.canRecord == true)
+        }
     }
-    private func write(_ data: Data, at url: URL) throws {
-        guard data.count <= 32 * 1024 * 1024 else { throw VoiceError.full }
+    private func write(_ data: Data, at url: URL, unlimited: Bool = false) throws {
+        guard unlimited || data.count <= 32 * 1024 * 1024 else { throw VoiceError.full }
         try data.write(to: url, options: .atomic)
         try syncFile(url); try syncDirectory(url.deletingLastPathComponent())
     }
@@ -661,8 +814,16 @@ public enum MeetingExport {
     public static func text(_ doc: MeetingDocument) -> String {
         var lines = [doc.originalName, "", "Transkript", ""]
         lines += doc.segments.map { item in
-            let speaker = item.speaker.map { "[" + $0 + "] " } ?? ""
+            let speaker = item.speaker.map { "[" + (doc.verifiedSpeakerName(for: $0) ?? $0) + "] " } ?? ""
             return speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !doc.notes.isEmpty {
+            lines += ["", "Meine Notizen"]
+            let formatter = ISO8601DateFormatter()
+            lines += doc.notes.map { note in
+                let position = note.second.map { String(format: " · %.1f s", $0) } ?? ""
+                return formatter.string(from: note.createdAt) + position + " · " + note.text
+            }
         }
         if let report = doc.minutes {
             if report.generatedWithoutAI { lines += ["", "Ohne KI erstellt", report.fallbackReason ?? ""] }

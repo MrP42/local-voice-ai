@@ -41,9 +41,12 @@ class MinutesContracts(unittest.TestCase):
                       'quotes[key] = item.quote', 'minutes.quotes = quotes',
                       'numbers(value).isSubset(of: numbers(text))'):
             self.assertIn(token, archive)
-        for token in ('!$0.requiresMinutesConsent', 'Einwilligungsnachweis fehlt',
-                      'guard !doc.requiresMinutesConsent else'):
+        for token in ('!$0.requiresMinutesConsent', 'guard !doc.requiresMinutesConsent else'):
             self.assertIn(token, app)
+        # Der Hinweis steht seit I2 (lva#1137) auf der Detailseite.
+        detail = read('iPhone/MeetingDetailView.swift')
+        for token in ('doc.requiresMinutesConsent', 'Einwilligungsnachweis fehlt'):
+            self.assertIn(token, detail)
 
     def test_changed_files_use_lf(self):
         paths = [
