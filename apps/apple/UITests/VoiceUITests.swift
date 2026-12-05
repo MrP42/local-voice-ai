@@ -804,7 +804,7 @@ final class VoiceUITests: XCTestCase {
         // Ein Tipp auf das Zitat schließt das Blatt und zeigt die Stelle im Transkript.
         evidence.tap()
         XCTAssertTrue(evidence.waitForNonExistence(timeout: 5), "Das Blatt „Fragen“ schließt sich")
-        XCTAssertTrue(app.descendants(matching: .any)["meetingSegment"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["meetingSegmentCited"].firstMatch.waitForExistence(timeout: 5), "Die zitierte Stelle ist im Transkript markiert")
         XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
         // Der Sprung scrollt kurz nach dem Schließen zur Stelle; erst danach steht das Reiterband still.
         let notesTab = app.buttons["Meine Notizen"]

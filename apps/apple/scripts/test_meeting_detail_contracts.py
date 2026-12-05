@@ -253,6 +253,24 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertLess(jump.index("evidence.waitForNonExistence"), jump.index("settle(notesTab)"))
         self.assertLess(jump.index("settle(notesTab)"), jump.index("notesTab.tap()"))
         self.assertIn("private func settle(_ element: XCUIElement", tests)
+        # Der Test prüft die markierte Stelle selbst; die Marke gilt nur dem Zitat, nicht zusätzlich der Wiedergabe.
+        self.assertLess(jump.index('["meetingSegmentCited"]'), jump.index("settle(notesTab)"))
+        self.assertIn('focusIds.contains(item.id) ? "meetingSegmentCited" : "meetingSegment"', view)
+        self.assertIn("if !focusIds.isEmpty { return focusIds.contains(item.id) }", view)
+        # Gegenproben: Ohne Anker oder ohne Zitat-Scroll wäre der Vertrag nicht erfüllt.
+        self.assertIn(".id(Self.pageTop)", page)
+        self.assertIn(".onChange(of: scrollTarget) { _, target in scroll(to: target, with: proxy) }", page)
+        self.assertIn("withAnimation { proxy.scrollTo(target, anchor: .center) }", view)
+        self.assertIn("scrollTarget = first", view)
+
+    def test_content_never_shows_behind_the_status_bar_and_header_buttons(self):
+        """Bilder 9ca46247: Text schien über dem angehefteten Band hinter Uhrzeit und Kopfknöpfen durch."""
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
+        framed = view.split("private var framed: some View", 1)[1].split("private var sheets: some View", 1)[0]
+        self.assertIn(".safeAreaInset(edge: .top, spacing: 0) { topCover }", framed)
+        cover = framed.split("private var topCover: some View", 1)[1]
+        self.assertIn("VoicePalette.background.ignoresSafeArea(edges: .top)", cover)
+        self.assertIn(".allowsHitTesting(false).accessibilityHidden(true)", cover)
 
     def test_answers_show_claims_as_cited_never_as_verified(self):
         """Fassung i2c: je Aussage der Status „zitiert“ mit Sprung ins Original; Namen nur aus eigener Zuordnung."""

@@ -177,6 +177,7 @@ struct MeetingDetailView: View {
     private var framed: some View {
         page
             .background(VoicePalette.background)
+            .safeAreaInset(edge: .top, spacing: 0) { topCover }
             .safeAreaInset(edge: .bottom, spacing: 0) { floating }
             .navigationTitle("").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -187,6 +188,14 @@ struct MeetingDetailView: View {
                 }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }
+    }
+
+    /// Deckt den Bereich hinter Statusleiste und Kopfknöpfen. Sonst scheint der Text über dem
+    /// angehefteten Reiterband durch und stört bei großer Schrift Uhrzeit und Zurück-Knopf.
+    private var topCover: some View {
+        Color.clear.frame(height: 1)
+            .background { VoicePalette.background.ignoresSafeArea(edges: .top) }
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 
     private var sheets: some View {
@@ -333,8 +342,10 @@ struct MeetingDetailView: View {
         Text("Keine belegte Sprecherzuordnung: Für gemischte Aufnahmen werden keine Redeanteile geschätzt.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
     }
 
+    /// Solange ein Zitat markiert ist, zeigt die Marke nur diese Stelle; sonst folgt sie der Wiedergabe.
     private func active(_ item: LiveSegment) -> Bool {
-        focusIds.contains(item.id) || (isCurrent && position >= item.start && position < item.end)
+        if !focusIds.isEmpty { return focusIds.contains(item.id) }
+        return isCurrent && position >= item.start && position < item.end
     }
 
     private func segmentRow(_ item: LiveSegment) -> some View {
@@ -361,7 +372,7 @@ struct MeetingDetailView: View {
         .overlay(alignment: .leading) {
             if marked { RoundedRectangle(cornerRadius: 1.5).fill(VoicePalette.accent).frame(width: 3).padding(.vertical, 6) }
         }
-        .accessibilityIdentifier("meetingSegment")
+        .accessibilityIdentifier(focusIds.contains(item.id) ? "meetingSegmentCited" : "meetingSegment")
     }
 
     // MARK: Meine Notizen
