@@ -326,14 +326,15 @@ struct LiveStandItemSheet: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(16)
             }
+            .accessibilityIdentifier("liveItemSheet")
             .background(VoicePalette.background)
             .navigationTitle(detail?.kind ?? "Eintrag").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
         }
-        .presentationDetents([.medium, .large])
+        // Bei sehr großer Schrift öffnet das Blatt ganz: Die Entscheidung steht sonst erst nach dem Scrollen da.
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         // Deckend: In halber Höhe scheint die Ansicht dahinter sonst durch.
         .presentationBackground(VoicePalette.background)
-        .accessibilityIdentifier("liveItemSheet")
     }
 
     @ViewBuilder private func content(_ detail: LiveStandDetail) -> some View {
@@ -374,10 +375,10 @@ struct LiveStandItemSheet: View {
         Button { jump(quote.id); dismiss() } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("„" + quote.text + "“").multilineTextAlignment(.leading)
-                HStack(spacing: 6) {
-                    if let speaker = quote.speaker { Text(speaker) }
-                    Text(LiveMeetingScreen.clock(quote.start)).monospacedDigit()
-                    Label("Im Transkript zeigen", systemImage: "text.alignleft")
+                // Passt die Zeile nicht nebeneinander, stehen Sprecher, Zeit und Hinweis untereinander.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { quoteMeta(quote) }
+                    VStack(alignment: .leading, spacing: 2) { quoteMeta(quote) }
                 }
                 .font(.caption).foregroundStyle(VoicePalette.secondaryText)
             }
@@ -388,6 +389,12 @@ struct LiveStandItemSheet: View {
         .accessibilityLabel(Self.spoken(quote))
         .accessibilityHint("Zeigt die Stelle im Transkript")
         .accessibilityIdentifier(id)
+    }
+
+    @ViewBuilder private func quoteMeta(_ quote: LiveStandDisplay.Quote) -> some View {
+        if let speaker = quote.speaker { Text(speaker) }
+        Text(LiveMeetingScreen.clock(quote.start)).monospacedDigit()
+        Label("Im Transkript zeigen", systemImage: "text.alignleft")
     }
 
     /// VoiceOver nennt auch, wer es gesagt hat, wenn das Transkript es weiß.
@@ -469,13 +476,14 @@ struct LiveAgendaSheet: View {
                     Section("Nicht geplant") { ForEach(display.unplanned) { point in row(point, planned: false) } }
                 }
             }
+            .accessibilityIdentifier("liveAgendaSheet")
+            .contentMargins(.top, 8, for: .scrollContent)
             .scrollContentBackground(.hidden).background(VoicePalette.background)
             .navigationTitle("Agenda").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
         .presentationBackground(VoicePalette.background)
-        .accessibilityIdentifier("liveAgendaSheet")
     }
 
     private func row(_ point: LiveStandDisplay.AgendaPoint, planned: Bool) -> some View {

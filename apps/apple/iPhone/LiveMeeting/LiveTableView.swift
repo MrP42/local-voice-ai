@@ -54,6 +54,8 @@ struct LiveTableView: View {
         // Bei großer Schrift scrollt nur der Lesetext.
         .safeAreaInset(edge: .top, spacing: 0) { clockBar }
         .safeAreaInset(edge: .bottom, spacing: 0) { controls }
+        // Eigener Behälter: Ohne ihn überschreibt die Kennung die der Knöpfe darin (am Mac gesehen).
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("liveTable")
     }
 

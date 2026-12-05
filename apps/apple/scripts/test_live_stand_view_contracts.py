@@ -307,6 +307,29 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertEqual(views.count(".presentationBackground(VoicePalette.background)"), 2)
         self.assertIn(".scrollContentBackground(.hidden).background(VoicePalette.background)", views)
 
+    def test_container_identifiers_do_not_replace_those_of_their_buttons(self):
+        """Am Mac trugen alle Knöpfe des Tischmodus die Kennung „liveTable“: Eine Kennung an einem Behälter ohne
+        eigenes Element geht auf seine Kinder über. Behälter bekommen deshalb ein eigenes Element, Listen tragen
+        ihre Kennung direkt am ScrollView oder an der List."""
+        table, views = read(VIEWS[1]), read(VIEWS[0])
+        screen = read("iPhone/LiveMeeting/LiveMeetingViews.swift")
+        for source, identifier in ((table, "liveTable"), (screen, "liveLead"), (views, "liveProposals"),
+                                   (views, 'topic.isCurrent ? "liveTopicCurrent" : "liveTopic"')):
+            with self.subTest(identifier=identifier):
+                name = identifier if "?" in identifier else '"' + identifier + '"'
+                before = source.split(".accessibilityIdentifier(" + name + ")", 1)[0].rstrip().splitlines()[-1].strip()
+                self.assertEqual(before, ".accessibilityElement(children: .contain)")
+        for source, identifier in ((views, "liveStand"), (views, "liveItemSheet"), (views, "liveAgendaSheet"), (screen, "liveTranscript")):
+            with self.subTest(identifier=identifier):
+                before = source.split('.accessibilityIdentifier("' + identifier + '")', 1)[0].rstrip().splitlines()[-1].strip()
+                self.assertEqual(before, "}")
+        # Keine Kennung hängt mehr außen an NavigationStack oder ScrollViewReader.
+        self.assertNotIn('.presentationBackground(VoicePalette.background)\n        .accessibilityIdentifier(', views)
+        # Blatt bei größter Schrift ganz offen; die Zeile unter dem Zitat bricht geordnet um.
+        self.assertIn(".presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])", views)
+        self.assertIn("HStack(spacing: 6) { quoteMeta(quote) }", views)
+        self.assertIn("VStack(alignment: .leading, spacing: 2) { quoteMeta(quote) }", views)
+
     def test_table_mode_reading_text_grows_without_a_cap(self):
         """Abnahme lva#1141: Schriftgrad für 60 cm, Vorschau Bildschirme 4 und 24. Lesetext wächst bis zur
         größten Schrifteinstellung und bricht um; begrenzt ist nur die Beschriftung der zwei Knöpfe."""

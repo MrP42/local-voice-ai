@@ -351,6 +351,7 @@ struct LiveMeetingBoard: View {
                     .padding(10).background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("liveLead"))
     }
 
@@ -450,10 +451,10 @@ private struct LiveTranscriptView: View {
                     legend(shown)
                 }.padding(.horizontal, 16).padding(.bottom, 28)
             }
+            .accessibilityIdentifier("liveTranscript")
             .onChange(of: jumpTo, initial: true) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
             .onChange(of: shown.count) { _, _ in if jumpTo == nil, let last = shown.last { proxy.scrollTo(last.id, anchor: .bottom) } }
         }
-        .accessibilityIdentifier("liveTranscript")
     }
 
     @ViewBuilder private func lines(_ shown: [LiveSegment]) -> some View {
