@@ -810,7 +810,8 @@ private struct MeetingQuestionSheet: View {
         guard doc.originalName.hasPrefix("TEST-"), doc.originalName == args[index + 1] else {
             throw ProbeFailure(reason: "geöffnet ist nicht die TEST-Datei dieses Starts")
         }
-        guard let first = doc.questionSegments().first else {
+        let segments = doc.questionSegments()
+        guard let first = (args.contains("--meeting-detail-probe") ? segments.last : segments.first) else {
             throw ProbeFailure(reason: "keine Absätze (\(doc.segments.count) im Dokument)")
         }
         guard let version = try? doc.transcriptVersion() else {
