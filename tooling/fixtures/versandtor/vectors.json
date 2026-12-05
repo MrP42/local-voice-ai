@@ -1126,6 +1126,265 @@
         "available": true
       },
       "expected": "purpose"
+    },
+    {
+      "id": "migrated-consent-external",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "synthetic-source-v1"
+        },
+        "data_scope": "synthetic-source-v1"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "allowed",
+      "expected_result_class": "internal"
+    },
+    {
+      "id": "mixed-confidential-local-result",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "public",
+          "confidential",
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "synthetic-source-v1"
+        },
+        "data_scope": "synthetic-source-v1"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "local",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "allowed",
+      "expected_result_class": "confidential"
+    },
+    {
+      "id": "mixed-personal-local-result",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal",
+          "personal",
+          "confidential"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "synthetic-source-v1"
+        },
+        "data_scope": "synthetic-source-v1"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "local",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "allowed",
+      "expected_result_class": "personal"
+    },
+    {
+      "id": "mixed-confidential-external",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal",
+          "confidential"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": false,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "synthetic-source-v1"
+        },
+        "data_scope": "synthetic-source-v1"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "data_class",
+      "expected_result_class": "confidential"
+    },
+    {
+      "id": "migrated-consent-revoked",
+      "catalog_case": 0,
+      "state": {
+        "purpose": "meetingMinutes",
+        "classes": [
+          "internal"
+        ],
+        "requires_consent": true,
+        "pieces": [
+          {
+            "start": 0,
+            "end": 10
+          }
+        ],
+        "intervals": [
+          {
+            "start": 5,
+            "end": 10,
+            "purpose": "meetingMinutes"
+          },
+          {
+            "start": 0,
+            "end": 5,
+            "purpose": "meetingMinutes"
+          }
+        ],
+        "revoked": true,
+        "deleted": false,
+        "epoch": 1,
+        "current_epoch": 1,
+        "online": true,
+        "external_allowed": true,
+        "consent": {
+          "purpose": "meetingMinutes",
+          "target": "cloud",
+          "fingerprint": "v1",
+          "data_scope": "synthetic-source-v1"
+        },
+        "data_scope": "synthetic-source-v1"
+      },
+      "target": {
+        "id": "cloud",
+        "fingerprint": "v1",
+        "kind": "cloud",
+        "rank": 100,
+        "available": true
+      },
+      "expected": "revoked"
     }
   ]
 }

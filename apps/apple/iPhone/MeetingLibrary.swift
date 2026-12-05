@@ -645,6 +645,7 @@ final class MeetingLibrary: ObservableObject {
             do {
                 try await archive.selectMinutesRoute(id, route: choice.route, explicitLocal: forceLocal)
                 localMinutesRequested.remove(id)
+                await modelAccessState.setSourceProtection(doc.minutesProtection(), subjectId: id.uuidString)
                 let session = try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: id.uuidString,
                     dataCategories: Self.minutesDataCategories, state: modelAccessState)
                 let pipeline = MinutesPipeline(session: session, contextTokens: choice.contextTokens)

@@ -192,7 +192,19 @@ final class BookTalkController: ObservableObject {
         stopAnswer(announce: false)
         engine.llama?.release()
         let choice = self.choice, enabled = self.enabled
-        let made = await BookTalkEngine.make(choice: choice, enabled: enabled)
+        let bookId = book.id
+        let made = await BookTalkEngine.make(choice: choice, enabled: enabled, subjectId: "book:" + bookId, source: {
+            await MainActor.run { () -> ModelProtection? in
+                // Dieselbe vorhandene Quelle wie der Buchindex; gelöschte Bücher bleiben gesperrt.
+                _ = AssistantSources.shared
+                let watch = AssistantContentWatch.shared
+                let snapshot = watch.modelGeneration.snapshot()
+                guard PhoneLibrary.shared.books.contains(where: { $0.id == bookId }) else { return nil }
+                var proof = ModelProtection.ownText(purpose: .talk, epoch: UInt64(max(0, watch.mark)))
+                proof.generation = snapshot
+                return proof
+            }
+        })
         guard generation == rebuildGeneration, opened else { made.llama?.release(); return }
         engine = made
         made.relay?.setPhaseHandler { [weak self] value in Task { @MainActor in self?.relayPhase = value } }

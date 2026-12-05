@@ -115,6 +115,41 @@ final class AssistantSources: ObservableObject {
         AssistantKnowledge(corpus: corpus, sources: [AblageAssistantSource(cloud: cloud)], areas: areas)
     }
 
+    /// Schutz der freigegebenen Quellbereiche aus denselben Speichern wie der Suchbestand.
+    /// Konservativ zählen alle zugelassenen Besprechungen, auch bevor eine Suche Treffer liefert.
+    func modelProtection() async -> ModelProtection? {
+        let areas = AssistantAreaSettings.areas(cloud: true)
+        let generation = watch.modelGeneration.snapshot()
+        guard !watch.isStale else { return nil }
+        let mark = watch.mark
+        var result = ModelProtection.ownText(purpose: .talk, epoch: UInt64(max(0, mark)))
+        result.generation = generation
+        // Die Cloud-Ablagesuche liefert ausschließlich öffentliche Dokumente.
+        if areas.contains(.files) { result.classes.append("public") }
+        if areas.contains(.transcripts) {
+            guard let archive = try? MeetingArchive(root: MeetingDirectory.root),
+                  let documents = try? await archive.list() else { return nil }
+            var offset: UInt64 = 0
+            for doc in documents {
+                guard var proof = doc.minutesProtection() else { return nil }
+                if proof.pieces.isEmpty { continue }
+                proof.purpose = ModelPurpose.talk.rawValue
+                proof.intervals = proof.intervals.map { .init(start: $0.start, end: $0.end, purpose: ModelPurpose.talk.rawValue) }
+                let local = ModelProtection.Target(id: "local", fingerprint: "local", kind: "local")
+                guard proof.decision(for: local) == "allowed" else { return nil }
+                result.classes += proof.classes
+                let extent = max(proof.pieces.map(\.end).max() ?? 0, proof.intervals.map(\.end).max() ?? 0)
+                guard extent < UInt64.max - offset else { return nil }
+                result.pieces += proof.pieces.map { .init(start: $0.start + offset, end: $0.end + offset) }
+                result.intervals += proof.intervals.map { .init(start: $0.start + offset, end: $0.end + offset, purpose: ModelPurpose.talk.rawValue) }
+                offset += extent + 1
+            }
+            result.requires_consent = !result.pieces.isEmpty
+        }
+        guard watch.mark == mark, generation.isCurrent, !watch.isStale else { return nil }
+        return result
+    }
+
     private func setProgress(_ done: Int, _ total: Int) {
         guard running != nil else { return }
         progress = total > 0 && done < total ? Progress(done: done, total: total) : nil

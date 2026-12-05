@@ -220,6 +220,14 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var consent: ConsentLog?
     /// Externe Modellfreigaben neben der bestehenden KI-Einwilligung; Altarchive bleiben lesbar.
     public var modelConsents: [ModelConsentRecord]?
+    /// Altarchive ohne Klassifizierung sind intern; unbekannte explizite Klassen bleiben gesperrt.
+    public var dataClasses: [String]?
+
+    public func minutesProtection() -> ModelProtection? {
+        guard let consent else { return nil }
+        let permitted = minutesSegments().filter { consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }
+        return .recording(purpose: .meetingMinutes, classes: dataClasses ?? ["internal"], consent: consent, segments: permitted)
+    }
     /// Laufendes Protokoll während der Aufnahme (Entwurf mit Belegen).
     public var live: LiveState?
     /// Live-Transkript (Apple und Whisper), bleibt neben dem Endlauf erhalten.

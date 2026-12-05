@@ -16,6 +16,14 @@ fn gemeinsame_vektoren() {
             "{}",
             v["id"]
         );
+        if let Some(klasse) = v["expected_result_class"].as_str() {
+            assert_eq!(
+                super::schutzvertrag::hoechste_klasse(&s.classes),
+                super::schutzvertrag::hoechste_klasse(&[klasse.to_string()]),
+                "{}",
+                v["id"]
+            );
+        }
         if let Some(n) = v["catalog_case"].as_u64().filter(|n| *n > 0) {
             katalog.insert(n);
         }

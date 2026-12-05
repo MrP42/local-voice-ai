@@ -61,10 +61,10 @@ final class AssistantEndpointStore: ObservableObject {
     /// Host für Anzeige und Freigabedialog.
     var hostLabel: String { endpoint.flatMap { Self.hostName(of: $0.baseURL) } ?? "" }
 
-    /// Freigabe je Host + Modell; lokale Endpunkte brauchen keine.
+    /// Freigabe je Host + Modell; auch ein Endpunkt im eigenen Netz verlässt das Gerät.
     var consented: Bool {
         guard let endpoint else { return false }
-        return !Self.isCloud(endpoint) || consentedId == Self.consentId(endpoint)
+        return consentedId == Self.consentId(endpoint)
     }
 
     func grantConsent() {
@@ -84,6 +84,7 @@ final class AssistantEndpointStore: ObservableObject {
             guard key.unicodeScalars.allSatisfy({ (0x21...0x7E).contains($0.value) }) else { throw AssistantEndpointError.badKey }
         }
         let data = try JSONEncoder().encode(clean)
+        let configurationChanged = self.endpoint != clean || key != nil
         let hostChanged = self.endpoint.flatMap { Self.hostName(of: $0.baseURL) } != Self.hostName(of: clean.baseURL)
         // Vor Schlüssel- und Einstellungsänderungen: auch ein bereits gelesener Schlüssel darf nicht mehr senden.
         modelGeneration.invalidate()
@@ -101,7 +102,7 @@ final class AssistantEndpointStore: ObservableObject {
         }
         UserDefaults.standard.set(data, forKey: Self.endpointKey)
         self.endpoint = clean
-        if consentedId != Self.consentId(clean) { setConsent(nil) }
+        if configurationChanged || consentedId != Self.consentId(clean) { setConsent(nil) }
         renewModelRoute()
     }
 
@@ -110,6 +111,7 @@ final class AssistantEndpointStore: ObservableObject {
         modelGeneration.invalidate()
         AssistantEndpointKeychain.delete()
         hasKey = false
+        setConsent(nil)
         renewModelRoute()
     }
 
@@ -174,7 +176,8 @@ final class AssistantEndpointStore: ObservableObject {
     func makeModel() -> AssistantEndpointModel? {
         guard let endpoint else { return nil }
         return AssistantEndpointModel(endpoint: endpoint, apiKey: AssistantEndpointKeychain.load(),
-                                      authorized: { AssistantEndpointStore.isAuthorized(endpoint) })
+            authorized: { AssistantEndpointStore.isAuthorized(endpoint) },
+            source: { await AssistantSources.shared.modelProtection() }, route: modelChoice?.route)
     }
 
     /// Gespeicherter Schlüssel, nur wenn er zu genau diesem Host gehört (für „Verbindung prüfen“ mit geänderter Adresse).
@@ -184,8 +187,10 @@ final class AssistantEndpointStore: ObservableObject {
     }
 
     private func setConsent(_ id: String?) {
+        modelGeneration.invalidate()
         consentedId = id
         if let id { UserDefaults.standard.set(id, forKey: Self.consentKey) } else { UserDefaults.standard.removeObject(forKey: Self.consentKey) }
+        refreshModelTarget()
     }
 
     // MARK: Prüfung und Einordnung (ohne Zustand, von jedem Thread aufrufbar)
@@ -199,9 +204,8 @@ final class AssistantEndpointStore: ObservableObject {
         return !isLocalHost(host)
     }
 
-    /// Darf der Endpunkt jetzt angefragt werden? Lokal immer, Cloud nur mit gespeicherter Freigabe für Host + Modell.
+    /// Darf der Endpunkt jetzt angefragt werden? Nur mit gespeicherter Freigabe für Host + Modell.
     nonisolated static func isAuthorized(_ endpoint: AssistantEndpoint) -> Bool {
-        guard isCloud(endpoint) else { return true }
         return UserDefaults.standard.string(forKey: consentKey) == consentId(endpoint)
     }
 

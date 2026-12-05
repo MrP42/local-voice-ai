@@ -293,7 +293,8 @@ final class LiveMeetingModel: ObservableObject {
         let wanted = Set(live.items.filter { $0.status != .done }.flatMap { $0.evidence.map { LiveSegment.baseId($0.segmentId) } })
         let older = segments.filter { wanted.contains($0.id) && $0.end <= live.processedThrough && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }.suffix(12)
         do {
-            let (delta, prompt) = try await LiveSummarizer.tick(state: live, pending: pending, older: Array(older))
+            let protection = ModelProtection.recording(purpose: .liveState, consent: consent, segments: pending + Array(older))
+            let (delta, prompt) = try await LiveSummarizer.tick(state: live, pending: pending, older: Array(older), protection: protection)
             // Einwilligung inzwischen geändert oder Takt abgebrochen: Ergebnis verwerfen.
             guard !Task.isCancelled, phase == .recording || phase == .paused else { return }
             guard transcriptVersion == live.transcriptVersion else { return }

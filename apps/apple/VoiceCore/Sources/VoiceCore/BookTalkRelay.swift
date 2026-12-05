@@ -423,9 +423,17 @@ public struct BookTalkEvalTable: Sendable, Codable, Equatable {
 /// Transport für Relay-Objekte (Klartext-JSON). Die App verschlüsselt und spricht mit dem Hub; Tests nutzen einen Fake.
 public protocol BookTalkRelayChannel: Sendable {
     func put(objectId: String, json: Data) async throws
+    /// Vorbereiten ohne Versand; produktive Modellanfragen starten erst nach Einlösen am Tor.
+    func prepareAuthorized(objectId: String, json: Data) async throws -> any ModelChatUpload
     /// Aktueller Stand des Objekts, `nil` wenn es fehlt oder gelöscht ist.
     func fetch(objectId: String) async throws -> Data?
     func remove(objectId: String) async throws
+}
+
+public extension BookTalkRelayChannel {
+    func prepareAuthorized(objectId: String, json: Data) async throws -> any ModelChatUpload {
+        throw ModelFailure.unavailable
+    }
 }
 
 /// Wo eine Relay-Anfrage steht (für die Anzeige).
@@ -508,7 +516,8 @@ public enum BookTalkRelayCleanup {
 /// - echtes Tupel: muss zum Alias passen (`BookTalkRelayModelMatch`), wird bei der ersten Antwort gepinnt; `durchgefallen` für dieses
 ///   Tupel verwirft die Antwort.
 /// - `unknown` nur als finale Antwort (`done`), ohne vorheriges Pinning: erlaubt, aber ungeprüft.
-public final class BookTalkRelayModel: BookTalkModel, @unchecked Sendable {
+public final class BookTalkRelayModel: BookTalkModel, ModelProvider, @unchecked Sendable {
+    public var route: ModelRoute { .pcRelay(provider: info.provider.rawValue, model: info.id) }
     private let info: BookTalkRelayModelInfo
     private let enrollment: BookTalkRelayEnrollment
     private let channel: any BookTalkRelayChannel
@@ -564,6 +573,40 @@ public final class BookTalkRelayModel: BookTalkModel, @unchecked Sendable {
         }
     }
 
+    public func stream(_ request: ModelRequest, authorization: ModelAuthorization) -> AsyncThrowingStream<ModelEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                let text = AsyncThrowingStream<String, Error> { out in
+                    let run = Task {
+                        let instructions = request.messages.filter { $0.role == .system }.map(\.text).joined(separator: "\n")
+                        let prompt = request.messages.filter { $0.role != .system }.map(\.text).joined(separator: "\n")
+                        await self.run(instructions, prompt, request.maxTokens, out, authorization: authorization, modelRequest: request)
+                    }
+                    out.onTermination = { _ in run.cancel() }
+                }
+                do {
+                    for try await piece in text { continuation.yield(.delta(piece)) }
+                    continuation.yield(.done(nil)); continuation.finish()
+                } catch {
+                    let failure: Error
+                    if let legacy = error as? BookTalkModelError {
+                        switch legacy {
+                        case .offline: failure = ModelFailure.provider(.network)
+                        case .timeout: failure = ModelFailure.timeout
+                        case .contextOverflow: failure = ModelFailure.contextExceeded
+                        case .notAllowed: failure = ModelFailure.consentMissing
+                        case .unavailable: failure = ModelFailure.unavailable
+                        }
+                    } else {
+                        failure = ModelFailure.sanitized(error)
+                    }
+                    continuation.finish(throwing: failure)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     private func reset() {
         lock.lock(); actual = nil; actualStatus = .unchecked; blocked = false; lock.unlock()
     }
@@ -607,7 +650,8 @@ public final class BookTalkRelayModel: BookTalkModel, @unchecked Sendable {
         return status == .failed ? .blockedByEval(tuple) : .answer(tuple: tuple, status: status)
     }
 
-    private func run(_ system: String, _ prompt: String, _ maxTokens: Int, _ out: AsyncThrowingStream<String, Error>.Continuation) async {
+    private func run(_ system: String, _ prompt: String, _ maxTokens: Int, _ out: AsyncThrowingStream<String, Error>.Continuation,
+                     authorization: ModelAuthorization? = nil, modelRequest: ModelRequest? = nil) async {
         let requestId = makeId()
         let reqId = BookTalkRelay.objectId(.req, requestId), respId = BookTalkRelay.objectId(.resp, requestId)
         reset()
@@ -621,9 +665,17 @@ public final class BookTalkRelayModel: BookTalkModel, @unchecked Sendable {
             key: enrollment.key, keyId: enrollment.keyId, deviceId: enrollment.deviceId, requestId: requestId, modelId: info.id,
             system: system, prompt: prompt, maxTokens: maxTokens, now: Int(started.timeIntervalSince1970))
         do {
-            try await channel.put(objectId: reqId, json: JSONEncoder().encode(request))
+            if let authorization, let modelRequest {
+                let upload = try await channel.prepareAuthorized(objectId: reqId, json: JSONEncoder().encode(request))
+                try await ModelProviderCheck.confirm(self, modelRequest, authorization)
+                let sent = upload.start()
+                for try await _ in sent { try Task.checkCancellation() }
+            } else {
+                try await channel.put(objectId: reqId, json: JSONEncoder().encode(request))
+            }
         } catch {
-            out.finish(throwing: BookTalkModelError.offline)
+            if authorization == nil { out.finish(throwing: BookTalkModelError.offline) }
+            else { out.finish(throwing: ModelFailure.sanitized(error)) }
             return
         }
         announce(.sending)

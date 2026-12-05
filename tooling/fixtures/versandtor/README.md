@@ -45,11 +45,26 @@ bestätigten Versand gibt es bei Zustandswechsel keinen automatischen Neuversand
 `ModelSession.resultDataClass` bindet die Ergebnis-Klasse; eine neue Klasse verlangt eine neue Sitzung.
 Live-Stand bleibt weiterhin lokal gesperrt für externe Wege; dessen Öffnung gehört I5.
 
-**Betriebliche Folge:** Bestehende Modellzustimmungen allein sind kein vollständiger Schutzstand.
-Bis der Quellspeicher solche Nachweise liefert, bleiben externe Projektwege und externe
-ModelGate-Sitzungen gesperrt. Es gibt keine automatische Nachweis-Erzeugung und keine neue
-Datenfreigabe. Bestehende lokale Wege ohne zeitgebundene Gesprächsquellen bleiben nutzbar;
-sobald ein Schutzstand vorliegt, gelten dessen Intervallregeln auch lokal.
+**Migrationsregel:** Die produktiven Apple-Aufrufer liefern ihren Quellstand an
+`setSourceProtection`: Protokoll und Live lesen die echten Einwilligungsintervalle aus
+`ConsentLog`, der Assistent aus den freigegebenen Quellbereichen, Buchgespräche aus dem
+vorhandenen Textbestand. Fehlende Altklassifizierung bedeutet `internal`, explizit unbekannte
+Klassen bleiben gesperrt. Eine vorhandene, weiterhin gültige Zustimmung je Gespräch bindet
+den Schutzstand an das tatsächlich konfigurierte Ziel. Widerruf, Zweck-/Zielwechsel oder
+fehlender Quellstand erlauben keinen externen Versand. Eine Modellzustimmung ersetzt keine
+Aufnahme-Einwilligung. Quelländerungen entwerten Assistenten-Ergebnisse synchron über die
+Generation der bestehenden Meldestelle, auch vor einem nachgelagerten Actor-Update.
+
+Assistent-Endpunkt und produktive Buch-/Assistenten-Relays verwenden `ModelSession`;
+auch der alte Relay-Drahtvertrag startet seinen vorbereiteten Upload unmittelbar nach
+Einlösen der Tor-Berechtigung. Verbindungsprüfungen haben einen eigenen Gegenstand und
+geben ausschließlich den festen Testtext frei. Live bleibt lokal.
+
+Der Desktop-Projektdienst liefert Raumklasse, Archivierungsstand und Quellrevision.
+Er besitzt bisher keinen gespeicherten externen Gesprächsnachweis; dieser bleibt deshalb
+unbekannt und externe Projektwege gesperrt. Es wird keine Zustimmung aus der bloßen
+Anbieterkonfiguration erfunden. Bestehende lokale Wege behalten ihre Quellprüfungen.
+Zusätzliche höhere Klassen aus dem Schutzstand gehen in Schein und Antwortregister ein.
 
 ## Testkatalog Abschnitt 14, Fälle 1–8
 
@@ -76,14 +91,18 @@ cargo test --offline --locked --lib projekte::schutzvertrag
 cargo test --offline --locked --lib projekte::tests_p4c
 cargo test --offline --locked --lib sync::ablage
 python -m pytest apps/apple/scripts/test_versandtor_contracts.py
+# Isolierter Vertragsprüfstand ohne native App-/C++-Buildskripte (Repo-Wurzel):
+cargo test --offline --locked --manifest-path tooling/versandtor-pruefung/Cargo.toml
 ```
 
 Die Cargo-Befehle laufen in `apps/local-voice/src-tauri`. Auf dem Mac:
 `swift test --package-path apps/apple/VoiceCore --filter ModelProtectionTests`, danach die
 betroffenen Provider-Tests. Unter Windows wird Swift nicht gebaut.
 
-Die Quelltests sind Stolperdrähte für die Projektmodellwege und die gemeinsamen iPhone-Provider,
-einschließlich Gegenproben durch entfernte Prüfungen und einen zusätzlichen Swift-Aufruf.
+Die Quelltests prüfen eine explizite Positivliste der Tor-Transportdateien für Swift-Netzaufrufe
+und Request-Erzeugung sowie Rust-Clients in Modell-/Provider- und Projektpfaden.
+Gegenproben schleusen direkte `bytes`, `data`, `upload`, `dataTask`, `URLRequest` und
+`reqwest`-/`Client`-Bypässe außerhalb dieser Liste ein.
 Sie sind kein Beweis gegen beliebig neu erfundene Netztransporte. Desktop-Modellpfade außerhalb
 der Projekträume verwenden teils noch die Übergangsfassade aus #601; deren vollständige Migration
 wird hier nicht als erledigt behauptet.
@@ -95,4 +114,5 @@ widerrufen; ein nur vorübergehend veränderter und ohne Versionsänderung zurü
 kann durch zwei Lesungen allein nicht erkannt werden.
 
 Bewusst Teil b: iPhone-Protokoll ohne Inhalte, Aufbewahrungsfristen und Raum-Paket mit Export/Import.
-Keine UI, Migration, Abhängigkeit oder zusätzliche Ausnahmefreigabe wird eingeführt.
+Keine neue UI oder zusätzliche Ausnahmefreigabe wird eingeführt. Der isolierte Prüfstand
+verwendet ausschließlich die bereits vorhandenen Bibliotheken `serde` und `serde_json`.

@@ -75,7 +75,12 @@ enum LiveSummarizer {
     /// Anweisungen, Eingabe und das JSON-kodierte Antwortschema; dazu die feste
     /// Ausgabegrenze und 10 % Sicherheitsabstand. Passt es nicht, wird das Budget
     /// verkleinert und neu gebaut; nach vier Versuchen fällt der Takt aus.
-    static func tick(state: LiveState, pending: [LiveSegment], older: [LiveSegment], budget: LiveTokenBudget = LiveTokenBudget()) async throws -> (LiveDelta, LivePrompt) {
+    static func tick(state: LiveState, pending: [LiveSegment], older: [LiveSegment], protection: ModelProtection,
+                     budget: LiveTokenBudget = LiveTokenBudget()) async throws -> (LiveDelta, LivePrompt) {
+        guard protection.purpose == ModelPurpose.liveState.rawValue,
+              protection.decision(for: .init(id: "apple", fingerprint: "local", kind: "local")) == "allowed" else {
+            throw ModelFailure.blockedByPolicy
+        }
         let model = SystemLanguageModel.default
         // Das Schema geht als JSON-Schema in den Prompt (`includeSchemaInPrompt`). Gezählt wird
         // seine JSON-Kodierung; ist sie nicht verfügbar, fällt der Takt aus (nie schätzen).

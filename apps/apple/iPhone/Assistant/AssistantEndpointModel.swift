@@ -67,6 +67,7 @@ enum AssistantEndpointError: Error, Equatable, LocalizedError {
 
     /// Anzeigetext zu jedem Fehler, den `AssistantEndpointModel.stream` oder die Prüfung wirft.
     static func describe(_ error: Error) -> String {
+        if let error = error as? ModelFailure { return error.localizedDescription }
         if let error = error as? AssistantEndpointError { return error.errorDescription ?? "Die Anfrage ist fehlgeschlagen." }
         if let error = error as? BookTalkModelError {
             switch error {
@@ -82,112 +83,60 @@ enum AssistantEndpointError: Error, Equatable, LocalizedError {
     }
 }
 
+/// Adapter des alten Gesprächsinterfaces auf das gemeinsame Versandtor.
 struct AssistantEndpointModel: BookTalkModel {
-    /// Zeit ohne Daten, bis eine Anfrage als gescheitert gilt (gilt auch für den Verbindungsaufbau, siehe Bericht).
-    static let idleTimeout: TimeInterval = 30
+    private let openSession: @Sendable () async throws -> ModelSession
+    private let purpose: ModelPurpose
 
-    let endpoint: AssistantEndpoint
-    private let apiKey: String?
-    private let authorized: @Sendable () -> Bool
-
-    /// `authorized` wird vor jeder Anfrage gefragt (Freigabe kann mitten im Gespräch widerrufen werden).
-    init(endpoint: AssistantEndpoint, apiKey: String?, authorized: @escaping @Sendable () -> Bool = { true }) {
-        self.endpoint = endpoint
-        self.apiKey = apiKey
-        self.authorized = authorized
+    @MainActor
+    init(endpoint: AssistantEndpoint, apiKey: String?, authorized: @escaping @Sendable () -> Bool = { false },
+         purpose: ModelPurpose = .talk, subjectId: String = UUID().uuidString,
+         source: @escaping @Sendable () async -> ModelProtection? = { nil }, route: ModelRoute? = nil) {
+        self.purpose = purpose
+        let state = AppModelCatalog.shared.accessState
+        let selectedRoute = route ?? .endpoint(id: UUID())
+        let generation = ModelEndpointGeneration()
+        openSession = {
+            let clean = try AssistantEndpointStore.validated(endpoint)
+            guard let url = clean.chatURL else { throw AssistantEndpointError.invalidAddress }
+            _ = await AppModelCatalog.shared.refreshPolicy()
+            if route == nil {
+                // Verbindungstest: eigener Gegenstand, ausschließlich der feste Testtext.
+                await state.setTarget(.init(vendor: url.host ?? "", url: url, generation: generation.snapshot()), for: selectedRoute)
+            } else {
+                await AssistantEndpointStore.shared.modelTargetReady()
+            }
+            let categories = ["Gespräch", "Freigegebene Quellen"]
+            guard authorized() else { throw ModelFailure.consentMissing }
+            if let (scope, _) = try await state.consentScope(route: selectedRoute, purpose: purpose,
+                subjectId: subjectId, dataCategories: categories) {
+                await state.adoptExistingConsent(scope)
+            }
+            await state.setSourceProtection(await source(), subjectId: subjectId)
+            let provider = EndpointChatProvider(route: selectedRoute, url: url, model: clean.model,
+                transport: EndpointURLTransport(), key: {
+                    guard authorized() else { throw ModelFailure.consentMissing }
+                    return apiKey
+                })
+            return try await ModelGate.open(provider, purpose: purpose, subjectId: subjectId,
+                dataCategories: categories, state: state)
+        }
     }
 
     func stream(instructions: String, prompt: String, maxTokens: Int) -> AsyncThrowingStream<String, Error> {
-        let endpoint = endpoint, apiKey = apiKey, authorized = authorized
-        return AsyncThrowingStream { continuation in
+        AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    guard authorized() else { throw BookTalkModelError.notAllowed }
-                    try await Self.run(endpoint: endpoint, apiKey: apiKey, instructions: instructions, prompt: prompt,
-                                       maxTokens: maxTokens, into: continuation)
+                    let session = try await openSession()
+                    let request = ModelRequest(purpose: purpose,
+                        messages: [.init(role: .system, text: instructions), .init(role: .user, text: prompt)], maxTokens: maxTokens)
+                    for try await event in session.stream(request) {
+                        if case .delta(let text) = event { continuation.yield(text) }
+                    }
                     continuation.finish()
-                } catch {
-                    continuation.finish(throwing: Self.mapped(error))
-                }
+                } catch { continuation.finish(throwing: SessionBookTalkModel.legacyError(error)) }
             }
             continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
-    private static func configuration() -> URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        configuration.waitsForConnectivity = false
-        configuration.timeoutIntervalForRequest = idleTimeout
-        configuration.timeoutIntervalForResource = 300
-        return configuration
-    }
-
-    private static func run(endpoint: AssistantEndpoint, apiKey: String?, instructions: String, prompt: String, maxTokens: Int,
-                            into continuation: AsyncThrowingStream<String, Error>.Continuation) async throws {
-        guard let url = endpoint.chatURL else { throw AssistantEndpointError.invalidAddress }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: idleTimeout)
-        request.httpMethod = "POST"
-        request.httpBody = try AssistantSSE.requestBody(model: endpoint.model, instructions: instructions, prompt: prompt, maxTokens: maxTokens)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        if let key = apiKey, !key.isEmpty { request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization") }
-
-        let session = URLSession(configuration: configuration())
-        defer { session.invalidateAndCancel() }
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw AssistantEndpointError.server(0) }
-        guard (200..<300).contains(http.statusCode) else {
-            // Nur für die Einordnung eines 400; der Text wird weder gespeichert noch angezeigt.
-            var head = [UInt8]()
-            if http.statusCode == 400 {
-                for try await byte in bytes {
-                    head.append(byte)
-                    if head.count >= 4_096 { break }
-                }
-            }
-            throw error(status: http.statusCode, body: String(decoding: head, as: UTF8.self))
-        }
-
-        var produced = false
-        for try await line in bytes.lines {
-            try Task.checkCancellation()
-            if AssistantSSE.isDone(line) { break }
-            guard let delta = AssistantSSE.delta(fromLine: line) else { continue }
-            produced = true
-            continuation.yield(delta)
-        }
-        if !produced { throw AssistantEndpointError.emptyAnswer }
-    }
-
-    /// HTTP-Status zu Fehler. Kontextüberlauf wird dem Kern als `contextOverflow` gemeldet.
-    private static func error(status: Int, body: String) -> Error {
-        switch status {
-        case 401, 403: AssistantEndpointError.keyRejected
-        case 404: AssistantEndpointError.notFound
-        case 429: AssistantEndpointError.rateLimited
-        default:
-            AssistantSSE.isContextOverflow(status: status, body: body) ? BookTalkModelError.contextOverflow : AssistantEndpointError.server(status)
-        }
-    }
-
-    /// Übersetzt Netzwerkfehler in Fehler, die der Kern kennt (`offline`, `timeout`) oder die verständlich anzeigbar sind.
-    private static func mapped(_ error: Error) -> Error {
-        guard let error = error as? URLError else { return error }
-        switch error.code {
-        case .cancelled: return CancellationError()
-        case .timedOut: return BookTalkModelError.timeout
-        case .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .dnsLookupFailed,
-             .dataNotAllowed, .internationalRoamingOff:
-            return BookTalkModelError.offline
-        case .appTransportSecurityRequiresSecureConnection: return AssistantEndpointError.transportBlocked
-        case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateHasUnknownRoot,
-             .serverCertificateNotYetValid, .clientCertificateRejected, .clientCertificateRequired:
-            return AssistantEndpointError.tlsFailed
-        default: return error
         }
     }
 }

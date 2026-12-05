@@ -8,6 +8,7 @@ final class ModelProtectionTests: XCTestCase {
     struct Vector: Decodable {
         let id: String; let catalog_case: Int; let state: ModelProtection
         let target: ModelProtection.Target; let expected: String
+        let expected_result_class: String?
     }
     func vectors() throws -> [Vector] {
         var root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -22,7 +23,10 @@ final class ModelProtectionTests: XCTestCase {
     }
     func testSharedVectorsAndCatalog() throws {
         let entries = try vectors()
-        for v in entries { XCTAssertEqual(v.state.decision(for: v.target), v.expected, v.id) }
+        for v in entries {
+            XCTAssertEqual(v.state.decision(for: v.target), v.expected, v.id)
+            if let expected = v.expected_result_class { XCTAssertEqual(v.state.highestClass?.rawValue, expected, v.id) }
+        }
         XCTAssertEqual(Set(entries.map(\.catalog_case).filter { $0 > 0 }), Set(1...8))
     }
     func testClassFilterBeforeRankingAndSync() throws {
@@ -63,6 +67,65 @@ final class ModelProtectionTests: XCTestCase {
             XCTFail("Unbekannter Schutzstand darf nichts freigeben")
         } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
     }
+    func testExistingConversationConsentMigratesAndRevocationBlocks() async throws {
+        let route = ModelRoute.pcRelay(provider: "test", model: "test")
+        let state = ModelAccessState(policy: .open, targets: [route: ModelResolvedTarget(vendor: "test", url: nil)])
+        let (scope, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: "s", dataCategories: ["text"])!
+        await state.record(.init(scope: scope, grantedAt: Date()))
+        await state.setSourceProtection(.ownText(purpose: .talk), subjectId: "s")
+        let provider = ProtectionEcho(route: route)
+        let session = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
+        XCTAssertEqual(session.resultDataClass, .intern)
+        _ = try await session.complete(.init(purpose: .talk, messages: []))
+        await state.revoke(scope)
+        await state.adoptExistingConsent(scope) // Ein alter Speicherstand darf den Widerruf nicht überholen.
+        do {
+            _ = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
+            XCTFail("Widerruf darf durch die Migration nicht wiederbelebt werden")
+        } catch { XCTAssertEqual(error as? ModelFailure, .consentMissing) }
+        await state.record(.init(scope: scope, grantedAt: Date())) // Eine neue bewusste Erteilung bleibt möglich.
+        _ = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
+    }
+
+    func testExistingMinutesConsentUsesRecordingIntervals() async throws {
+        let route = ModelRoute.pcRelay(provider: "test", model: "test")
+        let state = ModelAccessState(policy: .open, targets: [route: ModelResolvedTarget(vendor: "test", url: nil)])
+        let (scope, _) = try await state.consentScope(route: route, purpose: .meetingMinutes, subjectId: "s", dataCategories: ["text"])!
+        await state.record(.init(scope: scope, grantedAt: Date()))
+        let record = ConsentRecord(confirmedAt: Date(), channel: .app, reason: .start,
+            scopes: [.recording, .transcription, .aiAnalysis], purpose: "Besprechung", controller: "Test", retentionDays: 1)
+        let log = ConsentLog(records: [record])
+        let proof = ModelProtection.recording(purpose: .meetingMinutes, consent: log,
+            segments: [.init(id: "a", start: 0, end: 10, text: "Synthetisch")])
+        XCTAssertEqual(proof.intervals, [.init(start: 0, end: 10_000, purpose: ModelPurpose.meetingMinutes.rawValue)])
+        await state.setSourceProtection(proof, subjectId: "s")
+        let session = try await ModelGate.open(ProtectionEcho(route: route), purpose: .meetingMinutes,
+            subjectId: "s", dataCategories: ["text"], state: state)
+        _ = try await session.complete(.init(purpose: .meetingMinutes, messages: []))
+        var revoked = proof; revoked.revoked = true
+        await state.setSourceProtection(revoked, subjectId: "s")
+        do {
+            _ = try await ModelGate.open(ProtectionEcho(route: route), purpose: .meetingMinutes,
+                subjectId: "s", dataCategories: ["text"], state: state)
+            XCTFail("Widerruf im Quellspeicher sperrt trotz alter Modellzustimmung")
+        } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
+    }
+
+    func testMigrationPreservesHigherClassAndConsentIntervals() async throws {
+        let state = ModelAccessState(policy: .open)
+        var source = try vectors().first { $0.id == "interval-gap-local" }!.state
+        await state.setSourceProtection(source, subjectId: "s")
+        do {
+            _ = try await ModelGate.open(ProtectionEcho(route: .local(modelId: "test")), purpose: .meetingMinutes,
+                subjectId: "s", dataCategories: ["text"], state: state)
+            XCTFail("Migration darf keine Intervalllücke schließen")
+        } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
+        source = .ownText(purpose: .talk, classes: ["internal", "personal"])
+        await state.setSourceProtection(source, subjectId: "s")
+        let session = try await ModelGate.open(ProtectionEcho(route: .local(modelId: "test")), purpose: .talk,
+            subjectId: "s", dataCategories: ["text"], state: state)
+        XCTAssertEqual(session.resultDataClass, .personal)
+    }
     func testRevokedInFlightResultIsDiscardedWithoutRetry() async throws {
         let route = ModelRoute.pcRelay(provider: "test", model: "test")
         let target = ModelResolvedTarget(vendor: "test", url: nil)
@@ -76,6 +139,25 @@ final class ModelProtectionTests: XCTestCase {
         do {
             for try await _ in session.stream(.init(purpose: .talk, messages: [])) { received += 1 }
             XCTFail("Widerruf während des Aufrufs")
+        } catch { XCTAssertEqual(error as? ModelFailure, .stateChanged) }
+        XCTAssertEqual(received, 0)
+    }
+
+    func testSourceChangeDiscardsResultWithoutActorUpdate() async throws {
+        let route = ModelRoute.pcRelay(provider: "test", model: "test")
+        let state = ModelAccessState(policy: .open, targets: [route: ModelResolvedTarget(vendor: "test", url: nil)])
+        let (scope, _) = try await state.consentScope(route: route, purpose: .talk, subjectId: "s", dataCategories: ["text"])!
+        await state.record(.init(scope: scope, grantedAt: Date()))
+        let watch = AssistantContentWatch()
+        var source = ModelProtection.ownText(purpose: .talk)
+        source.generation = watch.modelGeneration.snapshot()
+        await state.setSourceProtection(source, subjectId: "s")
+        let provider = ProtectionEcho(route: route, afterConfirm: { _ = watch.willChange() })
+        let session = try await ModelGate.open(provider, purpose: .talk, subjectId: "s", dataCategories: ["text"], state: state)
+        var received = 0
+        do {
+            for try await _ in session.stream(.init(purpose: .talk, messages: [])) { received += 1 }
+            XCTFail("Quelländerung muss ohne nachgelagertes Actor-Update sperren")
         } catch { XCTAssertEqual(error as? ModelFailure, .stateChanged) }
         XCTAssertEqual(received, 0)
     }
@@ -108,8 +190,8 @@ private struct ProtectionEcho: ModelProvider {
 }
 
 extension ModelAccessState {
-    /// Expliziter synthetischer Nachweis für bestehende Provider-Tests. Produktiv wird aus einer
-    /// Modellzustimmung niemals automatisch eine Aufnahme-Einwilligung oder Datenklasse abgeleitet.
+    /// Expliziter synthetischer Nachweis für bestehende Provider-Tests. Die produktive
+    /// Migration liest Aufnahme-Einwilligung und Klassifizierung aus den Quellspeichern.
     func recordWithProtectionForTest(_ record: ModelConsentRecord, fingerprint: String) async {
         let scope = record.scope
         let proof: [String: Any] = [

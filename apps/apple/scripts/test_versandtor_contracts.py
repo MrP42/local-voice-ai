@@ -9,6 +9,50 @@ APPLE = ROOT / "apps/apple"
 CONSENT = "VoiceCore/Sources/VoiceCore/Models/ModelConsent.swift"
 ENDPOINT = "VoiceCore/Sources/VoiceCore/Models/EndpointChat.swift"
 RELAY = "VoiceCore/Sources/VoiceCore/Models/RelayChat.swift"
+BOOK_RELAY = "VoiceCore/Sources/VoiceCore/BookTalkRelay.swift"
+RUST = ROOT / "apps/local-voice/src-tauri/src"
+
+# Only these implementations may build model requests or own a network client.
+SWIFT_TRANSPORTS = {
+    ENDPOINT,
+    "iPhone/Models/EndpointModelProvider.swift",
+    "iPhone/Models/RelayModelProvider.swift",
+    "iPhone/BookTalk/BookTalkRelayHub.swift",  # prepares the gate-bound encrypted upload
+}
+RUST_TRANSPORTS = {
+    "llm_versand/transport/http.rs",
+    "llm_versand/transport/modelle.rs",
+    "llm_versand/transport/netz_tests.rs",
+    "llm_versand/transport/bild.rs",
+    "llm_versand/transport/ollama.rs",
+    "llm_versand/transport/json.rs",
+    "llm_versand/transport/mod.rs",
+}
+
+
+def verify_network(files, allowed, language):
+    # Match the operation, regardless of the name of the session/client variable.
+    pattern = (r"\bURLSession\s*\(|\bURLRequest\s*\(|"
+               r"\.\s*(?:data|bytes|upload|download|dataTask|uploadTask|downloadTask|webSocketTask)\s*\(\s*(?:for|from|with)\s*:"
+               if language == "swift" else
+               r"\breqwest\s*::\s*(?:Client|blocking|(?:get|post)\s*\()|"
+               r"\bClient\b|\.\s*(?:post|patch)\s*\(")
+    for path, source in files.items():
+        # Ignore comments, but retain strings: endpoint construction is relevant too.
+        source = re.sub(r"/\*.*?\*/|(?m:^[ \t]*//[^\n]*$)", "", source, flags=re.S)
+        assert path in allowed or not re.search(pattern, source), path
+
+
+def rust_sources():
+    files = {}
+    for p in RUST.rglob("*.rs"):
+        path = p.relative_to(RUST).as_posix()
+        if (path.split("/")[0] in {"projekte", "assistent", "llm_versand", "llm_client", "providers"}
+                # Lifecycle/download managers also perform health checks; these are not model sends.
+                # Model/provider files are checked anywhere, including newly added providers there.
+                or any(name in p.stem.lower() for name in ("model", "provider", "llm"))):
+            files[path] = p.read_text(encoding="utf-8")
+    return files
 
 
 def sources():
@@ -20,6 +64,10 @@ def sources():
 
 
 def verify(files):
+    model_files = {p: s for p, s in files.items()
+                   if p not in {"iPhone/ModelDownloads.swift", "iPhone/ModelLibrary.swift"} and
+                   any(part in p.lower() for part in ("model", "provider", "assistant", "booktalk"))}
+    verify_network(model_files, SWIFT_TRANSPORTS, "swift")
     gate = files[CONSENT]
     assert gate.count("try checkProtection(route:") == 2
     assert "try await session.state.validateResult(authorization)" in gate
@@ -33,6 +81,7 @@ def verify(files):
         start = text.index(send)
         assert check < start
         assert "await" not in text[check + len("try await ModelProviderCheck.confirm(self, request, authorization)"):start]
+    assert re.search(r"try await ModelProviderCheck.confirm\(self, modelRequest, authorization\)\s+let sent = upload.start\(\)", files[BOOK_RELAY])
     delegates = {
         path for path, text in files.items()
         if re.search(r"\.stream\([^\n]*authorization:", text)
@@ -42,12 +91,64 @@ def verify(files):
     }, delegates
     # A new raw provider or model send is a review event, even if it copies a known name.
     assert {p for p, s in files.items() if "transport.start(wire," in s} == {ENDPOINT}
-    assert {p for p, s in files.items() if "upload.start()" in s} == {RELAY}
+    assert {p for p, s in files.items() if "upload.start()" in s} == {RELAY, BOOK_RELAY}
+    assert "relays.protectedModel(model, info: info" in files["iPhone/Assistant/AssistantEngine.swift"]
+    assert "relays.protectedModel(model, info: info" in files["iPhone/BookTalk/BookTalkModels.swift"]
+    assert 'guard !objectId.hasPrefix("req_"), !objectId.hasPrefix("model_req_")' in files["iPhone/BookTalk/BookTalkRelayHub.swift"]
+
+
+def verify_source_protection(files):
+    gate = files[CONSENT]
+    for token in ("sourceProtection.contains(subjectId)", "consents[scope.storageKey]?.scope == scope",
+                  "scope.storageKey + value.sourceScope", "value.generation?.isCurrent != false",
+                  "!revokedScopes.contains(scope.storageKey)", "!migrationRevokedSubjects.contains(scope.subjectId)"):
+        assert token in gate, token
+    for path, token in (
+        ("iPhone/MeetingLibrary.swift", "setSourceProtection(doc.minutesProtection()"),
+        ("iPhone/Assistant/AssistantEndpointModel.swift", "setSourceProtection(await source()"),
+        ("iPhone/BookTalk/BookTalkRelayHub.swift", "setSourceProtection(await source()"),
+        ("iPhone/Assistant/AssistantSources.swift", "doc.minutesProtection()"),
+        ("iPhone/LiveMeeting/LiveMeetingModel.swift", "ModelProtection.recording(purpose: .liveState"),
+        ("iPhone/LiveMeeting/LiveSummarizer.swift", 'protection.decision(for:'),
+    ):
+        assert token in files[path], path
 
 
 class VersandtorContracts(unittest.TestCase):
     def test_external_model_boundary(self):
         verify(sources())
+
+    def test_rust_network_boundary(self):
+        verify_network(rust_sources(), RUST_TRANSPORTS, "rust")
+
+    def test_productive_source_protection(self):
+        files = sources()
+        verify_source_protection(files)
+        for path, token in (
+            ("iPhone/MeetingLibrary.swift", "setSourceProtection(doc.minutesProtection()"),
+            ("iPhone/Assistant/AssistantEndpointModel.swift", "setSourceProtection(await source()"),
+            (CONSENT, "consents[scope.storageKey]?.scope == scope"),
+        ):
+            changed = dict(files)
+            changed[path] = changed[path].replace(token, "REMOVED")
+            with self.subTest(path=path), self.assertRaises(AssertionError):
+                verify_source_protection(changed)
+
+    def test_network_counterprobes(self):
+        for source in (
+            "let x = try await renamed.bytes(for: request)",
+            "URLSession.shared.data(for: request)",
+            "renamed.upload(for: request, from: body)",
+            "renamed.dataTask(with: request)",
+            "let request = URLRequest(url: endpoint.chatURL)",
+        ):
+            with self.subTest(source=source), self.assertRaises(AssertionError):
+                changed = sources()
+                changed["iPhone/Assistant/AssistantEndpointModel.swift"] += "\n" + source
+                verify(changed)
+        for source in ("reqwest::Client::new()", "Client::builder()", "client.post(endpoint)"):
+            with self.subTest(source=source), self.assertRaises(AssertionError):
+                verify_network({"projekte/new_provider.rs": source}, RUST_TRANSPORTS, "rust")
 
     def test_counterprobes(self):
         baseline = sources()

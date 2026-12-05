@@ -372,7 +372,7 @@ struct AssistantEngine {
         guard let info = relays.info(id), let model = relays.makeModel(info) else {
             return .unavailable("Dieses Abo-Modell ist am PC nicht freigegeben oder dein PC hat es nicht veröffentlicht.")
         }
-        return AssistantEngine(model: model,
+        return AssistantEngine(model: relays.protectedModel(model, info: info, source: { await AssistantSources.shared.modelProtection() }),
                                config: AssistantConfig(modelLabel: info.label, isCloud: true, contextTokens: info.contextTokens, maxAnswerTokens: 700,
                                                        userName: nil, timeout: 75),
                                choice: .relay(id), note: nil, detail: nil, llama: nil, target: .relay(info))
@@ -386,10 +386,11 @@ struct AssistantEngine {
             return .unavailable("Es ist noch kein eigener Endpunkt eingerichtet (Menü › Eigener Endpunkt …).")
         }
         guard let model = store.makeModel() else { return .unavailable("Der eigene Endpunkt ist nicht benutzbar.") }
-        let cloud = store.isCloud
+        // Für Schutz und Quellauswahl ist jeder Endpunkt extern, auch im eigenen Netz.
+        let cloud = true
         return AssistantEngine(model: model,
                                config: AssistantConfig(modelLabel: endpoint.label, isCloud: cloud, contextTokens: endpoint.contextTokens, maxAnswerTokens: 700,
                                                        userName: nil, timeout: 60),
-                               choice: .endpoint, note: nil, detail: nil, llama: nil, target: cloud ? .endpoint(endpoint) : nil)
+                               choice: .endpoint, note: nil, detail: nil, llama: nil, target: .endpoint(endpoint))
     }
 }

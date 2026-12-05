@@ -177,6 +177,7 @@ pub(crate) struct FakeKontext {
     frei: AtomicBool,
     schutz_unbekannt: AtomicBool,
     schutz_widerrufen: AtomicBool,
+    schutz_klassen: Mutex<Vec<String>>,
     projekt: Mutex<SuiteProjekt>,
     kontext: Mutex<Kontext>,
     aufrufe: AtomicU32,
@@ -213,6 +214,9 @@ impl KontextQuelle for FakeKontext {
             return Ok(None);
         }
         let mut stand = synthetischer_schutz(zweck, ziel);
+        stand
+            .classes
+            .extend(self.schutz_klassen.lock().unwrap().clone());
         stand.revoked = Some(self.schutz_widerrufen.load(Ordering::SeqCst));
         Ok(Some(stand))
     }
@@ -321,6 +325,7 @@ fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -
         frei: AtomicBool::new(true),
         schutz_unbekannt: AtomicBool::new(false),
         schutz_widerrufen: AtomicBool::new(false),
+        schutz_klassen: Mutex::new(Vec::new()),
         projekt: Mutex::new(projekt),
         kontext: Mutex::new(kontext_von(
             &[("t1", Klasse::Internal, "Erlaubter Text")],
@@ -3060,6 +3065,30 @@ async fn r2a_unbekannter_schutzstand_sperrt_extern_und_laesst_lokal() {
         .vor_versand(auftrag("r2", "g1", vec![], "F"))
         .await
         .is_ok());
+}
+
+#[tokio::test]
+async fn r2a_schutzklasse_erhoeht_ergebnis_und_herkunft() {
+    for klasse in [AblageKlasse::Confidential, AblageKlasse::Personal] {
+        let s = szene();
+        s.ziele.setzen(ziel(true));
+        s.kontext
+            .schutz_klassen
+            .lock()
+            .unwrap()
+            .push(klasse.text().into());
+        let f = s
+            .tor
+            .vor_versand(auftrag("r1", "g1", vec![], "F"))
+            .await
+            .unwrap();
+        assert_eq!(f.schein.klasse_ablage, Some(klasse));
+        s.tor
+            .abschliessen(f.schein, "Geschützte Antwort")
+            .await
+            .unwrap();
+        assert_eq!(s.tor.mindestklasse(&bindung("g1")).await.unwrap(), klasse);
+    }
 }
 
 #[tokio::test]

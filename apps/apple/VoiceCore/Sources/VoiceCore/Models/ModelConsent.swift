@@ -103,23 +103,47 @@ public actor ModelAccessState {
     private var policy: ModelPolicy
     private var targets: [String: ModelResolvedTarget]
     private var consents: [String: ModelConsentRecord]
+    private var revokedScopes: Set<String> = []
+    private var migrationRevokedSubjects: Set<String> = []
     private var protection: [String: ModelProtection] = [:]
+    private var sourceProtection: Set<String> = []
 
     /// Nur aus dem aktuellen Quell-/Raumstand befüllen, nicht aus Anzeigeangaben.
     /// Jede Änderung entwertet ausgestellte Berechtigungen und laufende Ergebnisse.
     public func setProtection(_ value: ModelProtection?, subjectId: String) {
+        sourceProtection.remove(subjectId)
+        protection[subjectId] = value; version &+= 1
+    }
+
+    /// Produktive Quelladapter liefern ihren Stand. Nur die bereits gültige, exakt passende
+    /// Gesprächszustimmung wird migriert; ein Widerruf wird dadurch niemals neu erteilt.
+    public func setSourceProtection(_ value: ModelProtection?, subjectId: String) {
+        guard protection[subjectId] != value || !sourceProtection.contains(subjectId) else { return }
+        sourceProtection.insert(subjectId)
         protection[subjectId] = value; version &+= 1
     }
 
     fileprivate func resultClass(subjectId: String) -> ModelDataClass? { protection[subjectId]?.highestClass }
 
-    private func checkProtection(route: ModelRoute, purpose: ModelPurpose, subjectId: String) throws {
-        guard let value = protection[subjectId] else {
+    private func checkProtection(route: ModelRoute, purpose: ModelPurpose, subjectId: String, dataCategories: [String]) throws {
+        guard var value = protection[subjectId] else {
             if route.isLocal { return } // Bestehende lokale Wege ohne zeitgebundene Gesprächsquellen.
             throw ModelFailure.blockedByPolicy
         }
         guard value.purpose == purpose.rawValue else { throw ModelFailure.consentMissing }
+        guard value.generation?.isCurrent != false else { throw ModelFailure.stateChanged }
         let resolved = targets[route.key]
+        if sourceProtection.contains(subjectId), !route.isLocal {
+            // Bei jeder Prüfung erneut binden, auch bei Ergebnisübernahme nach einem Widerruf.
+            guard let (scope, _) = try consentScope(route: route, purpose: purpose, subjectId: subjectId,
+                dataCategories: dataCategories), consents[scope.storageKey]?.scope == scope else {
+                throw ModelFailure.consentMissing
+            }
+            let dataScope = scope.storageKey + value.sourceScope
+            value.data_scope = dataScope
+            value.consent = .init(purpose: purpose.rawValue, target: route.key,
+                fingerprint: resolved?.protectionFingerprint ?? "", dataScope: dataScope)
+        }
         let target = ModelProtection.Target(id: route.key,
             fingerprint: route.isLocal ? "local" : (resolved?.protectionFingerprint ?? ""),
             kind: route.isLocal ? "local" : "relay", available: route.isLocal || resolved != nil)
@@ -143,9 +167,25 @@ public actor ModelAccessState {
     }
     /// `nil` entfernt die Route (danach verboten).
     public func setTarget(_ target: ModelResolvedTarget?, for route: ModelRoute) { targets[route.key] = target; version &+= 1 }
-    public func record(_ consent: ModelConsentRecord) { consents[consent.scope.storageKey] = consent; version &+= 1 }
-    public func revoke(_ scope: ModelConsentScope) { consents[scope.storageKey] = nil; version &+= 1 }
-    public func revokeAll(subjectId: String) { consents = consents.filter { $0.value.scope.subjectId != subjectId }; version &+= 1 }
+    public func record(_ consent: ModelConsentRecord) {
+        revokedScopes.remove(consent.scope.storageKey)
+        consents[consent.scope.storageKey] = consent; version &+= 1
+    }
+    /// Nur Quelladapter nach Prüfung ihrer gespeicherten Altzustimmung aufrufen.
+    /// Wiederholtes Öffnen ändert einen bestehenden Nachweis nicht.
+    public func adoptExistingConsent(_ scope: ModelConsentScope) {
+        guard consents[scope.storageKey] == nil, !revokedScopes.contains(scope.storageKey),
+              !migrationRevokedSubjects.contains(scope.subjectId) else { return }
+        record(.init(scope: scope, grantedAt: Date()))
+    }
+    public func revoke(_ scope: ModelConsentScope) {
+        revokedScopes.insert(scope.storageKey)
+        consents[scope.storageKey] = nil; version &+= 1
+    }
+    public func revokeAll(subjectId: String) {
+        migrationRevokedSubjects.insert(subjectId)
+        consents = consents.filter { $0.value.scope.subjectId != subjectId }; version &+= 1
+    }
     public func consentRecords() -> [ModelConsentRecord] { consents.values.sorted { $0.grantedAt < $1.grantedAt } }
 
     /// Geltungsbereich für eine Zustimmung (Dialog). Lokal: `nil`. Wirft `localOnly`, `unavailable`,
@@ -177,13 +217,13 @@ public actor ModelAccessState {
     /// Bewertet den aktuellen Stand (ohne Suspension).
     fileprivate func evaluate(route: ModelRoute, purpose: ModelPurpose, subjectId: String, dataCategories: [String]) throws -> ModelGrant {
         guard let resolved = try consentScope(route: route, purpose: purpose, subjectId: subjectId, dataCategories: dataCategories) else {
-            try checkProtection(route: route, purpose: purpose, subjectId: subjectId)
+            try checkProtection(route: route, purpose: purpose, subjectId: subjectId, dataCategories: dataCategories)
             return ModelGrant(route: route, purpose: purpose, subjectId: subjectId, destination: nil, vendor: nil, scope: nil,
                               dataClass: protection[subjectId]?.highestClass)
         }
         let (scope, target) = resolved
         guard let record = consents[scope.storageKey], record.scope == scope else { throw ModelFailure.consentMissing }
-        try checkProtection(route: route, purpose: purpose, subjectId: subjectId)
+        try checkProtection(route: route, purpose: purpose, subjectId: subjectId, dataCategories: dataCategories)
         return ModelGrant(route: route, purpose: purpose, subjectId: subjectId, destination: target.url, vendor: target.vendor, scope: scope,
                           dataClass: protection[subjectId]?.highestClass)
     }
@@ -436,5 +476,42 @@ public enum ModelSelection {
         let usable = choices.filter { policy.permits($0) && (!purpose.localOnly || $0.route.isLocal) }
         if let key = storedKey, let hit = usable.first(where: { $0.id == key }) { return hit }
         return usable.first(where: { $0.route.isLocal })
+    }
+}
+
+/// Brücke für bestehende Buch-/Assistenten-Sitzungen. Auch diese nutzen nur Tor-Sitzungen.
+public struct SessionBookTalkModel: BookTalkModel {
+    public let purpose: ModelPurpose
+    private let openSession: @Sendable () async throws -> ModelSession
+    public init(purpose: ModelPurpose, openSession: @escaping @Sendable () async throws -> ModelSession) {
+        self.purpose = purpose; self.openSession = openSession
+    }
+    /// Die vorhandenen Gesprächssitzungen kennen diese Fehler für Kürzung und Wiederaufnahme.
+    public static func legacyError(_ error: Error) -> Error {
+        guard let failure = error as? ModelFailure else { return ModelFailure.sanitized(error) }
+        switch failure {
+        case .contextExceeded, .provider(.contextTooLong): return BookTalkModelError.contextOverflow
+        case .timeout: return BookTalkModelError.timeout
+        case .provider(.network): return BookTalkModelError.offline
+        case .unavailable: return BookTalkModelError.unavailable
+        case .consentMissing: return BookTalkModelError.notAllowed
+        default: return ModelFailure.sanitized(error)
+        }
+    }
+    public func stream(instructions: String, prompt: String, maxTokens: Int) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let session = try await openSession()
+                    let request = ModelRequest(purpose: purpose,
+                        messages: [.init(role: .system, text: instructions), .init(role: .user, text: prompt)], maxTokens: maxTokens)
+                    for try await event in session.stream(request) {
+                        if case .delta(let piece) = event { continuation.yield(piece) }
+                    }
+                    continuation.finish()
+                } catch { continuation.finish(throwing: Self.legacyError(error)) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 }

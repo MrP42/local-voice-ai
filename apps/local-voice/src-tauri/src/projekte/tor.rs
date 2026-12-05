@@ -529,8 +529,8 @@ pub(super) trait KontextQuelle: Send + Sync {
     fn freigegeben(&self) -> bool;
     async fn kontext(&self, projekt: &str) -> Res<Kontext>;
     async fn projekt(&self, projekt: &str) -> Res<SuiteProjekt>;
-    /// R2a: aus dem Quellspeicher, niemals aus der Oberfläche. Bis R1 Nachweise liefert,
-    /// ist der Stand unbekannt und externe Projektaufrufe bleiben gesperrt.
+    /// R2a: aus dem Quellspeicher, niemals aus der Oberfläche. Unbekannte externe
+    /// Gesprächsnachweise bleiben gesperrt; gültige Altzustimmungen dürfen migriert werden.
     async fn schutz(
         &self,
         _projekt: &str,
@@ -555,6 +555,40 @@ impl KontextQuelle for ProjektDienst {
     async fn projekt(&self, projekt: &str) -> Res<SuiteProjekt> {
         let p = ProjektDienst::projekt(self, projekt).await?;
         Ok(proj_aus(&p, 0))
+    }
+
+    async fn schutz(
+        &self,
+        projekt: &str,
+        gespraech: &str,
+        zweck: &str,
+        _ziel: &SchutzZiel,
+    ) -> Res<Option<Schutz>> {
+        let p = ProjektDienst::projekt(self, projekt).await?;
+        // Der Projektbestand kennt Raumklasse und Revision, aber noch keinen gespeicherten
+        // externen Gesprächsnachweis. Diesen niemals aus einer Modellkonfiguration erfinden.
+        // Bestehende lokale Wege behalten ihre Quellprüfung im Dienst und im Tor.
+        let klasse = projekt_in_ablage(klasse_wirksam(
+            p.data_class,
+            p.data_class,
+            p.special_category,
+        ));
+        Ok(Some(Schutz {
+            purpose: Some(zweck.to_string()),
+            classes: vec![klasse.text().to_string()],
+            requires_consent: false,
+            pieces: vec![],
+            intervals: vec![],
+            revoked: None,
+            deleted: Some(p.archived),
+            epoch: u64::try_from(p.revision).ok(),
+            current_epoch: u64::try_from(p.revision).ok(),
+            online: None,
+            external_allowed: None,
+            consent: None,
+            // Keine Inhalte: Raum, Gespräch und echte Quellrevision binden den Umfang.
+            data_scope: Some(format!("{projekt}:{gespraech}:{}", p.revision)),
+        }))
     }
 }
 
@@ -939,6 +973,8 @@ impl ProjektTor {
         if let Some(k) = ablageklasse {
             stand.classes.push(k.text().to_string());
         }
+        stand.classes.sort();
+        stand.classes.dedup();
         if schutzvertrag::entscheiden(&stand, ziel) != "allowed" {
             return Err(Abbruch::ZielUnklar { code: CODE_SCHUTZ });
         }
@@ -1341,6 +1377,16 @@ impl ProjektTor {
                 klasse_ablage,
             )
             .await?;
+        // Schutz kann zusätzliche Quellen enthalten, die nicht im ausgewählten Kontext stehen.
+        // Ihr Maximum gehört in Schein, Antwortregister und nachfolgende Gesprächsrunden.
+        if let Some(stand) = &schutz {
+            for klasse in &stand.classes {
+                let klasse = ablage_klasse_aus_text(klasse);
+                if klasse > projekt_in_ablage(klasse_projekt) {
+                    klasse_ablage = klasse_ablage.max(Some(klasse));
+                }
+            }
+        }
         wache.ausstellen(nutzt_ablage, (klasse_projekt, klasse_ablage))?;
         let stand = kontext.uebersicht.stand.clone();
         let sitzung = sitzung_von(&gespraech, &stand);

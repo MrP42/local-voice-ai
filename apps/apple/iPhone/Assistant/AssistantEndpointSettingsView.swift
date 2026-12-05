@@ -238,7 +238,8 @@ struct AssistantEndpointSettingsView: View {
         let key = typed.isEmpty ? store.storedKey(forHost: host) : typed
         status = .testing
         testTask = Task {
-            let probe = AssistantEndpointModel(endpoint: endpoint, apiKey: key)
+            let probe = AssistantEndpointModel(endpoint: endpoint, apiKey: key, authorized: { true },
+                purpose: .textPrep, source: { .ownText(purpose: .textPrep) })
             let start = ContinuousClock.now
             do {
                 for try await _ in probe.stream(instructions: "Du bist ein Verbindungstest. Antworte mit einem Wort.",

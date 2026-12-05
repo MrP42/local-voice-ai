@@ -243,15 +243,18 @@ struct BookTalkEngine {
 
     /// Baut das Modell zur Wahl. `durchgefallen` sperrt das Tupel auch in der Vorschau (Plan §11.5).
     @MainActor
-    static func make(choice: BookTalkModelChoice, enabled: Bool, relays: BookTalkRelayStore = .shared) async -> BookTalkEngine {
-        let built = await build(choice: choice, enabled: enabled, relays: relays)
+    static func make(choice: BookTalkModelChoice, enabled: Bool, relays: BookTalkRelayStore = .shared,
+                     subjectId: String = UUID().uuidString,
+                     source: @escaping @Sendable () async -> ModelProtection? = { nil }) async -> BookTalkEngine {
+        let built = await build(choice: choice, enabled: enabled, relays: relays, subjectId: subjectId, source: source)
         guard built.evalStatus == .failed, built.hasModel else { return built }
         built.llama?.release()
         return off("Dieses Modell hat den Prüflauf nicht bestanden und ist gesperrt. Es gibt Fundstellen.", budget: built.budget)
     }
 
     @MainActor
-    private static func build(choice: BookTalkModelChoice, enabled: Bool, relays: BookTalkRelayStore) async -> BookTalkEngine {
+    private static func build(choice: BookTalkModelChoice, enabled: Bool, relays: BookTalkRelayStore, subjectId: String,
+                              source: @escaping @Sendable () async -> ModelProtection?) async -> BookTalkEngine {
         guard enabled else {
             return off("KI-Antworten sind aus. Das Blatt zeigt Fundstellen. Einschalten unter Einstellungen › Buch-Gespräch (Vorschau).")
         }
@@ -278,7 +281,8 @@ struct BookTalkEngine {
             // Das tatsächliche Modell steht erst in der Antwort (R7): Prüfstatus und „Vorschau“ kommen aus `relay.actualEvalStatus`
             // nach der Antwort. Vorher gilt das Tupel (unversionierter Alias) als ungeprüft.
             let status = BookTalkEvalStatus.unchecked
-            return BookTalkEngine(model: model, counter: nil, profile: .relayCLI1, budget: budget, label: "\(info.label) · Cloud über deinen PC",
+            return BookTalkEngine(model: relays.protectedModel(model, info: info, subjectId: subjectId, source: source),
+                                  counter: nil, profile: .relayCLI1, budget: budget, label: "\(info.label) · Cloud über deinen PC",
                                   note: nil, llama: nil, relay: model, relayInfo: info, timeout: Self.relayTimeout, evalStatus: status)
         }
     }

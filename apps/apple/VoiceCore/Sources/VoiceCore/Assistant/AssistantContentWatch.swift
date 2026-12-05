@@ -31,6 +31,8 @@ public final class AssistantContentWatch: @unchecked Sendable {
 
     /// Die Meldestelle des Prozesses. Tests nehmen eine eigene Instanz.
     public static let shared = AssistantContentWatch()
+    /// Entwertet auch bereits ausgestellte Modellberechtigungen synchron VOR der Quelländerung.
+    public let modelGeneration = ModelEndpointGeneration()
 
     public init() {}
 
@@ -72,6 +74,7 @@ public final class AssistantContentWatch: @unchecked Sendable {
 
     /// Eine Änderung beginnt. Synchron aufrufen, VOR der Änderung im Speicher der Quelle, auf jedem Thread.
     public func willChange() -> Ticket {
+        modelGeneration.invalidate()
         lock.lock()
         defer { lock.unlock() }
         issued += 1

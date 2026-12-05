@@ -82,9 +82,43 @@ actor BookTalkRelayHub: ModelChatChannel {
         return ModelChatHTTPUpload(request: request, generation: generation)
     }
 
+    func prepareAuthorized(objectId: String, json: Data) async throws -> any ModelChatUpload {
+        guard objectId.hasPrefix("req_"), json.count <= ModelChat.maxBytes,
+              let url = URL(string: account.url + "/api/v1/voice/sync/push"), url.scheme == "https" else {
+            throw ModelFailure.unavailable
+        }
+        let wire = try JSONDecoder().decode(BookTalkRelayRequest.self, from: json)
+        let device = account.deviceId
+        let expected = (url: account.url, userId: account.userId, keyId: account.keyId, token: account.token)
+        let generation = try await MainActor.run {
+            guard let current = LibrarySync.shared.account, current.deviceId == device,
+                  current.url == expected.url, current.userId == expected.userId,
+                  current.keyId == expected.keyId, current.token == expected.token,
+                  let enrollment = RelayKeychain.load(), enrollment.deviceId == device,
+                  enrollment.keyId == wire.keyId, !enrollment.isExpired(now: BookTalkRelayStore.now) else {
+                throw ModelFailure.unavailable
+            }
+            return BookTalkRelayStore.shared.uploadGeneration
+        }
+        let payload = try SyncCrypto.seal(key: [UInt8](account.key),
+            aad: SyncCrypto.aad(userId: account.userId, collection: BookTalkRelay.collection, objectId: objectId), plaintext: [UInt8](json))
+        let object = HubPushObject(collection: BookTalkRelay.collection, objectId: objectId,
+            baseRevision: 0, payload: payload, keyId: account.keyId, deleted: false)
+        let body = try JSONSerialization.data(withJSONObject: ["device_id": account.deviceId,
+            "objects": [try JSONSerialization.jsonObject(with: JSONEncoder().encode(object))]])
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "POST"; request.httpBody = body
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(account.token)", forHTTPHeaderField: "Authorization")
+        openRequests.insert(wire.requestId)
+        return ModelChatHTTPUpload(request: request, generation: generation)
+    }
+
     // MARK: BookTalkRelayChannel
 
     func put(objectId: String, json: Data) async throws {
+        // Produktionskanal: Modellinhalte dürfen ausschließlich als vorbereiteter Tor-Upload raus.
+        guard !objectId.hasPrefix("req_"), !objectId.hasPrefix("model_req_") else { throw ModelFailure.consentMissing }
         try await push(objectId: objectId, json: json, deleted: false)
         if objectId.hasPrefix("req_") { openRequests.insert(String(objectId.dropFirst(4))) }
     }
@@ -207,6 +241,8 @@ final class BookTalkRelayStore: ObservableObject {
 
     private var hub: BookTalkRelayHub?
     private var hubDevice: String?
+    private let modelGeneration = ModelEndpointGeneration()
+    var uploadGeneration: ModelEndpointGeneration.Snapshot { modelGeneration.snapshot() }
 
     init() {
         enrollment = RelayKeychain.load()
@@ -236,8 +272,10 @@ final class BookTalkRelayStore: ObservableObject {
         guard e.deviceId == account.deviceId else { return "Dieser Code gehört zu einem anderen Gerät." }
         guard !e.codeExpired(now: Self.now) else { return "Dieser Code ist abgelaufen. Am PC einen neuen erzeugen." }
         guard !e.isExpired(now: Self.now) else { return "Die Freigabe in diesem Code ist abgelaufen. Am PC neu freigeben." }
+        modelGeneration.invalidate()
         RelayModelStore.shared.invalidate()
         guard RelayKeychain.save(e) else { return "Der Schlüssel konnte nicht im Schlüsselbund gespeichert werden." }
+        setConsented([])
         enrollment = e
         status = ""
         Task { await refresh() }
@@ -246,6 +284,7 @@ final class BookTalkRelayStore: ObservableObject {
 
     /// Einrichtung und alle Freigaben löschen.
     func forget() {
+        modelGeneration.invalidate()
         RelayModelStore.shared.invalidate()
         RelayKeychain.delete()
         enrollment = nil
@@ -269,17 +308,25 @@ final class BookTalkRelayStore: ObservableObject {
             if let list = try await hub.modelList(desktopDeviceId: e.desktopDeviceId, deviceId: e.deviceId) {
                 // Nur eine vom PC mit dem Relay-Schlüssel signierte Liste für genau dieses Gerät zählt (Befund 12).
                 guard list.isAuthentic(key: e.key, desktopDeviceId: e.desktopDeviceId, deviceId: e.deviceId) else {
+                    modelGeneration.invalidate()
+                    setConsented([])
                     models = []
                     status = "Die Modellliste von \(e.desktopName) ist nicht signiert oder gehört nicht zu diesem iPhone und wird ignoriert."
                     return
                 }
-                models = e.allowed(list.models)
+                let next = e.allowed(list.models)
+                if next != models { modelGeneration.invalidate() }
+                let changed = Set(models.filter { old in !next.contains(old) }.map { Self.consentId($0.id, e.desktopDeviceId) })
+                if !changed.isDisjoint(with: consented) { setConsented(consented.subtracting(changed)) }
+                models = next
                 UserDefaults.standard.set(try? JSONEncoder().encode(list.models), forKey: Self.modelsKey)
                 status = models.isEmpty ? "\(e.desktopName) hat keine Abo-Modelle für dieses iPhone freigegeben." : ""
                 // Revozierte Modelle verlieren auch hier die Freigabe.
                 let ids = Set(models.map { Self.consentId($0.id, e.desktopDeviceId) })
                 if !consented.isSubset(of: ids) { setConsented(consented.intersection(ids)) }
             } else {
+                modelGeneration.invalidate()
+                setConsented([])
                 models = []
                 status = "\(e.desktopName) hat noch keine Modelle veröffentlicht."
             }
@@ -307,6 +354,36 @@ final class BookTalkRelayStore: ObservableObject {
         return BookTalkRelayModel(info: info, enrollment: e, channel: channel(for: account),
                                   authorized: { Self.isConsented(consent) },
                                   evalStatus: { BookTalkEval.status(provider: provider, model: $0, budget: budget) })
+    }
+
+    /// Derselbe alte Modellnachweis, jetzt je Gespräch durch den Schutzvertrag gebunden.
+    func protectedModel(_ model: BookTalkRelayModel, info: BookTalkRelayModelInfo,
+                        subjectId: String = UUID().uuidString,
+                        source: @escaping @Sendable () async -> ModelProtection?) -> SessionBookTalkModel {
+        let state = AppModelCatalog.shared.accessState
+        let expected = enrollment
+        return SessionBookTalkModel(purpose: .talk) {
+            _ = await AppModelCatalog.shared.refreshPolicy()
+            let target = try await MainActor.run {
+                let store = BookTalkRelayStore.shared
+                guard store.usable, store.enrollment == expected, store.info(info.id) == info,
+                      store.isConsented(info), let enrollment = store.enrollment else { throw ModelFailure.consentMissing }
+                let fields = [info.id, info.provider.rawValue, String(info.contextTokens), enrollment.keyId,
+                              enrollment.desktopDeviceId, enrollment.deviceId]
+                let fingerprint = String(decoding: try JSONEncoder().encode(fields), as: UTF8.self)
+                return ModelResolvedTarget(vendor: info.provider.recipient, url: nil,
+                    generation: store.uploadGeneration, configurationFingerprint: fingerprint)
+            }
+            await state.setTarget(target, for: model.route)
+            let categories = ["Gespräch", "Freigegebene Quellen"]
+            if let (scope, _) = try await state.consentScope(route: model.route, purpose: .talk,
+                subjectId: subjectId, dataCategories: categories) {
+                await state.adoptExistingConsent(scope)
+            }
+            await state.setSourceProtection(await source(), subjectId: subjectId)
+            return try await ModelGate.open(model, purpose: .talk, subjectId: subjectId,
+                dataCategories: categories, state: state)
+        }
     }
 
     func info(_ id: String) -> BookTalkRelayModelInfo? { models.first { $0.id == id } }
@@ -337,6 +414,7 @@ final class BookTalkRelayStore: ObservableObject {
     func revokeAll() { setConsented([]) }
 
     private func setConsented(_ value: Set<String>) {
+        modelGeneration.invalidate()
         consented = value
         UserDefaults.standard.set(Array(value).sorted(), forKey: Self.consentKey)
     }
