@@ -178,6 +178,18 @@ class TabHeaderTests(unittest.TestCase):
             with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
                 tab_bar_guard(changed)
 
+    def test_plus_menus_use_a_plain_label(self):
+        """Mac 05.12.2026 (UI-Test zu lva#1198): Ein Bild mit eigenem Rahmen als Etikett des Plus-Menüs erzeugte in
+        „Gespräche“ und „Vorlesen“ einen zweiten, namenlosen Knopf in der Kopfleiste; die Bibliothek mit Label nicht."""
+        for name, (path, plus) in ABLAGE_ACCESS.items():
+            # Das Etikett folgt auf den letzten Eintrag des Menüs (Einstellungen) und endet an der Kennung des Menüs.
+            menu = read(path).split(plus, 1)[1].split("SettingsMenuItem()", 1)[1].split(".accessibilityIdentifier(", 1)[0]
+            with self.subTest(tab=name):
+                self.assertIn('} label: {', menu)
+                label = menu.split("} label: {", 1)[1]
+                self.assertIn('Label("Hinzufügen", systemImage: "plus")', label)
+                self.assertNotIn("Image(systemName:", label)
+
     def test_tab_headers_carry_exactly_two_symbols(self):
         """Patrick 05.12.2026 (Gerät): „Die drei Punkte oben rechts in Bibliothek öffnet nichts“. Ein drittes Symbol in der
         Leiste verdrängt iOS neben dem großen Titel in ein „…“. Deshalb: links nichts, rechts Ablage und Plus;
