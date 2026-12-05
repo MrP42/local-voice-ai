@@ -70,6 +70,11 @@ struct VoiceApp: App {
     }
 }
 
+#if os(iOS)
+/// Reiter des iPhones (I1, lva#1136). Die Ablage ist kein Reiter (I11, lva#1171), „Wissen“ kommt mit I7.
+enum PhoneTab: Hashable { case conversations, reading, library }
+#endif
+
 private struct VoiceHome: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ObservedObject var model: VoiceModel
@@ -80,23 +85,17 @@ private struct VoiceHome: View {
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var libraryPlayback = LibraryPlayback.shared
     @ObservedObject private var textIntake = TextIntakeModel.shared
-    @State private var query = ""
-    @State private var selectedHistoryNote: Entry?
-    /// Verlauf (früher Tab): öffnet oben links auf „Sprechen“ als Unterseite.
-    @State private var showHistory = false
     /// Gesprächsmodus „Sprechen“ (Paket A) als Vollbild.
     @State private var showAssistant = false
-    /// Abschnitt „Gespräch“ auf „Sprechen“: zu Beginn zugeklappt.
+    /// Sprech-Optionen in der Aufnahme-Kapsel von „Gespräche“: zu Beginn zugeklappt.
     @State private var conversationExpanded = false
-    @FocusState private var searchFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
+    // `--ablage-tab` öffnet die Ablage als Seite über „Gespräche“ (`AblageButton.opensAtLaunch`); sie ist kein Reiter mehr.
     #if DEBUG
-    @State private var tab = ProcessInfo.processInfo.arguments.contains("--meeting-import-probe") ? 2
-        : ProcessInfo.processInfo.arguments.contains("--library-tab") ? 3
-        : ProcessInfo.processInfo.arguments.contains("--ablage-tab") ? 4
-        : ProcessInfo.processInfo.arguments.contains("--pages-tab") ? 1 : 0
+    @State private var tab: PhoneTab = ProcessInfo.processInfo.arguments.contains("--library-tab") ? .library
+        : ProcessInfo.processInfo.arguments.contains("--pages-tab") ? .reading : .conversations
     #else
-    @State private var tab = 0
+    @State private var tab = PhoneTab.conversations
     #endif
 
     #endif
@@ -150,65 +149,29 @@ private struct VoiceHome: View {
         }
         #else
         TabView(selection: $tab) {
-
-            NavigationStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        captureCard
-                        conversationControls.voiceCard()
-                        if !model.storageIssues.isEmpty { recovery }
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Text("ZULETZT GESPEICHERT").font(.caption.weight(.medium)).tracking(0.8).foregroundStyle(VoicePalette.secondaryText)
-                                Spacer()
-                                Button("Alle anzeigen") { showHistory = true }.font(.subheadline).accessibilityIdentifier("allHistory")
-                            }
-                            if model.entries.isEmpty { emptyHistory }
-                            ForEach(Array(model.entries.prefix(5))) { entry in
-                                NavigationLink { VoiceEntryDetail(model: model, original: entry) } label: { VoiceEntryRow(entry: entry).voiceCard() }
-                                    .buttonStyle(.plain).accessibilityIdentifier("historyEntry")
-                            }
-                        }
-                    }.padding(16)
-                }
-                .background(VoicePalette.background)
-                // Kopfzeile wie in allen Reitern: Reitername als großer Titel oben in der Leiste.
-                .navigationTitle("Sprechen")
-                .toolbarTitleDisplayMode(.inlineLarge)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { showHistory = true } label: {
-                            Image(systemName: "clock.arrow.circlepath").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("Verlauf").accessibilityHint("Zeigt die gespeicherten Aufnahmen und Antworten")
-                        .accessibilityIdentifier("historyButton")
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        SettingsButton().accessibilityIdentifier("settings")
-                    }
-                }
-                .navigationDestination(isPresented: $showHistory) { historyScreen }
-            }
-            .tabItem { Label("Sprechen", systemImage: "waveform") }.tag(0)
-            MeetingLibraryView().tabItem { Label("Transkripte", systemImage: "doc.text") }.tag(2)
-            ReadingPagesTab().tabItem { Label("Vorlesen", systemImage: "doc.plaintext") }.tag(1)
-            LibraryTab().tabItem { Label("Bibliothek", systemImage: "books.vertical") }.tag(3)
-            AblageTab().tabItem { Label("Ablage", systemImage: "folder") }.tag(4)
+            // „Gespräche“ (I1, lva#1136): Sprachnotizen und Besprechungen in einer Liste, unten die Aufnahme-Kapsel.
+            // Die Ablage ist kein Reiter mehr (I11, lva#1171); jede Kopfzeile öffnet sie über `AblageButton`.
+            MeetingLibraryView(voice: model, capsule: AnyView(captureCapsule),
+                               recovery: model.storageIssues.isEmpty ? nil : AnyView(recovery),
+                               startAssistant: { showAssistant = true })
+                .tabItem { Label("Gespräche", systemImage: "bubble.left.and.bubble.right") }.tag(PhoneTab.conversations)
+            ReadingPagesTab().tabItem { Label("Vorlesen", systemImage: "doc.plaintext") }.tag(PhoneTab.reading)
+            LibraryTab().tabItem { Label("Bibliothek", systemImage: "books.vertical") }.tag(PhoneTab.library)
         }
         .sheet(isPresented: $settings.shown) { ModelPanel(model: model) }
         // Ein Player für Bücher und Seiten, unabhängig vom sichtbaren Reiter.
         .fullScreenCover(isPresented: $libraryPlayback.presented) { LibraryPlayerScreen() }
         // Neue Seite (Fotos, Scan, Einfügen aus jedem Reiter): zum Reiter „Vorlesen“; er öffnet die Seite.
-        .onChange(of: textIntake.openPageID) { _, id in if id != nil { tab = 1 } }
+        .onChange(of: textIntake.openPageID) { _, id in if id != nil { tab = .reading } }
         .fullScreenCover(isPresented: $showAssistant) {
             AssistantConversationView().tint(VoicePalette.accent).foregroundStyle(VoicePalette.text)
         }
         .task { await PhononEngine.shared.refresh() }
-        // „Öffnen in“ Local Voice: Datei vormerken, zu den Transkripten wechseln; dort folgt die Bestätigung.
+        // „Öffnen in“ Local Voice: Datei vormerken, zu „Gespräche“ wechseln; dort folgt die Bestätigung.
         // Ein offenes Gespräch schließt dafür (es liegt über allem und würde die Bestätigung verdecken).
         .onOpenURL { url in
             showAssistant = false
-            if url.isFileURL { IncomingFiles.shared.add(url); tab = 2 } else { PairingFlow.shared.open(url) }
+            if url.isFileURL { IncomingFiles.shared.add(url); tab = .conversations } else { PairingFlow.shared.open(url) }
         }
         // Text oder Bilder aus dem Teilen-Menü: zur Bibliothek wechseln, dort öffnet das Prüfblatt.
         // Gespräch und Player-Vollbild schließen dafür (sie lägen über dem Blatt); die Wiedergabe läuft weiter.
@@ -223,7 +186,7 @@ private struct VoiceHome: View {
             showAssistant = false
             settings.shown = false
             LibraryPlayback.shared.presented = false
-            tab = 3
+            tab = .library
             Task {
                 try? await Task.sleep(for: .milliseconds(700))
                 await TextIntakeModel.shared.takeFromInbox()
@@ -233,84 +196,61 @@ private struct VoiceHome: View {
     }
 
     #if os(iOS)
-    /// Der frühere Tab „Verlauf“: Suche, Wiederherstellung, Liste der Aufnahmen und Antworten.
-    private var historyScreen: some View {
-        List {
-            Group {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(VoicePalette.secondaryText)
-                    TextField("Aufnahmen und Antworten suchen", text: $query)
-                        .focused($searchFocused).submitLabel(.search)
-                        .onSubmit { searchFocused = false }
-                        .accessibilityIdentifier("historySearch")
-                    if !query.isEmpty {
-                        Button("Suche leeren", systemImage: "xmark.circle.fill") { query = "" }
-                            .labelStyle(.iconOnly).foregroundStyle(VoicePalette.secondaryText)
+    /// Aufnahme-Kapsel des Reiters „Gespräche“ (I1, lva#1136): Stand links, Hauptknopf rechts; die Sprech-Optionen klappen nach oben auf.
+    /// Der Hauptknopf verhält sich wie bisher auf „Sprechen“: Sprachnotiz (nur die eigene Stimme), mit Freisprechen das Gespräch mit dem
+    /// Assistenten. Besprechungen beginnen über das Plus-Menü; dort steht die Einwilligung vor der Aufnahme.
+    private var captureCapsule: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if conversationExpanded { conversationOptions }
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Button { withAnimation(.easeInOut(duration: 0.2)) { conversationExpanded.toggle() } } label: {
+                        HStack(spacing: 6) {
+                            Text(capsuleTitle).font(.subheadline.weight(.semibold)).foregroundStyle(VoicePalette.text)
+                            Image(systemName: "chevron.up").font(.caption.weight(.semibold)).foregroundStyle(VoicePalette.accent)
+                                .rotationEffect(.degrees(conversationExpanded ? 180 : 0)).accessibilityHidden(true)
+                        }.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
                     }
-                    if searchFocused {
-                        Button("Fertig") { searchFocused = false }.accessibilityIdentifier("closeSearch")
-                    }
-                }.padding(14)
-                    .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(VoicePalette.border, lineWidth: 1))
-                if !model.storageIssues.isEmpty { recovery }
-                if model.entries.isEmpty { emptyHistory }
-                else if filteredEntries.isEmpty {
-                    ContentUnavailableView("Keine passende Aufnahme", systemImage: "magnifyingglass", description: Text("Versuche einen anderen Suchbegriff."))
-                }
-                ForEach(filteredEntries) { entry in
-                    Button { selectedHistoryNote = entry } label: { VoiceEntryRow(entry: entry).voiceCard() }
-                        .buttonStyle(.plain).accessibilityIdentifier("historyEntry")
-                        .modifier(NoteDeletion(model: model, entry: entry))
-                }
-            }.listRowBackground(VoicePalette.background)
-        }
-        .scrollContentBackground(.hidden)
-        .background(VoicePalette.background)
-        .navigationDestination(isPresented: Binding(get: { selectedHistoryNote != nil }, set: { if !$0 { selectedHistoryNote = nil } })) {
-            if let entry = selectedHistoryNote { VoiceEntryDetail(model: model, original: entry) }
-        }
-        .navigationTitle("Verlauf")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
-    }
-    private var filteredEntries: [Entry] {
-        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? model.entries : model.entries.filter {
-            ($0.transcript ?? "").localizedCaseInsensitiveContains(text) || ($0.reply ?? "").localizedCaseInsensitiveContains(text)
-        }
-    }
-    private var captureCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if dynamicTypeSize.isAccessibilitySize { recordButton }
-            HStack(alignment: .center, spacing: 12) {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    VoiceBrandMark().frame(width: 36, height: 36).accessibilityHidden(true)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(cardTitle).font(.headline)
-                    Text(cardSubtitle)
-                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                }
-            }
-            if !dynamicTypeSize.isAccessibilitySize { recordButton }
-            // Stand und Watch links, das Menü „Optionen“ rechts in derselben Zeile (keine eigene Zeile mehr darunter).
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .top, spacing: 8) {
+                    .buttonStyle(.plain).padding(.vertical, -10)   // 44 pt Tippfläche, ohne die Kapsel höher zu machen
+                    .accessibilityLabel("Sprech-Optionen").accessibilityValue(conversationExpanded ? "Geöffnet" : "Geschlossen")
+                    .accessibilityHint("Zeigt oder verbirgt Freisprechen, Vorlesen der Antwort, Stimme und Mikrofon")
+                    .accessibilityIdentifier("conversationControls")
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if model.processing { ProgressView().controlSize(.small).accessibilityLabel("Verarbeitung läuft") }
-                        Text(model.status).font(.subheadline.weight(.medium)).accessibilityIdentifier("status")
+                        Text(model.status).font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 2).accessibilityIdentifier("status")
                     }
-                    Label(model.reachable ? "Watch verbunden" : "Watch-Übergabe bei nächster Verbindung", systemImage: model.reachable ? "applewatch" : "clock")
-                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                    recoveryButton.font(.footnote).buttonStyle(.borderless)
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 optionsMenu
+                capsuleRecordButton
             }
-            recoveryButton.font(.footnote).buttonStyle(.borderless)
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(VoicePalette.border, lineWidth: 1))
+        }
+        .padding(.leading, 16).padding(.trailing, 10).padding(.vertical, 10)
+        .background(VoicePalette.background, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(VoicePalette.border, lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.12), radius: 12, y: 4)
+        .padding(.horizontal, 16).padding(.bottom, 8)
+    }
+    private var capsuleTitle: String {
+        if model.conversationRunning { return "Gespräch läuft" }
+        if model.recording { return "Aufnahme läuft · höchstens 30 Sekunden" }
+        return model.assistantMode ? "Mit dem Assistenten sprechen" : "Sprachnotiz"
+    }
+    /// Hauptknopf der Kapsel: runde Fläche von 52 pt; Beschriftung und Hinweis wie beim bisherigen Knopf (`record`).
+    private var capsuleRecordButton: some View {
+        let active = model.recording || model.conversationRunning
+        return Button { recordTapped() } label: {
+            Image(systemName: active ? "stop.fill" : "mic.fill").font(.title3.weight(.semibold))
+                .foregroundStyle(active ? Color.white : VoicePalette.ink)
+                .frame(width: 52, height: 52)
+                .background(active ? Color.red : VoicePalette.brand, in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("record")
+        .accessibilityLabel(recordTitle)
+        .accessibilityHint(recordHint)
     }
     /// Nur wenn es etwas zu wiederholen gibt (Fehlerzustand, Wiederherstellung, wartende Aufnahme); sonst fehlt der Knopf.
     @ViewBuilder private var recoveryButton: some View {
@@ -330,36 +270,15 @@ private struct VoiceHome: View {
         }
         .accessibilityLabel("Optionen").accessibilityIdentifier("captureOptions")
     }
-    private var emptyHistory: some View {
-        ContentUnavailableView("Raum für deine Gedanken", systemImage: "text.bubble", description: Text("Deine erste Aufnahme und die Antwort erscheinen hier."))
-            .voiceCard()
-    }
     #endif
 
-    @ViewBuilder private var conversationControls: some View {
-        #if os(watchOS)
+    #if os(watchOS)
+    private var conversationControls: some View {
         NavigationLink { ScrollView { conversationOptions.padding() }.navigationTitle("Gespräch") } label: {
             Label("Gespräch", systemImage: "bubble.left.and.bubble.right")
         }.accessibilityIdentifier("conversationControls")
-        #else
-        // Eigener Aufklapper statt `DisclosureGroup`: Die Gruppe beschneidet ihren Inhalt, und der Systemschalter von iOS 26 ragte
-        // rechts über die Kante (abgeschnittene Schalter). Hier beschneidet nichts.
-        VStack(alignment: .leading, spacing: 10) {
-            Button { withAnimation(.easeInOut(duration: 0.2)) { conversationExpanded.toggle() } } label: {
-                HStack(spacing: 8) {
-                    Text("Gespräch").foregroundStyle(VoicePalette.text)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(VoicePalette.accent)
-                        .rotationEffect(.degrees(conversationExpanded ? 90 : 0)).accessibilityHidden(true)
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).padding(.vertical, -8)   // 44 pt Tippfläche, ohne die Karte höher zu machen
-            .accessibilityLabel("Gespräch").accessibilityValue(conversationExpanded ? "Geöffnet" : "Geschlossen")
-            .accessibilityHint("Zeigt oder verbirgt die Einstellungen des Gesprächs")
-            if conversationExpanded { conversationOptions }
-        }
-        #endif
     }
+    #endif
     private var conversationOptions: some View {
         VStack(alignment: .leading, spacing: 10) {
             VoiceToggleRow(title: "Antwort vorlesen", isOn: $model.autoPlayReplies, identifier: "autoPlayReplies")
@@ -398,21 +317,6 @@ private struct VoiceHome: View {
         if model.assistantMode { return "Gespräch starten" }
         #endif
         return "Sprechen"
-    }
-    /// Überschrift der Karte: mit Freisprechen führt der Hauptknopf ins Gespräch, sonst zur Sprachnotiz.
-    private var cardTitle: String {
-        if model.recording { return "Aufnahme läuft" }
-        #if os(iOS)
-        if model.assistantMode { return "Dein Assistent" }
-        #endif
-        return "Deine Sprachnotiz"
-    }
-    private var cardSubtitle: String {
-        if model.recording { return "Zum Beenden sichern · maximal 30 Sekunden" }
-        #if os(iOS)
-        if model.assistantMode { return "Frag nach Büchern, Besprechungen, Notizen und Ablage" }
-        #endif
-        return "Lokal aufnehmen, verarbeiten und aufbewahren"
     }
     private var recordHint: String {
         if model.recording { return "Beendet die Aufnahme und speichert sie auf diesem Gerät." }
@@ -482,7 +386,7 @@ private struct VoiceEntryRow: View {
     }
 }
 
-private struct VoiceEntryDetail: View {
+struct VoiceEntryDetail: View {
     @ObservedObject var model: VoiceModel
     let original: Entry
     @Environment(\.dismiss) private var dismiss
@@ -736,7 +640,7 @@ struct ProcessingDisclosure: View {
     }
 }
 
-private struct NoteDeletion: ViewModifier {
+struct NoteDeletion: ViewModifier {
     @ObservedObject var model: VoiceModel
     let entry: Entry
     var toolbar = false

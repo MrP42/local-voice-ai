@@ -1,22 +1,35 @@
-"""Offline: gleiche Kopfzeile und Suche in allen Reitern des iPhones.
+"""Offline: gleiche Kopfzeile und Suche in allen Reitern des iPhones; Ablage über den Knopf oben statt als Reiter.
 
 Patrick 05.12.2026: Überschriften ganz oben, in der Schriftgröße von „Vorlesen“/„Bibliothek“
 (`.toolbarTitleDisplayMode(.inlineLarge)`: großer Titel und Knöpfe in einer Zeile, kein leerer
 Streifen) und überall dieselbe Suche wie ursprünglich in „Vorlesen“: `.searchable` in
 Standardplatzierung (runde Form, erscheint beim Herunterziehen), nie `.navigationBarDrawer(… .always)`
 und kein eigenes Suchfeld im Inhalt. Jede Prüfung hat eine Gegenprobe, die sie im Speicher bricht.
+
+I1 (lva#1136) und I11 (lva#1171, Patrick 05.12.2026, 05:32 MEZ: „Die Ablage soll kein eigener Menüpunkt unten sein
+sondern oben über einen Button erreichbar sein“): „Sprechen“ und „Transkripte“ sind der Reiter „Gespräche“; die
+Reiterleiste hat keine Ablage mehr. Jede Kopfzeile trägt `AblageButton` links vom Plus, und der Reiter schiebt
+`AblageStart` in seinen eigenen Stapel (Zurück führt an die Ausgangsstelle). Die Ablage behält Titel und Suche.
 """
 import pathlib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
+APP = "Shared/VoiceApp.swift"
+BUTTON = "iPhone/ModelPanel.swift"
+# Reiter mit Ablage-Knopf: Datei und der Anfang des Plus-Menüs, vor dem der Knopf stehen muss.
+ABLAGE_ACCESS = {
+    "Gespräche": ("iPhone/MeetingLibrary.swift", 'Button("Besprechung aufnehmen"'),
+    "Vorlesen": ("iPhone/Library/ReadingPagesViews.swift", "ReadingPageAddItems(pickingPhotos: $pickingPhotos"),
+    "Bibliothek": ("iPhone/Library/LibraryViews.swift", "TextIntakeMenuItems(importingFiles: $importing"),
+}
+
+# Seiten mit der gemeinsamen Kopfzeile: die drei Reiter und die Ablage (Unterseite, über den Knopf oben).
 TABS = {
-    "Sprechen": ("Shared/VoiceApp.swift",
-                 '.navigationTitle("Sprechen")\n                .toolbarTitleDisplayMode(.inlineLarge)', None),
-    "Transkripte": ("iPhone/MeetingLibrary.swift",
-                    '.navigationTitle("Transkripte").toolbarTitleDisplayMode(.inlineLarge)',
-                    '.searchable(text: $query, prompt: "Titel, Person oder Inhalt")'),
+    "Gespräche": ("iPhone/MeetingLibrary.swift",
+                  '.navigationTitle("Gespräche").toolbarTitleDisplayMode(.inlineLarge)',
+                  '.searchable(text: $query, prompt: "Titel, Person oder Inhalt")'),
     "Vorlesen": ("iPhone/Library/ReadingPagesViews.swift",
                  '.navigationTitle("Vorlesen")\n            .toolbarTitleDisplayMode(.inlineLarge)',
                  '.searchable(text: $query, prompt: "Titel oder Text")'),
@@ -50,16 +63,92 @@ def header_guard(sources):
     assert 'TextField("Titel oder Autor suchen"' not in library
     ablage = sources["iPhone/Ablage/AblageViews.swift"]
     assert '.navigationTitle("Ablage")\n        .navigationBarTitleDisplayMode(.large)' not in ablage
-    speaking = sources["Shared/VoiceApp.swift"]
-    assert '.navigationTitle("Local Voice")\n                .navigationBarTitleDisplayMode(.inline)' not in speaking
+
+
+def tab_bar_guard(sources):
+    """Reiterleiste: Gespräche, Vorlesen, Bibliothek in dieser Reihenfolge; keine Ablage, kein Sprechen, keine Transkripte."""
+    app = sources[APP]
+    order = [app.find('Label("%s", systemImage:' % name) for name in ("Gespräche", "Vorlesen", "Bibliothek")]
+    assert -1 not in order and order == sorted(order), order
+    assert app.count(".tabItem {") == 3
+    for gone in ('Label("Ablage"', 'Label("Sprechen", systemImage: "waveform") }.tag', 'Label("Transkripte"', "AblageTab()", ".tag(4)"):
+        assert gone not in app, gone
+    assert "enum PhoneTab: Hashable { case conversations, reading, library }" in app
+    assert "struct AblageTab" not in sources["iPhone/Ablage/AblageViews.swift"]
+
+
+def ablage_access_guard(sources):
+    """Ablage-Knopf in jeder Kopfzeile links vom Plus; die Seite liegt im Stapel des Reiters, ohne eigenen Stapel."""
+    button = sources[BUTTON]
+    assert "struct AblageButton: View {" in button
+    assert '.accessibilityLabel("Ablage")' in button
+    assert 'Image(systemName: "folder").frame(minWidth: 44, minHeight: 44)' in button
+    for name, (path, plus) in ABLAGE_ACCESS.items():
+        source = sources[path]
+        item = "ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }"
+        assert source.count(item) == 1, name
+        assert plus in source and source.index(item) < source.index(plus), name
+        assert source.count(".navigationDestination(isPresented: $showAblage) { AblageStart() }") == 1, name
+    ablage = sources["iPhone/Ablage/AblageViews.swift"]
+    start = ablage.split("struct AblageStart: View {", 1)[1].split("// MARK: Baum und Liste", 1)[0]
+    # Unterseite: kein eigener Stapel und nichts links in der Leiste (dort steht „Zurück“).
+    assert "NavigationStack" not in start
+    assert ".topBarLeading" not in start
+
+
+def all_sources():
+    paths = {path for path, _, _ in TABS.values()} | {path for path, _ in ABLAGE_ACCESS.values()} | {APP, BUTTON}
+    return {path: read(path) for path in paths}
 
 
 class TabHeaderTests(unittest.TestCase):
+    def test_tab_bar_has_no_ablage_and_one_conversations_tab(self):
+        sources = all_sources()
+        tab_bar_guard(sources)
+        probes = [
+            (APP, 'Label("Gespräche", systemImage: "bubble.left.and.bubble.right")', 'Label("Transkripte", systemImage: "doc.text")'),
+            (APP, "            LibraryTab().tabItem {", '            AblageStart().tabItem { Label("Ablage", systemImage: "folder") }.tag(PhoneTab.library)\n            LibraryTab().tabItem {'),
+            (APP, "enum PhoneTab: Hashable { case conversations, reading, library }", "enum PhoneTab: Hashable { case conversations, reading, library, ablage }"),
+            ("iPhone/Ablage/AblageViews.swift", "struct AblageStart: View {", "struct AblageTab: View {\n    var body: some View { NavigationStack { AblageStart() } }\n}\n\nstruct AblageStart: View {"),
+        ]
+        for path, old, new in probes:
+            changed = dict(sources)
+            changed[path] = sources[path].replace(old, new, 1)
+            self.assertNotEqual(changed[path], sources[path], old)
+            with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
+                tab_bar_guard(changed)
+
+    def test_every_header_opens_ablage_left_of_plus(self):
+        sources = all_sources()
+        ablage_access_guard(sources)
+        item = "ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }"
+        destination = ".navigationDestination(isPresented: $showAblage) { AblageStart() }"
+        probes = [(BUTTON, '.accessibilityLabel("Ablage")', ""),
+                  (BUTTON, ".frame(minWidth: 44, minHeight: 44)", ".frame(minWidth: 30, minHeight: 30)"),
+                  ("iPhone/Ablage/AblageViews.swift", ".toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }",
+                   ".toolbar { ToolbarItem(placement: .topBarLeading) { SettingsButton() } }"),
+                  ("iPhone/Ablage/AblageViews.swift", "        List {\n            if konto.account == nil {", "        NavigationStack { List {\n            if konto.account == nil {")]
+        for path, _ in ABLAGE_ACCESS.values():
+            probes += [(path, item, ""), (path, destination, "")]
+        # Knopf hinter dem Plus statt davor: in „Gespräche“ den Eintrag ans Ende der Leiste setzen.
+        path, plus = ABLAGE_ACCESS["Gespräche"]
+        moved = sources[path].replace("                " + item + "\n", "", 1).replace(
+            '                ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }\n',
+            '                ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }\n                ' + item + "\n", 1)
+        self.assertNotEqual(moved, sources[path])
+        with self.subTest(counterprobe="Knopf hinter dem Plus"), self.assertRaises(AssertionError):
+            ablage_access_guard({**sources, path: moved})
+        for path, old, new in probes:
+            changed = dict(sources)
+            changed[path] = sources[path].replace(old, new, 1)
+            self.assertNotEqual(changed[path], sources[path], old)
+            with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
+                ablage_access_guard(changed)
+
     def test_all_tabs_share_title_style_and_pull_down_search(self):
         sources = {path: read(path) for path, _, _ in TABS.values()}
         header_guard(sources)
         probes = [
-            ("Shared/VoiceApp.swift", ".toolbarTitleDisplayMode(.inlineLarge)", ".navigationBarTitleDisplayMode(.inline)"),
             ("iPhone/MeetingLibrary.swift", '.searchable(text: $query, prompt: "Titel, Person oder Inhalt")',
              '.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Titel, Person oder Inhalt")'),
             ("iPhone/MeetingLibrary.swift", ".toolbarTitleDisplayMode(.inlineLarge)", ".navigationBarTitleDisplayMode(.inline)"),

@@ -178,7 +178,7 @@ final class VoiceUITests: XCTestCase {
     #endif
     func testConversationOptionsDoNotRecordUntilStartedAndCanStop() throws {
         let app = XCUIApplication(); app.launchArguments = ["--no-handsfree"]; app.launch()
-        app.buttons["Gespräch"].firstMatch.tap()
+        app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
         XCTAssertTrue(handsFree.waitForExistence(timeout: 5))
         XCTAssertEqual(handsFree.value as? String, "0")
@@ -212,9 +212,9 @@ final class VoiceUITests: XCTestCase {
         handsFree.tap()
         XCTAssertEqual(record.label, "Sprechen")
     }
-    /// Öffnet das Gespräch über „Gespräch“ › Freisprechen › Hauptknopf (Freisprechen wird danach mit `closeAssistant` zurückgesetzt).
+    /// Öffnet das Gespräch über die Sprech-Optionen der Aufnahme-Kapsel › Freisprechen › Hauptknopf (Freisprechen wird danach mit `closeAssistant` zurückgesetzt).
     private func openAssistant(_ app: XCUIApplication) {
-        app.buttons["Gespräch"].firstMatch.tap()
+        app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
         XCTAssertTrue(handsFree.waitForExistence(timeout: 5))
         if handsFree.value as? String != "1" { handsFree.tap() }
@@ -591,7 +591,7 @@ final class VoiceUITests: XCTestCase {
     func testConversationRearmsAfterEmptyTranscription() throws {
         // Aufnahme-Unterhaltung: `--legacy-conversation` lässt den Hauptknopf auch mit Freisprechen aufnehmen.
         let app = XCUIApplication(); app.launchArguments = ["--conversation-no-speech-probe", "--legacy-conversation"]; app.launch()
-        app.buttons["Gespräch"].firstMatch.tap()
+        app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
         let originalHandsFree = handsFree.value as? String
         if originalHandsFree != "1" { handsFree.tap() }
@@ -606,7 +606,7 @@ final class VoiceUITests: XCTestCase {
     }
     func testConversationRearmsAfterReplyAndPausesWhenLeavingApp() throws {
         let app = XCUIApplication(); app.launchArguments = ["--conversation-cycle-probe", "--legacy-conversation"]; app.launch()
-        app.buttons["Gespräch"].firstMatch.tap()
+        app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"], playback = app.switches["autoPlayReplies"]
         let originalHandsFree = handsFree.value as? String, originalPlayback = playback.value as? String
         if originalHandsFree != "1" { handsFree.tap() }
@@ -625,8 +625,8 @@ final class VoiceUITests: XCTestCase {
     #endif
     #if os(iOS)
     func testSwipeDeleteWaitsForConfirmation() throws {
+        // Sprachnotizen stehen in der Liste „Gespräche“ (I1); eine eigene Verlauf-Seite gibt es nicht mehr.
         let app = XCUIApplication(); app.launchArguments = ["--original-playback-probe"]; app.launch()
-        app.buttons["historyButton"].tap()
         let note = app.buttons["historyEntry"].firstMatch
         XCTAssertTrue(note.waitForExistence(timeout: 10)); note.swipeLeft()
         app.buttons["swipeDeleteNote"].tap()
@@ -723,7 +723,7 @@ final class VoiceUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff"]
         app.launch()
-        XCTAssertTrue(app.navigationBars["Transkripte"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Gespräche"].waitForExistence(timeout: 15))
         // Liste (lva#837): der Eintrag trägt den Status „Protokoll fertig“ in seiner Beschriftung.
         let ready = app.buttons.matching(NSPredicate(format: "identifier == 'meetingEntry' AND label CONTAINS 'Protokoll fertig'")).firstMatch
         XCTAssertTrue(ready.waitForExistence(timeout: 180))
@@ -751,33 +751,38 @@ final class VoiceUITests: XCTestCase {
         record.tap()
         XCTAssertEqual(record.label, "Sprechen")
     }
-    func testHistoryNavigationAndModelDismissal() throws {
+    func testNotesInConversationsSearchAndModelDismissal() throws {
         let app = XCUIApplication(); app.launch()
         app.buttons["settings"].tap()
         XCTAssertTrue(app.buttons["Fertig"].waitForExistence(timeout: 10))
         app.buttons["Fertig"].tap()
         XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10))
-        // Der Verlauf ist kein Tab mehr: oben links auf „Sprechen“ öffnet er als Unterseite.
+        // Ein Reiter „Gespräche“ (I1): Sprachnotizen stehen in der Liste, der Verlauf ist weder Reiter noch Unterseite.
+        XCTAssertTrue(app.navigationBars["Gespräche"].exists)
         XCTAssertFalse(app.tabBars.buttons["Verlauf"].exists)
-        app.buttons["historyButton"].tap()
-        XCTAssertTrue(app.navigationBars["Verlauf"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["historyButton"].exists)
+        // Die Ablage ist kein Reiter (I11): Der Knopf oben öffnet sie als Seite, „Zurück“ führt zur Liste.
+        XCTAssertFalse(app.tabBars.buttons["Ablage"].exists)
+        XCTAssertFalse(app.tabBars.buttons["Transkripte"].exists)
+        app.buttons["ablageButton"].tap()
+        XCTAssertTrue(app.navigationBars["Ablage"].waitForExistence(timeout: 10))
+        keepScreenshot(app, name: "Ablage-als-Seite")
+        app.navigationBars["Ablage"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10))
         let entry = app.buttons.matching(identifier: "historyEntry").firstMatch
         XCTAssertTrue(entry.waitForExistence(timeout: 10)); entry.tap()
         XCTAssertTrue(app.staticTexts["Deine Aufnahme"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Antwort"].exists)
         keepScreenshot(app, name: "Sprachnotiz")
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10))
+        keepScreenshot(app, name: "Gespraeche-Liste")
         app.swipeDown()
-        let search = app.textFields["historySearch"]
+        let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap(); search.typeText("zz_nonexistent_voice_note_zz")
-        XCTAssertTrue(app.staticTexts["Keine passende Aufnahme"].waitForExistence(timeout: 10))
-        keepScreenshot(app, name: "Verlauf-Suche")
-        let cancelSearch = app.buttons["closeSearch"]
-        XCTAssertTrue(cancelSearch.waitForExistence(timeout: 5)); cancelSearch.tap()
-        app.navigationBars["Verlauf"].buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["historyButton"].exists)
+        XCTAssertTrue(app.staticTexts["Keine Treffer für „zz_nonexistent_voice_note_zz“."].waitForExistence(timeout: 10))
+        keepScreenshot(app, name: "Gespraeche-Suche")
     }
     func testModelPanelShowsLocalModelChoices() throws {
         let app = XCUIApplication(); app.launch()

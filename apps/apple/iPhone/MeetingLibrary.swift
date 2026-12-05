@@ -716,7 +716,16 @@ private struct MeetingSection<Content: View>: View {
     }
 }
 
+/// Reiter „Gespräche“ (I1, lva#1136): Besprechungen und Sprachnotizen in einer Liste, unten die Aufnahme-Kapsel.
 struct MeetingLibraryView: View {
+    /// Sprachnotizen stehen als Art „Notiz“ in derselben Liste.
+    @ObservedObject var voice: VoiceModel
+    /// Aufnahme-Kapsel der Sprechseite; sie hält den Zustand von Aufnahme und Gespräch.
+    let capsule: AnyView
+    /// Wiederherstellung beschädigter Sprachnotizen; nur gesetzt, wenn etwas zu retten ist.
+    let recovery: AnyView?
+    /// Öffnet das Gespräch mit dem Assistenten als Vollbild.
+    let startAssistant: () -> Void
     @StateObject private var library = MeetingLibrary.shared
     @State private var importer = false
     @State private var recordLive = false
@@ -739,19 +748,37 @@ struct MeetingLibraryView: View {
     /// Angezeigter Zustimmungsdialog für eine externe Auswertung.
     @State private var consentShown: ModelConsentRequest?
     @State private var query = ""
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var filter = MeetingListing.Filter.all
+    @State private var kind = ConversationKind.all
     @State private var renaming: MeetingDocument?
     @State private var renameText = ""
     @State private var deleting: MeetingDocument?
+    /// Ablage als Seite über diesem Reiter (I11, lva#1171).
+    @State private var showAblage = AblageButton.opensAtLaunch
 
-    private var groups: [(title: String, items: [MeetingDocument])] {
-        let visible = library.documents.filter {
-            MeetingListing.matches($0, filter: filter)
-                && MeetingListing.matches(searchText: library.searchIndex[$0.id] ?? MeetingListing.searchText($0), query: query)
-        }
-        return MeetingListing.grouped(visible, now: Date(), calendar: .current)
+    init(voice: VoiceModel, capsule: AnyView, recovery: AnyView?, startAssistant: @escaping () -> Void) {
+        self.voice = voice
+        self.capsule = capsule
+        self.recovery = recovery
+        self.startAssistant = startAssistant
     }
+
+    /// Sichtbare Einträge nach Art und Suche, nach Tagen gruppiert (neueste zuerst).
+    private var groups: [ConversationGroup] {
+        var items: [ConversationItem] = []
+        if kind != .notes {
+            items += library.documents.filter {
+                kind.shows($0) && MeetingListing.matches(searchText: library.searchIndex[$0.id] ?? MeetingListing.searchText($0), query: query)
+            }.map { ConversationItem.meeting($0) }
+        }
+        if kind == .all || kind == .notes {
+            let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            items += voice.entries.filter {
+                text.isEmpty || ($0.transcript ?? "").localizedCaseInsensitiveContains(text) || ($0.reply ?? "").localizedCaseInsensitiveContains(text)
+            }.map { ConversationItem.note($0) }
+        }
+        return ConversationGroup.grouped(items, now: Date(), calendar: .current)
+    }
+    private var isEmpty: Bool { library.documents.isEmpty && voice.entries.isEmpty }
     private func beginRename(_ doc: MeetingDocument) {
         renameText = doc.titleIsUser == true ? (doc.title ?? "") : MeetingListing.title(doc)
         renaming = doc
@@ -793,68 +820,78 @@ struct MeetingLibraryView: View {
         var id: URL { url }
     }
 
+    private func meetingRow(_ doc: MeetingDocument) -> some View {
+        NavigationLink { MeetingDetailView(library: library, original: doc) } label: {
+            MeetingRow(doc: doc, status: library.listingStatus(doc), paused: library.backgroundPaused,
+                       detail: library.running == doc.id ? library.status : nil)
+        }
+        .accessibilityIdentifier("meetingEntry")
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("Löschen", systemImage: "trash", role: .destructive) { deleting = doc }.tint(VoicePalette.danger)
+            Button("Umbenennen", systemImage: "pencil") { beginRename(doc) }.tint(Color(red: 0, green: 0.36, blue: 0.75))
+        }
+        .contextMenu {
+            Button("Umbenennen", systemImage: "pencil") { beginRename(doc) }
+            ShareLink(item: MeetingExport.text(doc), preview: SharePreview(MeetingListing.title(doc))) {
+                Label("Teilen", systemImage: "square.and.arrow.up")
+            }
+            Button("Löschen", systemImage: "trash", role: .destructive) { deleting = doc }
+        }
+    }
+
+    /// Sprachnotiz: öffnet Aufnahme und Antwort; Löschen mit Rückfrage wie bisher im Verlauf.
+    private func noteRow(_ entry: Entry) -> some View {
+        NavigationLink { VoiceEntryDetail(model: voice, original: entry) } label: { VoiceNoteRow(entry: entry) }
+            .accessibilityIdentifier("historyEntry")
+            .modifier(NoteDeletion(model: voice, entry: entry))
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
-                            Button { recordLive = true } label: {
-                                Label("Aufnehmen", systemImage: "record.circle")
-                                    .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(VoicePalette.ink)
-                            }.buttonStyle(VoicePrimaryButtonStyle(recording: false))
-                                .accessibilityLabel("Besprechung aufnehmen").accessibilityIdentifier("recordMeeting")
-                            Button { importer = true } label: {
-                                Label("Importieren", systemImage: "square.and.arrow.down")
-                                    .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(VoicePalette.ink)
-                            }.buttonStyle(VoicePrimaryButtonStyle(recording: false))
-                                .disabled(library.importBusy).opacity(library.importBusy ? 0.6 : 1)
-                                .accessibilityLabel("Audio oder Video importieren").accessibilityIdentifier("importMeeting")
-                        }
-                        if library.importBusy { ProgressView("Original sichern") }
-                        if let error = library.error {
-                            Text(error).font(.subheadline)
-                            if let request = library.consentRequest {
-                                Button("Zustimmung für \(request.target.vendor) …", systemImage: "hand.raised") { consentShown = request }
-                                    .frame(minHeight: 44).accessibilityIdentifier("minutesConsent")
-                            }
-                            if let id = library.localMinutesAvailable.first {
-                                Button("Auf dem iPhone erstellen", systemImage: "iphone") { library.createMinutesLocally(id) }
-                                    .frame(minHeight: 44).accessibilityIdentifier("minutesLocal")
-                            }
-                            Button("Erneut versuchen", systemImage: "arrow.clockwise") { library.retry() }.frame(minHeight: 44)
-                        }
-                    }.buttonStyle(.borderless)
-                } footer: {
-                    Text("Anrufaufzeichnungen aus Dateien importieren. Kein Live-Zugriff auf Telefon-, Teams- oder WhatsApp-Anrufe.")
+                if let recovery {
+                    Section { recovery.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
                 }
-                if !library.documents.isEmpty {
-                    MeetingFilterBar(selection: $filter)
+                // Übernahme und Fehler nur, wenn es etwas zu sagen gibt. Aufnehmen und Importieren stehen im Plus-Menü (keine großen Kacheln).
+                if library.importBusy || library.error != nil {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if library.importBusy { ProgressView("Original sichern") }
+                            if let error = library.error {
+                                Text(error).font(.subheadline)
+                                if let request = library.consentRequest {
+                                    Button("Zustimmung für \(request.target.vendor) …", systemImage: "hand.raised") { consentShown = request }
+                                        .frame(minHeight: 44).accessibilityIdentifier("minutesConsent")
+                                }
+                                if let id = library.localMinutesAvailable.first {
+                                    Button("Auf dem iPhone erstellen", systemImage: "iphone") { library.createMinutesLocally(id) }
+                                        .frame(minHeight: 44).accessibilityIdentifier("minutesLocal")
+                                }
+                                Button("Erneut versuchen", systemImage: "arrow.clockwise") { library.retry() }.frame(minHeight: 44)
+                            }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+                if !isEmpty {
+                    MeetingFilterBar(selection: $kind)
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
-                if library.documents.isEmpty {
-                    Section { Text("Noch keine Besprechung. Nimm eine auf oder importiere eine Datei.").foregroundStyle(VoicePalette.secondaryText) }
+                if isEmpty {
+                    Section {
+                        Text("Noch nichts aufgenommen. Tippe unten auf das Mikrofon für eine Sprachnotiz oder oben auf Plus für eine Besprechung.")
+                            .foregroundStyle(VoicePalette.secondaryText)
+                    } footer: {
+                        Text("Anrufaufzeichnungen aus Dateien importieren. Kein Live-Zugriff auf Telefon-, Teams- oder WhatsApp-Anrufe.")
+                    }
                 } else if groups.isEmpty {
-                    Section { Text(query.isEmpty ? "Keine Besprechung in dieser Auswahl." : "Keine Treffer für „\(query)“.").foregroundStyle(VoicePalette.secondaryText) }
+                    Section { Text(query.isEmpty ? "Nichts in dieser Auswahl." : "Keine Treffer für „\(query)“.").foregroundStyle(VoicePalette.secondaryText) }
                 }
-                ForEach(groups.map { MeetingGroup(title: $0.title, items: $0.items) }) { group in
+                ForEach(groups) { group in
                     Section(group.title) {
-                        ForEach(group.items) { doc in
-                            NavigationLink { MeetingDetailView(library: library, original: doc) } label: {
-                                MeetingRow(doc: doc, status: library.listingStatus(doc), paused: library.backgroundPaused,
-                                           detail: library.running == doc.id ? library.status : nil)
-                            }
-                            .accessibilityIdentifier("meetingEntry")
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("Löschen", systemImage: "trash", role: .destructive) { deleting = doc }.tint(VoicePalette.danger)
-                                Button("Umbenennen", systemImage: "pencil") { beginRename(doc) }.tint(Color(red: 0, green: 0.36, blue: 0.75))
-                            }
-                            .contextMenu {
-                                Button("Umbenennen", systemImage: "pencil") { beginRename(doc) }
-                                ShareLink(item: MeetingExport.text(doc), preview: SharePreview(MeetingListing.title(doc))) {
-                                    Label("Teilen", systemImage: "square.and.arrow.up")
-                                }
-                                Button("Löschen", systemImage: "trash", role: .destructive) { deleting = doc }
+                        ForEach(group.items) { item in
+                            switch item {
+                            case .meeting(let doc): meetingRow(doc)
+                            case .note(let entry): noteRow(entry)
                             }
                         }
                     }
@@ -864,8 +901,9 @@ struct MeetingLibraryView: View {
             .scrollContentBackground(.hidden)
             .background(VoicePalette.background)
             // Kopfzeile und Suche wie in allen Reitern: großer Titel oben in der Leiste, Suche beim Herunterziehen.
+            .safeAreaInset(edge: .bottom, spacing: 0) { capsule }
             .searchable(text: $query, prompt: "Titel, Person oder Inhalt")
-            .navigationTitle("Transkripte").toolbarTitleDisplayMode(.inlineLarge)
+            .navigationTitle("Gespräche").toolbarTitleDisplayMode(.inlineLarge)
             .alert("Besprechung umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Titel", text: $renameText).accessibilityIdentifier("meetingTitleField")
                 Button("Abbrechen", role: .cancel) { renaming = nil }
@@ -888,7 +926,26 @@ struct MeetingLibraryView: View {
                     Task { await library.decide(decision, for: request) }
                 }
             }
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
+            // Kopfzeile: Ablage, Plus, Einstellungen; in allen Reitern in dieser Reihenfolge.
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Besprechung aufnehmen", systemImage: "record.circle") { recordLive = true }
+                            .accessibilityIdentifier("recordMeeting")
+                        Button("Mit dem Assistenten sprechen", systemImage: "bubble.left.and.bubble.right") { startAssistant() }
+                            .accessibilityIdentifier("startAssistant")
+                        Button("Audio oder Video importieren", systemImage: "square.and.arrow.down") { importer = true }
+                            .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
+                    } label: {
+                        Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Aufnehmen oder importieren")
+                    .accessibilityIdentifier("conversationsAdd")
+                }
+                ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }
+            }
+            .navigationDestination(isPresented: $showAblage) { AblageStart() }
             .fullScreenCover(isPresented: $recordLive) { LiveMeetingScreen(library: library) }
             .fileImporter(isPresented: $importer, allowedContentTypes: [.audio, .movie], allowsMultipleSelection: false) { result in
                 switch result {

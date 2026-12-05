@@ -15,6 +15,29 @@ struct SettingsButton: View {
     }
 }
 
+/// Ablage aus jeder Kopfzeile öffnen (I11, lva#1171; Patrick 05.12.2026: kein eigener Menüpunkt unten). Der Knopf steht in allen
+/// Reitern links vom Plus. Die Seite schiebt der jeweilige Reiter mit `.navigationDestination(isPresented:)` in seinen eigenen Stapel:
+/// „Zurück“ führt an die Ausgangsstelle, Aufnahme und Wiedergabe laufen weiter.
+struct AblageButton: View {
+    @Binding var shown: Bool
+    var body: some View {
+        Button { shown = true } label: {
+            Image(systemName: "folder").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Ablage").accessibilityHint("Öffnet die Ablage als eigene Seite")
+        .accessibilityIdentifier("ablageButton")
+    }
+
+    /// Testbauten öffnen die Ablage mit `--ablage-tab` gleich beim Start über „Gespräche“ (früher der Reiter „Ablage“).
+    static var opensAtLaunch: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--ablage-tab")
+        #else
+        return false
+        #endif
+    }
+}
+
 struct ModelPanel: View {
     @ObservedObject var model: VoiceModel
     @ObservedObject private var downloads = ModelDownloads.shared

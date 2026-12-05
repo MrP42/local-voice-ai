@@ -1,12 +1,5 @@
 import SwiftUI
 
-/// Abschnitt der Liste (Heute, Gestern, …); der Titel ist innerhalb einer Liste eindeutig.
-struct MeetingGroup: Identifiable {
-    let title: String
-    let items: [MeetingDocument]
-    var id: String { title }
-}
-
 /// Zeile der Besprechungsliste (lva#837): Uhrzeit, Titel, Eckdaten, Status.
 struct MeetingRow: View {
     let doc: MeetingDocument
@@ -114,14 +107,116 @@ struct MeetingStatusLine: View {
     }
 }
 
-/// Auswahl über der Liste: Alle, Mit Protokoll, In Arbeit, Importiert.
+/// Arten in „Gespräche“ (I1, lva#1136): die Auswahl über der Liste.
+enum ConversationKind: String, CaseIterable {
+    case all = "Alle", notes = "Notizen", meetings = "Besprechungen", imported = "Importiert"
+
+    /// Besprechungen sind in der App aufgenommen; alles andere aus Dateien ist „Importiert“. Notizen sind keine Besprechungsdokumente.
+    func shows(_ doc: MeetingDocument) -> Bool {
+        switch self {
+        case .all: return true
+        case .notes: return false
+        case .meetings: return MeetingListing.isRecording(doc)
+        case .imported: return !MeetingListing.isRecording(doc)
+        }
+    }
+}
+
+/// Ein Eintrag der Liste „Gespräche“: Besprechung (aufgenommen oder importiert) oder Sprachnotiz.
+enum ConversationItem: Identifiable {
+    case meeting(MeetingDocument)
+    case note(Entry)
+
+    var id: String {
+        switch self {
+        case .meeting(let doc): return "besprechung-\(doc.id)"
+        case .note(let entry): return "notiz-\(entry.id.uuidString)"
+        }
+    }
+    var date: Date {
+        switch self {
+        case .meeting(let doc): return MeetingListing.date(doc)
+        case .note(let entry): return entry.createdAt
+        }
+    }
+}
+
+/// Abschnitt der Liste „Gespräche“ (Heute, Gestern, …); Besprechungen und Notizen stehen gemischt nach Zeit.
+struct ConversationGroup: Identifiable {
+    let title: String
+    let items: [ConversationItem]
+    var id: String { title }
+
+    /// Gruppen in Reihenfolge der Liste (neueste zuerst), innerhalb neueste zuerst; Abschnittsnamen wie in `MeetingListing.grouped`.
+    static func grouped(_ items: [ConversationItem], now: Date, calendar: Calendar) -> [ConversationGroup] {
+        var order: [String] = []
+        var groups: [String: [ConversationItem]] = [:]
+        for item in items.sorted(by: { $0.date > $1.date }) {
+            let key = MeetingListing.section(for: item.date, now: now, calendar: calendar)
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(item)
+        }
+        return order.map { ConversationGroup(title: $0, items: groups[$0] ?? []) }
+    }
+}
+
+/// Zeile einer Sprachnotiz in „Gespräche“: gleiche Form wie `MeetingRow` (Zeitblock, Titel, eine Zeile Stand).
+struct VoiceNoteRow: View {
+    let entry: Entry
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var title: String {
+        let text = (entry.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "Sprachnotiz" : text
+    }
+    private var stand: String { entry.reply == nil ? "Notiz · Verarbeitung folgt" : "Notiz · mit Antwort" }
+
+    var body: some View {
+        // Ab den Bedienungshilfen-Größen steht die Zeit über dem Titel, wie bei den Besprechungen.
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(entry.createdAt, format: .dateTime.day().month(.abbreviated).hour().minute())
+                    .font(.subheadline.weight(.semibold).monospacedDigit()).foregroundStyle(VoicePalette.secondaryText)
+                Text(title).font(.body.weight(.semibold)).lineLimit(3)
+                standLine
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 2) {
+                    Text(entry.createdAt, format: .dateTime.hour().minute())
+                        .font(.subheadline.weight(.semibold).monospacedDigit()).lineLimit(1).fixedSize()
+                    Text(entry.createdAt, format: .dateTime.day().month(.abbreviated))
+                        .font(.caption2).foregroundStyle(VoicePalette.secondaryText).lineLimit(1).fixedSize()
+                }
+                .frame(minWidth: 48)
+                .padding(.vertical, 6).padding(.horizontal, 4)
+                .background(VoicePalette.border, in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.body.weight(.semibold)).lineLimit(2)
+                    standLine
+                }
+            }
+            .padding(.vertical, 2)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var standLine: some View {
+        Label(stand, systemImage: "waveform").font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
+            .labelStyle(.titleAndIcon).lineLimit(1)
+    }
+}
+
+/// Auswahl über der Liste: Alle, Notizen, Besprechungen, Importiert.
 struct MeetingFilterBar: View {
-    @Binding var selection: MeetingListing.Filter
+    @Binding var selection: ConversationKind
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(MeetingListing.Filter.allCases, id: \.self) { filter in
+                ForEach(ConversationKind.allCases, id: \.self) { filter in
                     let active = filter == selection
                     Button { selection = filter } label: {
                         Text(filter.rawValue).font(.subheadline.weight(active ? .semibold : .regular))
