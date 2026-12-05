@@ -127,6 +127,20 @@ class TabHeaderTests(unittest.TestCase):
             with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
                 tab_bar_guard(changed)
 
+    def test_tab_headers_carry_exactly_two_symbols(self):
+        """Patrick 05.12.2026 (Gerät): „Die drei Punkte oben rechts in Bibliothek öffnet nichts“. Ein drittes Symbol in der
+        Leiste verdrängt iOS neben dem großen Titel in ein „…“. Deshalb: links nichts, rechts Ablage und Plus;
+        „Konto und Sync“ steht im Plus-Menü, ein Sync-Fehler im Inhalt."""
+        sources = all_sources()
+        for name, (path, _) in ABLAGE_ACCESS.items():
+            with self.subTest(tab=name):
+                self.assertNotIn(".topBarLeading", sources[path])
+        library = sources["iPhone/Library/LibraryViews.swift"]
+        menu = library.split("TextIntakeMenuItems(importingFiles: $importing", 1)[1].split("SettingsMenuItem()", 1)[0]
+        self.assertIn('Button { showSync = true } label: { Label("Konto und Sync", systemImage: syncIcon) }', menu)
+        self.assertIn("if sync.account != nil, sync.error != nil {", library)
+        self.assertIn('.accessibilityIdentifier("librarySyncError")', library)
+
     def test_every_header_opens_ablage_left_of_plus(self):
         sources = all_sources()
         ablage_access_guard(sources)

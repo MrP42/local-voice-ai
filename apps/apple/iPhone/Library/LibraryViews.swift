@@ -256,6 +256,10 @@ struct LibraryShelf: View {
         return best
     }
 
+    private var syncIcon: String {
+        sync.account == nil ? "icloud.slash" : (sync.error != nil ? "exclamationmark.icloud" : "checkmark.icloud")
+    }
+
     var body: some View {
         let shown = visible  // einmal je Durchlauf, das Regal zeichnet beim Hören laufend neu
         ScrollView {
@@ -273,6 +277,15 @@ struct LibraryShelf: View {
                     }
                 }
 
+                // Ein Sync-Fehler bleibt sichtbar, auch ohne Wolke in der Leiste.
+                if sync.account != nil, sync.error != nil {
+                    Button { showSync = true } label: {
+                        Label("Sync-Fehler · Details", systemImage: "exclamationmark.icloud")
+                            .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(VoicePalette.danger)
+                    .accessibilityIdentifier("librarySyncError")
+                }
                 if let (book, rec, isAudio) = resume, query.isEmpty, filter == .all {
                     let facts = resumeFacts(book, rec, isAudio: isAudio)
                     Text(isAudio ? "WEITERHÖREN" : "WEITERLESEN").font(.caption.weight(.semibold)).tracking(0.6).foregroundStyle(VoicePalette.secondaryText)
@@ -342,6 +355,10 @@ struct LibraryShelf: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     TextIntakeMenuItems(importingFiles: $importing, pickingPhotos: $pickingPhotos, scanning: $scanning)
+                    Divider()
+                    Button { showSync = true } label: { Label("Konto und Sync", systemImage: syncIcon) }
+                        .accessibilityLabel("Konto und Sync: \(sync.status)")
+                        .accessibilityIdentifier("librarySync")
                     SettingsMenuItem()
                 } label: {
                     Label("Hinzufügen", systemImage: "plus")
@@ -349,12 +366,9 @@ struct LibraryShelf: View {
                 .accessibilityLabel("Buch, Hörbuch oder Text hinzufügen")
                 .accessibilityIdentifier("libraryAdd")
             }
-            // Die Einstellungen stehen im Plus-Menü (wie in „Gespräche“): Zwei Symbole lassen dem großen Titel Platz.
-            ToolbarItem(placement: .topBarLeading) {
-                Button { showSync = true } label: {
-                    Image(systemName: sync.account == nil ? "icloud.slash" : (sync.error != nil ? "exclamationmark.icloud" : "checkmark.icloud"))
-                }.accessibilityLabel("Konto und Sync: \(sync.status)")
-            }
+            // Einstellungen und „Konto und Sync“ stehen im Plus-Menü (wie in „Gespräche“). Genau zwei Symbole in der
+            // Leiste: Ein drittes (früher die Wolke links) verdrängt iOS neben dem großen Titel in ein „…“, das auf dem
+            // Gerät nichts öffnet (Patrick 05.12.2026).
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: PhoneLibrary.importTypes + [.image], allowsMultipleSelection: true) { result in
             guard case .success(let all) = result else { return }
