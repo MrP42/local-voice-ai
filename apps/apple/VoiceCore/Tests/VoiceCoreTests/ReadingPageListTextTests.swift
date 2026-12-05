@@ -97,4 +97,23 @@ final class ReadingPageListTextTests: XCTestCase {
         XCTAssertTrue(cut.allSatisfy { $0.count <= 1_500 })
         XCTAssertEqual(cut.joined(separator: "\n"), lines)
     }
+
+    /// Codex-Review #1134: gleich lange UTF-8-Änderung hinter dem Textkopf muss die Zusammenfassung erneuern.
+    func testSummaryKeyChangesForSameByteLengthEditBehindTheHead() throws {
+        let head = String(repeating: "a", count: 9_000)
+        var page = try ReadingPage(id: "page_probe", title: "Probe")
+        page.text = head + String(repeating: "b", count: 4_000)
+        let before = ReadingPageSummary.Key(page)
+        XCTAssertEqual(ReadingPageSummary(page: page).characters, 13_000)
+        page.text = head + String(repeating: "😀", count: 1_000)
+        XCTAssertEqual(page.text.utf8.count, 13_000, "gleicher UTF-8-Umfang")
+        XCTAssertNotEqual(ReadingPageSummary.Key(page), before)
+        XCTAssertEqual(ReadingPageSummary(page: page).characters, 10_000)
+    }
+
+    func testSummaryKeyIsStableForTheSameStoredBytes() throws {
+        let json = Data(#"{"title":"Probe","state":{"text":"Guten Morgen"}}"#.utf8)
+        let a = try ReadingPage(id: "page_probe", json: json), b = try ReadingPage(id: "page_probe", json: json)
+        XCTAssertEqual(ReadingPageSummary.Key(a), ReadingPageSummary.Key(b))
+    }
 }

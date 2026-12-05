@@ -199,7 +199,7 @@ def list_text_guard(views, core, model):
     assert "ReadingPageListText.preview(" not in row and "text.count" not in row
     assert "if let preview {" in row
     assert "lineLimit(large ? 3 : 1)" in row and ".font(.body.weight(.semibold))" in row
-    summary = section(model, "struct ReadingPageSummary", "struct Key")
+    summary = section(core, "struct ReadingPageSummary", "struct Key")
     assert "ReadingPageListText.preview(text: text, title: page.title)" in summary
     assert "characters = text.count" in summary
     relist = section(model, "private func relist() {", "private func editor()")
@@ -212,7 +212,8 @@ def list_text_guard(views, core, model):
     # Suchinvalidierung über den vollständigen Seitenstand, nicht über den Kopf-Hash (Katze → Hunde hinter 8 KB)
     assert "if shown != listed { listRevision &+= 1 }" in relist
     assert relist.index("if shown != listed") < relist.index("listed = shown")
-    assert "listRevision" not in section(model, "struct Key", "\n    }\n}")
+    # Summary-Schlüssel aus dem Fingerabdruck des ganzen Inhalts (Codex-Review #1134); XCTest deckt den Emoji-Fall ab
+    assert "revision = page.contentRevision" in section(core, "public struct Key", "\n    }\n}")
     assert "if Task.isCancelled { break }" in relist
     assert "withTaskCancellationHandler" in model and "task.cancel()" in model
     assert "SearchKey(query: trimmedQuery, revision: pages.listRevision)" in views
@@ -309,6 +310,9 @@ class ReadingPageConnectionTests(unittest.TestCase):
             ('            (#"\\[[^\\[\\]\\n]{0,80}\\]"#, " "),', ""),
             ("if titleCore.count >= 2, let rest = afterTitle(clean, titleCore) { clean = rest }", ""),
             ("guard minutes >= 60 else", "guard true else"),
+            ("preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)",
+             "preview = text.isEmpty ? nil : String(text.prefix(80))"),
+            ("revision = page.contentRevision", "revision = page.text.utf8.count"),
         ]:
             changed = core.replace(old, new)
             self.assertNotEqual(changed, core, old)
@@ -322,8 +326,6 @@ class ReadingPageConnectionTests(unittest.TestCase):
             ("if shown != listed { listRevision &+= 1 }", "if keys != currentKeys { listRevision &+= 1 }"),
             ("        if shown != listed { listRevision &+= 1 }\n        listed = shown\n",
              "        listed = shown\n        if shown != listed { listRevision &+= 1 }\n"),
-            ("preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)",
-             "preview = text.isEmpty ? nil : String(text.prefix(80))"),
         ]:
             changed = model.replace(old, new)
             self.assertNotEqual(changed, model, old)

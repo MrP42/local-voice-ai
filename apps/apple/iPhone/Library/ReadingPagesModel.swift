@@ -543,31 +543,3 @@ final class ReadingPagesModel: ObservableObject {
         }
     }
 }
-
-/// Was eine Zeile der Seitenliste zeigt. Entsteht abseits des Hauptthreads (`ReadingPagesModel.relist`).
-struct ReadingPageSummary: Equatable, Sendable {
-    let preview: String?
-    let characters: Int
-
-    init(page: ReadingPage) {
-        let text = page.text
-        preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)
-        characters = text.count
-    }
-
-    /// Billiger Stand einer Seite (ohne den ganzen Text zu lesen): Titel, Länge in UTF-8 und Anfang des Texts.
-    struct Key: Equatable, Sendable {
-        let title: String
-        let length: Int
-        let head: Int
-
-        init(_ page: ReadingPage) {
-            let text = page.text
-            title = page.title
-            length = text.utf8.count
-            var hasher = Hasher()
-            for byte in text.utf8.prefix(8_192) { hasher.combine(byte) }
-            head = hasher.finalize()
-        }
-    }
-}

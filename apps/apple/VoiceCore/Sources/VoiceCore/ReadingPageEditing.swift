@@ -391,3 +391,22 @@ public enum ReadingPageReadingText {
         if !trimmed.isEmpty { out.append(trimmed) }
     }
 }
+
+/// Was eine Zeile der Seitenliste zeigt. Entsteht abseits des Hauptthreads (`ReadingPagesModel.relist`).
+public struct ReadingPageSummary: Equatable, Sendable {
+    public let preview: String?
+    public let characters: Int
+
+    public init(page: ReadingPage) {
+        let text = page.text
+        preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)
+        characters = text.count
+    }
+
+    /// Stand einer Seite ohne den Text zu lesen: der Fingerabdruck des vollständigen Inhalts (Codex-Review #1134;
+    /// Kopf + Länge übersah gleich lange Änderungen hinter dem Kopf, z. B. ASCII → Emoji).
+    public struct Key: Equatable, Sendable {
+        public let revision: Int
+        public init(_ page: ReadingPage) { revision = page.contentRevision }
+    }
+}
