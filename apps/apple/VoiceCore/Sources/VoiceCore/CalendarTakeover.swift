@@ -55,10 +55,24 @@ public struct CalendarModelContext: Equatable, Sendable {
 @MainActor
 public final class CalendarMeetingTakeover {
     private let event: CalendarEvent
-    private var permissions: CalendarSharingPermissions
+    public private(set) var permissions: CalendarSharingPermissions
     public let appointmentID: String
     public private(set) var revision = 0
     public private(set) var origin: CalendarLocalOrigin
+    /// Presence only, never a grant. The sheet can offer optional fields without
+    /// exposing the raw event or inferring consent from availability.
+    public var available: CalendarFieldPermissions {
+        func hasText(_ value: String?) -> Bool {
+            value.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
+        }
+        return CalendarFieldPermissions(
+            title: hasText(event.title),
+            time: event.start.timeIntervalSinceReferenceDate.isFinite
+                && event.end.timeIntervalSinceReferenceDate.isFinite && event.end >= event.start,
+            location: hasText(event.location),
+            participants: event.participantNames.contains(where: { hasText($0) }),
+            agenda: hasText(event.agenda))
+    }
     public var conversationFields: CalendarEventFields { event.conversationFields(using: permissions) }
     public var modelFields: CalendarEventFields { event.modelFields(using: permissions) }
     public var modelContext: CalendarModelContext? {
@@ -74,7 +88,7 @@ public final class CalendarMeetingTakeover {
     }
 
     /// Editing the existing consent title does not make its provenance disappear.
-    /// This value stays out of modelFields and is still removed at the archive boundary.
+    /// This value stays out of modelFields; its confirmed copy survives archiving.
     public func setTitleFromConsent(_ title: String) {
         if conversationFields.title != nil { origin.title = title }
     }
@@ -169,21 +183,39 @@ extension LiveMeetingSession {
         return result
     }
 
-    /// Shared by finish, recovery and any future transfer. No calendar data
-    /// enters the archive, so its export, model and sync paths cannot leak it.
+    /// Shared by finish and recovery. Confirmed copies become ordinary meeting
+    /// content, subject to the same downstream gates as typed values. Remove
+    /// calendar source metadata, not approved title/names/agenda or derived stand.
+    /// The consent sheet must explain this durable adoption before confirmation.
     public func withoutCalendarForArchive() -> Self {
         guard let origin = calendarOrigin else { return self }
         var result = localCalendarSafeSnapshot()
-        if origin.ownsTitle { result.title = "" }
-        if origin.ownsParticipants { result.participantNames = nil }
-        if origin.modelInfluencedStand {
-            result.live = LiveStandV2(transcript_version: live.transcript_version)
-        } else {
-            result.live.agenda.removeAll { $0.appointment_id == origin.appointmentID || $0.id == origin.appointmentID + ":agenda" }
+        for index in result.live.agenda.indices {
+            if result.live.agenda[index].appointment_id == origin.appointmentID
+                || result.live.agenda[index].id == origin.appointmentID + ":agenda" {
+                // Stable across recovery/import retries, with no takeover link.
+                result.live.agenda[index].id = result.id.uuidString + ":agenda"
+                result.live.agenda[index].appointment_id = nil
+            }
         }
         result.calendarOrigin = nil
-        result.calendarDerivedFieldsRemoved = true
+        result.calendarDerivedFieldsRemoved = nil
         return result
+    }
+}
+
+/// Created ONLY by an explicit calendar-button tap and retained for that sheet
+/// opening. Repeated first-load callbacks share the same action. Neither scene
+/// activation, onAppear nor EKEventStoreChanged may create or renew an action.
+@MainActor
+public final class CalendarSuggestionLoadAction {
+    private var consumed = false
+    public init() {}
+
+    fileprivate func consume() -> Bool {
+        guard !consumed else { return false }
+        consumed = true
+        return true
     }
 }
 
@@ -195,8 +227,11 @@ public final class CalendarCurrentSuggestions {
     private var loadedAt: Date?
     public init() {}
 
-    public func loadFromUserAction(reader: CalendarReader, in window: DateInterval,
+    /// At most one attempt per button tap, including errors or denied access.
+    /// Lifecycle notifications may invalidate but never load or renew the action.
+    public func loadFromUserAction(action: CalendarSuggestionLoadAction, reader: CalendarReader, in window: DateInterval,
                                    drafts: [CalendarEvent] = [], now: Date = Date()) throws {
+        guard action.consume() else { return }
         invalidate() // A failed refresh must not resurrect stale results.
         values = try reader.events(in: window, drafts: drafts)
         loadedAt = now

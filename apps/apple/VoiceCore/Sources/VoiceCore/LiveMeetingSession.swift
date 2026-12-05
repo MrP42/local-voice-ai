@@ -82,7 +82,8 @@ public struct LiveMeetingSession: Codable, Sendable {
     public var markers: [LiveMarker] = []
     public var isPaused = false
     public var calendarOrigin: CalendarLocalOrigin?
-    /// Content-free marker; the archive receives no calendar values.
+    /// Legacy marker for archives that removed calendar-derived values.
+    /// New confirmed takeovers retain user content and leave this nil.
     public var calendarDerivedFieldsRemoved: Bool?
 
     public init(id: UUID, title: String, startedAt: Date, consent: ConsentLog, live: LiveStandV2,

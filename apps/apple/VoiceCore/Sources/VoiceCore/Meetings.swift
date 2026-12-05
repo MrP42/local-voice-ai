@@ -266,7 +266,8 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var titleIsUser: Bool?
     /// Bei der Aufnahme eingetragene Teilnehmende (nur Live-Aufnahmen).
     public var participantNames: [String]?
-    /// Content-free provenance. Calendar fields were removed before archive import.
+    /// Legacy marker: calendar-derived fields were removed by the old import policy.
+    /// New confirmed takeovers are ordinary user content and leave this nil.
     public var calendarDerivedFieldsRemoved: Bool?
     /// Beginn der Aufnahme (Live); Importe haben nur `createdAt`.
     public var recordedAt: Date?

@@ -149,6 +149,55 @@ def startup_guard(core, startup_sources):
         assert not re.search(r"\.\s*(?:events|requestAccessFromUserAction|loadFromUserAction)\s*\(", source)
 
 
+def availability_guard(core):
+    source = code(core)
+    assert "public private(set) var permissions: CalendarSharingPermissions" in source
+    available = source.split("public var available: CalendarFieldPermissions", 1)[1].split("public var conversationFields", 1)[0]
+    assert "permissions" not in available
+    for required in ('title: hasText(event.title)', 'location: hasText(event.location)',
+                     'agenda: hasText(event.agenda)', 'event.participantNames.contains(where:',
+                     'event.start.timeIntervalSinceReferenceDate.isFinite',
+                     'event.end.timeIntervalSinceReferenceDate.isFinite', 'event.end >= event.start'):
+        assert required in available
+
+
+def load_action_guard(core, lifecycle_sources):
+    source = code(core)
+    action = source.split("public final class CalendarSuggestionLoadAction", 1)[1].split("public final class CalendarCurrentSuggestions", 1)[0]
+    assert "private var consumed = false" in action
+    consume = body(action, "consume")
+    assert consume.index("guard !consumed else { return false }") < consume.index("consumed = true") < consume.index("return true")
+    assert "fileprivate func consume()" in action
+    load = body(core, "loadFromUserAction")
+    assert re.search(r"func loadFromUserAction\(action: CalendarSuggestionLoadAction,", source)
+    assert load.index("guard action.consume() else { return }") < load.index("invalidate()") < load.index("reader.events(")
+    assert "consumed" not in body(core, "invalidate")
+    # Lifecycle hooks may invalidate/query only. The first sheet load uses a
+    # separate loader with the action created by the calendar-button handler.
+    for item in lifecycle_sources:
+        item = code(item)
+        for hook in re.finditer(r"\.(?:onAppear|onChange|onReceive)\b[^{}]*\{", item):
+            tail = item[hook.end():]
+            depth, end = 1, None
+            for token in re.finditer(r'"(?:\\.|[^"\\])*"|[{}]', tail):
+                if token[0] == "{": depth += 1
+                elif token[0] == "}": depth -= 1
+                if depth == 0:
+                    end = token.start()
+                    break
+            assert end is not None, "Unbalanced lifecycle hook"
+            assert not re.search(r"\b(?:loadFromUserAction|CalendarSuggestionLoadAction)\s*\(", tail[:end])
+
+
+def sync_source_guard(sources):
+    # Confirmed copies use ordinary meeting paths. Existing library/document
+    # sync must gain no access to the calendar source or the live session store.
+    for source in sources:
+        assert not re.search(r"\b(?:CalendarEvent|CalendarLocalOrigin|CalendarMeetingTakeover|"
+                             r"CalendarReader|EventKitCalendarStore|LiveMeetingSession|"
+                             r"LiveSessionStore|MeetingArchive|MeetingLibrary)\b", code(source))
+
+
 def persistence_guard(core, session, model, library):
     assert "JSONEncoder().encode(s.localCalendarSafeSnapshot())" in code(session)
     local = body(core, "localCalendarSafeSnapshot")
@@ -156,9 +205,13 @@ def persistence_guard(core, session, model, library):
     assert "origin.ownsTitle" in local and "origin.ownsParticipants" in local
     assert "result.live.agenda.removeAll" in local
     archive = body(core, "withoutCalendarForArchive")
-    for required in ('result.title = ""', "result.participantNames = nil", "origin.modelInfluencedStand",
-                     "result.live = LiveStandV2(", "result.calendarOrigin = nil"):
+    for required in ("var result = localCalendarSafeSnapshot()", "result.calendarOrigin = nil",
+                     'result.live.agenda[index].id = result.id.uuidString + ":agenda"',
+                     "result.live.agenda[index].appointment_id = nil", "result.calendarDerivedFieldsRemoved = nil"):
         assert required in archive
+    assert "origin.appointmentID" in archive
+    assert not re.search(r"result\.(?:title|participantNames|live)\s*=", archive)
+    assert "removeAll" not in archive and "modelInfluencedStand" not in archive
     imp = body(library, "importLive")
     assert imp.index("session.withoutCalendarForArchive()") < imp.index("MeetingArchive.LiveImport(")
     assert "calendarDerivedFieldsRemoved: session.calendarDerivedFieldsRemoved" in imp
@@ -240,17 +293,73 @@ class CalendarTakeoverContracts(unittest.TestCase):
         startup = [self.model, self.library, read("Shared/VoiceApp.swift")]
         startup_guard(self.core, startup)
         for injection in ("let c = EventKitCalendarStore()", "let c = CalendarReader(store: store)",
-                          "let rows = try reader.events(in: window)", "try suggestions.loadFromUserAction(reader: reader, in: window)"):
+                          "let rows = try reader.events(in: window)", "try suggestions.loadFromUserAction(action: action, reader: reader, in: window)"):
             with self.subTest(injection=injection), self.assertRaises((AssertionError, ValueError)):
                 startup_guard(self.core, [self.model + "\n" + injection])
+
+    def test_ui_can_inspect_grants_and_availability_without_granting_access(self):
+        availability_guard(self.core)
+        for old, new in (
+            ("public private(set) var permissions:", "private var permissions:"),
+            ("public private(set) var permissions:", "public var permissions:"),
+            ("public var available: CalendarFieldPermissions", "private var available: CalendarFieldPermissions"),
+            ("title: hasText(event.title)", "title: permissions.conversation.title"),
+            ("location: hasText(event.location)", "location: true"),
+            ("agenda: hasText(event.agenda)", "agenda: true"),
+            ("event.participantNames.contains(where:", "[].contains(where:"),
+            ("event.end >= event.start", "true"),
+            ("event.end.timeIntervalSinceReferenceDate.isFinite", "true"),
+        ):
+            with self.subTest(mutation=old), self.assertRaises((AssertionError, IndexError)):
+                availability_guard(self.core.replace(old, new))
+
+    def test_sheet_load_requires_one_consumable_calendar_button_action(self):
+        sources = [self.model, read(VIEWS), read("Shared/VoiceApp.swift")]
+        load_action_guard(self.core, sources)
+        for old, new in (
+            ("guard !consumed else { return false }", ""),
+            ("consumed = true", "consumed = false"),
+            ("guard action.consume() else { return }", ""),
+            ("action: CalendarSuggestionLoadAction,", ""),
+            ("fileprivate func consume()", "public func consume()"),
+        ):
+            with self.subTest(mutation=old), self.assertRaises((AssertionError, ValueError)):
+                load_action_guard(self.core.replace(old, new), sources)
+        invalidate = body(self.core, "invalidate")
+        with self.assertRaises((AssertionError, ValueError)):
+            load_action_guard(self.core.replace(invalidate, invalidate + "\naction.consumed = false"), sources)
+        for hook in ("onAppear", "onChange(of: scenePhase)", "onReceive(EKEventStoreChanged)"):
+            for operation in ("try cache.loadFromUserAction(action: action, reader: reader, in: window)",
+                              "let action = CalendarSuggestionLoadAction()"):
+                with self.subTest(hook=hook, operation=operation), self.assertRaises((AssertionError, ValueError)):
+                    load_action_guard(self.core, ["view." + hook + " { " + operation + " }"])
+        # A first-load helper may receive the action, but lifecycle hooks do not load.
+        load_action_guard(self.core, ["view.onAppear { cache.suggestions() }.onChange(of: scenePhase) { cache.invalidate() }"])
+
+    def test_existing_sync_has_no_calendar_or_meeting_source(self):
+        sources = [read("iPhone/Library/LibrarySync.swift"), read("iPhone/Library/AblageSync.swift")]
+        sync_source_guard(sources)
+        for symbol in ("CalendarEvent", "CalendarLocalOrigin", "CalendarMeetingTakeover", "CalendarReader",
+                       "EventKitCalendarStore", "LiveMeetingSession", "LiveSessionStore", "MeetingArchive", "MeetingLibrary"):
+            for index in range(len(sources)):
+                mutated = list(sources)
+                mutated[index] += "\nlet leakedSource: " + symbol
+                with self.subTest(symbol=symbol, source=index), self.assertRaises(AssertionError):
+                    sync_source_guard(mutated)
 
     def test_persistence_and_archive_require_origin_protection(self):
         persistence_guard(self.core, self.session, self.model, self.library)
         mutations = [
             (self.core, self.session.replace("s.localCalendarSafeSnapshot()", "s"), self.model, self.library),
             (self.core, self.session, self.model, self.library.replace("session.withoutCalendarForArchive()", "session")),
-            (self.core.replace('result.title = ""', 'result.title = title'), self.session, self.model, self.library),
-            (self.core.replace("result.live = LiveStandV2(", "result.live = unchanged("), self.session, self.model, self.library),
+            (self.core.replace("var result = localCalendarSafeSnapshot()", "var result = self"), self.session, self.model, self.library),
+            (self.core.replace("result.calendarOrigin = nil", "result.calendarOrigin = calendarOrigin"), self.session, self.model, self.library),
+            (self.core.replace("result.live.agenda[index].appointment_id = nil", ""), self.session, self.model, self.library),
+            (self.core.replace('result.live.agenda[index].id = result.id.uuidString + ":agenda"', ""), self.session, self.model, self.library),
+            (self.core.replace("result.calendarDerivedFieldsRemoved = nil", 'result.calendarDerivedFieldsRemoved = true'), self.session, self.model, self.library),
+            (self.core.replace("result.calendarOrigin = nil", 'result.title = ""; result.calendarOrigin = nil'), self.session, self.model, self.library),
+            (self.core.replace("result.calendarOrigin = nil", 'result.participantNames = nil; result.calendarOrigin = nil'), self.session, self.model, self.library),
+            (self.core.replace("result.calendarOrigin = nil", 'result.live = LiveStandV2(); result.calendarOrigin = nil'), self.session, self.model, self.library),
             (self.core, self.session, self.model.replace("names: calendarTakeover == nil ? participantNames : []", "names: participantNames"), self.library),
             (self.core, self.session, self.model.replace("calendarTakeover.install(in: &initial)", ""), self.library),
             (self.core, self.session, self.model.replace("if let calendarTakeover { s.calendarOrigin = calendarTakeover.origin }",
