@@ -107,7 +107,7 @@ struct LiveTableView: View {
         asides(topic)
     }
 
-    @ViewBuilder private func asides(_ topic: LiveStandDisplay.Topic) -> some View {
+    @ViewBuilder private func asides(_ topic: LiveStandDisplay.Topic?) -> some View {
         let open: [LiveStandDisplay.Entry] = otherQuestions(topic)
         if !open.isEmpty {
             label("OFFEN").padding(.top, 14)
@@ -127,8 +127,8 @@ struct LiveTableView: View {
     }
 
     /// Höchstens zwei offene Fragen aus früheren Themen.
-    private func otherQuestions(_ topic: LiveStandDisplay.Topic) -> [LiveStandDisplay.Entry] {
-        let own = Set(topic.entries.map(\.id))
+    private func otherQuestions(_ topic: LiveStandDisplay.Topic?) -> [LiveStandDisplay.Entry] {
+        let own = Set((topic?.entries ?? []).map(\.id))
         return Array(display.openQuestions.filter { !own.contains($0.id) }.prefix(2))
     }
 
@@ -142,9 +142,15 @@ struct LiveTableView: View {
         if let lastLine, !lastLine.isEmpty {
             Text(lastLine).font(entryFont).padding(.top, 8).accessibilityIdentifier("liveTableLastLine")
         }
-        Text(aiAllowed ? "Das laufende Thema erscheint nach den ersten Minuten."
-                       : "Ohne KI-Auswertung steht hier, was zuletzt gesagt wurde.")
-            .font(entryFont).foregroundStyle(VoicePalette.secondaryText).padding(.top, 12)
+        Text(waitingNote).font(entryFont).foregroundStyle(VoicePalette.secondaryText).padding(.top, 12)
+            .accessibilityIdentifier("liveTableWaiting")
+        // Zwischen zwei Themen bleiben offene Fragen und der Vorschlag der KI stehen.
+        asides(nil)
+    }
+
+    private var waitingNote: String {
+        if !aiAllowed { return "Ohne KI-Auswertung steht hier, was zuletzt gesagt wurde." }
+        return display.topics.isEmpty ? "Das laufende Thema erscheint nach den ersten Minuten." : "Gerade läuft kein Thema."
     }
 
     private func label(_ text: String) -> some View {

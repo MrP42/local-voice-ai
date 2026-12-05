@@ -47,8 +47,11 @@ public struct LiveStandDisplay: Equatable, Sendable {
         public let text: String
         /// „Noch klären“ (offene Frage) oder „Nächster Schritt“.
         public let isQuestion: Bool
-        /// Übernehmen setzt den Vorschlag ins laufende Thema; ohne laufendes Thema nimmt der Stand ihn nicht an.
-        public let canAdopt: Bool
+        /// Warum der Stand den Vorschlag gerade nicht übernimmt; `nil` heißt übernehmbar.
+        public let adoptBlock: StandAdoptBlockReason?
+        /// Titel des Themas, in das der Vorschlag beim Übernehmen kommt: das Thema seines Anlasses, sonst das laufende.
+        public let target: String?
+        public var canAdopt: Bool { adoptBlock == nil }
     }
 
     /// Wörtliche Stelle im Transkript zu einem Eintrag.
@@ -71,7 +74,8 @@ public struct LiveStandDisplay: Equatable, Sendable {
 
     public init(_ stand: LiveStandV2) {
         summary = stand.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        let currentId = Self.currentBlock(stand.blocks)?.id
+        // „Läuft“ ist allein, was der Stand als laufendes Thema führt (`runningTopic`).
+        let currentId = stand.runningTopic?.id
         var number = 0
         topics = stand.blocks.compactMap { block -> Topic? in
             let untitled = Self.isUntitled(block)
@@ -90,18 +94,22 @@ public struct LiveStandDisplay: Equatable, Sendable {
         self.planned = planned; self.unplanned = unplanned
         proposals = stand.recommendations.filter { $0.status == "proposed" }
             .map { recommendation in
-                // Probe an einer Kopie: Die Regel steht nur im Stand selbst.
-                var probe = stand
-                return Proposal(id: recommendation.id, text: recommendation.text, isQuestion: recommendation.kind == "open_question",
-                                canAdopt: probe.adoptRecommendation(recommendation.id))
+                // Grund und Ziel kommen aus dem Stand; die Anzeige hat keine eigene Regel.
+                Proposal(id: recommendation.id, text: recommendation.text, isQuestion: recommendation.kind == "open_question",
+                         adoptBlock: stand.adoptBlockReason(recommendation.id), target: stand.adoptTarget(recommendation.id)?.title)
             }
     }
 
     /// Noch nichts ausgewertet: weder Kurzfassung noch Themen, Agenda oder Vorschläge.
     public var isEmpty: Bool { summary.isEmpty && topics.isEmpty && planned.isEmpty && unplanned.isEmpty && proposals.isEmpty }
 
-    /// Das laufende Thema: das zuletzt begonnene offene, sonst das zuletzt begonnene überhaupt.
+    /// Das laufende Thema, solange eines läuft; zwischen zwei Themen gibt es keines.
     public var current: Topic? { topics.first(where: \.isCurrent) }
+
+    /// Steht der Vorschlag noch offen im Stand? Damit prüft die Ansicht, ob Übernehmen oder Verwerfen gewirkt hat.
+    public static func isOpenProposal(_ id: String, in stand: LiveStandV2) -> Bool {
+        stand.recommendations.contains { $0.id == id && $0.status == "proposed" }
+    }
 
     public var coveredCount: Int { planned.filter(\.covered).count }
 
@@ -130,15 +138,6 @@ public struct LiveStandDisplay: Equatable, Sendable {
 
     private static func isUntitled(_ block: StandBlock) -> Bool {
         block.id.hasPrefix("migration/without-topic") && block.title == "Ohne Thema"
-    }
-
-    private static func currentBlock(_ blocks: [StandBlock]) -> StandBlock? {
-        let named = blocks.filter { !isUntitled($0) }
-        let latest: ([StandBlock]) -> StandBlock? = { list in
-            list.max { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
-        }
-        return latest(named.filter { $0.status == "open" }) ?? latest(named)
-            ?? blocks.first { isUntitled($0) && !$0.items.isEmpty }
     }
 
     private static func entry(_ item: StandItem, topic: String) -> Entry? {

@@ -98,8 +98,9 @@ struct LiveBoardActions {
     var confirmDone: (String) -> Void
     var discard: (String) -> Void
     var rejectAnswer: (String) -> Void
-    var adoptProposal: (String) -> Void
-    var discardProposal: (String) -> Void
+    /// Beide melden, ob der Stand die Aktion angenommen hat.
+    var adoptProposal: (String) -> Bool
+    var discardProposal: (String) -> Bool
     var notesChanged: () -> Void
 }
 
@@ -140,8 +141,8 @@ struct LiveMeetingScreen: View {
             confirmDone: { id in model.confirmDone(id) },
             discard: { id in model.discard(id) },
             rejectAnswer: { id in model.rejectAnswer(id) },
-            adoptProposal: { id in model.adoptRecommendation(id) },
-            discardProposal: { id in model.discardRecommendation(id) },
+            adoptProposal: { id in model.adoptRecommendation(id); return !LiveStandDisplay.isOpenProposal(id, in: model.live) },
+            discardProposal: { id in model.discardRecommendation(id); return !LiveStandDisplay.isOpenProposal(id, in: model.live) },
             notesChanged: { model.saveNotes() })
     }
 

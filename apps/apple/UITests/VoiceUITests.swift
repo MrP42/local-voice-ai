@@ -916,6 +916,7 @@ final class VoiceUITests: XCTestCase {
         let adopt = app.buttons["liveProposalAdopt"]
         XCTAssertTrue(bring(adopt, in: app))
         XCTAssertTrue(app.buttons["liveProposalDiscard"].exists)
+        XCTAssertTrue(any["liveProposalNote"].firstMatch.label.contains("ins Thema „Schulung“"), "Das Blatt nennt das Thema, in das der Vorschlag kommt")
         XCTAssertFalse(app.buttons["liveItemDone"].exists, "Ein Vorschlag lässt sich nicht abhaken")
         keepScreenshot(app, name: "Live-Vorschlag")
         adopt.tap()

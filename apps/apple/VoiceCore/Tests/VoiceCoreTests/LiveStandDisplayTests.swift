@@ -54,15 +54,20 @@ final class LiveStandDisplayTests: XCTestCase {
         XCTAssertFalse(display.isEmpty)
     }
 
-    func testCurrentTopicIsLatestOpenNamedTopic() {
+    func testCurrentTopicIsTheRunningTopicOfTheStand() {
         XCTAssertEqual(LiveStandDisplay(stand()).current?.id, "b3")
-        var closed = stand()
-        for index in closed.blocks.indices { closed.blocks[index].status = "closed" }
-        // Ohne offenes Thema bleibt das zuletzt begonnene stehen.
-        XCTAssertEqual(LiveStandDisplay(closed).current?.id, "b3")
+        XCTAssertEqual(LiveStandDisplay(stand()).current?.id, stand().runningTopic?.id)
+        // Ein neueres, abgeschlossenes Thema belebt kein älteres offenes wieder: Dann läuft keines.
+        var between = stand()
+        between.blocks[3].status = "closed"; between.blocks[3].end = 1_500_000
+        XCTAssertNil(LiveStandDisplay(between).current)
+        XCTAssertEqual(LiveStandDisplay(between).topics.filter(\.isCurrent), [])
+        XCTAssertEqual(LiveStandDisplay(between).topics.count, 4, "Die Themen bleiben im Verlauf stehen")
+        // Der Sammelblock ohne Thema läuft nie.
         var early = stand()
         early.blocks = [early.blocks[0]]
-        XCTAssertEqual(LiveStandDisplay(early).current?.id, "migration/without-topic")
+        XCTAssertNil(LiveStandDisplay(early).current)
+        XCTAssertEqual(LiveStandDisplay(early).topics.map(\.isUntitled), [true])
         XCTAssertNil(LiveStandDisplay(LiveStandV2()).current)
         XCTAssertTrue(LiveStandDisplay(LiveStandV2()).isEmpty)
     }
@@ -142,34 +147,55 @@ final class LiveStandDisplayTests: XCTestCase {
         XCTAssertEqual(display.proposals.first?.isQuestion, true)
     }
 
-    func testAdoptedProposalBecomesAnOpenEntryOfTheRunningTopic() throws {
+    func testAdoptedProposalBecomesAnOpenEntryOfItsOccasionTopic() throws {
         var stand = stand()
+        // Der Anlass liegt im Thema „Altakten“, während „Schulung“ läuft: Der Eintrag gehört zu „Altakten“.
         stand.recommendations[0].evidence = [ref("s3", 850_000, 860_000)]
-        XCTAssertEqual(LiveStandDisplay(stand).proposals.first?.canAdopt, true)
+        let proposal = try XCTUnwrap(LiveStandDisplay(stand).proposals.first)
+        XCTAssertTrue(proposal.canAdopt)
+        XCTAssertNil(proposal.adoptBlock)
+        XCTAssertEqual(proposal.target, "Altakten")
+        XCTAssertTrue(LiveStandDisplay.isOpenProposal("r1", in: stand))
         XCTAssertTrue(stand.adoptRecommendation("r1"))
+        XCTAssertFalse(LiveStandDisplay.isOpenProposal("r1", in: stand))
         let display = LiveStandDisplay(stand)
         XCTAssertTrue(display.proposals.isEmpty)
-        let adopted = try XCTUnwrap(display.current?.entries.last)
-        XCTAssertEqual(display.current?.title, "Schulung")
+        let adopted = try XCTUnwrap(display.topics.first { $0.title == "Altakten" }?.entries.last)
         XCTAssertEqual(adopted.kind, .question)
         XCTAssertEqual(adopted.state, .open)
         XCTAssertEqual(adopted.text, "Wer entscheidet über den Scandienst?")
         XCTAssertEqual(adopted.evidence, [ref("s3", 850_000, 860_000)])
         XCTAssertTrue(adopted.canClose)
+        XCTAssertEqual(display.current?.entries.count, 0, "Das laufende Thema bleibt unberührt")
     }
 
-    func testProposalCannotBeAdoptedWithoutARunningTopicButCanBeDiscarded() {
+    func testProposalWithoutPlaceCannotBeAdoptedButCanBeDiscarded() throws {
         var stand = stand()
-        stand.recommendations[0].evidence = [ref("s3", 850_000, 860_000)]
-        stand.blocks[3].status = "closed"; stand.blocks[3].end = 1_500_000
         let before = LiveStandDisplay(stand)
-        XCTAssertEqual(before.proposals.first?.canAdopt, false)
+        let proposal = try XCTUnwrap(before.proposals.first)
+        XCTAssertEqual(proposal.adoptBlock, .keinBeleg)
+        XCTAssertFalse(proposal.canAdopt)
+        XCTAssertNil(proposal.target)
         XCTAssertFalse(stand.adoptRecommendation("r1"))
         XCTAssertEqual(LiveStandDisplay(stand), before, "Ein abgelehntes Übernehmen ändert nichts")
+        XCTAssertTrue(LiveStandDisplay.isOpenProposal("r1", in: stand))
         XCTAssertTrue(stand.discardRecommendation("r1"))
+        XCTAssertFalse(LiveStandDisplay.isOpenProposal("r1", in: stand))
         let after = LiveStandDisplay(stand)
         XCTAssertTrue(after.proposals.isEmpty)
         XCTAssertEqual(after.topics, before.topics, "Ein verworfener Vorschlag kommt nicht in den Stand")
+    }
+
+    func testProposalOutsideEveryTopicNeedsARunningTopic() throws {
+        var stand = stand()
+        // Anlass vor dem ersten Thema: Ziel ist das laufende Thema.
+        stand.recommendations[0].evidence = [ref("s1", 0, 4000)]
+        XCTAssertEqual(LiveStandDisplay(stand).proposals.first?.target, "Schulung")
+        stand.blocks[3].status = "closed"; stand.blocks[3].end = 1_500_000
+        let proposal = try XCTUnwrap(LiveStandDisplay(stand).proposals.first)
+        XCTAssertEqual(proposal.adoptBlock, .keinThema)
+        XCTAssertNil(proposal.target)
+        XCTAssertFalse(stand.adoptRecommendation("r1"))
     }
 
     func testQuotesFollowDisplayedSegmentsInTimeOrderWithoutDuplicates() {

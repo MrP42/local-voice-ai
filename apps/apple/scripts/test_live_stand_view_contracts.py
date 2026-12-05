@@ -85,8 +85,8 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertIn("LiveMeetingBoard(content: content, actions: actions, notes: $model.notes)", frame)
         for action in ("confirmDone: { id in model.confirmDone(id) }", "discard: { id in model.discard(id) }",
                        "rejectAnswer: { id in model.rejectAnswer(id) }", "setMarker: { model.setMarker() }",
-                       "adoptProposal: { id in model.adoptRecommendation(id) }",
-                       "discardProposal: { id in model.discardRecommendation(id) }",
+                       "adoptProposal: { id in model.adoptRecommendation(id); return !LiveStandDisplay.isOpenProposal(id, in: model.live) }",
+                       "discardProposal: { id in model.discardRecommendation(id); return !LiveStandDisplay.isOpenProposal(id, in: model.live) }",
                        "pause: { model.pause() }", "resume: { model.resume() }"):
             self.assertIn(action, frame)
         self.assertIn("stand: model.live", frame)
@@ -146,13 +146,17 @@ class LiveStandViewContracts(unittest.TestCase):
         screen = read("iPhone/LiveMeeting/LiveMeetingViews.swift")
         sheet = views.split("struct LiveStandItemSheet: View", 1)[1].split("struct LiveAgendaSheet: View", 1)[0]
         for line in (
-            'actionButton(answerShown ? "Ja, abschließen" : "Beantwortet", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }',
-            'actionButton("Noch offen", "arrow.uturn.backward", primary: false, id: "liveItemReopen") { rejectAnswer(entry.id) }',
-            'actionButton(entry.kind == .question ? "Beantwortet" : "Erledigt", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }',
-            'actionButton("Verwerfen", "xmark", primary: false, id: "liveItemDiscard") { discard(entry.id) }',
+            'actionButton(answerShown ? "Ja, abschließen" : "Beantwortet", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id); return true }',
+            'actionButton("Noch offen", "arrow.uturn.backward", primary: false, id: "liveItemReopen") { rejectAnswer(entry.id); return true }',
+            'actionButton(entry.kind == .question ? "Beantwortet" : "Erledigt", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id); return true }',
+            'actionButton("Verwerfen", "xmark", primary: false, id: "liveItemDiscard") { discard(entry.id); return true }',
             'actionButton("Übernehmen", "plus", primary: true, id: "liveProposalAdopt") { adoptProposal(proposal.id) }',
             'actionButton("Verwerfen", "xmark", primary: false, id: "liveProposalDiscard") { discardProposal(proposal.id) }',
-            "Button { action(); dismiss() } label: {",
+            # Das Blatt schließt nur, wenn die Aktion gewirkt hat.
+            "Button { if action() { dismiss() } } label: {",
+            "private func actionButton(_ title: String, _ icon: String, primary: Bool, id: String, action: @escaping () -> Bool) -> some View {",
+            "let adoptProposal: (String) -> Bool",
+            "let discardProposal: (String) -> Bool",
             "Button { jump(quote.id); dismiss() } label: {",
             'ForEach(detail.quotes) { quote in quoteRow(quote, id: "liveItemQuote") }',
             'ForEach(quotes) { quote in quoteRow(quote, id: "liveItemAnswerQuote") }',
@@ -160,12 +164,27 @@ class LiveStandViewContracts(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(sheet.count(line), 1)
         # Jede Aktion hat genau ihre Knöpfe; keine steht zusätzlich an einem fremden.
-        # Übernehmen gibt es nur, wenn der Stand den Vorschlag annimmt (laufendes Thema); sonst sagt das Blatt, warum nicht.
-        offer = sheet.split("if proposal.canAdopt {", 1)[1].split("actionButton(\"Verwerfen\", \"xmark\", primary: false, id: \"liveProposalDiscard\")", 1)[0]
-        self.assertIn('id: "liveProposalAdopt") { adoptProposal(proposal.id) }', offer.split("} else {", 1)[0])
-        self.assertIn('Text("Das geht, sobald ein Thema läuft.")', offer.split("} else {", 1)[1])
+        self.assertNotIn("action(); dismiss()", sheet)
+        # Übernehmen gibt es nur, wenn der Stand den Vorschlag annimmt; das Blatt nennt das Ziel-Thema oder den Grund.
+        offer = sheet.split("@ViewBuilder private func proposalActions(", 1)[1].split("static func adoptNote(", 1)[0]
+        self.assertIn('Text(Self.adoptNote(proposal)).font(.subheadline).accessibilityIdentifier("liveProposalNote")', offer)
+        gate = offer.split("if proposal.canAdopt {", 1)[1].split("}", 1)[0]
+        self.assertIn('id: "liveProposalAdopt")', gate)
+        self.assertNotIn("liveProposalDiscard", gate)  # Verwerfen geht immer
+        note = sheet.split("static func adoptNote(", 1)[1].split("private func actionButton(", 1)[0]
+        for part in ("switch proposal.adoptBlock {", "case .none:", "case .keinThema:", "case .keinBeleg:", "case .nichtVorgeschlagen:",
+                     'proposal.target.map { " ins Thema „" + $0 + "“" } ?? " in den Stand"',
+                     '"Übernehmen geht, sobald wieder ein Thema läuft."',
+                     '"Zu diesem Vorschlag gibt es keine Stelle im Transkript. Deshalb lässt er sich nicht übernehmen."'):
+            with self.subTest(part=part):
+                self.assertEqual(note.count(part), 1)
         core = read("VoiceCore/Sources/VoiceCore/LiveStandDisplay.swift")
-        self.assertIn("canAdopt: probe.adoptRecommendation(recommendation.id))", core)
+        self.assertIn("adoptBlock: stand.adoptBlockReason(recommendation.id), target: stand.adoptTarget(recommendation.id)?.title)", core)
+        self.assertIn("public var canAdopt: Bool { adoptBlock == nil }", core)
+        # Eine Definition für „laufendes Thema“: die des Stands.
+        self.assertIn("let currentId = stand.runningTopic?.id", core)
+        self.assertNotIn("currentBlock", core)
+        self.assertEqual(core.count('status == "open"'), 0)
         for call, count in (("confirmDone(entry.id)", 2), ("discard(entry.id)", 1), ("rejectAnswer(entry.id)", 1),
                             ("adoptProposal(proposal.id)", 1), ("discardProposal(proposal.id)", 1), ("jump(", 1)):
             with self.subTest(call=call):
@@ -308,6 +327,11 @@ class LiveStandViewContracts(unittest.TestCase):
         current = table.split("@ViewBuilder private func current(", 1)[1].split("@ViewBuilder private func asides(", 1)[0]
         self.assertIn("\n        asides(topic)\n", current)
         self.assertIn("private var side: CGFloat { large ? 16 : 24 }", table)
+        # Zwischen zwei Themen: zuletzt Gesagtes, ein ehrlicher Hinweis, offene Fragen und Vorschlag bleiben.
+        self.assertIn("if let topic = display.current { current(topic) } else { waiting }", table)
+        waiting = table.split("@ViewBuilder private var waiting: some View", 1)[1].split("private func label(", 1)[0]
+        self.assertIn("asides(nil)", waiting)
+        self.assertIn('display.topics.isEmpty ? "Das laufende Thema erscheint nach den ersten Minuten." : "Gerade läuft kein Thema."', waiting)
 
     def test_table_mode_keeps_its_controls_fixed_on_opaque_bars(self):
         table = read(VIEWS[1])

@@ -82,8 +82,8 @@ struct LiveStandProbeScreen: View {
             confirmDone: { id in _ = stand.confirmDone(id) },
             discard: { id in _ = stand.discard(id) },
             rejectAnswer: { id in _ = stand.rejectAnswer(id) },
-            adoptProposal: { id in _ = stand.adoptRecommendation(id) },
-            discardProposal: { id in _ = stand.discardRecommendation(id) },
+            adoptProposal: { id in stand.adoptRecommendation(id) },
+            discardProposal: { id in stand.discardRecommendation(id) },
             notesChanged: {})
     }
 

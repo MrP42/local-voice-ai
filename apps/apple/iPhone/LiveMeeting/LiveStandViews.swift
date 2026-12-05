@@ -309,8 +309,9 @@ struct LiveStandItemSheet: View {
     let confirmDone: (String) -> Void
     let discard: (String) -> Void
     let rejectAnswer: (String) -> Void
-    let adoptProposal: (String) -> Void
-    let discardProposal: (String) -> Void
+    /// Übernehmen und Verwerfen melden, ob der Stand die Aktion angenommen hat; nur dann schließt das Blatt.
+    let adoptProposal: (String) -> Bool
+    let discardProposal: (String) -> Bool
     let jump: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -400,28 +401,41 @@ struct LiveStandItemSheet: View {
         if entry.state == .answerProposed {
             Text("Die KI meint, diese Frage wurde beantwortet. Du entscheidest.").font(.subheadline)
             // „Ja, abschließen“ bezieht sich auf die gezeigte Stelle; ohne sie schließt die Person aus eigenem Wissen ab.
-            actionButton(answerShown ? "Ja, abschließen" : "Beantwortet", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }
-            actionButton("Noch offen", "arrow.uturn.backward", primary: false, id: "liveItemReopen") { rejectAnswer(entry.id) }
+            actionButton(answerShown ? "Ja, abschließen" : "Beantwortet", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id); return true }
+            actionButton("Noch offen", "arrow.uturn.backward", primary: false, id: "liveItemReopen") { rejectAnswer(entry.id); return true }
         } else {
-            actionButton(entry.kind == .question ? "Beantwortet" : "Erledigt", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id) }
+            actionButton(entry.kind == .question ? "Beantwortet" : "Erledigt", "checkmark", primary: true, id: "liveItemDone") { confirmDone(entry.id); return true }
         }
-        actionButton("Verwerfen", "xmark", primary: false, id: "liveItemDiscard") { discard(entry.id) }
+        actionButton("Verwerfen", "xmark", primary: false, id: "liveItemDiscard") { discard(entry.id); return true }
     }
 
     @ViewBuilder private func proposalActions(_ proposal: LiveStandDisplay.Proposal) -> some View {
-        Text(proposal.isQuestion ? "Übernehmen setzt den Vorschlag als offene Frage in den Stand."
-                                 : "Übernehmen setzt den Vorschlag als offene Aufgabe in den Stand.").font(.subheadline)
+        Text(Self.adoptNote(proposal)).font(.subheadline).accessibilityIdentifier("liveProposalNote")
         if proposal.canAdopt {
             actionButton("Übernehmen", "plus", primary: true, id: "liveProposalAdopt") { adoptProposal(proposal.id) }
-        } else {
-            Text("Das geht, sobald ein Thema läuft.").font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
-                .accessibilityIdentifier("liveProposalWait")
         }
         actionButton("Verwerfen", "xmark", primary: false, id: "liveProposalDiscard") { discardProposal(proposal.id) }
     }
 
-    private func actionButton(_ title: String, _ icon: String, primary: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button { action(); dismiss() } label: {
+    /// Sagt, wohin der Vorschlag beim Übernehmen kommt, oder warum das gerade nicht geht.
+    static func adoptNote(_ proposal: LiveStandDisplay.Proposal) -> String {
+        switch proposal.adoptBlock {
+        case .none:
+            let kind: String = proposal.isQuestion ? "offene Frage" : "offene Aufgabe"
+            let topic: String = proposal.target.map { " ins Thema „" + $0 + "“" } ?? " in den Stand"
+            return "Übernehmen setzt den Vorschlag als " + kind + topic + "."
+        case .keinThema:
+            return "Übernehmen geht, sobald wieder ein Thema läuft."
+        case .keinBeleg:
+            return "Zu diesem Vorschlag gibt es keine Stelle im Transkript. Deshalb lässt er sich nicht übernehmen."
+        case .nichtVorgeschlagen:
+            return "Dieser Vorschlag lässt sich nicht übernehmen."
+        }
+    }
+
+    /// Das Blatt schließt nur, wenn die Aktion gewirkt hat; sonst bleibt es offen und zeigt den neuen Stand.
+    private func actionButton(_ title: String, _ icon: String, primary: Bool, id: String, action: @escaping () -> Bool) -> some View {
+        Button { if action() { dismiss() } } label: {
             // Bei sehr großer Schrift steht nur der Name da und bricht um; das Symbol nähme ihm die Breite.
             Group {
                 if typeSize.isAccessibilitySize { Text(title).multilineTextAlignment(.center) } else { Label(title, systemImage: icon) }
