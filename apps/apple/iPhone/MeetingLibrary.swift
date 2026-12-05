@@ -883,7 +883,9 @@ struct MeetingLibraryView: View {
     let startAssistant: () -> Void
     @StateObject private var library = MeetingLibrary.shared
     @State private var importer = false
-    @ObservedObject private var liveMeeting = MeetingLibrary.shared.liveMeeting
+    // Nicht beobachtet: Der Halter meldet jede Änderung der laufenden Aufnahme (Uhr, Transkript); die Liste soll davon nicht
+    // neu aufgebaut werden. Kapsel, Leiste und Vollbild beobachten ihn selbst (`LiveMeetingCapsuleSlot`, `LiveMeetingCoverHost`).
+    private let liveMeeting = MeetingLibrary.shared.liveMeeting
     @ObservedObject private var incoming = IncomingFiles.shared
     /// Datei, die gerade bestätigt wird: aus der Dateiauswahl oder per „Öffnen in“.
     @State private var confirming: PendingImport?
@@ -1056,7 +1058,7 @@ struct MeetingLibraryView: View {
             .scrollContentBackground(.hidden)
             .background(VoicePalette.background)
             // Kopfzeile und Suche wie in allen Reitern: großer Titel oben in der Leiste, Suche beim Herunterziehen.
-            .safeAreaInset(edge: .bottom, spacing: 0) { capsule }
+            .safeAreaInset(edge: .bottom, spacing: 0) { LiveMeetingCapsuleSlot(capsule: capsule) }
             .searchable(text: $query, prompt: "Titel, Person oder Inhalt")
             .navigationTitle("Gespräche").toolbarTitleDisplayMode(.inlineLarge)
             .alert("Besprechung umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -1089,7 +1091,11 @@ struct MeetingLibraryView: View {
                     Menu {
                         Button("Besprechung aufnehmen", systemImage: "record.circle") { liveMeeting.present() }
                             .accessibilityIdentifier("recordMeeting")
-                        Button("Mit dem Assistenten sprechen", systemImage: "bubble.left.and.bubble.right") { startAssistant() }
+                        Button("Mit dem Assistenten sprechen", systemImage: "bubble.left.and.bubble.right") {
+                            // Während einer Besprechung gehört das Mikrofon der Aufnahme.
+                            if liveMeeting.isRunning { library.error = "Während einer Besprechung ist das Mikrofon belegt. Beende die Besprechung, um mit dem Assistenten zu sprechen." }
+                            else { startAssistant() }
+                        }
                             .accessibilityIdentifier("startAssistant")
                         Button("Audio oder Video importieren", systemImage: "square.and.arrow.down") { importer = true }
                             .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
@@ -1102,9 +1108,6 @@ struct MeetingLibraryView: View {
                 }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }
-            .fullScreenCover(isPresented: $liveMeeting.isPresented) {
-                if let model = liveMeeting.model { LiveMeetingScreen(model: model) }
-            }
             .fileImporter(isPresented: $importer, allowedContentTypes: [.audio, .movie], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):
@@ -1150,4 +1153,17 @@ struct ModelConsentRequest: Identifiable {
     let scope: ModelConsentScope
     let target: ModelResolvedTarget
     let localAvailable: Bool
+}
+
+/// Vollbild der Live-Besprechung, an der Reiterleiste aufgehängt (lva#1197): Die Leiste „Besprechung läuft“ führt aus jedem
+/// Reiter zurück, und nach dem Verkleinern bleibt der Reiter stehen, in dem man war. Die Aufnahme gehört dem Halter
+/// `MeetingLibrary.shared.liveMeeting`, nicht dieser Ansicht.
+struct LiveMeetingCoverHost: ViewModifier {
+    @ObservedObject private var liveMeeting = MeetingLibrary.shared.liveMeeting
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(isPresented: $liveMeeting.isPresented) {
+            if let model = liveMeeting.model { LiveMeetingScreen(model: model) }
+        }
+    }
 }

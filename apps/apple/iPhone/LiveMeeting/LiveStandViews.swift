@@ -87,6 +87,8 @@ struct LiveStandView: View {
     let openAgenda: () -> Void
     /// Bei sehr großer Schrift: Titel, Status und Hinweis der Aufnahme als Kopf des scrollenden Inhalts.
     var lead: AnyView?
+    /// KI-Auswertung nachträglich freigeben (lva#1197); `nil`, wenn das gerade nicht geht (Diktat, Aufnahme angehalten).
+    var grantAI: (() -> Void)?
 
     var body: some View {
         ScrollView {
@@ -109,12 +111,31 @@ struct LiveStandView: View {
 
     @ViewBuilder private var notices: some View {
         if !aiAllowed {
-            Text("KI-Auswertung ist für diese Aufnahme nicht freigegeben. Transkript und Notizen laufen weiter.")
-                .font(.subheadline).voiceCard()
+            withoutAI
         } else if display.isEmpty {
             Text("Der Stand erscheint nach den ersten Minuten.")
                 .font(.subheadline).foregroundStyle(VoicePalette.secondaryText).voiceCard()
         }
+    }
+
+    /// Ohne Freigabe keine Sackgasse: Die Karte sagt, was weiterläuft, und bietet die Freigabe an (Vorschau, Bildschirm 27).
+    private var withoutAI: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("**Ohne KI-Auswertung.** Transkript und Notizen laufen weiter.").font(.subheadline)
+            if let grantAI {
+                Button(action: grantAI) {
+                    Label("KI-Auswertung freigeben", systemImage: "sparkles")
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(VoicePalette.ink)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(VoicePrimaryButtonStyle(recording: false))
+                .accessibilityHint("Hält die Aufnahme an und fragt die Zustimmung aller ab")
+                .accessibilityIdentifier("liveGrantAI")
+            }
+        }
+        .voiceCard()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("liveWithoutAI")
     }
 
     /// Leiste wie in der Vorschau: „Agenda 2 von 5“ mit einem Punkt je geplantem Thema.

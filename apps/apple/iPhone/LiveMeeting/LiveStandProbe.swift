@@ -8,6 +8,9 @@ import SwiftUI
 enum LiveStandProbe {
     static var active: Bool { ProcessInfo.processInfo.arguments.contains("--live-stand-probe") }
 
+    /// Ist die Probe geöffnet (auch verkleinert)? Dann zeigt die App die Leiste „Besprechung läuft“ (lva#1197).
+    @MainActor static var running = false
+
     static let seconds: Double = 1634
     static let title = "TEST Jour fixe Digitalisierung"
 
@@ -73,12 +76,15 @@ struct LiveStandProbeScreen: View {
     @State private var markers: [LiveMarker] = []
     @State private var paused = false
     @State private var notes = ""
+    @State private var aiAllowed = true
+    @State private var scopeFor: LiveScopeRequest?
+    @State private var showSettings = false
 
     private var content: LiveBoardContent {
         LiveBoardContent(title: LiveStandProbe.title, seconds: LiveStandProbe.seconds, phase: paused ? .paused : .recording,
-                         hint: "Probe mit erfundenen Daten. Es wird nichts aufgenommen.", aiStatus: "", lastTick: nil, aiAllowed: true,
+                         hint: "Probe mit erfundenen Daten. Es wird nichts aufgenommen.", aiStatus: "", lastTick: nil, aiAllowed: aiAllowed,
                          stand: stand, segments: LiveStandProbe.segments, volatile: "", markers: markers, breaks: [],
-                         deferredRefinementCount: 0)
+                         deferredRefinementCount: 0, aiChangeable: true)
     }
 
     private var actions: LiveBoardActions {
@@ -87,18 +93,31 @@ struct LiveStandProbeScreen: View {
             resume: { paused = false },
             personJoined: {},
             askConsent: {},
-            stop: { dismiss() },
+            stop: { LiveStandProbe.running = false; dismiss() },
             setMarker: { markers.append(LiveMarker(id: UUID(), at: LiveStandProbe.seconds, text: "", evidence: [])) },
             confirmDone: { id in _ = stand.confirmDone(id) },
             discard: { id in _ = stand.discard(id) },
             rejectAnswer: { id in _ = stand.rejectAnswer(id) },
             adoptProposal: { id in stand.adoptRecommendation(id) },
             discardProposal: { id in stand.discardRecommendation(id) },
-            notesChanged: {})
+            notesChanged: {},
+            minimize: { MeetingLibrary.shared.liveMeeting.minimize() },
+            changeAI: { grant in
+                // Wie in der Aufnahme: anhalten, die Stelle merken, erst das Blatt entscheidet.
+                scopeFor = LiveScopeRequest(grant: grant, position: LiveStandProbe.seconds, resumes: !paused,
+                                            purpose: "Protokoll der Besprechung", retentionDays: 90)
+            },
+            openSettings: { showSettings = true })
     }
 
     var body: some View {
         LiveMeetingBoard(content: content, actions: actions, notes: $notes)
+            .onAppear { LiveStandProbe.running = true }
+            .sheet(item: $scopeFor) { request in
+                LiveScopeSheet(request: request, onConfirm: { aiAllowed = request.grant; scopeFor = nil }, onCancel: { scopeFor = nil })
+                    .interactiveDismissDisabled()
+            }
+            .sheet(isPresented: $showSettings) { ModelPanel(model: VoiceModel.shared) }
     }
 }
 #endif
