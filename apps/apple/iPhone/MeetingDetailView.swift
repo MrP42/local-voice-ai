@@ -529,7 +529,10 @@ struct MeetingDetailView: View {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-" + doc.id.uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let text = MeetingExport.text(doc)
-            let values: [(String, Data)] = [("txt", Data(text.utf8)), ("html", Data(MeetingExport.html(text).utf8)), ("srt", Data(MeetingExport.srt(doc.segments).utf8)), ("json", try JSONEncoder().encode(doc))]
+            // Erkannte Sprechernamen sind nur Vorschläge und verlassen das Gerät in keinem Exportformat.
+            var exported = doc
+            exported.suggestedSpeakerNames = nil
+            let values: [(String, Data)] = [("txt", Data(text.utf8)), ("html", Data(MeetingExport.html(text).utf8)), ("srt", Data(MeetingExport.srt(doc.segments).utf8)), ("json", try JSONEncoder().encode(exported))]
             var result: [URL] = []
             for (ext, data) in values {
                 let url = folder.appendingPathComponent("Ergebnisse." + ext)

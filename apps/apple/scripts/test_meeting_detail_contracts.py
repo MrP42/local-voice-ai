@@ -26,6 +26,13 @@ def membership(test, objects, project, target, path):
     )
 
 
+def status_words_guard(sheet):
+    """Das Blatt „Fragen“ nennt Aussagen höchstens „zitiert“. Erlaubt bleibt nur der Hinweis „nicht geprüft“."""
+    text = sheet.lower().replace("nicht geprüft", "")
+    for forbidden in ("verifiziert", "geprüft", "belegt"):
+        assert forbidden not in text, forbidden
+
+
 class MeetingDetailContracts(unittest.TestCase):
     def test_core_is_linked_in_every_target_that_builds_meetings(self):
         project = (ROOT / "LocalVoice.xcodeproj/project.pbxproj").read_text("utf-8")
@@ -162,8 +169,17 @@ class MeetingDetailContracts(unittest.TestCase):
         for required in ("answer.claims", "entry.claim.cited", '"Zitiert · 1 Stelle"', '"Ohne Zitat aus dem Transkript"',
                          "jump(answer, entry.offset + index)", "offset += claim.evidence.count"):
             self.assertIn(required, sheet)
-        for forbidden in ("erifiziert", "Geprüft", "Belegt", "belegt"):
-            self.assertNotIn(forbidden, sheet)
+        status_words_guard(sheet)
+        # Gegenproben: jede Schreibweise eines Prüf- oder Belegstatus fällt auf, auch kleingeschrieben.
+        for probe in ('"geprüft · \\(count) Stellen"', '"Geprüft · 1 Stelle"', '"VERIFIZIERT"', '"Belegt · 2 Stellen"',
+                      '"im Transkript belegt"'):
+            with self.subTest(counterprobe=probe), self.assertRaises(AssertionError):
+                status_words_guard(sheet.replace('"Zitiert · 1 Stelle"', probe))
+        # Vorschläge für Sprechernamen verlassen das Gerät in keinem Exportformat, auch nicht im JSON.
+        export = view.split("private func prepareExports()", 1)[1].split("\n    }\n", 1)[0]
+        self.assertIn("exported.suggestedSpeakerNames = nil", export)
+        self.assertIn("JSONEncoder().encode(exported)", export)
+        self.assertNotIn("JSONEncoder().encode(doc)", view)
         speakers = view.split("private struct SpeakerNamesSheet", 1)[1].split("private struct FallbackMinutesAction", 1)[0]
         self.assertIn("doc.suggestedSpeakerNames?[speaker]", speakers)
         self.assertIn("doc.verifiedSpeakerName(for: speaker)", speakers)
