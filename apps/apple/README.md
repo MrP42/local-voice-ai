@@ -139,7 +139,7 @@ is marked answered; the saved recording remains eligible for later processing.
 
 ## Local recordings and meeting results (2026-09-06)
 
-The iPhone **Transkripte** tab imports audio/video through the native file picker.
+The iPhone **Gespräche** tab (voice notes and meetings in one list; Plus menu › “Audio oder Video importieren”) imports audio/video through the native file picker.
 Originals are copied, hashed and durably committed before an import is acknowledged.
 A separate archive retains up to 4 GiB (individual inputs up to 2 GiB / 2 hours).
 Audio is decoded locally, then Whisper processes resumable 30-second chunks. Foreground

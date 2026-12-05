@@ -24,6 +24,8 @@ struct ReadingPagesTab: View {
     @ObservedObject var intake = TextIntakeModel.shared
     @ObservedObject var nowPlaying = ReadingNowPlaying.shared
     @State private var path: [String] = []
+    /// Ablage als Seite über diesem Reiter (I11, lva#1171).
+    @State private var showAblage = false
     @State private var query = ""
     @State private var textSearch: TextSearch?
     @State private var pickingPhotos = false
@@ -61,18 +63,21 @@ struct ReadingPagesTab: View {
             .navigationTitle("Vorlesen")
             .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste)
+                        SettingsMenuItem()
                     } label: {
                         Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Seite hinzufügen")
                     .accessibilityIdentifier("pagesAdd")
                 }
-                ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
+                // Die Einstellungen stehen im Plus-Menü (wie in „Gespräche“): Zwei Symbole lassen dem großen Titel Platz.
             }
             .navigationDestination(for: String.self) { id in ReadingPageDetail(pageID: id) }
+            .navigationDestination(isPresented: $showAblage) { AblageStart() }
         }
         .modifier(ReadingPageSources(pickingPhotos: $pickingPhotos, scanning: $scanning, target: nil))
         .modifier(ReadingPagesFeedback())

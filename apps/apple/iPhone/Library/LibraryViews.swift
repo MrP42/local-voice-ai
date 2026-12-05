@@ -182,6 +182,8 @@ struct LibraryShelf: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var importing = false
     @State private var showSync = false
+    /// Ablage als Seite über diesem Reiter (I11, lva#1171).
+    @State private var showAblage = false
     /// Text einfügen, aus Fotos oder per Scan lesen (TextIntakeViews.swift).
     @State private var pickingPhotos = false
     @State private var scanning = false
@@ -336,16 +338,18 @@ struct LibraryShelf: View {
         .toolbarTitleDisplayMode(.inlineLarge)
         .searchable(text: $query, prompt: "Titel oder Autor suchen")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     TextIntakeMenuItems(importingFiles: $importing, pickingPhotos: $pickingPhotos, scanning: $scanning)
+                    SettingsMenuItem()
                 } label: {
                     Label("Hinzufügen", systemImage: "plus")
                 }
                 .accessibilityLabel("Buch, Hörbuch oder Text hinzufügen")
                 .accessibilityIdentifier("libraryAdd")
             }
-            ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
+            // Die Einstellungen stehen im Plus-Menü (wie in „Gespräche“): Zwei Symbole lassen dem großen Titel Platz.
             ToolbarItem(placement: .topBarLeading) {
                 Button { showSync = true } label: {
                     Image(systemName: sync.account == nil ? "icloud.slash" : (sync.error != nil ? "exclamationmark.icloud" : "checkmark.icloud"))
@@ -367,6 +371,7 @@ struct LibraryShelf: View {
         .task { await sync.runIfStale(); if await library.fillMissingCovers() { await sync.run() } }
         .task { await library.prefetchCoverThumbnails(visible.prefix(24)) }
         .sheet(isPresented: $showSync) { LibrarySyncSheet() }
+        .navigationDestination(isPresented: $showAblage) { AblageStart() }
     }
 }
 

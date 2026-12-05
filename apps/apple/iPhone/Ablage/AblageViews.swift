@@ -120,10 +120,6 @@ struct AblageDateiZeile: View {
 
 // MARK: - Seite
 
-struct AblageTab: View {
-    var body: some View { NavigationStack { AblageStart() } }
-}
-
 private struct SuchSchluessel: Equatable {
     var frage: String
     var version: Int
@@ -153,6 +149,7 @@ struct AblageStart: View {
             if konto.account == nil {
                 nichtVerbunden
             } else if suchbegriff.isEmpty {
+                kontoZeile
                 baum
             } else {
                 suche
@@ -167,14 +164,8 @@ struct AblageStart: View {
         .toolbarTitleDisplayMode(.inlineLarge)
         .searchable(text: $frage, prompt: "Dateien und Inhalte suchen")
         .autocorrectionDisabled()
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button { showSync = true } label: {
-                    Image(systemName: konto.account == nil ? "icloud.slash" : (konto.error != nil ? "exclamationmark.icloud" : "checkmark.icloud"))
-                }.accessibilityLabel("Konto und Sync: \(konto.status)")
-            }
-            ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
-        }
+        // Die Ablage ist eine Unterseite (I11, lva#1171): links steht „Zurück“, Konto und Abgleich stehen als Zeile über dem Baum.
+        .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
         .sheet(isPresented: $showSync) { LibrarySyncSheet() }
         .refreshable { await ablage.run() }
         .task { await ablage.run() }
@@ -187,6 +178,32 @@ struct AblageStart: View {
     }
 
     // MARK: Baum und Liste
+
+    /// Konto und Abgleich als ruhige Zeile statt als Wolke in der Kopfzeile; ein Tipp öffnet „Konto & Sync“.
+    private var kontoZeile: some View {
+        Button { showSync = true } label: {
+            Label {
+                if konto.error != nil {
+                    Text("Abgleich gestört")
+                } else if ablage.running {
+                    Text("Wird abgeglichen …")
+                } else if let zuletzt = ablage.lastRun {
+                    Text("Abgeglichen · \(zuletzt.formatted(.relative(presentation: .named, unitsStyle: .wide)))")
+                } else {
+                    Text("Noch nicht abgeglichen")
+                }
+            } icon: {
+                Image(systemName: konto.error != nil ? "exclamationmark.icloud" : "checkmark.icloud")
+            }
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(konto.error != nil ? VoicePalette.danger : VoicePalette.secondaryText)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Konto und Sync: \(konto.status)")
+        .accessibilityIdentifier("ablageKonto")
+        .listRowSeparator(.hidden)
+    }
 
     @ViewBuilder private var baum: some View {
         if let u = ablage.uebersicht {
@@ -290,7 +307,9 @@ struct AblageStart: View {
         } description: {
             Text("Verbinde dieses iPhone mit deinem Konto, um die Ablage deines PCs zu sehen. Am PC unter Einstellungen › Konto & Geräte auf „Handy verbinden“ gehen.")
         } actions: {
-            Button("Konto & Sync") { showSync = true }.buttonStyle(.borderedProminent)
+            // Eigene Farben: Mit dem globalen Tint stand die Schrift dunkel auf dunkel (hell) bzw. hell auf Gelb (dunkel).
+            Button("Konto & Sync") { showSync = true }
+                .buttonStyle(.borderedProminent).tint(VoicePalette.brand).foregroundStyle(VoicePalette.ink)
         }.listRowBackground(Color.clear)
     }
 
