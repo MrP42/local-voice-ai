@@ -170,6 +170,15 @@ pub struct Kern {
 }
 
 impl Kern {
+    /// Für begrenzte Live-Adapter: wartende Einheiten und älteste Quellposition.
+    /// Bereits vollständig ausgegebene Endsätze werden in ereignisse entfernt.
+    pub fn rueckstand(&self) -> (usize, Option<u64>) {
+        (
+            self.einheiten.len(),
+            self.einheiten.front().map(|u| u.von_ms),
+        )
+    }
+
     /// Stromkennung je neuem Kern eindeutig vergeben, niemals für eine abgelöste
     /// Instanz wiederverwenden. Konfigurationswechsel nutzen `konfigurieren`.
     pub fn neu(

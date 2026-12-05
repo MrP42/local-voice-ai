@@ -301,7 +301,7 @@ fn local_target(
     }
 }
 
-fn route(
+pub(crate) fn route(
     settings: &AppSettings,
     running: Option<(&str, u16)>,
 ) -> Result<(PostProcessProvider, Ziel, String), &'static str> {

@@ -7274,6 +7274,17 @@ async readerLiveTranslate(request: LiveRequest) : Promise<Result<LiveResult, str
 async readerLiveCancel(sessionId: string, epoch: number) : Promise<boolean> {
     return await TAURI_INVOKE("reader_live_cancel", { sessionId, epoch });
 },
+async untertitelStarten(quelle: UntertitelQuelle, ziele: string[], quellsprache: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("untertitel_starten", { quelle, ziele, quellsprache }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async untertitelStoppen() : Promise<null> {
+    return await TAURI_INVOKE("untertitel_stoppen");
+},
 /**
  * Live-Zieltext sprechen; wartet bei fehlenden Sätzen. A2b wählt vorher die Zielstimme.
  * Der Aufruf endet am Quellende oder bei Abbruch. Offsets: UTF-16 im Original.
@@ -10130,7 +10141,10 @@ speakersChanged: SpeakersChanged,
 streamPhaseEvent: StreamPhaseEvent,
 streamTextEvent: StreamTextEvent,
 ttsProviderPreview: TtsProviderPreview,
-ttsProviderVoiceSample: TtsProviderVoiceSample
+ttsProviderVoiceSample: TtsProviderVoiceSample,
+untertitel: Untertitel,
+untertitelFehler: UntertitelFehler,
+untertitelLatenz: UntertitelLatenz
 }>({
 bookTalkEvent: "book-talk-event",
 briefRequestEvent: "brief-request-event",
@@ -10153,7 +10167,10 @@ speakersChanged: "speakers-changed",
 streamPhaseEvent: "stream-phase-event",
 streamTextEvent: "stream-text-event",
 ttsProviderPreview: "tts-provider-preview",
-ttsProviderVoiceSample: "tts-provider-voice-sample"
+ttsProviderVoiceSample: "tts-provider-voice-sample",
+untertitel: "untertitel",
+untertitelFehler: "untertitel-fehler",
+untertitelLatenz: "untertitel-latenz"
 })
 
 /** user-defined constants **/
@@ -17001,6 +17018,12 @@ export type TtsStatus = { phase: TtsPhase; owns_server: boolean; message: string
 server_up: boolean }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type Uebernahme = { text: string | null; aufbereitung: Aufbereitung; warnung: string | null }
+export type Untertitel = { strom: string; epoche: number; nr: number; von_ms: number; bis_ms: number; quelle: UntertitelText; ziel: UntertitelText; stand: UntertitelStand }
+export type UntertitelFehler = { strom: string; code: string }
+export type UntertitelLatenz = { strom: string; nr: number; sprache: string; latenz_ms: number; ziel_erreicht: boolean }
+export type UntertitelQuelle = "mikrofon" | "systemton"
+export type UntertitelStand = "vorlaeufig" | "endgueltig"
+export type UntertitelText = { sprache: string; text: string }
 export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | { code: "nicht_verfuegbar" }
 export type UpdateGateStatus = { belegt: boolean; installation: boolean; grund?: Grund | null }
 export type UpdateSpaeter = { version: string; bis: number }

@@ -10,6 +10,14 @@ use std::sync::Arc;
 /// Ziel-Samplerate der Meeting-Pipeline.
 pub const TARGET_SAMPLE_RATE: usize = 16_000;
 
+/// Gemeinsame QPC-Uhr für Zeitstempel und opt-in-Latenzmessungen.
+#[cfg(target_os = "windows")]
+pub(crate) use windows_impl::qpc_now_100ns;
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn qpc_now_100ns() -> Option<u64> {
+    None
+}
+
 fn systemton_starten_mit<T>(
     p: &crate::richtlinie::Richtlinie, starten: impl FnOnce() -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
@@ -999,7 +1007,7 @@ mod windows_impl {
     /// Die QPC-Uhr jetzt, in 100 ns (dieselbe Uhr und Einheit wie `BufferInfo::timestamp`):
     /// der Stream-Start, an dem der Feeder die Position jedes Pakets misst. `None`, wenn
     /// Windows sie nicht liefert (dann gilt der erste Stempel als Start, ohne Anfangsstille).
-    fn qpc_now_100ns() -> Option<u64> {
+    pub(crate) fn qpc_now_100ns() -> Option<u64> {
         let mut counter = 0i64;
         let mut frequency = 0i64;
         // SAFETY: beide Zeiger zeigen auf lokale i64, die für den Aufruf gültig sind.

@@ -40,7 +40,10 @@ mod konto; // ADR-0024 Paket 1: Suite-Profil (lokal)
 mod library; // lva#152: Bibliothek für Bücher und Hörbücher
 mod library_export; // lva#236: Fassungen einzeln exportieren (EPUB, PDF, Word, M4B, MP3)
 mod library_layout; // lva#365 P2a: Buch-Ordner-Ablage (Kern ohne Tauri)
-mod live_uebersetzung; // lva#1158 Ü1: gemeinsamer, noch unverdrahteter Live-Kern
+mod live_uebersetzung; // lva#1158 Ü1: gemeinsamer Live-Kern
+mod untertitel; // lva#1159 Ü2: Desktop-Quellen für den Live-Kern
+#[path = "untertitel/app.rs"]
+mod untertitel_app;
 mod llm_client;
 mod llm_keys;
 mod llm_versand; // lva#604: Versandvertrag für Modellaufrufe (Infrastruktur, TP1)
@@ -427,6 +430,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     }
     app_handle.manage(commands::tts::AutoTagRun::default());
     app_handle.manage(Arc::new(reader_live::LiveState::default()));
+    app_handle.manage(untertitel_app::UntertitelState::default());
     app_handle.manage(commands::tts::BuilderRun::default());
     // Geraete-Sync: Status-Objekt fuer die Oberflaeche; die Schleife startet
     // nach dem Setup und laeuft nur, wenn sync.json existiert.
@@ -2724,6 +2728,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::tts::tts_cached_translation,
             reader_live::reader_live_translate,
             reader_live::reader_live_cancel,
+            untertitel_app::untertitel_starten,
+            untertitel_app::untertitel_stoppen,
             commands::tts::tts_live_speak,
             commands::tts::tts_live_push,
             commands::tts::tts_live_cancel,
@@ -3032,6 +3038,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             // lva#308
             book_ai::talk::BookTalkEvent,
             reader_live::ReaderLiveSentence,
+            untertitel_app::Untertitel,
+            untertitel_app::UntertitelFehler,
+            untertitel_app::UntertitelLatenz,
             // M3-P3c
             commands::meeting_speakers::SpeakersChanged,
             // M5-P5b

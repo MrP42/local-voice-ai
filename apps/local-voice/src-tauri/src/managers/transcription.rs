@@ -2210,6 +2210,15 @@ impl TranscriptionManager {
     }
 
     pub fn transcribe(&self, audio: Vec<f32>) -> Result<String> {
+        self.transcribe_mit_sprache(audio, None)
+    }
+
+    /// Ü2: Sprachvorgabe nur für diesen Aufruf, ohne Diktateinstellungen zu ändern.
+    pub(crate) fn transcribe_untertitel(&self, audio: Vec<f32>, sprache: &str) -> Result<String> {
+        self.transcribe_mit_sprache(audio, Some(sprache))
+    }
+
+    fn transcribe_mit_sprache(&self, audio: Vec<f32>, sprache: Option<&str>) -> Result<String> {
         #[cfg(debug_assertions)]
         if std::env::var("HANDY_FORCE_TRANSCRIPTION_FAILURE").is_ok() {
             return Err(anyhow::anyhow!(
@@ -2256,7 +2265,11 @@ impl TranscriptionManager {
         }
 
         // Get current settings for configuration
-        let settings = get_settings(&self.app_handle);
+        let mut settings = get_settings(&self.app_handle);
+        if let Some(sprache) = sprache {
+            settings.selected_language = sprache.to_string();
+            settings.translate_to_english = false;
+        }
 
         // Validate selected language against the model's supported languages.
         // If the language isn't supported, fall back to "auto" to prevent errors.
@@ -2562,7 +2575,9 @@ impl TranscriptionManager {
             // The result IS the user's spoken content. Release builds record
             // its size only; the text itself appears in debug builds alone.
             #[cfg(debug_assertions)]
-            info!("Transcription result: {}", final_result);
+            if sprache.is_none() {
+                info!("Transcription result: {}", final_result);
+            }
             #[cfg(not(debug_assertions))]
             info!(
                 "Transcription result: {} chars",
@@ -2570,7 +2585,7 @@ impl TranscriptionManager {
             );
         }
 
-        if !bound {
+        if !bound && sprache.is_none() {
             self.maybe_unload_immediately("transcription");
         }
 

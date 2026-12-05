@@ -160,6 +160,31 @@ impl VadSegmenter {
         std::mem::take(&mut self.stats)
     }
 
+    /// Ü2: kumulative Momentaufnahme, ohne VAD-Zustand oder Segmentgrenzen zu ändern.
+    /// Die nächste Fassung mit gleichem offset ersetzt diese; push/flush liefern
+    /// weiterhin genau einmal das endgültige Segment.
+    pub fn momentaufnahme(&self) -> Option<Segment> {
+        let a = self.active.as_ref()?;
+        let last = a.last_voiced()? as u64;
+        let first = a.flags.iter().position(|v| *v)? as u64;
+        let speech_ms = a.flags.iter().filter(|v| **v).count() as u64 * FRAME_MS;
+        if speech_ms < self.cfg.min_speech_ms {
+            return None;
+        }
+        let start = a.start * FRAME_SAMPLES as u64;
+        let end = (a.start + last + 1) * FRAME_SAMPLES as u64;
+        let from = (start - self.buf_first * FRAME_SAMPLES as u64) as usize;
+        let to = (end - self.buf_first * FRAME_SAMPLES as u64) as usize;
+        Some(Segment {
+            samples: self.buf[from..to].to_vec(),
+            offset_ms: (self.origin + start) / SAMPLES_PER_MS,
+            vad_end_ms: (self.origin + end) / SAMPLES_PER_MS,
+            decided_at_ms: (self.origin + self.received) / SAMPLES_PER_MS,
+            speech_ms,
+            span_ms: (last + 1 - first) * FRAME_MS,
+        })
+    }
+
     /// Fuettert Samples ein und gibt die dabei abgeschlossenen Segmente zurueck.
     pub fn push(&mut self, samples: &[i16]) -> Vec<Segment> {
         let mut out = Vec::new();
