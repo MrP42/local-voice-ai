@@ -20,7 +20,7 @@ public enum PhononStimmenInjektion {
     private static func hash(_ url: URL) -> String? {
         guard regulaer(url, typ: .typeRegular),
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
-              size.intValue <= PhononStimme.maxBytes,
+              size.int64Value <= Int64(PhononStimme.maxBytes),
               let data = try? Data(contentsOf: url) else { return nil }
         return AblageKrypto.sha256Hex([UInt8](data))
     }

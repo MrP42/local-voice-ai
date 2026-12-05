@@ -69,12 +69,12 @@ public struct Entry: Codable, Identifiable, Sendable {
 /// Accepted audio is retained until explicit deletion; reaching quota rejects new captures.
 public final class DurableStore {
     public let root: URL
-    private let limit: Int
+    private let limit: Int64
     let fm = FileManager.default
     var cachedInventory: StorageInventory?
-    let temporaryLimit: Int
+    let temporaryLimit: Int64
     let fault: ((StorageCheckpoint) throws -> Void)?
-    public init(root: URL, limit: Int = 64 * 1024 * 1024, temporaryLimit: Int = 8 * 1024 * 1024, fault: ((StorageCheckpoint) throws -> Void)? = nil) throws {
+    public init(root: URL, limit: Int64 = 64 * 1024 * 1024, temporaryLimit: Int64 = 8 * 1024 * 1024, fault: ((StorageCheckpoint) throws -> Void)? = nil) throws {
         self.root = root; self.limit = limit; self.temporaryLimit = temporaryLimit; self.fault = fault
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         try cleanupDeletedEntries()
@@ -112,7 +112,7 @@ public final class DurableStore {
     public func canStartRecording() throws -> Bool {
         try committedAudioBytes() + 1024 * 1024 <= limit && diskBytes(at: root) + 1024 * 1024 <= limit + temporaryLimit
     }
-    private func committedAudioBytes() throws -> Int {
+    private func committedAudioBytes() throws -> Int64 {
         try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .filter { UUID(uuidString: $0.lastPathComponent) != nil }
             .reduce(0) { total, folder in
@@ -150,13 +150,13 @@ public final class DurableStore {
         }
         // Include damaged entries in quota; corruption must never create free space.
         let used = try committedAudioBytes()
-        guard used + packet.audio.count <= limit else { throw VoiceError.full }
+        guard used + Int64(packet.audio.count) <= limit else { throw VoiceError.full }
         let receipt = Receipt(sessionId: packet.sessionId, messageId: packet.messageId, receiptId: UUID())
         var entry = Entry(receipt: receipt, createdAt: packet.createdAt, digest: digest, state: .saved, timings: ["capture_saved_at_ms": Date().timeIntervalSinceReferenceDate * 1000], replyToWatch: replyToWatch)
         entry.conversationId = packet.payload.conversationId
         let metadata = try JSONEncoder().encode(entry)
         let identity = try JSONEncoder().encode(receipt)
-        guard try temporaryBytes() + packet.audio.count + metadata.count + identity.count <= temporaryLimit else { throw VoiceError.full }
+        guard try temporaryBytes() + Int64(packet.audio.count) + Int64(metadata.count) + Int64(identity.count) <= temporaryLimit else { throw VoiceError.full }
         let staging = root.appendingPathComponent(".partial-" + UUID().uuidString)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }

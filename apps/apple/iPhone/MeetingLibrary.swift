@@ -14,6 +14,14 @@ final class MeetingLibrary: ObservableObject {
     @Published private(set) var importBusy = false
     @Published var error: String?
     private var archive: MeetingArchive?
+    func reserveCapture(_ id: UUID, freeBytes: Int64) async throws -> RecordingStorageBudget {
+        guard let archive else { throw VoiceError.persistence }
+        return try await archive.reserveCapture(id, freeBytes: freeBytes)
+    }
+    func releaseCapture(_ id: UUID) async throws {
+        guard let archive else { throw VoiceError.persistence }
+        try await archive.releaseCapture(id)
+    }
     /// Eingang in der App-Gruppe (Share-Extension, „Öffnen in“, Dateiauswahl).
     private var inbox: MeetingInbox?
     private var draining = false
@@ -227,18 +235,21 @@ final class MeetingLibrary: ObservableObject {
             self.error = "Eine Aufnahme ohne vollständigen Einwilligungsnachweis wurde nicht übernommen."; return
         }
         do {
-            // Echte Dateidauer archivieren; die Aufnahme selbst endet spätestens bei 2 Stunden.
+            // Echte Dateidauer archivieren; Diktate haben keine zeitliche Obergrenze.
             let measured = try? await AVURLAsset(url: url).load(.duration).seconds
             let duration = (measured?.isFinite == true && measured! > 0) ? measured! : session.seconds
             guard duration.isFinite, duration > 0.5 else {
                 // Nur eine wirklich leere Sitzung wird verworfen, nie eine mit Inhalt.
-                if session.isEmpty { try? FileManager.default.removeItem(at: folder) }
+                if session.isEmpty {
+                    try FileManager.default.removeItem(at: folder)
+                    try await archive.releaseCapture(session.id)
+                }
                 else { self.error = "Die Aufnahme ist gesichert, aber nicht lesbar. Sie bleibt erhalten und wird erneut versucht." }
                 return
             }
             let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live, segments: session.segments, notes: session.notes,
                                                  deferredRefinement: session.deferredRefinement, title: session.title,
-                                                 participantNames: session.participantNames, startedAt: session.startedAt)
+                                                 participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind)
             // Feste Kennung = Sitzungskennung: nach einem Absturz liefert die Wiederholung dasselbe Dokument.
             _ = try await archive.importMedia(url, duration: duration, live: live, id: session.id,
                 minutesRouteKey: UserDefaults.standard.string(forKey: ModelSelection.settingsKey(.meetingMinutes)))
@@ -253,6 +264,8 @@ final class MeetingLibrary: ObservableObject {
 
     /// Nach Absturz oder Beenden während einer Aufnahme: gesicherte Sitzungen übernehmen.
     func recoverLive() async {
+        try? await archive?.releaseUnstartedCaptures(runningRoot: LiveMeetingModel.runningRoot,
+                                                   activeId: LiveMeetingModel.activeId)
         for (url, session) in LiveMeetingModel.abandoned() { await importLive(url, session) }
     }
 
@@ -261,11 +274,18 @@ final class MeetingLibrary: ObservableObject {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--meeting-import-probe"), args.indices.contains(index + 1) else { return }
         let name = args[index + 1]
-        guard name == URL(fileURLWithPath: name).lastPathComponent else { return }
+        guard name.hasPrefix("TEST-"), name == URL(fileURLWithPath: name).lastPathComponent else { return }
         await refresh()
-        if documents.contains(where: { $0.originalName == name }) { return }
+        if documents.contains(where: { $0.originalName == name && !$0.requiresMinutesConsent }) { return }
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("MeetingFixtures").appendingPathComponent(name)
-        await importMedia(url)
+        // Nur synthetische TEST-Dateien: denselben dauerhaften Eingang wie die
+        // Dateiauswahl nutzen. Ohne Nachweis bleibt der Worker absichtlich stehen.
+        // Fester Nachweis macht auch einen abgebrochenen Eingangs-Commit wiederholbar.
+        let consent = ConsentRecord(confirmedAt: Date(timeIntervalSince1970: 0), channel: .import, reason: .import,
+            scopes: ConsentRecord.Scope.allCases, purpose: "Synthetischer Importtest", controller: "UI-Test", retentionDays: 1)
+        // Alte Probe-Dokumente ohne Nachweis bleiben erhalten; sie dürfen einen
+        // neuen, vollständig bestätigten Fixture-Import nicht verhindern.
+        await deposit(url, from: .files, consent: consent)
     }
     #endif
     func retry() {
@@ -588,25 +608,28 @@ final class MeetingLibrary: ObservableObject {
                 try await archive.recordTiming(doc.id, phase: "audio", milliseconds: elapsed(audioStart))
                 exporter = nil
             }
-            while doc.nextOffset < doc.duration {
-                try Task.checkCancellation()
+            let recognizer = ClosureSliceRecognizer { [self] (offset: Double, end: Double) in
                 let startTime = ContinuousClock.now
-                let end = min(doc.nextOffset + 30, doc.duration)
-                status = "Lokal transkribieren · \(Int(doc.nextOffset / doc.duration * 100)) %"
+                status = "Lokal transkribieren · \(Int(offset / doc.duration * 100)) %"
                 background.update(phase: "Lokal transkribieren", subtitle: MeetingListing.title(doc),
-                                  document: doc.id, units: MeetingProcessing.transcription(offset: doc.nextOffset, duration: doc.duration))
+                                  document: doc.id, units: MeetingProcessing.transcription(offset: offset, duration: doc.duration))
                 let selected = LocalModel.selectedSTTModel()
-                let segments = try await CPULocalProviders.shared.transcribeSlice(working, offset: doc.nextOffset, duration: end - doc.nextOffset, cancellation: cancellation, selectedModel: selected)
-                try Task.checkCancellation()
+                let segments = try await CPULocalProviders.shared.transcribeSlice(working, offset: offset, duration: end - offset, cancellation: cancellation, selectedModel: selected)
+                return (segments, selected, startTime)
+            }
+            try await TranscriptionFlow.transcribeRemaining(
+                offset: doc.nextOffset, duration: doc.duration, recognizer: recognizer
+            ) { result, offset, end in
+                let (segments, selected, startTime) = result
                 let shifted = segments.map {
                     MeetingSegment(
-                        index: $0.index, start: min(end, doc.nextOffset + $0.start),
-                        end: min(end, doc.nextOffset + $0.end), text: $0.text,
+                        index: $0.index, start: min(end, offset + $0.start),
+                        end: min(end, offset + $0.end), text: $0.text,
                         speaker: $0.speaker, language: $0.language
                     )
                 }
                 try await archive.appendChunk(
-                    doc.id, offset: doc.nextOffset, nextOffset: end, segments: shifted,
+                    doc.id, offset: offset, nextOffset: end, segments: shifted,
                     event: ProcessingEvent(
                         operation: "Transkription · Abschnitt", model: LocalModel.label(for: selected),
                         completedAt: Date(), durationMS: elapsed(startTime), isAI: true
@@ -614,6 +637,7 @@ final class MeetingLibrary: ObservableObject {
                 )
                 try await archive.recordTiming(doc.id, phase: "stt", milliseconds: elapsed(startTime))
                 doc = try await archive.load(doc.id); await refresh()
+                return doc.nextOffset
             }
             try? FileManager.default.removeItem(at: working)
         }

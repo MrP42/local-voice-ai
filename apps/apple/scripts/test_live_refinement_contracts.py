@@ -76,7 +76,8 @@ class LiveRefinementContracts(unittest.TestCase):
         self.assertNotIn('segments = LiveRefinement.preferredSegments(segments)', core)
         self.assertIn('fullyCovered(start: old.start, end: old.end', core)
         model = read('iPhone/LiveMeeting/LiveMeetingModel.swift')
-        self.assertIn('segments += u.finals', model)
+        self.assertIn('transcription.collect(u.finals, into: &segments)', model)
+        self.assertIn('segments += finals', read('VoiceCore/Sources/VoiceCore/TranscriptionFlow.swift'))
 
     def test_echo_requires_acoustics_and_rejected_ranges_keep_apple(self):
         core = read('VoiceCore/Sources/VoiceCore/LiveHallucination.swift')
@@ -228,7 +229,8 @@ class LiveRefinementContracts(unittest.TestCase):
 
     def test_replacement_and_stale_summary_guard(self):
         model = read('iPhone/LiveMeeting/LiveMeetingModel.swift')
-        self.assertIn('replaceRefined', model)
+        self.assertIn('transcription?.refine(', model)
+        self.assertIn('live.replaceRefined', read('VoiceCore/Sources/VoiceCore/TranscriptionFlow.swift'))
         self.assertIn('transcriptVersion == live.transcriptVersion', model)
         self.assertIn('preferredSegments', read('iPhone/LiveMeeting/LiveSummarizer.swift'))
         core = read('VoiceCore/Sources/VoiceCore/LiveMeeting.swift')

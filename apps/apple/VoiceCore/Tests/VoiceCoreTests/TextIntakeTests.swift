@@ -12,7 +12,7 @@ final class TextIntakeTests: XCTestCase {
         XCTAssertFalse(TextIntake.imageSizeAllowed(bytes: -1, total: 0))
         XCTAssertFalse(TextIntake.imageSizeAllowed(bytes: single + 1, total: 0))
         XCTAssertFalse(TextIntake.imageSizeAllowed(bytes: single, total: total - single + 1))
-        XCTAssertFalse(TextIntake.imageSizeAllowed(bytes: 1, total: Int.max))
+        XCTAssertFalse(TextIntake.imageSizeAllowed(bytes: 1, total: Int64.max))
         XCTAssertFalse(TextIntake.imageSizeAllowed(bytes: 1, total: -1))
     }
 
@@ -237,7 +237,7 @@ final class TextIntakeTests: XCTestCase {
         try handle.truncate(atOffset: UInt64(TextInbox.maxImageBytes))
         try handle.close()
         let count = TextInbox.maxTotalImageBytes / TextInbox.maxImageBytes + 1
-        XCTAssertThrowsError(try inbox.deposit(text: nil, imageFiles: Array(repeating: big, count: count), source: nil)) {
+        XCTAssertThrowsError(try inbox.deposit(text: nil, imageFiles: Array(repeating: big, count: Int(count)), source: nil)) {
             XCTAssertEqual($0 as? TextInbox.Failure, .tooLarge)
         }
         XCTAssertTrue(inbox.pending().isEmpty)

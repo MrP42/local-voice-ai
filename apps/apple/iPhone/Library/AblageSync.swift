@@ -40,8 +40,10 @@ struct AblageHubHTTP: AblageHub {
     }
 
     func blobLaden(hubId: String, groesse: UInt64, ziel: URL, bulk: Bool) async throws {
-        guard let size = Int(exactly: groesse) else { throw AblageHubFehler.beschaedigt }
-        let ref = BlobRef(blob: hubId, size: size, chunks: LibrarySyncFormat.chunkCount(size: size))
+        guard let size = Int64(exactly: groesse) else { throw AblageHubFehler.beschaedigt }
+        let chunks = LibrarySyncFormat.chunkCount(size: size)
+        guard chunks > 0 else { throw AblageHubFehler.beschaedigt }
+        let ref = BlobRef(blob: hubId, size: size, chunks: chunks)
         do { try await sync.fetchBlob(ref, account, to: ziel, bulk: bulk) { _ in } } catch { throw Self.uebersetzt(error) }
     }
 

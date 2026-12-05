@@ -723,6 +723,15 @@ final class VoiceUITests: XCTestCase {
         allowDownloadNotificationsIfPrompted()
         openSettings(app)
         XCTAssertTrue(reveal(app.buttons["cancel-download-" + modelID], in: app))
+        // Vorbedingung: noch kein URLSession-Task. Ein gewöhnlicher laufender Download
+        // würde den Wiederanlauf eines bloß gespeicherten Auftrags nicht nachweisen.
+        let held = app.staticTexts["download-status-" + modelID]
+        let heldState = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "phase=downloading;taskID=nil"), object: held)
+        guard XCTWaiter.wait(for: [heldState], timeout: 5) == .completed else {
+            XCTFail("Neustart-Vorbedingung fehlt: \(String(describing: held.value))")
+            return
+        }
         app.terminate()
         app.launchArguments = []; app.launch()
         openSettings(app)

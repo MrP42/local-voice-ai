@@ -9,11 +9,11 @@ import Foundation
 public enum AudioDownload {
     public struct Part: Codable, Equatable, Sendable {
         public var blob: String
-        public var size: Int
+        public var size: Int64
         public var chunks: Int
         /// Dateiname im Ordner `audio/` (nie ein Pfad).
         public var file: String
-        public init(blob: String, size: Int, chunks: Int, file: String) {
+        public init(blob: String, size: Int64, chunks: Int, file: String) {
             self.blob = blob; self.size = size; self.chunks = chunks; self.file = file
         }
     }
@@ -30,7 +30,7 @@ public enum AudioDownload {
         public init(bookId: String, parts: [Part], phase: Phase = .running, allowCellular: Bool = false, message: String? = nil) {
             self.bookId = bookId; self.parts = parts; self.phase = phase; self.allowCellular = allowCellular; self.message = message
         }
-        public var totalBytes: Int { parts.reduce(0) { $0 + $1.size } }
+        public var totalBytes: Int64 { parts.reduce(0) { $0 + $1.size } }
     }
 
     /// Ein Stück eines Teils.
@@ -46,18 +46,18 @@ public enum AudioDownload {
         /// Fertige Datei liegt mit passender Größe vor.
         public var complete: Bool
         /// Bytes in `<teil>.part`.
-        public var partialBytes: Int
-        public init(complete: Bool, partialBytes: Int) { self.complete = complete; self.partialBytes = partialBytes }
+        public var partialBytes: Int64
+        public init(complete: Bool, partialBytes: Int64) { self.complete = complete; self.partialBytes = partialBytes }
     }
 
     /// Höchstens so viele Stücke gleichzeitig unterwegs; begrenzt auch den
     /// Platz für Stücke, die vor ihrem Vorgänger ankommen.
     public static let window = 8
     /// Freier Platz, der nach dem Laden mindestens bleiben soll.
-    public static let reserveBytes = 200 * 1024 * 1024
+    public static let reserveBytes: Int64 = 200 * 1024 * 1024
 
     /// Nächstes Stück, das an ein Teil angehängt werden muss (`nil`: Teil fertig).
-    public static func nextChunk(_ part: Part, _ state: PartState, chunkPlainBytes: Int) -> Int? {
+    public static func nextChunk(_ part: Part, _ state: PartState, chunkPlainBytes: Int64) -> Int? {
         if state.complete { return nil }
         return LibrarySyncFormat.resumeChunk(size: part.size, chunks: part.chunks, partialBytes: state.partialBytes, chunkPlainBytes: chunkPlainBytes)
     }
@@ -88,7 +88,7 @@ public enum AudioDownload {
 
     /// Liegt jede Datei in der Fassung auf dem iPhone, die das Konto nennt? `blobs` merkt sich je Dateiname die
     /// geladene Fassung; ältere Dateien ohne Eintrag gelten bei passender Größe als aktuell.
-    public static func isCurrent(_ parts: [Part], sizes: [Int?], blobs: [String: String]) -> Bool {
+    public static func isCurrent(_ parts: [Part], sizes: [Int64?], blobs: [String: String]) -> Bool {
         parts.count == sizes.count && zip(parts, sizes).allSatisfy { part, size in
             size == part.size && (blobs[part.file] ?? part.blob) == part.blob
         }
@@ -97,11 +97,11 @@ public enum AudioDownload {
     /// Merkt, seit wann und ab welchem Stand ein Auftrag läuft. Pause, Fehler und Abbruch beenden die Messung,
     /// sonst zählte die Wartezeit als langsames Laden.
     public struct SpeedTracker: Sendable {
-        private var marks: [String: (at: Date, bytes: Int)] = [:]
+        private var marks: [String: (at: Date, bytes: Int64)] = [:]
         private var expensiveNetwork: Bool?
         public init() {}
 
-        public mutating func note(_ id: String, phase: Phase, bytes: Int, now: Date) {
+        public mutating func note(_ id: String, phase: Phase, bytes: Int64, now: Date) {
             if phase != .running { marks[id] = nil } else if marks[id] == nil { marks[id] = (now, bytes) }
         }
 
@@ -113,14 +113,14 @@ public enum AudioDownload {
             expensiveNetwork = expensive
         }
 
-        public func remaining(_ id: String, doneBytes: Int, totalBytes: Int, now: Date) -> TimeInterval? {
+        public func remaining(_ id: String, doneBytes: Int64, totalBytes: Int64, now: Date) -> TimeInterval? {
             guard let mark = marks[id] else { return nil }
             return AudioDownload.remainingSeconds(doneBytes: doneBytes, totalBytes: totalBytes, startBytes: mark.bytes, elapsed: now.timeIntervalSince(mark.at))
         }
     }
 
     /// Beginn eines Auftrags: Die Messung startet neu, zu wenig Speicher beendet ihn sofort.
-    public static func prepareStart(_ job: Job, remainingBytes: Int, freeBytes: Int64?, format: (Int64) -> String,
+    public static func prepareStart(_ job: Job, remainingBytes: Int64, freeBytes: Int64?, format: (Int64) -> String,
                                     speed: inout SpeedTracker) -> Job {
         speed.reset(job.bookId)
         guard let problem = spaceProblem(remainingBytes: remainingBytes, freeBytes: freeBytes, format: format) else { return job }
@@ -137,7 +137,7 @@ public enum AudioDownload {
     }
 
     /// Geschätzte Restzeit aus dem bisherigen Tempo; `nil`, solange die Messung zu kurz ist.
-    public static func remainingSeconds(doneBytes: Int, totalBytes: Int, startBytes: Int, elapsed: TimeInterval) -> TimeInterval? {
+    public static func remainingSeconds(doneBytes: Int64, totalBytes: Int64, startBytes: Int64, elapsed: TimeInterval) -> TimeInterval? {
         let loaded = doneBytes - startBytes
         guard elapsed >= 3, loaded > 0, totalBytes > doneBytes else { return nil }
         return Double(totalBytes - doneBytes) / (Double(loaded) / elapsed)
@@ -153,7 +153,7 @@ public enum AudioDownload {
 
     /// Fehlende Stücke in Hörreihenfolge, ohne angekommene und laufende; höchstens `limit`.
     public static func missingChunks(_ job: Job, states: [PartState], staged: Set<ChunkKey>, inFlight: Set<ChunkKey>,
-                                     chunkPlainBytes: Int, limit: Int = window) -> [ChunkKey] {
+                                     chunkPlainBytes: Int64, limit: Int = window) -> [ChunkKey] {
         let budget = limit - inFlight.count - staged.count
         guard budget > 0 else { return [] }
         var out: [ChunkKey] = []
@@ -173,7 +173,7 @@ public enum AudioDownload {
     }
 
     /// Geladene Bytes (fertige Teile plus begonnene).
-    public static func doneBytes(_ job: Job, states: [PartState]) -> Int {
+    public static func doneBytes(_ job: Job, states: [PartState]) -> Int64 {
         zip(job.parts, states).reduce(0) { sum, pair in
             sum + (pair.1.complete ? pair.0.size : min(pair.1.partialBytes, pair.0.size))
         }
@@ -184,11 +184,11 @@ public enum AudioDownload {
     }
 
     /// Speicherprüfung vor dem Start: `nil` wenn genug frei ist, sonst die Meldung.
-    public static func spaceProblem(remainingBytes: Int, freeBytes: Int64?, format: (Int64) -> String) -> String? {
+    public static func spaceProblem(remainingBytes: Int64, freeBytes: Int64?, format: (Int64) -> String) -> String? {
         guard let freeBytes else { return nil }  // unbekannt: nicht blockieren
-        let needed = Int64(remainingBytes) + Int64(reserveBytes)
+        let needed = remainingBytes + reserveBytes
         guard freeBytes < needed else { return nil }
-        return "Zu wenig Speicher: Das Hörbuch braucht noch \(format(Int64(remainingBytes))), frei sind \(format(freeBytes)). "
+        return "Zu wenig Speicher: Das Hörbuch braucht noch \(format(remainingBytes)), frei sind \(format(freeBytes)). "
             + "Unter „Konto & Sync › Speicher“ lassen sich fertig gehörte Hörbücher entfernen."
     }
 

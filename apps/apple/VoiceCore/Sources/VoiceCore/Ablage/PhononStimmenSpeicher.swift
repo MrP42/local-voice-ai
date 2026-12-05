@@ -137,8 +137,8 @@ enum PhononStimmenSpeicher {
             var missing: [PhononStimme.Embedding] = []
             for emb in embeddings {
                 let dest = wurzel.appendingPathComponent(blobName(k, sha256: emb.sha256))
-                let size = ((try? fm.attributesOfItem(atPath: dest.path))?[.size] as? NSNumber)?.intValue
-                let cached = size == emb.bytes.count ? (try? Data(contentsOf: dest)).map { [UInt8]($0) } : nil
+                let size = ((try? fm.attributesOfItem(atPath: dest.path))?[.size] as? NSNumber)?.int64Value
+                let cached = size == Int64(emb.bytes.count) ? (try? Data(contentsOf: dest)).map { [UInt8]($0) } : nil
                 if cached == nil || (try? PhononStimme.pruefen(cached!, sha256: emb.sha256)) == nil { missing.append(emb) }
             }
             let size = missing.reduce(UInt64(0)) { $0 + UInt64($1.bytes.count) }

@@ -9,7 +9,7 @@ import os
 enum PhoneDiagnostics {
     private static let queue = DispatchQueue(label: "de.localvoice.diagnose", qos: .utility)
     static let launchStart = ContinuousClock.now
-    static let limit = 512 * 1024
+    static let limit: Int64 = 512 * 1024
 
     static var directory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Diagnose", isDirectory: true)
@@ -67,7 +67,7 @@ enum PhoneDiagnostics {
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         var target = dir
         try? target.setResourceValues(values)
-        if let size = (try? fm.attributesOfItem(atPath: file.path))?[.size] as? Int, size > limit {
+        if let size = ((try? fm.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value, size > limit {
             let old = dir.appendingPathComponent("ereignisse.1.log")
             try? fm.removeItem(at: old)
             try? fm.moveItem(at: file, to: old)

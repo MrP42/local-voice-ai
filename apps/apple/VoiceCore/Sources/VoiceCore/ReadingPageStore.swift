@@ -38,7 +38,7 @@ public final class ReadingPageStore {
     /// Kennzeichen einer Datei; ändert sich bei jedem atomaren Schreiben.
     fileprivate struct Stamp: Equatable {
         let modified: Date?
-        let size: Int?
+        let size: Int64?
         let number: Int?
     }
 
@@ -166,7 +166,7 @@ public final class ReadingPageStore {
     /// S2 legt das Bild vor seinem Metadatenverweis ab. Ohne automatisches Aufräumen:
     /// auch beim Löschen/Ersetzen einer Aufnahme bleiben Originalbilder erhalten.
     public func storeImage(_ data: Data, named name: String, for id: String) throws {
-        guard !data.isEmpty, data.count <= TextInbox.maxImageBytes,
+        guard !data.isEmpty, Int64(data.count) <= TextInbox.maxImageBytes,
               let record = try read(id), !record.deleted else { throw ReadingPageError.invalid }
         let target = try imageURL(named: name, for: id)
         do {
@@ -321,7 +321,7 @@ public final class ReadingPageStore {
     private nonisolated static func stamp(_ target: URL) -> Stamp? {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: target.path) else { return nil }
         return Stamp(modified: attributes[.modificationDate] as? Date,
-                     size: (attributes[.size] as? NSNumber)?.intValue,
+                     size: (attributes[.size] as? NSNumber)?.int64Value,
                      number: (attributes[.systemFileNumber] as? NSNumber)?.intValue)
     }
 

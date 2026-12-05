@@ -300,15 +300,15 @@ final class MeetingProcessingTests: XCTestCase {
         func executable(entitled: Bool) throws -> Data {
             let plist = try PropertyListSerialization.data(fromPropertyList:
                 ["com.apple.developer.background-tasks.continued-processing.gpu": entitled], format: .xml, options: 0)
-            func word(_ n: Int, little: Bool = false) -> [UInt8] {
+            func word(_ n: UInt32, little: Bool = false) -> [UInt8] {
                 let bytes = (0..<4).map { UInt8(truncatingIfNeeded: n >> ($0 * 8)) }
                 return little ? bytes : Array(bytes.reversed())
             }
             var image = word(0xfeedfacf, little: true) + Array(repeating: UInt8(0), count: 12)
             image += word(1, little: true) + word(16, little: true) + Array(repeating: UInt8(0), count: 8)
-            image += word(0x1d, little: true) + word(16, little: true) + word(48, little: true) + word(28 + plist.count, little: true)
-            image += word(0xfade0cc0) + word(28 + plist.count) + word(1) + word(5) + word(20)
-            image += word(0xfade7171) + word(8 + plist.count) + Array(plist)
+            image += word(0x1d, little: true) + word(16, little: true) + word(48, little: true) + word(UInt32(28 + plist.count), little: true)
+            image += word(0xfade0cc0) + word(UInt32(28 + plist.count)) + word(1) + word(5) + word(20)
+            image += word(0xfade7171) + word(UInt32(8 + plist.count)) + Array(plist)
             return Data(image)
         }
         let granted = try executable(entitled: true)

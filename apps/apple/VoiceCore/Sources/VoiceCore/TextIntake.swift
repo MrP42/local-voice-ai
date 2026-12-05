@@ -19,7 +19,7 @@ public enum TextIntake {
     public static let maxTitleLength = 60
 
     /// Unbekannte Größen ablehnen; Subtraktion verhindert einen Überlauf der Gesamtsumme.
-    public static func imageSizeAllowed(bytes: Int?, total: Int) -> Bool {
+    public static func imageSizeAllowed(bytes: Int64?, total: Int64) -> Bool {
         guard let bytes, bytes >= 0, bytes <= TextInbox.maxImageBytes,
               total >= 0, total <= TextInbox.maxTotalImageBytes else { return false }
         return bytes <= TextInbox.maxTotalImageBytes - total
@@ -195,10 +195,10 @@ public enum TextIntake {
 public struct TextInbox: Sendable {
     public static let folder = "Texteingang"
     public static let maxImages = 20
-    public static let maxImageBytes = 40 * 1024 * 1024
+    public static let maxImageBytes: Int64 = 40 * 1024 * 1024
     /// Alle Bilder eines Eingangs zusammen; die App liest sie einzeln, nie alle auf einmal.
-    public static let maxTotalImageBytes = 200 * 1024 * 1024
-    public static let maxTextBytes = 8 * 1024 * 1024
+    public static let maxTotalImageBytes: Int64 = 200 * 1024 * 1024
+    public static let maxTextBytes: Int64 = 8 * 1024 * 1024
 
     public struct Item: Equatable, Sendable {
         public let id: String
@@ -236,10 +236,10 @@ public struct TextInbox: Sendable {
         let sizes = images.map { Self.fileSize($0) }
         guard sizes.allSatisfy({ $0.map { $0 <= Self.maxImageBytes } ?? false }),
               sizes.reduce(0, { $0 + ($1 ?? 0) }) <= Self.maxTotalImageBytes,
-              (text?.utf8.count ?? 0) <= Self.maxTextBytes else { throw Failure.tooLarge }
+              Int64(text?.utf8.count ?? 0) <= Self.maxTextBytes else { throw Failure.tooLarge }
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let id = "\(Int((now.timeIntervalSince1970 * 1000).rounded()))-\(UUID().uuidString.prefix(8).lowercased())"
+        let id = "\(Int64((now.timeIntervalSince1970 * 1000).rounded()))-\(UUID().uuidString.prefix(8).lowercased())"
         let staging = root.appendingPathComponent(".neu-\(id)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
         do {
@@ -261,10 +261,10 @@ public struct TextInbox: Sendable {
     }
 
     /// Größe einer regulären Datei; `nil` für Ordner, Verknüpfungen und Unlesbares.
-    public static func fileSize(_ url: URL) -> Int? {
+    public static func fileSize(_ url: URL) -> Int64? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               attrs[.type] as? FileAttributeType == .typeRegular else { return nil }
-        return (attrs[.size] as? NSNumber)?.intValue
+        return (attrs[.size] as? NSNumber)?.int64Value
     }
 
     /// Fertige Eingänge, älteste zuerst. Unlesbare Eingänge und Staging-Reste werden übergangen.

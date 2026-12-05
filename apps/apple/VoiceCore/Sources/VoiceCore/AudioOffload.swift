@@ -10,8 +10,8 @@ public enum AudioOffload {
     /// Ein Teil im Konto, wie es der Abgleich kennt (`BlobRef`).
     public struct AccountFile: Equatable, Sendable {
         public var blob: String
-        public var size: Int
-        public init(blob: String, size: Int) { self.blob = blob; self.size = size }
+        public var size: Int64
+        public init(blob: String, size: Int64) { self.blob = blob; self.size = size }
     }
 
     public enum Verdict: Equatable, Sendable {
@@ -64,7 +64,7 @@ public enum AudioOffload {
     ///   - account: Teile laut Konto in derselben Reihenfolge.
     ///   - confirmed: Blobs, die im Konto als vollständig bestätigt sind.
     public static func verdict(loggedIn: Bool, synced: Bool, downloading: Bool,
-                               localSizes: [Int?], hasLeftovers: Bool,
+                               localSizes: [Int64?], hasLeftovers: Bool,
                                account: [AccountFile], confirmed: Set<String>) -> Verdict {
         if downloading { return .downloading }
         let present = localSizes.compactMap { $0 }
@@ -111,12 +111,12 @@ public enum AudioOffload {
     }
 
     /// Belegter Platz einer Datei oder eines Ordners (rekursiv), in Bytes.
-    public static func bytes(at url: URL) -> Int {
+    public static func bytes(at url: URL) -> Int64 {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0 }
         if !isDir.boolValue { return fileSize(url.path) }
-        var total = 0
+        var total: Int64 = 0
         if let walker = fm.enumerator(atPath: url.path) {
             while let rel = walker.nextObject() as? String {
                 total += fileSize(url.appendingPathComponent(rel).path)
@@ -129,8 +129,8 @@ public enum AudioOffload {
     /// Prüft selbst nichts: vorher `verdict` fragen. Löscht den ganzen Ordner
     /// `audio/`; Dateien darin, die zu keinem Teil gehören, spielt die App ohnehin nicht ab.
     @discardableResult
-    public static func remove(bookDir: URL) throws -> Int {
-        var freed = 0
+    public static func remove(bookDir: URL) throws -> Int64 {
+        var freed: Int64 = 0
         for item in audioItems(in: bookDir) {
             let size = bytes(at: item)
             try FileManager.default.removeItem(at: item)
@@ -139,10 +139,10 @@ public enum AudioOffload {
         return freed
     }
 
-    private static func fileSize(_ path: String) -> Int {
+    private static func fileSize(_ path: String) -> Int64 {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
               (attrs[.type] as? FileAttributeType) == .typeRegular else { return 0 }
-        return (attrs[.size] as? NSNumber)?.intValue ?? 0
+        return (attrs[.size] as? NSNumber)?.int64Value ?? 0
     }
 }
 
@@ -152,7 +152,7 @@ public enum AudioStorage {
         public var id: String
         public var title: String
         /// Belegter Platz auf dem Gerät, mit unfertigen Downloads.
-        public var bytes: Int
+        public var bytes: Int64
         /// Gehörter Anteil 0…1.
         public var fraction: Double
         public var finished: Bool
@@ -164,7 +164,7 @@ public enum AudioStorage {
         public var removable: Bool
         /// Liegt nur auf diesem Gerät (nicht im Konto oder ohne Konto).
         public var localOnly: Bool
-        public init(id: String, title: String, bytes: Int, fraction: Double, finished: Bool,
+        public init(id: String, title: String, bytes: Int64, fraction: Double, finished: Bool,
                     lastUsedMs: Double?, partial: Bool, removable: Bool, localOnly: Bool = false) {
             self.id = id; self.title = title; self.bytes = bytes; self.fraction = fraction; self.finished = finished
             self.lastUsedMs = lastUsedMs; self.partial = partial; self.removable = removable; self.localOnly = localOnly
@@ -186,7 +186,7 @@ public enum AudioStorage {
             : $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
-    public static func total(_ items: [Item]) -> Int { items.reduce(0) { $0 + $1.bytes } }
+    public static func total(_ items: [Item]) -> Int64 { items.reduce(0) { $0 + $1.bytes } }
 
     /// Kandidaten für „Fertig gehörte entfernen“.
     public static func finishedRemovable(_ items: [Item]) -> [Item] { sorted(items.filter { $0.finished && $0.removable }) }
