@@ -78,8 +78,8 @@ class MeetingDetailContracts(unittest.TestCase):
         project = (ROOT / "LocalVoice.xcodeproj/project.pbxproj").read_text("utf-8")
         with patch.object(pathlib.Path, "write_bytes"), patch.object(pathlib.Path, "mkdir"):
             objects = runpy.run_path(str(ROOT / "scripts/generate_project.py"))["objects"]
-        membership(self, objects, project, "VoicePhone", "iPhone/MeetingDetail.swift")
-        view = (ROOT / "iPhone/MeetingDetail.swift").read_text("utf-8")
+        membership(self, objects, project, "VoicePhone", "iPhone/MeetingDetailView.swift")
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
         library = (ROOT / "iPhone/MeetingLibrary.swift").read_text("utf-8")
         self.assertNotIn("struct MeetingDetailView", library)
         self.assertIn("MeetingDetailView(library: library, voice: voice, original: doc)", library)
@@ -104,6 +104,34 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertIn("ModelFailure", view)
         # Die Wiedergabe endet mit dem Verlassen des Blatts; es gibt dort keine Bedienung mehr dafür.
         self.assertIn(".onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }", view)
+
+    def test_detail_sheet_review_findings_stay_fixed(self):
+        """Codex-Befunde zu PR #1192 (I2)."""
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
+        with patch.object(pathlib.Path, "write_bytes"), patch.object(pathlib.Path, "mkdir"):
+            objects = runpy.run_path(str(ROOT / "scripts/generate_project.py"))["objects"]
+        # Ein Target darf keinen Dateinamen doppelt enthalten, auch nicht aus verschiedenen Ordnern.
+        for target in ("VoicePhone", "VoiceWatch"):
+            phase = objects[uid(target + "sources")]
+            names = [pathlib.PurePosixPath(objects[objects[item]["fileRef"]]["path"]).name for item in phase["files"]]
+            self.assertEqual(sorted(set(names)), sorted(names), target)
+        # Anzeige, Kopie und Belegsprung teilen sich dieselbe Segmentbasis.
+        self.assertIn("ForEach(lines, id: \\.id)", view)
+        self.assertNotIn("ForEach(doc.segments", view)
+        jump = view.split("private func jump(", 1)[1].split("\n    static func ", 1)[0]
+        for required in ("resolveEvidence(index, in: doc)", "doc.questionSegments()", "target.segmentIds", "focusIds = Set(ids)"):
+            self.assertIn(required, jump)
+        copy = view.split("private var transcriptText", 1)[1].split("private var tasksText", 1)[0]
+        self.assertIn("lines.map", copy)
+        # Namen überall wie im Export: nur geltende Zuordnungen.
+        self.assertNotIn("doc.speakerNames?[", view)
+        # Der Notizentwurf wird vor dem Sichern geleert und ein zweiter Tipp gesperrt.
+        add = view.split("private func addNote()", 1)[1].split("private func saveEdit()", 1)[0]
+        self.assertLess(add.index('noteDraft = ""'), add.index("try await library.addNote("))
+        self.assertIn("!savingNote", add)
+        # Der Player bricht bei großer Schrift um, statt die Schrift zu kappen.
+        self.assertNotIn(".dynamicTypeSize(...", view)
+        self.assertIn("typeSize.isAccessibilitySize", view)
 
 
 if __name__ == "__main__":

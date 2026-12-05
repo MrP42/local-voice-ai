@@ -22,27 +22,32 @@ struct MeetingDetailView: View {
     @State private var showQuestions = false
     @State private var showSpeakers = false
     @State private var asked: [AskedQuestion] = []
-    /// Zeitbereich eines Belegs; die überdeckten Absätze sind markiert.
-    @State private var focus: ClosedRange<Double>?
+    /// Absätze des Transkripts in derselben Auswahl und Reihenfolge, auf die sich Fragen und Belege beziehen.
+    @State private var lines: [LiveSegment]
+    /// Absätze eines Belegs; sie sind im Transkript markiert.
+    @State private var focusIds: Set<String> = []
     @State private var transcriptChanged = false
-    @State private var scrollTarget: Int?
+    @State private var scrollTarget: String?
     @State private var scrub: Double?
     @State private var noteDraft = ""
+    @State private var savingNote = false
     @State private var editingNote: MeetingNote?
     @State private var editText = ""
     @State private var notice: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(library: MeetingLibrary, voice: VoiceModel, original: MeetingDocument) {
         self.library = library; self.voice = voice; self.original = original
         _pane = State(initialValue: original.minutes != nil ? .minutes : .transcript)
+        _lines = State(initialValue: original.questionSegments())
     }
 
     private var doc: MeetingDocument { library.documents.first(where: { $0.id == original.id }) ?? original }
     private var isCurrent: Bool { voice.playingRecordingId == doc.id }
     private var playing: Bool { isCurrent && !voice.recordingPlaybackPaused }
     private var position: Double { isCurrent ? voice.recordingPlaybackTime : 0 }
-    private var speakers: [String] { Array(Set(doc.segments.compactMap(\.speaker))).sorted() }
+    private var speakers: [String] { Array(Set(lines.compactMap(\.speaker))).sorted() }
     private var exportKey: String {
         let notes = doc.notes.reduce(0) { $0 &+ $1.text.hashValue }
         return "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil):\(doc.minutes?.generatedWithoutAI ?? false):\(doc.processingEvents?.count ?? 0):\(doc.notes.count):\(notes):\((doc.speakerNames ?? [:]).hashValue):\((doc.speakerNameAssignments ?? [:]).hashValue)"
@@ -120,6 +125,8 @@ struct MeetingDetailView: View {
             }
         } message: { Text("Original, Transkript und Protokoll werden vom iPhone entfernt. Das lässt sich nicht rückgängig machen.") }
         .task(id: exportKey) { await prepareExports() }
+        .onChange(of: doc.segments) { _, _ in lines = doc.questionSegments() }
+        .onChange(of: doc.liveSegments) { _, _ in lines = doc.questionSegments() }
         .onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }
     }
 
@@ -154,7 +161,7 @@ struct MeetingDetailView: View {
     }
 
     private var transcriptText: String {
-        doc.segments.map { item in
+        lines.map { item in
             let speaker = item.speaker.map { "[" + (doc.verifiedSpeakerName(for: $0) ?? $0) + "] " } ?? ""
             return Self.clock(item.start) + " " + speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }.joined(separator: "\n")
@@ -190,24 +197,23 @@ struct MeetingDetailView: View {
     // MARK: Transkript
 
     @ViewBuilder private var transcript: some View {
-        if doc.segments.isEmpty { Text("gespeichert – Verarbeitung folgt").foregroundStyle(VoicePalette.secondaryText) }
-        if transcriptChanged, focus != nil {
+        if lines.isEmpty { Text("gespeichert – Verarbeitung folgt").foregroundStyle(VoicePalette.secondaryText) }
+        if transcriptChanged, !focusIds.isEmpty {
             Text("Das Transkript wurde seit dieser Antwort überarbeitet. Die Stelle ist über die Zeit zugeordnet.")
                 .font(.caption).foregroundStyle(VoicePalette.secondaryText)
         }
-        ForEach(doc.segments, id: \.index) { item in segmentRow(item).id(item.index) }
+        ForEach(lines, id: \.id) { item in segmentRow(item).id(item.id) }
         Text("Keine belegte Sprecherzuordnung: Für gemischte Aufnahmen werden keine Redeanteile geschätzt.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
     }
 
-    private func active(_ item: MeetingSegment) -> Bool {
-        if let focus, item.start < focus.upperBound, item.end > focus.lowerBound { return true }
-        return isCurrent && position >= item.start && position < item.end
+    private func active(_ item: LiveSegment) -> Bool {
+        focusIds.contains(item.id) || (isCurrent && position >= item.start && position < item.end)
     }
 
-    private func segmentRow(_ item: MeetingSegment) -> some View {
+    private func segmentRow(_ item: LiveSegment) -> some View {
         let marked = active(item)
         return VStack(alignment: .leading, spacing: 2) {
-            Button { focus = nil; play(at: item.start) } label: {
+            Button { focusIds = []; play(at: item.start) } label: {
                 HStack(spacing: 8) {
                     if let speaker = item.speaker {
                         Text(doc.verifiedSpeakerName(for: speaker) ?? speaker).font(.caption.weight(.semibold))
@@ -254,7 +260,7 @@ struct MeetingDetailView: View {
                 Image(systemName: "arrow.up.circle.fill").font(.title2).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .tint(VoicePalette.accent)
-            .disabled(noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(savingNote || noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .accessibilityLabel("Notiz sichern").accessibilityIdentifier("meetingNoteAdd")
         }
         if isCurrent {
@@ -269,7 +275,7 @@ struct MeetingDetailView: View {
     private func noteRow(_ note: MeetingNote) -> some View {
         HStack(alignment: .top, spacing: 10) {
             if let second = note.second {
-                Button { focus = nil; play(at: second) } label: {
+                Button { focusIds = []; play(at: second) } label: {
                     Text(Self.clock(second)).font(.caption.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
                         .background(VoicePalette.border, in: RoundedRectangle(cornerRadius: 8))
@@ -298,12 +304,19 @@ struct MeetingDetailView: View {
 
     private func addNote() {
         let text = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !savingNote else { return }
         let second: Double? = isCurrent ? min(max(0, position), doc.duration) : nil
         let id = doc.id
+        // Das Feld wird sofort frei: Was während des Sicherns getippt wird, bleibt stehen. Ein zweiter Tipp sichert nicht doppelt.
+        savingNote = true; noteDraft = ""
         Task { @MainActor in
-            do { try await library.addNote(id, text: text, at: second); noteDraft = "" }
-            catch { notice = "Die Notiz konnte nicht gesichert werden." }
+            defer { savingNote = false }
+            do { try await library.addNote(id, text: text, at: second) }
+            catch {
+                let typed = noteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                noteDraft = typed.isEmpty ? text : text + "\n" + noteDraft
+                notice = "Die Notiz konnte nicht gesichert werden. Der Text steht wieder im Feld."
+            }
         }
     }
 
@@ -402,46 +415,75 @@ struct MeetingDetailView: View {
                 .background(.regularMaterial, in: Capsule())
                 .overlay(Capsule().stroke(VoicePalette.border, lineWidth: 1))
             }
-            .buttonStyle(.plain).disabled(doc.segments.isEmpty)
+            .buttonStyle(.plain).disabled(lines.isEmpty)
             .accessibilityLabel("Frage zu diesem Gespräch stellen").accessibilityIdentifier("meetingAsk")
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
     }
 
-    private var playerBar: some View {
-        HStack(spacing: 8) {
-            Button { togglePlay() } label: {
-                Image(systemName: playing ? "pause.fill" : "play.fill").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-            }
-            .accessibilityLabel(playing ? "Pause" : "Abspielen").accessibilityIdentifier("meetingPlay")
-            Text(Self.clock(scrub ?? position)).font(.caption.monospacedDigit())
-            Slider(value: Binding(get: { scrub ?? position }, set: { value in
-                scrub = value
-                if isCurrent { voice.seekOriginalPlayback(to: value) }
-            }), in: 0...max(doc.duration, 1), onEditingChanged: { editing in
-                guard !editing, let value = scrub else { return }
-                if !isCurrent { play(at: value) }
-                scrub = nil
-            })
-            .tint(VoicePalette.accent)
-            .accessibilityLabel("Position").accessibilityValue(Self.clock(scrub ?? position))
-            Text(Self.clock(doc.duration)).font(.caption.monospacedDigit())
-            Menu {
-                ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
-                    Button(Self.rateLabel(rate)) { voice.setOriginalPlaybackRate(rate) }
+    /// Bei großer Schrift bricht die Leiste um: oben Bedienung und Zeiten, darunter der Regler in voller Breite.
+    @ViewBuilder private var playerBar: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        playButton
+                        Text(Self.clock(scrub ?? position) + " / " + Self.clock(doc.duration))
+                            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
+                            .accessibilityHidden(true)
+                        Spacer(minLength: 0)
+                        rateMenu
+                    }
+                    positionSlider.padding(.horizontal, 8).padding(.bottom, 6)
                 }
-            } label: {
-                Text(Self.rateLabel(voice.recordingPlaybackRate)).font(.caption.weight(.semibold).monospacedDigit())
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            } else {
+                HStack(spacing: 8) {
+                    playButton
+                    Text(Self.clock(scrub ?? position)).font(.caption.monospacedDigit()).accessibilityHidden(true)
+                    positionSlider
+                    Text(Self.clock(doc.duration)).font(.caption.monospacedDigit()).accessibilityHidden(true)
+                    rateMenu
+                }
             }
-            .accessibilityLabel("Tempo").accessibilityValue(Self.rateLabel(voice.recordingPlaybackRate))
         }
         .padding(.horizontal, 8)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().stroke(VoicePalette.border, lineWidth: 1))
-        // Die Leiste bleibt einzeilig; größere Stufen würden Zeiten und Regler verdrängen.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(VoicePalette.border, lineWidth: 1))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("meetingPlayer")
+    }
+
+    private var playButton: some View {
+        Button { togglePlay() } label: {
+            Image(systemName: playing ? "pause.fill" : "play.fill").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(playing ? "Pause" : "Abspielen").accessibilityIdentifier("meetingPlay")
+    }
+
+    private var positionSlider: some View {
+        Slider(value: Binding(get: { scrub ?? position }, set: { value in
+            scrub = value
+            if isCurrent { voice.seekOriginalPlayback(to: value) }
+        }), in: 0...max(doc.duration, 1), onEditingChanged: { editing in
+            guard !editing, let value = scrub else { return }
+            if !isCurrent { play(at: value) }
+            scrub = nil
+        })
+        .tint(VoicePalette.accent)
+        .accessibilityLabel("Position")
+        .accessibilityValue(Self.clock(scrub ?? position) + " von " + Self.clock(doc.duration))
+    }
+
+    private var rateMenu: some View {
+        Menu {
+            ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                Button(Self.rateLabel(rate)) { voice.setOriginalPlaybackRate(rate) }
+            }
+        } label: {
+            Text(Self.rateLabel(voice.recordingPlaybackRate)).font(.caption.weight(.semibold).monospacedDigit())
+                .lineLimit(1).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Tempo").accessibilityValue(Self.rateLabel(voice.recordingPlaybackRate))
     }
 
     private func togglePlay() {
@@ -458,11 +500,15 @@ struct MeetingDetailView: View {
     private func jump(_ answer: MeetingAnswer, _ index: Int) {
         do {
             let target = try answer.resolveEvidence(index, in: doc)
-            let end = max(answer.evidence[index].end, target.second)
-            focus = target.second...end
+            // Der Sprung liefert die Absätze selbst; Anzeige und Beleg teilen sich dieselbe Segmentbasis.
+            lines = doc.questionSegments()
+            let shown = Set(lines.map(\.id))
+            let ids = target.segmentIds.filter { shown.contains($0) }
+            guard let first = ids.first else { throw VoiceError.invalid }
+            focusIds = Set(ids)
             transcriptChanged = target.transcriptChanged
             pane = .transcript
-            scrollTarget = doc.segments.first(where: { $0.start < end && $0.end > target.second })?.index
+            scrollTarget = first
             play(at: target.second)
         } catch { notice = "Diese Stelle ist im Transkript nicht mehr auffindbar." }
     }

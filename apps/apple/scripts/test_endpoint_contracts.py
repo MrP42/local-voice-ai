@@ -116,7 +116,7 @@ class EndpointContracts(unittest.TestCase):
                       'await state.revoke(scope)', 'try await archive.updateModelConsent'):
             self.assertIn(token, app)
         # Der Ergebnishinweis steht seit I2 (lva#1137) auf der Detailseite.
-        detail = read('iPhone/MeetingDetail.swift')
+        detail = read('iPhone/MeetingDetailView.swift')
         self.assertIn('Aus belegten Originalstellen erstellt', detail)
         self.assertNotIn('Lokal aus Originalstellen erstellt', app + detail)
         archive = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
@@ -160,7 +160,7 @@ class EndpointContracts(unittest.TestCase):
                  'VoiceCore/Tests/VoiceCoreTests/EndpointChatTests.swift',
                  'VoiceCore/Tests/VoiceCoreTests/MeetingTests.swift',
                  'iPhone/Models/EndpointModelProvider.swift', 'iPhone/Models/ModelCatalog.swift',
-                 'iPhone/Assistant/AssistantEndpointStore.swift', 'iPhone/MeetingLibrary.swift', 'iPhone/MeetingDetail.swift',
+                 'iPhone/Assistant/AssistantEndpointStore.swift', 'iPhone/MeetingLibrary.swift', 'iPhone/MeetingDetailView.swift',
                  'scripts/test_endpoint_contracts.py']
         for path in paths:
             self.assertFalse(b'\r' in (ROOT / path).read_bytes(), path)
@@ -199,7 +199,7 @@ class Counterprobes(unittest.TestCase):
             ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'owner: item.assignee', 'owner: nil', 'test_steps_and_evidence'),
             ('LocalVoice.xcodeproj/project.pbxproj', 'EndpointModelProvider.swift', 'Missing.swift', 'test_project_matches_generator_without_writing'),
             ('iPhone/MeetingLibrary.swift', '_ = try? await previous?.value', '// removed ordering', 'test_consent_mutations_and_result_hint'),
-            ('iPhone/MeetingDetail.swift', 'Aus belegten Originalstellen erstellt', 'Lokal aus Originalstellen erstellt', 'test_consent_mutations_and_result_hint'),
+            ('iPhone/MeetingDetailView.swift', 'Aus belegten Originalstellen erstellt', 'Lokal aus Originalstellen erstellt', 'test_consent_mutations_and_result_hint'),
         ]
         original = read
         for path, before, after, method in cases:

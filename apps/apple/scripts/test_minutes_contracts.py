@@ -44,7 +44,7 @@ class MinutesContracts(unittest.TestCase):
         for token in ('!$0.requiresMinutesConsent', 'guard !doc.requiresMinutesConsent else'):
             self.assertIn(token, app)
         # Der Hinweis steht seit I2 (lva#1137) auf der Detailseite.
-        detail = read('iPhone/MeetingDetail.swift')
+        detail = read('iPhone/MeetingDetailView.swift')
         for token in ('doc.requiresMinutesConsent', 'Einwilligungsnachweis fehlt'):
             self.assertIn(token, detail)
 
