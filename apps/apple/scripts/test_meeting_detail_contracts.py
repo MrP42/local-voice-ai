@@ -150,6 +150,20 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertNotIn(".dynamicTypeSize(...", view)
         self.assertIn("typeSize.isAccessibilitySize", view)
 
+    def test_answers_show_claims_as_cited_never_as_verified(self):
+        """Fassung i2c: je Aussage der Status „zitiert“ mit Sprung ins Original; Namen nur aus eigener Zuordnung."""
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
+        sheet = view.split("private struct MeetingQuestionSheet", 1)[1].split("private struct SpeakerNamesSheet", 1)[0]
+        for required in ("answer.claims", "entry.claim.cited", '"Zitiert · 1 Stelle"', '"Ohne Zitat aus dem Transkript"',
+                         "jump(answer, entry.offset + index)", "offset += claim.evidence.count"):
+            self.assertIn(required, sheet)
+        for forbidden in ("erifiziert", "Geprüft", "Belegt", "belegt"):
+            self.assertNotIn(forbidden, sheet)
+        speakers = view.split("private struct SpeakerNamesSheet", 1)[1].split("private struct FallbackMinutesAction", 1)[0]
+        self.assertIn("doc.suggestedSpeakerNames?[speaker]", speakers)
+        self.assertIn("doc.verifiedSpeakerName(for: speaker)", speakers)
+        self.assertNotIn("doc.speakerNames", speakers)
+
 
 if __name__ == "__main__":
     unittest.main()

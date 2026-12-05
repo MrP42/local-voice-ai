@@ -566,7 +566,7 @@ private struct MeetingQuestionSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if asked.isEmpty && !busy {
-                        Text("Stelle eine Frage zu diesem Gespräch. Die Antwort nennt die Stellen im Transkript, auf die sie sich stützt.")
+                        Text("Stelle eine Frage zu diesem Gespräch. Die Antwort zitiert die Stellen im Transkript, auf die sie sich stützt. Von dort springst du ins Original.")
                             .foregroundStyle(VoicePalette.secondaryText)
                     }
                     if busy {
@@ -607,25 +607,15 @@ private struct MeetingQuestionSheet: View {
             Text(item.question).font(.headline)
             if let error = item.error { Text(error).foregroundStyle(VoicePalette.danger) }
             if let answer = item.answer {
-                Text(answer.text).textSelection(.enabled)
                 if answer.unsupported {
-                    Label("Im Transkript nicht belegt", systemImage: "questionmark.circle")
+                    Label("Keine Aussage dieser Antwort ist durch ein Zitat aus dem Transkript gestützt.", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                        .accessibilityIdentifier("meetingAnswerUncited")
                 }
-                ForEach(Array(answer.evidence.enumerated()), id: \.offset) { index, evidence in
-                    Button { jump(answer, index); dismiss() } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "play.circle").font(.title3).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("„" + evidence.quote + "“").lineLimit(3).multilineTextAlignment(.leading)
-                                Text(caption(evidence)).font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Springt im Transkript zu dieser Stelle").accessibilityIdentifier("meetingEvidence")
+                ForEach(claims(answer), id: \.number) { entry in claim(entry, in: answer) }
+                if !answer.claims.isEmpty {
+                    Text("„Zitiert“ heißt: Die Stelle steht wörtlich im Transkript. Ob die Aussage stimmt, hörst du im Original.")
+                        .font(.caption).foregroundStyle(VoicePalette.secondaryText)
                 }
                 if !answer.calculation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text("Erläuterung des Modells, nicht geprüft: " + answer.calculation)
@@ -634,6 +624,58 @@ private struct MeetingQuestionSheet: View {
             }
         }
         .voiceCard()
+    }
+
+    /// Eine Aussage mit ihrer Nummer und der Position ihres ersten Belegs in `answer.evidence`;
+    /// der Sprung arbeitet auf dieser flachen Liste.
+    private struct CitedClaim {
+        let number: Int
+        let claim: MeetingAnswer.Claim
+        let offset: Int
+    }
+
+    private func claims(_ answer: MeetingAnswer) -> [CitedClaim] {
+        var offset = 0
+        var result: [CitedClaim] = []
+        for (number, claim) in answer.claims.enumerated() {
+            result.append(CitedClaim(number: number, claim: claim, offset: offset))
+            offset += claim.evidence.count
+        }
+        return result
+    }
+
+    @ViewBuilder
+    private func claim(_ entry: CitedClaim, in answer: MeetingAnswer) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(entry.claim.text).textSelection(.enabled)
+            if entry.claim.cited {
+                Label(entry.claim.evidence.count == 1 ? "Zitiert · 1 Stelle" : "Zitiert · \(entry.claim.evidence.count) Stellen",
+                      systemImage: "quote.opening")
+                    .font(.caption.weight(.semibold)).foregroundStyle(VoicePalette.secondaryText)
+                    .accessibilityIdentifier("meetingClaimCited")
+            } else {
+                Label("Ohne Zitat aus dem Transkript", systemImage: "questionmark.circle")
+                    .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                    .accessibilityIdentifier("meetingClaimUncited")
+            }
+            ForEach(Array(entry.claim.evidence.enumerated()), id: \.offset) { index, evidence in
+                Button { jump(answer, entry.offset + index); dismiss() } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "play.circle").font(.title3).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("„" + evidence.quote + "“").lineLimit(3).multilineTextAlignment(.leading)
+                            Text(caption(evidence)).font(.caption).foregroundStyle(VoicePalette.secondaryText)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Springt im Transkript zu dieser Stelle und spielt das Original")
+                .accessibilityIdentifier("meetingEvidence")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func caption(_ evidence: MeetingAnswer.Evidence) -> String {
@@ -683,7 +725,7 @@ private struct SpeakerNamesSheet: View {
 
     init(library: MeetingLibrary, doc: MeetingDocument, speakers: [String]) {
         self.library = library; self.doc = doc; self.speakers = speakers
-        // Nur belegte oder selbst zugeordnete Namen gelten; ein unbelegter Altwert muss neu bestätigt werden.
+        // Nur selbst zugeordnete Namen gelten; erkannte Namen und Altwerte sind Vorschläge.
         var known: [String: String] = [:]
         for speaker in speakers { known[speaker] = doc.verifiedSpeakerName(for: speaker) }
         saved = known
@@ -700,6 +742,13 @@ private struct SpeakerNamesSheet: View {
                                 TextField("Name", text: Binding(get: { names[speaker] ?? "" }, set: { names[speaker] = $0 }))
                                     .multilineTextAlignment(.trailing).textInputAutocapitalization(.words)
                             }
+                            // Ein erkannter Name ist nur ein Vorschlag; er gilt erst, wenn er hier übernommen und gesichert wird.
+                            if let suggestion = doc.suggestedSpeakerNames?[speaker],
+                               (names[speaker] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                Button("Vorschlag „\(suggestion)“ übernehmen") { names[speaker] = suggestion }
+                                    .font(.footnote).frame(minHeight: 44, alignment: .leading)
+                                    .accessibilityIdentifier("meetingSpeakerSuggestion")
+                            }
                             if failed.contains(speaker) {
                                 Text("Der Name ließ sich nicht sichern. Bitte noch einmal versuchen.")
                                     .font(.caption).foregroundStyle(VoicePalette.danger)
@@ -707,7 +756,7 @@ private struct SpeakerNamesSheet: View {
                         }
                     }
                 } footer: {
-                    Text("Der Name erscheint im Transkript, beim Kopieren und im Export. Ein leeres Feld entfernt ihn.")
+                    Text("Nur Namen, die du hier sicherst, erscheinen im Transkript, beim Kopieren und im Export. Erkannte Namen sind Vorschläge. Ein leeres Feld entfernt den Namen.")
                 }
             }
             .navigationTitle("Sprecher benennen").navigationBarTitleDisplayMode(.inline)
