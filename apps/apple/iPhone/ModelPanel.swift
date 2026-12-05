@@ -15,6 +15,16 @@ struct SettingsButton: View {
     }
 }
 
+/// Einstellungen als Eintrag im Plus-Menü: Bei Bedienungshilfen-Schriftgrößen braucht der große Titel den Platz, dann entfällt der
+/// eigene Knopf in der Kopfzeile. Ablage und Plus bleiben immer als Knöpfe sichtbar (Auflage der Codex-Prüfung zu lva#1171).
+struct SettingsMenuItem: View {
+    var body: some View {
+        Divider()
+        Button("Einstellungen", systemImage: "slider.horizontal.3") { AppSettings.shared.shown = true }
+            .accessibilityIdentifier("settingsMenuItem")
+    }
+}
+
 /// Ablage aus jeder Kopfzeile öffnen (I11, lva#1171; Patrick 05.12.2026: kein eigener Menüpunkt unten). Der Knopf steht in allen
 /// Reitern links vom Plus. Die Seite schiebt der jeweilige Reiter mit `.navigationDestination(isPresented:)` in seinen eigenen Stapel:
 /// „Zurück“ führt an die Ausgangsstelle, Aufnahme und Wiedergabe laufen weiter.

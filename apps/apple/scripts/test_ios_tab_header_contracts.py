@@ -89,6 +89,13 @@ def ablage_access_guard(sources):
         assert source.count(item) == 1, name
         assert plus in source and source.index(item) < source.index(plus), name
         assert source.count(".navigationDestination(isPresented: $showAblage) { AblageStart() }") == 1, name
+        # Große Schrift (Codex-Auflage): Einstellungen wandern ins Plus-Menü, Ablage und Plus bleiben eigene Knöpfe.
+        assert source.count("if typeSize.isAccessibilitySize { SettingsMenuItem() }") == 1, name
+        assert source.count("if !typeSize.isAccessibilitySize {") >= 1, name
+        settings = source.index("if !typeSize.isAccessibilitySize {")
+        assert "SettingsButton()" in source[settings:settings + 160], name
+        assert source.count("{ SettingsButton()") == 1, name
+    assert "struct SettingsMenuItem: View {" in button
     ablage = sources["iPhone/Ablage/AblageViews.swift"]
     start = ablage.split("struct AblageStart: View {", 1)[1].split("// MARK: Baum und Liste", 1)[0]
     # Unterseite: kein eigener Stapel und nichts links in der Leiste (dort steht „Zurück“).
@@ -129,7 +136,9 @@ class TabHeaderTests(unittest.TestCase):
                    ".toolbar { ToolbarItem(placement: .topBarLeading) { SettingsButton() } }"),
                   ("iPhone/Ablage/AblageViews.swift", "        List {\n            if konto.account == nil {", "        NavigationStack { List {\n            if konto.account == nil {")]
         for path, _ in ABLAGE_ACCESS.values():
-            probes += [(path, item, ""), (path, destination, "")]
+            probes += [(path, item, ""), (path, destination, ""),
+                       (path, "if typeSize.isAccessibilitySize { SettingsMenuItem() }", ""),
+                       (path, "if !typeSize.isAccessibilitySize {", "if true {")]
         # Knopf hinter dem Plus statt davor: in „Gespräche“ den Eintrag ans Ende der Leiste setzen.
         path, plus = ABLAGE_ACCESS["Gespräche"]
         moved = sources[path].replace("                " + item + "\n", "", 1).replace(
@@ -144,6 +153,26 @@ class TabHeaderTests(unittest.TestCase):
             self.assertNotEqual(changed[path], sources[path], old)
             with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
                 ablage_access_guard(changed)
+
+    def test_capsule_options_stay_reachable_at_large_type(self):
+        """Aufgeklappte Sprech-Optionen sind in der Höhe begrenzt und scrollen, statt aus dem Bildschirm zu wachsen."""
+        def guard(app):
+            capsule = app.split("private var captureCapsule: some View {", 1)[1].split("private var capsuleTitle", 1)[0]
+            assert "ViewThatFits(in: .vertical) {\n                    conversationOptions\n                    ScrollView { conversationOptions }" in capsule
+            assert ".frame(maxHeight: Self.capsuleOptionsHeight)" in capsule
+            assert capsule.count("conversationOptions") == 2
+            assert "private static let capsuleOptionsHeight: CGFloat = 260" in app
+            # Hauptknopf und Stand stehen außerhalb des begrenzten Bereichs.
+            assert capsule.index(".frame(maxHeight: Self.capsuleOptionsHeight)") < capsule.index("capsuleRecordButton")
+        app = read(APP)
+        guard(app)
+        for old, new in [(".frame(maxHeight: Self.capsuleOptionsHeight)", ""),
+                         ("                    ScrollView { conversationOptions }\n", ""),
+                         ("ViewThatFits(in: .vertical) {", "VStack {")]:
+            changed = app.replace(old, new, 1)
+            self.assertNotEqual(changed, app, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                guard(changed)
 
     def test_all_tabs_share_title_style_and_pull_down_search(self):
         sources = {path: read(path) for path, _, _ in TABS.values()}

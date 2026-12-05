@@ -201,7 +201,15 @@ private struct VoiceHome: View {
     /// Assistenten. Besprechungen beginnen über das Plus-Menü; dort steht die Einwilligung vor der Aufnahme.
     private var captureCapsule: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if conversationExpanded { conversationOptions }
+            // Aufgeklappt höchstens `capsuleOptionsHeight` hoch: Passt der Inhalt nicht (große Schrift), scrollt er in der Kapsel,
+            // statt Schalter über den Bildschirmrand zu schieben. Hauptknopf und Stand bleiben darunter immer erreichbar.
+            if conversationExpanded {
+                ViewThatFits(in: .vertical) {
+                    conversationOptions
+                    ScrollView { conversationOptions }
+                }
+                .frame(maxHeight: Self.capsuleOptionsHeight)
+            }
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Button { withAnimation(.easeInOut(duration: 0.2)) { conversationExpanded.toggle() } } label: {
@@ -233,6 +241,9 @@ private struct VoiceHome: View {
         .shadow(color: Color.black.opacity(0.12), radius: 12, y: 4)
         .padding(.horizontal, 16).padding(.bottom, 8)
     }
+    /// Größte Höhe der aufgeklappten Sprech-Optionen; darüber scrollt ihr Inhalt. Auch auf dem kleinsten iPhone (667 pt hoch)
+    /// bleiben damit Kopfzeile, Kapselzeile und Reiterleiste frei.
+    private static let capsuleOptionsHeight: CGFloat = 260
     private var capsuleTitle: String {
         if model.conversationRunning { return "Gespräch läuft" }
         if model.recording { return "Aufnahme läuft · höchstens 30 Sekunden" }

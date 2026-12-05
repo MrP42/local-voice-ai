@@ -26,6 +26,7 @@ struct ReadingPagesTab: View {
     @State private var path: [String] = []
     /// Ablage als Seite über diesem Reiter (I11, lva#1171).
     @State private var showAblage = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var textSearch: TextSearch?
     @State private var pickingPhotos = false
@@ -67,13 +68,15 @@ struct ReadingPagesTab: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste)
+                        if typeSize.isAccessibilitySize { SettingsMenuItem() }
                     } label: {
                         Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Seite hinzufügen")
                     .accessibilityIdentifier("pagesAdd")
                 }
-                ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
+                // Bei großer Schrift stehen die Einstellungen im Plus-Menü; Ablage und Plus bleiben sichtbar.
+                if !typeSize.isAccessibilitySize { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
             }
             .navigationDestination(for: String.self) { id in ReadingPageDetail(pageID: id) }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }

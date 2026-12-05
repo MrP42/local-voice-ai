@@ -748,6 +748,7 @@ struct MeetingLibraryView: View {
     /// Angezeigter Zustimmungsdialog für eine externe Auswertung.
     @State private var consentShown: ModelConsentRequest?
     @State private var query = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var kind = ConversationKind.all
     @State private var renaming: MeetingDocument?
     @State private var renameText = ""
@@ -937,13 +938,17 @@ struct MeetingLibraryView: View {
                             .accessibilityIdentifier("startAssistant")
                         Button("Audio oder Video importieren", systemImage: "square.and.arrow.down") { importer = true }
                             .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
+                        if typeSize.isAccessibilitySize { SettingsMenuItem() }
                     } label: {
                         Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Aufnehmen oder importieren")
                     .accessibilityIdentifier("conversationsAdd")
                 }
-                ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }
+                // Bei großer Schrift stehen die Einstellungen im Plus-Menü; Ablage und Plus bleiben sichtbar.
+                if !typeSize.isAccessibilitySize {
+                    ToolbarItem(placement: .topBarTrailing) { SettingsButton().accessibilityIdentifier("settings") }
+                }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }
             .fullScreenCover(isPresented: $recordLive) { LiveMeetingScreen(library: library) }
