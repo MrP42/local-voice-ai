@@ -1,0 +1,3 @@
+Leisten: Vorlesen|(0.0, 62.0, 402.0, 54.0)
+Titel 'Vorlesen': x=16 y=63 w=139 h=40 mitteX=85
+Bildschirmbreite: 402
