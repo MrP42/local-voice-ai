@@ -69,8 +69,11 @@ for (const width of [1440, 390]) {
     await dialog.getByRole("button", { name: "Abbrechen", exact: true }).last().click();
     expect(await calls(page, "meetings_purge")).toHaveLength(0);
     await row.getByRole("button", { name: "Endgültig löschen", exact: true }).click();
-    await page.getByTestId("trash-purge-confirm").focus();
-    await page.keyboard.press("Enter");
+    // Der Dialog setzt seinen Anfangsfokus im nächsten Frame. Erst danach
+    // bestätigen, damit dieser Fokuswechsel die Enter-Taste nicht abfängt.
+    await expect(dialog).toBeFocused();
+    await page.getByTestId("trash-purge-confirm").press("Enter");
+    await expect.poll(async () => (await calls(page, "meetings_purge")).length).toBe(1);
     await expect(row).toHaveCount(0);
     expect((await calls(page, "meetings_purge"))[0].args).toEqual({ meetingId: "m2" });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
