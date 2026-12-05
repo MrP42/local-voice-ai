@@ -736,9 +736,11 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         } catch { previewingVoiceID = nil; status = "Hörprobe konnte nicht gestartet werden" }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        // Only identity crosses actors; the retained utterance stays on MainActor.
+        let utteranceID = ObjectIdentifier(utterance)
         Task { @MainActor in
-            if self.currentUtterance === utterance { self.lastSpeechStart = Date() }
-            if let (id, started, _) = self.speechAttempts[ObjectIdentifier(utterance)] {
+            if let current = self.currentUtterance, ObjectIdentifier(current) == utteranceID { self.lastSpeechStart = Date() }
+            if let (id, started, utterance) = self.speechAttempts[utteranceID] {
                 try? self.store?.update(id, state: .answered, timing: ("tts_start_ms", Date().timeIntervalSince(started) * 1000), event: ProcessingEvent(operation: "Sprachausgabe gestartet", model: "Apple AVSpeechSynthesizer · " + (utterance.voice?.identifier ?? "Systemstimme"), completedAt: Date(), durationMS: Date().timeIntervalSince(started) * 1000, isAI: false))
                 if let entry = try? self.store?.entries().first(where: { $0.id == id }), entry.timings["tts_e2e_ms"] == nil,
                    let origin = entry.timings["capture_end_at_ms"] ?? entry.timings["capture_saved_at_ms"] {
@@ -750,14 +752,16 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finishSpeech(utterance, cancelled: false) }
+        let utteranceID = ObjectIdentifier(utterance)
+        Task { @MainActor in self.finishSpeech(utteranceID, cancelled: false) }
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finishSpeech(utterance, cancelled: true) }
+        let utteranceID = ObjectIdentifier(utterance)
+        Task { @MainActor in self.finishSpeech(utteranceID, cancelled: true) }
     }
-    private func finishSpeech(_ utterance: AVSpeechUtterance, cancelled: Bool) {
-        speechAttempts.removeValue(forKey: ObjectIdentifier(utterance))
-        guard currentUtterance === utterance else { return }
+    private func finishSpeech(_ utteranceID: ObjectIdentifier, cancelled: Bool) {
+        speechAttempts.removeValue(forKey: utteranceID)
+        guard let current = currentUtterance, ObjectIdentifier(current) == utteranceID else { return }
         previewingVoiceID = nil
         let completedId = speakingId
         currentUtterance = nil; speakingId = nil

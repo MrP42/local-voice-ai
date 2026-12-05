@@ -3,6 +3,12 @@ import WatchConnectivity
 
 typealias Wire = VoiceEnvelope
 
+// WC supplies an escaping reply block without a Sendable annotation. Hand this
+// immutable wrapper to exactly one MainActor task, which alone invokes the block.
+private struct WCDataReply: @unchecked Sendable {
+    let handler: (Data) -> Void
+}
+
 /// Owns the WatchConnectivity lifecycle and durable delivery; it never starts inference or audio.
 @MainActor
 final class VoiceTransport: NSObject, WCSessionDelegate {
@@ -221,7 +227,8 @@ final class VoiceTransport: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) { Task { @MainActor in self.retry() } }
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) { Task { @MainActor in self.retry() } }
     nonisolated func session(_ session: WCSession, didReceiveMessageData messageData: Data, replyHandler: @escaping (Data) -> Void) {
-        Task { @MainActor in replyHandler(self.receive(messageData)) }
+        let reply = WCDataReply(handler: replyHandler)
+        Task { @MainActor [reply] in reply.handler(self.receive(messageData)) }
     }
     nonisolated func session(_ session: WCSession, didReceiveMessageData messageData: Data) {
         Task { @MainActor in
