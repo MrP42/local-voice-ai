@@ -89,6 +89,8 @@ import {
   type MeetingTarget,
 } from "./command/CommandSearch";
 import { useCommandSearch } from "./command/useCommandSearch";
+import { TrashView } from "./TrashView";
+import { ALL_PROJECTS } from "./projects/projectModel";
 import { useStableSlot } from "./useStableSlot";
 
 type JumpRequest = { citation: Citation; nonce: number };
@@ -135,6 +137,7 @@ const FIND_RECORDING_WAITS_MS = [0, 250, 700];
 export const MeetingsSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const [selected, setSelected] = useState<Meeting | null>(null);
+  const [trashOpen, setTrashOpen] = useState(false);
   const selectedRef = useRef<Meeting | null>(null);
   selectedRef.current = selected;
   // G1: ein eben angelegter Eintrag: sein Titel ist gleich umbenennbar.
@@ -161,6 +164,7 @@ export const MeetingsSettings: React.FC = () => {
     (meeting: Meeting | null) => {
       setSelected(meeting);
       setSelectedId(meeting?.id ?? "");
+      setTrashOpen(false);
       if (meeting) {
         setOpenPm(null);
         setOpenSuite(null);
@@ -199,6 +203,33 @@ export const MeetingsSettings: React.FC = () => {
   const notesTab = notesTabRef.current;
   const recording = useRecordingActive();
   const layout = useRecLayout(recording.active);
+  const trashOpener = useRef<HTMLElement | null>(null);
+  const openTrash = () => {
+    const active = document.activeElement;
+    trashOpener.current = active instanceof HTMLElement ? active : null;
+    showOverview();
+    setTrashOpen(true);
+    layout.drawer.setOpen(false);
+  };
+  const closeTrash = () => {
+    showOverview();
+    projects.select(ALL_PROJECTS);
+    requestAnimationFrame(() => {
+      const previous = trashOpener.current;
+      trashOpener.current = null;
+      if (previous?.isConnected && previous.getClientRects().length) {
+        previous.focus({ preventScroll: true });
+        return;
+      }
+      for (const id of ["meeting-trash-open", "sessions-open", "sessions-expand"]) {
+        const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+        if (target?.getClientRects().length) {
+          target.focus({ preventScroll: true });
+          break;
+        }
+      }
+    });
+  };
   // Projekte (= Ordner) und das Ziehen von Besprechungen darauf.
   const projects = useProjects();
   const drag = useMeetingDrag((meeting, target, additive) => {
@@ -366,7 +397,10 @@ export const MeetingsSettings: React.FC = () => {
     (filter: ScopeFilter | null) => {
       setBriefRun(null);
       setGlobalFilter(filter);
-      if (filter) setRightTab("chat");
+      if (filter) {
+        setTrashOpen(false);
+        setRightTab("chat");
+      }
     },
     [setRightTab],
   );
@@ -378,6 +412,7 @@ export const MeetingsSettings: React.FC = () => {
   const openBrief = useCallback(
     (info: BriefInfo) => {
       const nonce = Date.now();
+      setTrashOpen(false);
       setGlobalFilter(info.filter);
       setRightTab("chat");
       setBriefRun(
@@ -804,6 +839,7 @@ export const MeetingsSettings: React.FC = () => {
     }
   };
   const goToProject = (id: string) => {
+    setTrashOpen(false);
     projects.select(id);
     showOverview();
   };
@@ -889,7 +925,9 @@ export const MeetingsSettings: React.FC = () => {
             folders={projects.folders}
             counts={projects.counts}
             selection={projects.selection}
+            onTrash={openTrash}
             onPick={(id) => {
+              setTrashOpen(false);
               projects.select(id);
               showOverview();
               if (layout.mode === "wide") open();
@@ -898,6 +936,7 @@ export const MeetingsSettings: React.FC = () => {
         )}
         projectsBody={
           <MeetingList
+            onTrash={openTrash}
             projects={projects}
             drag={drag}
             actionsEl={projectsActionsEl}
@@ -939,7 +978,8 @@ export const MeetingsSettings: React.FC = () => {
           />
         }
         detailActive={selected !== null}
-        overview={selected === null && !suiteContent && !pmContent && rightTab !== "chat"}
+        contentOnly={trashOpen}
+        overview={!trashOpen && selected === null && !suiteContent && !pmContent && rightTab !== "chat"}
         slotRefs={{
           content: setContentEl,
           controls: setControlsEl,
@@ -947,7 +987,9 @@ export const MeetingsSettings: React.FC = () => {
           dock: setDockEl,
         }}
         idleContent={
-          suiteContent ?? pmContent ?? <div ref={overview.host} />
+          trashOpen ? (
+            <TrashView onClose={closeTrash} />
+          ) : suiteContent ?? pmContent ?? <div ref={overview.host} />
         }
         controls={
           <RecorderCard

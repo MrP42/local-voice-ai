@@ -1996,8 +1996,8 @@ mod tests {
             location: None,
             join_url: None,
             description: None,
-            attendees,
             instance_start: None,
+            attendees,
         }
     }
 

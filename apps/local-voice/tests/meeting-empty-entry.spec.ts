@@ -195,15 +195,11 @@ test("Loeschen: der leere Eintrag verschwindet aus Liste und Mitte", async ({
   await rowOf(page, FIRST).click({ button: "right" });
   await page
     .getByRole("menu")
-    .getByRole("menuitem", { name: "Löschen", exact: true })
+    .getByRole("menuitem", { name: "In den Papierkorb", exact: true })
     .evaluate((el) => (el as HTMLElement).click());
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "Löschen", exact: true })
-    .click();
   await expect(rowOf(page, FIRST)).toHaveCount(0);
   await expect(page.getByTestId("empty-start")).toHaveCount(0);
-  expect((await calls(page, "meetings_delete"))[0].args).toEqual({
+  expect((await calls(page, "meetings_trash"))[0].args).toEqual({
     meetingId: FIRST,
   });
   expect(await idsOf(page)).not.toContain(FIRST);

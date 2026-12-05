@@ -427,6 +427,26 @@ impl<S> RunCore<S> {
         Ok(())
     }
 
+    /// Y9: dieselbe Startsperre, aber ohne Startabbruch oder Sitzungsentnahme.
+    /// Pruefen und Reservieren unter EINER Sperre schliesst das Rennen mit Start.
+    pub(crate) fn reserve_trash(&self, meeting_id: &str) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner.deleting.iter().any(|d| d == meeting_id) {
+            return Err("delete_in_progress".to_string());
+        }
+        let busy = match &inner.phase {
+            Phase::Starting(s) => s.meeting_id.as_deref().map_or(true, |id| id == meeting_id),
+            Phase::Recording(run) => run.meeting_id == meeting_id,
+            Phase::Stopping { meeting_id: id, .. } => id == meeting_id,
+            Phase::Idle => false,
+        };
+        if busy || inner.finalizing.iter().any(|id| id == meeting_id) {
+            return Err(RECORDING_BUSY.to_string());
+        }
+        inner.deleting.push(meeting_id.to_string());
+        Ok(())
+    }
+
     /// Gibt die Reservierung frei (nach dem Tombstone, oder wenn das Loeschen scheitert).
     pub(crate) fn release_delete(&self, meeting_id: &str) {
         let mut inner = self.lock();
@@ -1384,6 +1404,29 @@ mod tests {
     }
 
     // ---- lva#538: Loeschen ----------------------------------------------------------------
+
+    #[test]
+    fn y9_trash_refuses_active_capture_without_cancelling_or_taking_it() {
+        let core = Core::new();
+        let starting = core.begin_start(None, Some("a")).unwrap();
+        // Gegenprobe: reserve_delete wuerde hier erfolgreich reservieren;
+        // delete_step wuerde danach den Start abbrechen/die Sitzung nehmen.
+        assert_eq!(core.reserve_trash("a").err(), Some(RECORDING_BUSY.to_string()));
+        assert!(!starting.cancelled());
+        core.publish_started(&starting, "a", "synthetic session").unwrap();
+        drop(starting);
+        assert_eq!(core.reserve_trash("a").err(), Some(RECORDING_BUSY.to_string()));
+        assert_eq!(core.with_session(|s| s.copied()), Some("synthetic session"));
+        let (_, stopping) = running(&core);
+        assert_eq!(core.reserve_trash("a").err(), Some(RECORDING_BUSY.to_string()));
+        let finalizing = stopping.finish();
+        assert_eq!(core.reserve_trash("a").err(), Some(RECORDING_BUSY.to_string()));
+        drop(finalizing);
+        core.reserve_trash("a").unwrap();
+        assert_eq!(core.begin_start(None, Some("a")).err(), Some(MEETING_NOT_FOUND.to_string()));
+        core.release_delete("a");
+        assert!(core.begin_start(None, Some("a")).is_ok());
+    }
 
     #[test]
     fn a_delete_cancels_only_the_start_of_that_meeting() {

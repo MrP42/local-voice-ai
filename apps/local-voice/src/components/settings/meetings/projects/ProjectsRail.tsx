@@ -1,6 +1,6 @@
 import React, { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Folder as FolderIcon, FolderMinus, Folders } from "lucide-react";
+import { Folder as FolderIcon, FolderMinus, Folders, Trash2 } from "lucide-react";
 import type { Folder } from "@/bindings";
 import { TooltipTrigger } from "../../../ui/TooltipTrigger";
 import { ALL_PROJECTS, NO_PROJECT, abbreviation } from "./projectModel";
@@ -61,6 +61,7 @@ interface ProjectsRailProps {
   selection: string;
   /** Waehlt das Projekt und oeffnet die Spalte bzw. die Schublade. */
   onPick: (id: string) => void;
+  onTrash?: () => void;
 }
 
 /** Eingeklappte Projekte-Spalte: je Projekt ein Kuerzel, dazu "Alle" und "Ohne Projekt". */
@@ -69,6 +70,7 @@ export const ProjectsRail: React.FC<ProjectsRailProps> = ({
   counts,
   selection,
   onPick,
+  onTrash,
 }) => {
   const { t } = useTranslation();
   const countHint = (n: number | null) =>
@@ -110,6 +112,11 @@ export const ProjectsRail: React.FC<ProjectsRailProps> = ({
       >
         <FolderMinus width={16} height={16} aria-hidden="true" />
       </RailItem>
+      {onTrash && (
+        <RailItem id="__trash" label={t("meetings.trash.title")} hint="" selected={false} onPick={onTrash}>
+          <Trash2 width={16} height={16} aria-hidden="true" />
+        </RailItem>
+      )}
     </div>
   );
 };

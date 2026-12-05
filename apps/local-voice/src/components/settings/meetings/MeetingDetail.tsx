@@ -1,4 +1,4 @@
-import { discardNotesDraft } from "./notes/useNotesAutosave";
+import { trashMeeting } from "./trashMeeting";
 import React, {
   useCallback,
   useEffect,
@@ -62,7 +62,7 @@ import { SpeakerSharesTable } from "./SpeakerSharesTable";
 import { SpeakerSuggestionHints } from "./SpeakerSuggestionHints";
 import { useNameSuggestions } from "./useNameSuggestions";
 import { useSettings } from "@/hooks/useSettings";
-import { deleteErrorText, translateMeetingError } from "./meetingErrors";
+import { translateMeetingError } from "./meetingErrors";
 import { enhanceErrorText, SOURCE_HIGHLIGHT_MS } from "@/lib/meetingNotes";
 import { minutesErrorCode, minutesErrorDetail } from "@/lib/meetingMinutes";
 import { onOpenMeetingAiRelease } from "@/lib/meetingAiRelease";
@@ -284,7 +284,6 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   const [speakersOpen, setSpeakersOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const [renameNonce, setRenameNonce] = useState(0);
   // Projekte (= Ordner der obersten Ebene): alle, und die dieser Besprechung.
   const [allFolders, setAllFolders] = useState<Folder[]>([]);
@@ -1052,14 +1051,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     .map((folder) => folder.name);
 
   const confirmDelete = async () => {
-    setDeleteOpen(false);
-    const result = await commands.meetingsDelete(meetingId);
-    if (result.status === "error") {
-      toast.error(deleteErrorText(result.error, t));
-      return;
-    }
-    discardNotesDraft(meetingId);
-    notifyMeetingsChanged();
+    if (!(await trashMeeting(meetingId, t))) return;
     onDeleted?.(meetingId);
   };
 
@@ -1330,7 +1322,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       onCopyPlain={() => void copyTranscript(false)}
       onExportTranscript={() => void exportTranscript()}
       onDetails={() => setDetailsOpen(true)}
-      onDelete={() => setDeleteOpen(true)}
+      onDelete={() => void confirmDelete()}
     />
   );
 
@@ -2237,30 +2229,6 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           notifyMeetingsChanged();
         }}
       />
-      <Dialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={t("meetings.list.deleteConfirmTitle")}
-        closeLabel={t("meetings.list.cancel")}
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setDeleteOpen(false)}>
-              {t("meetings.list.cancel")}
-            </Button>
-            <Button
-              variant="danger"
-              data-testid="meeting-delete-confirm"
-              onClick={() => void confirmDelete()}
-            >
-              {t("meetings.list.deleteButton")}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-sm text-text/80">
-          {t("meetings.list.deleteConfirm")}
-        </p>
-      </Dialog>
     </>
   );
 };
