@@ -287,10 +287,11 @@ pub(crate) async fn uebersetzen_lokal(
     }
     .map_err(|_| Fehler::Uebersetzung)?
     .map_err(|_| Fehler::Uebersetzung)?;
-    if antwort.abgeschnitten || antwort.text.trim().is_empty() {
+    let text = antwort.text.as_deref().map(str::trim).unwrap_or_default();
+    if antwort.abgeschnitten || text.is_empty() {
         return Err(Fehler::Uebersetzung);
     }
-    Ok(antwort.text.trim().to_owned())
+    Ok(text.to_owned())
 }
 
 fn starten(
