@@ -190,7 +190,10 @@ def list_text_guard(views, core, model):
     # vorher je Zeile und Zeichnen über den ganzen Text, bei Büchern über 500 000 Zeichen).
     # Verhalten: ReadingPageListTextTests (VoiceCore, Mac-Gate).
     tab = section(views, "struct ReadingPagesTab: View {", "private var list: some View {")
-    assert ".navigationTitle(\"Vorlesen\")\n            .toolbarTitleDisplayMode(.inlineLarge)" in tab
+    # Titel und Titelmodus hängen an jeder Unteransicht (lva#1198), gemeinsam über `ReadingTabTitle`.
+    assert ".modifier(ReadingTabTitle())" in tab
+    title = section(views, "private struct ReadingTabTitle: ViewModifier {", "\n}")
+    assert ".navigationTitle(\"Vorlesen\")\n            .toolbarTitleDisplayMode(.inlineLarge)" in title
     assert '.searchable(text: $query, prompt: "Titel oder Text")' in views
     assert "navigationBarDrawer" not in views
     row = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
@@ -271,7 +274,7 @@ def book_filter_guard(views, model, core):
     assert "pages.pages" not in tab
     assert "guard !q.isEmpty else { return pages.listed }" in tab
     assert "ForEach(visible) { page in row(page) }" in tab
-    assert "else if pages.listed.isEmpty { empty }" in tab
+    assert "else if pages.listed.isEmpty { empty.modifier(ReadingTabTitle()) }" in tab
     assert "@Published private(set) var pages: [ReadingPage] = [] { didSet { relist() } }" in model
     relist = section(model, "private func relist() {", "private func editor()")
     assert "let shown = ReadingPageBookFilter.listed(pages, hiding: bookPageIDs)" in relist
@@ -434,7 +437,7 @@ class ReadingPageConnectionTests(unittest.TestCase):
         book_filter_guard(views, model, core)
         for old, new in [("ForEach(visible) { page in row(page) }", "ForEach(pages.pages) { page in row(page) }"),
                          ("guard !q.isEmpty else { return pages.listed }", "guard !q.isEmpty else { return pages.pages }"),
-                         ("else if pages.listed.isEmpty { empty }", "else if pages.pages.isEmpty { empty }")]:
+                         ("else if pages.listed.isEmpty { empty.modifier(", "else if pages.pages.isEmpty { empty.modifier(")]:
             changed = views.replace(old, new)
             self.assertNotEqual(changed, views, old)
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
