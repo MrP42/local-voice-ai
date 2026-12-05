@@ -334,8 +334,10 @@ public actor MeetingArchive {
     }
     public func load(_ id: UUID) throws -> MeetingDocument {
         let data = try Data(contentsOf: folder(id).appendingPathComponent("meeting.json"))
-        guard data.count <= 32 * 1024 * 1024 else { throw VoiceError.invalid }
         let document = try JSONDecoder().decode(MeetingDocument.self, from: data)
+        // Ein mit eigener Stimme begonnenes Diktat bleibt auch nach „Person kommt“ unbegrenzt.
+        guard data.count <= 32 * 1024 * 1024 ||
+              (document.consent?.canRecord == true && document.consent?.captureDurationLimit == nil) else { throw VoiceError.invalid }
         guard document.id == id else { throw VoiceError.conflict }
         return document
     }
@@ -395,28 +397,31 @@ public actor MeetingArchive {
             try commitSync(folder(fixedId).appendingPathComponent("meeting.json"))
             try commitSync(folder(fixedId))
             try commitSync(root)
+            try releaseCapture(fixedId)
             return existing
         }
         let unlimited = live?.consent.records.first?.reason == .ownVoice
         guard duration.isFinite, duration > 0, unlimited || duration <= 7200 else { throw VoiceError.invalid }
-        if let live { guard live.consent.canRecord, live.segments.count <= 20_000 else { throw VoiceError.invalid } }
+        if let live { guard live.consent.canRecord, unlimited || live.segments.count <= 20_000 else { throw VoiceError.invalid } }
         if let live, let kind = live.kind, kind != .imported {
             guard kind == live.consent.recordingKind else { throw VoiceError.invalid }
         }
         let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize,
               live?.consent.allowsOriginalSize(bytes) ?? (bytes > 0 && bytes <= 2 * 1024 * 1024 * 1024) else { throw VoiceError.invalid }
-        // Count actual files, including interrupted imports and damaged metadata.
-        var used = 0
-        if let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
-            for case let file as URL in walk where file.lastPathComponent.hasPrefix("original.") {
-                used += try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            }
-        }
-        guard bytes <= quota - used else { throw VoiceError.full }
         let ext = source.pathExtension.lowercased()
         guard !ext.isEmpty, ext.count <= 10, ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { throw VoiceError.invalid }
-        let id = fixedId ?? UUID(), staging = root.appendingPathComponent(".import-" + UUID().uuidString)
+        let id = fixedId ?? UUID(), staging = root.appendingPathComponent(".import-" + id.uuidString)
+        // Derselbe Wiederanlauf ersetzt nur seine eigene unbestätigte Kopie. Sonst
+        // würde ein Absturz während des Kopierens das Kontingent dauerhaft doppelt belegen.
+        if fixedId != nil, fm.fileExists(atPath: staging.path) { try fm.removeItem(at: staging) }
+        // Count actual files, including interrupted imports and damaged metadata.
+        let used = try originalBytes()
+        let reserved = try reservedBytes(excluding: fixedId)
+        guard used <= quota, reserved <= quota - used, bytes <= quota - used - reserved else { throw VoiceError.full }
+        if let fixedId, let reservation = try captureReservation(fixedId) {
+            guard bytes <= reservation.originalBytes else { throw VoiceError.full }
+        }
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
         let target = staging.appendingPathComponent("original." + ext)
@@ -442,13 +447,78 @@ public actor MeetingArchive {
             doc.participantNames = live.participantNames.map { Array($0.prefix(200).map { String($0.prefix(120)) }) }.flatMap { $0.isEmpty ? nil : $0 }
             doc.recordedAt = live.startedAt
         }
-        try write(try JSONEncoder().encode(doc), at: staging.appendingPathComponent("meeting.json"))
+        try write(try JSONEncoder().encode(doc), at: staging.appendingPathComponent("meeting.json"),
+                  unlimited: doc.consent?.captureDurationLimit == nil && doc.consent?.canRecord == true)
         try commitSync(staging.appendingPathComponent("meeting.json"))
         try commitSync(staging)
         // Assistent (Klasse B): Mit dem Verschieben wird die Besprechung für den Bestand sichtbar (neue Quelle, auch aus dem Import).
         try AssistantContentWatch.shared.around { try fm.moveItem(at: staging, to: folder(id)) }
         try commitSync(root)
+        if let fixedId { try releaseCapture(fixedId) }
         return doc
+    }
+
+    /// Vor dem Start dauerhaft reservieren. Andere Importe berücksichtigen diese Datei
+    /// auch nach einem Prozessabbruch; Freigabe erst nach erfolgreichem Archiv-Commit.
+    public func reserveCapture(_ id: UUID, freeBytes: Int) throws -> RecordingStorageBudget {
+        guard freeBytes >= 0 else { throw VoiceError.full }
+        if let existing = try captureReservation(id) { return existing }
+        let available = quota - (try originalBytes()) - (try reservedBytes(excluding: nil))
+        let disk = max(0, freeBytes - RecordingStorageBudget.safetyBytes) / 3
+        let bytes = min(available, disk)
+        guard bytes > RecordingStorageBudget.headerBytes else { throw VoiceError.full }
+        let budget = RecordingStorageBudget(originalBytes: bytes)
+        try write(try JSONEncoder().encode(budget), at: reservationURL(id))
+        return budget
+    }
+
+    public func releaseCapture(_ id: UUID) throws {
+        let url = reservationURL(id)
+        if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url); try syncDirectory(root) }
+    }
+
+    /// Absturz zwischen Reservierung und Recorder-Start: ohne CAF gibt es kein
+    /// Original zu schützen. Laufende Starts bleiben von der Bereinigung ausgenommen.
+    public func releaseUnstartedCaptures(runningRoot: URL, activeId: UUID?) throws {
+        for url in try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        where url.lastPathComponent.hasPrefix(".capture-") && url.pathExtension == "json" {
+            let name = url.deletingPathExtension().lastPathComponent.dropFirst(".capture-".count)
+            guard let id = UUID(uuidString: String(name)), id != activeId else { continue }
+            let dir = runningRoot.appendingPathComponent(id.uuidString)
+            if fm.fileExists(atPath: dir.path) {
+                let files = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+                if files.contains(where: { $0.pathExtension == "caf" }) { continue }
+            }
+            try releaseCapture(id)
+        }
+    }
+
+    private func reservationURL(_ id: UUID) -> URL { root.appendingPathComponent(".capture-\(id.uuidString).json") }
+    private func captureReservation(_ id: UUID) throws -> RecordingStorageBudget? {
+        let url = reservationURL(id)
+        guard fm.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url))
+    }
+    private func reservedBytes(excluding id: UUID?) throws -> Int {
+        let excluded = id.map { reservationURL($0) }
+        return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".capture-") && $0 != excluded }
+            .reduce(0) { total, url in
+                let bytes = try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url)).originalBytes
+                guard bytes > 0, bytes <= quota, total <= quota - bytes else { throw VoiceError.full }
+                return total + bytes
+            }
+    }
+    private func originalBytes() throws -> Int {
+        var used = 0
+        if let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey]) {
+            for case let file as URL in walk where file.lastPathComponent.hasPrefix("original.") {
+                let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard bytes <= quota, used <= quota - bytes else { throw VoiceError.full }
+                used += bytes
+            }
+        }
+        return used
     }
 
     /// Ist das Dokument vollständig im Archiv (Original vorhanden, Größe und Prüfsumme wie
@@ -683,10 +753,13 @@ public actor MeetingArchive {
     /// Jede Änderung einer Besprechung (Segmente, Protokoll, Stand der KI-Auswertung) läuft hier durch. Assistent (Klasse B): Die
     /// Meldung kommt VOR dem Schreiben; was der Assistent aus einer Besprechung ausgeben darf (`aiPermitted`, Protokoll), ändert sich hier.
     private func save(_ doc: MeetingDocument) throws {
-        try AssistantContentWatch.shared.around { try write(try JSONEncoder().encode(doc), at: folder(doc.id).appendingPathComponent("meeting.json")) }
+        try AssistantContentWatch.shared.around {
+            try write(try JSONEncoder().encode(doc), at: folder(doc.id).appendingPathComponent("meeting.json"),
+                      unlimited: doc.consent?.captureDurationLimit == nil && doc.consent?.canRecord == true)
+        }
     }
-    private func write(_ data: Data, at url: URL) throws {
-        guard data.count <= 32 * 1024 * 1024 else { throw VoiceError.full }
+    private func write(_ data: Data, at url: URL, unlimited: Bool = false) throws {
+        guard unlimited || data.count <= 32 * 1024 * 1024 else { throw VoiceError.full }
         try data.write(to: url, options: .atomic)
         try syncFile(url); try syncDirectory(url.deletingLastPathComponent())
     }

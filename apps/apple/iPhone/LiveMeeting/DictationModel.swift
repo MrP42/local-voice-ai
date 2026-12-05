@@ -31,6 +31,7 @@ final class DictationModel: ObservableObject {
     var level: Double { model.level }
     var kind: MeetingKind { model.kind }
     var error: String? { model.error }
+    var hint: String? { model.hint }
     var requiresMeetingConsent: Bool { model.phase == .awaitingConsent }
     var audioPosition: Double { model.audioPosition }
 
