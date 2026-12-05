@@ -42,8 +42,8 @@ class LiveRefinementContracts(unittest.TestCase):
         self.assertIn('return overlaps(Double(block.start) / 1000, Double(end) / 1000)', duplicate)
         self.assertIn(r'block.end ?? block.evidence.map(\.end).max() ?? block.start', duplicate)
         self.assertNotIn('guard item.kind != .topic else { return false }', duplicate)
-        self.assertIn('openBlock(for: item.evidence) ?? ungroupedBlock', runtime)
-        self.assertIn('guard block.status == "open", !Self.isUngrouped(block) else { return false }', runtime)
+        self.assertIn('topicBlock(for: item.evidence, onlyOpen: true) ?? ungroupedBlock', runtime)
+        self.assertIn('guard !Self.isUngrouped(block), (!onlyOpen || block.status == "open") else { return false }', runtime)
 
     def test_v2_markers_cannot_fall_back_to_legacy_without_schema(self):
         migration = read('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift')

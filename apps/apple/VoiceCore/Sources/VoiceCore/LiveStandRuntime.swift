@@ -1,5 +1,12 @@
 import Foundation
 
+/// Why a recommendation cannot currently be adopted; nil means it is adoptable.
+public enum StandAdoptBlockReason: Equatable, Sendable {
+    case keinThema
+    case keinBeleg
+    case nichtVorgeschlagen
+}
+
 extension LiveStandV2 {
     /// Temporary projection for the existing Apple prompt and unchanged V1 views.
     /// Never persisted as the authoritative stand. Terminal V2 entries stay closed.
@@ -107,7 +114,7 @@ extension LiveStandV2 {
                     blocks[b].items[i] = item
                     blocks[b].items[i].kind = kind
                 } else {
-                    let b = openBlock(for: item.evidence) ?? ungroupedBlock(at: item.evidence.map(\.start).min() ?? 0, reserved: reserved)
+                    let b = topicBlock(for: item.evidence, onlyOpen: true) ?? ungroupedBlock(at: item.evidence.map(\.start).min() ?? 0, reserved: reserved)
                     blocks[b].items.append(item)
                 }
             }
@@ -131,13 +138,14 @@ extension LiveStandV2 {
         block.id.hasPrefix("migration/without-topic") && block.title == "Ohne Thema"
     }
 
-    /// All evidence must fit an open topic. A following topic bounds an earlier
-    /// one even if its explicit end is absent. Closed topics are never reopened.
-    private func openBlock(for evidence: [StandEvidence]) -> Int? {
+    /// All evidence must fit one topic. A following topic bounds an earlier
+    /// one even if its explicit end is absent. AI additions require an open topic;
+    /// human adoption may add an item to a closed topic without reopening it.
+    private func topicBlock(for evidence: [StandEvidence], onlyOpen: Bool) -> Int? {
         guard !evidence.isEmpty else { return nil }
         return blocks.indices.filter { b in
             let block = blocks[b]
-            guard block.status == "open", !Self.isUngrouped(block) else { return false }
+            guard !Self.isUngrouped(block), (!onlyOpen || block.status == "open") else { return false }
             let next = blocks.filter { !Self.isUngrouped($0) && $0.start > block.start }.map(\.start).min()
             let end = min(block.end ?? Int64.max, next ?? Int64.max)
             return evidence.allSatisfy { $0.start >= block.start && $0.start < end && $0.end <= end }
@@ -194,16 +202,46 @@ extension LiveStandV2 {
         return true
     }
 
-    /// Adoption requires a running topic; do not silently create a topic from
-    /// a person's action. AI additions without a matching topic use Ohne Thema.
+    /// The latest real topic is running only while open and without an end.
+    /// A newer closed topic never revives an older open topic. Shared by display
+    /// and recommendation fallback; synthetic Ohne Thema groups do not count.
+    public var runningTopic: StandBlock? {
+        let latest = blocks.filter { !Self.isUngrouped($0) }
+            .sorted { a, b in a.start == b.start ? standLess(a.id, b.id) : a.start > b.start }.first
+        guard let latest, latest.status == "open", latest.end == nil else { return nil }
+        return latest
+    }
+
+    private func adoptionBlock(for recommendation: StandRecommendation) -> StandBlock? {
+        if let b = topicBlock(for: recommendation.evidence, onlyOpen: false) { return blocks[b] }
+        return runningTopic
+    }
+
+    /// Missing, terminal or unsupported recommendations are not adoptable proposals.
+    /// Status takes precedence over missing evidence, which takes precedence over topic.
+    public func adoptBlockReason(_ id: String) -> StandAdoptBlockReason? {
+        guard let recommendation = recommendations.first(where: { standEqual($0.id, id) }),
+              recommendation.status == "proposed",
+              ["open_question", "next_step"].contains(recommendation.kind) else { return .nichtVorgeschlagen }
+        guard !recommendation.evidence.isEmpty else { return .keinBeleg }
+        guard adoptionBlock(for: recommendation) != nil else { return .keinThema }
+        return nil
+    }
+
+    /// The evidence's occasion topic (including closed topics), otherwise the
+    /// running topic. No caller-selected target and no implicit topic creation.
+    public func adoptTarget(_ id: String) -> (blockID: String, title: String)? {
+        guard adoptBlockReason(id) == nil,
+              let r = recommendations.first(where: { standEqual($0.id, id) }),
+              let block = adoptionBlock(for: r) else { return nil }
+        return (block.id, block.title)
+    }
+
     @discardableResult
     public mutating func adoptRecommendation(_ id: String) -> Bool {
-        guard let r = recommendations.firstIndex(where: { standEqual($0.id, id) }),
-              recommendations[r].status == "proposed", !recommendations[r].evidence.isEmpty,
-              ["open_question", "next_step"].contains(recommendations[r].kind),
-              let b = blocks.indices.filter({ !Self.isUngrouped(blocks[$0]) })
-                .sorted(by: { a, b in blocks[a].start == blocks[b].start ? standLess(blocks[a].id, blocks[b].id) : blocks[a].start > blocks[b].start }).first,
-              blocks[b].status == "open", blocks[b].end == nil
+        guard let target = adoptTarget(id),
+              let b = blocks.firstIndex(where: { standEqual($0.id, target.blockID) }),
+              let r = recommendations.firstIndex(where: { standEqual($0.id, id) })
         else { return false }
         let recommendation = recommendations[r]
         let item = StandItem(id: unusedID(recommendation.id + "/adopted"),
@@ -217,7 +255,7 @@ extension LiveStandV2 {
     @discardableResult
     public mutating func discardRecommendation(_ id: String) -> Bool {
         guard let r = recommendations.firstIndex(where: { standEqual($0.id, id) }),
-              recommendations[r].status == "proposed", !recommendations[r].evidence.isEmpty else { return false }
+              recommendations[r].status == "proposed" else { return false }
         recommendations[r].status = "discarded"
         return true
     }
