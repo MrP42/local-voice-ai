@@ -135,6 +135,23 @@ final class CalendarTests: XCTestCase {
         XCTAssertThrowsError(try CalendarReader(store: store).events(in: window))
     }
 
+    func testAllDayAndTimedMidnightEventsRemainDistinctThroughTheStore() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let midnight = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 29)))
+        let day = try XCTUnwrap(CalendarTimeWindow.today.interval(relativeTo: midnight, calendar: calendar))
+        // Identical bounds (a 23-hour civil day) cannot determine all-day status.
+        let allDay = CalendarEvent(id: "all-day", title: "Test", start: day.start, end: day.end, isAllDay: true)
+        let timed = CalendarEvent(id: "timed-midnight", title: "Test", start: day.start, end: day.end)
+        let store = FakeCalendarStore(access: .fullAccess)
+        store.values = [timed, allDay]
+        let rows = try CalendarReader(store: store).events(in: day)
+        XCTAssertEqual(rows, [allDay, timed])
+        XCTAssertEqual(rows.map(\.isAllDay), [true, false])
+        XCTAssertEqual(store.lastWindow, day)
+        XCTAssertEqual(store.requestCount, 0)
+    }
+
     func testRevocationDuringReadDiscardsValuesAndKeepsDrafts() throws {
         let store = FakeCalendarStore(access: .fullAccess)
         store.values = [event()]
@@ -170,7 +187,7 @@ final class CalendarTests: XCTestCase {
         ]
         let expected = [
             CalendarEventFields(title: value.title),
-            CalendarEventFields(start: value.start, end: value.end),
+            CalendarEventFields(start: value.start, end: value.end, isAllDay: value.isAllDay),
             CalendarEventFields(location: value.location),
             CalendarEventFields(participantNames: value.participantNames),
             CalendarEventFields(agenda: value.agenda)
@@ -197,6 +214,24 @@ final class CalendarTests: XCTestCase {
         XCTAssertEqual(event().modelFields(using: permissions), CalendarEventFields(title: event().title))
         // Freigaben werden nicht am Reader/global gespeichert; ein neuer Vorgang startet leer.
         XCTAssertEqual(event("another").modelFields(), CalendarEventFields())
+    }
+
+    func testAllDayStatusRequiresTimePermissionForEachPurpose() {
+        for isAllDay in [false, true] {
+            let value = CalendarEvent(id: "synthetic", title: "Test", start: start, end: window.end, isAllDay: isAllDay)
+            var permissions = CalendarSharingPermissions()
+            XCTAssertEqual(value.conversationFields(), CalendarEventFields())
+            XCTAssertEqual(value.modelFields(), CalendarEventFields())
+            let times = CalendarEventFields(start: value.start, end: value.end, isAllDay: isAllDay)
+            permissions.conversation.time = true
+            XCTAssertEqual(value.conversationFields(using: permissions), times)
+            XCTAssertEqual(value.modelFields(using: permissions), CalendarEventFields())
+            permissions.model.time = true
+            XCTAssertEqual(value.modelFields(using: permissions), times)
+            permissions.conversation.time = false
+            XCTAssertEqual(value.conversationFields(using: permissions), CalendarEventFields())
+            XCTAssertEqual(value.modelFields(using: permissions), CalendarEventFields())
+        }
     }
 }
 

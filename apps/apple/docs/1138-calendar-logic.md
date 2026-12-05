@@ -63,6 +63,9 @@ heute = dieser Kalendertag, upcoming = 30 Tage ab morgen, past = die 30 Tage vor
 heute. Fenster sind halb offen; überlappende und ganztägige Ereignisse werden
 einbezogen. Wiederholungen erhalten IDs aus Kalenderobjekt-ID und Beginn.
 Diese IDs sind ausschließlich lokale Anzeigeidentitäten, keine Sync-IDs.
+`CalendarEvent.isAllDay` übernimmt die Ganztägigkeit aus EventKit ausdrücklich;
+identische Mitternachtsgrenzen reichen nicht zur Unterscheidung von zeitgebundenen
+Terminen. Eigene Entwürfe sind ohne Angabe standardmäßig zeitgebunden.
 
 ## Übernahme und Modellweitergabe
 
@@ -88,9 +91,13 @@ Modellfreigabe je Feld. Ohne Freigabe ist ein Feld nil; auch ID und sonstige
 Metadaten werden nicht mitgegeben. Beim Wechsel von Termin/Gespräch Freigaben
 neu beginnen; vorhandene Projektionen nach Änderungen verwerfen und frisch
 berechnen. Die Werte selbst sind keine widerrufbaren Zugriffsobjekte.
+Ganztägigkeit ist Teil der Zeitfreigabe: `CalendarEventFields.isAllDay` wird wie
+Beginn/Ende nur mit `conversation.time`, im Modellkontext zusätzlich mit
+`model.time` freigegeben. Ohne diese Freigaben bleibt der Wert nil, auch bei
+zeitgebundenen Terminen (`false`). Es gibt kein zusätzliches Inhaltsfeld-Recht.
 
 Kalendernotizen sind keine verlässliche Agenda. Der Adapter liest deshalb weder
-Notizen noch URLs, Organisator- oder E-Mail-Adressen; nur Titel, Beginn, Ende,
+Notizen noch URLs, Organisator- oder E-Mail-Adressen; nur Titel, Beginn, Ende, Ganztägigkeit,
 Ort und vorhandene Teilnehmenden-Namen. `agenda` bleibt bei Gerätekalenderdaten
 nil und kann von eigenen Entwürfen ausdrücklich gesetzt werden.
 
@@ -104,11 +111,18 @@ und kalenderabgeleitete Gesprächsfelder im Persistenz-/Sync-Pfad schützen.
 - Angelegt: `VoiceCore/Tests/VoiceCoreTests/CalendarTests.swift` mit Fake für
   Status, ausdrückliche Aktion, verweigerte Rechte, Widerruf, Entwürfe,
   parallele Anfragen/Fehler, Fenstergrenzen, Sommerzeit und Feldfreigaben.
+  Ergänzt in der Fixrunde: Ganztägigkeit gegenüber zeitgebundenen Terminen mit
+  identischen Mitternachtsgrenzen im Fake-Store sowie die Zeitfreigabe für beide Werte.
 - Angelegt: `scripts/test_calendar_contracts.py` für Schreibverbote auch über
   Store-Aliase, Zugriff nur aus Nutzeraktionsmethoden, lokale Datenverarbeitung,
   Isolation, Plist/Generator-Konsistenz und ausschließliches VoicePhone-Target.
   Jeder Schutz hat eine Gegenprobe im Speicher.
+  Ergänzt in der Fixrunde: Whitespace-tolerante Prüfung der fünf ausgeschalteten
+  Feld-Defaults und beider Zweck-Defaults, einschließlich einzelner `true`-Mutanten
+  im Speicher für jedes Feld und jeden Zweck.
 - Ausgeführt: Projektgenerator; statische Sichtung und Diff-/Syntaxprüfung.
+- Fixrunde: Quellenlisten unverändert, daher kein erneuter Generatorlauf;
+  ausschließlich statische Sichtung und Diff-Prüfung, keine Tests ausgeführt.
 - **Nicht ausgeführt:** XCTest, Python-Tests, Swift-/Xcode-Build. Swift 6 und
   EventKit-SDK müssen auf dem Mac geprüft werden; hier ist kein Swift verfügbar.
 

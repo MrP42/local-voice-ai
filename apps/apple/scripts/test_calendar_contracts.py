@@ -90,6 +90,35 @@ def isolation_guard(adapter, reader, values):
         assert re.search(r"struct " + name + r"[^\n]*\bSendable\b", values)
 
 
+def sharing_defaults_guard(values):
+    values = code(values)
+
+    def parameters(name):
+        match = re.search(r"\bstruct\s+" + name + r"\b[^{}]*\{[^{}]*?\binit\s*\((.*?)\)\s*\{",
+                          values, re.S)
+        assert match, (name, "Initializer missing")
+        return match[1].split(",")
+
+    fields = parameters("CalendarFieldPermissions")
+    expected = {"title", "time", "location", "participants", "agenda"}
+    assert len(fields) == len(expected)
+    for parameter in fields:
+        match = re.fullmatch(r"\s*(\w+)\s*:\s*Bool\s*=\s*false\s*", parameter)
+        assert match, ("Field must default to false", parameter)
+        assert match[1] in expected
+        expected.remove(match[1])
+
+    purposes = parameters("CalendarSharingPermissions")
+    expected = {"conversation", "model"}
+    assert len(purposes) == len(expected)
+    for parameter in purposes:
+        match = re.fullmatch(r"\s*(\w+)\s*:\s*CalendarFieldPermissions\s*=\s*\.\s*init\s*\(\s*\)\s*",
+                             parameter)
+        assert match, ("Purpose must use disabled field defaults", parameter)
+        assert match[1] in expected
+        expected.remove(match[1])
+
+
 def usage_guard(generator, plist):
     info = plistlib.loads(plist.encode("utf-8"))
     text = info.get(KEY)
@@ -122,6 +151,29 @@ def membership_guard(objects, project):
 
 
 class CalendarContracts(unittest.TestCase):
+    def test_sharing_defaults_are_off_for_every_field_and_both_purposes(self):
+        source = read(VALUES)
+        sharing_defaults_guard(source)
+        # Formatting must not affect the guard, including newlines in defaults.
+        spaced = re.sub(r"\s+", " ", code(source))
+        spaced = re.sub(r"([():,=])", r"\n \1\t", spaced)
+        sharing_defaults_guard(spaced)
+        for field in ("title", "time", "location", "participants", "agenda"):
+            pattern = r"(\b" + field + r"\s*:\s*Bool\s*=\s*)false\b"
+            for candidate in (source, spaced):
+                with self.subTest(field=field, reformatted=candidate == spaced):
+                    mutant, count = re.subn(pattern, r"\g<1>true", candidate)
+                    self.assertEqual(count, 1, "Counterprobe must change exactly one default")
+                    with self.assertRaises(AssertionError):
+                        sharing_defaults_guard(mutant)
+            for purpose in ("conversation", "model"):
+                with self.subTest(field=field, purpose=purpose):
+                    pattern = r"(\b" + purpose + r"\s*:\s*CalendarFieldPermissions\s*=\s*)\.init\(\)"
+                    mutant, count = re.subn(pattern, r"\g<1>CalendarFieldPermissions(" + field + ": true)", source)
+                    self.assertEqual(count, 1)
+                    with self.assertRaises(AssertionError):
+                        sharing_defaults_guard(mutant)
+
     def test_adapter_cannot_write_even_through_store_aliases(self):
         source = read(ADAPTER)
         read_only_guard(source)

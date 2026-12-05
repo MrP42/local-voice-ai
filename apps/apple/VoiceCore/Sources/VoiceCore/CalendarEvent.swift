@@ -8,17 +8,20 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable {
     public let title: String
     public let start: Date
     public let end: Date
+    /// Calendar-provided time semantics, never inferred from midnight bounds.
+    public let isAllDay: Bool
     public let location: String?
     public let participantNames: [String]
     /// Only an explicitly authored agenda (e.g. an own draft), never calendar notes.
     public let agenda: String?
 
-    public init(id: String, title: String, start: Date, end: Date, location: String? = nil,
+    public init(id: String, title: String, start: Date, end: Date, isAllDay: Bool = false, location: String? = nil,
                 participantNames: [String] = [], agenda: String? = nil) {
         self.id = id
         self.title = title
         self.start = start
         self.end = end
+        self.isAllDay = isAllDay
         self.location = location
         self.participantNames = participantNames
         self.agenda = agenda
@@ -45,6 +48,7 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable {
     private func fields(allowing allowed: CalendarFieldPermissions) -> CalendarEventFields {
         CalendarEventFields(title: allowed.title ? title : nil,
                             start: allowed.time ? start : nil, end: allowed.time ? end : nil,
+                            isAllDay: allowed.time ? isAllDay : nil,
                             location: allowed.location ? location : nil,
                             participantNames: allowed.participants ? participantNames : nil,
                             agenda: allowed.agenda ? agenda : nil)
@@ -92,15 +96,17 @@ public struct CalendarEventFields: Equatable, Sendable {
     public let title: String?
     public let start: Date?
     public let end: Date?
+    public let isAllDay: Bool?
     public let location: String?
     public let participantNames: [String]?
     public let agenda: String?
 
-    public init(title: String? = nil, start: Date? = nil, end: Date? = nil, location: String? = nil,
+    public init(title: String? = nil, start: Date? = nil, end: Date? = nil, isAllDay: Bool? = nil, location: String? = nil,
                 participantNames: [String]? = nil, agenda: String? = nil) {
         self.title = title
         self.start = start
         self.end = end
+        self.isAllDay = isAllDay
         self.location = location
         self.participantNames = participantNames
         self.agenda = agenda

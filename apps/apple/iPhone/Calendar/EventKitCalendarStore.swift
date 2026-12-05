@@ -36,6 +36,7 @@ final class EventKitCalendarStore: CalendarEventStore {
             // The occurrence date distinguishes instances of a recurring event.
             return CalendarEvent(id: "device:\(event.calendarItemIdentifier):\(start.timeIntervalSinceReferenceDate)",
                                  title: event.title ?? "", start: start, end: end,
+                                 isAllDay: event.isAllDay,
                                  location: event.location,
                                  participantNames: event.attendees?.compactMap(\.name) ?? [])
         }
