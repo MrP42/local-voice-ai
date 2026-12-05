@@ -26,6 +26,13 @@ ABLAGE_ACCESS = {
     "Bibliothek": ("iPhone/Library/LibraryViews.swift", "TextIntakeMenuItems(importingFiles: $importing"),
 }
 
+# Die Ansicht, die die Kopfzeile des Reiters trägt (bis zur schließenden Klammer in Spalte 0).
+TAB_ROOTS = {
+    "Gespräche": "struct MeetingLibraryView: View {",
+    "Vorlesen": "struct ReadingPagesTab: View {",
+    "Bibliothek": "struct LibraryShelf: View {",
+}
+
 # Seiten mit der gemeinsamen Kopfzeile: die drei Reiter und die Ablage (Unterseite, über den Knopf oben).
 TABS = {
     "Gespräche": ("iPhone/MeetingLibrary.swift",
@@ -121,6 +128,32 @@ def two_symbols_guard(sources):
         assert ".toolbar" not in bar, name
         assert re.match(r"\s*ToolbarItem\(placement: \.topBarTrailing\) \{\s*Menu \{", bar), name
         assert plus in bar, name
+        # Die ganze Ansicht des Reiters hat genau diese eine Leiste mit genau diesen zwei Einträgen, auch hinter der
+        # Ablage-Seite und an keiner Unteransicht.
+        root = source.split(TAB_ROOTS[name], 1)[1]
+        root = root[:re.search(r"\n}\n", root).start()]
+        assert item in root, name
+        assert len(re.findall(r"\.toolbar\s*[({]", root)) == 1, name
+        assert root.count("ToolbarItem(") == 2 and "ToolbarItemGroup(" not in root, name
+
+
+def reading_title_guard(source):
+    """„Vorlesen“: Jede der drei Ansichten (Ladeanzeige, Leerzustand, Liste) trägt Titel und Titelmodus selbst; die
+    Gruppe darum trägt nur Hintergrund und Leiste."""
+    assert source.count('.navigationTitle("Vorlesen")') == 1
+    title = source.split("private struct ReadingTabTitle: ViewModifier {", 1)[1]
+    assert '            .navigationTitle("Vorlesen")\n            .toolbarTitleDisplayMode(.inlineLarge)\n' in title
+    tab = source.split(TAB_ROOTS["Vorlesen"], 1)[1]
+    tab = tab[:re.search(r"\n}\n", tab).start()]
+    assert tab.count(".modifier(ReadingTabTitle())") == 3
+    group = tab.split("            Group {\n", 1)[1].split("            .toolbar {", 1)[0]
+    states, tail = group.split("            }\n", 1)
+    assert states == (
+        "                if !pages.loaded { ProgressView().frame(maxWidth: .infinity, minHeight: 120).modifier(ReadingTabTitle()) }\n"
+        "                else if pages.listed.isEmpty { empty.modifier(ReadingTabTitle()) } else { list }\n"), states
+    # An der Gruppe selbst hängt bis zur Leiste nur der Hintergrund.
+    assert tail == "            .background(VoicePalette.background)\n", tail
+    assert '.searchable(text: $query, prompt: "Titel oder Text")\n        .modifier(ReadingTabTitle())' in tab
 
 
 def all_sources():
@@ -161,6 +194,14 @@ class TabHeaderTests(unittest.TestCase):
                 "Knopf statt Menü": before + item + after.replace("Menu {", "Button {", 1),
                 "Ablage nicht vorn": before + "ToolbarItem(placement: .topBarTrailing) { Button(\"Mehr\") {} }\n            " + item + after,
                 "zweite Leiste": before + item + after.replace("} label: {", "} label: {\n }.toolbar { ToolbarItem(placement: .topBarTrailing) { EmptyView() } }\n {", 1),
+                "Leiste hinter der Ablage-Seite": source.replace(
+                    ".navigationDestination(isPresented: $showAblage) { AblageStart() }",
+                    ".navigationDestination(isPresented: $showAblage) { AblageStart() }\n"
+                    "            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button(\"Mehr\") {} } }", 1),
+                "Leiste mit Klammern": source.replace(
+                    ".navigationDestination(isPresented: $showAblage) { AblageStart() }",
+                    ".navigationDestination(isPresented: $showAblage) { AblageStart() }\n"
+                    "            .toolbar(content: { ToolbarItemGroup(placement: .topBarTrailing) { Button(\"Mehr\") {} } })", 1),
             }
             for what, text in broken.items():
                 changed = dict(sources)
@@ -178,13 +219,24 @@ class TabHeaderTests(unittest.TestCase):
         """lva#1198 (Patrick 05.12.2026, Gerät): „die Überschrift von vorlesen ist zentriert und nicht links“. Titel und
         Titelmodus hängen wie in den anderen Reitern an der scrollenden Ansicht, nicht an der Gruppe um die Zustände."""
         source = read("iPhone/Library/ReadingPagesViews.swift")
-        self.assertEqual(source.count('.navigationTitle("Vorlesen")'), 1)
-        self.assertEqual(source.count(".modifier(ReadingTabTitle())"), 3)
-        tab = source.split("struct ReadingPagesTab: View {", 1)[1]
-        group = tab.split("Group {", 1)[1].split(".toolbar {", 1)[0]
-        self.assertEqual(group.count(".modifier(ReadingTabTitle())"), 2)
-        self.assertNotIn(".toolbarTitleDisplayMode", group)
-        self.assertIn('.searchable(text: $query, prompt: "Titel oder Text")\n        .modifier(ReadingTabTitle())', tab)
+        reading_title_guard(source)
+        loading = "ProgressView().frame(maxWidth: .infinity, minHeight: 120).modifier(ReadingTabTitle())"
+        probes = {
+            "Leerzustand an die Gruppe": source.replace("empty.modifier(ReadingTabTitle())", "empty", 1)
+                .replace("            .background(VoicePalette.background)\n            .toolbar {",
+                         "            .modifier(ReadingTabTitle())\n            .background(VoicePalette.background)\n            .toolbar {", 1),
+            "Ladeanzeige ohne Titel": source.replace(loading, "ProgressView().frame(maxWidth: .infinity, minHeight: 120)", 1),
+            "Leerzustand ohne Titel": source.replace("empty.modifier(ReadingTabTitle())", "empty", 1),
+            "Liste ohne Titel": source.replace('prompt: "Titel oder Text")\n        .modifier(ReadingTabTitle())', 'prompt: "Titel oder Text")', 1),
+            "Titel zusätzlich an der Gruppe": source.replace("            .background(VoicePalette.background)\n            .toolbar {",
+                                                             "            .background(VoicePalette.background)\n            .navigationTitle(\"Vorlesen\")\n            .toolbar {", 1),
+            "Titelmodus fehlt": source.replace('            .navigationTitle("Vorlesen")\n            .toolbarTitleDisplayMode(.inlineLarge)\n',
+                                               '            .navigationTitle("Vorlesen")\n', 1),
+        }
+        for what, changed in probes.items():
+            self.assertNotEqual(changed, source, what)
+            with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
+                reading_title_guard(changed)
 
     def test_every_header_opens_ablage_left_of_plus(self):
         sources = all_sources()
