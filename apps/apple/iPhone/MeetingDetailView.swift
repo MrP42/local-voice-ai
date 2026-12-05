@@ -48,86 +48,169 @@ struct MeetingDetailView: View {
     private var playing: Bool { isCurrent && !voice.recordingPlaybackPaused }
     private var position: Double { isCurrent ? voice.recordingPlaybackTime : 0 }
     private var speakers: [String] { Array(Set(lines.compactMap(\.speaker))).sorted() }
+    /// Ändert sich, sobald Exportdateien neu geschrieben werden müssen.
     private var exportKey: String {
-        let notes = doc.notes.reduce(0) { $0 &+ $1.text.hashValue }
-        return "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil):\(doc.minutes?.generatedWithoutAI ?? false):\(doc.processingEvents?.count ?? 0):\(doc.notes.count):\(notes):\((doc.speakerNames ?? [:]).hashValue):\((doc.speakerNameAssignments ?? [:]).hashValue)"
+        let doc = self.doc
+        var notes = 0
+        for note in doc.notes { notes = notes &+ note.text.hashValue }
+        let names: Int = (doc.speakerNames ?? [:]).hashValue
+        let assignments: Int = (doc.speakerNameAssignments ?? [:]).hashValue
+        let parts: [String] = [
+            String(doc.nextOffset), String(doc.summarizedSegments ?? 0), String(doc.minutes != nil),
+            String(doc.minutes?.generatedWithoutAI ?? false), String(doc.processingEvents?.count ?? 0),
+            String(doc.notes.count), String(notes), String(names), String(assignments),
+        ]
+        return parts.joined(separator: ":")
     }
 
+    // Der Rumpf ist in kleine Stufen geteilt; als ein Ausdruck prüft ihn der Compiler nicht in vertretbarer Zeit.
     var body: some View {
+        dialogs
+            .task(id: exportKey) { await prepareExports() }
+            .onChange(of: doc.segments) { _, _ in lines = doc.questionSegments() }
+            .onChange(of: doc.liveSegments) { _, _ in lines = doc.questionSegments() }
+            .onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }
+    }
+
+    private var page: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
-                    MeetingHeader(doc: doc)
-                    if exportError { Text("Export konnte nicht vorbereitet werden.").font(.caption).foregroundStyle(VoicePalette.secondaryText) }
-                    statusLine
-                    ProcessingDisclosure(events: doc.processingEvents ?? [])
-                    Picker("Ansicht", selection: $pane) {
-                        Text("Transkript").tag(Pane.transcript)
-                        Text("Meine Notizen").tag(Pane.notes)
-                        Text("Protokoll").tag(Pane.minutes)
-                    }
-                    .pickerStyle(.segmented).accessibilityIdentifier("meetingPane")
-                    switch pane {
-                    case .transcript: transcript
-                    case .notes: notes
-                    case .minutes: analysis
-                    }
-                    DisclosureGroup("Verarbeitungszeiten") {
-                        ForEach([("import", "Import"), ("audio", "Audiospur"), ("stt", "Transkription"), ("minutes", "Auswertung")], id: \.0) { key, label in
-                            LabeledContent(label, value: String(format: "%.1f s", (doc.timings?[key] ?? 0) / 1000))
-                        }.font(.caption)
-                    }.font(.subheadline).voiceCard()
-                }.padding(16)
+                    top
+                    paneBand
+                    paneContent
+                    timings
+                }
+                .padding(16)
             }
-            .onChange(of: scrollTarget) { _, target in
-                guard let target else { return }
-                Task { @MainActor in
-                    // Erst nach dem Wechsel des Reiters stehen die Absätze im Baum.
-                    try? await Task.sleep(for: .milliseconds(200))
-                    withAnimation { proxy.scrollTo(target, anchor: .center) }
-                    scrollTarget = nil
+            .onChange(of: scrollTarget) { _, target in scroll(to: target, with: proxy) }
+        }
+    }
+
+    private func scroll(to target: String?, with proxy: ScrollViewProxy) {
+        guard let target else { return }
+        Task { @MainActor in
+            // Erst nach dem Wechsel des Reiters stehen die Absätze im Baum.
+            try? await Task.sleep(for: .milliseconds(200))
+            withAnimation { proxy.scrollTo(target, anchor: .center) }
+            scrollTarget = nil
+        }
+    }
+
+    @ViewBuilder private var top: some View {
+        MeetingHeader(doc: doc)
+        if exportError {
+            Text("Export konnte nicht vorbereitet werden.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
+        }
+        statusLine
+        ProcessingDisclosure(events: doc.processingEvents ?? [])
+    }
+
+    private var paneBand: some View {
+        Picker("Ansicht", selection: $pane) {
+            Text("Transkript").tag(Pane.transcript)
+            Text("Meine Notizen").tag(Pane.notes)
+            Text("Protokoll").tag(Pane.minutes)
+        }
+        .pickerStyle(.segmented).accessibilityIdentifier("meetingPane")
+    }
+
+    @ViewBuilder private var paneContent: some View {
+        switch pane {
+        case .transcript: transcript
+        case .notes: notes
+        case .minutes: analysis
+        }
+    }
+
+    private static let timingRows: [(key: String, label: String)] = [
+        (key: "import", label: "Import"), (key: "audio", label: "Audiospur"),
+        (key: "stt", label: "Transkription"), (key: "minutes", label: "Auswertung"),
+    ]
+
+    private func timingText(_ key: String) -> String {
+        let milliseconds: Double = doc.timings?[key] ?? 0
+        return String(format: "%.1f s", milliseconds / 1000)
+    }
+
+    private var timings: some View {
+        DisclosureGroup("Verarbeitungszeiten") {
+            ForEach(Self.timingRows, id: \.key) { row in
+                LabeledContent(row.label, value: timingText(row.key))
+            }
+            .font(.caption)
+        }
+        .font(.subheadline).voiceCard()
+    }
+
+    private var framed: some View {
+        page
+            .background(VoicePalette.background)
+            .safeAreaInset(edge: .bottom, spacing: 0) { floating }
+            .navigationTitle("").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    AblageButton(shown: $showAblage)
+                    copyMenu
+                    manageMenu
                 }
             }
-        }
-        .background(VoicePalette.background)
-        .safeAreaInset(edge: .bottom, spacing: 0) { floating }
-        .navigationTitle("").navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                AblageButton(shown: $showAblage)
-                copyMenu
-                manageMenu
+            .navigationDestination(isPresented: $showAblage) { AblageStart() }
+    }
+
+    private var sheets: some View {
+        framed
+            .sheet(isPresented: $showQuestions) {
+                MeetingQuestionSheet(library: library, doc: doc, asked: $asked) { answer, index in jump(answer, index) }
             }
-        }
-        .navigationDestination(isPresented: $showAblage) { AblageStart() }
-        .sheet(isPresented: $showQuestions) {
-            MeetingQuestionSheet(library: library, doc: doc, asked: $asked) { answer, index in jump(answer, index) }
-        }
-        .sheet(isPresented: $showSpeakers) { SpeakerNamesSheet(library: library, doc: doc, speakers: speakers) }
-        .alert("Besprechung umbenennen", isPresented: $renaming) {
-            TextField("Titel", text: $renameText)
-            Button("Abbrechen", role: .cancel) {}
-            Button("Sichern") { let id = doc.id, text = renameText; Task { await library.rename(id, to: text) } }
-        } message: { Text("Leer lassen für den automatischen Titel.") }
-        .alert("Notiz bearbeiten", isPresented: Binding(get: { editingNote != nil }, set: { if !$0 { editingNote = nil } })) {
-            TextField("Notiz", text: $editText)
-            Button("Abbrechen", role: .cancel) {}
-            Button("Sichern") { saveEdit() }
-        }
-        .alert("Hinweis", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(notice ?? "") }
-        .confirmationDialog("„\(MeetingListing.title(doc))“ löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) {
-                let id = doc.id
-                dismiss()
-                Task { await library.delete(id) }
+            .sheet(isPresented: $showSpeakers) { SpeakerNamesSheet(library: library, doc: doc, speakers: speakers) }
+    }
+
+    private var editingNoteShown: Binding<Bool> {
+        Binding(get: { editingNote != nil }, set: { shown in if !shown { editingNote = nil } })
+    }
+
+    private var noticeShown: Binding<Bool> {
+        Binding(get: { notice != nil }, set: { shown in if !shown { notice = nil } })
+    }
+
+    private var alerts: some View {
+        sheets
+            .alert("Besprechung umbenennen", isPresented: $renaming) {
+                TextField("Titel", text: $renameText)
+                Button("Abbrechen", role: .cancel) {}
+                Button("Sichern") { rename() }
+            } message: { Text("Leer lassen für den automatischen Titel.") }
+            .alert("Notiz bearbeiten", isPresented: editingNoteShown) {
+                TextField("Notiz", text: $editText)
+                Button("Abbrechen", role: .cancel) {}
+                Button("Sichern") { saveEdit() }
             }
-        } message: { Text("Original, Transkript und Protokoll werden vom iPhone entfernt. Das lässt sich nicht rückgängig machen.") }
-        .task(id: exportKey) { await prepareExports() }
-        .onChange(of: doc.segments) { _, _ in lines = doc.questionSegments() }
-        .onChange(of: doc.liveSegments) { _, _ in lines = doc.questionSegments() }
-        .onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }
+            .alert("Hinweis", isPresented: noticeShown) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(notice ?? "") }
+    }
+
+    private var deleteTitle: String { "„\(MeetingListing.title(doc))“ löschen?" }
+
+    private var dialogs: some View {
+        alerts
+            .confirmationDialog(deleteTitle, isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Löschen", role: .destructive) { remove() }
+            } message: {
+                Text("Original, Transkript und Protokoll werden vom iPhone entfernt. Das lässt sich nicht rückgängig machen.")
+            }
+    }
+
+    private func rename() {
+        let id = doc.id, text = renameText
+        Task { await library.rename(id, to: text) }
+    }
+
+    private func remove() {
+        let id = doc.id
+        dismiss()
+        Task { await library.delete(id) }
     }
 
     // MARK: Kopfzeile
@@ -162,15 +245,28 @@ struct MeetingDetailView: View {
 
     private var transcriptText: String {
         lines.map { item in
-            let speaker = item.speaker.map { "[" + (doc.verifiedSpeakerName(for: $0) ?? $0) + "] " } ?? ""
-            return Self.clock(item.start) + " " + speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let speaker: String = item.speaker.map { "[\(speakerName($0))] " } ?? ""
+            let text: String = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "\(Self.clock(item.start)) \(speaker)\(text)"
         }.joined(separator: "\n")
+    }
+
+    /// Name eines Sprechers, wie er auch im Export steht: die eigene Zuordnung, sonst das Kürzel.
+    private func speakerName(_ speaker: String) -> String { doc.verifiedSpeakerName(for: speaker) ?? speaker }
+
+    private func segmentLabel(_ item: LiveSegment) -> String {
+        guard let speaker = item.speaker else { return Self.clock(item.start) }
+        return "\(speakerName(speaker)), \(Self.clock(item.start))"
     }
 
     private var tasksText: String? {
         guard let tasks = doc.minutes?.tasks, !tasks.isEmpty else { return nil }
-        return tasks.map { "– " + $0.text + " · " + ($0.assignee ?? "Zuständig: offen") + " · " + ($0.due ?? "Termin: offen") }
-            .joined(separator: "\n")
+        let rows: [String] = tasks.map { task in
+            let assignee: String = task.assignee ?? "Zuständig: offen"
+            let due: String = task.due ?? "Termin: offen"
+            return "– \(task.text) · \(assignee) · \(due)"
+        }
+        return rows.joined(separator: "\n")
     }
 
     private func copy(_ text: String, html: Bool) {
@@ -216,7 +312,7 @@ struct MeetingDetailView: View {
             Button { focusIds = []; play(at: item.start) } label: {
                 HStack(spacing: 8) {
                     if let speaker = item.speaker {
-                        Text(doc.verifiedSpeakerName(for: speaker) ?? speaker).font(.caption.weight(.semibold))
+                        Text(speakerName(speaker)).font(.caption.weight(.semibold))
                     }
                     Text(Self.clock(item.start)).font(.caption.monospacedDigit()).foregroundStyle(VoicePalette.secondaryText)
                     if originalURL != nil { Image(systemName: "play.fill").font(.caption2).foregroundStyle(VoicePalette.secondaryText).accessibilityHidden(true) }
@@ -224,7 +320,7 @@ struct MeetingDetailView: View {
                 .frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(originalURL == nil)
-            .accessibilityLabel((item.speaker.map { (doc.verifiedSpeakerName(for: $0) ?? $0) + ", " } ?? "") + Self.clock(item.start))
+            .accessibilityLabel(segmentLabel(item))
             .accessibilityHint("Spielt das Original ab dieser Stelle")
             Text(item.text).textSelection(.enabled)
         }
@@ -428,7 +524,7 @@ struct MeetingDetailView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         playButton
-                        Text(Self.clock(scrub ?? position) + " / " + Self.clock(doc.duration))
+                        Text("\(Self.clock(scrub ?? position)) / \(Self.clock(doc.duration))")
                             .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.7)
                             .accessibilityHidden(true)
                         Spacer(minLength: 0)
@@ -471,7 +567,7 @@ struct MeetingDetailView: View {
         })
         .tint(VoicePalette.accent)
         .accessibilityLabel("Position")
-        .accessibilityValue(Self.clock(scrub ?? position) + " von " + Self.clock(doc.duration))
+        .accessibilityValue("\(Self.clock(scrub ?? position)) von \(Self.clock(doc.duration))")
     }
 
     private var rateMenu: some View {
