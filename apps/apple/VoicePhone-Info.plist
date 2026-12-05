@@ -61,6 +61,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Zeigt nach deiner Erlaubnis Termine aus deinem Gerätekalender nur lesend im Blatt „Termine“. Kalenderinhalte verlassen das Gerät nicht. Die App erstellt, ändert oder löscht keine Kalendertermine.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Scannt den Kopplungscode, den die Desktop-App am PC anzeigt, und auf Wunsch Seiten mit Text zum Vorlesen. Die Texterkennung läuft auf dem iPhone.</string>
 	<key>NSLocalNetworkUsageDescription</key>
