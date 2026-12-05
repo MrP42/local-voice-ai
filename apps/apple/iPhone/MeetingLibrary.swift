@@ -14,12 +14,21 @@ final class MeetingLibrary: ObservableObject {
     @Published private(set) var importBusy = false
     @Published var error: String?
     private var archive: MeetingArchive?
+    func reserveCapture(_ id: UUID, freeBytes: Int64) async throws -> RecordingStorageBudget {
+        guard let archive else { throw VoiceError.persistence }
+        return try await archive.reserveCapture(id, freeBytes: freeBytes)
+    }
+    func releaseCapture(_ id: UUID) async throws {
+        guard let archive else { throw VoiceError.persistence }
+        try await archive.releaseCapture(id)
+    }
     /// Eingang in der App-Gruppe (Share-Extension, „Öffnen in“, Dateiauswahl).
     private var inbox: MeetingInbox?
     private var draining = false
     /// Sitzungen, die gerade übernommen werden (Szenenwechsel kann doppelt auslösen).
     private var importingLive: Set<UUID> = []
     private var worker: Task<Void, Never>?
+    private var questionTasks: [UUID: [UUID: Task<MeetingAnswer, Error>]] = [:]
     private var readyNotifications = MeetingReadyNotifications()
     private var token: InferenceCancellation?
     private var exporter: AVAssetExportSession?
@@ -227,18 +236,21 @@ final class MeetingLibrary: ObservableObject {
             self.error = "Eine Aufnahme ohne vollständigen Einwilligungsnachweis wurde nicht übernommen."; return
         }
         do {
-            // Echte Dateidauer archivieren; die Aufnahme selbst endet spätestens bei 2 Stunden.
+            // Echte Dateidauer archivieren; Diktate haben keine zeitliche Obergrenze.
             let measured = try? await AVURLAsset(url: url).load(.duration).seconds
             let duration = (measured?.isFinite == true && measured! > 0) ? measured! : session.seconds
             guard duration.isFinite, duration > 0.5 else {
                 // Nur eine wirklich leere Sitzung wird verworfen, nie eine mit Inhalt.
-                if session.isEmpty { try? FileManager.default.removeItem(at: folder) }
+                if session.isEmpty {
+                    try FileManager.default.removeItem(at: folder)
+                    try await archive.releaseCapture(session.id)
+                }
                 else { self.error = "Die Aufnahme ist gesichert, aber nicht lesbar. Sie bleibt erhalten und wird erneut versucht." }
                 return
             }
             let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live, segments: session.segments, notes: session.notes,
                                                  deferredRefinement: session.deferredRefinement, title: session.title,
-                                                 participantNames: session.participantNames, startedAt: session.startedAt)
+                                                 participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind)
             // Feste Kennung = Sitzungskennung: nach einem Absturz liefert die Wiederholung dasselbe Dokument.
             _ = try await archive.importMedia(url, duration: duration, live: live, id: session.id,
                 minutesRouteKey: UserDefaults.standard.string(forKey: ModelSelection.settingsKey(.meetingMinutes)))
@@ -253,6 +265,8 @@ final class MeetingLibrary: ObservableObject {
 
     /// Nach Absturz oder Beenden während einer Aufnahme: gesicherte Sitzungen übernehmen.
     func recoverLive() async {
+        try? await archive?.releaseUnstartedCaptures(runningRoot: LiveMeetingModel.runningRoot,
+                                                   activeId: LiveMeetingModel.activeId)
         for (url, session) in LiveMeetingModel.abandoned() { await importLive(url, session) }
     }
 
@@ -261,11 +275,18 @@ final class MeetingLibrary: ObservableObject {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "--meeting-import-probe"), args.indices.contains(index + 1) else { return }
         let name = args[index + 1]
-        guard name == URL(fileURLWithPath: name).lastPathComponent else { return }
+        guard name.hasPrefix("TEST-"), name == URL(fileURLWithPath: name).lastPathComponent else { return }
         await refresh()
-        if documents.contains(where: { $0.originalName == name }) { return }
+        if documents.contains(where: { $0.originalName == name && !$0.requiresMinutesConsent }) { return }
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("MeetingFixtures").appendingPathComponent(name)
-        await importMedia(url)
+        // Nur synthetische TEST-Dateien: denselben dauerhaften Eingang wie die
+        // Dateiauswahl nutzen. Ohne Nachweis bleibt der Worker absichtlich stehen.
+        // Fester Nachweis macht auch einen abgebrochenen Eingangs-Commit wiederholbar.
+        let consent = ConsentRecord(confirmedAt: Date(timeIntervalSince1970: 0), channel: .import, reason: .import,
+            scopes: ConsentRecord.Scope.allCases, purpose: "Synthetischer Importtest", controller: "UI-Test", retentionDays: 1)
+        // Alte Probe-Dokumente ohne Nachweis bleiben erhalten; sie dürfen einen
+        // neuen, vollständig bestätigten Fixture-Import nicht verhindern.
+        await deposit(url, from: .files, consent: consent)
     }
     #endif
     func retry() {
@@ -408,7 +429,7 @@ final class MeetingLibrary: ObservableObject {
     }
 
     private func changeModelConsent(_ scope: ModelConsentScope, record: ModelConsentRecord?, for id: UUID) async throws {
-        guard let archive, scope.subjectId == id.uuidString else { throw ModelFailure.consentMissing }
+        guard let archive, !deleting.contains(id), scope.subjectId == id.uuidString else { throw ModelFailure.consentMissing }
         let previous = modelConsentUpdate
         let state = modelAccessState
         let update = Task {
@@ -455,6 +476,7 @@ final class MeetingLibrary: ObservableObject {
 
     /// Vor dem Zustimmungsdialog laden. Pro Prozess nur einmal, damit ein Widerruf nie alte Nachweise wiederbelebt.
     func loadModelConsents(_ id: UUID) async throws {
+        guard !deleting.contains(id) else { throw ModelFailure.stateChanged }
         if let loading = loadingModelConsents[id] { try await loading.value; return }
         guard !loadedModelConsents.contains(id), let archive else { return }
         let state = modelAccessState
@@ -482,6 +504,13 @@ final class MeetingLibrary: ObservableObject {
     func delete(_ id: UUID) async {
         guard let archive, !deleting.contains(id) else { return }
         deleting.insert(id); defer { deleting.remove(id) }
+        let questions = questionTasks[id] ?? [:]
+        for task in questions.values { task.cancel() }
+        // Schon geladene und gerade nachgeladene Modellfreigaben dürfen nicht weiter gelten.
+        _ = try? await modelConsentUpdate?.value
+        _ = try? await loadingModelConsents[id]?.value
+        await modelAccessState.revokeAll(subjectId: id.uuidString)
+        for task in questions.values { _ = await task.result }
         if running == id, let task = worker {
             task.cancel(); token?.cancel(); exporter?.cancelExport()
             await task.value
@@ -497,6 +526,67 @@ final class MeetingLibrary: ObservableObject {
             try? FileManager.default.removeItem(at: Self.workingAudio(id))
         } catch { self.error = "Die Besprechung konnte nicht gelöscht werden." }
         await refresh(); start()
+    }
+    func addNote(_ id: UUID, text: String, at second: Double? = nil) async throws {
+        guard let archive else { throw VoiceError.persistence }
+        try await archive.addNote(id, text: text, at: second)
+        await refresh()
+    }
+    func updateNote(_ id: UUID, noteId: UUID, text: String) async throws {
+        guard let archive else { throw VoiceError.persistence }
+        try await archive.updateNote(id, noteId: noteId, text: text)
+        await refresh()
+    }
+    func deleteNote(_ id: UUID, noteId: UUID) async throws {
+        guard let archive else { throw VoiceError.persistence }
+        try await archive.deleteNote(id, noteId: noteId)
+        await refresh()
+    }
+    func setSpeakerName(_ id: UUID, speaker: String, name: String?) async throws {
+        guard let archive else { throw VoiceError.persistence }
+        try await archive.setSpeakerName(id, speaker: speaker, name: name, userAssigned: true)
+        await refresh()
+    }
+    func askQuestion(_ id: UUID, question: String) async throws -> MeetingAnswer {
+        guard let archive else { throw VoiceError.persistence }
+        guard !deleting.contains(id) else { throw ModelFailure.stateChanged }
+        let requestId = UUID()
+        let task = Task { @MainActor in
+            try Task.checkCancellation()
+            try await loadModelConsents(id)
+            let choices = await modelCatalog.choices(for: .meetingMinutes)
+            let doc = try await archive.load(id)
+            let candidates = try doc.minutesCandidates(choices: choices)
+            let answer = try await MeetingQuestions.answer(question, document: doc, candidates: candidates,
+                beforeSend: { @MainActor in
+                    try Task.checkCancellation()
+                    guard !self.deleting.contains(id) else { throw ModelFailure.stateChanged }
+                    let current = try await archive.load(id)
+                    guard try current.transcriptVersion() == doc.transcriptVersion(),
+                          current.consent == doc.consent else { throw ModelFailure.stateChanged }
+                    try Task.checkCancellation()
+                }, openSession: { choice in
+                    let provider = try self.modelCatalog.provider(for: choice)
+                    return try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: id.uuidString,
+                        dataCategories: Self.minutesDataCategories, state: self.modelAccessState)
+                })
+            let current = try await archive.load(id)
+            guard !deleting.contains(id), try current.transcriptVersion() == answer.transcriptVersion,
+                  current.consent == doc.consent else { throw ModelFailure.stateChanged }
+            try Task.checkCancellation()
+            return answer
+        }
+        questionTasks[id, default: [:]][requestId] = task
+        defer {
+            questionTasks[id]?[requestId] = nil
+            if questionTasks[id]?.isEmpty == true { questionTasks[id] = nil }
+        }
+        return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+    }
+    func playOriginal(_ id: UUID, using voice: VoiceModel, at second: Double = 0) async throws {
+        let url = try await original(id)
+        try Task.checkCancellation()
+        voice.playMeetingOriginal(id, url: url, at: second)
     }
     func original(_ id: UUID) async throws -> URL {
         guard let archive else { throw VoiceError.missing }
@@ -588,25 +678,28 @@ final class MeetingLibrary: ObservableObject {
                 try await archive.recordTiming(doc.id, phase: "audio", milliseconds: elapsed(audioStart))
                 exporter = nil
             }
-            while doc.nextOffset < doc.duration {
-                try Task.checkCancellation()
+            let recognizer = ClosureSliceRecognizer { [self] (offset: Double, end: Double) in
                 let startTime = ContinuousClock.now
-                let end = min(doc.nextOffset + 30, doc.duration)
-                status = "Lokal transkribieren · \(Int(doc.nextOffset / doc.duration * 100)) %"
+                status = "Lokal transkribieren · \(Int(offset / doc.duration * 100)) %"
                 background.update(phase: "Lokal transkribieren", subtitle: MeetingListing.title(doc),
-                                  document: doc.id, units: MeetingProcessing.transcription(offset: doc.nextOffset, duration: doc.duration))
+                                  document: doc.id, units: MeetingProcessing.transcription(offset: offset, duration: doc.duration))
                 let selected = LocalModel.selectedSTTModel()
-                let segments = try await CPULocalProviders.shared.transcribeSlice(working, offset: doc.nextOffset, duration: end - doc.nextOffset, cancellation: cancellation, selectedModel: selected)
-                try Task.checkCancellation()
+                let segments = try await CPULocalProviders.shared.transcribeSlice(working, offset: offset, duration: end - offset, cancellation: cancellation, selectedModel: selected)
+                return (segments, selected, startTime)
+            }
+            try await TranscriptionFlow.transcribeRemaining(
+                offset: doc.nextOffset, duration: doc.duration, recognizer: recognizer
+            ) { result, offset, end in
+                let (segments, selected, startTime) = result
                 let shifted = segments.map {
                     MeetingSegment(
-                        index: $0.index, start: min(end, doc.nextOffset + $0.start),
-                        end: min(end, doc.nextOffset + $0.end), text: $0.text,
+                        index: $0.index, start: min(end, offset + $0.start),
+                        end: min(end, offset + $0.end), text: $0.text,
                         speaker: $0.speaker, language: $0.language
                     )
                 }
                 try await archive.appendChunk(
-                    doc.id, offset: doc.nextOffset, nextOffset: end, segments: shifted,
+                    doc.id, offset: offset, nextOffset: end, segments: shifted,
                     event: ProcessingEvent(
                         operation: "Transkription · Abschnitt", model: LocalModel.label(for: selected),
                         completedAt: Date(), durationMS: elapsed(startTime), isAI: true
@@ -614,6 +707,7 @@ final class MeetingLibrary: ObservableObject {
                 )
                 try await archive.recordTiming(doc.id, phase: "stt", milliseconds: elapsed(startTime))
                 doc = try await archive.load(doc.id); await refresh()
+                return doc.nextOffset
             }
             try? FileManager.default.removeItem(at: working)
         }
@@ -758,7 +852,8 @@ final class MeetingLibrary: ObservableObject {
     }
 }
 
-private struct MeetingSection<Content: View>: View {
+/// Abschnittskarte der Protokollansicht; auch von der Detailseite (MeetingDetail.swift) benutzt.
+struct MeetingSection<Content: View>: View {
     let title: String
     let content: Content
     init(_ title: String, @ViewBuilder content: () -> Content) { self.title = title; self.content = content() }
@@ -875,7 +970,7 @@ struct MeetingLibraryView: View {
     }
 
     private func meetingRow(_ doc: MeetingDocument) -> some View {
-        NavigationLink { MeetingDetailView(library: library, original: doc) } label: {
+        NavigationLink { MeetingDetailView(library: library, voice: voice, original: doc) } label: {
             MeetingRow(doc: doc, status: library.listingStatus(doc), paused: library.backgroundPaused,
                        detail: library.running == doc.id ? library.status : nil)
         }
@@ -1039,163 +1134,6 @@ struct MeetingLibraryView: View {
     }
 }
 
-private struct MeetingDetailView: View {
-    @ObservedObject var library: MeetingLibrary
-    let original: MeetingDocument
-    @State private var files: [URL] = []
-    @State private var originalURL: URL?
-    @State private var copied = false
-    @State private var exportError = false
-    @State private var tab = 0
-    @State private var renaming = false
-    @State private var renameText = ""
-    @State private var confirmDelete = false
-    @Environment(\.dismiss) private var dismiss
-    private var doc: MeetingDocument { library.documents.first(where: { $0.id == original.id }) ?? original }
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    MeetingHeader(doc: doc)
-                    HStack {
-                        Button(copied ? "Kopiert" : "Kopieren", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            let text = MeetingExport.text(doc)
-                            UIPasteboard.general.items = [[UTType.utf8PlainText.identifier: text, UTType.html.identifier: Data(MeetingExport.html(text).utf8)]]
-                            copied = true
-                        }.frame(minHeight: 44)
-                        Spacer()
-                        Menu("Exportieren", systemImage: "square.and.arrow.up") {
-                            ForEach(files, id: \.self) { file in ShareLink(file.pathExtension.uppercased(), item: file) }
-                            if let originalURL { ShareLink("Originaldatei", item: originalURL) }
-                        }.disabled(files.isEmpty).frame(minHeight: 44)
-                    }.buttonStyle(.borderless)
-                    if exportError { Text("Export konnte nicht vorbereitet werden.").font(.caption).foregroundStyle(VoicePalette.secondaryText) }
-                }.voiceCard()
-                ProcessingDisclosure(events: doc.processingEvents ?? [])
-                Picker("Ergebnisansicht", selection: $tab) {
-                    Text("Auswertung").tag(0)
-                    Text("Transkript").tag(1)
-                }.pickerStyle(.segmented)
-                if tab == 0 { analysis }
-                else {
-                    if doc.segments.isEmpty { Text("gespeichert – Verarbeitung folgt").foregroundStyle(VoicePalette.secondaryText) }
-                    ForEach(doc.segments, id: \.index) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(Duration.seconds(item.start).formatted(.time(pattern: .minuteSecond))).font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                            Text(item.text).textSelection(.enabled)
-                        }.voiceCard()
-                    }
-                    Text("Keine belegte Sprecherzuordnung: Für gemischte Aufnahmen werden keine Redeanteile geschätzt.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                }
-                DisclosureGroup("Verarbeitungszeiten") {
-                    ForEach([("import", "Import"), ("audio", "Audiospur"), ("stt", "Transkription"), ("minutes", "Auswertung")], id: \.0) { key, label in
-                        LabeledContent(label, value: String(format: "%.1f s", (doc.timings?[key] ?? 0) / 1000))
-                    }.font(.caption)
-                }.font(.subheadline).voiceCard()
-            }.padding(16)
-        }
-        .background(VoicePalette.background)
-        .navigationTitle(MeetingListing.title(doc)).navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu("Verwalten", systemImage: "ellipsis.circle") {
-                    Button("Umbenennen", systemImage: "pencil") {
-                        renameText = doc.titleIsUser == true ? (doc.title ?? "") : MeetingListing.title(doc); renaming = true
-                    }
-                    Button("Löschen", systemImage: "trash", role: .destructive) { confirmDelete = true }
-                }.accessibilityIdentifier("meetingManage")
-            }
-        }
-        .alert("Besprechung umbenennen", isPresented: $renaming) {
-            TextField("Titel", text: $renameText)
-            Button("Abbrechen", role: .cancel) {}
-            Button("Sichern") { let id = doc.id, text = renameText; Task { await library.rename(id, to: text) } }
-        } message: { Text("Leer lassen für den automatischen Titel.") }
-        .confirmationDialog("„\(MeetingListing.title(doc))“ löschen?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Löschen", role: .destructive) {
-                let id = doc.id
-                dismiss()
-                Task { await library.delete(id) }
-            }
-        } message: { Text("Original, Transkript und Protokoll werden vom iPhone entfernt. Das lässt sich nicht rückgängig machen.") }
-        .task(id: "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil):\(doc.minutes?.generatedWithoutAI ?? false):\(doc.processingEvents?.count ?? 0)") { await prepareExports() }
-    }
-    @ViewBuilder private var analysis: some View {
-        if let report = doc.minutes {
-            if report.generatedWithoutAI {
-                MeetingSection("Ohne KI erstellt") {
-                    Text(report.fallbackReason ?? "Regelbasiertes Protokoll aus dem Transkript.")
-                    FallbackMinutesAction(library: library, doc: doc)
-                    ForEach(Array((report.sectionOutline ?? []).enumerated()), id: \.offset) { _, entry in
-                        if let segment = doc.minutesSegments().first(where: { $0.id == entry.segmentId }) {
-                            Text("\(MinutesSection.timestamp(entry.start))–\(MinutesSection.timestamp(entry.end))").font(.caption)
-                            Text(segment.text).textSelection(.enabled)
-                        }
-                    }
-                }
-            }
-            ForEach(Array((report.skippedSections ?? []).enumerated()), id: \.offset) { _, section in
-                Text(section.message).foregroundStyle(VoicePalette.secondaryText).voiceCard()
-            }
-            if !report.generatedWithoutAI || !report.summary.isEmpty {
-                MeetingSection("Zusammenfassung") { Text(report.summary.isEmpty ? "Keine belegte Kurzfassung verfügbar." : report.summary).textSelection(.enabled) }
-            }
-            if !report.scope.isEmpty && !report.summary.contains(report.scope) {
-                MeetingSection("Kontext") { Text(report.scope).textSelection(.enabled) }
-            }
-            if !report.decisions.isEmpty {
-                MeetingSection("Entscheidungen") { ForEach(Array(report.decisions.enumerated()), id: \.offset) { _, item in Text(item.text + (item.context.isEmpty ? "" : "\n" + item.context)).textSelection(.enabled) } }
-            }
-            if !report.tasks.isEmpty {
-                MeetingSection("Aufgaben") { ForEach(Array(report.tasks.enumerated()), id: \.offset) { _, item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.text).textSelection(.enabled)
-                        Text("\(item.assignee ?? "Zuständig: offen") · \(item.due ?? "Termin: offen")").font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                    }
-                } }
-            }
-            if !report.next_steps.isEmpty {
-                MeetingSection("Nächste Schritte") { ForEach(Array(report.next_steps.enumerated()), id: \.offset) { _, item in Text(item.text + (item.owner.map { " · " + $0 } ?? "")).textSelection(.enabled) } }
-            }
-            if !report.follow_ups.isEmpty {
-                MeetingSection("Handlungsempfehlungen") { ForEach(Array(report.follow_ups.enumerated()), id: \.offset) { _, item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(item.text).textSelection(.enabled)
-                        Text("Bezug: " + item.reason).font(.caption).foregroundStyle(VoicePalette.secondaryText).textSelection(.enabled)
-                    }
-                } }
-            }
-            if !report.open_questions.isEmpty {
-                MeetingSection("Offene Fragen") { ForEach(Array(report.open_questions.enumerated()), id: \.offset) { _, item in Text(item.text).textSelection(.enabled) } }
-            }
-            Text("Aus belegten Originalstellen erstellt. Handlungsempfehlungen sind Vorschläge. Das Transkript bleibt zur Prüfung erhalten.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
-        } else if doc.requiresMinutesConsent {
-            Text("Einwilligungsnachweis fehlt. Vorhandene Teilauswertungen bleiben erhalten; keine neue KI-Auswertung.")
-                .foregroundStyle(VoicePalette.secondaryText).voiceCard()
-            ForEach(Array((doc.summaryParts ?? []).enumerated()), id: \.offset) { _, part in
-                MeetingSection("Gespeicherte Teilauswertung") { Text(part.summary).textSelection(.enabled) }
-            }
-        } else { Text("gespeichert – Verarbeitung folgt").foregroundStyle(VoicePalette.secondaryText).voiceCard() }
-    }
-    private func prepareExports() async {
-        copied = false; files = []; exportError = false
-        do {
-            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("export-" + doc.id.uuidString)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let text = MeetingExport.text(doc)
-            let values: [(String, Data)] = [("txt", Data(text.utf8)), ("html", Data(MeetingExport.html(text).utf8)), ("srt", Data(MeetingExport.srt(doc.segments).utf8)), ("json", try JSONEncoder().encode(doc))]
-            var result: [URL] = []
-            for (ext, data) in values {
-                let url = folder.appendingPathComponent("Ergebnisse." + ext)
-                try data.write(to: url, options: .atomic); result.append(url)
-            }
-            let original = try await library.original(doc.id)
-            try Task.checkCancellation()
-            originalURL = original; files = result; exportError = false
-        } catch { if !Task.isCancelled { exportError = true } }
-    }
-}
-
 /// Offene Zustimmung zu einer externen Protokoll-Auswertung (lva#801 T3b). Keine Inhalte, nur Bezug und Ziel.
 struct ModelConsentRequest: Identifiable {
     let id: UUID
@@ -1204,26 +1142,4 @@ struct ModelConsentRequest: Identifiable {
     let scope: ModelConsentScope
     let target: ModelResolvedTarget
     let localAvailable: Bool
-}
-
-private struct FallbackMinutesAction: View {
-    @ObservedObject var library: MeetingLibrary
-    let doc: MeetingDocument
-    @State private var available = false
-    @State private var creating = false
-    @Environment(\.scenePhase) private var scenePhase
-    var body: some View {
-        Button("Mit KI neu erstellen") {
-            creating = true
-            Task { await library.recreateWithAI(doc.id); creating = false }
-        }
-        .disabled(!available || creating || library.running != nil)
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                available = await library.canRecreateWithAI(doc)
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            }
-        }
-    }
 }

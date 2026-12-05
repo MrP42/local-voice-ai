@@ -52,7 +52,7 @@ final class MeetingIntakeTests: XCTestCase {
         struct Fail: Error {}
         do { _ = try await inbox.take(a) { _, _ in throw Fail() }; XCTFail() } catch is Fail {}
         XCTAssertEqual(try inbox.pending().count, 1)
-        let name = try await inbox.take(a) { url, item in try Data(contentsOf: url).count == item.bytes ? item.originalName : "" }
+        let name = try await inbox.take(a) { url, item in try Int64(Data(contentsOf: url).count) == item.bytes ? item.originalName : "" }
         XCTAssertEqual(name, "Neue Aufnahme 3.m4a")
         XCTAssertTrue(try inbox.pending().isEmpty)
     }
@@ -111,7 +111,7 @@ final class MeetingIntakeTests: XCTestCase {
     private func metadataURL(_ inbox: MeetingInbox, _ item: InboxItem) -> URL {
         inbox.root.appendingPathComponent(item.id.uuidString).appendingPathComponent("eingang.json")
     }
-    private func withBytes(_ item: InboxItem, _ bytes: Int) -> InboxItem {
+    private func withBytes(_ item: InboxItem, _ bytes: Int64) -> InboxItem {
         InboxItem(id: item.id, source: item.source, originalName: item.originalName, originalExtension: item.originalExtension,
                   bytes: bytes, digest: item.digest, createdAt: item.createdAt, consent: item.consent)
     }

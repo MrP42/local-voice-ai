@@ -64,13 +64,17 @@ public struct MeetingProcessing: Sendable {
     /// Nur das signierte XML-Entitlement des laufenden, dünnen Mach-O zählt, kein Info.plist-Schalter.
     /// Unbekannte Formate (auch reine DER-Entitlements) bleiben ohne GPU-Freigabe.
     public static func hasGPUEntitlement(executable data: Data) -> Bool {
-        func word(_ offset: Int, little: Bool = false) -> Int? {
+        func rawWord(_ offset: Int, little: Bool = false) -> UInt32? {
             guard offset >= 0, offset <= data.count - 4 else { return nil }
-            let bytes = (0..<4).map { Int(data[data.startIndex + offset + $0]) }
+            let bytes = (0..<4).map { UInt32(data[data.startIndex + offset + $0]) }
             return little ? bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24
                 : bytes[3] | bytes[2] << 8 | bytes[1] << 16 | bytes[0] << 24
         }
-        guard word(0, little: true) == 0xfeedfacf, let commands = word(16, little: true),
+        // Magic words use all 32 bits; only checked buffer offsets become Int.
+        func word(_ offset: Int, little: Bool = false) -> Int? {
+            rawWord(offset, little: little).flatMap { Int(exactly: $0) }
+        }
+        guard rawWord(0, little: true) == 0xfeedfacf, let commands = word(16, little: true),
               let commandBytes = word(20, little: true), commandBytes <= data.count - 32,
               commands <= commandBytes / 8 else { return false }
         var cursor = 32
@@ -82,13 +86,13 @@ public struct MeetingProcessing: Sendable {
             guard size >= 16, let start = word(cursor + 8, little: true),
                   let count = word(cursor + 12, little: true), start >= 32 + commandBytes,
                   count <= data.count - start, count >= 12,
-                  word(start) == 0xfade0cc0, let length = word(start + 4), length <= count, length >= 12,
+                  rawWord(start) == 0xfade0cc0, let length = word(start + 4), length <= count, length >= 12,
                   let slots = word(start + 8), slots <= (length - 12) / 8 else { return false }
             for index in 0..<slots {
                 let entry = start + 12 + index * 8
                 guard word(entry) == 5 else { continue } // CSSLOT_ENTITLEMENTS
                 guard let offset = word(entry + 4), offset >= 12 + slots * 8, offset <= length - 8,
-                      word(start + offset) == 0xfade7171, let blobSize = word(start + offset + 4),
+                      rawWord(start + offset) == 0xfade7171, let blobSize = word(start + offset + 4),
                       blobSize >= 8, blobSize <= length - offset else { return false }
                 let plist = data.subdata(in: (start + offset + 8)..<(start + offset + blobSize))
                 guard let values = (try? PropertyListSerialization.propertyList(from: plist, options: [], format: nil)) as? [String: Any],

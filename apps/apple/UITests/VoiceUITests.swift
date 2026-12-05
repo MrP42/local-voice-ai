@@ -229,6 +229,19 @@ final class VoiceUITests: XCTestCase {
         }
         return element.waitForExistence(timeout: 10)
     }
+    /// Wartet, bis ein Element antippbar ist und sich nicht mehr bewegt (Blatt schließt, Liste scrollt nach).
+    private func settle(_ element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else { return false }
+        let end = Date().addingTimeInterval(timeout)
+        var last = CGRect.null
+        while Date() < end {
+            let frame = element.frame
+            if element.isHittable, frame == last { return true }
+            last = frame
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
     private func openAssistant(_ app: XCUIApplication) {
         app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
@@ -723,6 +736,15 @@ final class VoiceUITests: XCTestCase {
         allowDownloadNotificationsIfPrompted()
         openSettings(app)
         XCTAssertTrue(reveal(app.buttons["cancel-download-" + modelID], in: app))
+        // Vorbedingung: noch kein URLSession-Task. Ein gewöhnlicher laufender Download
+        // würde den Wiederanlauf eines bloß gespeicherten Auftrags nicht nachweisen.
+        let held = app.staticTexts["download-status-" + modelID]
+        let heldState = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", "phase=downloading;taskID=nil"), object: held)
+        guard XCTWaiter.wait(for: [heldState], timeout: 5) == .completed else {
+            XCTFail("Neustart-Vorbedingung fehlt: \(String(describing: held.value))")
+            return
+        }
         app.terminate()
         app.launchArguments = []; app.launch()
         openSettings(app)
@@ -739,20 +761,70 @@ final class VoiceUITests: XCTestCase {
     #endif
     func testMeetingResultsCopyAndExport() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff"]
+        // Feste Schriftgröße: Bei den Bedienungshilfen-Größen ist das Reiterband ein Menü (meetingPane).
+        app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff", "--meeting-answer-probe",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Gespräche"].waitForExistence(timeout: 15))
         // Liste (lva#837): der Eintrag trägt den Status „Protokoll fertig“ in seiner Beschriftung.
+        // Gezielt die Probe-Besprechung: Die Suche findet sie über den Dateinamen, auch wenn sie auf einem benutzten
+        // Simulator weit unten in der gemischten Liste steht (die Liste legt Zeilen erst beim Scrollen an).
+        app.swipeDown()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap(); search.typeText("TEST-grounded")
         let ready = app.buttons.matching(NSPredicate(format: "identifier == 'meetingEntry' AND label CONTAINS 'Protokoll fertig'")).firstMatch
-        XCTAssertTrue(ready.waitForExistence(timeout: 180))
+        XCTAssertTrue(ready.waitForExistence(timeout: 180), "Die importierte TEST-Besprechung erreicht „Protokoll fertig“")
         keepScreenshot(app, name: "Besprechungsliste")
         ready.tap()
-        XCTAssertTrue(app.buttons["meetingManage"].waitForExistence(timeout: 10), "Detailansicht trägt den Titel des Eintrags")
+        XCTAssertTrue(app.buttons["meetingManage"].waitForExistence(timeout: 10), "Detailansicht zeigt das Menü „Mehr“")
+        XCTAssertTrue(app.staticTexts["meetingTitle"].exists, "Der Titel steht auf dem Blatt")
+        // Mit fertigem Protokoll öffnet das Blatt auf dem Reiter „Protokoll“.
         XCTAssertTrue(app.staticTexts["Zusammenfassung"].exists)
+        XCTAssertTrue(app.buttons["meetingAsk"].exists, "Feld „Fragen“ schwebt über der Reiterleiste")
         keepScreenshot(app, name: "Aufzeichnung-Ergebnis")
-        app.buttons["Kopieren"].tap()
-        XCTAssertTrue(app.buttons["Kopiert"].exists)
-        app.buttons["Exportieren"].tap()
+        // I2 (lva#1137): Reiterband Transkript · Meine Notizen · Protokoll.
+        app.buttons["Transkript"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["meetingSegment"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
+        keepScreenshot(app, name: "Aufzeichnung-Transkript")
+        // Fragen: Die Probe zeigt eine zitierte und eine unzitierte Aussage, ohne Modellaufruf.
+        app.buttons["Protokoll"].tap()
+        app.buttons["meetingAsk"].tap()
+        let evidence = app.buttons["meetingEvidence"].firstMatch
+        if !evidence.waitForExistence(timeout: 10) {
+            // Die Probe nennt ihren Grund im Blatt; ohne ihn ist sie gar nicht gelaufen.
+            let failure = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Probe-Fehler'")).firstMatch
+            XCTFail(failure.exists ? failure.label : "Das Blatt „Fragen“ zeigt weder ein Zitat noch einen Probe-Fehler")
+            return
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["meetingClaimCited"].firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any)["meetingClaimUncited"].firstMatch.exists)
+        keepScreenshot(app, name: "Aufzeichnung-Fragen")
+        // Ein Tipp auf das Zitat schließt das Blatt und zeigt die Stelle im Transkript.
+        evidence.tap()
+        XCTAssertTrue(evidence.waitForNonExistence(timeout: 5), "Das Blatt „Fragen“ schließt sich")
+        XCTAssertTrue(app.descendants(matching: .any)["meetingSegmentCited"].firstMatch.waitForExistence(timeout: 5), "Die zitierte Stelle ist im Transkript markiert")
+        XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
+        // Der Sprung scrollt kurz nach dem Schließen zur Stelle; erst danach steht das Reiterband still.
+        let notesTab = app.buttons["Meine Notizen"]
+        XCTAssertTrue(settle(notesTab), "Das Reiterband bleibt nach dem Sprung erreichbar")
+        notesTab.tap()
+        let noteField = app.descendants(matching: .any)["meetingNoteField"].firstMatch
+        XCTAssertTrue(noteField.waitForExistence(timeout: 5), "Der Reiter „Meine Notizen“ zeigt das Notizfeld")
+        noteField.tap(); noteField.typeText("Testnotiz zum Gespräch")
+        app.buttons["meetingNoteAdd"].tap()
+        XCTAssertTrue(app.staticTexts["Testnotiz zum Gespräch"].waitForExistence(timeout: 5), "Die Notiz steht in der Liste")
+        keepScreenshot(app, name: "Aufzeichnung-Notizen")
+        app.buttons["Protokoll"].tap()
+        XCTAssertTrue(app.staticTexts["Zusammenfassung"].waitForExistence(timeout: 5))
+        app.buttons["meetingCopy"].tap()
+        let copyAll = app.buttons["Alles"]
+        XCTAssertTrue(copyAll.waitForExistence(timeout: 5)); copyAll.tap()
+        XCTAssertTrue(app.buttons["Kopiert"].waitForExistence(timeout: 5))
+        app.buttons["meetingManage"].tap()
+        let share = app.buttons["Teilen"]
+        XCTAssertTrue(share.waitForExistence(timeout: 5)); share.tap()
         XCTAssertTrue(app.buttons["JSON"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Originaldatei"].exists)
         keepScreenshot(app, name: "Aufzeichnung-Export")
