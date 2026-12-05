@@ -4,6 +4,7 @@ UI-Tests testLiveMeetingMinimizesAndReturnsFromEveryTab und testLiveAIScopeChang
 Die Logik (Halter, Nachweis, Sperren) sichert test_live_session_contracts.py.
 """
 import pathlib
+import re
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -81,6 +82,9 @@ def scope_guard(t, sources):
     screen = views.split("struct LiveMeetingScreen: View", 1)[1].split("struct LiveMeetingBoard: View", 1)[0]
     change = screen.split("private func changeAI(_ grant: Bool) {", 1)[1].split("private func showScope", 1)[0]
     ordered(t, change, "let resumes = model.phase == .recording", "guard model.requestScopeChange(aiAnalysis: grant) else { return }")
+    ordered(t, change, "guard model.requestScopeChange(aiAnalysis: grant) else { return }", "showScope(resumes: resumes)")
+    # Menü und Stand-Karte rufen diese Funktion; ein leerer Rückruf ließe beide Knöpfe ohne Wirkung.
+    t.assertEqual(screen.count("changeAI: { grant in changeAI(grant) },"), 1)
     show = screen.split("private func showScope(resumes: Bool?) {", 1)[1].split("private func confirmScope", 1)[0]
     t.assertIn("guard let record = model.scopeChangeRecord() else {", show)
     t.assertIn("model.cancelScopeChange()", show)
@@ -99,6 +103,15 @@ def scope_guard(t, sources):
     for text in ("Ausgewertet wird nur, was ab dieser Stelle gesagt wird.", "Alle haben zugestimmt – freigeben",
                  "Ohne KI-Auswertung weiter", "Der bisherige Stand bleibt stehen.", '"liveScopeConfirm"', '"liveScopeCancel"'):
         t.assertIn(text, sheet)
+    # Jeder Knopf ruft seinen eigenen Rückruf: Bestätigen nie den Abbruch, Abbrechen nie die Bestätigung.
+    t.assertEqual(sheet.count("onConfirm"), 2)
+    t.assertEqual(sheet.count("onCancel"), 2)
+    buttons = sheet.split("var body: some View {", 1)[1]
+    ordered(t, buttons, "Button(action: onConfirm) {", '.accessibilityIdentifier("liveScopeConfirm")')
+    t.assertNotIn("onCancel", buttons.split("Button(action: onConfirm) {", 1)[1].split('.accessibilityIdentifier("liveScopeConfirm")', 1)[0])
+    cancel = buttons.split('.accessibilityIdentifier("liveScopeConfirm")', 1)[1].split('.accessibilityIdentifier("liveScopeCancel")', 1)[0]
+    t.assertIn('Button(request.grant ? "Ohne KI-Auswertung weiter" : "Weiter auswerten", role: .cancel, action: onCancel)', cancel)
+    t.assertNotIn("onConfirm", cancel)
 
 
 def bar_guard(t, sources):
@@ -122,6 +135,31 @@ def bar_guard(t, sources):
     t.assertIn("@ObservedObject private var status = MeetingLibrary.shared.liveMeeting.status", bar)
     t.assertIn("return Double(status.snapshot.durationSeconds)", bar)
     t.assertIn("return status.snapshot.phase", bar)
+    # Der Anzeigetext heißt anders als der beobachtete Status (doppelte Deklaration bräche den Bau).
+    t.assertIn("private var statusText: String {", bar)
+    t.assertIn("Text(statusText)", bar)
+
+
+def members(text):
+    """Namen der Eigenschaften je Typ (Einrückung vier Leerzeichen), um doppelte Deklarationen zu finden."""
+    found, owner = [], "Datei"
+    for line in text.split("\n"):
+        head = re.match(r"^(?:private |fileprivate |final |public )*(?:struct|class|extension|enum|actor) (\w+)", line)
+        if head:
+            owner = head.group(1)
+            continue
+        member = re.match(r"^    (?:@\w+(?:\([^)]*\))? )*(?:private |fileprivate |static |nonisolated |private\(set\) |lazy |weak )*(?:var|let) (\w+)", line)
+        if member:
+            found.append(owner + "." + member.group(1))
+    return found
+
+
+def unique_guard(t, sources):
+    """Kein Typ der Live-Ansichten deklariert eine Eigenschaft zweimal; das Parsen allein fängt das nicht."""
+    for path in (CONTROLS, VIEWS, STAND, PROBE):
+        names = members(sources[path])
+        t.assertGreater(len(names), 3, path)
+        t.assertEqual(sorted(set(n for n in names if names.count(n) > 1)), [], path)
 
 
 def settings_guard(t, sources):
@@ -156,6 +194,9 @@ class LiveMinimizeViewContracts(unittest.TestCase):
     def test_settings_open_over_the_recording_with_locks(self):
         settings_guard(self, self.sources)
 
+    def test_no_property_is_declared_twice(self):
+        unique_guard(self, self.sources)
+
     def test_counterprobes_are_rejected(self):
         probes = [
             (APP, "            LibraryTab().modifier(LiveMeetingBarHost())", "            LibraryTab()", cover_guard),
@@ -169,6 +210,13 @@ class LiveMinimizeViewContracts(unittest.TestCase):
             (VIEWS, "onCancel: { scopeFor = nil; model.cancelScopeChange() })", "onCancel: { scopeFor = nil })", scope_guard),
             (VIEWS, "guard let record = model.scopeChangeRecord() else { model.cancelScopeChange(); return }", "guard let record = model.scopeChangeRecord() else { return }", scope_guard),
             (VIEWS, "aiChangeable: model.kind == .meeting", "aiChangeable: true", scope_guard),
+            (VIEWS, "changeAI: { grant in changeAI(grant) },", "changeAI: { _ in },", scope_guard),
+            (VIEWS, "        showScope(resumes: resumes)\n", "", scope_guard),
+            (CONTROLS, "Button(action: onConfirm) {", "Button(action: onCancel) {", scope_guard),
+            (CONTROLS, "role: .cancel, action: onCancel)", "role: .cancel, action: onConfirm)", scope_guard),
+            (VIEWS, "onConfirm: confirmScope, onCancel: { scopeFor = nil; model.cancelScopeChange() })", "onConfirm: { scopeFor = nil; model.cancelScopeChange() }, onCancel: confirmScope)", scope_guard),
+            (VIEWS, "Task { await model.confirmScopeChange(record) }", "model.cancelScopeChange()", scope_guard),
+            (CONTROLS, "    private var statusText: String {", "    private var status: String {", unique_guard),
             (CONTROLS, "guard !liveMeeting.isPresented else { return false }", "", bar_guard),
             (CONTROLS, "if !liveMeeting.showsAsRunning { capsule }", "capsule", bar_guard),
             (LIBRARY, "if let reason = AudioSessionCoordinator.shared.blockReason { library.error = reason.localizedDescription }", "if false {}", bar_guard),

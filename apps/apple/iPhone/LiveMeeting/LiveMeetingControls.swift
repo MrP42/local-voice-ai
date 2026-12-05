@@ -72,7 +72,7 @@ struct LiveMeetingBar: View {
 
     private var needsAttention: Bool { liveMeeting.model?.error != nil }
 
-    private var status: String {
+    private var statusText: String {
         if needsAttention { return "Hinweis zur Aufnahme" }
         switch phase {
         case .recording: return "Aufnahme läuft"
@@ -90,7 +90,7 @@ struct LiveMeetingBar: View {
                 dot
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(VoicePalette.text).lineLimit(1)
-                    Text(status).font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(1)
+                    Text(statusText).font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 // Die Uhr bricht nie um und wird nie gekürzt.
@@ -109,7 +109,7 @@ struct LiveMeetingBar: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .shadow(color: Color.black.opacity(0.12), radius: 12, y: 4)
         .padding(.horizontal, 16).padding(.bottom, 8)
-        .accessibilityLabel(title + ", " + status + ", " + LiveMeetingScreen.clock(seconds))
+        .accessibilityLabel(title + ", " + statusText + ", " + LiveMeetingScreen.clock(seconds))
         .accessibilityHint("Öffnet die Besprechung")
         .accessibilityIdentifier("liveMeetingBar")
     }
