@@ -246,45 +246,49 @@ final class VoiceUITests: XCTestCase {
         return element.waitForExistence(timeout: 10)
     }
     /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
-    /// zwei Symbole, Ablage und Plus, also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links, frisch geöffnet
-    /// und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
+    /// zwei Symbole, Ablage und Plus, also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
+    /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
+    /// Der kleine Titel nach dem Scrollen ist nur erreichbar, wenn die Liste lang genug ist; der Test hält fest,
+    /// welcher Zustand gemessen wurde (lange Testlisten: Folgepunkt in lva#1194).
     func testTabHeadersCarryTwoSymbolsAndTitlesSitLeft() {
-        let app = XCUIApplication(); app.launchArguments = ["--no-handsfree"]; app.launch()
+        let app = XCUIApplication()
+        // Feste Sprache: Die Reiter und Titel werden über ihre deutschen Namen gesucht.
+        app.launchArguments = ["--original-playback-probe", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
+        app.launch()
         for (tab, plus) in [("Gespräche", "conversationsAdd"), ("Vorlesen", "pagesAdd"), ("Bibliothek", "libraryAdd")] {
             let button = app.tabBars.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 15), "Reiter \(tab) fehlt"); button.tap()
-            XCTAssertTrue(settle(app.buttons[plus]), "\(tab): Das Plus-Menü fehlt in der Kopfleiste")
-            checkHeader(app, tab: tab, plus: plus, state: "frisch")
+            let fresh = checkHeader(app, tab: tab, plus: plus, state: "frisch")
             keepScreenshot(app, name: "Kopfzeile-\(tab)-frisch")
             app.swipeUp()
-            XCTAssertTrue(settle(app.buttons[plus]), "\(tab): Das Plus-Menü fehlt nach dem Scrollen")
-            checkHeader(app, tab: tab, plus: plus, state: "gescrollt")
-            keepScreenshot(app, name: "Kopfzeile-\(tab)-gescrollt")
+            let scrolled = checkHeader(app, tab: tab, plus: plus, state: "gescrollt")
+            // Der Wechsel vom großen zum kleinen Titel zeigt sich an der Höhe der Titelzeile.
+            let small = scrolled < fresh - 4
+            XCTContext.runActivity(named: "\(tab): nach dem Scrollen \(small ? "kleiner Titel" : "großer Titel, Liste zu kurz zum Scrollen") gemessen (\(fresh) → \(scrolled) pt)") { _ in }
+            keepScreenshot(app, name: "Kopfzeile-\(tab)-" + (small ? "klein" : "gescrollt"))
             app.swipeDown()
         }
     }
-    /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht.
+    /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt die Höhe des Titels zurück.
+    @discardableResult
     private func checkHeader(_ app: XCUIApplication, tab: String, plus: String, state: String,
-                             file: StaticString = #filePath, line: UInt = #line) {
+                             file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
         let bar = app.navigationBars.firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 10), "\(tab) (\(state)): Die Kopfleiste fehlt", file: file, line: line)
+        // Nur der Titel in der Kopfleiste zählt, und nur, wenn er sichtbar ist und still steht.
+        let title = bar.staticTexts[tab].firstMatch
+        XCTAssertTrue(settle(title), "\(tab) (\(state)): Der Titel steht nicht sichtbar in der Kopfleiste", file: file, line: line)
+        XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
         let symbols = bar.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
         let names = symbols.map { $0.identifier.isEmpty ? "„" + $0.label + "“" : $0.identifier }.sorted()
         XCTAssertEqual(names, ["ablageButton", plus].sorted(),
                        "\(tab) (\(state)): In der Kopfleiste stehen genau Ablage und Plus", file: file, line: line)
-        // Der Titel steht oben (nicht die Beschriftung der Reiterleiste) und ist schmaler als der Bildschirm.
-        let width = app.windows.firstMatch.frame.width
-        let top = bar.frame.maxY + 80
-        let named = NSPredicate(format: "label == %@", tab)
-        let fits: (XCUIElement) -> Bool = { $0.exists && $0.frame.height > 0 && $0.frame.midY < top && $0.frame.width < width * 0.8 }
-        let texts = app.staticTexts.matching(named).allElementsBoundByIndex.filter(fits)
-        let others = texts.isEmpty ? app.otherElements.matching(named).allElementsBoundByIndex.filter(fits) : []
-        guard let title = texts.first ?? others.first else {
-            return XCTFail("\(tab) (\(state)): Der Titel steht nicht in der Kopfzeile", file: file, line: line)
-        }
-        // Links gesetzt liegt die Mitte des Titels klar links der Bildschirmmitte; mittig gesetzt läge sie darauf.
-        XCTAssertLessThan(title.frame.midX, width * 0.4,
-                          "\(tab) (\(state)): Der Titel steht links, nicht mittig (Rahmen \(title.frame))", file: file, line: line)
+        // Links gesetzt beginnt der Titel am Inhaltsrand (16 bis 20 pt); mittig gesetzt begänne er weit rechts davon.
+        // Die führende Kante hängt nicht von der Länge des Titels ab.
+        let frame = title.frame
+        XCTAssertLessThanOrEqual(frame.minX, bar.frame.minX + 32,
+                                 "\(tab) (\(state)): Der Titel beginnt links am Inhaltsrand, nicht mittig (Rahmen \(frame))", file: file, line: line)
+        return frame.height
     }
     /// Wartet, bis ein Element antippbar ist und sich nicht mehr bewegt (Blatt schließt, Liste scrollt nach).
     private func settle(_ element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
