@@ -113,6 +113,32 @@ class AudioSessionContracts(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     check_playback(self, broken, signature)
 
+    def test_voice_note_releases_lease_on_each_completion_path(self):
+        source = read("Shared/CaptureController.swift")
+        probes = [
+            ("func start()", "self.audioLease", "self.blockReason = error", "} catch {"),
+            ("func stop()", "audioLease", "saveRecording(finishedAt:", "recorder?.stop()"),
+            ("func audioRecorderDidFinishRecording(", "self.audioLease", "self.saveRecording()", "guard self.recorder.map(ObjectIdentifier.init) == identity else { return }"),
+        ]
+        for signature, lease, following, preceding in probes:
+            with self.subTest(function=signature):
+                required = "AudioSessionCoordinator.shared.release(" + lease + ")"
+
+                def check(text):
+                    target = body(text, signature)
+                    self.assertIn(required, target)
+                    self.assertLess(target.index(preceding), target.index(required))
+                    self.assertLess(target.index(required), target.index(following))
+
+                check(source)
+                target = body(source, signature)
+                # Remove only this release; other methods and the original body
+                # outside the target method must not satisfy the check.
+                self.assertEqual(target.count(required), 1)
+                broken = source.replace(target, target.replace(required, "", 1), 1) + "\n" + target
+                with self.assertRaises(AssertionError):
+                    check(broken)
+
     def test_audio_session_mutations_are_centralized(self):
         for path in ROOT.rglob("*.swift"):
             if "Tests" in path.parts or path.name == "AudioSessionCoordinator.swift":

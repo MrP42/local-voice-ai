@@ -50,18 +50,26 @@ public final class AudioSessionOwnership {
     }
 }
 
-/// Monotonic time, not audio time: scene activation can call the clock repeatedly.
+/// Duration-only updates use monotonic time: scene activation can call repeatedly.
+/// Coalesce suppressed values; flush the latest valid duration when recording finishes.
 public struct LiveDurationThrottle: Sendable {
     private var lastEmission: TimeInterval?
+    private var latestSeconds = 0
     public private(set) var seconds = 0
     public init() {}
 
     public mutating func update(_ duration: Double, now: TimeInterval) -> Int? {
         guard duration.isFinite, duration >= 0, duration < Double(Int.max), now.isFinite else { return nil }
         let next = Int(duration.rounded(.down))
+        latestSeconds = next
         guard next != seconds, lastEmission.map({ now - $0 >= 1 }) ?? true else { return nil }
         seconds = next
         lastEmission = now
         return next
+    }
+
+    public mutating func flush() -> Int {
+        seconds = latestSeconds
+        return seconds
     }
 }
