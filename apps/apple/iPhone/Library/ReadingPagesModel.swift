@@ -2,11 +2,32 @@ import Foundation
 import Combine
 
 /// Seiten und Originalaufnahmen. Die Oberfläche in S2b nutzt ausschließlich diesen Einstieg.
+/// Hintergrundarbeit, die den Abbruch der aufrufenden Aufgabe übernimmt (Codex-Review #1134): sonst liefen
+/// abgebrochene Volltextberechnungen weiter und sammelten sich samt Textkopien an.
+func cancellableDetached<T: Sendable>(priority: TaskPriority, _ work: @escaping @Sendable () -> T) async -> T {
+    let task = Task.detached(priority: priority, operation: work)
+    return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+}
+
 @MainActor
 final class ReadingPagesModel: ObservableObject {
     static let shared = ReadingPagesModel()
 
-    @Published private(set) var pages: [ReadingPage] = []
+    @Published private(set) var pages: [ReadingPage] = [] { didSet { relist() } }
+    /// Liste im Reiter „Vorlesen“: ohne Textfassungen von Bibliotheksbüchern (Patrick 05.12.: Bücher nur in der
+    /// Bibliothek). Nur Anzeige: `pages` behält alle Seiten für Sync, Player und Konvertierung.
+    @Published private(set) var listed: [ReadingPage] = []
+    /// Vorschau und Zeichenzahl je Seite, abseits des Hauptthreads berechnet. Vorher rechnete jede Zeile bei jedem
+    /// Zeichnen `ReadingPageListText.preview` und `text.count` über den ganzen Text (Bücher: über 500 000 Zeichen).
+    @Published private(set) var summaries: [String: ReadingPageSummary] = [:]
+    /// Steigt, wenn sich eine gelistete Seite (Titel, Text) oder die Auswahl ändert; die Textsuche hängt daran
+    /// (Codex-Review #1134: sonst blieben Treffer nach Sync, Erkennung oder Bearbeitung veraltet).
+    @Published private(set) var listRevision = 0
+    private var currentKeys: [String: ReadingPageSummary.Key] = [:]
+    private var summaryKeys: [String: ReadingPageSummary.Key] = [:]
+    private var summaryTask: Task<Void, Never>?
+    private var bookPageIDs: Set<String> = []
+    private var libraryBooks: AnyCancellable?
     /// Erst nach dem ersten Laden (abseits des Hauptthreads) gilt eine leere Liste als „keine Seiten“.
     @Published private(set) var loaded = false
     private var initialLoad: Task<Void, Never>?
@@ -36,6 +57,60 @@ final class ReadingPagesModel: ObservableObject {
             else if self.error == self.lastDeletionError { self.error = nil }
             self.lastDeletionError = message
         }
+        libraryBooks = PhoneLibrary.shared.$books.sink { [weak self] books in
+            guard let self else { return }
+            let ids = ReadingPageBookFilter.bookPageIDs(books)
+            guard ids != self.bookPageIDs else { return }
+            self.bookPageIDs = ids
+            self.relist()
+        }
+    }
+
+    /// Liste neu bilden und fehlende oder veraltete Zusammenfassungen im Hintergrund nachrechnen.
+    private func relist() {
+        let shown = ReadingPageBookFilter.listed(pages, hiding: bookPageIDs)
+        // Vollständiger Seitenstand für die Suche (Codex-Review #1134): `ReadingPage ==` vergleicht über den
+        // Fingerabdruck und fällt nur bei Abweichung auf den ganzen Inhalt zurück – erkennt also auch gleich lange
+        // Änderungen tief im Text, die der Kopf-Hash der Zusammenfassung nicht sieht.
+        if shown != listed { listRevision &+= 1 }
+        listed = shown
+        var keys: [String: ReadingPageSummary.Key] = [:]
+        var todo: [(page: ReadingPage, key: ReadingPageSummary.Key)] = []
+        for page in shown {
+            let key = ReadingPageSummary.Key(page)
+            keys[page.id] = key
+            if summaryKeys[page.id] != key { todo.append((page, key)) }
+        }
+        currentKeys = keys
+        if summaries.keys.contains(where: { keys[$0] == nil }) {
+            summaries = summaries.filter { keys[$0.key] != nil }
+            summaryKeys = summaryKeys.filter { keys[$0.key] != nil }
+        }
+        // Ältere Berechnung immer abbrechen, auch wenn nichts mehr fehlt (Stand A → B → A).
+        summaryTask?.cancel()
+        summaryTask = nil
+        guard !todo.isEmpty else { return }
+        let first = summaries.isEmpty
+        summaryTask = Task { [weak self] in
+            // Beim Tippen im Editor nicht je Zeichen rechnen; die erste Liste ohne Wartezeit.
+            if !first { do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return } }
+            let done = await cancellableDetached(priority: .userInitiated) {
+                var out: [(String, ReadingPageSummary.Key, ReadingPageSummary)] = []
+                for item in todo {
+                    if Task.isCancelled { break }
+                    out.append((item.page.id, item.key, ReadingPageSummary(page: item.page)))
+                }
+                return out
+            }
+            guard let self, !Task.isCancelled else { return }
+            var summaries = self.summaries
+            // Nur übernehmen, was zum aktuellen Seitenstand passt.
+            for (id, key, summary) in done where self.currentKeys[id] == key {
+                summaries[id] = summary
+                self.summaryKeys[id] = key
+            }
+            self.summaries = summaries
+        }
     }
 
     private func editor() throws -> ReadingPageEditor {
@@ -57,8 +132,14 @@ final class ReadingPagesModel: ObservableObject {
         defer { loaded = true }
         do {
             try prepareForRemote()
-            pages = try editor().store.pages()
+            adopt(try editor().store.pages())
         } catch { report(error) }
+    }
+
+    /// Nur bei echter Änderung veröffentlichen: Zurückgehen löste sonst zwei volle Neuzeichnungen aus
+    /// (`onDisappear` der Seite und `onAppear` der Liste). Unveränderte Seiten vergleichen über den Fingerabdruck.
+    private func adopt(_ fresh: [ReadingPage]) {
+        if fresh != pages { pages = fresh }
     }
 
     /// Editor-Ende und Szenenwechsel sichern ohne Warten auf die Entprellung.
@@ -69,7 +150,7 @@ final class ReadingPagesModel: ObservableObject {
             // Beim Start meldet die Szene zuerst „inaktiv“: Die Liste setzt dann `loadInitial` aus dem Vorladen. Sonst
             // parste dieser Aufruf alle Seiten auf dem Hauptthread (Release-Profil 27.11.: ~340 ms).
             guard loaded else { return }
-            pages = try editor().store.pages()
+            adopt(try editor().store.pages())
         } catch { report(error) }
     }
 
