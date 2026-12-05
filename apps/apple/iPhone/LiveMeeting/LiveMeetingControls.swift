@@ -36,6 +36,8 @@ extension LiveMeetingSessionStore {
 /// Ein Tipp führt zurück. Sie steht in jedem Reiter an derselben Stelle.
 struct LiveMeetingBar: View {
     @ObservedObject private var liveMeeting = MeetingLibrary.shared.liveMeeting
+    /// Phase und Uhr kommen entprellt (höchstens einmal je Sekunde), nicht aus dem Modell mit Transkript und Pegel.
+    @ObservedObject private var status = MeetingLibrary.shared.liveMeeting.status
 
     var body: some View {
         if visible { bar }
@@ -50,7 +52,7 @@ struct LiveMeetingBar: View {
         #if DEBUG
         if LiveStandProbe.active { return .recording }
         #endif
-        return liveMeeting.model?.phase ?? .idle
+        return status.snapshot.phase
     }
 
     private var title: String {
@@ -65,7 +67,7 @@ struct LiveMeetingBar: View {
         #if DEBUG
         if LiveStandProbe.active { return LiveStandProbe.seconds }
         #endif
-        return liveMeeting.duration
+        return Double(status.snapshot.durationSeconds)
     }
 
     private var needsAttention: Bool { liveMeeting.model?.error != nil }

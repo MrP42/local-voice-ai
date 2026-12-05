@@ -883,8 +883,8 @@ struct MeetingLibraryView: View {
     let startAssistant: () -> Void
     @StateObject private var library = MeetingLibrary.shared
     @State private var importer = false
-    // Nicht beobachtet: Der Halter meldet jede Änderung der laufenden Aufnahme (Uhr, Transkript); die Liste soll davon nicht
-    // neu aufgebaut werden. Kapsel, Leiste und Vollbild beobachten ihn selbst (`LiveMeetingCapsuleSlot`, `LiveMeetingCoverHost`).
+    // Nicht beobachtet: Die Liste soll sich mit der laufenden Aufnahme nicht neu aufbauen. Kapsel, Leiste und Vollbild
+    // beobachten den Halter selbst (`LiveMeetingCapsuleSlot`, `LiveMeetingBar`, `LiveMeetingCoverHost`).
     private let liveMeeting = MeetingLibrary.shared.liveMeeting
     @ObservedObject private var incoming = IncomingFiles.shared
     /// Datei, die gerade bestätigt wird: aus der Dateiauswahl oder per „Öffnen in“.
@@ -1092,8 +1092,8 @@ struct MeetingLibraryView: View {
                         Button("Besprechung aufnehmen", systemImage: "record.circle") { liveMeeting.present() }
                             .accessibilityIdentifier("recordMeeting")
                         Button("Mit dem Assistenten sprechen", systemImage: "bubble.left.and.bubble.right") {
-                            // Während einer Besprechung gehört das Mikrofon der Aufnahme.
-                            if liveMeeting.isRunning { library.error = "Während einer Besprechung ist das Mikrofon belegt. Beende die Besprechung, um mit dem Assistenten zu sprechen." }
+                            // Gehört das Mikrofon gerade einer Aufnahme (z. B. der verkleinerten Besprechung), sagt die App das gleich.
+                            if let reason = AudioSessionCoordinator.shared.blockReason { library.error = reason.localizedDescription }
                             else { startAssistant() }
                         }
                             .accessibilityIdentifier("startAssistant")

@@ -117,7 +117,11 @@ def bar_guard(t, sources):
     # Die Probe steht nur in DEBUG-Zweigen.
     outside = "".join(part.split("#endif", 1)[1] if "#endif" in part else part for part in controls.split("#if DEBUG"))
     t.assertNotIn("LiveStandProbe", outside)
-    t.assertIn("if liveMeeting.isRunning { library.error =", sources[LIBRARY])
+    t.assertIn("if let reason = AudioSessionCoordinator.shared.blockReason { library.error = reason.localizedDescription }", sources[LIBRARY])
+    # Uhr und Phase der Leiste kommen aus dem entprellten Status, nicht aus dem Modell.
+    t.assertIn("@ObservedObject private var status = MeetingLibrary.shared.liveMeeting.status", bar)
+    t.assertIn("return Double(status.snapshot.durationSeconds)", bar)
+    t.assertIn("return status.snapshot.phase", bar)
 
 
 def settings_guard(t, sources):
@@ -167,7 +171,8 @@ class LiveMinimizeViewContracts(unittest.TestCase):
             (VIEWS, "aiChangeable: model.kind == .meeting", "aiChangeable: true", scope_guard),
             (CONTROLS, "guard !liveMeeting.isPresented else { return false }", "", bar_guard),
             (CONTROLS, "if !liveMeeting.showsAsRunning { capsule }", "capsule", bar_guard),
-            (LIBRARY, "if liveMeeting.isRunning { library.error =", "if false { library.error =", bar_guard),
+            (LIBRARY, "if let reason = AudioSessionCoordinator.shared.blockReason { library.error = reason.localizedDescription }", "if false {}", bar_guard),
+            (CONTROLS, "return Double(status.snapshot.durationSeconds)", "return liveMeeting.duration", bar_guard),
             (PANEL, ".disabled(liveMeeting.locks(.recognitionModel))", "", settings_guard),
             (CONTROLS, "return model?.access(to: setting) == .locked", "return true", settings_guard),
         ]
