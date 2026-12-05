@@ -55,6 +55,7 @@ final class LiveCapture: @unchecked Sendable {
     private var ring = LiveAudioRing()
     /// Nur bei Lautsprecher-Wiedergabe während der Aufnahme einschalten.
     private let settings: LiveRecordingSettings
+    private let audioLease: AudioSessionOwnership.Lease?
     var onChunk: (@MainActor @Sendable (LiveChunk) -> Void)?
     var onRefinementGap: (@MainActor @Sendable (LiveRefinementRange) -> Void)?
     private let fileFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
@@ -93,12 +94,13 @@ final class LiveCapture: @unchecked Sendable {
     var onStorageLimit: (@MainActor @Sendable () -> Void)?
 
     init(fileURL: URL, maximumDuration: Double? = LiveCapture.maxSeconds, storageBudget: RecordingStorageBudget,
-         flow: RecordingFlow, settings: LiveRecordingSettings) {
+         flow: RecordingFlow, settings: LiveRecordingSettings, audioLease: AudioSessionOwnership.Lease?) {
         precondition(maximumDuration == nil || (maximumDuration!.isFinite && maximumDuration! > 0))
         self.fileURL = fileURL; self.maximumDuration = maximumDuration
         self.storageBudget = storageBudget
         self.flow = flow
         self.settings = settings
+        self.audioLease = audioLease
     }
 
     static func freeBytes(at url: URL) throws -> Int64 {
@@ -151,11 +153,9 @@ final class LiveCapture: @unchecked Sendable {
 
     @MainActor
     private func startPipeline(_ transcriber: SpeechTranscriber?) async throws {
-        let session = AVAudioSession.sharedInstance()
         // Aufnahme bleibt die aktive Audio-Session, auch bei Bildschirm aus.
         // default ist für diesen Mikrofonstrom passend, spokenAudio für Wiedergabe.
-        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
-        try session.setActive(true)
+        try AudioSessionCoordinator.shared.prepareRecording(audioLease, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
 
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
                                        AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false]
@@ -190,7 +190,9 @@ final class LiveCapture: @unchecked Sendable {
 
     /// Fortsetzen; nach Routenwechsel mit neuem Mikrofonformat. Angenommen wird erst
     /// nach erfolgreicher Neukonfiguration.
+    @MainActor
     func resume() throws {
+        try AudioSessionCoordinator.shared.require(audioLease)
         lock.lock(); let full = writtenFrames >= maxFrames || storageReported; lock.unlock()
         guard !full else { return }
         if needsEngineRebuild {
@@ -199,8 +201,7 @@ final class LiveCapture: @unchecked Sendable {
             engine = AVAudioEngine()
             needsEngineRebuild = false
         }
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
-        try AVAudioSession.sharedInstance().setActive(true)
+        try AudioSessionCoordinator.shared.prepareRecording(audioLease, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
         try installTapAndStart()
     }
 
@@ -209,7 +210,8 @@ final class LiveCapture: @unchecked Sendable {
     func stop() async { await teardown(finalize: true) }
 
     /// Zentraler Rückbau in fester Reihenfolge: sperren, Tap und Engine, Beobachter,
-    /// Eingabestrom, Analyzer, Ergebnis-Task (begrenzt), Datei schließen, Audiositzung.
+    /// Eingabestrom, Analyzer, Ergebnis-Task (begrenzt), Datei schließen.
+    /// Die Audiositzung gehört bis nach der Übernahme weiterhin dem Modell.
     @MainActor
     private func teardown(finalize: Bool) async {
         ending = true
@@ -240,10 +242,11 @@ final class LiveCapture: @unchecked Sendable {
         }
         results = nil; analyzer = nil
         lock.withLock { file = nil }   // schließt die Datei
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    @MainActor
     private func installTapAndStart() throws {
+        try AudioSessionCoordinator.shared.require(audioLease)
         engine.inputNode.removeTap(onBus: 0)
         let processing = settings.voiceProcessing && AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
         if engine.inputNode.isVoiceProcessingEnabled != processing { try engine.inputNode.setVoiceProcessingEnabled(processing) }

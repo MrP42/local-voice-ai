@@ -66,6 +66,7 @@ final class AssistantListener {
     /// Wort (Husten) kommt sonst nie ein Ergebnis, und die Erkennung gälte für immer als „nicht eingeholt“.
     var catchUpOnSilence = false
 
+    private var audioLease: AudioSessionOwnership.Lease?
     private let engine = AVAudioEngine()
     private let tap = AssistantTapState()
     private var analyzer: SpeechAnalyzer?
@@ -118,6 +119,7 @@ final class AssistantListener {
         contextIsCurrent: @MainActor () -> Bool = { true }
     ) async throws {
         guard !isBusy else { throw ListenError.busy }
+        audioLease = try AudioSessionCoordinator.shared.acquire(.assistant)
         self.muted = muted
         token += 1
         let mine = token
@@ -157,9 +159,7 @@ final class AssistantListener {
         try checkCurrent(mine)
         guard status == .installed else { throw ListenError.speechAssets }
 
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker])
-        try session.setActive(true)
+        try AudioSessionCoordinator.shared.prepareRecording(audioLease, mode: .voiceChat, options: [.allowBluetoothHFP, .defaultToSpeaker])
         // Echo-Unterdrückung und Rauschminderung; ohne sie hörte das Mikrofon die Antwort mit: lieber sauber scheitern.
         do { try engine.inputNode.setVoiceProcessingEnabled(true) } catch { throw ListenError.engine }
         // Andere Töne (Musik) nur so leise machen wie nötig; ab iOS 17, das Mindestziel liegt darüber.
@@ -226,6 +226,7 @@ final class AssistantListener {
     }
 
     private func installTapAndStart() throws {
+        try AudioSessionCoordinator.shared.require(audioLease)
         guard tap.install(on: engine) else { throw ListenError.format }
         engine.prepare()
         do { try engine.start() } catch { throw ListenError.engine }
@@ -398,8 +399,8 @@ final class AssistantListener {
         analyzer = nil
         tap.clear()
         startedAt = nil
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        AudioSessionCoordinator.shared.release(audioLease); audioLease = nil
+        try? AudioSessionCoordinator.shared.preparePlayback()
     }
 
     // MARK: Beobachter und Wiederherstellung

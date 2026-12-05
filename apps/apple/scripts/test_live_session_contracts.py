@@ -5,6 +5,7 @@ Every counterprobe changes an in-memory source; the shared worktree stays intact
 import pathlib
 import plistlib
 import unittest
+from test_audio_session_contracts import body
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 MODEL = "iPhone/LiveMeeting/LiveMeetingModel.swift"
@@ -47,7 +48,7 @@ def check_owner(t, sources):
     store = model.split("final class LiveMeetingSessionStore: ObservableObject", 1)[1]
     present = store.split("func present()", 1)[1].split("func minimize()", 1)[0]
     t.assertIn("if model == nil || model?.phase == .finished {\n            let next = LiveMeetingModel(finish: finish)\n            model = next", present)
-    t.assertIn("observation = next.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }", present)
+    t.assertIn("observation = next.$phase.removeDuplicates().sink { [weak self] phase in", present)
 
 
 def check_scope(t, sources):
@@ -134,6 +135,34 @@ class LiveSessionContracts(unittest.TestCase):
     def test_owner_outlives_cover_and_return_does_not_restart_consent(self):
         check_owner(self, self.sources)
 
+    def test_lightweight_status_observes_only_phase_and_throttled_duration(self):
+        def check(source):
+            store = source.split("final class LiveMeetingSessionStore: ObservableObject", 1)[1]
+            present = body(store, "func present()")
+            self.assertIn("next.$phase.removeDuplicates()", present)
+            self.assertIn("next.$seconds", present)
+            self.assertNotIn("next.objectWillChange", present)
+            self.assertIn("let status = LiveMeetingStatus()", store)
+            self.assertIn("status.setMinimized(!isPresented)", store)
+            status = source.split("final class LiveMeetingStatus: ObservableObject", 1)[1].split("final class LiveMeetingSessionStore", 1)[0]
+            duration = body(status, "func updateDuration(")
+            self.assertIn("throttle.update(duration, now: ProcessInfo.processInfo.systemUptime)", duration)
+            self.assertIn("guard let seconds", duration)
+            self.assertIn("if snapshot != next { snapshot = next }", body(status, "private func publish("))
+            self.assertNotIn("Task {", status)
+        source = self.sources[MODEL]
+        check(source)
+        for signature, before, after in [
+            ("func present()", "next.$phase.removeDuplicates()", "next.objectWillChange"),
+            ("func updateDuration(", "throttle.update(duration, now: ProcessInfo.processInfo.systemUptime)", "Int(duration)"),
+            ("private func publish(", "if snapshot != next { snapshot = next }", "snapshot = next"),
+        ]:
+            target = body(source, signature)
+            self.assertIn(before, target)
+            broken = source.replace(target, target.replace(before, after), 1) + "\n" + target
+            with self.assertRaises(AssertionError):
+                check(broken)
+
     def test_scope_proof_uses_exact_boundary_and_is_durable_before_resume(self):
         check_scope(self, self.sources)
 
@@ -159,8 +188,8 @@ class LiveSessionContracts(unittest.TestCase):
              "if model == nil || model?.phase == .finished {",
              "if model == nil {", check_owner),
             ("observation_retains_owner",
-             "observation = next.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }",
-             "observation = next.objectWillChange.sink { _ in self.objectWillChange.send() }", check_owner),
+             "observation = next.$phase.removeDuplicates().sink { [weak self] phase in",
+             "observation = next.$phase.removeDuplicates().sink { phase in", check_owner),
         ]
         for name, before, after, check in mutations:
             with self.subTest(mutation=name):

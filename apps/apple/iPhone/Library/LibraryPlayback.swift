@@ -1999,8 +1999,7 @@ final class LibraryPlayback: NSObject, ObservableObject {
 
     private func activateSession() {
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
+            try AudioSessionCoordinator.shared.preparePlayback()
         } catch { self.error = "Wiedergabe konnte nicht starten." }
     }
 

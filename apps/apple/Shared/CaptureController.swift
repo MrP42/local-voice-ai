@@ -17,6 +17,8 @@ final class CaptureController: NSObject, AVAudioRecorderDelegate {
     private var meterTask: Task<Void, Never>?
     private var store: DurableStore?
     private var recorder: AVAudioRecorder?
+    private var audioLease: AudioSessionOwnership.Lease?
+    private(set) var blockReason: AudioSessionBlockReason?
     private var captureStartGate = CaptureStartGate()
     private var active = false
     private var captureStarted = Date()
@@ -37,6 +39,9 @@ final class CaptureController: NSObject, AVAudioRecorderDelegate {
     }
     func cancelPendingStart() { captureStartGate.sceneBecameInactive() }
     func start() {
+        guard !recording else { return }
+        blockReason = AudioSessionCoordinator.shared.blockReason
+        if let blockReason { status = blockReason.localizedDescription; onUnavailable?(); return }
         guard !recording, store != nil, let intent = captureStartGate.begin(active: active) else { return }
         let requested = Date()
         AVAudioApplication.requestRecordPermission { allowed in
@@ -54,11 +59,8 @@ final class CaptureController: NSObject, AVAudioRecorderDelegate {
                 }
                 do {
                     guard try self.store?.canStartRecording() == true else { throw VoiceError.full }
-                    let audio = AVAudioSession.sharedInstance()
-                    try audio.setCategory(.playAndRecord, mode: .default)
-                    #if os(iOS)
-                    try audio.setActive(true)
-                    #endif
+                    self.audioLease = try AudioSessionCoordinator.shared.acquire(.voiceNote)
+                    try AudioSessionCoordinator.shared.prepareRecording(self.audioLease)
                     let url = self.store!.root.appendingPathComponent(".recording-" + UUID().uuidString + (self.conversationId.map { "_" + $0.uuidString } ?? "") + ".m4a")
                     let recorder = try AVAudioRecorder(url: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000])
                     recorder.delegate = self
@@ -72,8 +74,14 @@ final class CaptureController: NSObject, AVAudioRecorderDelegate {
                     #if os(watchOS)
                     WKInterfaceDevice.current().play(.start)
                     #endif
-                } catch VoiceError.full { self.status = "Speicherbudget voll – vorhandene Aufnahmen bleiben erhalten"; self.onUnavailable?() }
-                catch { self.status = "Aufnahme konnte nicht starten"; self.onUnavailable?() }
+                } catch {
+                    AudioSessionCoordinator.shared.release(self.audioLease); self.audioLease = nil
+                    self.blockReason = error as? AudioSessionBlockReason
+                    if let reason = self.blockReason { self.status = reason.localizedDescription }
+                    else if case VoiceError.full = error { self.status = "Speicherbudget voll – vorhandene Aufnahmen bleiben erhalten" }
+                    else { self.status = "Aufnahme konnte nicht starten" }
+                    self.onUnavailable?()
+                }
             }
         }
     }
@@ -99,6 +107,7 @@ final class CaptureController: NSObject, AVAudioRecorderDelegate {
         recording = false
         let finished = Date()
         recorder?.stop()
+        AudioSessionCoordinator.shared.release(audioLease); audioLease = nil
         saveRecording(finishedAt: finished)
     }
     private func saveRecording(finishedAt: Date = Date()) {
@@ -125,10 +134,12 @@ final class CaptureController: NSObject, AVAudioRecorderDelegate {
         recorder = nil
     }
     nonisolated func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        let identity = ObjectIdentifier(recorder)
         Task { @MainActor in
-            guard self.recorder === recorder else { return }
+            guard self.recorder.map(ObjectIdentifier.init) == identity else { return }
             self.meterTask?.cancel(); self.meterTask = nil
             self.recording = false
+            AudioSessionCoordinator.shared.release(self.audioLease); self.audioLease = nil
             // Even an interrupted recorder can leave a readable, finalized audio container.
             self.saveRecording()
         }

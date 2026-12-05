@@ -27,7 +27,7 @@ final class LiveMeetingModel: ObservableObject {
     typealias Finish = @MainActor (URL, SessionFile) async -> Void
     /// `awaitingConsent`: Person kommt hinzu oder KI-Umfang wechselt; Aufnahme steht bis zur Bestätigung.
     /// `savingConsent`: Bestätigung wird dauerhaft gesichert; nichts ist bedienbar.
-    enum Phase: Equatable { case idle, starting, recording, paused, awaitingConsent, savingConsent, stopping, finished }
+    enum Phase: Equatable, Sendable { case idle, starting, recording, paused, awaitingConsent, savingConsent, stopping, finished }
 
     /// Gesichert nach jedem fertigen Segment und jedem Takt (`sitzung.json`).
     typealias SessionFile = LiveMeetingSession
@@ -57,6 +57,8 @@ final class LiveMeetingModel: ObservableObject {
     @Published var jumpTo: String?
 
     private var capture: LiveCapture?
+    private var audioLease: AudioSessionOwnership.Lease?
+    private(set) var captureBlockReason: AudioSessionBlockReason?
     private var flow: RecordingFlow?
     private var storageLimited: Bool { flow?.storageLimited == true }
     private var transcription: TranscriptionFlow?
@@ -101,7 +103,11 @@ final class LiveMeetingModel: ObservableObject {
     }
 
     func start(title: String, consent record: ConsentRecord, participantNames: [String] = [], participantEmails: [String] = [], voiceProcessing: Bool = false) async {
-        guard phase == .idle, Self.activeId == nil else { return }
+        guard phase == .idle, Self.activeId == nil else {
+            captureBlockReason = AudioSessionCoordinator.shared.blockReason
+            if let captureBlockReason { error = captureBlockReason.localizedDescription }
+            return
+        }
         let flow: RecordingFlow
         let settings: LiveRecordingSettings
         do { flow = try RecordingFlow(start: record) }
@@ -110,6 +116,14 @@ final class LiveMeetingModel: ObservableObject {
         catch { self.error = error.localizedDescription; return }
         let log = flow.gate.log
         guard log.canRecord else { self.error = "Einwilligung unvollständig."; return }
+        do {
+            audioLease = try AudioSessionCoordinator.shared.acquire(flow.gate.kind == .dictation ? .dictation : .liveMeeting)
+            captureBlockReason = nil
+        } catch {
+            captureBlockReason = error as? AudioSessionBlockReason
+            self.error = error.localizedDescription
+            return
+        }
         let id = UUID()
         // Vor dem ersten `await`: die Wiederherstellung darf diese Sitzung nicht übernehmen.
         Self.activeId = id
@@ -122,7 +136,7 @@ final class LiveMeetingModel: ObservableObject {
             let free = try LiveCapture.freeBytes(at: dir)
             let budget = try await MeetingLibrary.shared.reserveCapture(id, freeBytes: free)
             let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(title) + ".caf"), maximumDuration: log.captureDurationLimit,
-                                      storageBudget: budget, flow: flow, settings: settings)
+                                      storageBudget: budget, flow: flow, settings: settings, audioLease: audioLease)
             capture.onUpdate = { [weak self] u in self?.receive(u) }
             capture.onError = { [weak self] e in self?.error = e.localizedDescription }
             capture.onInterrupted = { [weak self] why in self?.interrupted(why) }
@@ -160,6 +174,8 @@ final class LiveMeetingModel: ObservableObject {
             try? FileManager.default.removeItem(at: dir)
             try? await MeetingLibrary.shared.releaseCapture(id)
             Self.activeId = nil
+            AudioSessionCoordinator.shared.deactivate(audioLease)
+            AudioSessionCoordinator.shared.release(audioLease); audioLease = nil
             phase = .idle
         }
     }
@@ -314,6 +330,10 @@ final class LiveMeetingModel: ObservableObject {
         self.capture = nil
         Self.activeId = nil
         pendingConsentReason = nil
+        // Keep playback on the active recording session throughout stopping/adoption.
+        // No suspension between deactivation, release and the terminal phase.
+        AudioSessionCoordinator.shared.deactivate(audioLease)
+        AudioSessionCoordinator.shared.release(audioLease); audioLease = nil
         phase = .finished
     }
 
@@ -556,15 +576,60 @@ final class LiveMeetingModel: ObservableObject {
     }
 }
 
+/// Small views observe this object, never the transcript or level publisher.
+/// A single value publishes one coherent update per phase/presentation change.
+@MainActor
+final class LiveMeetingStatus: ObservableObject {
+    struct Snapshot: Equatable, Sendable {
+        var phase: LiveMeetingModel.Phase = .idle
+        var isMinimized = false
+        var durationSeconds = 0
+        var isRunning: Bool { phase != .idle && phase != .finished }
+    }
+
+    @Published private(set) var snapshot = Snapshot()
+    private var throttle = LiveDurationThrottle()
+
+    func reset(isMinimized: Bool) {
+        throttle = LiveDurationThrottle()
+        publish(Snapshot(isMinimized: isMinimized))
+    }
+
+    func setPhase(_ phase: LiveMeetingModel.Phase) {
+        var next = snapshot
+        next.phase = phase
+        publish(next)
+    }
+
+    func setMinimized(_ minimized: Bool) {
+        var next = snapshot
+        next.isMinimized = minimized
+        publish(next)
+    }
+
+    func updateDuration(_ duration: Double) {
+        guard let seconds = throttle.update(duration, now: ProcessInfo.processInfo.systemUptime) else { return }
+        var next = snapshot
+        next.durationSeconds = seconds
+        publish(next)
+    }
+
+    private func publish(_ next: Snapshot) {
+        if snapshot != next { snapshot = next }
+    }
+}
+
 /// Appweiter Besitzer außerhalb des fullScreenCover. Schließen/Verkleinern beendet
 /// keine Aufnahme. Der vorhandene activeId-Wächter schützt auch gegen ein paralleles
 /// Diktat; Wiederanlauf übernimmt ausschließlich verwaiste Dateien wie bisher.
 @MainActor
 final class LiveMeetingSessionStore: ObservableObject {
     @Published private(set) var model: LiveMeetingModel?
-    @Published var isPresented = false
+    @Published var isPresented = false { didSet { status.setMinimized(!isPresented) } }
+    let status = LiveMeetingStatus()
     private let finish: LiveMeetingModel.Finish
     private var observation: AnyCancellable?
+    private var durationObservation: AnyCancellable?
     private var activation: AnyCancellable?
 
     init(finish: @escaping LiveMeetingModel.Finish) {
@@ -584,7 +649,14 @@ final class LiveMeetingSessionStore: ObservableObject {
         if model == nil || model?.phase == .finished {
             let next = LiveMeetingModel(finish: finish)
             model = next
-            observation = next.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+            status.reset(isMinimized: !isPresented)
+            observation = next.$phase.removeDuplicates().sink { [weak self] phase in
+                self?.status.setPhase(phase)
+                self?.objectWillChange.send()
+            }
+            durationObservation = next.$seconds.sink { [weak self] seconds in
+                self?.status.updateDuration(seconds)
+            }
         }
         isPresented = true
     }
