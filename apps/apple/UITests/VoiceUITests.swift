@@ -220,6 +220,15 @@ final class VoiceUITests: XCTestCase {
         let item = app.buttons["settingsMenuItem"]
         XCTAssertTrue(item.waitForExistence(timeout: 10), file: file, line: line); item.tap()
     }
+    /// Die Modellkarten liegen im Blatt „Einstellungen“ unter dem sichtbaren Bereich; die Liste legt sie erst beim Scrollen an.
+    /// Scrollt, bis das Element im Baum steht (höchstens `swipes` Mal), und wartet dann noch kurz darauf.
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication, swipes: Int = 12) -> Bool {
+        for _ in 0..<swipes {
+            if element.exists { return true }
+            app.swipeUp()
+        }
+        return element.waitForExistence(timeout: 10)
+    }
     private func openAssistant(_ app: XCUIApplication) {
         app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
@@ -690,7 +699,7 @@ final class VoiceUITests: XCTestCase {
         allowDownloadNotificationsIfPrompted()
         openSettings(app)
         let status = app.staticTexts["download-status-" + modelID]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(reveal(status, in: app))
         keepScreenshot(app, name: "Modell-Hintergrundauftrag")
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
@@ -711,12 +720,12 @@ final class VoiceUITests: XCTestCase {
         app.launchArguments = ["--download-model-probe", modelID]; app.launch()
         allowDownloadNotificationsIfPrompted()
         openSettings(app)
-        XCTAssertTrue(app.buttons["cancel-download-" + modelID].waitForExistence(timeout: 10))
+        XCTAssertTrue(reveal(app.buttons["cancel-download-" + modelID], in: app))
         app.terminate()
         app.launchArguments = []; app.launch()
         openSettings(app)
         let status = app.staticTexts["download-status-" + modelID]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(reveal(status, in: app))
         XCTAssertFalse(status.label.contains("Abgebrochen"))
         XCUIDevice.shared.press(.home)
         let window = expectation(description: "Restored background transfer finishes")
