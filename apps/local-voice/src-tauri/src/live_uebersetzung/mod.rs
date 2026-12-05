@@ -27,6 +27,22 @@ pub enum Fehler {
     OffenesSegment,
     Abgeschlossen,
     Uebersetzung,
+    NichtLokal,
+    RouteGeaendert,
+}
+
+/// Tatsächlicher Versandweg des Adapters, einschließlich aller Rückfälle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Lokal,
+    Extern,
+}
+
+/// Je Quelle bzw. Operation ausdrücklich festlegen; kein stiller Cloud-Rückfall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Routenvorgabe {
+    NurLokal,
+    ExternErlaubt,
 }
 
 /// Vollständige aktuelle Fassung, keine Token-Deltas. Gleiche Kennung ersetzt.
@@ -56,6 +72,8 @@ pub struct Auftrag {
     nr: u64,
     sprache: String,
     schluessel: Schluessel,
+    route: Route,
+    routenvorgabe: Routenvorgabe,
 }
 
 impl std::fmt::Debug for Auftrag {
@@ -69,6 +87,19 @@ impl std::fmt::Debug for Auftrag {
 }
 
 impl Auftrag {
+    /// Vor dem Versand erneut prüfen: Ein Anbieterwechsel zwischen Planung und
+    /// Ausführung darf weder Inhalte versenden noch den falschen Cache füllen.
+    /// Asynchrone Adapter rufen dies außerhalb der Besitzersperre auf und nehmen
+    /// das Ergebnis danach unter derselben Sperre wie den Epochenwechsel an.
+    pub fn ausfuehren(&self, uebersetzer: &mut impl Uebersetzer) -> Result<String, Fehler> {
+        let route = uebersetzer.route();
+        pruefe_route(self.routenvorgabe, route)?;
+        if route != self.route {
+            return Err(Fehler::RouteGeaendert);
+        }
+        uebersetzer.uebersetzen(self)
+    }
+
     pub fn text(&self) -> &str {
         &self.schluessel.eingabe
     }
@@ -86,7 +117,19 @@ impl Auftrag {
 /// Adapter kann synchron ausführen oder den Auftrag extern asynchron bearbeiten
 /// und später an `Kern::annehmen` zurückgeben. Fehler dürfen keine Texte tragen.
 pub trait Uebersetzer {
+    /// Nur Lokal melden, wenn auch Fehlerpfade niemals extern versenden.
+    /// Die Route muss während eines Aufrufs unverändert bleiben.
+    fn route(&self) -> Route;
+
     fn uebersetzen(&mut self, auftrag: &Auftrag) -> Result<String, Fehler>;
+}
+
+fn pruefe_route(vorgabe: Routenvorgabe, route: Route) -> Result<(), Fehler> {
+    if vorgabe == Routenvorgabe::NurLokal && route != Route::Lokal {
+        Err(Fehler::NichtLokal)
+    } else {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -111,6 +154,7 @@ pub struct Kern {
     quelle: String,
     ziele: Vec<String>,
     profil: CacheProfil,
+    routenvorgabe: Routenvorgabe,
     epoche: Generation,
     nummer: u64,
     auftrag_id: u64,
@@ -131,6 +175,7 @@ impl Kern {
         quelle: String,
         mut ziele: Vec<String>,
         profil: CacheProfil,
+        routenvorgabe: Routenvorgabe,
     ) -> Result<Self, Fehler> {
         ziele.sort();
         ziele.dedup();
@@ -146,6 +191,7 @@ impl Kern {
             quelle,
             ziele,
             profil,
+            routenvorgabe,
             epoche: Generation::default(),
             nummer: 0,
             auftrag_id: 0,
@@ -165,6 +211,7 @@ impl Kern {
         quelle: String,
         mut ziele: Vec<String>,
         profil: CacheProfil,
+        routenvorgabe: Routenvorgabe,
     ) -> Result<u64, Fehler> {
         ziele.sort();
         ziele.dedup();
@@ -175,6 +222,7 @@ impl Kern {
         self.quelle = quelle;
         self.ziele = ziele;
         self.profil = profil;
+        self.routenvorgabe = routenvorgabe;
         Ok(self.wechseln())
     }
 
@@ -318,7 +366,13 @@ impl Kern {
 
     /// Plant nur bis zum Vorlauf und höchstens vier gleichzeitig offene Jobs.
     /// Cachetreffer sind anschließend über `ereignisse` abholbar.
-    pub fn auftraege(&mut self, position_ms: u64) -> Vec<Auftrag> {
+    pub fn auftraege(
+        &mut self,
+        position_ms: u64,
+        uebersetzer: &impl Uebersetzer,
+    ) -> Result<Vec<Auftrag>, Fehler> {
+        let route = uebersetzer.route();
+        pruefe_route(self.routenvorgabe, route)?;
         let mut jobs = Vec::new();
         for u in &mut self.einheiten {
             if u.von_ms > position_ms.saturating_add(VORLAUF_MS) {
@@ -336,7 +390,7 @@ impl Kern {
                     ziel_sprache: sprache.clone(),
                     kontext: self.profil.kontext.clone(),
                     prompt_version: self.profil.prompt_version.clone(),
-                    pipeline_version: EREIGNIS.into(),
+                    pipeline_version: format!("{EREIGNIS}/{route:?}"),
                     eingabe: u.text.clone(),
                 };
                 if u.stand == Stand::Endgueltig {
@@ -349,7 +403,7 @@ impl Kern {
                     }
                 }
                 if self.offen.len() >= MAX_OFFENE_AUFTRAEGE {
-                    return jobs;
+                    return Ok(jobs);
                 }
                 self.auftrag_id += 1;
                 let a = Auftrag {
@@ -358,13 +412,15 @@ impl Kern {
                     nr: u.nr,
                     sprache: sprache.clone(),
                     schluessel,
+                    route,
+                    routenvorgabe: self.routenvorgabe,
                 };
                 z.angefordert = true;
                 self.offen.insert(a.id, a.clone());
                 jobs.push(a);
             }
         }
-        jobs
+        Ok(jobs)
     }
 
     /// Nur exakt ausgegebene, weiterhin aktuelle Jobs dürfen Cache/Ausgabe ändern.

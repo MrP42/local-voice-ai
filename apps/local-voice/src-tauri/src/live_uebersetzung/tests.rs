@@ -6,6 +6,7 @@ fn kern(ziele: &[&str]) -> Kern {
         "de".into(),
         ziele.iter().map(|s| s.to_string()).collect(),
         CacheProfil::default(),
+        Routenvorgabe::NurLokal,
     )
     .unwrap()
 }
@@ -23,6 +24,9 @@ fn eingang(id: u64, von_ms: u64, bis_ms: u64, text: &str, stand: Stand) -> Erken
 
 struct Lokal;
 impl Uebersetzer for Lokal {
+    fn route(&self) -> Route {
+        Route::Lokal
+    }
     fn uebersetzen(&mut self, auftrag: &Auftrag) -> Result<String, Fehler> {
         Ok(format!("{}:{}", auftrag.zielsprache(), auftrag.text()))
     }
@@ -30,12 +34,12 @@ impl Uebersetzer for Lokal {
 
 fn erledigen(kern: &mut Kern, position: u64) -> Vec<Untertitel> {
     loop {
-        let jobs = kern.auftraege(position);
+        let jobs = kern.auftraege(position, &Lokal).unwrap();
         if jobs.is_empty() {
             break;
         }
         for job in jobs {
-            let result = Lokal.uebersetzen(&job);
+            let result = job.ausfuehren(&mut Lokal);
             assert!(kern.annehmen(&job, result));
         }
     }
@@ -66,7 +70,7 @@ fn epoche_verwirft_auftraege_ergebnisse_und_alte_eingaenge() {
     let mut k = kern(&["en"]);
     k.eingang(eingang(1, 100, 200, "Alt.", Stand::Endgueltig))
         .unwrap();
-    let alt = k.auftraege(0).remove(0);
+    let alt = k.auftraege(0, &Lokal).unwrap().remove(0);
     assert_eq!(k.wechseln(), 1);
     assert!(!k.annehmen(&alt, Ok("late".into())));
     assert!(!k.annehmen(&alt, Err(Fehler::Uebersetzung)));
@@ -90,10 +94,10 @@ fn zwei_sprachen_und_vertauschte_ergebnisse_bleiben_zeitlich_geordnet() {
         .unwrap();
     k.eingang(eingang(2, 150, 300, "Zwei.", Stand::Endgueltig))
         .unwrap();
-    let jobs = k.auftraege(0);
+    let jobs = k.auftraege(0, &Lokal).unwrap();
     assert_eq!(jobs.len(), 4);
     for job in jobs.iter().rev() {
-        assert!(k.annehmen(job, Lokal.uebersetzen(job)));
+        assert!(k.annehmen(job, job.ausfuehren(&mut Lokal)));
     }
     let events = k.ereignisse();
     assert_eq!(events.len(), 4);
@@ -128,8 +132,8 @@ fn vorlauf_begrenzt_auftraege_und_neue_revision_verwirft_alte() {
     let mut k = kern(&["en"]);
     k.eingang(eingang(1, 30_001, 31_000, "Hallo,", Stand::Vorlaeufig))
         .unwrap();
-    assert!(k.auftraege(0).is_empty());
-    let alt = k.auftraege(1).remove(0);
+    assert!(k.auftraege(0, &Lokal).unwrap().is_empty());
+    let alt = k.auftraege(1, &Lokal).unwrap().remove(0);
     k.eingang(eingang(1, 30_001, 31_000, "Welt.", Stand::Endgueltig))
         .unwrap();
     assert!(!k.annehmen(&alt, Ok("veraltet".into())));
@@ -148,7 +152,7 @@ fn nur_endgueltige_ergebnisse_im_digest_cache() {
     let mut e = eingang(1, 0, 100, "Hallo,", Stand::Endgueltig);
     e.epoche = 1;
     k.eingang(e.clone()).unwrap();
-    assert_eq!(k.auftraege(0).len(), 1); // Vorläufiges war kein Cachetreffer.
+    assert_eq!(k.auftraege(0, &Lokal).unwrap().len(), 1); // Vorläufiges war kein Cachetreffer.
     k.wechseln();
     e.epoche = 2;
     k.eingang(e.clone()).unwrap();
@@ -156,7 +160,7 @@ fn nur_endgueltige_ergebnisse_im_digest_cache() {
     k.wechseln();
     e.epoche = 3;
     k.eingang(e).unwrap();
-    assert!(k.auftraege(0).is_empty());
+    assert!(k.auftraege(0, &Lokal).unwrap().is_empty());
     assert_eq!(k.ereignisse().len(), 1);
 }
 
@@ -167,7 +171,7 @@ fn fehler_geben_keine_inhalte_aus_und_blockieren_folgesaetze_nicht() {
         .unwrap();
     k.eingang(eingang(2, 100, 200, "Weiter.", Stand::Endgueltig))
         .unwrap();
-    let jobs = k.auftraege(0);
+    let jobs = k.auftraege(0, &Lokal).unwrap();
     assert!(!format!("{:?}", jobs[0]).contains("GEHEIM"));
     k.annehmen(&jobs[0], Err(Fehler::Uebersetzung));
     k.annehmen(&jobs[1], Ok("Next.".into()));
@@ -197,7 +201,7 @@ fn pause_widerruft_keinen_unveraenderten_job_und_gibt_nicht_doppelt_aus() {
     let mut k = kern(&["en"]);
     k.eingang(eingang(1, 0, 100, "Hallo,", Stand::Vorlaeufig))
         .unwrap();
-    let job = k.auftraege(0).remove(0);
+    let job = k.auftraege(0, &Lokal).unwrap().remove(0);
     k.pause(0, 450).unwrap();
     assert!(k.annehmen(&job, Ok("Hello,".into())));
     assert_eq!(k.ereignisse().len(), 1);
@@ -249,11 +253,11 @@ fn mehr_als_vier_sprachen_werden_nacheinander_abgearbeitet() {
     let mut k = kern(&["en", "fr", "es", "it", "pt"]);
     k.eingang(eingang(1, 0, 100, "Hallo!", Stand::Endgueltig))
         .unwrap();
-    let jobs = k.auftraege(0);
+    let jobs = k.auftraege(0, &Lokal).unwrap();
     assert_eq!(jobs.len(), 4);
-    assert!(k.auftraege(0).is_empty());
+    assert!(k.auftraege(0, &Lokal).unwrap().is_empty());
     for j in jobs {
-        assert!(k.annehmen(&j, Lokal.uebersetzen(&j)));
+        assert!(k.annehmen(&j, j.ausfuehren(&mut Lokal)));
     }
     assert_eq!(erledigen(&mut k, 0).len(), 5);
 }
@@ -263,7 +267,7 @@ fn leere_antwort_und_doppelte_annahme_werden_abgewiesen() {
     let mut k = kern(&["en"]);
     k.eingang(eingang(1, 0, 100, "Hallo!", Stand::Endgueltig))
         .unwrap();
-    let job = k.auftraege(0).remove(0);
+    let job = k.auftraege(0, &Lokal).unwrap().remove(0);
     assert!(k.annehmen(&job, Ok("  ".into())));
     assert!(!k.annehmen(&job, Ok("Hello!".into())));
     assert!(k.ereignisse().is_empty());
@@ -277,7 +281,7 @@ fn fehler_der_endfassung_entfernt_die_sichtbare_vorlaeufige_zeile() {
     let vor = erledigen(&mut k, 0);
     k.eingang(eingang(1, 0, 150, "Nein!", Stand::Endgueltig))
         .unwrap();
-    let job = k.auftraege(0).remove(0);
+    let job = k.auftraege(0, &Lokal).unwrap().remove(0);
     k.annehmen(&job, Err(Fehler::Uebersetzung));
     let ende = k.ereignisse();
     assert_eq!(ende.len(), 1);
@@ -293,15 +297,15 @@ fn gleiche_woerter_mit_neuen_zeiten_brauchen_keinen_neuen_modellaufruf() {
     let mut k = kern(&["en"]);
     k.eingang(eingang(1, 0, 100, "Hallo,", Stand::Vorlaeufig))
         .unwrap();
-    let job = k.auftraege(0).remove(0);
+    let job = k.auftraege(0, &Lokal).unwrap().remove(0);
     k.eingang(eingang(1, 0, 200, "Hallo,", Stand::Vorlaeufig))
         .unwrap();
     assert!(k.annehmen(&job, Ok("Hello,".into())));
-    assert!(k.auftraege(0).is_empty());
+    assert!(k.auftraege(0, &Lokal).unwrap().is_empty());
     assert_eq!(k.ereignisse()[0].bis_ms, 200);
     k.eingang(eingang(1, 0, 250, "Hallo,", Stand::Vorlaeufig))
         .unwrap();
-    assert!(k.auftraege(0).is_empty());
+    assert!(k.auftraege(0, &Lokal).unwrap().is_empty());
     assert_eq!(k.ereignisse()[0].bis_ms, 250);
 }
 
@@ -310,9 +314,14 @@ fn konfigurationswechsel_fuehrt_epoche_fort_und_verwirft_auch_identische_jobs() 
     let mut k = kern(&["en"]);
     k.eingang(eingang(1, 0, 100, "Hallo!", Stand::Endgueltig))
         .unwrap();
-    let alt = k.auftraege(0).remove(0);
+    let alt = k.auftraege(0, &Lokal).unwrap().remove(0);
     assert_eq!(
-        k.konfigurieren("de".into(), vec!["en".into()], CacheProfil::default()),
+        k.konfigurieren(
+            "de".into(),
+            vec!["en".into()],
+            CacheProfil::default(),
+            Routenvorgabe::NurLokal
+        ),
         Ok(1)
     );
     let mut e = eingang(1, 0, 100, "Hallo!", Stand::Endgueltig);
@@ -321,7 +330,12 @@ fn konfigurationswechsel_fuehrt_epoche_fort_und_verwirft_auch_identische_jobs() 
     assert!(!k.annehmen(&alt, Ok("old".into())));
     assert_eq!(erledigen(&mut k, 0)[0].epoche, 1);
     assert_eq!(
-        k.konfigurieren("de".into(), vec!["fr".into()], CacheProfil::default()),
+        k.konfigurieren(
+            "de".into(),
+            vec!["fr".into()],
+            CacheProfil::default(),
+            Routenvorgabe::NurLokal
+        ),
         Ok(2)
     );
     let mut e = eingang(1, 0, 100, "Hallo!", Stand::Endgueltig);
@@ -330,4 +344,161 @@ fn konfigurationswechsel_fuehrt_epoche_fort_und_verwirft_auch_identische_jobs() 
     let events = erledigen(&mut k, 0);
     assert_eq!(events[0].ziel.sprache, "fr");
     assert_eq!(events[0].epoche, 2);
+}
+
+#[test]
+fn nur_lokal_sperrt_externe_route_vor_dem_aufruf() {
+    let mut k = kern(&["en"]);
+    k.eingang(eingang(1, 0, 100, "Privat.", Stand::Endgueltig))
+        .unwrap();
+    let mut extern_ = Zaehler {
+        route: Route::Extern,
+        aufrufe: 0,
+    };
+    assert_eq!(k.auftraege(0, &extern_), Err(Fehler::NichtLokal));
+    assert_eq!(extern_.aufrufe, 0);
+    assert!(k.ereignisse().is_empty());
+    let job = k.auftraege(0, &Lokal).unwrap().remove(0);
+    assert_eq!(job.ausfuehren(&mut extern_), Err(Fehler::NichtLokal));
+    assert_eq!(extern_.aufrufe, 0);
+    let mut lokal = Zaehler {
+        route: Route::Lokal,
+        aufrufe: 0,
+    };
+    assert!(k.annehmen(&job, job.ausfuehren(&mut lokal)));
+    assert_eq!(lokal.aufrufe, 1);
+    assert_eq!(k.ereignisse()[0].ziel.text, "translated");
+}
+
+struct Zaehler {
+    route: Route,
+    aufrufe: usize,
+}
+impl Uebersetzer for Zaehler {
+    fn route(&self) -> Route {
+        self.route
+    }
+    fn uebersetzen(&mut self, _: &Auftrag) -> Result<String, Fehler> {
+        self.aufrufe += 1;
+        Ok("translated".into())
+    }
+}
+
+#[test]
+fn gleiche_endfassung_ersetzt_teilfassung_ohne_dessen_cache_zu_nutzen() {
+    let mut k = kern(&["en"]);
+    k.eingang(eingang(1, 10, 100, "Hallo,", Stand::Vorlaeufig))
+        .unwrap();
+    let alt = k.auftraege(0, &Lokal).unwrap().remove(0);
+    assert!(k.annehmen(&alt, Ok("provisional".into())));
+    let vor = k.ereignisse().remove(0);
+    k.eingang(eingang(1, 10, 200, "Hallo,", Stand::Endgueltig))
+        .unwrap();
+    let neu = k.auftraege(0, &Lokal).unwrap().remove(0);
+    assert!(!k.annehmen(&alt, Ok("late provisional".into())));
+    assert!(k.annehmen(&neu, Ok("final".into())));
+    let ende = k.ereignisse().remove(0);
+    assert_eq!(vor.nr, ende.nr);
+    assert_eq!(vor.stand, Stand::Vorlaeufig);
+    assert_eq!(ende.stand, Stand::Endgueltig);
+    assert_eq!((ende.von_ms, ende.bis_ms), (10, 200));
+    let epoche = k.wechseln();
+    let mut e = eingang(1, 0, 100, "Hallo,", Stand::Endgueltig);
+    e.epoche = epoche;
+    k.eingang(e).unwrap();
+    assert!(k.auftraege(0, &Lokal).unwrap().is_empty());
+    assert_eq!(k.ereignisse()[0].ziel.text, "final");
+}
+
+#[test]
+fn externe_ergebnisse_sind_kein_lokaler_cachetreffer() {
+    let mut k = Kern::neu(
+        "mikrofon-1".into(),
+        "de".into(),
+        vec!["en".into()],
+        CacheProfil::default(),
+        Routenvorgabe::ExternErlaubt,
+    )
+    .unwrap();
+    let mut extern_ = Zaehler {
+        route: Route::Extern,
+        aufrufe: 0,
+    };
+    k.eingang(eingang(1, 0, 100, "Hallo!", Stand::Endgueltig))
+        .unwrap();
+    let job = k.auftraege(0, &extern_).unwrap().remove(0);
+    assert!(k.annehmen(&job, job.ausfuehren(&mut extern_)));
+    assert_eq!(extern_.aufrufe, 1);
+    assert_eq!(k.ereignisse().len(), 1);
+    let epoche = k
+        .konfigurieren(
+            "de".into(),
+            vec!["en".into()],
+            CacheProfil::default(),
+            Routenvorgabe::NurLokal,
+        )
+        .unwrap();
+    let mut e = eingang(1, 0, 100, "Hallo!", Stand::Endgueltig);
+    e.epoche = epoche;
+    k.eingang(e).unwrap();
+    assert_eq!(k.auftraege(0, &extern_), Err(Fehler::NichtLokal));
+    assert_eq!(k.auftraege(0, &Lokal).unwrap().len(), 1);
+    assert!(k.ereignisse().is_empty());
+}
+
+#[test]
+fn routenwechsel_nach_der_planung_ruft_keinen_uebersetzer_auf() {
+    let mut k = Kern::neu(
+        "mikrofon-1".into(),
+        "de".into(),
+        vec!["en".into()],
+        CacheProfil::default(),
+        Routenvorgabe::ExternErlaubt,
+    )
+    .unwrap();
+    k.eingang(eingang(1, 0, 100, "Hallo!", Stand::Endgueltig))
+        .unwrap();
+    let job = k.auftraege(0, &Lokal).unwrap().remove(0);
+    let mut extern_ = Zaehler {
+        route: Route::Extern,
+        aufrufe: 0,
+    };
+    assert_eq!(job.ausfuehren(&mut extern_), Err(Fehler::RouteGeaendert));
+    assert_eq!(extern_.aufrufe, 0);
+    assert!(k.annehmen(&job, Err(Fehler::RouteGeaendert)));
+    assert!(k.ereignisse().is_empty());
+}
+
+#[test]
+fn wechsel_der_routenvorgabe_verwirft_laufende_externe_jobs() {
+    let mut k = Kern::neu(
+        "mikrofon-1".into(),
+        "de".into(),
+        vec!["en".into()],
+        CacheProfil::default(),
+        Routenvorgabe::ExternErlaubt,
+    )
+    .unwrap();
+    let extern_ = Zaehler {
+        route: Route::Extern,
+        aufrufe: 0,
+    };
+    k.eingang(eingang(1, 0, 100, "Hallo!", Stand::Endgueltig))
+        .unwrap();
+    let alt = k.auftraege(0, &extern_).unwrap().remove(0);
+    assert_eq!(
+        k.konfigurieren(
+            "de".into(),
+            vec!["en".into()],
+            CacheProfil::default(),
+            Routenvorgabe::NurLokal,
+        ),
+        Ok(1)
+    );
+    assert!(!k.annehmen(&alt, Ok("late external".into())));
+    assert!(k.ereignisse().is_empty());
+    let mut e = eingang(1, 0, 100, "Hallo!", Stand::Endgueltig);
+    e.epoche = 1;
+    k.eingang(e).unwrap();
+    assert_eq!(k.auftraege(0, &Lokal).unwrap().len(), 1);
 }
