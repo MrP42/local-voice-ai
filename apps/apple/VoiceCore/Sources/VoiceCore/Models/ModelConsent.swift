@@ -317,6 +317,7 @@ public struct ModelSession: Sendable {
                     // Ändert sich der Freigabestand zwischen Ausstellen und Einlösen, wird genau einmal neu
                     // ausgestellt (und neu geprüft), solange noch nichts geliefert wurde.
                     var attempt = 0
+                    var retries = 0
                     while true {
                         attempt += 1
                         var yielded = false
@@ -332,6 +333,10 @@ public struct ModelSession: Sendable {
                             break
                         } catch ModelFailure.stateChanged where !yielded && attempt < 2 {
                             continue
+                        } catch {
+                            try Task.checkCancellation()
+                            guard !yielded, try await session.provider.retry(after: error, attempt: retries) else { throw error }
+                            retries += 1
                         }
                     }
                     continuation.finish()

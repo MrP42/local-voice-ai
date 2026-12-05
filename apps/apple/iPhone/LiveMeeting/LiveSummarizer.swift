@@ -91,6 +91,9 @@ enum LiveSummarizer {
             let measured = try await tokens(prompt.instructions, model) + tokens(prompt.input, model) + tokens(schemaText, model)
             let total = Int(Double(measured + b.output) * 1.1)
             if total <= context {
+                try await AppleInferenceGate.shared.acquire(live: true)
+                defer { lv_inference_release() }
+                try Task.checkCancellation()
                 let session = LanguageModelSession(instructions: prompt.instructions)
                 let response = try await session.respond(to: prompt.input, generating: Delta.self, includeSchemaInPrompt: true,
                                                          options: GenerationOptions(temperature: 0.2, maximumResponseTokens: b.output))

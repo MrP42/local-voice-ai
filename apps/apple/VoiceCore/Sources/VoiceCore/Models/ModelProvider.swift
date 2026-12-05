@@ -103,11 +103,15 @@ public extension ModelFailure {
 public protocol ModelProvider: Sendable {
     var route: ModelRoute { get }
     func stream(_ request: ModelRequest, authorization: ModelAuthorization) -> AsyncThrowingStream<ModelEvent, Error>
+    /// Wartet vor einem erneuten Versuch ohne gelieferte Ereignisse. Die Sitzung stellt danach
+    /// eine neue Berechtigung aus; der Provider darf die alte niemals erneut verwenden.
+    func retry(after error: Error, attempt: Int) async throws -> Bool
     /// `nil`: Aufrufer rechnet konservativ (UTF-8-Bytes als Obergrenze).
     func countTokens(_ text: String) async -> Int?
 }
 
 public extension ModelProvider {
+    func retry(after error: Error, attempt: Int) async throws -> Bool { false }
     func countTokens(_ text: String) async -> Int? { nil }
     /// Tokenzahl oder sichere Obergrenze.
     func boundedTokens(_ text: String) async -> Int { await countTokens(text) ?? text.utf8.count }
