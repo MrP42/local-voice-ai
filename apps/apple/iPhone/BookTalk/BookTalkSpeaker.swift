@@ -213,7 +213,7 @@ final class BookTalkSpeaker {
             if let chosen { started = chosen(body) } else { body() }
             guard started else { return false }
             begun.set()
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.noteStarted(text, generation: g) } }
+            DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.noteStarted(text, generation: g) } }
             return true
         }
     }

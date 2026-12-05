@@ -261,7 +261,7 @@ struct BookTalkSheet: View {
     private static func live(stable: String, volatile: String) -> AttributedString {
         var a = AttributedString(stable)
         var b = AttributedString((stable.isEmpty || volatile.isEmpty ? "" : " ") + volatile)
-        b.foregroundColor = VoicePalette.secondaryText
+        b[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = VoicePalette.secondaryText
         a.append(b)
         return a
     }

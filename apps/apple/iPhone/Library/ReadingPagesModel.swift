@@ -91,7 +91,7 @@ final class ReadingPagesModel: ObservableObject {
         summaryTask = nil
         guard !todo.isEmpty else { return }
         let first = summaries.isEmpty
-        summaryTask = Task { [weak self] in
+        summaryTask = Task { [weak self, todo] in
             // Beim Tippen im Editor nicht je Zeichen rechnen; die erste Liste ohne Wartezeit.
             if !first { do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return } }
             let done = await cancellableDetached(priority: .userInitiated) {
