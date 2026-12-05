@@ -859,6 +859,7 @@ final class VoiceUITests: XCTestCase {
         let any = app.descendants(matching: .any)
         XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 10), "Der Reiter „Stand“ zeigt die Kurzfassung")
         XCTAssertTrue(app.buttons["liveAgendaBar"].exists, "Mit Agenda aus dem Termin steht die Agenda-Leiste da")
+        XCTAssertTrue(app.scrollViews["liveStand"].exists, "Die Kennung des Stands trägt die Liste selbst")
         XCTAssertFalse(app.buttons["consentConfirm"].exists, "Die Probe fragt keine Einwilligung ab, weil sie nichts aufnimmt")
         keepScreenshot(app, name: "Live-Stand")
         // Eine Frage, die die KI für beantwortet hält: Das Blatt zeigt die Stelle, die Person entscheidet.
@@ -866,9 +867,15 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(question.waitForExistence(timeout: 5))
         XCTAssertTrue(question.label.contains("vielleicht beantwortet"))
         question.tap()
-        let answerQuote = app.buttons["liveItemAnswerQuote"].firstMatch
+        // Die Kennung des Blatts trägt genau ein Element, die scrollende Liste; ihre Kinder behalten die eigenen Kennungen.
+        let sheet = app.scrollViews["liveItemSheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertEqual(any.matching(identifier: "liveItemSheet").count, 1)
+        let answerQuote = sheet.buttons["liveItemAnswerQuote"].firstMatch
         XCTAssertTrue(answerQuote.waitForExistence(timeout: 5), "Die mögliche Antwort steht mit ihrer eigenen Stelle da")
         XCTAssertTrue(answerQuote.label.contains("Die Scanner liefert der Dienstleister"), "Es ist die Stelle der Antwort, nicht die der Frage")
+        XCTAssertTrue(sheet.staticTexts["liveItemText"].exists)
+        XCTAssertTrue(sheet.buttons["liveItemDone"].exists)
         keepScreenshot(app, name: "Live-Eintrag")
         let done = app.buttons["liveItemDone"]
         XCTAssertTrue(bring(done, in: app), "Die Entscheidung steht unter der möglichen Antwort")
@@ -889,6 +896,10 @@ final class VoiceUITests: XCTestCase {
         XCTAssertFalse(app.buttons["liveItemDone"].exists, "Abhaken gibt es nur für Aufgaben und Fragen")
         quote.tap()
         XCTAssertTrue(any["liveSegmentShown"].firstMatch.waitForExistence(timeout: 5), "Das Zitat führt zur markierten Stelle im Transkript")
+        let transcript = app.scrollViews["liveTranscript"]
+        XCTAssertTrue(transcript.exists, "Die Kennung des Transkripts trägt die scrollende Liste")
+        XCTAssertEqual(any.matching(identifier: "liveTranscript").count, 1)
+        XCTAssertTrue(transcript.descendants(matching: .any)["liveSegmentShown"].firstMatch.exists)
         keepScreenshot(app, name: "Live-Transkript-Stelle")
         let standTab = app.buttons["Stand"]
         XCTAssertTrue(settle(standTab)); standTab.tap()
@@ -896,6 +907,8 @@ final class VoiceUITests: XCTestCase {
         // Agenda aus dem Termin.
         app.buttons["liveAgendaBar"].tap()
         XCTAssertTrue(app.buttons["liveAgendaPoint"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(any.matching(identifier: "liveAgendaSheet").count, 1)
+        XCTAssertTrue(any["liveAgendaSheet"].firstMatch.buttons["liveAgendaPoint"].firstMatch.exists)
         keepScreenshot(app, name: "Live-Agenda")
         app.buttons["Fertig"].firstMatch.tap()
         // Eine Aufgabe verwerfen: Sie steht danach nicht mehr im Stand.
@@ -939,7 +952,13 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(topic.waitForExistence(timeout: 5))
         XCTAssertEqual(topic.label, "Schulung", "Der Tischmodus zeigt das laufende Thema")
         XCTAssertTrue(any["liveTableMarkers"].firstMatch.exists, "Der Merker aus der Übersicht steht auch hier")
-        XCTAssertTrue(app.buttons["liveTableMarker"].exists)
+        // Der Behälter trägt seine Kennung allein; jeder Knopf darin ist einzeln auffindbar.
+        XCTAssertEqual(any.matching(identifier: "liveTable").count, 1)
+        for (id, name) in [("liveTableMarker", "Merker"), ("liveTablePause", "Pause"), ("liveTableClose", "Tischmodus beenden")] {
+            XCTAssertEqual(app.buttons.matching(identifier: id).count, 1, id)
+            XCTAssertEqual(app.buttons[id].label, name)
+            XCTAssertTrue(any["liveTable"].firstMatch.buttons[id].exists, "\(id) liegt im Tischmodus")
+        }
         XCTAssertFalse(app.buttons["liveStop"].exists, "Im Tischmodus gibt es nur Merker und Pause")
         keepScreenshot(app, name: "Live-Tischmodus")
         let pause = app.buttons["liveTablePause"]

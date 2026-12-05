@@ -47,25 +47,6 @@ def literals(source):
     return re.findall(r'"((?:[^"\\]|\\.)*)"', code)
 
 
-def carrier(source, identifier):
-    """Welche Ansicht trägt die Kennung? Geht vom `}` direkt vor `.accessibilityIdentifier("…")` zur passenden
-    öffnenden Klammer zurück und nennt das Wort davor (ScrollView, List, NavigationStack …). `None`, wenn die
-    Kennung nicht unmittelbar an einem Klammerblock hängt."""
-    head = source.split('.accessibilityIdentifier("' + identifier + '")', 1)[0].rstrip()
-    if not head.endswith("}"):
-        return None
-    depth = 0
-    for index in range(len(head) - 1, -1, -1):
-        if head[index] == "}":
-            depth += 1
-        elif head[index] == "{":
-            depth -= 1
-            if depth == 0:
-                words = re.findall(r"[A-Za-z_]\w*", head[:index].splitlines()[-1])
-                return words[-1] if words else None
-    return None
-
-
 class LiveStandViewContracts(unittest.TestCase):
     def test_new_sources_are_in_the_phone_target_once(self):
         with patch.object(pathlib.Path, "write_bytes"), patch.object(pathlib.Path, "mkdir"):
@@ -328,8 +309,8 @@ class LiveStandViewContracts(unittest.TestCase):
 
     def test_container_identifiers_do_not_replace_those_of_their_buttons(self):
         """Am Mac trugen alle Knöpfe des Tischmodus die Kennung „liveTable“: Eine Kennung an einem Behälter ohne
-        eigenes Element geht auf seine Kinder über. Behälter bekommen deshalb ein eigenes Element, Listen tragen
-        ihre Kennung direkt am ScrollView oder an der List."""
+        eigenes Element geht auf seine Kinder über. Behälter bekommen deshalb ein eigenes Element; für Listen und
+        Blätter sichern die UI-Tests ab, welches Element die Kennung trägt."""
         table, views = read(VIEWS[1]), read(VIEWS[0])
         screen = read("iPhone/LiveMeeting/LiveMeetingViews.swift")
         for source, identifier in ((table, "liveTable"), (screen, "liveLead"), (views, "liveProposals"),
@@ -338,30 +319,20 @@ class LiveStandViewContracts(unittest.TestCase):
                 name = identifier if "?" in identifier else '"' + identifier + '"'
                 before = source.split(".accessibilityIdentifier(" + name + ")", 1)[0].rstrip().splitlines()[-1].strip()
                 self.assertEqual(before, ".accessibilityElement(children: .contain)")
-        for source, identifier, expected in ((views, "liveStand", "ScrollView"), (views, "liveItemSheet", "ScrollView"),
-                                             (views, "liveAgendaSheet", "List"), (screen, "liveTranscript", "ScrollView")):
+        # Listen und Blätter: Die Kennung gibt es genau einmal. Welches Element sie trägt und dass die Kinder ihre
+        # eigenen Kennungen behalten, prüfen die UI-Tests am laufenden Programm.
+        for source, identifier in ((views, "liveStand"), (views, "liveItemSheet"), (views, "liveAgendaSheet"),
+                                   (screen, "liveTranscript"), (table, "liveTable")):
             with self.subTest(identifier=identifier):
                 self.assertEqual(source.count('.accessibilityIdentifier("' + identifier + '")'), 1)
-                self.assertEqual(carrier(source, identifier), expected)
-        # Gegenproben aus der Prüfung: Die Kennung zurück am ScrollViewReader oder am NavigationStack fällt auf.
-        line = '            .accessibilityIdentifier("liveTranscript")\n'
-        tail = "proxy.scrollTo(last.id, anchor: .bottom) } }\n        }\n"
-        self.assertEqual(screen.count(line), 1)
-        self.assertEqual(screen.count(tail), 1)
-        moved = screen.replace(line, "").replace(tail, tail + '        .accessibilityIdentifier("liveTranscript")\n')
-        self.assertEqual(carrier(moved, "liveTranscript"), "ScrollViewReader")
-        line = '            .accessibilityIdentifier("liveItemSheet")\n'
-        tail = '.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }\n        }\n'
-        self.assertEqual(views.count(line), 1)
-        sheet_start = views.index("struct LiveStandItemSheet: View")
-        cut = views.index(tail, sheet_start) + len(tail)
-        moved = (views[:cut] + '        .accessibilityIdentifier("liveItemSheet")\n' + views[cut:]).replace(line, "", 1)
-        self.assertEqual(carrier(moved, "liveItemSheet"), "NavigationStack")
-        # Eine Kennung hinter weiteren Modifikatoren hängt an keinem Klammerblock.
-        self.assertIsNone(carrier('ScrollView { }\n.padding(4)\n.accessibilityIdentifier("x")', "x"))
-        self.assertEqual(carrier('NavigationStack {\n ScrollView { Text("a") }\n}\n.accessibilityIdentifier("x")', "x"), "NavigationStack")
-        # Keine Kennung hängt mehr außen an NavigationStack oder ScrollViewReader.
-        self.assertNotIn('.presentationBackground(VoicePalette.background)\n        .accessibilityIdentifier(', views)
+        tests = read("UITests/VoiceUITests.swift")
+        case = tests.split("func testLiveStandShowsTopicsQuoteAndTableMode()", 1)[1].split("\n    func ", 1)[0]
+        for check in ('app.scrollViews["liveStand"]', 'app.scrollViews["liveItemSheet"]', 'app.scrollViews["liveTranscript"]',
+                      'any.matching(identifier: "liveItemSheet").count, 1', 'any.matching(identifier: "liveTranscript").count, 1',
+                      'any.matching(identifier: "liveAgendaSheet").count, 1', 'any.matching(identifier: "liveTable").count, 1',
+                      'app.buttons.matching(identifier: id).count, 1'):
+            with self.subTest(check=check):
+                self.assertIn(check, case)
         # Blatt bei größter Schrift ganz offen; die Zeile unter dem Zitat bricht geordnet um.
         self.assertIn(".presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])", views)
         self.assertIn("HStack(spacing: 6) { quoteMeta(quote) }", views)
