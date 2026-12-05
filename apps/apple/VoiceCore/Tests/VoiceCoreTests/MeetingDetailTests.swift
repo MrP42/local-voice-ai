@@ -157,13 +157,30 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
             ("Saldo: 1.000 EUR.", "Saldo: 1000 EUR."),
             ("Rabatt: 20 %.", "Rabatt: 20."),
             ("Rabatt: 20%.", "Rabatt: 20."),
-            ("Kosten: 10 €.", "Kosten: 10."),
             ("Anna übernimmt die Aufgabe.", "Anna, übernimmt die Aufgabe."),
             ("Anna übernimmt nicht die Aufgabe.", "Anna übernimmt die Aufgabe."),
             ("Saldo: -10 EUR.", "10 EUR"),
             ("Saldo: - 10 EUR.", "10 EUR"),
+            ("- .5 EUR", ".5 EUR"),
+            ("- ,5 EUR", ",5 EUR"),
+            ("-10", "10"),
+            ("20 %", "20"),
             ("Anteil: 1,5.", "5"),
-            ("Anteil: .5.", "Anteil: 5.")
+            ("Anteil: .5.", "Anteil: 5."),
+            ("Wort", "!Wort"),
+            ("Wort", "(Wort)"),
+            ("Wort", "Wort,"),
+            ("Wort", "Wort;"),
+            ("!Wort", "Wort"),
+            ("x/Wort", "Wort"),
+            ("x-Wort", "Wort"),
+            ("Wortlaut", "Wort"),
+            ("Wort5", "Wort"),
+            ("Wort%", "Wort"),
+            ("Wort,5", "Wort"),
+            ("Wort.5", "Wort"),
+            ("Wort", "\"Wort"),
+            ("Wort", "…")
         ] {
             var doc = document()
             doc.segments[0].text = text
@@ -174,7 +191,7 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testQuoteNormalizationAcceptsTypographyWhitespaceAndOuterPunctuation() throws {
+    func testQuoteNormalizationAcceptsOnlyMinimalNormalizationAndBoundaries() throws {
         for (text, quote) in [
             ("Anna übernimmt die Aufgabe.", "Anna übernimmt die Aufgabe."),
             ("Anna übernimmt die Aufgabe", "„ANNA übernimmt   die Aufgabe!“"),
@@ -182,6 +199,22 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
             ("Anna sagt: «Das klappt.»", "Anna sagt: \"Das klappt.\""),
             ("So geht’s – heute.", "So geht's - heute."),
             ("So geht‘s — heute.", "So geht's - heute."),
+            ("So geht's ‒ heute.", "So geht's - heute."),
+            ("So geht's ― heute.", "So geht's - heute."),
+            ("Saldo: −10 EUR.", "Saldo: -10 EUR."),
+            ("Café", "Cafe\u{0301}"),
+            ("Cafe\u{0301}", "Café"),
+            ("Wort", "Wort…"),
+            ("Wort", "'Wort?'"),
+            ("Wort", "„Wort“."),
+            ("(Wort)", "Wort"),
+            ("[Wort]", "Wort"),
+            ("{Wort}", "Wort"),
+            ("«Wort»", "Wort"),
+            ("‹Wort›", "Wort"),
+            ("Wort. Danach", "Wort"),
+            ("Wort, danach", "Wort"),
+            ("Kosten: 10 €.", "Kosten: 10."),
             ("Anna übernimmt\n\tdie Aufgabe.", "Anna übernimmt die Aufgabe."),
             ("Saldo: -10 EUR.", "Saldo: -10 EUR."),
             ("Anteil: 1,5 und 20 %.", "Anteil: 1,5 und 20 %.")
@@ -193,6 +226,15 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
             XCTAssertFalse(answer.unsupported, "\(quote) aus \(text)")
             XCTAssertTrue(answer.claims[0].cited, "\(quote) aus \(text)")
         }
+    }
+
+    func testNegationBeforeQuoteIsDeliberatelyAllowedForUserInspection() throws {
+        var doc = document()
+        doc.segments[0].text = "nicht zustimmen"
+        // Fundstelle, keine semantische Prüfung: Der Nutzer prüft den Kontext per Sprung.
+        let answer = try MeetingQuestions.validate(reply(doc, texts: ["Behauptung"], quotes: ["zustimmen"]),
+                                                   document: doc)
+        XCTAssertTrue(answer.claims[0].cited)
     }
 
     func testForgedMissingAndStaleQuotesAreUncited() throws {

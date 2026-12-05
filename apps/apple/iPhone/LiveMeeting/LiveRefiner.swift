@@ -21,7 +21,7 @@ struct LiveWhisperResult: Decodable, Sendable {
 
 /// Begrenzte FIFO; verworfene Bereiche bleiben im Sitzungsnachweis für den Endlauf.
 @MainActor
-final class LiveRefiner {
+final class LiveRefiner: LivePCMRecognizer {
     var onRefined: ((LiveRefinementRange, [LiveSegment]) -> Void)?
     var onDeferred: ((LiveRefinementRange) -> Void)?
     var onLanguage: ((String) -> Void)?

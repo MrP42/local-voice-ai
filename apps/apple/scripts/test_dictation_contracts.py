@@ -7,7 +7,9 @@ import unittest
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+FLOW = "VoiceCore/Sources/VoiceCore/RecordingFlow.swift"
 CORE = "VoiceCore/Sources/VoiceCore/RecordingConsentGate.swift"
+TRANSCRIPTION = "VoiceCore/Sources/VoiceCore/TranscriptionFlow.swift"
 MODEL = "iPhone/LiveMeeting/DictationModel.swift"
 
 
@@ -48,17 +50,18 @@ class DictationContracts(unittest.TestCase):
             objects = runpy.run_path(str(ROOT / "scripts/generate_project.py"))["objects"]
         project = read("LocalVoice.xcodeproj/project.pbxproj")
         for target in ("VoicePhone", "VoiceWatch", "VoiceShare"):
-            required = [CORE, MODEL] if target == "VoicePhone" else [CORE]
-            assert_membership(self, objects, project, target, required)
-            broken = dict(objects)
-            phase_id = uid(target + "sources")
-            broken[phase_id] = dict(objects[phase_id], files=[
-                item for item in objects[phase_id]["files"] if item != uid(target + CORE)
-            ])
-            with self.assertRaises(AssertionError):
-                assert_membership(self, broken, project, target, required)
-            with self.assertRaises(AssertionError):
-                assert_membership(self, objects, project.replace('"' + uid(target + CORE) + '"', '"MISSING"'), target, required)
+            required = [CORE, FLOW, MODEL] if target == "VoicePhone" else [CORE, FLOW]
+            assert_membership(self, objects, project, target, required + ([TRANSCRIPTION] if target == "VoicePhone" else []))
+            for removed in (CORE, FLOW):
+                broken = dict(objects)
+                phase_id = uid(target + "sources")
+                broken[phase_id] = dict(objects[phase_id], files=[
+                    item for item in objects[phase_id]["files"] if item != uid(target + removed)
+                ])
+                with self.assertRaises(AssertionError):
+                    assert_membership(self, broken, project, target, required)
+                with self.assertRaises(AssertionError):
+                    assert_membership(self, objects, project.replace('"' + uid(target + removed) + '"', '"MISSING"'), target, required)
 
     def test_dictation_reuses_capture_and_has_no_duration_argument(self):
         adapter = read(MODEL)
@@ -80,8 +83,8 @@ class DictationContracts(unittest.TestCase):
             ))
         self.assertIn("record(forDuration: 30)", read("Shared/CaptureController.swift"))
         library = read("iPhone/MeetingLibrary.swift")
-        self.assertIn("while doc.nextOffset < doc.duration", library)
-        self.assertIn("min(doc.nextOffset + 30, doc.duration)", library)
+        self.assertIn("while offset < duration", read(TRANSCRIPTION))
+        self.assertIn("min(offset + 30, duration)", read(TRANSCRIPTION))
         self.assertIn("CPULocalProviders.shared.transcribeSlice", library)
         self.assertIn("doc = try await archive.load(doc.id)", library)
         archive = read("VoiceCore/Sources/VoiceCore/Meetings.swift")
@@ -92,18 +95,101 @@ class DictationContracts(unittest.TestCase):
         join = model.split("func requestJoin()", 1)[1].split("func confirmJoin", 1)[0]
         self.assertLess(join.index("capture?.pause()"), join.index("requestJoin(at:"))
         confirm = model.split("func confirmJoin", 1)[1].split("var audioPosition:", 1)[0]
-        self.assertLess(confirm.index("confirmJoin(record)"), confirm.index("try await save()"))
-        self.assertLess(confirm.index("try await save()"), confirm.index("resume()"))
-        self.assertLess(confirm.index("try await save()"), confirm.index("consentGate = candidate"))
-        self.assertIn("consentGate?.canRecord == true", model)
+        flow = read(FLOW)
+        self.assertIn("await flow.confirmJoin(record", confirm)
+        self.assertIn("try await save()", confirm)
+        self.assertIn("settled:", confirm)
+        self.assertIn("stop: { await self.stop() }", confirm)
+        self.assertIn("flow?.gate.canRecord == true", model)
         self.assertIn("s.kind = kind", model)
-        self.assertIn("consent = before.log; kind = before.kind", confirm)
+        self.assertLess(flow.index("try await gate.confirmingJoin(record, persist: persist)"), flow.index("gateValue = candidate"))
+        gate = read(CORE).split("public func confirmingJoin", 1)[1]
+        self.assertLess(gate.index("try await persist(candidate)"), gate.index("return candidate"))
+        self.assertLess(flow.index("await settled(gate, failure)"), flow.index("await stopForStorageLimit(stop)"))
+        capture = read("iPhone/LiveMeeting/LiveCapture.swift")
+        self.assertIn("flow: flow", model)
+        self.assertIn("flow.processPCM(", capture)
+        self.assertIn("await flow.complete(", model)
         library = read("iPhone/MeetingLibrary.swift")
         recovery = library.split("func recoverLive()", 1)[1].split("#if DEBUG", 1)[0]
         self.assertIn("LiveMeetingModel.abandoned()", recovery)
         self.assertIn("await importLive(url, session)", recovery)
         self.assertIn("JSONDecoder().decode(SessionFile.self", model)
         self.assertIn("var kind: MeetingKind? = nil", model)
+
+    def test_long_dictation_archive_and_recording_budget_are_wired(self):
+        archive = read("VoiceCore/Sources/VoiceCore/Meetings.swift")
+        self.assertIn("unlimited || live.segments.count <= 20_000", archive)
+        self.assertIn("document.consent?.captureDurationLimit == nil", archive)
+        self.assertIn("unlimited: doc.consent?.captureDurationLimit == nil", archive)
+        self.assertIn("func reserveCapture", archive)
+        self.assertIn("reservedBytes(excluding: fixedId)", archive)
+        model = read("iPhone/LiveMeeting/LiveMeetingModel.swift")
+        self.assertLess(model.index("reserveCapture"), model.index("try await capture.start()"))
+        self.assertIn("storageBudget: budget", model)
+        self.assertIn("var hint: String? { model.hint }", read(MODEL))
+        capture = read("iPhone/LiveMeeting/LiveCapture.swift")
+        handle = capture.split("private func handle(", 1)[1].split("private func failLocked", 1)[0]
+        self.assertLess(handle.index("storageBudget.allows"), handle.index("try file.write"))
+        self.assertIn("storageLimitLocked()", handle)
+        self.assertIn("self?.onStorageLimit?()", capture)
+        self.assertIn("stopForStorageLimit { await self.stop() }", model.split("private func storageLimitReached", 1)[1])
+
+    def test_transcription_uses_shared_control_and_detects_bypasses(self):
+        def check(sources):
+            core = sources[TRANSCRIPTION]
+            capture = sources["iPhone/LiveMeeting/LiveCapture.swift"]
+            model = sources["iPhone/LiveMeeting/LiveMeetingModel.swift"]
+            library = sources["iPhone/MeetingLibrary.swift"]
+            self.assertIn("ring.append(startFrame: writtenFrames, samples: UnsafeBufferPointer(start: samples", capture)
+            self.assertIn("input?.yield(AnalyzerInput(buffer: forAnalyzer))", capture)
+            self.assertIn("transcription.enqueue(chunk)", model)
+            self.assertIn("transcription.collect(u.finals, into: &segments)", model)
+            self.assertIn("await transcription?.stop()", model)
+            self.assertIn("recognizer.enqueue(chunk)", core)
+            self.assertIn("transcription.onRefined =", model)
+            self.assertIn("transcription?.refine(range", model)
+            self.assertIn("live.replaceRefined(segments: &segments", core)
+            self.assertNotIn("throw CancellationError()", core)
+            self.assertIn("segments += finals", core)
+            self.assertIn("segments.sort", core)
+            self.assertIn("TranscriptionFlow.transcribeRemaining(", library)
+            self.assertIn("CPULocalProviders.shared.transcribeSlice", library)
+            self.assertIn("while offset < duration", core)
+            self.assertIn("try await recognizer.recognize(offset: offset, end: end)", core)
+            self.assertIn("offset = try await adopt(result, offset, end)", core)
+            loop = core.split("while offset < duration", 1)[1]
+            self.assertEqual(loop.count("try Task.checkCancellation()"), 2)
+            self.assertNotIn("throw CancellationError()", loop)
+            swift = sources["VoiceCore/Tests/VoiceCoreTests/DictationTests.swift"]
+            self.assertIn("FixtureRecognizer: LivePCMRecognizer, TranscriptionSliceRecognizer", swift)
+            self.assertIn("TranscriptionFlow.transcribeRemaining(", swift)
+            self.assertIn("XCTAssertEqual(complete.liveSegments, transcript)", swift)
+            self.assertIn("XCTAssertEqual(finalOffsets, stride(from: 0.0, to: 600.0, by: 30).map { $0 })", swift)
+
+        paths = (TRANSCRIPTION, "iPhone/LiveMeeting/LiveCapture.swift",
+                 "iPhone/LiveMeeting/LiveMeetingModel.swift", "iPhone/MeetingLibrary.swift",
+                 "VoiceCore/Tests/VoiceCoreTests/DictationTests.swift")
+        sources = {path: read(path) if (ROOT / path).exists() else "" for path in paths}
+        check(sources)
+        mutations = (
+            (paths[1], "ring.append(startFrame: writtenFrames, samples: UnsafeBufferPointer(start: samples", "removedPCM(start: samples"),
+            (paths[1], "input?.yield(AnalyzerInput(buffer: forAnalyzer))", ""),
+            (paths[2], "transcription.enqueue(chunk)", ""),
+            (TRANSCRIPTION, "recognizer.enqueue(chunk)", ""),
+            (TRANSCRIPTION, "while offset < duration {", "while offset < duration { throw CancellationError()"),
+        )
+        # Die Review-Gegenprobe: beide PCM-Wege entfernt und Endlauf sofort abgebrochen.
+        broken = dict(sources)
+        for path, before, after in (mutations[0], mutations[1], mutations[-1]):
+            broken[path] = broken[path].replace(before, after)
+        with self.assertRaises(AssertionError):
+            check(broken)
+        for path, before, after in mutations:
+            with self.subTest(path=path, removed=before):
+                self.assertIn(before, sources[path])
+                with self.assertRaises(AssertionError):
+                    check(dict(sources, **{path: sources[path].replace(before, after)}))
 
     def test_restart_probe_checks_actual_download_state_before_termination(self):
         ui = read("UITests/VoiceUITests.swift")

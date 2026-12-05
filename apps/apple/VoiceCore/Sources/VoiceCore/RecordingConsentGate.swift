@@ -1,5 +1,27 @@
 import Foundation
 
+/// Reserviertes Originalkontingent und Platz für Kopie, atomare Metadaten und Abschluss.
+/// Die Prüfung erfolgt vor jedem PCM-Schreiben; sie setzt keine zeitliche Diktatgrenze.
+public struct RecordingStorageBudget: Codable, Equatable, Sendable {
+    public let originalBytes: Int
+    public static let headerBytes = 64 * 1024
+    public static let safetyBytes = 64 * 1024 * 1024
+
+    public func allows(audioBytes: Int, nextBytes: Int, freeBytes: Int, metadataBytes: Int = 0) -> Bool {
+        guard audioBytes >= 0, nextBytes >= 0, metadataBytes >= 0,
+              originalBytes >= Self.headerBytes,
+              audioBytes <= originalBytes - Self.headerBytes,
+              nextBytes <= originalBytes - Self.headerBytes - audioBytes else { return false }
+        // Freier Platz enthält die laufende Datei bereits nicht mehr. Die Archivkopie
+        // und drei Metadatenstände (Sitzung, atomarer Ersatz, Archiv) bleiben verfügbar.
+        let (metadata, overflow) = metadataBytes.multipliedReportingOverflow(by: 3)
+        guard !overflow, freeBytes >= Self.safetyBytes,
+              metadata <= freeBytes - Self.safetyBytes else { return false }
+        let remaining = freeBytes - Self.safetyBytes - metadata
+        return nextBytes <= remaining && originalBytes <= remaining - nextBytes
+    }
+}
+
 /// Art einer gesprochenen Erfassung. Fehlende Werte in Altarchiven werden beim Lesen abgeleitet.
 public enum MeetingKind: String, Codable, Equatable, Sendable {
     case dictation, meeting, imported
@@ -58,5 +80,15 @@ public struct RecordingConsentGate: Sendable {
               record.audioOffset == offset else { throw ConsentLog.ConsentError.outOfOrder }
         try log.append(record)
         pendingJoinOffset = nil
+    }
+
+    /// Liefert die geöffnete Schranke erst nach erfolgreicher dauerhafter Sicherung.
+    /// Während `persist` wartet oder wirft, bleibt der aufrufende Recorder gesperrt.
+    public func confirmingJoin(_ record: ConsentRecord, isolation: isolated (any Actor)? = #isolation,
+                               persist: (Self) async throws -> Void) async throws -> Self {
+        var candidate = self
+        try candidate.confirmJoin(record)
+        try await persist(candidate)
+        return candidate
     }
 }
