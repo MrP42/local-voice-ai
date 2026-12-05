@@ -69,6 +69,10 @@ final class ReadingPagesModel: ObservableObject {
     /// Liste neu bilden und fehlende oder veraltete Zusammenfassungen im Hintergrund nachrechnen.
     private func relist() {
         let shown = ReadingPageBookFilter.listed(pages, hiding: bookPageIDs)
+        // Vollständiger Seitenstand für die Suche (Codex-Review #1134): `ReadingPage ==` vergleicht über den
+        // Fingerabdruck und fällt nur bei Abweichung auf den ganzen Inhalt zurück – erkennt also auch gleich lange
+        // Änderungen tief im Text, die der Kopf-Hash der Zusammenfassung nicht sieht.
+        if shown != listed { listRevision &+= 1 }
         listed = shown
         var keys: [String: ReadingPageSummary.Key] = [:]
         var todo: [(page: ReadingPage, key: ReadingPageSummary.Key)] = []
@@ -77,7 +81,6 @@ final class ReadingPagesModel: ObservableObject {
             keys[page.id] = key
             if summaryKeys[page.id] != key { todo.append((page, key)) }
         }
-        if keys != currentKeys { listRevision &+= 1 }  // Schlüssel je ID: deckt auch Hinzu/Weg ab
         currentKeys = keys
         if summaries.keys.contains(where: { keys[$0] == nil }) {
             summaries = summaries.filter { keys[$0.key] != nil }

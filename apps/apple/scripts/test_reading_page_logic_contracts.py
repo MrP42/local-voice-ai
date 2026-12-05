@@ -208,7 +208,11 @@ def list_text_guard(views, core, model):
     # Codex-Review #1134: alte Berechnung immer abbrechen, nur passende Stände übernehmen, Suche invalidieren
     assert "summaryTask?.cancel()" in relist and "guard !todo.isEmpty" in relist
     assert relist.index("summaryTask?.cancel()") < relist.index("guard !todo.isEmpty")
-    assert "where self.currentKeys[id] == key" in relist and "listRevision &+= 1" in relist
+    assert "where self.currentKeys[id] == key" in relist
+    # Suchinvalidierung über den vollständigen Seitenstand, nicht über den Kopf-Hash (Katze → Hunde hinter 8 KB)
+    assert "if shown != listed { listRevision &+= 1 }" in relist
+    assert relist.index("if shown != listed") < relist.index("listed = shown")
+    assert "listRevision" not in section(model, "struct Key", "\n    }\n}")
     assert "if Task.isCancelled { break }" in relist
     assert "withTaskCancellationHandler" in model and "task.cancel()" in model
     assert "SearchKey(query: trimmedQuery, revision: pages.listRevision)" in views
@@ -315,7 +319,9 @@ class ReadingPageConnectionTests(unittest.TestCase):
             ("        summaryTask?.cancel()\n        summaryTask = nil\n        guard !todo.isEmpty else { return }",
              "        guard !todo.isEmpty else { return }\n        summaryTask?.cancel()"),
             (" where self.currentKeys[id] == key", ""),
-            ("if keys != currentKeys { listRevision &+= 1 }", ""),
+            ("if shown != listed { listRevision &+= 1 }", "if keys != currentKeys { listRevision &+= 1 }"),
+            ("        if shown != listed { listRevision &+= 1 }\n        listed = shown\n",
+             "        listed = shown\n        if shown != listed { listRevision &+= 1 }\n"),
             ("preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)",
              "preview = text.isEmpty ? nil : String(text.prefix(80))"),
         ]:
