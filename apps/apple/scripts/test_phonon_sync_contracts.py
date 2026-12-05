@@ -58,9 +58,29 @@ class PhononVertrag(unittest.TestCase):
         rust = (ROOT / "apps/local-voice/src-tauri/src/ablage/zusammenfuehren.rs").read_text(encoding="utf-8")
         swift = (ROOT / "apps/apple/VoiceCore/Tests/VoiceCoreTests/AblageZusammenfuehrenTests.swift").read_text(encoding="utf-8")
         self.assertIn('s(&v[0]), s(&v[1]), s(&v[2]["revision"]), s(&v[2]["sha256"]), v.to_string()', rust)
-        self.assertIn('felder.into_iter().rev()', rust)
-        for fixture in ['600 * 512 * 4 / 3 * 4', '3 * 1024 * 1024', 'phonon_emb_de', 'phonon_emb_en']:
+        # Seit 21f2429a3: nur DE/EN, Deutsch hat Vorrang, eigene 1-MB-Stimmgrenze.
+        def rust_kappung(candidate):
+            self.assertIn('pub const PHONON_MAX_PLAINTEXT: usize = 1_000_000;', candidate)
+            self.assertIn('pub const PHONON_EMB_MODELLE: [&str; 2] = ["phonon-40m-de", "phonon-31m-en"];', candidate)
+            body = candidate.split('pub fn phonon_emb_begrenzen(', 1)[1].split('\n}\n', 1)[0]
+            self.assertIn('d.extra.retain(|k, _| k.strip_prefix("phonon_emb_")', body)
+            self.assertIn('.is_none_or(|id| PHONON_EMB_MODELLE.contains(&id))', body)
+            self.assertIn('for id in PHONON_EMB_MODELLE.into_iter().rev()', body)
+            self.assertIn('if serde_json::to_vec(d).is_ok_and(|b| b.len() <= limit) { break; }', body)
+            self.assertIn('d.extra.remove(&format!("phonon_emb_{id}"))', body)
+
+        rust_kappung(rust)
+        for marker in ['1_000_000', '["phonon-40m-de", "phonon-31m-en"]',
+                       '.is_none_or(|id| PHONON_EMB_MODELLE.contains(&id))',
+                       '.rev()', 'b.len() <= limit', 'd.extra.remove(&format!("phonon_emb_{id}"))']:
+            with self.subTest(marker=marker), self.assertRaises(AssertionError):
+                rust_kappung(rust.replace(marker, 'ENTFERNT'))
+        for fixture in ['"A".repeat(600_000)', 'let limit = 1_000_000;',
+                        'assert!(m.extra.contains_key("phonon_emb_phonon-40m-de"))',
+                        'assert!(!m.extra.contains_key("phonon_emb_phonon-31m-en"))']:
             self.assertIn(fixture, rust)
+        # Swift begrenzt weiterhin generisch nach Schlüsseln auf 3 MiB.
+        for fixture in ['600 * 512 * 4 / 3 * 4', '3 * 1024 * 1024', 'phonon_emb_de', 'phonon_emb_en']:
             self.assertIn(fixture, swift)
         collect = (ROOT / "apps/local-voice/src-tauri/src/sync/collect.rs").read_text(encoding="utf-8")
         self.assertIn('pub const MAX_PLAINTEXT: usize = 3 * 1024 * 1024;', collect)
@@ -248,7 +268,11 @@ class PhononVertrag(unittest.TestCase):
                   ROOT / "apps/local-voice/src-tauri/src/ablage/zusammenfuehren.rs",
                   ROOT / "apps/local-voice/src-tauri/src/sync/phonon_tests.rs", Path(__file__)]
         for path in paths:
-            data = path.read_bytes()
+            # core.autocrlf darf den Checkout umsetzen; der Vertrag gilt für
+            # die gespeicherten Bytes im Index (auch vor einem Commit).
+            data = subprocess.run(
+                ["git", "show", ":" + path.relative_to(ROOT).as_posix()],
+                cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout
             self.assertFalse(b"\r" in data, str(path.relative_to(ROOT)))
         for name in ["AblageSystem.swift", "PhononStimme.swift", "PhononStimmenSpeicher.swift"]:
             data = (CORE / name).read_bytes()
