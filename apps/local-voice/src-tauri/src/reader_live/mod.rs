@@ -1,6 +1,8 @@
 //! Satzweise Übersetzung beim Lesen des Originals (lva#782 A1).
 //! Nur Arbeitsspeicher; kein Modellstart, kein CLI- oder Cloud-Rückfall.
 
+pub(crate) mod epoche;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::ops::Range;
@@ -163,7 +165,7 @@ impl Session {
 
 #[derive(Default)]
 struct Slot {
-    generation: u64,
+    generation: epoche::Generation,
     active: Option<Session>,
     // Dauerhafter Höchststand ohne wachsende Sitzungshistorie.
     session_generation: u32,
@@ -208,12 +210,11 @@ impl Slot {
         active.epoch = request.epoch;
         active.cancelled = false;
         self.session_generation = request.session_generation;
-        self.generation += 1;
-        Ok(self.generation)
+        Ok(self.generation.weiter())
     }
 
     fn current(&self, generation: u64) -> bool {
-        self.generation == generation && self.active.as_ref().is_some_and(|s| !s.cancelled)
+        self.generation.aktuell(generation) && self.active.as_ref().is_some_and(|s| !s.cancelled)
     }
 
     fn cancel(&mut self, id: &str, epoch: u32) -> bool {
@@ -227,7 +228,7 @@ impl Slot {
         active.cancelled = true;
         active.clear_cache();
         active.text.clear();
-        self.generation += 1;
+        self.generation.weiter();
         true
     }
 }
@@ -260,7 +261,7 @@ impl LiveState {
         let mut slot = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let cancelled = slot.cancel(id, epoch);
         if cancelled {
-            self.changed.send_replace(slot.generation);
+            self.changed.send_replace(slot.generation.wert());
         }
         cancelled
     }
