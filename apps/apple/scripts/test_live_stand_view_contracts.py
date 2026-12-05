@@ -47,6 +47,25 @@ def literals(source):
     return re.findall(r'"((?:[^"\\]|\\.)*)"', code)
 
 
+def carrier(source, identifier):
+    """Welche Ansicht trägt die Kennung? Geht vom `}` direkt vor `.accessibilityIdentifier("…")` zur passenden
+    öffnenden Klammer zurück und nennt das Wort davor (ScrollView, List, NavigationStack …). `None`, wenn die
+    Kennung nicht unmittelbar an einem Klammerblock hängt."""
+    head = source.split('.accessibilityIdentifier("' + identifier + '")', 1)[0].rstrip()
+    if not head.endswith("}"):
+        return None
+    depth = 0
+    for index in range(len(head) - 1, -1, -1):
+        if head[index] == "}":
+            depth += 1
+        elif head[index] == "{":
+            depth -= 1
+            if depth == 0:
+                words = re.findall(r"[A-Za-z_]\w*", head[:index].splitlines()[-1])
+                return words[-1] if words else None
+    return None
+
+
 class LiveStandViewContracts(unittest.TestCase):
     def test_new_sources_are_in_the_phone_target_once(self):
         with patch.object(pathlib.Path, "write_bytes"), patch.object(pathlib.Path, "mkdir"):
@@ -319,10 +338,28 @@ class LiveStandViewContracts(unittest.TestCase):
                 name = identifier if "?" in identifier else '"' + identifier + '"'
                 before = source.split(".accessibilityIdentifier(" + name + ")", 1)[0].rstrip().splitlines()[-1].strip()
                 self.assertEqual(before, ".accessibilityElement(children: .contain)")
-        for source, identifier in ((views, "liveStand"), (views, "liveItemSheet"), (views, "liveAgendaSheet"), (screen, "liveTranscript")):
+        for source, identifier, expected in ((views, "liveStand", "ScrollView"), (views, "liveItemSheet", "ScrollView"),
+                                             (views, "liveAgendaSheet", "List"), (screen, "liveTranscript", "ScrollView")):
             with self.subTest(identifier=identifier):
-                before = source.split('.accessibilityIdentifier("' + identifier + '")', 1)[0].rstrip().splitlines()[-1].strip()
-                self.assertEqual(before, "}")
+                self.assertEqual(source.count('.accessibilityIdentifier("' + identifier + '")'), 1)
+                self.assertEqual(carrier(source, identifier), expected)
+        # Gegenproben aus der Prüfung: Die Kennung zurück am ScrollViewReader oder am NavigationStack fällt auf.
+        line = '            .accessibilityIdentifier("liveTranscript")\n'
+        tail = "proxy.scrollTo(last.id, anchor: .bottom) } }\n        }\n"
+        self.assertEqual(screen.count(line), 1)
+        self.assertEqual(screen.count(tail), 1)
+        moved = screen.replace(line, "").replace(tail, tail + '        .accessibilityIdentifier("liveTranscript")\n')
+        self.assertEqual(carrier(moved, "liveTranscript"), "ScrollViewReader")
+        line = '            .accessibilityIdentifier("liveItemSheet")\n'
+        tail = '.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }\n        }\n'
+        self.assertEqual(views.count(line), 1)
+        sheet_start = views.index("struct LiveStandItemSheet: View")
+        cut = views.index(tail, sheet_start) + len(tail)
+        moved = (views[:cut] + '        .accessibilityIdentifier("liveItemSheet")\n' + views[cut:]).replace(line, "", 1)
+        self.assertEqual(carrier(moved, "liveItemSheet"), "NavigationStack")
+        # Eine Kennung hinter weiteren Modifikatoren hängt an keinem Klammerblock.
+        self.assertIsNone(carrier('ScrollView { }\n.padding(4)\n.accessibilityIdentifier("x")', "x"))
+        self.assertEqual(carrier('NavigationStack {\n ScrollView { Text("a") }\n}\n.accessibilityIdentifier("x")', "x"), "NavigationStack")
         # Keine Kennung hängt mehr außen an NavigationStack oder ScrollViewReader.
         self.assertNotIn('.presentationBackground(VoicePalette.background)\n        .accessibilityIdentifier(', views)
         # Blatt bei größter Schrift ganz offen; die Zeile unter dem Zitat bricht geordnet um.
