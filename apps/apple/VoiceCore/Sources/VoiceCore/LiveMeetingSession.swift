@@ -1,10 +1,44 @@
 import Foundation
+import Darwin
 
 public struct LiveMarker: Codable, Equatable, Sendable, Identifiable {
     public var id: UUID
     public var at: Double
     public var text: String
     public var evidence: [StandEvidence]
+}
+
+/// Serial durable session writes, shared with the MainActor model and exercised
+/// by VoiceCore tests. A writer belongs to one recording session.
+public actor SessionWriter {
+    private var written = 0
+    public init() {}
+
+    public func write(_ s: LiveMeetingSession, revision: Int, to url: URL,
+                      prepare: @Sendable (Int64) throws -> Void = { _ in }) throws {
+        try Task.checkCancellation()
+        guard revision > written else { return }
+        let data = try JSONEncoder().encode(s)
+        try prepare(Int64(data.count))
+        try Task.checkCancellation()
+        let dir = url.deletingLastPathComponent()
+        let tmp = dir.appendingPathComponent(".sitzung-\(revision).tmp")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try data.write(to: tmp, options: [.completeFileProtectionUntilFirstUserAuthentication])
+        try Self.fullSync(tmp)
+        try Task.checkCancellation()
+        guard rename(tmp.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        // After rename, finish the durable commit even if cancellation arrives.
+        try Self.fullSync(dir)
+        written = revision
+    }
+
+    private static func fullSync(_ url: URL) throws {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
 }
 
 /// Disk boundary shared by the MainActor model, the writer actor and recovery.

@@ -77,6 +77,192 @@ final class LiveStandSessionTests: XCTestCase {
         XCTAssertFalse(stand.evidence(for: id).isEmpty)
     }
 
+    func testTerminalEntriesSuppressOnlyReplaysOfTheSameAudioAfterRefinement() throws {
+        for kind in [LiveItem.Kind.todo, .open] {
+            for discard in [false, true] {
+                var stand = LiveStandV2()
+                let delta = LiveDelta(add: [.init(kind: kind, text: "Plan prüfen", evidence: ["a1"])])
+                _ = try stand.apply(delta, segments: [segment])
+                let id = try XCTUnwrap(stand.blocks.first?.items.first?.id)
+                XCTAssertTrue(discard ? stand.discard(id) : stand.confirmDone(id))
+                let status = discard ? "discarded" : kind == .open ? "answered" : "done"
+                // Different segment IDs/version, same audio, then restart.
+                var segments = [segment]
+                let refined = LiveSegment(id: "w1", start: 0, end: 5, text: "Feinfassung", refined: true)
+                stand.replaceRefined(segments: &segments, from: 0, to: 5, lines: [refined])
+                stand = try StandMigration.open(JSONEncoder().encode(stand))
+                let replay = try stand.apply(LiveDelta(add: [.init(kind: kind, text: "Plan prüfen", evidence: ["w1"])]), segments: [refined])
+                XCTAssertTrue(replay.added.isEmpty)
+                XCTAssertEqual(stand.blocks.flatMap(\.items).count, 1)
+                XCTAssertEqual(stand.blocks[0].items[0].status, status)
+                // The same wording at a later audio position is a new occurrence.
+                let later = LiveSegment(id: "a2", start: 10, end: 15, text: "Plan erneut prüfen")
+                let fresh = try stand.apply(LiveDelta(add: [.init(kind: kind, text: "Plan prüfen", evidence: ["a2"])]), segments: [later])
+                XCTAssertEqual(fresh.added.count, 1)
+                XCTAssertEqual(stand.blocks.flatMap(\.items).map(\.status), [status, "open"])
+            }
+        }
+    }
+
+    func testNewItemsFollowEvidenceTimeAndOpenTopicBoundaries() throws {
+        let a = LiveSegment(id: "a", start: 2, end: 4, text: "Früherer Punkt")
+        let b = LiveSegment(id: "b", start: 12, end: 14, text: "Aktueller Punkt")
+        for closed in [false, true] {
+            var stand = LiveStandV2(blocks: [
+                StandBlock(id: "A", title: "A", start: 0, end: closed ? 10000 : nil, status: closed ? "closed" : "open"),
+                StandBlock(id: "B", title: "B", start: 10000, status: "open")
+            ])
+            _ = try stand.apply(LiveDelta(add: [
+                .init(kind: .todo, text: "Frühe Aufgabe", evidence: ["a"]),
+                .init(kind: .todo, text: "Späte Aufgabe", evidence: ["b"])
+            ]), segments: [a, b])
+            XCTAssertEqual(stand.blocks.first { $0.id == "B" }?.items.map(\.text), ["Späte Aufgabe"])
+            XCTAssertEqual(stand.blocks.first { $0.id == "A" }?.items.map(\.text), closed ? [] : ["Frühe Aufgabe"])
+            if closed {
+                XCTAssertEqual(stand.blocks.first { $0.title == "Ohne Thema" }?.items.map(\.text), ["Frühe Aufgabe"])
+                XCTAssertEqual(stand.blocks.first { $0.id == "A" }?.status, "closed")
+            }
+        }
+        var ended = LiveStandV2(blocks: [StandBlock(id: "A", title: "A", start: 0, end: 1000, status: "open")])
+        _ = try ended.apply(LiveDelta(add: [.init(kind: .todo, text: "Außerhalb", evidence: ["a"])]), segments: [a])
+        XCTAssertTrue(ended.blocks.first { $0.id == "A" }?.items.isEmpty == true)
+        XCTAssertEqual(ended.blocks.first { $0.title == "Ohne Thema" }?.items.count, 1)
+    }
+
+    func testRuntimeIDsUseUTF8IdentityForActionsUpdatesAndEvidence() throws {
+        let nfc = "caf\u{e9}", nfd = "cafe\u{301}"
+        let proof = StandEvidence(transcript_version: 1, segment_id: "a1", start: 125, end: 4875)
+        var stand = LiveStandV2(blocks: [StandBlock(id: "block", title: "Thema", status: "open", items: [
+            StandItem(id: nfc, kind: "question", text: "Erste Frage", status: "answer_proposed", evidence: [proof], answer_evidence: [proof]),
+            StandItem(id: nfd, kind: "question", text: "Zweite Frage", status: "answer_proposed", evidence: [], answer_evidence: [])
+        ])])
+        XCTAssertEqual(stand.evidence(for: nfd), [])
+        XCTAssertTrue(stand.rejectAnswer(nfd))
+        XCTAssertEqual(stand.blocks[0].items.map(\.status), ["answer_proposed", "open"])
+        _ = try stand.apply(LiveDelta(update: [.init(id: nfd, text: "Präzisiert", evidence: ["a1"])]), segments: [segment])
+        XCTAssertEqual(stand.blocks[0].items.map(\.text), ["Erste Frage", "Präzisiert"])
+        XCTAssertTrue(stand.confirmDone(nfd))
+        XCTAssertEqual(stand.blocks[0].items.map(\.status), ["answer_proposed", "answered"])
+        XCTAssertTrue(stand.discard(nfc))
+        XCTAssertEqual(stand.blocks[0].items.map(\.status), ["discarded", "answered"])
+        for section in ["block", "recommendation", "agenda"] {
+            var lookup = LiveStandV2()
+            if section == "block" { lookup.blocks = [StandBlock(id: nfc, evidence: [proof]), StandBlock(id: nfd)] }
+            if section == "recommendation" { lookup.recommendations = [StandRecommendation(id: nfc, evidence: [proof]), StandRecommendation(id: nfd)] }
+            if section == "agenda" { lookup.agenda = [StandAgenda(id: nfc, evidence: [proof]), StandAgenda(id: nfd)] }
+            XCTAssertEqual(lookup.evidence(for: nfd), [])
+            XCTAssertEqual(lookup.evidence(for: nfc), [proof])
+        }
+    }
+
+    func testRecommendationActionsKeepTerminalProposalsOutOfLaterTicks() throws {
+        let proof = StandEvidence(transcript_version: 1, segment_id: "a1", start: 125, end: 4875)
+        for kind in ["open_question", "next_step"] {
+            for discard in [false, true] {
+                var stand = LiveStandV2(blocks: [StandBlock(id: "b", title: "Thema", status: "open")],
+                    recommendations: [StandRecommendation(id: "r", kind: kind, text: "Plan prüfen", status: "proposed", is_proposal: true, evidence: [proof])])
+                XCTAssertTrue(discard ? stand.discardRecommendation("r") : stand.adoptRecommendation("r"))
+                XCTAssertEqual(stand.recommendations[0].status, discard ? "discarded" : "adopted")
+                if !discard {
+                    let item = try XCTUnwrap(stand.blocks[0].items.first)
+                    XCTAssertEqual(item.kind, kind == "open_question" ? "question" : "task")
+                    XCTAssertEqual(item.text, "Plan prüfen")
+                    XCTAssertEqual(item.status, "open")
+                    XCTAssertEqual(item.evidence, [proof])
+                    XCTAssertNil(item.owner); XCTAssertNil(item.due)
+                    XCTAssertTrue(item.answer_evidence.isEmpty)
+                }
+                XCTAssertFalse(stand.adoptRecommendation("r"))
+                XCTAssertFalse(stand.discardRecommendation("r"))
+                stand = try StandMigration.open(JSONEncoder().encode(stand))
+                for evidence in [["a1"], []] {
+                    _ = try stand.apply(LiveDelta(add: [.init(kind: .suggestion, text: "Plan prüfen", evidence: evidence)]), segments: [segment])
+                }
+                let later = LiveSegment(id: "a2", start: 10, end: 15, text: "Plan prüfen")
+                _ = try stand.apply(LiveDelta(add: [.init(kind: .suggestion, text: "Plan prüfen", evidence: ["a2"])]), segments: [later])
+                XCTAssertEqual(stand.recommendations.count, 1)
+                XCTAssertEqual(stand.recommendations[0].evidence, [proof])
+                XCTAssertEqual(stand.blocks[0].items.count, discard ? 0 : 1)
+            }
+        }
+    }
+
+    func testRecommendationActionsRequireProposedStatusEvidenceAndRunningTopic() {
+        let proof = StandEvidence(transcript_version: 1, segment_id: "a1", start: 125, end: 4875)
+        for status in ["proposed", "adopted", "discarded"] {
+            for evidence in [[proof], []] {
+                var stand = LiveStandV2(recommendations: [StandRecommendation(id: "r", kind: "next_step", text: "Prüfen", status: status, evidence: evidence)])
+                let before = stand
+                XCTAssertFalse(stand.adoptRecommendation("r")) // No running topic.
+                XCTAssertEqual(stand, before)
+                stand.blocks = [StandBlock(id: "b", title: "Thema", status: "open")]
+                if status != "proposed" || evidence.isEmpty {
+                    let original = stand
+                    XCTAssertFalse(stand.adoptRecommendation("r"))
+                    XCTAssertFalse(stand.discardRecommendation("r"))
+                    XCTAssertEqual(stand, original)
+                }
+            }
+        }
+        var unicode = LiveStandV2(blocks: [StandBlock(id: "b", status: "open")], recommendations: [
+            StandRecommendation(id: "\u{e9}", kind: "next_step", text: "Prüfen", status: "proposed", evidence: [proof])
+        ])
+        XCTAssertFalse(unicode.adoptRecommendation("e\u{301}"))
+        XCTAssertFalse(unicode.discardRecommendation("e\u{301}"))
+        XCTAssertTrue(unicode.discardRecommendation("\u{e9}"))
+    }
+
+    func testRecommendationAdoptionUsesCurrentTopicAndReservesAllIDs() {
+        let proof = StandEvidence(transcript_version: 1, segment_id: "a", start: 1000, end: 2000)
+        var stand = LiveStandV2(blocks: [StandBlock(id: "A", title: "A", start: 0, status: "open"),
+            StandBlock(id: "B", title: "B", start: 10000, status: "open")],
+            agenda: [StandAgenda(id: "r/adopted")],
+            recommendations: [StandRecommendation(id: "r", kind: "next_step", text: "Prüfen", status: "proposed", evidence: [proof])])
+        XCTAssertTrue(stand.adoptRecommendation("r"))
+        XCTAssertTrue(stand.blocks[0].items.isEmpty)
+        XCTAssertEqual(stand.blocks[1].items.first?.id, "r/adopted_")
+        XCTAssertEqual(stand.blocks[1].items.first?.evidence, [proof])
+        // An older topic with a missing explicit end is not still running when
+        // the most recent topic has already closed.
+        stand.blocks[1].status = "closed"; stand.blocks[1].end = 20000
+        stand.recommendations[0].status = "proposed"
+        let before = stand
+        XCTAssertFalse(stand.adoptRecommendation("r"))
+        XCTAssertEqual(stand, before)
+    }
+
+    func testArchiveAndSessionRejectUnknownStandSchemaInsteadOfUsingLegacyFallback() throws {
+        let session = LiveMeetingSession(id: UUID(), title: "Test", startedAt: Date(timeIntervalSince1970: 0),
+            consent: ConsentLog(), live: LiveStandV2(), segments: [], notes: "", seconds: 0)
+        var sessionJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(session)) as? [String: Any])
+        sessionJSON["live"] = ["schema": "lva.stand/99"]
+        XCTAssertThrowsError(try JSONDecoder().decode(LiveMeetingSession.self, from: JSONSerialization.data(withJSONObject: sessionJSON))) { error in
+            guard case StandMigrationError.unknownSchema = error else { return XCTFail("\(error)") }
+        }
+        var document: [String: Any] = ["id": UUID().uuidString, "createdAt": 0, "originalName": "test", "originalExtension": "caf",
+            "digest": "test", "bytes": 1, "duration": 1, "nextOffset": 0, "segments": [], "live": ["summary": "Altstand"]]
+        // A structurally complete v2 payload with a future schema must also fail.
+        var future = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(LiveStandV2())) as? [String: Any])
+        future["schema"] = "lva.stand/99"
+        for payload in [["schema": "lva.stand/99"] as [String: Any], future] {
+            document["liveStand"] = payload
+            XCTAssertThrowsError(try JSONDecoder().decode(MeetingDocument.self, from: JSONSerialization.data(withJSONObject: document))) { error in
+                guard case StandMigrationError.unknownSchema = error else { return XCTFail("\(error)") }
+            }
+        }
+        for current in [LiveStandV2(), try oldState().standV2()] {
+            document["liveStand"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(current))
+            let loaded = try JSONDecoder().decode(MeetingDocument.self, from: JSONSerialization.data(withJSONObject: document))
+            XCTAssertEqual(loaded.liveStand, current)
+        }
+        document["liveStand"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(oldState()))
+        let nestedLegacy = try JSONDecoder().decode(MeetingDocument.self, from: JSONSerialization.data(withJSONObject: document))
+        XCTAssertEqual(nestedLegacy.liveStand?.legacy_v1, try StandMigration.archive(oldState()))
+        document.removeValue(forKey: "liveStand")
+        let migrated = try JSONDecoder().decode(MeetingDocument.self, from: JSONSerialization.data(withJSONObject: document))
+        XCTAssertEqual(migrated.liveStand?.summary, "Altstand")
+    }
+
     func testPersistedSessionMigratesAndContinuesWithoutResetOrDuplicateIDs() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

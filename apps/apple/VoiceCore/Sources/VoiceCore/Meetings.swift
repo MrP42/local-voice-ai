@@ -293,8 +293,11 @@ extension MeetingDocument {
         consent = try values.decodeIfPresent(ConsentLog.self, forKey: .consent)
         modelConsents = try values.decodeIfPresent([ModelConsentRecord].self, forKey: .modelConsents)
         live = try values.decodeIfPresent(LiveState.self, forKey: .live)
-        liveStand = try values.decodeIfPresent(LiveStandV2.self, forKey: .liveStand)
-        if liveStand == nil { liveStand = try live?.standV2() }
+        if values.contains(.liveStand), try !values.decodeNil(forKey: .liveStand) {
+            // Match session recovery: unknown/malformed schemas fail closed.
+            // A legacy projection must never hide an unsupported stand.
+            liveStand = try StandMigration.decode(from: values.superDecoder(forKey: .liveStand))
+        } else { liveStand = try live?.standV2() }
         liveMarkers = try values.decodeIfPresent([LiveMarker].self, forKey: .liveMarkers)
         liveSegments = try values.decodeIfPresent([LiveSegment].self, forKey: .liveSegments)
         liveNotes = try values.decodeIfPresent(String.self, forKey: .liveNotes)

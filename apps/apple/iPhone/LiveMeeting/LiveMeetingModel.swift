@@ -208,6 +208,8 @@ final class LiveMeetingModel: ObservableObject {
     func confirmDone(_ id: String) { if live.confirmDone(id) { checkpoint() } }
     func discard(_ id: String) { if live.discard(id) { checkpoint() } }
     func rejectAnswer(_ id: String) { if live.rejectAnswer(id) { checkpoint() } }
+    func adoptRecommendation(_ id: String) { if live.adoptRecommendation(id) { checkpoint() } }
+    func discardRecommendation(_ id: String) { if live.discardRecommendation(id) { checkpoint() } }
 
     /// Merker braucht keinen KI-Takt und bleibt auch ohne Transkriptstelle erhalten.
     func setMarker(_ text: String = "") {
@@ -230,7 +232,7 @@ final class LiveMeetingModel: ObservableObject {
         }
     }
 
-    func time(of segmentId: String) -> Double? { segments.first { $0.id == LiveSegment.baseId(segmentId) }?.start }
+    func time(of segmentId: String) -> Double? { segments.first { standEqual($0.id, LiveSegment.baseId(segmentId)) }?.start }
 
     // MARK: Intern
 
@@ -406,34 +408,5 @@ final class LiveMeetingModel: ObservableObject {
                   let audio = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first(where: { $0.pathExtension == "caf" }) else { return nil }
             return (audio, s)
         }
-    }
-}
-
-/// Schreibt `sitzung.json` seriell und dauerhaft: temporäre Datei schreiben und per
-/// fsync sichern, umbenennen, dann das Verzeichnis per fsync sichern. Ältere Stände
-/// (niedrigere Revision) überschreiben nie neuere.
-actor SessionWriter {
-    private var written = 0
-    func write(_ s: LiveMeetingModel.SessionFile, revision: Int, to url: URL,
-               prepare: @Sendable (Int64) throws -> Void = { _ in }) throws {
-        guard revision > written else { return }
-        let data = try JSONEncoder().encode(s)
-        try prepare(Int64(data.count))
-        let dir = url.deletingLastPathComponent()
-        let tmp = dir.appendingPathComponent(".sitzung-\(revision).tmp")
-        defer { try? FileManager.default.removeItem(at: tmp) }
-        try data.write(to: tmp, options: [.completeFileProtectionUntilFirstUserAuthentication])
-        try Self.fullSync(tmp)
-        guard rename(tmp.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        try Self.fullSync(dir)
-        written = revision
-    }
-
-    /// F_FULLFSYNC: bis auf den Datenträger, nicht nur in den Laufwerkscache.
-    private static func fullSync(_ url: URL) throws {
-        let fd = open(url.path, O_RDONLY)
-        guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        defer { close(fd) }
-        guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     }
 }
