@@ -34,17 +34,48 @@ public enum StandReducer {
             if let old = unique[id], !standLess(try standCanonical(step), try standCanonical(old)) { continue }
             unique[id] = step
         }
-        var excluded: [Data: String] = [:]
-        while true {
-            let (base, transfers) = authorityPlan(unique, excluded: excluded, segments: segments)
-            let result = replay(unique, segments: segments, initial: initial,
-                                base: base, transfers: transfers, excluded: excluded)
-            let failed = result.rejections.filter { r in
-                transfers.contains { standEqual($0.step_id, r.schritt_id) }
+        let excluded = transferValidity(unique, segments: segments, initial: initial)
+        let (base, transfers) = authorityPlan(unique, excluded: excluded, segments: segments)
+        return replay(unique, segments: segments, initial: initial,
+                      base: base, transfers: transfers, excluded: excluded, mode: .apply)
+    }
+    private enum ReplayMode { case causal, validate, apply }
+
+    // Validate all transfers, including election losers, before choosing authority.
+    private static func transferValidity(_ unique: [Data: StandStep], segments: [StandSegment],
+                                         initial: StandLegacyState?) -> [Data: String] {
+        func errors(_ result: StandApplyResult) -> [Data: String] {
+            var errors: [Data: String] = [:]
+            for r in result.rejections {
+                let id = Data(r.schritt_id.utf8)
+                if unique[id]?.op == "schreibrecht_uebernehmen" { errors[id] = r.grund }
             }
-            if failed.isEmpty { return result }
-            for r in failed { excluded[Data(r.schritt_id.utf8)] = r.grund }
+            return errors
         }
+        let base = initialAuthority(unique, segments: segments)
+        let causal = errors(replay(unique, segments: segments, initial: initial,
+                                   base: base, transfers: [], excluded: [:], mode: .causal))
+        let count = unique.values.filter { $0.op == "schreibrecht_uebernehmen" }.count
+        var cycles: [Data: String] = [:]
+        for _ in 0...count {
+            var excluded = causal.merging(cycles) { _, cycle in cycle }
+            let fixed = excluded
+            var changed = Set<Data>()
+            // Synchronous recomputation, including previously failed candidates.
+            // Each restart freezes new IDs: at most (count+1)^2 validation rounds.
+            for _ in 0...count {
+                let (base, transfers) = authorityPlan(unique, excluded: excluded, segments: segments)
+                let next = errors(replay(unique, segments: segments, initial: initial,
+                                         base: base, transfers: transfers, excluded: fixed, mode: .validate))
+                if next == excluded { return next }
+                for id in Set(excluded.keys).union(next.keys) where excluded[id] != next[id] {
+                    changed.insert(id)
+                }
+                excluded = next
+            }
+            for id in changed { cycles[id] = "causal_cycle" }
+        }
+        preconditionFailure("Each restart freezes at least one previously changing transfer")
     }
     private static func envelope(_ s: StandStep) -> Bool {
         !s.step_id.isEmpty && !s.writer.isEmpty && s.writer_epoch >= 0
@@ -59,6 +90,19 @@ public enum StandReducer {
         guard valid(s.evidence, segments) else { return "invalid_evidence" }
         return nil
     }
+    private static func initialAuthority(_ unique: [Data: StandStep], segments: [StandSegment]) -> StandStep? {
+        // Structural candidates reserve their following phase even if causally invalid.
+        let candidates = unique.values.filter {
+            $0.op == "schreibrecht_uebernehmen" && $0.writer_epoch > 0
+                && transferError($0, segments: segments) == nil
+        }
+        return unique.values.filter { s in
+            envelope(s) && s.op != "import_v1" && s.op != "schreibrecht_uebernehmen"
+                && !candidates.contains {
+                    s.writer_epoch == $0.writer_epoch && standEqual(s.writer, $0.writer) && s.sequence > $0.sequence
+                }
+        }.min(by: keyLess)
+    }
     private static func authorityPlan(_ unique: [Data: StandStep], excluded: [Data: String],
                                       segments: [StandSegment]) -> (StandStep?, [StandStep]) {
         let candidates = unique.values.filter {
@@ -69,12 +113,7 @@ public enum StandReducer {
             if !standEqual(a.writer, b.writer) { return standLess(a.writer, b.writer) }
             return standLess(a.step_id, b.step_id)
         }
-        let base = unique.values.filter { s in
-            envelope(s) && s.op != "import_v1" && s.op != "schreibrecht_uebernehmen"
-                && !candidates.contains {
-                    s.writer_epoch == $0.writer_epoch && standEqual(s.writer, $0.writer) && s.sequence > $0.sequence
-                }
-        }.min(by: keyLess)
+        let base = initialAuthority(unique, segments: segments)
         var epoch = base?.writer_epoch ?? 0
         var transfers: [StandStep] = []
         for s in candidates where s.writer_epoch > epoch && excluded[Data(s.step_id.utf8)] == nil {
@@ -93,30 +132,50 @@ public enum StandReducer {
         return s.sequence <= (next.bestaetigt_bis?.limit(s.writer) ?? 0)
     }
     private static func replay(_ unique: [Data: StandStep], segments: [StandSegment], initial: StandLegacyState?,
-                               base: StandStep?, transfers: [StandStep], excluded: [Data: String]) -> StandApplyResult {
+                               base: StandStep?, transfers: [StandStep], excluded: [Data: String],
+                               mode: ReplayMode) -> StandApplyResult {
         var stand = initial.map(StandMigration.migrate) ?? LiveStandV2()
         var rejected: [Data: String] = [:], pending = Set<Data>(), accepted = Set<Data>()
         var staleEpochs: Int64 = 0
+        // Final transfers carry the validity certificate; ordinary steps still
+        // require applied predecessors. Valid transfer ancestors need not win.
         for (id, s) in unique {
+            let stale: Bool
+            if s.op == "schreibrecht_uebernehmen", mode != .apply {
+                stale = s.writer_epoch <= (base?.writer_epoch ?? 0)
+            } else {
+                stale = mode != .causal && !authorized(s, base: base, transfers: transfers)
+            }
             let reason: String?
             if let error = excluded[id] { reason = error }
             else if !envelope(s) { reason = "invalid_step" }
             else if s.op == "schreibrecht_uebernehmen", let error = transferError(s, segments: segments) { reason = error }
-            else if !authorized(s, base: base, transfers: transfers) { reason = "veraltete_epoche" }
-            else if s.predecessors.contains(where: { unique[Data($0.utf8)] == nil }) { reason = "unknown_predecessor" }
+            else if stale { reason = "veraltete_epoche" }
+            else if !(mode == .apply && s.op == "schreibrecht_uebernehmen"),
+                    s.predecessors.contains(where: { unique[Data($0.utf8)] == nil }) { reason = "unknown_predecessor" }
+            else if mode == .validate, s.op != "schreibrecht_uebernehmen",
+                    s.predecessors.contains(where: { id in
+                        guard let p = unique[Data(id.utf8)] else { return false }
+                        return p.op == "schreibrecht_uebernehmen" && !authorized(p, base: base, transfers: transfers)
+                    }) { reason = "rejected_predecessor" }
             else { reason = nil }
             if let reason {
                 rejected[id] = reason
                 if reason == "veraltete_epoche" { staleEpochs += 1 }
             } else { pending.insert(id) }
         }
+        var ancestorEpochs: [Data: Int64] = [:]
         while !pending.isEmpty {
             let failed = pending.filter { id in
-                unique[id]?.predecessors.contains(where: { rejected[Data($0.utf8)] != nil }) ?? false
+                guard let s = unique[id] else { return false }
+                return !(mode == .apply && s.op == "schreibrecht_uebernehmen")
+                    && s.predecessors.contains(where: { rejected[Data($0.utf8)] != nil })
             }
             for id in failed { pending.remove(id); rejected[id] = "rejected_predecessor" }
             let available = pending.filter { id in
-                unique[id]?.predecessors.allSatisfy { accepted.contains(Data($0.utf8)) } ?? false
+                guard let s = unique[id] else { return false }
+                return (mode == .apply && s.op == "schreibrecht_uebernehmen")
+                    || s.predecessors.allSatisfy { accepted.contains(Data($0.utf8)) }
             }
             let next = available.sorted { a, b in
                 guard let sa = unique[a], let sb = unique[b] else { return a.lexicographicallyPrecedes(b) }
@@ -128,9 +187,17 @@ public enum StandReducer {
                 break
             }
             pending.remove(id)
+            let ancestorEpoch = step.predecessors.compactMap { ancestorEpochs[Data($0.utf8)] }.max() ?? 0
+            if mode != .apply, step.op == "schreibrecht_uebernehmen", step.writer_epoch <= ancestorEpoch {
+                rejected[id] = "veraltete_epoche"; staleEpochs += 1
+                continue
+            }
             var candidate = stand
             if let reason = apply(&candidate, step, segments: segments) { rejected[id] = reason }
-            else { stand = candidate; accepted.insert(id) }
+            else {
+                stand = candidate; accepted.insert(id)
+                ancestorEpochs[id] = max(ancestorEpoch, step.writer_epoch)
+            }
         }
         stand.blocks.sort { a, b in a.start == b.start ? standLess(a.id, b.id) : a.start < b.start }
         stand.rejected += Int64(rejected.count)

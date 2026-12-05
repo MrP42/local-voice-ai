@@ -1186,3 +1186,94 @@ emit(
     [("h", "unknown_predecessor"), ("data", "veraltete_epoche")],
     merge=True,
 )
+
+emit(
+    "56-ungueltiger-sieger-gueltige-folge",
+    "Ungültiges A darf B/2 und die davon abhängige Folgeübergabe C nicht sperren",
+    [
+        takeover("A", "a", 2, {}, predecessors=["missing"]),
+        takeover("B", "b", 2, {}),
+        step(
+            "B/2",
+            "set_summary",
+            2,
+            writer="b",
+            writer_epoch=2,
+            summary="B bestätigt.",
+            predecessors=["B"],
+        ),
+        takeover("C", "c", 3, {"b": 2}, predecessors=["B/2"]),
+    ],
+    state(
+        summary="B bestätigt.",
+        summary_evidence=[EV],
+        processed_through=1000,
+        rejected=1,
+    ),
+    [("A", "unknown_predecessor")],
+    merge=True,
+)
+emit(
+    "57-uebergabe-sperrt-eigene-basis",
+    "Zirkuläre Autorität: Übergabe würde den eigenen gültigen Vorgänger sperren",
+    [OPEN, takeover("h", "iphone", 2, {}, predecessors=["01"])],
+    state(blocks=[block()], processed_through=1000, rejected=1),
+    [("h", "causal_cycle")],
+    merge=True,
+)
+emit(
+    "58-kausale-epoche-muss-steigen",
+    "Eine Übergabe darf nicht dieselbe Epoche wie ihr gültiger Vorgänger haben",
+    [takeover("A", "a", 2, {}), takeover("B", "b", 2, {}, predecessors=["A"])],
+    state(rejected=1, stale_epochs=1),
+    [("B", "veraltete_epoche")],
+    merge=True,
+)
+emit(
+    "59-uebergabe-kausaler-zyklus",
+    "Ein echter Vorgängerzyklus erteilt kein Schreibrecht",
+    [
+        takeover("h", "iphone", 2, {"pc": 1}, predecessors=["data"]),
+        step("data", "set_summary", 1, summary="Zyklus.", predecessors=["h"]),
+    ],
+    state(rejected=2),
+    [("h", "causal_cycle"), ("data", "rejected_predecessor")],
+    merge=True,
+)
+emit(
+    "60-folge-auf-verlierer-inhalt",
+    "Inhalt eines gültigen Wahlverlierers ist keine gültige Übergabebasis",
+    [
+        takeover("A", "a", 2, {}),
+        takeover("B", "b", 2, {}),
+        step(
+            "B/2",
+            "set_summary",
+            2,
+            writer="b",
+            writer_epoch=2,
+            summary="Verlierer.",
+            predecessors=["B"],
+        ),
+        takeover("C", "c", 3, {"b": 2}, predecessors=["B/2"]),
+    ],
+    state(rejected=3, stale_epochs=2),
+    [
+        ("B", "veraltete_epoche"),
+        ("B/2", "veraltete_epoche"),
+        ("C", "rejected_predecessor"),
+    ],
+    merge=True,
+)
+emit(
+    "61-gueltiger-uebergabevorgaenger-ohne-wahlsieg",
+    "Kausale Gültigkeit einer Übergabe ist unabhängig von ihrem Wahlsieg",
+    [
+        takeover("A", "a", 2, {}),
+        takeover("B", "b", 2, {}),
+        takeover("C", "c", 3, {}, predecessors=["B"]),
+    ],
+    state(rejected=1, stale_epochs=1),
+    [("B", "veraltete_epoche")],
+    merge=True,
+)

@@ -41,25 +41,92 @@ pub fn reduce(steps: &[Step], segments: &[Segment], initial: Option<&LegacyState
             }
         }
     }
-    // A transfer with failed causal prerequisites cannot fence other steps.
-    // Remove such candidates and replay until the authority plan is stable.
-    let mut excluded = BTreeMap::new();
-    loop {
-        let (base, transfers) = authority_plan(&unique, &excluded, segments);
-        let result = replay(&unique, segments, initial, base, &transfers, &excluded);
-        let failed: Vec<_> = result
+    let excluded = transfer_validity(&unique, segments, initial);
+    let (base, transfers) = authority_plan(&unique, &excluded, segments);
+    replay(
+        &unique,
+        segments,
+        initial,
+        base,
+        &transfers,
+        &excluded,
+        Replay::Apply,
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Replay {
+    Causal,
+    Validate,
+    Apply,
+}
+
+// Validate every transfer, including election losers. Ordinary predecessors are
+// evaluated topologically; transfer validity never depends on winning an election.
+fn transfer_validity(
+    unique: &BTreeMap<String, Step>,
+    segments: &[Segment],
+    initial: Option<&LegacyState>,
+) -> BTreeMap<String, String> {
+    let errors = |result: ApplyResult| -> BTreeMap<String, String> {
+        result
             .rejections
-            .iter()
-            .filter(|r| transfers.iter().any(|s| s.step_id == r.schritt_id))
-            .cloned()
-            .collect();
-        if failed.is_empty() {
-            return result;
+            .into_iter()
+            .filter_map(|r| {
+                (unique[&r.schritt_id].op == "schreibrecht_uebernehmen")
+                    .then_some((r.schritt_id, r.grund))
+            })
+            .collect()
+    };
+    let base = initial_authority(unique, segments);
+    let causal = errors(replay(
+        unique,
+        segments,
+        initial,
+        base,
+        &[],
+        &BTreeMap::new(),
+        Replay::Causal,
+    ));
+    let count = unique
+        .values()
+        .filter(|s| s.op == "schreibrecht_uebernehmen")
+        .count();
+    let mut cycles = BTreeMap::new();
+    for _ in 0..=count {
+        let mut excluded = causal.clone();
+        excluded.extend(cycles.clone());
+        let fixed = excluded.clone();
+        let mut changed = BTreeSet::new();
+        // Synchronous fixed point: recompute, never accumulate provisional errors.
+        // After count+1 rounds, freeze changing transfers as causal_cycle and
+        // restart. Every restart freezes at least one new ID: <= (count+1)^2 rounds.
+        for _ in 0..=count {
+            let (base, transfers) = authority_plan(unique, &excluded, segments);
+            let next = errors(replay(
+                unique,
+                segments,
+                initial,
+                base,
+                &transfers,
+                &fixed,
+                Replay::Validate,
+            ));
+            if next == excluded {
+                return next;
+            }
+            for id in excluded.keys().chain(next.keys()) {
+                if excluded.get(id) != next.get(id) {
+                    changed.insert(id.clone());
+                }
+            }
+            excluded = next;
         }
-        for r in failed {
-            excluded.insert(r.schritt_id, r.grund);
+        for id in changed {
+            cycles.insert(id, "causal_cycle".into());
         }
     }
+    unreachable!("each restart freezes at least one previously changing transfer")
 }
 
 fn envelope(s: &Step) -> bool {
@@ -92,6 +159,31 @@ fn transfer_error(s: &Step, segments: &[Segment]) -> Option<&'static str> {
 }
 
 type Base<'a> = Option<&'a Step>;
+fn initial_authority<'a>(unique: &'a BTreeMap<String, Step>, segments: &[Segment]) -> Base<'a> {
+    // Structural candidates reserve their following phase even if causally invalid.
+    let candidates: Vec<_> = unique
+        .values()
+        .filter(|s| {
+            s.op == "schreibrecht_uebernehmen"
+                && s.writer_epoch > 0
+                && transfer_error(s, segments).is_none()
+        })
+        .collect();
+    unique
+        .values()
+        .filter(|s| {
+            envelope(s)
+                && s.op != "import_v1"
+                && s.op != "schreibrecht_uebernehmen"
+                && !candidates.iter().any(|t| {
+                    s.writer_epoch == t.writer_epoch
+                        && s.writer == t.writer
+                        && s.sequence > t.sequence
+                })
+        })
+        .min_by_key(|s| key(s))
+}
+
 fn authority_plan<'a>(
     unique: &'a BTreeMap<String, Step>,
     excluded: &BTreeMap<String, String>,
@@ -110,19 +202,7 @@ fn authority_plan<'a>(
     });
     // Before the first explicit transfer, the minimum ordinary step establishes
     // the initial authority. The reserved migration step is never a writer lease.
-    let base = unique
-        .values()
-        .filter(|s| {
-            envelope(s)
-                && s.op != "import_v1"
-                && s.op != "schreibrecht_uebernehmen"
-                && !candidates.iter().any(|t| {
-                    s.writer_epoch == t.writer_epoch
-                        && s.writer == t.writer
-                        && s.sequence > t.sequence
-                })
-        })
-        .min_by_key(|s| key(s));
+    let base = initial_authority(unique, segments);
     let mut epoch = base.map_or(0, |s| s.writer_epoch);
     let mut transfers = vec![];
     for s in candidates {
@@ -177,22 +257,41 @@ fn replay(
     base: Base<'_>,
     transfers: &[&Step],
     excluded: &BTreeMap<String, String>,
+    mode: Replay,
 ) -> ApplyResult {
     let mut stand = initial.map(migrate).unwrap_or_default();
     let mut rejected: BTreeMap<String, String> = BTreeMap::new();
     let mut stale_epochs = 0;
     let mut pending = BTreeSet::new();
+    // Final transfers carry the causal certificate from stage 1 / its fixed point.
+    // Election losers can be valid transfer predecessors without being applied.
     for s in unique.values() {
+        let stale = if s.op == "schreibrecht_uebernehmen" && mode != Replay::Apply {
+            s.writer_epoch <= base.map_or(0, |b| b.writer_epoch)
+        } else {
+            mode != Replay::Causal && !authorized(s, base, transfers)
+        };
         let reason = if let Some(reason) = excluded.get(&s.step_id) {
             Some(reason.as_str())
         } else if !envelope(s) {
             Some("invalid_step")
         } else if s.op == "schreibrecht_uebernehmen" && transfer_error(s, segments).is_some() {
             transfer_error(s, segments)
-        } else if !authorized(s, base, transfers) {
+        } else if stale {
             Some("veraltete_epoche")
-        } else if s.predecessors.iter().any(|id| !unique.contains_key(id)) {
+        } else if !(mode == Replay::Apply && s.op == "schreibrecht_uebernehmen")
+            && s.predecessors.iter().any(|id| !unique.contains_key(id))
+        {
             Some("unknown_predecessor")
+        } else if mode == Replay::Validate
+            && s.op != "schreibrecht_uebernehmen"
+            && s.predecessors.iter().any(|id| {
+                unique.get(id).is_some_and(|p| {
+                    p.op == "schreibrecht_uebernehmen" && !authorized(p, base, transfers)
+                })
+            })
+        {
+            Some("rejected_predecessor")
         } else {
             None
         };
@@ -206,14 +305,16 @@ fn replay(
         }
     }
     let mut accepted = BTreeSet::new();
+    let mut ancestor_epochs = BTreeMap::new();
     while !pending.is_empty() {
         let failed: Vec<_> = pending
             .iter()
             .filter(|id| {
-                unique[*id]
-                    .predecessors
-                    .iter()
-                    .any(|p| rejected.contains_key(p))
+                !(mode == Replay::Apply && unique[*id].op == "schreibrecht_uebernehmen")
+                    && unique[*id]
+                        .predecessors
+                        .iter()
+                        .any(|p| rejected.contains_key(p))
             })
             .cloned()
             .collect();
@@ -224,10 +325,11 @@ fn replay(
         let next = pending
             .iter()
             .filter(|id| {
-                unique[*id]
-                    .predecessors
-                    .iter()
-                    .all(|p| accepted.contains(p))
+                (mode == Replay::Apply && unique[*id].op == "schreibrecht_uebernehmen")
+                    || unique[*id]
+                        .predecessors
+                        .iter()
+                        .all(|p| accepted.contains(p))
             })
             .min_by(|a, b| key(&unique[*a]).cmp(&key(&unique[*b])))
             .cloned();
@@ -241,11 +343,28 @@ fn replay(
             break;
         };
         pending.remove(&id);
+        let step = &unique[&id];
+        let ancestor_epoch = step
+            .predecessors
+            .iter()
+            .filter_map(|p| ancestor_epochs.get(p))
+            .copied()
+            .max()
+            .unwrap_or(0);
+        if mode != Replay::Apply
+            && step.op == "schreibrecht_uebernehmen"
+            && step.writer_epoch <= ancestor_epoch
+        {
+            rejected.insert(id, "veraltete_epoche".into());
+            stale_epochs += 1;
+            continue;
+        }
         // A failed operation is atomic, including metadata.
         let mut candidate = stand.clone();
         match apply(&mut candidate, &unique[&id], segments) {
             Ok(()) => {
                 stand = candidate;
+                ancestor_epochs.insert(id.clone(), ancestor_epoch.max(step.writer_epoch));
                 accepted.insert(id);
             }
             Err(reason) => {
