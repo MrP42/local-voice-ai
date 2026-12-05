@@ -253,7 +253,7 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertNotIn("try?", jump)
         self.assertLess(jump.rindex("guard !Task.isCancelled else { return }"), jump.index("withAnimation {"))
         self.assertIn(".onDisappear { jumpTask?.cancel(); jumpTask = nil }", transcript)
-        self.assertIn("if phase == .interacting { following = false; jumpTask?.cancel() }", transcript)
+        self.assertIn("if phase == .interacting { byHand = true; following = false; jumpTask?.cancel() }", transcript)
         self.assertEqual(jump.count("proxy.scrollTo(id, anchor: anchor)"), 2)
         self.assertIn("withAnimation { proxy.scrollTo(id, anchor: anchor) }", jump)
         self.assertIn("private static let jumpPasses = 3", transcript)
@@ -265,8 +265,10 @@ class LiveStandViewContracts(unittest.TestCase):
                      ".onChange(of: content.volatile) { _, _ in follow(proxy) }",
                      "guard following, jumpTo == nil else { return }",
                      "proxy.scrollTo(Self.endID, anchor: .bottom)",
-                     "if phase == .idle, nearEnd, jumpTo == nil { following = true }",
-                     ".overlay(alignment: .bottom) { if !following { endButton(proxy) } }",
+                     "if byHand, nearEnd, jumpTo != nil { clearJump() }",
+                     "if nearEnd, byHand || jumpTo == nil { following = true }",
+                     # „Zum Ende“ nur abseits des Endes: nicht bei kurzem Transkript und nicht, wenn die Person schon dort ist.
+                     ".overlay(alignment: .bottom) { if !following, !nearEnd { endButton(proxy) } }",
                      "clearJump(); following = true",
                      'Label("Zum Ende", systemImage: "arrow.down")',
                      '.accessibilityIdentifier("liveTranscriptEnd")',

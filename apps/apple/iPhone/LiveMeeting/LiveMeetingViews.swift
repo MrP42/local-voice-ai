@@ -437,6 +437,8 @@ private struct LiveTranscriptView: View {
     /// Das Transkript folgt dem Gespräch, bis die Person selbst wegscrollt oder ein Zitat eine Stelle zeigt.
     @State private var following = true
     @State private var nearEnd = true
+    /// Die Person scrollt gerade selbst (vom ersten Ziehen bis die Liste wieder steht).
+    @State private var byHand = false
     /// Der laufende Sprung. Ein neuer Sprung, eigenes Scrollen und das Verlassen der Ansicht brechen ihn ab.
     @State private var jumpTask: Task<Void, Never>?
 
@@ -451,7 +453,7 @@ private struct LiveTranscriptView: View {
                     geometry.contentSize.height - geometry.visibleRect.maxY < Self.endSlack
                 } action: { _, near in nearEnd = near }
                 .onScrollPhaseChange { _, phase in settle(phase) }
-                .overlay(alignment: .bottom) { if !following { endButton(proxy) } }
+                .overlay(alignment: .bottom) { if !following, !nearEnd { endButton(proxy) } }
                 .onChange(of: jumpTo, initial: true) { _, id in if let id { following = false; jump(to: id, with: proxy) } }
                 // Sicherheitsnetz zur Anfangslage: In langen Listen setzt der Sprung nach, bis das Ende wirklich dasteht.
                 .onAppear { if jumpTo == nil { jump(to: Self.endID, anchor: .bottom, with: proxy) } }
@@ -484,10 +486,14 @@ private struct LiveTranscriptView: View {
     /// So nah am Ende gilt die Liste als „beim Neuesten“.
     private static let endSlack: CGFloat = 120
 
-    /// Wer selbst scrollt, liest nach: Das Folgen ruht. Am Ende angekommen, folgt die Liste wieder.
+    /// Wer selbst scrollt, liest nach: Das Folgen ruht. Am Ende angekommen, folgt die Liste wieder; wer von einer
+    /// zitierten Stelle selbst ans Ende scrollt, hat sie verlassen. Ein Sprung des Programms nimmt die Marke nie weg.
     private func settle(_ phase: ScrollPhase) {
-        if phase == .interacting { following = false; jumpTask?.cancel() }
-        if phase == .idle, nearEnd, jumpTo == nil { following = true }
+        if phase == .interacting { byHand = true; following = false; jumpTask?.cancel() }
+        guard phase == .idle else { return }
+        if byHand, nearEnd, jumpTo != nil { clearJump() }
+        if nearEnd, byHand || jumpTo == nil { following = true }
+        byHand = false
     }
 
     /// Neuer Satz oder neue Wörter: ans Ende, solange die Liste folgt (auch die Zeile, die noch erkannt wird).
