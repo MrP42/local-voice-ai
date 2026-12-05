@@ -216,6 +216,9 @@ extension LiveState {
             if let i = items.firstIndex(where: {
                 duplicate?($0, add, ev) ?? ($0.kind == add.kind && $0.status != .done && Self.norm($0.text) == Self.norm(text))
             }) {
+                // A matched terminal occurrence only consumes the replay. Freeze
+                // the projection too, so later adds cannot match expanded audio.
+                guard items[i].status != .done else { continue }
                 // Doppelt genannt: Belege zusammenführen statt neuer Zeile.
                 items[i].evidence = Self.merge(items[i].evidence, ev)
                 if items[i].owner == nil { items[i].owner = owner }

@@ -17,6 +17,47 @@ def read(path):
 
 
 class LiveRefinementContracts(unittest.TestCase):
+    def test_terminal_duplicates_are_frozen_before_projection_merge(self):
+        core = read('VoiceCore/Sources/VoiceCore/LiveMeeting.swift')
+        duplicate = core.split('if let i = items.firstIndex(where:', 1)[1].split('guard items.count', 1)[0]
+        self.assertRegex(duplicate, r'guard items\[i\].status != \.done else \{ continue \}')
+        freeze = duplicate.index('guard items[i].status != .done')
+        for mutation in ('items[i].evidence =', 'items[i].owner =', 'items[i].due =', 'report.updated.append'):
+            self.assertLess(freeze, duplicate.index(mutation))
+
+    def test_terminal_dedup_requires_original_audio_overlap(self):
+        runtime = read('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift')
+        duplicate = runtime.split('duplicate: {', 1)[1].split('let migrated', 1)[0]
+        self.assertIn('item.kind == add.kind, LiveState.norm(item.text) == LiveState.norm(add.text)', duplicate)
+        self.assertIn('if item.status != .done { return true }', duplicate)
+        self.assertIn('return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', duplicate)
+        self.assertIn('start < current.end && current.start < end', duplicate)
+        self.assertNotRegex(duplicate, r'if item.kind == \.suggestion \{ return true \}')
+
+    def test_closed_topic_replay_uses_frozen_block_range(self):
+        runtime = read('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift')
+        self.assertIn('let closedTopics = blocks.filter { $0.status == "closed" }', runtime)
+        duplicate = runtime.split('duplicate: {', 1)[1].split('let migrated', 1)[0]
+        self.assertIn('item.kind == .topic, let block = closedTopics.first(where: { standEqual($0.id, item.id) })', duplicate)
+        self.assertIn('return overlaps(Double(block.start) / 1000, Double(end) / 1000)', duplicate)
+        self.assertIn(r'block.end ?? block.evidence.map(\.end).max() ?? block.start', duplicate)
+        self.assertNotIn('guard item.kind != .topic else { return false }', duplicate)
+        self.assertIn('topicBlock(for: item.evidence, onlyOpen: true) ?? ungroupedBlock', runtime)
+        self.assertIn('guard !Self.isUngrouped(block), (!onlyOpen || block.status == "open") else { return false }', runtime)
+
+    def test_v2_markers_cannot_fall_back_to_legacy_without_schema(self):
+        migration = read('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift')
+        decode = migration.split('public static func decode(from decoder:', 1)[1].split('private struct Opened', 1)[0]
+        for marker in ('blocks', 'agenda', 'recommendations'):
+            self.assertIn(f'!fields.contains(.{marker})', decode)
+            self.assertLess(decode.index(f'!fields.contains(.{marker})'), decode.index('return migrate('))
+        self.assertRegex(decode, r'guard !fields.contains\(\.blocks\), !fields.contains\(\.agenda\), !fields.contains\(\.recommendations\) else \{\s*throw StandMigrationError.unknownSchema')
+        self.assertIn('fields.contains(.schema), try !fields.decodeNil(forKey: .schema)', decode)
+        self.assertIn('schema == "lva.stand/2" else { throw StandMigrationError.unknownSchema }', decode)
+        self.assertIn('return migrate(try archive(LiveState(from: decoder)))', decode)
+        for path in ('VoiceCore/Sources/VoiceCore/Meetings.swift', 'VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift'):
+            self.assertIn('StandMigration.decode(from:', read(path))
+
     def test_v2_runtime_updates_items_and_confirmation_status(self):
         runtime = read('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift')
         # Check the writes in their executable branches, not just API names.
@@ -301,6 +342,16 @@ class Counterprobes(unittest.TestCase):
         model = 'iPhone/LiveMeeting/LiveMeetingModel.swift'
         core = 'VoiceCore/Sources/VoiceCore/LiveRefinement.swift'
         mutations = [
+            ('VoiceCore/Sources/VoiceCore/LiveMeeting.swift', 'guard items[i].status != .done else { continue }', '// terminal guard removed', 'test_terminal_duplicates_are_frozen_before_projection_merge'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', 'return true', 'test_terminal_dedup_requires_original_audio_overlap'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'start < current.end && current.start < end', 'true', 'test_terminal_dedup_requires_original_audio_overlap'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', 'if item.kind == .suggestion { return true }\n            return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', 'test_terminal_dedup_requires_original_audio_overlap'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'return overlaps(Double(block.start) / 1000, Double(end) / 1000)', 'return false', 'test_closed_topic_replay_uses_frozen_block_range'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', r'block.end ?? block.evidence.map(\.end).max() ?? block.start', 'block.start', 'test_closed_topic_replay_uses_frozen_block_range'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', '!fields.contains(.blocks)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', '!fields.contains(.agenda)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', '!fields.contains(.recommendations)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
+            ('VoiceCore/Sources/VoiceCore/LiveStandMigration.swift', 'try !fields.decodeNil(forKey: .schema)', 'true', 'test_v2_markers_cannot_fall_back_to_legacy_without_schema'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'blocks[b].items[i] = item', '// item update disabled', 'test_v2_runtime_updates_items_and_confirmation_status'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'if let (b, i) = itemPosition(item.id) {', 'if false, let (b, i) = itemPosition(item.id) {', 'test_v2_runtime_updates_items_and_confirmation_status'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'blocks[b].items[i].status = blocks[b].items[i].kind == "question" ? "answered" : "done"', '// confirmation status disabled', 'test_v2_runtime_updates_items_and_confirmation_status'),

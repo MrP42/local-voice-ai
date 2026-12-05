@@ -69,13 +69,20 @@ public enum StandMigration {
         [StandStep(step_id: "migration/v1", writer: "migration/v1", writer_epoch: 0, sequence: 1,
             author: "person", op: "import_v1", legacy_v1: old)]
     }
-    private struct Schema: Decodable { let schema: String? }
+    private enum SchemaKeys: String, CodingKey { case schema, blocks, agenda, recommendations }
     /// Also used by the nested `live` field in a persisted session. Unknown or
     /// malformed schemas fail closed; only absent legacy fields get defaults.
     public static func decode(from decoder: Decoder) throws -> LiveStandV2 {
-        if let schema = try Schema(from: decoder).schema {
-            guard schema == "lva.stand/2" else { throw StandMigrationError.unknownSchema }
+        let fields = try decoder.container(keyedBy: SchemaKeys.self)
+        if fields.contains(.schema), try !fields.decodeNil(forKey: .schema) {
+            guard let schema = try? fields.decode(String.self, forKey: .schema),
+                  schema == "lva.stand/2" else { throw StandMigrationError.unknownSchema }
             return try LiveStandV2(from: decoder)
+        }
+        // Presence, including null, identifies V2. Never discard its collections
+        // by decoding it as a permissive V1 state when the schema is missing.
+        guard !fields.contains(.blocks), !fields.contains(.agenda), !fields.contains(.recommendations) else {
+            throw StandMigrationError.unknownSchema
         }
         return migrate(try archive(LiveState(from: decoder)))
     }

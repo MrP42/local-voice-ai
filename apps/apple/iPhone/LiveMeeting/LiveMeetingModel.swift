@@ -208,6 +208,8 @@ final class LiveMeetingModel: ObservableObject {
     func confirmDone(_ id: String) { if live.confirmDone(id) { checkpoint() } }
     func discard(_ id: String) { if live.discard(id) { checkpoint() } }
     func rejectAnswer(_ id: String) { if live.rejectAnswer(id) { checkpoint() } }
+    public func adoptTarget(_ id: String) -> (blockID: String, title: String)? { live.adoptTarget(id) }
+    public func adoptBlockReason(_ id: String) -> StandAdoptBlockReason? { live.adoptBlockReason(id) }
     func adoptRecommendation(_ id: String) { if live.adoptRecommendation(id) { checkpoint() } }
     func discardRecommendation(_ id: String) { if live.discardRecommendation(id) { checkpoint() } }
 
