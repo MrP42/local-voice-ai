@@ -2,6 +2,7 @@
 // iPhone stempelt `source_hash` (normalisierter Text), der PC schreibt Rohzeichen ohne Stempel.
 // Lauf: node --test scripts/fortschritt-sync.test.mjs (Node >= 22.6).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { register } from "node:module";
 import { stripTypeScriptTypes } from "node:module";
 import { readFileSync } from "node:fs";
@@ -42,7 +43,72 @@ const {
   saveProgress,
   loadProgress,
   beginReadingSession,
+  textProgressKey,
+  audioProgressKey,
 } = await import("../src/lib/library/progress.ts");
+
+const { audioKeyOf } = await import("../src/lib/library/editions.ts");
+const contract = JSON.parse(readFileSync(new URL("./fixtures/progress-sync-contract.json", import.meta.url), "utf8"));
+
+for (const c of contract.keys) {
+  test(`B2a Schlüssel und Transport-ID: ${c.id}`, () => {
+    const key = c.kind === "text" ? textProgressKey(c.page, c.tab)
+      : c.kind === "audio" ? audioProgressKey(c.book)
+      : c.kind === "edition_audio" ? audioKeyOf({ id: c.book }, { id: c.edition, audio_key: c.audio_key })
+      : c.kind === "reading" ? `reading:${c.book}` : c.key;
+    assert.equal(key, c.key);
+    // TypeScript hat keinen Transport-ID-Helfer; Rust und Swift prüfen ihre produktiven Helfer.
+    const id = (k) => `${c.collection === "bookmark" ? "b" : "p"}_${createHash("sha256").update(k, "utf8").digest("hex").slice(0, 40)}`;
+    assert.equal(id(key), c.object_id);
+    assert.notEqual(id(`progress.${key}`), c.object_id, "Gegenprobe: lokaler Präfix ist kein Transport-Schlüssel");
+  });
+}
+
+for (const c of contract.merges) {
+  test(`B2a Zusammenführen: ${c.id}`, { skip: c.pending && `${c.pending}: Sollvertrag noch nicht implementiert` }, () => {
+    const check = (out) => {
+      for (const [key, value] of Object.entries(c.expected)) {
+        assert.deepEqual(out[key] ?? null, value, `${c.id}: ${key}`);
+      }
+      if (c.history) {
+        const { coordinate, ...fields } = c.history;
+        for (const [key, value] of Object.entries(fields)) {
+          assert.deepEqual(out.coordinate_history[coordinate][key], value);
+        }
+      }
+    };
+    check(merge(c.a, c.b));
+    check(merge(c.b, c.a));
+    check(merge(merge(c.a, c.b), c.a));
+    // Gegenprobe: Ersatzschreiben verliert Bereiche/Historie oder den neueren Stand.
+    assert.throws(() => { check(c.a); check(c.b); }, assert.AssertionError);
+  });
+}
+
+test("B2a Textkoordinaten zählen UTF-16, nicht Bytes oder Grapheme", () => {
+  const c = contract.coordinates;
+  assert.equal(c.raw.length, c.raw_utf16);
+  assert.equal(c.normalized.length, c.normalized_utf16);
+  assert.notEqual(Buffer.byteLength(c.raw), c.raw_utf16);
+  assert.notEqual(c.raw_utf16, c.normalized_utf16, "Gegenprobe: Rohposition darf nicht unverändert übernommen werden");
+});
+
+test("B2a Historie verwendet dieselbe Sitzungsunion und eine eigene Buch-ID", () => {
+  const h = contract.history;
+  const c = contract.merges.find(c => c.id === h.merge_case);
+  assert.equal(h.object_id, h.book);
+  assert.equal(h.key, `reading:${h.book}`);
+  assert.deepEqual(merge(c.a, c.b).reading_log, c.expected.reading_log);
+  assert.notEqual(h.object_id, contract.keys.find(c => c.key === h.key).object_id);
+  assert.notDeepEqual(c.b.reading_log, c.expected.reading_log, "Gegenprobe: keine Ersatzhistorie");
+});
+
+for (const c of contract.pending_keys) {
+  test(`B2a Schlüsselabweichung: ${c.id}`, { skip: `${c.package}: Aufrufpfad/Alias noch nicht implementiert` }, () => {
+    // Dokumentarische Anschlussprobe; beim Scharfschalten durch den produktiven Aufruf ersetzen.
+    assert.equal(c.current, c.expected);
+  });
+}
 
 const rec = (extra) => ({
   offset: 10,
