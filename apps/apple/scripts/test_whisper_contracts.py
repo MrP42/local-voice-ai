@@ -48,10 +48,10 @@ class WhisperContracts(unittest.TestCase):
         self.assertIn('case invalidLanguage', (ROOT / 'iPhone/LiveMeeting/LiveCapture.swift').read_text(encoding='utf-8'))
         self.assertIn('let language = try LocalProviders.sttLanguage()',
                       (ROOT / 'iPhone/CPULocalProviders.swift').read_text(encoding='utf-8'))
-        self.assertIn('let locale = try await LocalProviders.speechLocale()',
+        self.assertIn('let locale = try await LocalProviders.speechLocale(selection: settings.language)',
                       (ROOT / 'iPhone/LiveMeeting/LiveCapture.swift').read_text(encoding='utf-8'))
         self.assertIn('static func speechLocale() async throws -> Locale?', source)
-        self.assertIn('let language = try sttLanguage()', source)
+        self.assertIn('let language = try sttLanguage(selection: selected)', source)
         self.assertNotIn('let locale = await speechLocale()', source)
 
     def test_full_language_identifier_before_reduction(self):

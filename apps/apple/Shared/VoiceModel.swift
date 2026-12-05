@@ -500,10 +500,7 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
     #endif
     private func startOriginalPlayback(_ id: UUID, url: URL) {
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            #if os(iOS)
-            try AVAudioSession.sharedInstance().setActive(true)
-            #endif
+            try AudioSessionCoordinator.shared.preparePlayback()
             let player = try AVAudioPlayer(contentsOf: url)
             player.delegate = self
             player.enableRate = true
@@ -549,7 +546,15 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
             if let id = self.playingRecordingId { self.originalPlaybackFailed(id, message: "Audio nicht lesbar – Original bleibt gespeichert") }
         }
     }
+    var captureBlockReason: AudioSessionBlockReason? { capture?.blockReason }
+
     func start() {
+        guard !recording else { return }
+        if let reason = AudioSessionCoordinator.shared.blockReason {
+            status = reason.localizedDescription
+            capture?.start() // publishes the same typed rejection without touching audio
+            return
+        }
         previewingVoiceID = nil
         stopOriginalPlayback()
         #if os(iOS)
@@ -688,8 +693,7 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         if previewingVoiceID == id { stopPlayback(); return }
         stopPlayback()
         guard let voice = PhononEngine.voiceName(id) else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        try? AudioSessionCoordinator.shared.preparePlayback()
         let sample = voice.hasPrefix("de:") ? "Hallo, so klingt meine Stimme. Ich lese dir deine Bücher und Antworten vor." : "Hello, this is how my voice sounds."
         speakPhonon(sample, voice: voice, id: nil, preview: id)
     }
@@ -701,10 +705,7 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         stopOriginalPlayback()
         stopAllSpeech()
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            #if os(iOS)
-            try AVAudioSession.sharedInstance().setActive(true)
-            #endif
+            try AudioSessionCoordinator.shared.preparePlayback()
             let spoken = (try? AttributedString(markdown: text)).map { String($0.characters) } ?? text
             #if os(iOS)
             if !forceSystem, let voice = PhononEngine.voiceName(selectedVoiceID) { speakPhonon(spoken, voice: voice, id: id); return }
@@ -733,10 +734,7 @@ final class VoiceModel: NSObject, ObservableObject, AVSpeechSynthesizerDelegate,
         stopPlayback()
         guard let voice = AVSpeechSynthesisVoice(identifier: id) else { status = "Stimme nicht mehr verfügbar"; refreshVoices(); return }
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            #if os(iOS)
-            try AVAudioSession.sharedInstance().setActive(true)
-            #endif
+            try AudioSessionCoordinator.shared.preparePlayback()
             let utterance = AVSpeechUtterance(string: voice.language.hasPrefix("de") ? "Hallo, so klingt meine Stimme. Ich lese dir deine Antworten vor." : "Hello, this is a preview of my voice.")
             utterance.voice = voice
             currentUtterance = utterance; speakingId = nil; previewingVoiceID = id

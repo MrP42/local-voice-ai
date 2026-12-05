@@ -9,9 +9,9 @@ final class DictationModel: ObservableObject {
 
     private var model: LiveMeetingModel
     private var observation: AnyCancellable?
-    private let finish: (URL, LiveMeetingModel.SessionFile) async -> Void
+    private let finish: LiveMeetingModel.Finish
 
-    init(finish: @escaping (URL, LiveMeetingModel.SessionFile) async -> Void = { url, session in
+    init(finish: @escaping LiveMeetingModel.Finish = { url, session in
         await MeetingLibrary.shared.importLive(url, session)
     }) {
         self.finish = finish
@@ -31,6 +31,7 @@ final class DictationModel: ObservableObject {
     var level: Double { model.level }
     var kind: MeetingKind { model.kind }
     var error: String? { model.error }
+    var captureBlockReason: AudioSessionBlockReason? { model.captureBlockReason }
     var hint: String? { model.hint }
     var requiresMeetingConsent: Bool { model.phase == .awaitingConsent }
     var audioPosition: Double { model.audioPosition }

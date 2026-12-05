@@ -5,8 +5,10 @@ import FoundationModels
 
 enum LocalProviders {
     static func sttLanguage() throws -> String {
-        let defaults = UserDefaults.standard
-        let language = defaults.string(forKey: "sttLanguage") ?? "auto"
+        try sttLanguage(selection: UserDefaults.standard.string(forKey: "sttLanguage") ?? "auto")
+    }
+
+    static func sttLanguage(selection language: String) throws -> String {
         if language == "auto" { return language }
         guard language.range(of: "\\A[A-Za-z]{2,3}([-_][A-Za-z]{4})?([-_]([A-Za-z]{2}|[0-9]{3}))?\\z", options: .regularExpression) != nil else {
             throw LiveCapture.CaptureError.invalidLanguage
@@ -21,8 +23,12 @@ enum LocalProviders {
 
     /// Dieselbe Sprachauswahl für Live-Erkennung, Verfügbarkeitsprüfung und Installation.
     static func speechLocale() async throws -> Locale? {
-        let language = try sttLanguage()
         let selected = UserDefaults.standard.string(forKey: "sttLanguage") ?? "auto"
+        return try await speechLocale(selection: selected)
+    }
+
+    static func speechLocale(selection selected: String) async throws -> Locale? {
+        let language = try sttLanguage(selection: selected)
         let requested = language == "auto" ? Locale.current : Locale(identifier: selected)
         return await SpeechTranscriber.supportedLocale(equivalentTo: requested)
     }

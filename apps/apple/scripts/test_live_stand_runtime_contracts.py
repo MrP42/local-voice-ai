@@ -115,6 +115,26 @@ def model_guard(model):
         assert body(model, f'func {name}(') == f'if live.{name}(id) {{ checkpoint() }}'
 
 
+def tick_guard(model):
+    assert 'private func tick(pending: [LiveSegment], consentVersion: Int) async -> Bool' in model
+    heartbeat = body(model, 'private func heartbeat(')
+    tick = body(model, 'private func tick(')
+    for method in (heartbeat, tick):
+        assert 'Double(live.processed_through) / 1000' in method
+        assert 'live.processedThrough' not in method
+    assert 'live.blocks.flatMap(\\.items)' in tick
+    assert 'LiveSegment.baseId($0.segment_id)' in tick
+    assert 'guard !Task.isCancelled, phase == .recording || phase == .paused else { return false }' in tick
+    assert 'guard transcriptVersion == live.transcript_version else { return false }' in tick
+    assert 'guard consentVersion == consent.version, aiAllowed else' in tick
+    assert 'let before = live.processed_through' in tick
+    assert '_ = try live.apply(delta, segments: prompt.segments)' in tick
+    assert 'return live.processed_through > before' in tick
+    assert 'catch { aiStatus = "KI-Takt übersprungen" return false }' in tick
+    assert not re.search(r'\breturn\s*}', tick), 'Every early tick exit must return Bool'
+    assert tick.index('let before =') < tick.index('try live.apply(') < tick.index('checkpoint()') < tick.index('return live.processed_through > before')
+
+
 class LiveStandRuntimeContracts(unittest.TestCase):
     def test_discard_accepts_proposed_without_evidence(self):
         discard_guard(read(RUNTIME))
@@ -136,6 +156,9 @@ class LiveStandRuntimeContracts(unittest.TestCase):
 
     def test_model_forwards_queries_and_checkpoints_actions(self):
         model_guard(read(MODEL))
+
+    def test_v2_tick_returns_progress_for_session_catch_up(self):
+        tick_guard(read(MODEL))
 
 
 class Counterprobes(unittest.TestCase):
@@ -168,6 +191,12 @@ class Counterprobes(unittest.TestCase):
             (MODEL, model_guard, 'live.adoptBlockReason(id)', 'nil'),
             (MODEL, model_guard, 'if live.adoptRecommendation(id) { checkpoint() }', 'if live.adoptRecommendation(id) { }'),
             (MODEL, model_guard, 'if live.discardRecommendation(id) { checkpoint() }', 'if live.discardRecommendation(id) { }'),
+            (MODEL, tick_guard, 'async -> Bool {', 'async {'),
+            (MODEL, tick_guard, 'Double(live.processed_through) / 1000', 'Double(live.processed_through)'),
+            (MODEL, tick_guard, 'let before = live.processed_through', 'let before = live.processedThrough'),
+            (MODEL, tick_guard, '_ = try live.apply(delta, segments: prompt.segments)', '_ = live.apply(delta, segments: prompt.segments)'),
+            (MODEL, tick_guard, 'return live.processed_through > before', 'return true'),
+            (MODEL, tick_guard, 'guard transcriptVersion == live.transcript_version else { return false }', 'guard transcriptVersion == live.transcript_version else { return }'),
         ]
         for path, guard, old, new in mutations:
             with self.subTest(path=path, mutation=old):

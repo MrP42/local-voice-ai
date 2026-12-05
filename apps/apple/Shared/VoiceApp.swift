@@ -154,11 +154,17 @@ private struct VoiceHome: View {
             MeetingLibraryView(voice: model, capsule: AnyView(captureCapsule),
                                recovery: model.storageIssues.isEmpty ? nil : AnyView(recovery),
                                startAssistant: { showAssistant = true })
+                .modifier(LiveMeetingBarHost())
                 .tabItem { Label("Gespräche", systemImage: "bubble.left.and.bubble.right") }.tag(PhoneTab.conversations)
-            ReadingPagesTab().tabItem { Label("Vorlesen", systemImage: "doc.plaintext") }.tag(PhoneTab.reading)
-            LibraryTab().tabItem { Label("Bibliothek", systemImage: "books.vertical") }.tag(PhoneTab.library)
+            // Verkleinerte Besprechung (lva#1197): In jedem Reiter führt dieselbe Leiste zurück.
+            ReadingPagesTab().modifier(LiveMeetingBarHost())
+                .tabItem { Label("Vorlesen", systemImage: "doc.plaintext") }.tag(PhoneTab.reading)
+            LibraryTab().modifier(LiveMeetingBarHost())
+                .tabItem { Label("Bibliothek", systemImage: "books.vertical") }.tag(PhoneTab.library)
         }
         .sheet(isPresented: $settings.shown) { ModelPanel(model: model) }
+        // Live-Besprechung als Vollbild über allen Reitern; verkleinert läuft sie weiter.
+        .modifier(LiveMeetingCoverHost())
         // Ein Player für Bücher und Seiten, unabhängig vom sichtbaren Reiter.
         .fullScreenCover(isPresented: $libraryPlayback.presented) { LibraryPlayerScreen() }
         // Neue Seite (Fotos, Scan, Einfügen aus jedem Reiter): zum Reiter „Vorlesen“; er öffnet die Seite.
@@ -171,6 +177,8 @@ private struct VoiceHome: View {
         // Ein offenes Gespräch schließt dafür (es liegt über allem und würde die Bestätigung verdecken).
         .onOpenURL { url in
             showAssistant = false
+            // Eine laufende Besprechung wird dafür nur verkleinert; die Aufnahme läuft weiter.
+            MeetingLibrary.shared.liveMeeting.minimize()
             if url.isFileURL { IncomingFiles.shared.add(url); tab = .conversations } else { PairingFlow.shared.open(url) }
         }
         // Text oder Bilder aus dem Teilen-Menü: zur Bibliothek wechseln, dort öffnet das Prüfblatt.
@@ -186,6 +194,7 @@ private struct VoiceHome: View {
             showAssistant = false
             settings.shown = false
             LibraryPlayback.shared.presented = false
+            MeetingLibrary.shared.liveMeeting.minimize()
             tab = .library
             Task {
                 try? await Task.sleep(for: .milliseconds(700))
