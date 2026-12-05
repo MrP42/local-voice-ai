@@ -234,16 +234,7 @@ impl Satzbildner {
             let danach = text[index + zeichen.len_utf8()..].chars().next();
             let dezimal = davor.is_some_and(|c| c.is_ascii_digit())
                 && danach.is_some_and(|c| c.is_ascii_digit());
-            let wort = self.rest.split_whitespace().next_back().unwrap_or("");
-            let abkuerzung = matches!(
-                wort.to_lowercase().as_str(),
-                "z." | "b." | "d." | "h." | "dr." | "prof." | "bzw." | "usw."
-            );
-            // Zusammenhängende Satzschlusszeichen gehören noch zum selben Satz.
-            if zeichen == '\n'
-                || ((matches!(zeichen, '!' | '?') || (zeichen == '.' && !dezimal && !abkuerzung))
-                    && !danach.is_some_and(|c| matches!(c, '.' | '!' | '?')))
-            {
+            if ist_satzende(zeichen, &self.rest, dezimal, danach) {
                 self.abschliessen(spur_id, ausgabe);
             }
         }
@@ -300,6 +291,19 @@ impl Satzbildner {
         self.end_ms = 0;
         self.guete = None;
     }
+}
+
+/// Gemeinsame Satzgrenze für Medien und Live-Quellen; Text endet am Zeichen.
+pub(crate) fn ist_satzende(zeichen: char, text: &str, dezimal: bool, danach: Option<char>) -> bool {
+    let wort = text.split_whitespace().next_back().unwrap_or("");
+    let abkuerzung = matches!(
+        wort.to_lowercase().as_str(),
+        "z." | "b." | "d." | "h." | "dr." | "prof." | "bzw." | "usw."
+    );
+    // Zusammenhängende Satzschlusszeichen gehören noch zum selben Satz.
+    zeichen == '\n'
+        || ((matches!(zeichen, '!' | '?') || (zeichen == '.' && !dezimal && !abkuerzung))
+            && !danach.is_some_and(|c| matches!(c, '.' | '!' | '?')))
 }
 
 fn normalisiert(text: &str) -> String {
