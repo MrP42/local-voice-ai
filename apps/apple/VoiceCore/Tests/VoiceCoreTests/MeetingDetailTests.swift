@@ -6,14 +6,33 @@ private actor QuestionProbe {
     func record(_ request: ModelRequest) { requests.append(request) }
 }
 
+private actor QuestionPause {
+    private var arrived = false
+    private var released = false
+    private var arrival: CheckedContinuation<Void, Never>?
+    private var release: CheckedContinuation<Void, Never>?
+    func wait() async {
+        arrived = true; arrival?.resume(); arrival = nil
+        if !released { await withCheckedContinuation { release = $0 } }
+    }
+    func waitUntilPaused() async {
+        if !arrived { await withCheckedContinuation { arrival = $0 } }
+    }
+    func resume() { released = true; release?.resume(); release = nil }
+}
+
 private struct QuestionModel: ModelProvider {
     var route: ModelRoute = .local(modelId: "question-test")
     let probe: QuestionProbe
     let reply: String
+    var failure: ModelFailure? = nil
+    var pause: QuestionPause? = nil
     func stream(_ request: ModelRequest, authorization: ModelAuthorization) -> AsyncThrowingStream<ModelEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    if let failure { throw failure }
+                    await pause?.wait()
                     try await ModelProviderCheck.confirm(self, request, authorization)
                     await probe.record(request)
                     continuation.yield(.delta(reply)); continuation.finish()
@@ -58,12 +77,24 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
 
     func testNamesRequireSpeakerAndLiteralEvidence() throws {
         var doc = document()
+        XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "s1"))
+        doc.segments[0].text = "Ich bin Anna. Anna übernimmt die Aufgabe."
         try doc.setSpeakerName("Anna", for: "s1")
         XCTAssertEqual(doc.speakerNames?["s1"], "Anna")
         XCTAssertThrowsError(try doc.setSpeakerName("Berta", for: "s1"))
         XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "unknown"))
         let restored = try JSONDecoder().decode(MeetingDocument.self, from: JSONEncoder().encode(doc))
         XCTAssertEqual(restored.speakerNames, doc.speakerNames)
+    }
+
+    func testSelfIntroductionMustBelongToNamedSpeaker() throws {
+        var doc = document()
+        doc.segments.append(.init(index: 8, start: 20, end: 30, text: "Hier spricht Anna.", speaker: "s2"))
+        XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "s1"))
+        try doc.setSpeakerName("Anna", for: "s2")
+        XCTAssertEqual(doc.verifiedSpeakerName(for: "s2"), "Anna")
+        doc.segments[0].text = "Ich bin Anna begegnet."
+        XCTAssertThrowsError(try doc.setSpeakerName("Anna", for: "s1"))
     }
 
     func testUnsubstantiatedAnswerAndForgedEvidence() throws {
@@ -168,7 +199,7 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         let doc = try await archive.importMedia(source, duration: 60)
         let note = try await archive.addNote(doc.id, text: "Notiz", at: 10)
         try await archive.appendChunk(doc.id, offset: 0, nextOffset: 60,
-            segments: [.init(index: 0, start: 0, end: 60, text: "Anna spricht.", speaker: "s1")])
+            segments: [.init(index: 0, start: 0, end: 60, text: "Hier spricht Anna.", speaker: "s1")])
         try await archive.updateNote(doc.id, noteId: note.id, text: "Geändert")
         try await archive.setSpeakerName(doc.id, speaker: "s1", name: "Anna")
         let reopened = try MeetingArchive(root: folder, quota: 100)
@@ -185,7 +216,7 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         let doc = document(), probe = QuestionProbe()
         let route = ModelRoute.endpoint(id: UUID())
         let model = QuestionModel(route: route, probe: probe, reply: "unused")
-        let state = ModelAccessState(targets: [route: ModelResolvedTarget(vendor: "Test",
+        let state = ModelAccessState(policy: .open, targets: [route: ModelResolvedTarget(vendor: "Test",
             url: URL(string: "https://example.invalid/v1/chat/completions")!)])
         do {
             _ = try await ModelGate.open(model, purpose: .meetingMinutes, subjectId: doc.id.uuidString,
@@ -195,4 +226,130 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
         let requests = await probe.requests
         XCTAssertTrue(requests.isEmpty)
     }
+    func testAnswerWithDifferentNameThanQuoteIsUnsupported() throws {
+        let data = Data(#"{"text":"Berta übernimmt","evidence":[{"segmentId":"final:7","start":10,"end":20,"speaker":"s1","quote":"Anna übernimmt"}],"unsupported":false,"calculation":""}"#.utf8)
+        XCTAssertTrue(try MeetingQuestions.validate(data, document: document()).unsupported)
+    }
+
+    func testExportRejectsLegacyMentionAndAcceptsExplicitUserAssignment() throws {
+        var doc = document()
+        doc.speakerNames = ["s1": "Anna"]
+        XCTAssertFalse(MeetingExport.text(doc).contains("[Anna]"))
+        try doc.setSpeakerName("Berta", for: "s1", userAssigned: true)
+        let restored = try JSONDecoder().decode(MeetingDocument.self, from: JSONEncoder().encode(doc))
+        XCTAssertTrue(MeetingExport.text(restored).contains("[Berta]"))
+        try doc.setSpeakerName(nil, for: "s1")
+        XCTAssertFalse(MeetingExport.text(doc).contains("[Berta]"))
+    }
+
+    func testQuestionFitsSmallContextAndSelectsRelevantLateSegment() async throws {
+        var doc = document()
+        doc.segments = (0..<50).map { .init(index: $0, start: 0, end: 1,
+            text: String(repeating: "Unwichtiger Inhalt. ", count: 100)) }
+        doc.segments.append(.init(index: 99, start: 10, end: 20, text: "Anna übernimmt die Aufgabe."))
+        let probe = QuestionProbe()
+        let model = QuestionModel(probe: probe,
+            reply: #"{"text":"Unbekannt","evidence":[],"unsupported":true,"calculation":""}"#)
+        let session = try await ModelGate.open(model, purpose: .meetingMinutes, subjectId: doc.id.uuidString,
+            dataCategories: ["Transkript", "Teilnehmernamen"], state: ModelAccessState())
+        _ = try await MeetingQuestions.answer("Welche Aufgabe übernimmt Anna?", document: doc,
+            session: session, contextTokens: 4096)
+        let requests = await probe.requests
+        let request = try XCTUnwrap(requests.first)
+        XCTAssertLessThanOrEqual(request.messages.reduce(0) { $0 + $1.text.utf8.count } + request.maxTokens + 256, 4096)
+        XCTAssertLessThanOrEqual(request.maxTokens, 1024)
+        XCTAssertTrue(request.messages.last?.text.contains("Anna übernimmt") == true)
+    }
+
+    func testQuestionRechecksDocumentImmediatelyBeforeSending() async throws {
+        let doc = document(), probe = QuestionProbe()
+        let model = QuestionModel(probe: probe, reply: "unused")
+        let session = try await ModelGate.open(model, purpose: .meetingMinutes, subjectId: doc.id.uuidString,
+            dataCategories: ["Transkript", "Teilnehmernamen"], state: ModelAccessState())
+        do {
+            _ = try await MeetingQuestions.answer("Wer?", document: doc, session: session,
+                beforeSend: { throw ModelFailure.stateChanged })
+            XCTFail("Gelöschtes Dokument gesendet")
+        } catch { XCTAssertEqual(error as? ModelFailure, .stateChanged) }
+        let requests = await probe.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    @MainActor
+    func testQuestionTriesNextCandidateAfterMemoryFailureAndChecksItsGate() async throws {
+        let doc = document(), probe = QuestionProbe()
+        let first = ModelChoice(route: .local(modelId: "qwen"), label: "Qwen", contextTokens: 4096)
+        let second = ModelChoice(route: .local(modelId: "apple"), label: "Apple", contextTokens: 4096)
+        let external = ModelChoice(route: .endpoint(id: UUID()), label: "Extern", contextTokens: 4096)
+        let state = ModelAccessState(policy: .open, targets: [external.route: ModelResolvedTarget(vendor: "Test",
+            url: URL(string: "https://example.invalid/v1/chat/completions")!)])
+        var attempted: [ModelRoute] = []
+        let reply = #"{"text":"Unbekannt","evidence":[],"unsupported":true,"calculation":""}"#
+        let answer = try await MeetingQuestions.answer("Wer?", document: doc, candidates: [first, external, second]) { choice in
+            attempted.append(choice.route)
+            return try await ModelGate.open(QuestionModel(route: choice.route, probe: probe, reply: reply,
+                failure: choice == first ? .unavailable : nil),
+                purpose: .meetingMinutes, subjectId: doc.id.uuidString,
+                dataCategories: ["Transkript", "Teilnehmernamen"], state: state)
+        }
+        XCTAssertTrue(answer.unsupported)
+        XCTAssertEqual(attempted, [first.route, external.route, second.route])
+        let requests = await probe.requests
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testCancelledLocalQuestionDoesNotSend() async throws {
+        let doc = document(), probe = QuestionProbe(), pause = QuestionPause()
+        let model = QuestionModel(probe: probe, reply: "unused", pause: pause)
+        let session = try await ModelGate.open(model, purpose: .meetingMinutes, subjectId: doc.id.uuidString,
+            dataCategories: ["Transkript", "Teilnehmernamen"], state: ModelAccessState())
+        let task = Task { try await MeetingQuestions.answer("Wer?", document: doc, session: session) }
+        await pause.waitUntilPaused()
+        task.cancel()
+        await pause.resume()
+        do {
+            _ = try await task.value
+            XCTFail("Abgebrochene lokale Frage gesendet")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        let requests = await probe.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testRevokedQuestionCannotSendAfterDeletion() async throws {
+        let doc = document(), probe = QuestionProbe(), pause = QuestionPause()
+        let route = ModelRoute.endpoint(id: UUID())
+        let state = ModelAccessState(policy: .open, targets: [route: ModelResolvedTarget(vendor: "Test",
+            url: URL(string: "https://example.invalid/v1/chat/completions")!)])
+        let categories = ["Transkript", "Teilnehmernamen"]
+        let resolved = try await state.consentScope(route: route, purpose: .meetingMinutes,
+            subjectId: doc.id.uuidString, dataCategories: categories)
+        let scope = try XCTUnwrap(resolved?.0)
+        await state.record(ModelConsentRecord(scope: scope, grantedAt: Date()))
+        let session = try await ModelGate.open(QuestionModel(route: route, probe: probe, reply: "unused", pause: pause),
+            purpose: .meetingMinutes, subjectId: doc.id.uuidString, dataCategories: categories, state: state)
+        let task = Task { try await MeetingQuestions.answer("Wer?", document: doc, session: session) }
+        await pause.waitUntilPaused()
+        await state.revokeAll(subjectId: doc.id.uuidString)
+        await pause.resume()
+        do {
+            _ = try await task.value
+            XCTFail("Widerrufene Frage gesendet")
+        } catch { XCTAssertEqual(error as? ModelFailure, .consentMissing) }
+        let requests = await probe.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testUnknownPolicyBlocksExternalQuestionRoute() async throws {
+        let doc = document(), probe = QuestionProbe()
+        let route = ModelRoute.endpoint(id: UUID())
+        let state = ModelAccessState(policy: .unknown, targets: [route: ModelResolvedTarget(vendor: "Test",
+            url: URL(string: "https://example.invalid/v1/chat/completions")!)])
+        do {
+            _ = try await ModelGate.open(QuestionModel(route: route, probe: probe, reply: "unused"),
+                purpose: .meetingMinutes, subjectId: doc.id.uuidString,
+                dataCategories: ["Transkript", "Teilnehmernamen"], state: state)
+            XCTFail("Unbekannte Richtlinie hat externe Route erlaubt")
+        } catch { XCTAssertEqual(error as? ModelFailure, .blockedByPolicy) }
+    }
+
 }

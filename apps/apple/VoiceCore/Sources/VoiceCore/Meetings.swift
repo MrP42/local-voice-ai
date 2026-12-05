@@ -249,6 +249,8 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var personalNotes: [MeetingNote]?
     /// Nur durch Transkriptstellen belegte Zuordnungen; fehlt in Altarchiven.
     public var speakerNames: [String: String]?
+    /// Explizite Nutzerzuordnungen mit dem bestätigten Namen; Altwerte sind kein Identitätsbeleg.
+    public var speakerNameAssignments: [String: String]?
     /// Im Live-Lauf ausgelassene Bereiche; der Abschluss-Pass liest weiterhin das ganze Original.
     public var deferredRefinement: [LiveRefinementRange]?
     public var minutesCheckpoint: MinutesCheckpoint?
@@ -465,8 +467,8 @@ public actor MeetingArchive {
     public func deleteNote(_ id: UUID, noteId: UUID) throws {
         var doc = try load(id); try doc.deleteNote(noteId); try save(doc)
     }
-    public func setSpeakerName(_ id: UUID, speaker: String, name: String?) throws {
-        var doc = try load(id); try doc.setSpeakerName(name, for: speaker); try save(doc)
+    public func setSpeakerName(_ id: UUID, speaker: String, name: String?, userAssigned: Bool = false) throws {
+        var doc = try load(id); try doc.setSpeakerName(name, for: speaker, userAssigned: userAssigned); try save(doc)
     }
 
     /// Besprechung samt Original endgültig löschen: erst unsichtbar machen (ein Rename), dann entfernen.
@@ -693,7 +695,7 @@ public enum MeetingExport {
     public static func text(_ doc: MeetingDocument) -> String {
         var lines = [doc.originalName, "", "Transkript", ""]
         lines += doc.segments.map { item in
-            let speaker = item.speaker.map { "[" + (doc.speakerNames?[$0] ?? $0) + "] " } ?? ""
+            let speaker = item.speaker.map { "[" + (doc.verifiedSpeakerName(for: $0) ?? $0) + "] " } ?? ""
             return speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if !doc.notes.isEmpty {
