@@ -1,6 +1,6 @@
 # Zielbild: Von der Erfassung zum Wissen (iPhone, Watch, Desktop)
 
-Stand 05.12.2026, Fassung 4 (Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
+Stand 05.12.2026, Fassung 5 (Ablage als Knopf oben statt Reiter, Patrick 05:32 MEZ; Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
 Gilt für `apps/apple` (iPhone, Watch) und `apps/local-voice` (Windows, macOS). Dieses Dokument ist der Plan;
 die Umsetzung läuft über das Epic #1135 und seine Pakete (Abschnitt 11).
 
@@ -52,7 +52,7 @@ Lesart zweier Diktatfehler im Auftrag: „porch“ = pptx, „Claus Modelle“ =
 
 ## 4. Modulschnitt
 
-### 4.1 iPhone (fünf Reiter)
+### 4.1 iPhone (vier Reiter, Ablage über einen Knopf oben)
 
 | Reiter neu | Entsteht aus | Inhalt |
 |---|---|---|
@@ -60,7 +60,13 @@ Lesart zweier Diktatfehler im Auftrag: „porch“ = pptx, „Claus Modelle“ =
 | Vorlesen | unverändert (PR #1134) | Texte und Seiten |
 | Bibliothek | unverändert | Bücher und Hörbücher |
 | **Wissen** | neu | Notizbuch-Darstellung: Räume, Abschnitte, Seiten; Suchen und Fragen; Eingang; Gedächtnis |
-| Ablage | erweitert | Dateien aller Geräte, erzeugte Dokumente sortiert; iPhone darf hineinlegen |
+| Ablage (kein Reiter) | erweitert | Dateien aller Geräte, erzeugte Dokumente sortiert; iPhone darf hineinlegen |
+
+Patrick 05.12., 05:32 MEZ: Die Ablage ist kein eigener Menüpunkt unten, sondern oben über einen Knopf
+erreichbar. Die Reiterleiste hat damit vier Einträge: Gespräche, Vorlesen, Bibliothek, Wissen. Der
+Ordner-Knopf steht in der Kopfzeile jedes Reiters an derselben Stelle (links von Plus und Einstellungen) und
+öffnet die Ablage als eigene Seite mit Zurück. Aus einem Gespräch oder einem Raum heraus öffnet er gleich
+den zugehörigen Ordner. Der Abgleichzustand der Ablage steht dort als Statuszeile, nicht mehr als Wolke.
 
 Kopfzeilen, Suche und Listenform folgen den iOS-Regeln vom 05.12. (#1134): Titel groß oben, runde Suche erst
 beim Herunterziehen, Plus-Menü statt Kacheln, kompakte Zeilen, eine Scrollleiste.
@@ -134,7 +140,7 @@ Raum (Projekt, wai://projekte/projekt/<ULID>)
 | Sicherung und Umzug | Raum als Paket exportieren und einlesen (Markdown, Dateien, Verweise) | neu |
 
 Am iPhone erscheint der Raum an drei Stellen: als Filter und Marke in Gespräche, als Notizbuch in Wissen und
-als Ordner in der Ablage. Es gibt keinen sechsten Reiter „Projekte“.
+als Ordner in der Ablage. Es gibt keinen eigenen Reiter „Projekte“.
 
 ## 6. Der Erfassungsweg
 
@@ -349,7 +355,7 @@ Claude-Worker nach HTML-Vorschau; Codex prüft alles. iOS-Merge nach Mac-Tor und
 | Etappe | Ergebnis für den Nutzer | Pakete |
 |---|---|---|
 | 0 Grundlagen | Schutzvertrag und Stand-Vertrag stehen, bevor etwas das Gerät verlässt | R2 Teil a, I4 |
-| 1 Live am iPhone | Ein Reiter Gespräche, Kalender oben rechts (lokal), Stand mit Verlauf und Empfehlungen, danach Rechenverteilung mit Rückfall für Stand und Protokoll; externe Wege nur je Anfrage über das bestehende `model_chat`, noch kein abonnierender Mitrechner | I1, I2, I3, I6, dann I5 und V1 |
+| 1 Live am iPhone | Ein Reiter Gespräche, Ablage über den Knopf oben, Kalender oben rechts (lokal), Stand mit Verlauf und Empfehlungen, danach Rechenverteilung mit Rückfall für Stand und Protokoll; externe Wege nur je Anfrage über das bestehende `model_chat`, noch kein abonnierender Mitrechner | I1, I11, I2, I3, I6, dann I5 und V1 |
 | 2 Räume | Projekträume auf allen Geräten, Regeln und Klassen gelten überall | R1, R2 Teil b |
 | 3 Über Geräte | Gespräche und Stand auf allen Geräten, der PC wird abonnierender Mitrechner (erst jetzt freigeschaltet) und transkribiert laufend, Dokumente landen sortiert in der Ablage | S1, dann S2, D2 und V2; S3; A1, dann I8 und D5 |
 | 4 Wissen | Modul Wissen auf allen Geräten, Zuordnung mit Vorschlag | D1, D4, I7, I9 |
@@ -372,6 +378,7 @@ Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 | I8 | #1143 | iPhone: Erzeugen und Ablage-Schreibweg |
 | I9 | #1144 | iPhone: Zuordnen und Eingang |
 | I10 | #1145 | iPhone: Strom der Sitzung |
+| I11 | #1171 | iPhone: Ablage über den Knopf oben statt als Reiter |
 | S1 | #1146 | Abgleich Gespräche |
 | S2 | #1147 | Abgleich Stand und Mitrechner |
 | S3 | #1148 | Abgleich Planung zum iPhone |
