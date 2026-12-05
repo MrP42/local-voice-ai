@@ -233,6 +233,27 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertLess(case.index('search.typeText("TEST-grounded")'), case.index("ready.tap()"))
         self.assertIn("label BEGINSWITH 'Probe-Fehler'", case)
 
+    def test_pane_band_stays_reachable_after_a_jump(self):
+        """Nach dem Sprung zu einem Zitat bleibt der Reiterwechsel erreichbar (Mac-Lauf bfe4db98)."""
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
+        page = view.split("private var page: some View", 1)[1].split("private func scroll(", 1)[0]
+        self.assertIn("pinnedViews: [.sectionHeaders]", page)
+        self.assertIn("} header: { pinnedBand }", page)
+        # Das Band steht genau einmal im Blatt und liegt auf einer deckenden Fläche.
+        self.assertEqual(len(re.findall(r"^\s+paneBand$", view, re.M)), 1)
+        band = page.split("private var pinnedBand: some View", 1)[1]
+        self.assertIn(".background { VoicePalette.background.padding(.horizontal, -16) }", band)
+        # Ein neuer Reiter beginnt oben; der Sprung zum Zitat behält seine eigene Stelle.
+        self.assertIn(".onChange(of: pane)", page)
+        self.assertIn("if scrollTarget == nil { proxy.scrollTo(Self.pageTop, anchor: .top) }", page)
+        tests = (ROOT / "UITests/VoiceUITests.swift").read_text("utf-8")
+        case = tests.split("func testMeetingResultsCopyAndExport()", 1)[1].split("\n    func ", 1)[0]
+        # Der Test tippt den Reiter erst, wenn das Blatt zu ist und das Band still steht.
+        jump = case.split("evidence.tap()", 1)[1]
+        self.assertLess(jump.index("evidence.waitForNonExistence"), jump.index("settle(notesTab)"))
+        self.assertLess(jump.index("settle(notesTab)"), jump.index("notesTab.tap()"))
+        self.assertIn("private func settle(_ element: XCUIElement", tests)
+
     def test_answers_show_claims_as_cited_never_as_verified(self):
         """Fassung i2c: je Aussage der Status „zitiert“ mit Sprung ins Original; Namen nur aus eigener Zuordnung."""
         view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")

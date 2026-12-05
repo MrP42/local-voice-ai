@@ -229,6 +229,19 @@ final class VoiceUITests: XCTestCase {
         }
         return element.waitForExistence(timeout: 10)
     }
+    /// Wartet, bis ein Element antippbar ist und sich nicht mehr bewegt (Blatt schließt, Liste scrollt nach).
+    private func settle(_ element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
+        guard element.waitForExistence(timeout: timeout) else { return false }
+        let end = Date().addingTimeInterval(timeout)
+        var last = CGRect.null
+        while Date() < end {
+            let frame = element.frame
+            if element.isHittable, frame == last { return true }
+            last = frame
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return false
+    }
     private func openAssistant(_ app: XCUIApplication) {
         app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
@@ -790,11 +803,15 @@ final class VoiceUITests: XCTestCase {
         keepScreenshot(app, name: "Aufzeichnung-Fragen")
         // Ein Tipp auf das Zitat schließt das Blatt und zeigt die Stelle im Transkript.
         evidence.tap()
+        XCTAssertTrue(evidence.waitForNonExistence(timeout: 5), "Das Blatt „Fragen“ schließt sich")
         XCTAssertTrue(app.descendants(matching: .any)["meetingSegment"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
-        app.buttons["Meine Notizen"].tap()
+        // Der Sprung scrollt kurz nach dem Schließen zur Stelle; erst danach steht das Reiterband still.
+        let notesTab = app.buttons["Meine Notizen"]
+        XCTAssertTrue(settle(notesTab), "Das Reiterband bleibt nach dem Sprung erreichbar")
+        notesTab.tap()
         let noteField = app.descendants(matching: .any)["meetingNoteField"].firstMatch
-        XCTAssertTrue(noteField.waitForExistence(timeout: 5))
+        XCTAssertTrue(noteField.waitForExistence(timeout: 5), "Der Reiter „Meine Notizen“ zeigt das Notizfeld")
         noteField.tap(); noteField.typeText("Testnotiz zum Gespräch")
         app.buttons["meetingNoteAdd"].tap()
         XCTAssertTrue(app.staticTexts["Testnotiz zum Gespräch"].waitForExistence(timeout: 5), "Die Notiz steht in der Liste")

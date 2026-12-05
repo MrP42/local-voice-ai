@@ -72,19 +72,36 @@ struct MeetingDetailView: View {
             .onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }
     }
 
+    private static let pageTop = "meetingPageTop"
+
     private var page: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12, pinnedViews: [.sectionHeaders]) {
                     top
-                    paneBand
-                    paneContent
-                    timings
+                    Section {
+                        paneContent
+                        timings
+                    } header: { pinnedBand }
                 }
                 .padding(16)
+                .id(Self.pageTop)
             }
             .onChange(of: scrollTarget) { _, target in scroll(to: target, with: proxy) }
+            .onChange(of: pane) { _, _ in
+                // Ein neuer Reiter beginnt oben; der Sprung zu einem Zitat setzt seine Stelle selbst.
+                if scrollTarget == nil { proxy.scrollTo(Self.pageTop, anchor: .top) }
+            }
         }
+    }
+
+    /// Das Reiterband bleibt beim Scrollen oben stehen, damit der Wechsel auch mitten im Transkript erreichbar ist.
+    /// Die Fläche dahinter deckt, sonst scheint der Inhalt durch.
+    private var pinnedBand: some View {
+        paneBand
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background { VoicePalette.background.padding(.horizontal, -16) }
     }
 
     private func scroll(to target: String?, with proxy: ScrollViewProxy) {
