@@ -1,6 +1,6 @@
 # Zielbild: Von der Erfassung zum Wissen (iPhone, Watch, Desktop)
 
-Stand 05.12.2026, Fassung 6 (Abschnitt 7 an den umgesetzten Stand-Vertrag aus I4 angeglichen; Ablage als Knopf oben statt Reiter, Patrick 05:32 MEZ; Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
+Stand 05.12.2026, Fassung 6 (Abschnitt 7 an den umgesetzten Stand-Vertrag aus I4 angeglichen; Kopfzeile mit zwei Symbolen und Kalender oben rechts in Gespräche, Abschnitt 4.1; Ablage als Knopf oben statt Reiter, Patrick 05:32 MEZ; Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
 Gilt für `apps/apple` (iPhone, Watch) und `apps/local-voice` (Windows, macOS). Dieses Dokument ist der Plan;
 die Umsetzung läuft über das Epic #1135 und seine Pakete (Abschnitt 11).
 
@@ -56,7 +56,7 @@ Lesart zweier Diktatfehler im Auftrag: „porch“ = pptx, „Claus Modelle“ =
 
 | Reiter neu | Entsteht aus | Inhalt |
 |---|---|---|
-| **Gespräche** | Sprechen + Transkripte | Eine kompakte Liste aller gesprochenen Erfassungen (Notiz, Diktat, Besprechung, Gespräch mit Assistent); Aufnahme-Kapsel; oben rechts Kalender, Plus, Einstellungen |
+| **Gespräche** | Sprechen + Transkripte | Eine kompakte Liste aller gesprochenen Erfassungen (Notiz, Diktat, Besprechung, Gespräch mit Assistent); Aufnahme-Kapsel; oben rechts Kalender und Plus (Ablage und Einstellungen im Plus-Menü) |
 | Vorlesen | unverändert (PR #1134) | Texte und Seiten |
 | Bibliothek | unverändert | Bücher und Hörbücher |
 | **Wissen** | neu | Notizbuch-Darstellung: Räume, Abschnitte, Seiten; Suchen und Fragen; Eingang; Gedächtnis |
@@ -64,8 +64,13 @@ Lesart zweier Diktatfehler im Auftrag: „porch“ = pptx, „Claus Modelle“ =
 
 Patrick 05.12., 05:32 MEZ: Die Ablage ist kein eigener Menüpunkt unten, sondern oben über einen Knopf
 erreichbar. Die Reiterleiste hat damit vier Einträge: Gespräche, Vorlesen, Bibliothek, Wissen. Der
-Ordner-Knopf steht in der Kopfzeile jedes Reiters an derselben Stelle (links von Plus und Einstellungen) und
-öffnet die Ablage als eigene Seite mit Zurück. Aus einem Gespräch oder einem Raum heraus öffnet er gleich
+Ordner-Knopf steht in der Kopfzeile links vom Plus und öffnet die Ablage als eigene Seite mit Zurück.
+
+Neben dem großen Titel ist nur Platz für zwei Symbole (gemessen an PR #1175: drei Symbole kürzen den Titel).
+Einstellungen liegen deshalb in jedem Reiter im Plus-Menü. In „Gespräche“ belegt das Kalender-Symbol den
+Platz oben rechts neben dem Plus, wie von Patrick gewünscht; die Ablage steht dort als eigener, klar
+beschrifteter Abschnitt „Ablage öffnen“ im Plus-Menü. Vorlesen, Bibliothek und Wissen behalten den
+sichtbaren Ordner-Knopf. Das ist eine bewusste Ausnahme von „an derselben Stelle“ (Codex-Entscheid 05.12.). Aus einem Gespräch oder einem Raum heraus öffnet er gleich
 den zugehörigen Ordner. Der Abgleichzustand der Ablage steht dort als Statuszeile, nicht mehr als Wolke.
 
 Kopfzeilen, Suche und Listenform folgen den iOS-Regeln vom 05.12. (#1134): Titel groß oben, runde Suche erst
@@ -80,8 +85,9 @@ beim Herunterziehen, Plus-Menü statt Kacheln, kompakte Zeilen, eine Scrollleist
 - Die Arterkennung ordnet nur ein (Notiz, Aufgabe, Erinnerung, längeres Diktat). Sie ersetzt das Tor nicht.
   Hört die App im Diktat weitere Stimmen, pausiert sie und verlangt den Nachweis, bevor es weitergeht
   (Regel aus #247: „Person kommt hinzu“ = pausieren und neu bestätigen).
-- Plus-Menü: Besprechung aufnehmen, Mit Assistent sprechen, Audio importieren, Foto oder Scan, Text einfügen.
-- Kalender-Symbol oben rechts: Blatt „Termine“ mit geplanten Terminen (aus der Besprechungsplanung und aus
+- Plus-Menü: Besprechung aufnehmen, Mit Assistent sprechen, Audio importieren, Foto oder Scan, Text einfügen,
+  Termin planen; darunter als eigene Abschnitte „Ablage öffnen“ und „Einstellungen“.
+- Kalender-Symbol oben rechts (Trefferfläche 44 × 44 pt, eigene VoiceOver-Beschriftung „Termine“): Blatt „Termine“ mit geplanten Terminen (aus der Besprechungsplanung und aus
   dem Gerätekalender, nur lesend, nach ausdrücklicher Erlaubnis) und „Termin planen“. Aus einem Termin heraus
   startet die Aufnahme mit Titel, Teilnehmenden, Agenda und Raum. Was aus dem Termin ins Gespräch übernommen
   und was davon an ein Modell weitergegeben wird, ist getrennt einstellbar (Titel, Teilnehmende, Agenda).
