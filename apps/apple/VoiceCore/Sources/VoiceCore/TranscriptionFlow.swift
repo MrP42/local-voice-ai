@@ -54,7 +54,7 @@ public final class TranscriptionFlow {
 
     public static func transcribeRemaining<R: TranscriptionSliceRecognizer>(
         offset initialOffset: Double, duration: Double, recognizer: R,
-        adopt: (R.Result, Double, Double) async throws -> Double
+        adopt: @MainActor (R.Result, Double, Double) async throws -> Double
     ) async throws {
         var offset = initialOffset
         while offset < duration {
