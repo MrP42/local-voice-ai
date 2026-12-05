@@ -214,12 +214,14 @@ public struct AblageKontingent: Equatable, Sendable {
 
     public var anteil: Double { kontingent == 0 ? 0 : min(1, Double(belegt) / Double(kontingent)) }
 
-    /// „1,2 MB von 32 GB belegt“ (deutsche Zahlenschreibweise, 1000er-Einheiten wie die Systemanzeige).
+    /// „Hub-Speicher (alle Inhalte): 1,2 MB von 32 GB belegt“ (deutsche Zahlenschreibweise, 1000er-Einheiten wie die
+    /// Systemanzeige). Der Hub zählt `used` über ALLE Blobs des Kontos (Bücher, Hörbücher, Stimmen, Ablage); die Zeile darf
+    /// deshalb nicht wie der Platzbedarf der Ablage klingen.
     public var text: String {
         let f = ByteCountFormatter()
         f.countStyle = .file
         f.zeroPadsFractionDigits = false
-        let basis = "\(f.string(fromByteCount: Int64(clamping: belegt))) von \(f.string(fromByteCount: Int64(clamping: kontingent))) belegt"
+        let basis = "Hub-Speicher (alle Inhalte): \(f.string(fromByteCount: Int64(clamping: belegt))) von \(f.string(fromByteCount: Int64(clamping: kontingent))) belegt"
         return voll ? basis + " (voll)" : basis
     }
 }
