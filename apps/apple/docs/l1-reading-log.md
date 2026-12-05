@@ -1,5 +1,9 @@
 # Lesesitzungen und Fortschritt (#795, L1)
 
+Der gemeinsame Schlüssel-, Koordinaten- und Konfliktvertrag steht unter
+[Fortschritt-Sync B2a](b2-progress-sync-contract.md) (lva#1014), einschließlich
+gemeinsamer Fixtures und ausdrücklich markierter Folgearbeiten.
+
 `fortschritt.json` führt je Buch `progress.reading:<buch-id>` als normalen
 Fortschrittsdatensatz mit `offset: 0` und `reading_log`. Historie und Protokoll
 reisen über die eigene Sync-Sammlung `reading_history`; die Positionsdaten

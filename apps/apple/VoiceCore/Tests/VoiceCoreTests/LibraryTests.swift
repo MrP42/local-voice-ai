@@ -2,6 +2,105 @@ import XCTest
 @testable import VoiceCore
 
 final class LibraryTests: XCTestCase {
+    private func progressContractFixture() throws -> [String: Any] {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("local-voice/scripts/fixtures/progress-sync-contract.json"))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func contractRecord(_ value: Any) throws -> ProgressRecord {
+        try JSONDecoder().decode(ProgressRecord.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    private func matchesProgressContract(_ record: ProgressRecord, _ c: [String: Any]) throws -> Bool {
+        let out = try JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as! [String: Any]
+        func matches(_ record: [String: Any], _ fields: [String: Any]) -> Bool {
+            fields.allSatisfy { key, value in
+                (record[key] as? NSObject ?? NSNull()) == (value as! NSObject)
+            }
+        }
+        guard matches(out, c["expected"] as! [String: Any]) else { return false }
+        if var history = c["history"] as? [String: Any] {
+            let coordinate = history.removeValue(forKey: "coordinate") as! String
+            let saved = (out["coordinate_history"] as? [String: [String: Any]])?[coordinate] ?? [:]
+            return matches(saved, history)
+        }
+        return true
+    }
+
+    func testSharedProgressContract() throws {
+        let fixture = try progressContractFixture()
+        XCTAssertEqual(fixture["schema"] as? Int, 1)
+        for c in fixture["keys"] as! [[String: Any]] {
+            let expected = c["key"] as! String
+            var key = expected
+            switch c["kind"] as! String {
+            case "text": key = LibraryProgress.textKey(pageId: c["page"] as! String, tab: c["tab"] as! String)
+            case "audio": key = LibraryProgress.audioKey(bookId: c["book"] as! String)
+            case "edition_audio":
+                key = BookEdition(id: c["edition"] as! String, lang: "en", title: "Synthetic",
+                                  audioKey: c["audio_key"] as! String).audioKey
+            case "reading": key = "reading:\(c["book"] as! String)"
+            default: break // Bookmark-Verbrauch am iPhone ist ein eigenes Paket.
+            }
+            XCTAssertEqual(key, expected, c["id"] as! String)
+            let objectId = c["collection"] as! String == "bookmark"
+                ? LibrarySyncFormat.bookmarkObjectId : LibrarySyncFormat.progressObjectId
+            XCTAssertEqual(objectId(key), c["object_id"] as! String)
+            XCTAssertNotEqual(objectId("progress." + key), c["object_id"] as! String, "Gegenprobe: lokaler Präfix")
+        }
+        for c in fixture["merges"] as! [[String: Any]] where c["pending"] == nil {
+            let a = try contractRecord(c["a"]!), b = try contractRecord(c["b"]!)
+            let merged = LibraryProgress.merge(a, b)
+            XCTAssertTrue(try matchesProgressContract(merged, c), c["id"] as! String)
+            XCTAssertTrue(try matchesProgressContract(LibraryProgress.merge(b, a), c), c["id"] as! String)
+            XCTAssertTrue(try matchesProgressContract(LibraryProgress.merge(merged, a), c), c["id"] as! String)
+            let replacementPasses = try matchesProgressContract(a, c) && matchesProgressContract(b, c)
+            XCTAssertFalse(replacementPasses, "Gegenprobe: Ersatzschreiben")
+        }
+        let c = fixture["coordinates"] as! [String: Any]
+        let raw = c["raw"] as! String, normalized = c["normalized"] as! String
+        XCTAssertEqual(raw.utf16.count, c["raw_utf16"] as! Int)
+        XCTAssertEqual(normalized.utf16.count, c["normalized_utf16"] as! Int)
+        XCTAssertEqual(LiveTranslation.hashInput(raw), normalized)
+        XCTAssertNotEqual(raw.utf8.count, raw.utf16.count, "Gegenprobe: UTF-8-Bytes")
+        XCTAssertNotEqual(raw.utf16.count, normalized.utf16.count)
+    }
+
+    func testSharedProgressContractB2f() throws {
+        let cases = try progressContractFixture()["merges"] as! [[String: Any]]
+        try XCTSkipIf(cases.contains { $0["pending"] != nil }, "B2f: Gleichstand und Herkunft noch nicht implementiert")
+        for c in cases where c["pending"] != nil {
+            let a = try contractRecord(c["a"]!), b = try contractRecord(c["b"]!)
+            XCTAssertTrue(try matchesProgressContract(LibraryProgress.merge(a, b), c))
+            XCTAssertTrue(try matchesProgressContract(LibraryProgress.merge(b, a), c))
+        }
+    }
+
+    func testSharedProgressContractHistory() throws {
+        let fixture = try progressContractFixture()
+        let h = fixture["history"] as! [String: String]
+        let c = try XCTUnwrap((fixture["merges"] as! [[String: Any]]).first { $0["id"] as? String == h["merge_case"] })
+        let book = h["book"]!, key = h["key"]!
+        let a = SyncedReadingHistory(book: book, records: [key: try contractRecord(c["a"]!)])
+        let b = SyncedReadingHistory(book: book, records: [key: try contractRecord(c["b"]!)])
+        XCTAssertEqual(h["collection"], LibrarySyncFormat.collectionReadingHistory)
+        XCTAssertEqual(h["object_id"], book)
+        for merged in [a.merging(b), b.merging(a)] {
+            XCTAssertEqual(merged.book, book)
+            XCTAssertTrue(try matchesProgressContract(try XCTUnwrap(merged.records[key]), c))
+        }
+        XCTAssertFalse(try matchesProgressContract(try XCTUnwrap(b.records[key]), c), "Gegenprobe: Ersatzhistorie")
+    }
+
+    func testSharedProgressContractPendingKeys() throws {
+        let cases = try progressContractFixture()["pending_keys"] as! [[String: Any]]
+        try XCTSkipIf(!cases.isEmpty, "B2d/B2e: dokumentarische Schlüsselproben beim Scharfschalten an produktive Aufrufe anbinden")
+        for c in cases { XCTAssertEqual(c["current"] as! String, c["expected"] as! String) }
+    }
+
     func testMergeRetainsLegacyFrontierAcrossRewind() {
         // Edition, Kurzbuch und Live benutzen getrennte Schlüssel, aber dieselbe Merge-Regel.
         for edition in ["de", "en", "kurzbuch", "live"] {
