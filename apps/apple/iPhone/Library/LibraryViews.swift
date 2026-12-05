@@ -327,7 +327,10 @@ struct LibraryShelf: View {
                     } description: {
                         Text("Füge EPUB, PDF, TXT oder ein Hörbuch (MP3, M4A, M4B) aus der Dateien-App hinzu. Mehrere Audiodateien zusammen werden ein Hörbuch mit Teilen. Text kannst du auch einfügen oder aus Fotos und Scans lesen lassen.")
                     } actions: {
-                        Button("Buch hinzufügen") { importing = true }.buttonStyle(.borderedProminent)
+                        // Eigene Farben wie bei „Vorlesen“: Unter Tint und Schriftfarbe der App war die Beschriftung
+                        // unlesbar (hell: dunkel auf dunkel, dunkel: hell auf Gelb; Simulatorbilder zu lva#1201).
+                        Button("Buch hinzufügen") { importing = true }
+                            .buttonStyle(.borderedProminent).tint(VoicePalette.brand).foregroundStyle(VoicePalette.ink)
                         Button("Text einfügen") { intake.startEmpty() }.buttonStyle(.bordered)
                     }
                 }
