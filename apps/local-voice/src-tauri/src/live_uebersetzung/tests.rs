@@ -228,6 +228,103 @@ fn korrigierte_grenzen_loeschen_ueberzaehlige_zeilen_mit_derselben_nummer() {
 }
 
 #[test]
+fn bereits_geleerte_einheiten_erhalten_bei_jeder_revision_aktuelle_zeiten() {
+    let mut k = kern(&["en"]);
+    k.eingang(eingang(1, 0, 100, "A, B,", Stand::Vorlaeufig))
+        .unwrap();
+    assert_eq!(erledigen(&mut k, 0).len(), 2);
+    k.eingang(eingang(1, 0, 200, "AB,", Stand::Vorlaeufig))
+        .unwrap();
+    // Zwischen den letzten beiden Revisionen keine Ereignisse abholen.
+    k.eingang(eingang(1, 0, 300, "ABC,", Stand::Vorlaeufig))
+        .unwrap();
+    let events = erledigen(&mut k, 0);
+    assert_eq!(events.len(), 2);
+    assert_eq!((events[0].nr, events[0].bis_ms), (1, 300));
+    assert_eq!(
+        (events[1].nr, events[1].von_ms, events[1].bis_ms),
+        (2, 300, 300)
+    );
+    assert!(events[1].quelle.text.is_empty());
+    assert!(events[1].ziel.text.is_empty());
+
+    // Auch eine bereits ausgegebene Leerzeile braucht ein Zeitupdate.
+    k.eingang(eingang(1, 0, 400, "ABC,", Stand::Vorlaeufig))
+        .unwrap();
+    let events = erledigen(&mut k, 0);
+    assert_eq!(events.len(), 2);
+    assert_eq!((events[1].von_ms, events[1].bis_ms), (400, 400));
+    k.eingang(eingang(1, 0, 400, "ABC,", Stand::Vorlaeufig))
+        .unwrap();
+    assert!(erledigen(&mut k, 0).is_empty());
+    k.pause(0, 750).unwrap();
+    assert!(erledigen(&mut k, 0).is_empty());
+}
+
+#[test]
+fn zufaellige_revisionen_erhalten_monotone_zeitachsen_je_sprache() {
+    // Fester Seed und eigener Generator: reproduzierbar ohne neue Abhängigkeit.
+    let mut seed = 0x1158_cafe_f00d_u64;
+    let mut zufall = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 32
+    };
+    let texte = [
+        "A, B, C, D,",
+        "AB, C,",
+        "ABC,",
+        "Änderung, mit Rest",
+        "Ohne Grenze",
+        "",
+        "Neu. Noch ein Satz!",
+        "eins zwei drei vier fünf sechs sieben acht neun zehn elf zwölf Rest",
+    ];
+    for folge in 0..64 {
+        let mut k = kern(&["en", "fr"]);
+        let mut zeilen = BTreeMap::new();
+        let mut ausgaben = 0;
+        for revision in 0..64 {
+            let text = texte[zufall() as usize % texte.len()];
+            let von = zufall() % 1000;
+            let bis = von + zufall() % 2000;
+            let stand = if revision == 63 {
+                Stand::Endgueltig
+            } else {
+                Stand::Vorlaeufig
+            };
+            k.eingang(eingang(1, von, bis, text, stand)).unwrap();
+            if zufall() % 3 != 0 && revision != 63 {
+                continue;
+            }
+            let events = erledigen(&mut k, 0);
+            ausgaben += events.len();
+            for event in events {
+                zeilen.insert((event.ziel.sprache.clone(), event.nr), event);
+            }
+            // Konsumenten ersetzen Zeilen nach Sprache und Nummer. Daher die
+            // gesamte aktuelle Ansicht prüfen, auch bei nur teilweiser Ausgabe.
+            for sprache in ["en", "fr"] {
+                let mut ende = 0;
+                for ((ziel, nr), event) in &zeilen {
+                    if ziel != sprache {
+                        continue;
+                    }
+                    assert!(
+                        ende <= event.von_ms && event.von_ms <= event.bis_ms,
+                        "Folge {folge}, Revision {revision}, {sprache}, Nr. {nr}: \
+                         vorheriges Ende {ende}, Zeit {}–{}",
+                        event.von_ms,
+                        event.bis_ms
+                    );
+                    ende = event.bis_ms;
+                }
+            }
+        }
+        assert!(ausgaben > 0);
+    }
+}
+
+#[test]
 fn neue_teilfassung_darf_vorlaeufige_grenzen_wieder_oeffnen() {
     let mut k = kern(&["en"]);
     k.eingang(eingang(1, 0, 100, "Hallo,", Stand::Vorlaeufig))

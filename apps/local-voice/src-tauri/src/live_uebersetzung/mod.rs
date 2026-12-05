@@ -345,7 +345,9 @@ impl Kern {
         for nr in &self.aktuelle_nummern[anzahl..] {
             self.offen.retain(|_, a| a.nr != *nr);
             if let Some(u) = self.einheiten.iter_mut().find(|u| u.nr == *nr) {
-                if u.text.is_empty() && u.stand == e.stand {
+                // Auch unverändert leere Zeilen müssen der revidierten
+                // Zeitachse folgen und bei Zeitänderungen erneut ausgegeben werden.
+                if u.text.is_empty() && u.stand == e.stand && u.von_ms == bis && u.bis_ms == bis {
                     continue;
                 }
                 u.text.clear();
