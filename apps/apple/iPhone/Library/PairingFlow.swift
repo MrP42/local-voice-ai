@@ -123,9 +123,9 @@ final class PairingFlow: ObservableObject {
         task = Task { [weak self] in
             var email = ""
             do {
-                let confirmed = try await session.run(stage: { stage in
-                    await MainActor.run { self?.show(stage, run) }
-                }, approve: { paired in
+                let confirmed = try await session.run(stage: { [weak self] stage in
+                    await MainActor.run { [weak self] in self?.show(stage, run) }
+                }, approve: { [weak self] paired in
                     await self?.approve(paired, ask: ask, run: run) ?? false
                 }, adopt: { paired in
                     try await MainActor.run {

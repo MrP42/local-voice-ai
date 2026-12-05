@@ -134,7 +134,7 @@ struct LiveBadge: View {
         let source = playback.liveSource
         var failureMessage: String?
         do {
-            try await session.prepareTranslation()
+            try await TranslationPreparation(session: session).prepare()
             failureMessage = "Das Sprachpaket fehlt noch. Bitte erneut versuchen."
         } catch {
             // Getrennte Fehlerpfade (Spez §3): abgelehnt, kein Netz, sonst Paketstatus neu lesen.
@@ -283,5 +283,14 @@ struct LiveLanguageSections: View {
         case .unsupported: return "Live · auf diesem iPhone nicht verfügbar"
         case .unknown: return "Live · wird geprüft …"
         }
+    }
+}
+
+/// Only this call uses the session: one handoff to the nonisolated async API, never shared or reused.
+private struct TranslationPreparation: @unchecked Sendable {
+    let session: TranslationSession
+
+    func prepare() async throws {
+        try await session.prepareTranslation()
     }
 }

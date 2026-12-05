@@ -58,8 +58,8 @@ enum AblageAnzeigeText {
             var von = auszug.startIndex
             while let r = auszug.range(of: w, options: [.caseInsensitive, .diacriticInsensitive], range: von..<auszug.endIndex) {
                 if let a = AttributedString.Index(r.lowerBound, within: s), let b = AttributedString.Index(r.upperBound, within: s) {
-                    s[a..<b].font = .body.weight(.semibold)
-                    s[a..<b].backgroundColor = VoicePalette.brand.opacity(0.45)
+                    s[a..<b][AttributeScopes.SwiftUIAttributes.FontAttribute.self] = .body.weight(.semibold)
+                    s[a..<b][AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self] = VoicePalette.brand.opacity(0.45)
                 }
                 von = r.upperBound
             }

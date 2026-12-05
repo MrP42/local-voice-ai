@@ -48,7 +48,7 @@ final class AssistantSources: ObservableObject {
         let corpus = AssistantCorpus()
         self.corpus = corpus
         indexer = AssistantIndexer(corpus: corpus)
-        watch.setObserver { [weak self] in Task { @MainActor in self?.changeFinished() } }
+        watch.setObserver { [weak self] in Task { @MainActor [weak self] in self?.changeFinished() } }
         // Der Speicher der Notizen (auch auf der Uhr im Einsatz) meldet über diese Weiche: VOR jeder Änderung an Text oder Bestand.
         let meldestelle = watch
         NoteChangeHook.shared.install {
@@ -101,9 +101,9 @@ final class AssistantSources: ObservableObject {
         let root = MeetingDirectory.root
         let indexer = self.indexer
         running = Task { [weak self] in
-            let report = await Task.detached(priority: .utility) {
-                await indexer.run(notes: notes, books: books, meetingsRoot: root) { done, total in
-                    Task { @MainActor in self?.setProgress(done, total) }
+            let report = await Task.detached(priority: .utility) { [weak self] in
+                await indexer.run(notes: notes, books: books, meetingsRoot: root) { [weak self] done, total in
+                    Task { @MainActor [weak self] in self?.setProgress(done, total) }
                 }
             }.value
             self?.finish(report, mark: mark)
@@ -192,7 +192,7 @@ private struct BookJob: Sendable {
 
 /// Baut und pflegt den Index abseits des Hauptthreads. Die Obergrenze für den Gesamttext hält der Index selbst (`admit`).
 private actor AssistantIndexer {
-    struct Report {
+    struct Report: Sendable {
         var skipped = 0
         var cancelled = false
     }

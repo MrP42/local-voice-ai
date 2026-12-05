@@ -2066,23 +2066,29 @@ extension LibraryPlayback {
     }
 }
 
+// Each callback hands the retained utterance to exactly one MainActor task;
+// only that task uses it, so a delayed callback cannot match a reused address.
+private struct LibrarySpeechCallback: @unchecked Sendable {
+    let utterance: AVSpeechUtterance
+}
+
 extension LibraryPlayback: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
+        let callback = LibrarySpeechCallback(utterance: utterance)
         Task { @MainActor in
-            guard let current = self.currentUtterance, ObjectIdentifier(current) == id else { return }
+            guard self.currentUtterance === callback.utterance else { return }
             self.systemVoiceReached(range)
         }
     }
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        let id = ObjectIdentifier(utterance)
+        let callback = LibrarySpeechCallback(utterance: utterance)
         Task { @MainActor in
-            if let preview = self.previewUtterance, ObjectIdentifier(preview) == id,
+            if self.previewUtterance === callback.utterance,
                let active = self.previewState.active {
                 self.finishVoicePreview(active.token)
                 return
             }
-            guard let current = self.currentUtterance, ObjectIdentifier(current) == id else { return }
+            guard self.currentUtterance === callback.utterance else { return }
             self.paragraphFinished()
         }
     }
@@ -2090,9 +2096,9 @@ extension LibraryPlayback: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(
         _ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance
     ) {
-        let id = ObjectIdentifier(utterance)
+        let callback = LibrarySpeechCallback(utterance: utterance)
         Task { @MainActor in
-            guard let preview = self.previewUtterance, ObjectIdentifier(preview) == id,
+            guard self.previewUtterance === callback.utterance,
                   let active = self.previewState.active else { return }
             self.finishVoicePreview(active.token)
         }

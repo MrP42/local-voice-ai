@@ -118,7 +118,7 @@ class AudioSessionContracts(unittest.TestCase):
         probes = [
             ("func start()", "self.audioLease", "self.blockReason = error", "} catch {"),
             ("func stop()", "audioLease", "saveRecording(finishedAt:", "recorder?.stop()"),
-            ("func audioRecorderDidFinishRecording(", "self.audioLease", "self.saveRecording()", "guard self.recorder.map(ObjectIdentifier.init) == identity else { return }"),
+            ("func audioRecorderDidFinishRecording(", "self.audioLease", "self.saveRecording()", "guard self.recorder === callback.recorder else { return }"),
         ]
         for signature, lease, following, preceding in probes:
             with self.subTest(function=signature):
