@@ -221,7 +221,7 @@ class LiveStandViewContracts(unittest.TestCase):
             "confirmDone: actions.confirmDone, discard: actions.discard, rejectAnswer: actions.rejectAnswer,",
             "adoptProposal: actions.adoptProposal, discardProposal: actions.discardProposal, jump: jump)",
             "LiveStandView(display: display, aiAllowed: content.aiAllowed, select: { selection = $0 },",
-            "confirmDone: actions.confirmDone, openAgenda: { showAgenda = true }, lead: lead)",
+            "confirmDone: actions.confirmDone, openAgenda: { showAgenda = true }, lead: lead,",
             ".sheet(isPresented: $showAgenda, onDismiss: showPending) {",
             "LiveAgendaSheet(display: display) { pendingSelection = $0 }",
             "pendingSelection = nil; selection = next",
@@ -231,7 +231,7 @@ class LiveStandViewContracts(unittest.TestCase):
             "onMarker: actions.setMarker,",
             "onPause: { content.recording ? actions.pause() : actions.resume() },",
             "onClose: { tableMode = false })",
-            "Button { tableMode = true } label: {",
+            'Button("Tischmodus", systemImage: "arrow.up.left.and.arrow.down.right") { tableMode = true }',
             'barButton("Merker", "flag", id: "liveMarker", action: actions.setMarker)',
             'barButton("Weiter", "play.fill", id: "livePause", action: actions.resume)',
             'barButton("Pause", "pause.fill", id: "livePause", action: actions.pause)',
@@ -331,7 +331,9 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertIn("Text(LiveMeetingScreen.clock(content.seconds)).font(.headline.monospacedDigit()).lineLimit(1).fixedSize()", board)
         compact = board.split("private var compactHeader: some View", 1)[1].split("@ViewBuilder private var hintBanner", 1)[0]
         self.assertIn("clock", compact)
-        self.assertIn("tableButton", compact)
+        # Verkleinern und das Menü (Tischmodus, KI-Auswertung, Einstellungen) bleiben auch bei größter Schrift fest oben (lva#1197).
+        self.assertIn("minimizeButton", compact)
+        self.assertIn("moreMenu", compact)
         self.assertNotIn("titleText", compact)
         lead = board.split("private var lead: AnyView? {", 1)[1].split("/// Statuszeile", 1)[0]
         self.assertIn("guard large else { return nil }", lead)
@@ -344,7 +346,8 @@ class LiveStandViewContracts(unittest.TestCase):
         self.assertIn("if let lead { lead }", screen.split("private struct LiveTranscriptView", 1)[1])
         self.assertIn("VStack(alignment: .leading, spacing: 12) { lead; notesEditor.frame(minHeight: 320) }", board)
         # Bedienknöpfe mit festem Symbol nennen ihren Namen beim Gedrückthalten.
-        self.assertIn('.accessibilityShowsLargeContentViewer { Label("Tischmodus", systemImage: "arrow.up.left.and.arrow.down.right") }', board)
+        self.assertIn('.accessibilityShowsLargeContentViewer { Label("Verkleinern", systemImage: "chevron.down") }', board)
+        self.assertIn('.accessibilityShowsLargeContentViewer { Label("Mehr", systemImage: "ellipsis") }', board)
         views = read(VIEWS[0])
         button = views.split("private func actionButton(", 1)[1].split("\n}\n", 1)[0]
         self.assertIn("if typeSize.isAccessibilitySize { Text(title).multilineTextAlignment(.center) } else { Label(title, systemImage: icon) }", button)

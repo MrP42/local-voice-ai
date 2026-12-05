@@ -101,7 +101,8 @@ struct LiveStandProbeScreen: View {
             adoptProposal: { id in stand.adoptRecommendation(id) },
             discardProposal: { id in stand.discardRecommendation(id) },
             notesChanged: {},
-            minimize: { MeetingLibrary.shared.liveMeeting.minimize() },
+            // Verkleinern schließt nur das Vollbild; die Probe gilt weiter als laufend (Leiste „Besprechung läuft“).
+            minimize: { dismiss() },
             changeAI: { grant in
                 // Wie in der Aufnahme: anhalten, die Stelle merken, erst das Blatt entscheidet.
                 scopeFor = LiveScopeRequest(grant: grant, position: LiveStandProbe.seconds, resumes: !paused,

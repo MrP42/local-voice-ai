@@ -167,7 +167,7 @@ class TabHeaderTests(unittest.TestCase):
         tab_bar_guard(sources)
         probes = [
             (APP, 'Label("Gespräche", systemImage: "bubble.left.and.bubble.right")', 'Label("Transkripte", systemImage: "doc.text")'),
-            (APP, "            LibraryTab().tabItem {", '            AblageStart().tabItem { Label("Ablage", systemImage: "folder") }.tag(PhoneTab.library)\n            LibraryTab().tabItem {'),
+            (APP, "            LibraryTab().modifier(LiveMeetingBarHost())", '            AblageStart().tabItem { Label("Ablage", systemImage: "folder") }.tag(PhoneTab.library)\n            LibraryTab().modifier(LiveMeetingBarHost())'),
             (APP, "enum PhoneTab: Hashable { case conversations, reading, library }", "enum PhoneTab: Hashable { case conversations, reading, library, ablage }"),
             ("iPhone/Ablage/AblageViews.swift", "struct AblageStart: View {", "struct AblageTab: View {\n    var body: some View { NavigationStack { AblageStart() } }\n}\n\nstruct AblageStart: View {"),
         ]

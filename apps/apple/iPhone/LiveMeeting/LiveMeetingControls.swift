@@ -107,8 +107,6 @@ struct LiveMeetingBar: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .shadow(color: Color.black.opacity(0.12), radius: 12, y: 4)
         .padding(.horizontal, 16).padding(.bottom, 8)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
         .accessibilityLabel(title + ", " + status + ", " + LiveMeetingScreen.clock(seconds))
         .accessibilityHint("Öffnet die Besprechung")
         .accessibilityIdentifier("liveMeetingBar")
@@ -116,9 +114,9 @@ struct LiveMeetingBar: View {
 
     @ViewBuilder private var dot: some View {
         if needsAttention {
-            Image(systemName: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Color.orange)
+            Image(systemName: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Color.orange).accessibilityHidden(true)
         } else {
-            Circle().fill(phase == .recording ? VoicePalette.danger : Color.gray).frame(width: 10, height: 10)
+            Circle().fill(phase == .recording ? VoicePalette.danger : Color.gray).frame(width: 10, height: 10).accessibilityHidden(true)
         }
     }
 }

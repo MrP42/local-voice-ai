@@ -245,6 +245,98 @@ final class VoiceUITests: XCTestCase {
         }
         return element.waitForExistence(timeout: 10)
     }
+    /// Öffnet das Menü im Kopf der Live-Ansicht und tippt einen Eintrag (Tischmodus, KI-Auswertung, Einstellungen).
+    private func liveMenu(_ app: XCUIApplication, item: String, file: StaticString = #filePath, line: UInt = #line) {
+        let more = app.buttons["liveMore"]
+        XCTAssertTrue(settle(more), "Das Menü im Kopf der Live-Ansicht fehlt", file: file, line: line); more.tap()
+        let entry = app.buttons[item]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "Im Menü fehlt \(item)", file: file, line: line); entry.tap()
+    }
+    /// Öffnet die Live-Ansicht der Probe über das Plus-Menü von „Gespräche“.
+    private func openLiveProbe(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        app.launchArguments = ["--live-stand-probe", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), file: file, line: line); add.tap()
+        let record = app.buttons["recordMeeting"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10), file: file, line: line); record.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["liveStand"].firstMatch.waitForExistence(timeout: 10), file: file, line: line)
+    }
+    /// Besprechung verkleinern und zurückkehren (lva#1197, Rückmeldung vom Gerät 05.12.2026: „während Besprechung kann man
+    /// auch nicht raus aus dem Fenster“, keine Einstellungen). Die Probe zeichnet nichts auf; geprüft wird die Oberfläche:
+    /// Einstellungen als Blatt über der Besprechung, Verkleinern, die Leiste in jedem Reiter, der Rückweg und das Ende.
+    func testLiveMeetingMinimizesAndReturnsFromEveryTab() {
+        let app = XCUIApplication()
+        openLiveProbe(app)
+        let any = app.descendants(matching: .any)
+        // Einstellungen öffnen über der Besprechung und sagen, was für diese Aufnahme festgelegt ist.
+        liveMenu(app, item: "liveSettings")
+        XCTAssertTrue(any["settingsRecordingNotice"].firstMatch.waitForExistence(timeout: 10),
+                      "Die Einstellungen nennen, was während der Aufnahme festgelegt ist")
+        keepScreenshot(app, name: "Live-Einstellungen")
+        app.buttons["Fertig"].tap()
+        // Verkleinern: Die App ist wieder frei, die Leiste steht in jedem Reiter.
+        let minimize = app.buttons["liveMinimize"]
+        XCTAssertTrue(settle(minimize)); minimize.tap()
+        let bar = app.buttons["liveMeetingBar"]
+        XCTAssertTrue(settle(bar), "Verkleinert zeigt „Gespräche“ die Leiste zur laufenden Besprechung")
+        XCTAssertTrue(bar.label.contains("TEST Jour fixe Digitalisierung"), bar.label)
+        XCTAssertTrue(bar.label.contains("27:14"), "Die Leiste nennt die Uhr: \(bar.label)")
+        XCTAssertFalse(app.buttons["record"].exists, "Während der Besprechung ist das Mikrofon belegt: keine Aufnahme-Kapsel")
+        keepScreenshot(app, name: "Live-verkleinert-Gespräche")
+        for tab in ["Vorlesen", "Bibliothek"] {
+            app.tabBars.buttons[tab].tap()
+            XCTAssertTrue(settle(bar), "\(tab): Die Leiste steht in jedem Reiter")
+            keepScreenshot(app, name: "Live-verkleinert-\(tab)")
+        }
+        // Zurück aus der Bibliothek; erneut verkleinert bleibt der Reiter stehen, in dem man war.
+        bar.tap()
+        XCTAssertTrue(any["liveStand"].firstMatch.waitForExistence(timeout: 10), "Die Leiste führt zurück in die Besprechung")
+        liveMenu(app, item: "liveMinimizeItem")
+        XCTAssertTrue(settle(bar))
+        XCTAssertTrue(app.navigationBars["Bibliothek"].exists, "Nach dem Verkleinern steht der Reiter, in dem man war")
+        // Ende der Aufnahme: Leiste weg, Kapsel wieder da.
+        bar.tap()
+        let stop = app.buttons["liveStop"]
+        XCTAssertTrue(settle(stop)); stop.tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 10), "Nach dem Ende gibt es keine Leiste mehr")
+        app.tabBars.buttons["Gespräche"].tap()
+        XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10), "Nach dem Ende ist die Aufnahme-Kapsel wieder da")
+    }
+    /// KI-Auswertung nachträglich beenden und wieder freigeben (lva#1197): über das Menü und über die Karte im Stand.
+    /// Das Blatt nennt die Stelle, an der die Aufnahme angehalten ist; „Abbrechen“ ändert nichts.
+    func testLiveAIScopeChangesFromMenuAndStand() {
+        let app = XCUIApplication()
+        openLiveProbe(app)
+        let any = app.descendants(matching: .any)
+        let confirm = app.buttons["liveScopeConfirm"], cancel = app.buttons["liveScopeCancel"]
+        let card = any["liveWithoutAI"].firstMatch
+        // Beenden über das Menü; der Abbruch lässt alles, wie es war.
+        liveMenu(app, item: "liveAIRevoke")
+        XCTAssertTrue(any["liveScopePaused"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Aufnahme angehalten bei 27:14'")).firstMatch.exists,
+                      "Das Blatt nennt die Stelle der Aufnahme")
+        keepScreenshot(app, name: "Live-KI-beenden")
+        XCTAssertTrue(settle(cancel)); cancel.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(card.exists, "Nach „Weiter auswerten“ bleibt die KI-Auswertung an")
+        liveMenu(app, item: "liveAIRevoke")
+        XCTAssertTrue(settle(confirm)); confirm.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "Ohne KI-Auswertung zeigt der Stand die Karte mit dem Knopf")
+        XCTAssertTrue(any["liveSummary"].firstMatch.exists, "Der bisherige Stand bleibt stehen")
+        keepScreenshot(app, name: "Live-ohne-KI")
+        // Freigeben über die Karte im Stand.
+        let grant = app.buttons["liveGrantAI"]
+        XCTAssertTrue(settle(grant)); grant.tap()
+        XCTAssertTrue(settle(confirm))
+        XCTAssertEqual(confirm.label, "Alle haben zugestimmt – freigeben")
+        keepScreenshot(app, name: "Live-KI-freigeben")
+        confirm.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Nach der Freigabe verschwindet die Karte")
+        // Das Menü bietet danach wieder das Beenden an.
+        liveMenu(app, item: "liveAIRevoke")
+        XCTAssertTrue(settle(cancel)); cancel.tap()
+    }
     /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
     /// zwei Symbole, Ablage und Plus, also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links, frisch geöffnet
     /// und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
@@ -1026,7 +1118,7 @@ final class VoiceUITests: XCTestCase {
         let marker = app.buttons["liveMarker"]
         XCTAssertTrue(settle(marker)); marker.tap()
         XCTAssertTrue(any["liveMarkerCount"].firstMatch.waitForExistence(timeout: 5), "Der Merker wird gezählt")
-        app.buttons["liveTableOpen"].tap()
+        liveMenu(app, item: "liveTableOpen")
         let topic = any["liveTableTopic"].firstMatch
         XCTAssertTrue(topic.waitForExistence(timeout: 5))
         XCTAssertEqual(topic.label, "Schulung", "Der Tischmodus zeigt das laufende Thema")
@@ -1063,7 +1155,7 @@ final class VoiceUITests: XCTestCase {
         let any = app.descendants(matching: .any)
         // Titel, Status und Hinweis stehen bei größter Schrift ungekürzt als Kopf im scrollenden Inhalt.
         XCTAssertTrue(app.staticTexts["TEST Jour fixe Digitalisierung"].waitForExistence(timeout: 10))
-        for id in ["liveMarker", "livePersonJoined", "liveStop", "livePause", "liveNote", "liveTableOpen"] {
+        for id in ["liveMarker", "livePersonJoined", "liveStop", "livePause", "liveNote", "liveMinimize", "liveMore"] {
             XCTAssertTrue(app.buttons[id].isHittable, "\(id) bleibt bei größter Schrift erreichbar")
         }
         keepScreenshot(app, name: "Live-Stand-AX5")
@@ -1077,8 +1169,7 @@ final class VoiceUITests: XCTestCase {
         let answered = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner' AND label ENDSWITH ', beantwortet'")).firstMatch
         XCTAssertTrue(answered.waitForExistence(timeout: 5))
         // Tischmodus: Das Thema wächst mit der Schrift (Standard 27 pt), die Knöpfe stehen untereinander.
-        let open = app.buttons["liveTableOpen"]
-        XCTAssertTrue(settle(open)); open.tap()
+        liveMenu(app, item: "liveTableOpen")
         let topic = any["liveTableTopic"].firstMatch
         XCTAssertTrue(topic.waitForExistence(timeout: 5))
         XCTAssertEqual(topic.label, "Schulung")
