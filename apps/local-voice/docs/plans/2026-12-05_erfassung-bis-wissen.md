@@ -197,20 +197,24 @@ Regeln (aus #247 übernommen und erweitert):
   Gerät. Das aufnehmende Gerät besitzt die Sitzung. Ein Mitrechner schreibt nur in seiner gültigen Epoche.
 - **Übernahme als eigener Schritt.** Wechselt das Schreibrecht (zum Beispiel vom PC zurück zum iPhone nach
   einem Ausfall), schreibt der neue Schreiber einen Schritt `schreibrecht_uebernehmen` mit streng höherer
-  Epoche. Urheber ist die Person, nie das Modell. Der Schritt nennt in `bestaetigt_bis` je bisherigem
-  Schreiber die letzte anerkannte Nummer. Schritte bis zu dieser Grenze bleiben erhalten, auch wenn sie
-  erst später eintreffen; Schritte darüber werden als `veraltete_epoche` verworfen. Das gilt auch für
-  Schritte der Person. Bestätigte Historie wird durch spätere Übernahmen nie rückwirkend entfernt.
+  Epoche. Urheber ist die Person, nie das Modell. Der Schritt nennt in `bestaetigt_bis` die letzte
+  anerkannte Nummer je Schreiber; ein Schreiber, der dort fehlt, hat die Grenze 0. Schritte bis zur Grenze
+  bleiben erhalten, auch wenn sie erst später eintreffen; Schritte darüber werden als `veraltete_epoche`
+  verworfen. Das gilt auch für Schritte der Person. Bestätigte Historie wird durch spätere Übernahmen
+  nie rückwirkend entfernt.
 - **Autorität vor Inhalt.** Übernahmen bauen kausal nur auf anderen Übernahmen auf; der Bezug zum Inhalt
   läuft allein über `bestaetigt_bis`. Eine Übernahme mit einem Inhaltsschritt als Vorgänger ist ungültig
-  (`ungueltige_uebernahme`). Die Kette der Schreibphasen wird deshalb allein aus den Übernahmen bestimmt,
-  bevor Inhalt angewandt wird. Danach wird jeder Inhaltsschritt genau einmal gegen diese feste Kette
+  (`ungueltige_uebernahme`). Wer vor der ersten Übernahme schreibt, ergibt sich aus dem kleinsten
+  gewöhnlichen Schritt nach (Epoche, Nummer, Schreiber, Schritt-ID); ohne Übernahmen gilt das für die
+  ganze Menge. Jeder Wechsel danach ergibt sich allein aus den Übernahmen. Diese Kette der Schreibphasen
+  steht fest, bevor Inhalt angewandt wird. Danach wird jeder Inhaltsschritt genau einmal gegen sie
   geprüft und angewandt. Konkurrieren zwei Übernahmen in derselben Epoche, gewinnt die nach Bytefolge
   kleinere Schreiber-ID, danach die kleinere Schritt-ID; der Verlierer und seine Schritte entfallen.
 - **Abgleich über die Schrittmenge.** Geräte tauschen Schritte, nicht den fertigen Stand. Jedes Gerät
   behält die vollständige Schrittmenge und berechnet den Stand daraus neu. Dieselbe Menge ergibt auf jedem
   Gerät denselben Stand, unabhängig von der Reihenfolge der Ankunft. Wiederholte Schritte erkennt die ID;
-  ein Schritt mit noch unbekanntem Vorgänger wird gültig, sobald der Vorgänger eintrifft.
+  ein Schritt mit noch unbekanntem Vorgänger kann gültig werden, wenn der Vorgänger später eintrifft, und
+  wird dann wie jeder andere geprüft.
 - Fassung 1 (`LiveItem`) wird verlustfrei und wiederholbar umgerechnet.
 - Am Ende entsteht aus dem Stand und der Feinfassung des Transkripts das Protokoll (bestehende Vorlagen).
   Der Stand bleibt als Verlauf erhalten.
