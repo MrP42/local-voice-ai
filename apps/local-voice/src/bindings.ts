@@ -3512,7 +3512,7 @@ async meetingsTrash(meetingId: string) : Promise<Result<null, string>> {
     return { status: "ok", data: await TAURI_INVOKE("meetings_trash", { meetingId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
-    else return { status: "error", error: e as any };
+    else return { status: "error", error: e  as any };
 }
 },
 async meetingsListTrash() : Promise<Result<Meeting[], string>> {
@@ -3520,7 +3520,7 @@ async meetingsListTrash() : Promise<Result<Meeting[], string>> {
     return { status: "ok", data: await TAURI_INVOKE("meetings_list_trash") };
 } catch (e) {
     if(e instanceof Error) throw e;
-    else return { status: "error", error: e as any };
+    else return { status: "error", error: e  as any };
 }
 },
 async meetingsRestore(meetingId: string) : Promise<Result<null, string>> {
@@ -3528,7 +3528,7 @@ async meetingsRestore(meetingId: string) : Promise<Result<null, string>> {
     return { status: "ok", data: await TAURI_INVOKE("meetings_restore", { meetingId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
-    else return { status: "error", error: e as any };
+    else return { status: "error", error: e  as any };
 }
 },
 async meetingsPurge(meetingId: string) : Promise<Result<null, string>> {
@@ -3536,7 +3536,7 @@ async meetingsPurge(meetingId: string) : Promise<Result<null, string>> {
     return { status: "ok", data: await TAURI_INVOKE("meetings_purge", { meetingId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
-    else return { status: "error", error: e as any };
+    else return { status: "error", error: e  as any };
 }
 },
 /**
