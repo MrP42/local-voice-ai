@@ -364,6 +364,8 @@ public enum ReadingPageReadingText {
             current.removeAll(keepingCapacity: true)
         }
         for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            // Abgebrochen (Seite verlassen, neuer Stand): Teilergebnis, der Aufrufer verwirft es.
+            if Task.isCancelled { return out }
             if line.allSatisfy(\.isWhitespace) { flush() } else { current.append(line) }
         }
         flush()

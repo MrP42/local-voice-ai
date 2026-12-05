@@ -203,8 +203,15 @@ def list_text_guard(views, core, model):
     assert "ReadingPageListText.preview(text: text, title: page.title)" in summary
     assert "characters = text.count" in summary
     relist = section(model, "private func relist() {", "private func editor()")
-    assert "Task.detached" in relist and "ReadingPageSummary(page:" in relist
-    assert relist.index("Task.detached") < relist.index("ReadingPageSummary(page:")
+    assert "cancellableDetached" in relist and "ReadingPageSummary(page:" in relist
+    assert relist.index("cancellableDetached") < relist.index("ReadingPageSummary(page:")
+    # Codex-Review #1134: alte Berechnung immer abbrechen, nur passende Stände übernehmen, Suche invalidieren
+    assert "summaryTask?.cancel()" in relist and "guard !todo.isEmpty" in relist
+    assert relist.index("summaryTask?.cancel()") < relist.index("guard !todo.isEmpty")
+    assert "where self.currentKeys[id] == key" in relist and "listRevision &+= 1" in relist
+    assert "if Task.isCancelled { break }" in relist
+    assert "withTaskCancellationHandler" in model and "task.cancel()" in model
+    assert "SearchKey(query: trimmedQuery, revision: pages.listRevision)" in views
     meta = section(row, "static func meta(", "\n    }\n")
     assert "ReadingPageListText.readingTime(characters: characters)" in meta
     assert "Min. Vorlesen\")" not in meta
@@ -230,7 +237,7 @@ def page_guard(views, model, core):
     assert "if !shots.isEmpty || busy { capturesRow(shots) }" in content
     assert "addTile" not in views and "Foto oder Scan" not in views
     split = section(detail, "private func split(", "@ToolbarContentBuilder")
-    assert "await Task.detached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }.value" in split
+    assert "await cancellableDetached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }" in split
     assert ".navigationDestination(isPresented: $editing) { ReadingPageEditView(pageID: pageID) }" in detail
     reading = detail.split("private func pasteAppend(", 1)[0]
     assert "trimmingCharacters" not in reading and "text.count" not in reading
@@ -304,8 +311,11 @@ class ReadingPageConnectionTests(unittest.TestCase):
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
                 list_text_guard(views, changed, model)
         for old, new in [
-            ("let done = await Task.detached(priority: .userInitiated) {\n                todo.map",
-             "let done = await Task { @MainActor in\n                todo.map"),
+            ("let done = await cancellableDetached(priority: .userInitiated) {", "let done = await Task { @MainActor in"),
+            ("        summaryTask?.cancel()\n        summaryTask = nil\n        guard !todo.isEmpty else { return }",
+             "        guard !todo.isEmpty else { return }\n        summaryTask?.cancel()"),
+            (" where self.currentKeys[id] == key", ""),
+            ("if keys != currentKeys { listRevision &+= 1 }", ""),
             ("preview = text.isEmpty ? nil : ReadingPageListText.preview(text: text, title: page.title)",
              "preview = text.isEmpty ? nil : String(text.prefix(80))"),
         ]:
@@ -383,7 +393,7 @@ class ReadingPageConnectionTests(unittest.TestCase):
         for old, new in [
             ("            LazyVStack(alignment: .leading, spacing: 12) {\n                Text(page.title)",
              "            VStack(alignment: .leading, spacing: 12) {\n                Text(page.title)"),
-            ("await Task.detached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }.value",
+            ("await cancellableDetached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }",
              "ReadingPageReadingText.blocks(text)"),
             (".navigationDestination(isPresented: $editing) { ReadingPageEditView(pageID: pageID) }", ""),
             ("                textBlocks\n", "                TextEditor(text: .constant(page.text))\n"),

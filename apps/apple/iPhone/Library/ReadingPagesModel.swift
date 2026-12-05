@@ -2,6 +2,13 @@ import Foundation
 import Combine
 
 /// Seiten und Originalaufnahmen. Die Oberfläche in S2b nutzt ausschließlich diesen Einstieg.
+/// Hintergrundarbeit, die den Abbruch der aufrufenden Aufgabe übernimmt (Codex-Review #1134): sonst liefen
+/// abgebrochene Volltextberechnungen weiter und sammelten sich samt Textkopien an.
+func cancellableDetached<T: Sendable>(priority: TaskPriority, _ work: @escaping @Sendable () -> T) async -> T {
+    let task = Task.detached(priority: priority, operation: work)
+    return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+}
+
 @MainActor
 final class ReadingPagesModel: ObservableObject {
     static let shared = ReadingPagesModel()
@@ -13,6 +20,10 @@ final class ReadingPagesModel: ObservableObject {
     /// Vorschau und Zeichenzahl je Seite, abseits des Hauptthreads berechnet. Vorher rechnete jede Zeile bei jedem
     /// Zeichnen `ReadingPageListText.preview` und `text.count` über den ganzen Text (Bücher: über 500 000 Zeichen).
     @Published private(set) var summaries: [String: ReadingPageSummary] = [:]
+    /// Steigt, wenn sich eine gelistete Seite (Titel, Text) oder die Auswahl ändert; die Textsuche hängt daran
+    /// (Codex-Review #1134: sonst blieben Treffer nach Sync, Erkennung oder Bearbeitung veraltet).
+    @Published private(set) var listRevision = 0
+    private var currentKeys: [String: ReadingPageSummary.Key] = [:]
     private var summaryKeys: [String: ReadingPageSummary.Key] = [:]
     private var summaryTask: Task<Void, Never>?
     private var bookPageIDs: Set<String> = []
@@ -66,22 +77,32 @@ final class ReadingPagesModel: ObservableObject {
             keys[page.id] = key
             if summaryKeys[page.id] != key { todo.append((page, key)) }
         }
+        if keys != currentKeys { listRevision &+= 1 }  // Schlüssel je ID: deckt auch Hinzu/Weg ab
+        currentKeys = keys
         if summaries.keys.contains(where: { keys[$0] == nil }) {
             summaries = summaries.filter { keys[$0.key] != nil }
             summaryKeys = summaryKeys.filter { keys[$0.key] != nil }
         }
+        // Ältere Berechnung immer abbrechen, auch wenn nichts mehr fehlt (Stand A → B → A).
+        summaryTask?.cancel()
+        summaryTask = nil
         guard !todo.isEmpty else { return }
         let first = summaries.isEmpty
-        summaryTask?.cancel()
         summaryTask = Task { [weak self] in
             // Beim Tippen im Editor nicht je Zeichen rechnen; die erste Liste ohne Wartezeit.
             if !first { do { try await Task.sleep(nanoseconds: 300_000_000) } catch { return } }
-            let done = await Task.detached(priority: .userInitiated) {
-                todo.map { ($0.page.id, $0.key, ReadingPageSummary(page: $0.page)) }
-            }.value
+            let done = await cancellableDetached(priority: .userInitiated) {
+                var out: [(String, ReadingPageSummary.Key, ReadingPageSummary)] = []
+                for item in todo {
+                    if Task.isCancelled { break }
+                    out.append((item.page.id, item.key, ReadingPageSummary(page: item.page)))
+                }
+                return out
+            }
             guard let self, !Task.isCancelled else { return }
             var summaries = self.summaries
-            for (id, key, summary) in done {
+            // Nur übernehmen, was zum aktuellen Seitenstand passt.
+            for (id, key, summary) in done where self.currentKeys[id] == key {
                 summaries[id] = summary
                 self.summaryKeys[id] = key
             }

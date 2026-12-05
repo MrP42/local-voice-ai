@@ -31,6 +31,11 @@ struct ReadingPagesTab: View {
     @State private var confirmDelete: ReadingPage?
 
     /// Treffer im Text, im Hintergrund gesucht (Seiten können sehr lang sein); gilt nur für genau diese Suche.
+    private struct SearchKey: Equatable {
+        let query: String
+        let revision: Int
+    }
+
     private struct TextSearch: Equatable {
         let query: String
         let hits: Set<String>
@@ -107,7 +112,7 @@ struct ReadingPagesTab: View {
             if searching && textSearch?.query == trimmedQuery && visible.isEmpty { ContentUnavailableView.search(text: query) }
         }
         .refreshable { await LibrarySync.shared.run(); pages.reload() }
-        .task(id: trimmedQuery) { await searchText(trimmedQuery) }
+        .task(id: SearchKey(query: trimmedQuery, revision: pages.listRevision)) { await searchText(trimmedQuery) }
     }
 
     private func row(_ page: ReadingPage) -> some View {
@@ -152,9 +157,14 @@ struct ReadingPagesTab: View {
         guard !q.isEmpty else { textSearch = nil; return }
         do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
         let candidates = pages.listed.map { ($0.id, $0.text) }
-        let hits = await Task.detached(priority: .userInitiated) {
-            Set(candidates.filter { $0.1.localizedCaseInsensitiveContains(q) }.map(\.0))
-        }.value
+        let hits = await cancellableDetached(priority: .userInitiated) {
+            var found = Set<String>()
+            for (id, text) in candidates {
+                if Task.isCancelled { break }
+                if text.localizedCaseInsensitiveContains(q) { found.insert(id) }
+            }
+            return found
+        }
         guard !Task.isCancelled else { return }
         textSearch = TextSearch(query: q, hits: hits)
     }
@@ -535,7 +545,7 @@ struct ReadingPageDetail: View {
     private func split(_ text: String?) async {
         guard let text else { blocks = []; return }
         if blocks != nil { do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return } }
-        let result = await Task.detached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }.value
+        let result = await cancellableDetached(priority: .userInitiated) { ReadingPageReadingText.blocks(text) }
         guard !Task.isCancelled else { return }
         blocks = result
     }
