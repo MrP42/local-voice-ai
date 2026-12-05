@@ -22,8 +22,11 @@ Auftrag Patrick (05.12.2026, 05:06 und 05:07 MEZ):
 | CLI / MCP | nur Sandbox-Befehl `--translate-meeting`; kein allgemeiner Übersetzungsbefehl, kein MCP-Werkzeug | `cli.rs`, `mcp/tools.rs` |
 | WAI Presenter | Vertonung des Sprechertexts (lokaler Worker), Publikumsansicht; **keine Untertitel, keine Sprachwahl** | wai-presenter `module/rust/src/vertonen.rs`, `module/frontend/src/audience/` |
 
-Einziger Übersetzungsweg am Desktop ist `translator.rs` über `llm_versand` (lokal zuerst, kein
-stiller Cloud-Rückfall; Entscheidung Codex in lva#742). Am iPhone Apple `Translation`.
+Einziger Übersetzungsweg am Desktop ist `translator.rs` (Entscheidung Codex in lva#742). Am iPhone Apple `Translation`.
+**Achtung (Codex 05.12., HOCH):** `translator.rs::translate_on` nutzt den aktiven Anbieter einschließlich Cloud.
+Die lokale Routenauswahl steckt heute nur in `reader_live`, und der Lokalitätsstatus des Sprachdienstes kennt
+keine Übersetzungsengine. Ü1 übernimmt deshalb die lokale Routensperre als Teil des Kerns (der Trait
+`Uebersetzer` trägt die Lokalitätsanforderung), und Ü3 prüft sie je Operation.
 Mac nutzt dieselbe Tauri-App wie der PC: Desktop-Parität heißt PC **und** Mac.
 
 ## 2. Zielbild
@@ -51,6 +54,7 @@ Je Satz (bzw. Satzteil) ein Ereignis, gleich in App, Sprachdienst, CLI-Ausgabe (
   "stand": "vorlaeufig | endgueltig" }
 ```
 
+- `nr` ist die stabile Satzkennung je Strom und Epoche: Ein späteres Ereignis mit gleicher `nr` ersetzt das frühere.
 - `vorlaeufig`: Quelltext noch im Fluss (Teilerkennung); die Übersetzung darf sich ändern.
 - `endgueltig`: Satz abgeschlossen, Übersetzung fest; Export und Cache nehmen nur diese.
 - Mehrere Zielsprachen gleichzeitig = mehrere `ziel`-Ströme derselben Quelle (Dolmetscher, Publikum).
@@ -80,7 +84,7 @@ Im Steuerpult zwei unabhängige Auswahlen: **Ton** (Original oder jede Sprache m
 und **Untertitel** (aus, Original oder jede Sprache, die das lokale Modell kann). Drei Betriebsarten:
 
 1. **Live-Vortrag:** Mikrofon → Local Voice `untertitel_strom` → Untertitelzeile in der
-   Publikumsansicht (und auf der Teilnehmerseite, wenn geöffnet). Ton in Zielsprache nur auf Wunsch
+   Publikumsansicht. Ton in Zielsprache nur auf Wunsch
    (Kopfhörer/Zweitausgang), sonst nur Untertitel.
 2. **Vorbereiteter Vortrag:** Sprechertext je Folie vorab übersetzen (Cache im Projekt,
    `privat/uebersetzung/<sprache>.json`, Schlüssel = Hash des Sprechertexts), Vertonung in der
@@ -97,8 +101,14 @@ Gestaltung: Komm.ONE-Designsprache, Hell/Dunkel mit Umschalter, Untertitel gut l
 - `start {op: {art: "uebersetzen", text, quelle?, ziel}}` → `teil`-Ereignisse je Satz, dann `ergebnis`.
 - `start {op: {art: "untertitel_strom", ziele: ["en","fr"], quelle?: "de"}}` + Audio hinein wie
   `erkennen_strom` → Steuernachrichten `untertitel {…lva.untertitel/1…}`. Verlangt `hoeren` **und** `uebersetzen`.
-- Ton in Zielsprache: weiter über `sprechen` (die App entscheidet, was sie spricht).
-- `souveraenitaet` gilt auch hier: `nur_lokal` ohne lokales Modell → `nicht_lokal`, kein Ausweichen.
+- **Stimmenabfrage** `stimmen {sprache?}` → Liste mit Kennung, Sprache, Lokalität und Engine der tatsächlich
+  auf diesem Gerät verfügbaren Stimmen (heute filtert `sprachdienst/app.rs` über die Fish-Stimmenliste).
+- Ton in Zielsprache über `sprechen` mit **verbindlicher Stimme**: Eine unbekannte oder nicht lokale Stimme
+  ergibt `fehler {code: "stimme_fehlt"}` statt des heutigen stillen Rückfalls auf die eingestellte Stimme
+  (neues Verhalten nur mit Feld `stimme_verbindlich: true`, alte Clients unverändert).
+- `souveraenitaet` gilt auch hier und wird **je Operation** geprüft (Erkennen, Übersetzen, Sprechen getrennt):
+  `nur_lokal` ohne lokales Übersetzungsmodell → `nicht_lokal`, kein Ausweichen; die lokale Modellwahl und die
+  Versandprüfung erzwingt der Kern zentral, nicht der Aufrufer.
 - Keine Inhalte im Log (Regel des Vertrags).
 
 ## 4. Pakete und Reihenfolge
@@ -107,12 +117,12 @@ Gestaltung: Komm.ONE-Designsprache, Hell/Dunkel mit Umschalter, Untertitel gut l
 |---|---|---|---|
 | Ü1 | lva | Live-Übersetzungskern `live_uebersetzung/`: Teil-/Endsätze aus Live-Quellen, Epoche, Vorlauf, Cache, Ereignis `lva.untertitel/1`; ersetzt den geplanten Dolmetscher-Kern D1 (lva#742), nutzt `media_translation`-Satzbausteine und `reader_live` statt sie zu doppeln | Codex |
 | Ü2 | lva | Live-Untertitel aus Mikrofon/Systemton am Desktop: STT-Strom → Ü1, Befehle + Ereignisse, Latenz-Prüfstand | Codex |
-| Ü3 | wai-sdk + lva | Sprachdienst-Vertrag `uebersetzen` / `untertitel_strom`, Client im Crate, Vendoring, Server in lva, Freigabe-Schalter in den Einstellungen | Codex (Schalter-UI Claude) |
+| Ü3 | wai-sdk + lva | Sprachdienst-Vertrag `uebersetzen` / `untertitel_strom`, Stimmenabfrage und verbindliche Stimme, Lokalitätsprüfung je Operation, Client im Crate, Vendoring, Server in lva, Freigabe-Schalter in den Einstellungen | Codex (Schalter-UI Claude) |
 | Ü4 | lva | CLI `translate` (Text, Datei, Untertitel aus Audio/Video als VTT/SRT/JSON-Zeilen) + MCP-Werkzeug `uebersetzen` | Codex |
 | Ü5 | lva | Gespräche Desktop: Untertitel-Leiste in laufender Aufnahme / Sprachgespräch, Sprachwahl; abgestimmt mit lva#1151/#1152 | Claude-Worker nach HTML-Vorschau |
 | Ü8 | lva | iPhone-Gespräche: Live-Untertitel mit Apple `Translation` auf dem Stand-Strom von lva#1139 | Codex (Kern) + Claude (UI) |
 | P1 | wai-presenter | Sprachdienst-Client, Untertitelquelle live + vorbereitet, Übersetzungs-Cache, Vertonung in Zielsprache | Codex |
-| P2 | wai-presenter | Steuerpult „Ton“/„Untertitel“, Untertitelzeile in Publikumsansicht und Teilnehmerseite | Claude-Worker nach HTML-Vorschau |
+| P2 | wai-presenter | Steuerpult „Ton“/„Untertitel“, Untertitelzeile in der Publikumsansicht (Teilnehmerseite: Folge-Issue) | Claude-Worker nach HTML-Vorschau |
 | P3 | wai-presenter | Export WebVTT/SRT + übersetzte Tonspur | Codex |
 
 Bestehende Pakete, die das Epic mitzieht: lva#782 A3/A2b (Bibliothek Ton), lva#620 V2/V3 (Medien).
@@ -120,13 +130,13 @@ Bestehende Pakete, die das Epic mitzieht: lva#782 A3/A2b (Bibliothek Ton), lva#6
 Reihenfolge: Ü1 → (Ü2 ∥ Ü3 ∥ #782 A3 ∥ #620 V2) → Ü4, Ü5, P1 → P2 → P3, Ü8.
 Auslieferung als Hotfix, wo keine Migration und keine neue Abhängigkeit nötig ist (Regel 26.11.).
 
-## 5. Offene Entscheide (an Codex)
+## 5. Entscheide (Codex, 05.12.2026: alle JA mit Auflagen)
 
-- E1 Presenter übersetzt **nur** über Local Voice (Sprachdienst) – kein zweiter Weg über `wai-ki`/Ollama im Presenter. Empfehlung: ja (ein Übersetzungsweg).
-- E2 Teilsatz-Übersetzung (vorläufig) für Live-Vorträge an, für Medien/Bibliothek aus. Empfehlung: ja.
-- E3 Ü1 ersetzt D1 von lva#742; der Dolmetscher baut D2 ff. auf Ü1/Ü2. Empfehlung: ja.
-- E4 Teilnehmerseite mit eigener Sprachwahl je Gerät in P2 oder später (Folge-Issue). Empfehlung: P2 nur Publikumsansicht, Teilnehmerseite als Folge.
-- E5 Zielsprachen für Ton: nur Sprachen mit lokaler Stimme (Phonon en/fr/de/es/pt, dazu Systemstimmen); andere Sprachen nur Untertitel, sichtbar gekennzeichnet. Empfehlung: ja.
+- E1 Presenter übersetzt **nur** über Local Voice (Sprachdienst) – kein zweiter Weg über `wai-ki`/Ollama im Presenter. **JA** – lokale Modellwahl und Versandprüfung zentral erzwingen.
+- E2 Teilsatz-Übersetzung (vorläufig) für Live-Vorträge an, für Medien/Bibliothek aus. **JA** – stabile Satzkennung für Ersetzungen; nur endgültige Ergebnisse gehen in Cache, Export und Stimme.
+- E3 Ü1 ersetzt D1 von lva#742; der Dolmetscher baut D2 ff. auf Ü1/Ü2. **JA** – Zeitgüte, Synchronisationssperren, Quellkoordinaten, Abbruch- und Epochenschutz bleiben erhalten.
+- E4 Teilnehmerseite mit eigener Sprachwahl je Gerät **JA, vollständig als Folge-Issue**; P2 nur Publikumsansicht.
+- E5 Zielsprachen für Ton: nur Sprachen mit lokaler Stimme (Phonon en/fr/de/es/pt, dazu Systemstimmen); andere Sprachen nur Untertitel, sichtbar gekennzeichnet. **JA** – tatsächlich verfügbare lokale Stimmen je Gerät und Zielsprache abfragen (Stimmenabfrage, §3); sonst sichtbar „nur Untertitel“, keine Ersatzstimme.
 
 ## 6. Abnahme (Epic)
 
