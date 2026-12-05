@@ -45,7 +45,7 @@ struct MeetingDetailView: View {
     private var speakers: [String] { Array(Set(doc.segments.compactMap(\.speaker))).sorted() }
     private var exportKey: String {
         let notes = doc.notes.reduce(0) { $0 &+ $1.text.hashValue }
-        return "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil):\(doc.minutes?.generatedWithoutAI ?? false):\(doc.processingEvents?.count ?? 0):\(doc.notes.count):\(notes):\((doc.speakerNames ?? [:]).hashValue)"
+        return "\(doc.nextOffset):\(doc.summarizedSegments ?? 0):\(doc.minutes != nil):\(doc.minutes?.generatedWithoutAI ?? false):\(doc.processingEvents?.count ?? 0):\(doc.notes.count):\(notes):\((doc.speakerNames ?? [:]).hashValue):\((doc.speakerNameAssignments ?? [:]).hashValue)"
     }
 
     var body: some View {
@@ -155,7 +155,7 @@ struct MeetingDetailView: View {
 
     private var transcriptText: String {
         doc.segments.map { item in
-            let speaker = item.speaker.map { "[" + (doc.speakerNames?[$0] ?? $0) + "] " } ?? ""
+            let speaker = item.speaker.map { "[" + (doc.verifiedSpeakerName(for: $0) ?? $0) + "] " } ?? ""
             return Self.clock(item.start) + " " + speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
         }.joined(separator: "\n")
     }
@@ -210,7 +210,7 @@ struct MeetingDetailView: View {
             Button { focus = nil; play(at: item.start) } label: {
                 HStack(spacing: 8) {
                     if let speaker = item.speaker {
-                        Text(doc.speakerNames?[speaker] ?? speaker).font(.caption.weight(.semibold))
+                        Text(doc.verifiedSpeakerName(for: speaker) ?? speaker).font(.caption.weight(.semibold))
                     }
                     Text(Self.clock(item.start)).font(.caption.monospacedDigit()).foregroundStyle(VoicePalette.secondaryText)
                     if originalURL != nil { Image(systemName: "play.fill").font(.caption2).foregroundStyle(VoicePalette.secondaryText).accessibilityHidden(true) }
@@ -218,7 +218,7 @@ struct MeetingDetailView: View {
                 .frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(originalURL == nil)
-            .accessibilityLabel((item.speaker.map { (doc.speakerNames?[$0] ?? $0) + ", " } ?? "") + Self.clock(item.start))
+            .accessibilityLabel((item.speaker.map { (doc.verifiedSpeakerName(for: $0) ?? $0) + ", " } ?? "") + Self.clock(item.start))
             .accessibilityHint("Spielt das Original ab dieser Stelle")
             Text(item.text).textSelection(.enabled)
         }
@@ -591,7 +591,7 @@ private struct MeetingQuestionSheet: View {
     }
 
     private func caption(_ evidence: MeetingAnswer.Evidence) -> String {
-        let speaker = evidence.speaker.map { (doc.speakerNames?[$0] ?? $0) + " · " } ?? ""
+        let speaker = evidence.speaker.map { (doc.verifiedSpeakerName(for: $0) ?? $0) + " · " } ?? ""
         return speaker + MeetingDetailView.clock(evidence.start)
     }
 
@@ -625,18 +625,23 @@ private struct MeetingQuestionSheet: View {
     }
 }
 
-/// Blatt „Sprecher benennen“: Ein Name gilt nur, wenn er an einer Stelle dieses Sprechers belegt ist.
+/// Blatt „Sprecher benennen“: Was hier eingetragen wird, gilt als Zuordnung des Nutzers und geht in Kopie und Export ein.
 private struct SpeakerNamesSheet: View {
     @ObservedObject var library: MeetingLibrary
     let doc: MeetingDocument
     let speakers: [String]
     @State private var names: [String: String]
+    private let saved: [String: String]
     @State private var failed: Set<String> = []
     @Environment(\.dismiss) private var dismiss
 
     init(library: MeetingLibrary, doc: MeetingDocument, speakers: [String]) {
         self.library = library; self.doc = doc; self.speakers = speakers
-        _names = State(initialValue: doc.speakerNames ?? [:])
+        // Nur belegte oder selbst zugeordnete Namen gelten; ein unbelegter Altwert muss neu bestätigt werden.
+        var known: [String: String] = [:]
+        for speaker in speakers { known[speaker] = doc.verifiedSpeakerName(for: speaker) }
+        saved = known
+        _names = State(initialValue: known)
     }
 
     var body: some View {
@@ -650,13 +655,13 @@ private struct SpeakerNamesSheet: View {
                                     .multilineTextAlignment(.trailing).textInputAutocapitalization(.words)
                             }
                             if failed.contains(speaker) {
-                                Text("Dieser Name kommt an keiner Stelle dieses Sprechers im Transkript vor.")
+                                Text("Der Name ließ sich nicht sichern. Bitte noch einmal versuchen.")
                                     .font(.caption).foregroundStyle(VoicePalette.danger)
                             }
                         }
                     }
                 } footer: {
-                    Text("Ein Name wird nur übernommen, wenn er an einer Stelle dieses Sprechers im Transkript belegt ist. Ein leeres Feld entfernt den Namen.")
+                    Text("Der Name erscheint im Transkript, beim Kopieren und im Export. Ein leeres Feld entfernt ihn.")
                 }
             }
             .navigationTitle("Sprecher benennen").navigationBarTitleDisplayMode(.inline)
@@ -668,7 +673,7 @@ private struct SpeakerNamesSheet: View {
     }
 
     private func save() {
-        let id = doc.id, old = doc.speakerNames ?? [:]
+        let id = doc.id, old = saved
         Task { @MainActor in
             var bad: Set<String> = []
             for speaker in speakers {
