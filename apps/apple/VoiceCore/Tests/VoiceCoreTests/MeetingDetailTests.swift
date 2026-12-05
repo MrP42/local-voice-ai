@@ -132,7 +132,7 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
     func testPassiveParaphraseIsCitedWithoutSemanticVerification() throws {
         let doc = document()
         let data = try reply(doc, texts: ["Die Aufgabe wird von Anna übernommen."],
-                             quotes: ["ANNA, übernimmt   die Aufgabe!"])
+                             quotes: ["ANNA übernimmt   die Aufgabe!"])
         let answer = try MeetingQuestions.validate(data, document: doc)
         XCTAssertFalse(answer.unsupported)
         XCTAssertTrue(answer.claims[0].cited)
@@ -146,6 +146,53 @@ final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
                                                    document: doc)
         XCTAssertTrue(answer.unsupported)
         XCTAssertFalse(answer.claims[0].cited)
+    }
+
+    func testQuoteNormalizationPreservesInternalPunctuationAndNumbers() throws {
+        for (text, quote) in [
+            ("Saldo: -10 EUR.", "Saldo: 10 EUR."),
+            ("Saldo: 10 EUR.", "Saldo: -10 EUR."),
+            ("Anteil: 1,5.", "Anteil: 15."),
+            ("Anteil: 1.5.", "Anteil: 15."),
+            ("Saldo: 1.000 EUR.", "Saldo: 1000 EUR."),
+            ("Rabatt: 20 %.", "Rabatt: 20."),
+            ("Rabatt: 20%.", "Rabatt: 20."),
+            ("Kosten: 10 €.", "Kosten: 10."),
+            ("Anna übernimmt die Aufgabe.", "Anna, übernimmt die Aufgabe."),
+            ("Anna übernimmt nicht die Aufgabe.", "Anna übernimmt die Aufgabe."),
+            ("Saldo: -10 EUR.", "10 EUR"),
+            ("Saldo: - 10 EUR.", "10 EUR"),
+            ("Anteil: 1,5.", "5"),
+            ("Anteil: .5.", "Anteil: 5.")
+        ] {
+            var doc = document()
+            doc.segments[0].text = text
+            let answer = try MeetingQuestions.validate(reply(doc, texts: ["Behauptung"], quotes: [quote]),
+                                                       document: doc)
+            XCTAssertTrue(answer.unsupported, "\(quote) aus \(text)")
+            XCTAssertFalse(answer.claims[0].cited, "\(quote) aus \(text)")
+        }
+    }
+
+    func testQuoteNormalizationAcceptsTypographyWhitespaceAndOuterPunctuation() throws {
+        for (text, quote) in [
+            ("Anna übernimmt die Aufgabe.", "Anna übernimmt die Aufgabe."),
+            ("Anna übernimmt die Aufgabe", "„ANNA übernimmt   die Aufgabe!“"),
+            ("Anna sagt: „Das klappt.“", "Anna sagt: \"Das klappt.\""),
+            ("Anna sagt: «Das klappt.»", "Anna sagt: \"Das klappt.\""),
+            ("So geht’s – heute.", "So geht's - heute."),
+            ("So geht‘s — heute.", "So geht's - heute."),
+            ("Anna übernimmt\n\tdie Aufgabe.", "Anna übernimmt die Aufgabe."),
+            ("Saldo: -10 EUR.", "Saldo: -10 EUR."),
+            ("Anteil: 1,5 und 20 %.", "Anteil: 1,5 und 20 %.")
+        ] {
+            var doc = document()
+            doc.segments[0].text = text
+            let answer = try MeetingQuestions.validate(reply(doc, texts: ["Behauptung"], quotes: [quote]),
+                                                       document: doc)
+            XCTAssertFalse(answer.unsupported, "\(quote) aus \(text)")
+            XCTAssertTrue(answer.claims[0].cited, "\(quote) aus \(text)")
+        }
     }
 
     func testForgedMissingAndStaleQuotesAreUncited() throws {
