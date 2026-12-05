@@ -1,10 +1,12 @@
-Titel 'Vorlesen' (Navigationsleiste): x=166 y=73 w=69 h=20
-Plus 'pagesAdd' label='Seite hinzufügen' frame x=344 y=66 w=37 h=36
+Titel 'Vorlesen' (Navigationsleiste): x=16 y=73 w=69 h=20
+Plus 'pagesAdd' label='Seite hinzufügen' frame x=324 y=66 w=58 h=36
 Leiste 0 'Vorlesen' frame=(0.0, 62.0, 402.0, 54.0)
-  Knopf id='pagesAdd' label='Seite hinzufügen' frame x=344 y=66 w=37 h=36 hittable=true
-  Knopf id='ablageButton' label='Ablage' frame x=270 y=66 w=58 h=36 hittable=true
+  Knopf id='ablageButton' label='Ablage' frame x=250 y=66 w=58 h=36 hittable=true
+  Knopf id='pagesAdd' label='Seite hinzufügen' frame x=324 y=66 w=58 h=36 hittable=true
+  Knopf id='' label='' frame x=324 y=66 w=58 h=36 hittable=true
 Alle Knoepfe oben (y<180):
-  id='pagesAdd' label='Seite hinzufügen' w=37 h=36
   id='ablageButton' label='Ablage' w=58 h=36
+  id='pagesAdd' label='Seite hinzufügen' w=58 h=36
+  id='' label='' w=58 h=36
   id='pageRow' label='Hörspielszene am Bahnhof. Entschuldigung, fährt der Zug nach Hamburg von diesem Gleis? Ja, in zehn Minuten. Aber heute mit Verspätung.. ca. 1 Min. Vorlesen' w=370 h=94
   id='pageRow' label='Gemeinsame Stellungnahme der Bürgerinitiative zum geplanten Neubau an der Hauptstraße und zur Verkehrsführung im Ortskern. Der Gemeinderat hat in seiner Sitzung vom 3. November beschlossen, das Verfahren zum Bebauungsplan fortzuführen. Die Bürgerinitiative sieht darin eine Missachtung der Einwände aus der frühzeitigen Beteiligung und fordert eine erneute Auslegung der Unterlagen.. 1 Bild · ca. 1 Min. Vorlesen' w=370 h=116

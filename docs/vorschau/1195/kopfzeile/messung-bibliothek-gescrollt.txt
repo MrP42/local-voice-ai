@@ -1,11 +1,13 @@
-Titel 'Bibliothek' (Navigationsleiste): x=161 y=73 w=79 h=20
-Plus 'libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=344 y=66 w=37 h=36
+Titel 'Bibliothek' (Navigationsleiste): x=16 y=73 w=79 h=20
+Plus 'libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=324 y=66 w=58 h=36
 Leiste 0 'Bibliothek' frame=(0.0, 62.0, 402.0, 54.0)
-  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=344 y=66 w=37 h=36 hittable=true
-  Knopf id='ablageButton' label='Ablage' frame x=270 y=66 w=58 h=36 hittable=true
+  Knopf id='ablageButton' label='Ablage' frame x=250 y=66 w=58 h=36 hittable=true
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=324 y=66 w=58 h=36 hittable=true
+  Knopf id='' label='' frame x=324 y=66 w=58 h=36 hittable=true
 Alle Knoepfe oben (y<180):
-  id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' w=37 h=36
   id='ablageButton' label='Ablage' w=58 h=36
+  id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' w=58 h=36
+  id='' label='' w=58 h=36
   id='librarySyncError' label='Sync-Fehler · Details' w=170 h=18
   id='librarySort' label='Sortieren: Zuletzt gehört' w=127 h=44
   id='' label='' w=127 h=44
@@ -30,4 +32,3 @@ Alle Knoepfe oben (y<180):
   id='' label='Woyzeck, Georg Buechner' w=115 h=213
   id='star' label='Zu Favoriten hinzufügen: Woyzeck' w=44 h=44
   id='' label='Die Judenbuche, Annette von Droste-Huelshoff' w=115 h=212
-  id='star' label='Zu Favoriten hinzufügen: Die Judenbuche' w=44 h=44

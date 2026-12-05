@@ -1,11 +1,12 @@
-Titel 'Gespräche' (Navigationsleiste): x=157 y=73 w=86 h=20
-Plus 'conversationsAdd' label='Aufnehmen oder importieren' frame x=344 y=66 w=37 h=36
+Titel 'Gespräche' (Navigationsleiste): x=16 y=73 w=86 h=20
+Plus 'conversationsAdd' label='Aufnehmen oder importieren' frame x=324 y=66 w=58 h=36
 Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 54.0)
-  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' frame x=344 y=66 w=37 h=36 hittable=true
-  Knopf id='ablageButton' label='Ablage' frame x=270 y=66 w=58 h=36 hittable=true
+  Knopf id='ablageButton' label='Ablage' frame x=250 y=66 w=58 h=36 hittable=true
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' frame x=324 y=66 w=58 h=36 hittable=true
+  Knopf id='' label='' frame x=324 y=66 w=58 h=36 hittable=true
 Alle Knoepfe oben (y<180):
-  id='conversationsAdd' label='Aufnehmen oder importieren' w=37 h=36
   id='ablageButton' label='Ablage' w=58 h=36
-  id='historyEntry' label='08:03, 4. Dez., Zusatznotiz 2: Termin, Einkauf oder Idee, nur zum Fuellen der Liste., Notiz 2 gespeichert.' w=370 h=98
-  id='meetingEntry' label='05:03, 4. Dez., Besprechung 1 Fuellung, 25 Min, Protokoll fertig' w=370 h=95
-  id='historyEntry' label='01:03, 4. Dez., Zusatznotiz 3: Termin, Einkauf oder Idee, nur zum Fuellen der Liste., Notiz 3 gespeichert.' w=370 h=98
+  id='conversationsAdd' label='Aufnehmen oder importieren' w=58 h=36
+  id='' label='' w=58 h=36
+  id='meetingEntry' label='05:20, 4. Dez., Besprechung 1 Fuellung, 25 Min, Protokoll fertig' w=370 h=95
+  id='historyEntry' label='01:20, 4. Dez., Zusatznotiz 3: Termin, Einkauf oder Idee, nur zum Fuellen der Liste., Notiz 3 gespeichert.' w=370 h=98

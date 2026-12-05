@@ -1,8 +1,10 @@
 Titel 'Bibliothek' (Navigationsleiste): x=16 y=63 w=159 h=40
-Plus 'libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=344 y=66 w=37 h=36
+Plus 'libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=324 y=66 w=58 h=36
 Leiste 0 'Bibliothek' frame=(0.0, 62.0, 402.0, 114.0)
-  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=344 y=66 w=37 h=36 hittable=true
-  Knopf id='ablageButton' label='Ablage' frame x=270 y=66 w=58 h=36 hittable=true
+  Knopf id='ablageButton' label='Ablage' frame x=250 y=66 w=58 h=36 hittable=true
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' frame x=324 y=66 w=58 h=36 hittable=true
+  Knopf id='' label='' frame x=324 y=66 w=58 h=36 hittable=true
 Alle Knoepfe oben (y<180):
-  id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' w=37 h=36
   id='ablageButton' label='Ablage' w=58 h=36
+  id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' w=58 h=36
+  id='' label='' w=58 h=36
