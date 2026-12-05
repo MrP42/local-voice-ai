@@ -75,6 +75,11 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertNotIn("keywords(", validation)
         self.assertNotIn("isSubset", validation)
 
+    def test_quote_normalization_never_discards_all_punctuation(self):
+        source = (ROOT / "VoiceCore/Sources/VoiceCore/MeetingDetail.swift").read_text("utf-8")
+        matching = source.split("private static func containsQuote", 1)[1].split("private static func keywords", 1)[0]
+        self.assertNotIn("CharacterSet.punctuationCharacters", matching)
+
     def test_only_user_assigned_names_reach_verified_name_and_export(self):
         source = (ROOT / "VoiceCore/Sources/VoiceCore/MeetingDetail.swift").read_text("utf-8")
         verified = source.split("func verifiedSpeakerName(", 1)[1].split("private func", 1)[0]
