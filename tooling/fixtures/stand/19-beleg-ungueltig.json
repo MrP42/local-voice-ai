@@ -1,0 +1,59 @@
+{
+  "name": "19-beleg-ungueltig",
+  "beschreibung": "Zeitbereich außerhalb des Segments ist kein Beleg",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "x",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 1,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1001
+        }
+      ],
+      "op": "open_block",
+      "block": {
+        "id": "b1",
+        "title": "Bericht",
+        "start": 0,
+        "end": null,
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "items": []
+      }
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[],\"legacy_v1\":null,\"processed_through\":0,\"recommendations\":[],\"rejected\":1,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": [
+      {
+        "schritt_id": "x",
+        "grund": "invalid_evidence"
+      }
+    ]
+  }
+}

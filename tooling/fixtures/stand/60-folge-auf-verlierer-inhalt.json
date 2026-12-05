@@ -1,0 +1,98 @@
+{
+  "name": "60-folge-auf-verlierer-inhalt",
+  "beschreibung": "Auch Inhalt eines Wahlverlierers führt als Übergabevorgänger zu ungueltige_uebernahme",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "A",
+      "writer": "a",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "a",
+      "epoche": 2,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "B",
+      "writer": "b",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "b",
+      "epoche": 2,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "B/2",
+      "writer": "b",
+      "writer_epoch": 2,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [
+        "B"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "set_summary",
+      "summary": "Verlierer."
+    },
+    {
+      "step_id": "C",
+      "writer": "c",
+      "writer_epoch": 3,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [
+        "B/2"
+      ],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "c",
+      "epoche": 3,
+      "bestaetigt_bis": {
+        "b": 2
+      }
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[],\"legacy_v1\":null,\"processed_through\":0,\"recommendations\":[],\"rejected\":3,\"schema\":\"lva.stand/2\",\"stale_epochs\":2,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": [
+      {
+        "schritt_id": "B",
+        "grund": "veraltete_epoche"
+      },
+      {
+        "schritt_id": "B/2",
+        "grund": "veraltete_epoche"
+      },
+      {
+        "schritt_id": "C",
+        "grund": "ungueltige_uebernahme"
+      }
+    ]
+  },
+  "merge": true
+}

@@ -1,0 +1,86 @@
+{
+  "name": "07-empfehlung-getrennt",
+  "beschreibung": "Empfehlungen erscheinen nie von selbst im Verlauf",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "01",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 1,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "open_block",
+      "block": {
+        "id": "b1",
+        "title": "Bericht",
+        "start": 0,
+        "end": null,
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "items": []
+      }
+    },
+    {
+      "step_id": "02",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add_recommendation",
+      "recommendation": {
+        "id": "r1",
+        "kind": "next_step",
+        "text": "Bericht gemeinsam prüfen",
+        "status": "proposed",
+        "is_proposal": true,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ]
+      }
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b1\",\"items\":[],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[{\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"r1\",\"is_proposal\":true,\"kind\":\"next_step\",\"status\":\"proposed\",\"text\":\"Bericht gemeinsam prüfen\"}],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": []
+  }
+}

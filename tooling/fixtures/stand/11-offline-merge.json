@@ -1,0 +1,181 @@
+{
+  "name": "11-offline-merge",
+  "beschreibung": "Offline-Schreiber übernimmt ausdrücklich und erhält PC-Historie",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "01",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 1,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "open_block",
+      "block": {
+        "id": "b1",
+        "title": "Bericht",
+        "start": 0,
+        "end": null,
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "items": []
+      }
+    },
+    {
+      "step_id": "02",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [
+        "01"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add",
+      "block_id": "b1",
+      "item": {
+        "id": "q1",
+        "kind": "question",
+        "text": "Welche Farbe?",
+        "status": "open",
+        "owner": null,
+        "due": null,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    },
+    {
+      "step_id": "handover",
+      "writer": "phone",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "phone",
+      "epoche": 2,
+      "bestaetigt_bis": {
+        "pc": 3
+      }
+    },
+    {
+      "step_id": "pc-change",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 3,
+      "author": "modell",
+      "predecessors": [
+        "02"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "change",
+      "target_id": "q1",
+      "item": {
+        "id": "q1",
+        "kind": "question",
+        "text": "PC-Frage?",
+        "status": "open",
+        "owner": null,
+        "due": null,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    },
+    {
+      "step_id": "phone-change",
+      "writer": "phone",
+      "writer_epoch": 2,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [
+        "02"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "change",
+      "target_id": "q1",
+      "item": {
+        "id": "q1",
+        "kind": "question",
+        "text": "Telefon-Frage?",
+        "status": "open",
+        "owner": null,
+        "due": null,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b1\",\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"q1\",\"kind\":\"question\",\"owner\":null,\"status\":\"open\",\"text\":\"Telefon-Frage?\"}],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": []
+  },
+  "merge": true
+}

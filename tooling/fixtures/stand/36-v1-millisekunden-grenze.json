@@ -1,0 +1,45 @@
+{
+  "name": "36-v1-millisekunden-grenze",
+  "beschreibung": "Parserrundung darf nicht aus 99 ms versehentlich 100 ms machen",
+  "ausgang": {
+    "summary": "Ein Satz.",
+    "items": [
+      {
+        "id": "topic",
+        "kind": "topic",
+        "text": "Dezimalzeit",
+        "owner": null,
+        "due": null,
+        "status": "active",
+        "evidence": [
+          {
+            "transcriptVersion": 1,
+            "segmentId": "decimal",
+            "start": 0.09949999999999999,
+            "end": 0.2
+          }
+        ],
+        "answerEvidence": []
+      }
+    ],
+    "transcriptVersion": 1,
+    "processedThrough": 0.09949999999999999,
+    "tick": 0,
+    "rejected": 0
+  },
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":200,\"segment_id\":\"decimal\",\"start\":99,\"transcript_version\":1}],\"id\":\"topic\",\"items\":[],\"start\":99,\"status\":\"open\",\"title\":\"Dezimalzeit\"}],\"legacy_v1\":{\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":200,\"end_seconds_bits\":\"3fc999999999999a\",\"segment_id\":\"decimal\",\"start\":99,\"start_seconds_bits\":\"3fb978d4fdf3b645\",\"transcript_version\":1}],\"id\":\"topic\",\"kind\":\"topic\",\"owner\":null,\"status\":\"active\",\"text\":\"Dezimalzeit\"}],\"processed_through\":99,\"processed_through_seconds_bits\":\"3fb978d4fdf3b645\",\"rejected\":0,\"summary\":\"Ein Satz.\",\"tick\":0,\"transcript_version\":1},\"processed_through\":99,\"recommendations\":[],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"Ein Satz.\",\"summary_evidence\":[{\"end\":200,\"segment_id\":\"decimal\",\"start\":99,\"transcript_version\":1}],\"transcript_version\":1}",
+    "verworfen": []
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "01-leer",
+  "beschreibung": "Leere Schrittmenge",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[],\"legacy_v1\":null,\"processed_through\":0,\"recommendations\":[],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": []
+  }
+}

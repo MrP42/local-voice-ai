@@ -1,0 +1,144 @@
+{
+  "name": "62-bestaetigter-inhalt-unabhaengige-autoritaet",
+  "beschreibung": "A gewinnt Epoche 2; verworfenes B/2 mit demselben Block X darf A/3 und C nicht beeinflussen",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "A",
+      "writer": "a",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "a",
+      "epoche": 2,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "B",
+      "writer": "b",
+      "writer_epoch": 2,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "b",
+      "epoche": 2,
+      "bestaetigt_bis": {}
+    },
+    {
+      "step_id": "B/2",
+      "writer": "b",
+      "writer_epoch": 2,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [
+        "B"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "open_block",
+      "block": {
+        "id": "X",
+        "title": "Bericht",
+        "start": 0,
+        "end": null,
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "items": []
+      }
+    },
+    {
+      "step_id": "A/3",
+      "writer": "a",
+      "writer_epoch": 2,
+      "sequence": 3,
+      "author": "modell",
+      "predecessors": [
+        "A"
+      ],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "open_block",
+      "block": {
+        "id": "X",
+        "title": "Bericht",
+        "start": 0,
+        "end": null,
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "items": []
+      }
+    },
+    {
+      "step_id": "C",
+      "writer": "c",
+      "writer_epoch": 3,
+      "sequence": 1,
+      "author": "person",
+      "predecessors": [
+        "A"
+      ],
+      "evidence": [],
+      "op": "schreibrecht_uebernehmen",
+      "neuer_schreiber": "c",
+      "epoche": 3,
+      "bestaetigt_bis": {
+        "a": 3
+      }
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"X\",\"items\":[],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[],\"rejected\":2,\"schema\":\"lva.stand/2\",\"stale_epochs\":2,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": [
+      {
+        "schritt_id": "B",
+        "grund": "veraltete_epoche"
+      },
+      {
+        "schritt_id": "B/2",
+        "grund": "veraltete_epoche"
+      }
+    ]
+  },
+  "merge": true
+}

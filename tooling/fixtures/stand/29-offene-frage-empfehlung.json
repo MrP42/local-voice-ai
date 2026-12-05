@@ -1,0 +1,118 @@
+{
+  "name": "29-offene-frage-empfehlung",
+  "beschreibung": "Fragevorschlag wird erst durch Person zur Verlaufsfrage",
+  "ausgang": null,
+  "segmente": [
+    {
+      "transcript_version": 1,
+      "id": "s1",
+      "start": 0,
+      "end": 1000,
+      "text": "Anna übernimmt den Bericht bis Freitag. Wir entscheiden uns für Blau.",
+      "speaker": "Anna"
+    }
+  ],
+  "schritte": [
+    {
+      "step_id": "01",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 1,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "open_block",
+      "block": {
+        "id": "b1",
+        "title": "Bericht",
+        "start": 0,
+        "end": null,
+        "status": "open",
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "items": []
+      }
+    },
+    {
+      "step_id": "02",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 2,
+      "author": "modell",
+      "predecessors": [],
+      "evidence": [
+        {
+          "transcript_version": 1,
+          "segment_id": "s1",
+          "start": 0,
+          "end": 1000
+        }
+      ],
+      "op": "add_recommendation",
+      "recommendation": {
+        "id": "r1",
+        "kind": "open_question",
+        "text": "Bericht gemeinsam prüfen",
+        "status": "proposed",
+        "is_proposal": true,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ]
+      }
+    },
+    {
+      "step_id": "03",
+      "writer": "pc",
+      "writer_epoch": 1,
+      "sequence": 3,
+      "author": "person",
+      "predecessors": [
+        "01",
+        "02"
+      ],
+      "evidence": [],
+      "op": "adopt_recommendation",
+      "target_id": "r1",
+      "block_id": "b1",
+      "item": {
+        "id": "q2",
+        "kind": "question",
+        "text": "Welche Farbe?",
+        "status": "open",
+        "owner": null,
+        "due": null,
+        "evidence": [
+          {
+            "transcript_version": 1,
+            "segment_id": "s1",
+            "start": 0,
+            "end": 1000
+          }
+        ],
+        "answer_evidence": []
+      }
+    }
+  ],
+  "erwartet": {
+    "stand": "{\"agenda\":[],\"blocks\":[{\"end\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"b1\",\"items\":[{\"answer_evidence\":[],\"due\":null,\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"q2\",\"kind\":\"question\",\"owner\":null,\"status\":\"open\",\"text\":\"Bericht gemeinsam prüfen\"}],\"start\":0,\"status\":\"open\",\"title\":\"Bericht\"}],\"legacy_v1\":null,\"processed_through\":1000,\"recommendations\":[{\"evidence\":[{\"end\":1000,\"segment_id\":\"s1\",\"start\":0,\"transcript_version\":1}],\"id\":\"r1\",\"is_proposal\":true,\"kind\":\"open_question\",\"status\":\"adopted\",\"text\":\"Bericht gemeinsam prüfen\"}],\"rejected\":0,\"schema\":\"lva.stand/2\",\"stale_epochs\":0,\"summary\":\"\",\"summary_evidence\":[],\"transcript_version\":1}",
+    "verworfen": []
+  }
+}
