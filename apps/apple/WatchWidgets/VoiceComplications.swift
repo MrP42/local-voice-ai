@@ -61,6 +61,7 @@ private struct ShortcutView: View {
     }
 }
 
+@MainActor
 private func shortcutConfiguration(_ destination: WatchDestination) -> some WidgetConfiguration {
         StaticConfiguration(kind: "de.localvoice.complication." + destination.rawValue, provider: ShortcutProvider()) { _ in
             ShortcutView(destination: destination)
