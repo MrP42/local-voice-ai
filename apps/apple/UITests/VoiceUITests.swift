@@ -373,9 +373,10 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
         let symbols = bar.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
         // Um ein Menü mit eigenem Etikett legt die Kopfleiste eine Hülle ohne Namen und Kennung, deckungsgleich mit dem
-        // Menü (am Mac gemessen, lva#1198). Sie ist kein drittes Symbol; ein namenloser Knopf an anderer Stelle schon.
+        // Menü (am Mac gemessen, lva#1198). Sie ist kein drittes Symbol; ein namenloser Knopf, der das Menü nur berührt
+        // oder an anderer Stelle steht, schon.
         let menu = app.buttons[plus].frame
-        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && $0.frame.intersects(menu)) }
+        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && Self.covers($0.frame, menu)) }
         let names = shown.map { $0.identifier.isEmpty ? "„" + $0.label + "“ bei \($0.frame)" : $0.identifier }.sorted()
         XCTAssertEqual(names, ["ablageButton", plus].sorted(),
                        "\(tab) (\(state)): In der Kopfleiste stehen genau Ablage und Plus", file: file, line: line)
@@ -384,9 +385,9 @@ final class VoiceUITests: XCTestCase {
         for symbol in shown {
             let size = symbol.frame.size
             XCTContext.runActivity(named: "\(tab) (\(state)): \(symbol.identifier) misst \(size.width)×\(size.height) pt") { _ in }
-            XCTAssertGreaterThanOrEqual(size.width, 44,
+            XCTAssertGreaterThanOrEqual(size.width, 44 - 0.5,
                                         "\(tab) (\(state)): \(symbol.identifier) ist schmaler als 44 pt (\(symbol.frame))", file: file, line: line)
-            XCTAssertGreaterThanOrEqual(size.height, 36,
+            XCTAssertGreaterThanOrEqual(size.height, 36 - 0.5,
                                         "\(tab) (\(state)): \(symbol.identifier) ist niedriger als 36 pt (\(symbol.frame))", file: file, line: line)
         }
         // Links gesetzt beginnt der Titel am Inhaltsrand (16 bis 20 pt); mittig gesetzt begänne er weit rechts davon.
@@ -395,6 +396,13 @@ final class VoiceUITests: XCTestCase {
         XCTAssertLessThanOrEqual(frame.minX, bar.frame.minX + 32,
                                  "\(tab) (\(state)): Der Titel beginnt links am Inhaltsrand, nicht mittig (Rahmen \(frame))", file: file, line: line)
         return frame.height
+    }
+    /// Zwei Rahmen decken sich, wenn ihre Schnittfläche mindestens 80 % des kleineren ausmacht (Rundung, Hülle mit Rand).
+    private static func covers(_ one: CGRect, _ other: CGRect) -> Bool {
+        let shared = one.intersection(other)
+        let smaller = min(one.width * one.height, other.width * other.height)
+        guard !shared.isNull, smaller > 0 else { return false }
+        return shared.width * shared.height >= 0.8 * smaller
     }
     /// Wartet, bis ein Element antippbar ist und sich nicht mehr bewegt (Blatt schließt, Liste scrollt nach).
     private func settle(_ element: XCUIElement, timeout: TimeInterval = 8) -> Bool {
