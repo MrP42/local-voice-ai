@@ -960,12 +960,29 @@ struct MeetingLibraryView: View {
     @State private var showAblage = AblageButton.opensAtLaunch
     /// Blatt „Termine“ (I3, lva#1138): Liste über den Kalender-Knopf, Formular über „Termin planen“ im Plus-Menü.
     @State private var calendarRoute: CalendarRoute?
+    /// Aus dem Blatt „Termine“ gewählt; die Aufnahme öffnet erst, wenn das Blatt zu ist. Steht nur im Speicher.
+    @State private var calendarStart: CalendarStart?
 
     init(voice: VoiceModel, capsule: AnyView, recovery: AnyView?, startAssistant: @escaping () -> Void) {
         self.voice = voice
         self.capsule = capsule
         self.recovery = recovery
         self.startAssistant = startAssistant
+    }
+
+    /// Was das Blatt „Termine“ braucht, um eine Aufnahme anzustoßen. Es schließt sich zuerst; `startFromCalendar` öffnet danach.
+    private var calendarRecording: CalendarRecording {
+        CalendarRecording(blocked: liveMeeting.showsAsRunning || LiveMeetingModel.activeId != nil) { event, permissions in
+            calendarStart = CalendarStart(event: event, permissions: permissions)
+            calendarRoute = nil
+        }
+    }
+
+    /// Nach dem Schließen des Blatts: Einwilligung zur Aufnahme mit dem gewählten Termin und genau den erteilten Freigaben.
+    private func startFromCalendar() {
+        guard let start = calendarStart else { return }
+        calendarStart = nil
+        liveMeeting.presentCalendarMeeting(start.event, permissions: start.permissions)
     }
 
     /// Sichtbare Einträge nach Art und Suche, nach Tagen gruppiert (neueste zuerst).
@@ -1169,7 +1186,7 @@ struct MeetingLibraryView: View {
                 }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }
-            .sheet(item: $calendarRoute) { route in CalendarSheetHost(route: route) }
+            .sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }
             .fileImporter(isPresented: $importer, allowedContentTypes: [.audio, .movie], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):
@@ -1205,6 +1222,12 @@ struct MeetingLibraryView: View {
         .task { await library.importProbe() }
         #endif
     }
+}
+
+/// Termin und Freigaben auf dem Weg vom Blatt „Termine“ in die Einwilligung zur Aufnahme; nur im Speicher.
+struct CalendarStart {
+    let event: CalendarEvent
+    let permissions: CalendarSharingPermissions
 }
 
 /// Offene Zustimmung zu einer externen Protokoll-Auswertung (lva#801 T3b). Keine Inhalte, nur Bezug und Ziel.
