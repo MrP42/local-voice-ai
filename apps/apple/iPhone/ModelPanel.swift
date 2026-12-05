@@ -147,6 +147,7 @@ struct ModelPanel: View {
                     ProgressView(value: min(1, max(0, Double(record.bytes) / Double(item.model.bytes))))
                     Text(record.message + " · " + ByteCountFormatter.string(fromByteCount: record.bytes, countStyle: .file) + " / " + ByteCountFormatter.string(fromByteCount: item.model.bytes, countStyle: .file))
                         .font(.caption2).foregroundStyle(VoicePalette.secondaryText).accessibilityIdentifier("download-status-" + item.id)
+                        .accessibilityValue(record.debugDownloadState)
                 } else {
                     HStack(spacing: 6) {
                         if record.phase == .verifying { ProgressView().controlSize(.small) }

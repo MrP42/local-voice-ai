@@ -226,6 +226,8 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public let digest: String
     public let bytes: Int
     public let duration: Double
+    /// `nil` in Altarchiven: Aufnahmebeginn/Live-Zeilen bestimmen die bisherige Art.
+    public var kind: MeetingKind?
     public var nextOffset: Double = 0
     public var segments: [MeetingSegment] = []
     public var minutes: MeetingMinutes?
@@ -303,11 +305,13 @@ public actor MeetingArchive {
         public var title: String?
         public var participantNames: [String]?
         public var startedAt: Date?
+        public var kind: MeetingKind?
         public init(consent: ConsentLog, live: LiveState?, segments: [LiveSegment], notes: String?, deferredRefinement: [LiveRefinementRange]? = nil,
-                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil) {
+                    title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil, kind: MeetingKind? = nil) {
             self.consent = consent; self.live = live; self.segments = segments; self.notes = notes
             self.deferredRefinement = deferredRefinement
             self.title = title; self.participantNames = participantNames; self.startedAt = startedAt
+            self.kind = kind
         }
     }
 
@@ -330,6 +334,7 @@ public actor MeetingArchive {
                   size == existing.bytes, try Self.sha256(of: archived) == existing.digest,
                   try Self.sha256(of: source) == existing.digest,
                   existing.consent == live?.consent, existing.live == live?.live,
+                  existing.kind == live?.kind,
                   (existing.liveSegments ?? []) == (live?.segments ?? []),
                   (existing.deferredRefinement ?? []) == (live?.deferredRefinement ?? []),
                   existing.liveNotes == live?.notes.flatMap({ $0.isEmpty ? nil : String($0.prefix(100_000)) }) else { throw VoiceError.conflict }
@@ -340,10 +345,15 @@ public actor MeetingArchive {
             try commitSync(root)
             return existing
         }
-        guard duration.isFinite, duration > 0, duration <= 7200 else { throw VoiceError.invalid }
+        let unlimited = live?.consent.records.first?.reason == .ownVoice
+        guard duration.isFinite, duration > 0, unlimited || duration <= 7200 else { throw VoiceError.invalid }
         if let live { guard live.consent.canRecord, live.segments.count <= 20_000 else { throw VoiceError.invalid } }
+        if let live, let kind = live.kind, kind != .imported {
+            guard kind == live.consent.recordingKind else { throw VoiceError.invalid }
+        }
         let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize, bytes > 0, bytes <= 2 * 1024 * 1024 * 1024 else { throw VoiceError.invalid }
+        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize,
+              live?.consent.allowsOriginalSize(bytes) ?? (bytes > 0 && bytes <= 2 * 1024 * 1024 * 1024) else { throw VoiceError.invalid }
         // Count actual files, including interrupted imports and damaged metadata.
         var used = 0
         if let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) {
@@ -372,6 +382,7 @@ public actor MeetingArchive {
             digest: hash.finalize().map { String(format: "%02x", $0) }.joined(), bytes: bytes, duration: duration)
         doc.minutesRouteKey = minutesRouteKey
         if let live {
+            doc.kind = live.kind
             doc.consent = live.consent; doc.live = live.live; doc.liveSegments = live.segments
             doc.deferredRefinement = live.deferredRefinement
             doc.liveNotes = live.notes.flatMap { $0.isEmpty ? nil : String($0.prefix(100_000)) }

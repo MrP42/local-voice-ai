@@ -12,6 +12,14 @@ struct ModelDownloadRecord: Codable {
     var notified = false
     var completedAt: Date?
     var completedInBackground: Bool?
+    /// Nur im Debug-Bau als unsichtbarer Accessibility-Wert für die Neustart-Probe.
+    var debugDownloadState: String {
+        #if DEBUG
+        return "phase=\(phase.rawValue);taskID=\(taskID.map(String.init) ?? "nil")"
+        #else
+        return ""
+        #endif
+    }
     var busy: Bool { phase == .downloading || phase == .verifying }
 }
 

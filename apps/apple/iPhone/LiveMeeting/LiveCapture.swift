@@ -67,11 +67,15 @@ final class LiveCapture: @unchecked Sendable {
     private var toFile: AVAudioConverter?
     private var writtenFrames: AVAudioFramePosition = 0
     private var accepting = false
+    private var currentLevel: Double = 0
     private var limitReported = false
 
     /// Höchstdauer, im Aufnahmepfad über die geschriebenen Frames durchgesetzt.
     static let maxSeconds: Double = 2 * 60 * 60 - 0.5
-    private var maxFrames: AVAudioFramePosition { AVAudioFramePosition(Self.maxSeconds * fileFormat.sampleRate) }
+    private let maximumDuration: Double?
+    private var maxFrames: AVAudioFramePosition {
+        maximumDuration.map { AVAudioFramePosition($0 * fileFormat.sampleRate) } ?? AVAudioFramePosition.max
+    }
 
     /// Neue finalisierte Segmente und der vorläufige Rest (nur Anzeige).
     var onUpdate: (@MainActor @Sendable (Update) -> Void)?
@@ -81,10 +85,14 @@ final class LiveCapture: @unchecked Sendable {
     /// Höchstdauer erreicht: es wird nichts mehr angenommen.
     var onLimit: (@MainActor @Sendable () -> Void)?
 
-    init(fileURL: URL) { self.fileURL = fileURL }
+    init(fileURL: URL, maximumDuration: Double? = LiveCapture.maxSeconds) {
+        precondition(maximumDuration == nil || (maximumDuration!.isFinite && maximumDuration! > 0))
+        self.fileURL = fileURL; self.maximumDuration = maximumDuration
+    }
 
     /// Geschriebene Audiozeit in Sekunden.
     var seconds: Double { lock.lock(); defer { lock.unlock() }; return Double(writtenFrames) / fileFormat.sampleRate }
+    var level: Double { lock.withLock { accepting ? currentLevel : 0 } }
 
     @MainActor
     func start() async throws {
@@ -263,6 +271,9 @@ final class LiveCapture: @unchecked Sendable {
             return failLocked("Die Aufnahme konnte nicht gespeichert werden (Speicher voll?). Aufnahme pausiert.")
         }
         if let samples = forFile.floatChannelData?[0] {
+            let count = Int(forFile.frameLength)
+            let energy = UnsafeBufferPointer(start: samples, count: count).reduce(0.0) { $0 + Double($1) * Double($1) }
+            currentLevel = min(1, sqrt(energy / Double(max(1, count))) * 4)
             ring.append(startFrame: writtenFrames, samples: UnsafeBufferPointer(start: samples, count: Int(forFile.frameLength)))
         }
         writtenFrames += AVAudioFramePosition(forFile.frameLength)

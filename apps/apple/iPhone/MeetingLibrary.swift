@@ -227,7 +227,7 @@ final class MeetingLibrary: ObservableObject {
             self.error = "Eine Aufnahme ohne vollständigen Einwilligungsnachweis wurde nicht übernommen."; return
         }
         do {
-            // Echte Dateidauer archivieren; die Aufnahme selbst endet spätestens bei 2 Stunden.
+            // Echte Dateidauer archivieren; Diktate haben keine zeitliche Obergrenze.
             let measured = try? await AVURLAsset(url: url).load(.duration).seconds
             let duration = (measured?.isFinite == true && measured! > 0) ? measured! : session.seconds
             guard duration.isFinite, duration > 0.5 else {
@@ -238,7 +238,7 @@ final class MeetingLibrary: ObservableObject {
             }
             let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live, segments: session.segments, notes: session.notes,
                                                  deferredRefinement: session.deferredRefinement, title: session.title,
-                                                 participantNames: session.participantNames, startedAt: session.startedAt)
+                                                 participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind)
             // Feste Kennung = Sitzungskennung: nach einem Absturz liefert die Wiederholung dasselbe Dokument.
             _ = try await archive.importMedia(url, duration: duration, live: live, id: session.id,
                 minutesRouteKey: UserDefaults.standard.string(forKey: ModelSelection.settingsKey(.meetingMinutes)))
