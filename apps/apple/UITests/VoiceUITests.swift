@@ -434,6 +434,26 @@ final class VoiceUITests: XCTestCase {
         }
         return false
     }
+    /// Nur beobachten: kein Swipe/Tipp darf einen fehlenden Zitat-Scroll im Produkt verdecken.
+    /// Synchrones Polling auf MainActor vermeidet nichtisolierte NSPredicate-Callbacks unter Swift 6.
+    private func waitForCitationInViewport(_ cited: XCUIElement, quote: XCUIElement, in app: XCUIApplication,
+                                           timeout: TimeInterval = 8) -> Bool {
+        let scroll = app.scrollViews.containing(.any, identifier: "meetingSegmentCited").firstMatch
+        let band = app.buttons["Meine Notizen"]
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if cited.exists, quote.exists, scroll.exists, band.exists, quote.isHittable {
+                var viewport = scroll.frame.intersection(app.frame)
+                // Der angeheftete Reiter überdeckt den oberen Teil des ScrollViews.
+                let top = max(viewport.minY, band.frame.maxY)
+                viewport = CGRect(x: viewport.minX, y: top, width: viewport.width, height: max(0, viewport.maxY - top))
+                if !viewport.isEmpty, !cited.frame.isEmpty, !quote.frame.isEmpty,
+                   viewport.contains(cited.frame), viewport.contains(quote.frame) { return true }
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return false
+    }
     private func openAssistant(_ app: XCUIApplication) {
         app.buttons["conversationControls"].firstMatch.tap()
         let handsFree = app.switches["handsFreeEnabled"]
@@ -954,19 +974,14 @@ final class VoiceUITests: XCTestCase {
     func testMeetingResultsCopyAndExport() throws {
         let app = XCUIApplication()
         // Feste Schriftgröße: Bei den Bedienungshilfen-Größen ist das Reiterband ein Menü (meetingPane).
-        app.launchArguments = ["--meeting-import-probe", "TEST-grounded.aiff", "--meeting-answer-probe",
+        app.launchArguments = ["--meeting-import-probe", "TEST-detail-1194.caf", "--meeting-detail-probe", "--meeting-answer-probe",
                                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
         app.launch()
         XCTAssertTrue(app.navigationBars["Gespräche"].waitForExistence(timeout: 15))
-        // Liste (lva#837): der Eintrag trägt den Status „Protokoll fertig“ in seiner Beschriftung.
-        // Gezielt die Probe-Besprechung: Die Suche findet sie über den Dateinamen, auch wenn sie auf einem benutzten
-        // Simulator weit unten in der gemischten Liste steht (die Liste legt Zeilen erst beim Scrollen an).
-        app.swipeDown()
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 10))
-        search.tap(); search.typeText("TEST-grounded")
-        let ready = app.buttons.matching(NSPredicate(format: "identifier == 'meetingEntry' AND label CONTAINS 'Protokoll fertig'")).firstMatch
-        XCTAssertTrue(ready.waitForExistence(timeout: 180), "Die importierte TEST-Besprechung erreicht „Protokoll fertig“")
+        // Eine feste DEBUG-Kennung trifft genau die frische Probe, auch auf einem benutzten Simulator.
+        let ready = app.buttons["meetingEntry-detail-probe"]
+        XCTAssertTrue(ready.waitForExistence(timeout: 15), "Die synthetische Detailprobe steht in der Liste")
+        XCTAssertTrue(ready.label.contains("Protokoll fertig"))
         keepScreenshot(app, name: "Besprechungsliste")
         ready.tap()
         XCTAssertTrue(app.buttons["meetingManage"].waitForExistence(timeout: 10), "Detailansicht zeigt das Menü „Mehr“")
@@ -979,6 +994,11 @@ final class VoiceUITests: XCTestCase {
         app.buttons["Transkript"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["meetingSegment"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
+        let lateQuote = app.staticTexts["Spätes Zitat 1194: Der Abschlusstermin bleibt Freitag."]
+        XCTAssertFalse(lateQuote.isHittable, "Vor dem Sprung liegt Absatz 48 außerhalb des ersten Viewports")
+        if lateQuote.exists {
+            XCTAssertFalse(app.frame.intersects(lateQuote.frame), "Die spätere Fundstelle darf anfangs nicht sichtbar sein")
+        }
         keepScreenshot(app, name: "Aufzeichnung-Transkript")
         // Fragen: Die Probe zeigt eine zitierte und eine unzitierte Aussage, ohne Modellaufruf.
         app.buttons["Protokoll"].tap()
@@ -996,7 +1016,11 @@ final class VoiceUITests: XCTestCase {
         // Ein Tipp auf das Zitat schließt das Blatt und zeigt die Stelle im Transkript.
         evidence.tap()
         XCTAssertTrue(evidence.waitForNonExistence(timeout: 5), "Das Blatt „Fragen“ schließt sich")
-        XCTAssertTrue(app.descendants(matching: .any)["meetingSegmentCited"].firstMatch.waitForExistence(timeout: 5), "Die zitierte Stelle ist im Transkript markiert")
+        // SwiftUI kann die Zeilenkennung auch an Kinder weitergeben; den Zieltext prüfen wir zusätzlich eindeutig.
+        let cited = app.descendants(matching: .any)["meetingSegmentCited"].firstMatch
+        XCTAssertTrue(waitForCitationInViewport(cited, quote: lateQuote, in: app),
+                      "Absatz 48 muss nach dem Zitat-Sprung markiert und vollständig im sichtbaren Transkript liegen")
+        keepScreenshot(app, name: "Aufzeichnung-Zitat-Sprung-Absatz-48")
         XCTAssertFalse(app.staticTexts["Zusammenfassung"].exists)
         // Der Sprung scrollt kurz nach dem Schließen zur Stelle; erst danach steht das Reiterband still.
         let notesTab = app.buttons["Meine Notizen"]

@@ -89,6 +89,8 @@ final class MeetingLibrary: ObservableObject {
 
     init() {
         #if DEBUG
+        // Die Detailprobe erhält erst nach vollständigem Aufbau ihr eigenes temporäres Archiv.
+        if ProcessInfo.processInfo.arguments.contains("--meeting-detail-probe") { return }
         // Vorschau für das Mac-Tor: Zustand nach beendeter Hintergrundverarbeitung (lva#935).
         if ProcessInfo.processInfo.arguments.contains("--meeting-background-paused") { backgroundPaused = true }
         #endif
@@ -282,6 +284,7 @@ final class MeetingLibrary: ObservableObject {
         guard let index = args.firstIndex(of: "--meeting-import-probe"), args.indices.contains(index + 1) else { return }
         let name = args[index + 1]
         guard name.hasPrefix("TEST-"), name == URL(fileURLWithPath: name).lastPathComponent else { return }
+        if args.contains("--meeting-detail-probe") { await seedDetailProbe(); return }
         await refresh()
         if documents.contains(where: { $0.originalName == name && !$0.requiresMinutesConsent }) { return }
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("MeetingFixtures").appendingPathComponent(name)
@@ -293,6 +296,48 @@ final class MeetingLibrary: ObservableObject {
         // Alte Probe-Dokumente ohne Nachweis bleiben erhalten; sie dürfen einen
         // neuen, vollständig bestätigten Fixture-Import nicht verhindern.
         await deposit(url, from: .files, consent: consent)
+    }
+
+    static let detailProbeID = UUID(uuidString: "11940000-0000-4000-8000-000000000001")!
+    private var seedingDetailProbe = false
+
+    /// Eigenes Archiv und synthetisches Original: unabhängig von Modellen, vorhandenen Dateien und alten TEST-Importen.
+    private func seedDetailProbe() async {
+        guard archive == nil, !seedingDetailProbe else { return }
+        seedingDetailProbe = true; defer { seedingDetailProbe = false }
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("meeting-detail-probe-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let source = root.appendingPathComponent("TEST-detail-1194.caf")
+            defer { try? FileManager.default.removeItem(at: source) }
+            // 48 Sekunden Stille; die Datei wird vor dem Archivieren geschlossen.
+            do {
+                guard let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
+                      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000),
+                      let channel = buffer.floatChannelData?[0] else { throw VoiceError.invalid }
+                buffer.frameLength = 16_000
+                channel.initialize(repeating: 0, count: 16_000)
+                let file = try AVAudioFile(forWriting: source, settings: format.settings)
+                for _ in 0..<48 { try file.write(from: buffer) }
+            }
+            var consent = ConsentLog()
+            try consent.append(ConsentRecord(confirmedAt: Date(timeIntervalSince1970: 0), channel: .import, reason: .import,
+                scopes: ConsentRecord.Scope.allCases, purpose: "Synthetische Detailprobe", controller: "UI-Test", retentionDays: 1))
+            let fixtureArchive = try MeetingArchive(root: root.appendingPathComponent("Archive"))
+            let doc = try await fixtureArchive.importMedia(source, duration: 48,
+                live: .init(consent: consent, live: nil, segments: [], notes: nil), id: Self.detailProbeID)
+            let segments: [MeetingSegment] = (0..<48).map { index in
+                let text = index == 47 ? "Spätes Zitat 1194: Der Abschlusstermin bleibt Freitag."
+                    : "Probeabsatz \(index + 1). Wir besprechen die Vorbereitung und halten die nächsten Arbeitsschritte fest. Dieser synthetische Absatz schafft Abstand zur später zitierten Stelle im langen Transkript."
+                return MeetingSegment(index: index, start: Double(index), end: Double(index + 1), text: text)
+            }
+            try await fixtureArchive.appendChunk(doc.id, offset: 0, nextOffset: 48, segments: segments)
+            try await fixtureArchive.saveMinutes(doc.id, minutes: MeetingMinutes(summary: segments[0].text, scope: "Detailprobe",
+                decisions: [], tasks: [], next_steps: [], follow_ups: [], open_questions: []))
+            // Erst das fertige Dokument wird für Liste, Notizen und Export sichtbar; kein Worker ist nötig.
+            archive = fixtureArchive
+            await refresh()
+        } catch { self.error = "Die synthetische Detailprobe konnte nicht angelegt werden." }
     }
     #endif
     func retry() {
@@ -982,7 +1027,12 @@ struct MeetingLibraryView: View {
             MeetingRow(doc: doc, status: library.listingStatus(doc), paused: library.backgroundPaused,
                        detail: library.running == doc.id ? library.status : nil)
         }
+        #if DEBUG
+        .accessibilityIdentifier(ProcessInfo.processInfo.arguments.contains("--meeting-detail-probe") && doc.id == MeetingLibrary.detailProbeID
+                                 ? "meetingEntry-detail-probe" : "meetingEntry")
+        #else
         .accessibilityIdentifier("meetingEntry")
+        #endif
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("Löschen", systemImage: "trash", role: .destructive) { deleting = doc }.tint(VoicePalette.danger)
             Button("Umbenennen", systemImage: "pencil") { beginRename(doc) }.tint(Color(red: 0, green: 0.36, blue: 0.75))
