@@ -752,7 +752,8 @@ final class VoiceUITests: XCTestCase {
         XCTAssertEqual(record.label, "Sprechen")
     }
     func testNotesInConversationsSearchAndModelDismissal() throws {
-        let app = XCUIApplication(); app.launch()
+        // Die Probe legt eine beantwortete Sprachnotiz an; ein frischer Simulator hat sonst keine.
+        let app = XCUIApplication(); app.launchArguments = ["--original-playback-probe"]; app.launch()
         app.buttons["settings"].tap()
         XCTAssertTrue(app.buttons["Fertig"].waitForExistence(timeout: 10))
         app.buttons["Fertig"].tap()

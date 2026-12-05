@@ -169,7 +169,11 @@ struct VoiceNoteRow: View {
         let text = (entry.transcript ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? "Sprachnotiz" : text
     }
-    private var stand: String { entry.reply == nil ? "Notiz · Verarbeitung folgt" : "Notiz · mit Antwort" }
+    /// Zweite Zeile: der Anfang der Antwort, sonst der Stand der Verarbeitung (wie bisher in „Zuletzt gespeichert“).
+    private var stand: AttributedString {
+        guard let reply = entry.reply else { return AttributedString("Notiz · Verarbeitung folgt") }
+        return (try? AttributedString(markdown: reply)) ?? AttributedString(reply)
+    }
 
     var body: some View {
         // Ab den Bedienungshilfen-Größen steht die Zeit über dem Titel, wie bei den Besprechungen.
@@ -204,8 +208,12 @@ struct VoiceNoteRow: View {
     }
 
     private var standLine: some View {
-        Label(stand, systemImage: "waveform").font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
-            .labelStyle(.titleAndIcon).lineLimit(1)
+        // Die Antwort bleibt ein eigener Text (wie in der früheren Notizzeile), damit Bedienungshilfen und UI-Tests sie finden.
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "waveform").accessibilityHidden(true)
+            Text(stand).lineLimit(1)
+        }
+        .font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
     }
 }
 
