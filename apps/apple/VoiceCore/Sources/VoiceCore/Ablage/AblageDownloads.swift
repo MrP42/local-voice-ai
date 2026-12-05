@@ -110,7 +110,8 @@ public enum AblageDownloadPlan {
     private static func auftrag(_ art: AblageAuftrag.Art, groesse: UInt64, dat: String, fas: String, textrev: String, sha: String,
                                 key: [UInt8]) -> AblageAuftrag? {
         guard let hub = AblageKrypto.hubBlobId(key: key, sha256Hex: sha),
-              let n = Int(exactly: groesse), LibrarySyncFormat.chunkCount(size: n) <= maxStuecke else { return nil }
+              let n = Int64(exactly: groesse), LibrarySyncFormat.chunkCount(size: n) > 0,
+              LibrarySyncFormat.chunkCount(size: n) <= maxStuecke else { return nil }
         return AblageAuftrag(art: art, groesse: groesse, dat: dat, fas: fas, textrev: textrev, sha256Hex: sha, hubId: hub)
     }
 

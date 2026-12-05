@@ -6,7 +6,7 @@ final class AudioOffloadTests: XCTestCase {
     private let b = AudioOffload.AccountFile(blob: String(repeating: "b", count: 64), size: 20)
 
     private func verdict(loggedIn: Bool = true, synced: Bool = true, downloading: Bool = false,
-                         local: [Int?], leftovers: Bool = false,
+                         local: [Int64?], leftovers: Bool = false,
                          account: [AudioOffload.AccountFile], confirmed: Set<String>) -> AudioOffload.Verdict {
         AudioOffload.verdict(loggedIn: loggedIn, synced: synced, downloading: downloading, localSizes: local,
                              hasLeftovers: leftovers, account: account, confirmed: confirmed)
@@ -100,7 +100,7 @@ final class AudioOffloadTests: XCTestCase {
 }
 
 final class AudioStorageTests: XCTestCase {
-    private func item(_ id: String, _ bytes: Int, fraction: Double = 0, finished: Bool = false,
+    private func item(_ id: String, _ bytes: Int64, fraction: Double = 0, finished: Bool = false,
                       partial: Bool = false, removable: Bool = true) -> AudioStorage.Item {
         AudioStorage.Item(id: id, title: id, bytes: bytes, fraction: fraction, finished: finished,
                           lastUsedMs: nil, partial: partial, removable: removable)

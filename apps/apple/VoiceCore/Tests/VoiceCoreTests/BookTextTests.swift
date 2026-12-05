@@ -2,6 +2,27 @@ import XCTest
 @testable import VoiceCore
 
 final class BookTextTests: XCTestCase {
+    func testZipUnsigned32BitSizesAreRejectedBeforeAllocating() throws {
+        // One central entry and EOCD; no multi-GiB file or allocation needed.
+        var bytes = [UInt8](repeating: 0, count: 69)
+        func word(_ offset: Int, _ value: UInt32) {
+            for i in 0..<4 { bytes[offset + i] = UInt8(truncatingIfNeeded: value >> (i * 8)) }
+        }
+        word(0, 0x02014b50)
+        word(20, 0x80000000)
+        word(24, 0x80000000)
+        bytes[28] = 1 // name length
+        bytes[46] = 120 // x
+        word(47, 0x06054b50)
+        bytes[57] = 1 // entry count
+        var zip = try ZipArchive(data: Data(bytes))
+        XCTAssertEqual(zip.entries["x"]?.size, Int64(1) << 31)
+        XCTAssertEqual(zip.entries["x"]?.compressed, Int64(1) << 31)
+        XCTAssertThrowsError(try zip.read("x"))
+        word(63, 0x80000000) // directory offset outside this buffer
+        XCTAssertThrowsError(try ZipArchive(data: Data(bytes)))
+    }
+
     func testDescriptionDropsScriptsAndEntityGeneratedTags() {
         for raw in ["A<script>secret</script><STYLE>hidden</STYLE>B",
                     "A&lt;script&gt;secret&lt;/script&gt;&lt;style&gt;hidden&lt;/style&gt;B",

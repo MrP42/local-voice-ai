@@ -17,15 +17,15 @@ public enum BookTextError: Error, Equatable {
 
 /// Minimaler Leser für ZIP-Archive (gespeichert oder Deflate, ohne Zip64).
 public struct ZipArchive {
-    public struct Entry { public let name: String; let method: UInt16; let compressed: Int; let size: Int; let offset: Int }
+    public struct Entry { public let name: String; let method: UInt16; let compressed: Int64; let size: Int64; let offset: Int }
     private let data: Data
     public let entries: [String: Entry]
     /// Schutz gegen Zip-Bomben: keine einzelne Datei über 64 MiB entpackt.
-    public static let maxEntrySize = 64 * 1024 * 1024
+    public static let maxEntrySize: Int64 = 64 * 1024 * 1024
     /// Gesamtbudget je Archiv: viele Einträge auf dieselben Daten (Zip-Bombe)
     /// können zusammen nicht mehr als 256 MiB entpacken.
-    public static let maxTotalSize = 256 * 1024 * 1024
-    private var inflated = 0
+    public static let maxTotalSize: Int64 = 256 * 1024 * 1024
+    private var inflated: Int64 = 0
 
     public init(data: Data) throws {
         self.data = data
@@ -37,16 +37,18 @@ public struct ZipArchive {
         while i >= lower { if bytes[i] == 0x50, bytes[i+1] == 0x4b, bytes[i+2] == 0x05, bytes[i+3] == 0x06 { eocd = i; break }; i -= 1 }
         guard eocd >= 0 else { throw BookTextError.notZip }
         func u16(_ o: Int) -> Int { Int(bytes[o]) | Int(bytes[o+1]) << 8 }
-        func u32(_ o: Int) -> Int { u16(o) | u16(o+2) << 16 }
+        func u32(_ o: Int) -> Int64 { Int64(u16(o)) | Int64(u16(o+2)) << 16 }
         let count = u16(eocd + 10)
-        var p = u32(eocd + 16)
+        guard let directory = Int(exactly: u32(eocd + 16)) else { throw BookTextError.corrupt("Verzeichnis") }
+        var p = directory
         var out: [String: Entry] = [:]
         for _ in 0..<count {
-            guard p + 46 <= bytes.count, u32(p) == 0x02014b50 else { throw BookTextError.corrupt("Verzeichnis") }
+            guard p <= bytes.count - 46, u32(p) == 0x02014b50 else { throw BookTextError.corrupt("Verzeichnis") }
             let nameLen = u16(p + 28), extraLen = u16(p + 30), commentLen = u16(p + 32)
-            guard p + 46 + nameLen <= bytes.count else { throw BookTextError.corrupt("Name") }
+            guard nameLen + extraLen + commentLen <= bytes.count - p - 46,
+                  let offset = Int(exactly: u32(p + 42)) else { throw BookTextError.corrupt("Name") }
             let name = String(decoding: bytes[(p + 46)..<(p + 46 + nameLen)], as: UTF8.self)
-            out[name] = Entry(name: name, method: UInt16(u16(p + 10)), compressed: u32(p + 20), size: u32(p + 24), offset: u32(p + 42))
+            out[name] = Entry(name: name, method: UInt16(u16(p + 10)), compressed: u32(p + 20), size: u32(p + 24), offset: offset)
             p += 46 + nameLen + extraLen + commentLen
         }
         entries = out
@@ -59,13 +61,15 @@ public struct ZipArchive {
         let bytes = data
         let base = bytes.startIndex
         func u16(_ o: Int) -> Int { Int(bytes[base + o]) | Int(bytes[base + o + 1]) << 8 }
-        guard e.offset + 30 <= bytes.count, u16(e.offset) == 0x4b50, u16(e.offset + 2) == 0x0403 else { throw BookTextError.corrupt(name) }
-        let start = e.offset + 30 + u16(e.offset + 26) + u16(e.offset + 28)
-        guard start + e.compressed <= bytes.count else { throw BookTextError.corrupt(name) }
-        let raw = bytes.subdata(in: (base + start)..<(base + start + e.compressed))
+        guard e.offset <= bytes.count - 30, u16(e.offset) == 0x4b50, u16(e.offset + 2) == 0x0403 else { throw BookTextError.corrupt(name) }
+        let headerSize = 30 + u16(e.offset + 26) + u16(e.offset + 28)
+        guard headerSize <= bytes.count - e.offset else { throw BookTextError.corrupt(name) }
+        let start = e.offset + headerSize
+        guard e.compressed <= Int64(bytes.count - start) else { throw BookTextError.corrupt(name) }
+        let raw = bytes.subdata(in: (base + start)..<(base + start + Int(e.compressed)))
         switch e.method {
         case 0: return raw
-        case 8: return try Self.inflate(raw, size: e.size)
+        case 8: return try Self.inflate(raw, size: Int(e.size)) // bounded by maxEntrySize
         default: throw BookTextError.unsupportedCompression(e.method)
         }
     }
@@ -200,7 +204,7 @@ public enum BookText {
     }
 
     /// Größtes zulässiges Coverbild im EPUB.
-    public static let maxCoverBytes = 20 * 1024 * 1024
+    public static let maxCoverBytes: Int64 = 20 * 1024 * 1024
 
     /// Cover wie am Desktop suchen: EPUB 3 `properties="cover-image"`, dann
     /// EPUB 2 `<meta name="cover" content="id">`, dann ein Bild mit „cover“ im Namen.

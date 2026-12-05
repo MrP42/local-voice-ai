@@ -61,11 +61,11 @@ public struct HubPullResponse: Codable, Sendable {
 /// Verweis auf eine Datei in der Ablage des Hubs.
 public struct BlobRef: Codable, Equatable, Sendable {
     public var blob: String
-    public var size: Int
+    public var size: Int64
     public var chunks: Int
     public var type: String?
     public var file: String?
-    public init(blob: String, size: Int, chunks: Int, type: String? = nil, file: String? = nil) {
+    public init(blob: String, size: Int64, chunks: Int, type: String? = nil, file: String? = nil) {
         self.blob = blob; self.size = size; self.chunks = chunks; self.type = type; self.file = file
     }
 }
@@ -73,10 +73,10 @@ public struct BlobRef: Codable, Equatable, Sendable {
 /// Kurzbuch vom PC: Datei und Herkunft für die Anzeige.
 public struct KurzbuchRef: Codable, Equatable, Sendable {
     /// Größte Kurzbuch-Datei, wie `MAX_TEXT_BYTES` am Desktop.
-    public static let maxBytes = 2 * 1024 * 1024
+    public static let maxBytes: Int64 = 2 * 1024 * 1024
 
     public var blob: String
-    public var size: Int
+    public var size: Int64
     public var chunks: Int
     public var type: String?
     public var file: String?
@@ -86,7 +86,7 @@ public struct KurzbuchRef: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey { case blob, size, chunks, type, file, model, createdMs = "created_ms", source }
 
-    public init(blob: String, size: Int, chunks: Int, type: String? = "md", file: String? = nil,
+    public init(blob: String, size: Int64, chunks: Int, type: String? = "md", file: String? = nil,
                 model: String? = nil, createdMs: Double? = nil, source: String? = nil) {
         self.blob = blob; self.size = size; self.chunks = chunks; self.type = type; self.file = file
         self.model = model; self.createdMs = createdMs; self.source = source
@@ -133,7 +133,7 @@ public struct BookFiles: Codable, Equatable, Sendable {
         if !kurzbuecher.isEmpty { try c.encode(kurzbuecher, forKey: .kurzbuecher) }
         try c.encodeIfPresent(editions, forKey: .editions)
     }
-    public var audioBytes: Int { audio.reduce(0) { $0 + $1.size } }
+    public var audioBytes: Int64 { audio.reduce(0) { $0 + $1.size } }
 }
 
 /// Inhalt eines `book`-Objekts: das Buch ohne lokale Felder, Dateien, Zeitpunkt.
@@ -225,33 +225,35 @@ public enum LibrarySyncFormat {
     public static let collectionBookmark = "bookmark"
     /// Klartext in den Stücken einer Datei. Das Hosting lehnt Anfragen ab etwa 5 MiB ab;
     /// base64 und JSON machen aus einem Stück rund das 1,34-Fache.
-    public static let chunkPlainBytes = 3 * 1024 * 1024
+    public static let chunkPlainBytes: Int64 = 3 * 1024 * 1024
     /// Bis hierher bleibt eine Datei ein einziges Stück, wie `ONE_CHUNK_MAX` am Desktop.
     /// So stimmen früher mit 4-MiB-Stücken hochgeladene Dateien weiter.
-    public static let oneChunkMaxBytes = 3_827_302
+    public static let oneChunkMaxBytes: Int64 = 3_827_302
 
     /// Größte Datei, die mit 4-MiB-Stücken noch als ein Stück durchkam (`LEGACY_ONE_CHUNK_MAX`).
-    public static let legacyOneChunkMaxBytes = 3_932_054
+    public static let legacyOneChunkMaxBytes: Int64 = 3_932_054
 
     /// Dieselbe Kennung kann am Hub ein oder zwei Stücke haben, der Verweis sagt beides:
     /// Stück 0 lesen und nur weitergehen, wenn die Datei noch nicht vollständig ist.
-    public static func mayBeLegacySingleChunk(size: Int) -> Bool { size > oneChunkMaxBytes && size <= legacyOneChunkMaxBytes }
+    public static func mayBeLegacySingleChunk(size: Int64) -> Bool { size > oneChunkMaxBytes && size <= legacyOneChunkMaxBytes }
 
     /// Stück, ab dem eine Teildatei weitergeladen wird; `nil`: Sie ist vollständig.
-    public static func resumeChunk(size: Int, chunks: Int, partialBytes: Int, chunkPlainBytes: Int = chunkPlainBytes) -> Int? {
+    public static func resumeChunk(size: Int64, chunks: Int, partialBytes: Int64, chunkPlainBytes: Int64 = chunkPlainBytes) -> Int? {
+        guard chunkPlainBytes > 0, partialBytes >= 0 else { return nil }
         if size > 0, partialBytes == size { return nil }
         if chunks <= 1 { return 0 }
         // Alt-Blob oder zwei Stücke: Abgerissenes lässt sich nicht zuordnen, also von vorn.
         if mayBeLegacySingleChunk(size: size) { return partialBytes == chunkPlainBytes ? 1 : 0 }
-        return min(partialBytes / chunkPlainBytes, chunks - 1)
+        return Int(min(partialBytes / chunkPlainBytes, Int64(chunks - 1)))
     }
 
-    public static func chunkCount(size: Int) -> Int {
-        size <= oneChunkMaxBytes ? 1 : (size + chunkPlainBytes - 1) / chunkPlainBytes
+    public static func chunkCount(size: Int64) -> Int {
+        // 0 verweigert Dateien mit auf diesem Target nicht darstellbarer Stückzahl.
+        size <= oneChunkMaxBytes ? 1 : (Int(exactly: (size - 1) / chunkPlainBytes + 1) ?? 0)
     }
 
     /// Klartext, den ein Stück dieser Datei höchstens trägt.
-    public static func chunkLimit(size: Int) -> Int { size <= oneChunkMaxBytes ? size : chunkPlainBytes }
+    public static func chunkLimit(size: Int64) -> Int { Int(max(0, min(size, size <= oneChunkMaxBytes ? oneChunkMaxBytes : chunkPlainBytes))) }
     /// Größter Klartext eines Objekts (wie `MAX_PLAINTEXT` am Desktop).
     public static let maxPlaintext = 256 * 1024
 

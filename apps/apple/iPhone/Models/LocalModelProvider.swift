@@ -201,7 +201,7 @@ private actor LocalMinutesRuntime {
             #else
             let availableBytes = UInt64(os_proc_available_memory())
             #endif
-            let modelBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            let modelBytes = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
             guard LocalMinutesResources.canLoadQwen3(availableBytes: availableBytes,
                 modelBytes: UInt64(max(0, modelBytes))) else { throw ModelFailure.unavailable }
         }

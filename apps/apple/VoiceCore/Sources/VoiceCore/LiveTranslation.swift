@@ -693,7 +693,7 @@ public struct TextOffsetMap: Equatable, Sendable {
     /// Verschiebung (normalisiert − roh) nach dem jeweiligen Abschnitt.
     private let deltas: [Int]
     /// Obergrenze für Eingaben (kein Überlauf, kein Absturz bei riesigen Werten).
-    private static let cap = 1 << 50
+    private static let cap = min(Int.max / 2, Int(clamping: Int64(1) << 50))
 
     public init?(raw: String) {
         let normalized = LiveTranslation.hashInput(raw)
@@ -749,7 +749,7 @@ public struct TextOffsetMap: Equatable, Sendable {
     /// Wie `normalized(_: Int)` für Fortschrittswerte: NaN wird 0, unendlich und riesige Werte klemmen.
     public func normalized(_ rawOffset: Double) -> Double {
         if rawOffset.isNaN { return 0 }
-        return Double(normalized(Int(min(max(0, rawOffset), 1e15).rounded(.down))))
+        return Double(normalized(Int(min(max(0, rawOffset), Double(Self.cap)).rounded(.down))))
     }
 
     /// Stützpunkte der Zeitachse (`chars` im Rohtext) für den normalisierten Text; `ms` bleibt.

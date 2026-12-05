@@ -749,14 +749,15 @@ final class LibrarySync: ObservableObject {
     /// Datei verschlüsselt in Stücken hochladen; bekannte Blobs werden übersprungen.
     private func uploadFile(_ url: URL, _ acc: Account, type: String?, file: String?) async throws -> BlobRef {
         let key = [UInt8](acc.key)
-        let (size, digest) = try await Task.detached(priority: .utility) { () throws -> (Int, Data) in
+        let (size, digest) = try await Task.detached(priority: .utility) { () throws -> (Int64, Data) in
             let h = try FileHandle(forReadingFrom: url); defer { try? h.close() }
-            var hasher = SHA256(); var size = 0
-            while let chunk = try h.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk); size += chunk.count }
+            var hasher = SHA256(); var size: Int64 = 0
+            while let chunk = try h.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk); size += Int64(chunk.count) }
             return (size, Data(hasher.finalize()))
         }.value
         let blob = LibrarySyncFormat.blobId(key: key, plaintextSha256: digest)
         let chunks = LibrarySyncFormat.chunkCount(size: size)
+        guard chunks > 0 else { throw SyncError.corrupt("Stückzahl") }
         let ref = BlobRef(blob: blob, size: size, chunks: chunks, type: type, file: file)
         if ledger.uploaded.contains(blob) { return ref }
         let (infoCode, infoData) = try await Self.send(acc.url + "/api/v1/voice/blobs/\(blob)", method: "GET", token: acc.token, bulk: wifiOnly)
@@ -770,7 +771,7 @@ final class LibrarySync: ObservableObject {
             let userId = acc.userId
             let body = try await Task.detached(priority: .utility) { () throws -> Data in
                 let h = try FileHandle(forReadingFrom: url); defer { try? h.close() }
-                try h.seek(toOffset: UInt64(index * LibrarySyncFormat.chunkPlainBytes))
+                try h.seek(toOffset: UInt64(Int64(index) * LibrarySyncFormat.chunkPlainBytes))
                 let plain = try h.read(upToCount: max(1, LibrarySyncFormat.chunkLimit(size: size))) ?? Data()
                 let sealed = Data(try LibrarySyncFormat.sealChunk(key: key, userId: userId, blobId: blob, index: index, plain: [UInt8](plain)))
                 return try JSONSerialization.data(withJSONObject: [
@@ -791,7 +792,7 @@ final class LibrarySync: ObservableObject {
     /// Blob Stück für Stück laden, prüfen, entschlüsseln und in `<ziel>.part`
     /// schreiben; erst vollständig wird umbenannt. Ein Abbruch setzt beim
     /// nächsten Mal am ersten fehlenden Stück wieder an. Nie die ganze Datei im Speicher.
-    private func downloadBlob(_ ref: BlobRef, _ acc: Account, to target: URL, announce: Bool = false, progress: (Int) -> Void) async throws {
+    private func downloadBlob(_ ref: BlobRef, _ acc: Account, to target: URL, announce: Bool = false, progress: (Int64) -> Void) async throws {
         try await fetchBlob(ref, acc, to: target, bulk: wifiOnly, announce: announce, progress: progress)
         // Vollständig aus dem Konto geladen: dort also vollständig vorhanden.
         ledger.uploaded.insert(ref.blob); saveLedger()
@@ -800,7 +801,7 @@ final class LibrarySync: ObservableObject {
     /// Der Kern von `downloadBlob` ohne das Buchführen im Bibliothek-Ledger (auch für die Dokumentenablage, deren Blobs
     /// dort nichts verloren haben). `bulk`: Dateiverkehr unter „nur im WLAN“. `announce`: Das Ablegen am Ziel ändert eine Quelle
     /// des Assistenten (Text eines Buchs, Klasse B); die Meldung kommt VOR dem Ersetzen, das Laden selbst ist nicht eingeklammert.
-    func fetchBlob(_ ref: BlobRef, _ acc: Account, to target: URL, bulk: Bool, announce: Bool = false, progress: (Int) -> Void) async throws {
+    func fetchBlob(_ ref: BlobRef, _ acc: Account, to target: URL, bulk: Bool, announce: Bool = false, progress: (Int64) -> Void) async throws {
         let part = target.appendingPathExtension("part")
         let fm = FileManager.default
         if !fm.fileExists(atPath: part.path) {
@@ -812,19 +813,19 @@ final class LibrarySync: ObservableObject {
         let legacy = LibrarySyncFormat.mayBeLegacySingleChunk(size: ref.size) && partial != ref.size
         let first = legacy ? 0 : LibrarySyncFormat.resumeChunk(size: ref.size, chunks: ref.chunks, partialBytes: partial) ?? ref.chunks
         let key = [UInt8](acc.key), userId = acc.userId
-        progress(first * chunk)
+        progress(Int64(first) * chunk)
         for index in first..<ref.chunks {
             let (code, data) = try await Self.send(acc.url + "/api/v1/voice/blobs/\(ref.blob)/chunks/\(index)", method: "GET", token: acc.token, bulk: bulk)
             guard code == 200 else { throw Self.httpError(code, data) }
-            let written = try await Task.detached(priority: .utility) { () throws -> Int in
+            let written = try await Task.detached(priority: .utility) { () throws -> Int64 in
                 guard let json = try JSONSerialization.jsonObject(with: data) as? [String: String],
                       let raw = json["data"].flatMap({ Data(base64Encoded: $0) }) else { throw SyncError.corrupt("Antwort") }
                 guard SHA256.hash(data: raw).map({ String(format: "%02x", $0) }).joined() == json["sha256"] else { throw SyncError.corrupt("Prüfsumme") }
                 let plain = try LibrarySyncFormat.openChunk(key: key, userId: userId, blobId: ref.blob, index: index, sealed: [UInt8](raw))
                 let h = try FileHandle(forWritingTo: part); defer { try? h.close() }
-                try h.truncate(atOffset: UInt64(index * chunk))
+                try h.truncate(atOffset: UInt64(Int64(index) * chunk))
                 try h.write(contentsOf: plain)
-                return index * chunk + plain.count
+                return Int64(index) * chunk + Int64(plain.count)
             }.value
             progress(written)
             if written == ref.size { break }  // Alt-Blob: ein Stück, obwohl die Rechnung zwei ergibt
@@ -851,7 +852,7 @@ final class LibrarySync: ObservableObject {
         guard library.coverURL(book) != nil else { throw SyncError.corrupt("Cover") }
         library.setCoverBlob(book, ref.blob)
     }
-    static let maxCoverBytes = 20 * 1024 * 1024
+    static let maxCoverBytes: Int64 = 20 * 1024 * 1024
 
     /// Hörbuch beim ersten Öffnen laden: startet (oder setzt fort) den Ladevorgang
     /// im Hintergrund (`AudioDownloads`) und wartet, bis er fertig ist. `false`, wenn
@@ -905,7 +906,7 @@ final class LibrarySync: ObservableObject {
     /// Eintrag, Text und Fortschritt bleiben. Liefert das Urteil; nur bei
     /// `.allowed` wurde gelöscht. `freed`: frei gewordener Platz in Bytes.
     @discardableResult
-    func removeDownloads(_ book: LibraryBook) async -> (verdict: AudioOffload.Verdict, freed: Int) {
+    func removeDownloads(_ book: LibraryBook) async -> (verdict: AudioOffload.Verdict, freed: Int64) {
         var verdict = offloadVerdict(book)
         switch verdict {
         case .allowed, .unconfirmed: break
@@ -959,8 +960,9 @@ final class LibrarySync: ObservableObject {
     }
 
     /// Mehrere Hörbücher nacheinander entfernen; jedes wird einzeln geprüft.
-    func removeDownloads(ids: [String]) async -> (removed: Int, freed: Int, kept: Int) {
-        var removed = 0, freed = 0, kept = 0
+    func removeDownloads(ids: [String]) async -> (removed: Int, freed: Int64, kept: Int) {
+        var removed = 0, kept = 0
+        var freed: Int64 = 0
         for id in ids {
             guard let book = library.books.first(where: { $0.id == id }) else { continue }
             let result = await removeDownloads(book)
@@ -970,8 +972,8 @@ final class LibrarySync: ObservableObject {
     }
 
     /// Dateigröße frisch vom Dateisystem (URL-Ressourcenwerte werden zwischengespeichert).
-    static func fileSize(_ url: URL) -> Int? {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
+    static func fileSize(_ url: URL) -> Int64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
     }
 
     // MARK: HTTP

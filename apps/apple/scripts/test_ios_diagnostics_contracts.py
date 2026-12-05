@@ -18,7 +18,8 @@ def section(source, start, end):
 def diagnostics_guard(runtime):
     diag = section(runtime, "enum PhoneDiagnostics {", "/// Uses only system-granted runtime.")
     assert "queue.async { append(line) }" in diag
-    assert "limit = 512 * 1024" in diag and "size > limit" in diag
+    assert "limit: Int64 = 512 * 1024" in diag and "size > limit" in diag
+    assert "[.size] as? NSNumber)?.int64Value" in diag
     append = section(diag, "private static func append(", "guard let data")
     assert "values.isExcludedFromBackup = true" in append and "target.setResourceValues(values)" in append
     launch = section(runtime, "didFinishLaunchingWithOptions", "handleEventsForBackgroundURLSession")

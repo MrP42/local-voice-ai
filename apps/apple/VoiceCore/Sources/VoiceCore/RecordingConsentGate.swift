@@ -3,11 +3,11 @@ import Foundation
 /// Reserviertes Originalkontingent und Platz für Kopie, atomare Metadaten und Abschluss.
 /// Die Prüfung erfolgt vor jedem PCM-Schreiben; sie setzt keine zeitliche Diktatgrenze.
 public struct RecordingStorageBudget: Codable, Equatable, Sendable {
-    public let originalBytes: Int
-    public static let headerBytes = 64 * 1024
-    public static let safetyBytes = 64 * 1024 * 1024
+    public let originalBytes: Int64
+    public static let headerBytes: Int64 = 64 * 1024
+    public static let safetyBytes: Int64 = 64 * 1024 * 1024
 
-    public func allows(audioBytes: Int, nextBytes: Int, freeBytes: Int, metadataBytes: Int = 0) -> Bool {
+    public func allows(audioBytes: Int64, nextBytes: Int64, freeBytes: Int64, metadataBytes: Int64 = 0) -> Bool {
         guard audioBytes >= 0, nextBytes >= 0, metadataBytes >= 0,
               originalBytes >= Self.headerBytes,
               audioBytes <= originalBytes - Self.headerBytes,
@@ -49,8 +49,8 @@ extension ConsentLog {
 
     /// Dateiimporte behalten ihre Größenbeschränkung. Eigene Live-Aufnahmen sind
     /// nur durch das gemeinsame Speicherbudget und den freien Datenträger begrenzt.
-    public func allowsOriginalSize(_ bytes: Int) -> Bool {
-        bytes > 0 && (records.first?.reason == .ownVoice || bytes <= 2 * 1024 * 1024 * 1024)
+    public func allowsOriginalSize(_ bytes: Int64) -> Bool {
+        bytes > 0 && (records.first?.reason == .ownVoice || bytes <= Int64(2) << 30)
     }
 }
 

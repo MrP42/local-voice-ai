@@ -224,7 +224,7 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public let originalName: String
     public let originalExtension: String
     public let digest: String
-    public let bytes: Int
+    public let bytes: Int64
     public let duration: Double
     /// `nil` in Altarchiven: Aufnahmebeginn/Live-Zeilen bestimmen die bisherige Art.
     public var kind: MeetingKind?
@@ -265,9 +265,9 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
 /// One archive actor owns a root; chunks advance using compare-and-swap offsets.
 public actor MeetingArchive {
     private let root: URL
-    private let quota: Int
+    private let quota: Int64
     private let fm = FileManager.default
-    public init(root: URL, quota: Int = 4 * 1024 * 1024 * 1024) throws {
+    public init(root: URL, quota: Int64 = Int64(4) << 30) throws {
         guard quota > 0 else { throw VoiceError.invalid }
         self.root = root; self.quota = quota
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -331,7 +331,7 @@ public actor MeetingArchive {
             // Wiederholung: nur dasselbe Original mit denselben Sitzungsdaten gilt als schon übernommen.
             let existing = try load(fixedId)
             let archived = try originalURL(fixedId)
-            let size = try archived.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            let size = try DurableFiles.byteCount(of: archived)
             guard existing.originalName == displayName,
                   size == existing.bytes, try Self.sha256(of: archived) == existing.digest,
                   try Self.sha256(of: source) == existing.digest,
@@ -354,9 +354,10 @@ public actor MeetingArchive {
         if let live, let kind = live.kind, kind != .imported {
             guard kind == live.consent.recordingKind else { throw VoiceError.invalid }
         }
-        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize,
-              live?.consent.allowsOriginalSize(bytes) ?? (bytes > 0 && bytes <= 2 * 1024 * 1024 * 1024) else { throw VoiceError.invalid }
+        let info = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let bytes = try DurableFiles.byteCount(of: source) else { throw VoiceError.invalid }
+        guard live?.consent.allowsOriginalSize(bytes) ?? (bytes > 0 && bytes <= Int64(2) << 30) else { throw VoiceError.invalid }
         let ext = source.pathExtension.lowercased()
         guard !ext.isEmpty, ext.count <= 10, ext.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else { throw VoiceError.invalid }
         let id = fixedId ?? UUID(), staging = root.appendingPathComponent(".import-" + id.uuidString)
@@ -376,9 +377,10 @@ public actor MeetingArchive {
         try fm.copyItem(at: source, to: target)
         let reader = try FileHandle(forReadingFrom: target)
         defer { try? reader.close() }
-        var hash = SHA256(), copied = 0
+        var hash = SHA256()
+        var copied: Int64 = 0
         while let part = try reader.read(upToCount: 1024 * 1024), !part.isEmpty {
-            copied += part.count; guard copied <= bytes else { throw VoiceError.conflict }
+            copied += Int64(part.count); guard copied <= bytes else { throw VoiceError.conflict }
             hash.update(data: part)
         }
         guard copied == bytes else { throw VoiceError.conflict }
@@ -408,10 +410,12 @@ public actor MeetingArchive {
 
     /// Vor dem Start dauerhaft reservieren. Andere Importe berücksichtigen diese Datei
     /// auch nach einem Prozessabbruch; Freigabe erst nach erfolgreichem Archiv-Commit.
-    public func reserveCapture(_ id: UUID, freeBytes: Int) throws -> RecordingStorageBudget {
+    public func reserveCapture(_ id: UUID, freeBytes: Int64) throws -> RecordingStorageBudget {
         guard freeBytes >= 0 else { throw VoiceError.full }
         if let existing = try captureReservation(id) { return existing }
-        let available = quota - (try originalBytes()) - (try reservedBytes(excluding: nil))
+        let used = try originalBytes(), reserved = try reservedBytes(excluding: nil)
+        guard used <= quota, reserved <= quota - used else { throw VoiceError.full }
+        let available = quota - used - reserved
         let disk = max(0, freeBytes - RecordingStorageBudget.safetyBytes) / 3
         let bytes = min(available, disk)
         guard bytes > RecordingStorageBudget.headerBytes else { throw VoiceError.full }
@@ -447,25 +451,25 @@ public actor MeetingArchive {
         guard fm.fileExists(atPath: url.path) else { return nil }
         return try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url))
     }
-    private func reservedBytes(excluding id: UUID?) throws -> Int {
+    private func reservedBytes(excluding id: UUID?) throws -> Int64 {
         // Verzeichniseinträge und angehängte URLs können dieselbe Datei mit
         // unterschiedlichen Basis-URLs/Pfaden darstellen (z. B. /var und /private/var).
         // Innerhalb dieses einen Archivordners identifiziert der Dateiname die Reservierung.
         let excluded = id.map { reservationURL($0).lastPathComponent }
         return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix(".capture-") && $0.lastPathComponent != excluded }
-            .reduce(0) { total, url in
+            .reduce(Int64(0)) { total, url in
                 let bytes = try JSONDecoder().decode(RecordingStorageBudget.self, from: Data(contentsOf: url)).originalBytes
                 guard bytes > 0, bytes <= quota, total <= quota - bytes else { throw VoiceError.full }
                 return total + bytes
             }
     }
-    private func originalBytes() throws -> Int {
-        var used = 0
-        if let walk = fm.enumerator(at: root, includingPropertiesForKeys: [.fileSizeKey]) {
+    private func originalBytes() throws -> Int64 {
+        var used: Int64 = 0
+        if let walk = fm.enumerator(at: root, includingPropertiesForKeys: nil) {
             for case let file as URL in walk where file.lastPathComponent.hasPrefix("original.") {
-                let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard bytes <= quota, used <= quota - bytes else { throw VoiceError.full }
+                let bytes = try DurableFiles.byteCount(of: file) ?? 0
+                guard bytes >= 0, bytes <= quota, used <= quota - bytes else { throw VoiceError.full }
                 used += bytes
             }
         }
@@ -476,7 +480,7 @@ public actor MeetingArchive {
     /// im Dokument)? Sichert den Commit erneut. Erst danach darf eine Quelle gelöscht werden.
     public func verifyCommitted(_ id: UUID, digest expected: String) throws -> Bool {
         guard let doc = try? load(id), doc.digest == expected, let original = try? originalURL(id),
-              (try original.resourceValues(forKeys: [.fileSizeKey]).fileSize) == doc.bytes,
+              (try DurableFiles.byteCount(of: original)) == doc.bytes,
               try Self.sha256(of: original) == expected else { return false }
         try commitSync(original)
         try commitSync(folder(id).appendingPathComponent("meeting.json"))
