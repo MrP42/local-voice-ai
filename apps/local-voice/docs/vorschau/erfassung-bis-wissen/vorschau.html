@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Von der Erfassung zum Wissen · iPhone-Vorschau</title>
-<!-- Entwurf zu Epic #1135. Nur synthetische Daten. Aufruf: ?s=1..9&t=light|dark zeigt einen Bildschirm allein. -->
+<!-- Entwurf zu Epic #1135. Nur synthetische Daten. Aufruf: ?s=1..10&t=light|dark zeigt einen Bildschirm allein. -->
 <style>
 :root{--page:#E9EBEF;--ptext:#1F2937;--psec:rgba(31,41,55,.72)}
 @media (prefers-color-scheme:dark){:root{--page:#141518;--ptext:#EDEDE7;--psec:rgba(237,237,231,.72)}}
@@ -27,7 +27,7 @@ svg.s{width:15px;height:15px}svg.l{width:24px;height:24px}
 .head{display:flex;align-items:center;justify-content:space-between;padding:2px 16px 8px 20px;flex:none}
 .head h1{font-size:30px;font-weight:700;letter-spacing:-.02em;margin:0}
 .head .back{display:flex;align-items:center;gap:2px;font-size:16px;color:var(--text)}
-.tools{display:flex;gap:2px;padding:4px;border-radius:24px}.tools span{width:38px;height:38px;display:grid;place-items:center;border-radius:19px}
+.tools{display:flex;gap:2px;padding:4px;border-radius:24px}.tools span{width:36px;height:38px;display:grid;place-items:center;border-radius:19px}
 .body{flex:1;overflow:hidden;padding:0 16px;position:relative}
 .chips{display:flex;gap:6px;margin:2px 0 10px;overflow:hidden}.chip{padding:6px 12px;border-radius:16px;background:var(--chip);font-size:13.5px;font-weight:500;white-space:nowrap}
 .chip.on{background:var(--accent);color:var(--onaccent)}
@@ -41,7 +41,7 @@ svg.s{width:15px;height:15px}svg.l{width:24px;height:24px}
 .tag{font-size:11.5px;font-weight:600;padding:2px 7px;border-radius:8px;background:var(--chip);color:var(--sec);white-space:nowrap}
 .tag.r{background:var(--hint);color:var(--text)}.dot{width:8px;height:8px;border-radius:4px;display:inline-block;margin-right:5px}
 .tab{position:absolute;left:14px;right:14px;bottom:22px;height:62px;border-radius:31px;display:flex;align-items:center;justify-content:space-around;padding:0 6px;z-index:6}
-.tab div{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;font-weight:500;color:var(--sec);width:66px;padding:7px 0;border-radius:24px}
+.tab div{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10px;font-weight:500;color:var(--sec);width:82px;padding:7px 0;border-radius:24px}
 .tab div.on{color:var(--text);background:var(--sel);font-weight:700}
 .kap{position:absolute;left:16px;right:16px;bottom:94px;height:56px;border-radius:28px;display:flex;align-items:center;gap:12px;padding:0 8px 0 18px;z-index:6}
 .kap .mic{width:42px;height:42px;border-radius:21px;background:var(--accent);color:var(--onaccent);display:grid;place-items:center;margin-left:auto}
@@ -86,13 +86,13 @@ svg.s{width:15px;height:15px}svg.l{width:24px;height:24px}
 .play i{flex:1;height:3px;border-radius:2px;background:linear-gradient(90deg,var(--text) 32%,var(--chip) 32%)}
 </style></head><body>
 <header class="top"><h1>Von der Erfassung zum Wissen · iPhone-Vorschau</h1>
-<p>Entwurf zu Epic #1135. Neun Bildschirme, je hell und dunkel. Stand: Zielbild Fassung 3. Farben und Bausteine der heutigen App; Kopfzeilen nach den Regeln vom 05.12. (Titel oben, Suche erst beim Herunterziehen, Plus-Menü statt Kacheln, kompakte Zeilen). Alle Namen und Inhalte sind erfunden.</p></header>
+<p>Entwurf zu Epic #1135. Zehn Bildschirme, je hell und dunkel. Stand: Zielbild Fassung 5. Farben und Bausteine der heutigen App; Kopfzeilen nach den Regeln vom 05.12. (Titel oben, Suche erst beim Herunterziehen, Plus-Menü statt Kacheln, kompakte Zeilen). Alle Namen und Inhalte sind erfunden.</p></header>
 <main id="m"></main>
 <script>
 const P={mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',cal:'<rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',plus:'<path d="M12 5v14M5 12h14"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',chat:'<path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-5l-5 4v-4a3 3 0 0 1-3-3z"/>',people:'<circle cx="9" cy="8" r="3.2"/><path d="M3 20a6 6 0 0 1 12 0M16 5.2a3.2 3.2 0 0 1 0 5.8M17.5 14.5A6 6 0 0 1 21 20"/>',note:'<path d="M4 12h2l2-6 3 12 3-9 2 5h4"/>',doc:'<path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/>',book:'<path d="M5 4h6a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H5zM19 4h-4a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h4z"/>',brain:'<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 0V7a3 3 0 0 0-3-3zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 0"/>',folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',read:'<path d="M5 4h14v16H5zM8.5 9h7M8.5 13h7M8.5 17h4"/>',check:'<circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.8 2.8L16 10"/>',box:'<rect x="4" y="4" width="16" height="16" rx="4"/>',q:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/>',spark:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',flag:'<path d="M5 21V4M5 4h12l-2.5 4L17 12H5"/>',pause:'<path d="M8 5v14M16 5v14"/>',cam:'<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.5" r="3.4"/>',pen:'<path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/>',back:'<path d="M15 5l-7 7 7 7"/>',chev:'<path d="M9 5l7 7-7 7"/>',inbox:'<path d="M4 13l2.5-8h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM4 13h5a3 3 0 0 0 6 0h5"/>',star:'<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.8z"/>',pc:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',phone:'<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',cloud:'<path d="M7 18a4 4 0 0 1-.5-8 5.5 5.5 0 0 1 10.6-1.4A4.5 4.5 0 0 1 17 18z"/>',play:'<path d="M8 5l11 7-11 7z"/>',more:'<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',copy:'<rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.700-5.700l-1 1M14 10a4 4 0 0 0-5.700 0l-3 3a4 4 0 0 0 5.700 5.700l1-1"/>'};
 const i=(n,c='')=>`<svg class="i ${c}" viewBox="0 0 24 24">${P[n]}</svg>`;
 const sb=`<div class="island"></div><div class="sb"><span>9:41</span><span>5G ▪▪▪</span></div>`;
-const tabs=a=>`<div class="tab glass">${[['chat','Gespräche'],['read','Vorlesen'],['book','Bibliothek'],['brain','Wissen'],['folder','Ablage']].map((x,k)=>`<div class="${k==a?'on':''}">${i(x[0])}${x[1]}</div>`).join('')}</div><div class="homei"></div>`;
+const tabs=a=>`<div class="tab glass">${[['chat','Gespräche'],['read','Vorlesen'],['book','Bibliothek'],['brain','Wissen']].map((x,k)=>`<div class="${k==a?'on':''}">${i(x[0])}${x[1]}</div>`).join('')}</div><div class="homei"></div>`;
 const head=(t,tools)=>`<div class="head"><h1>${t}</h1><div class="tools glass">${tools.map(x=>`<span>${i(x)}</span>`).join('')}</div></div>`;
 const row=(ic,b,s,tag='')=>`<div class="row"><div class="ic">${i(ic,'s')}</div><div class="t"><b>${b}</b><small>${s}</small></div>${tag}</div>`;
 const it=(k,txt,who='')=>`<div class="it ${k}">${i({e:'check',a:'box',q:'q',k:'chev',v:'spark'}[k],'s')}<span>${txt}${who?`<span class="who">${who}</span>`:''}</span></div>`;
@@ -117,10 +117,10 @@ const standBody=`<div class="agenda">Agenda 2 von 5<i class="d"></i><i class="d"
 <div class="it"><span>Noch klären: Wer entscheidet über den Scandienst, und bis wann?</span><div class="plus">${i('plus','s')}</div></div>
 <div class="it"><span>Nächster Schritt: Starttermin an die Amtsleitungen melden.</span><div class="plus">${i('plus','s')}</div></div></div>`;
 const S=[
-{t:'1 · Gespräche: eine Liste für alles Gesprochene',d:'Sprechen und Transkripte sind ein Reiter. Notiz, Diktat, Besprechung und Gespräch mit dem Assistenten stehen in einer kompakten Liste. Oben rechts Kalender, Plus und Einstellungen. Die Aufnahme-Kapsel startet das eigene Diktat mit einem Tipp, ohne Längengrenze. Läuft gerade ein Termin, bietet sie die Besprechung an; die startet erst nach dem Einwilligungsschritt.',
- h:()=>sb+head('Gespräche',['cal','plus','gear'])+`<div class="body">${liste}</div>`+kap('Jour fixe Digitalisierung','Termin läuft · Besprechung aufnehmen')+tabs(0)},
+{t:'1 · Gespräche: eine Liste für alles Gesprochene',d:'Sprechen und Transkripte sind ein Reiter. Notiz, Diktat, Besprechung und Gespräch mit dem Assistenten stehen in einer kompakten Liste. Oben rechts Kalender, Ablage, Plus und Einstellungen; die Ablage ist kein Reiter mehr, der Ordner-Knopf steht in jeder Kopfzeile an derselben Stelle. Die Aufnahme-Kapsel startet das eigene Diktat mit einem Tipp, ohne Längengrenze. Läuft gerade ein Termin, bietet sie die Besprechung an; die startet erst nach dem Einwilligungsschritt.',
+ h:()=>sb+head('Gespräche',['cal','folder','plus','gear'])+`<div class="body">${liste}</div>`+kap('Jour fixe Digitalisierung','Termin läuft · Besprechung aufnehmen')+tabs(0)},
 {t:'2 · Termine: planen und aus dem Termin aufnehmen',d:'Das Kalender-Symbol öffnet ein Blatt mit den Terminen aus der Besprechungsplanung und dem Gerätekalender (nur lesend). Ein Tipp startet die Aufnahme mit Titel, Teilnehmenden, Agenda und Raum.',
- h:()=>sb+head('Gespräche',['cal','plus','gear'])+`<div class="body">${liste}</div><div class="dim"></div><div class="sheet"><div class="grab"></div><div class="sh"><b>Termine</b><span>Fertig</span></div>
+ h:()=>sb+head('Gespräche',['cal','folder','plus','gear'])+`<div class="body">${liste}</div><div class="dim"></div><div class="sheet"><div class="grab"></div><div class="sh"><b>Termine</b><span>Fertig</span></div>
  <div class="gh">Jetzt</div><div class="list">${row('cal','Jour fixe Digitalisierung','10:00–11:00 · 4 Personen · 5 Agendapunkte · '+dot('#00897B')+'E-Akte','<span class="tag r">Aufnehmen</span>')}</div>
  <div class="gh">Heute</div><div class="list">${row('cal','Anbietergespräch Scandienst','14:00–14:45 · 3 Personen · '+dot('#00897B')+'E-Akte')}${row('cal','Redaktion Intranet','16:00–16:30 · Gerätekalender · '+dot('#C2410C')+'Intranet')}</div>
  <div class="gh">Morgen</div><div class="list">${row('cal','Lenkungskreis','09:00–10:30 · 8 Personen · 6 Agendapunkte')}${row('cal','Schulung Gruppe A','13:00–15:00 · ohne Raum','<span class="tag">Zuordnen</span>')}</div>
@@ -134,7 +134,7 @@ const S=[
  <div class="lbl">OFFEN</div>${it('q','Wer scannt die Altakten, intern oder Dienstleister?')}<div class="lbl">VORSCHLAG DER KI</div>${it('v','Starttermin an die Amtsleitungen melden.')}</div>
  <div class="two"><div>${i('flag','l')}Merker</div><div class="p">${i('pause','l')}Pause</div></div><div class="homei"></div>`},
 {t:'5 · Gespräch: ein Blatt wie am PC',d:'Titel mit Marken, Reiterband Transkript · Meine Notizen · Protokoll, Feld „Fragen“ mit Belegen, schwebender Player, Menüs „Kopieren“ und „Mehr“. Entspricht dem Desktop-Modul Gespräche.',
- h:()=>sb+`<div class="head"><span class="back">${i('back')}Gespräche</span><div class="tools glass"><span>${i('copy')}</span><span>${i('doc')}</span><span>${i('more')}</span></div></div><div class="body">
+ h:()=>sb+`<div class="head"><span class="back">${i('back')}Gespräche</span><div class="tools glass"><span>${i('folder')}</span><span>${i('copy')}</span><span>${i('doc')}</span><span>${i('more')}</span></div></div><div class="body">
  <h1 style="font-size:23px;margin:0 0 8px;letter-spacing:-.01em">Jour fixe Digitalisierung</h1><div class="marks"><span class="tag">Heute 10:00 · 47 min</span><span class="tag">${dot('#00897B')}E-Akte</span><span class="tag">4 Personen</span><span class="tag">Deutsch</span></div>
  <div class="seg"><span>Transkript</span><span>Meine Notizen</span><span class="on">Protokoll</span></div>
  <div class="md"><h4>Zusammenfassung</h4><p>Die Pilotämter starten am 1. Februar. Für die Altakten wird ein Scandienst geprüft. Die Schulung läuft in zwei Gruppen.</p>
@@ -143,12 +143,12 @@ const S=[
  <h4>Offene Fragen</h4><ul><li>Wer scannt die Altakten? <span class="src">10:14</span></li></ul></div></div>
  <div class="play glass">${i('play','s')}<span>14:52</span><i></i><span>47:03</span></div><div class="ask glass">${i('spark','s')}Frage zu diesem Gespräch …</div>${tabs(0)}`},
 {t:'6 · Wissen: Räume als Notizbücher',d:'Neuer Reiter. Eingang für alles noch nicht Zugeordnete, „Mein Wissen“ für alles Übergreifende, je Projekt ein Raum. Der Raum ist derselbe wie am PC und gilt für Gespräche, Wissen und Ablage.',
- h:()=>sb+head('Wissen',['plus','gear'])+`<div class="body"><div class="list">${row('inbox','Eingang','4 Erfassungen warten auf Zuordnung','<span class="tag r">4</span>')}${row('star','Mein Wissen','31 Seiten · gilt in jedem Gespräch')}</div>
+ h:()=>sb+head('Wissen',['folder','plus','gear'])+`<div class="body"><div class="list">${row('inbox','Eingang','4 Erfassungen warten auf Zuordnung','<span class="tag r">4</span>')}${row('star','Mein Wissen','31 Seiten · gilt in jedem Gespräch')}</div>
  <div class="gh">Projekte</div><div class="list">${row('folder',dot('#00897B')+'Einführung E-Akte','12 Gespräche · 27 Seiten · 5 offene Aufgaben','<span class="tag">intern</span>')}${row('folder',dot('#C2410C')+'Relaunch Intranet','6 Gespräche · 14 Seiten · 2 offene Aufgaben','<span class="tag">intern</span>')}${row('folder',dot('#6D28D9')+'Schulungsreihe KI','3 Gespräche · 9 Seiten','<span class="tag">nur lokal</span>')}</div>
  <div class="gh">Zuletzt</div><div class="list">${row('doc','Jour fixe Digitalisierung · 05.12.','Gesprächsseite · E-Akte · vor 20 min')}${row('brain','Merksatz: Pilotstart 1. Februar','Gedächtnis · Vorschlag wartet auf Freigabe','<span class="tag r">Prüfen</span>')}${row('pen','Notiz: Argumente für den Scandienst','Notiz · E-Akte · gestern')}</div></div>
  <div class="ask glass">${i('spark','s')}Frage an mein Wissen …</div>${tabs(3)}`},
 {t:'7 · Raum: Abschnitte und Seiten',d:'Im Raum wie in OneNote: Abschnitte, darin Seiten. Eine Terminserie ist ein Abschnitt, jede Besprechung eine Seite. Aufgaben und offene Fragen des Raums stehen oben. Jede Seite ist eine Markdown-Datei.',
- h:()=>sb+`<div class="head"><span class="back">${i('back')}Wissen</span><div class="tools glass"><span>${i('plus')}</span><span>${i('more')}</span></div></div><div class="body"><h1 style="font-size:25px;margin:0 0 8px">${dot('#00897B')}Einführung E-Akte</h1>
+ h:()=>sb+`<div class="head"><span class="back">${i('back')}Wissen</span><div class="tools glass"><span>${i('folder')}</span><span>${i('plus')}</span><span>${i('more')}</span></div></div><div class="body"><h1 style="font-size:25px;margin:0 0 8px">${dot('#00897B')}Einführung E-Akte</h1>
  <div class="marks"><span class="tag">intern</span><span class="tag">KI: iPhone und eigener PC lokal</span><span class="tag">Aufbewahrung 3 Jahre</span></div>
  <div class="list">${row('box','Aufgaben','5 offen · 2 überfällig','<span class="tag r">5</span>')}${row('q','Offene Fragen','3 offen')}</div>
  <div class="gh">Jour fixe Digitalisierung (Serie)</div><div class="list">${row('doc','05.12. · Pilotstart, Altakten, Schulung','2 Entscheidungen · 3 Aufgaben')}${row('doc','28.11. · Scanner, Rollenkonzept','1 Entscheidung · 2 Aufgaben')}${row('doc','21.11. · Auftakt','4 Aufgaben')}</div>
@@ -166,7 +166,15 @@ const S=[
  <div class="list">${row('spark','Automatisch','schnellster erlaubter Weg · iPhone als Rückfall','<span class="radio on"></span>')}${row('pc','Nur eigene Geräte','PC oder Mac, sonst dieses iPhone','<span class="radio"></span>')}${row('phone','Nur dieses iPhone','ohne Netz · langsamer','<span class="radio"></span>')}</div>
  <div class="gh">Jetzt für dieses Gespräch</div><div class="list">${row('note','Feintranskription','Eigener PC · etwa 6-mal schneller als das iPhone','<span class="tag r">PC</span>')}${row('doc','Live-Stand und Protokoll','Eigener PC, lokales Modell · Rückfall bereit','<span class="tag r">PC</span>')}${row('cloud','Cloud','über das Abo am PC oder direkt','<span class="tag">im Raum gesperrt</span>')}</div>
  <div class="card" style="margin-top:12px"><h3>ZUSTIMMUNG FÜR DIESES GESPRÄCH</h3><p>Ton und Transkript gehen verschlüsselt an deinen PC; der Ton wird dort nach der Rückgabe gelöscht. Fällt der PC aus, rechnet das iPhone ohne Unterbrechung weiter.</p></div>
- <div class="gh">Raum „Einführung E-Akte“ · Klasse intern · erlaubt: iPhone, eigener PC lokal</div><div class="btn">Zustimmen und starten</div></div><div class="homei"></div>`}];
+ <div class="gh">Raum „Einführung E-Akte“ · Klasse intern · erlaubt: iPhone, eigener PC lokal</div><div class="btn">Zustimmen und starten</div></div><div class="homei"></div>`},
+{t:'10 · Ablage: über den Knopf oben, als eigene Seite',d:'Der Ordner-Knopf in der Kopfzeile öffnet die Ablage mit Zurück. Aus einem Gespräch oder Raum heraus landet man gleich im zugehörigen Ordner. Erzeugte Dokumente liegen sortiert nach Raum und Termin; der Abgleichzustand steht als Zeile oben.',
+ h:()=>sb+`<div class="head"><span class="back">${i('back')}Gespräche</span><div class="tools glass"><span>${i('plus')}</span><span>${i('more')}</span></div></div><div class="body"><h1 style="font-size:28px;margin:0 0 6px;letter-spacing:-.02em">Ablage</h1>
+ <div class="marks"><span class="tag">Projekte</span><span class="tag">›</span><span class="tag">${dot('#00897B')}Einführung E-Akte</span><span class="tag r">abgeglichen · vor 1 min</span></div>
+ <div class="gh">Ordner</div><div class="list">${row('folder','2026-12-05 Jour fixe Digitalisierung','3 Dateien · heute','<span class="tag r">neu</span>')}${row('folder','2026-11-28 Jour fixe Digitalisierung','2 Dateien')}${row('folder','Unterlagen','11 Dateien · als Kontext: 8')}</div>
+ <div class="gh">2026-12-05 Jour fixe Digitalisierung</div><div class="list">${row('doc','Protokoll Jour fixe Digitalisierung.docx','erzeugt vom PC · 10:52 · 2 Fassungen','<span class="tag">intern</span>')}${row('chat','Folge-Mail an Teilnehmende.eml','Entwurf · 10:53')}${row('read','Stand Pilot.pptx','wird am PC erzeugt …','<span class="tag">wartet</span>')}</div>
+ <div class="gh">Zuletzt hinzugefügt</div><div class="list">${row('cam','Foto Tafel 10:31.jpg','aus der Sitzung · Text erkannt')}${row('doc','Angebot Scandienst.pdf','geteilt aus Mail · gestern')}</div></div>
+ <div class="ask glass">${i('spark','s')}Dateien und Inhalte suchen …</div>${tabs(0)}`}];
+
 const q=new URLSearchParams(location.search),s=+q.get('s'),t=q.get('t');
 if(s)document.body.classList.add('solo');
 document.getElementById('m').innerHTML=S.map((x,k)=>(!s||s==k+1)?`<section class="st"><h2>${x.t}</h2><p>${x.d}</p><div class="pair">${['light','dark'].filter(y=>!t||t==y).map(y=>`<div class="phone"><div class="scr ${y}">${x.h()}</div></div>`).join('')}</div></section>`:'').join('');
