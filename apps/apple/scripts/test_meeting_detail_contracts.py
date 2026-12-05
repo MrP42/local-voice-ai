@@ -66,6 +66,31 @@ def quote_scroll_guard(test, source):
     test.assertIn("scrollTarget = first", view)
 
 
+def quote_scroll_lifecycle_guard(test, source):
+    view = swift_without_comments(source)
+    test.assertIn("@State private var scrollTask: Task<Void, Never>?", view)
+    scroll = view.split("private func scroll(", 1)[1].split("@ViewBuilder private var top", 1)[0]
+    test.assertRegex(view, r"@MainActor\s+private func scroll\(")
+    test.assertRegex(scroll, r"scrollTask\?\.cancel\(\)\s+scrollTask = nil\s+guard let target")
+    test.assertIn("scrollTask = Task { @MainActor in", scroll)
+    test.assertNotIn("try?", scroll)
+    test.assertRegex(scroll, r"do\s*\{\s*try await Task.sleep\(for: .milliseconds\(200\)\)")
+    test.assertRegex(scroll, r"catch\s*\{\s*return\s*\}")
+    current = r"guard !Task.isCancelled, scrollTarget == target, pane == \.transcript else \{ return \}"
+    test.assertRegex(scroll, r"for _ in 0..<3\s*\{\s*" + current
+                    + r"\s*proxy.scrollTo\(target, anchor: .center\)"
+                    + r"\s*try await Task.sleep\(for: .milliseconds\(120\)\)")
+    test.assertRegex(scroll, current + r"\s*withAnimation \{ proxy.scrollTo\(target, anchor: .center\) \}")
+    test.assertRegex(scroll, r"if scrollTarget == target \{\s*scrollTarget = nil\s*scrollTask = nil\s*\}")
+    test.assertEqual(scroll.count("scrollTarget = nil"), 1)
+    page = view.split(".onChange(of: pane)", 1)[1].split("private func scroll(", 1)[0]
+    test.assertRegex(page, r"if pane != \.transcript \{\s*scrollTask\?\.cancel\(\)"
+                    + r"\s*scrollTask = nil\s*scrollTarget = nil\s*\}"
+                    + r"\s*if scrollTarget == nil \{ proxy.scrollTo\(Self.pageTop, anchor: .top\) \}")
+    disappear = view.split(".onDisappear", 1)[1].split("private static let pageTop", 1)[0]
+    test.assertRegex(disappear, r"scrollTask\?\.cancel\(\)\s*scrollTask = nil\s*scrollTarget = nil")
+
+
 class MeetingDetailContracts(unittest.TestCase):
     def test_core_is_linked_in_every_target_that_builds_meetings(self):
         project = (ROOT / "LocalVoice.xcodeproj/project.pbxproj").read_text("utf-8")
@@ -165,7 +190,8 @@ class MeetingDetailContracts(unittest.TestCase):
         self.assertIn("answer.unsupported", view)
         self.assertIn("ModelFailure", view)
         # Die Wiedergabe endet mit dem Verlassen des Blatts; es gibt dort keine Bedienung mehr dafür.
-        self.assertIn(".onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }", view)
+        disappear = view.split(".onDisappear", 1)[1].split("private static let pageTop", 1)[0]
+        self.assertIn("if voice.playingRecordingId == doc.id { voice.stopPlayback() }", disappear)
 
     def test_detail_sheet_review_findings_stay_fixed(self):
         """Codex-Befunde zu PR #1192 (I2)."""
@@ -317,6 +343,33 @@ class MeetingDetailContracts(unittest.TestCase):
         listener = ".onChange(of: scrollTarget) { _, target in scroll(to: target, with: proxy) }"
         with self.assertRaises(AssertionError):
             quote_scroll_guard(self, view.replace(listener, "// " + listener))
+
+    def test_quote_scroll_cancels_stale_jumps_and_releases_pane_changes(self):
+        view = (ROOT / "iPhone/MeetingDetailView.swift").read_text("utf-8")
+        quote_scroll_lifecycle_guard(self, view)
+        # Gegenproben ohne Dateiänderung: fehlender Abbruch an jedem Einstieg,
+        # verschluckter Abbruch, veraltetes Scrollen und bedingungslose Rücksetzung.
+        cancel = "scrollTask?.cancel()"
+        self.assertEqual(view.count(cancel), 3)
+        for occurrence, match in enumerate(re.finditer(re.escape(cancel), view)):
+            mutant = view[:match.start()] + "// " + view[match.start():]
+            with self.subTest(cancel=occurrence), self.assertRaises(AssertionError):
+                quote_scroll_lifecycle_guard(self, mutant)
+        current = "guard !Task.isCancelled, scrollTarget == target, pane == .transcript else { return }"
+        mutations = [
+            ("try await Task.sleep", "try? await Task.sleep"),
+            ("if scrollTarget == target {", "if true {"),
+            ("if pane != .transcript {", "if false {"),
+        ]
+        self.assertEqual(view.count(current), 2)
+        for match in re.finditer(re.escape(current), view):
+            mutant = view[:match.start()] + view[match.end():]
+            with self.subTest(guard=match.start()), self.assertRaises(AssertionError):
+                quote_scroll_lifecycle_guard(self, mutant)
+        for old, new in mutations:
+            self.assertIn(old, view)
+            with self.subTest(mutation=(old, new)), self.assertRaises(AssertionError):
+                quote_scroll_lifecycle_guard(self, view.replace(old, new))
 
     def test_content_never_shows_behind_the_status_bar_and_header_buttons(self):
         """Bilder 9ca46247: Text schien über dem angehefteten Band hinter Uhrzeit und Kopfknöpfen durch."""

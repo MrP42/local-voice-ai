@@ -28,6 +28,7 @@ struct MeetingDetailView: View {
     @State private var focusIds: Set<String> = []
     @State private var transcriptChanged = false
     @State private var scrollTarget: String?
+    @State private var scrollTask: Task<Void, Never>?
     @State private var scrub: Double?
     @State private var noteDraft = ""
     @State private var savingNote = false
@@ -69,7 +70,12 @@ struct MeetingDetailView: View {
             .task(id: exportKey) { await prepareExports() }
             .onChange(of: doc.segments) { _, _ in lines = doc.questionSegments() }
             .onChange(of: doc.liveSegments) { _, _ in lines = doc.questionSegments() }
-            .onDisappear { if voice.playingRecordingId == doc.id { voice.stopPlayback() } }
+            .onDisappear {
+                scrollTask?.cancel()
+                scrollTask = nil
+                scrollTarget = nil
+                if voice.playingRecordingId == doc.id { voice.stopPlayback() }
+            }
     }
 
     private static let pageTop = "meetingPageTop"
@@ -90,6 +96,11 @@ struct MeetingDetailView: View {
             .onChange(of: scrollTarget) { _, target in scroll(to: target, with: proxy) }
             .onChange(of: pane) { _, _ in
                 // Ein neuer Reiter beginnt oben; der Sprung zu einem Zitat setzt seine Stelle selbst.
+                if pane != .transcript {
+                    scrollTask?.cancel()
+                    scrollTask = nil
+                    scrollTarget = nil
+                }
                 if scrollTarget == nil { proxy.scrollTo(Self.pageTop, anchor: .top) }
             }
         }
@@ -104,18 +115,27 @@ struct MeetingDetailView: View {
             .background { VoicePalette.background.padding(.horizontal, -16) }
     }
 
-    private func scroll(to target: String?, with proxy: ScrollViewProxy) {
-        guard let target else { return }
-        Task { @MainActor in
-            // Erst nach dem Wechsel des Reiters stehen die Absätze im Baum.
-            try? await Task.sleep(for: .milliseconds(200))
-            // Die Liste legt Absätze erst beim Scrollen an, ein einzelner Sprung landet bei fernen Stellen zu kurz.
-            for _ in 0..<3 {
-                proxy.scrollTo(target, anchor: .center)
-                try? await Task.sleep(for: .milliseconds(120))
-            }
-            withAnimation { proxy.scrollTo(target, anchor: .center) }
-            scrollTarget = nil
+    @MainActor private func scroll(to target: String?, with proxy: ScrollViewProxy) {
+        scrollTask?.cancel()
+        scrollTask = nil
+        guard let target, pane == .transcript else { return }
+        scrollTask = Task { @MainActor in
+            do {
+                // Erst nach dem Wechsel des Reiters stehen die Absätze im Baum.
+                try await Task.sleep(for: .milliseconds(200))
+                // Die Liste legt Absätze erst beim Scrollen an, ein einzelner Sprung landet bei fernen Stellen zu kurz.
+                for _ in 0..<3 {
+                    guard !Task.isCancelled, scrollTarget == target, pane == .transcript else { return }
+                    proxy.scrollTo(target, anchor: .center)
+                    try await Task.sleep(for: .milliseconds(120))
+                }
+                guard !Task.isCancelled, scrollTarget == target, pane == .transcript else { return }
+                withAnimation { proxy.scrollTo(target, anchor: .center) }
+                if scrollTarget == target {
+                    scrollTarget = nil
+                    scrollTask = nil
+                }
+            } catch { return }
         }
     }
 
