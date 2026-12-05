@@ -159,3 +159,29 @@ Gebaut auf dieser Logik, ohne Änderung an Adapter, Reader und Werttypen:
 Noch offen (Teil B): Aufnahme aus einem Termin starten (Übernahme über `conversationFields`, Weitergabe ans Modell
 über `modelFields`, je Aufnahme einzeln schaltbar), Vorschlag in der Aufnahme-Kapsel für einen laufenden Termin,
 Raum am Entwurf, Abgleich der Entwürfe mit der Besprechungsplanung am PC.
+
+## Oberfläche Teil B (Aufnahme aus einem Termin)
+
+Logik und Schnittstelle: `1138-termin-uebernahme.md`. Vorschau: `apps/local-voice/docs/vorschau/erfassung-bis-wissen`,
+Bildschirme 15 und 29.
+
+- Blatt „Termine“: Anstehende Gerätetermine und eigene Entwürfe tragen „Aufnehmen“ (`calendarRecordEvent`,
+  `calendarRecordDraft`), Vergangenes nicht. Die Zeile eines Gerätetermins bleibt reine Anzeige. Läuft schon eine
+  Aufnahme oder ein Diktat, sind die Knöpfe aus und das Blatt nennt den Grund (`calendarRecordingBlocked`).
+- Seite „Aus dem Termin aufnehmen“ (`CalendarTakeoverPage`, im Stapel des Blatts): je vorhandener Angabe ein Schalter
+  für die Übernahme in die Besprechung und einer für das Sprachmodell. Alles beginnt aus; das Sprachmodell ist nur für
+  Übernommenes bedienbar und fällt mit der Übernahme weg. „Alle übernehmen“ schaltet nur die Übernahme. Die Regeln
+  liegen in `CalendarTakeoverChoice` (VoiceCore, mit Tests), nicht in der Ansicht.
+- Weg hinaus: allein „Weiter zur Einwilligung“. Das Blatt schließt, danach ruft „Gespräche“
+  `presentCalendarMeeting(event, permissions:)`; die Aufnahme startet erst mit der bestehenden Einwilligung.
+  „Abbrechen“ dort verwirft die Vorbereitung. Termin und Freigaben stehen auf diesem Weg nur im Speicher.
+- Die Auswahl eines Gerätetermins ist eine Kopie. Ändert sich der Kalender oder ist der Zugriff nach der Rückkehr
+  entzogen, verwirft das Blatt sie; nach Zugriff gefragt wird dabei nie.
+- Archivgrenze: Der Satz auf der Seite hängt an einer Stelle, `CalendarTakeoverChoice.archiveKeepsTakeover`. Sie muss
+  der Logik entsprechen (Vertrag `text_guard`). Ob bestätigte Übernahmen bei der gesicherten Besprechung bleiben, ist
+  eine offene Entscheidung zu #1138.
+- Verträge: `scripts/test_calendar_view_contracts.py` (`takeover_guard` mit Gegenproben). UI-Tests mit der Probe:
+  `testCalendarRecordingTakesOverOnlyWhatIsSwitchedOn`, `testCalendarDraftRecordingStaysUsableAtLargestTextSize`,
+  `testCalendarRecordingIsOffWhileAMeetingRuns`.
+- Noch offen in Teil B: Freigaben während der Aufnahme ändern oder zurücknehmen, Vorschlag für einen laufenden Termin
+  in der Aufnahme-Kapsel.
