@@ -280,9 +280,23 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(settle(title), "\(tab) (\(state)): Der Titel steht nicht sichtbar in der Kopfleiste", file: file, line: line)
         XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
         let symbols = bar.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
-        let names = symbols.map { $0.identifier.isEmpty ? "„" + $0.label + "“" : $0.identifier }.sorted()
+        // Um ein Menü mit eigenem Etikett legt die Kopfleiste eine Hülle ohne Namen und Kennung, deckungsgleich mit dem
+        // Menü (am Mac gemessen, lva#1198). Sie ist kein drittes Symbol; ein namenloser Knopf an anderer Stelle schon.
+        let menu = app.buttons[plus].frame
+        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && $0.frame.intersects(menu)) }
+        let names = shown.map { $0.identifier.isEmpty ? "„" + $0.label + "“ bei \($0.frame)" : $0.identifier }.sorted()
         XCTAssertEqual(names, ["ablageButton", plus].sorted(),
                        "\(tab) (\(state)): In der Kopfleiste stehen genau Ablage und Plus", file: file, line: line)
+        // Beide Symbole sind mindestens 44 pt breit. Die Höhe gibt die Kopfleiste vor: iOS 26 meldet für ihre Knöpfe
+        // 36 pt, auch beim Ablage-Knopf mit 44-pt-Rahmen (am Mac gemessen, lva#1198); weniger wäre ein Fehler.
+        for symbol in shown {
+            let size = symbol.frame.size
+            XCTContext.runActivity(named: "\(tab) (\(state)): \(symbol.identifier) misst \(size.width)×\(size.height) pt") { _ in }
+            XCTAssertGreaterThanOrEqual(size.width, 44,
+                                        "\(tab) (\(state)): \(symbol.identifier) ist schmaler als 44 pt (\(symbol.frame))", file: file, line: line)
+            XCTAssertGreaterThanOrEqual(size.height, 36,
+                                        "\(tab) (\(state)): \(symbol.identifier) ist niedriger als 36 pt (\(symbol.frame))", file: file, line: line)
+        }
         // Links gesetzt beginnt der Titel am Inhaltsrand (16 bis 20 pt); mittig gesetzt begänne er weit rechts davon.
         // Die führende Kante hängt nicht von der Länge des Titels ab.
         let frame = title.frame
