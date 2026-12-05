@@ -167,14 +167,26 @@ class TabHeaderTests(unittest.TestCase):
             # Hauptknopf und Stand stehen außerhalb des begrenzten Bereichs.
             assert capsule.index(".frame(maxHeight: Self.capsuleOptionsHeight)") < capsule.index("capsuleRecordButton")
             # Die Kapselzeile wächst nur bis zur ersten Bedienungshilfen-Größe (Mac-Bilder: „Spra-ch-notiz“ in drei Zeilen).
-            assert capsule.count(".dynamicTypeSize(...DynamicTypeSize.accessibility1)") == 1
-            assert capsule.index("capsuleRecordButton") < capsule.index(".dynamicTypeSize(...DynamicTypeSize.accessibility1)")
+            cap = ".dynamicTypeSize(...DynamicTypeSize.accessibility1)"
+            assert capsule.count(cap) == 1
+            # Geltungsbereich: Die Begrenzung hängt an der Kapselzeile (HStack mit Stand und Hauptknopf), nicht am äußeren
+            # VStack; sonst wären auch die aufgeklappten Optionen begrenzt. Zwischen Zeilenende und Begrenzung stehen nur Kommentare.
+            row_end = "                capsuleRecordButton\n            }\n"
+            assert capsule.count(row_end) == 1
+            start = capsule.index(row_end) + len(row_end)
+            assert start <= capsule.index(cap) < capsule.index("        .padding(.leading, 16)")
+            between = capsule[start:capsule.index(cap)]
+            assert all(not line.strip() or line.strip().startswith("//") for line in between.splitlines()), between
+            assert capsule.index(".frame(maxHeight: Self.capsuleOptionsHeight)") < capsule.index(row_end)
         app = read(APP)
         guard(app)
         for old, new in [(".frame(maxHeight: Self.capsuleOptionsHeight)", ""),
                          ("                    ScrollView { conversationOptions }\n", ""),
                          ("ViewThatFits(in: .vertical) {", "VStack {"),
-                         ("            .dynamicTypeSize(...DynamicTypeSize.accessibility1)\n", "")]:
+                         ("            .dynamicTypeSize(...DynamicTypeSize.accessibility1)\n", ""),
+                         # Begrenzung am äußeren VStack statt an der Kapselzeile: träfe auch die Optionen.
+                         ("            .dynamicTypeSize(...DynamicTypeSize.accessibility1)\n        }\n",
+                          "        }\n        .dynamicTypeSize(...DynamicTypeSize.accessibility1)\n")]:
             changed = app.replace(old, new, 1)
             self.assertNotEqual(changed, app, old)
             with self.subTest(counterprobe=old), self.assertRaises(AssertionError):

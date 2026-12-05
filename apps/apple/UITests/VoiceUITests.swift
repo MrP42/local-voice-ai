@@ -790,8 +790,11 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         // Die Zeile zeigt die Antwort der Notiz, nicht nur ihren Stand.
         XCTAssertTrue(app.staticTexts["Testantwort."].exists)
-        // Zwei Symbole in der Kopfzeile: Die Einstellungen sind kein eigener Knopf mehr.
-        XCTAssertFalse(app.buttons["settings"].exists)
+        // Zwei Symbole in der Kopfzeile: Die Einstellungen sind dort kein eigener Knopf mehr (sie stehen im Plus-Menü).
+        // Geprüft über die Beschriftung, und zwar in der ganzen App: Bei geschlossenem Menü und Blatt gibt es keinen solchen Knopf.
+        XCTAssertTrue(app.buttons["ablageButton"].exists)
+        XCTAssertTrue(app.buttons["conversationsAdd"].exists)
+        XCTAssertFalse(app.buttons["Einstellungen"].exists)
         entry.tap()
         XCTAssertTrue(app.staticTexts["Deine Aufnahme"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Antwort"].exists)
