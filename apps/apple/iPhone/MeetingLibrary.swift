@@ -14,7 +14,7 @@ final class MeetingLibrary: ObservableObject {
     @Published private(set) var importBusy = false
     @Published var error: String?
     private var archive: MeetingArchive?
-    func reserveCapture(_ id: UUID, freeBytes: Int) async throws -> RecordingStorageBudget {
+    func reserveCapture(_ id: UUID, freeBytes: Int64) async throws -> RecordingStorageBudget {
         guard let archive else { throw VoiceError.persistence }
         return try await archive.reserveCapture(id, freeBytes: freeBytes)
     }

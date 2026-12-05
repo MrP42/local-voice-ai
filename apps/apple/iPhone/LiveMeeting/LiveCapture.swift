@@ -70,7 +70,7 @@ final class LiveCapture: @unchecked Sendable {
     private var currentLevel: Double = 0
     private var limitReported = false
     private var storageReported = false
-    private var metadataBytes = 0
+    private var metadataBytes: Int64 = 0
     private let storageBudget: RecordingStorageBudget
     private let flow: RecordingFlow
 
@@ -97,17 +97,17 @@ final class LiveCapture: @unchecked Sendable {
         self.flow = flow
     }
 
-    static func freeBytes(at url: URL) throws -> Int {
+    static func freeBytes(at url: URL) throws -> Int64 {
         let values = try FileManager.default.attributesOfFileSystem(forPath: url.path)
         guard let free = values[.systemFreeSize] as? NSNumber else { throw VoiceError.persistence }
-        return max(0, free.intValue)
+        return max(0, free.int64Value)
     }
 
     /// Vor dem atomaren Sitzungsschreiben auch dessen wachsenden Platzbedarf einplanen.
-    func reserveMetadata(_ bytes: Int) throws {
+    func reserveMetadata(_ bytes: Int64) throws {
         lock.lock(); defer { lock.unlock() }
         metadataBytes = max(metadataBytes, bytes)
-        guard storageBudget.allows(audioBytes: Int(writtenFrames) * 2, nextBytes: 0,
+        guard storageBudget.allows(audioBytes: writtenFrames * 2, nextBytes: 0,
                                    freeBytes: try Self.freeBytes(at: fileURL.deletingLastPathComponent()),
                                    metadataBytes: metadataBytes) else {
             storageLimitLocked()
@@ -293,7 +293,7 @@ final class LiveCapture: @unchecked Sendable {
         let free = (try? Self.freeBytes(at: fileURL.deletingLastPathComponent())) ?? 0
         do {
             let result = try flow.processPCM(allowed: {
-                storageBudget.allows(audioBytes: Int(writtenFrames) * 2, nextBytes: Int(forFile.frameLength) * 2,
+                storageBudget.allows(audioBytes: writtenFrames * 2, nextBytes: Int64(forFile.frameLength) * 2,
                                      freeBytes: free, metadataBytes: metadataBytes)
             }, write: {
                 try file.write(from: forFile)

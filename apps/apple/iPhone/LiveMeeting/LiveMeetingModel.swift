@@ -412,10 +412,10 @@ final class LiveMeetingModel: ObservableObject {
 actor SessionWriter {
     private var written = 0
     func write(_ s: LiveMeetingModel.SessionFile, revision: Int, to url: URL,
-               prepare: @Sendable (Int) throws -> Void = { _ in }) throws {
+               prepare: @Sendable (Int64) throws -> Void = { _ in }) throws {
         guard revision > written else { return }
         let data = try JSONEncoder().encode(s)
-        try prepare(data.count)
+        try prepare(Int64(data.count))
         let dir = url.deletingLastPathComponent()
         let tmp = dir.appendingPathComponent(".sitzung-\(revision).tmp")
         defer { try? FileManager.default.removeItem(at: tmp) }

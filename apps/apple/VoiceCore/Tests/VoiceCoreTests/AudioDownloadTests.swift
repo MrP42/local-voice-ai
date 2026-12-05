@@ -2,7 +2,21 @@ import XCTest
 @testable import VoiceCore
 
 final class AudioDownloadTests: XCTestCase {
-    private let chunk = 4
+    func testLargeFilesKeepByteCountsAndChunkPositionsIn64Bits() throws {
+        let size = (Int64(4) << 30) + 1
+        let part = AudioDownload.Part(blob: "large", size: size,
+            chunks: LibrarySyncFormat.chunkCount(size: size), file: "large.m4a")
+        let job = AudioDownload.Job(bookId: "large", parts: [part, part])
+        XCTAssertEqual(job.totalBytes, 2 * size)
+        let partial = Int64(900) * LibrarySyncFormat.chunkPlainBytes
+        XCTAssertEqual(AudioDownload.nextChunk(part, .init(complete: false, partialBytes: partial),
+            chunkPlainBytes: LibrarySyncFormat.chunkPlainBytes), 900)
+        XCTAssertEqual(AudioDownload.doneBytes(job, states: [.init(complete: true, partialBytes: 0),
+            .init(complete: false, partialBytes: partial)]), size + partial)
+        XCTAssertEqual(try JSONDecoder().decode(AudioDownload.Job.self, from: JSONEncoder().encode(job)), job)
+    }
+
+    private let chunk: Int64 = 4
     private typealias Key = AudioDownload.ChunkKey
     private func job() -> AudioDownload.Job {
         AudioDownload.Job(bookId: "book_1", parts: [
@@ -57,7 +71,7 @@ final class AudioDownloadTests: XCTestCase {
         let plain = LibrarySyncFormat.chunkPlainBytes
         let part = AudioDownload.Part(blob: "d", size: size, chunks: 2, file: "teil_004.m4a")
         let job = AudioDownload.Job(bookId: "b", parts: [part])
-        func missing(_ partial: Int) -> [Int] {
+        func missing(_ partial: Int64) -> [Int] {
             AudioDownload.missingChunks(job, states: [.init(complete: false, partialBytes: partial)], staged: [], inFlight: [], chunkPlainBytes: plain).map(\.index)
         }
         XCTAssertEqual(missing(0), [0], "nicht gleich Stück 1 anfordern: Am Hub gibt es vielleicht nur eins")

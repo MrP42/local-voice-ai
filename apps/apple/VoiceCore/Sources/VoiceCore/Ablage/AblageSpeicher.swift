@@ -223,7 +223,7 @@ public final class AblageSpeicher: @unchecked Sendable {
     public func textLesen(dat: String, textrev: String) -> [UInt8]? {
         guard let url = textURL(dat: dat, textrev: textrev), istOrdner(wurzel.appendingPathComponent(Self.textOrdner, isDirectory: true)),
               istOrdner(url.deletingLastPathComponent()), istDatei(url),
-              let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue, size <= AblageTextfassung.maxBytes,
+              let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value, size <= Int64(AblageTextfassung.maxBytes),
               let data = try? Data(contentsOf: url) else { return nil }
         return [UInt8](data)
     }

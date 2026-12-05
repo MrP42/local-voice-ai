@@ -28,6 +28,12 @@ public enum IntakeError: Error, Equatable {
 }
 
 enum DurableFiles {
+    /// Dateigrößen ohne den nativen Int-Zwischenschritt von URLResourceValues.fileSize.
+    static func byteCount(of url: URL) throws -> Int64? {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes[.size] as? NSNumber)?.int64Value
+    }
+
     /// Datei oder Verzeichnis bis auf den Datenträger sichern: F_FULLFSYNC auf Apple
     /// (fsync allein leert dort nicht den Laufwerkscache). Auf fsync wird nur zurückgefallen,
     /// wenn das Dateisystem F_FULLFSYNC nicht unterstützt (ENOTSUP, EINVAL, ENOTTY); die
@@ -89,7 +95,7 @@ public struct InboxItem: Codable, Equatable, Identifiable, Sendable {
     public let source: Source
     public let originalName: String
     public let originalExtension: String
-    public let bytes: Int
+    public let bytes: Int64
     public let digest: String
     public let createdAt: Date
     /// Bestätigung „Aufnahme erfolgte mit Zustimmung aller Beteiligten“.
@@ -105,8 +111,8 @@ public struct MeetingInbox: Sendable {
     /// Nur für Tests: simuliert einen Ausfall an einem Reparaturschritt.
     var fault: (@Sendable (RepairStep) throws -> Void)?
     enum RepairStep: Sendable { case afterOriginal, beforeMetadata, afterMetadata }
-    /// 2 GiB. Auf der Watch (arm64_32) ist `Int` 32 Bit breit, dort gilt `Int.max`.
-    public static let maxBytes = Int(clamping: Int64(2) * 1024 * 1024 * 1024)
+    /// 2 GiB, unabhängig von der Int-Breite des Targets.
+    public static let maxBytes = Int64(2) << 30
     /// App-Gruppe von App und Share-Extension; der Eingang liegt in ihrem Container.
     public static let appGroup = "group.de.localvoice.prototype"
 
@@ -134,8 +140,9 @@ public struct MeetingInbox: Sendable {
         let fm = FileManager.default
         // URL-Ressourcenwerte sind zwischengespeichert: bei erneutem Versuch sonst die alte Größe.
         var fresh = source; fresh.removeAllCachedResourceValues()
-        let info = try fresh.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
-        guard info.isRegularFile == true, info.isSymbolicLink != true, let bytes = info.fileSize, bytes > 0 else { throw IntakeError.invalid }
+        let info = try fresh.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let bytes = try DurableFiles.byteCount(of: source), bytes > 0 else { throw IntakeError.invalid }
         // Zusätzlich ohne Symlink-Auflösung prüfen (lstat): nur eine echte, reguläre Datei.
         guard (try fm.attributesOfItem(atPath: source.path)[.type] as? FileAttributeType) == .typeRegular else { throw IntakeError.invalid }
         guard bytes <= Self.maxBytes else { throw IntakeError.tooLarge }
@@ -207,10 +214,10 @@ public struct MeetingInbox: Sendable {
     /// Kopieren (APFS-Klon, wo möglich), sichern und an der KOPIE prüfen: Größe wie in den
     /// Metadaten, höchstens `maxBytes`, Prüfsumme der Quelle. Hat sich die Quelle zwischen
     /// Größenermittlung, Hashen und Kopieren verändert, wird kontrolliert abgebrochen.
-    private func copyVerified(_ source: URL, to target: URL, digest hex: String, bytes: Int) throws {
+    private func copyVerified(_ source: URL, to target: URL, digest hex: String, bytes: Int64) throws {
         try FileManager.default.copyItem(at: source, to: target)
         try DurableFiles.sync(target)
-        let copied = try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1
+        let copied = try DurableFiles.byteCount(of: target) ?? -1
         guard copied <= Self.maxBytes else { throw IntakeError.tooLarge }
         guard copied == bytes, try digest.hex(of: target) == hex else { throw IntakeError.digestMismatch }
     }
@@ -344,7 +351,7 @@ public struct MeetingInbox: Sendable {
     public func verifyCommitted(_ item: InboxItem) throws -> Bool {
         let file = fileURL(item)
         guard (try? FileManager.default.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType) == .typeRegular,
-              (try file.resourceValues(forKeys: [.fileSizeKey]).fileSize) == item.bytes,
+              (try DurableFiles.byteCount(of: file)) == item.bytes,
               try digest.hex(of: file) == item.digest else { return false }
         try DurableFiles.sync(file)
         try DurableFiles.sync(file.deletingLastPathComponent().appendingPathComponent("eingang.json"))
@@ -426,7 +433,7 @@ public struct WatchRecordingAssembler: Sendable {
     let digest: ContentDigest
     /// Verzeichnis-fsync; im Test austauschbar, um Fehler und Reihenfolge zu prüfen.
     var syncDirectory: @Sendable (URL) throws -> Void = { try DurableFiles.syncDirectory($0) }
-    public static let maxChunkBytes = 8 * 1024 * 1024
+    public static let maxChunkBytes: Int64 = 8 * 1024 * 1024
     public static let maxSeconds: Double = 2 * 3600
 
     public init(root: URL, digest: ContentDigest) throws {
@@ -442,8 +449,7 @@ public struct WatchRecordingAssembler: Sendable {
         guard header.sequence >= 0, header.sequence < 100_000, header.endSample != nil,
               (8_000...48_000).contains(header.sampleRate), header.end <= Self.maxSeconds,
               header.digest.count == 64, header.digest.allSatisfy(\.isHexDigit) else { throw IntakeError.invalid }
-        var fresh = file; fresh.removeAllCachedResourceValues()  // erneute Zustellung: keine alte Größe
-        let size = try fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let size = try DurableFiles.byteCount(of: file) ?? 0 // bei jeder Zustellung frisch vom Dateisystem
         guard size > 0, size <= Self.maxChunkBytes else { throw IntakeError.invalid }
         let receipt = WatchChunkReceipt(sessionId: header.sessionId, sequence: header.sequence, digest: header.digest)
         let folder = dir(header.sessionId)

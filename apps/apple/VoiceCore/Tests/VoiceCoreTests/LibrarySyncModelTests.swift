@@ -233,7 +233,7 @@ final class DesktopVectorTests: XCTestCase {
 
     func testKurzbuchRefsFromTheNetworkAreChecked() {
         let blob = String(repeating: "a", count: 64)
-        func ref(blob b: String? = nil, size: Int = 3, chunks: Int = 1, file: String = "kurzbuch-de.md") -> KurzbuchRef {
+        func ref(blob b: String? = nil, size: Int64 = 3, chunks: Int = 1, file: String = "kurzbuch-de.md") -> KurzbuchRef {
             KurzbuchRef(blob: b ?? blob, size: size, chunks: chunks, file: file)
         }
         XCTAssertTrue(ref().isUsable)

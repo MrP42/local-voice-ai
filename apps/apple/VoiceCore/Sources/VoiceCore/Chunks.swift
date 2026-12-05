@@ -8,7 +8,7 @@ public struct CaptureChunk: Codable, Sendable {
     public let captureMessageId: UUID
     public let createdAt: Date
     public let digest: String
-    public let byteCount: Int
+    public let byteCount: Int64
     public let index: Int
     public let count: Int
     public var conversationId: UUID?
@@ -24,7 +24,7 @@ public struct CaptureChunk: Codable, Sendable {
         let count = (packet.audio.count + size - 1) / size
         return (0..<count).map { i in
             CaptureChunk(schemaVersion: 1, sessionId: packet.sessionId, captureMessageId: packet.messageId,
-                         createdAt: packet.createdAt, digest: digest, byteCount: packet.audio.count,
+                         createdAt: packet.createdAt, digest: digest, byteCount: Int64(packet.audio.count),
                          index: i, count: count, conversationId: packet.payload.conversationId, data: packet.audio.subdata(in: i * size..<min((i + 1) * size, packet.audio.count)))
         }
     }
@@ -35,18 +35,18 @@ public struct CaptureChunk: Codable, Sendable {
 public final class ChunkInbox {
     private let root: URL
     private let fm = FileManager.default
-    private let limit: Int
-    private let additionalBytes: () throws -> Int
-    public init(root: URL, limit: Int = 8 * 1024 * 1024, additionalBytes: @escaping () throws -> Int = { 0 }) throws {
+    private let limit: Int64
+    private let additionalBytes: () throws -> Int64
+    public init(root: URL, limit: Int64 = 8 * 1024 * 1024, additionalBytes: @escaping () throws -> Int64 = { 0 }) throws {
         self.root = root; self.limit = limit; self.additionalBytes = additionalBytes
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
     }
     public func receive(_ part: CaptureChunk) throws -> Packet? {
         guard part.schemaVersion == 1 else { throw VoiceError.version }
         guard part.byteCount > 0, part.byteCount <= 1024 * 1024,
-              part.count == (part.byteCount + 32767) / 32768,
+              Int64(part.count) == (part.byteCount + 32767) / 32768,
               part.index >= 0, part.index < part.count,
-              part.data.count == min(32768, part.byteCount - part.index * 32768) else { throw VoiceError.invalid }
+              Int64(part.data.count) == min(32768, part.byteCount - Int64(part.index) * 32768) else { throw VoiceError.invalid }
         let directory = root.appendingPathComponent(part.sessionId.uuidString)
         let manifestURL = directory.appendingPathComponent("manifest.json")
         var newManifest: Data?
@@ -63,7 +63,7 @@ public final class ChunkInbox {
         if exists { guard try Data(contentsOf: url) == part.data else { throw VoiceError.conflict } }
         let extra = (newManifest?.count ?? 0) + (exists ? 0 : part.data.count)
         // Repeated durable pieces are acknowledged even when no capacity remains for new bytes.
-        if extra > 0 { guard try bytes(at: root) + additionalBytes() + extra <= limit else { throw VoiceError.full } }
+        if extra > 0 { guard try bytes(at: root) + additionalBytes() + Int64(extra) <= limit else { throw VoiceError.full } }
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         if let newManifest { try write(newManifest, to: manifestURL) }
         if !exists { try write(part.data, to: url) }
@@ -74,7 +74,7 @@ public final class ChunkInbox {
             guard fm.fileExists(atPath: file.path) else { return nil }
             audio.append(try Data(contentsOf: file))
         }
-        guard audio.count == part.byteCount,
+        guard Int64(audio.count) == part.byteCount,
               SHA256.hash(data: audio).map({ String(format: "%02x", $0) }).joined() == part.digest else { throw VoiceError.conflict }
         return Packet(schemaVersion: 1, sessionId: part.sessionId, messageId: part.captureMessageId, kind: "capture", createdAt: part.createdAt, payload: Packet.Payload(audio: audio, conversationId: part.conversationId))
     }
@@ -82,13 +82,13 @@ public final class ChunkInbox {
         let directory = root.appendingPathComponent(sessionId.uuidString)
         if fm.fileExists(atPath: directory.path) { try fm.removeItem(at: directory); try sync(root) }
     }
-    private func bytes(at url: URL) throws -> Int {
+    private func bytes(at url: URL) throws -> Int64 {
         let attributes = try fm.attributesOfItem(atPath: url.path)
         if attributes[.type] as? FileAttributeType == .typeDirectory {
             return try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil).reduce(0) { try $0 + bytes(at: $1) }
         }
         guard attributes[.type] as? FileAttributeType == .typeRegular, let size = attributes[.size] as? NSNumber else { throw VoiceError.persistence }
-        return size.intValue
+        return size.int64Value
     }
     private func write(_ data: Data, to url: URL) throws {
         try data.write(to: url, options: .atomic)

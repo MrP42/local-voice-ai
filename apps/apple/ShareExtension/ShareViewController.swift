@@ -71,7 +71,8 @@ final class ShareViewController: UIViewController {
             try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
             var texts: [String] = []
             var images: [URL] = []
-            var skipped = 0, total = 0
+            var skipped = 0
+            var total: Int64 = 0
             for provider in providers {
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                     let target = temp.appendingPathComponent(String(format: "bild-%03d", images.count + 1))
@@ -107,7 +108,7 @@ final class ShareViewController: UIViewController {
 
     /// Nur geprüfte Dateien kopieren; Anbieter ohne Dateifassung werden abgelehnt.
     private static func copyImage(
-        _ provider: NSItemProvider, to target: URL, total: Int
+        _ provider: NSItemProvider, to target: URL, total: Int64
     ) async -> Bool {
         await withCheckedContinuation { continuation in
             _ = provider.loadFileRepresentation(for: .image, openInPlace: false) { url, _, _ in
