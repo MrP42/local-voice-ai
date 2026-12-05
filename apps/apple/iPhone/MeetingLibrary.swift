@@ -700,7 +700,6 @@ final class MeetingLibrary: ObservableObject {
                 return
             } catch {
                 try Task.checkCancellation()
-                if !foreground && Self.isThrottled(error) { throw error }
                 guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error) else { throw error }
                 checkpoint = nil
                 previousRoute = choice.route.key

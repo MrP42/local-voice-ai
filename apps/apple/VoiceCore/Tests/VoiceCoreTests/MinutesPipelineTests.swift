@@ -178,14 +178,16 @@ final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
         return MinutesPipeline(session: session, contextTokens: context, outputTokens: 256)
     }
 
-    func testRecoveryAdvancesOnlyForModelFailures() {
+    func testRecoveryAdvancesForEveryFailureExceptCancellation() {
         for failure in [ModelFailure.unavailable, .provider(.rateLimited), .provider(.invalidResponse), .contextExceeded] {
             XCTAssertTrue(MinutesRecovery.canAdvance(after: failure), "\(failure)")
         }
-        for failure in [ModelFailure.consentMissing, .blockedByPolicy, .localOnly, .insecureDestination, .cancelled, .stateChanged,
+        for failure in [ModelFailure.consentMissing, .blockedByPolicy, .localOnly, .insecureDestination, .stateChanged,
                                       .provider(.unauthorized)] {
-            XCTAssertFalse(MinutesRecovery.canAdvance(after: failure), "\(failure)")
+            XCTAssertTrue(MinutesRecovery.canAdvance(after: failure), "\(failure)")
         }
+        XCTAssertTrue(MinutesRecovery.canAdvance(after: NSError(domain: "test", code: 1)))
+        XCTAssertFalse(MinutesRecovery.canAdvance(after: ModelFailure.cancelled))
         XCTAssertFalse(MinutesRecovery.canAdvance(after: CancellationError()))
     }
 

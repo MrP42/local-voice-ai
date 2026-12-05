@@ -77,21 +77,8 @@ struct LocalModelProvider: ModelProvider {
                     guard case .local(let id) = route else { throw ModelFailure.localOnly }
                     if id == "apple.foundation" {
                         guard SystemLanguageModel.default.availability == .available else { throw ModelFailure.unavailable }
-                        var throttles = MinutesThrottle()
-                        while true {
-                            do {
-                                let sent = try await appleResponse(request, authorization: authorization)
-                                continuation.yield(.delta(sent))
-                                break
-                            } catch let error as LanguageModelSession.GenerationError {
-                                guard case .provider(.rateLimited) = Self.failure(error),
-                                      await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { throw error }
-                                guard let delay = throttles.nextDelay() else { throw error }
-                                // Beim Rückoff ist die Sperre frei; kein Verbrauch des Archiv-Wiederholungsbudgets.
-                                try await Task.sleep(for: .seconds(delay))
-                                if throttles.isExhausted { throw error }
-                            }
-                        }
+                        let sent = try await appleResponse(request, authorization: authorization)
+                        continuation.yield(.delta(sent))
                     } else {
                         try await runtime.generate(provider: self, request: request, authorization: authorization,
                                                    model: id, cancellation: cancellation, continuation: continuation)
@@ -104,6 +91,20 @@ struct LocalModelProvider: ModelProvider {
             }
             continuation.onTermination = { _ in cancellation.cancel(); task.cancel() }
         }
+    }
+
+    /// Die ModelSession wiederholt den Aufruf mit frisch ausgestellter Berechtigung.
+    func retry(after error: Error, attempt: Int) async throws -> Bool {
+        guard case .local("apple.foundation") = route,
+              let failure = error as? ModelFailure, case .provider(.rateLimited) = failure,
+              await MainActor.run(body: { UIApplication.shared.applicationState == .active }) else { return false }
+        var throttles = MinutesThrottle()
+        for _ in 0..<attempt { _ = throttles.nextDelay() }
+        guard let delay = throttles.nextDelay() else { return false }
+        // Beim Rückoff ist die Sperre frei; kein Verbrauch des Archiv-Wiederholungsbudgets.
+        try await Task.sleep(for: .seconds(delay))
+        if throttles.isExhausted { return false }
+        return true
     }
 
     private func appleResponse(_ request: ModelRequest, authorization: ModelAuthorization) async throws -> String {

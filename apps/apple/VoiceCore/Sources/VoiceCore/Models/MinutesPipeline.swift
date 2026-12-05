@@ -56,16 +56,12 @@ public struct MinutesStatement: Codable, Equatable, Sendable {
     }
 }
 
-/// Nur Modellfehler erlauben den nächsten lokalen Weg; Zustimmung und Abbruch bleiben bindend.
+/// Jeder fehlgeschlagene automatische lokale Weg erlaubt den nächsten Versuch.
+/// Jede Anfrage bleibt am ModelGate geprüft; am Ende stehen die Transkriptregeln.
 public enum MinutesRecovery {
     public static func canAdvance(after error: Error) -> Bool {
-        guard let failure = error as? ModelFailure else { return false }
-        switch failure {
-        case .unavailable, .contextExceeded, .timeout: return true
-        case .provider(.rateLimited), .provider(.invalidResponse), .provider(.contextTooLong),
-             .provider(.notInstalled), .provider(.server), .provider(.network): return true
-        default: return false
-        }
+        if error is CancellationError || error as? ModelFailure == ModelFailure.cancelled { return false }
+        return true
     }
 }
 

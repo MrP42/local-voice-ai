@@ -5,6 +5,8 @@ Behavior: MinutesPipelineTests (Mac gate). Each guard has a counterprobe.
 import pathlib
 import unittest
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -127,7 +129,7 @@ def test_h1_fallback_and_recovery_contracts():
 def apple_gate_guard(provider, live, book, local, assistant, library):
     assert "if (live || liveWaiters == 0), lv_inference_try_acquire() != 0" in provider
     assert "throttles.nextDelay()" in provider
-    assert "if throttles.isExhausted { throw error }" in provider
+    assert "if throttles.isExhausted { return false }" in provider
     assert "defer { lv_inference_release() }" in provider
     assert "AppleInferenceGate.shared.acquire(live: true)" in live
     for source in [book, local]:
@@ -137,7 +139,6 @@ def apple_gate_guard(provider, live, book, local, assistant, library):
     assert "defer { lv_inference_release() }" in assistant
     assert "if !Self.isThrottled(error) { retryAttempts[id] = attempt + 1 }" in library
     assert "guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)" in library
-    assert "if !foreground && Self.isThrottled(error) { throw error }" in library
 
 
 def test_shared_apple_gate_live_priority_and_throttling():
@@ -146,12 +147,11 @@ def test_shared_apple_gate_live_priority_and_throttling():
              "iPhone/Assistant/AssistantEngine.swift", "iPhone/MeetingLibrary.swift"]
     sources = [read(path) for path in paths]
     apple_gate_guard(*sources)
-    cases = [(0, "live || liveWaiters == 0"), (0, "throttles.nextDelay()"), (0, "if throttles.isExhausted { throw error }"),
+    cases = [(0, "live || liveWaiters == 0"), (0, "throttles.nextDelay()"), (0, "if throttles.isExhausted { return false }"),
              (1, "AppleInferenceGate.shared.acquire(live: true)"), (2, "AppleInferenceGate.shared.acquire()"),
              (3, "defer { lv_inference_release() }"), (4, "AppleInferenceGate.shared.acquire()"),
              (5, "if !Self.isThrottled(error) { retryAttempts[id] = attempt + 1 }"),
-             (5, "guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)"),
-             (5, "if !foreground && Self.isThrottled(error) { throw error }")]
+             (5, "guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)")]
     for index, token in cases:
         changed = sources.copy()
         changed[index] = changed[index].replace(token, "REMOVED")
@@ -168,7 +168,7 @@ def completion_guard(pipeline, provider, assistant, library):
     assert 'guard !part.items.isEmpty else { return concatenated() }' in reduce
     assert 'var throttles = MinutesThrottle()' in provider
     assert 'throttles.nextDelay()' in provider
-    assert 'if throttles.isExhausted { throw error }' in provider
+    assert 'if throttles.isExhausted { return false }' in provider
     prewarm = section(assistant, 'static func prewarmApple()', '@MainActor private static var prewarmed')
     assert 'AppleInferenceGate.shared.acquire()' in prewarm
     assert 'lv_inference_try_acquire()' not in prewarm
@@ -196,7 +196,7 @@ def test_h1_preserves_reduction_and_uses_shared_prewarm_gate():
     completion_guard(*sources)
     for index, token in [(0, 'guard !part.items.isEmpty else { return concatenated() }'),
                          (1, 'var throttles = MinutesThrottle()'), (1, 'throttles.nextDelay()'),
-                         (1, 'if throttles.isExhausted { throw error }'),
+                         (1, 'if throttles.isExhausted { return false }'),
                          (2, 'AppleInferenceGate.shared.acquire()'),
                          (2, 'defer { lv_inference_release() }'),
                          (1, 'appleIntelligenceNotEnabled'), (1, 'deviceNotEligible'),
@@ -213,3 +213,59 @@ def test_h1_preserves_reduction_and_uses_shared_prewarm_gate():
             pass
         else:
             raise AssertionError(f'counterprobe did not fail: {token}')
+
+
+def authorization_retry_guard(provider, consent, pipeline, library):
+    # Retry belongs to the session: every attempt issues through the original gate.
+    stream = section(consent, 'public func stream(_ request:', '/// Sammelt den Strom')
+    assert stream.index('while true {') < stream.index('session.state.issue(')
+    assert 'session.provider.retry(after: error, attempt: retries)' in stream
+    assert 'guard !yielded' in stream
+    assert 'retries += 1' in stream
+    redeem = section(consent, 'fileprivate func redeem(', 'private var redeemed:')
+    assert 'guard !redeemed.contains(authorization.id)' in redeem
+    assert 'guard authorization.version == version' in redeem
+    assert 'let now = try evaluate(' in redeem
+    assert 'guard now == authorization.grant' in redeem
+    apple_stream = section(provider, 'func stream(_ request:', 'private func appleResponse(')
+    assert apple_stream.count('appleResponse(request, authorization: authorization)') == 1
+    assert 'while true' not in apple_stream
+    assert 'func retry(after error: Error, attempt: Int)' in provider
+    assert 'case .provider(.rateLimited) = failure' in provider
+    assert 'ModelProviderCheck.confirm(self, request, authorization)' in provider
+    recovery = section(pipeline, 'public enum MinutesRecovery', '/// Drei Drosseln')
+    assert 'error is CancellationError' in recovery
+    assert 'ModelFailure.cancelled' in recovery
+    assert 'return true' in recovery
+    assert 'guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)' in library
+    assert 'if !foreground && Self.isThrottled(error) { throw error }' not in library
+
+
+def test_apple_retry_reissues_authorization_and_keeps_fallback_chain():
+    sources = [read(path) for path in [
+        'iPhone/Models/LocalModelProvider.swift',
+        'VoiceCore/Sources/VoiceCore/Models/ModelConsent.swift',
+        'VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift',
+        'iPhone/MeetingLibrary.swift']]
+    authorization_retry_guard(*sources)
+    for index, old, new in [
+        (1, 'session.provider.retry(after: error, attempt: retries)', 'false'),
+        (1, 'guard !yielded', 'guard true'),
+        (1, 'retries += 1', ''),
+        (1, 'guard !redeemed.contains(authorization.id)', 'guard true'),
+        (1, 'guard authorization.version == version', 'guard true'),
+        (1, 'let now = try evaluate(', 'let now = cachedGrant('),
+        (1, 'guard now == authorization.grant', 'guard true'),
+        (1, 'session.state.issue(', 'cachedAuthorization('),
+        (0, 'ModelProviderCheck.confirm(self, request, authorization)', 'Task.checkCancellation()'),
+        (2, 'return true', 'return false'),
+        (2, 'error is CancellationError', 'false'),
+        (2, 'ModelFailure.cancelled', 'ModelFailure.timeout'),
+        (3, 'guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)',
+         'guard key == nil, choice.route.isLocal, false'),
+    ]:
+        changed = sources.copy()
+        assert old in changed[index]
+        changed[index] = changed[index].replace(old, new)
+        with pytest.raises((AssertionError, ValueError)):
+            authorization_retry_guard(*changed)
