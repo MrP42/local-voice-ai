@@ -754,17 +754,14 @@ final class VoiceUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.navigationBars["Gespräche"].waitForExistence(timeout: 15))
         // Liste (lva#837): der Eintrag trägt den Status „Protokoll fertig“ in seiner Beschriftung.
-        // Die Probe legt keine zweite Besprechung an, wenn die Datei schon übernommen ist. Auf einem benutzten
-        // Simulator steht der Eintrag dann weit unten in der gemischten Liste, und die Liste legt Zeilen erst beim
-        // Scrollen an. Deshalb: auf „Importiert“ einschränken und zum Eintrag scrollen.
-        let imported = app.buttons["meetingFilter-Importiert"]
-        if imported.waitForExistence(timeout: 10) { imported.tap() }
+        // Gezielt die Probe-Besprechung: Die Suche findet sie über den Dateinamen, auch wenn sie auf einem benutzten
+        // Simulator weit unten in der gemischten Liste steht (die Liste legt Zeilen erst beim Scrollen an).
+        app.swipeDown()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap(); search.typeText("TEST-grounded")
         let ready = app.buttons.matching(NSPredicate(format: "identifier == 'meetingEntry' AND label CONTAINS 'Protokoll fertig'")).firstMatch
-        if !ready.waitForExistence(timeout: 20) && !reveal(ready, in: app) {
-            // Frischer Simulator: Der neue Eintrag steht oben und wird erst noch verarbeitet.
-            for _ in 0..<12 { app.swipeDown() }
-            XCTAssertTrue(ready.waitForExistence(timeout: 180), "Die importierte Besprechung erreicht „Protokoll fertig“")
-        }
+        XCTAssertTrue(ready.waitForExistence(timeout: 180), "Die importierte TEST-Besprechung erreicht „Protokoll fertig“")
         keepScreenshot(app, name: "Besprechungsliste")
         ready.tap()
         XCTAssertTrue(app.buttons["meetingManage"].waitForExistence(timeout: 10), "Detailansicht zeigt das Menü „Mehr“")
@@ -782,7 +779,12 @@ final class VoiceUITests: XCTestCase {
         app.buttons["Protokoll"].tap()
         app.buttons["meetingAsk"].tap()
         let evidence = app.buttons["meetingEvidence"].firstMatch
-        XCTAssertTrue(evidence.waitForExistence(timeout: 5), "Die zitierte Aussage nennt ihre Stelle")
+        if !evidence.waitForExistence(timeout: 10) {
+            // Die Probe nennt ihren Grund im Blatt; ohne ihn ist sie gar nicht gelaufen.
+            let failure = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Probe-Fehler'")).firstMatch
+            XCTFail(failure.exists ? failure.label : "Das Blatt „Fragen“ zeigt weder ein Zitat noch einen Probe-Fehler")
+            return
+        }
         XCTAssertTrue(app.descendants(matching: .any)["meetingClaimCited"].firstMatch.exists)
         XCTAssertTrue(app.descendants(matching: .any)["meetingClaimUncited"].firstMatch.exists)
         keepScreenshot(app, name: "Aufzeichnung-Fragen")

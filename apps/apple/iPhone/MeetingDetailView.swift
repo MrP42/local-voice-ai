@@ -739,8 +739,8 @@ private struct MeetingQuestionSheet: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { input }
             .navigationTitle("Fragen").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fertig") { dismiss() } } }
+            .task { probe() }
         }
-        .onAppear { probe() }
         .onDisappear { running?.cancel() }
     }
 
@@ -748,15 +748,41 @@ private struct MeetingQuestionSheet: View {
     /// unzitierten Aussage, ohne Modellaufruf. Gilt ausschließlich für die synthetische TEST-Datei, die derselbe
     /// Start über `--meeting-import-probe` übernimmt, und läuft wie jede Modellantwort durch
     /// `MeetingQuestions.validate`: Ohne Einwilligung oder mit falschem Zitat bleibt die Aussage unzitiert.
+    /// Scheitert die Probe, steht der Grund als „Probe-Fehler“ im Blatt, damit ein roter UI-Test ihn nennt.
     private func probe() {
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
-        guard asked.isEmpty, args.contains("--meeting-answer-probe"),
-              let index = args.firstIndex(of: "--meeting-import-probe"), args.indices.contains(index + 1),
-              doc.originalName.hasPrefix("TEST-"), doc.originalName == args[index + 1],
-              let first = doc.questionSegments().first, let version = try? doc.transcriptVersion() else { return }
-        struct ProbeClaim: Encodable { let text: String; let evidence: [MeetingAnswer.Evidence] }
-        struct ProbeReply: Encodable { let claims: [ProbeClaim]; let calculation: String }
+        guard asked.isEmpty, args.contains("--meeting-answer-probe") else { return }
+        let question = "Probe: Was wurde besprochen?"
+        do {
+            asked = [AskedQuestion(question: question, answer: try probeAnswer(args), error: nil)]
+        } catch let failure as ProbeFailure {
+            asked = [AskedQuestion(question: question, answer: nil, error: "Probe-Fehler: " + failure.reason)]
+        } catch {
+            asked = [AskedQuestion(question: question, answer: nil, error: "Probe-Fehler: Prüfung abgelehnt (\(type(of: error)))")]
+        }
+        #endif
+    }
+
+    #if DEBUG
+    private struct ProbeFailure: Error { let reason: String }
+    private struct ProbeClaim: Encodable { let text: String; let evidence: [MeetingAnswer.Evidence] }
+    private struct ProbeReply: Encodable { let claims: [ProbeClaim]; let calculation: String }
+
+    /// Gründe nennen nie Inhalte oder Namen eines Gesprächs, nur Zustände.
+    private func probeAnswer(_ args: [String]) throws -> MeetingAnswer {
+        guard let index = args.firstIndex(of: "--meeting-import-probe"), args.indices.contains(index + 1) else {
+            throw ProbeFailure(reason: "Startargument --meeting-import-probe fehlt")
+        }
+        guard doc.originalName.hasPrefix("TEST-"), doc.originalName == args[index + 1] else {
+            throw ProbeFailure(reason: "geöffnet ist nicht die TEST-Datei dieses Starts")
+        }
+        guard let first = doc.questionSegments().first else {
+            throw ProbeFailure(reason: "keine Absätze (\(doc.segments.count) im Dokument)")
+        }
+        guard let version = try? doc.transcriptVersion() else {
+            throw ProbeFailure(reason: "Transkriptfassung nicht bestimmbar")
+        }
         let quote: String = first.text.split(separator: " ").prefix(6).joined(separator: " ")
         let evidence = MeetingAnswer.Evidence(segmentId: first.id, start: first.start, end: first.end,
                                               speaker: first.speaker, quote: quote, transcriptVersion: version)
@@ -764,11 +790,15 @@ private struct MeetingQuestionSheet: View {
             ProbeClaim(text: "Probe: Diese Aussage hat ein Zitat.", evidence: [evidence]),
             ProbeClaim(text: "Probe: Diese Aussage hat kein Zitat.", evidence: []),
         ], calculation: "")
-        guard let data = try? JSONEncoder().encode(reply),
-              let answer = try? MeetingQuestions.validate(data, document: doc) else { return }
-        asked = [AskedQuestion(question: "Probe: Was wurde besprochen?", answer: answer, error: nil)]
-        #endif
+        let data = try JSONEncoder().encode(reply)
+        let answer = try MeetingQuestions.validate(data, document: doc)
+        guard answer.claims.first?.cited == true else {
+            let consent: String = doc.consent == nil ? "ohne" : "mit"
+            throw ProbeFailure(reason: "Zitat nicht anerkannt (Dokument \(consent) Einwilligungsnachweis, Dauer \(doc.duration), Absatz \(first.start)–\(first.end))")
+        }
+        return answer
     }
+    #endif
 
     private var input: some View {
         HStack(alignment: .bottom, spacing: 8) {

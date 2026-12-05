@@ -213,10 +213,19 @@ class MeetingDetailContracts(unittest.TestCase):
                          "MeetingQuestions.validate(data, document: doc)"):
             self.assertIn(required, probe)
         self.assertNotIn("MeetingAnswer(claims:", view)
+        # Die Probe und ihre Hilfstypen stehen vollständig hinter DEBUG; Fehlergründe nennen keine Namen oder Inhalte.
+        self.assertEqual(probe.count("#if DEBUG"), 2)
+        self.assertEqual(probe.count("#endif"), 2)
+        for reason in re.findall(r'ProbeFailure\(reason: "([^"]*)"', probe):
+            self.assertNotIn("originalName", reason)
+            self.assertNotIn(".text", reason)
         tests = (ROOT / "UITests/VoiceUITests.swift").read_text("utf-8")
         case = tests.split("func testMeetingResultsCopyAndExport()", 1)[1].split("\n    func ", 1)[0]
         # Der Test legt die Schriftgröße fest, weil das Reiterband bei großer Schrift ein Menü ist.
         self.assertIn('"-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"', case)
+        # Der Test wählt die Probe-Besprechung gezielt über die Suche nach dem Dateinamen.
+        self.assertLess(case.index('search.typeText("TEST-grounded")'), case.index("ready.tap()"))
+        self.assertIn("label BEGINSWITH 'Probe-Fehler'", case)
 
     def test_answers_show_claims_as_cited_never_as_verified(self):
         """Fassung i2c: je Aussage der Status „zitiert“ mit Sprung ins Original; Namen nur aus eigener Zuordnung."""
