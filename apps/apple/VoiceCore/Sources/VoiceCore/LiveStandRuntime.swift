@@ -59,26 +59,24 @@ extension LiveStandV2 {
             if let tick = Int(id.dropFirst().split(separator: "-").first ?? "") { old.tick = max(old.tick, tick) }
         }
         guard old.tick < Int.max else { throw StandMigrationError.invalidTime }
-        let terminalIDs = Set(old.items.filter { $0.status == .done }.map { Data($0.id.utf8) })
-        var report = old.apply(delta, segments: segments, duplicate: { item, add, evidence in
+        let closedTopics = blocks.filter { $0.status == "closed" }
+        let report = old.apply(delta, segments: segments, duplicate: { item, add, evidence in
             guard item.kind == add.kind, LiveState.norm(item.text) == LiveState.norm(add.text) else { return false }
             if item.status != .done { return true }
-            guard item.kind != .topic else { return false }
-            // A person's decision on a recommendation survives all later ticks,
-            // including repetitions supported by newer evidence.
-            if item.kind == .suggestion { return true }
-            // Tasks/questions are occurrences: compare audio ranges, not
-            // version/segment IDs, since refinement replaces both.
-            return item.evidence.contains { previous in
+            // Terminal entries never grow, even in this tick's V1 projection.
+            // Compare original audio, since refinement replaces segment IDs.
+            func overlaps(_ start: Double, _ end: Double) -> Bool {
                 evidence.contains { current in
-                    (previous.start < current.end && current.start < previous.end)
-                        || (previous.start == current.start && (previous.start == previous.end || current.start == current.end))
+                    (start < current.end && current.start < end)
+                        || (start == current.start && (start == end || current.start == current.end))
                 }
             }
+            if item.kind == .topic, let block = closedTopics.first(where: { standEqual($0.id, item.id) }) {
+                let end = block.end ?? block.evidence.map(\.end).max() ?? block.start
+                return overlaps(Double(block.start) / 1000, Double(end) / 1000)
+            }
+            return item.evidence.contains { previous in overlaps(previous.start, previous.end) }
         })
-        // V1 may have merged a replay into its projection. Terminal V2 entries
-        // and their evidence remain immutable, including discarded proposals.
-        report.updated.removeAll { terminalIDs.contains(Data($0.utf8)) }
         let migrated = try old.standV2()
         var summaryEvidence: [StandEvidence] = []
         if delta.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
