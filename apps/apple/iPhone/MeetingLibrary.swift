@@ -863,8 +863,9 @@ struct MeetingLibraryView: View {
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
             .background(VoicePalette.background)
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Titel, Person oder Inhalt")
-            .navigationTitle("Transkripte").navigationBarTitleDisplayMode(.inline)
+            // Kopfzeile und Suche wie in allen Reitern: großer Titel oben in der Leiste, Suche beim Herunterziehen.
+            .searchable(text: $query, prompt: "Titel, Person oder Inhalt")
+            .navigationTitle("Transkripte").toolbarTitleDisplayMode(.inlineLarge)
             .alert("Besprechung umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Titel", text: $renameText).accessibilityIdentifier("meetingTitleField")
                 Button("Abbrechen", role: .cancel) { renaming = nil }

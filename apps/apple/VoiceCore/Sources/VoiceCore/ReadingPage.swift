@@ -31,6 +31,10 @@ public struct ReadingPage: Equatable, Sendable, Identifiable {
         return lhs.value == rhs.value
     }
     private static func fresh() -> Int { UUID().hashValue }
+
+    /// Stand des vollständigen Inhalts: gleich nach dem Laden derselben Bytes, neu nach jeder Änderung.
+    /// Für Caches (Zusammenfassung der Seitenliste); Gleichheit bleibt `==`.
+    public var contentRevision: Int { fingerprint }
     private static func digest(_ json: Data) -> Int {
         var hasher = Hasher()
         hasher.combine(json.count)
