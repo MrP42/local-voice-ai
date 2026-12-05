@@ -192,7 +192,8 @@ struct AblageStart: View {
         if let u = ablage.uebersicht {
             let ansicht = baumStand.ansicht(u, version: ablage.indexVersion, eingeklappt: eingeklappt)
             let zeilen = ansicht.zeilen, korb = ansicht.korb
-            if zeilen.isEmpty && korb.isEmpty {
+            // Auch leere Ordner (etwa „Allgemein“) zählen nicht als Inhalt: ohne eine lebende Datei steht der Hinweis da.
+            if (zeilen.isEmpty || ablage.abdeckung?.imBereich == 0) && korb.isEmpty {
                 leer
             }
             ForEach(zeilen) { z in
@@ -279,7 +280,7 @@ struct AblageStart: View {
         ContentUnavailableView {
             Label("Die Ablage ist leer", systemImage: "folder")
         } description: {
-            Text("Dateien, die du am PC in der Ablage ablegst, erscheinen hier, sobald der Text dazu erstellt ist.")
+            Text("Am PC liegen noch keine Dateien in der Ablage. Dateien, die du am PC unter Ablage ablegst, erscheinen hier, sobald der Text dazu erstellt ist. Bücher, Hörbücher und Stimmen stehen in der Bibliothek.")
         }.listRowBackground(Color.clear)
     }
 

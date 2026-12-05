@@ -116,6 +116,7 @@ final class AblageDarstellungTests: XCTestCase {
         XCTAssertFalse(k.voll)
         XCTAssertEqual(k.anteil, 1_200_000.0 / 32_000_000_000.0, accuracy: 1e-12)
         XCTAssertTrue(k.text.hasSuffix("belegt"), k.text)
+        XCTAssertTrue(k.text.hasPrefix("Hub-Speicher (alle Inhalte): "), "Verbrauch des ganzen Kontos, nicht der Ablage: \(k.text)")
         let voll = try XCTUnwrap(AblageKontingent(antwort: Data(#"{"used": 100, "quota": 100}"#.utf8)))
         XCTAssertTrue(voll.voll)
         XCTAssertTrue(voll.text.hasSuffix("(voll)"), voll.text)
