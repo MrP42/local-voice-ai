@@ -20,6 +20,7 @@ final class MeetingLibrary: ObservableObject {
     /// Sitzungen, die gerade übernommen werden (Szenenwechsel kann doppelt auslösen).
     private var importingLive: Set<UUID> = []
     private var worker: Task<Void, Never>?
+    private var questionTasks: [UUID: [UUID: Task<MeetingAnswer, Error>]] = [:]
     private var readyNotifications = MeetingReadyNotifications()
     private var token: InferenceCancellation?
     private var exporter: AVAssetExportSession?
@@ -408,7 +409,7 @@ final class MeetingLibrary: ObservableObject {
     }
 
     private func changeModelConsent(_ scope: ModelConsentScope, record: ModelConsentRecord?, for id: UUID) async throws {
-        guard let archive, scope.subjectId == id.uuidString else { throw ModelFailure.consentMissing }
+        guard let archive, !deleting.contains(id), scope.subjectId == id.uuidString else { throw ModelFailure.consentMissing }
         let previous = modelConsentUpdate
         let state = modelAccessState
         let update = Task {
@@ -455,6 +456,7 @@ final class MeetingLibrary: ObservableObject {
 
     /// Vor dem Zustimmungsdialog laden. Pro Prozess nur einmal, damit ein Widerruf nie alte Nachweise wiederbelebt.
     func loadModelConsents(_ id: UUID) async throws {
+        guard !deleting.contains(id) else { throw ModelFailure.stateChanged }
         if let loading = loadingModelConsents[id] { try await loading.value; return }
         guard !loadedModelConsents.contains(id), let archive else { return }
         let state = modelAccessState
@@ -482,6 +484,13 @@ final class MeetingLibrary: ObservableObject {
     func delete(_ id: UUID) async {
         guard let archive, !deleting.contains(id) else { return }
         deleting.insert(id); defer { deleting.remove(id) }
+        let questions = questionTasks[id] ?? [:]
+        for task in questions.values { task.cancel() }
+        // Schon geladene und gerade nachgeladene Modellfreigaben dürfen nicht weiter gelten.
+        _ = try? await modelConsentUpdate?.value
+        _ = try? await loadingModelConsents[id]?.value
+        await modelAccessState.revokeAll(subjectId: id.uuidString)
+        for task in questions.values { _ = await task.result }
         if running == id, let task = worker {
             task.cancel(); token?.cancel(); exporter?.cancelExport()
             await task.value
@@ -515,24 +524,44 @@ final class MeetingLibrary: ObservableObject {
     }
     func setSpeakerName(_ id: UUID, speaker: String, name: String?) async throws {
         guard let archive else { throw VoiceError.persistence }
-        try await archive.setSpeakerName(id, speaker: speaker, name: name)
+        try await archive.setSpeakerName(id, speaker: speaker, name: name, userAssigned: true)
         await refresh()
     }
     func askQuestion(_ id: UUID, question: String) async throws -> MeetingAnswer {
         guard let archive else { throw VoiceError.persistence }
-        try await loadModelConsents(id)
-        let choices = await modelCatalog.choices(for: .meetingMinutes)
-        let doc = try await archive.load(id)
-        guard let choice = try doc.minutesCandidates(choices: choices).first else { throw ModelFailure.unavailable }
-        let provider = try modelCatalog.provider(for: choice)
-        let session = try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: id.uuidString,
-            dataCategories: Self.minutesDataCategories, state: modelAccessState)
-        let answer = try await MeetingQuestions.answer(question, document: doc, session: session)
-        let current = try await archive.load(id)
-        guard try current.transcriptVersion() == answer.transcriptVersion,
-              current.consent == doc.consent else { throw ModelFailure.stateChanged }
-        try await session.check()
-        return answer
+        guard !deleting.contains(id) else { throw ModelFailure.stateChanged }
+        let requestId = UUID()
+        let task = Task { @MainActor in
+            try Task.checkCancellation()
+            try await loadModelConsents(id)
+            let choices = await modelCatalog.choices(for: .meetingMinutes)
+            let doc = try await archive.load(id)
+            let candidates = try doc.minutesCandidates(choices: choices)
+            let answer = try await MeetingQuestions.answer(question, document: doc, candidates: candidates,
+                beforeSend: { @MainActor in
+                    try Task.checkCancellation()
+                    guard !self.deleting.contains(id) else { throw ModelFailure.stateChanged }
+                    let current = try await archive.load(id)
+                    guard try current.transcriptVersion() == doc.transcriptVersion(),
+                          current.consent == doc.consent else { throw ModelFailure.stateChanged }
+                    try Task.checkCancellation()
+                }, openSession: { choice in
+                    let provider = try self.modelCatalog.provider(for: choice)
+                    return try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: id.uuidString,
+                        dataCategories: Self.minutesDataCategories, state: self.modelAccessState)
+                })
+            let current = try await archive.load(id)
+            guard !deleting.contains(id), try current.transcriptVersion() == answer.transcriptVersion,
+                  current.consent == doc.consent else { throw ModelFailure.stateChanged }
+            try Task.checkCancellation()
+            return answer
+        }
+        questionTasks[id, default: [:]][requestId] = task
+        defer {
+            questionTasks[id]?[requestId] = nil
+            if questionTasks[id]?.isEmpty == true { questionTasks[id] = nil }
+        }
+        return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
     }
     func playOriginal(_ id: UUID, using voice: VoiceModel, at second: Double = 0) async throws {
         let url = try await original(id)

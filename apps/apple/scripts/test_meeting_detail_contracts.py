@@ -55,6 +55,18 @@ class MeetingDetailContracts(unittest.TestCase):
                          "archive.load", "transcriptVersion", "consent"):
             self.assertIn(required, question)
 
+    def test_delete_cancels_questions_and_revokes_before_archive_delete(self):
+        source = (ROOT / "iPhone/MeetingLibrary.swift").read_text("utf-8")
+        delete = source.split("func delete(_ id:", 1)[1].split("\n    func ", 1)[0]
+        for required in ("questionTasks[id]", "task.cancel()", "await task.result",
+                         "revokeAll(subjectId: id.uuidString)"):
+            self.assertIn(required, delete)
+            self.assertLess(delete.index(required), delete.index("archive.delete(id)"))
+        question = source.split("func askQuestion(", 1)[1].split("\n    func ", 1)[0]
+        for required in ("questionTasks[id]", "withTaskCancellationHandler", "deleting.contains(id)",
+                         "beforeSend:", "current.consent", "Task.checkCancellation()"):
+            self.assertIn(required, question)
+
     def test_player_reuses_original_player(self):
         source = (ROOT / "Shared/VoiceModel.swift").read_text("utf-8")
         for required in ("func playMeetingOriginal(", "func seekOriginalPlayback(",
