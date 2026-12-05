@@ -1,0 +1,8 @@
+Titel 'Gespräche' (Navigationsleiste): x=16 y=63 w=172 h=40
+Plus 'conversationsAdd' label='Aufnehmen oder importieren' frame x=344 y=66 w=37 h=36
+Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' frame x=344 y=66 w=37 h=36 hittable=true
+  Knopf id='ablageButton' label='Ablage' frame x=270 y=66 w=58 h=36 hittable=true
+Alle Knoepfe oben (y<180):
+  id='conversationsAdd' label='Aufnehmen oder importieren' w=37 h=36
+  id='ablageButton' label='Ablage' w=58 h=36

@@ -1,0 +1,9 @@
+Titel 'Vorlesen' (Navigationsleiste): x=16 y=63 w=139 h=40
+Plus 'pagesAdd' label='Seite hinzufügen' frame x=344 y=66 w=37 h=36
+Leiste 0 'Vorlesen' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='pagesAdd' label='Seite hinzufügen' frame x=344 y=66 w=37 h=36 hittable=true
+  Knopf id='ablageButton' label='Ablage' frame x=270 y=66 w=58 h=36 hittable=true
+Alle Knoepfe oben (y<180):
+  id='pagesAdd' label='Seite hinzufügen' w=37 h=36
+  id='ablageButton' label='Ablage' w=58 h=36
+  id='pageRow' label='Elternbrief Klasse 4b. Liebe Eltern der Klasse 4b,. 3 Bilder · ca. 1 Min. Vorlesen · 40 % gehört' w=370 h=94
