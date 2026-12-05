@@ -700,7 +700,7 @@ struct TextIntakeSheet: View {
         if !images.isEmpty { await intake.recognize(images, source: intake.draft?.source ?? "Zwischenablage (Texterkennung)", ticket: ticket) }
     }
 
-    nonisolated static func loadString(_ provider: NSItemProvider) async -> String? {
+    @MainActor static func loadString(_ provider: NSItemProvider) async -> String? {
         guard provider.canLoadObject(ofClass: NSString.self) else { return nil }
         return await withCheckedContinuation { continuation in
             _ = provider.loadObject(ofClass: NSString.self) { object, _ in continuation.resume(returning: (object as? NSString).map { $0 as String }) }

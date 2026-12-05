@@ -36,12 +36,13 @@ final class ShareViewController: UIViewController {
         // Die URL gilt nur innerhalb des Callbacks. `deposit` prüft Größe und Dateiart vor
         // dem Kopieren, kopiert ins Staging (APFS-Klon, kein Puffern im Speicher), prüft die
         // Prüfsumme, synchronisiert und räumt bei Fehlern auf. Der Name ist nur ein Metadatum.
+        let suggestedName = provider.suggestedName
         _ = provider.loadFileRepresentation(for: type, openInPlace: false) { [weak self] url, _, _ in
             let message: String?
             if let url {
                 do {
                     guard let root = MeetingInbox.sharedRoot() else { throw IntakeError.invalid }
-                    _ = try MeetingInbox(root: root, digest: SHA256Digest()).deposit(url, from: .shareSheet, consent: consent, name: provider.suggestedName)
+                    _ = try MeetingInbox(root: root, digest: SHA256Digest()).deposit(url, from: .shareSheet, consent: consent, name: suggestedName)
                     message = nil
                 } catch IntakeError.tooLarge {
                     message = "Die Datei ist größer als 2 GB."
@@ -51,7 +52,7 @@ final class ShareViewController: UIViewController {
             } else {
                 message = "Die Datei konnte nicht gelesen werden."
             }
-            DispatchQueue.main.async { self?.finish(error: message) }
+            DispatchQueue.main.async { [weak self] in self?.finish(error: message) }
         }
     }
 

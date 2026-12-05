@@ -196,7 +196,7 @@ enum BookTalkEval {
 @MainActor
 final class BookTalkRelayStore: ObservableObject {
     static let shared = BookTalkRelayStore()
-    private static let consentKey = "book_talk_relay_consent"
+    nonisolated private static let consentKey = "book_talk_relay_consent"
     private static let modelsKey = "book_talk_relay_models"
 
     @Published private(set) var enrollment: BookTalkRelayEnrollment?
