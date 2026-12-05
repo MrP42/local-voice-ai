@@ -22,9 +22,12 @@ enum CalendarProbe {
         }
     }
 
+    /// Ein Exemplar je App-Start: Die erfundene Freigabe gilt wie die echte über das Schließen des Blatts hinaus.
+    /// Termine hält der Store nicht; sie stehen weiter nur im Blatt.
+    @MainActor private static let permission = ProbeCalendarStore(access: access, answer: arguments.contains("--calendar-probe-decline") ? .denied : .fullAccess)
+
     @MainActor static func store() -> (any CalendarEventStore)? {
-        guard active else { return nil }
-        return ProbeCalendarStore(access: access, answer: arguments.contains("--calendar-probe-decline") ? .denied : .fullAccess)
+        active ? permission : nil
     }
 
     /// Frische Entwurfsdatei für diesen Start; die echte Datei der App bleibt unberührt.
@@ -65,7 +68,8 @@ enum CalendarProbe {
     }
 }
 
-/// Erfundener Kalender der Probe. Er hält dieselben Regeln wie der Adapter: lesen nur mit vollem Zugriff.
+/// Erfundener Kalender der Probe. Er hält dieselben Regeln wie der Adapter: lesen nur mit vollem Zugriff. Sein einziger
+/// Zustand ist die Freigabe.
 @MainActor
 private final class ProbeCalendarStore: CalendarEventStore {
     private(set) var access: CalendarAccessState

@@ -82,16 +82,22 @@ def app_sources():
     return sources
 
 
-REQUEST = r"\.\s*requestAccessFromUserAction\s*\("
-ALLOW = r"\.\s*allowFromUserAction\s*\("
+# Jede Nennung außer der Deklaration zählt: mit oder ohne Empfänger, als Aufruf oder als weitergereichte Funktion.
+REQUEST = r"(?<!func )\brequestAccessFromUserAction\b"
+ALLOW = r"(?<!func )\ballowFromUserAction\b"
+DECLARED = {"requestAccessFromUserAction": r"\bfunc requestAccessFromUserAction\(\) async", "allowFromUserAction": r"\bfunc allowFromUserAction\(\) async"}
 
 
 def request_guard(sources):
     """Die Systemabfrage hat genau eine Kette: Knopf → Modell → CalendarAgenda → CalendarReader → Adapter."""
+    declared = {name: [] for name in DECLARED}
     for path, source in sources.items():
         text = code(source)
         requests = len(re.findall(REQUEST, text))
         allows = len(re.findall(ALLOW, text))
+        for name, pattern in DECLARED.items():
+            declared[name] += [path] * len(re.findall(pattern, text))
+            assert len(re.findall(r"\bfunc " + name + r"\b", text)) == len(re.findall(pattern, text)), (path, name)
         if path == MODEL:
             body = block(text, "func allowFromUserAction() async {")
             assert len(re.findall(REQUEST, body)) == 1 and requests == 1, path
@@ -107,9 +113,14 @@ def request_guard(sources):
             assert len(re.findall(ALLOW, action)) == 1 and allows == 1, path
             assert requests == 0, path
         elif path == "VoiceCore/Sources/VoiceCore/CalendarReader.swift":
-            assert requests == 1 and allows == 0, path  # Einzelheiten: test_calendar_contracts.py
+            # Reader ruft den Store, sonst nichts; Einzelheiten prüft test_calendar_contracts.py.
+            assert requests == 1 and ".requestAccessFromUserAction()" in text and allows == 0, path
         else:
             assert requests == 0 and allows == 0, path
+    # Deklariert wird die Abfrage nur in der Kette selbst (Protokoll, Reader, Adapter, Blick) und im erfundenen Kalender der Probe.
+    assert sorted(declared["requestAccessFromUserAction"]) == sorted([
+        ADAPTER, PROBE, AGENDA, "VoiceCore/Sources/VoiceCore/CalendarReader.swift", "VoiceCore/Sources/VoiceCore/CalendarReader.swift"]), declared
+    assert declared["allowFromUserAction"] == [MODEL], declared
     # Laden liest nur; das Blatt lädt beim Erscheinen, beim Zurückkehren und nach Kalenderänderungen.
     model = code(sources[MODEL])
     assert block(model, "func reload() {").strip() == "device = agenda.snapshot(range)"
@@ -201,6 +212,17 @@ def draft_store_guard(source):
     assert change.count("file = next") == 1
     load = block(text, "func loadIfNeeded() {")
     assert load.count("locked = true") == 2 and "try MeetingPlanDrafts.decode(Data(contentsOf: url))" in load
+    # Die Sperre wird nur gesetzt, nie aufgehoben: Deklaration und die zwei Lesefehler, sonst keine Zuweisung.
+    assert re.findall(r"\blocked\s*=\s*(\w+)", text) == ["false", "true", "true"]
+    # Vier Nennungen insgesamt: Deklaration, zwei Lesefehler und die Prüfung vor dem Schreiben (kein toggle, kein Umweg).
+    assert "private var locked = false" in text and len(re.findall(r"\blocked\b", text)) == 4
+    assert re.findall(r"\bloaded\s*=\s*(\w+)", text) == ["false", "true"]
+    # Jeder Fehlweg meldet „nicht gesichert“: abgelehnte Änderung, volle Liste, Schreibfehler.
+    flat = " ".join(change.split())
+    assert "guard try apply(&next) else { return false } try write(next) }" in flat
+    assert re.search(r'\} catch MeetingPlanDrafts\.Failure\.full \{ problem = "[^"]+" return false \}', flat)
+    assert re.search(r'\} catch \{ problem = "Der Entwurf ließ sich nicht sichern\." return false \} file = next problem = nil return true$', flat)
+    assert change.count("return true") == 1 and change.count("catch") == 2
     assert not re.search(r"\b(?:URLSession|URLRequest|LibrarySync|AblageSync|WCSession|CloudKit|NSUbiquitous\w*|UserDefaults)\b", text)
     assert 'appendingPathComponent("Termine", isDirectory: true).appendingPathComponent("entwuerfe.json")' in text
 
@@ -329,6 +351,13 @@ class CalendarViewContracts(unittest.TestCase):
                                                       "CalendarButton { calendarRoute = .list; Task { try await EventKitCalendarStore().requestAccessFromUserAction() } }"),
             "Abfrage beim Wechsel des Zeitraums": self.broken(SHEET, "    // MARK: Zeitraum\n",
                                                               "    func changed() { Task { await model.allowFromUserAction() } }\n    // MARK: Zeitraum\n"),
+            "Abfrage ohne Empfänger aus einer Hilfsfunktion": self.broken(MODEL, "    /// Liest nur. Ohne vollen Zugriff",
+                                                                          "    func loadAutomatically() async { await allowFromUserAction() }\n    /// Liest nur. Ohne vollen Zugriff"),
+            "Abfrage als weitergereichte Funktion": self.broken(SHEET, "    // MARK: Zeitraum\n", "    var later: () async -> Void { model.allowFromUserAction }\n    // MARK: Zeitraum\n"),
+            "Zweiter Eingang im Blick": self.broken(AGENDA, "    public var access: CalendarAccessState { reader.access }\n",
+                                                    "    public var access: CalendarAccessState { reader.access }\n    public func ask() async { _ = await requestAccessFromUserAction() }\n"),
+            "Abfrage unter anderem Namen deklariert": self.broken(STORE, "    private var loaded = false\n",
+                                                                  "    private var loaded = false\n    func allowFromUserAction() async {}\n"),
             "onAppear im Blatt": self.broken(SHEET, "        .task {\n            drafts.loadIfNeeded()", "        .onAppear { model.reload() }\n        .task {\n            drafts.loadIfNeeded()"),
         }
         for what, changed in probes.items():
@@ -382,6 +411,11 @@ class CalendarViewContracts(unittest.TestCase):
             ("        guard !locked else { return false }\n", ""),
             ("            locked = true\n            problem = \"Die Entwürfe ließen sich nicht lesen. Die Datei bleibt unverändert.\"", "            problem = \"Die Entwürfe ließen sich nicht lesen. Die Datei bleibt unverändert.\""),
             ("            try write(next)\n", "            file = next\n            try write(next)\n"),
+            ("        loadIfNeeded()\n        guard !locked else { return false }\n", "        loadIfNeeded()\n        locked = false\n        guard !locked else { return false }\n"),
+            ("            problem = \"Der Entwurf ließ sich nicht sichern.\"\n            return false\n", "            problem = \"Der Entwurf ließ sich nicht sichern.\"\n"),
+            ("Lösche zuerst einen alten Entwurf.\"\n            return false\n", "Lösche zuerst einen alten Entwurf.\"\n"),
+            ("            guard try apply(&next) else { return false }\n", "            _ = try apply(&next)\n"),
+            ("        loaded = true\n", "        loaded = true\n        defer { locked.toggle() }\n"),
             ("        file = next\n        problem = nil\n", "        file = next\n        problem = nil\n        LibrarySync.shared.push(next)\n"),
             ("        file = next\n        problem = nil\n", "        file = next\n        problem = nil\n        try? next.encoded().write(to: url.appendingPathExtension(\"kopie\"))\n"),
         ]
