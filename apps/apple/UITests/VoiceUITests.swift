@@ -783,7 +783,8 @@ final class VoiceUITests: XCTestCase {
         let app = XCUIApplication(); app.launch()
         let button = app.buttons["settings"]
         XCTAssertTrue(button.waitForExistence(timeout: 15)); button.tap()
-        XCTAssertTrue(app.navigationBars["Lokale Sprachmodelle"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Lokale Sprachmodelle"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Whisper Base"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Whisper Small"].exists)
         XCTAssertTrue(app.staticTexts["Qwen – kurze Antworten"].exists)
