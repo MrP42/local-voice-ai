@@ -48,7 +48,7 @@ for name, platform, bundle in [('VoicePhone','iphoneos','de.localvoice.prototype
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/Assistant/' + name + '.swift' for name in ['AssistantTypes','AssistantCorpus','AssistantKnowledge','AssistantPrompt','AssistantSpeech','AssistantSession','AssistantHistoryStore','DuplexTurnPolicy','AssistantSSE','AssistantListenerLogic','AssistantGrounding','AssistantAuditLog','AssistantUnsourcedConsent','AssistantOwnData','AssistantContext','AssistantRelease','AssistantReleaseClock','AssistantReleaseStore','AssistantContentWatch','AssistantSections','AssistantLatency','AssistantNatural','AssistantNaturalRun','AssistantProfile','AssistantPronunciation','AssistantProfileText','AssistantProfileTemplates','AssistantProfileStore','AssistantScope','AssistantConversationContexts','AssistantSetupGate','AssistantBookReference','AssistantVocabulary','AssistantMuteGate']]
     if platform == 'iphoneos': sources += ['iPhone/Assistant/' + name + '.swift' for name in ASSISTANT_IPHONE]
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/Models/' + name + '.swift' for name in MODELS_CORE] + ['iPhone/Models/' + name + '.swift' for name in MODELS_IPHONE]
-    if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/MeetingProcessing.swift','iPhone/MeetingProcessingRuntime.swift']
+    if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/MeetingProcessing.swift','iPhone/MeetingProcessingRuntime.swift','VoiceCore/Sources/VoiceCore/MeetingDetail.swift']
     buildfiles=[]
     for path in sources:
         ref=obj(path, isa='PBXFileReference', lastKnownFileType='sourcecode.cpp.objcpp' if path.endswith('.mm') else 'sourcecode.swift', path=path, sourceTree='<group>')

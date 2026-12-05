@@ -32,8 +32,9 @@ class EndpointContracts(unittest.TestCase):
     def test_persisted_minutes_route(self):
         app = read('iPhone/MeetingLibrary.swift')
         self.assertIn('doc.minutesCandidates(choices:', app)
-        self.assertIn('try await archive.selectMinutesRoute', app)
-        self.assertLess(app.index('try await archive.selectMinutesRoute'), app.index('let session = try await ModelGate.open'))
+        minutes = app.split('private func createLocalMinutes(', 1)[1].split('private func minutesProgress(', 1)[0]
+        self.assertIn('try await archive.selectMinutesRoute', minutes)
+        self.assertLess(minutes.index('try await archive.selectMinutesRoute'), minutes.index('let session = try await ModelGate.open'))
         self.assertEqual(app.count('minutesRouteKey: UserDefaults.standard.string'), 3)
         core = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
         for token in ('public var minutesRouteKey: String?', 'func minutesCandidates(',

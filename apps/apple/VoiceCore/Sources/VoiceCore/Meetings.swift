@@ -245,6 +245,10 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     /// Live-Transkript (Apple und Whisper), bleibt neben dem Endlauf erhalten.
     public var liveSegments: [LiveSegment]?
     public var liveNotes: String?
+    /// Getippte Notizen bleiben von automatisch erzeugten Live-Notizen getrennt.
+    public var personalNotes: [MeetingNote]?
+    /// Nur durch Transkriptstellen belegte Zuordnungen; fehlt in Altarchiven.
+    public var speakerNames: [String: String]?
     /// Im Live-Lauf ausgelassene Bereiche; der Abschluss-Pass liest weiterhin das ganze Original.
     public var deferredRefinement: [LiveRefinementRange]?
     public var minutesCheckpoint: MinutesCheckpoint?
@@ -446,6 +450,23 @@ public actor MeetingArchive {
         doc.title = cleaned; doc.titleIsUser = cleaned == nil ? nil : true
         try save(doc)
         return doc
+    }
+
+    @discardableResult
+    public func addNote(_ id: UUID, text: String, at second: Double? = nil) throws -> MeetingNote {
+        var doc = try load(id)
+        let note = try doc.addNote(text: text, at: second)
+        try save(doc)
+        return note
+    }
+    public func updateNote(_ id: UUID, noteId: UUID, text: String) throws {
+        var doc = try load(id); try doc.updateNote(noteId, text: text); try save(doc)
+    }
+    public func deleteNote(_ id: UUID, noteId: UUID) throws {
+        var doc = try load(id); try doc.deleteNote(noteId); try save(doc)
+    }
+    public func setSpeakerName(_ id: UUID, speaker: String, name: String?) throws {
+        var doc = try load(id); try doc.setSpeakerName(name, for: speaker); try save(doc)
     }
 
     /// Besprechung samt Original endgültig löschen: erst unsichtbar machen (ein Rename), dann entfernen.
@@ -672,8 +693,16 @@ public enum MeetingExport {
     public static func text(_ doc: MeetingDocument) -> String {
         var lines = [doc.originalName, "", "Transkript", ""]
         lines += doc.segments.map { item in
-            let speaker = item.speaker.map { "[" + $0 + "] " } ?? ""
+            let speaker = item.speaker.map { "[" + (doc.speakerNames?[$0] ?? $0) + "] " } ?? ""
             return speaker + item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if !doc.notes.isEmpty {
+            lines += ["", "Meine Notizen"]
+            let formatter = ISO8601DateFormatter()
+            lines += doc.notes.map { note in
+                let position = note.second.map { String(format: " · %.1f s", $0) } ?? ""
+                return formatter.string(from: note.createdAt) + position + " · " + note.text
+            }
         }
         if let report = doc.minutes {
             if report.generatedWithoutAI { lines += ["", "Ohne KI erstellt", report.fallbackReason ?? ""] }
