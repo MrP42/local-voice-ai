@@ -1101,9 +1101,10 @@ struct MeetingLibraryView: View {
                             .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
                         SettingsMenuItem()
                     } label: {
-                        // Ein Label wie in der Bibliothek: Mit einem Bild samt eigenem Rahmen legt die Kopfleiste um das Menü
-                        // einen zweiten, namenlosen Knopf (am Mac im UI-Test gezählt, lva#1198). Die Leiste zeigt nur das Symbol.
-                        Label("Hinzufügen", systemImage: "plus")
+                        // Bild mit eigenem 44-pt-Rahmen, in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
+                        // Label als Etikett setzt iOS 26 den kleinen Titel nach dem Scrollen mittig und der Knopf misst nur 37×36 pt;
+                        // mit diesem Etikett bleibt der Titel links. Die Kopfleiste legt dafür eine namenlose Hülle um das Menü.
+                        Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Aufnehmen oder importieren")
                     .accessibilityIdentifier("conversationsAdd")

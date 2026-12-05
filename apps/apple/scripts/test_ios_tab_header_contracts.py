@@ -178,17 +178,18 @@ class TabHeaderTests(unittest.TestCase):
             with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
                 tab_bar_guard(changed)
 
-    def test_plus_menus_use_a_plain_label(self):
-        """Mac 05.12.2026 (UI-Test zu lva#1198): Ein Bild mit eigenem Rahmen als Etikett des Plus-Menüs erzeugte in
-        „Gespräche“ und „Vorlesen“ einen zweiten, namenlosen Knopf in der Kopfleiste; die Bibliothek mit Label nicht."""
+    def test_plus_menus_share_one_label_with_its_own_frame(self):
+        """Mac 05.12.2026 (lva#1198, Bilder tor/1195-bilder 8caa7de4): Mit `Label` als Etikett des Plus-Menüs stand der
+        kleine Titel nach dem Scrollen in allen Reitern mittig und der Knopf maß 37×36 pt; mit dem Bild im eigenen
+        44-pt-Rahmen (Stand 9d8b0396, 218bf3a9) stand er links. Alle drei Reiter nutzen deshalb dasselbe Etikett."""
         for name, (path, plus) in ABLAGE_ACCESS.items():
             # Das Etikett folgt auf den letzten Eintrag des Menüs (Einstellungen) und endet an der Kennung des Menüs.
             menu = read(path).split(plus, 1)[1].split("SettingsMenuItem()", 1)[1].split(".accessibilityIdentifier(", 1)[0]
             with self.subTest(tab=name):
                 self.assertIn('} label: {', menu)
                 label = menu.split("} label: {", 1)[1]
-                self.assertIn('Label("Hinzufügen", systemImage: "plus")', label)
-                self.assertNotIn("Image(systemName:", label)
+                self.assertIn('Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())', label)
+                self.assertNotRegex(label, r"\n\s*Label\(")
 
     def test_tab_headers_carry_exactly_two_symbols(self):
         """Patrick 05.12.2026 (Gerät): „Die drei Punkte oben rechts in Bibliothek öffnet nichts“. Ein drittes Symbol in der
