@@ -33,8 +33,12 @@ def core_guard(source):
 
 def preservation_guard(source):
     body = source.split("pub fn page_state_save(", 1)[1].split("pub fn page_dir(", 1)[0]
-    assert "merge_state" in body
-    assert "std::fs::read_to_string" in body
+    # Seit 6692055fb liegt Lesen/Mergen/Schreiben im gemeinsamen Helfer.
+    assert "write_state_merged(&dir, &state)" in body
+    helper = source.split("fn write_state_merged(", 1)[1].split("\n}\n", 1)[0]
+    assert 'std::fs::read_to_string(dir.join("state.json"))' in helper
+    assert "let state = merge_state(&previous, incoming)?;" in helper
+    assert 'write_atomic(&dir.join("state.json"), state.as_bytes())' in helper
 
 
 def display_guard(source):
@@ -151,7 +155,10 @@ class ConversionConnections(unittest.TestCase):
         cases = [
             (conversion_guard, "apple/iPhone/Library/ReadingPagesModel.swift", "if sync.isSynced(book) { try sync.queueBookDeletion(book) }"),
             (conversion_guard, "apple/iPhone/Library/ReadingPagesModel.swift", "saved = true"),
-            (preservation_guard, "local-voice/src-tauri/src/commands/pages.rs", "merge_state"),
+            (preservation_guard, "local-voice/src-tauri/src/commands/pages.rs", "write_state_merged(&dir, &state)"),
+            (preservation_guard, "local-voice/src-tauri/src/commands/pages.rs", 'std::fs::read_to_string(dir.join("state.json"))'),
+            (preservation_guard, "local-voice/src-tauri/src/commands/pages.rs", "merge_state(&previous, incoming)?"),
+            (preservation_guard, "local-voice/src-tauri/src/commands/pages.rs", 'write_atomic(&dir.join("state.json"), state.as_bytes())'),
             (display_guard, "local-voice/src/components/settings/tts/WorkspaceSidebars.tsx", "{page.source}"),
             (tombstone_guard, "apple/iPhone/Library/LibrarySync.swift", "confirmed.deleted, confirmed.revision > base else {"),
             (queue_guard, "apple/iPhone/Library/LibrarySync.swift", "try await deletePendingBooks(acc)"),

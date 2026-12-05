@@ -783,10 +783,22 @@ final class VoiceUITests: XCTestCase {
         let app = XCUIApplication(); app.launch()
         let button = app.buttons["settings"]
         XCTAssertTrue(button.waitForExistence(timeout: 15)); button.tap()
-        XCTAssertTrue(app.navigationBars["Lokale Sprachmodelle"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Einstellungen"].waitForExistence(timeout: 10))
+        // Der Abschnitt liegt unterhalb des sichtbaren Bereichs und kommt erst beim Scrollen in den Baum.
+        let header = app.staticTexts["Lokale Sprachmodelle"]
+        for _ in 0..<8 {
+            if header.exists { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        let qwen = app.staticTexts["Qwen – kurze Antworten"]
+        for _ in 0..<4 {
+            if qwen.exists { break }
+            app.swipeUp()
+        }
         XCTAssertTrue(app.staticTexts["Whisper Base"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Whisper Small"].exists)
-        XCTAssertTrue(app.staticTexts["Qwen – kurze Antworten"].exists)
+        XCTAssertTrue(app.staticTexts["Whisper Small"].waitForExistence(timeout: 10))
+        XCTAssertTrue(qwen.waitForExistence(timeout: 10))
         keepScreenshot(app, name: "Sprachmodelle")
     }
     func testDamagedHistoryIsVisibleAndCanBeRecovered() throws {
