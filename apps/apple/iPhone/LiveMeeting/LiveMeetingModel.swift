@@ -1,18 +1,39 @@
 import SwiftUI
 import UIKit
+import Combine
+
+/// Vor dem ersten await eingefroren: spätere Änderungen an Defaults können weder
+/// die Sprache beim automatischen Wechsel noch den verzögerten Whisper-Start ändern.
+struct LiveRecordingSettings: Sendable {
+    let language: String
+    let whisperLanguage: String
+    let modelName: String
+    let glossary: String
+    let voiceProcessing: Bool
+
+    init(voiceProcessing: Bool) throws {
+        language = UserDefaults.standard.string(forKey: "sttLanguage") ?? "auto"
+        whisperLanguage = try LocalProviders.sttLanguage(selection: language)
+        modelName = LocalModel.selectedSTTModel()
+        glossary = UserDefaults.standard.string(forKey: "sttGlossary") ?? ""
+        self.voiceProcessing = voiceProcessing
+    }
+}
 
 /// Laufende Besprechung: Aufnahme, Live-Transkript, Live-Stand, Einwilligung,
 /// dauerhafte Sicherung für den Wiederanlauf (Epic #247, P3).
 @MainActor
 final class LiveMeetingModel: ObservableObject {
-    /// `awaitingConsent`: Person kommt hinzu, Aufnahme steht bis zur neuen Bestätigung.
+    typealias Finish = @MainActor (URL, SessionFile) async -> Void
+    /// `awaitingConsent`: Person kommt hinzu oder KI-Umfang wechselt; Aufnahme steht bis zur Bestätigung.
     /// `savingConsent`: Bestätigung wird dauerhaft gesichert; nichts ist bedienbar.
-    enum Phase: Equatable { case idle, starting, recording, paused, awaitingConsent, savingConsent, stopping, finished }
+    enum Phase: Equatable, Sendable { case idle, starting, recording, paused, awaitingConsent, savingConsent, stopping, finished }
 
     /// Gesichert nach jedem fertigen Segment und jedem Takt (`sitzung.json`).
     typealias SessionFile = LiveMeetingSession
 
     @Published private(set) var phase: Phase = .idle
+    @Published private(set) var pendingConsentReason: ConsentRecord.Reason?
     @Published private(set) var segments: [LiveSegment] = []
     var displayedSegments: [LiveSegment] { LiveRefinement.preferredSegments(segments) }
     @Published private(set) var volatile = ""
@@ -36,6 +57,8 @@ final class LiveMeetingModel: ObservableObject {
     @Published var jumpTo: String?
 
     private var capture: LiveCapture?
+    private var audioLease: AudioSessionOwnership.Lease?
+    private(set) var captureBlockReason: AudioSessionBlockReason?
     private var flow: RecordingFlow?
     private var storageLimited: Bool { flow?.storageLimited == true }
     private var transcription: TranscriptionFlow?
@@ -44,22 +67,33 @@ final class LiveMeetingModel: ObservableObject {
     private var timer: Timer?
     private var beats = 0
     private var tickTask: Task<Void, Never>?
+    private var catchUpRequested = false
+    private var catchUpInFlight = false
     /// Wachhalte-Anforderung während der Aufnahme (lva#799: über den gemeinsamen Wächter, nicht direkt).
     private var awakeToken: IdleTimerGuard.Token?
     private var notesSave: Task<Void, Never>?
     private let writer = SessionWriter()
     private var revision = 0
     private var lastTickAudio: Double?
+    private var resumeAfterScopeChange = false
     private let policy = LiveTickPolicy()
-    private let finish: (URL, SessionFile) async -> Void
+    private let finish: Finish
 
     static let runningRoot = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Laufend", isDirectory: true)
     /// Sitzung, die gerade aufnimmt oder übernommen wird; die Wiederherstellung lässt sie in Ruhe.
     static private(set) var activeId: UUID?
 
-    init(finish: @escaping (URL, SessionFile) async -> Void) { self.finish = finish }
+    init(finish: @escaping Finish) { self.finish = finish }
 
-    var aiAllowed: Bool { consent.allows(.aiAnalysis, at: seconds) }
+    var aiAllowed: Bool { consent.allows(.aiAnalysis, at: audioPosition) }
+    var isRunning: Bool { phase != .idle && phase != .finished }
+
+    /// Für die Einstellungsoberfläche: Pipeline/Einwilligungsbedingungen sind während
+    /// der gesamten Sitzung (auch pausiert/verkleinert) gesperrt. KI nur mit Nachweis.
+    /// Anzeige/Wiedergabe und Defaults für künftige Aufnahmen bleiben unabhängig.
+    func access(to setting: LiveRecordingSetting) -> LiveRecordingSetting.Access {
+        setting.access(duringRecording: isRunning)
+    }
 
     // MARK: Start, Pause, Person kommt hinzu, Ende
 
@@ -69,11 +103,27 @@ final class LiveMeetingModel: ObservableObject {
     }
 
     func start(title: String, consent record: ConsentRecord, participantNames: [String] = [], participantEmails: [String] = [], voiceProcessing: Bool = false) async {
-        guard phase == .idle, Self.activeId == nil else { return }
+        guard phase == .idle, Self.activeId == nil else {
+            captureBlockReason = AudioSessionCoordinator.shared.blockReason
+            if let captureBlockReason { error = captureBlockReason.localizedDescription }
+            return
+        }
         let flow: RecordingFlow
-        do { flow = try RecordingFlow(start: record) } catch { self.error = "Einwilligung unvollständig. Aufnahme und Transkription, Zweck und Verantwortlichen angeben."; return }
+        let settings: LiveRecordingSettings
+        do { flow = try RecordingFlow(start: record) }
+        catch { self.error = "Einwilligung unvollständig. Aufnahme und Transkription, Zweck und Verantwortlichen angeben."; return }
+        do { settings = try LiveRecordingSettings(voiceProcessing: voiceProcessing) }
+        catch { self.error = error.localizedDescription; return }
         let log = flow.gate.log
         guard log.canRecord else { self.error = "Einwilligung unvollständig."; return }
+        do {
+            audioLease = try AudioSessionCoordinator.shared.acquire(flow.gate.kind == .dictation ? .dictation : .liveMeeting)
+            captureBlockReason = nil
+        } catch {
+            captureBlockReason = error as? AudioSessionBlockReason
+            self.error = error.localizedDescription
+            return
+        }
         let id = UUID()
         // Vor dem ersten `await`: die Wiederherstellung darf diese Sitzung nicht übernehmen.
         Self.activeId = id
@@ -81,18 +131,18 @@ final class LiveMeetingModel: ObservableObject {
         phase = .starting
         let dir = Self.runningRoot.appendingPathComponent(id.uuidString, isDirectory: true)
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes:
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
             let free = try LiveCapture.freeBytes(at: dir)
             let budget = try await MeetingLibrary.shared.reserveCapture(id, freeBytes: free)
             let capture = LiveCapture(fileURL: dir.appendingPathComponent(Self.fileName(title) + ".caf"), maximumDuration: log.captureDurationLimit,
-                                      storageBudget: budget, flow: flow)
-            capture.voiceProcessing = voiceProcessing
+                                      storageBudget: budget, flow: flow, settings: settings, audioLease: audioLease)
             capture.onUpdate = { [weak self] u in self?.receive(u) }
             capture.onError = { [weak self] e in self?.error = e.localizedDescription }
             capture.onInterrupted = { [weak self] why in self?.interrupted(why) }
             capture.onLimit = { [weak self] in self?.limitReached() }
             capture.onStorageLimit = { [weak self] in self?.storageLimitReached() }
-            let refiner = LiveRefiner(language: try LocalProviders.sttLanguage(), names: participantNames, emails: participantEmails)
+            let refiner = LiveRefiner(settings: settings, names: participantNames, emails: participantEmails)
             let transcription = TranscriptionFlow(recognizer: refiner)
             capture.onChunk = { chunk in transcription.enqueue(chunk) }
             capture.onRefinementGap = { [weak self] range in self?.deferRefinement(range) }
@@ -124,6 +174,8 @@ final class LiveMeetingModel: ObservableObject {
             try? FileManager.default.removeItem(at: dir)
             try? await MeetingLibrary.shared.releaseCapture(id)
             Self.activeId = nil
+            AudioSessionCoordinator.shared.deactivate(audioLease)
+            AudioSessionCoordinator.shared.release(audioLease); audioLease = nil
             phase = .idle
         }
     }
@@ -145,6 +197,7 @@ final class LiveMeetingModel: ObservableObject {
         if phase == .recording { capture?.pause(); markBreak() }
         tickTask?.cancel()
         phase = .awaitingConsent
+        pendingConsentReason = .personJoined
         level = 0
         do { try flow?.requestJoin(at: audioPosition) } catch {
             self.error = "Die Pausenstelle konnte nicht bestätigt werden. Aufnahme bleibt angehalten."
@@ -155,7 +208,7 @@ final class LiveMeetingModel: ObservableObject {
 
     /// Neue Bestätigung ab `audioPosition`; fortgesetzt wird erst nach dauerhaft gesichertem Nachweis.
     func confirmJoin(_ record: ConsentRecord) async {
-        guard phase == .awaitingConsent else { return }
+        guard phase == .awaitingConsent, pendingConsentReason == .personJoined else { return }
         guard let flow else { return }
         await flow.confirmJoin(record, persist: { candidate in
             consent = candidate.log; kind = candidate.kind
@@ -169,13 +222,89 @@ final class LiveMeetingModel: ObservableObject {
                     ? "Einwilligung unvollständig oder falsche Audiostelle. Aufnahme bleibt angehalten."
                     : "Der Einwilligungsnachweis konnte nicht gespeichert werden. Aufnahme bleibt angehalten."
             } else {
+                pendingConsentReason = nil
                 phase = .paused
                 if !storageLimited { resume() }
             }
         }, stop: { await self.stop() })
     }
 
-    /// Audiostelle für eine neue Einwilligung („Person kommt hinzu“).
+    /// Kurze Aufnahmepause für die Bestätigung: die Dateiposition bleibt bis zur
+    /// Freigabe exakt. Abbruch stellt den vorherigen Aufnahme-/Pausenzustand her.
+    /// Die Oberfläche verwendet `pendingConsentReason`, `audioPosition` und die
+    /// bisherigen Bedingungen; die KI-Änderung ist kein „Person kommt“-Nachweis.
+    @discardableResult
+    func requestScopeChange(aiAnalysis: Bool) -> Bool {
+        guard kind == .meeting, phase == .recording || phase == .paused,
+              let flow, self.aiAllowed != aiAnalysis else { return false }
+        resumeAfterScopeChange = phase == .recording
+        if phase == .recording { capture?.pause(); markBreak() }
+        tickTask?.cancel()
+        phase = .paused
+        do {
+            try flow.requestScopeChange(aiAnalysis: aiAnalysis, at: audioPosition)
+            pendingConsentReason = flow.gate.pendingConsentReason
+            phase = .awaitingConsent
+            level = 0
+            checkpoint()
+            return true
+        } catch {
+            self.error = "Die Umfangsänderung konnte nicht vorbereitet werden. Aufnahme bleibt pausiert."
+            return false
+        }
+    }
+
+    /// Erst dauerhafter Nachweis, dann ggf. Weiteraufnahme. Widerruf nur der KI
+    /// ändert weder Original, Transkript, bisherigen Stand noch bereits gespeicherte Belege.
+    func confirmScopeChange(_ record: ConsentRecord) async {
+        guard phase == .awaitingConsent,
+              pendingConsentReason == .aiAnalysisGranted || pendingConsentReason == .aiAnalysisRevoked,
+              let flow else { return }
+        await flow.confirmScopeChange(record, persist: { candidate in
+            consent = candidate.log
+            phase = .savingConsent
+            try await save()
+        }, settled: { gate, failure in
+            consent = gate.log
+            if let failure {
+                phase = .awaitingConsent
+                self.error = failure is ConsentLog.ConsentError
+                    ? "Unvollständige Umfangsänderung oder falsche Audiostelle. Aufnahme bleibt pausiert."
+                    : "Der Einwilligungsnachweis konnte nicht gespeichert werden. Aufnahme bleibt pausiert."
+            } else {
+                pendingConsentReason = nil
+                phase = .paused
+                if resumeAfterScopeChange && !storageLimited { resume() }
+                resumeAfterScopeChange = false
+            }
+        }, stop: { await self.stop() })
+    }
+
+    func cancelScopeChange() {
+        guard phase == .awaitingConsent,
+              pendingConsentReason == .aiAnalysisGranted || pendingConsentReason == .aiAnalysisRevoked else { return }
+        flow?.cancelScopeChange()
+        pendingConsentReason = nil
+        phase = .paused
+        if resumeAfterScopeChange && !storageLimited { resume() }
+        resumeAfterScopeChange = false
+        checkpoint()
+    }
+
+    /// Vorlage für das andere UI-Team. Erst nach requestScopeChange verwenden;
+    /// Bestätigungszeit ist die tatsächliche Nutzerentscheidung, Offset die Pausenstelle.
+    func scopeChangeRecord(confirmedAt: Date = Date()) -> ConsentRecord? {
+        guard phase == .awaitingConsent, let reason = pendingConsentReason,
+              reason == .aiAnalysisGranted || reason == .aiAnalysisRevoked,
+              let previous = consent.records.last else { return nil }
+        return ConsentRecord(confirmedAt: confirmedAt, channel: previous.channel, reason: reason,
+            noticeVersion: previous.noticeVersion,
+            scopes: reason == .aiAnalysisGranted ? [.recording, .transcription, .aiAnalysis] : [.recording, .transcription],
+            purpose: previous.purpose, controller: previous.controller, retentionDays: previous.retentionDays,
+            audioOffset: audioPosition)
+    }
+
+    /// Audiostelle für eine neue Einwilligung (Person kommt oder Umfangsänderung).
     var audioPosition: Double { capture?.seconds ?? seconds }
 
     func stop() async {
@@ -200,6 +329,11 @@ final class LiveMeetingModel: ObservableObject {
         })
         self.capture = nil
         Self.activeId = nil
+        pendingConsentReason = nil
+        // Keep playback on the active recording session throughout stopping/adoption.
+        // No suspension between deactivation, release and the terminal phase.
+        AudioSessionCoordinator.shared.deactivate(audioLease)
+        AudioSessionCoordinator.shared.release(audioLease); audioLease = nil
         phase = .finished
     }
 
@@ -243,12 +377,15 @@ final class LiveMeetingModel: ObservableObject {
             if let transcription { transcription.collect(u.finals, into: &segments) }
             volatile = ""; checkpoint()
         } else { volatile = u.volatile }
+        if catchUpRequested { heartbeat(catchUp: true) }
     }
 
     private func receiveRefinement(_ range: LiveRefinementRange, _ lines: [LiveSegment]) {
+        if catchUpInFlight { catchUpRequested = true }
         tickTask?.cancel()
         transcription?.refine(range, lines: lines, live: &live, segments: &segments)
         checkpoint()
+        if catchUpRequested { heartbeat(catchUp: true) }
     }
 
     private func deferRefinement(_ range: LiveRefinementRange) {
@@ -310,12 +447,25 @@ final class LiveMeetingModel: ObservableObject {
         if beats % 5 == 0 { heartbeat() }
     }
 
-    private func heartbeat() {
+    /// Lebenszyklus gehört der Sitzung, nicht dem Vollbild. Aufnahme/Transkription
+    /// laufen weiter; das Apple-Systemmodell holt beim Aktivwerden sofort nach.
+    func scene(active: Bool) {
+        clock()
+        if active { catchUpRequested = true; heartbeat(catchUp: true) }
+        else { tickTask?.cancel(); checkpoint() }
+    }
+
+    private func heartbeat(catchUp: Bool = false) {
         guard phase == .recording else { return }
+        let catchUp = catchUp || catchUpRequested
         // Nur Abschnitte, für die zur jeweiligen Audiostelle eine KI-Einwilligung vorliegt.
         let pending = segments.filter { $0.end > Double(live.processed_through) / 1000 && consent.allows(.aiAnalysis, from: $0.start, to: $0.end) }
+        // Ist die Erkennung noch im Rückstand, bleibt die Anforderung bis zum
+        // nächsten finalen/refinierten Segment bestehen.
+        if pending.isEmpty { return }
         let words = pending.reduce(0) { $0 + $1.text.split(separator: " ").count }
-        let decision = policy.decide(now: seconds, lastRun: lastTickAudio, newWords: words, running: tickTask != nil,
+        let decision = policy.decide(now: seconds, lastRun: catchUp ? nil : lastTickAudio,
+                                     newWords: catchUp && !pending.isEmpty ? policy.words : words, running: tickTask != nil,
                                      thermal: LiveThermal(ProcessInfo.processInfo.thermalState),
                                      lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                      foreground: UIApplication.shared.applicationState == .active,
@@ -326,15 +476,22 @@ final class LiveMeetingModel: ObservableObject {
         case .wait: if aiStatus.hasPrefix("KI pausiert") { aiStatus = "" }
         case .run:
             guard !pending.isEmpty else { return }
+            catchUpRequested = false
+            catchUpInFlight = catchUp
             let version = consent.version
             tickTask = Task { [weak self] in
-                await self?.tick(pending: pending, consentVersion: version)
-                self?.tickTask = nil
+                guard let self else { return }
+                let applied = await self.tick(pending: pending, consentVersion: version)
+                self.tickTask = nil
+                self.catchUpInFlight = false
+                // Ein großer Rückstand braucht ggf. mehrere Tokenbudgets. Fehler
+                // werden nicht in einer schnellen Wiederholungsschleife versucht.
+                if self.catchUpRequested || (catchUp && applied) { self.heartbeat(catchUp: true) }
             }
         }
     }
 
-    private func tick(pending: [LiveSegment], consentVersion: Int) async {
+    private func tick(pending: [LiveSegment], consentVersion: Int) async -> Bool {
         lastTickAudio = seconds
         let transcriptVersion = live.transcript_version
         // Gezielt ältere Belege: Segmente, auf die offene Einträge verweisen.
@@ -344,14 +501,17 @@ final class LiveMeetingModel: ObservableObject {
         do {
             let (delta, prompt) = try await LiveSummarizer.tick(state: live, pending: pending, older: Array(older))
             // Einwilligung inzwischen geändert oder Takt abgebrochen: Ergebnis verwerfen.
-            guard !Task.isCancelled, phase == .recording || phase == .paused else { return }
-            guard transcriptVersion == live.transcript_version else { return }
-            guard consentVersion == consent.version, aiAllowed else { aiStatus = "KI-Takt verworfen (Einwilligung geändert)"; return }
+            guard !Task.isCancelled, phase == .recording || phase == .paused else { return false }
+            guard transcriptVersion == live.transcript_version else { return false }
+            guard consentVersion == consent.version, aiAllowed else { aiStatus = "KI-Takt verworfen (Einwilligung geändert)"; return false }
+            let before = live.processed_through
             _ = try live.apply(delta, segments: prompt.segments)
             lastTick = Date(); aiStatus = ""
             checkpoint()
+            return live.processed_through > before
         } catch {
             aiStatus = "KI-Takt übersprungen"
+            return false
         }
     }
 
@@ -380,6 +540,9 @@ final class LiveMeetingModel: ObservableObject {
 
     /// Checkpoint ohne Warten. Scheitert er, wird die Aufnahme pausiert statt still weiterzulaufen.
     private func checkpoint() {
+        // Nur das explizite save() darf den noch vorläufigen Einwilligungsnachweis
+        // schreiben. Späte Transkriptergebnisse dürfen dessen Fehler nicht überholen.
+        guard phase != .savingConsent else { return }
         guard let (s, r, url) = snapshot() else { return }
         let capture = capture
         Task { [weak self, writer] in
@@ -410,5 +573,107 @@ final class LiveMeetingModel: ObservableObject {
                   let audio = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil).first(where: { $0.pathExtension == "caf" }) else { return nil }
             return (audio, s)
         }
+    }
+}
+
+/// Small views observe this object, never the transcript or level publisher.
+/// Phase/presentation changes publish immediately so pause/end are visible at once.
+/// Only duration-only updates are limited to one per second; finished flushes the
+/// latest duration in the same snapshot, bypassing that limit.
+@MainActor
+final class LiveMeetingStatus: ObservableObject {
+    struct Snapshot: Equatable, Sendable {
+        var phase: LiveMeetingModel.Phase = .idle
+        var isMinimized = false
+        var durationSeconds = 0
+        var isRunning: Bool { phase != .idle && phase != .finished }
+    }
+
+    @Published private(set) var snapshot = Snapshot()
+    private var throttle = LiveDurationThrottle()
+
+    func reset(isMinimized: Bool) {
+        throttle = LiveDurationThrottle()
+        publish(Snapshot(isMinimized: isMinimized))
+    }
+
+    func setPhase(_ phase: LiveMeetingModel.Phase) {
+        var next = snapshot
+        next.phase = phase
+        if phase == .finished { next.durationSeconds = throttle.flush() }
+        publish(next)
+    }
+
+    func setMinimized(_ minimized: Bool) {
+        var next = snapshot
+        next.isMinimized = minimized
+        publish(next)
+    }
+
+    func updateDuration(_ duration: Double) {
+        guard let seconds = throttle.update(duration, now: ProcessInfo.processInfo.systemUptime) else { return }
+        var next = snapshot
+        next.durationSeconds = seconds
+        publish(next)
+    }
+
+    private func publish(_ next: Snapshot) {
+        if snapshot != next { snapshot = next }
+    }
+}
+
+/// Appweiter Besitzer außerhalb des fullScreenCover. Schließen/Verkleinern beendet
+/// keine Aufnahme. Der vorhandene activeId-Wächter schützt auch gegen ein paralleles
+/// Diktat; Wiederanlauf übernimmt ausschließlich verwaiste Dateien wie bisher.
+@MainActor
+final class LiveMeetingSessionStore: ObservableObject {
+    @Published private(set) var model: LiveMeetingModel?
+    @Published var isPresented = false { didSet { status.setMinimized(!isPresented) } }
+    let status = LiveMeetingStatus()
+    private let finish: LiveMeetingModel.Finish
+    private var observation: AnyCancellable?
+    private var durationObservation: AnyCancellable?
+    private var activation: AnyCancellable?
+
+    init(finish: @escaping LiveMeetingModel.Finish) {
+        self.finish = finish
+        // Auch wenn ein anderer Reiter sichtbar ist, gehört das Nachholen der Sitzung.
+        activation = NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in self?.scene(active: true) }
+            }
+    }
+
+    var isRunning: Bool { model?.isRunning == true }
+    var duration: Double { model?.audioPosition ?? 0 }
+
+    func present() {
+        guard LiveMeetingModel.activeId == nil || isRunning else { return }
+        if model == nil || model?.phase == .finished {
+            let next = LiveMeetingModel(finish: finish)
+            model = next
+            status.reset(isMinimized: !isPresented)
+            observation = next.$phase.removeDuplicates().sink { [weak self] phase in
+                self?.status.setPhase(phase)
+                self?.objectWillChange.send()
+            }
+            durationObservation = next.$seconds.sink { [weak self] seconds in
+                self?.status.updateDuration(seconds)
+            }
+        }
+        isPresented = true
+    }
+
+    func minimize() { isPresented = false }
+
+    func returnToMeeting() {
+        guard isRunning else { return }
+        isPresented = true
+        scene(active: true)
+    }
+
+    func scene(active: Bool) {
+        guard let model, model.isRunning else { return }
+        model.scene(active: active)
     }
 }

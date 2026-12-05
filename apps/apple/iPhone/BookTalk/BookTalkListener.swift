@@ -40,6 +40,7 @@ final class BookTalkListener {
     var onSpeechStarted: (() -> Void)?
     var onFinished: ((Outcome) -> Void)?
 
+    private var audioLease: AudioSessionOwnership.Lease?
     private let engine = AVAudioEngine()
     private let tap = TapState()
     private var analyzer: SpeechAnalyzer?
@@ -64,6 +65,7 @@ final class BookTalkListener {
 
     func start(mode: Mode, languageCode: String?) async throws {
         guard !isBusy else { return }
+        audioLease = try AudioSessionCoordinator.shared.acquire(.bookTalk)
         token += 1
         let mine = token
         starting = true
@@ -102,9 +104,7 @@ final class BookTalkListener {
         }
         if transcriber == nil, !Self.whisperInstalled { throw ListenError.noRecognizer }
 
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
-        try session.setActive(true)
+        try AudioSessionCoordinator.shared.prepareRecording(audioLease, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
         // Echo-Unterdrückung und Rauschminderung; ohne sie hörte das Mikrofon die Antwort mit: lieber sauber scheitern.
         do { try engine.inputNode.setVoiceProcessingEnabled(true) } catch { throw ListenError.engine }
 
@@ -183,6 +183,7 @@ final class BookTalkListener {
     }
 
     private func installTapAndStart() throws {
+        try AudioSessionCoordinator.shared.require(audioLease)
         guard tap.install(on: engine) else { throw ListenError.format }
         engine.prepare()
         do { try engine.start() } catch { throw ListenError.engine }
@@ -283,8 +284,8 @@ final class BookTalkListener {
         results = nil; analyzer = nil
         tap.clear()
         // Nicht deaktivieren: Antwort (Anton) und Vorlesen brauchen sofort wieder eine Wiedergabe-Sitzung.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        AudioSessionCoordinator.shared.release(audioLease); audioLease = nil
+        try? AudioSessionCoordinator.shared.preparePlayback()
     }
 
     private func observe() {

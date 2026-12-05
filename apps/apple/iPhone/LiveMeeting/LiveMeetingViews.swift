@@ -80,6 +80,8 @@ struct LiveBoardContent {
     var markers: [LiveMarker]
     var breaks: [Double]
     var deferredRefinementCount: Int
+    /// Die KI-Auswertung lässt sich nur bei einer Besprechung nachträglich freigeben oder beenden, nicht beim Diktat.
+    var aiChangeable: Bool
 
     var recording: Bool { phase == .recording }
     /// Merker und Tischmodus gibt es nur, solange aufgenommen oder pausiert wird.
@@ -102,17 +104,25 @@ struct LiveBoardActions {
     var adoptProposal: (String) -> Bool
     var discardProposal: (String) -> Bool
     var notesChanged: () -> Void
+    /// Vollbild schließen; die Aufnahme läuft weiter (lva#1197).
+    var minimize: () -> Void
+    /// KI-Auswertung nachträglich freigeben (true) oder beenden (false): hält an und fragt die Zustimmung ab.
+    var changeAI: (Bool) -> Void
+    var openSettings: () -> Void
 }
 
 /// Vollbild während der Aufnahme: Einwilligung, Aufnahme und die Live-Ansicht darüber.
 struct LiveMeetingScreen: View {
-    @StateObject private var model: LiveMeetingModel
+    @ObservedObject var model: LiveMeetingModel
     @Environment(\.dismiss) private var dismiss
-    @State private var consentFor: ConsentSheet.Mode? = .start
+    @State private var consentFor: ConsentSheet.Mode?
+    @State private var scopeFor: LiveScopeRequest?
+    @State private var showSettings = false
     @State private var confirmStop = false
 
-    init(library: MeetingLibrary) {
-        _model = StateObject(wrappedValue: LiveMeetingModel(finish: { url, session in await library.importLive(url, session) }))
+    init(model: LiveMeetingModel) {
+        self.model = model
+        _consentFor = State(initialValue: model.phase == .idle ? .start : nil)
     }
 
     var body: some View {
@@ -127,7 +137,8 @@ struct LiveMeetingScreen: View {
         LiveBoardContent(title: model.title, seconds: model.seconds, phase: model.phase, hint: model.hint,
                          aiStatus: model.aiStatus, lastTick: model.lastTick, aiAllowed: model.aiAllowed,
                          stand: model.live, segments: model.segments, volatile: model.volatile, markers: model.markers,
-                         breaks: model.breaks, deferredRefinementCount: model.deferredRefinementCount)
+                         breaks: model.breaks, deferredRefinementCount: model.deferredRefinementCount,
+                         aiChangeable: model.kind == .meeting)
     }
 
     private var actions: LiveBoardActions {
@@ -135,7 +146,7 @@ struct LiveMeetingScreen: View {
             pause: { model.pause() },
             resume: { model.resume() },
             personJoined: { model.requestJoin(); consentFor = .personJoined(model.audioPosition) },
-            askConsent: { consentFor = .personJoined(model.audioPosition) },
+            askConsent: { askConsent() },
             stop: { confirmStop = true },
             setMarker: { model.setMarker() },
             confirmDone: { id in model.confirmDone(id) },
@@ -143,28 +154,74 @@ struct LiveMeetingScreen: View {
             rejectAnswer: { id in model.rejectAnswer(id) },
             adoptProposal: { id in model.adoptRecommendation(id); return !LiveStandDisplay.isOpenProposal(id, in: model.live) },
             discardProposal: { id in model.discardRecommendation(id); return !LiveStandDisplay.isOpenProposal(id, in: model.live) },
-            notesChanged: { model.saveNotes() })
+            notesChanged: { model.saveNotes() },
+            // Die Aufnahme gehört dem Halter außerhalb des Vollbilds und läuft verkleinert weiter.
+            minimize: { MeetingLibrary.shared.liveMeeting.minimize() },
+            changeAI: { grant in changeAI(grant) },
+            openSettings: { showSettings = true })
+    }
+
+    /// „Einwilligung“ in der Leiste: das Blatt, das zur offenen Frage gehört.
+    private func askConsent() {
+        if let reason = model.pendingConsentReason, reason == .aiAnalysisGranted || reason == .aiAnalysisRevoked {
+            showScope(resumes: nil)
+        } else {
+            consentFor = .personJoined(model.audioPosition)
+        }
+    }
+
+    /// Das Modell hält die Aufnahme an und merkt die Stelle; bestätigt wird erst im Blatt.
+    private func changeAI(_ grant: Bool) {
+        let resumes = model.phase == .recording
+        guard model.requestScopeChange(aiAnalysis: grant) else { return }
+        showScope(resumes: resumes)
+    }
+
+    private func showScope(resumes: Bool?) {
+        guard let record = model.scopeChangeRecord() else {
+            model.cancelScopeChange()
+            model.error = "Die Änderung der KI-Auswertung konnte nicht vorbereitet werden."
+            return
+        }
+        scopeFor = LiveScopeRequest(grant: record.reason == .aiAnalysisGranted, position: model.audioPosition, resumes: resumes,
+                                    purpose: record.purpose, retentionDays: record.retentionDays)
+    }
+
+    private func confirmScope() {
+        scopeFor = nil
+        // Der Nachweis trägt den Zeitpunkt der Bestätigung, nicht den der Frage.
+        guard let record = model.scopeChangeRecord() else { model.cancelScopeChange(); return }
+        Task { await model.confirmScopeChange(record) }
+    }
+
+    private func consentSheet(_ mode: ConsentSheet.Mode) -> some View {
+        ConsentSheet(mode: mode, onConfirm: { record, title in
+            consentFor = nil
+            if case .start = mode { Task { await model.start(title: title, consent: record) } } else { Task { await model.confirmJoin(record) } }
+        }, onCancel: {
+            consentFor = nil
+            if case .start = mode { dismiss() }
+        }).interactiveDismissDisabled()
     }
 
     private var recordingScreen: some View {
         LiveMeetingBoard(content: content, actions: actions, notes: $model.notes)
         .onChange(of: model.phase) { _, phase in if phase == .finished { dismiss() } }
         .sheet(isPresented: Binding(get: { consentFor != nil }, set: { if !$0 { consentFor = nil } })) {
-            if let mode = consentFor {
-                ConsentSheet(mode: mode, onConfirm: { record, title in
-                    consentFor = nil
-                    if case .start = mode { Task { await model.start(title: title, consent: record) } } else { Task { await model.confirmJoin(record) } }
-                }, onCancel: {
-                    consentFor = nil
-                    if case .start = mode { dismiss() }
-                }).interactiveDismissDisabled()
-            }
+            if let mode = consentFor { consentSheet(mode) }
         }
+        .sheet(item: $scopeFor) { request in
+            LiveScopeSheet(request: request, onConfirm: confirmScope, onCancel: { scopeFor = nil; model.cancelScopeChange() })
+                .interactiveDismissDisabled()
+        }
+        // Die Einstellungen der App hängen an der Reiterleiste und lägen unter dem Vollbild; hier öffnen sie als Blatt darüber.
+        .sheet(isPresented: $showSettings) { ModelPanel(model: VoiceModel.shared) }
         .confirmationDialog("Aufnahme beenden?", isPresented: $confirmStop) {
             Button("Aufnahme beenden und sichern", role: .destructive) { Task { await model.stop(); dismiss() } }
         }
         .alert("Hinweis", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
-            Button("OK") { if model.phase == .idle { dismiss() } }
+            // Auch ein Hinweis, der erst nach dem Ende der Aufnahme gelesen wird, schließt das Vollbild.
+            Button("OK") { if model.phase == .idle || model.phase == .finished { dismiss() } }
         } message: { Text(model.error ?? "") }
     }
 
@@ -251,7 +308,8 @@ struct LiveMeetingBoard: View {
         switch tab {
         case .stand:
             LiveStandView(display: display, aiAllowed: content.aiAllowed, select: { selection = $0 },
-                          confirmDone: actions.confirmDone, openAgenda: { showAgenda = true }, lead: lead)
+                          confirmDone: actions.confirmDone, openAgenda: { showAgenda = true }, lead: lead,
+                          grantAI: content.aiChangeable && content.running ? { actions.changeAI(true) } : nil)
         case .transcript:
             LiveTranscriptView(content: content, jumpTo: jumpTo, lead: lead, clearJump: { jumpTo = nil })
         case .notes:
@@ -294,40 +352,76 @@ struct LiveMeetingBoard: View {
 
     private var titleText: String { content.title.isEmpty ? "Besprechung" : content.title }
 
-    /// Das Symbol hat eine feste Größe; der Name erscheint bei großer Schrift beim Gedrückthalten.
-    private var tableButton: some View {
-        Button { tableMode = true } label: {
-            Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 18, weight: .semibold))
+    /// Verkleinern (lva#1197): Die Aufnahme läuft weiter, die App ist wieder frei. Das Symbol hat eine feste Größe;
+    /// der Name erscheint bei großer Schrift beim Gedrückthalten.
+    private var minimizeButton: some View {
+        Button(action: actions.minimize) {
+            Image(systemName: "chevron.down").font(.system(size: 18, weight: .semibold))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(!content.running)
-        .accessibilityLabel("Tischmodus").accessibilityHint("Zeigt das laufende Thema groß")
-        .accessibilityShowsLargeContentViewer { Label("Tischmodus", systemImage: "arrow.up.left.and.arrow.down.right") }
-        .accessibilityIdentifier("liveTableOpen")
+        .buttonStyle(.plain)
+        .accessibilityLabel("Verkleinern").accessibilityHint("Die Aufnahme läuft weiter")
+        .accessibilityShowsLargeContentViewer { Label("Verkleinern", systemImage: "chevron.down") }
+        .accessibilityIdentifier("liveMinimize")
+    }
+
+    /// Menü im Kopf wie in der Vorschau (Bildschirm 25). „Aufnahme beenden“ steht nur in der Leiste unten.
+    private var moreMenu: some View {
+        Menu {
+            Button("Verkleinern", systemImage: "chevron.down", action: actions.minimize)
+                .accessibilityIdentifier("liveMinimizeItem")
+            Button("Tischmodus", systemImage: "arrow.up.left.and.arrow.down.right") { tableMode = true }
+                .disabled(!content.running).accessibilityIdentifier("liveTableOpen")
+            Divider()
+            if content.aiChangeable { aiItem }
+            Button("Einstellungen", systemImage: "slider.horizontal.3", action: actions.openSettings)
+                .accessibilityIdentifier("liveSettings")
+        } label: {
+            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Mehr").accessibilityHint("Tischmodus, KI-Auswertung und Einstellungen")
+        .accessibilityShowsLargeContentViewer { Label("Mehr", systemImage: "ellipsis") }
+        .accessibilityIdentifier("liveMore")
+    }
+
+    /// Freigeben oder beenden, je nach Stand der Einwilligung; nur solange aufgenommen oder pausiert wird.
+    @ViewBuilder private var aiItem: some View {
+        if content.aiAllowed {
+            Button("KI-Auswertung beenden", systemImage: "xmark.circle") { actions.changeAI(false) }
+                .disabled(!content.running).accessibilityIdentifier("liveAIRevoke")
+        } else {
+            Button("KI-Auswertung freigeben", systemImage: "sparkles") { actions.changeAI(true) }
+                .disabled(!content.running).accessibilityIdentifier("liveAIGrant")
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                minimizeButton
                 clock
                 Text(titleText).font(.headline).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                tableButton
+                    .padding(.leading, 4)
+                moreMenu
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) { marks }
                 VStack(alignment: .leading, spacing: 4) { marks }
             }
+            .padding(.horizontal, 10)
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, 6).padding(.vertical, 8)
     }
 
     private var compactHeader: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
+            minimizeButton
             clock
             Spacer(minLength: 0)
-            tableButton
+            moreMenu
         }
-        .padding(.horizontal, 16).padding(.vertical, 4)
+        .padding(.horizontal, 6).padding(.vertical, 4)
     }
 
     @ViewBuilder private var hintBanner: some View {

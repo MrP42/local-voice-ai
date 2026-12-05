@@ -1,6 +1,163 @@
 import XCTest
 @testable import VoiceCore
 
+final class LiveScopeChangeTests: XCTestCase {
+    private func record(_ reason: ConsentRecord.Reason = .start, at: Double = 0,
+                        ai: Bool = false, purpose: String = "Protokoll") -> ConsentRecord {
+        ConsentRecord(confirmedAt: Date(timeIntervalSince1970: 100 + at), channel: .app, reason: reason,
+                      scopes: ai ? [.recording, .transcription, .aiAnalysis] : [.recording, .transcription],
+                      purpose: purpose, controller: "Amt 12", retentionDays: 90, audioOffset: at)
+    }
+
+    func testGrantAndRevocationApplyOnlyAtTheirAudioBoundary() throws {
+        var gate = try RecordingConsentGate(start: record())
+        try gate.requestScopeChange(aiAnalysis: true, at: 10)
+        XCTAssertFalse(gate.canRecord)
+        XCTAssertEqual(gate.pendingConsentReason, .aiAnalysisGranted)
+        XCTAssertThrowsError(try gate.confirmJoin(record(.personJoined, at: 10, ai: true)))
+        for offset in [0.0, 9, 11, .infinity, .nan] {
+            XCTAssertThrowsError(try gate.confirmScopeChange(record(.aiAnalysisGranted, at: offset, ai: true)))
+        }
+        XCTAssertThrowsError(try gate.confirmScopeChange(record(.aiAnalysisRevoked, at: 10)))
+        XCTAssertThrowsError(try gate.confirmScopeChange(record(.aiAnalysisGranted, at: 10)))
+        XCTAssertThrowsError(try gate.confirmScopeChange(record(.aiAnalysisGranted, at: 10, ai: true, purpose: "Anderer Zweck")))
+        try gate.confirmScopeChange(record(.aiAnalysisGranted, at: 10, ai: true))
+        XCTAssertTrue(gate.canRecord)
+        XCTAssertFalse(gate.log.allows(.aiAnalysis, from: 0, to: 10))
+        XCTAssertFalse(gate.log.allows(.aiAnalysis, from: 9, to: 11))
+        XCTAssertTrue(gate.log.allows(.aiAnalysis, from: 10, to: 20))
+        try gate.requestScopeChange(aiAnalysis: false, at: 20)
+        try gate.confirmScopeChange(record(.aiAnalysisRevoked, at: 20))
+        XCTAssertTrue(gate.canRecord)
+        XCTAssertEqual(gate.kind, .meeting)
+        XCTAssertTrue(gate.log.allows(.aiAnalysis, from: 10, to: 20))
+        XCTAssertFalse(gate.log.allows(.aiAnalysis, from: 19, to: 21))
+        XCTAssertFalse(gate.log.allows(.aiAnalysis, at: 20))
+        XCTAssertTrue(gate.log.allows(.recording, from: 0, to: 40))
+        XCTAssertTrue(gate.log.allows(.transcription, from: 0, to: 40))
+        try gate.requestScopeChange(aiAnalysis: true, at: 30)
+        try gate.confirmScopeChange(record(.aiAnalysisGranted, at: 30, ai: true))
+        XCTAssertFalse(gate.log.allows(.aiAnalysis, from: 20, to: 31))
+        XCTAssertTrue(gate.log.allows(.aiAnalysis, from: 30, to: 31))
+        XCTAssertEqual(try JSONDecoder().decode(ConsentLog.self, from: JSONEncoder().encode(gate.log)), gate.log)
+    }
+
+    func testScopeChangeCannotStartARecordingOrRewriteTermsOrUnlockAJoin() throws {
+        for reason in [ConsentRecord.Reason.aiAnalysisGranted, .aiAnalysisRevoked] {
+            XCTAssertThrowsError(try RecordingConsentGate(start: record(reason, ai: reason == .aiAnalysisGranted)))
+        }
+        var gate = try RecordingConsentGate(start: record())
+        XCTAssertThrowsError(try gate.requestScopeChange(aiAnalysis: false, at: 1))
+        try gate.requestJoin(at: 5)
+        XCTAssertThrowsError(try gate.requestScopeChange(aiAnalysis: true, at: 5))
+        gate.cancelScopeChange()
+        XCTAssertFalse(gate.canRecord)
+        XCTAssertEqual(gate.pendingJoinOffset, 5)
+        try gate.confirmJoin(record(.personJoined, at: 5))
+        try gate.requestScopeChange(aiAnalysis: true, at: 6)
+        gate.cancelScopeChange()
+        XCTAssertTrue(gate.canRecord)
+        XCTAssertEqual(gate.log.records.count, 2)
+        var dictation = try RecordingConsentGate(start: .ownVoice())
+        XCTAssertThrowsError(try dictation.requestScopeChange(aiAnalysis: true, at: 1))
+    }
+
+    @MainActor
+    func testScopePersistenceFailureBlocksPCMAndRetryRevocationKeepsRecording() async throws {
+        let flow = try RecordingFlow(start: record(ai: true))
+        var frames = 0
+        func feed() -> RecordingFlow.PCMResult {
+            flow.processPCM(allowed: { true }, write: { frames += 1 }, transcribe: {})
+        }
+        XCTAssertEqual(feed(), .written)
+        try flow.requestScopeChange(aiAnalysis: false, at: 1)
+        await flow.confirmScopeChange(record(.aiAnalysisRevoked, at: 1), persist: { _ in
+            await Task.yield()
+            XCTAssertEqual(feed(), .blocked)
+            throw VoiceError.persistence
+        }, settled: { gate, failure in
+            XCTAssertNotNil(failure)
+            XCTAssertFalse(gate.canRecord)
+        }, stop: { XCTFail("Kein Speicherstopp") })
+        flow.resume()
+        XCTAssertEqual(feed(), .blocked)
+        XCTAssertEqual(flow.gate.log.records.count, 1)
+        await flow.confirmScopeChange(record(.aiAnalysisRevoked, at: 1), persist: { candidate in
+            XCTAssertFalse(candidate.log.allows(.aiAnalysis, at: 1))
+            XCTAssertEqual(feed(), .blocked)
+        }, settled: { gate, failure in
+            XCTAssertNil(failure)
+            XCTAssertTrue(gate.canRecord)
+            flow.resume()
+        }, stop: { XCTFail("KI-Widerruf ist kein Aufnahmeende") })
+        XCTAssertEqual(feed(), .written)
+        XCTAssertEqual(frames, 2)
+    }
+
+    @MainActor
+    func testStorageLimitDuringScopePersistenceStopsAfterSettlingOnce() async throws {
+        let flow = try RecordingFlow(start: record())
+        try flow.requestScopeChange(aiAnalysis: true, at: 4)
+        var events: [String] = []
+        await flow.confirmScopeChange(record(.aiAnalysisGranted, at: 4, ai: true), persist: { _ in
+            flow.storageLimitReached()
+            await flow.stopForStorageLimit { events.append("too early") }
+        }, settled: { _, failure in
+            XCTAssertNil(failure)
+            events.append("settled")
+        }, stop: {
+            await flow.complete(finalize: { events.append("stop") }, transcribe: {}, adopt: {})
+        })
+        XCTAssertEqual(events, ["settled", "stop"])
+    }
+
+    @MainActor
+    func testCancellingScopeChangeDoesNotResumePCMOrUnlockSavingConsent() async throws {
+        let flow = try RecordingFlow(start: record())
+        func feed() -> RecordingFlow.PCMResult {
+            flow.processPCM(allowed: { true }, write: {}, transcribe: {})
+        }
+        try flow.requestScopeChange(aiAnalysis: true, at: 5)
+        flow.cancelScopeChange()
+        XCTAssertTrue(flow.gate.canRecord)
+        XCTAssertEqual(flow.gate.log.records.count, 1)
+        XCTAssertEqual(feed(), .blocked)
+        flow.resume()
+        XCTAssertEqual(feed(), .written)
+        try flow.requestScopeChange(aiAnalysis: true, at: 6)
+        await flow.confirmScopeChange(record(.aiAnalysisGranted, at: 6, ai: true), persist: { _ in
+            flow.cancelScopeChange()
+            XCTAssertEqual(flow.gate.pendingConsentReason, .aiAnalysisGranted)
+            XCTAssertEqual(feed(), .blocked)
+        }, settled: { gate, failure in
+            XCTAssertNil(failure)
+            XCTAssertTrue(gate.log.allows(.aiAnalysis, at: 6))
+        }, stop: { XCTFail("Kein Speicherstopp") })
+    }
+
+    func testLegacyReasonsStillDecodeAndRoundTripWithoutNewRequiredFields() throws {
+        let json = Data(#"{"confirmedAt":0,"channel":"app","reason":"personJoined","noticeVersion":"2026-11-04","scopes":["recording","transcription"],"purpose":"Protokoll","controller":"Amt 12","retentionDays":90,"audioOffset":12}"#.utf8)
+        let legacy = try JSONDecoder().decode(ConsentRecord.self, from: json)
+        XCTAssertEqual(legacy.reason, .personJoined)
+        XCTAssertEqual(try JSONDecoder().decode(ConsentRecord.self, from: JSONEncoder().encode(legacy)), legacy)
+        for reason in [ConsentRecord.Reason.start, .personJoined, .import, .ownVoice] {
+            let old = record(reason)
+            XCTAssertEqual(try JSONDecoder().decode(ConsentRecord.self, from: JSONEncoder().encode(old)), old)
+        }
+    }
+
+    func testRecordingSettingsPolicyLocksPipelineButAllowsIndependentPreferences() {
+        for setting in [LiveRecordingSetting.recognitionLanguage, .recognitionModel, .glossary, .microphoneProcessing, .consentTerms] {
+            XCTAssertEqual(setting.access(duringRecording: true), .locked)
+            XCTAssertEqual(setting.access(duringRecording: false), .editable)
+        }
+        XCTAssertEqual(LiveRecordingSetting.aiAnalysis.access(duringRecording: true), .requiresConsent)
+        for setting in [LiveRecordingSetting.appearance, .playback, .futureMeetings] {
+            XCTAssertEqual(setting.access(duringRecording: true), .editable)
+        }
+    }
+}
+
 final class LiveMeetingTests: XCTestCase {
     func testLanguageDecodesOldAndNewLiveSegments() throws {
         let old = Data(#"{"id":"a0","start":0,"end":1,"text":"Test","isFinal":true}"#.utf8)

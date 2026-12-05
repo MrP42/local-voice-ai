@@ -52,12 +52,15 @@ struct AblageButton: View {
 struct ModelPanel: View {
     @ObservedObject var model: VoiceModel
     @ObservedObject private var downloads = ModelDownloads.shared
+    /// Während einer Besprechung sind die Einstellungen der Erkennung für diese Aufnahme festgelegt (lva#1197).
+    @ObservedObject private var liveMeeting = MeetingLibrary.shared.liveMeeting
     @State private var importing = false
     @State private var accountShown = false
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
             List {
+                if liveMeeting.showsAsRunning { LiveMeetingSettingsNotice() }
                 Section {
                     NavigationLink { SpeechVoicePicker(model: model) } label: {
                         Label("Stimme & Hörprobe", systemImage: "speaker.wave.2")
@@ -65,6 +68,7 @@ struct ModelPanel: View {
                 }
                 Section { Button { accountShown = true } label: { Label("Konto & Sync", systemImage: "icloud") } }
                 Section("Mikrofon & Gespräch") { MicrophoneSettings(model: model) }
+                    .disabled(liveMeeting.locks(.microphoneProcessing))
                 BookTalkSettings()
                 MinutesModelSettings()
                 Section {
@@ -85,6 +89,7 @@ struct ModelPanel: View {
                         Text("Whisper Small").tag("ggml-small.bin")
                         Text("Whisper Large v3 Turbo").tag(LocalModel.turboName)
                     }
+                    .disabled(liveMeeting.locks(.recognitionModel))
                     HStack {
                         Text("Apple-Sprachdateien").font(.subheadline)
                         Spacer()

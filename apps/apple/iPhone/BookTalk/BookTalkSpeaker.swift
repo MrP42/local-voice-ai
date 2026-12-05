@@ -183,9 +183,7 @@ final class BookTalkSpeaker {
     /// Nach dem Zuhören steht die Sitzung auf `.playAndRecord`/`.voiceChat` oder ist aus: vor jeder Antwort
     /// wieder die Wiedergabe-Kategorie, wie sie auch das Vorlesen nutzt.
     private static func activatePlayback() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio)
-        try? session.setActive(true)
+        try? AudioSessionCoordinator.shared.preparePlayback()
     }
 
     /// Vorprüfung ohne Start (billig, früh aussteigen). Entscheidend ist `start`.

@@ -325,9 +325,13 @@ class LiveRefinementContracts(unittest.TestCase):
 
     def test_replacement_and_stale_summary_guard(self):
         model = read('iPhone/LiveMeeting/LiveMeetingModel.swift')
+        for path in ('iPhone/LiveMeeting/LiveMeetingModel.swift', 'iPhone/LiveMeeting/LiveMeetingViews.swift'):
+            self.assertNotRegex(read(path), r'(?m)^(?:<<<<<<<|=======|>>>>>>>)')
         self.assertIn('transcription?.refine(', model)
         self.assertIn('live.replaceRefined', read('VoiceCore/Sources/VoiceCore/TranscriptionFlow.swift'))
-        self.assertIn('transcriptVersion == live.transcript_version', model)
+        self.assertIn('let transcriptVersion = live.transcript_version', model)
+        self.assertIn('guard transcriptVersion == live.transcript_version else { return false }', model)
+        self.assertNotIn('live.transcriptVersion', model)
         self.assertIn('preferredSegments', read('iPhone/LiveMeeting/LiveSummarizer.swift'))
         core = read('VoiceCore/Sources/VoiceCore/LiveMeeting.swift')
         self.assertIn('decodeIfPresent(Bool.self, forKey: .refined) ?? false', core)
@@ -375,6 +379,9 @@ class Counterprobes(unittest.TestCase):
             (native, 'std::exp(double(score - best))', 'std::exp(double(score))', 'test_context_and_global_serialization'),
             (native, 'if (!acquire_whisper(lock, &deadline))', 'if (false)', 'test_all_native_mutations_take_gate'),
             (model, 'transcriptVersion == live.transcript_version', 'true', 'test_replacement_and_stale_summary_guard'),
+            (model, 'let transcriptVersion = live.transcript_version', 'let transcriptVersion = live.transcriptVersion', 'test_replacement_and_stale_summary_guard'),
+            (model, 'import SwiftUI', '<<<<<<< HEAD\nimport SwiftUI', 'test_replacement_and_stale_summary_guard'),
+            ('iPhone/LiveMeeting/LiveMeetingViews.swift', 'import SwiftUI', '<<<<<<< HEAD\nimport SwiftUI', 'test_replacement_and_stale_summary_guard'),
             (core, '!lines.isEmpty', 'true', 'test_short_ring_gap_and_empty_result_preserve_fallback'),
             ('iPhone/MeetingLibrary.swift', 'deferredRefinement: session.deferredRefinement', 'deferredRefinement: nil', 'test_deferred_ranges_survive_archive_import'),
             ('iPhone/LocalProviders.swift', 'string(forKey: "sttLanguage")', 'string(forKey: "primaryCode")', 'test_apple_keeps_region'),
