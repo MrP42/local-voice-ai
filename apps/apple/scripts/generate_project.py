@@ -59,6 +59,8 @@ for name, platform, bundle in [('VoicePhone','iphoneos','de.localvoice.prototype
     if platform=='watchos': info.update(WKApplication=True, WKCompanionAppBundleIdentifier='de.localvoice.prototype', CFBundleURLTypes=[{'CFBundleURLName':'de.localvoice.watch.navigation', 'CFBundleURLSchemes':['localvoice-watch']}])
     else: info.update(UILaunchScreen={}, UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait'])
     # Eigener Modell-Endpunkt im Heimnetz (Ollama, LM Studio) für den Gesprächsmodus: nur lokale Netze ohne TLS, alles andere bleibt https.
+    # Ohne .lproj gilt sonst „en“ als Entwicklungsregion: Systemtexte wie PasteButton („Paste“) oder „Cancel“ erschienen englisch.
+    if platform == 'iphoneos': info.update({'CFBundleDevelopmentRegion':'de'})
     if platform == 'iphoneos': info.update({'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True},
         'NSLocalNetworkUsageDescription':'Local Voice verbindet sich auf Wunsch mit einem Sprachmodell auf deinem PC im Heimnetz, zum Beispiel Ollama oder LM Studio. Dabei gehen nur deine Gesprächsanfragen an diesen PC.',
         'NSMicrophoneUsageDescription':'Nimmt deine ausdrücklich gestarteten Sprachnotizen, Besprechungen, Gespräche mit dem Assistenten und Fragen im Buch-Gespräch auf.',

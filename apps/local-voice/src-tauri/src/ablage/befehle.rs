@@ -45,10 +45,21 @@ fn semantik_download_fehler(e: anyhow::Error) -> String {
 mod richtlinie_tests {
     #[test]
     fn embedding_download_bewahrt_richtlinienpraefix() {
-        let text = crate::richtlinie::pruefen(&crate::richtlinie::Richtlinie::streng(),
-            crate::richtlinie::Vorgang::ProgrammDownload).unwrap_err();
-        assert_eq!(super::semantik_download_fehler(anyhow::Error::msg(text.clone()).context("synthetischer Kontext")), text);
-        assert!(super::semantik_download_fehler(anyhow::anyhow!("synthetischer Fehler")).starts_with("semantik.download:"));
+        let text = crate::richtlinie::pruefen(
+            &crate::richtlinie::Richtlinie::streng(),
+            crate::richtlinie::Vorgang::ProgrammDownload,
+        )
+        .unwrap_err();
+        assert_eq!(
+            super::semantik_download_fehler(
+                anyhow::Error::msg(text.clone()).context("synthetischer Kontext")
+            ),
+            text
+        );
+        assert!(
+            super::semantik_download_fehler(anyhow::anyhow!("synthetischer Fehler"))
+                .starts_with("semantik.download:")
+        );
     }
 }
 

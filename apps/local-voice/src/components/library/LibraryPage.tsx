@@ -35,7 +35,7 @@ import { BookCover } from "./BookCover";
 import { BookDetail } from "./BookDetail";
 import { AddBookDialog } from "./AddBookDialog";
 import { AudioBar } from "./AudioBar";
-import { ReaderNowPlayingBar } from "./ReaderNowPlayingBar";
+import { ReaderEndedStatus, ReaderNowPlayingBar } from "./ReaderNowPlayingBar";
 import {
   requestLibraryBook,
   usePendingLibraryBook,
@@ -1492,6 +1492,7 @@ export const LibraryPage: React.FC = () => {
             )}
           </>
         )}
+        <ReaderEndedStatus />
         {!(listening && !listening.pending && playing && playingEdition) && (
           <ReaderNowPlayingBar books={books ?? []} />
         )}

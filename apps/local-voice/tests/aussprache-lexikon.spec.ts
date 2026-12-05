@@ -10,7 +10,12 @@ const SHOTS = process.env.LEXIKON_SHOTS === "1";
 const SHOT_DIR = process.env.LV_SHOT_DIR ?? "docs/vorschau/aussprache-lexikon";
 type Theme = "light" | "dark";
 type Lex = {
+  sitzungen: number[];
   kontexte: { buch_id: string | null; seite_id: string | null }[];
+  eingang: string[];
+  wartend: string[];
+  abgelehnt: { buch_id: string | null; seite_id: string | null }[];
+  startKontext: ({ buch_id: string | null; seite_id: string | null } | null)[];
   gespeichert: { ziel: string; eintraege: unknown[] }[];
   vorschlagTexte: number[];
 };
@@ -27,10 +32,40 @@ async function bruecke(page: Page, theme: Theme = "light") {
       let callback = 0;
       const calls: string[] = [];
       const kontexte: unknown[] = [];
+      const sitzungen: number[] = [];
+      let sitzung = 0;
       // Künstliche Wartezeit (ms) für Vorschläge und Speichern, je Test setzbar.
       const verzoegerung = { vorschlaege: 0, speichern: 0 };
       // true: lexikon_kontext schlägt fehl (Kontext lässt sich nicht einstellen).
-      const stoerung = { kontext: false };
+      // haengt: lexikon_kontext antwortet nie. erstes: nur der erste Aufruf mit Buch schlaegt fehl.
+      // rueckfallVerz: Antwortzeit (ms) des globalen Rueckfalls (buch_id und seite_id null).
+      // zweiteSeite: pages_list/library_list kennen zusaetzlich Seite p2 (zweite Fassung von Buch b1).
+      const stoerung = {
+        kontext: false,
+        haengt: false,
+        erstes: false,
+        rueckfallVerz: 0,
+        // Antwortzeit (ms) je seite_id fuer Kontext-Aufrufe mit Buch.
+        seiteVerz: {} as Record<string, number>,
+        // Antwortzeit (ms) von library_list (Buchbezug der Seite steht noch aus).
+        bibliothekVerz: 0,
+        zweiteSeite: false,
+        // Diese Kontexte erst durch kontextFreigeben abschließen.
+        kontextHalten: [] as string[],
+      };
+      let kontextAufrufe = 0;
+      let kern = { sitzung: 0, epoche: 0 };
+      const wartend: string[] = [];
+      const freigaben = new Map<string, (() => void)[]>();
+      const kontextFreigeben = (key: string) => {
+        stoerung.kontextHalten = stoerung.kontextHalten.filter((k) => k !== key);
+        for (const freigeben of freigaben.get(key) ?? []) freigeben();
+        freigaben.delete(key);
+      };
+      const abgelehnt: unknown[] = [];
+      const startKontext: unknown[] = [];
+      let erstesGescheitert = false;
+      const eingang: string[] = [];
       const gespeichert: unknown[] = [];
       const vorschlagTexte: number[] = [];
       const lexika: Record<string, unknown[]> = {
@@ -89,7 +124,13 @@ async function bruecke(page: Page, theme: Theme = "light") {
       };
       Object.assign(window, {
         __lexikon: {
+          sitzungen,
           kontexte,
+          wartend,
+          kontextFreigeben,
+          abgelehnt,
+          startKontext,
+          eingang,
           gespeichert,
           vorschlagTexte,
           lexika,
@@ -150,10 +191,74 @@ async function bruecke(page: Page, theme: Theme = "light") {
             if (cmd.startsWith("library_transcription_"))
               return (window as any).__libraryTranscriptionMock(cmd, args);
             calls.push(cmd);
+            if (cmd.startsWith("tts_speak"))
+              startKontext.push(kontexte.at(-1) ?? null);
             switch (cmd) {
+              case "lexikon_sitzung":
+                return ++sitzung;
               case "lexikon_kontext":
+                kontextAufrufe += 1;
+                {
+                  const k0 = args?.kontext as {
+                    buch_id: string | null;
+                    seite_id: string | null;
+                  };
+                  eingang.push(`${k0.buch_id}|${k0.seite_id}`);
+                }
+                if (stoerung.haengt) return new Promise(() => {});
                 if (stoerung.kontext) throw "kontext_gestoert";
-                kontexte.push(args?.kontext);
+                if (
+                  stoerung.erstes &&
+                  (args?.kontext as { buch_id: string | null }).buch_id &&
+                  !erstesGescheitert
+                ) {
+                  erstesGescheitert = true;
+                  throw "kontext_gestoert";
+                }
+                {
+                  const k = args?.kontext as {
+                    buch_id: string | null;
+                    seite_id: string | null;
+                  };
+                  const key = `${k.buch_id}|${k.seite_id}`;
+                  if (stoerung.kontextHalten.includes(key)) {
+                    await new Promise<void>((resolve) => {
+                      const offen = freigaben.get(key) ?? [];
+                      offen.push(resolve);
+                      freigaben.set(key, offen);
+                      wartend.push(key);
+                    });
+                  }
+                  if (!k.buch_id && !k.seite_id && stoerung.rueckfallVerz)
+                    await new Promise((r) =>
+                      setTimeout(r, stoerung.rueckfallVerz),
+                    );
+                  const sv = k.seite_id ? stoerung.seiteVerz[k.seite_id] : 0;
+                  if (k.buch_id && sv)
+                    await new Promise((r) => setTimeout(r, sv));
+                }
+                {
+                  // Wie der Kern: kleinere Ladezählungen und kleinere Epochen
+                  // derselben Sitzung werden verworfen.
+                  const k = args?.kontext as {
+                    buch_id: string | null;
+                    seite_id: string | null;
+                    sitzung?: number;
+                    epoche?: number;
+                  };
+                  const sitzung = k.sitzung ?? 0;
+                  sitzungen.push(sitzung);
+                  const epoche = k.epoche ?? 0;
+                  if (
+                    sitzung < kern.sitzung ||
+                    (sitzung === kern.sitzung && epoche < kern.epoche)
+                  ) {
+                    abgelehnt.push({ buch_id: k.buch_id, seite_id: k.seite_id });
+                    return null;
+                  }
+                  kern = { sitzung, epoche };
+                  kontexte.push({ buch_id: k.buch_id, seite_id: k.seite_id });
+                }
                 return null;
               case "lexikon_laden": {
                 const ziel = args?.ziel as { art: string; id?: string };
@@ -216,9 +321,43 @@ async function bruecke(page: Page, theme: Theme = "light") {
               case "tts_server_status":
                 return { phase: "stopped", message: null };
               case "library_list":
-                return [buch];
+                if (stoerung.bibliothekVerz)
+                  await new Promise((r) =>
+                    setTimeout(r, stoerung.bibliothekVerz),
+                  );
+                return stoerung.zweiteSeite
+                  ? [
+                      {
+                        ...buch,
+                        editions: [
+                          {
+                            id: "e2",
+                            lang: "en",
+                            title: "Fiktivas Idee (zweite Fassung)",
+                            text: { ...buch.text, page_id: "p2" },
+                            audio_paths: [],
+                          },
+                          {
+                            id: "e3",
+                            lang: "fr",
+                            title: "Fiktivas Idee (dritte Fassung)",
+                            text: { ...buch.text, page_id: "p3" },
+                            audio_paths: [],
+                          },
+                        ],
+                      },
+                    ]
+                  : [buch];
               case "pages_list":
-                return [{ id: "p1", title: "Fiktivas Idee" }];
+                return stoerung.zweiteSeite
+                  ? [
+                      { id: "p1", title: "Fiktivas Idee" },
+                      { id: "p2", title: "Zweite Fassung" },
+                      { id: "p3", title: "Dritte Fassung" },
+                    ]
+                  : [{ id: "p1", title: "Fiktivas Idee" }];
+              case "plugin:dialog|save":
+                return "C:/projects/p1/export.wav";
               case "books_list":
               case "books_templates":
               case "books_memory_read":
@@ -276,6 +415,38 @@ async function oeffnen(page: Page) {
   await expect(dialog).toBeVisible();
   await expect(page.getByTestId("lexikon-wort-0")).toBeVisible();
   return dialog;
+}
+
+for (const methode of ["getItem", "setItem"] as const) {
+  test(`App startet bei QuotaExceededError in localStorage.${methode}`, async ({
+    page,
+  }) => {
+    await bruecke(page);
+    await page.addInitScript((methode) => {
+      const original = localStorage[methode].bind(localStorage);
+      Object.defineProperty(localStorage, methode, {
+        value(key: string, value: string) {
+          if (key === "lexikon-sitzung") {
+            throw new DOMException(
+              "Speicherquote überschritten",
+              "QuotaExceededError",
+            );
+          }
+          return original(key, value);
+        },
+      });
+    }, methode);
+    const editor = await openEditor(page);
+    await expect(editor).toBeVisible();
+    await expect
+      .poll(async () => (await lex(page)).sitzungen.length)
+      .toBeGreaterThan(0);
+    for (const sitzung of (await lex(page)).sitzungen) {
+      expect(Number.isInteger(sitzung)).toBe(true);
+      expect(sitzung).toBeGreaterThan(0);
+      expect(sitzung).toBeLessThanOrEqual(0xffffffff);
+    }
+  });
 }
 
 test("Kontext: Buch der Seite geht vor dem Vorlesen an den Kern", async ({
@@ -439,6 +610,294 @@ test("Kontext lässt sich nicht einstellen: Vorlesen startet nicht", async ({
     () => (window as unknown as { __lexikon: { calls: string[] } }).__lexikon.calls,
   );
   expect(calls.filter((c) => c.startsWith("tts_speak"))).toEqual([]);
+});
+
+test("Rückfall gegen späteren Seitenwechsel: der neue Buchkontext gewinnt", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.erstes = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  const vorher = (await lex(page)).eingang.filter((e) => e === "null|null")
+    .length;
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.rueckfallVerz = 2000;
+  });
+  await page.getByTestId("reader-play").click();
+  // Der Rückfall ist unterwegs (antwortet erst nach 2 s); jetzt Seite wechseln.
+  await expect
+    .poll(
+      async () =>
+        (await lex(page)).eingang.filter((e) => e === "null|null").length,
+      { timeout: 8000 },
+    )
+    .toBeGreaterThan(vorher);
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1), { timeout: 8000 })
+    .toEqual({ buch_id: "b1", seite_id: "p2" });
+  await page.waitForTimeout(2500);
+  expect((await lex(page)).kontexte.at(-1)).toEqual({
+    buch_id: "b1",
+    seite_id: "p2",
+  });
+});
+
+test("Später antwortender alter Rückfall setzt den Buchkontext nicht wieder global", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.erstes = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  const vorher = (await lex(page)).eingang.filter((e) => e === "null|null")
+    .length;
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.rueckfallVerz = 5000;
+  });
+  await page.getByTestId("reader-play").click();
+  await expect
+    .poll(
+      async () =>
+        (await lex(page)).eingang.filter((e) => e === "null|null").length,
+      { timeout: 8000 },
+    )
+    .toBeGreaterThan(vorher);
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  // Der Rückfall antwortet erst nach 5 s, also nach Ablauf seines Zeitlimits.
+  await page.waitForTimeout(6500);
+  const l = await lex(page);
+  expect(l.kontexte.at(-1)).toEqual({ buch_id: "b1", seite_id: "p2" });
+  expect(l.kontexte.some((k) => !k.buch_id && !k.seite_id)).toBe(true);
+});
+
+test("Spät eintreffende ältere Kontexte (Rückfall, p2) verwirft der Kern: p3 gewinnt", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.erstes = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  await page.evaluate(() => {
+    const st = (
+      window as unknown as {
+        __lexikon: { stoerung: { kontextHalten: string[] } };
+      }
+    ).__lexikon.stoerung;
+    st.kontextHalten = ["null|null", "b1|p2"];
+  });
+  await page.getByTestId("reader-play").click();
+  await expect
+    .poll(async () => (await lex(page)).wartend)
+    .toContain("null|null");
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).wartend)
+    .toContain("b1|p2");
+  await page.getByText("Dritte Fassung", { exact: true }).first().click();
+  const p3 = { buch_id: "b1", seite_id: "p3" };
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1))
+    .toEqual(p3);
+  const angenommen = (await lex(page)).kontexte.length;
+  // Erst nach bestätigtem p3 die alten Aufrufe freigeben, einzeln prüfen.
+  for (const [key, kontext] of [
+    ["b1|p2", { buch_id: "b1", seite_id: "p2" }],
+    ["null|null", { buch_id: null, seite_id: null }],
+  ] as const) {
+    await page.evaluate((key) => {
+      (
+        window as unknown as {
+          __lexikon: { kontextFreigeben: (key: string) => void };
+        }
+      ).__lexikon.kontextFreigeben(key);
+    }, key);
+    await expect
+      .poll(async () => (await lex(page)).abgelehnt)
+      .toContainEqual(kontext);
+    const l = await lex(page);
+    expect(l.kontexte).toHaveLength(angenommen);
+    expect(l.kontexte.at(-1)).toEqual(p3);
+  }
+});
+
+test("Hängender alter Kontext trifft nach dem neuen ein: der Kern verwirft ihn", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.zweiteSeite = true;
+    st.seiteVerz = { p1: 6000 };
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1), { timeout: 8000 })
+    .toEqual({ buch_id: "b1", seite_id: "p2" });
+  // p1 antwortet erst nach 6 s: er kommt nach dem neuen Kontext an.
+  await page.waitForTimeout(7000);
+  const l = await lex(page);
+  expect(l.kontexte.at(-1)).toEqual({ buch_id: "b1", seite_id: "p2" });
+  expect(l.kontexte.some((k) => k.seite_id === "p1")).toBe(false);
+  expect(l.abgelehnt).toContainEqual({ buch_id: "b1", seite_id: "p1" });
+});
+
+test("Vorlesen startet nur mit dem Kontext, den der Kern behält", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.seiteVerz = { p2: 4500 };
+  });
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await page.locator("textarea").first().fill(TEXT);
+  await page.getByTestId("reader-play").click();
+  await expect
+    .poll(
+      async () =>
+        (await lex(page)).calls.filter((c) => c.startsWith("tts_speak")).length,
+      { timeout: 10000 },
+    )
+    .toBeGreaterThan(0);
+  // Der Kontext für p2 (4,5 s) kam zu spät: Vorlesen läuft im „nur global“-Kontext
+  // des Rückfalls, und der späte p2-Aufruf darf diesen nicht mehr ändern.
+  await page.waitForTimeout(5500);
+  const l = await lex(page);
+  expect(l.startKontext[0]).toEqual({ buch_id: null, seite_id: null });
+  expect(l.kontexte.at(-1)).toEqual({ buch_id: null, seite_id: null });
+  expect(l.abgelehnt).toContainEqual({ buch_id: "b1", seite_id: "p2" });
+});
+
+test("Export wartet auf den Buchbezug von Seite A, Wechsel auf B: nichts wird exportiert", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.zweiteSeite = true;
+    st.bibliothekVerz = 2500;
+  });
+  await openEditor(page);
+  const speichern = page.getByTestId("tts-action-save");
+  await speichern.click();
+  // Der Export für Seite A wartet auf den Buchbezug; jetzt auf Seite B wechseln.
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.bibliothekVerz = 0;
+  });
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1), { timeout: 8000 })
+    .toEqual({ buch_id: "b1", seite_id: "p2" });
+  await page.waitForTimeout(1500);
+  const calls = (await lex(page)).calls;
+  expect(calls.filter((c) => c === "tts_speak_to_file")).toEqual([]);
+  await expect(page.getByText(/Vorlesen nicht gestartet/).first()).toBeVisible();
+});
+
+test("Seitenwechsel während des Wartens: überholter Rückfall wird gar nicht gesendet", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    const st = (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung;
+    st.haengt = true;
+    st.zweiteSeite = true;
+  });
+  await openEditor(page);
+  await expect
+    .poll(async () => (await lex(page)).eingang.includes("b1|p1"))
+    .toBe(true);
+  const vorher = (await lex(page)).eingang.length;
+  await page.getByTestId("reader-play").click();
+  await page.evaluate(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: Record<string, unknown> } }
+    ).__lexikon.stoerung.haengt = false;
+  });
+  await page.getByText("Zweite Fassung", { exact: true }).first().click();
+  await expect
+    .poll(async () => (await lex(page)).kontexte.at(-1), { timeout: 8000 })
+    .toEqual({ buch_id: "b1", seite_id: "p2" });
+  // Das Warten (3 s) läuft ab; der überholte Rückfall darf nichts mehr setzen.
+  await page.waitForTimeout(4500);
+  const l = await lex(page);
+  expect(l.kontexte.at(-1)).toEqual({ buch_id: "b1", seite_id: "p2" });
+  expect(l.eingang.slice(vorher)).not.toContain("null|null");
+});
+
+test("Kontext hängt: Export endet mit Meldung und Speichern-Zustand ist zurückgesetzt", async ({
+  page,
+}) => {
+  await bruecke(page);
+  await page.addInitScript(() => {
+    (
+      window as unknown as { __lexikon: { stoerung: { haengt: boolean } } }
+    ).__lexikon.stoerung.haengt = true;
+  });
+  await openEditor(page);
+  const speichern = page.getByTestId("tts-action-save");
+  await speichern.click();
+  await expect(page.getByText(/Vorlesen nicht gestartet/).first()).toBeVisible({
+    timeout: 12000,
+  });
+  await expect(speichern).toBeEnabled();
+  const calls = await page.evaluate(
+    () => (window as unknown as { __lexikon: { calls: string[] } }).__lexikon.calls,
+  );
+  expect(calls.filter((c) => c === "tts_speak_to_file")).toEqual([]);
 });
 
 async function aufnahme(

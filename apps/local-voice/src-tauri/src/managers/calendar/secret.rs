@@ -77,8 +77,11 @@ pub fn dir_initialized() -> bool {
 }
 
 fn current_dir() -> Result<PathBuf, String> {
-    SECRETS_DIR
-        .read()
+    current_dir_from(&SECRETS_DIR)
+}
+
+fn current_dir_from(dir: &RwLock<Option<PathBuf>>) -> Result<PathBuf, String> {
+    dir.read()
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .ok_or_else(|| "Der Geheimnisspeicher ist nicht initialisiert.".to_string())
@@ -805,11 +808,13 @@ mod tests {
     }
 
     #[test]
-    fn the_global_store_needs_init() {
-        // Ohne `init_dir` (in diesem Test-Prozess wird es nirgends gesetzt)
-        // verweigert der Speicher, statt irgendwohin zu schreiben.
-        assert!(secret_put("src-01", b"x").is_err());
-        assert!(secret_get("src-01").is_err());
-        secret_delete("src-01");
+    fn the_store_needs_init() {
+        // Eigener Zustand: Andere Tests dürfen den globalen Speicher initialisieren.
+        let dir = RwLock::new(None);
+        assert!(current_dir_from(&dir).is_err());
+
+        let path = PathBuf::from("secrets");
+        *dir.write().unwrap() = Some(path.clone());
+        assert_eq!(current_dir_from(&dir).unwrap(), path);
     }
 }

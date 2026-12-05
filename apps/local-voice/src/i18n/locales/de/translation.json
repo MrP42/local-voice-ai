@@ -9620,7 +9620,7 @@
     "suchen": "Suchen"
   },
   "library": {
-    "nowPlaying": {"region": "Wird vorgelesen: {{title}}", "speaking": "Wird vorgelesen", "paused": "Angehalten", "pause": "Vorlesen anhalten", "resume": "Vorlesen fortsetzen", "open": "Zum Leser"},
+    "nowPlaying": {"region": "Wird vorgelesen: {{title}}", "speaking": "Wird vorgelesen", "paused": "Angehalten", "pause": "Vorlesen anhalten", "resume": "Vorlesen fortsetzen", "open": "Zum Leser", "ended": "Vorlesen beendet"},
     "transcriptionControls": {
       "tempo": "Tempo der Hörbuch-Transkription",
       "tempoHint": "Bestimmt, wie viel Rechenleistung die Hörbuch-Transkription nutzt. Wirkt ab dem nächsten Audioblock.",

@@ -12,6 +12,7 @@ use super::aussprache::Schutz;
 use super::protocol;
 use crate::settings::{AppSettings, FunctionModel, PostProcessProvider, FN_AUSSPRACHE_LEXIKON};
 
+pub(crate) mod epoche;
 pub(crate) mod speicher;
 pub use speicher::{LexikonKontext, LexikonZiel};
 pub(super) use speicher::fuer_kontext;

@@ -23,6 +23,7 @@
 //! | `delay_ms` | so lange schlafen, bevor etwas geschrieben wird |
 //! | `marker` | Datei, die NACH der Verzögerung entsteht (fehlt sie, wurde der Prozess vorher beendet) |
 //! | `fail_code`, `fail_stderr` | mit diesem Code und dieser Meldung auf stderr enden |
+//! | `mode=wait_for_kill` | Startsignal und Dateisperre halten, bis der Prozess beendet wird |
 //! | `mode` | `no_output` (Erfolg ohne Datei), `bad_wav` (Müll), `empty_wav` (Kopf ohne Daten), `streaming_header` (Längenfelder `0xFFFFFFFF`) |
 //!
 //! Der Fake verhält sich wie ein `clap`-CLI: ein Argument mit führendem `-`
@@ -45,6 +46,16 @@ fn env_or_unset(k: &str) -> String {
     std::env::var(k).unwrap_or_else(|_| "unset".to_string())
 }
 
+// Die Sperre wird auch bei hartem Kill vom Betriebssystem freigegeben.
+fn hold_until_killed(marker: &std::path::Path) -> ! {
+    let lock = std::fs::File::create(marker.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    let tmp = marker.with_extension("tmp");
+    std::fs::write(&tmp, "started").unwrap();
+    std::fs::rename(tmp, marker).unwrap();
+    loop { std::thread::park(); }
+}
+
 fn main() {
     let exe = std::env::current_exe().unwrap();
     let dir = exe.parent().unwrap().to_path_buf();
@@ -59,6 +70,22 @@ fn main() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
 
+    if args.iter().any(|a| a == "--piper-child") {
+        hold_until_killed(&dir.join("hb"));
+    }
+    if matches!(get("mode").as_deref(), Some("piper_tree" | "piper_orphan")) {
+        let mut child = std::process::Command::new(&exe)
+            .arg("--piper-child")
+            .spawn().unwrap();
+        while !dir.join("hb").exists() {
+            assert!(child.try_wait().unwrap().is_none(), "Kind endete vor dem Startsignal");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if get("mode").as_deref() == Some("piper_orphan") { return; }
+        // stdin bleibt absichtlich ungelesen; stdout/stderr sind geerbt.
+        loop { std::thread::park(); }
+    }
+
     if let Some(log) = get("log") {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
             let _ = writeln!(f, "--- pid={}", std::process::id());
@@ -69,6 +96,10 @@ fn main() {
                 let _ = writeln!(f, "env={k}={}", env_or_unset(k));
             }
         }
+    }
+
+    if get("mode").as_deref() == Some("wait_for_kill") {
+        hold_until_killed(std::path::Path::new(&get("marker").unwrap()));
     }
 
     if args.iter().any(|a| a == "--version") {
@@ -409,5 +440,50 @@ impl FakePtts {
             .into_iter()
             .filter(|c| !c.has("--version") && !c.has("--list-voices"))
             .collect()
+    }
+}
+
+/// Derselbe echte Rust-Fake als Piper-Prozessbaum, ohne externe Skriptwerkzeuge.
+pub(crate) fn write_piper_tree(dir: &Path, orphan: bool) -> PathBuf {
+    let exe = dir.join(if cfg!(windows) { "piper.exe" } else { "piper" });
+    std::fs::copy(compiled_template(), &exe).unwrap();
+    let mode = if orphan { "piper_orphan" } else { "piper_tree" };
+    std::fs::write(dir.join("fake.cfg"), format!("mode={mode}\n")).unwrap();
+    exe
+}
+
+/// Das atomar veröffentlichte Signal entsteht erst nach Erwerb der Sperre.
+pub(crate) fn process_started(marker: &Path) -> bool {
+    marker.exists()
+}
+
+/// Ein lebendes Kind hält die Sperre; auch ein Zombie hat sie schon freigegeben.
+pub(crate) fn process_stopped(marker: &Path) -> bool {
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(marker.with_extension("lock"))
+        .expect("Sperrdatei des gestarteten Kindes");
+    match lock.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(e) => panic!("Prozesssperre nicht prüfbar: {e}"),
+    }
+}
+
+/// Pollt ein Ereignis; die Frist ist nur eine Notbremse gegen hängende Tests.
+pub(crate) fn wait_for_event(mut event: impl FnMut() -> bool, message: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !event() {
+        assert!(std::time::Instant::now() < deadline, "{message}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+pub(crate) async fn wait_for_event_async(mut event: impl FnMut() -> bool, message: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !event() {
+        assert!(std::time::Instant::now() < deadline, "{message}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }

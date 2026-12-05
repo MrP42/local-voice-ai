@@ -711,6 +711,108 @@ test("Wiedergabeleiste: Vorlesen läuft weiter, auch wenn man in der Bibliothek 
   await expect(page.getByTestId("reader-library-bar")).toBeVisible();
 });
 
+for (const multipart of [false, true]) {
+  test(`Wiedergabeleiste: ${multipart ? "Teilwechsel ohne Ende-Ansage, danach echtes Ende" : "das Ende wird angesagt, nicht jeder Satz"} (lva#1033)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript((multipart) => {
+      const w = window as any;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      if (multipart) {
+        w.__books.find((book: { id: string }) => book.id === "book_3").editions = [
+          { id: "ed_first", lang: "de", title: "Die Verwandlung", audio_paths: [],
+            text: { page_id: "page_3", origin: "document", source_name: "kafka.epub" } },
+          { id: "ed_next", lang: "de", title: "Teil 2", audio_paths: [],
+            text: { page_id: "page_1", origin: "document", source_name: "kafka.epub" } },
+        ];
+      }
+      w.__TAURI_INTERNALS__.invoke = (cmd: string, args: Record<string, unknown> = {}) => {
+        if (cmd === "books_list" && multipart)
+          return Promise.resolve([{ id: "parts", title: "Die Verwandlung", created_ms: 0,
+            page_ids: ["page_3", "page_1"], characters: [] }]);
+        if (["tts_speak_text", "tts_speak_text_from", "tts_speak_resume"].includes(cmd)) {
+          void invoke(cmd, args);
+          return new Promise((resolve) => { w.__endSpeak = () => resolve(null); });
+        }
+        if (cmd === "page_state_load" && args.id === "page_1" && w.__holdNextPart)
+          return new Promise((resolve) => {
+            w.__loadNextPart = async () => resolve(await invoke(cmd, args));
+          });
+        return invoke(cmd, args);
+      };
+    }, multipart);
+    await page.goto("/");
+    await page
+      .getByTestId("library-card")
+      .filter({ hasText: "Die Verwandlung" })
+      .getByTestId("library-play")
+      .click();
+    await expect
+      .poll(async () =>
+        (await calls(page, "tts_speak_text")).length +
+        (await calls(page, "tts_speak_resume")).length,
+      )
+      .toBeGreaterThan(0);
+    await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+    await emit(page, "tts-speak-progress", { position: 2, total: 12 });
+    await expect(page.getByTestId("reader-library-bar")).toBeVisible();
+    await page.getByTestId("reader-library-back").click();
+    const player = page.getByTestId("library-reader-player");
+    await expect(player).toBeVisible();
+    // Die Statusregion hängt dauerhaft in der Bibliothek, ist leer und liest
+    // den Satzzähler nicht vor.
+    const ended = page.getByTestId("library-reader-ended");
+    await expect(ended).toHaveAttribute("role", "status");
+    await expect(ended).toHaveText("");
+    await emit(page, "tts-speak-progress", { position: 5, total: 12 });
+    await expect(player).toContainText("Satz 6 von 12");
+    await expect(ended).toHaveText("");
+    // Auch eine kurz eingefügte Ansage wäre für die Live-Region falsch.
+    await ended.evaluate((region) => {
+      const w = window as any;
+      w.__endedAnnouncements = [];
+      new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes)
+            if (node.textContent) w.__endedAnnouncements.push(node.textContent);
+          if (record.type === "characterData" && record.target.textContent)
+            w.__endedAnnouncements.push(record.target.textContent);
+        }
+      }).observe(region, { childList: true, characterData: true, subtree: true });
+    });
+    if (multipart) {
+      await page.evaluate(() => { (window as any).__holdNextPart = true; });
+      await emit(page, "tts-speak-progress", { position: 12, total: 12 });
+      await emit(page, "tts-state-changed", { phase: "stopped", message: null });
+      await page.evaluate(() => (window as any).__endSpeak());
+      await expect.poll(() => page.evaluate(() => typeof (window as any).__loadNextPart)).toBe("function");
+      await expect(ended).toHaveText("");
+      await page.evaluate(() => (window as any).__loadNextPart());
+      await expect.poll(async () =>
+        (await calls(page, "tts_speak_text")).length +
+        (await calls(page, "tts_speak_text_from")).length,
+      ).toBe(2);
+      await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+      await emit(page, "tts-speak-progress", { position: 1, total: 12 });
+      await expect(ended).toHaveText("");
+      expect(await page.evaluate(() => (window as any).__endedAnnouncements)).toEqual([]);
+    }
+    // Letzter Satz fertig, Leser steht: die Leiste verschwindet, die
+    // Statusregion bleibt und sagt das Ende an.
+    await emit(page, "tts-speak-progress", { position: 12, total: 12 });
+    await emit(page, "tts-state-changed", { phase: "stopped", message: null });
+    await page.evaluate(() => (window as any).__endSpeak());
+    await expect(player).toHaveCount(0);
+    await expect(ended).toHaveText("Vorlesen beendet");
+    // Startet das Vorlesen erneut, wird die alte Meldung zurückgenommen.
+    await emit(page, "tts-state-changed", { phase: "speaking", message: null });
+    await emit(page, "tts-speak-progress", { position: 1, total: 12 });
+    await expect(player).toBeVisible();
+    await expect(ended).toHaveText("");
+  });
+}
+
 test("Hörbuch zu vorhandenem Buch: wird angehängt, kein zweiter Eintrag", async ({
   page,
 }) => {
@@ -1684,20 +1786,17 @@ test("Mitlesen: der gehörte Absatz ist hervorgehoben, Klick springt, gemeinsame
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   // Gemeinsame Position: der Textfortschritt steht am Beginn von Absatz 3.
   const { text, sync } = followText();
+  // Beide Grenzen gemeinsam abwarten: der alte Stand aus Absatz 7 erfüllt
+  // die Untergrenze bereits, bevor seeked die neue Stelle gesichert hat.
   await expect
-    .poll(() =>
-      page.evaluate(() => {
+    .poll(async () => {
+      const offset = await page.evaluate(() => {
         const raw = window.localStorage.getItem("lva.ui.progress.text:page_m:original");
         return raw ? (JSON.parse(raw).offset as number) : null;
-      }),
-    )
-    .toBeGreaterThanOrEqual(sync[2].chars - 2);
-  const offset = await page.evaluate(
-    () =>
-      JSON.parse(window.localStorage.getItem("lva.ui.progress.text:page_m:original") ?? "{}")
-        .offset,
-  );
-  expect(offset).toBeLessThan(sync[3].chars);
+      });
+      return offset !== null && offset >= sync[2].chars - 2 && offset < sync[3].chars;
+    })
+    .toBe(true);
   expect(
     await page.evaluate(() => window.localStorage.getItem("lva.ui.tts.resume.page_m:original")),
   ).not.toBeNull();
@@ -1845,9 +1944,19 @@ test("Textzeile über der Hörleiste: ruhiger Abschnitt, gehörter Satz markiert
   expect(h).toBeGreaterThanOrEqual(44);
   // Weiterhören innerhalb des Abschnitts: der Text bleibt stehen, nur die
   // Markierung wandert (kein Umblättern im Halbsatztakt).
-  await page.getByTestId("library-audiobar-toggle").click();
-  await expect(now).toHaveText(/^Der Text läuft hier/, { timeout: 5000 });
-  await pause(page);
+  // Einen normalen Zeitfortschritt melden, ohne seeking und ohne Abhängigkeit
+  // von der Echtzeit-Wiedergabe im parallelen Chromium-Lauf. Teil 2: 6 s = 16 s.
+  const audio = page.locator('[data-testid="library-audiobar"] audio');
+  await expect.poll(() => audio.evaluate((el: HTMLAudioElement) => !el.seeking)).toBe(true);
+  await audio.evaluate((el: HTMLAudioElement) => {
+    Object.defineProperty(el, "currentTime", { configurable: true, value: 6 });
+    try {
+      el.dispatchEvent(new Event("timeupdate"));
+    } finally {
+      delete (el as unknown as { currentTime?: number }).currentTime;
+    }
+  });
+  await expect(now).toHaveText(/^Der Text läuft hier/);
   expect(await passage.innerText()).toBe(before);
   expect((await line.boundingBox())!.height).toBe(h);
   await expect(page.locator(".library-audiobar__done")).toHaveCount(1);

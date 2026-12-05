@@ -550,13 +550,15 @@ fn allowlist_modellaufrufe_alle_wege_ueber_das_tor() {
         "voice_call/projekt.rs",
         "projekte/zustand.rs",
     ];
-    const OHNE_PROJEKTKONTEXT: [&str; 8] = [
+    const OHNE_PROJEKTKONTEXT: [&str; 9] = [
         "actions.rs",
         "book_ai/talk/mod.rs",
         "books.rs",
         "managers/meetings/chat/controller.rs",
         "summarizer.rs",
         "sync/booktalk_relay.rs",
+        // Modell-Relay: versendet Nachrichten der Anfrage, liest keinen Projektkontext und nutzt kein Tor.
+        "sync/model_chat.rs",
         "tagging.rs",
         "translator.rs",
     ];

@@ -138,6 +138,10 @@ import { documentBasisText, useDocumentBasis } from "./language/documentBasis";
 import { useRegenerateGuard } from "./useRegenerateGuard";
 import { DiarizationModelButton } from "./DiarizationModelButton";
 import { TabList } from "../../ui/TabList";
+import {
+  DEFAULT_DOUBLE_CLICK_INTERVAL_MS,
+  loadDoubleClickInterval,
+} from "@/lib/doubleClickInterval";
 
 const formatMmSs = (ms: number) => {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
@@ -170,15 +174,6 @@ export interface MeetingDetailSlots {
   /** lva#1026: Platz der schwebenden Wiedergabe-Leiste. */
   dock?: HTMLElement | null;
 }
-
-/**
- * lva#1026, lva#1058: so lange wartet ein Klick auf eine Transkriptzeile, bevor er
- * abspielt. Ein Doppel- oder Dreifachklick (Wort bzw. Zeile auswählen) löst so keinen
- * Sprung aus. Die Doppelklickzeit des Systems lässt sich im WebView nicht lesen; 500 ms
- * ist der Standard von Windows und macOS (der Browser zählt `detail` nach derselben
- * Zeit), deshalb reicht eine Wartezeit in dieser Höhe auch für langsame Doppelklicks.
- */
-const ROW_CLICK_DELAY_MS = 500;
 
 /** Steht eine Textauswahl (nicht nur ein Cursor) in `el`? */
 const selectsIn = (el: Element): boolean => {
@@ -480,6 +475,18 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       : null;
   });
   const rowClickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [rowClickDelayMs, setRowClickDelayMs] = useState(
+    DEFAULT_DOUBLE_CLICK_INTERVAL_MS,
+  );
+  useEffect(() => {
+    let active = true;
+    void loadDoubleClickInterval(commands.systemDoppelklickzeit).then((ms) => {
+      if (active) setRowClickDelayMs(ms);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   useEffect(
     () => () => {
       if (rowClickTimer.current) clearTimeout(rowClickTimer.current);
@@ -514,7 +521,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       rowClickTimer.current = null;
       if (selectsIn(row)) return;
       playerRef.current.seek(segment.start_ms, segment.channel);
-    }, ROW_CLICK_DELAY_MS);
+    }, rowClickDelayMs);
   };
   const slideMarksBySegment = useMemo(
     () => marksBySegment(segments, slideMarks(slides)),

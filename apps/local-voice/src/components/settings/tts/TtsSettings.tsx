@@ -110,6 +110,7 @@ import { ReaderDrop } from "@/components/library/ReaderDrop";
 import {
   getReaderOrigin,
   originCovers,
+  publishReaderEnded,
   publishReaderNowPlaying,
   requestLibraryBook,
   setReaderOrigin,
@@ -287,6 +288,27 @@ const storedActivePage = (): string | null => {
     return null;
   }
 };
+
+/** Obergrenze für das Warten auf den Aussprache-Kontext im Kern (lva#992). */
+const LEXIKON_ZEITLIMIT_MS = 3000;
+type LexikonKontextWahl = { buch_id: string | null; seite_id: string | null };
+/** Pro Seitenladung eine Sitzung vom weiterlaufenden Kern (lva#1122). */
+let lexikonSitzung: Promise<number> | undefined;
+const ladeLexikonSitzung = () => {
+  lexikonSitzung ??= commands
+    .lexikonSitzung()
+    .then((r) => {
+      if (r.status !== "ok") throw new Error(r.error);
+      return r.data;
+    })
+    .catch((e: unknown) => {
+      lexikonSitzung = undefined;
+      throw e;
+    });
+  return lexikonSitzung;
+};
+let lexikonEpoche = 0;
+const naechsteLexikonEpoche = () => ++lexikonEpoche;
 
 const speedLabel = (value: number) =>
   `${value.toFixed(2).replace(".", ",")}\u00d7`;
@@ -1599,6 +1621,7 @@ export const TtsSettings = () => {
       endPartSession(session);
       setLastError(result.error);
     } else {
+      if (onlyOne && readerOrigin) publishReaderEnded();
       continueWithNextPart(session);
       if (followFrom !== null) await followTranslation(followFrom, token);
     }
@@ -1753,6 +1776,7 @@ export const TtsSettings = () => {
    * decken sie sich, gehoert Stopp weg.
    */
   const stopSpeaking = () => {
+    if (readerOrigin && readerSession.active) publishReaderEnded();
     speakToken.current += 1;
     setWaitingForTranslation(false);
     void commands.ttsCancel();
@@ -2009,7 +2033,30 @@ export const TtsSettings = () => {
     promise: Promise<boolean>;
     aufloesen?: (p: Promise<boolean>) => void;
   }>({ promise: Promise.resolve(true) });
+  // Generation des Kontexts: jeder Lauf des Effekts zählt hoch (lva#992).
+  const lexikonGen = useRef(0);
+  // Generation, deren Kontext der Kern zuletzt bestätigt hat und die danach durch
+  // keinen anderen Aufruf (etwa den Rückfall) wieder abgelöst wurde.
+  const lexikonGesetzt = useRef(-1);
+  // Stand beim letzten Lauf des Effekts: stand der Buchbezug schon fest?
+  const lexikonBereitNun = useRef(false);
+  // Jeder Aufruf trägt beim Senden eine fortlaufende Nummer; der Kern verwirft einen
+  // Aufruf, der nach einem neueren eintrifft. So kann ein hängender alter Aufruf den
+  // neuen nie überschreiben, auch nicht nach Ablauf eines Zeitlimits.
+  const lexikonSenden = (kontext: LexikonKontextWahl) => {
+    const epoche = naechsteLexikonEpoche();
+    const antwort = ladeLexikonSitzung().then((sitzung) =>
+      commands.lexikonKontext({
+        ...kontext,
+        sitzung,
+        epoche,
+      }),
+    );
+    return { antwort, epoche };
+  };
   useEffect(() => {
+    const gen = ++lexikonGen.current;
+    lexikonBereitNun.current = lexikonBereit;
     if (!lexikonBereit) {
       if (!lexikonKontext.current.aufloesen) {
         let aufloesen: (p: Promise<boolean>) => void = () => {};
@@ -2020,39 +2067,85 @@ export const TtsSettings = () => {
       }
       return;
     }
-    const p = commands
-      .lexikonKontext({ buch_id: lexikonBuch, seite_id: activePage || null })
+    const { antwort, epoche } = lexikonSenden({
+      buch_id: lexikonBuch,
+      seite_id: activePage || null,
+    });
+    const p = antwort
       .then((r) => {
         if (r.status !== "ok") throw new Error(r.error);
+        // Nur bestätigen, wenn weder ein neuerer Kontext noch der Rückfall folgte.
+        if (gen === lexikonGen.current && epoche === lexikonEpoche)
+          lexikonGesetzt.current = gen;
         return true;
       })
       .catch((e: unknown) => {
-        toast.error(t("tts.lexikon.kontextFehler"), {
-          description: e instanceof Error ? e.message : String(e),
-        });
+        if (gen === lexikonGen.current)
+          toast.error(t("tts.lexikon.kontextFehler"), {
+            description: e instanceof Error ? e.message : String(e),
+          });
         return false;
       });
     const offen = lexikonKontext.current.aufloesen;
     lexikonKontext.current = { promise: p };
     offen?.(p);
   }, [lexikonBereit, lexikonBuch, activePage, t]);
-  // Darf synthetisiert werden? Ist der Kontext nach 3 s nicht gesetzt oder schlug er
-  // fehl, wird er auf „nur global“ zurückgesetzt, damit nie die Regeln eines anderen
-  // Buchs gelten. Gelingt auch das nicht, startet nichts (Codex #990).
+  // Darf synthetisiert werden? Nur, wenn der Kern den Kontext der aktuellen Generation
+  // bestätigt hat. Ist er nach 3 s nicht gesetzt oder schlug er fehl, wird er auf
+  // „nur global“ zurückgesetzt, damit nie die Regeln eines anderen Buchs gelten.
+  // Gelingt auch das nicht (oder nicht binnen 3 s), oder wechselt der Kontext
+  // währenddessen, startet nichts (Codex #990, lva#992).
   const lexikonKontextAbwarten = async (): Promise<boolean> => {
-    const ergebnis = await Promise.race([
-      lexikonKontext.current.promise,
-      new Promise<"zeit">((r) => setTimeout(() => r("zeit"), 3000)),
-    ]);
-    if (ergebnis === true) return true;
-    const r = await commands
-      .lexikonKontext({ buch_id: null, seite_id: null })
-      .catch(() => null);
-    if (r && r.status === "ok") {
-      if (ergebnis === "zeit") toast(t("tts.lexikon.kontextZeit"));
-      return true;
+    const frist = Date.now() + LEXIKON_ZEITLIMIT_MS;
+    // Der Auftrag gehört zur Seite, die beim Start offen war: Wechselt sie
+    // währenddessen, startet nichts (der Text stammt von der alten Seite). Stand
+    // der Kontext schon fest, gilt auch jeder Wechsel des Kontexts als überholt;
+    // steht erst der Buchbezug derselben Seite aus, darf er das Warten beenden.
+    const seite0 = activePageRef.current;
+    const gen0 = lexikonGen.current;
+    const strikt = lexikonBereitNun.current;
+    let ergebnis: boolean | "zeit" = "zeit";
+    let zuletzt: Promise<boolean> | null = null;
+    for (;;) {
+      const promise = lexikonKontext.current.promise;
+      // Dasselbe Versprechen noch einmal abzuwarten brächte nichts Neues.
+      if (promise === zuletzt) break;
+      zuletzt = promise;
+      ergebnis = await Promise.race([
+        promise,
+        new Promise<"zeit">((r) =>
+          setTimeout(() => r("zeit"), Math.max(0, frist - Date.now())),
+        ),
+      ]);
+      // Ein inzwischen überholter Kontext zählt nicht: auf den neuen warten.
+      if (
+        ergebnis === true &&
+        lexikonGesetzt.current !== lexikonGen.current &&
+        Date.now() < frist
+      )
+        continue;
+      break;
     }
-    return false;
+    if (activePageRef.current !== seite0) return false;
+    if (strikt && gen0 !== lexikonGen.current) return false;
+    if (ergebnis === true && lexikonGesetzt.current === lexikonGen.current)
+      return true;
+    const gen = lexikonGen.current;
+    const rueckfall = await Promise.race([
+      lexikonSenden({ buch_id: null, seite_id: null }).antwort,
+      new Promise<null>((r) =>
+        setTimeout(() => r(null), LEXIKON_ZEITLIMIT_MS),
+      ),
+    ]).catch(() => null);
+    if (
+      !rueckfall ||
+      rueckfall.status !== "ok" ||
+      gen !== lexikonGen.current ||
+      activePageRef.current !== seite0
+    )
+      return false;
+    if (ergebnis === "zeit") toast(t("tts.lexikon.kontextZeit"));
+    return true;
   };
   const lexikonKontextFehler = () => ({
     status: "error" as const,
@@ -3062,9 +3155,15 @@ export const TtsSettings = () => {
     const next = nextPartRef.current;
     if (!progress || progress.total === 0 || progress.position < progress.total)
       return;
-    if (activePageRef.current !== session.page || !next) return;
-    if (sessionTab.current !== "original" || tabRef.current !== "original")
+    if (
+      activePageRef.current !== session.page ||
+      !next ||
+      sessionTab.current !== "original" ||
+      tabRef.current !== "original"
+    ) {
+      if (readerOrigin) publishReaderEnded();
       return;
+    }
     autoplayPage.current = next.id;
     setActivePage(next.id);
     toast(t("tts.parts.next", { title: next.title }));

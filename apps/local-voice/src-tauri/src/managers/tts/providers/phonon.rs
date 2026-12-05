@@ -1754,7 +1754,9 @@ impl TtsProvider for PhononProvider {
 mod tests {
     use super::*;
     use crate::managers::tts::providers::contract_tests::{contract_suite, ContractExpect};
-    use crate::managers::tts::providers::phonon_fake::{fake_ptts, FakeOpts, FakePtts};
+    use crate::managers::tts::providers::phonon_fake::{
+        fake_ptts, process_started, process_stopped, wait_for_event_async, FakeOpts, FakePtts,
+    };
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -1796,13 +1798,40 @@ mod tests {
         }
     }
 
+    /// Warten auf echten Prozessstart, dann ausschließlich die Testuhr bewegen.
+    async fn expire_after_start<T>(
+        marker: &Path,
+        timeout: Duration,
+        future: impl std::future::Future<Output = T>,
+    ) -> T {
+        tokio::pin!(future);
+        let started = Instant::now();
+        loop {
+            tokio::select! {
+                _ = &mut future => panic!("Aufruf endete vor dem Startsignal"),
+                _ = tokio::task::yield_now() => {}
+            }
+            if process_started(marker) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "ptts startet nicht"
+            );
+        }
+        tokio::time::advance(timeout).await;
+        tokio::time::timeout(Duration::from_secs(60), future)
+            .await
+            .expect("Aufruf kehrt nach der Frist zurück")
+    }
+
     // ---- Vertrag ------------------------------------------------------------
 
     #[tokio::test]
     async fn besteht_den_vertrag_mit_fake_ptts_inklusive_abbruch_und_frist() {
         let model = model_dir(&[]);
         let fast = fake_ptts(FakeOpts::default());
-        let slow = fake_ptts(FakeOpts::slow());
+        let slow = fake_ptts(FakeOpts::mode("wait_for_kill"));
         contract_suite(
             Arc::new(provider(&fast, &model)),
             ContractExpect::available()
@@ -1810,18 +1839,15 @@ mod tests {
                 .with_slow(Arc::new(provider(&slow, &model))),
         )
         .await;
-        // Die langsamen Läufe wurden abgebrochen/ausgezeitet: der Fake schläft
-        // 1,5 s und schreibt den Marker erst danach. Jeder dieser Läufe endete
-        // spätestens jetzt; wartet man die volle Schlafzeit ab, darf der Marker
-        // nie entstehen — alle Prozesse wurden wirklich beendet.
-        tokio::time::sleep(Duration::from_millis(1800)).await;
-        assert!(
-            !slow.marker.exists(),
-            "der langsame Fake lief nach Abbruch/Frist weiter"
-        );
-        // Dass die Prozesse wirklich gestartet wurden (und nicht nur nie liefen),
-        // beweisen die Einzeltests `abbruch_beendet_den_kindprozess…` und
-        // `frist_beendet_den_kindprozess…` mit längerer Vorlaufzeit.
+        // Einzeltests verlangen zusätzlich den tatsächlichen Prozessstart.
+        // Auch hier muss jeder gestartete langsame Lauf beendet sein.
+        if process_started(&slow.marker) {
+            wait_for_event_async(
+                || process_stopped(&slow.marker),
+                "langsames ptts läuft weiter",
+            )
+            .await;
+        }
     }
 
     #[tokio::test]
@@ -2624,33 +2650,24 @@ mod tests {
 
     /// Befund 7: hängt der Katalog (`--list-voices`), kommt nach der INNEREN
     /// Frist die lokale Teilliste — nicht erst nichts nach der äußeren.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn haengt_der_stimmenkatalog_kommt_die_lokale_teilliste_nach_der_inneren_frist() {
         let model = model_dir(&["Lokal"]);
-        let fake = fake_ptts(FakeOpts {
-            voices_out: Some("Ava de\nBen en\n".to_string()),
-            voices_delay_ms: Some(4000),
-            ..Default::default()
-        });
+        let fake = fake_ptts(FakeOpts::mode("wait_for_kill"));
         let mut c = cfg(&fake, &model);
         c.allow_network = true;
+        let timeout = Duration::from_secs(120);
         let p = PhononProvider::new(c)
             .with_ram_gate(|_| Ok(64 * 1024))
-            .with_list_voices_timeout(Duration::from_millis(300));
-        let started = Instant::now();
-        let v = p.list_voices(None).await.unwrap();
-        let took = started.elapsed();
-        assert!(
-            took < Duration::from_secs(3),
-            "die innere Frist greift: {took:?}"
-        );
-        // Der Katalog wurde versucht: die Liste wartete die innere Frist ab. (Das
-        // Protokoll des Fakes taugt dafür nicht — auf einem ausgelasteten Rechner
-        // startet der Prozess manchmal erst NACH der 300-ms-Frist.)
-        assert!(
-            took >= Duration::from_millis(250),
-            "die Liste wartete die innere Frist ab: {took:?}"
-        );
+            .with_list_voices_timeout(timeout);
+        let v = expire_after_start(&fake.marker, timeout, p.list_voices(None))
+            .await
+            .unwrap();
+        wait_for_event_async(
+            || process_stopped(&fake.marker),
+            "ptts --list-voices läuft weiter",
+        )
+        .await;
         let ids: Vec<&str> = v.iter().map(|v| v.id.as_str()).collect();
         assert_eq!(ids, ["default", "Lokal"], "nur die lokale Teilliste");
     }
@@ -2783,16 +2800,13 @@ mod tests {
         assert_eq!(h.device, Some(Device::Cpu));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn health_beendet_ein_haengendes_version_programm_nach_der_frist() {
         let model = model_dir(&[]);
-        let fake = fake_ptts(FakeOpts {
-            version_delay_ms: Some(2500),
-            ..Default::default()
-        });
-        let p = provider(&fake, &model).with_version_timeout(Duration::from_millis(300));
-        let started = Instant::now();
-        let h = p.health_check().await;
+        let fake = fake_ptts(FakeOpts::mode("wait_for_kill"));
+        let timeout = Duration::from_secs(120);
+        let p = provider(&fake, &model).with_version_timeout(timeout);
+        let h = expire_after_start(&fake.marker, timeout, p.health_check()).await;
         assert!(!h.available);
         assert!(
             h.reason
@@ -2801,12 +2815,11 @@ mod tests {
                 .contains("Startprüfung hat das Zeitlimit überschritten"),
             "{h:?}"
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
-        tokio::time::sleep(Duration::from_millis(2600)).await;
-        assert!(
-            !fake.marker.exists(),
-            "hängendes ptts --version lief weiter"
-        );
+        wait_for_event_async(
+            || process_stopped(&fake.marker),
+            "ptts --version läuft weiter",
+        )
+        .await;
     }
 
     // ---- Fehlschläge des Programms --------------------------------------------
@@ -2965,94 +2978,100 @@ mod tests {
     #[tokio::test]
     async fn abbruch_beendet_den_kindprozess_und_raeumt_auf() {
         let model = model_dir(&[]);
-        let fake = fake_ptts(FakeOpts {
-            delay_ms: Some(2500),
-            ..Default::default()
-        });
-        let p = Arc::new(provider(&fake, &model));
+        let fake = fake_ptts(FakeOpts::mode("wait_for_kill"));
+        let p = provider(&fake, &model);
         let cancel = CancelToken::new("kill-test");
-        let c2 = cancel.clone();
-        let started = Instant::now();
-        let canceller = async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            c2.cancel();
+        let canceller = async {
+            wait_for_event_async(|| process_started(&fake.marker), "ptts startet nicht").await;
+            cancel.cancel();
         };
-        let (r, ()) =
-            futures_util::future::join(p.synthesize("Ein Satz.", &opts(), &cancel), canceller)
-                .await;
+        let (r, ()) = tokio::time::timeout(
+            Duration::from_secs(60),
+            futures_util::future::join(
+                p.synthesize(
+                    "Ein Satz.",
+                    &SynthesisOptions {
+                        timeout: Duration::from_secs(300),
+                        ..opts()
+                    },
+                    &cancel,
+                ),
+                canceller,
+            ),
+        )
+        .await
+        .expect("Synthese kehrt nach dem Abbruch zurück");
         assert_eq!(r.unwrap_err().kind, TtsErrorKind::Cancelled);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "Abbruch kam zu spät"
-        );
-        // Gestartet wurde der Prozess (Protokoll vorhanden) ...
+        wait_for_event_async(
+            || process_stopped(&fake.marker),
+            "ptts läuft nach Abbruch weiter",
+        )
+        .await;
         let calls = fake.synth_calls();
         assert_eq!(calls.len(), 1, "der Fake muss gelaufen sein");
         let out = PathBuf::from(calls[0].value_of("-o").unwrap());
-        // ... aber er wurde beendet, bevor er den Marker schrieb, und der
-        // Arbeitsordner ist weg.
-        tokio::time::sleep(Duration::from_millis(2600)).await;
-        assert!(
-            !fake.marker.exists(),
-            "Kindprozess lief nach dem Abbruch weiter"
-        );
         assert!(
             !out.parent().unwrap().exists(),
             "Arbeitsordner blieb liegen"
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn frist_beendet_den_kindprozess_und_ergibt_timeout() {
-        // Großzügige Abstände: unter Last (voller Testlauf) startet der Fake-Prozess spät.
-        // Frist 1,5 s, Fake schläft 6 s; die Prüfung bleibt scharf (Frist << Fake-Dauer).
         let model = model_dir(&[]);
-        let fake = fake_ptts(FakeOpts {
-            delay_ms: Some(6000),
-            ..Default::default()
-        });
+        let fake = fake_ptts(FakeOpts::mode("wait_for_kill"));
         let p = provider(&fake, &model);
         let mut o = opts();
-        o.timeout = Duration::from_millis(1500);
-        let started = Instant::now();
-        let e = p
-            .synthesize("Ein Satz.", &o, &CancelToken::detached())
-            .await
-            .unwrap_err();
+        o.timeout = Duration::from_secs(120);
+        let cancel = CancelToken::detached();
+        let e = expire_after_start(
+            &fake.marker,
+            o.timeout,
+            p.synthesize("Ein Satz.", &o, &cancel),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.kind, TtsErrorKind::Timeout);
         assert!(!e.retryable);
-        assert!(started.elapsed() < Duration::from_secs(5));
-        tokio::time::sleep(Duration::from_millis(6200)).await;
-        assert!(
-            !fake.marker.exists(),
-            "Kindprozess lief nach der Frist weiter"
-        );
-        // Den Aufruf hat der Fake nur protokolliert, wenn er vor der Frist überhaupt anlief.
-        if let Some(call) = fake.synth_calls().first() {
-            let out = PathBuf::from(call.value_of("-o").unwrap());
-            assert!(!out.parent().unwrap().exists());
-        }
+        wait_for_event_async(
+            || process_stopped(&fake.marker),
+            "ptts läuft nach Frist weiter",
+        )
+        .await;
+        let calls = fake.synth_calls();
+        assert_eq!(calls.len(), 1);
+        let out = PathBuf::from(calls[0].value_of("-o").unwrap());
+        assert!(!out.parent().unwrap().exists());
     }
 
     #[tokio::test]
     async fn abgebrochenes_future_beendet_ebenfalls_den_prozess() {
-        // Task-Abbruch statt Token (z. B. App-Ende): Drop des Futures genügt.
         let model = model_dir(&[]);
-        let fake = fake_ptts(FakeOpts {
-            delay_ms: Some(2500),
-            ..Default::default()
-        });
+        let fake = fake_ptts(FakeOpts::mode("wait_for_kill"));
         let p = Arc::new(provider(&fake, &model));
-        let p2 = p.clone();
         let task = tokio::spawn(async move {
-            p2.synthesize("Ein Satz.", &opts(), &CancelToken::detached())
-                .await
+            p.synthesize(
+                "Ein Satz.",
+                &SynthesisOptions {
+                    timeout: Duration::from_secs(300),
+                    ..opts()
+                },
+                &CancelToken::detached(),
+            )
+            .await
         });
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        wait_for_event_async(|| process_started(&fake.marker), "ptts startet nicht").await;
         task.abort();
-        let _ = task.await;
-        tokio::time::sleep(Duration::from_millis(2600)).await;
-        assert!(!fake.marker.exists());
+        assert!(task.await.unwrap_err().is_cancelled());
+        wait_for_event_async(
+            || process_stopped(&fake.marker),
+            "ptts läuft nach Drop weiter",
+        )
+        .await;
+        let calls = fake.synth_calls();
+        assert_eq!(calls.len(), 1);
+        let out = PathBuf::from(calls[0].value_of("-o").unwrap());
+        assert!(!out.parent().unwrap().exists());
     }
 
     #[tokio::test]

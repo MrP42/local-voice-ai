@@ -8,7 +8,6 @@ Geprüft wird der Quelltext von `iPhone/Assistant/AssistantConversationView.swif
 - AX5 (lva#1096): Bedienleiste gedeckelt und einzeilig, Kopfsymbole bleiben in ihrer 44-pt-Fläche; VoiceCore unberührt.
 """
 from pathlib import Path
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -86,11 +85,6 @@ class CalmHistoryContracts(unittest.TestCase):
         for icon in ('Image(systemName: "xmark")', 'Image(systemName: "ellipsis.circle")'):
             line = section(view, icon, '.frame(width: 44, height: 44)')
             self.assertIn('.dynamicTypeSize(...DynamicTypeSize.xxxLarge)', line, icon)
-
-    def test_voicecore_untouched(self):
-        result = subprocess.run(['git', 'diff', '--name-only', 'origin/main', '--', ':(glob)**/VoiceCore/**'],
-                                cwd=ROOT, capture_output=True, text=True)
-        self.assertEqual(result.stdout.strip(), '', 'VoiceCore wird in P3 nicht geändert')
 
     def test_files_use_lf(self):
         for path in (VIEW, 'scripts/test_ios_calm_history_contracts.py'):

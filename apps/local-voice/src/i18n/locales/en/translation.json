@@ -9620,7 +9620,7 @@
     "suchen": "Search"
   },
   "library": {
-    "nowPlaying": {"region": "Reading aloud: {{title}}", "speaking": "Reading aloud", "paused": "Paused", "pause": "Pause reading", "resume": "Resume reading", "open": "Open reader"},
+    "nowPlaying": {"region": "Reading aloud: {{title}}", "speaking": "Reading aloud", "paused": "Paused", "pause": "Pause reading", "resume": "Resume reading", "open": "Open reader", "ended": "Reading finished"},
     "transcriptionControls": {
       "tempo": "Audiobook transcription pace",
       "tempoHint": "Controls how much computing time audiobook transcription uses. Applies at the next audio block.",

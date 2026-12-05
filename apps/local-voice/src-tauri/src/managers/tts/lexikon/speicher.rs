@@ -25,6 +25,13 @@ pub enum LexikonZiel {
 pub struct LexikonKontext {
     pub buch_id: Option<String>,
     pub seite_id: Option<String>,
+    /// Vom Kern vergebene Ladezählung der Oberfläche und laufende
+    /// Nummer des Aufrufs (lva#992): ein verspätet eintreffender älterer Aufruf
+    /// wird verworfen. 0 = ohne Angabe.
+    #[serde(default)]
+    pub sitzung: u32,
+    #[serde(default)]
+    pub epoche: u32,
 }
 
 /// Page-`state.json` gehoert der Oberflaeche; `page_state_save` kennt keine Grenze, der
@@ -165,6 +172,13 @@ pub fn lexikon_speichern(app: AppHandle, ziel: LexikonZiel, eintraege: Vec<Lexik
         }
     }
     app.state::<Arc<super::super::TtsManager>>().lexikon_auffrischen()
+}
+
+/// Vergibt pro Seitenladung eine neue, vom Browser-Speicher unabhängige Sitzung.
+#[tauri::command]
+#[specta::specta]
+pub fn lexikon_sitzung(app: AppHandle) -> Result<u32, String> {
+    app.state::<Arc<super::super::TtsManager>>().lexikon_sitzung()
 }
 
 /// Vor einem Vorlese-/Vorpuffer-/Exportauftrag setzen; leer bedeutet ausschliesslich global.

@@ -11,8 +11,10 @@ import UniformTypeIdentifiers
 // MARK: - Reiter
 
 // Vorlesen-Redesign R3: Liste mit Schnellstart (Scannen, Fotos, Einfügen), Lesestand und „läuft“ je Zeile.
-// „Einfügen“ ist der Systemknopf `PasteButton`: Der Tipp ist die Zustimmung, die Seite entsteht ohne Prüfblatt
-// und öffnet sofort (Zwischenablage → Seite → „Vorlesen“ in zwei Tipps).
+// „Einfügen“ ist ein eigener Knopf mit `UIPasteboard` (nicht `PasteButton`): nur so sehen die drei Knöpfe gleich aus
+// und die Beschriftung ist deutsch. iOS fragt beim Lesen der Zwischenablage einmal nach; die Seite entsteht ohne
+// Prüfblatt und öffnet sofort (Zwischenablage → Seite → „Vorlesen“ in zwei Tipps).
+// Titel als `.inlineLarge`: großer Titel und Plus in einer Zeile, kein leerer Streifen über dem Titel.
 
 struct ReadingPagesTab: View {
     @ObservedObject var pages = ReadingPagesModel.shared
@@ -40,6 +42,7 @@ struct ReadingPagesTab: View {
             }
             .background(VoicePalette.background)
             .navigationTitle("Vorlesen")
+            .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -93,7 +96,8 @@ struct ReadingPagesTab: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .searchable(text: $query, prompt: "Titel oder Text")
+        // Suchfeld bleibt beim Scrollen stehen (Mac-Bilder #1129: sonst erst ganz oben wieder erreichbar).
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Titel oder Text")
         .overlay {
             if searching && visible.isEmpty { ContentUnavailableView.search(text: query) }
         }
@@ -136,16 +140,15 @@ struct ReadingPagesTab: View {
     }
 
     /// Schnellstart „Einfügen“: Text wird sofort eine Seite, die Seite öffnet. Fehler zeigt `ReadingPagesFeedback`.
-    private func paste(_ providers: [NSItemProvider]) {
-        Task { @MainActor in
-            var parts: [String] = []
-            for provider in providers {
-                if let string = await TextIntakeSheet.loadString(provider) { parts.append(string) }
-            }
-            guard let page = pages.createPage(pasted: parts.joined(separator: "\n\n")) else { return }
-            query = ""
-            path = [page.id]
-        }
+    /// `nil` heißt: Einfügen in der Systemabfrage abgelehnt oder kein Text mehr da – dann bleibt alles, wie es ist.
+    private func paste() {
+        // Alle Textelemente der Zwischenablage, nicht nur das erste (Codex-Review #1129).
+        let parts = (UIPasteboard.general.strings ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !parts.isEmpty else { return }
+        let text = parts.joined(separator: "\n\n")
+        guard let page = pages.createPage(pasted: text) else { return }
+        query = ""
+        path = [page.id]
     }
 }
 
@@ -156,8 +159,10 @@ struct ReadingPageQuickStart: View {
     @Binding var scanning: Bool
     let identifier: String
     let alwaysStacked: Bool
-    let onPaste: ([NSItemProvider]) -> Void
+    let onPaste: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// `hasStrings` fragt nicht nach (nur das Lesen von `string` löst die Systemabfrage aus).
+    @State private var clipboardHasText = UIPasteboard.general.hasStrings
 
     private var stacked: Bool { alwaysStacked || typeSize.isAccessibilitySize }
 
@@ -176,20 +181,41 @@ struct ReadingPageQuickStart: View {
             }
             .accessibilityLabel("Text aus Fotos")
             .accessibilityIdentifier(identifier + "Photos")
-            // Systemknopf: liest die Zwischenablage ohne Rückfrage; Beschriftung und Größe bestimmt iOS.
-            // #1096/7: gleiche Höhe und Tönung wie die Nachbarn (bordered + Akzent), sonst schmal und dunkel.
-            PasteButton(supportedContentTypes: [.plainText, .text]) { providers in onPaste(providers) }
-                .labelStyle(.titleAndIcon)
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.roundedRectangle)
-                .tint(VoicePalette.accent)
-                .frame(maxWidth: .infinity, minHeight: stacked ? 44 : 64)
-                .accessibilityHint("Legt aus dem Text in der Zwischenablage sofort eine Seite an.")
-                .accessibilityIdentifier(identifier + "Paste")
+            // Eigener Knopf statt `PasteButton` (#1096/7, Patrick 04.12.): der Systemknopf lässt sich nicht wie die
+            // Nachbarn gestalten. Aktiv nur, wenn die Zwischenablage Text enthält.
+            Button { onPaste() } label: {
+                ReadingPageQuickStartLabel(title: stacked ? "Text einfügen" : "Einfügen", symbol: "doc.on.clipboard", stacked: stacked)
+            }
+            .disabled(!clipboardHasText)
+            .accessibilityLabel("Text einfügen")
+            .accessibilityHint(clipboardHasText ? "Legt aus dem Text in der Zwischenablage sofort eine Seite an."
+                                                : "Die Zwischenablage enthält keinen Text.")
+            .accessibilityIdentifier(identifier + "Paste")
         }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
+        .buttonStyle(ReadingQuickStartButtonStyle())
+        // Gleiche Höhe nebeneinander: jede Kachel füllt die Höhe der höchsten.
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, stacked ? 0 : 4)
+        .onAppear { refreshClipboard() }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in refreshClipboard() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refreshClipboard() }
+    }
+
+    private func refreshClipboard() { clipboardHasText = UIPasteboard.general.hasStrings }
+}
+
+/// Ruhige Kachel wie die Listenzeilen: Fläche der gruppierten Liste, Symbol im Akzent, Text in Textfarbe.
+private struct ReadingQuickStartButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isEnabled ? VoicePalette.text : VoicePalette.secondaryText)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(VoicePalette.border, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.55)
     }
 }
 
@@ -197,20 +223,28 @@ private struct ReadingPageQuickStartLabel: View {
     let title: String
     let symbol: String
     let stacked: Bool
+    @ScaledMetric(relativeTo: .title3) private var symbolHeight: CGFloat = 28
 
     var body: some View {
         if stacked {
-            // #1096/8: bei AX-Größen umbrechen statt abschneiden.
-            Label(title, systemImage: symbol)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 44)
-        } else {
-            VStack(spacing: 4) {
-                Image(systemName: symbol).font(.title3).accessibilityHidden(true)
-                Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+            // #1096/8: bei AX-Größen untereinander und umbrechen statt abschneiden.
+            HStack(spacing: 12) {
+                Image(systemName: symbol).foregroundStyle(VoicePalette.accent).accessibilityHidden(true)
+                Text(title).font(.body.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, minHeight: 64)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        } else {
+            VStack(spacing: 6) {
+                // Feste Symbolhöhe: sonst sitzt die Beschriftung je nach Symbol unterschiedlich tief (Mac-Bilder #1129).
+                Image(systemName: symbol).font(.title3).foregroundStyle(VoicePalette.accent).accessibilityHidden(true)
+                    .frame(height: symbolHeight)
+                Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 10).padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: 64, maxHeight: .infinity)
         }
     }
 }
@@ -291,9 +325,10 @@ struct ReadingPageRow: View {
         return playing ? .playing : .paused
     }
 
-    private var preview: String {
-        page.text.split(whereSeparator: \.isNewline).lazy
-            .map { $0.trimmingCharacters(in: .whitespaces) }.first(where: { !$0.isEmpty }) ?? "Noch kein Text"
+    /// Ohne Markdown, Sprecher- und Regie-Tags; ohne Wiederholung des Titels (ReadingPageListText, VoiceCore).
+    private var preview: String? {
+        if page.text.isEmpty { return "Noch kein Text" }
+        return ReadingPageListText.preview(text: page.text, title: page.title)
     }
 
     private var metaLine: String {
@@ -308,7 +343,9 @@ struct ReadingPageRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(page.title).font(.headline).foregroundStyle(VoicePalette.text).lineLimit(2)
-            Text(preview).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(2)
+            if let preview {
+                Text(preview).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(2)
+            }
             HStack(spacing: 6) {
                 if recognizing {
                     ProgressView().controlSize(.mini)
@@ -327,16 +364,16 @@ struct ReadingPageRow: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(recognizing ? "\(page.title). \(preview). Text wird erkannt"
-                                        : "\(page.title). \(preview). \(Self.meta(captures: captures, characters: page.text.count))")
+        .accessibilityLabel([page.title, preview, recognizing ? "Text wird erkannt" : Self.meta(captures: captures, characters: page.text.count)]
+            .compactMap { $0 }.joined(separator: ". "))
         .accessibilityValue(accessibilityValueText)
     }
 
     static func meta(captures: Int, characters: Int) -> String {
         var parts: [String] = []
         if captures > 0 { parts.append(captures == 1 ? "1 Bild" : "\(captures) Bilder") }
-        let minutes = max(1, Int((Double(characters) / 900).rounded()))
-        parts.append(characters == 0 ? "leer" : "ca. \(minutes) Min. Vorlesen")
+        // Lange Seiten als „ca. 7 Std. 29 Min.“ statt „ca. 449 Min.“.
+        parts.append(ReadingPageListText.readingTime(characters: characters).map { $0 + " Vorlesen" } ?? "leer")
         return parts.joined(separator: " · ")
     }
 
