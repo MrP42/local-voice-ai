@@ -1090,7 +1090,9 @@ struct MeetingLibraryView: View {
                             .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
                         SettingsMenuItem()
                     } label: {
-                        Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        // Ein Label wie in der Bibliothek: Mit einem Bild samt eigenem Rahmen legt die Kopfleiste um das Menü
+                        // einen zweiten, namenlosen Knopf (am Mac im UI-Test gezählt, lva#1198). Die Leiste zeigt nur das Symbol.
+                        Label("Hinzufügen", systemImage: "plus")
                     }
                     .accessibilityLabel("Aufnehmen oder importieren")
                     .accessibilityIdentifier("conversationsAdd")
