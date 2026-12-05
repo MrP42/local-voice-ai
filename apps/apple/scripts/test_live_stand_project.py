@@ -17,7 +17,7 @@ REQUIRED = {
 }
 TARGETS = ("VoicePhone", "VoiceWatch", "VoiceShare")
 PHONE_REQUIRED = {f"VoiceCore/Sources/VoiceCore/{name}.swift" for name in
-                  ("LiveStandRuntime", "LiveMeetingSession")}
+                  ("LiveStandRuntime", "LiveMeetingSession", "LiveStandDisplay")}
 
 
 def uid(name):

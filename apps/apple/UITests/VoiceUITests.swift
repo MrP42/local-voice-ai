@@ -829,6 +829,70 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Originaldatei"].exists)
         keepScreenshot(app, name: "Aufzeichnung-Export")
     }
+    /// I6 (lva#1141): Live-Ansicht mit erfundenem Stand. Die Probe nimmt nichts auf und ruft kein Modell.
+    func testLiveStandShowsTopicsQuoteAndTableMode() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--live-stand-probe", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let record = app.buttons["recordMeeting"]
+        XCTAssertTrue(record.waitForExistence(timeout: 10)); record.tap()
+        let any = app.descendants(matching: .any)
+        XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 10), "Der Reiter „Stand“ zeigt die Kurzfassung")
+        XCTAssertTrue(app.buttons["liveAgendaBar"].exists, "Mit Agenda aus dem Termin steht die Agenda-Leiste da")
+        XCTAssertFalse(app.buttons["consentConfirm"].exists, "Die Probe fragt keine Einwilligung ab, weil sie nichts aufnimmt")
+        keepScreenshot(app, name: "Live-Stand")
+        // Eine Frage, die die KI für beantwortet hält: Das Blatt zeigt die Stelle, die Person entscheidet.
+        let question = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner'")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        XCTAssertTrue(question.label.contains("vielleicht beantwortet"))
+        question.tap()
+        XCTAssertTrue(app.buttons["liveItemQuote"].firstMatch.waitForExistence(timeout: 5), "Das Blatt zeigt die Stelle im Transkript")
+        XCTAssertTrue(app.buttons["liveItemReopen"].exists)
+        XCTAssertTrue(app.buttons["liveItemDiscard"].exists)
+        keepScreenshot(app, name: "Live-Eintrag")
+        app.buttons["liveItemDone"].tap()
+        let answered = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Wer liefert die Scanner' AND label ENDSWITH ', beantwortet' AND NOT (label CONTAINS 'vielleicht')")).firstMatch
+        XCTAssertTrue(answered.waitForExistence(timeout: 5), "Nach „Ja, abschließen“ gilt die Frage als beantwortet")
+        // Eine Entscheidung hat keine Knöpfe; ihr Zitat führt ins Transkript.
+        let decision = app.buttons.matching(NSPredicate(format: "identifier == 'liveEntry' AND label CONTAINS 'Start der Pilotämter'")).firstMatch
+        XCTAssertTrue(settle(decision)); decision.tap()
+        let quote = app.buttons["liveItemQuote"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["liveItemDone"].exists, "Abhaken gibt es nur für Aufgaben und Fragen")
+        quote.tap()
+        XCTAssertTrue(any["liveSegmentShown"].firstMatch.waitForExistence(timeout: 5), "Das Zitat führt zur markierten Stelle im Transkript")
+        keepScreenshot(app, name: "Live-Transkript-Stelle")
+        let standTab = app.buttons["Stand"]
+        XCTAssertTrue(settle(standTab)); standTab.tap()
+        XCTAssertTrue(any["liveSummary"].firstMatch.waitForExistence(timeout: 5))
+        // Agenda aus dem Termin.
+        app.buttons["liveAgendaBar"].tap()
+        XCTAssertTrue(app.buttons["liveAgendaPoint"].firstMatch.waitForExistence(timeout: 5))
+        keepScreenshot(app, name: "Live-Agenda")
+        app.buttons["Fertig"].firstMatch.tap()
+        // Merker und Tischmodus.
+        let marker = app.buttons["liveMarker"]
+        XCTAssertTrue(settle(marker)); marker.tap()
+        XCTAssertTrue(any["liveMarkerCount"].firstMatch.waitForExistence(timeout: 5), "Der Merker wird gezählt")
+        app.buttons["liveTableOpen"].tap()
+        let topic = any["liveTableTopic"].firstMatch
+        XCTAssertTrue(topic.waitForExistence(timeout: 5))
+        XCTAssertEqual(topic.label, "Schulung", "Der Tischmodus zeigt das laufende Thema")
+        XCTAssertTrue(app.buttons["liveTableMarker"].exists)
+        XCTAssertFalse(app.buttons["liveStop"].exists, "Im Tischmodus gibt es nur Merker und Pause")
+        keepScreenshot(app, name: "Live-Tischmodus")
+        let pause = app.buttons["liveTablePause"]
+        XCTAssertEqual(pause.label, "Pause"); pause.tap()
+        XCTAssertEqual(app.buttons["liveTablePause"].label, "Weiter")
+        app.buttons["liveTableClose"].tap()
+        XCTAssertTrue(app.buttons["liveStop"].waitForExistence(timeout: 5))
+        app.buttons["liveStop"].tap()
+        XCTAssertTrue(app.buttons["conversationsAdd"].waitForExistence(timeout: 10), "Beenden schließt die Probe")
+        #endif
+    }
     func testRetryReconstructsComponentsAfterSetupFailure() throws {
         let app = XCUIApplication(); app.launchArguments = ["--setup-failure-probe", "--no-handsfree"]; app.launch()
         let status = app.staticTexts["status"]

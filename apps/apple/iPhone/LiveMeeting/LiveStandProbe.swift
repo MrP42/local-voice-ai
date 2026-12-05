@@ -1,0 +1,91 @@
+#if DEBUG
+import SwiftUI
+
+/// Probe für UI-Test und Simulatorbilder der Live-Ansicht (I6, lva#1141): `--live-stand-probe`.
+/// Zeigt die echte Ansicht mit erfundenem Stand. Es wird nichts aufgenommen, nichts gespeichert und kein
+/// Modell gerufen; Abhaken, Verwerfen und „Noch offen“ laufen über dieselben Funktionen des Stands wie in der Aufnahme.
+enum LiveStandProbe {
+    static var active: Bool { ProcessInfo.processInfo.arguments.contains("--live-stand-probe") }
+
+    static let seconds: Double = 1634
+    static let title = "TEST Jour fixe Digitalisierung"
+
+    static let segments: [LiveSegment] = [
+        LiveSegment(id: "p1", start: 120, end: 128, text: "Zwei Ämter sind technisch bereit, eines wartet noch auf die Scanner.", refined: true),
+        LiveSegment(id: "p2", start: 300, end: 309, text: "Dann starten die Pilotämter am ersten Februar.", refined: true),
+        LiveSegment(id: "p3", start: 840, end: 850, text: "Wer scannt eigentlich die Altakten, wir selbst oder ein Dienstleister?", refined: true),
+        LiveSegment(id: "p4", start: 1020, end: 1031, text: "Das übernehme ich. Bis zum Zwölften habe ich ein Angebot auf dem Tisch.", speaker: "Frau Keller", refined: true),
+        LiveSegment(id: "p5", start: 1380, end: 1388, text: "Für die Schulung machen wir zwei Gruppen statt einer.", refined: true),
+        LiveSegment(id: "p6", start: 1500, end: 1510, text: "Die Termine stimme ich mit dem Personalrat ab.", speaker: "Herr Aydin", refined: true),
+        LiveSegment(id: "p7", start: 1560, end: 1569, text: "Die Scanner liefert der Dienstleister, das steht im Vertrag.", refined: true),
+    ]
+
+    private static func ref(_ id: String) -> [StandEvidence] {
+        guard let line = segments.first(where: { $0.id == id }) else { return [] }
+        return [StandEvidence(transcript_version: 1, segment_id: id, start: Int64(line.start * 1000), end: Int64(line.end * 1000))]
+    }
+
+    static func stand() -> LiveStandV2 {
+        let pilot = StandBlock(id: "pb1", title: "Stand Pilot", start: 120_000, end: 840_000, status: "closed", evidence: ref("p1"), items: [
+            StandItem(id: "pi1", kind: "statement", text: "Zwei Ämter sind technisch bereit, eines wartet auf Scanner.", status: "open", evidence: ref("p1")),
+            StandItem(id: "pi2", kind: "decision", text: "Start der Pilotämter am 1. Februar.", status: "open", evidence: ref("p2")),
+            StandItem(id: "pi3", kind: "question", text: "Wer liefert die Scanner?", status: "answer_proposed", evidence: ref("p1"), answer_evidence: ref("p7")),
+        ])
+        let files = StandBlock(id: "pb2", title: "Altakten", start: 840_000, end: 1_380_000, status: "closed", evidence: ref("p3"), items: [
+            StandItem(id: "pi4", kind: "question", text: "Wer scannt die Altakten, intern oder Dienstleister?", status: "open", evidence: ref("p3")),
+            StandItem(id: "pi5", kind: "task", text: "Angebot für Scandienst einholen", status: "open", owner: "Frau Keller", due: "12.12.", evidence: ref("p4")),
+        ])
+        let training = StandBlock(id: "pb3", title: "Schulung", start: 1_380_000, status: "open", evidence: ref("p5"), items: [
+            StandItem(id: "pi6", kind: "decision", text: "Zwei Gruppen statt einer.", status: "open", evidence: ref("p5")),
+            StandItem(id: "pi7", kind: "task", text: "Termine mit dem Personalrat abstimmen", status: "open", owner: "Herr Aydin", evidence: ref("p6")),
+        ])
+        let agenda = [
+            StandAgenda(id: "pg1", title: "Stand Pilot", appointment_id: "TEST-termin", status: "covered", evidence: ref("p1")),
+            StandAgenda(id: "pg2", title: "Altakten", appointment_id: "TEST-termin", status: "covered", evidence: ref("p3")),
+            StandAgenda(id: "pg3", title: "Schulung", appointment_id: "TEST-termin", status: "open", evidence: ref("p5")),
+            StandAgenda(id: "pg4", title: "Rollenkonzept", appointment_id: "TEST-termin", status: "open"),
+            StandAgenda(id: "pg5", title: "Verschiedenes", appointment_id: "TEST-termin", status: "open"),
+            StandAgenda(id: "pg6", title: "Lieferung der Scanner", appointment_id: nil, status: "unplanned", evidence: ref("p7")),
+        ]
+        let proposals = [
+            StandRecommendation(id: "pr1", kind: "open_question", text: "Wer entscheidet über den Scandienst, und bis wann?", status: "proposed", is_proposal: true, evidence: ref("p3")),
+            StandRecommendation(id: "pr2", kind: "next_step", text: "Starttermin an die Amtsleitungen melden.", status: "proposed", is_proposal: true, evidence: ref("p2")),
+        ]
+        return LiveStandV2(summary: "Die Pilotämter starten am 1. Februar. Offen ist, wer die Altakten scannt. Die Schulung wird in zwei Gruppen geteilt.",
+                           blocks: [pilot, files, training], agenda: agenda, recommendations: proposals)
+    }
+}
+
+struct LiveStandProbeScreen: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var stand = LiveStandProbe.stand()
+    @State private var markers: [LiveMarker] = []
+    @State private var paused = false
+    @State private var notes = ""
+
+    private var content: LiveBoardContent {
+        LiveBoardContent(title: LiveStandProbe.title, seconds: LiveStandProbe.seconds, phase: paused ? .paused : .recording,
+                         hint: "Probe mit erfundenen Daten. Es wird nichts aufgenommen.", aiStatus: "", lastTick: nil, aiAllowed: true,
+                         stand: stand, segments: LiveStandProbe.segments, volatile: "", markers: markers, breaks: [],
+                         deferredRefinementCount: 0)
+    }
+
+    private var actions: LiveBoardActions {
+        LiveBoardActions(
+            pause: { paused = true },
+            resume: { paused = false },
+            personJoined: {},
+            askConsent: {},
+            stop: { dismiss() },
+            setMarker: { markers.append(LiveMarker(id: UUID(), at: LiveStandProbe.seconds, text: "", evidence: [])) },
+            confirmDone: { id in _ = stand.confirmDone(id) },
+            discard: { id in _ = stand.discard(id) },
+            rejectAnswer: { id in _ = stand.rejectAnswer(id) },
+            notesChanged: {})
+    }
+
+    var body: some View {
+        LiveMeetingBoard(content: content, actions: actions, notes: $notes)
+    }
+}
+#endif

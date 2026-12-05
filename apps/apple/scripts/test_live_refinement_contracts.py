@@ -31,7 +31,7 @@ class LiveRefinementContracts(unittest.TestCase):
         self.assertIn('public var liveStand: LiveStandV2?', archive)
         self.assertIn('doc.liveStand = live.liveStand', archive)
         self.assertIn('liveStand: session.live', read('iPhone/MeetingLibrary.swift'))
-        self.assertIn('LiveRefinement.displayTarget(for: id, in: model.segments)', read('iPhone/LiveMeeting/LiveMeetingViews.swift'))
+        self.assertIn('LiveRefinement.displayTarget(for: id, in: content.segments)', read('iPhone/LiveMeeting/LiveMeetingViews.swift'))
 
     def test_v2_refinement_keeps_historical_evidence_and_resolves_prompt_pieces(self):
         core = read('VoiceCore/Sources/VoiceCore/LiveRefinement.swift')

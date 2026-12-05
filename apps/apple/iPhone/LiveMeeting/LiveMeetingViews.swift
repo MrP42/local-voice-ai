@@ -1,7 +1,8 @@
 import SwiftUI
 
 // Oberfläche der Live-Besprechung nach der von Codex abgenommenen Vorschau
-// (docs/vorschau/ios-live-besprechung, Runde 3, 05e93140).
+// (docs/vorschau/ios-live-besprechung, Runde 3, 05e93140). Stand und Tischmodus (I6, lva#1141):
+// LiveStandViews.swift, LiveTableView.swift; Vorschau docs/vorschau/erfassung-bis-wissen.
 
 /// Einwilligung vor dem Start und bei „Person kommt hinzu“. Ohne vollständige
 /// Angaben bleibt der Startknopf aus.
@@ -64,11 +65,46 @@ struct ConsentSheet: View {
     }
 }
 
-/// Vollbild während der Aufnahme: Stand, Transkript, Notizen und Aktionsleiste.
+/// Was die Live-Ansicht zeigt. Die Aufnahme liefert es aus dem Modell, die DEBUG-Probe aus erfundenen Daten.
+struct LiveBoardContent {
+    var title: String
+    var seconds: Double
+    var phase: LiveMeetingModel.Phase
+    var hint: String?
+    var aiStatus: String
+    var lastTick: Date?
+    var aiAllowed: Bool
+    var stand: LiveStandV2
+    var segments: [LiveSegment]
+    var volatile: String
+    var markers: [LiveMarker]
+    var breaks: [Double]
+    var deferredRefinementCount: Int
+
+    var recording: Bool { phase == .recording }
+    /// Merker und Tischmodus gibt es nur, solange aufgenommen oder pausiert wird.
+    var running: Bool { phase == .recording || phase == .paused }
+}
+
+/// Was die Person in der Live-Ansicht tun kann.
+struct LiveBoardActions {
+    var pause: () -> Void
+    var resume: () -> Void
+    /// Person kommt hinzu: Aufnahme anhalten und die Einwilligung neu einholen.
+    var personJoined: () -> Void
+    var askConsent: () -> Void
+    var stop: () -> Void
+    var setMarker: () -> Void
+    var confirmDone: (String) -> Void
+    var discard: (String) -> Void
+    var rejectAnswer: (String) -> Void
+    var notesChanged: () -> Void
+}
+
+/// Vollbild während der Aufnahme: Einwilligung, Aufnahme und die Live-Ansicht darüber.
 struct LiveMeetingScreen: View {
     @StateObject private var model: LiveMeetingModel
     @Environment(\.dismiss) private var dismiss
-    @State private var tab = 0
     @State private var consentFor: ConsentSheet.Mode? = .start
     @State private var confirmStop = false
 
@@ -77,29 +113,36 @@ struct LiveMeetingScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if let hint = model.hint {
-                Label(hint, systemImage: "exclamationmark.triangle")
-                    .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(Color.orange.opacity(0.15))
-                    .accessibilityAddTraits(.isStaticText)
-            }
-            Picker("Ansicht", selection: $tab) {
-                Text("Stand").tag(0); Text("Transkript").tag(1); Text("Notizen").tag(2)
-            }.pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 10)
-            Group {
-                switch tab {
-                case 0: LiveStateView(model: model, jump: { id in model.jumpTo = LiveRefinement.displayTarget(for: id, in: model.segments); tab = 1 })
-                case 1: LiveTranscriptView(model: model)
-                default: TextEditor(text: $model.notes).padding(12).onChange(of: model.notes) { _, _ in model.saveNotes() }
-                        .accessibilityLabel("Eigene Notizen")
-                }
-            }.frame(maxHeight: .infinity)
-            actionBar
-        }
-        .background(VoicePalette.background)
+        #if DEBUG
+        if LiveStandProbe.active { LiveStandProbeScreen() } else { recordingScreen }
+        #else
+        recordingScreen
+        #endif
+    }
+
+    private var content: LiveBoardContent {
+        LiveBoardContent(title: model.title, seconds: model.seconds, phase: model.phase, hint: model.hint,
+                         aiStatus: model.aiStatus, lastTick: model.lastTick, aiAllowed: model.aiAllowed,
+                         stand: model.live, segments: model.segments, volatile: model.volatile, markers: model.markers,
+                         breaks: model.breaks, deferredRefinementCount: model.deferredRefinementCount)
+    }
+
+    private var actions: LiveBoardActions {
+        LiveBoardActions(
+            pause: { model.pause() },
+            resume: { model.resume() },
+            personJoined: { model.requestJoin(); consentFor = .personJoined(model.audioPosition) },
+            askConsent: { consentFor = .personJoined(model.audioPosition) },
+            stop: { confirmStop = true },
+            setMarker: { model.setMarker() },
+            confirmDone: { id in model.confirmDone(id) },
+            discard: { id in model.discard(id) },
+            rejectAnswer: { id in model.rejectAnswer(id) },
+            notesChanged: { model.saveNotes() })
+    }
+
+    private var recordingScreen: some View {
+        LiveMeetingBoard(content: content, actions: actions, notes: $model.notes)
         .onChange(of: model.phase) { _, phase in if phase == .finished { dismiss() } }
         .sheet(isPresented: Binding(get: { consentFor != nil }, set: { if !$0 { consentFor = nil } })) {
             if let mode = consentFor {
@@ -120,207 +163,270 @@ struct LiveMeetingScreen: View {
         } message: { Text(model.error ?? "") }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Circle().fill(model.phase == .recording ? Color.red : Color.gray).frame(width: 10, height: 10)
-                Text(Self.clock(model.seconds)).font(.headline.monospacedDigit())
-            }.accessibilityElement(children: .combine).accessibilityLabel(model.phase == .recording ? "Aufnahme läuft, \(Self.clock(model.seconds))" : "Aufnahme pausiert")
-            Text(model.title.isEmpty ? "Besprechung" : model.title).font(.headline).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-            if !model.aiStatus.isEmpty {
-                Text(model.aiStatus.hasPrefix("KI pausiert") ? "KI pausiert" : model.aiStatus).font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 4).background(Capsule().fill(Color.secondary.opacity(0.15)))
-                    .foregroundStyle(.orange)
-            } else if let last = model.lastTick {
-                Text("KI · \(last, style: .relative)").font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10).padding(.vertical, 4).background(Capsule().fill(Color.secondary.opacity(0.15)))
-            }
-        }.padding(.horizontal, 16).padding(.vertical, 8)
-    }
-
-    private var actionBar: some View {
-        HStack {
-            if model.phase == .awaitingConsent || model.phase == .savingConsent {
-                // Kein „Weiter“ ohne neue Bestätigung.
-                barButton("Einwilligung", "checkmark.shield") { consentFor = .personJoined(model.audioPosition) }
-            } else {
-                barButton(model.phase == .paused ? "Weiter" : "Pause", model.phase == .paused ? "play.fill" : "pause.fill") {
-                    model.phase == .paused ? model.resume() : model.pause()
-                }
-            }
-            barButton("Person kommt", "person.badge.plus") { model.requestJoin(); consentFor = .personJoined(model.audioPosition) }
-                .disabled(model.phase == .awaitingConsent)
-            barButton("Notiz", "square.and.pencil") { tab = 2 }
-            Button { confirmStop = true } label: {
-                VStack(spacing: 3) {
-                    ZStack { Circle().fill(Color.red).frame(width: 44, height: 44); RoundedRectangle(cornerRadius: 4).fill(.white).frame(width: 16, height: 16) }
-                    Text("Aufnahme beenden").font(.caption2).multilineTextAlignment(.center)
-                }.frame(maxWidth: .infinity, minHeight: 52)
-            }.buttonStyle(.plain).accessibilityLabel("Aufnahme beenden")
-        }
-        .disabled([.stopping, .idle, .starting, .savingConsent].contains(model.phase))
-        .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
-        .background(VoicePalette.background).overlay(alignment: .top) { Divider() }
-    }
-
-    private func barButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) { Image(systemName: icon).font(.title3); Text(title).font(.caption) }
-                .frame(maxWidth: .infinity, minHeight: 52)
-        }.buttonStyle(.plain)
-    }
-
     static func clock(_ s: Double) -> String {
         let t = Int(s.rounded(.down)); return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%02d:%02d", t / 60, t % 60)
     }
 }
 
-/// Belegchip: springt ins Transkript und hebt die Stelle hervor. 44-pt-Trefferfläche.
-private struct EvidenceChip: View {
-    let evidence: LiveEvidence
-    let jump: (String) -> Void
-    var body: some View {
-        Button { jump(evidence.segmentId) } label: {
-            Label(LiveMeetingScreen.clock(evidence.start), systemImage: "text.alignleft")
-                .font(.caption.monospacedDigit()).padding(.horizontal, 7).padding(.vertical, 2)
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.secondary.opacity(0.35)))
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(VoicePalette.secondaryText)
-        .accessibilityLabel("Zur Stelle \(LiveMeetingScreen.clock(evidence.start)) im Transkript")
-    }
-}
+/// Die Live-Ansicht selbst (I6, lva#1141): Kopf, Reiter Stand · Transkript · Notizen, Aktionsleiste und Tischmodus.
+/// Sie bekommt Werte und Aktionen, kein Modell.
+struct LiveMeetingBoard: View {
+    enum Tab: Hashable { case stand, transcript, notes }
 
-private struct LiveStateView: View {
-    @ObservedObject var model: LiveMeetingModel
-    let jump: (String) -> Void
+    let content: LiveBoardContent
+    let actions: LiveBoardActions
+    @Binding var notes: String
+    @State private var tab = Tab.stand
+    @State private var tableMode = false
+    @State private var selection: LiveStandSelection?
+    @State private var pendingSelection: LiveStandSelection?
+    @State private var showAgenda = false
+    @State private var jumpTo: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if !model.aiAllowed {
-                    Text("KI-Auswertung ist für diese Aufnahme nicht freigegeben. Transkript und Notizen laufen weiter.").font(.subheadline).voiceCard()
-                }
-                if model.legacyLive.summary.isEmpty && model.legacyLive.items.isEmpty && model.aiAllowed {
-                    Text("Der Stand erscheint nach den ersten Minuten.").font(.subheadline).foregroundStyle(VoicePalette.secondaryText).voiceCard()
-                }
-                if !model.legacyLive.summary.isEmpty {
-                    card("Aktueller Stand") {
-                        Text(model.legacyLive.summary)
-                        let refs = Self.unique(model.legacyLive.items.filter { $0.kind != .suggestion }.flatMap(\.evidence)).prefix(4)
-                        if !refs.isEmpty { HStack(spacing: 4) { Text("Belege").font(.caption).foregroundStyle(VoicePalette.secondaryText); ForEach(Array(refs), id: \.segmentId) { EvidenceChip(evidence: $0, jump: jump) } } }
-                    }
-                }
-                section("Aufgaben", .todo)
-                section("Entscheidungen", .decision)
-                section("Offene Punkte", .open)
-                section("Themen", .topic)
-                let suggestions = model.legacyLive.items(.suggestion).filter { $0.status != .done }
-                if !suggestions.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack { Text("JETZT ANSPRECHEN?").font(.caption.weight(.bold)); Text("Vorschlag der KI").font(.caption2.weight(.bold)).padding(.horizontal, 5).overlay(RoundedRectangle(cornerRadius: 6).stroke()) }
-                            .foregroundStyle(.purple)
-                        ForEach(suggestions) { item in
-                            Text(item.text)
-                            if let ev = item.evidence.first { HStack { Text("Anlass").font(.caption).foregroundStyle(VoicePalette.secondaryText); EvidenceChip(evidence: ev, jump: jump) } }
-                        }
-                    }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.purple.opacity(0.1)))
-                    .accessibilityElement(children: .contain).accessibilityLabel("Vorschläge der KI")
-                }
-                Text("Die Auswertung ist ein Entwurf. Jeder Eintrag führt zu seiner Stelle im Transkript.").font(.caption).foregroundStyle(VoicePalette.secondaryText)
-            }.padding(.horizontal, 16).padding(.bottom, 28)
+    var body: some View { board(LiveStandDisplay(content.stand)) }
+
+    private func board(_ display: LiveStandDisplay) -> some View {
+        Group {
+            if tableMode, content.running { table(display) } else { overview(display) }
+        }
+        .background(VoicePalette.background)
+        .sensoryFeedback(.impact, trigger: content.markers.count)
+        .onChange(of: content.markers.count) { old, new in
+            if new > old { AccessibilityNotification.Announcement("Merker gesetzt").post() }
+        }
+        // Person kommt hinzu, Ende der Aufnahme: zurück in die Übersicht mit allen Knöpfen.
+        .onChange(of: content.running) { _, running in if !running { tableMode = false } }
+        .onChange(of: tab) { _, tab in if tab != .transcript { jumpTo = nil } }
+        .sheet(item: $selection) { selection in
+            LiveStandItemSheet(detail: LiveStandDetail.resolve(selection, display: display, stand: content.stand, segments: content.segments),
+                               confirmDone: actions.confirmDone, discard: actions.discard, rejectAnswer: actions.rejectAnswer, jump: jump)
+        }
+        .sheet(isPresented: $showAgenda, onDismiss: showPending) {
+            LiveAgendaSheet(display: display) { pendingSelection = $0 }
         }
     }
 
-    static func unique(_ list: [LiveEvidence]) -> [LiveEvidence] {
-        var seen = Set<String>(); return list.filter { seen.insert($0.segmentId).inserted }
+    /// Ein Blatt nach dem anderen: Der Agendapunkt öffnet sich erst, wenn das Blatt „Agenda“ zu ist.
+    private func showPending() {
+        guard let next = pendingSelection else { return }
+        pendingSelection = nil; selection = next
     }
 
-    @ViewBuilder private func section(_ title: String, _ kind: LiveItem.Kind) -> some View {
-        let items = model.legacyLive.items(kind).filter { $0.status != .done }
-        if !items.isEmpty {
-            card("\(title) · \(items.count)") {
-                ForEach(items) { item in row(item) }
+    private func jump(_ id: String) {
+        guard let target = LiveRefinement.displayTarget(for: id, in: content.segments) else { return }
+        jumpTo = target; tab = .transcript
+    }
+
+    private func table(_ display: LiveStandDisplay) -> some View {
+        LiveTableView(seconds: content.seconds, recording: content.recording, display: display, aiAllowed: content.aiAllowed,
+                      lastLine: LiveRefinement.preferredSegments(content.segments).last?.text, markers: content.markers,
+                      onMarker: actions.setMarker,
+                      onPause: { content.recording ? actions.pause() : actions.resume() },
+                      onClose: { tableMode = false })
+    }
+
+    private func overview(_ display: LiveStandDisplay) -> some View {
+        VStack(spacing: 0) {
+            header
+            if let hint = content.hint {
+                Label(hint, systemImage: "exclamationmark.triangle")
+                    .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.15))
+                    .accessibilityAddTraits(.isStaticText)
             }
+            Picker("Ansicht", selection: $tab) {
+                Text("Stand").tag(Tab.stand); Text("Transkript").tag(Tab.transcript); Text("Notizen").tag(Tab.notes)
+            }
+            .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 10)
+            .accessibilityIdentifier("liveTabs")
+            pane(display).frame(maxHeight: .infinity)
+            actionBar
         }
     }
 
-    private func row(_ item: LiveItem) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            if item.kind == .todo {
-                Button { model.confirmDone(item.id) } label: {
-                    Image(systemName: "square").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("Als erledigt abhaken")
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.text)
-                HStack(spacing: 6) {
-                    if let owner = item.owner { Text(owner) }
-                    if let due = item.due { Text("bis " + due) }
-                    if item.status == .answerProposed { Text("Beantwortet?").fontWeight(.semibold).foregroundStyle(.orange) }
-                    ForEach((item.status == .answerProposed ? item.answerEvidence : item.evidence).prefix(2), id: \.segmentId) { EvidenceChip(evidence: $0, jump: jump) }
-                }.font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                if item.status == .answerProposed {
-                    HStack {
-                        Button("Ja, abschließen") { model.confirmDone(item.id) }.buttonStyle(.bordered).frame(minHeight: 44)
-                        Button("Noch offen") { model.rejectAnswer(item.id) }.buttonStyle(.bordered).frame(minHeight: 44)
-                    }
-                }
-            }
+    @ViewBuilder private func pane(_ display: LiveStandDisplay) -> some View {
+        switch tab {
+        case .stand:
+            LiveStandView(display: display, aiAllowed: content.aiAllowed, select: { selection = $0 },
+                          confirmDone: actions.confirmDone, openAgenda: { showAgenda = true })
+        case .transcript:
+            LiveTranscriptView(content: content, jumpTo: jumpTo)
+        case .notes:
+            TextEditor(text: $notes).padding(12).onChange(of: notes) { _, _ in actions.notesChanged() }
+                .accessibilityLabel("Eigene Notizen").accessibilityIdentifier("liveNotes")
         }
     }
 
-    private func card<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
+    // MARK: Kopf
+
+    private var clockSpoken: String {
+        content.recording ? "Aufnahme läuft, " + LiveMeetingScreen.clock(content.seconds) : "Aufnahme pausiert"
+    }
+
+    private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased()).font(.caption.weight(.bold)).foregroundStyle(VoicePalette.secondaryText)
-            content()
-        }.voiceCard()
+            HStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Circle().fill(content.recording ? VoicePalette.danger : Color.gray).frame(width: 10, height: 10)
+                    Text(LiveMeetingScreen.clock(content.seconds)).font(.headline.monospacedDigit())
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(clockSpoken)
+                Text(content.title.isEmpty ? "Besprechung" : content.title).font(.headline).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button { tableMode = true } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(!content.running)
+                .accessibilityLabel("Tischmodus").accessibilityHint("Zeigt das laufende Thema groß")
+                .accessibilityIdentifier("liveTableOpen")
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { marks }
+                VStack(alignment: .leading, spacing: 4) { marks }
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+    }
+
+    /// Statuszeile: wer rechnet, und wie viele Merker gesetzt sind.
+    @ViewBuilder private var marks: some View {
+        if !content.aiAllowed {
+            LiveMark(text: "Ohne KI-Auswertung")
+        } else if !content.aiStatus.isEmpty {
+            LiveMark(text: content.aiStatus.hasPrefix("KI pausiert") ? "KI pausiert" : content.aiStatus, icon: "exclamationmark.circle")
+        } else if let last = content.lastTick {
+            LiveMark(label: Text("KI · \(last, style: .relative)"), icon: "sparkles")
+        }
+        if !content.markers.isEmpty {
+            LiveMark(text: content.markers.count == 1 ? "1 Merker" : "\(content.markers.count) Merker", icon: "flag")
+                .accessibilityIdentifier("liveMarkerCount")
+        }
+    }
+
+    // MARK: Aktionsleiste
+
+    private var waitingForConsent: Bool { content.phase == .awaitingConsent || content.phase == .savingConsent }
+
+    private var actionBar: some View {
+        HStack(spacing: 0) {
+            barButton("Merker", "flag", id: "liveMarker", action: actions.setMarker).disabled(!content.running)
+            barButton("Person kommt", "person.badge.plus", id: "livePersonJoined", action: actions.personJoined)
+                .disabled(content.phase == .awaitingConsent)
+            stopButton
+            if waitingForConsent {
+                // Kein „Weiter“ ohne neue Bestätigung.
+                barButton("Einwilligung", "checkmark.shield", id: "liveConsent", action: actions.askConsent)
+            } else if content.phase == .paused {
+                barButton("Weiter", "play.fill", id: "livePause", action: actions.resume)
+            } else {
+                barButton("Pause", "pause.fill", id: "livePause", action: actions.pause)
+            }
+            barButton("Notiz", "square.and.pencil", id: "liveNote") { tab = .notes }
+        }
+        .disabled([.stopping, .idle, .starting, .savingConsent].contains(content.phase))
+        .padding(.horizontal, 8).padding(.top, 6).padding(.bottom, 4)
+        .background(VoicePalette.background).overlay(alignment: .top) { Divider() }
+    }
+
+    private var stopButton: some View {
+        Button(action: actions.stop) {
+            VStack(spacing: 3) {
+                ZStack {
+                    Circle().fill(Color.red).frame(width: 44, height: 44)
+                    RoundedRectangle(cornerRadius: 4).fill(.white).frame(width: 16, height: 16)
+                }
+                if !typeSize.isAccessibilitySize { Text("Beenden").font(.caption2) }
+            }
+            .frame(maxWidth: .infinity, minHeight: 52)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Aufnahme beenden")
+        .accessibilityShowsLargeContentViewer { Label("Aufnahme beenden", systemImage: "stop.fill") }
+        .accessibilityIdentifier("liveStop")
+    }
+
+    /// Fünf Knöpfe passen bei sehr großer Schrift nur als Symbole; der Name erscheint dann beim Gedrückthalten groß.
+    private func barButton(_ title: String, _ icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.title3)
+                if !typeSize.isAccessibilitySize { Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.8) }
+            }
+            .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityShowsLargeContentViewer { Label(title, systemImage: icon) }
+        .accessibilityIdentifier(id)
     }
 }
 
 private struct LiveTranscriptView: View {
-    @ObservedObject var model: LiveMeetingModel
+    let content: LiveBoardContent
+    let jumpTo: String?
+
     var body: some View {
-        ScrollViewReader { proxy in
+        let shown = LiveRefinement.preferredSegments(content.segments)
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if model.aiStatus.hasPrefix("KI pausiert") {
-                        Text("**\(model.aiStatus).** Aufnahme und Transkript laufen weiter.").font(.subheadline).voiceCard()
+                    if content.aiStatus.hasPrefix("KI pausiert") {
+                        Text("**\(content.aiStatus).** Aufnahme und Transkript laufen weiter.").font(.subheadline).voiceCard()
                     }
-                    let shown = model.displayedSegments
-                    let main = LiveTranscriptDisplay.mainLanguage(shown)
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { i, s in
-                        if hasBreak(before: i, in: shown) {
-                            Label("Unterbrechung – hier fehlt Gesprächszeit", systemImage: "pause.circle")
-                                .font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                        LiveSegmentRow(segment: s, badge: LiveTranscriptDisplay.badge(for: s, main: main))
-                        .padding(6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(model.jumpTo == s.id ? Color.yellow.opacity(0.4) : .clear))
-                        .id(s.id)
+                    lines(shown)
+                    if hasBreak(before: shown.count, in: shown) { breakLabel }
+                    if !content.volatile.isEmpty {
+                        Text(content.volatile).italic().foregroundStyle(VoicePalette.secondaryText).id("volatile")
+                            .accessibilityLabel("Wird noch erkannt: " + content.volatile)
                     }
-                    if hasBreak(before: shown.count, in: shown) {
-                        Label("Unterbrechung – hier fehlt Gesprächszeit", systemImage: "pause.circle")
-                            .font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                    }
-                    if !model.volatile.isEmpty {
-                        Text(model.volatile).italic().foregroundStyle(VoicePalette.secondaryText).id("volatile")
-                            .accessibilityLabel("Wird noch erkannt: " + model.volatile)
-                    }
-                    // Ein Hinweis statt zwei übereinander: Feinfassung (falls aktiv) plus Erklärung der kursiven Zeile.
-                    let legend = "Kursiv = wird noch erkannt. Ausgewertet werden nur fertige Sätze."
-                    if let status = LiveTranscriptDisplay.statusText(LiveTranscriptDisplay.refinement(displayed: shown, deferredRanges: model.deferredRefinementCount)) {
-                        Label(status + " " + legend, systemImage: model.deferredRefinementCount > 0 ? "hourglass" : "text.magnifyingglass")
-                            .font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                    } else {
-                        Text(legend).font(.caption).foregroundStyle(VoicePalette.secondaryText)
-                    }
+                    legend(shown)
                 }.padding(.horizontal, 16).padding(.bottom, 28)
             }
-            .onChange(of: model.jumpTo, initial: true) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
-            .onChange(of: model.displayedSegments.count) { _, _ in if model.jumpTo == nil, let last = model.displayedSegments.last { proxy.scrollTo(last.id, anchor: .bottom) } }
+            .onChange(of: jumpTo, initial: true) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
+            .onChange(of: shown.count) { _, _ in if jumpTo == nil, let last = shown.last { proxy.scrollTo(last.id, anchor: .bottom) } }
+        }
+        .accessibilityIdentifier("liveTranscript")
+    }
+
+    @ViewBuilder private func lines(_ shown: [LiveSegment]) -> some View {
+        let main = LiveTranscriptDisplay.mainLanguage(shown)
+        ForEach(Array(shown.enumerated()), id: \.element.id) { i, s in
+            if hasBreak(before: i, in: shown) { breakLabel }
+            LiveSegmentRow(segment: s, badge: LiveTranscriptDisplay.badge(for: s, main: main))
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 6).fill(jumpTo == s.id ? Color.yellow.opacity(0.4) : .clear))
+                .id(s.id)
+                .accessibilityIdentifier(jumpTo == s.id ? "liveSegmentShown" : "liveSegment")
+            ForEach(markers(in: i, of: shown)) { marker in markerLabel(marker) }
+        }
+    }
+
+    private var breakLabel: some View {
+        Label("Unterbrechung – hier fehlt Gesprächszeit", systemImage: "pause.circle")
+            .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private func markerLabel(_ marker: LiveMarker) -> some View {
+        let time: String = LiveMeetingScreen.clock(marker.at)
+        let line: String = "Merker bei " + time + (marker.text.isEmpty ? "" : ": " + marker.text)
+        return Label(line, systemImage: "flag.fill")
+            .font(.caption.weight(.semibold)).foregroundStyle(VoicePalette.text)
+            .accessibilityIdentifier("liveMarkerLine")
+    }
+
+    /// Ein Hinweis statt zwei übereinander: Feinfassung (falls aktiv) plus Erklärung der kursiven Zeile.
+    @ViewBuilder private func legend(_ shown: [LiveSegment]) -> some View {
+        let legend = "Kursiv = wird noch erkannt. Ausgewertet werden nur fertige Sätze."
+        if let status = LiveTranscriptDisplay.statusText(LiveTranscriptDisplay.refinement(displayed: shown, deferredRanges: content.deferredRefinementCount)) {
+            Label(status + " " + legend, systemImage: content.deferredRefinementCount > 0 ? "hourglass" : "text.magnifyingglass")
+                .font(.caption).foregroundStyle(VoicePalette.secondaryText)
+        } else {
+            Text(legend).font(.caption).foregroundStyle(VoicePalette.secondaryText)
         }
     }
 
@@ -329,7 +435,14 @@ private struct LiveTranscriptView: View {
     private func hasBreak(before i: Int, in shown: [LiveSegment]) -> Bool {
         let lower = i > 0 ? shown[i - 1].start : -1
         let upper = i < shown.count ? shown[i].start : .infinity
-        return model.breaks.contains { $0 > lower && $0 <= upper }
+        return content.breaks.contains { $0 > lower && $0 <= upper }
+    }
+
+    /// Merker stehen unter dem Absatz, in dessen Zeit sie fallen; vor dem ersten Absatz gesetzte unter dem ersten.
+    private func markers(in i: Int, of shown: [LiveSegment]) -> [LiveMarker] {
+        let lower = i == 0 ? -Double.infinity : shown[i].start
+        let upper = i + 1 < shown.count ? shown[i + 1].start : Double.infinity
+        return content.markers.filter { $0.at >= lower && $0.at < upper }
     }
 }
 
