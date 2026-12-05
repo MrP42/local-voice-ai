@@ -380,8 +380,9 @@ Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 | D5 | #1155 | Desktop: Erzeugen und Ablageordnung |
 | D6 | #1156 | Desktop: Regeln und Zuordnung |
 | A1 | #1166 | Schreibvertrag der Ablage (iPhone, Aufträge) |
-| V1 | #1167 | Rechenverteilung: schnellster erlaubter Weg mit Rückfall |
-| V2 | #1168 | Feintranskription am PC für iPhone-Aufnahmen |
+| V1 | #1167 | Rechenverteilung für Live-Stand und Fragen, Einstellung „Rechnen“, Leistungswerte (setzt auf den Weg-Wähler aus #1170 auf) |
+| V2 | #1168 | Laufende Feinfassung am PC während der Sitzung (über `transcribe_job` aus #1170) |
+| – | #1170 | Weg-Wähler in VoiceCore, Feintranskription und Protokoll nach der Aufnahme am PC (Thread „Protokoll am iPhone reparieren“) |
 
 ## 12. Entscheide (Codex-Urteil 05.12.: alle JA mit Auflagen)
 
@@ -410,7 +411,7 @@ Epic #1135. Jedes Paket nennt Ziel, Umfang, Abnahme und Abhängigkeit.
 | #395 Ablage | bleibt Speicher und Index; neu sind Schreibweg am iPhone (I8) und Ablageordnung (D5) |
 | #247, #252, #253 iOS und Watch live | #252 wird in Etappe 4 fortgeführt; #248 (Stand) wird durch I4 abgelöst |
 | #801 Transkription und Modellwahl | Grundlage für I5 und V1; V2 ergänzt die Feintranskription am PC |
-| Thread „Protokoll am iPhone reparieren“ | behebt den heutigen Ausfall der Protokollerzeugung; V1 baut den Verteiler darauf, ohne den Fehlerpfad doppelt anzufassen |
+| Thread „Protokoll am iPhone reparieren“ (#1169, #1170) | #1169 behebt den heutigen Ausfall der Protokollerzeugung; #1170 baut den einen Weg-Wähler und `transcribe_job`; V1 und V2 setzen darauf auf |
 | #1134 iOS Vorlesen, Kopfzeilen | I1 baut auf den vereinheitlichten Kopfzeilen auf |
 | #1011 Bibliothek und Vorlesen-Abgleich | unberührt |
 
