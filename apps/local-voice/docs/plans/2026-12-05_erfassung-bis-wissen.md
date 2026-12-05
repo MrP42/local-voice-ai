@@ -1,6 +1,6 @@
 # Zielbild: Von der Erfassung zum Wissen (iPhone, Watch, Desktop)
 
-Stand 05.12.2026, Fassung 5 (Ablage als Knopf oben statt Reiter, Patrick 05:32 MEZ; Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
+Stand 05.12.2026, Fassung 6 (Abschnitt 7 an den umgesetzten Stand-Vertrag aus I4 angeglichen; Ablage als Knopf oben statt Reiter, Patrick 05:32 MEZ; Auflagen der Codex-Prüfung zu Fassung 1 eingearbeitet, Abschnitt 14; Rechenverteilung nach Patricks Ergänzung von 05:11 MEZ, Abschnitt 8.1). Auftrag Patrick 05.12.2026, 04:55, 05:00 und 05:11 MEZ.
 Gilt für `apps/apple` (iPhone, Watch) und `apps/local-voice` (Windows, macOS). Dieses Dokument ist der Plan;
 die Umsetzung läuft über das Epic #1135 und seine Pakete (Abschnitt 11).
 
@@ -187,15 +187,36 @@ Regeln (aus #247 übernommen und erweitert):
 - Der Stand wird als Folge von Schritten fortgeschrieben (hinzufügen, ändern, beantworten, Block öffnen und
   schließen). Jeder Schritt hat eine stabile ID, nennt die Schritte, auf denen er aufbaut, und verweist auf
   Belege mit fester Transkriptfassung. Dieselben Schritte ergeben auf jedem Gerät denselben Stand.
-- **Ein Schreiber je Epoche.** Das aufnehmende Gerät besitzt die Sitzung und vergibt Schreiber-Epochen. Ein
-  Mitrechner schreibt nur mit gültiger Epoche. Übernimmt das iPhone nach einem Ausfall, beginnt eine neue
-  Epoche; verspätete Schritte der alten Epoche werden nicht angewandt. Wiederholte Schritte erkennt die ID.
+- **Ein Schreiber je Epoche.** Je Stand gibt es genau eine Schreibautorität, nicht eine höchste Epoche je
+  Gerät. Das aufnehmende Gerät besitzt die Sitzung. Ein Mitrechner schreibt nur in seiner gültigen Epoche.
+- **Übernahme als eigener Schritt.** Wechselt das Schreibrecht (zum Beispiel vom PC zurück zum iPhone nach
+  einem Ausfall), schreibt der neue Schreiber einen Schritt `schreibrecht_uebernehmen` mit streng höherer
+  Epoche. Urheber ist die Person, nie das Modell. Der Schritt nennt in `bestaetigt_bis` je bisherigem
+  Schreiber die letzte anerkannte Nummer. Schritte bis zu dieser Grenze bleiben erhalten, auch wenn sie
+  erst später eintreffen; Schritte darüber werden als `veraltete_epoche` verworfen. Das gilt auch für
+  Schritte der Person. Bestätigte Historie wird durch spätere Übernahmen nie rückwirkend entfernt.
+- **Autorität vor Inhalt.** Übernahmen bauen kausal nur auf anderen Übernahmen auf; der Bezug zum Inhalt
+  läuft allein über `bestaetigt_bis`. Eine Übernahme mit einem Inhaltsschritt als Vorgänger ist ungültig
+  (`ungueltige_uebernahme`). Die Kette der Schreibphasen wird deshalb allein aus den Übernahmen bestimmt,
+  bevor Inhalt angewandt wird. Danach wird jeder Inhaltsschritt genau einmal gegen diese feste Kette
+  geprüft und angewandt. Konkurrieren zwei Übernahmen in derselben Epoche, gewinnt die nach Bytefolge
+  kleinere Schreiber-ID, danach die kleinere Schritt-ID; der Verlierer und seine Schritte entfallen.
+- **Abgleich über die Schrittmenge.** Geräte tauschen Schritte, nicht den fertigen Stand. Jedes Gerät
+  behält die vollständige Schrittmenge und berechnet den Stand daraus neu. Dieselbe Menge ergibt auf jedem
+  Gerät denselben Stand, unabhängig von der Reihenfolge der Ankunft. Wiederholte Schritte erkennt die ID;
+  ein Schritt mit noch unbekanntem Vorgänger wird gültig, sobald der Vorgänger eintrifft.
 - Fassung 1 (`LiveItem`) wird verlustfrei und wiederholbar umgerechnet.
 - Am Ende entsteht aus dem Stand und der Feinfassung des Transkripts das Protokoll (bestehende Vorlagen).
   Der Stand bleibt als Verlauf erhalten.
 
 Heute kennt `LiveItem` die Arten Thema, Entscheidung, Aufgabe, offene Frage, Vorschlag. Neu sind der
 Themenblock als Klammer, der Agenda-Abgleich, die Art „nächster Schritt“ und die Schrittfolge für den Abgleich.
+
+Umgesetzt mit I4 (#1139, PR #1183). Der genaue Datenvertrag mit Feldern, Schrittarten, Ablehnungsgründen und
+der Reihenfolge der Auswertung steht in [`docs/live-stand-v2.md`](../live-stand-v2.md). Rust
+(`src-tauri/src/live_stand/`) und Swift (`VoiceCore`, `LiveStand*.swift`) rechnen gegen dieselben
+Testvektoren unter `tooling/fixtures/stand/`. Der Besprechungsraum (#1034) übernimmt diesen Vertrag und
+führt keinen eigenen Stand.
 
 **Tischmodus.** Liegt das iPhone auf dem Tisch, zeigt die Live-Ansicht den Stand groß und ruhig, hält den
 Bildschirm wach und bietet zwei Knöpfe: Merker und Pause. Mit der Watch als Mikrofon (#252) nimmt die Watch
