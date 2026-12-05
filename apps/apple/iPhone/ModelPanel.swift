@@ -26,8 +26,19 @@ struct SettingsMenuItem: View {
     }
 }
 
-/// Ablage aus jeder Kopfzeile öffnen (I11, lva#1171; Patrick 05.12.2026: kein eigener Menüpunkt unten). Der Knopf steht in allen
-/// Reitern links vom Plus. Die Seite schiebt der jeweilige Reiter mit `.navigationDestination(isPresented:)` in seinen eigenen Stapel:
+/// Ablage als eigener Abschnitt im Plus-Menü von „Gespräche“ (I3, lva#1138): Dort stehen Kalender und Plus in der Kopfzeile,
+/// für einen dritten Knopf reicht der Platz neben dem großen Titel nicht. Die Seite öffnet wie beim Ordner-Knopf im selben Stapel.
+struct AblageMenuItem: View {
+    @Binding var shown: Bool
+    var body: some View {
+        Divider()
+        Button("Ablage öffnen", systemImage: "folder") { shown = true }
+            .accessibilityIdentifier("ablageMenuItem")
+    }
+}
+
+/// Ablage aus der Kopfzeile öffnen (I11, lva#1171; Patrick 05.12.2026: kein eigener Menüpunkt unten). Der Knopf steht in „Vorlesen“
+/// und „Bibliothek“ links vom Plus; „Gespräche“ hat dort den Kalender und führt die Ablage im Plus-Menü (`AblageMenuItem`). Die Seite schiebt der jeweilige Reiter mit `.navigationDestination(isPresented:)` in seinen eigenen Stapel:
 /// „Zurück“ führt an die Ausgangsstelle, Aufnahme und Wiedergabe laufen weiter.
 struct AblageButton: View {
     @Binding var shown: Bool

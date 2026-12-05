@@ -337,8 +337,166 @@ final class VoiceUITests: XCTestCase {
         liveMenu(app, item: "liveAIRevoke")
         XCTAssertTrue(settle(cancel)); cancel.tap()
     }
+    /// I3 (lva#1138): Blatt „Termine“ über den Kalender-Knopf. Ohne Freigabe stehen nur die eigenen Entwürfe da; erst der Tipp
+    /// auf „Kalender erlauben“ zeigt Gerätetermine (hier erfunden, `--calendar-probe`). Ein neuer Entwurf bleibt nach dem
+    /// Schließen des Blatts erhalten und lässt sich wieder löschen.
+    func testCalendarSheetAsksOnlyOnTapAndKeepsDrafts() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15)); calendar.tap()
+        XCTAssertTrue(app.navigationBars["Termine"].waitForExistence(timeout: 10))
+        let events = app.descendants(matching: .any).matching(identifier: "calendarEventRow")
+        let drafts = app.buttons.matching(identifier: "calendarDraftRow")
+        let allow = app.buttons["calendarAllow"]
+        // Ein früherer Lauf kann die Karte eingeklappt hinterlassen haben.
+        if !allow.waitForExistence(timeout: 5), app.buttons["calendarShowCard"].exists { app.buttons["calendarShowCard"].tap() }
+        XCTAssertTrue(settle(allow), "Ohne Freigabe fragt die Karte, das Blatt selbst fragt nicht")
+        XCTAssertFalse(events.firstMatch.exists, "Vor dem Tipp steht kein Gerätetermin da")
+        XCTAssertTrue(drafts.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(drafts.count, 2, "Eigene Entwürfe sind ohne Freigabe benutzbar")
+        keepScreenshot(app, name: "Termine-ohne-Freigabe")
+        // „Nicht jetzt“ klappt die Karte ein; sie lässt sich wieder aufklappen.
+        app.buttons["calendarNotNow"].tap()
+        let show = app.buttons["calendarShowCard"]
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        XCTAssertFalse(allow.exists)
+        XCTAssertFalse(events.firstMatch.exists)
+        show.tap()
+        XCTAssertTrue(settle(allow)); allow.tap()
+        let running = events.matching(NSPredicate(format: "label CONTAINS %@", "TEST Jour fixe Digitalisierung")).firstMatch
+        XCTAssertTrue(running.waitForExistence(timeout: 10), "Nach dem Tipp stehen die Termine da")
+        XCTAssertFalse(allow.exists)
+        keepScreenshot(app, name: "Termine-mit-Kalender")
+        // Vergangen zeigt nur Vergangenes; der laufende Termin bleibt unter „Anstehend“.
+        app.segmentedControls.buttons["Vergangen"].tap()
+        let past = events.matching(NSPredicate(format: "label CONTAINS %@", "TEST Schulung Gruppe A")).firstMatch
+        XCTAssertTrue(past.waitForExistence(timeout: 10))
+        XCTAssertFalse(running.exists)
+        keepScreenshot(app, name: "Termine-vergangen")
+        app.segmentedControls.buttons["Anstehend"].tap()
+        XCTAssertTrue(running.waitForExistence(timeout: 10))
+        // Termin planen: ohne Titel kein Sichern; der Entwurf steht danach in der Liste.
+        let plan = app.buttons["calendarPlan"]
+        XCTAssertTrue(bring(plan, in: app)); plan.tap()
+        let title = app.textFields["calendarDraftTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        let save = app.buttons["calendarDraftSave"]
+        XCTAssertFalse(save.isEnabled, "Ohne Titel lässt sich nichts sichern")
+        title.tap(); title.typeText("TEST Planung aus dem UI-Test")
+        XCTAssertTrue(save.isEnabled)
+        keepScreenshot(app, name: "Termin-planen")
+        save.tap()
+        let saved = drafts.matching(NSPredicate(format: "label CONTAINS %@", "TEST Planung aus dem UI-Test")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertEqual(drafts.count, 3)
+        // Blatt schließen und wieder öffnen: Der Entwurf ist noch da, die Freigabe gilt weiter.
+        app.buttons["calendarDone"].tap()
+        XCTAssertTrue(settle(calendar)); calendar.tap()
+        XCTAssertTrue(running.waitForExistence(timeout: 10))
+        XCTAssertTrue(bring(saved, in: app)); saved.tap()
+        XCTAssertTrue(app.navigationBars["Entwurf bearbeiten"].waitForExistence(timeout: 10))
+        let delete = app.buttons["calendarDraftDelete"]
+        XCTAssertTrue(bring(delete, in: app)); delete.tap()
+        let confirm = app.buttons["calendarDraftDeleteConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(drafts.count, 2)
+        #endif
+    }
+    /// I3 (lva#1138): Ist der Kalender abgelehnt, bleibt das Blatt benutzbar und zeigt den Weg in die Einstellungen statt
+    /// einer zweiten Frage. „Termin planen“ im Plus-Menü öffnet gleich das Formular; nach dem Sichern steht die Liste da.
+    func testCalendarDeniedStaysUsableAndPlusMenuPlans() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "denied", "--calendar-probe-empty",
+                               "-AppleLanguages", "(de)", "-AppleLocale", "de_DE", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let item = app.buttons["planMeeting"]
+        XCTAssertTrue(item.waitForExistence(timeout: 10)); item.tap()
+        let form = app.navigationBars["Termin planen"]
+        XCTAssertTrue(form.waitForExistence(timeout: 10))
+        // „Abbrechen“ schließt das ganze Blatt, nicht nur das Formular.
+        app.buttons["calendarDraftCancel"].tap()
+        XCTAssertTrue(form.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.navigationBars["Termine"].exists)
+        XCTAssertTrue(settle(add)); add.tap()
+        XCTAssertTrue(item.waitForExistence(timeout: 10)); item.tap()
+        let title = app.textFields["calendarDraftTitle"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap(); title.typeText("TEST Entwurf ohne Kalender")
+        app.buttons["calendarDraftSave"].tap()
+        XCTAssertTrue(app.navigationBars["Termine"].waitForExistence(timeout: 10), "Nach dem Sichern steht die Liste da")
+        let saved = app.buttons.matching(identifier: "calendarDraftRow").matching(NSPredicate(format: "label CONTAINS %@", "TEST Entwurf ohne Kalender")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        XCTAssertTrue(saved.label.contains("ohne Zeit"))
+        // Abgelehnt: keine zweite Frage, kein Gerätetermin, dafür der Weg in die Einstellungen.
+        XCTAssertTrue(app.buttons["calendarOpenSettings"].exists)
+        XCTAssertFalse(app.buttons["calendarAllow"].exists)
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "calendarEventRow").firstMatch.exists)
+        keepScreenshot(app, name: "Termine-abgelehnt")
+        app.buttons["calendarDone"].tap()
+        XCTAssertTrue(settle(add))
+        #endif
+    }
+    /// I3 (lva#1138): Lehnt die Person die Systemfrage ab, ist das kein Fehler: Die Karte nennt die Einstellungen.
+    func testCalendarDeclineShowsSettingsHintWithoutEvents() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-decline", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15)); calendar.tap()
+        let allow = app.buttons["calendarAllow"]
+        if !allow.waitForExistence(timeout: 5), app.buttons["calendarShowCard"].exists { app.buttons["calendarShowCard"].tap() }
+        XCTAssertTrue(settle(allow)); allow.tap()
+        XCTAssertTrue(app.buttons["calendarOpenSettings"].waitForExistence(timeout: 10))
+        XCTAssertFalse(allow.exists)
+        XCTAssertFalse(app.staticTexts["calendarRequestFailed"].exists, "Eine Ablehnung ist kein Fehler")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "calendarEventRow").firstMatch.exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "calendarDraftRow").count, 2)
+        #endif
+    }
+    /// I3 (lva#1138): Blatt und Formular in der größten Schrift der Bedienungshilfen. Statt des Segmentbands steht eine
+    /// Auswahlzeile; alle Knöpfe bleiben erreichbar.
+    func testCalendarSheetStaysUsableAtLargestTextSize() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15)); calendar.tap()
+        let events = app.descendants(matching: .any).matching(identifier: "calendarEventRow")
+        XCTAssertTrue(events.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.segmentedControls.firstMatch.exists, "Bei größter Schrift steht kein Segmentband")
+        XCTAssertTrue(app.descendants(matching: .any)["calendarRange"].exists)
+        XCTAssertTrue(app.buttons["calendarDone"].isHittable)
+        keepScreenshot(app, name: "Termine-AX5")
+        let draft = app.buttons.matching(identifier: "calendarDraftRow").firstMatch
+        XCTAssertTrue(bring(draft, in: app))
+        keepScreenshot(app, name: "Termine-AX5-Entwuerfe")
+        let plan = app.buttons["calendarPlan"]
+        XCTAssertTrue(bring(plan, in: app)); plan.tap()
+        XCTAssertTrue(app.textFields["calendarDraftTitle"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["calendarDraftCancel"].isHittable)
+        keepScreenshot(app, name: "Termin-planen-AX5")
+        for id in ["calendarDraftAddPerson", "calendarDraftAddPoint"] {
+            let button = app.buttons[id]
+            XCTAssertTrue(bring(button, in: app), "\(id) bleibt bei größter Schrift erreichbar"); button.tap()
+        }
+        XCTAssertTrue(app.textFields["calendarDraftPersonName"].exists)
+        XCTAssertTrue(app.textFields["calendarDraftPointTitle"].exists)
+        keepScreenshot(app, name: "Termin-planen-AX5-Agenda")
+        #endif
+    }
     /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
-    /// zwei Symbole, Ablage und Plus, also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
+    /// zwei Symbole, Ablage und Plus (in „Gespräche“ seit I3 Kalender und Plus), also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
     /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
     /// Der kleine Titel nach dem Scrollen ist nur erreichbar, wenn die Liste lang genug ist; der Test hält fest,
     /// welcher Zustand gemessen wurde (lange Testlisten: Folgepunkt in lva#1194).
@@ -347,13 +505,14 @@ final class VoiceUITests: XCTestCase {
         // Feste Sprache: Die Reiter und Titel werden über ihre deutschen Namen gesucht.
         app.launchArguments = ["--original-playback-probe", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
         app.launch()
-        for (tab, plus) in [("Gespräche", "conversationsAdd"), ("Vorlesen", "pagesAdd"), ("Bibliothek", "libraryAdd")] {
+        for (tab, first, plus) in [("Gespräche", "conversationsCalendar", "conversationsAdd"), ("Vorlesen", "ablageButton", "pagesAdd"),
+                                   ("Bibliothek", "ablageButton", "libraryAdd")] {
             let button = app.tabBars.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 15), "Reiter \(tab) fehlt"); button.tap()
-            let fresh = checkHeader(app, tab: tab, plus: plus, state: "frisch")
+            let fresh = checkHeader(app, tab: tab, first: first, plus: plus, state: "frisch")
             keepScreenshot(app, name: "Kopfzeile-\(tab)-frisch")
             app.swipeUp()
-            let scrolled = checkHeader(app, tab: tab, plus: plus, state: "gescrollt")
+            let scrolled = checkHeader(app, tab: tab, first: first, plus: plus, state: "gescrollt")
             // Der Wechsel vom großen zum kleinen Titel zeigt sich an der Höhe der Titelzeile.
             let small = scrolled < fresh - 4
             XCTContext.runActivity(named: "\(tab): nach dem Scrollen \(small ? "kleiner Titel" : "großer Titel, Liste zu kurz zum Scrollen") gemessen (\(fresh) → \(scrolled) pt)") { _ in }
@@ -363,7 +522,7 @@ final class VoiceUITests: XCTestCase {
     }
     /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt die Höhe des Titels zurück.
     @discardableResult
-    private func checkHeader(_ app: XCUIApplication, tab: String, plus: String, state: String,
+    private func checkHeader(_ app: XCUIApplication, tab: String, first: String, plus: String, state: String,
                              file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
         let bar = app.navigationBars.firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 10), "\(tab) (\(state)): Die Kopfleiste fehlt", file: file, line: line)
@@ -378,8 +537,10 @@ final class VoiceUITests: XCTestCase {
         let menu = app.buttons[plus].frame
         let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && Self.covers($0.frame, menu)) }
         let names = shown.map { $0.identifier.isEmpty ? "„" + $0.label + "“ bei \($0.frame)" : $0.identifier }.sorted()
-        XCTAssertEqual(names, ["ablageButton", plus].sorted(),
-                       "\(tab) (\(state)): In der Kopfleiste stehen genau Ablage und Plus", file: file, line: line)
+        XCTAssertEqual(names, [first, plus].sorted(),
+                       "\(tab) (\(state)): In der Kopfleiste stehen genau \(first) und Plus", file: file, line: line)
+        // Das erste Symbol steht links vom Plus.
+        XCTAssertLessThan(app.buttons[first].frame.midX, menu.midX, "\(tab) (\(state)): \(first) steht links vom Plus", file: file, line: line)
         // Beide Symbole sind mindestens 44 pt breit. Die Höhe gibt die Kopfleiste vor: iOS 26 meldet für ihre Knöpfe
         // 36 pt, auch beim Ablage-Knopf mit 44-pt-Rahmen (am Mac gemessen, lva#1198); weniger wäre ein Fehler.
         for symbol in shown {
@@ -1265,10 +1426,14 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Gespräche"].exists)
         XCTAssertFalse(app.tabBars.buttons["Verlauf"].exists)
         XCTAssertFalse(app.buttons["historyButton"].exists)
-        // Die Ablage ist kein Reiter (I11): Der Knopf oben öffnet sie als Seite, „Zurück“ führt zur Liste.
+        // Die Ablage ist kein Reiter (I11). In „Gespräche“ steht oben der Kalender (I3), die Ablage ist ein eigener Abschnitt
+        // im Plus-Menü; sie öffnet als Seite, „Zurück“ führt zur Liste.
         XCTAssertFalse(app.tabBars.buttons["Ablage"].exists)
         XCTAssertFalse(app.tabBars.buttons["Transkripte"].exists)
-        app.buttons["ablageButton"].tap()
+        XCTAssertFalse(app.buttons["ablageButton"].exists)
+        app.buttons["conversationsAdd"].tap()
+        let ablage = app.buttons["ablageMenuItem"]
+        XCTAssertTrue(ablage.waitForExistence(timeout: 10)); ablage.tap()
         XCTAssertTrue(app.navigationBars["Ablage"].waitForExistence(timeout: 10))
         keepScreenshot(app, name: "Ablage-als-Seite")
         app.navigationBars["Ablage"].buttons.firstMatch.tap()
@@ -1279,7 +1444,7 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Testantwort."].exists)
         // Zwei Symbole in der Kopfzeile: Die Einstellungen sind dort kein eigener Knopf mehr (sie stehen im Plus-Menü).
         // Geprüft über die Beschriftung, und zwar in der ganzen App: Bei geschlossenem Menü und Blatt gibt es keinen solchen Knopf.
-        XCTAssertTrue(app.buttons["ablageButton"].exists)
+        XCTAssertTrue(app.buttons["conversationsCalendar"].exists)
         XCTAssertTrue(app.buttons["conversationsAdd"].exists)
         XCTAssertFalse(app.buttons["Einstellungen"].exists)
         entry.tap()

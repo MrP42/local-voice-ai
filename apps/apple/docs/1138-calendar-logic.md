@@ -135,3 +135,27 @@ Der bisherige Header-Vertrag bleibt bis zur sichtbaren I3-Umsetzung unverändert
 Apple-Vertrag für Vollzugriff und die Antwort auf beliebiger Queue:
 [requestFullAccessToEvents(completion:)](https://developer.apple.com/documentation/eventkit/ekeventstore/requestfullaccesstoevents%28completion%3A%29).
 Die Systemberechtigung ist technisch Vollzugriff; der Adapter nutzt ihn ausschließlich lesend.
+
+## Oberfläche Teil A (Blatt „Termine“ und „Termin planen“)
+
+Gebaut auf dieser Logik, ohne Änderung an Adapter, Reader und Werttypen:
+
+- Kopfzeile „Gespräche“: Kalender (`conversationsCalendar`) und Plus. Die Ablage ist dort der Abschnitt „Ablage öffnen“
+  im Plus-Menü, direkt über den Einstellungen; „Termin planen“ steht darüber. Andere Reiter behalten den Ordner-Knopf.
+- `CalendarAgenda` (VoiceCore) hält den `CalendarReader` und liefert je Zeitraum (`CalendarListRange`: Anstehend,
+  Vergangen) einen `CalendarAgendaSnapshot`. Laden fragt nie; die Abfrage hat genau eine Kette:
+  Knopf „Kalender erlauben“ → `CalendarSheetModel.allowFromUserAction()` → `CalendarAgenda` → `CalendarReader` → Adapter.
+- `CalendarSheetModel` gehört dem Blatt (`@StateObject`) und entsteht erst mit ihm. Neu gelesen wird beim Erscheinen,
+  beim Zurückkehren in die App und nach `EKEventStoreChanged`. Gerätetermine stehen nur im Speicher des Blatts, sind
+  nicht antippbar und werden nirgends gesichert, protokolliert oder weitergegeben.
+- Eigene Entwürfe: `MeetingPlanDraft`/`MeetingPlanDrafts` (VoiceCore), abgelegt von `CalendarDraftStore` in
+  `Application Support/Termine/entwuerfe.json` (geschützt, nicht im Backup, kein Abgleich). Eine unlesbare oder neuere
+  Datei wird nie überschrieben. Ein Entwurf entsteht nur aus dem Formular, nie aus einem Gerätetermin.
+- Probe für UI-Tests und Bilder (nur DEBUG): `--calendar-probe`, dazu `--calendar-probe-access <ask|denied|restricted|writeOnly|full|unknown>`,
+  `--calendar-probe-decline`, `--calendar-probe-empty`. Kein EventKit, kein Systemdialog, Entwürfe in einer frischen Datei.
+- Prüfung: `CalendarAgendaTests`, `MeetingPlanDraftTests` (XCTest), `scripts/test_calendar_view_contracts.py`,
+  `scripts/test_ios_tab_header_contracts.py`, UI-Tests `testCalendar…` in `UITests/VoiceUITests.swift`.
+
+Noch offen (Teil B): Aufnahme aus einem Termin starten (Übernahme über `conversationFields`, Weitergabe ans Modell
+über `modelFields`, je Aufnahme einzeln schaltbar), Vorschlag in der Aufnahme-Kapsel für einen laufenden Termin,
+Raum am Entwurf, Abgleich der Entwürfe mit der Besprechungsplanung am PC.
