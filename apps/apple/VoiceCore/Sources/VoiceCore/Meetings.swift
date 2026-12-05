@@ -247,10 +247,12 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var liveNotes: String?
     /// Getippte Notizen bleiben von automatisch erzeugten Live-Notizen getrennt.
     public var personalNotes: [MeetingNote]?
-    /// Nur durch Transkriptstellen belegte Zuordnungen; fehlt in Altarchiven.
+    /// Explizit nutzerzugeordnete Namen; unbestätigte Altwerte werden beim Dekodieren Vorschläge.
     public var speakerNames: [String: String]?
     /// Explizite Nutzerzuordnungen mit dem bestätigten Namen; Altwerte sind kein Identitätsbeleg.
     public var speakerNameAssignments: [String: String]?
+    /// Automatische oder unbestätigte Altnamen; niemals als bestätigte Namen exportieren.
+    public var suggestedSpeakerNames: [String: String]?
     /// Im Live-Lauf ausgelassene Bereiche; der Abschluss-Pass liest weiterhin das ganze Original.
     public var deferredRefinement: [LiveRefinementRange]?
     public var minutesCheckpoint: MinutesCheckpoint?
@@ -265,6 +267,50 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var recordedAt: Date?
     /// Altbestände bleiben erhalten, bis ein Einwilligungsnachweis vorliegt.
     public var requiresMinutesConsent: Bool { consent == nil && minutes == nil }
+}
+
+extension MeetingDocument {
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        originalName = try values.decode(String.self, forKey: .originalName)
+        originalExtension = try values.decode(String.self, forKey: .originalExtension)
+        digest = try values.decode(String.self, forKey: .digest)
+        bytes = try values.decode(Int.self, forKey: .bytes)
+        duration = try values.decode(Double.self, forKey: .duration)
+        kind = try values.decodeIfPresent(MeetingKind.self, forKey: .kind)
+        nextOffset = try values.decode(Double.self, forKey: .nextOffset)
+        segments = try values.decode([MeetingSegment].self, forKey: .segments)
+        minutes = try values.decodeIfPresent(MeetingMinutes.self, forKey: .minutes)
+        summaryParts = try values.decodeIfPresent([MeetingMinutes].self, forKey: .summaryParts)
+        summarizedSegments = try values.decodeIfPresent(Int.self, forKey: .summarizedSegments)
+        processingEvents = try values.decodeIfPresent([ProcessingEvent].self, forKey: .processingEvents)
+        timings = try values.decodeIfPresent([String: Double].self, forKey: .timings)
+        consent = try values.decodeIfPresent(ConsentLog.self, forKey: .consent)
+        modelConsents = try values.decodeIfPresent([ModelConsentRecord].self, forKey: .modelConsents)
+        live = try values.decodeIfPresent(LiveState.self, forKey: .live)
+        liveSegments = try values.decodeIfPresent([LiveSegment].self, forKey: .liveSegments)
+        liveNotes = try values.decodeIfPresent(String.self, forKey: .liveNotes)
+        personalNotes = try values.decodeIfPresent([MeetingNote].self, forKey: .personalNotes)
+        speakerNames = try values.decodeIfPresent([String: String].self, forKey: .speakerNames)
+        speakerNameAssignments = try values.decodeIfPresent([String: String].self, forKey: .speakerNameAssignments)
+        suggestedSpeakerNames = try values.decodeIfPresent([String: String].self, forKey: .suggestedSpeakerNames)
+        deferredRefinement = try values.decodeIfPresent([LiveRefinementRange].self, forKey: .deferredRefinement)
+        minutesCheckpoint = try values.decodeIfPresent(MinutesCheckpoint.self, forKey: .minutesCheckpoint)
+        minutesRouteKey = try values.decodeIfPresent(String.self, forKey: .minutesRouteKey)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        titleIsUser = try values.decodeIfPresent(Bool.self, forKey: .titleIsUser)
+        participantNames = try values.decodeIfPresent([String].self, forKey: .participantNames)
+        recordedAt = try values.decodeIfPresent(Date.self, forKey: .recordedAt)
+        // Unbestätigte Namen aus Altarchiven werden ausschließlich als Vorschläge behandelt.
+        var suggestions = suggestedSpeakerNames ?? [:]
+        for (speaker, name) in speakerNames ?? [:] where speakerNameAssignments?[speaker] != name {
+            if suggestions[speaker] == nil { suggestions[speaker] = name }
+            speakerNames?[speaker] = nil
+        }
+        suggestedSpeakerNames = suggestions.isEmpty ? nil : suggestions
+    }
 }
 
 /// Separate from short Watch captures. Commit the original before acknowledging import.

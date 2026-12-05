@@ -67,6 +67,23 @@ class MeetingDetailContracts(unittest.TestCase):
                          "beforeSend:", "current.consent", "Task.checkCancellation()"):
             self.assertIn(required, question)
 
+    def test_answers_require_claims_and_version_bound_citations(self):
+        source = (ROOT / "VoiceCore/Sources/VoiceCore/MeetingDetail.swift").read_text("utf-8")
+        validation = source.split("public static func validate(", 1)[1].split("private static func containsQuote", 1)[0]
+        for required in ("reply.claims", "e.transcriptVersion == version", "cited", "containsQuote"):
+            self.assertIn(required, validation)
+        self.assertNotIn("keywords(", validation)
+        self.assertNotIn("isSubset", validation)
+
+    def test_only_user_assigned_names_reach_verified_name_and_export(self):
+        source = (ROOT / "VoiceCore/Sources/VoiceCore/MeetingDetail.swift").read_text("utf-8")
+        verified = source.split("func verifiedSpeakerName(", 1)[1].split("private func", 1)[0]
+        self.assertIn("speakerNameAssignments", verified)
+        self.assertNotIn("hasSelfIntroduction", verified)
+        document = (ROOT / "VoiceCore/Sources/VoiceCore/Meetings.swift").read_text("utf-8")
+        self.assertIn("suggestedSpeakerNames", document)
+        self.assertIn("doc.verifiedSpeakerName(for:", document)
+
     def test_player_reuses_original_player(self):
         source = (ROOT / "Shared/VoiceModel.swift").read_text("utf-8")
         for required in ("func playMeetingOriginal(", "func seekOriginalPlayback(",
