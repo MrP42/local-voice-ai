@@ -167,9 +167,14 @@ final class CalendarTakeoverTests: XCTestCase {
         }
         XCTAssertTrue(s.live.agenda.isEmpty)
         XCTAssertEqual(s.notes, "Eigene Notiz")
+        let archived = persistence.latest!.withoutCalendarForArchive()
+        XCTAssertEqual(archived.title, "")
+        XCTAssertNil(archived.participantNames)
+        XCTAssertEqual(archived.live.summary, "")
+        XCTAssertTrue(archived.live.agenda.isEmpty, "Archivierung darf Widerrufenes nicht wiederherstellen")
     }
 
-    func testDefaultDenyLocalPersistenceArchiveAndTransferRemoveAllCalendarContents() throws {
+    func testConfirmedArchiveKeepsUserValuesAndStandAfterRecoveryWithoutCalendarSource() throws {
         var denied = session()
         CalendarMeetingTakeover(event: event()).install(in: &denied)
         XCTAssertEqual(denied.title, "")
@@ -181,23 +186,93 @@ final class CalendarTakeoverTests: XCTestCase {
         takeover.noteModelUse()
         s.calendarOrigin = takeover.origin
         s.live.summary = "Kalenderableitung"
+        s.live.agenda[0].status = "covered"
+        let evidence = StandEvidence(transcript_version: s.live.transcript_version, segment_id: "a1", start: 0, end: 5000)
+        s.live.agenda[0].evidence = [evidence]
         s.segments = segments
         let disk = FakePersistence()
         disk.save(s)
         let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: JSONEncoder().encode(disk.latest!))
         let clean = recovered.withoutCalendarForArchive()
-        XCTAssertEqual(clean.title, "")
-        XCTAssertNil(clean.participantNames)
-        XCTAssertTrue(clean.live.agenda.isEmpty)
-        XCTAssertEqual(clean.live.summary, "")
+        XCTAssertEqual(clean.title, "Nur Gesprächstitel")
+        XCTAssertEqual(clean.participantNames, ["Synthetische Person"])
+        XCTAssertEqual(clean.live.agenda.count, 1)
+        XCTAssertEqual(clean.live.agenda.first?.title, "Freigegebene Modellagenda")
+        XCTAssertEqual(clean.live.agenda.first?.status, "covered")
+        XCTAssertEqual(clean.live.agenda.first?.evidence, [evidence])
+        XCTAssertNil(clean.live.agenda.first?.appointment_id)
+        XCTAssertEqual(clean.live.summary, "Kalenderableitung")
         XCTAssertEqual(clean.segments, segments)
         XCTAssertEqual(clean.notes, "Eigene Notiz")
         XCTAssertNil(clean.calendarOrigin)
-        XCTAssertTrue(clean.calendarDerivedFieldsRemoved == true)
+        XCTAssertNil(clean.calendarDerivedFieldsRemoved, "Keine falsche Behauptung, dass bestätigte Inhalte entfernt wurden")
         let exported = String(decoding: try JSONEncoder().encode(clean), as: UTF8.self)
-        for value in ["Nur Gesprächstitel", "Nur Gesprächsraum", "Synthetische Person", "Freigegebene Modellagenda", "Kalenderableitung"] {
+        for value in ["Nur Gesprächsraum", "device:synthetic-private-id", takeover.appointmentID,
+                      "calendarOrigin", "modelInfluencedStand", "isAllDay"] {
             XCTAssertFalse(exported.contains(value))
         }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        XCTAssertEqual(try encoder.encode(clean.withoutCalendarForArchive()), try encoder.encode(clean),
+                       "Archivprojektion bleibt beim Wiederanlauf stabil")
+        XCTAssertEqual(try encoder.encode(recovered.withoutCalendarForArchive()), try encoder.encode(clean),
+                       "Wiederholter Import derselben gesicherten Sitzung erhält dieselben Agenda-IDs")
+    }
+
+    func testArchiveUsesCurrentGrantsAndPreservesOrdinaryValues() throws {
+        var partial = CalendarSharingPermissions(conversation: .init(title: true))
+        let takeover = CalendarMeetingTakeover(event: event(), permissions: partial)
+        var s = session()
+        s.participantNames = ["Getippte Person"]
+        s.live.summary = "Eigenständiger Stand"
+        s.live.agenda = [.init(id: "manual", title: "Getippte Agenda", status: "open")]
+        takeover.install(in: &s)
+        let archive = s.withoutCalendarForArchive()
+        XCTAssertEqual(archive.title, "Nur Gesprächstitel")
+        XCTAssertEqual(archive.participantNames, ["Getippte Person"])
+        XCTAssertEqual(archive.live, s.live)
+        let encoded = String(decoding: try JSONEncoder().encode(archive), as: UTF8.self)
+        for value in ["Nur Gesprächsraum", "Synthetische Person", "Freigegebene Modellagenda"] {
+            XCTAssertFalse(encoded.contains(value), "Nicht übernommene Felder bleiben geschützt")
+        }
+        partial.conversation.title = false
+        takeover.updatePermissions(partial, in: &s)
+        // A stale local column must not restore withdrawn calendar values on finish.
+        s.title = "Nur Gesprächstitel"
+        XCTAssertEqual(s.withoutCalendarForArchive().title, "")
+        XCTAssertEqual(s.withoutCalendarForArchive().participantNames, ["Getippte Person"])
+        var ordinary = session()
+        ordinary.title = "Getippter Titel"; ordinary.participantNames = ["Getippte Person"]
+        ordinary.live = archive.live
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        XCTAssertEqual(try encoder.encode(ordinary.withoutCalendarForArchive()), try encoder.encode(ordinary))
+    }
+
+    func testAvailabilityDoesNotGrantConversationOrModelAccess() {
+        let takeover = CalendarMeetingTakeover(event: event())
+        XCTAssertEqual(takeover.available, .init(title: true, time: true, location: true, participants: true, agenda: true))
+        XCTAssertEqual(takeover.permissions, .init())
+        XCTAssertNil(takeover.conversationFields.location)
+        XCTAssertNil(takeover.conversationFields.agenda)
+        XCTAssertNil(takeover.modelContext)
+        var s = session()
+        let grants = CalendarSharingPermissions(conversation: .init(location: true, agenda: true))
+        takeover.updatePermissions(grants, in: &s)
+        XCTAssertEqual(takeover.permissions, grants)
+        XCTAssertEqual(takeover.conversationFields.location, "Nur Gesprächsraum")
+        XCTAssertEqual(takeover.conversationFields.agenda, "Freigegebene Modellagenda")
+        XCTAssertNil(takeover.modelContext)
+        takeover.updatePermissions(.init(), in: &s)
+        XCTAssertTrue(takeover.available.location)
+        XCTAssertTrue(takeover.available.agenda)
+        XCTAssertNil(takeover.conversationFields.agenda)
+        let empty = CalendarMeetingTakeover(event: .init(id: "empty", title: " \n", start: now,
+            end: now.addingTimeInterval(-1), location: "\t", participantNames: [" "], agenda: "\n"))
+        XCTAssertEqual(empty.available, .init())
+        let absent = CalendarMeetingTakeover(event: .init(id: "absent", title: "", start: now, end: now))
+        XCTAssertEqual(absent.available, .init(time: true))
+        let invalid = CalendarMeetingTakeover(event: .init(id: "invalid", title: "", start: .distantPast,
+            end: Date(timeIntervalSinceReferenceDate: .infinity)))
+        XCTAssertFalse(invalid.available.time)
     }
 
     func testDelayedFakeModelCannotSubmitStalePromptAfterRevocation() async {
@@ -271,7 +346,7 @@ final class CalendarTakeoverTests: XCTestCase {
         var s = session()
         takeover.install(in: &s)
         XCTAssertEqual(s.title, "Bearbeiteter synthetischer Titel")
-        XCTAssertEqual(s.withoutCalendarForArchive().title, "")
+        XCTAssertEqual(s.withoutCalendarForArchive().title, "Bearbeiteter synthetischer Titel")
         let prompt = CalendarTakeoverPrompt.build(state: s.live, pending: segments, context: takeover.modelContext)
         XCTAssertTrue(prompt.fits)
         XCTAssertFalse(prompt.input.contains("Bearbeiteter synthetischer Titel"))
@@ -284,7 +359,7 @@ final class CalendarTakeoverTests: XCTestCase {
         XCTAssertTrue(cache.suggestions(at: now).isEmpty)
         XCTAssertEqual(store.reads, 0)
         XCTAssertEqual(store.requests, 0)
-        try cache.loadFromUserAction(reader: reader, in: DateInterval(start: now.addingTimeInterval(-3600), duration: 7200), now: now)
+        try cache.loadFromUserAction(action: .init(), reader: reader, in: DateInterval(start: now.addingTimeInterval(-3600), duration: 7200), now: now)
         XCTAssertEqual(store.reads, 1)
         XCTAssertEqual(cache.suggestions(at: now).count, 1)
         XCTAssertTrue(cache.suggestions(at: now.addingTimeInterval(900)).isEmpty, "TTL-Obergrenze exklusiv")
@@ -303,16 +378,66 @@ final class CalendarTakeoverTests: XCTestCase {
         let reader = CalendarReader(store: store)
         let cache = CalendarCurrentSuggestions()
         let window = DateInterval(start: now, duration: 3600)
-        try cache.loadFromUserAction(reader: reader, in: window, now: now)
+        try cache.loadFromUserAction(action: .init(), reader: reader, in: window, now: now)
         store.access = .denied
-        try cache.loadFromUserAction(reader: reader, in: window, now: now)
+        try cache.loadFromUserAction(action: .init(), reader: reader, in: window, now: now)
         XCTAssertTrue(cache.suggestions(at: now).isEmpty)
         XCTAssertEqual(store.reads, 1)
         store.access = .fullAccess
-        try cache.loadFromUserAction(reader: reader, in: window, now: now)
+        try cache.loadFromUserAction(action: .init(), reader: reader, in: window, now: now)
         store.fails = true
-        XCTAssertThrowsError(try cache.loadFromUserAction(reader: reader, in: window, now: now))
+        XCTAssertThrowsError(try cache.loadFromUserAction(action: .init(), reader: reader, in: window, now: now))
         XCTAssertTrue(cache.suggestions(at: now).isEmpty)
+    }
+
+    func testCalendarButtonActionLoadsOnceAcrossSheetRepeatsAndInvalidation() throws {
+        let store = FakeStore(values: [event()])
+        let reader = CalendarReader(store: store)
+        let cache = CalendarCurrentSuggestions()
+        let action = CalendarSuggestionLoadAction() // One calendar-button tap opens one sheet.
+        let window = DateInterval(start: now, duration: 3600)
+        XCTAssertEqual(store.reads, 0)
+        try cache.loadFromUserAction(action: action, reader: reader, in: window, now: now)
+        XCTAssertEqual(cache.suggestions(at: now).count, 1)
+        try cache.loadFromUserAction(action: action, reader: reader, in: window, now: now)
+        XCTAssertEqual(cache.suggestions(at: now).count, 1, "Wiederholtes Erscheinen löscht den gültigen Cache nicht")
+        XCTAssertEqual(store.reads, 1)
+        // App return / EKEventStoreChanged discard values, never re-arm the sheet.
+        cache.invalidate()
+        try cache.loadFromUserAction(action: action, reader: reader, in: window, now: now)
+        XCTAssertTrue(cache.suggestions(at: now).isEmpty)
+        XCTAssertEqual(store.reads, 1)
+        let otherCache = CalendarCurrentSuggestions()
+        try otherCache.loadFromUserAction(action: action, reader: reader, in: window, now: now)
+        XCTAssertTrue(otherCache.suggestions(at: now).isEmpty, "Auch ein neu aufgebautes Blatt verbraucht dieselbe Aktion nicht erneut")
+        try cache.loadFromUserAction(action: .init(), reader: reader, in: window, now: now)
+        XCTAssertEqual(cache.suggestions(at: now).count, 1)
+        XCTAssertEqual(store.reads, 2, "Ein erneuter bewusster Tipp darf neu laden")
+        XCTAssertEqual(store.requests, 0)
+    }
+
+    func testFailedOrDeniedSheetLoadConsumesActionWithoutAutomaticRetry() throws {
+        for denied in [false, true] {
+            let store = FakeStore(values: [event()])
+            let reader = CalendarReader(store: store)
+            let cache = CalendarCurrentSuggestions()
+            let window = DateInterval(start: now, duration: 3600)
+            let action = CalendarSuggestionLoadAction()
+            store.fails = !denied
+            store.access = denied ? .denied : .fullAccess
+            if denied {
+                try cache.loadFromUserAction(action: action, reader: reader, in: window, now: now)
+            } else {
+                XCTAssertThrowsError(try cache.loadFromUserAction(action: action, reader: reader, in: window, now: now))
+            }
+            store.fails = false; store.access = .fullAccess
+            try cache.loadFromUserAction(action: action, reader: reader, in: window, now: now)
+            XCTAssertTrue(cache.suggestions(at: now).isEmpty)
+            XCTAssertEqual(store.reads, denied ? 0 : 1)
+            XCTAssertEqual(store.requests, 0)
+            try cache.loadFromUserAction(action: .init(), reader: reader, in: window, now: now)
+            XCTAssertEqual(cache.suggestions(at: now).count, 1)
+        }
     }
 
     @MainActor private final class FakeSummarizer {
