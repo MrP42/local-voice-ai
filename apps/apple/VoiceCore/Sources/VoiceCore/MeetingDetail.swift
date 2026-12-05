@@ -164,41 +164,35 @@ public enum MeetingQuestions {
 
     private static func containsQuote(_ quote: String, in text: String) -> Bool {
         func normalized(_ value: String) -> String {
-            let typography = value.lowercased().map { character -> Character in
+            let typography = value.lowercased().precomposedStringWithCanonicalMapping.map { character -> Character in
                 switch character {
                 case "„", "“", "”", "«", "»": return "\""
                 case "‘", "’", "‚", "‹", "›": return "'"
-                case "–", "—": return "-"
+                case "‒", "–", "—", "―", "−": return "-"
                 default: return character
                 }
             }
             return String(typography).components(separatedBy: .whitespacesAndNewlines)
                 .filter { !$0.isEmpty }.joined(separator: " ")
         }
-        // Nur äußere Satzzeichen tolerieren; führende Dezimaltrenner bleiben erhalten.
-        let quote = normalized(quote).replacingOccurrences(
-            of: #"^(?:[\s"'()\[\]{}!?;:]|[.,](?!\p{N}))+|[\s"'()\[\]{}.,!?;:]+$"#,
-            with: "", options: .regularExpression)
+        func withoutSentenceEnding(_ value: String) -> String {
+            value.replacingOccurrences(of: #"[.!?…]+$"#, with: "", options: .regularExpression)
+        }
+        // Nur abschließende Satzzeichen und tatsächlich umschließende Anführungszeichen tolerieren.
+        var quote = withoutSentenceEnding(normalized(quote))
+        while quote.count >= 2, let first = quote.first, first == "\"" || first == "'", quote.last == first {
+            quote = withoutSentenceEnding(String(quote.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespaces))
+        }
         guard !quote.isEmpty else { return false }
         let text = normalized(text)
-        // Keine Teiltreffer innerhalb von Wörtern, Vorzeichen oder Zahlen mit Trennern.
-        let pattern = #"(?<![\p{L}\p{M}\p{N}\p{S}\p{Pd}%.,])"#
+        // Beginn nur am Segmentanfang, nach Leerraum, öffnender Klammer oder Anführungszeichen.
+        // Ein getrenntes Vorzeichen und ein nachgestelltes Prozentzeichen gehören zur Fundstelle.
+        let pattern = #"(?<![^ ("'\[{])(?<![+\-] )"#
             + NSRegularExpression.escapedPattern(for: quote)
-            + #"(?![\p{L}\p{M}\p{N}\p{S}\p{Pd}%]|[.,]\p{N})"#
+            + #"(?![\p{L}\p{M}\p{N}%]|[.,]\p{N}| %)"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
-        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).contains { match in
-            guard let range = Range(match.range, in: text) else { return false }
-            // Auch durch Leerraum getrennte Vorzeichen, Prozent- und Währungszeichen gehören zur Zahl.
-            if quote.first?.isNumber == true,
-               text[..<range.lowerBound].range(of: #"[+\-\p{Sc}\p{Sm}]\s*$"#, options: .regularExpression) != nil {
-                return false
-            }
-            if quote.last?.isNumber == true,
-               text[range.upperBound...].range(of: #"^\s*[%\p{Sc}]"#, options: .regularExpression) != nil {
-                return false
-            }
-            return true
-        }
+        return regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
     /// Nur zur Kontextauswahl der Frage, nicht zur Bewertung einer Antwort.
