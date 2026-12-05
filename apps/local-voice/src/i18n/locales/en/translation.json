@@ -4401,6 +4401,27 @@
     "unavailable": "Microphone level unavailable — access denied or no device."
   },
   "meetings": {
+    "trash": {
+      "title": "Recycle bin",
+      "move": "Move to recycle bin",
+      "moved": "Moved to recycle bin",
+      "undo": "Undo",
+      "restore": "Restore",
+      "restored": "Recording restored",
+      "purge": "Delete permanently",
+      "confirmTitle": "Delete permanently?",
+      "confirm": "Permanently delete “{{title}}” and its contents? This cannot be undone.",
+      "retention": "You can restore recordings here. Audio retention rules still apply in the recycle bin.",
+      "empty": "The recycle bin is empty.",
+      "loading": "Loading recycle bin…",
+      "back": "All recordings",
+      "retry": "Try again",
+      "loadFailed": "The recycle bin could not be loaded.",
+      "moveFailed": "The recording could not be moved to the recycle bin. Finish any active recording and try again.",
+      "notesFailed": "Your notes could not be saved. The recording has been kept.",
+      "restoreFailed": "The recording could not be restored. Try again in the recycle bin.",
+      "purgeFailed": "The recording could not be deleted permanently. Please try again."
+    },
     "overview": {
       "search": "Search",
       "recent": "Recent",

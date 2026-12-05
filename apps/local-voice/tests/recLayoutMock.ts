@@ -206,6 +206,7 @@ export const installRecMock = async (
         meeting_capture_system: true,
       };
       w.__meetings = meetings;
+      w.__trash = [];
       w.__folders = folders;
       w.__segments = segments;
       w.__recording = recording;
@@ -297,6 +298,31 @@ export const installRecMock = async (
                 w.__meetings = w.__meetings.filter(
                   (m: any) => m.id !== args.meetingId,
                 );
+                return null;
+              case "meetings_trash": {
+                if (w.__trashFail === "move") throw "store_failed";
+                const row = w.__meetings.find((m: any) => m.id === args.meetingId);
+                if (!row || row.status === "recording") throw "recording_busy";
+                w.__trash.push({ ...row, deleted_at: 1790000000,
+                  status: ["queued", "processing"].includes(row.status) ? "cancelled" : row.status });
+                w.__meetings = w.__meetings.filter((m: any) => m.id !== args.meetingId);
+                return null;
+              }
+              case "meetings_list_trash":
+                if (w.__trashFail === "list") throw "store_failed";
+                return w.__trash;
+              case "meetings_restore": {
+                if (w.__trashFail === "restore") throw "store_failed";
+                const row = w.__trash.find((m: any) => m.id === args.meetingId);
+                if (!row) throw "meeting_not_in_trash";
+                w.__meetings.push({ ...row, deleted_at: null });
+                w.__trash = w.__trash.filter((m: any) => m.id !== args.meetingId);
+                return null;
+              }
+              case "meetings_purge":
+                if (w.__trashFail === "purge") throw "store_failed";
+                if (!w.__trash.some((m: any) => m.id === args.meetingId)) throw "meeting_not_in_trash";
+                w.__trash = w.__trash.filter((m: any) => m.id !== args.meetingId);
                 return null;
               case "meetings_set_folders":
                 w.__folderMap[args.meetingId] = args.folderIds;

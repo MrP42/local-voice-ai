@@ -4401,6 +4401,27 @@
     "unavailable": "Mikrofonpegel nicht verfügbar — Zugriff verweigert oder kein Gerät."
   },
   "meetings": {
+    "trash": {
+      "title": "Papierkorb",
+      "move": "In den Papierkorb",
+      "moved": "In den Papierkorb verschoben",
+      "undo": "Rückgängig",
+      "restore": "Wiederherstellen",
+      "restored": "Aufnahme wiederhergestellt",
+      "purge": "Endgültig löschen",
+      "confirmTitle": "Endgültig löschen?",
+      "confirm": "„{{title}}“ und alle zugehörigen Inhalte endgültig löschen? Das lässt sich nicht rückgängig machen.",
+      "retention": "Hier können Sie Aufnahmen wiederherstellen. Die Aufbewahrungsfristen für Audio gelten auch im Papierkorb.",
+      "empty": "Der Papierkorb ist leer.",
+      "loading": "Papierkorb wird geladen…",
+      "back": "Alle Aufnahmen",
+      "retry": "Erneut versuchen",
+      "loadFailed": "Der Papierkorb konnte nicht geladen werden.",
+      "moveFailed": "Die Aufnahme konnte nicht in den Papierkorb verschoben werden. Beenden Sie eine laufende Aufnahme und versuchen Sie es erneut.",
+      "notesFailed": "Ihre Notizen konnten nicht gespeichert werden. Die Aufnahme bleibt erhalten.",
+      "restoreFailed": "Die Aufnahme konnte nicht wiederhergestellt werden. Versuchen Sie es im Papierkorb erneut.",
+      "purgeFailed": "Die Aufnahme konnte nicht endgültig gelöscht werden. Bitte versuchen Sie es erneut."
+    },
     "overview": {
       "search": "Suchen",
       "recent": "Zuletzt",

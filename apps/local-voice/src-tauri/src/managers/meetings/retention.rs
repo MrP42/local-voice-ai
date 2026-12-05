@@ -146,7 +146,7 @@ pub fn purge_meeting_audio(store: &MeetingStore, meeting: &Meeting) -> u32 {
     } else {
         meeting.system_audio_path.as_deref()
     };
-    if let Err(e) = store.set_audio_paths(&meeting.id, new_mic, new_system, meeting.duration_ms) {
+    if let Err(e) = store.set_retained_audio_paths(meeting, new_mic, new_system) {
         warn!(
             "meetings: purge could not update audio paths for {}: {e}",
             meeting.id
