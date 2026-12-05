@@ -44,6 +44,7 @@ mod llm_client;
 mod llm_keys;
 mod llm_versand; // lva#604: Versandvertrag für Modellaufrufe (Infrastruktur, TP1)
 mod local_update;
+pub mod live_stand; // I4 (lva#1139): reiner Stand-Vertrag, keine Tauri-Befehle
 mod update_gate;
 mod update_vermerk; // lva#941: SemVer-Vergleich und Vermerk-Zugriffe ohne Tauri
 mod managers;

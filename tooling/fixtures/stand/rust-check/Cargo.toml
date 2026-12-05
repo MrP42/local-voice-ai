@@ -1,0 +1,16 @@
+[package]
+name = "stand-contract-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Includes the actual production module; no copied reducer and no Tauri build.
+[lib]
+path = "../../../../apps/local-voice/src-tauri/src/live_stand/mod.rs"
+
+[dependencies]
+# Same versions as the app lockfile; only already-used dependencies.
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = { version = "=1.0.149", features = ["float_roundtrip"] }
+
+[workspace]
