@@ -70,7 +70,12 @@ Neben dem großen Titel ist nur Platz für zwei Symbole (gemessen an PR #1175: d
 Einstellungen liegen deshalb in jedem Reiter im Plus-Menü. In „Gespräche“ belegt das Kalender-Symbol den
 Platz oben rechts neben dem Plus, wie von Patrick gewünscht; die Ablage steht dort als eigener, klar
 beschrifteter Abschnitt „Ablage öffnen“ im Plus-Menü. Vorlesen, Bibliothek und Wissen behalten den
-sichtbaren Ordner-Knopf. Das ist eine bewusste Ausnahme von „an derselben Stelle“ (Codex-Entscheid 05.12.). Aus einem Gespräch oder einem Raum heraus öffnet er gleich
+sichtbaren Ordner-Knopf. Das ist eine bewusste Ausnahme von „an derselben Stelle“ (Codex-Entscheid 05.12.).
+
+Umsetzungsschritt in Paket I3: Der Vertragstest `apps/apple/scripts/test_ios_tab_header_contracts.py` verlangt
+heute „Ablage links vom Plus in jedem Reiter“. Er wird im selben PR wie der Kalender-Knopf geändert: in
+„Gespräche“ Kalender links vom Plus und „Ablage öffnen“ als eigener Abschnitt im Plus-Menü, in den anderen
+Reitern unverändert. Bis dahin gilt auf `main` der bisherige Vertrag (Ablage und Plus in jedem Reiter). Aus einem Gespräch oder einem Raum heraus öffnet er gleich
 den zugehörigen Ordner. Der Abgleichzustand der Ablage steht dort als Statuszeile, nicht mehr als Wolke.
 
 Kopfzeilen, Suche und Listenform folgen den iOS-Regeln vom 05.12. (#1134): Titel groß oben, runde Suche erst
@@ -205,8 +210,11 @@ Regeln (aus #247 übernommen und erweitert):
 - **Autorität vor Inhalt.** Übernahmen bauen kausal nur auf anderen Übernahmen auf; der Bezug zum Inhalt
   läuft allein über `bestaetigt_bis`. Eine Übernahme mit einem Inhaltsschritt als Vorgänger ist ungültig
   (`ungueltige_uebernahme`). Wer vor der ersten Übernahme schreibt, ergibt sich aus dem kleinsten
-  gewöhnlichen Schritt nach (Epoche, Nummer, Schreiber, Schritt-ID); ohne Übernahmen gilt das für die
-  ganze Menge. Jeder Wechsel danach ergibt sich allein aus den Übernahmen. Diese Kette der Schreibphasen
+  gewöhnlichen Schritt mit gültigem Umschlag nach (Epoche, Nummer, Schreiber, Schritt-ID); ohne Übernahmen
+  gilt das für die ganze Menge. Nicht mitgezählt werden dabei Schritte, die schon zur neuen Schreibphase
+  eines strukturell gültigen Übernahmekandidaten gehören (gleiche Epoche und gleicher Schreiber wie der
+  Kandidat, Nummer größer als seine). Sonst könnte eine neue Schreibphase ihre eigene Übernahme ungültig
+  machen. Jeder Wechsel danach ergibt sich allein aus den Übernahmen. Diese Kette der Schreibphasen
   steht fest, bevor Inhalt angewandt wird. Danach wird jeder Inhaltsschritt genau einmal gegen sie
   geprüft und angewandt. Konkurrieren zwei Übernahmen in derselben Epoche, gewinnt die nach Bytefolge
   kleinere Schreiber-ID, danach die kleinere Schritt-ID; der Verlierer und seine Schritte entfallen.
