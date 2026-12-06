@@ -1,0 +1,500 @@
+"""Offline: Oberfläche „Termine“ (I3, lva#1138) hält die Regeln der Kalender-Logik ein. Jede Prüfung hat Gegenproben
+im Speicher. Verhalten prüfen die XCTest-Dateien CalendarAgendaTests und MeetingPlanDraftTests sowie die UI-Tests am Mac;
+diese Quelltext-Verträge sind Stolperdrähte, kein Beweis.
+
+Regeln (Zielbild §4.1, §11 I3, §12 E7; apps/apple/docs/1138-calendar-logic.md):
+- Nach Kalenderzugriff fragt nur der Tipp auf „Kalender erlauben“; Öffnen, Erscheinen, Zurückkehren und Neuladen lesen nur.
+- EventKit bleibt im Adapter; der Store entsteht erst mit dem Blatt, nie beim App-Start.
+- Gerätetermine stehen nur im Speicher des Blatts: nicht sichern, nicht protokollieren, nicht abgleichen, nicht antippbar.
+- Eigene Entwürfe liegen geschützt auf dem iPhone, ohne Backup und ohne Abgleich.
+- Die Probe gibt es nur im DEBUG-Bau, mit erfundenen Daten.
+- Die Texte versprechen nichts, was es noch nicht gibt (Einladungen, Abgleich mit dem PC).
+"""
+import hashlib
+import pathlib
+import re
+import runpy
+import unittest
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+ADAPTER = "iPhone/Calendar/EventKitCalendarStore.swift"
+CHANGE = "iPhone/Calendar/CalendarChange.swift"
+STORE = "iPhone/Calendar/CalendarDraftStore.swift"
+MODEL = "iPhone/Calendar/CalendarSheetModel.swift"
+SHEET = "iPhone/Calendar/CalendarSheet.swift"
+FORM = "iPhone/Calendar/CalendarDraftForm.swift"
+PROBE = "iPhone/Calendar/CalendarProbe.swift"
+AGENDA = "VoiceCore/Sources/VoiceCore/CalendarAgenda.swift"
+DRAFT = "VoiceCore/Sources/VoiceCore/MeetingPlanDraft.swift"
+VALUES = "VoiceCore/Sources/VoiceCore/CalendarEvent.swift"
+UITESTS = "UITests/VoiceUITests.swift"
+NEW_SOURCES = (CHANGE, STORE, MODEL, SHEET, FORM, PROBE, AGENDA, DRAFT)
+# Nicht eingecheckte Ordner (am Mac vorhanden) gehören nicht zur Prüfung.
+SKIPPED = {"Tests", "UITests", "Vendor", "DerivedData", ".build", "build"}
+
+
+def read(path):
+    return (ROOT / path).read_text(encoding="utf-8")
+
+
+def code(source):
+    """Quelltext ohne Kommentare; Zeichenketten bleiben stehen."""
+    pattern = r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/'
+    return re.sub(pattern, lambda m: " " if m[0].startswith(("//", "/*")) else m[0], source)
+
+
+def block(source, opener):
+    """Rumpf hinter `opener` (endet auf „{“) bis zur passenden schließenden Klammer."""
+    assert source.count(opener) == 1, (opener, source.count(opener))
+    start = source.index(opener) + len(opener)
+    depth = 1
+    for token in re.finditer(r'"(?:\\.|[^"\\])*"|[{}]', source[start:]):
+        if token[0] == "{":
+            depth += 1
+        elif token[0] == "}":
+            depth -= 1
+        if depth == 0:
+            return source[start:start + token.start()]
+    raise AssertionError("Klammern nicht ausgeglichen: " + opener)
+
+
+def ordered(text, *parts):
+    """Alle Teile kommen vor, in dieser Reihenfolge."""
+    at = -1
+    for part in parts:
+        found = text.find(part, at + 1)
+        assert found >= 0, part
+        at = found
+
+
+def app_sources():
+    sources = {}
+    for folder in ("iPhone", "Shared", "Watch", "Share", "VoiceCore/Sources"):
+        base = ROOT / folder
+        if not base.exists():
+            continue
+        for path in base.rglob("*.swift"):
+            relative = path.relative_to(ROOT)
+            if SKIPPED & set(relative.parts):
+                continue
+            sources[relative.as_posix()] = path.read_text(encoding="utf-8")
+    return sources
+
+
+# Jede Nennung außer der Deklaration zählt: mit oder ohne Empfänger, als Aufruf oder als weitergereichte Funktion.
+REQUEST = r"(?<!func )\brequestAccessFromUserAction\b"
+ALLOW = r"(?<!func )\ballowFromUserAction\b"
+DECLARED = {"requestAccessFromUserAction": r"\bfunc requestAccessFromUserAction\(\) async", "allowFromUserAction": r"\bfunc allowFromUserAction\(\) async"}
+
+
+def request_guard(sources):
+    """Die Systemabfrage hat genau eine Kette: Knopf → Modell → CalendarAgenda → CalendarReader → Adapter."""
+    declared = {name: [] for name in DECLARED}
+    for path, source in sources.items():
+        text = code(source)
+        requests = len(re.findall(REQUEST, text))
+        allows = len(re.findall(ALLOW, text))
+        for name, pattern in DECLARED.items():
+            declared[name] += [path] * len(re.findall(pattern, text))
+            assert len(re.findall(r"\bfunc " + name + r"\b", text)) == len(re.findall(pattern, text)), (path, name)
+        if path == MODEL:
+            body = block(text, "func allowFromUserAction() async {")
+            assert len(re.findall(REQUEST, body)) == 1 and requests == 1, path
+            assert "agenda.requestAccessFromUserAction()" in body, path
+            assert allows == 0, path
+        elif path == AGENDA:
+            body = block(text, "public func requestAccessFromUserAction() async -> Bool {")
+            assert len(re.findall(REQUEST, body)) == 1 and requests == 1, path
+            assert allows == 0, path
+        elif path == SHEET:
+            body = block(text, "private func allowButton(_ title: String) -> some View {")
+            action = block(body, "Button {")
+            assert len(re.findall(ALLOW, action)) == 1 and allows == 1, path
+            assert requests == 0, path
+        elif path == "VoiceCore/Sources/VoiceCore/CalendarReader.swift":
+            # Reader ruft den Store, sonst nichts; Einzelheiten prüft test_calendar_contracts.py.
+            assert requests == 1 and ".requestAccessFromUserAction()" in text and allows == 0, path
+        else:
+            assert requests == 0 and allows == 0, path
+    # Deklariert wird die Abfrage nur in der Kette selbst (Protokoll, Reader, Adapter, Blick) und im erfundenen Kalender der Probe.
+    assert sorted(declared["requestAccessFromUserAction"]) == sorted([
+        ADAPTER, PROBE, AGENDA, "VoiceCore/Sources/VoiceCore/CalendarReader.swift", "VoiceCore/Sources/VoiceCore/CalendarReader.swift"]), declared
+    assert declared["allowFromUserAction"] == [MODEL], declared
+    # Laden liest nur; das Blatt lädt beim Erscheinen, beim Zurückkehren und nach Kalenderänderungen.
+    model = code(sources[MODEL])
+    assert block(model, "func reload() {").strip() == "device = agenda.snapshot(range)"
+    assert not re.search(r"request|allow", block(model, "init(store: any CalendarEventStore) {"))
+    snapshot = block(code(sources[AGENDA]), "public func snapshot(_ range: CalendarListRange, now: Date = Date(), calendar: Calendar = .current) -> CalendarAgendaSnapshot {")
+    assert not re.search(r"request", snapshot)
+    sheet = code(sources[SHEET])
+    view = sheet.split("struct CalendarSheet: View {", 1)[1]
+    assert block(view, ".task {").split() == ["drafts.loadIfNeeded()", "model.reload()"]
+    hooks = re.findall(r"\.onReceive\(NotificationCenter\.default\.publisher\(for: ([\w.]+)\)\) \{ _ in ([^}]*)\}", view)
+    assert hooks == [("UIApplication.didBecomeActiveNotification", "model.reload() "),
+                     ("CalendarChange.notification", "model.reload() ")], hooks
+    assert not re.search(r"\.on(?:Appear|Change)\b", view)
+
+
+def eventkit_guard(sources):
+    """EventKit nur im Adapter (und der Name der Änderungsmeldung); der Store entsteht erst mit dem Blatt."""
+    for path, source in sources.items():
+        text = code(source)
+        if path == ADAPTER:
+            continue
+        if path == CHANGE:
+            assert re.findall(r"\bEK\w+", text) == ["EKEventStoreChanged"], path
+            assert text.count("import EventKit") == 1, path
+            assert not re.search(r"request|\(\s*\)", text), path
+            continue
+        assert "import EventKit" not in text, path
+        assert not re.search(r"\bEK[A-Z]\w+", text), path
+        created = len(re.findall(r"\bEventKitCalendarStore\s*\(", text))
+        models = len(re.findall(r"\bCalendarSheetModel\s*(?:\(|\.forSheet\s*\()", text))
+        if path == MODEL:
+            factory = block(text, "static func forSheet() -> CalendarSheetModel {")
+            assert created == 1 and "return CalendarSheetModel(store: EventKitCalendarStore())" in factory, path
+            # Kein gemeinsames Exemplar: Mit dem Blatt verschwinden Store und angezeigte Termine.
+            assert "static let" not in text and "static var" not in text, path
+        elif path == SHEET:
+            assert created == 0 and models == 1, path
+            assert "@StateObject private var model = CalendarSheetModel.forSheet()" in text, path
+        else:
+            assert created == 0 and models == 0, path
+
+
+FORBIDDEN_FOR_DEVICE_EVENTS = (r"\b(?:UserDefaults|JSONEncoder|PropertyListEncoder|NSKeyedArchiver|FileManager|URLSession|URLRequest|"
+                               r"UIPasteboard|ShareLink|Logger|OSLog|NSLog|os_log|print|debugPrint|dump|MeetingLibrary|VoiceModel|"
+                               r"LibrarySync|AblageSync|WCSession|CalendarDraftStore\.shared\.save|sharing|modelFields|conversationFields)\b")
+
+
+def device_events_guard(sources):
+    """Gerätetermine: nur anzeigen. Kein Sichern, kein Protokoll, kein Versand, keine Übernahme, kein Tipp-Ziel."""
+    for path in (MODEL, AGENDA):
+        text = code(sources[path])
+        assert not re.search(FORBIDDEN_FOR_DEVICE_EVENTS, text), path
+        assert not re.search(r"\.\s*(?:write|send|upload|sync|save|append)\s*\(", text), path
+    sheet = code(sources[SHEET])
+    stripped = sheet.replace("@ObservedObject private var drafts = CalendarDraftStore.shared", "")
+    assert not re.search(FORBIDDEN_FOR_DEVICE_EVENTS, stripped), SHEET
+    # Der einzige gesicherte Wert des Blatts ist, ob die Karte eingeklappt ist.
+    assert re.findall(r"@AppStorage\(([^)]*)\)\s*private var (\w+)", sheet) == [('"calendar.cardCollapsed"', "collapsed")]
+    assert "@SceneStorage" not in sheet
+    row = block(sheet, "struct CalendarEventRow: View {")
+    assert not re.search(r"\b(?:Button|NavigationLink|Menu|Link)\b|onTapGesture|contextMenu|swipeActions|draggable|textSelection", row)
+    events = block(sheet, "@ViewBuilder private var deviceEvents: some View {")
+    assert "ForEach(model.device.events) { CalendarEventRow(event: $0) }" in events
+    assert len(re.findall(r"model\.device\.events", sheet)) == 2  # leer-Prüfung und Anzeige, sonst nirgends
+    # Werte bleiben nicht codierbar; ein Entwurf entsteht nie aus einem Gerätetermin.
+    values = code(sources[VALUES])
+    declaration = re.search(r"public struct CalendarEvent\s*:\s*([^{]*)\{", values)[1]
+    assert not re.search(r"\b(?:Codable|Encodable|Decodable)\b", declaration)
+    draft = code(sources[DRAFT])
+    assert not re.search(r"\w+\s*:\s*(?:\[\s*)?CalendarEvent\b(?!\?\s*\{)", draft), "Kein Entwurf aus einem Gerätetermin"
+    assert len(re.findall(r"\bCalendarEvent\b", draft)) == 2  # Rückgabetyp und Aufbau in `calendarEvent`
+    store = code(sources[STORE])
+    assert not re.search(r"\b(?:CalendarEvent|CalendarAgenda|CalendarReader|EventKit\w*)\b", store), STORE
+    form = code(sources[FORM])
+    assert not re.search(r"\b(?:CalendarEvent|CalendarAgenda|CalendarReader|CalendarSheetModel)\b", form), FORM
+
+
+def draft_store_guard(source):
+    """Entwürfe: geschützt schreiben, kein Backup, kein Abgleich, eine unlesbare Datei nie überschreiben."""
+    text = code(source)
+    write = block(text, "private func write(_ value: MeetingPlanDrafts) throws {")
+    assert "values.isExcludedFromBackup = true" in write and "try folder.setResourceValues(values)" in write
+    assert ".write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])" in write
+    ordered(write, "setResourceValues", ".write(to: url")
+    assert len(re.findall(r"\.write\s*\(", text)) == 1
+    change = block(text, "private func change(_ apply: (inout MeetingPlanDrafts) throws -> Bool) -> Bool {")
+    # Gesperrt wird vor dem Schreiben geprüft; erst nach dem Schreiben gilt der neue Stand.
+    ordered(change, "loadIfNeeded()", "guard !locked else { return false }", "try write(next)", "file = next")
+    assert change.count("file = next") == 1
+    load = block(text, "func loadIfNeeded() {")
+    assert load.count("locked = true") == 2 and "try MeetingPlanDrafts.decode(Data(contentsOf: url))" in load
+    # Die Sperre wird nur gesetzt, nie aufgehoben: Deklaration und die zwei Lesefehler, sonst keine Zuweisung.
+    assert re.findall(r"\blocked\s*=\s*(\w+)", text) == ["false", "true", "true"]
+    # Vier Nennungen insgesamt: Deklaration, zwei Lesefehler und die Prüfung vor dem Schreiben (kein toggle, kein Umweg).
+    assert "private var locked = false" in text and len(re.findall(r"\blocked\b", text)) == 4
+    assert re.findall(r"\bloaded\s*=\s*(\w+)", text) == ["false", "true"]
+    # Jeder Fehlweg meldet „nicht gesichert“: abgelehnte Änderung, volle Liste, Schreibfehler.
+    flat = " ".join(change.split())
+    assert "guard try apply(&next) else { return false } try write(next) }" in flat
+    assert re.search(r'\} catch MeetingPlanDrafts\.Failure\.full \{ problem = "[^"]+" return false \}', flat)
+    assert re.search(r'\} catch \{ problem = "Der Entwurf ließ sich nicht sichern\." return false \} file = next problem = nil return true$', flat)
+    assert change.count("return true") == 1 and change.count("catch") == 2
+    assert not re.search(r"\b(?:URLSession|URLRequest|LibrarySync|AblageSync|WCSession|CloudKit|NSUbiquitous\w*|UserDefaults)\b", text)
+    assert 'appendingPathComponent("Termine", isDirectory: true).appendingPathComponent("entwuerfe.json")' in text
+
+
+def probe_guard(sources):
+    """Die Probe steht nur im DEBUG-Bau und kennt nur erfundene Daten."""
+    probe = sources[PROBE]
+    assert probe.startswith("#if DEBUG\n") and probe.rstrip().endswith("#endif")
+    assert probe.count("#if ") == 1 and probe.count("#endif") == 1
+    assert "import EventKit" not in probe and "EKEventStore" not in probe
+    titles = re.findall(r'\btitle: "([^"]*)"', probe)
+    assert len(titles) >= 8 and all(not title or title.startswith("TEST ") for title in titles), titles
+    names = re.findall(r'\bname: "([^"]*)"', probe) + re.findall(r'participantNames: \[([^\]]*)\]', probe)
+    assert names and all("Testperson" in name for name in names), names
+    places = re.findall(r'\b(?:place|location): "([^"]*)"', probe)
+    assert places and all(place.startswith("TEST-") for place in places), places
+    used = 0
+    for path, source in sources.items():
+        if path == PROBE:
+            continue
+        debug = 0
+        for line in source.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#if"):
+                debug += 1 if (debug or stripped == "#if DEBUG") else 0
+                assert debug or "CalendarProbe" not in line, path
+            elif stripped.startswith("#endif"):
+                debug = max(0, debug - 1)
+            elif stripped.startswith("#else") and debug == 1:
+                debug = 0
+            elif "CalendarProbe" in code(line):
+                assert debug, (path, line)
+                used += 1
+            assert "--calendar-probe" not in line, path
+    assert used == 2, used  # Entwurfsdatei und Kalender, sonst nirgends
+
+
+IDENTIFIER = r'"((?:calendar[A-Z]\w+)|conversationsCalendar|planMeeting|ablageMenuItem)"'
+# Kennungen, über die die UI-Tests das Blatt bedienen; fehlt eine im Test, ist ein Weg ungeprüft.
+REQUIRED_IN_UI_TESTS = {"conversationsCalendar", "planMeeting", "ablageMenuItem", "calendarAllow", "calendarNotNow", "calendarShowCard",
+                        "calendarOpenSettings", "calendarEventRow", "calendarDraftRow", "calendarPlan", "calendarDone", "calendarRange",
+                        "calendarDraftTitle", "calendarDraftSave", "calendarDraftCancel", "calendarDraftDelete",
+                        "calendarDraftDeleteConfirm", "calendarDraftAddPerson", "calendarDraftAddPoint",
+                        "calendarDraftPersonName", "calendarDraftPointTitle", "calendarRequestFailed"}
+
+
+def identifier_guard(sources, tests):
+    declared = set()
+    for path, source in sources.items():
+        declared |= set(re.findall(r"\.accessibilityIdentifier\(" + IDENTIFIER + r"\)", source))
+        declared |= set(re.findall(r"\bid: " + IDENTIFIER, source))
+    used = set(re.findall(IDENTIFIER, tests))
+    assert used <= declared, sorted(used - declared)
+    assert REQUIRED_IN_UI_TESTS <= used, sorted(REQUIRED_IN_UI_TESTS - used)
+    for name in declared:
+        assert sum(source.count('"' + name + '"') for source in sources.values()) >= 1
+    # Jeder Kalender-Test läuft mit der Probe, nie gegen den echten Kalender des Simulators.
+    for name, body in re.findall(r"\n    func (testCalendar\w+)\(\) throws \{(.*?)\n    \}\n", tests, re.S):
+        assert '"--calendar-probe"' in body, name
+    assert len(re.findall(r"\n    func testCalendar\w+\(\)", tests)) >= 4
+
+
+PROMISES = ("Einladungen versendet", "Einladung versendet", "Besprechungsplanung", "sobald dieses iPhone mit dem PC", "abgeglichen",
+            "synchronisiert", "an den PC", "Kalender eingetragen wird", "wird in den Kalender")
+HONEST = "Es wird keine Einladung verschickt und nichts in den Kalender eingetragen."
+
+
+def text_guard(sources):
+    """Die Oberfläche verspricht nichts, was dieses Paket nicht kann, und sagt, wo die Daten bleiben."""
+    for path in (SHEET, FORM, STORE, MODEL):
+        strings = " ".join(re.findall(r'"((?:\\.|[^"\\])*)"', sources[path]))
+        for promise in PROMISES:
+            assert promise not in strings, (path, promise)
+    assert "Entwürfe bleiben auf diesem iPhone. " + HONEST in sources[SHEET]
+    assert "Der Entwurf bleibt auf diesem iPhone. " + HONEST in sources[FORM]
+    # Der Titel des Formulars passt zwischen „Abbrechen“ und „Sichern“: höchstens 13 Zeichen (wie „Termin planen“).
+    titles = re.findall(r'\.navigationTitle\(isNew \? "([^"]*)" : "([^"]*)"\)', sources[FORM])
+    assert len(titles) == 1 and all(0 < len(title) <= 13 for title in titles[0]), titles
+    ask = block(sources[SHEET], "@ViewBuilder private var askCard: some View {")
+    assert "Local Voice liest sie nur. Ohne deine gesonderte Freigabe geht nichts davon an ein Sprachmodell oder ein anderes Gerät." in ask
+    assert 'allowButton("Kalender erlauben")' in ask and 'Button("Nicht jetzt") { collapsed = true }' in ask
+    denied = block(sources[SHEET], "@ViewBuilder private var deniedCard: some View {")
+    # Abgelehnt führt in die Einstellungen, nie in eine zweite Abfrage.
+    assert "UIApplication.openSettingsURLString" in denied and "allowButton" not in denied
+    content = block(sources[SHEET], "@ViewBuilder private var deviceContent: some View {")
+    for state in ("fullAccess", "notDetermined", "writeOnly", "denied", "restricted", "unknown"):
+        assert content.count("case ." + state + ":") == 1, state
+    assert "default:" not in content
+
+
+def uid(name):
+    return hashlib.sha1(name.encode()).hexdigest()[:24].upper()
+
+
+def membership_guard(objects):
+    for target in ("VoicePhone", "VoiceWatch", "VoiceShare"):
+        phase = objects[uid(target + "sources")]
+        paths = [objects[objects[item]["fileRef"]]["path"] for item in phase["files"]]
+        for path in NEW_SOURCES:
+            assert paths.count(path) == (1 if target == "VoicePhone" else 0), (target, path)
+
+
+class CalendarViewContracts(unittest.TestCase):
+    def setUp(self):
+        self.sources = app_sources()
+        self.assertGreater(len(self.sources), 150, "Zu wenige Quelldateien geprüft")
+        for path in NEW_SOURCES + (ADAPTER, VALUES):
+            self.assertIn(path, self.sources)
+
+    def broken(self, path, old, new, count=1):
+        source = self.sources[path]
+        self.assertEqual(source.count(old), count, (path, old))
+        return {**self.sources, path: source.replace(old, new)}
+
+    def test_only_the_allow_button_asks_for_calendar_access(self):
+        request_guard(self.sources)
+        probes = {
+            "Abfrage beim Erscheinen": self.broken(SHEET, "            drafts.loadIfNeeded()\n            model.reload()\n",
+                                                   "            drafts.loadIfNeeded()\n            model.reload()\n            await model.allowFromUserAction()\n"),
+            "Abfrage beim Zurückkehren": self.broken(SHEET, "for: UIApplication.didBecomeActiveNotification)) { _ in model.reload() }",
+                                                     "for: UIApplication.didBecomeActiveNotification)) { _ in Task { await model.allowFromUserAction() } }"),
+            "Abfrage beim Neuladen": self.broken(MODEL, "        device = agenda.snapshot(range)\n",
+                                                 "        device = agenda.snapshot(range)\n        Task { _ = await agenda.requestAccessFromUserAction() }\n"),
+            "Abfrage beim Anlegen": self.broken(MODEL, "        device = CalendarAgendaSnapshot(access: agenda.access)\n",
+                                                "        device = CalendarAgendaSnapshot(access: agenda.access)\n        Task { await allowFromUserAction() }\n"),
+            "Abfrage im Blick": self.broken(AGENDA, "            let events = try reader.events(in: window)\n",
+                                            "            Task { try await reader.requestAccessFromUserAction() }\n            let events = try reader.events(in: window)\n"),
+            "Abfrage aus den Gesprächen": self.broken("iPhone/MeetingLibrary.swift", "CalendarButton { calendarRoute = .list }",
+                                                      "CalendarButton { calendarRoute = .list; Task { try await EventKitCalendarStore().requestAccessFromUserAction() } }"),
+            "Abfrage beim Wechsel des Zeitraums": self.broken(SHEET, "    // MARK: Zeitraum\n",
+                                                              "    func changed() { Task { await model.allowFromUserAction() } }\n    // MARK: Zeitraum\n"),
+            "Abfrage ohne Empfänger aus einer Hilfsfunktion": self.broken(MODEL, "    /// Liest nur. Ohne vollen Zugriff",
+                                                                          "    func loadAutomatically() async { await allowFromUserAction() }\n    /// Liest nur. Ohne vollen Zugriff"),
+            "Abfrage als weitergereichte Funktion": self.broken(SHEET, "    // MARK: Zeitraum\n", "    var later: () async -> Void { model.allowFromUserAction }\n    // MARK: Zeitraum\n"),
+            "Zweiter Eingang im Blick": self.broken(AGENDA, "    public var access: CalendarAccessState { reader.access }\n",
+                                                    "    public var access: CalendarAccessState { reader.access }\n    public func ask() async { _ = await requestAccessFromUserAction() }\n"),
+            "Abfrage unter anderem Namen deklariert": self.broken(STORE, "    private var loaded = false\n",
+                                                                  "    private var loaded = false\n    func allowFromUserAction() async {}\n"),
+            "onAppear im Blatt": self.broken(SHEET, "        .task {\n            drafts.loadIfNeeded()", "        .onAppear { model.reload() }\n        .task {\n            drafts.loadIfNeeded()"),
+        }
+        for what, changed in probes.items():
+            with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
+                request_guard(changed)
+
+    def test_eventkit_stays_in_the_adapter_and_the_store_lives_with_the_sheet(self):
+        eventkit_guard(self.sources)
+        probes = {
+            "EventKit im Blatt": self.broken(SHEET, "import SwiftUI\n", "import SwiftUI\nimport EventKit\n"),
+            "Store im Modell": self.broken(MODEL, "    private let agenda: CalendarAgenda\n", "    private let agenda: CalendarAgenda\n    private let raw = EKEventStore()\n"),
+            "Store beim App-Start": self.broken("Shared/VoiceApp.swift", "enum VoicePalette {", "let calendarAtStart = EventKitCalendarStore()\nenum VoicePalette {"),
+            "Modell beim App-Start": self.broken("Shared/VoiceApp.swift", "enum VoicePalette {", "@MainActor let calendarModel = CalendarSheetModel.forSheet()\nenum VoicePalette {"),
+            "Modell als gemeinsames Exemplar": self.broken(MODEL, "    static func forSheet() -> CalendarSheetModel {", "    static let shared = forSheet()\n    static func forSheet() -> CalendarSheetModel {"),
+            "Modell nicht am Blatt": self.broken(SHEET, "@StateObject private var model = CalendarSheetModel.forSheet()", "@ObservedObject private var model = CalendarSheetModel.forSheet()"),
+            "Store in der Änderungsmeldung": self.broken(CHANGE, "    static let notification = Notification.Name.EKEventStoreChanged\n",
+                                                         "    static let notification = Notification.Name.EKEventStoreChanged\n    static let store = EKEventStore()\n"),
+        }
+        for what, changed in probes.items():
+            with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
+                eventkit_guard(changed)
+
+    def test_device_events_are_only_shown(self):
+        device_events_guard(self.sources)
+        row = "ForEach(model.device.events) { CalendarEventRow(event: $0) }"
+        probes = {
+            "Termine sichern": self.broken(MODEL, "        device = agenda.snapshot(range)\n",
+                                           "        device = agenda.snapshot(range)\n        UserDefaults.standard.set(device.events.map(\\.title), forKey: \"termine\")\n"),
+            "Termine protokollieren": self.broken(MODEL, "        device = agenda.snapshot(range)\n", "        device = agenda.snapshot(range)\n        print(device)\n"),
+            "Termine im Blick protokollieren": self.broken(AGENDA, "            let access = reader.access\n", "            let access = reader.access\n            NSLog(\"%@\", events.description)\n"),
+            "Termin antippbar": self.broken(SHEET, row, "ForEach(model.device.events) { event in Button { editing = nil } label: { CalendarEventRow(event: event) } }"),
+            "Termin teilen": self.broken(SHEET, "        .padding(.vertical, 2)\n        .accessibilityElement(children: .combine)\n",
+                                         "        .padding(.vertical, 2)\n        .contextMenu { ShareLink(item: event.title) }\n        .accessibilityElement(children: .combine)\n"),
+            "Termin als Entwurf übernehmen": self.broken(DRAFT, "    public var end: Date? {", "    public init(event: CalendarEvent) { self.init(title: event.title, start: event.start) }\n    public var end: Date? {"),
+            "Termine codierbar": self.broken(VALUES, "public struct CalendarEvent: Equatable, Sendable, Identifiable {", "public struct CalendarEvent: Equatable, Sendable, Identifiable, Codable {"),
+            "Zweiter gesicherter Wert": self.broken(SHEET, "    @State private var editing: CalendarDraftEdit?\n",
+                                                    "    @State private var editing: CalendarDraftEdit?\n    @AppStorage(\"calendar.lastTitles\") private var titles = \"\"\n"),
+            "Termine in der Entwurfsablage": self.broken(STORE, "    private var loaded = false\n", "    private var loaded = false\n    var remembered: [CalendarEvent] = []\n"),
+            "Freigabe aus dem Blatt": self.broken(SHEET, row, "ForEach(model.device.events) { CalendarEventRow(event: $0).help($0.modelFields().title ?? \"\") }"),
+        }
+        for what, changed in probes.items():
+            with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
+                device_events_guard(changed)
+
+    def test_drafts_are_protected_local_and_never_overwrite_an_unreadable_file(self):
+        source = self.sources[STORE]
+        draft_store_guard(source)
+        probes = [
+            ("        values.isExcludedFromBackup = true\n", ""),
+            ("[.atomic, .completeFileProtectionUntilFirstUserAuthentication]", "[.atomic]"),
+            ("        guard !locked else { return false }\n", ""),
+            ("            locked = true\n            problem = \"Die Entwürfe ließen sich nicht lesen. Die Datei bleibt unverändert.\"", "            problem = \"Die Entwürfe ließen sich nicht lesen. Die Datei bleibt unverändert.\""),
+            ("            try write(next)\n", "            file = next\n            try write(next)\n"),
+            ("        loadIfNeeded()\n        guard !locked else { return false }\n", "        loadIfNeeded()\n        locked = false\n        guard !locked else { return false }\n"),
+            ("            problem = \"Der Entwurf ließ sich nicht sichern.\"\n            return false\n", "            problem = \"Der Entwurf ließ sich nicht sichern.\"\n"),
+            ("Lösche zuerst einen alten Entwurf.\"\n            return false\n", "Lösche zuerst einen alten Entwurf.\"\n"),
+            ("            guard try apply(&next) else { return false }\n", "            _ = try apply(&next)\n"),
+            ("        loaded = true\n", "        loaded = true\n        defer { locked.toggle() }\n"),
+            ("        file = next\n        problem = nil\n", "        file = next\n        problem = nil\n        LibrarySync.shared.push(next)\n"),
+            ("        file = next\n        problem = nil\n", "        file = next\n        problem = nil\n        try? next.encoded().write(to: url.appendingPathExtension(\"kopie\"))\n"),
+        ]
+        for old, new in probes:
+            self.assertEqual(source.count(old), 1, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                draft_store_guard(source.replace(old, new))
+
+    def test_probe_exists_only_in_debug_builds_with_synthetic_data(self):
+        probe_guard(self.sources)
+        probes = {
+            "Probe im Auslieferungsbau": self.broken(PROBE, "#if DEBUG\nimport Foundation", "import Foundation"),
+            "Probe ohne DEBUG im Modell": self.broken(MODEL, "        #if DEBUG\n        if let probe = CalendarProbe.store() { return CalendarSheetModel(store: probe) }\n        #endif\n",
+                                                      "        if let probe = CalendarProbe.store() { return CalendarSheetModel(store: probe) }\n"),
+            "Probe ohne DEBUG in der Ablage": self.broken(STORE, "        #if DEBUG\n        if let probe = CalendarProbe.draftFile() { return CalendarDraftStore(file: probe) }\n        #endif\n",
+                                                          "        if let probe = CalendarProbe.draftFile() { return CalendarDraftStore(file: probe) }\n"),
+            "Probe an dritter Stelle": self.broken(SHEET, "    // MARK: Zeitraum\n", "    #if DEBUG\n    var probing: Bool { CalendarProbe.active }\n    #endif\n    // MARK: Zeitraum\n"),
+            "Echter Titel in der Probe": self.broken(PROBE, 'title: "TEST Klausurtag"', 'title: "Klausurtag"'),
+            "Echter Name in der Probe": self.broken(PROBE, '.init(name: "Testperson A", role: "Organisation")', '.init(name: "Frau Keller", role: "Organisation")'),
+            "Schalter außerhalb der Probe": self.broken(MODEL, "    static func forSheet() -> CalendarSheetModel {",
+                                                        "    static var probing: Bool { ProcessInfo.processInfo.arguments.contains(\"--calendar-probe\") }\n    static func forSheet() -> CalendarSheetModel {"),
+        }
+        for what, changed in probes.items():
+            with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
+                probe_guard(changed)
+
+    def test_ui_tests_reach_every_control_through_the_probe(self):
+        tests = read(UITESTS)
+        identifier_guard(self.sources, tests)
+        with self.assertRaises(AssertionError):
+            identifier_guard(self.broken(SHEET, '.accessibilityIdentifier("calendarAllow")', '.accessibilityIdentifier("calendarGrant")'), tests)
+        with self.assertRaises(AssertionError):
+            identifier_guard(self.broken(FORM, '.accessibilityIdentifier("calendarDraftSave")', ""), tests)
+        with self.assertRaises(AssertionError):
+            identifier_guard(self.sources, tests.replace('app.buttons["calendarOpenSettings"]', 'app.buttons["Einstellungen öffnen"]'))
+        with self.assertRaises(AssertionError):
+            identifier_guard(self.sources, tests.replace('app.launchArguments = ["--calendar-probe", "--calendar-probe-decline",', 'app.launchArguments = ['))
+
+    def test_texts_promise_nothing_this_package_cannot_do(self):
+        text_guard(self.sources)
+        probes = {
+            "Titel zu lang für die Kopfleiste": self.broken(FORM, 'isNew ? "Termin planen" : "Entwurf"', 'isNew ? "Termin planen" : "Entwurf bearbeiten"'),
+            "Einladung versprochen": self.broken(FORM, "Der Entwurf bleibt auf diesem iPhone. " + HONEST, "Gespeichert als Entwurf. Einladungen versendet dein PC aus der Besprechungsplanung."),
+            "Abgleich versprochen": self.broken(SHEET, "Entwürfe bleiben auf diesem iPhone. " + HONEST, "Termine erscheinen hier, sobald dieses iPhone mit dem PC verbunden ist."),
+            "Zweite Abfrage nach Ablehnung": self.broken(SHEET, "        .frame(minHeight: 44).accessibilityIdentifier(\"calendarOpenSettings\")\n",
+                                                         "        .frame(minHeight: 44).accessibilityIdentifier(\"calendarOpenSettings\")\n        allowButton(\"Noch einmal fragen\")\n"),
+            "Zusage zur Weitergabe fehlt": self.broken(SHEET, " Ohne deine gesonderte Freigabe geht nichts davon an ein Sprachmodell oder ein anderes Gerät.\")\n                .font(.subheadline).accessibilityIdentifier(\"calendarAskText\")",
+                                                       "\")\n                .font(.subheadline).accessibilityIdentifier(\"calendarAskText\")"),
+            "Zustand fällt in einen Sammelfall": self.broken(SHEET, "        case .unknown:\n", "        default:\n"),
+        }
+        for what, changed in probes.items():
+            with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
+                text_guard(changed)
+
+    def test_new_sources_compile_only_into_the_phone_app(self):
+        writes = {}
+
+        def capture(path, data):
+            writes[path.relative_to(ROOT).as_posix()] = data
+            return len(data)
+        with patch.object(pathlib.Path, "write_bytes", capture), patch.object(pathlib.Path, "mkdir"), \
+                patch.object(pathlib.Path, "read_bytes", return_value=b""):
+            objects = runpy.run_path(str(ROOT / "scripts/generate_project.py"))["objects"]
+        membership_guard(objects)
+        for path in NEW_SOURCES:
+            broken = dict(objects)
+            phase = uid("VoicePhone" + "sources")
+            broken[phase] = dict(objects[phase], files=[item for item in objects[phase]["files"] if item != uid("VoicePhone" + path)])
+            with self.subTest(counterprobe=path), self.assertRaises(AssertionError):
+                membership_guard(broken)
+        watch = uid("VoiceWatch" + "sources")
+        leaked = dict(objects)
+        leaked[watch] = dict(objects[watch], files=objects[watch]["files"] + [uid("VoicePhone" + SHEET)])
+        with self.assertRaises(AssertionError):
+            membership_guard(leaked)
+
+
+if __name__ == "__main__":
+    unittest.main()

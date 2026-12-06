@@ -956,6 +956,8 @@ struct MeetingLibraryView: View {
     @State private var deleting: MeetingDocument?
     /// Ablage als Seite über diesem Reiter (I11, lva#1171).
     @State private var showAblage = AblageButton.opensAtLaunch
+    /// Blatt „Termine“ (I3, lva#1138): Liste über den Kalender-Knopf, Formular über „Termin planen“ im Plus-Menü.
+    @State private var calendarRoute: CalendarRoute?
 
     init(voice: VoiceModel, capsule: AnyView, recovery: AnyView?, startAssistant: @escaping () -> Void) {
         self.voice = voice
@@ -1133,10 +1135,11 @@ struct MeetingLibraryView: View {
                     Task { await library.decide(decision, for: request) }
                 }
             }
-            // Kopfzeile: Ablage und Plus, in allen Reitern in dieser Reihenfolge. Die Einstellungen stehen im Plus-Menü:
-            // Mit drei Symbolen kürzt die Leiste den großen Titel schon in Standardgröße („Gesprä…“).
+            // Kopfzeile: Kalender und Plus (I3, lva#1138; Patrick 05.12.2026: Kalender-Symbol oben rechts). Mit drei Symbolen kürzt
+            // die Leiste den großen Titel schon in Standardgröße („Gesprä…“): Deshalb steht die Ablage in diesem Reiter als eigener
+            // Abschnitt „Ablage öffnen“ im Plus-Menü, darunter die Einstellungen. Die anderen Reiter behalten den Ordner-Knopf.
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
+                ToolbarItem(placement: .topBarTrailing) { CalendarButton { calendarRoute = .list } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Besprechung aufnehmen", systemImage: "record.circle") { liveMeeting.present() }
@@ -1149,6 +1152,9 @@ struct MeetingLibraryView: View {
                             .accessibilityIdentifier("startAssistant")
                         Button("Audio oder Video importieren", systemImage: "square.and.arrow.down") { importer = true }
                             .disabled(library.importBusy).accessibilityIdentifier("importMeeting")
+                        Button("Termin planen", systemImage: "calendar.badge.plus") { calendarRoute = .plan }
+                            .accessibilityIdentifier("planMeeting")
+                        AblageMenuItem(shown: $showAblage)
                         SettingsMenuItem()
                     } label: {
                         // Bild mit eigenem 44-pt-Rahmen, in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
@@ -1161,6 +1167,7 @@ struct MeetingLibraryView: View {
                 }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }
+            .sheet(item: $calendarRoute) { route in CalendarSheetHost(route: route) }
             .fileImporter(isPresented: $importer, allowedContentTypes: [.audio, .movie], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):

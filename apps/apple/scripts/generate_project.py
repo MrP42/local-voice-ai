@@ -41,6 +41,9 @@ for name, platform, bundle in [('VoicePhone','iphoneos','de.localvoice.prototype
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/Ablage/' + name + '.swift' for name in ['AblageSystem', 'PhononStimme', 'PhononStimmenSpeicher', 'PhononStimmenInjektion']]
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in ['ReadingPage','ReadingPageStore','ReadingPageEditing']]
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in ['TextAufbereiten','TextAufbereitenPaste','TextAufbereitenFormat']]
+    # I3/E7: Kalenderlogik nur am iPhone, ohne sichtbare Verdrahtung oder Hintergrundzugriff.
+    if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/CalendarEvent.swift','VoiceCore/Sources/VoiceCore/CalendarReader.swift','iPhone/Calendar/EventKitCalendarStore.swift']
+    if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in ['CalendarAgenda','MeetingPlanDraft']] + ['iPhone/Calendar/' + name + '.swift' for name in ['CalendarChange','CalendarDraftStore','CalendarSheetModel','CalendarSheet','CalendarDraftForm','CalendarProbe']]
     if platform == 'iphoneos': sources += ['iPhone/Library/ReadingPagesModel.swift']
     if platform == 'iphoneos': sources += ['iPhone/Library/ReadingPagesViews.swift']
     if platform == 'iphoneos': sources += ['VoiceCore/Sources/VoiceCore/' + name + '.swift' for name in ['TranscriptionFlow','LiveChunker','LiveLanguageLock','LiveHallucination','LiveRefinement','LiveTranscriptDisplay','LiveStandRuntime','LiveMeetingSession','LiveStandDisplay']] + ['iPhone/LiveMeeting/LiveRefiner.swift']
@@ -63,6 +66,7 @@ for name, platform, bundle in [('VoicePhone','iphoneos','de.localvoice.prototype
     # Eigener Modell-Endpunkt im Heimnetz (Ollama, LM Studio) für den Gesprächsmodus: nur lokale Netze ohne TLS, alles andere bleibt https.
     # Ohne .lproj gilt sonst „en“ als Entwicklungsregion: Systemtexte wie PasteButton („Paste“) oder „Cancel“ erschienen englisch.
     if platform == 'iphoneos': info.update({'CFBundleDevelopmentRegion':'de'})
+    if platform == 'iphoneos': info.update({'NSCalendarsFullAccessUsageDescription':'Zeigt nach deiner Erlaubnis Termine aus deinem Gerätekalender nur lesend im Blatt „Termine“. Kalenderinhalte verlassen das Gerät nicht. Die App erstellt, ändert oder löscht keine Kalendertermine.'})
     if platform == 'iphoneos': info.update({'NSAppTransportSecurity':{'NSAllowsLocalNetworking':True},
         'NSLocalNetworkUsageDescription':'Local Voice verbindet sich auf Wunsch mit einem Sprachmodell auf deinem PC im Heimnetz, zum Beispiel Ollama oder LM Studio. Dabei gehen nur deine Gesprächsanfragen an diesen PC.',
         'NSMicrophoneUsageDescription':'Nimmt deine ausdrücklich gestarteten Sprachnotizen, Besprechungen, Gespräche mit dem Assistenten und Fragen im Buch-Gespräch auf.',
