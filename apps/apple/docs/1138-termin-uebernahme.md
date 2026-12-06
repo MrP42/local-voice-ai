@@ -26,31 +26,49 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   `sitzung.json`, einschließlich Herkunft. Rohereignis, Kalender-ID und
   Modellfreigaben bleiben ausschließlich im Speicher. `appointment_id` ist eine
   zufällige lokale Übernahme-ID, keine EventKit-ID oder Planungs-Sync-ID.
-- **Archivgrenze (UI-Entscheidung, 06.12.2026):** Im Einwilligungsblatt ausdrücklich
-  übernommene und bestätigte Werte gelten danach als Nutzerinhalt wie getippte
-  Besprechungsdaten. Titel, Teilnehmende, Agenda samt Status/Transkriptbelegen
-  und der mit freigegebenem Kontext erzeugte Live-Stand bleiben beim Abschluss
-  und Wiederanlauf erhalten. Ein bloßer Kalenderzugriff oder das Anzeigen eines
-  Vorschlags reicht nicht. E7 trennt Übernahme und Weitergabe; eine pauschale
-  Löschung beim Abschluss würde den bestätigten Übernahmezweck vereiteln.
-  `withoutCalendarForArchive()` rekonstruiert zuerst die aktuell erlaubten Werte
-  über `localCalendarSafeSnapshot()` und entfernt danach `calendarOrigin` sowie
-  die Terminverknüpfung der übernommenen Agenda. Deren ID wird stabil aus der
-  Sitzungs-ID gebildet, damit Wiederanlauf und Importwiederholung identisch sind.
-  Rohereignis, Kalender-ID, nicht übernommene Felder und Modellfreigaben gelangen
-  nicht ins Archiv. Zeit/Ort haben dort keine eigenen Zielfelder; die nur lokal
-  gesicherten Herkunftswerte werden nicht zusätzlich archiviert. Bereits im
-  freigegebenen Stand enthaltene Ableitungen bleiben als Besprechungsinhalt.
-  `calendarDerivedFieldsRemoved` bleibt für neue Übernahmen `nil`; alte
-  Löschmerker bleiben lesbar, bereits entfernte Altinhalte werden nicht rekonstruiert.
-- **Weitergabe/Sync:** „Kein Kalenderinhalt verlässt das Gerät außer über den
-  Abgleich der Planung“ wird auf die Kalenderquelle und nicht bestätigte Kopien
-  angewendet. Die ausdrücklich und mit untenstehendem Hinweis bestätigte Kopie
-  wird zu Nutzerinhalt. Das ist eine bewusste Produktentscheidung: Bestätigte
-  Übernahmen tragen nach Archivierung keinen zusätzlichen Kalenderschutz mehr.
-  Export, Assistent, spätere Modellnutzung und ein künftiger Besprechungsabgleich
-  erhalten dieselben Grenzen wie getippte Werte; die Übernahme selbst aktiviert
-  keinen dieser Wege und erteilt keine Anbieter-/Modell-/Sync-Freigabe. Die
+- **Archivgrenze (Entscheidung durch Patrick offen):** Genau eine öffentliche,
+  unveränderliche Konstante an `CalendarMeetingTakeover` entscheidet die Grenze:
+  `public static let archiveKeepsConfirmedTakeover: Bool = false`.
+  `nonisolated` erlaubt den Zugriff auch bei Wiederanlauf außerhalb des MainActor.
+  `withoutCalendarForArchive()` liest ausschließlich diese Konstante und ruft
+  die interne `calendarArchiveProjection(keepingConfirmedTakeover:)` auf. Deren
+  Parameter macht beide Werte testbar; produktive Aufrufer dürfen ihn nicht
+  umgehen. Für eine spätere Umstellung der Produktlogik genügt diese eine Zeile.
+  Der Python-Vertrag sichert den derzeit beauftragten Standard `false`; bei einer
+  bewussten Umstellung muss auch seine Standardvorgabe angepasst werden.
+  - **`false` (Standard, Grenze wie in `30f65029`):** Titel und Namen aus dem
+    Termin werden vor der Archivierung geleert, die übernommene Agenda und
+    kalenderbeeinflusster Stand entfernt. „Kein Kalenderinhalt verlässt das Gerät
+    außer über den Abgleich der Planung“. Auch ein im Einwilligungsblatt
+    bearbeiteter Kalendertitel behält seine Herkunft und wird entfernt.
+  - **`true` (Variante A):** Im Einwilligungsblatt ausdrücklich bestätigte
+    Übernahmen von Titel, Namen und Agenda gelten ab Bestätigung als Nutzerinhalt
+    dieser Besprechung, auch für Archiv, Export und vom Nutzer ausgelöste
+    Weitergabe. Ein bloßer Kalenderzugriff oder das Anzeigen eines Vorschlags
+    reicht nicht. Die Terminverknüpfung der bestätigten Agenda wird entfernt;
+    ihre ID entsteht stabil aus der Sitzungs-ID für Wiederanlauf/Importwiederholung.
+- **Inhaltsbereinigung bei beiden Varianten:**
+  `calendarArchiveContent()` entfernt zuerst den gesamten Stand, wenn
+  `modelInfluencedStand` gesetzt ist: Zusammenfassung, Blöcke, offene Vorschläge
+  sowie abgeleitete Agendastatus und Transkriptbelege. Anschließend rekonstruiert
+  `localCalendarSafeSnapshot()` die aktuell erlaubten Gesprächswerte; eine solche
+  Agenda beginnt wieder mit `open` und ohne Belege. Eine Modellfreigabe bestätigt
+  keine daraus erzeugten Inhalte. Es gibt keine neue Einzelbestätigung von
+  Modellinhalten. Auch ausschließlich für Zeit/Ort freigegebener Modellkontext
+  kann den Stand beeinflussen und löst dieselbe Entfernung aus. Der Merker bleibt
+  in der lokalen Sitzung bis zu dieser Bereinigung wirksam, auch nach Wiederanlauf.
+  Ohne Modelleinsatz bleiben eigenständiger Stand und eigene Agenda samt Belegen
+  erhalten; die übernommene Agenda bleibt nur bei `true` erhalten.
+  Rohereignis, Kalender-ID, nicht übernommene Felder, Modellfreigaben und vom
+  Modell beeinflusster Stand aus Kalenderfeldern verlassen das Gerät nie und
+  werden vor Archivierung entfernt. `calendarOrigin` wird bei beiden Werten
+  entfernt. Zeit/Ort haben im Archiv keine eigenen Zielfelder.
+  `calendarDerivedFieldsRemoved` wird bei Entfernung beeinflussten Stands `true`,
+  bei `false` wie bisher auch bei Entfernung der Kalenderkopien. Bestehende
+  Löschmerker bleiben erhalten; entfernte Altinhalte werden nicht rekonstruiert.
+- **Weitergabe/Sync:** Patrick entscheidet zwischen den beiden Grenzen; bis
+  dahin gilt `false`. Die Übernahme aktiviert keinen Weitergabeweg und erteilt
+  keine Anbieter-/Modell-/Sync-Freigabe. Die
   getrennte Modellfreigabe bleibt während der laufenden Sitzung erforderlich und
   wird nicht dauerhaft übernommen. `LibrarySync` überträgt Bibliotheksdaten,
   Fortschritt, Lesehistorie/-seiten und Stimmzuordnungen, keine Besprechungen;
@@ -73,12 +91,17 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   eingegebene Namen dürfen bei Aufnahmen ohne Terminübernahme dort wie bisher
   verwendet werden. Bei Terminübernahme bleibt dieser Hinweis vollständig leer.
 - **Bewusste Ladeaktion:** Der Tipp auf den Kalender-Knopf öffnet das Blatt und
-  erzeugt genau eine `CalendarSuggestionLoadAction`. Das Blatt behält dieses
-  Objekt pro Öffnung und reicht es beim ersten Laden an `loadFromUserAction`.
+  erzeugt genau eine `CalendarSuggestionLoadAction`. Erzeugung und Übergabe an
+  `loadFromUserAction` erfolgen ausschließlich direkt in diesem Knopf-Handler,
+  ohne Hilfsfunktion und ohne verschachtelte `Task`. Das Blatt zeigt danach nur
+  den Speicherstand. Der Quellenvertrag erlaubt hierfür ausschließlich die unten
+  gezeigte explizite `Button`-Form; andere Verdrahtungen benötigen neue Gegenproben.
   Die Aktion wird vor dem Zugriff verbraucht, auch bei Fehler oder fehlendem
   Kalenderrecht. Wiederholte Ladecallbacks derselben Öffnung sind wirkungslos.
   Rückkehr zur App und `EKEventStoreChanged` verwerfen nur den Zwischenstand;
-  weder sie noch wiederholtes `onAppear` dürfen laden oder eine Aktion erzeugen.
+  weder sie noch `.task` (auch mit `id: scenePhase`), `onAppear`, `onChange` oder
+  `onReceive` dürfen laden oder eine Aktion erzeugen. Das gilt auch transitiv
+  über Hilfsfunktionen und über Dateigrenzen hinweg.
   Ein neuer Versuch benötigt einen erneuten bewussten Kalender-Tipp. Ein eigener
   zusätzlicher Lade-Knopf im Blatt ist dafür nicht nötig.
 - Vorschläge: nur nach diesem expliziten Laden, flüchtig,
@@ -100,12 +123,18 @@ einen Initialwert für seinen Titelzustand erhalten.
 ```swift
 let owner = MeetingLibrary.shared.liveMeeting
 
-// Im Kalender-Knopf-Handler: genau ein Objekt erzeugen und dem neuen Blatt geben.
-let action = CalendarSuggestionLoadAction()
-// Im ersten Loader des Blatts: genau diese Aktion behalten und weiterreichen.
-// Der Reader/Adapter wird erst hier angelegt, nicht im App-/Sitzungshalter.
-try owner.calendarSuggestions.loadFromUserAction(action: action, reader: reader, in: window, drafts: ownDrafts)
-// Kein neues action-Objekt in .task/onAppear, scenePhase oder EKEventStoreChanged!
+// Künftige UI: Erzeugen UND Laden direkt im Kalender-Knopf-Handler.
+Button("Kalender", systemImage: "calendar") {
+    let action = CalendarSuggestionLoadAction()
+    // Reader/Adapter erst hier anlegen; Fehler im späteren UI behandeln.
+    let reader = CalendarReader(store: EventKitCalendarStore())
+    do {
+        // Im tatsächlichen Handler direkt aufrufen, nicht in einem Task/Helper.
+        try owner.calendarSuggestions.loadFromUserAction(action: action, reader: reader, in: window, drafts: ownDrafts)
+    } catch { /* Ladefehler anzeigen */ }
+    // Blatt öffnen; dort ausschließlich suggestions()/invalidate().
+}
+// Keine Erzeugung und kein Laden in .task/onAppear oder Lifecycle-Helfern!
 
 // Aufnahme-Kapsel: reine Speicherabfrage; niemals dabei nachladen.
 let proposals = owner.calendarSuggestions.suggestions(at: Date())
@@ -190,28 +219,54 @@ weiterhin atomar und seriell.
 Herkunft bleibt bei einem im Einwilligungsblatt bearbeiteten Kalendertitel
 konservativ erhalten. Spätere Änderungen der Kalenderfreigaben projizieren den
 Titel neu aus dem Termin; bei Widerruf wird er geleert. Bei Archivierung bleibt
-der bestätigte, gegebenenfalls bearbeitete Titel erhalten. Eigenständige Titel einer Aufnahme ohne
+der bestätigte, gegebenenfalls bearbeitete Titel nur bei `true` erhalten.
+Eigenständige Titel einer Aufnahme ohne
 Kalendertitel-Freigabe bleiben davon unberührt.
 
-### Verbindlicher Hinweis im Übernahme-/Einwilligungsblatt
+### Hinweistext im Übernahme-/Einwilligungsblatt bei `false` (Standard)
+
+„Die ausgewählten Kalenderangaben werden nur während dieser Besprechung lokal
+verwendet. Beim Archivieren entfernen wir den übernommenen Titel, die Namen und
+die Agenda sowie den durch Kalenderangaben beeinflussten KI-Stand. Diese Angaben
+sind deshalb nicht im Archiv, Export oder in einer Weitergabe enthalten.
+Kein Kalenderinhalt verlässt das Gerät außer über den Abgleich der Planung.
+Die Freigabe für die KI während der Aufnahme wählst du getrennt.“
+
+### Hinweisentwurf bei `true` (Variante A, Entscheidung offen)
 
 „Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben
-mit dem freigegebenen Stand im lokalen Archiv. Danach gelten sie wie selbst
-eingegebene Inhalte – auch beim Export, bei freigegebener KI-Nutzung und beim
-Abgleich von Besprechungen, sofern dieser verfügbar und aktiviert ist.
+im lokalen Archiv. Ungeprüfter, durch Kalenderkontext beeinflusster KI-Stand
+wird beim Archivieren entfernt. Danach gelten die bestätigten Angaben wie selbst
+eingegebene Inhalte – auch beim Export und bei einer von dir ausgelösten
+Weitergabe über die dafür freigegebenen Wege.
 Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.
 Die Freigabe für die KI während der Aufnahme wählst du getrennt.“
 
-Die UI muss diesen Hinweis vor der Bestätigung zeigen; die Feldfreigaben allein
+Der Hinweis für Variante A gilt erst nach Patricks Entscheidung für `true`.
+Die UI muss den zur aktiven Grenze passenden Hinweis vor der Bestätigung zeigen;
+die Feldfreigaben allein
 dürfen nicht als stillschweigende Weitergabeerlaubnis dargestellt werden. Kein
 zusätzliches Archiv-Opt-in: Die informierte Bestätigung der Übernahme ist die
 Übernahmeentscheidung. Widerruf während der Sitzung entfernt weiterhin die
 betroffenen Felder und gegebenenfalls den gesamten beeinflussten Stand. Eine
-spätere Änderung im Kalender oder seiner OS-Berechtigung löscht dagegen keine
-bereits bestätigten archivierten Nutzerinhalte.
+spätere Änderung im Kalender oder seiner OS-Berechtigung löscht bei Variante A
+dagegen keine bereits bestätigten archivierten Nutzerinhalte. In PR B werden
+diese Texte dokumentiert; sichtbare UI bleibt Gegenstand des folgenden PRs.
 
 ## Prüfung und offene Punkte
 
+- Archivgrenzenrunde: Swift-Fälle für beide Parameterwerte mit Fake-Persistenz
+  und JSON-Wiederanlauf, mit/ohne Modelleinsatz, bestätigtem bearbeitetem Titel,
+  Teilfreigaben und Widerruf. Geprüfte Erwartungen: Erhalt eigener Inhalte,
+  Entfernung von Rohkennung/Herkunft/nicht übernommenen Feldern und Modellstand,
+  stabile Projektion/Agenda-ID, unveränderte Quelle und zentrale öffentliche
+  Standardprojektion. Bestehende Erhaltungstests verwenden ausdrücklich `true`.
+  Python-Vertrag: genau eine Konstante mit Standard `false`, genau ein produktiver
+  Leser in `withoutCalendarForArchive()`, keine weiteren produktiven Aufrufer der
+  internen Projektion. Die kleine Archivprojektion hat eine geschlossene
+  Quellengrammatik. Gegenproben ändern Standard, Sichtbarkeit, Leser, Zweig und
+  Entfernungsschritte oder injizieren zweite Definitionen, Leser und Umgehungen
+  in anderen Produktionsdateien. Testdateien dürfen beide Werte explizit setzen.
 - Angelegt: `VoiceCore/Tests/VoiceCoreTests/CalendarTakeoverTests.swift` mit
   Fake-Store, Prompt-Erfassung, verzögertem Modell-Gate und Fake-Persistenz.
   Abgedeckt sind Standardverweigerung, alle fünf Feldgates, Teilwiderruf,
@@ -221,8 +276,12 @@ bereits bestätigten archivierten Nutzerinhalte.
   sowie suspendierte Consent-Sicherung mit gleichzeitigem Kalenderwiderruf
   (Fake-Persistenz, Fehler- und Erfolgsausgang). Im Fehlerfall darf kein
   gespeicherter Zwischenstand den Kandidaten enthalten; der Widerruf gilt sofort.
-  In dieser Runde ergänzt: Erhalt bestätigter Titel/Namen/Agenda samt Status und
-  Belegen sowie Modellstand nach Fake-Sicherung und Dekodierung; Entfernung der
+  Fixrunde HOCH 2: Der bisherige Erhaltungstest für „Kalenderableitung“ ist
+  umgekehrt. Nach Fake-Sicherung und Dekodierung bleiben bestätigte Titel/Namen
+  und Agendatexte, während beeinflusster Stand, offene Vorschläge und abgeleitete
+  Agendastatus/-belege entfernt werden. Weitere Fälle: ausschließlich Zeit oder
+  Ort im Modell, wirksamer Herkunftsmerker nach Dekodierung, unveränderte Quelle
+  und Erhalt eigenständigen Stands samt Agendabelegen ohne Modelleinsatz; Entfernung der
   Herkunft/Terminverknüpfung, stabile wiederholte Archivprojektion, Teilübernahme
   ohne fremde Felder und Widerruf vor Archivierung. Außerdem Verfügbarkeit bei
   leeren/fehlenden Feldern und ungültigen Zeiten, unabhängige Freigaben sowie
@@ -237,11 +296,23 @@ bereits bestätigten archivierten Nutzerinhalte.
   im Snapshot auf `.idle` (direkt und als äußerer Block). Die Aktualisierung muss
   auch während der Aufnahme erfolgen, damit Widerruf und lokale Sicherung den
   tatsächlichen Modelleinsatz abbilden. Neue Gegenproben schützen den Erhalt der
-  bestätigten Archivwerte, die Entfernung ihrer Herkunft, die lesbaren und nur
+  bestätigten Archivwerte, Entfernung ungeprüften Modellstands vor erneuter
+  Gesprächsprojektion, Erhalt des Löschmerkers, die Entfernung ihrer Herkunft, die lesbaren und nur
   gekapselt änderbaren Freigaben sowie verfügbare optionale Felder. Weitere
   Mutanten entfernen die Einmal-Schranke, setzen sie bei Invalidierung zurück
-  oder laden/erzeugen Aktionen in `onAppear`-, `scenePhase`-/Kalenderänderungs-
-  Hooks. Bibliotheks-/Ablage-Sync dürfen keinen Zugriff auf Kalender- oder
+  oder laden/erzeugen Aktionen in `.task`, `.task(id: scenePhase)`, `onAppear`,
+  `onChange` und `onReceive`. Gegenproben bilden beide im Urteil überlebenden
+  Mutanten ab: frische Aktion plus Laden im Scene-Task und Kalenderänderung über
+  Hilfsfunktionen. Zusätzlich: zwei Hilfsschritte über Dateigrenzen, unqualifizierte
+  Ladeaufrufe, fremde/inline erzeugte Aktionen, Methoden-/Konstruktorreferenzen und
+  verschachtelte Tasks im Knopf-Handler. Der Vertrag liest alle produktiven
+  Swift-Quellen, nicht nur drei bisher bekannte Lifecycle-Dateien. Er arbeitet
+  mit einer geschlossenen erlaubten Knopf-Verdrahtung: Jede sensible Operation
+  in einer Hilfsfunktion scheitert bereits am Endpunkt, unabhängig von der Länge
+  der Aufrufkette. Ein allgemeiner Swift-Aufrufgraph wird nicht behauptet.
+  Positive Quellenproben erlauben den Kalender-Knopf samt synchroner
+  Fehlerbehandlung und reine Speicherabfragen/Invalidierung in Lifecycle-Hooks.
+  Bibliotheks-/Ablage-Sync dürfen keinen Zugriff auf Kalender- oder
   Besprechungsquellen erhalten; Gegenproben injizieren solche Zugriffe in beide.
   Diese Quellenverträge sind Stolperdrähte, kein Beweis des Laufzeitverhaltens.
 - Vor den Fixrunden: Projektgenerator wegen neuer Produktionsquelle.
@@ -257,12 +328,13 @@ bereits bestätigten archivierten Nutzerinhalte.
 - Offen für UI: Auswahl-/Freigabecontrols mit obigem Hinweis, Kalender-Knopf mit
   einer Aktion je Blattöffnung, Darstellung des Kapselvorschlags sowie
   Fehlerbehandlung beim Widerruf. Keine automatische Auswahl. Der erste
-  Blattloader darf die vom Tipp erhaltene Aktion verwenden (auch in einer
-  einmaligen `.task`); wiederholte Ausführung derselben Aktion liest nicht neu.
-  Generische App-/Sitzungs-Tasks, `onAppear`, Aktivierung und
-  `EKEventStoreChanged` dürfen weder laden noch neue Aktionen erzeugen.
-- Bestätigte Übernahmen bleiben künftig im Besprechungsarchiv erhalten. Im
+  Blattloader entfällt: Nur der Kalender-Knopf lädt direkt mit seiner eigenen
+  frischen Aktion. App-/Sitzungs-/Blatt-Tasks, `onAppear`, Aktivierung und
+  `EKEventStoreChanged` dürfen weder direkt noch über Helfer laden oder Aktionen
+  erzeugen. Das Blatt fragt ausschließlich den flüchtigen Speicher ab.
+- Die Weitergabepolitik bestätigter Archivwerte bleibt bis zur Entscheidung
+  Patricks offen (HOCH 1); bis dahin gilt die strikte Grenze `false`. Die
+  Inhaltsbereinigung ist davon getrennt. Im
   Gespräch tatsächlich ausgesprochene Inhalte und von Hand geschriebene Notizen
   sind ebenfalls eigenständiger Nutzerinhalt; es gibt keinen textuellen Filter
-  gegen zufällig gleiche Kalenderwerte. Für künftigen Besprechungs-Sync gelten
-  genau die Grenzen getippter Werte, ohne neue Berechtigung durch Terminübernahme.
+  gegen zufällig gleiche Kalenderwerte. PR B führt keinen Besprechungs-Sync ein.
