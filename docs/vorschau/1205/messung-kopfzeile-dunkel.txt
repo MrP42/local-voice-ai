@@ -1,0 +1,5 @@
+Titel: 'Gespräche' x=16 w=172 h=40
+Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='conversationsCalendar' label='Termine' x=250 y=66 w=58 h=36
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
