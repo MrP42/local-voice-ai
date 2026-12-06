@@ -15,6 +15,10 @@ SUMMARIZER = "iPhone/LiveMeeting/LiveSummarizer.swift"
 SESSION = "VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift"
 LIBRARY = "iPhone/MeetingLibrary.swift"
 VIEWS = "iPhone/LiveMeeting/LiveMeetingViews.swift"
+PAGE = "iPhone/Calendar/CalendarTakeoverPage.swift"
+# The takeover page shows the hint matching the active boundary. It may read the
+# constant exactly once, in this declaration, and decides no archive content.
+PAGE_READER = "static let keepsTakeover = CalendarMeetingTakeover.archiveKeepsConfirmedTakeover"
 
 
 def read(path):
@@ -284,7 +288,13 @@ def archive_policy_guard(core, production_sources):
     for path, text in {**production_sources, CORE: core}.items():
         masked = masked_strings(code(text))
         for symbol in ("archiveKeepsConfirmedTakeover", "calendarArchiveProjection"):
-            assert len(re.findall(r"\b" + symbol + r"\b", masked)) == (2 if path == CORE else 0), (path, symbol)
+            expected = 2 if path == CORE else 1 if (path, symbol) == (PAGE, "archiveKeepsConfirmedTakeover") else 0
+            assert len(re.findall(r"\b" + symbol + r"\b", masked)) == expected, (path, symbol)
+        if path == PAGE:
+            # Display only: one immutable reader choosing between two hint texts.
+            assert masked.count(PAGE_READER) == 1, (path, "Hint must read the central constant")
+            assert len(re.findall(r"\bkeepsTakeover\b", masked)) == 2, (path, "Hint reader used beyond the hint")
+            assert "(keepsTakeover ? kept : removed)" in masked, (path, "Hint must follow the constant")
 
     def compact(text):
         return re.sub(r"\s+", "", text)
@@ -393,7 +403,16 @@ class CalendarTakeoverContracts(unittest.TestCase):
             self.assertNotEqual(mutant, self.core, f"Inactive archive mutation {index}")
             with self.subTest(mutation=index), self.assertRaises((AssertionError, ValueError)):
                 archive_policy_guard(mutant, sources)
-        for path in (MODEL, LIBRARY, "Other/Archive.swift"):
+        page = sources[PAGE]
+        for old, new in ((PAGE_READER, "static let keepsTakeover = true"),
+                         (PAGE_READER, "static let keepsTakeover = false"),
+                         (PAGE_READER, PAGE_READER.replace("static let", "static var")),
+                         ("(keepsTakeover ? kept : removed)", "kept"),
+                         ("(keepsTakeover ? kept : removed)", "(keepsTakeover ? removed : kept)")):
+            self.assertEqual(page.count(old), 1, old)
+            with self.subTest(page=new), self.assertRaises(AssertionError):
+                archive_policy_guard(self.core, {**sources, PAGE: page.replace(old, new)})
+        for path in (MODEL, LIBRARY, PAGE, "Other/Archive.swift"):
             for injection in (
                 "let archiveKeepsConfirmedTakeover: Bool = false",
                 "let policy = CalendarMeetingTakeover.archiveKeepsConfirmedTakeover",

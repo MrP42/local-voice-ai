@@ -18,12 +18,6 @@ public struct CalendarTakeoverChoice: Equatable, Sendable {
         }
     }
 
-    /// Die eine Stelle, an der steht, ob übernommene Angaben nach dem Ende bei der gesicherten Besprechung bleiben
-    /// (lva#1138, Archivgrenze). Sie muss der Logik in `CalendarTakeover.swift` entsprechen; die Texte der Seite
-    /// „Aus dem Termin aufnehmen“ richten sich allein danach. Stand der Logik (be88f7f5): Bestätigte Übernahmen bleiben
-    /// als Inhalt der Besprechung erhalten. Die Abnahme dieser Grenze durch Patrick steht noch aus.
-    public static let archiveKeepsTakeover = true
-
     /// Felder, die der Termin überhaupt hat; nur sie stehen zur Wahl.
     public let offered: [Field]
     public private(set) var conversation: Set<Field> = []
@@ -40,6 +34,23 @@ public struct CalendarTakeoverChoice: Equatable, Sendable {
             case .participants: return !event.participantNames.isEmpty
             case .agenda: return filled(event.agenda)
             }
+        }
+    }
+
+    /// Für die laufende Besprechung: die vorhandenen Angaben und was gerade gilt. Ans Modell auch hier nie mehr als übernommen.
+    public init(available: CalendarFieldPermissions, permissions: CalendarSharingPermissions) {
+        offered = Field.allCases.filter { Self.has($0, in: available) }
+        conversation = Set(offered.filter { Self.has($0, in: permissions.conversation) })
+        model = conversation.intersection(offered.filter { Self.has($0, in: permissions.model) })
+    }
+
+    private static func has(_ field: Field, in fields: CalendarFieldPermissions) -> Bool {
+        switch field {
+        case .title: return fields.title
+        case .time: return fields.time
+        case .location: return fields.location
+        case .participants: return fields.participants
+        case .agenda: return fields.agenda
         }
     }
 

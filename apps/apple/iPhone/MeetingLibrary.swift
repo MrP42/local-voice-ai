@@ -962,8 +962,6 @@ struct MeetingLibraryView: View {
     @State private var calendarRoute: CalendarRoute?
     /// Aus dem Blatt „Termine“ gewählt; die Aufnahme öffnet erst, wenn das Blatt zu ist. Steht nur im Speicher.
     @State private var calendarStart: CalendarStart?
-    /// Der eine Ladeversuch für die Vorschläge der Kapsel; entsteht nur im Tipp auf den Kalender-Knopf.
-    @State private var calendarLoad: CalendarSuggestionLoadAction?
     /// Vorschlag aus der Kapsel, zu dem gerade die Auswahl offen ist.
     @State private var calendarSuggested: CalendarTakeoverRequest?
 
@@ -976,8 +974,7 @@ struct MeetingLibraryView: View {
 
     /// Was das Blatt „Termine“ braucht, um eine Aufnahme anzustoßen. Es schließt sich zuerst; `startFromCalendar` öffnet danach.
     private var calendarRecording: CalendarRecording {
-        let load = calendarLoad.map { CalendarSuggestionLoad(action: $0, cache: liveMeeting.calendarSuggestions) }
-        return CalendarRecording(blocked: calendarBlocked, suggestions: load) { event, permissions in
+        CalendarRecording(blocked: calendarBlocked, suggestions: liveMeeting.calendarSuggestions) { event, permissions in
             calendarStart = CalendarStart(event: event, permissions: permissions)
             calendarRoute = nil
         }
@@ -986,15 +983,8 @@ struct MeetingLibraryView: View {
     /// Es läuft schon eine Aufnahme oder ein Diktat.
     private var calendarBlocked: Bool { liveMeeting.showsAsRunning || LiveMeetingModel.activeId != nil }
 
-    /// Der Tipp auf den Kalender-Knopf: öffnet das Blatt und erlaubt ihm genau einen Ladeversuch für die Vorschläge.
-    private func openCalendar() {
-        calendarLoad = CalendarSuggestionLoadAction()
-        calendarRoute = .list
-    }
-
     /// Nach dem Schließen des Blatts: Einwilligung zur Aufnahme mit dem gewählten Termin und genau den erteilten Freigaben.
     private func startFromCalendar() {
-        calendarLoad = nil
         guard let start = calendarStart else { return }
         calendarStart = nil
         liveMeeting.presentCalendarMeeting(start.event, permissions: start.permissions)
@@ -1188,7 +1178,7 @@ struct MeetingLibraryView: View {
             // die Leiste den großen Titel schon in Standardgröße („Gesprä…“): Deshalb steht die Ablage in diesem Reiter als eigener
             // Abschnitt „Ablage öffnen“ im Plus-Menü, darunter die Einstellungen. Die anderen Reiter behalten den Ordner-Knopf.
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { CalendarButton { openCalendar() } }
+                ToolbarItem(placement: .topBarTrailing) { CalendarButton(suggestions: liveMeeting.calendarSuggestions) { calendarRoute = .list } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Besprechung aufnehmen", systemImage: "record.circle") { liveMeeting.present() }

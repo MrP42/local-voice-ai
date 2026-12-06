@@ -12,6 +12,14 @@ enum LiveStandProbe {
     @MainActor static var running = false
 
     static let seconds: Double = 1634
+
+    /// `--live-calendar-probe`: Die Probe gilt als aus einem Termin entstanden (lva#1138). Das Blatt „Angaben aus dem Termin“
+    /// ändert dann nur den Zustand der Probe; der Termin ist erfunden.
+    static var calendar: Bool { ProcessInfo.processInfo.arguments.contains("--live-calendar-probe") }
+    static let calendarEvent = CalendarEvent(id: "TEST-termin", title: title, start: Date(timeIntervalSince1970: 1_796_461_200),
+                                             end: Date(timeIntervalSince1970: 1_796_464_800), location: "TEST-Raum 1",
+                                             participantNames: ["Frau Keller", "Herr Aydin"])
+    static let calendarAvailable = CalendarFieldPermissions(title: true, time: true, location: true, participants: true)
     static let title = "TEST Jour fixe Digitalisierung"
 
     /// Erfundene Zwischensätze machen das Transkript so lang wie in einer echten Besprechung: Der Sprung zu einer
@@ -79,12 +87,14 @@ struct LiveStandProbeScreen: View {
     @State private var aiAllowed = true
     @State private var scopeFor: LiveScopeRequest?
     @State private var showSettings = false
+    @State private var calendarPermissions = CalendarSharingPermissions(conversation: .init(title: true, participants: true), model: .init(title: true))
+    @State private var calendarGrants: CalendarGrantsRequest?
 
     private var content: LiveBoardContent {
         LiveBoardContent(title: LiveStandProbe.title, seconds: LiveStandProbe.seconds, phase: paused ? .paused : .recording,
                          hint: "Probe mit erfundenen Daten. Es wird nichts aufgenommen.", aiStatus: "", lastTick: nil, aiAllowed: aiAllowed,
                          stand: stand, segments: LiveStandProbe.segments, volatile: "", markers: markers, breaks: [],
-                         deferredRefinementCount: 0, aiChangeable: true)
+                         deferredRefinementCount: 0, aiChangeable: true, calendarChangeable: LiveStandProbe.calendar)
     }
 
     private var actions: LiveBoardActions {
@@ -108,7 +118,11 @@ struct LiveStandProbeScreen: View {
                 scopeFor = LiveScopeRequest(grant: grant, position: LiveStandProbe.seconds, resumes: !paused,
                                             purpose: "Protokoll der Besprechung", retentionDays: 90)
             },
-            openSettings: { showSettings = true })
+            openSettings: { showSettings = true },
+            openCalendarGrants: {
+                calendarGrants = CalendarGrantsRequest(available: LiveStandProbe.calendarAvailable, permissions: calendarPermissions,
+                                                       shown: LiveStandProbe.calendarEvent.conversationFields(using: calendarPermissions))
+            })
     }
 
     var body: some View {
@@ -119,6 +133,9 @@ struct LiveStandProbeScreen: View {
                     .interactiveDismissDisabled()
             }
             .sheet(isPresented: $showSettings) { ModelPanel(model: VoiceModel.shared) }
+            .sheet(item: $calendarGrants) { request in
+                CalendarGrantsSheet(request: request) { permissions in calendarPermissions = permissions }
+            }
     }
 }
 #endif

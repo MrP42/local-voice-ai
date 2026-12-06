@@ -88,6 +88,8 @@ struct LiveBoardContent {
     var deferredRefinementCount: Int
     /// Die KI-Auswertung lässt sich nur bei einer Besprechung nachträglich freigeben oder beenden, nicht beim Diktat.
     var aiChangeable: Bool
+    /// Die Besprechung ist aus einem Termin entstanden; dessen Angaben lassen sich im Menü ändern oder zurücknehmen (lva#1138).
+    var calendarChangeable = false
 
     var recording: Bool { phase == .recording }
     /// Merker und Tischmodus gibt es nur, solange aufgenommen oder pausiert wird.
@@ -115,6 +117,8 @@ struct LiveBoardActions {
     /// KI-Auswertung nachträglich freigeben (true) oder beenden (false): hält an und fragt die Zustimmung ab.
     var changeAI: (Bool) -> Void
     var openSettings: () -> Void
+    /// Blatt „Angaben aus dem Termin“ öffnen.
+    var openCalendarGrants: () -> Void = {}
 }
 
 /// Vollbild während der Aufnahme: Einwilligung, Aufnahme und die Live-Ansicht darüber.
@@ -125,6 +129,7 @@ struct LiveMeetingScreen: View {
     @State private var scopeFor: LiveScopeRequest?
     @State private var showSettings = false
     @State private var confirmStop = false
+    @State private var calendarGrants: CalendarGrantsRequest?
 
     init(model: LiveMeetingModel) {
         self.model = model
@@ -144,7 +149,13 @@ struct LiveMeetingScreen: View {
                          aiStatus: model.aiStatus, lastTick: model.lastTick, aiAllowed: model.aiAllowed,
                          stand: model.live, segments: model.segments, volatile: model.volatile, markers: model.markers,
                          breaks: model.breaks, deferredRefinementCount: model.deferredRefinementCount,
-                         aiChangeable: model.kind == .meeting)
+                         aiChangeable: model.kind == .meeting, calendarChangeable: model.calendarTakeover != nil)
+    }
+
+    /// Was gerade gilt, liest das Blatt aus der Übernahme; geändert wird nur über das Modell.
+    private func showCalendarGrants() {
+        guard let takeover = model.calendarTakeover else { return }
+        calendarGrants = CalendarGrantsRequest(available: takeover.available, permissions: takeover.permissions, shown: takeover.conversationFields)
     }
 
     private var actions: LiveBoardActions {
@@ -164,7 +175,8 @@ struct LiveMeetingScreen: View {
             // Die Aufnahme gehört dem Halter außerhalb des Vollbilds und läuft verkleinert weiter.
             minimize: { MeetingLibrary.shared.liveMeeting.minimize() },
             changeAI: { grant in changeAI(grant) },
-            openSettings: { showSettings = true })
+            openSettings: { showSettings = true },
+            openCalendarGrants: { showCalendarGrants() })
     }
 
     /// „Einwilligung“ in der Leiste: das Blatt, das zur offenen Frage gehört.
@@ -219,6 +231,10 @@ struct LiveMeetingScreen: View {
         .sheet(item: $scopeFor) { request in
             LiveScopeSheet(request: request, onConfirm: confirmScope, onCancel: { scopeFor = nil; model.cancelScopeChange() })
                 .interactiveDismissDisabled()
+        }
+        .sheet(item: $calendarGrants) { request in
+            // Einen Fehler beim Sichern meldet das Modell selbst über seinen Hinweis.
+            CalendarGrantsSheet(request: request) { permissions in try? await model.updateCalendarPermissions(permissions) }
         }
         // Die Einstellungen der App hängen an der Reiterleiste und lägen unter dem Vollbild; hier öffnen sie als Blatt darüber.
         .sheet(isPresented: $showSettings) { ModelPanel(model: VoiceModel.shared) }
@@ -380,6 +396,10 @@ struct LiveMeetingBoard: View {
                 .disabled(!content.running).accessibilityIdentifier("liveTableOpen")
             Divider()
             if content.aiChangeable { aiItem }
+            if content.calendarChangeable {
+                Button("Angaben aus dem Termin", systemImage: "calendar", action: actions.openCalendarGrants)
+                    .disabled(!content.running).accessibilityIdentifier("liveCalendarGrants")
+            }
             Button("Einstellungen", systemImage: "slider.horizontal.3", action: actions.openSettings)
                 .accessibilityIdentifier("liveSettings")
         } label: {

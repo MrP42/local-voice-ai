@@ -74,16 +74,14 @@ public final class CalendarAgenda {
         }
     }
 
-    /// Nur aus dem Handler eines ausdrücklichen Tipps rufen, nie beim Öffnen, Erscheinen oder Zurückkehren.
-    /// Liefert `false`, wenn das System die Anfrage mit einem Fehler beantwortet; eine Ablehnung ist kein Fehler.
-    /// Füllt den flüchtigen Vorschlagsstand der Aufnahme-Kapsel. Die Aktion stammt aus dem Tipp auf den Kalender-Knopf
-    /// und gilt für genau einen Leseversuch; ohne Lesezugriff bleiben nur die eigenen Entwürfe. Gefragt wird hier nie.
-    public func loadSuggestions(into cache: CalendarCurrentSuggestions, action: CalendarSuggestionLoadAction,
-                                drafts: [CalendarEvent], now: Date = Date()) {
-        let window = DateInterval(start: now.addingTimeInterval(-15 * 60), end: now.addingTimeInterval(30 * 60))
-        try? cache.loadFromUserAction(action: action, reader: reader, in: window, drafts: drafts, now: now)
+    /// Zeitfenster für den Vorschlag über der Aufnahme-Kapsel: was gerade läuft oder gleich beginnt. Gelesen wird damit
+    /// nur im Tipp auf den Kalender-Knopf (ein Versuch je Tipp); dieses Fenster liest und fragt selbst nichts.
+    public nonisolated static func suggestionWindow(around now: Date) -> DateInterval {
+        DateInterval(start: now.addingTimeInterval(-15 * 60), end: now.addingTimeInterval(30 * 60))
     }
 
+    /// Nur aus dem Handler eines ausdrücklichen Tipps rufen, nie beim Öffnen, Erscheinen oder Zurückkehren.
+    /// Liefert `false`, wenn das System die Anfrage mit einem Fehler beantwortet; eine Ablehnung ist kein Fehler.
     public func requestAccessFromUserAction() async -> Bool {
         do {
             try await reader.requestAccessFromUserAction()

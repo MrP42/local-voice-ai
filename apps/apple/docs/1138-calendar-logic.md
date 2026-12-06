@@ -163,7 +163,7 @@ Raum am Entwurf, Abgleich der Entwürfe mit der Besprechungsplanung am PC.
 ## Oberfläche Teil B (Aufnahme aus einem Termin)
 
 Logik und Schnittstelle: `1138-termin-uebernahme.md`. Vorschau: `apps/local-voice/docs/vorschau/erfassung-bis-wissen`,
-Bildschirme 15 und 29.
+Bildschirme 15, 29 und 30.
 
 - Blatt „Termine“: Anstehende Gerätetermine und eigene Entwürfe tragen „Aufnehmen“ (`calendarRecordEvent`,
   `calendarRecordDraft`), Vergangenes nicht. Die Zeile eines Gerätetermins bleibt reine Anzeige. Läuft schon eine
@@ -177,11 +177,32 @@ Bildschirme 15 und 29.
   „Abbrechen“ dort verwirft die Vorbereitung. Termin und Freigaben stehen auf diesem Weg nur im Speicher.
 - Die Auswahl eines Gerätetermins ist eine Kopie. Ändert sich der Kalender oder ist der Zugriff nach der Rückkehr
   entzogen, verwirft das Blatt sie; nach Zugriff gefragt wird dabei nie.
-- Archivgrenze: Der Satz auf der Seite hängt an einer Stelle, `CalendarTakeoverChoice.archiveKeepsTakeover`. Sie muss
-  der Logik entsprechen (Vertrag `text_guard`). Ob bestätigte Übernahmen bei der gesicherten Besprechung bleiben, ist
-  eine offene Entscheidung zu #1138.
-- Verträge: `scripts/test_calendar_view_contracts.py` (`takeover_guard` mit Gegenproben). UI-Tests mit der Probe:
-  `testCalendarRecordingTakesOverOnlyWhatIsSwitchedOn`, `testCalendarDraftRecordingStaysUsableAtLargestTextSize`,
-  `testCalendarRecordingIsOffWhileAMeetingRuns`.
-- Noch offen in Teil B: Freigaben während der Aufnahme ändern oder zurücknehmen, Vorschlag für einen laufenden Termin
-  in der Aufnahme-Kapsel.
+- Archivgrenze: Ob bestätigte Übernahmen bei der gesicherten Besprechung bleiben, entscheidet allein
+  `CalendarMeetingTakeover.archiveKeepsConfirmedTakeover` in der Logik (Entscheidung von Patrick offen, bis dahin `false`).
+  Die Oberfläche liest die Konstante an genau einer Stelle, `CalendarTakeoverText.keepsTakeover`, und zeigt den dazu
+  passenden Satz: bei `false` „… die Angaben aus dem Termin werden wieder entfernt“, bei `true` den Hinweis für Variante A
+  aus `1138-termin-uebernahme.md`. Der Satz zum Stand („wird nach dem Ende nicht aufbewahrt“) steht bei beiden Werten da,
+  weil ein von Kalenderangaben beeinflusster Stand nie ins Archiv kommt. Verträge: `text_guard` und `archive_policy_guard`
+  (der eine Anzeige-Leser ist dort ausdrücklich erlaubt, jeder weitere Leser fällt durch).
+- Vorschlag über der Aufnahme-Kapsel (`CalendarSuggestionBar`, Vorschau Bildschirm 30): Läuft ein Termin oder beginnt er
+  gleich, steht er über der Kapsel, solange keine Besprechung läuft. Gelesen wird dafür genau einmal je Tipp auf den
+  Kalender-Knopf: `CalendarButton` erzeugt die `CalendarSuggestionLoadAction` und ruft `loadFromUserAction` unmittelbar in
+  seinem Handler, mit `CalendarSheetModel.suggestionReader()`, dem Fenster `CalendarAgenda.suggestionWindow(around:)`
+  (15 Minuten zurück, 30 voraus) und den eigenen Entwürfen mit Beginn. Gefragt wird dabei nie; ohne vollen Zugriff zählen
+  nur die Entwürfe. Blatt, Zeile, Rückkehr in die App und `EKEventStoreChanged` laden nicht; eine Kalenderänderung macht
+  den Stand nur ungültig. Ein Tipp auf den Vorschlag öffnet dieselbe Auswahl wie im Blatt (`CalendarSuggestionSheet`),
+  „Schließen“ an der Zeile verwirft den Stand.
+- Während der Aufnahme: Im Menü der Live-Ansicht steht bei einer Besprechung aus einem Termin „Angaben aus dem Termin“
+  (`liveCalendarGrants`). Das Blatt `CalendarGrantsSheet` zeigt dieselben getrennten Schalter mit dem, was gerade gilt
+  (`CalendarTakeoverChoice(available:permissions:)`), und nur Werte, die schon in der Besprechung stehen. Geändert wird
+  erst mit „Sichern“ über `LiveMeetingModel.updateCalendarPermissions`; ausgeschaltete Angaben verschwinden aus der
+  Besprechung, und ändert sich die Weitergabe an das Sprachmodell, beginnt ein davon beeinflusster Stand neu. Das sagt
+  das Blatt vor dem Sichern. Bekannte Unschärfe: Bei einem Entwurf ohne Beginn bietet das Blatt „Zeit“ an (die Logik
+  meldet die Zeit als vorhanden), obwohl die Seite vor dem Start sie nicht angeboten hat.
+- Verträge: `scripts/test_calendar_view_contracts.py` (`takeover_guard`, `suggestion_guard`, `grants_guard`, je mit
+  Gegenproben). UI-Tests mit der Probe: `testCalendarRecordingTakesOverOnlyWhatIsSwitchedOn`,
+  `testCalendarDraftRecordingStaysUsableAtLargestTextSize`, `testCalendarRecordingIsOffWhileAMeetingRuns`,
+  `testCalendarSuggestionOffersTheRunningAppointmentOnlyAfterACalendarTap`,
+  `testCalendarGrantsChangeDuringTheMeetingAndWithdrawalTakesTheModelAlong` (mit `--live-calendar-probe`).
+- Offen: Variante A braucht im Einwilligungsblatt einen Hinweis und die ausdrückliche Bestätigung von Namen und Agenda
+  (Folgeumfang, nur falls Patrick `true` wählt).

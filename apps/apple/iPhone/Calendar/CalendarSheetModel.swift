@@ -17,23 +17,22 @@ final class CalendarSheetModel: ObservableObject {
         device = CalendarAgendaSnapshot(access: agenda.access)
     }
 
-    static func forSheet() -> CalendarSheetModel {
+    static func forSheet() -> CalendarSheetModel { CalendarSheetModel(store: store()) }
+
+    /// Leser für den einen Leseversuch im Tipp auf den Kalender-Knopf (Vorschlag über der Aufnahme-Kapsel). Anlegen liest
+    /// nicht und fragt nicht; ohne vollen Zugriff liefert er nur die eigenen Entwürfe.
+    static func suggestionReader() -> CalendarReader { CalendarReader(store: store()) }
+
+    private static func store() -> any CalendarEventStore {
         #if DEBUG
-        if let probe = CalendarProbe.store() { return CalendarSheetModel(store: probe) }
+        if let probe = CalendarProbe.store() { return probe }
         #endif
-        return CalendarSheetModel(store: EventKitCalendarStore())
+        return EventKitCalendarStore()
     }
 
     /// Liest nur. Ohne vollen Zugriff bleibt die Liste leer; nach einem Widerruf verschwindet, was vorher dastand.
     func reload() {
         device = agenda.snapshot(range)
-    }
-
-    /// Vorschläge für die Aufnahme-Kapsel: höchstens ein Leseversuch je Tipp auf den Kalender-Knopf (die Aktion ist
-    /// danach verbraucht). Ohne Aktion, etwa nach „Termin planen“ im Plus-Menü, geschieht nichts.
-    func loadSuggestions(_ load: CalendarSuggestionLoad?, drafts: [CalendarEvent]) {
-        guard let load else { return }
-        agenda.loadSuggestions(into: load.cache, action: load.action, drafts: drafts)
     }
 
     /// Der einzige Weg zur Systemabfrage: der Tipp auf „Kalender erlauben“.

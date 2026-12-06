@@ -3,14 +3,35 @@ import SwiftUI
 
 /// Kalender oben rechts in „Gespräche“ (I3, lva#1138; Patrick 05.12.2026). Öffnet das Blatt „Termine“.
 struct CalendarButton: View {
-    let action: () -> Void
+    /// Flüchtiger Stand für den Vorschlag über der Aufnahme-Kapsel.
+    let suggestions: CalendarCurrentSuggestions
+    let open: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        // Der Tipp ist der einzige Leseversuch für den Vorschlag: Aktion und Lesen stehen unmittelbar hier, nicht in
+        // einem Helfer und nicht im Blatt. Gefragt wird dabei nie; ohne vollen Zugriff zählen nur die eigenen Entwürfe.
+        Button("Kalender", systemImage: "calendar") {
+            let action = CalendarSuggestionLoadAction()
+            let now = Date()
+            do {
+                try suggestions.loadFromUserAction(action: action, reader: CalendarSheetModel.suggestionReader(),
+                                                   in: CalendarAgenda.suggestionWindow(around: now),
+                                                   drafts: CalendarDraftStore.shared.upcoming().compactMap(\.calendarEvent), now: now)
+            } catch {
+                // Ohne Leseergebnis gibt es keinen Vorschlag; das Blatt meldet den Lesefehler beim eigenen Lesen.
+            }
+            open()
         }
+        .labelStyle(CalendarButtonIcon())
         .accessibilityLabel("Termine").accessibilityHint("Zeigt Termine und eigene Entwürfe")
         .accessibilityIdentifier("conversationsCalendar")
+    }
+}
+
+/// Nur das Symbol, mit der Trefferfläche von 44 pt.
+private struct CalendarButtonIcon: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 }
 
@@ -167,7 +188,6 @@ struct CalendarSheet: View {
         .task {
             drafts.loadIfNeeded()
             model.reload()
-            model.loadSuggestions(recording?.suggestions, drafts: timedDrafts)
         }
         // Zurück aus den Systemeinstellungen oder Kalender geändert: neu lesen. Hier wird nie nach Zugriff gefragt.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refresh(calendarChanged: false) }
@@ -178,15 +198,12 @@ struct CalendarSheet: View {
     /// ist entzogen. Eigene Entwürfe sind davon nicht betroffen.
     private func refresh(calendarChanged: Bool) {
         model.reload()
-        if calendarChanged { recording?.suggestions?.cache.invalidate() }
+        if calendarChanged { recording?.suggestions.invalidate() }
         guard let selected = taking, selected.source == .device else { return }
         if calendarChanged || model.device.access != .fullAccess { taking = nil }
     }
 
     // MARK: Aufnehmen
-
-    /// Eigene Entwürfe mit Beginn; nur sie können in der Aufnahme-Kapsel als laufender Termin erscheinen.
-    private var timedDrafts: [CalendarEvent] { drafts.file.list(.upcoming).compactMap(\.calendarEvent) }
 
     @ViewBuilder private var blockedSection: some View {
         if recording?.blocked == true {

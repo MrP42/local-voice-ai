@@ -36,6 +36,9 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   umgehen. Für eine spätere Umstellung der Produktlogik genügt diese eine Zeile.
   Der Python-Vertrag sichert den derzeit beauftragten Standard `false`; bei einer
   bewussten Umstellung muss auch seine Standardvorgabe angepasst werden.
+  Die Oberfläche (Seite „Aus dem Termin aufnehmen“) liest die Konstante genau einmal, in
+  `CalendarTakeoverText.keepsTakeover`, um den zur aktiven Grenze passenden Hinweis zu zeigen. Sie entscheidet damit
+  keinen Archivinhalt; `archive_policy_guard` erlaubt genau diesen einen Anzeige-Leser.
   - **`false` (Standard, Grenze wie in `30f65029`):** Titel und Namen aus dem
     Termin werden vor der Archivierung geleert, die übernommene Agenda und
     kalenderbeeinflusster Stand entfernt. „Kein Kalenderinhalt verlässt das Gerät

@@ -29,6 +29,19 @@ final class CalendarTakeoverChoiceTests: XCTestCase {
         XCTAssertFalse(choice.permissions.conversation.location)
     }
 
+    func testRunningMeetingStartsFromWhatAppliesAndNeverSharesMoreThanTaken() {
+        let available = CalendarFieldPermissions(title: true, time: true, participants: true)
+        let permissions = CalendarSharingPermissions(conversation: .init(title: true, location: true),
+                                                     model: .init(title: true, participants: true))
+        var choice = CalendarTakeoverChoice(available: available, permissions: permissions)
+        XCTAssertEqual(choice.offered, [.title, .time, .participants])
+        XCTAssertEqual(choice.conversation, [.title], "Nicht vorhandene Angaben gelten nicht als übernommen")
+        XCTAssertEqual(choice.model, [.title], "Ans Sprachmodell nie mehr als übernommen")
+        XCTAssertEqual(choice.permissions, CalendarSharingPermissions(conversation: .init(title: true), model: .init(title: true)))
+        choice.setTakeover(.title, false)
+        XCTAssertEqual(choice.permissions, CalendarSharingPermissions(), "Zurücknehmen nimmt auch die Weitergabe zurück")
+    }
+
     func testOnlyExistingFieldsAreOffered() {
         let bare = CalendarEvent(id: "x", title: "  ", start: start, end: start, location: " ", participantNames: [], agenda: "\n")
         XCTAssertEqual(CalendarTakeoverChoice(event: bare).offered, [.time])

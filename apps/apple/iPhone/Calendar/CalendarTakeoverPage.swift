@@ -4,19 +4,13 @@ import SwiftUI
 // Die Auswahl steht nur im Speicher des Blatts „Termine“. Erst der Tipp auf „Weiter zur Einwilligung“ gibt Termin und
 // Freigaben weiter; aufgenommen wird danach nur mit der Einwilligung aller Anwesenden.
 
-/// Ein Ladeversuch für die Vorschläge der Aufnahme-Kapsel. Die Aktion entsteht nur im Tipp auf den Kalender-Knopf;
-/// das Blatt reicht sie beim ersten Laden weiter, danach ist sie verbraucht.
-struct CalendarSuggestionLoad {
-    let action: CalendarSuggestionLoadAction
-    let cache: CalendarCurrentSuggestions
-}
-
 /// Was „Gespräche“ dem Blatt mitgibt, damit aus einem Termin eine Aufnahme werden kann.
 struct CalendarRecording {
     /// Es läuft schon eine Aufnahme oder ein Diktat. Dann bleiben die Knöpfe aus.
     let blocked: Bool
-    /// Fehlt nach „Termin planen“ im Plus-Menü: Dann wird für die Kapsel nichts geladen.
-    let suggestions: CalendarSuggestionLoad?
+    /// Stand des Vorschlags über der Aufnahme-Kapsel. Das Blatt liest ihn nicht und lädt ihn nicht; ändert sich der
+    /// Kalender, macht es ihn nur ungültig.
+    let suggestions: CalendarCurrentSuggestions
     let start: (CalendarEvent, CalendarSharingPermissions) -> Void
 }
 
@@ -84,12 +78,15 @@ struct CalendarRecordRow<Content: View>: View {
 
 /// Texte der Seite. Sie sagen, was mit den Angaben geschieht, und versprechen nicht mehr.
 enum CalendarTakeoverText {
-    /// Ob Übernommenes nach dem Ende bleibt, steht an genau einer Stelle: `CalendarTakeoverChoice.archiveKeepsTakeover`.
-    static let conversation = "Alles ist zunächst aus. " + (CalendarTakeoverChoice.archiveKeepsTakeover ? kept : removed)
-    /// Verbindlicher Hinweis aus apps/apple/docs/1138-termin-uebernahme.md; er steht vor der Bestätigung auf der Seite.
-    static let kept = "Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben mit dem freigegebenen Stand im lokalen Archiv. Danach gelten sie wie selbst eingegebene Inhalte – auch beim Export, bei freigegebener KI-Nutzung und beim Abgleich von Besprechungen, sofern dieser verfügbar und aktiviert ist. Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen. Die Freigabe für die KI während der Aufnahme wählst du getrennt."
+    /// Ob Übernommenes nach dem Ende bleibt, entscheidet allein die Logik (Entscheidung von Patrick offen, bis dahin
+    /// `false`). Die Seite liest diese eine Konstante an genau dieser Stelle und zeigt den dazu passenden Satz.
+    static let keepsTakeover = CalendarMeetingTakeover.archiveKeepsConfirmedTakeover
+    static let conversation = "Alles ist zunächst aus. " + (keepsTakeover ? kept : removed)
+    /// Hinweis für Variante A aus apps/apple/docs/1138-termin-uebernahme.md; gezeigt nur, wenn die Logik aufbewahrt.
+    static let kept = "Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben im lokalen Archiv. Ungeprüfter, durch Kalenderkontext beeinflusster KI-Stand wird beim Archivieren entfernt. Danach gelten die bestätigten Angaben wie selbst eingegebene Inhalte – auch beim Export und bei einer von dir ausgelösten Weitergabe über die dafür freigegebenen Wege. Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen. Die Freigabe für die KI während der Aufnahme wählst du getrennt."
     static let removed = "Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt."
-    static let model = "Nur Angaben, die du oben übernimmst. Sie gehen an das Sprachmodell erst, wenn du im nächsten Schritt auch der KI-Auswertung zustimmst." + (CalendarTakeoverChoice.archiveKeepsTakeover ? "" : " " + standRemoved)
+    static let model = "Nur Angaben, die du oben übernimmst. Sie gehen an das Sprachmodell erst, wenn du im nächsten Schritt auch der KI-Auswertung zustimmst. " + standRemoved
+    /// Gilt bei beiden Grenzen: Ein Stand, den Kalenderangaben beeinflusst haben, kommt nie ins Archiv.
     static let standRemoved = "Ein Stand, der mit diesen Angaben entsteht, wird nach dem Ende nicht aufbewahrt."
     static let consent = "Die Aufnahme startet erst, wenn alle Anwesenden zugestimmt haben."
     static let blocked = "Es läuft schon eine Aufnahme. Aus einem Termin aufnehmen kannst du, sobald sie beendet ist."

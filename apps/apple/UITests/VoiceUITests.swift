@@ -676,6 +676,54 @@ final class VoiceUITests: XCTestCase {
         keepScreenshot(app, name: "Termine-Aufnahme-laeuft")
         #endif
     }
+    /// Angaben aus dem Termin während der Besprechung ändern oder zurücknehmen (I3 Teil B, lva#1138): Das Menü der
+    /// Live-Ansicht öffnet dieselben getrennten Schalter mit dem, was gerade gilt. Gesichert wird erst nach einer Änderung;
+    /// was nicht mehr übernommen wird, geht auch nicht mehr an das Sprachmodell. Der Termin der Probe ist erfunden.
+    func testCalendarGrantsChangeDuringTheMeetingAndWithdrawalTakesTheModelAlong() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--live-stand-probe", "--live-calendar-probe", "-AppleLanguages", "(de)",
+                               "-AppleLocale", "de_DE", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let meeting = app.buttons["recordMeeting"]
+        XCTAssertTrue(meeting.waitForExistence(timeout: 10)); meeting.tap()
+        liveMenu(app, item: "liveCalendarGrants")
+        let sheet = app.descendants(matching: .any)["calendarGrants"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let save = app.buttons["calendarGrantsSave"], cancel = app.buttons["calendarGrantsCancel"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled, "Ohne Änderung gibt es nichts zu sichern")
+        let takeTitle = app.switches["calendarTakeTitle"], modelTitle = app.switches["calendarModelTitle"]
+        XCTAssertTrue(takeTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(takeTitle.value as? String, "1", "Das Blatt beginnt mit dem, was gerade gilt")
+        XCTAssertEqual(app.switches["calendarTakeParticipants"].value as? String, "1")
+        XCTAssertEqual(app.switches["calendarTakeLocation"].value as? String, "0")
+        XCTAssertTrue(bring(modelTitle, in: app))
+        XCTAssertEqual(modelTitle.value as? String, "1")
+        XCTAssertFalse(app.switches["calendarModelLocation"].isEnabled, "Nicht Übernommenes lässt sich nicht an das Sprachmodell geben")
+        keepScreenshot(app, name: "Termin-Angaben-waehrend-der-Aufnahme")
+        // Titel zurücknehmen: Die Weitergabe an das Sprachmodell fällt mit.
+        flip(takeTitle, on: false, in: app)
+        XCTAssertTrue(bring(modelTitle, in: app))
+        XCTAssertEqual(modelTitle.value as? String, "0", "Ohne Übernahme geht nichts ans Sprachmodell")
+        XCTAssertFalse(modelTitle.isEnabled)
+        XCTAssertTrue(save.isEnabled); save.tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed, "Nach dem Sichern schließt das Blatt")
+        // Beim nächsten Öffnen gilt die Änderung; Abbrechen ändert nichts.
+        liveMenu(app, item: "liveCalendarGrants")
+        XCTAssertTrue(takeTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(takeTitle.value as? String, "0")
+        flip(takeTitle, on: true, in: app)
+        XCTAssertTrue(cancel.isEnabled); cancel.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)], timeout: 10), .completed)
+        liveMenu(app, item: "liveCalendarGrants")
+        XCTAssertTrue(takeTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(takeTitle.value as? String, "0", "Abbrechen lässt die Freigaben, wie sie waren")
+        #endif
+    }
     /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
     /// zwei Symbole, Ablage und Plus (in „Gespräche“ seit I3 Kalender und Plus), also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
     /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
