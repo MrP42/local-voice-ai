@@ -8,6 +8,29 @@ public struct LiveMarker: Codable, Equatable, Sendable, Identifiable {
     public var evidence: [StandEvidence]
 }
 
+/// MainActor-owned checkpoint protection shared by consent saves and revocations.
+/// A provisional consent log may only be written by its explicit transaction.
+/// Release only AFTER restoring the authoritative consent log on either outcome.
+public struct LiveConsentCheckpoint: Sendable {
+    private var savingConsent = false
+    private var deferredCheckpoint = false
+    public init() {}
+
+    public mutating func beginConsent() { savingConsent = true }
+
+    public mutating func requestCheckpoint() -> Bool {
+        guard !savingConsent else { deferredCheckpoint = true; return false }
+        return true
+    }
+
+    /// Returns whether a checkpoint was deferred and must now be taken afresh.
+    public mutating func endConsent() -> Bool {
+        savingConsent = false
+        defer { deferredCheckpoint = false }
+        return deferredCheckpoint
+    }
+}
+
 /// Serial durable session writes, shared with the MainActor model and exercised
 /// by VoiceCore tests. A writer belongs to one recording session.
 public actor SessionWriter {
@@ -18,7 +41,7 @@ public actor SessionWriter {
                       prepare: @Sendable (Int64) throws -> Void = { _ in }) throws {
         try Task.checkCancellation()
         guard revision > written else { return }
-        let data = try JSONEncoder().encode(s)
+        let data = try JSONEncoder().encode(s.localCalendarSafeSnapshot())
         try prepare(Int64(data.count))
         try Task.checkCancellation()
         let dir = url.deletingLastPathComponent()
@@ -58,6 +81,10 @@ public struct LiveMeetingSession: Codable, Sendable {
     public var kind: MeetingKind?
     public var markers: [LiveMarker] = []
     public var isPaused = false
+    public var calendarOrigin: CalendarLocalOrigin?
+    /// Records removal of calendar copies or calendar-influenced stand.
+    /// The archive policy may keep confirmed copies; old markers survive.
+    public var calendarDerivedFieldsRemoved: Bool?
 
     public init(id: UUID, title: String, startedAt: Date, consent: ConsentLog, live: LiveStandV2,
                 segments: [LiveSegment], notes: String, seconds: Double) {
@@ -93,7 +120,7 @@ public struct LiveMeetingSession: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, startedAt, consent, live, segments, notes, seconds, breaks
-        case deferredRefinement, participantNames, kind, markers, isPaused
+        case deferredRefinement, participantNames, kind, markers, isPaused, calendarOrigin, calendarDerivedFieldsRemoved
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -113,5 +140,7 @@ public struct LiveMeetingSession: Codable, Sendable {
         kind = try c.decodeIfPresent(MeetingKind.self, forKey: .kind)
         markers = try c.decodeIfPresent([LiveMarker].self, forKey: .markers) ?? []
         isPaused = try c.decodeIfPresent(Bool.self, forKey: .isPaused) ?? true
+        calendarOrigin = try c.decodeIfPresent(CalendarLocalOrigin.self, forKey: .calendarOrigin)
+        calendarDerivedFieldsRemoved = try c.decodeIfPresent(Bool.self, forKey: .calendarDerivedFieldsRemoved)
     }
 }

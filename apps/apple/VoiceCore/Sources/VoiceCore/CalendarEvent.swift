@@ -14,9 +14,11 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable {
     public let participantNames: [String]
     /// Only an explicitly authored agenda (e.g. an own draft), never calendar notes.
     public let agenda: String?
+    /// False for drafts without a start; their placeholder dates are not a schedule.
+    public let hasSchedule: Bool
 
     public init(id: String, title: String, start: Date, end: Date, isAllDay: Bool = false, location: String? = nil,
-                participantNames: [String] = [], agenda: String? = nil) {
+                participantNames: [String] = [], agenda: String? = nil, hasSchedule: Bool = true) {
         self.id = id
         self.title = title
         self.start = start
@@ -25,6 +27,7 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable {
         self.location = location
         self.participantNames = participantNames
         self.agenda = agenda
+        self.hasSchedule = hasSchedule
     }
 
     /// Half-open windows: an event ending at the start belongs to the past;
@@ -47,8 +50,8 @@ public struct CalendarEvent: Equatable, Sendable, Identifiable {
 
     private func fields(allowing allowed: CalendarFieldPermissions) -> CalendarEventFields {
         CalendarEventFields(title: allowed.title ? title : nil,
-                            start: allowed.time ? start : nil, end: allowed.time ? end : nil,
-                            isAllDay: allowed.time ? isAllDay : nil,
+                            start: allowed.time && hasSchedule ? start : nil, end: allowed.time && hasSchedule ? end : nil,
+                            isAllDay: allowed.time && hasSchedule ? isAllDay : nil,
                             location: allowed.location ? location : nil,
                             participantNames: allowed.participants ? participantNames : nil,
                             agenda: allowed.agenda ? agenda : nil)
