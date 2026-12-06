@@ -3,14 +3,35 @@ import SwiftUI
 
 /// Kalender oben rechts in „Gespräche“ (I3, lva#1138; Patrick 05.12.2026). Öffnet das Blatt „Termine“.
 struct CalendarButton: View {
-    let action: () -> Void
+    /// Flüchtiger Stand für den Vorschlag über der Aufnahme-Kapsel.
+    let suggestions: CalendarCurrentSuggestions
+    let open: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        // Der Tipp ist der einzige Leseversuch für den Vorschlag: Aktion und Lesen stehen unmittelbar hier, nicht in
+        // einem Helfer und nicht im Blatt. Gefragt wird dabei nie; ohne vollen Zugriff zählen nur die eigenen Entwürfe.
+        Button("Kalender", systemImage: "calendar") {
+            let action = CalendarSuggestionLoadAction()
+            let now = Date()
+            do {
+                try suggestions.loadFromUserAction(action: action, reader: CalendarSheetModel.suggestionReader(),
+                                                   in: CalendarAgenda.suggestionWindow(around: now),
+                                                   drafts: CalendarDraftStore.shared.upcoming().compactMap(\.calendarEvent), now: now)
+            } catch {
+                // Ohne Leseergebnis gibt es keinen Vorschlag; das Blatt meldet den Lesefehler beim eigenen Lesen.
+            }
+            open()
         }
+        .labelStyle(CalendarButtonIcon())
         .accessibilityLabel("Termine").accessibilityHint("Zeigt Termine und eigene Entwürfe")
         .accessibilityIdentifier("conversationsCalendar")
+    }
+}
+
+/// Nur das Symbol, mit der Trefferfläche von 44 pt.
+private struct CalendarButtonIcon: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 }
 
@@ -23,10 +44,14 @@ enum CalendarRoute: String, Identifiable {
 /// Inhalt des Blatts. Aus dem Plus-Menü steht zuerst das Formular da; nach dem Sichern zeigt dasselbe Blatt die Liste
 /// mit dem neuen Entwurf, „Abbrechen“ schließt es.
 struct CalendarSheetHost: View {
+    let recording: CalendarRecording?
     @State private var planning: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(route: CalendarRoute) { _planning = State(initialValue: route == .plan) }
+    init(route: CalendarRoute, recording: CalendarRecording? = nil) {
+        self.recording = recording
+        _planning = State(initialValue: route == .plan)
+    }
 
     var body: some View {
         if planning {
@@ -34,7 +59,7 @@ struct CalendarSheetHost: View {
                 if saved { planning = false } else { dismiss() }
             }
         } else {
-            CalendarSheet()
+            CalendarSheet(recording: recording)
         }
     }
 }
@@ -68,7 +93,8 @@ enum CalendarText {
     }
 }
 
-/// Zeile eines Gerätetermins: nur Anzeige. Sie lässt sich nicht antippen; übernommen wird hier nichts.
+/// Zeile eines Gerätetermins: nur Anzeige. Sie lässt sich nicht antippen; übernommen wird hier nichts. Bei anstehenden
+/// Terminen steht „Aufnehmen“ daneben (`CalendarRecordRow`); erst die Seite dahinter fragt, was übernommen wird.
 struct CalendarEventRow: View {
     let event: CalendarEvent
 
@@ -114,20 +140,28 @@ struct CalendarDraftRow: View {
 }
 
 /// Blatt „Termine“: Gerätekalender (nur lesend, erst nach ausdrücklichem Tipp) und eigene Entwürfe. Ohne Freigabe
-/// und ohne Konto bleibt es benutzbar. Was hier steht, verlässt das iPhone nicht.
+/// und ohne Konto bleibt es benutzbar. Was hier steht, verlässt das iPhone nicht. „Aufnehmen“ führt auf die Seite
+/// „Aus dem Termin aufnehmen“; nur was dort eingeschaltet wird, geht mit in die Besprechung.
 struct CalendarSheet: View {
+    /// Fehlt der Auftraggeber, zeigt das Blatt keine Aufnehmen-Knöpfe.
+    let recording: CalendarRecording?
     @StateObject private var model = CalendarSheetModel.forSheet()
     @ObservedObject private var drafts = CalendarDraftStore.shared
     /// „Nicht jetzt“ klappt die Karte ein; sie fragt dann nicht bei jedem Öffnen wieder.
     @AppStorage("calendar.cardCollapsed") private var collapsed = false
     @State private var editing: CalendarDraftEdit?
+    /// Der Termin, der gerade zur Aufnahme gewählt ist; steht nur hier im Speicher.
+    @State private var taking: CalendarTakeoverRequest?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
 
+    init(recording: CalendarRecording? = nil) { self.recording = recording }
+
     var body: some View {
         NavigationStack {
             List {
+                blockedSection
                 rangeSection
                 deviceSection
                 draftSection
@@ -144,6 +178,9 @@ struct CalendarSheet: View {
                     Button("Fertig") { dismiss() }.accessibilityIdentifier("calendarDone")
                 }
             }
+            .navigationDestination(item: $taking) { request in
+                CalendarTakeoverPage(request: request) { permissions in recording?.start(request.event, permissions) }
+            }
         }
         .sheet(item: $editing) { edit in
             CalendarDraftForm(original: edit.draft) { _ in editing = nil }
@@ -153,8 +190,48 @@ struct CalendarSheet: View {
             model.reload()
         }
         // Zurück aus den Systemeinstellungen oder Kalender geändert: neu lesen. Hier wird nie nach Zugriff gefragt.
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in model.reload() }
-        .onReceive(NotificationCenter.default.publisher(for: CalendarChange.notification)) { _ in model.reload() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refresh(calendarChanged: false) }
+        .onReceive(NotificationCenter.default.publisher(for: CalendarChange.notification)) { _ in refresh(calendarChanged: true) }
+    }
+
+    /// Liest neu und verwirft eine Auswahl, deren Kopie nicht mehr gilt: Der Kalender hat sich geändert oder der Zugriff
+    /// ist entzogen. Eigene Entwürfe sind davon nicht betroffen.
+    private func refresh(calendarChanged: Bool) {
+        model.reload()
+        if calendarChanged { recording?.suggestions.invalidate() }
+        guard let selected = taking, selected.source == .device else { return }
+        if calendarChanged || model.device.access != .fullAccess { taking = nil }
+    }
+
+    // MARK: Aufnehmen
+
+    @ViewBuilder private var blockedSection: some View {
+        if recording?.blocked == true {
+            Section {
+                Text(CalendarTakeoverText.blocked).font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
+                    .accessibilityIdentifier("calendarRecordingBlocked")
+            }
+        }
+    }
+
+    /// „Aufnehmen“ gibt es nur bei anstehenden Terminen und nur, wenn „Gespräche“ eine Aufnahme anstoßen kann.
+    private func recordButton(id: String, name: String, request: @escaping () -> CalendarTakeoverRequest?) -> CalendarRecordButton? {
+        guard let recording, model.range == .upcoming else { return nil }
+        return CalendarRecordButton(id: id, name: name, blocked: recording.blocked) {
+            if let next = request() { taking = next }
+        }
+    }
+
+    private func record(_ event: CalendarEvent) -> CalendarRecordButton? {
+        recordButton(id: "calendarRecordEvent", name: event.title.isEmpty ? "Ohne Titel" : event.title) {
+            CalendarTakeoverRequest(event: event, source: .device, timed: true)
+        }
+    }
+
+    private func record(_ draft: MeetingPlanDraft) -> CalendarRecordButton? {
+        recordButton(id: "calendarRecordDraft", name: draft.title) {
+            draft.takeoverEvent().map { CalendarTakeoverRequest(event: $0, source: .draft, timed: draft.start != nil) }
+        }
     }
 
     // MARK: Zeitraum
@@ -218,7 +295,7 @@ struct CalendarSheet: View {
         } else if model.device.events.isEmpty {
             note(model.range == .upcoming ? "Keine Termine in den nächsten 30 Tagen." : "Keine Termine in den letzten 30 Tagen.", id: "calendarNoEvents")
         } else {
-            ForEach(model.device.events) { CalendarEventRow(event: $0) }
+            ForEach(model.device.events) { event in CalendarRecordRow(record: record(event)) { CalendarEventRow(event: event) } }
         }
     }
 
@@ -291,9 +368,11 @@ struct CalendarSheet: View {
             note(model.range == .upcoming ? "Noch kein Entwurf. Mit „Termin planen“ legst du einen an." : "Keine vergangenen Entwürfe.", id: "calendarNoDrafts")
         } else {
             ForEach(list) { draft in
-                Button { editing = CalendarDraftEdit(draft: draft) } label: { CalendarDraftRow(draft: draft) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("calendarDraftRow")
+                CalendarRecordRow(record: record(draft)) {
+                    Button { editing = CalendarDraftEdit(draft: draft) } label: { CalendarDraftRow(draft: draft) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("calendarDraftRow")
+                }
             }
         }
     }

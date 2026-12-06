@@ -74,6 +74,12 @@ public final class CalendarAgenda {
         }
     }
 
+    /// Zeitfenster für den Vorschlag über der Aufnahme-Kapsel: was gerade läuft oder gleich beginnt. Gelesen wird damit
+    /// nur im Tipp auf den Kalender-Knopf (ein Versuch je Tipp); dieses Fenster liest und fragt selbst nichts.
+    public nonisolated static func suggestionWindow(around now: Date) -> DateInterval {
+        DateInterval(start: now.addingTimeInterval(-15 * 60), end: now.addingTimeInterval(30 * 60))
+    }
+
     /// Nur aus dem Handler eines ausdrücklichen Tipps rufen, nie beim Öffnen, Erscheinen oder Zurückkehren.
     /// Liefert `false`, wenn das System die Anfrage mit einem Fehler beantwortet; eine Ablehnung ist kein Fehler.
     public func requestAccessFromUserAction() async -> Bool {

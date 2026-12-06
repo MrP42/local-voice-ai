@@ -111,6 +111,51 @@ final class CalendarAgendaTests: XCTestCase {
                        "Während des Lesens entzogen: nichts bleibt stehen")
     }
 
+    /// Wie der Tipp auf den Kalender-Knopf: ein Leseversuch im Fenster des Vorschlags; ein Lesefehler bleibt ohne Folge.
+    private func tap(_ cache: CalendarCurrentSuggestions, _ store: AgendaStore, drafts: [CalendarEvent],
+                     action: CalendarSuggestionLoadAction = CalendarSuggestionLoadAction()) {
+        try? cache.loadFromUserAction(action: action, reader: CalendarReader(store: store),
+                                      in: CalendarAgenda.suggestionWindow(around: now), drafts: drafts, now: now)
+    }
+
+    func testSuggestionWindowCoversWhatRunsOrStartsSoonAndNeverAsks() {
+        let store = AgendaStore(access: .fullAccess)
+        store.values = [event("läuft", start: -600), event("gleich", start: 300), event("später", start: 7_200)]
+        let cache = CalendarCurrentSuggestions()
+        let action = CalendarSuggestionLoadAction()
+        let draft = CalendarEvent(id: "draft:1", title: "TEST Entwurf", start: now.addingTimeInterval(120), end: now.addingTimeInterval(1_920))
+        tap(cache, store, drafts: [draft], action: action)
+        XCTAssertEqual(store.readCount, 1)
+        XCTAssertEqual(store.requestCount, 0, "Laden fragt nie nach Zugriff")
+        XCTAssertEqual(CalendarAgenda.suggestionWindow(around: now), DateInterval(start: now.addingTimeInterval(-900), end: now.addingTimeInterval(1_800)))
+        XCTAssertEqual(cache.suggestions(at: now).map(\.id), ["draft:1", "gleich", "läuft"], "Nur was läuft oder gleich beginnt, das Nächste zuerst")
+        // Dieselbe Aktion liest nicht noch einmal, auch nicht nach dem Verwerfen.
+        cache.invalidate()
+        tap(cache, store, drafts: [draft], action: action)
+        XCTAssertEqual(store.readCount, 1)
+        XCTAssertEqual(cache.suggestions(at: now), [])
+        // Ein neuer Tipp ist eine neue Aktion.
+        tap(cache, store, drafts: [])
+        XCTAssertEqual(store.readCount, 2)
+        XCTAssertEqual(cache.suggestions(at: now).map(\.id), ["gleich", "läuft"])
+        XCTAssertEqual(cache.suggestions(at: now.addingTimeInterval(15 * 60)), [], "Nach 15 Minuten ist der Stand verfallen")
+    }
+
+    func testSuggestionsWithoutAccessKeepOnlyOwnDraftsAndAFailedReadLeavesNothing() {
+        let draft = CalendarEvent(id: "draft:1", title: "TEST Entwurf", start: now.addingTimeInterval(-60), end: now.addingTimeInterval(1_740))
+        let denied = AgendaStore(access: .denied)
+        denied.values = [event("geheim", start: -600)]
+        let cache = CalendarCurrentSuggestions()
+        tap(cache, denied, drafts: [draft])
+        XCTAssertEqual(denied.readCount, 0)
+        XCTAssertEqual(denied.requestCount, 0)
+        XCTAssertEqual(cache.suggestions(at: now).map(\.id), ["draft:1"])
+        let failing = AgendaStore(access: .fullAccess)
+        failing.readFails = true
+        tap(cache, failing, drafts: [draft])
+        XCTAssertEqual(cache.suggestions(at: now), [], "Ein fehlgeschlagenes Laden lässt keinen alten Stand stehen")
+    }
+
     func testReadFailureIsFlaggedWithoutEvents() {
         let store = AgendaStore(access: .fullAccess)
         store.values = [event("termin", start: 600)]

@@ -45,6 +45,12 @@ final class CalendarDraftStore: ObservableObject {
         }
     }
 
+    /// Bevorstehende Entwürfe für den Vorschlag über der Aufnahme-Kapsel; liest die Datei, falls das Blatt noch nie offen war.
+    func upcoming() -> [MeetingPlanDraft] {
+        loadIfNeeded()
+        return file.list(.upcoming)
+    }
+
     /// Sichert den Entwurf. `false`, wenn nichts gesichert wurde; der Grund steht in `problem`.
     @discardableResult
     func save(_ draft: MeetingPlanDraft) -> Bool {

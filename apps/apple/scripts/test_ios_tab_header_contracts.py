@@ -26,7 +26,7 @@ APP = "Shared/VoiceApp.swift"
 BUTTON = "iPhone/ModelPanel.swift"
 CALENDAR = "iPhone/Calendar/CalendarSheet.swift"
 ABLAGE_ITEM = "ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }"
-CALENDAR_ITEM = "ToolbarItem(placement: .topBarTrailing) { CalendarButton { calendarRoute = .list } }"
+CALENDAR_ITEM = "ToolbarItem(placement: .topBarTrailing) { CalendarButton(suggestions: liveMeeting.calendarSuggestions) { calendarRoute = .list } }"
 # Erstes Symbol der Kopfzeile je Reiter, links vom Plus.
 FIRST_ITEM = {"Gespräche": CALENDAR_ITEM, "Vorlesen": ABLAGE_ITEM, "Bibliothek": ABLAGE_ITEM}
 ABLAGE_MENU = "AblageMenuItem(shown: $showAblage)"
@@ -108,7 +108,11 @@ def ablage_access_guard(sources):
     assert ('        Divider()\n        Button("Ablage öffnen", systemImage: "folder") { shown = true }\n'
             '            .accessibilityIdentifier("ablageMenuItem")\n') in entry
     calendar = sources[CALENDAR].split("struct CalendarButton: View {", 1)[1].split("\n}\n", 1)[0]
-    assert 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())' in calendar
+    # Nur das Symbol, mit 44 pt Trefferfläche; der Name „Termine“ gilt für VoiceOver.
+    assert 'Button("Kalender", systemImage: "calendar") {' in calendar and ".labelStyle(CalendarButtonIcon())" in calendar
+    style = sources[CALENDAR].split("private struct CalendarButtonIcon: LabelStyle {", 1)[1].split("\n}\n", 1)[0]
+    assert "configuration.icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())" in style
+    assert "configuration.title" not in style
     assert '.accessibilityLabel("Termine")' in calendar
     assert '.accessibilityIdentifier("conversationsCalendar")' in calendar
     for name, (path, plus) in ABLAGE_ACCESS.items():
@@ -124,7 +128,7 @@ def ablage_access_guard(sources):
             assert source.index(plus) < source.index(ABLAGE_MENU), name
             tail = source[source.index(ABLAGE_MENU) + len(ABLAGE_MENU):]
             assert tail.lstrip().startswith("SettingsMenuItem()"), name
-            assert source.count(".sheet(item: $calendarRoute) { route in CalendarSheetHost(route: route) }") == 1, name
+            assert source.count(".sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }") == 1, name
         else:
             assert "AblageMenuItem" not in source and "CalendarButton" not in source, name
         # Zwei Symbole je Kopfzeile (Mac-Bilder zu lva#1175: mit drei kürzt die Leiste den Titel zu „Gesprä…“):
@@ -305,11 +309,12 @@ class TabHeaderTests(unittest.TestCase):
                    (path, "                        " + ABLAGE_MENU + "\n", ""),
                    (path, ABLAGE_MENU + "\n                        SettingsMenuItem()", "SettingsMenuItem()\n                        " + ABLAGE_MENU),
                    (path, "                        " + ABLAGE_MENU + "\n", "                        AblageButton(shown: $showAblage)\n"),
-                   (path, ".sheet(item: $calendarRoute) { route in CalendarSheetHost(route: route) }", ""),
+                   (path, ".sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }", ""),
                    (BUTTON, '        Divider()\n        Button("Ablage öffnen"', '        Button("Ablage öffnen"'),
                    (BUTTON, '{ shown = true }\n            .accessibilityIdentifier("ablageMenuItem")', '{ }\n            .accessibilityIdentifier("ablageMenuItem")'),
                    (CALENDAR, '.accessibilityLabel("Termine")', ""),
-                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44)', 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 30)'),
+                   (CALENDAR, "configuration.icon.frame(minWidth: 44, minHeight: 44)", "configuration.icon.frame(minWidth: 30, minHeight: 30)"),
+                   (CALENDAR, "        .labelStyle(CalendarButtonIcon())\n", ""),
                    ("iPhone/Library/LibraryViews.swift", "SettingsMenuItem()", ABLAGE_MENU + "\n SettingsMenuItem()")]
         # Kalender hinter dem Plus statt davor: den Eintrag hinter das Plus-Menü setzen.
         end = '                    .accessibilityIdentifier("conversationsAdd")\n                }\n'

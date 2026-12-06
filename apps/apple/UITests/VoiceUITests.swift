@@ -496,6 +496,235 @@ final class VoiceUITests: XCTestCase {
         keepScreenshot(app, name: "Termin-planen-AX5-Agenda")
         #endif
     }
+    /// I3 Teil B (lva#1138, E7): „Aufnehmen“ an einem anstehenden Termin öffnet die Auswahl. Alles ist aus; das Sprachmodell
+    /// lässt sich je Angabe erst einschalten, wenn sie übernommen wird, und fällt mit der Übernahme wieder weg. Nur was
+    /// eingeschaltet ist, steht danach in der Einwilligung. Abbrechen dort verwirft alles: Eine gewöhnliche Aufnahme danach
+    /// beginnt ohne den Titel aus dem Termin.
+    func testCalendarRecordingTakesOverOnlyWhatIsSwitchedOn() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15)); calendar.tap()
+        let records = app.buttons.matching(identifier: "calendarRecordEvent")
+        let record = records.matching(NSPredicate(format: "label CONTAINS %@", "TEST Jour fixe Digitalisierung")).firstMatch
+        XCTAssertTrue(record.waitForExistence(timeout: 10), "Anstehende Termine tragen „Aufnehmen“")
+        XCTAssertTrue(record.isEnabled)
+        XCTAssertFalse(app.descendants(matching: .any)["calendarRecordingBlocked"].exists)
+        keepScreenshot(app, name: "Termine-Aufnehmen")
+        // Vergangenes lässt sich nicht aufnehmen.
+        app.segmentedControls.buttons["Vergangen"].tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "calendarEventRow").firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(records.firstMatch.exists, "Vergangene Termine tragen kein „Aufnehmen“")
+        app.segmentedControls.buttons["Anstehend"].tap()
+        XCTAssertTrue(settle(record)); record.tap()
+        XCTAssertTrue(app.navigationBars["Aus dem Termin aufnehmen"].waitForExistence(timeout: 10))
+        let takeTitle = app.switches["calendarTakeTitle"], modelTitle = app.switches["calendarModelTitle"]
+        XCTAssertTrue(takeTitle.waitForExistence(timeout: 10))
+        for id in ["calendarTakeTitle", "calendarTakeTime", "calendarTakeLocation", "calendarTakeParticipants"] {
+            XCTAssertEqual(app.switches[id].value as? String, "0", "\(id) ist zunächst aus")
+        }
+        XCTAssertFalse(app.switches["calendarTakeAgenda"].exists, "Ein Gerätetermin hat keine Agenda zu übernehmen")
+        XCTAssertTrue(bring(modelTitle, in: app))
+        for id in ["calendarModelTitle", "calendarModelTime", "calendarModelLocation", "calendarModelParticipants"] {
+            XCTAssertEqual(app.switches[id].value as? String, "0", "\(id) ist zunächst aus")
+            XCTAssertFalse(app.switches[id].isEnabled, "\(id) ist ohne Übernahme nicht bedienbar")
+        }
+        keepScreenshot(app, name: "Termin-Uebernahme-aus")
+        // Titel übernehmen, dann auch ans Sprachmodell; ohne Übernahme fällt das Sprachmodell wieder weg.
+        flip(takeTitle, on: true, in: app)
+        XCTAssertTrue(modelTitle.isEnabled)
+        flip(modelTitle, on: true, in: app)
+        flip(takeTitle, on: false, in: app)
+        XCTAssertEqual(modelTitle.value as? String, "0", "Ohne Übernahme geht nichts ans Sprachmodell")
+        XCTAssertFalse(modelTitle.isEnabled)
+        flip(takeTitle, on: true, in: app)
+        XCTAssertEqual(modelTitle.value as? String, "0", "Erneut übernommen bleibt das Sprachmodell aus")
+        XCTAssertEqual(app.switches["calendarTakeParticipants"].value as? String, "0")
+        keepScreenshot(app, name: "Termin-Uebernahme-Titel")
+        let next = app.buttons["calendarTakeoverContinue"]
+        XCTAssertTrue(bring(next, in: app)); next.tap()
+        // Das Blatt „Termine“ schließt; erst die Einwilligung startet die Aufnahme.
+        let confirm = app.buttons["consentConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 15), "Vor der Aufnahme steht die Einwilligung")
+        let title = app.textFields.firstMatch
+        XCTAssertEqual(title.value as? String, "TEST Jour fixe Digitalisierung", "Der übernommene Titel steht in der Einwilligung")
+        keepScreenshot(app, name: "Einwilligung-aus-Termin")
+        app.buttons["Abbrechen"].firstMatch.tap()
+        XCTAssertTrue(settle(calendar), "Abbrechen führt zurück nach „Gespräche“")
+        XCTAssertFalse(app.buttons["liveMeetingBar"].exists, "Ohne Einwilligung läuft keine Aufnahme")
+        // Eine gewöhnliche Aufnahme danach beginnt ohne Angaben aus dem Termin.
+        app.buttons["conversationsAdd"].tap()
+        let plain = app.buttons["recordMeeting"]
+        XCTAssertTrue(plain.waitForExistence(timeout: 10)); plain.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 15))
+        XCTAssertNotEqual(app.textFields.firstMatch.value as? String, "TEST Jour fixe Digitalisierung", "Abbrechen hat die Übernahme verworfen")
+        app.buttons["Abbrechen"].firstMatch.tap()
+        XCTAssertTrue(settle(calendar))
+        #endif
+    }
+    /// I3 Teil B (lva#1138): Auch ein eigener Entwurf lässt sich aufnehmen. Ohne Beginn steht keine Zeit zur Wahl, dafür die
+    /// Agenda. „Alle übernehmen“ schaltet nur die Übernahme, nie das Sprachmodell. Alles bleibt bei größter Schrift erreichbar.
+    func testCalendarDraftRecordingStaysUsableAtLargestTextSize() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15)); calendar.tap()
+        let record = app.buttons.matching(identifier: "calendarRecordDraft")
+            .matching(NSPredicate(format: "label CONTAINS %@", "TEST Rückblick Pilotstart")).firstMatch
+        XCTAssertTrue(bring(record, in: app), "„Aufnehmen“ am Entwurf bleibt bei größter Schrift erreichbar")
+        keepScreenshot(app, name: "Termine-Aufnehmen-AX5")
+        record.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["calendarTakeoverEvent"].firstMatch.waitForExistence(timeout: 10))
+        let agenda = app.switches["calendarTakeAgenda"]
+        XCTAssertTrue(bring(agenda, in: app), "Die Agenda des Entwurfs steht zur Wahl")
+        XCTAssertFalse(app.switches["calendarTakeTime"].exists, "Ein Entwurf ohne Beginn hat keine Zeit zu übernehmen")
+        keepScreenshot(app, name: "Termin-Uebernahme-AX5")
+        let all = app.buttons["calendarTakeAll"]
+        XCTAssertTrue(bring(all, in: app)); all.tap()
+        XCTAssertTrue(all.waitForNonExistence(timeout: 5))
+        let modelAgenda = app.switches["calendarModelAgenda"]
+        XCTAssertTrue(bring(modelAgenda, in: app))
+        XCTAssertEqual(modelAgenda.value as? String, "0", "„Alle übernehmen“ gibt nichts ans Sprachmodell")
+        XCTAssertTrue(modelAgenda.isEnabled)
+        keepScreenshot(app, name: "Termin-Uebernahme-AX5-Modell")
+        let next = app.buttons["calendarTakeoverContinue"]
+        XCTAssertTrue(bring(next, in: app)); next.tap()
+        let confirm = app.buttons["consentConfirm"]
+        XCTAssertTrue(bring(confirm, in: app), "Vor der Aufnahme steht die Einwilligung")
+        let cancel = app.buttons["Abbrechen"].firstMatch
+        XCTAssertTrue(bring(cancel, in: app)); cancel.tap()
+        XCTAssertTrue(settle(calendar))
+        #endif
+    }
+    /// I3 Teil B (lva#1138): Der Vorschlag über der Aufnahme-Kapsel erscheint erst, nachdem das Blatt „Termine“ über den
+    /// Kalender-Knopf geöffnet war; „Termin planen“ im Plus-Menü lädt nichts. Ein Tipp öffnet nur die Auswahl, alles ist aus.
+    /// „Schließen“ nimmt den Vorschlag weg, bis der Kalender wieder geöffnet wird.
+    func testCalendarSuggestionOffersTheRunningAppointmentOnlyAfterACalendarTap() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15))
+        let suggestion = app.buttons["calendarSuggestion"]
+        XCTAssertFalse(suggestion.exists, "Ohne Tipp auf den Kalender gibt es keinen Vorschlag")
+        // „Termin planen“ aus dem Plus-Menü öffnet das Formular und lädt nichts.
+        app.buttons["conversationsAdd"].tap()
+        let plan = app.buttons["planMeeting"]
+        XCTAssertTrue(plan.waitForExistence(timeout: 10)); plan.tap()
+        let cancelDraft = app.buttons["calendarDraftCancel"]
+        XCTAssertTrue(cancelDraft.waitForExistence(timeout: 10)); cancelDraft.tap()
+        XCTAssertTrue(settle(calendar))
+        XCTAssertFalse(suggestion.exists, "„Termin planen“ lädt keine Vorschläge")
+        // Kalender öffnen und schließen: Der laufende Termin wird vorgeschlagen.
+        calendar.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "calendarEventRow").firstMatch.waitForExistence(timeout: 10))
+        app.buttons["calendarDone"].tap()
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 30), "Nach dem Blick in die Termine steht der laufende Termin über der Kapsel")
+        XCTAssertTrue(suggestion.label.contains("TEST Jour fixe Digitalisierung"), suggestion.label)
+        XCTAssertTrue(app.buttons["record"].exists, "Die Aufnahme-Kapsel bleibt darunter stehen")
+        keepScreenshot(app, name: "Gespraeche-Terminvorschlag")
+        XCTAssertTrue(settle(suggestion)); suggestion.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["calendarTakeoverEvent"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.switches["calendarTakeTitle"].value as? String, "0", "Auch aus dem Vorschlag ist alles zunächst aus")
+        XCTAssertFalse(app.buttons["consentConfirm"].exists, "Der Tipp auf den Vorschlag startet nichts")
+        app.buttons["calendarSuggestionCancel"].tap()
+        XCTAssertTrue(settle(suggestion), "Abbrechen lässt den Vorschlag stehen")
+        // Schließen nimmt ihn weg; ein neuer Tipp auf den Kalender bringt ihn zurück.
+        app.buttons["calendarSuggestionDismiss"].tap()
+        XCTAssertTrue(suggestion.waitForNonExistence(timeout: 5))
+        calendar.tap()
+        XCTAssertTrue(app.buttons["calendarDone"].waitForExistence(timeout: 10)); app.buttons["calendarDone"].tap()
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 30))
+        XCTAssertTrue(settle(suggestion)); suggestion.tap()
+        flip(app.switches["calendarTakeTitle"], on: true, in: app)
+        let next = app.buttons["calendarTakeoverContinue"]
+        XCTAssertTrue(bring(next, in: app)); next.tap()
+        XCTAssertTrue(app.buttons["consentConfirm"].waitForExistence(timeout: 15), "Vor der Aufnahme steht die Einwilligung")
+        XCTAssertEqual(app.textFields.firstMatch.value as? String, "TEST Jour fixe Digitalisierung")
+        app.buttons["Abbrechen"].firstMatch.tap()
+        XCTAssertTrue(settle(calendar))
+        #endif
+    }
+    /// I3 Teil B (lva#1138): Läuft schon eine Besprechung, sagt das Blatt das und lässt „Aufnehmen“ aus; es öffnet keine zweite.
+    func testCalendarRecordingIsOffWhileAMeetingRuns() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "--live-stand-probe", "-AppleLanguages", "(de)",
+                               "-AppleLocale", "de_DE", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let meeting = app.buttons["recordMeeting"]
+        XCTAssertTrue(meeting.waitForExistence(timeout: 10)); meeting.tap()
+        let minimize = app.buttons["liveMinimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 10)); XCTAssertTrue(settle(minimize)); minimize.tap()
+        XCTAssertTrue(settle(app.buttons["liveMeetingBar"]))
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(settle(calendar)); calendar.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["calendarRecordingBlocked"].firstMatch.waitForExistence(timeout: 10),
+                      "Das Blatt sagt, warum sich gerade nichts aufnehmen lässt")
+        let record = app.buttons.matching(identifier: "calendarRecordEvent").firstMatch
+        XCTAssertTrue(record.waitForExistence(timeout: 10))
+        XCTAssertFalse(record.isEnabled, "Während einer Besprechung öffnet „Aufnehmen“ keine zweite")
+        keepScreenshot(app, name: "Termine-Aufnahme-laeuft")
+        #endif
+    }
+    /// Angaben aus dem Termin während der Besprechung ändern oder zurücknehmen (I3 Teil B, lva#1138): Das Menü der
+    /// Live-Ansicht öffnet dieselben getrennten Schalter mit dem, was gerade gilt. Gesichert wird erst nach einer Änderung;
+    /// was nicht mehr übernommen wird, geht auch nicht mehr an das Sprachmodell. Der Termin der Probe ist erfunden.
+    func testCalendarGrantsChangeDuringTheMeetingAndWithdrawalTakesTheModelAlong() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--live-stand-probe", "--live-calendar-probe", "-AppleLanguages", "(de)",
+                               "-AppleLocale", "de_DE", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let meeting = app.buttons["recordMeeting"]
+        XCTAssertTrue(meeting.waitForExistence(timeout: 10)); meeting.tap()
+        liveMenu(app, item: "liveCalendarGrants")
+        let sheet = app.descendants(matching: .any)["calendarGrants"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10))
+        let save = app.buttons["calendarGrantsSave"], cancel = app.buttons["calendarGrantsCancel"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.isEnabled, "Ohne Änderung gibt es nichts zu sichern")
+        let takeTitle = app.switches["calendarTakeTitle"], modelTitle = app.switches["calendarModelTitle"]
+        XCTAssertTrue(takeTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(takeTitle.value as? String, "1", "Das Blatt beginnt mit dem, was gerade gilt")
+        XCTAssertEqual(app.switches["calendarTakeParticipants"].value as? String, "1")
+        XCTAssertEqual(app.switches["calendarTakeLocation"].value as? String, "0")
+        XCTAssertTrue(bring(modelTitle, in: app))
+        XCTAssertEqual(modelTitle.value as? String, "1")
+        XCTAssertFalse(app.switches["calendarModelLocation"].isEnabled, "Nicht Übernommenes lässt sich nicht an das Sprachmodell geben")
+        keepScreenshot(app, name: "Termin-Angaben-waehrend-der-Aufnahme")
+        // Titel zurücknehmen: Die Weitergabe an das Sprachmodell fällt mit.
+        flip(takeTitle, on: false, in: app)
+        XCTAssertTrue(bring(modelTitle, in: app))
+        XCTAssertEqual(modelTitle.value as? String, "0", "Ohne Übernahme geht nichts ans Sprachmodell")
+        XCTAssertFalse(modelTitle.isEnabled)
+        XCTAssertTrue(save.isEnabled); save.tap()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed, "Nach dem Sichern schließt das Blatt")
+        // Beim nächsten Öffnen gilt die Änderung; Abbrechen ändert nichts.
+        liveMenu(app, item: "liveCalendarGrants")
+        XCTAssertTrue(takeTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(takeTitle.value as? String, "0")
+        flip(takeTitle, on: true, in: app)
+        XCTAssertTrue(cancel.isEnabled); cancel.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)], timeout: 10), .completed)
+        liveMenu(app, item: "liveCalendarGrants")
+        XCTAssertTrue(takeTitle.waitForExistence(timeout: 10))
+        XCTAssertEqual(takeTitle.value as? String, "0", "Abbrechen lässt die Freigaben, wie sie waren")
+        #endif
+    }
     /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
     /// zwei Symbole, Ablage und Plus (in „Gespräche“ seit I3 Kalender und Plus), also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
     /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
@@ -581,6 +810,22 @@ final class VoiceUITests: XCTestCase {
     }
     /// Zieht den Inhalt in kleinen Schritten nach oben, bis das Element antippbar ist und still steht. Mit `above`
     /// zählt stattdessen, dass es ganz über diesem Element steht (für Text, der kein Knopf ist).
+    /// Stellt einen Schalter in einer Listenzeile. Ein Tipp in die Zeilenmitte trifft den Schalter dort nicht immer; getippt
+    /// wird deshalb zuerst der Schalter selbst. Wartet, bis der Wert angekommen ist.
+    private func flip(_ toggle: XCUIElement, on: Bool, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let wanted = on ? "1" : "0"
+        XCTAssertTrue(bring(toggle, in: app), file: file, line: line)
+        guard toggle.value as? String != wanted else { return }
+        func reached() -> Bool {
+            let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: toggle)
+            return XCTWaiter.wait(for: [done], timeout: 3) == .completed
+        }
+        let inner = toggle.switches.firstMatch
+        if inner.exists { inner.tap() } else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        if reached() { return }
+        toggle.tap()
+        XCTAssertTrue(reached(), "Schalter steht nicht auf \(wanted)", file: file, line: line)
+    }
     private func bring(_ element: XCUIElement, in app: XCUIApplication, at y: CGFloat = 0.7, above bar: XCUIElement? = nil, drags: Int = 30) -> Bool {
         for _ in 0..<drags {
             if element.exists {

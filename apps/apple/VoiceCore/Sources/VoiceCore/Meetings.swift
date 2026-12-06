@@ -266,6 +266,9 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var titleIsUser: Bool?
     /// Bei der Aufnahme eingetragene Teilnehmende (nur Live-Aufnahmen).
     public var participantNames: [String]?
+    /// Legacy marker: calendar-derived fields were removed by the old import policy.
+    /// New confirmed takeovers are ordinary user content and leave this nil.
+    public var calendarDerivedFieldsRemoved: Bool?
     /// Beginn der Aufnahme (Live); Importe haben nur `createdAt`.
     public var recordedAt: Date?
     /// Altbestände bleiben erhalten, bis ein Einwilligungsnachweis vorliegt.
@@ -311,6 +314,7 @@ extension MeetingDocument {
         title = try values.decodeIfPresent(String.self, forKey: .title)
         titleIsUser = try values.decodeIfPresent(Bool.self, forKey: .titleIsUser)
         participantNames = try values.decodeIfPresent([String].self, forKey: .participantNames)
+        calendarDerivedFieldsRemoved = try values.decodeIfPresent(Bool.self, forKey: .calendarDerivedFieldsRemoved)
         recordedAt = try values.decodeIfPresent(Date.self, forKey: .recordedAt)
         // Unbestätigte Namen aus Altarchiven werden ausschließlich als Vorschläge behandelt.
         var suggestions = suggestedSpeakerNames ?? [:]
@@ -371,14 +375,16 @@ public actor MeetingArchive {
         public var participantNames: [String]?
         public var startedAt: Date?
         public var kind: MeetingKind?
+        public var calendarDerivedFieldsRemoved: Bool?
         public init(consent: ConsentLog, live: LiveState?, segments: [LiveSegment], notes: String?, deferredRefinement: [LiveRefinementRange]? = nil,
                     title: String? = nil, participantNames: [String]? = nil, startedAt: Date? = nil, kind: MeetingKind? = nil,
-                    liveStand: LiveStandV2? = nil, markers: [LiveMarker] = []) {
+                    liveStand: LiveStandV2? = nil, markers: [LiveMarker] = [], calendarDerivedFieldsRemoved: Bool? = nil) {
             self.consent = consent; self.live = live; self.segments = segments; self.notes = notes
             self.deferredRefinement = deferredRefinement
             self.title = title; self.participantNames = participantNames; self.startedAt = startedAt
             self.kind = kind
             self.liveStand = liveStand; self.markers = markers
+            self.calendarDerivedFieldsRemoved = calendarDerivedFieldsRemoved
         }
     }
 
@@ -466,6 +472,7 @@ public actor MeetingArchive {
             doc.title = MeetingListing.cleanTitle(live.title)
             doc.participantNames = live.participantNames.map { Array($0.prefix(200).map { String($0.prefix(120)) }) }.flatMap { $0.isEmpty ? nil : $0 }
             doc.recordedAt = live.startedAt
+            doc.calendarDerivedFieldsRemoved = live.calendarDerivedFieldsRemoved
         }
         try write(try JSONEncoder().encode(doc), at: staging.appendingPathComponent("meeting.json"),
                   unlimited: doc.consent?.captureDurationLimit == nil && doc.consent?.canRecord == true)
