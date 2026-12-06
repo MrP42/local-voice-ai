@@ -183,13 +183,26 @@ extension LiveMeetingSession {
         return result
     }
 
-    /// Shared by finish and recovery. Confirmed copies become ordinary meeting
-    /// content, subject to the same downstream gates as typed values. Remove
-    /// calendar source metadata, not approved title/names/agenda or derived stand.
-    /// The consent sheet must explain this durable adoption before confirmation.
+    /// Content boundary, independent of the pending archive/transfer policy.
+    /// No per-content confirmation exists for model-derived prose or proposals.
+    /// Discard the whole influenced stand BEFORE restoring conversation-approved
+    /// values, including only the original agenda text (not derived status/evidence).
+    private func calendarArchiveContent() -> Self {
+        guard let origin = calendarOrigin else { return self }
+        var result = self
+        if origin.modelInfluencedStand {
+            result.live = LiveStandV2(transcript_version: live.transcript_version)
+            result.calendarDerivedFieldsRemoved = true
+        }
+        return result.localCalendarSafeSnapshot()
+    }
+
+    /// Shared by finish and recovery. Only confirmed conversation copies survive.
+    /// This metadata policy is kept separate from removal of unconfirmed model
+    /// content above, so the pending product decision can change it independently.
     public func withoutCalendarForArchive() -> Self {
         guard let origin = calendarOrigin else { return self }
-        var result = localCalendarSafeSnapshot()
+        var result = calendarArchiveContent()
         for index in result.live.agenda.indices {
             if result.live.agenda[index].appointment_id == origin.appointmentID
                 || result.live.agenda[index].id == origin.appointmentID + ":agenda" {
@@ -199,14 +212,14 @@ extension LiveMeetingSession {
             }
         }
         result.calendarOrigin = nil
-        result.calendarDerivedFieldsRemoved = nil
         return result
     }
 }
 
-/// Created ONLY by an explicit calendar-button tap and retained for that sheet
-/// opening. Repeated first-load callbacks share the same action. Neither scene
-/// activation, onAppear nor EKEventStoreChanged may create or renew an action.
+/// Created and consumed ONLY directly in the explicit calendar-button handler.
+/// The sheet queries the resulting memory cache. No helper, task, appearance or
+/// lifecycle notification may construct an action or call loadFromUserAction.
+/// Production call sites are restricted by test_calendar_takeover_contracts.py.
 @MainActor
 public final class CalendarSuggestionLoadAction {
     private var consumed = false
@@ -228,6 +241,7 @@ public final class CalendarCurrentSuggestions {
     public init() {}
 
     /// At most one attempt per button tap, including errors or denied access.
+    /// Only the calendar-button handler passes its newly created action here.
     /// Lifecycle notifications may invalidate but never load or renew the action.
     public func loadFromUserAction(action: CalendarSuggestionLoadAction, reader: CalendarReader, in window: DateInterval,
                                    drafts: [CalendarEvent] = [], now: Date = Date()) throws {
