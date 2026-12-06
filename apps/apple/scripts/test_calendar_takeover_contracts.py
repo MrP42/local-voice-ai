@@ -10,6 +10,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CORE = "VoiceCore/Sources/VoiceCore/CalendarTakeover.swift"
+EVENT = "VoiceCore/Sources/VoiceCore/CalendarEvent.swift"
 MODEL = "iPhone/LiveMeeting/LiveMeetingModel.swift"
 SUMMARIZER = "iPhone/LiveMeeting/LiveSummarizer.swift"
 SESSION = "VoiceCore/Sources/VoiceCore/LiveMeetingSession.swift"
@@ -160,7 +161,7 @@ def startup_guard(core, startup_sources):
         assert not re.search(r"\.\s*(?:events|requestAccessFromUserAction|loadFromUserAction)\s*\(", source)
 
 
-def availability_guard(core):
+def availability_guard(core, event):
     source = code(core)
     assert "public private(set) var permissions: CalendarSharingPermissions" in source
     available = source.split("public var available: CalendarFieldPermissions", 1)[1].split("public var conversationFields", 1)[0]
@@ -170,6 +171,11 @@ def availability_guard(core):
                      'event.start.timeIntervalSinceReferenceDate.isFinite',
                      'event.end.timeIntervalSinceReferenceDate.isFinite', 'event.end >= event.start'):
         assert required in available
+    assert "time: event.hasSchedule && event.start.timeIntervalSinceReferenceDate.isFinite" in available
+    assert "event.hasSchedule && !event.isAllDay" in body(core, "isCurrent")
+    fields = body(event, "fields")
+    for field in ("start", "end", "isAllDay"):
+        assert f"{field}: allowed.time && hasSchedule ? {field} : nil" in fields
 
 
 def masked_strings(source):
@@ -488,7 +494,8 @@ class CalendarTakeoverContracts(unittest.TestCase):
                 startup_guard(self.core, [self.model + "\n" + injection])
 
     def test_ui_can_inspect_grants_and_availability_without_granting_access(self):
-        availability_guard(self.core)
+        event = read(EVENT)
+        availability_guard(self.core, event)
         for old, new in (
             ("public private(set) var permissions:", "private var permissions:"),
             ("public private(set) var permissions:", "public var permissions:"),
@@ -499,9 +506,16 @@ class CalendarTakeoverContracts(unittest.TestCase):
             ("event.participantNames.contains(where:", "[].contains(where:"),
             ("event.end >= event.start", "true"),
             ("event.end.timeIntervalSinceReferenceDate.isFinite", "true"),
+            ("time: event.hasSchedule && ", "time: "),
+            ("event.hasSchedule && !event.isAllDay", "!event.isAllDay"),
         ):
             with self.subTest(mutation=old), self.assertRaises((AssertionError, IndexError)):
-                availability_guard(self.core.replace(old, new))
+                availability_guard(self.core.replace(old, new), event)
+        for field in ("start", "end", "isAllDay"):
+            old = f"{field}: allowed.time && hasSchedule ? {field} : nil"
+            new = f"{field}: allowed.time ? {field} : nil"
+            with self.subTest(mutation=field), self.assertRaises(AssertionError):
+                availability_guard(self.core, event.replace(old, new))
 
     def test_only_calendar_button_can_construct_and_consume_one_action(self):
         sources = production_swift_sources()

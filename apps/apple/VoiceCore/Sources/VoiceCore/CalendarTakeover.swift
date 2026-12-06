@@ -72,7 +72,7 @@ public final class CalendarMeetingTakeover {
         }
         return CalendarFieldPermissions(
             title: hasText(event.title),
-            time: event.start.timeIntervalSinceReferenceDate.isFinite
+            time: event.hasSchedule && event.start.timeIntervalSinceReferenceDate.isFinite
                 && event.end.timeIntervalSinceReferenceDate.isFinite && event.end >= event.start,
             location: hasText(event.location),
             participants: event.participantNames.contains(where: { hasText($0) }),
@@ -284,7 +284,7 @@ public final class CalendarCurrentSuggestions {
     }
 
     public static func isCurrent(_ event: CalendarEvent, at now: Date) -> Bool {
-        !event.isAllDay && event.start.timeIntervalSinceReferenceDate.isFinite
+        event.hasSchedule && !event.isAllDay && event.start.timeIntervalSinceReferenceDate.isFinite
             && event.end.timeIntervalSinceReferenceDate.isFinite && event.end >= event.start
             && now >= event.start.addingTimeInterval(-10 * 60)
             && now < event.end.addingTimeInterval(15 * 60)

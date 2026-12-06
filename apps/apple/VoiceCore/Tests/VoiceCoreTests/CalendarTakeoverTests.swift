@@ -4,10 +4,11 @@ import XCTest
 @MainActor
 final class CalendarTakeoverTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
-    private func event(allDay: Bool = false) -> CalendarEvent {
+    private func event(allDay: Bool = false, hasSchedule: Bool = true) -> CalendarEvent {
         CalendarEvent(id: "device:synthetic-private-id", title: "Nur Gesprächstitel", start: now,
                       end: now.addingTimeInterval(600), isAllDay: allDay, location: "Nur Gesprächsraum",
-                      participantNames: ["Synthetische Person"], agenda: "Freigegebene Modellagenda")
+                      participantNames: ["Synthetische Person"], agenda: "Freigegebene Modellagenda",
+                      hasSchedule: hasSchedule)
     }
     private func session() -> LiveMeetingSession {
         LiveMeetingSession(id: UUID(), title: "", startedAt: now, consent: ConsentLog(),
@@ -416,6 +417,37 @@ final class CalendarTakeoverTests: XCTestCase {
         ordinary.live = archive.live
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         XCTAssertEqual(try encoder.encode(ordinary.withoutCalendarForArchive()), try encoder.encode(ordinary))
+    }
+
+    func testDraftWithoutScheduleNeverSharesPlaceholderTimesDespiteTimeGrants() {
+        let grants = CalendarSharingPermissions(conversation: .init(time: true), model: .init(time: true))
+        for allDay in [false, true] {
+            let takeover = CalendarMeetingTakeover(event: event(allDay: allDay, hasSchedule: false), permissions: grants)
+            XCTAssertEqual(takeover.conversationFields, CalendarEventFields())
+            XCTAssertEqual(takeover.modelFields, CalendarEventFields())
+            XCTAssertFalse(takeover.available.time)
+            XCTAssertTrue(takeover.available.title, "Andere vorhandene Felder bleiben verfügbar")
+            XCTAssertNil(takeover.modelContext)
+            var s = session()
+            takeover.install(in: &s)
+            XCTAssertNil(s.calendarOrigin?.start)
+            XCTAssertNil(s.calendarOrigin?.end)
+            XCTAssertNil(s.calendarOrigin?.isAllDay)
+            let prompt = CalendarTakeoverPrompt.build(state: s.live, pending: segments, context: takeover.modelContext)
+            let withoutCalendar = CalendarTakeoverPrompt.build(state: s.live, pending: segments, context: nil)
+            XCTAssertEqual(prompt.input, withoutCalendar.input)
+        }
+    }
+
+    func testDraftWithoutScheduleIsNeverACurrentSuggestion() throws {
+        let draft = event(hasSchedule: false)
+        XCTAssertFalse(CalendarCurrentSuggestions.isCurrent(draft, at: now))
+        XCTAssertTrue(CalendarCurrentSuggestions.isCurrent(event(), at: now))
+        let store = FakeStore(values: [])
+        let cache = CalendarCurrentSuggestions()
+        try cache.loadFromUserAction(action: .init(), reader: CalendarReader(store: store),
+            in: DateInterval(start: now, duration: 3600), drafts: [draft], now: now)
+        XCTAssertTrue(cache.suggestions(at: now).isEmpty)
     }
 
     func testAvailabilityDoesNotGrantConversationOrModelAccess() {

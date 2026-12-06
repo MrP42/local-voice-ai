@@ -110,7 +110,8 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
 - Vorschläge: nur nach diesem expliziten Laden, flüchtig,
   maximal 15 Minuten alt, bei rückwärts laufender Uhr ungültig. Fenster
   `[Beginn − 10 Minuten, Ende + 15 Minuten)`, untere Grenze inklusive, obere
-  exklusive. Ganztägige und ungültige Termine sind ausgeschlossen. Sortierung
+  exklusive. Entwürfe ohne Beginn (`hasSchedule == false`), ganztägige und
+  ungültige Termine sind ausgeschlossen. Sortierung
   nach Abstand zum Beginn, dann ID; keine automatische Auswahl/Übernahme.
   Start/Erscheinen können ausschließlich diesen Speicher abfragen; sie erzeugen
   keinen Reader und berühren EventKit nicht. Bei Aktivierung wird der Zwischenstand
@@ -187,13 +188,24 @@ gekapselten `updatePermissions`-Pfad samt Revision, Widerruf und Sicherung.
 `available: CalendarFieldPermissions` zeigt unabhängig von Freigaben nur die
 Existenz der fünf Felder. Titel, Ort und Agenda benötigen nichtleeren Text nach
 Entfernen von Leerraum; Teilnehmende mindestens einen nichtleeren Namen. Zeit
-benötigt endliche Grenzen und `end >= start`; ein Nulltermin ist gültig.
+benötigt `event.hasSchedule`, endliche Grenzen und `end >= start`; ein
+Nulltermin mit vorhandenem Beginn ist gültig.
 Fehlender Ort/fehlende Agenda, leere Listen und ungültige Zeiten bleiben aus.
 Verfügbarkeit ist keine Einwilligung und legt keinen Rohwert offen. Für die
 Vorschau der Auswahl hat das Blatt den bewusst geladenen `CalendarEvent`; nach
 Übernahme liest es freigegebene Werte aus `conversationFields`, einschließlich
 Ort und optionaler Agenda. Die beiden Freigabespalten starten weiterhin mit
 allen Schaltern aus.
+
+**Pflicht für den Aufrufer im folgenden UI-PR:** Beim Erzeugen eines
+`CalendarEvent` aus einem Entwurf ohne Beginn muss `hasSchedule: false` gesetzt
+werden, auch wenn für `start`/`end` synthetische Platzhalter benötigt werden.
+Eine solche Entwurfskonvertierung (`MeetingPlanDraft`/`CalendarTakeoverChoice`)
+ist auf diesem Branch noch nicht vorhanden. Der letzte Init-Parameter hat für
+bestehende Aufrufer und den EventKit-Adapter den Standard `true`. Bei `false`
+bleibt „Zeit“ unverfügbar; `start`, `end` und `isAllDay` gehen auch bei erteilter
+Zeit-Freigabe weder ins Gespräch noch ans Modell. Solche Entwürfe erscheinen
+auch nicht als aktueller Vorschlag.
 
 `conversationFields` und `modelFields` werden immer neu projiziert. Der Prompt
 akzeptiert ausschließlich den getrennten Typ `CalendarModelContext`; diesen
@@ -228,12 +240,7 @@ Kalendertitel-Freigabe bleiben davon unberührt.
 
 ### Hinweistext im Übernahme-/Einwilligungsblatt bei `false` (Standard)
 
-„Die ausgewählten Kalenderangaben werden nur während dieser Besprechung lokal
-verwendet. Beim Archivieren entfernen wir den übernommenen Titel, die Namen und
-die Agenda sowie den durch Kalenderangaben beeinflussten KI-Stand. Diese Angaben
-sind deshalb nicht im Archiv, Export oder in einer Weitergabe enthalten.
-Kein Kalenderinhalt verlässt das Gerät außer über den Abgleich der Planung.
-Die Freigabe für die KI während der Aufnahme wählst du getrennt.“
+„Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt.“
 
 ### Hinweisentwurf bei `true` (Variante A, Entscheidung offen)
 
