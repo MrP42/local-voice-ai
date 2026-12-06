@@ -54,6 +54,11 @@ public struct CalendarModelContext: Equatable, Sendable {
 /// the same object is consulted again after suspension at the inference gate.
 @MainActor
 public final class CalendarMeetingTakeover {
+    /// Pending Patrick's decision. The sole archive/export/transfer policy:
+    /// false strips calendar copies; true treats confirmed copies as user content.
+    /// Immutable and nonisolated so recovery can project sessions off MainActor.
+    nonisolated public static let archiveKeepsConfirmedTakeover: Bool = false
+
     private let event: CalendarEvent
     public private(set) var permissions: CalendarSharingPermissions
     public let appointmentID: String
@@ -88,7 +93,7 @@ public final class CalendarMeetingTakeover {
     }
 
     /// Editing the existing consent title does not make its provenance disappear.
-    /// This value stays out of modelFields; its confirmed copy survives archiving.
+    /// This value stays out of modelFields; the archive policy applies to its copy.
     public func setTitleFromConsent(_ title: String) {
         if conversationFields.title != nil { origin.title = title }
     }
@@ -183,7 +188,7 @@ extension LiveMeetingSession {
         return result
     }
 
-    /// Content boundary, independent of the pending archive/transfer policy.
+    /// Content boundary, independent of the archive/transfer policy.
     /// No per-content confirmation exists for model-derived prose or proposals.
     /// Discard the whole influenced stand BEFORE restoring conversation-approved
     /// values, including only the original agenda text (not derived status/evidence).
@@ -197,18 +202,32 @@ extension LiveMeetingSession {
         return result.localCalendarSafeSnapshot()
     }
 
-    /// Shared by finish and recovery. Only confirmed conversation copies survive.
-    /// This metadata policy is kept separate from removal of unconfirmed model
-    /// content above, so the pending product decision can change it independently.
+    /// Shared by finish and recovery; export/transfer consume the resulting archive.
+    /// Only the central constant decides whether confirmed copies survive.
     public func withoutCalendarForArchive() -> Self {
+        return calendarArchiveProjection(keepingConfirmedTakeover: CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)
+    }
+
+    /// Internal parameter permits testing both policies without a second setting
+    /// or mutable global. Production enters through withoutCalendarForArchive().
+    func calendarArchiveProjection(keepingConfirmedTakeover: Bool) -> Self {
         guard let origin = calendarOrigin else { return self }
         var result = calendarArchiveContent()
-        for index in result.live.agenda.indices {
-            if result.live.agenda[index].appointment_id == origin.appointmentID
-                || result.live.agenda[index].id == origin.appointmentID + ":agenda" {
-                // Stable across recovery/import retries, with no takeover link.
-                result.live.agenda[index].id = result.id.uuidString + ":agenda"
-                result.live.agenda[index].appointment_id = nil
+        if !keepingConfirmedTakeover {
+            if origin.ownsTitle { result.title = "" }
+            if origin.ownsParticipants { result.participantNames = nil }
+            result.live.agenda.removeAll {
+                $0.appointment_id == origin.appointmentID || $0.id == origin.appointmentID + ":agenda"
+            }
+            result.calendarDerivedFieldsRemoved = true
+        } else {
+            for index in result.live.agenda.indices {
+                if result.live.agenda[index].appointment_id == origin.appointmentID
+                    || result.live.agenda[index].id == origin.appointmentID + ":agenda" {
+                    // Stable across recovery/import retries, with no takeover link.
+                    result.live.agenda[index].id = result.id.uuidString + ":agenda"
+                    result.live.agenda[index].appointment_id = nil
+                }
             }
         }
         result.calendarOrigin = nil

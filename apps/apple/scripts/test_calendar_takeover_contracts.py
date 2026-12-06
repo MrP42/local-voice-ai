@@ -265,7 +265,62 @@ def sync_source_guard(sources):
                              r"LiveSessionStore|MeetingArchive|MeetingLibrary)\b", code(source))
 
 
+def archive_policy_guard(core, production_sources):
+    """Closed archive wiring: one policy constant, one call, one projection.
+
+    This intentionally fixes the small boundary grammar; Swift tests exercise
+    both branches. A second flag, override or caller must not silently decide
+    a different archive policy elsewhere in production.
+    """
+    source = code(core)
+    declaration = "public static let archiveKeepsConfirmedTakeover: Bool = false"
+    assert source.count(declaration) == 1
+    owner = re.search(r"public final class CalendarMeetingTakeover\s*\{", source)
+    assert owner
+    owner_end = balanced_end(source, owner.end(), "{", "}")
+    assert declaration in source[owner.end():owner_end]
+    # The immutable policy must be readable from nonisolated session projection.
+    assert "nonisolated " + declaration in source
+    for path, text in {**production_sources, CORE: core}.items():
+        masked = masked_strings(code(text))
+        for symbol in ("archiveKeepsConfirmedTakeover", "calendarArchiveProjection"):
+            assert len(re.findall(r"\b" + symbol + r"\b", masked)) == (2 if path == CORE else 0), (path, symbol)
+
+    def compact(text):
+        return re.sub(r"\s+", "", text)
+
+    assert compact(body(core, "withoutCalendarForArchive")) == compact("""
+        return calendarArchiveProjection(keepingConfirmedTakeover: CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)
+    """)
+    assert re.search(r"(?m)^    func calendarArchiveProjection\(keepingConfirmedTakeover: Bool\) -> Self \{", source)
+    # Exact, deliberately narrow grammar prevents a second decision/override
+    # hiding in the projection, or calendar-owned values leaking in strict mode.
+    assert compact(body(core, "calendarArchiveProjection")) == compact("""
+        guard let origin = calendarOrigin else { return self }
+        var result = calendarArchiveContent()
+        if !keepingConfirmedTakeover {
+            if origin.ownsTitle { result.title = "" }
+            if origin.ownsParticipants { result.participantNames = nil }
+            result.live.agenda.removeAll {
+                $0.appointment_id == origin.appointmentID || $0.id == origin.appointmentID + ":agenda"
+            }
+            result.calendarDerivedFieldsRemoved = true
+        } else {
+            for index in result.live.agenda.indices {
+                if result.live.agenda[index].appointment_id == origin.appointmentID
+                    || result.live.agenda[index].id == origin.appointmentID + ":agenda" {
+                    result.live.agenda[index].id = result.id.uuidString + ":agenda"
+                    result.live.agenda[index].appointment_id = nil
+                }
+            }
+        }
+        result.calendarOrigin = nil
+        return result
+    """)
+
+
 def persistence_guard(core, session, model, library):
+    archive_policy_guard(core, {})
     assert "JSONEncoder().encode(s.localCalendarSafeSnapshot())" in code(session)
     local = body(core, "localCalendarSafeSnapshot")
     assert "guard let origin = calendarOrigin" in local
@@ -281,16 +336,16 @@ def persistence_guard(core, session, model, library):
     assert content.index("result.live = LiveStandV2(") < content.index("return result.localCalendarSafeSnapshot()")
     assert "return result.localCalendarSafeSnapshot()" in top_level(content)
     assert "modelInfluencedStand = false" not in content
-    archive = body(core, "withoutCalendarForArchive")
+    archive = body(core, "calendarArchiveProjection")
     for required in ("var result = calendarArchiveContent()", "result.calendarOrigin = nil",
                      'result.live.agenda[index].id = result.id.uuidString + ":agenda"',
                      "result.live.agenda[index].appointment_id = nil"):
         assert required in archive
     assert "origin.appointmentID" in archive
-    assert not re.search(r"result\.(?:title|participantNames|live)\s*=", archive)
-    assert "removeAll" not in archive and "modelInfluencedStand" not in archive
+    assert not re.search(r"result\.live\s*=", archive)
+    assert "modelInfluencedStand" not in archive
     assert not re.search(r"result\.(?:title|participantNames)\s*=", content)
-    assert not re.search(r"result\.live\.\w+\s*=", archive + content)
+    assert not re.search(r"result\.live\.\w+\s*=", content)
     assert "calendarDerivedFieldsRemoved = nil" not in archive + content
     imp = body(library, "importLive")
     assert imp.index("session.withoutCalendarForArchive()") < imp.index("MeetingArchive.LiveImport(")
@@ -311,6 +366,42 @@ class CalendarTakeoverContracts(unittest.TestCase):
     def setUp(self):
         self.core, self.model, self.summarizer, self.session, self.library = map(
             read, (CORE, MODEL, SUMMARIZER, SESSION, LIBRARY))
+
+    def test_archive_boundary_has_one_default_false_constant_and_no_other_production_decision(self):
+        sources = production_swift_sources()
+        archive_policy_guard(self.core, sources)
+        mutations = [
+            self.core.replace("archiveKeepsConfirmedTakeover: Bool = false", "archiveKeepsConfirmedTakeover: Bool = true"),
+            self.core.replace("public static let archiveKeepsConfirmedTakeover", "private static let archiveKeepsConfirmedTakeover"),
+            self.core + "\nlet archiveKeepsConfirmedTakeover = false",
+            self.core.replace("nonisolated public static let", "public static let"),
+            self.core.replace("CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)", "false)"),
+            self.core.replace("CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)", "true)"),
+            self.core.replace("return calendarArchiveProjection(", "return self // calendarArchiveProjection("),
+            self.core.replace("if !keepingConfirmedTakeover {", "if keepingConfirmedTakeover {"),
+            self.core.replace("if !keepingConfirmedTakeover {", "if false {"),
+            self.core.replace("keepingConfirmedTakeover: Bool)", "keepingConfirmedTakeover: Bool = false)"),
+            self.core.replace("    func calendarArchiveProjection(", "    public func calendarArchiveProjection("),
+            self.core.replace('if origin.ownsTitle { result.title = "" }', ""),
+            self.core.replace("if origin.ownsParticipants { result.participantNames = nil }", ""),
+            self.core.replace("result.live.agenda.removeAll {", "result.live.agenda.forEach {"),
+            self.core.replace("var result = calendarArchiveContent()", "var result = localCalendarSafeSnapshot()"),
+            self.core.replace("return result\n    }\n}", 'result.title = ""; return result\n    }\n}'),
+            self.core.replace("if !keepingConfirmedTakeover {", "let otherArchivePolicy = false; if otherArchivePolicy {"),
+        ]
+        for index, mutant in enumerate(mutations):
+            self.assertNotEqual(mutant, self.core, f"Inactive archive mutation {index}")
+            with self.subTest(mutation=index), self.assertRaises((AssertionError, ValueError)):
+                archive_policy_guard(mutant, sources)
+        for path in (MODEL, LIBRARY, "Other/Archive.swift"):
+            for injection in (
+                "let archiveKeepsConfirmedTakeover: Bool = false",
+                "let policy = CalendarMeetingTakeover.archiveKeepsConfirmedTakeover",
+                "let output = session.calendarArchiveProjection(keepingConfirmedTakeover: true)",
+                "let output = session.calendarArchiveProjection(keepingConfirmedTakeover: false)",
+            ):
+                with self.subTest(path=path, injection=injection), self.assertRaises(AssertionError):
+                    archive_policy_guard(self.core, {**sources, path: sources.get(path, "") + "\n" + injection})
 
     def test_calendar_saves_share_consent_checkpoint_protection(self):
         consent_checkpoint_guard(self.model, self.session)

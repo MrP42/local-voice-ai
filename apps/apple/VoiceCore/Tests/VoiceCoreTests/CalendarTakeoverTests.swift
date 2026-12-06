@@ -200,7 +200,7 @@ final class CalendarTakeoverTests: XCTestCase {
         disk.save(s)
         let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: JSONEncoder().encode(disk.latest!))
         XCTAssertEqual(recovered.calendarOrigin?.modelInfluencedStand, true)
-        let clean = recovered.withoutCalendarForArchive()
+        let clean = recovered.calendarArchiveProjection(keepingConfirmedTakeover: true)
         XCTAssertEqual(clean.title, "Nur Gesprächstitel")
         XCTAssertEqual(clean.participantNames, ["Synthetische Person"])
         XCTAssertEqual(clean.live.agenda.count, 1)
@@ -228,8 +228,120 @@ final class CalendarTakeoverTests: XCTestCase {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         XCTAssertEqual(try encoder.encode(clean.withoutCalendarForArchive()), try encoder.encode(clean),
                        "Archivprojektion bleibt beim Wiederanlauf stabil")
-        XCTAssertEqual(try encoder.encode(recovered.withoutCalendarForArchive()), try encoder.encode(clean),
+        XCTAssertEqual(try encoder.encode(recovered.calendarArchiveProjection(keepingConfirmedTakeover: true)), try encoder.encode(clean),
                        "Wiederholter Import derselben gesicherten Sitzung erhält dieselben Agenda-IDs")
+    }
+
+    func testBothArchivePoliciesAfterFakePersistenceAndRecovery() throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        for modelUsed in [false, true] {
+            let takeover = CalendarMeetingTakeover(event: event(), permissions: permissions)
+            takeover.setTitleFromConsent("Bestätigter bearbeiteter Titel")
+            var s = session()
+            takeover.install(in: &s)
+            if modelUsed { takeover.noteModelUse() }
+            s.calendarOrigin = takeover.origin
+            s.live.transcript_version = 7
+            s.live.processed_through = 5000
+            s.live.summary = "Stand vor Archivierung"
+            s.live.blocks = [.init(id: "block", title: "Standblock", status: "open")]
+            s.live.recommendations = [.init(id: "proposal", text: "Vorschlag", status: "open", is_proposal: true)]
+            let evidence = StandEvidence(transcript_version: 7, segment_id: "a1", start: 0, end: 5000)
+            s.live.summary_evidence = [evidence]
+            s.live.agenda[0].status = "covered"
+            s.live.agenda[0].evidence = [evidence]
+            s.live.agenda.append(.init(id: "manual", title: "Eigene Agenda", status: "open"))
+            s.segments = segments
+            let disk = FakePersistence()
+            disk.save(s)
+            let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: encoder.encode(disk.latest!))
+            let source = try encoder.encode(recovered)
+
+            for keepConfirmed in [false, true] {
+                let clean = recovered.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)
+                XCTAssertEqual(clean.title, keepConfirmed ? "Bestätigter bearbeiteter Titel" : "")
+                XCTAssertEqual(clean.participantNames, keepConfirmed ? ["Synthetische Person"] : nil)
+                let calendarAgenda = clean.live.agenda.first { $0.title == "Freigegebene Modellagenda" }
+                if keepConfirmed {
+                    XCTAssertEqual(calendarAgenda?.id, clean.id.uuidString + ":agenda")
+                    XCTAssertNil(calendarAgenda?.appointment_id)
+                    XCTAssertEqual(calendarAgenda?.status, modelUsed ? "open" : "covered")
+                    XCTAssertEqual(calendarAgenda?.evidence, modelUsed ? [] : [evidence])
+                } else {
+                    XCTAssertNil(calendarAgenda)
+                }
+                XCTAssertEqual(clean.live.agenda.count, (keepConfirmed ? 1 : 0) + (modelUsed ? 0 : 1))
+                XCTAssertEqual(clean.live.summary, modelUsed ? "" : "Stand vor Archivierung")
+                XCTAssertEqual(clean.live.summary_evidence, modelUsed ? [] : [evidence])
+                XCTAssertEqual(clean.live.blocks.count, modelUsed ? 0 : 1)
+                XCTAssertEqual(clean.live.recommendations.count, modelUsed ? 0 : 1)
+                XCTAssertEqual(clean.live.processed_through, modelUsed ? 0 : 5000)
+                XCTAssertEqual(clean.live.transcript_version, 7)
+                XCTAssertEqual(clean.calendarDerivedFieldsRemoved, modelUsed || !keepConfirmed ? true : nil)
+                XCTAssertNil(clean.calendarOrigin)
+                XCTAssertEqual(clean.segments, segments)
+                XCTAssertEqual(clean.notes, "Eigene Notiz")
+                let exported = String(decoding: try encoder.encode(clean), as: UTF8.self)
+                for secret in ["Nur Gesprächsraum", "device:synthetic-private-id", takeover.appointmentID,
+                               "calendarOrigin", "modelInfluencedStand", "isAllDay"] {
+                    XCTAssertFalse(exported.contains(secret))
+                }
+                XCTAssertEqual(try encoder.encode(clean.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)),
+                               try encoder.encode(clean), "Bereinigte Sitzung bleibt stabil")
+                XCTAssertEqual(try encoder.encode(recovered.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)),
+                               try encoder.encode(clean), "Wiederholter Import bleibt stabil")
+                XCTAssertEqual(try encoder.encode(recovered), source, "Projektion verändert die Quelle nicht")
+            }
+            XCTAssertEqual(try encoder.encode(recovered.withoutCalendarForArchive()),
+                           try encoder.encode(recovered.calendarArchiveProjection(
+                            keepingConfirmedTakeover: CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)))
+        }
+    }
+
+    func testBothArchivePoliciesRespectWithdrawalAndKeepUnownedContent() throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let fields: [WritableKeyPath<CalendarFieldPermissions, Bool>] = [\.title, \.participants, \.agenda]
+        for field in fields {
+            var grants = permissions
+            grants.model = .init()
+            let takeover = CalendarMeetingTakeover(event: event(), permissions: grants)
+            var s = session()
+            takeover.install(in: &s)
+            grants.conversation[keyPath: field] = false
+            takeover.updatePermissions(grants, in: &s)
+            // Stale columns must never revive withdrawn values, under either policy.
+            s.title = "Veralteter Titel"; s.participantNames = ["Veralteter Name"]
+            s.live.agenda.append(.init(id: takeover.appointmentID + ":agenda", title: "Veraltete Agenda",
+                                      appointment_id: takeover.appointmentID, status: "open"))
+            let disk = FakePersistence(); disk.save(s)
+            let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: encoder.encode(disk.latest!))
+            for keepConfirmed in [false, true] {
+                let clean = recovered.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)
+                XCTAssertEqual(clean.title, keepConfirmed && grants.conversation.title ? "Nur Gesprächstitel" : "")
+                XCTAssertEqual(clean.participantNames, keepConfirmed && grants.conversation.participants ? ["Synthetische Person"] : nil)
+                XCTAssertEqual(clean.live.agenda.map(\.title), keepConfirmed && grants.conversation.agenda ? ["Freigegebene Modellagenda"] : [])
+            }
+        }
+        var partial = session()
+        partial.participantNames = ["Getippte Person"]
+        partial.live.summary = "Eigener Stand"
+        partial.live.agenda = [.init(id: "manual", title: "Getippte Agenda", status: "open")]
+        CalendarMeetingTakeover(event: event(), permissions: .init(conversation: .init(title: true))).install(in: &partial)
+        for keepConfirmed in [false, true] {
+            let clean = partial.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)
+            XCTAssertEqual(clean.title, keepConfirmed ? "Nur Gesprächstitel" : "")
+            XCTAssertEqual(clean.participantNames, ["Getippte Person"])
+            XCTAssertEqual(clean.live, partial.live)
+            let exported = String(decoding: try encoder.encode(clean), as: UTF8.self)
+            for secret in ["Nur Gesprächsraum", "Synthetische Person", "Freigegebene Modellagenda"] {
+                XCTAssertFalse(exported.contains(secret))
+            }
+            var ordinary = session()
+            ordinary.title = "Getippter Titel"; ordinary.participantNames = ["Getippte Person"]
+            ordinary.live = partial.live; ordinary.calendarDerivedFieldsRemoved = true
+            XCTAssertEqual(try encoder.encode(ordinary.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)),
+                           try encoder.encode(ordinary), "Ohne Kalenderherkunft bleibt Nutzerinhalt samt Löschmerker erhalten")
+        }
     }
 
     func testTimeOrLocationOnlyModelUseCannotBecomeOrdinaryArchiveContent() throws {
@@ -246,14 +358,16 @@ final class CalendarTakeoverTests: XCTestCase {
             s.live.summary = "Ableitung nur aus Zeit oder Ort"
             s.live.recommendations = [.init(id: "open", text: "Unbestätigte Ableitung", status: "open", is_proposal: true)]
             let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: JSONEncoder().encode(s))
-            let clean = recovered.withoutCalendarForArchive()
-            XCTAssertEqual(clean.title, "Getippter Titel")
-            XCTAssertEqual(clean.participantNames, ["Getippte Person"])
-            XCTAssertEqual(clean.live.summary, "")
-            XCTAssertTrue(clean.live.agenda.isEmpty)
-            XCTAssertTrue(clean.live.recommendations.isEmpty)
-            XCTAssertEqual(clean.calendarDerivedFieldsRemoved, true)
-            XCTAssertNil(clean.calendarOrigin)
+            for keepConfirmed in [false, true] {
+                let clean = recovered.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)
+                XCTAssertEqual(clean.title, "Getippter Titel")
+                XCTAssertEqual(clean.participantNames, ["Getippte Person"])
+                XCTAssertEqual(clean.live.summary, "")
+                XCTAssertTrue(clean.live.agenda.isEmpty)
+                XCTAssertTrue(clean.live.recommendations.isEmpty)
+                XCTAssertEqual(clean.calendarDerivedFieldsRemoved, true)
+                XCTAssertNil(clean.calendarOrigin)
+            }
         }
     }
 
@@ -267,7 +381,7 @@ final class CalendarTakeoverTests: XCTestCase {
         s.live.agenda[0].status = "covered"
         let evidence = StandEvidence(segment_id: "a1", start: 0, end: 5000)
         s.live.agenda[0].evidence = [evidence]
-        let clean = s.withoutCalendarForArchive()
+        let clean = s.calendarArchiveProjection(keepingConfirmedTakeover: true)
         XCTAssertEqual(clean.live.summary, "Eigenständiger Stand")
         XCTAssertEqual(clean.live.agenda.first?.title, "Freigegebene Modellagenda")
         XCTAssertEqual(clean.live.agenda.first?.status, "covered")
@@ -283,7 +397,7 @@ final class CalendarTakeoverTests: XCTestCase {
         s.live.summary = "Eigenständiger Stand"
         s.live.agenda = [.init(id: "manual", title: "Getippte Agenda", status: "open")]
         takeover.install(in: &s)
-        let archive = s.withoutCalendarForArchive()
+        let archive = s.calendarArchiveProjection(keepingConfirmedTakeover: true)
         XCTAssertEqual(archive.title, "Nur Gesprächstitel")
         XCTAssertEqual(archive.participantNames, ["Getippte Person"])
         XCTAssertEqual(archive.live, s.live)
@@ -403,7 +517,7 @@ final class CalendarTakeoverTests: XCTestCase {
         var s = session()
         takeover.install(in: &s)
         XCTAssertEqual(s.title, "Bearbeiteter synthetischer Titel")
-        XCTAssertEqual(s.withoutCalendarForArchive().title, "Bearbeiteter synthetischer Titel")
+        XCTAssertEqual(s.calendarArchiveProjection(keepingConfirmedTakeover: true).title, "Bearbeiteter synthetischer Titel")
         let prompt = CalendarTakeoverPrompt.build(state: s.live, pending: segments, context: takeover.modelContext)
         XCTAssertTrue(prompt.fits)
         XCTAssertFalse(prompt.input.contains("Bearbeiteter synthetischer Titel"))

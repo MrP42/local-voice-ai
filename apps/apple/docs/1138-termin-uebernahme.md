@@ -26,10 +26,28 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   `sitzung.json`, einschließlich Herkunft. Rohereignis, Kalender-ID und
   Modellfreigaben bleiben ausschließlich im Speicher. `appointment_id` ist eine
   zufällige lokale Übernahme-ID, keine EventKit-ID oder Planungs-Sync-ID.
-- **Archivinhalt (Fixrunde HOCH 2, 06.12.2026):** Von der Terminübernahme bleiben
-  ausschließlich im Einwilligungsblatt übernommene und bestätigte Titel, Namen
-  und Agendatexte aus `conversationFields` beim Abschluss und Wiederanlauf erhalten.
-  Ein bloßer Kalenderzugriff oder das Anzeigen eines Vorschlags reicht nicht.
+- **Archivgrenze (Entscheidung durch Patrick offen):** Genau eine öffentliche,
+  unveränderliche Konstante an `CalendarMeetingTakeover` entscheidet die Grenze:
+  `public static let archiveKeepsConfirmedTakeover: Bool = false`.
+  `nonisolated` erlaubt den Zugriff auch bei Wiederanlauf außerhalb des MainActor.
+  `withoutCalendarForArchive()` liest ausschließlich diese Konstante und ruft
+  die interne `calendarArchiveProjection(keepingConfirmedTakeover:)` auf. Deren
+  Parameter macht beide Werte testbar; produktive Aufrufer dürfen ihn nicht
+  umgehen. Für eine spätere Umstellung der Produktlogik genügt diese eine Zeile.
+  Der Python-Vertrag sichert den derzeit beauftragten Standard `false`; bei einer
+  bewussten Umstellung muss auch seine Standardvorgabe angepasst werden.
+  - **`false` (Standard, Grenze wie in `30f65029`):** Titel und Namen aus dem
+    Termin werden vor der Archivierung geleert, die übernommene Agenda und
+    kalenderbeeinflusster Stand entfernt. „Kein Kalenderinhalt verlässt das Gerät
+    außer über den Abgleich der Planung“. Auch ein im Einwilligungsblatt
+    bearbeiteter Kalendertitel behält seine Herkunft und wird entfernt.
+  - **`true` (Variante A):** Im Einwilligungsblatt ausdrücklich bestätigte
+    Übernahmen von Titel, Namen und Agenda gelten ab Bestätigung als Nutzerinhalt
+    dieser Besprechung, auch für Archiv, Export und vom Nutzer ausgelöste
+    Weitergabe. Ein bloßer Kalenderzugriff oder das Anzeigen eines Vorschlags
+    reicht nicht. Die Terminverknüpfung der bestätigten Agenda wird entfernt;
+    ihre ID entsteht stabil aus der Sitzungs-ID für Wiederanlauf/Importwiederholung.
+- **Inhaltsbereinigung bei beiden Varianten:**
   `calendarArchiveContent()` entfernt zuerst den gesamten Stand, wenn
   `modelInfluencedStand` gesetzt ist: Zusammenfassung, Blöcke, offene Vorschläge
   sowie abgeleitete Agendastatus und Transkriptbelege. Anschließend rekonstruiert
@@ -39,28 +57,18 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   Modellinhalten. Auch ausschließlich für Zeit/Ort freigegebener Modellkontext
   kann den Stand beeinflussen und löst dieselbe Entfernung aus. Der Merker bleibt
   in der lokalen Sitzung bis zu dieser Bereinigung wirksam, auch nach Wiederanlauf.
-  Ohne Modelleinsatz bleiben eigenständiger Stand und Agendabelege erhalten.
-  Die davon getrennte Metadatenpolitik in `withoutCalendarForArchive()` bleibt
-  vorerst unverändert: Sie entfernt `calendarOrigin` sowie
-  die Terminverknüpfung der übernommenen Agenda. Deren ID wird stabil aus der
-  Sitzungs-ID gebildet, damit Wiederanlauf und Importwiederholung identisch sind.
-  Rohereignis, Kalender-ID, nicht übernommene Felder und Modellfreigaben gelangen
-  nicht ins Archiv. Zeit/Ort haben dort keine eigenen Zielfelder; die nur lokal
-  gesicherten Herkunftswerte werden nicht zusätzlich archiviert.
-  `calendarDerivedFieldsRemoved` wird bei Entfernung beeinflussten Stands `true`;
-  es behauptet keine Entfernung der bestätigten Gesprächswerte. Bestehende
-  Löschmerker bleiben erhalten, entfernte Altinhalte werden nicht rekonstruiert.
-- **Weitergabe/Sync (HOCH 1 offen):** Die Vereinbarkeit der bisherigen
-  Archiv-Metadatenpolitik mit „Kein Kalenderinhalt verlässt das Gerät außer über
-  den Abgleich der Planung“ entscheidet der Auftraggeber. Diese Fixrunde führt
-  keine Ausnahme von der Issue-Abnahme ein und entscheidet diese Produktfrage
-  nicht. Der bisherige Code entfernt die Herkunft bestätigter Kopien; dadurch
-  behandeln bestehende Export-/Assistentenpfade sie wie getippte Werte. Das ist
-  der zu entscheidende Zustand, kein Nachweis der Abnahme. Die Inhaltsbereinigung
-  steht deshalb separat in `calendarArchiveContent()`; ein anderer Ausgang kann
-  die Metadaten-/Weitergabepolitik mit kleinem Diff ändern, ohne ungeprüften
-  Modellstand wieder zuzulassen. Die Übernahme aktiviert keinen Weitergabeweg
-  und erteilt keine Anbieter-/Modell-/Sync-Freigabe. Die
+  Ohne Modelleinsatz bleiben eigenständiger Stand und eigene Agenda samt Belegen
+  erhalten; die übernommene Agenda bleibt nur bei `true` erhalten.
+  Rohereignis, Kalender-ID, nicht übernommene Felder, Modellfreigaben und vom
+  Modell beeinflusster Stand aus Kalenderfeldern verlassen das Gerät nie und
+  werden vor Archivierung entfernt. `calendarOrigin` wird bei beiden Werten
+  entfernt. Zeit/Ort haben im Archiv keine eigenen Zielfelder.
+  `calendarDerivedFieldsRemoved` wird bei Entfernung beeinflussten Stands `true`,
+  bei `false` wie bisher auch bei Entfernung der Kalenderkopien. Bestehende
+  Löschmerker bleiben erhalten; entfernte Altinhalte werden nicht rekonstruiert.
+- **Weitergabe/Sync:** Patrick entscheidet zwischen den beiden Grenzen; bis
+  dahin gilt `false`. Die Übernahme aktiviert keinen Weitergabeweg und erteilt
+  keine Anbieter-/Modell-/Sync-Freigabe. Die
   getrennte Modellfreigabe bleibt während der laufenden Sitzung erforderlich und
   wird nicht dauerhaft übernommen. `LibrarySync` überträgt Bibliotheksdaten,
   Fortschritt, Lesehistorie/-seiten und Stimmzuordnungen, keine Besprechungen;
@@ -211,31 +219,54 @@ weiterhin atomar und seriell.
 Herkunft bleibt bei einem im Einwilligungsblatt bearbeiteten Kalendertitel
 konservativ erhalten. Spätere Änderungen der Kalenderfreigaben projizieren den
 Titel neu aus dem Termin; bei Widerruf wird er geleert. Bei Archivierung bleibt
-der bestätigte, gegebenenfalls bearbeitete Titel erhalten. Eigenständige Titel einer Aufnahme ohne
+der bestätigte, gegebenenfalls bearbeitete Titel nur bei `true` erhalten.
+Eigenständige Titel einer Aufnahme ohne
 Kalendertitel-Freigabe bleiben davon unberührt.
 
-### Hinweisentwurf im Übernahme-/Einwilligungsblatt (HOCH 1 offen)
+### Hinweistext im Übernahme-/Einwilligungsblatt bei `false` (Standard)
+
+„Die ausgewählten Kalenderangaben werden nur während dieser Besprechung lokal
+verwendet. Beim Archivieren entfernen wir den übernommenen Titel, die Namen und
+die Agenda sowie den durch Kalenderangaben beeinflussten KI-Stand. Diese Angaben
+sind deshalb nicht im Archiv, Export oder in einer Weitergabe enthalten.
+Kein Kalenderinhalt verlässt das Gerät außer über den Abgleich der Planung.
+Die Freigabe für die KI während der Aufnahme wählst du getrennt.“
+
+### Hinweisentwurf bei `true` (Variante A, Entscheidung offen)
 
 „Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben
 im lokalen Archiv. Ungeprüfter, durch Kalenderkontext beeinflusster KI-Stand
 wird beim Archivieren entfernt. Danach gelten die bestätigten Angaben wie selbst
-eingegebene Inhalte – auch beim Export, bei freigegebener KI-Nutzung und beim
-Abgleich von Besprechungen, sofern dieser verfügbar und aktiviert ist.
+eingegebene Inhalte – auch beim Export und bei einer von dir ausgelösten
+Weitergabe über die dafür freigegebenen Wege.
 Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.
 Die Freigabe für die KI während der Aufnahme wählst du getrennt.“
 
-Der Weitergabeteil dieses Entwurfs hängt von der offenen Produktentscheidung ab
-und ist noch keine freigegebene UI-Vorgabe. Die UI muss den abschließend
-entschiedenen Hinweis vor der Bestätigung zeigen; die Feldfreigaben allein
+Der Hinweis für Variante A gilt erst nach Patricks Entscheidung für `true`.
+Die UI muss den zur aktiven Grenze passenden Hinweis vor der Bestätigung zeigen;
+die Feldfreigaben allein
 dürfen nicht als stillschweigende Weitergabeerlaubnis dargestellt werden. Kein
 zusätzliches Archiv-Opt-in: Die informierte Bestätigung der Übernahme ist die
 Übernahmeentscheidung. Widerruf während der Sitzung entfernt weiterhin die
 betroffenen Felder und gegebenenfalls den gesamten beeinflussten Stand. Eine
-spätere Änderung im Kalender oder seiner OS-Berechtigung löscht dagegen keine
-bereits bestätigten archivierten Nutzerinhalte.
+spätere Änderung im Kalender oder seiner OS-Berechtigung löscht bei Variante A
+dagegen keine bereits bestätigten archivierten Nutzerinhalte. In PR B werden
+diese Texte dokumentiert; sichtbare UI bleibt Gegenstand des folgenden PRs.
 
 ## Prüfung und offene Punkte
 
+- Archivgrenzenrunde: Swift-Fälle für beide Parameterwerte mit Fake-Persistenz
+  und JSON-Wiederanlauf, mit/ohne Modelleinsatz, bestätigtem bearbeitetem Titel,
+  Teilfreigaben und Widerruf. Geprüfte Erwartungen: Erhalt eigener Inhalte,
+  Entfernung von Rohkennung/Herkunft/nicht übernommenen Feldern und Modellstand,
+  stabile Projektion/Agenda-ID, unveränderte Quelle und zentrale öffentliche
+  Standardprojektion. Bestehende Erhaltungstests verwenden ausdrücklich `true`.
+  Python-Vertrag: genau eine Konstante mit Standard `false`, genau ein produktiver
+  Leser in `withoutCalendarForArchive()`, keine weiteren produktiven Aufrufer der
+  internen Projektion. Die kleine Archivprojektion hat eine geschlossene
+  Quellengrammatik. Gegenproben ändern Standard, Sichtbarkeit, Leser, Zweig und
+  Entfernungsschritte oder injizieren zweite Definitionen, Leser und Umgehungen
+  in anderen Produktionsdateien. Testdateien dürfen beide Werte explizit setzen.
 - Angelegt: `VoiceCore/Tests/VoiceCoreTests/CalendarTakeoverTests.swift` mit
   Fake-Store, Prompt-Erfassung, verzögertem Modell-Gate und Fake-Persistenz.
   Abgedeckt sind Standardverweigerung, alle fünf Feldgates, Teilwiderruf,
@@ -302,7 +333,8 @@ bereits bestätigten archivierten Nutzerinhalte.
   `EKEventStoreChanged` dürfen weder direkt noch über Helfer laden oder Aktionen
   erzeugen. Das Blatt fragt ausschließlich den flüchtigen Speicher ab.
 - Die Weitergabepolitik bestätigter Archivwerte bleibt bis zur Entscheidung
-  des Auftraggebers offen (HOCH 1). Die Inhaltsbereinigung ist davon getrennt. Im
+  Patricks offen (HOCH 1); bis dahin gilt die strikte Grenze `false`. Die
+  Inhaltsbereinigung ist davon getrennt. Im
   Gespräch tatsächlich ausgesprochene Inhalte und von Hand geschriebene Notizen
   sind ebenfalls eigenständiger Nutzerinhalt; es gibt keinen textuellen Filter
   gegen zufällig gleiche Kalenderwerte. PR B führt keinen Besprechungs-Sync ein.

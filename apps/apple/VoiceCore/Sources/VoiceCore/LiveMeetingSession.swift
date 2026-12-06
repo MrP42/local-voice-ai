@@ -82,8 +82,8 @@ public struct LiveMeetingSession: Codable, Sendable {
     public var markers: [LiveMarker] = []
     public var isPaused = false
     public var calendarOrigin: CalendarLocalOrigin?
-    /// Records removal of calendar-influenced stand, including new takeovers.
-    /// Confirmed conversation values can still be present; old markers survive.
+    /// Records removal of calendar copies or calendar-influenced stand.
+    /// The archive policy may keep confirmed copies; old markers survive.
     public var calendarDerivedFieldsRemoved: Bool?
 
     public init(id: UUID, title: String, startedAt: Date, consent: ConsentLog, live: LiveStandV2,
