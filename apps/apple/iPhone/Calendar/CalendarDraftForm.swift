@@ -56,7 +56,8 @@ struct CalendarDraftForm: View {
             .scrollContentBackground(.hidden)
             .background(VoicePalette.background)
             .accessibilityIdentifier("calendarDraftForm")
-            .navigationTitle(isNew ? "Termin planen" : "Entwurf bearbeiten")
+            // Kurz genug für den Platz zwischen „Abbrechen“ und „Sichern“ (Simulatorbild 06.12.: „Entwurf bearb…“).
+            .navigationTitle(isNew ? "Termin planen" : "Entwurf")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

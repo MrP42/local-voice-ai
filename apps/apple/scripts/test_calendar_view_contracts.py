@@ -298,6 +298,9 @@ def text_guard(sources):
             assert promise not in strings, (path, promise)
     assert "Entwürfe bleiben auf diesem iPhone. " + HONEST in sources[SHEET]
     assert "Der Entwurf bleibt auf diesem iPhone. " + HONEST in sources[FORM]
+    # Der Titel des Formulars passt zwischen „Abbrechen“ und „Sichern“: höchstens 13 Zeichen (wie „Termin planen“).
+    titles = re.findall(r'\.navigationTitle\(isNew \? "([^"]*)" : "([^"]*)"\)', sources[FORM])
+    assert len(titles) == 1 and all(0 < len(title) <= 13 for title in titles[0]), titles
     ask = block(sources[SHEET], "@ViewBuilder private var askCard: some View {")
     assert "Local Voice liest sie nur. Ohne deine gesonderte Freigabe geht nichts davon an ein Sprachmodell oder ein anderes Gerät." in ask
     assert 'allowButton("Kalender erlauben")' in ask and 'Button("Nicht jetzt") { collapsed = true }' in ask
@@ -457,6 +460,7 @@ class CalendarViewContracts(unittest.TestCase):
     def test_texts_promise_nothing_this_package_cannot_do(self):
         text_guard(self.sources)
         probes = {
+            "Titel zu lang für die Kopfleiste": self.broken(FORM, 'isNew ? "Termin planen" : "Entwurf"', 'isNew ? "Termin planen" : "Entwurf bearbeiten"'),
             "Einladung versprochen": self.broken(FORM, "Der Entwurf bleibt auf diesem iPhone. " + HONEST, "Gespeichert als Entwurf. Einladungen versendet dein PC aus der Besprechungsplanung."),
             "Abgleich versprochen": self.broken(SHEET, "Entwürfe bleiben auf diesem iPhone. " + HONEST, "Termine erscheinen hier, sobald dieses iPhone mit dem PC verbunden ist."),
             "Zweite Abfrage nach Ablehnung": self.broken(SHEET, "        .frame(minHeight: 44).accessibilityIdentifier(\"calendarOpenSettings\")\n",

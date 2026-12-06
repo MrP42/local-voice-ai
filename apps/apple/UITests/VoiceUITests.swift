@@ -398,7 +398,7 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(settle(calendar)); calendar.tap()
         XCTAssertTrue(running.waitForExistence(timeout: 10))
         XCTAssertTrue(bring(saved, in: app)); saved.tap()
-        XCTAssertTrue(app.navigationBars["Entwurf bearbeiten"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Entwurf"].waitForExistence(timeout: 10))
         let delete = app.buttons["calendarDraftDelete"]
         XCTAssertTrue(bring(delete, in: app)); delete.tap()
         // iOS 26 führt den Knopf des Bestätigungsdialogs doppelt im Baum (am Mac gemessen): den ersten nehmen.
