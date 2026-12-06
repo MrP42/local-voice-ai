@@ -405,6 +405,8 @@ final class VoiceUITests: XCTestCase {
         let confirm = app.buttons.matching(identifier: "calendarDraftDeleteConfirm").firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
         XCTAssertTrue(saved.waitForNonExistence(timeout: 10))
+        // Die Liste hält nur Zeilen im Baum, die im Bild stehen: erst bis ans Ende ziehen, dann zählen.
+        XCTAssertTrue(bring(plan, in: app))
         XCTAssertEqual(drafts.count, 2)
         #endif
     }
@@ -527,22 +529,27 @@ final class VoiceUITests: XCTestCase {
             XCTAssertEqual(app.switches[id].value as? String, "0", "\(id) ist zunächst aus")
         }
         XCTAssertFalse(app.switches["calendarTakeAgenda"].exists, "Ein Gerätetermin hat keine Agenda zu übernehmen")
-        XCTAssertTrue(bring(modelTitle, in: app))
+        // Auf kleinen Geräten stehen die unteren Schalter nicht im Bild und damit nicht im Baum: jeden einzeln holen.
         for id in ["calendarModelTitle", "calendarModelTime", "calendarModelLocation", "calendarModelParticipants"] {
+            XCTAssertTrue(bring(app.switches[id], in: app), "\(id) ist nicht erreichbar")
             XCTAssertEqual(app.switches[id].value as? String, "0", "\(id) ist zunächst aus")
             XCTAssertFalse(app.switches[id].isEnabled, "\(id) ist ohne Übernahme nicht bedienbar")
         }
         keepScreenshot(app, name: "Termin-Uebernahme-aus")
         // Titel übernehmen, dann auch ans Sprachmodell; ohne Übernahme fällt das Sprachmodell wieder weg.
-        flip(takeTitle, on: true, in: app)
-        XCTAssertTrue(modelTitle.isEnabled)
+        flip(takeTitle, on: true, in: app, back: true)
+        XCTAssertTrue(bring(modelTitle, in: app)); XCTAssertTrue(modelTitle.isEnabled)
         flip(modelTitle, on: true, in: app)
-        flip(takeTitle, on: false, in: app)
+        flip(takeTitle, on: false, in: app, back: true)
+        XCTAssertTrue(bring(modelTitle, in: app))
         XCTAssertEqual(modelTitle.value as? String, "0", "Ohne Übernahme geht nichts ans Sprachmodell")
         XCTAssertFalse(modelTitle.isEnabled)
-        flip(takeTitle, on: true, in: app)
+        flip(takeTitle, on: true, in: app, back: true)
+        XCTAssertTrue(bring(modelTitle, in: app))
         XCTAssertEqual(modelTitle.value as? String, "0", "Erneut übernommen bleibt das Sprachmodell aus")
-        XCTAssertEqual(app.switches["calendarTakeParticipants"].value as? String, "0")
+        let people = app.switches["calendarTakeParticipants"]
+        XCTAssertTrue(bring(people, in: app, back: true))
+        XCTAssertEqual(people.value as? String, "0")
         keepScreenshot(app, name: "Termin-Uebernahme-Titel")
         let next = app.buttons["calendarTakeoverContinue"]
         XCTAssertTrue(bring(next, in: app)); next.tap()
@@ -552,7 +559,7 @@ final class VoiceUITests: XCTestCase {
         let title = app.textFields.firstMatch
         XCTAssertEqual(title.value as? String, "TEST Jour fixe Digitalisierung", "Der übernommene Titel steht in der Einwilligung")
         keepScreenshot(app, name: "Einwilligung-aus-Termin")
-        app.buttons["Abbrechen"].firstMatch.tap()
+        cancelConsent(app)
         XCTAssertTrue(settle(calendar), "Abbrechen führt zurück nach „Gespräche“")
         XCTAssertFalse(app.buttons["liveMeetingBar"].exists, "Ohne Einwilligung läuft keine Aufnahme")
         // Eine gewöhnliche Aufnahme danach beginnt ohne Angaben aus dem Termin.
@@ -561,7 +568,7 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(plain.waitForExistence(timeout: 10)); plain.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 15))
         XCTAssertNotEqual(app.textFields.firstMatch.value as? String, "TEST Jour fixe Digitalisierung", "Abbrechen hat die Übernahme verworfen")
-        app.buttons["Abbrechen"].firstMatch.tap()
+        cancelConsent(app)
         XCTAssertTrue(settle(calendar))
         #endif
     }
@@ -649,7 +656,7 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(bring(next, in: app)); next.tap()
         XCTAssertTrue(app.buttons["consentConfirm"].waitForExistence(timeout: 15), "Vor der Aufnahme steht die Einwilligung")
         XCTAssertEqual(app.textFields.firstMatch.value as? String, "TEST Jour fixe Digitalisierung")
-        app.buttons["Abbrechen"].firstMatch.tap()
+        cancelConsent(app)
         XCTAssertTrue(settle(calendar))
         #endif
     }
@@ -812,9 +819,10 @@ final class VoiceUITests: XCTestCase {
     /// zählt stattdessen, dass es ganz über diesem Element steht (für Text, der kein Knopf ist).
     /// Stellt einen Schalter in einer Listenzeile. Ein Tipp in die Zeilenmitte trifft den Schalter dort nicht immer; getippt
     /// wird deshalb zuerst der Schalter selbst. Wartet, bis der Wert angekommen ist.
-    private func flip(_ toggle: XCUIElement, on: Bool, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+    private func flip(_ toggle: XCUIElement, on: Bool, in app: XCUIApplication, back: Bool = false,
+                      file: StaticString = #filePath, line: UInt = #line) {
         let wanted = on ? "1" : "0"
-        XCTAssertTrue(bring(toggle, in: app), file: file, line: line)
+        XCTAssertTrue(bring(toggle, in: app, back: back), "Der Schalter ist nicht erreichbar", file: file, line: line)
         guard toggle.value as? String != wanted else { return }
         func reached() -> Bool {
             let done = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: toggle)
@@ -826,7 +834,16 @@ final class VoiceUITests: XCTestCase {
         toggle.tap()
         XCTAssertTrue(reached(), "Schalter steht nicht auf \(wanted)", file: file, line: line)
     }
-    private func bring(_ element: XCUIElement, in app: XCUIApplication, at y: CGFloat = 0.7, above bar: XCUIElement? = nil, drags: Int = 30) -> Bool {
+    /// Bricht die Einwilligung ab. „Abbrechen“ steht unter dem Startknopf am Ende des Formulars; auf kleinen Geräten liegt
+    /// es unter dem Bild und fehlt dann im Baum (am Mac gemessen, 06.12.2026).
+    private func cancelConsent(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let cancel = app.buttons["Abbrechen"].firstMatch
+        XCTAssertTrue(bring(cancel, in: app), "„Abbrechen“ der Einwilligung ist nicht erreichbar", file: file, line: line)
+        cancel.tap()
+    }
+    /// `back` zieht den Inhalt in die andere Richtung, für ein Element, das weiter oben steht als das zuletzt geholte.
+    private func bring(_ element: XCUIElement, in app: XCUIApplication, at y: CGFloat = 0.7, above bar: XCUIElement? = nil, drags: Int = 30,
+                       back: Bool = false) -> Bool {
         for _ in 0..<drags {
             if element.exists {
                 if let bar {
@@ -835,8 +852,9 @@ final class VoiceUITests: XCTestCase {
                     return settle(element)
                 }
             }
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y))
-            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y - 0.15))
+            let start = back ? y - 0.2 : y
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: start))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: back ? start + 0.15 : start - 0.15))
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         return false
