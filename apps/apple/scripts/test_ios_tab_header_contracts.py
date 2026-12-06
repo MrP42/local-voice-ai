@@ -109,10 +109,12 @@ def ablage_access_guard(sources):
             '            .accessibilityIdentifier("ablageMenuItem")\n') in entry
     calendar = sources[CALENDAR].split("struct CalendarButton: View {", 1)[1].split("\n}\n", 1)[0]
     # Nur das Symbol, mit 44 pt Trefferfläche; der Name „Termine“ gilt für VoiceOver.
-    assert 'Button("Kalender", systemImage: "calendar") {' in calendar and ".labelStyle(CalendarButtonIcon())" in calendar
-    style = sources[CALENDAR].split("private struct CalendarButtonIcon: LabelStyle {", 1)[1].split("\n}\n", 1)[0]
-    assert "configuration.icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())" in style
-    assert "configuration.title" not in style
+    # Wie Ordner und Plus: Bild mit eigenem 44-pt-Rahmen als Etikett. Am Mac gemessen (06.12.2026): Mit Titel und
+    # Symbol als Etikett misst der Knopf in der Kopfleiste nur 41 × 36 pt, auch mit eigenem Etikettstil.
+    assert re.search(r'\} label: \{\n(?:\s*//[^\n]*\n)*\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 44, minHeight: 44\)'
+                     r'\.contentShape\(Rectangle\(\)\)\n\s*\}\n\s*\.accessibilityLabel\("Termine"\)', calendar), calendar
+    assert not re.search(r"\bLabel\(", calendar) and "labelStyle" not in calendar and "systemImage" not in calendar
+    assert "LabelStyle" not in sources[CALENDAR]
     assert '.accessibilityLabel("Termine")' in calendar
     assert '.accessibilityIdentifier("conversationsCalendar")' in calendar
     for name, (path, plus) in ABLAGE_ACCESS.items():
@@ -313,8 +315,11 @@ class TabHeaderTests(unittest.TestCase):
                    (BUTTON, '        Divider()\n        Button("Ablage öffnen"', '        Button("Ablage öffnen"'),
                    (BUTTON, '{ shown = true }\n            .accessibilityIdentifier("ablageMenuItem")', '{ }\n            .accessibilityIdentifier("ablageMenuItem")'),
                    (CALENDAR, '.accessibilityLabel("Termine")', ""),
-                   (CALENDAR, "configuration.icon.frame(minWidth: 44, minHeight: 44)", "configuration.icon.frame(minWidth: 30, minHeight: 30)"),
-                   (CALENDAR, "        .labelStyle(CalendarButtonIcon())\n", ""),
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44)', 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 30)'),
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())',
+                    'Label("Kalender", systemImage: "calendar")'),
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())',
+                    'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).labelStyle(.iconOnly)'),
                    ("iPhone/Library/LibraryViews.swift", "SettingsMenuItem()", ABLAGE_MENU + "\n SettingsMenuItem()")]
         # Kalender hinter dem Plus statt davor: den Eintrag hinter das Plus-Menü setzen.
         end = '                    .accessibilityIdentifier("conversationsAdd")\n                }\n'

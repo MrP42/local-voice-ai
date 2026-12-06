@@ -189,7 +189,9 @@ Bildschirme 15, 29 und 30.
   Kalender-Knopf: `CalendarButton` erzeugt die `CalendarSuggestionLoadAction` und ruft `loadFromUserAction` unmittelbar in
   seinem Handler, mit `CalendarSheetModel.suggestionReader()`, dem Fenster `CalendarAgenda.suggestionWindow(around:)`
   (15 Minuten zurück, 30 voraus) und den eigenen Entwürfen mit Beginn. Gefragt wird dabei nie; ohne vollen Zugriff zählen
-  nur die Entwürfe. Blatt, Zeile, Rückkehr in die App und `EKEventStoreChanged` laden nicht; eine Kalenderänderung macht
+  nur die Entwürfe. Der Knopf hat die Form `Button { … } label: { Image(systemName: "calendar")… }` mit eigenem
+  44-pt-Rahmen wie Ordner und Plus (mit Titel und Symbol als Etikett maß er am Mac nur 41 × 36 pt); der Vertrag der Logik
+  lässt genau diese Form und die Titelform zu. Blatt, Zeile, Rückkehr in die App und `EKEventStoreChanged` laden nicht; eine Kalenderänderung macht
   den Stand nur ungültig. Ein Tipp auf den Vorschlag öffnet dieselbe Auswahl wie im Blatt (`CalendarSuggestionSheet`),
   „Schließen“ an der Zeile verwirft den Stand.
 - Während der Aufnahme: Im Menü der Live-Ansicht steht bei einer Besprechung aus einem Termin „Angaben aus dem Termin“

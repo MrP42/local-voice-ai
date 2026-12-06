@@ -197,8 +197,13 @@ def button_load_paths_guard(sources):
 
     No helper (even a button-only helper) may construct or load. Consequently a
     lifecycle -> helper -> helper -> load path fails at its leaf, in any file.
-    The future UI must use this explicit calendar Button initializer. Supporting
+    The UI must use one of the two explicit calendar Button forms. Supporting
     another syntax requires extending the positive and negative fixtures here.
+
+    Second form (Mac measurement 06.12.2026, PR #1205: the title form measured
+    41 x 36 pt in the navigation bar, below the 44 pt target):
+    `Button { handler } label: { Image(systemName: "calendar")... }`. The label
+    must follow the handler immediately and must start with the calendar image.
     """
     sensitive = r"\b(?:CalendarSuggestionLoadAction|loadFromUserAction)\b"
     for path, source in sources.items():
@@ -213,11 +218,21 @@ def button_load_paths_guard(sources):
                 permitted.append(matches[0].span())
         masked = masked_strings(source)
         button = r'\bButton\s*\(\s*"Kalender"\s*,\s*systemImage\s*:\s*"calendar"\s*\)\s*\{'
+        labelled = r'\bButton\s*\{'
+        calendar_label = r'\s*label\s*:\s*\{\s*Image\s*\(\s*systemName\s*:\s*"calendar"\s*\)'
+        handlers = []
         for match in re.finditer(button, source):
-            if not masked[match.start():].startswith("Button"):
-                continue
-            start = match.end()
-            end = balanced_end(source, start, "{", "}")
+            if masked[match.start():].startswith("Button"):
+                handlers.append((match.end(), balanced_end(source, match.end(), "{", "}")))
+        for match in re.finditer(labelled, masked):
+            try:
+                end = balanced_end(source, match.end(), "{", "}")
+            except AssertionError:
+                continue  # an unrelated button this scan cannot delimit stays outside the allow-list
+            # Any other label (or none) leaves the handler outside the allow-list.
+            if re.match(calendar_label, source[end + 1:]):
+                handlers.append((match.end(), end))
+        for start, end in handlers:
             handler = source[start:end]
             if not re.search(sensitive, masked_strings(handler)):
                 continue
@@ -558,6 +573,27 @@ class CalendarTakeoverContracts(unittest.TestCase):
         button = 'Button("Kalender", systemImage: "calendar") { ' + creation + "; " + load + "; showCalendar = true }"
         load_action_guard(self.core, {"button.swift": button})
         load_action_guard(self.core, {"button.swift": button.replace(load, "do { " + load + " } catch { error = error.localizedDescription }")})
+        # Second explicit form: the handler first, then a label that starts with the calendar image.
+        labelled = ("Button { " + creation + "; " + load + "; showCalendar = true } label: { "
+                    'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44) }')
+        load_action_guard(self.core, {"button.swift": labelled})
+        load_action_guard(self.core, {"button.swift": labelled.replace(load, "do { " + load + " } catch { error = error.localizedDescription }")})
+        for mutant in (
+            labelled.replace('"calendar"', '"clock"'),
+            labelled.replace('Image(systemName: "calendar")', 'Text("calendar")'),
+            labelled.replace("label: { Image", "label: { EmptyView(); Image"),
+            labelled.split(" label:")[0],
+            labelled.replace(" label: {", "\nButton {} label: {"),
+            labelled.replace("action: action", "action: .init()"),
+            labelled.replace("cache.loadFromUserAction", "loadFromUserAction"),
+            labelled.replace(load, "Task { " + load + " }"),
+            labelled.replace(creation, "Task { " + creation + " }"),
+            labelled.replace(creation, creation + "; " + creation.replace("action =", "other =")),
+            labelled.replace("Button {", "view.task {"),
+            labelled.replace("Button {", "Button { Task {").replace("} label:", "} } label:"),
+        ):
+            with self.subTest(mutant=mutant), self.assertRaises(AssertionError):
+                load_action_guard(self.core, {"fixture.swift": mutant})
         load_action_guard(self.core, {"view.swift": "view.task { cache.suggestions() }.onAppear { cache.suggestions() }"
                                     ".onChange(of: scenePhase) { cache.invalidate() }"
                                     ".onReceive(EKEventStoreChanged) { cache.invalidate() }"})

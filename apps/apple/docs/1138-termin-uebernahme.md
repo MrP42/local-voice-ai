@@ -98,7 +98,10 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   `loadFromUserAction` erfolgen ausschließlich direkt in diesem Knopf-Handler,
   ohne Hilfsfunktion und ohne verschachtelte `Task`. Das Blatt zeigt danach nur
   den Speicherstand. Der Quellenvertrag erlaubt hierfür ausschließlich die unten
-  gezeigte explizite `Button`-Form; andere Verdrahtungen benötigen neue Gegenproben.
+  gezeigte explizite `Button`-Form und, seit der Messung am Mac vom 06.12.2026
+  (die Titelform misst in der Kopfleiste nur 41 × 36 pt), die gleichwertige Form
+  `Button { … } label: { Image(systemName: "calendar")… }`, die die Oberfläche
+  verwendet; andere Verdrahtungen benötigen neue Gegenproben.
   Die Aktion wird vor dem Zugriff verbraucht, auch bei Fehler oder fehlendem
   Kalenderrecht. Wiederholte Ladecallbacks derselben Öffnung sind wirkungslos.
   Rückkehr zur App und `EKEventStoreChanged` verwerfen nur den Zwischenstand;

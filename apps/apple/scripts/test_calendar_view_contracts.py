@@ -232,6 +232,7 @@ BUTTON_TAP = ["let action = CalendarSuggestionLoadAction()", "let now = Date()",
               "in: CalendarAgenda.suggestionWindow(around: now),",
               "drafts: CalendarDraftStore.shared.upcoming().compactMap(\\.calendarEvent), now: now)",
               "} catch {", "}", "open()"]
+BUTTON_LABEL = r'\} label: \{\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 44, minHeight: 44\)\.contentShape\(Rectangle\(\)\)\s*\}\s*\.accessibilityLabel\("Termine"\)'
 
 
 def takeover_guard(sources):
@@ -317,8 +318,11 @@ def suggestion_guard(sources):
     sheet = code(sources[SHEET])
     # Aktion und Lesen stehen unmittelbar im Tipp auf den Kalender-Knopf (Vertrag der Logik: kein Helfer, kein Blatt).
     button = block(sheet, "struct CalendarButton: View {")
-    tap = block(button, 'Button("Kalender", systemImage: "calendar") {')
+    tap = block(button, "Button {")
     assert [line.strip() for line in tap.strip().split("\n") if line.strip()] == BUTTON_TAP, tap
+    # Das Etikett ist das Bild mit eigenem 44-pt-Rahmen; mit Titel und Symbol maß der Knopf am Mac nur 41 × 36 pt.
+    assert re.match(BUTTON_LABEL, button.split(tap, 1)[1]), button.split(tap, 1)[1][:200]
+    assert not re.search(r"\bLabel\(", button) and "labelStyle" not in button and "systemImage" not in button
     for name, pattern, where in (
         ("Aktion", r"\bCalendarSuggestionLoadAction\b", {SHEET: 1, CORE: 2}),
         ("Laden", r"\bloadFromUserAction\b", {SHEET: 1, CORE: 1}),

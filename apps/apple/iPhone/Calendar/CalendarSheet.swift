@@ -10,7 +10,7 @@ struct CalendarButton: View {
     var body: some View {
         // Der Tipp ist der einzige Leseversuch für den Vorschlag: Aktion und Lesen stehen unmittelbar hier, nicht in
         // einem Helfer und nicht im Blatt. Gefragt wird dabei nie; ohne vollen Zugriff zählen nur die eigenen Entwürfe.
-        Button("Kalender", systemImage: "calendar") {
+        Button {
             let action = CalendarSuggestionLoadAction()
             let now = Date()
             do {
@@ -21,17 +21,13 @@ struct CalendarButton: View {
                 // Ohne Leseergebnis gibt es keinen Vorschlag; das Blatt meldet den Lesefehler beim eigenen Lesen.
             }
             open()
+        } label: {
+            // Bild mit eigenem 44-pt-Rahmen wie Ordner und Plus. Am Mac gemessen (06.12.2026): Mit Titel und Symbol als
+            // Etikett maß der Knopf in der Kopfleiste nur 41 × 36 pt, auch mit eigenem Etikettstil samt 44-pt-Rahmen.
+            Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
-        .labelStyle(CalendarButtonIcon())
         .accessibilityLabel("Termine").accessibilityHint("Zeigt Termine und eigene Entwürfe")
         .accessibilityIdentifier("conversationsCalendar")
-    }
-}
-
-/// Nur das Symbol, mit der Trefferfläche von 44 pt.
-private struct CalendarButtonIcon: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.icon.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 }
 
