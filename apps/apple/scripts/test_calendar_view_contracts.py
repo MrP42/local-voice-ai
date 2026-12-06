@@ -244,15 +244,15 @@ def takeover_guard(sources):
     assert "guard let recording, model.range == .upcoming else { return nil }" in button
     ordered(button, "CalendarRecordButton(id: id, name: name, blocked: recording.blocked) {", "if let next = request() { taking = next }")
     assert len(re.findall(r"\bCalendarTakeoverRequest\(", sheet)) == 2
-    assert "CalendarTakeoverRequest(event: event, source: .device, timed: true)" in sheet
-    assert "draft.takeoverEvent().map { CalendarTakeoverRequest(event: $0, source: .draft, timed: draft.start != nil) }" in sheet
+    assert "CalendarTakeoverRequest(event: event, source: .device)" in sheet
+    assert "draft.takeoverEvent().map { CalendarTakeoverRequest(event: $0, source: .draft) }" in sheet
     # Hinaus geht der Termin nur über die Seite, mit genau den dort erteilten Freigaben.
     assert HANDOVER in sheet
     assert len(re.findall(r"\brecording\?\.start\b|\brecording\.start\b|\.start\s*\(", sheet)) == 1
     assert len(re.findall(r"\bCalendarTakeoverPage\(", sheet)) == 1
     page = code(sources[PAGE])
     assert CONTINUE in page and len(re.findall(r"\bonContinue\s*\(", page)) == 1
-    assert "_choice = State(initialValue: CalendarTakeoverChoice(event: request.event, timed: request.timed))" in page
+    assert "_choice = State(initialValue: CalendarTakeoverChoice(event: request.event))" in page
     assert len(re.findall(r"\bCalendarTakeoverChoice\(", page)) == 1
     assert len(re.findall(r"\.permissions\b", page)) == 1 and "CalendarSharingPermissions(" not in page
     # Schalter rufen nur die Auswahl; die Weitergabe ans Sprachmodell hängt an der Übernahme.
@@ -266,7 +266,16 @@ def takeover_guard(sources):
     # Die Auswahl selbst: beide Mengen leer, ans Modell nie mehr als übernommen.
     choice = code(sources[CHOICE])
     assert "public private(set) var conversation: Set<Field> = []" in choice and "public private(set) var model: Set<Field> = []" in choice
-    start = block(choice, "public init(event: CalendarEvent, timed: Bool = true) {")
+    start = block(choice, "public init(event: CalendarEvent) {")
+    # Ein Entwurf ohne Beginn hat keine Zeit: Seine Platzhalter-Zeit steht nicht zur Wahl und geht nirgends hinaus (Logik: hasSchedule).
+    assert "case .time: return event.hasSchedule" in start
+    draft_event = block(choice, "public func takeoverEvent(now: Date = Date()) -> CalendarEvent? {")
+    ordered(draft_event, "if let event = calendarEvent { return event }", "start: now,", "hasSchedule: false)")
+    assert len(re.findall(r"\bCalendarEvent\s*\(", choice)) == 1
+    assert 'return event.hasSchedule ? CalendarText.time(start: event.start, end: event.end, allDay: event.isAllDay) : "ohne Zeit"' in code(sources[PAGE])
+    values = code(sources[VALUES])
+    assert "start: allowed.time && hasSchedule ? start : nil, end: allowed.time && hasSchedule ? end : nil," in values
+    assert "time: event.hasSchedule && event.start.timeIntervalSinceReferenceDate.isFinite" in code(sources[CORE])
     assert not re.search(r"\b(?:conversation|model)\b", start)
     assert "if on { conversation.insert(field) } else { conversation.remove(field); model.remove(field) }" in choice
     assert "if on, conversation.contains(field) { model.insert(field) } else { model.remove(field) }" in choice
@@ -522,6 +531,9 @@ KEPT_HINT = ("Die ausgewählten Angaben werden in diese Besprechung übernommen 
              "Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.",
              "Die Freigabe für die KI während der Aufnahme wählst du getrennt.")
 ARCHIVE_FLAG = "CalendarMeetingTakeover.archiveKeepsConfirmedTakeover"
+# Hinweis bei der heutigen Grenze (false); steht wortgleich in docs/1138-termin-uebernahme.md.
+REMOVED_HINT = ("Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. "
+                "Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt.")
 TAKEOVER_SENTENCES = ("Alles ist zunächst aus.", "die Angaben aus dem Termin werden wieder entfernt.",
                       " ".join(KEPT_HINT),
                       "Sie gehen an das Sprachmodell erst, wenn du im nächsten Schritt auch der KI-Auswertung zustimmst.",
@@ -558,6 +570,7 @@ def text_guard(sources):
     # Der Hinweis für das Aufbewahren steht wörtlich so in der Logik-Doku.
     binding = " ".join(read("docs/1138-termin-uebernahme.md").split())
     assert all(part in binding for part in KEPT_HINT), "Hinweis weicht von der Logik-Doku ab"
+    assert REMOVED_HINT in binding and page.count('static let removed = "' + REMOVED_HINT + '"') == 1, "Hinweis bei false weicht von der Logik-Doku ab"
     assert "Entwürfe bleiben auf diesem iPhone. " + HONEST in sources[SHEET]
     assert "Der Entwurf bleibt auf diesem iPhone. " + HONEST in sources[FORM]
     # Der Titel des Formulars passt zwischen „Abbrechen“ und „Sichern“: höchstens 13 Zeichen (wie „Termin planen“).
@@ -686,7 +699,7 @@ class CalendarViewContracts(unittest.TestCase):
         takeover_guard(self.sources)
         probes = {
             "Auswahl ohne Tipp": self.broken(SHEET, "            model.reload()\n        }\n        // Zurück aus den Systemeinstellungen",
-                                             "            model.reload()\n            taking = model.device.events.first.map { CalendarTakeoverRequest(event: $0, source: .device, timed: true) }\n        }\n        // Zurück aus den Systemeinstellungen"),
+                                             "            model.reload()\n            taking = model.device.events.first.map { CalendarTakeoverRequest(event: $0, source: .device) }\n        }\n        // Zurück aus den Systemeinstellungen"),
             "Laufende Besprechung mit mehr ans Sprachmodell als übernommen": self.broken(CHOICE, "model = conversation.intersection(offered.filter { Self.has($0, in: permissions.model) })",
                                                                                               "model = Set(offered.filter { Self.has($0, in: permissions.model) })"),
             "Aufnehmen auch bei Vergangenem": self.broken(SHEET, "guard let recording, model.range == .upcoming else { return nil }", "guard let recording else { return nil }"),
@@ -696,6 +709,9 @@ class CalendarViewContracts(unittest.TestCase):
             "Freigaben nicht aus der Auswahl": self.broken(PAGE, CONTINUE, "Button { onContinue(CalendarSharingPermissions(conversation: .all, model: .all)) } label: {"),
             "Weitergabe beim Umschalten": self.broken(PAGE, "set: { choice.setTakeover(field, $0) })", "set: { choice.setTakeover(field, $0); onContinue(choice.permissions) })"),
             "Sprachmodell ohne Übernahme bedienbar": self.broken(PAGE, "            .disabled(!choice.canShareWithModel(field))\n", ""),
+            "Entwurf ohne Beginn bietet Zeit an": self.broken(CHOICE, "            case .time: return event.hasSchedule\n", "            case .time: return true\n"),
+            "Platzhalter-Zeit gilt als Termin": self.broken(CHOICE, "agenda: value.agendaText, hasSchedule: false)", "agenda: value.agendaText)"),
+            "Logik bietet Platzhalter-Zeit an": self.broken(CORE, "time: event.hasSchedule && event.start", "time: event.start"),
             "Übernahme vorbelegt": self.broken(CHOICE, "    public private(set) var conversation: Set<Field> = []", "    public private(set) var conversation: Set<Field> = Set(Field.allCases)"),
             "Sprachmodell vorbelegt": self.broken(CHOICE, "    public func takesOver(_ field: Field) -> Bool {", "    public mutating func preset() { model = Set(offered) }\n    public func takesOver(_ field: Field) -> Bool {"),
             "Sprachmodell im Aufbau vorbelegt": self.broken(CHOICE, "        func filled(_ text: String?) -> Bool {", "        model = [.title]\n        func filled(_ text: String?) -> Bool {"),
@@ -727,7 +743,7 @@ class CalendarViewContracts(unittest.TestCase):
             "Laden beim Zurückkehren": self.broken(SHEET, "        if calendarChanged { recording?.suggestions.invalidate() }\n",
                                                    "        if calendarChanged { recording?.suggestions.invalidate() }\n        _ = CalendarSheetModel.suggestionReader()\n"),
             "Blatt liest den Vorschlag": self.broken(SHEET, "        if calendarChanged { recording?.suggestions.invalidate() }\n",
-                                                     "        if calendarChanged { recording?.suggestions.invalidate() }\n        taking = recording?.suggestions.suggestions().first.map { CalendarTakeoverRequest(event: $0, source: .device, timed: true) }\n"),
+                                                     "        if calendarChanged { recording?.suggestions.invalidate() }\n        taking = recording?.suggestions.suggestions().first.map { CalendarTakeoverRequest(event: $0, source: .device) }\n"),
             "Laden aus der Zeile": self.broken(BAR, "        blocked() ? nil : cache.suggestions(at: now).first\n",
                                                "        blocked() ? nil : cache.suggestions(at: now).first ?? CalendarSheetModel.forSheet().device.events.first\n"),
             "Zeile lädt beim Erscheinen": self.broken(BAR, "        .id(dismissed)\n", "        .id(dismissed)\n        .onAppear { dismissed += 1 }\n"),

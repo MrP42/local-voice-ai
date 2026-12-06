@@ -21,8 +21,6 @@ struct CalendarTakeoverRequest: Identifiable, Hashable {
     let id = UUID()
     let event: CalendarEvent
     let source: Source
-    /// Ein Entwurf ohne Beginn hat keine Zeit zu übernehmen.
-    let timed: Bool
 
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -109,7 +107,7 @@ struct CalendarTakeoverPage: View {
     init(request: CalendarTakeoverRequest, onContinue: @escaping (CalendarSharingPermissions) -> Void) {
         self.request = request
         self.onContinue = onContinue
-        _choice = State(initialValue: CalendarTakeoverChoice(event: request.event, timed: request.timed))
+        _choice = State(initialValue: CalendarTakeoverChoice(event: request.event))
     }
 
     var body: some View {
@@ -133,7 +131,7 @@ struct CalendarTakeoverPage: View {
 
     private var when: String {
         let event = request.event
-        return request.timed ? CalendarText.time(start: event.start, end: event.end, allDay: event.isAllDay) : "ohne Zeit"
+        return event.hasSchedule ? CalendarText.time(start: event.start, end: event.end, allDay: event.isAllDay) : "ohne Zeit"
     }
 
     private var eventSection: some View {

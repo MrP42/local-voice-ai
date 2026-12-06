@@ -23,13 +23,13 @@ public struct CalendarTakeoverChoice: Equatable, Sendable {
     public private(set) var conversation: Set<Field> = []
     public private(set) var model: Set<Field> = []
 
-    /// `timed: false` für einen Entwurf ohne Beginn: Dann gibt es keine Zeit zu übernehmen.
-    public init(event: CalendarEvent, timed: Bool = true) {
+    /// Ein Entwurf ohne Beginn (`hasSchedule == false`) hat keine Zeit zu übernehmen.
+    public init(event: CalendarEvent) {
         func filled(_ text: String?) -> Bool { !(text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         offered = Field.allCases.filter { field in
             switch field {
             case .title: return filled(event.title)
-            case .time: return timed
+            case .time: return event.hasSchedule
             case .location: return filled(event.location)
             case .participants: return !event.participantNames.isEmpty
             case .agenda: return filled(event.agenda)
@@ -85,7 +85,8 @@ public struct CalendarTakeoverChoice: Equatable, Sendable {
 }
 
 extension MeetingPlanDraft {
-    /// Termin für die Übernahme in eine Aufnahme. Ein Entwurf ohne Beginn zählt ab jetzt; seine Zeit steht dann nicht zur Wahl.
+    /// Termin für die Übernahme in eine Aufnahme. Ein Entwurf ohne Beginn bekommt Platzhalter für Beginn und Ende und
+    /// `hasSchedule: false`: Seine Zeit steht dann nirgends zur Wahl und geht weder ins Gespräch noch an das Sprachmodell.
     public func takeoverEvent(now: Date = Date()) -> CalendarEvent? {
         if let event = calendarEvent { return event }
         let value = cleaned
@@ -93,6 +94,6 @@ extension MeetingPlanDraft {
         return CalendarEvent(id: "draft:" + value.id.uuidString, title: value.title, start: now,
                              end: now.addingTimeInterval(TimeInterval(value.durationMinutes * 60)),
                              location: value.place.isEmpty ? nil : value.place,
-                             participantNames: value.people.map(\.name), agenda: value.agendaText)
+                             participantNames: value.people.map(\.name), agenda: value.agendaText, hasSchedule: false)
     }
 }

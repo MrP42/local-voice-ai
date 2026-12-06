@@ -4,9 +4,9 @@ import XCTest
 final class CalendarTakeoverChoiceTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func event(location: String? = "TEST-Raum 1", names: [String] = ["Testperson A"], agenda: String? = "1. Punkt (10 min)") -> CalendarEvent {
+    private func event(location: String? = "TEST-Raum 1", names: [String] = ["Testperson A"], agenda: String? = "1. Punkt (10 min)", hasSchedule: Bool = true) -> CalendarEvent {
         CalendarEvent(id: "synthetic", title: "TEST Jour fixe", start: start, end: start.addingTimeInterval(3_600),
-                      location: location, participantNames: names, agenda: agenda)
+                      location: location, participantNames: names, agenda: agenda, hasSchedule: hasSchedule)
     }
 
     func testEverythingStartsOffAndNothingIsShared() {
@@ -18,7 +18,7 @@ final class CalendarTakeoverChoiceTests: XCTestCase {
     }
 
     func testTakeOverAllCoversOfferedFieldsAndLeavesTheModelAlone() {
-        var choice = CalendarTakeoverChoice(event: event(location: nil), timed: false)
+        var choice = CalendarTakeoverChoice(event: event(location: nil, hasSchedule: false))
         XCTAssertFalse(choice.takesOverAll)
         choice.takeOverAll()
         XCTAssertTrue(choice.takesOverAll)
@@ -45,9 +45,10 @@ final class CalendarTakeoverChoiceTests: XCTestCase {
     func testOnlyExistingFieldsAreOffered() {
         let bare = CalendarEvent(id: "x", title: "  ", start: start, end: start, location: " ", participantNames: [], agenda: "\n")
         XCTAssertEqual(CalendarTakeoverChoice(event: bare).offered, [.time])
-        XCTAssertEqual(CalendarTakeoverChoice(event: bare, timed: false).offered, [])
+        let untimed = CalendarEvent(id: "x", title: "  ", start: start, end: start, location: " ", participantNames: [], agenda: "\n", hasSchedule: false)
+        XCTAssertEqual(CalendarTakeoverChoice(event: untimed).offered, [])
         XCTAssertEqual(CalendarTakeoverChoice(event: event(location: nil, names: [], agenda: nil)).offered, [.title, .time])
-        var choice = CalendarTakeoverChoice(event: event(location: nil), timed: false)
+        var choice = CalendarTakeoverChoice(event: event(location: nil, hasSchedule: false))
         choice.setTakeover(.location, true)
         choice.setTakeover(.time, true)
         XCTAssertEqual(choice.permissions, CalendarSharingPermissions(), "Nicht angebotene Felder lassen sich nicht freigeben")
@@ -101,8 +102,17 @@ final class CalendarTakeoverChoiceTests: XCTestCase {
         XCTAssertEqual(event?.end, start.addingTimeInterval(1_800))
         XCTAssertEqual(event?.agenda, "1. Punkt (15 min)")
         XCTAssertEqual(event?.id, "draft:" + draft.id.uuidString)
+        // Die Platzhalter-Zeit steht nirgends zur Wahl und geht auch mit erteilter Freigabe nicht hinaus.
+        XCTAssertEqual(event?.hasSchedule, false)
+        XCTAssertEqual(event.map { CalendarTakeoverChoice(event: $0).offered }, [.title, .agenda])
+        let all = CalendarFieldPermissions(title: true, time: true, location: true, participants: true, agenda: true)
+        let everything = CalendarSharingPermissions(conversation: all, model: all)
+        XCTAssertNil(event?.conversationFields(using: everything).start)
+        XCTAssertNil(event?.modelFields(using: everything).end)
+        XCTAssertEqual(draft.calendarEvent, nil, "Ohne Beginn kein Termin für Listen und Vorschläge")
         draft.start = start.addingTimeInterval(86_400)
         XCTAssertEqual(draft.takeoverEvent(now: start), draft.calendarEvent, "Mit Beginn gilt der Termin des Entwurfs")
+        XCTAssertEqual(draft.takeoverEvent(now: start)?.hasSchedule, true)
         XCTAssertNil(MeetingPlanDraft(title: "  ").takeoverEvent(now: start))
     }
 }

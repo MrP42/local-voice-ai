@@ -993,7 +993,7 @@ struct MeetingLibraryView: View {
     /// Vorschlag für einen laufenden Termin; steht über der Aufnahme-Kapsel und wie sie nur, solange keine Besprechung läuft.
     private var suggestionBar: AnyView {
         AnyView(CalendarSuggestionBar(cache: liveMeeting.calendarSuggestions, blocked: { LiveMeetingModel.activeId != nil }) { event in
-            calendarSuggested = CalendarTakeoverRequest(event: event, source: event.id.hasPrefix("draft:") ? .draft : .device, timed: true)
+            calendarSuggested = CalendarTakeoverRequest(event: event, source: event.id.hasPrefix("draft:") ? .draft : .device)
         })
     }
 

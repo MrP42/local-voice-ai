@@ -200,8 +200,8 @@ allen Schaltern aus.
 **Pflicht für den Aufrufer im folgenden UI-PR:** Beim Erzeugen eines
 `CalendarEvent` aus einem Entwurf ohne Beginn muss `hasSchedule: false` gesetzt
 werden, auch wenn für `start`/`end` synthetische Platzhalter benötigt werden.
-Eine solche Entwurfskonvertierung (`MeetingPlanDraft`/`CalendarTakeoverChoice`)
-ist auf diesem Branch noch nicht vorhanden. Der letzte Init-Parameter hat für
+Diese Entwurfskonvertierung ist `MeetingPlanDraft.takeoverEvent(now:)` in
+`CalendarTakeoverChoice.swift`; sie setzt `hasSchedule: false` (Vertrag `takeover_guard`). Der letzte Init-Parameter hat für
 bestehende Aufrufer und den EventKit-Adapter den Standard `true`. Bei `false`
 bleibt „Zeit“ unverfügbar; `start`, `end` und `isAllDay` gehen auch bei erteilter
 Zeit-Freigabe weder ins Gespräch noch ans Modell. Solche Entwürfe erscheinen

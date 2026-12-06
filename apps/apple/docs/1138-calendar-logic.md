@@ -197,8 +197,10 @@ Bildschirme 15, 29 und 30.
   (`CalendarTakeoverChoice(available:permissions:)`), und nur Werte, die schon in der Besprechung stehen. Geändert wird
   erst mit „Sichern“ über `LiveMeetingModel.updateCalendarPermissions`; ausgeschaltete Angaben verschwinden aus der
   Besprechung, und ändert sich die Weitergabe an das Sprachmodell, beginnt ein davon beeinflusster Stand neu. Das sagt
-  das Blatt vor dem Sichern. Bekannte Unschärfe: Bei einem Entwurf ohne Beginn bietet das Blatt „Zeit“ an (die Logik
-  meldet die Zeit als vorhanden), obwohl die Seite vor dem Start sie nicht angeboten hat.
+  das Blatt vor dem Sichern.
+- Entwurf ohne Beginn: `MeetingPlanDraft.takeoverEvent` setzt Platzhalter für Beginn und Ende und `hasSchedule: false`.
+  „Zeit“ steht dann weder vor dem Start noch während der Aufnahme zur Wahl, und die Logik gibt die Platzhalter auch mit
+  erteilter Freigabe nicht ins Gespräch oder an das Sprachmodell.
 - Verträge: `scripts/test_calendar_view_contracts.py` (`takeover_guard`, `suggestion_guard`, `grants_guard`, je mit
   Gegenproben). UI-Tests mit der Probe: `testCalendarRecordingTakesOverOnlyWhatIsSwitchedOn`,
   `testCalendarDraftRecordingStaysUsableAtLargestTextSize`, `testCalendarRecordingIsOffWhileAMeetingRuns`,

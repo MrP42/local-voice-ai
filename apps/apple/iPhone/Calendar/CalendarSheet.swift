@@ -224,13 +224,13 @@ struct CalendarSheet: View {
 
     private func record(_ event: CalendarEvent) -> CalendarRecordButton? {
         recordButton(id: "calendarRecordEvent", name: event.title.isEmpty ? "Ohne Titel" : event.title) {
-            CalendarTakeoverRequest(event: event, source: .device, timed: true)
+            CalendarTakeoverRequest(event: event, source: .device)
         }
     }
 
     private func record(_ draft: MeetingPlanDraft) -> CalendarRecordButton? {
         recordButton(id: "calendarRecordDraft", name: draft.title) {
-            draft.takeoverEvent().map { CalendarTakeoverRequest(event: $0, source: .draft, timed: draft.start != nil) }
+            draft.takeoverEvent().map { CalendarTakeoverRequest(event: $0, source: .draft) }
         }
     }
 
