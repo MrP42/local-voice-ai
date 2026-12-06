@@ -32,14 +32,22 @@ struct CalendarRecordButton: View {
     let name: String
     let blocked: Bool
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Button(action: action) {
-            Label("Aufnehmen", systemImage: "record.circle")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 10)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
+            // Bild und Text eng nebeneinander statt als Label: In der Liste rückt ein Label den Text weit ein (142 pt breit,
+            // Titel daneben brachen drei- bis vierzeilig um; Simulatorbilder 06.12.2026). Das Wort bleibt in einer Zeile:
+            // neben dem Titel in voller Größe, bei sehr großer Schrift unter dem Titel notfalls etwas kleiner.
+            HStack(spacing: 6) {
+                Image(systemName: "record.circle")
+                Text("Aufnehmen").lineLimit(1).minimumScaleFactor(typeSize.isAccessibilitySize ? 0.7 : 1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, typeSize.isAccessibilitySize ? 0 : 10)
+            .frame(minHeight: 44)
+            .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .tint(VoicePalette.text)
@@ -63,11 +71,15 @@ struct CalendarRecordRow<Content: View>: View {
 
     var body: some View {
         if let record {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) { content; record }
-            } else {
-                HStack(alignment: .center, spacing: 8) { content; Spacer(minLength: 0); record }
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) { content; record }
+                } else {
+                    HStack(alignment: .center, spacing: 8) { content; Spacer(minLength: 0); record }
+                }
             }
+            // Die Trennlinie beginnt am Zeilenanfang, nicht erst unter dem Knopf.
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         } else {
             content
         }
@@ -80,6 +92,8 @@ enum CalendarTakeoverText {
     /// `false`). Die Seite liest diese eine Konstante an genau dieser Stelle und zeigt den dazu passenden Satz.
     static let keepsTakeover = CalendarMeetingTakeover.archiveKeepsConfirmedTakeover
     static let conversation = "Alles ist zunächst aus. " + (keepsTakeover ? kept : removed)
+    /// So viele Zeilen zeigt ein Schalter von der Angabe selbst; bei sehr großer Schrift mehr, damit lesbar bleibt, was mitgeht.
+    static func valueLines(_ size: DynamicTypeSize) -> Int { size.isAccessibilitySize ? 8 : 3 }
     /// Hinweis für Variante A aus apps/apple/docs/1138-termin-uebernahme.md; gezeigt nur, wenn die Logik aufbewahrt.
     static let kept = "Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben im lokalen Archiv. Ungeprüfter, durch Kalenderkontext beeinflusster KI-Stand wird beim Archivieren entfernt. Danach gelten die bestätigten Angaben wie selbst eingegebene Inhalte – auch beim Export und bei einer von dir ausgelösten Weitergabe über die dafür freigegebenen Wege. Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen. Die Freigabe für die KI während der Aufnahme wählst du getrennt."
     static let removed = "Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt."
@@ -103,6 +117,7 @@ struct CalendarTakeoverPage: View {
     let request: CalendarTakeoverRequest
     let onContinue: (CalendarSharingPermissions) -> Void
     @State private var choice: CalendarTakeoverChoice
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(request: CalendarTakeoverRequest, onContinue: @escaping (CalendarSharingPermissions) -> Void) {
         self.request = request
@@ -169,7 +184,7 @@ struct CalendarTakeoverPage: View {
         Toggle(isOn: takes(field)) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(field.label)
-                Text(value(field)).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(3)
+                Text(value(field)).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(CalendarTakeoverText.valueLines(typeSize))
             }
         }
         .frame(minHeight: 44)

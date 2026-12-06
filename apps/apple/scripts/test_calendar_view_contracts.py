@@ -580,6 +580,16 @@ def text_guard(sources):
     # Der Titel des Formulars passt zwischen „Abbrechen“ und „Sichern“: höchstens 13 Zeichen (wie „Termin planen“).
     titles = re.findall(r'\.navigationTitle\(isNew \? "([^"]*)" : "([^"]*)"\)', sources[FORM])
     assert len(titles) == 1 and all(0 < len(title) <= 13 for title in titles[0]), titles
+    # Dasselbe gilt für das Blatt „Angaben aus dem Termin“ (am Mac zu „Angaben aus d…“ gekürzt, Bilder 06.12.2026).
+    titles = re.findall(r'\.navigationTitle\("([^"]*)"\)', sources[GRANTS])
+    assert len(titles) == 1 and 0 < len(titles[0]) <= 13, titles
+    # „Aufnehmen“ bleibt ein Wort in einer Zeile, und bei großer Schrift steht es im Vorschlag in eigener Zeile.
+    record = block(sources[PAGE], "struct CalendarRecordButton: View {")
+    assert 'Text("Aufnehmen").lineLimit(1).minimumScaleFactor(typeSize.isAccessibilitySize ? 0.7 : 1)' in record
+    assert ".fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)" in record and not re.search(r"\bLabel\(", record)
+    bar = sources[BAR]
+    ordered(bar, "if typeSize.isAccessibilitySize {", "Text(status).font(.caption)", 'Text("Aufnehmen").font(.caption.weight(.semibold))',
+            "} else {", 'Text(status + " · Aufnehmen")')
     ask = block(sources[SHEET], "@ViewBuilder private var askCard: some View {")
     assert "Local Voice liest sie nur. Ohne deine gesonderte Freigabe geht nichts davon an ein Sprachmodell oder ein anderes Gerät." in ask
     assert 'allowButton("Kalender erlauben")' in ask and 'Button("Nicht jetzt") { collapsed = true }' in ask
@@ -855,6 +865,9 @@ class CalendarViewContracts(unittest.TestCase):
         text_guard(self.sources)
         probes = {
             "Titel zu lang für die Kopfleiste": self.broken(FORM, 'isNew ? "Termin planen" : "Entwurf"', 'isNew ? "Termin planen" : "Entwurf bearbeiten"'),
+            "Titel der Angaben zu lang": self.broken(GRANTS, '.navigationTitle("Angaben")', '.navigationTitle("Angaben aus dem Termin")'),
+            "Aufnehmen bricht um": self.broken(PAGE, 'Text("Aufnehmen").lineLimit(1).minimumScaleFactor(typeSize.isAccessibilitySize ? 0.7 : 1)', 'Text("Aufnehmen")'),
+            "Aufnehmen fehlt bei großer Schrift": self.broken(BAR, 'Text("Aufnehmen").font(.caption.weight(.semibold)).foregroundStyle(VoicePalette.text).lineLimit(1)', ""),
             "Einladung versprochen": self.broken(FORM, "Der Entwurf bleibt auf diesem iPhone. " + HONEST, "Gespeichert als Entwurf. Einladungen versendet dein PC aus der Besprechungsplanung."),
             "Abgleich versprochen": self.broken(SHEET, "Entwürfe bleiben auf diesem iPhone. " + HONEST, "Termine erscheinen hier, sobald dieses iPhone mit dem PC verbunden ist."),
             "Zweite Abfrage nach Ablehnung": self.broken(SHEET, "        .frame(minHeight: 44).accessibilityIdentifier(\"calendarOpenSettings\")\n",

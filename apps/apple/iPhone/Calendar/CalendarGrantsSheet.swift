@@ -25,6 +25,7 @@ struct CalendarGrantsSheet: View {
     let apply: (CalendarSharingPermissions) async -> Void
     @State private var choice: CalendarTakeoverChoice
     @State private var saving = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
 
     init(request: CalendarGrantsRequest, apply: @escaping (CalendarSharingPermissions) async -> Void) {
@@ -43,7 +44,8 @@ struct CalendarGrantsSheet: View {
             .scrollContentBackground(.hidden)
             .background(VoicePalette.background)
             .accessibilityIdentifier("calendarGrants")
-            .navigationTitle("Angaben aus dem Termin")
+            // Kurz, damit der Titel zwischen „Abbrechen“ und „Sichern“ passt; der Menüeintrag nennt den Termin.
+            .navigationTitle("Angaben")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -97,7 +99,7 @@ struct CalendarGrantsSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(field.label)
                 if let text = value(field), !text.isEmpty {
-                    Text(text).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(3)
+                    Text(text).font(.subheadline).foregroundStyle(VoicePalette.secondaryText).lineLimit(CalendarTakeoverText.valueLines(typeSize))
                 }
             }
         }

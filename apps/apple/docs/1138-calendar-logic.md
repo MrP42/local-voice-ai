@@ -199,7 +199,11 @@ Bildschirme 15, 29 und 30.
   (`CalendarTakeoverChoice(available:permissions:)`), und nur Werte, die schon in der Besprechung stehen. Geändert wird
   erst mit „Sichern“ über `LiveMeetingModel.updateCalendarPermissions`; ausgeschaltete Angaben verschwinden aus der
   Besprechung, und ändert sich die Weitergabe an das Sprachmodell, beginnt ein davon beeinflusster Stand neu. Das sagt
-  das Blatt vor dem Sichern.
+  das Blatt vor dem Sichern. Sein Titel heißt kurz „Angaben“, damit er zwischen „Abbrechen“ und „Sichern“ passt.
+- Nach den Simulatorbildern vom 06.12.2026: „Aufnehmen“ ist Bild und Text statt Label und bleibt in einer Zeile
+  (bei sehr großer Schrift unter dem Titel, notfalls etwas kleiner); die Marke „Entwurf“ steht unter den Angaben, damit
+  der Titel neben „Aufnehmen“ Platz hat; der Vorschlag über der Kapsel zeigt bei großer Schrift Stand und „Aufnehmen“
+  in eigenen Zeilen; die Schalter zeigen von einer Angabe bei großer Schrift bis zu acht statt drei Zeilen.
 - Entwurf ohne Beginn: `MeetingPlanDraft.takeoverEvent` setzt Platzhalter für Beginn und Ende und `hasSchedule: false`.
   „Zeit“ steht dann weder vor dem Start noch während der Aufnahme zur Wahl, und die Logik gibt die Platzhalter auch mit
   erteilter Freigabe nicht ins Gespräch oder an das Sprachmodell.

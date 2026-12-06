@@ -112,18 +112,15 @@ struct CalendarEventRow: View {
 /// Zeile eines eigenen Entwurfs; ein Tipp öffnet ihn zum Bearbeiten.
 struct CalendarDraftRow: View {
     let draft: MeetingPlanDraft
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(draft.title).font(.body.weight(.semibold)).foregroundStyle(VoicePalette.text)
-                Text(CalendarText.facts(draft)).font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
-                if typeSize.isAccessibilitySize { mark }
-            }
-            Spacer(minLength: 0)
-            if !typeSize.isAccessibilitySize { mark }
+        // Die Marke steht unter den Angaben: Neben Titel und „Aufnehmen“ blieb dem Titel sonst zu wenig Breite.
+        VStack(alignment: .leading, spacing: 3) {
+            Text(draft.title).font(.body.weight(.semibold)).foregroundStyle(VoicePalette.text)
+            Text(CalendarText.facts(draft)).font(.subheadline).foregroundStyle(VoicePalette.secondaryText)
+            mark.padding(.top, 2)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
         .contentShape(Rectangle())
     }

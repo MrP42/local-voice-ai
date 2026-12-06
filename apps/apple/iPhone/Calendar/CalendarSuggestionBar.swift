@@ -12,6 +12,7 @@ struct CalendarSuggestionBar: View {
     let onRecord: (CalendarEvent) -> Void
     /// Zählt nur hoch, damit die Zeile nach „Schließen“ sofort verschwindet.
     @State private var dismissed = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 20)) { context in
@@ -40,10 +41,17 @@ struct CalendarSuggestionBar: View {
                     Image(systemName: "calendar").font(.footnote.weight(.semibold)).foregroundStyle(VoicePalette.accent).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(VoicePalette.text).lineLimit(1)
-                        Text(status + " · Aufnehmen").font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(1)
+                        if typeSize.isAccessibilitySize {
+                            // Große Schrift: Stand und „Aufnehmen“ je in eigener Zeile, sonst fällt „Aufnehmen“ weg.
+                            Text(status).font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(1)
+                            Text("Aufnehmen").font(.caption.weight(.semibold)).foregroundStyle(VoicePalette.text).lineLimit(1)
+                        } else {
+                            Text(status + " · Aufnehmen").font(.caption).foregroundStyle(VoicePalette.secondaryText).lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 4)
                 }
+                .padding(.vertical, typeSize.isAccessibilitySize ? 6 : 0)
                 .frame(minHeight: 52).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
