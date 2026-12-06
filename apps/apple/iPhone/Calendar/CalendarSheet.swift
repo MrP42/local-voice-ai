@@ -167,6 +167,7 @@ struct CalendarSheet: View {
         .task {
             drafts.loadIfNeeded()
             model.reload()
+            model.loadSuggestions(recording?.suggestions, drafts: timedDrafts)
         }
         // Zurück aus den Systemeinstellungen oder Kalender geändert: neu lesen. Hier wird nie nach Zugriff gefragt.
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in refresh(calendarChanged: false) }
@@ -177,11 +178,15 @@ struct CalendarSheet: View {
     /// ist entzogen. Eigene Entwürfe sind davon nicht betroffen.
     private func refresh(calendarChanged: Bool) {
         model.reload()
+        if calendarChanged { recording?.suggestions?.cache.invalidate() }
         guard let selected = taking, selected.source == .device else { return }
         if calendarChanged || model.device.access != .fullAccess { taking = nil }
     }
 
     // MARK: Aufnehmen
+
+    /// Eigene Entwürfe mit Beginn; nur sie können in der Aufnahme-Kapsel als laufender Termin erscheinen.
+    private var timedDrafts: [CalendarEvent] { drafts.file.list(.upcoming).compactMap(\.calendarEvent) }
 
     @ViewBuilder private var blockedSection: some View {
         if recording?.blocked == true {

@@ -26,7 +26,7 @@ APP = "Shared/VoiceApp.swift"
 BUTTON = "iPhone/ModelPanel.swift"
 CALENDAR = "iPhone/Calendar/CalendarSheet.swift"
 ABLAGE_ITEM = "ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }"
-CALENDAR_ITEM = "ToolbarItem(placement: .topBarTrailing) { CalendarButton { calendarRoute = .list } }"
+CALENDAR_ITEM = "ToolbarItem(placement: .topBarTrailing) { CalendarButton { openCalendar() } }"
 # Erstes Symbol der Kopfzeile je Reiter, links vom Plus.
 FIRST_ITEM = {"Gespräche": CALENDAR_ITEM, "Vorlesen": ABLAGE_ITEM, "Bibliothek": ABLAGE_ITEM}
 ABLAGE_MENU = "AblageMenuItem(shown: $showAblage)"

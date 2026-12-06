@@ -601,6 +601,57 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(settle(calendar))
         #endif
     }
+    /// I3 Teil B (lva#1138): Der Vorschlag über der Aufnahme-Kapsel erscheint erst, nachdem das Blatt „Termine“ über den
+    /// Kalender-Knopf geöffnet war; „Termin planen“ im Plus-Menü lädt nichts. Ein Tipp öffnet nur die Auswahl, alles ist aus.
+    /// „Schließen“ nimmt den Vorschlag weg, bis der Kalender wieder geöffnet wird.
+    func testCalendarSuggestionOffersTheRunningAppointmentOnlyAfterACalendarTap() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15))
+        let suggestion = app.buttons["calendarSuggestion"]
+        XCTAssertFalse(suggestion.exists, "Ohne Tipp auf den Kalender gibt es keinen Vorschlag")
+        // „Termin planen“ aus dem Plus-Menü öffnet das Formular und lädt nichts.
+        app.buttons["conversationsAdd"].tap()
+        let plan = app.buttons["planMeeting"]
+        XCTAssertTrue(plan.waitForExistence(timeout: 10)); plan.tap()
+        let cancelDraft = app.buttons["calendarDraftCancel"]
+        XCTAssertTrue(cancelDraft.waitForExistence(timeout: 10)); cancelDraft.tap()
+        XCTAssertTrue(settle(calendar))
+        XCTAssertFalse(suggestion.exists, "„Termin planen“ lädt keine Vorschläge")
+        // Kalender öffnen und schließen: Der laufende Termin wird vorgeschlagen.
+        calendar.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "calendarEventRow").firstMatch.waitForExistence(timeout: 10))
+        app.buttons["calendarDone"].tap()
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 30), "Nach dem Blick in die Termine steht der laufende Termin über der Kapsel")
+        XCTAssertTrue(suggestion.label.contains("TEST Jour fixe Digitalisierung"), suggestion.label)
+        XCTAssertTrue(app.buttons["record"].exists, "Die Aufnahme-Kapsel bleibt darunter stehen")
+        keepScreenshot(app, name: "Gespraeche-Terminvorschlag")
+        XCTAssertTrue(settle(suggestion)); suggestion.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["calendarTakeoverEvent"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.switches["calendarTakeTitle"].value as? String, "0", "Auch aus dem Vorschlag ist alles zunächst aus")
+        XCTAssertFalse(app.buttons["consentConfirm"].exists, "Der Tipp auf den Vorschlag startet nichts")
+        app.buttons["calendarSuggestionCancel"].tap()
+        XCTAssertTrue(settle(suggestion), "Abbrechen lässt den Vorschlag stehen")
+        // Schließen nimmt ihn weg; ein neuer Tipp auf den Kalender bringt ihn zurück.
+        app.buttons["calendarSuggestionDismiss"].tap()
+        XCTAssertTrue(suggestion.waitForNonExistence(timeout: 5))
+        calendar.tap()
+        XCTAssertTrue(app.buttons["calendarDone"].waitForExistence(timeout: 10)); app.buttons["calendarDone"].tap()
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 30))
+        XCTAssertTrue(settle(suggestion)); suggestion.tap()
+        flip(app.switches["calendarTakeTitle"], on: true, in: app)
+        let next = app.buttons["calendarTakeoverContinue"]
+        XCTAssertTrue(bring(next, in: app)); next.tap()
+        XCTAssertTrue(app.buttons["consentConfirm"].waitForExistence(timeout: 15), "Vor der Aufnahme steht die Einwilligung")
+        XCTAssertEqual(app.textFields.firstMatch.value as? String, "TEST Jour fixe Digitalisierung")
+        app.buttons["Abbrechen"].firstMatch.tap()
+        XCTAssertTrue(settle(calendar))
+        #endif
+    }
     /// I3 Teil B (lva#1138): Läuft schon eine Besprechung, sagt das Blatt das und lässt „Aufnehmen“ aus; es öffnet keine zweite.
     func testCalendarRecordingIsOffWhileAMeetingRuns() throws {
         #if os(iOS)

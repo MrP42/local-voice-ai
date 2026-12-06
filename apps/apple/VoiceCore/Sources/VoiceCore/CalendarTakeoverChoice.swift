@@ -20,8 +20,9 @@ public struct CalendarTakeoverChoice: Equatable, Sendable {
 
     /// Die eine Stelle, an der steht, ob übernommene Angaben nach dem Ende bei der gesicherten Besprechung bleiben
     /// (lva#1138, Archivgrenze). Sie muss der Logik in `CalendarTakeover.swift` entsprechen; die Texte der Seite
-    /// „Aus dem Termin aufnehmen“ richten sich allein danach. Stand: Die Logik entfernt sie beim Abschluss.
-    public static let archiveKeepsTakeover = false
+    /// „Aus dem Termin aufnehmen“ richten sich allein danach. Stand der Logik (be88f7f5): Bestätigte Übernahmen bleiben
+    /// als Inhalt der Besprechung erhalten. Die Abnahme dieser Grenze durch Patrick steht noch aus.
+    public static let archiveKeepsTakeover = true
 
     /// Felder, die der Termin überhaupt hat; nur sie stehen zur Wahl.
     public let offered: [Field]

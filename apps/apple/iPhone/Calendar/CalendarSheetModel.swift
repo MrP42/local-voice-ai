@@ -29,6 +29,13 @@ final class CalendarSheetModel: ObservableObject {
         device = agenda.snapshot(range)
     }
 
+    /// Vorschläge für die Aufnahme-Kapsel: höchstens ein Leseversuch je Tipp auf den Kalender-Knopf (die Aktion ist
+    /// danach verbraucht). Ohne Aktion, etwa nach „Termin planen“ im Plus-Menü, geschieht nichts.
+    func loadSuggestions(_ load: CalendarSuggestionLoad?, drafts: [CalendarEvent]) {
+        guard let load else { return }
+        agenda.loadSuggestions(into: load.cache, action: load.action, drafts: drafts)
+    }
+
     /// Der einzige Weg zur Systemabfrage: der Tipp auf „Kalender erlauben“.
     func allowFromUserAction() async {
         guard !asking else { return }

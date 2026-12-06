@@ -28,13 +28,14 @@ SHEET = "iPhone/Calendar/CalendarSheet.swift"
 FORM = "iPhone/Calendar/CalendarDraftForm.swift"
 PROBE = "iPhone/Calendar/CalendarProbe.swift"
 PAGE = "iPhone/Calendar/CalendarTakeoverPage.swift"
+BAR = "iPhone/Calendar/CalendarSuggestionBar.swift"
 CHOICE = "VoiceCore/Sources/VoiceCore/CalendarTakeoverChoice.swift"
 LIBRARY = "iPhone/MeetingLibrary.swift"
 AGENDA = "VoiceCore/Sources/VoiceCore/CalendarAgenda.swift"
 DRAFT = "VoiceCore/Sources/VoiceCore/MeetingPlanDraft.swift"
 VALUES = "VoiceCore/Sources/VoiceCore/CalendarEvent.swift"
 UITESTS = "UITests/VoiceUITests.swift"
-NEW_SOURCES = (CHANGE, STORE, MODEL, SHEET, FORM, PROBE, AGENDA, DRAFT, PAGE, CHOICE)
+NEW_SOURCES = (CHANGE, STORE, MODEL, SHEET, FORM, PROBE, AGENDA, DRAFT, PAGE, CHOICE, BAR)
 # Nicht eingecheckte Ordner (am Mac vorhanden) gehören nicht zur Prüfung.
 SKIPPED = {"Tests", "UITests", "Vendor", "DerivedData", ".build", "build"}
 
@@ -134,14 +135,16 @@ def request_guard(sources):
     assert not re.search(r"request", snapshot)
     sheet = code(sources[SHEET])
     view = sheet.split("struct CalendarSheet: View {", 1)[1]
-    assert block(view, ".task {").split() == ["drafts.loadIfNeeded()", "model.reload()"]
+    assert [line.strip() for line in block(view, ".task {").strip().split("\n")] == [
+        "drafts.loadIfNeeded()", "model.reload()", "model.loadSuggestions(recording?.suggestions, drafts: timedDrafts)"]
     hooks = re.findall(r"\.onReceive\(NotificationCenter\.default\.publisher\(for: ([\w.]+)\)\) \{ _ in ([^}]*)\}", view)
     assert hooks == [("UIApplication.didBecomeActiveNotification", "refresh(calendarChanged: false) "),
                      ("CalendarChange.notification", "refresh(calendarChanged: true) ")], hooks
     # Neu lesen und eine veraltete Auswahl verwerfen; sonst nichts, vor allem keine Abfrage.
     refresh = block(view, "private func refresh(calendarChanged: Bool) {")
     assert [line.strip() for line in refresh.strip().split("\n")] == [
-        "model.reload()", "guard let selected = taking, selected.source == .device else { return }",
+        "model.reload()", "if calendarChanged { recording?.suggestions?.cache.invalidate() }",
+        "guard let selected = taking, selected.source == .device else { return }",
         "if calendarChanged || model.device.access != .fullAccess { taking = nil }"], refresh
     assert len(re.findall(r"\brefresh\(", view)) == 3
     assert not re.search(r"\.on(?:Appear|Change)\b", view)
@@ -182,7 +185,7 @@ FORBIDDEN_FOR_DEVICE_EVENTS = (r"\b(?:UserDefaults|JSONEncoder|PropertyListEncod
 
 def device_events_guard(sources):
     """Gerätetermine: nur anzeigen. Kein Sichern, kein Protokoll, kein Versand, keine Übernahme, kein Tipp-Ziel."""
-    for path in (MODEL, AGENDA, PAGE, CHOICE):
+    for path in (MODEL, AGENDA, PAGE, CHOICE, BAR):
         text = code(sources[path])
         assert not re.search(FORBIDDEN_FOR_DEVICE_EVENTS, text), path
         assert not re.search(r"\.\s*(?:write|send|upload|sync|save|append)\s*\(", text), path
@@ -260,17 +263,67 @@ def takeover_guard(sources):
     assert "@State private var calendarStart: CalendarStart?" in library
     assert ".sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }" in library
     recording = block(library, "private var calendarRecording: CalendarRecording {")
-    assert "blocked: liveMeeting.showsAsRunning || LiveMeetingModel.activeId != nil" in recording
+    assert "CalendarRecording(blocked: calendarBlocked, suggestions: load) { event, permissions in" in recording
+    assert "private var calendarBlocked: Bool { liveMeeting.showsAsRunning || LiveMeetingModel.activeId != nil }" in library
     ordered(recording, "calendarStart = CalendarStart(event: event, permissions: permissions)", "calendarRoute = nil")
     assert "presentCalendarMeeting" not in recording
     begin = block(library, "private func startFromCalendar() {")
     ordered(begin, "guard let start = calendarStart else { return }", "calendarStart = nil",
             "liveMeeting.presentCalendarMeeting(start.event, permissions: start.permissions)")
-    assert len(re.findall(r"\bcalendarStart\s*=[^=]", library)) == 2
+    assert len(re.findall(r"\bcalendarStart\s*=[^=]", library)) == 3  # aus dem Blatt, aus dem Vorschlag, geleert
+    suggested = block(library, "private func suggestionSheet(_ request: CalendarTakeoverRequest) -> some View {")
+    ordered(suggested, "CalendarSuggestionSheet(request: request) { permissions in",
+            "calendarStart = CalendarStart(event: request.event, permissions: permissions)", "calendarSuggested = nil")
+    assert ".sheet(item: $calendarSuggested, onDismiss: startFromCalendar) { request in suggestionSheet(request) }" in library
     declaration = re.search(r"struct CalendarStart\s*(:[^{]*)?\{", library)
     assert declaration and not declaration[1], "CalendarStart bleibt ein reiner Speicherwert"
     calls = [path for path, source in sources.items() for _ in re.findall(r"(?<!func )\bpresentCalendarMeeting\b", code(source))]
     assert calls == [LIBRARY], calls
+
+
+def suggestion_guard(sources):
+    """Vorschlag in der Kapsel: ein Ladeversuch je Tipp auf den Kalender-Knopf, sonst nur Speicherabfragen."""
+    library = code(sources[LIBRARY])
+    # Die Aktion entsteht an genau einer Stelle, im Tipp auf den Kalender-Knopf.
+    created = [path for path, source in sources.items() for _ in re.findall(r"\bCalendarSuggestionLoadAction\s*\(", code(source))]
+    assert created == [LIBRARY], created
+    opener = block(library, "private func openCalendar() {")
+    assert opener.split() == ["calendarLoad", "=", "CalendarSuggestionLoadAction()", "calendarRoute", "=", ".list"], opener
+    assert re.findall(r"(?<!func )\bopenCalendar\(\)", library) == ["openCalendar()"]
+    assert "ToolbarItem(placement: .topBarTrailing) { CalendarButton { openCalendar() } }" in library
+    ordered(block(library, "private func startFromCalendar() {"), "calendarLoad = nil", "guard let start = calendarStart else { return }")
+    assert len(re.findall(r"\bcalendarLoad\s*=[^=]", library)) == 2
+    assert "let load = calendarLoad.map { CalendarSuggestionLoad(action: $0, cache: liveMeeting.calendarSuggestions) }" in library
+    # Geladen wird nur im ersten Laden des Blatts; die Kette ist Blatt → Modell → Blick → Zwischenstand.
+    loads = {path: len(re.findall(r"(?<!func )\bloadSuggestions\s*\(", code(source))) for path, source in sources.items()}
+    assert {path: count for path, count in loads.items() if count} == {SHEET: 1, MODEL: 1}, loads
+    direct = {path: len(re.findall(r"(?<!func )\bloadFromUserAction\s*\(", code(source))) for path, source in sources.items()}
+    assert {path: count for path, count in direct.items() if count} == {AGENDA: 1}, direct
+    model = block(code(sources[MODEL]), "func loadSuggestions(_ load: CalendarSuggestionLoad?, drafts: [CalendarEvent]) {")
+    assert model.split("\n")[1].strip() == "guard let load else { return }"
+    assert "agenda.loadSuggestions(into: load.cache, action: load.action, drafts: drafts)" in model
+    agenda = block(code(sources[AGENDA]), "drafts: [CalendarEvent], now: Date = Date()) {")
+    assert "try? cache.loadFromUserAction(action: action, reader: reader, in: window, drafts: drafts, now: now)" in agenda
+    assert not re.search(r"request", agenda)
+    # Die Zeile über der Kapsel fragt nur den Speicher: kein Reader, kein Laden, keine Abfrage, kein Sichern.
+    bar = code(sources[BAR])
+    assert not re.search(r"\b(?:CalendarReader|CalendarAgenda|CalendarSheetModel|EventKit\w*|CalendarSuggestionLoad\w*|loadSuggestions|"
+                         r"loadFromUserAction|requestAccess\w*|allowFromUserAction)\b", bar)
+    assert not re.search(r"\.(?:task|onAppear|onChange)\b", bar)
+    assert re.findall(r"\bcache\.(\w+)", bar) == ["suggestions", "invalidate"], re.findall(r"\bcache\.(\w+)", bar)
+    assert "blocked() ? nil : cache.suggestions(at: now).first" in bar
+    hooks = re.findall(r"\.onReceive\(NotificationCenter\.default\.publisher\(for: ([\w.]+)\)\) \{ _ in\s*([^}]*)\}", bar)
+    assert hooks == [("UIApplication.didBecomeActiveNotification", "if request.source == .device { dismiss() ")], hooks
+    # Ein Tipp auf den Vorschlag öffnet nur die Auswahl.
+    bars = [path for path, source in sources.items() for _ in re.findall(r"\bCalendarSuggestionBar\s*\(", code(source))]
+    assert bars == [LIBRARY], bars
+    capsule = block(library, "private var suggestionBar: AnyView {")
+    tap = block(capsule, "blocked: { LiveMeetingModel.activeId != nil }) { event in")
+    assert tap.split("=")[0].strip() == "calendarSuggested" and "present" not in capsule and "calendarStart" not in capsule
+    # Über der Kapsel und wie sie nur, solange keine Besprechung läuft.
+    ordered(library, ".safeAreaInset(edge: .bottom, spacing: 0) { LiveMeetingCapsuleSlot(capsule: suggestionBar) }",
+            ".safeAreaInset(edge: .bottom, spacing: 0) { LiveMeetingCapsuleSlot(capsule: capsule) }")
+    assert len(re.findall(r"\bsuggestionBar\b", library)) == 2
 
 
 def draft_store_guard(source):
@@ -345,7 +398,8 @@ REQUIRED_IN_UI_TESTS = {"conversationsCalendar", "planMeeting", "ablageMenuItem"
                         "calendarRecordEvent", "calendarRecordDraft", "calendarRecordingBlocked", "calendarTakeoverEvent",
                         "calendarTakeTitle", "calendarTakeTime", "calendarTakeLocation", "calendarTakeParticipants", "calendarTakeAgenda",
                         "calendarModelTitle", "calendarModelTime", "calendarModelLocation", "calendarModelParticipants",
-                        "calendarModelAgenda", "calendarTakeAll", "calendarTakeoverContinue"}
+                        "calendarModelAgenda", "calendarTakeAll", "calendarTakeoverContinue",
+                        "calendarSuggestion", "calendarSuggestionDismiss", "calendarSuggestionCancel"}
 
 
 def identifier_guard(sources, tests):
@@ -362,14 +416,18 @@ def identifier_guard(sources, tests):
     # Jeder Kalender-Test läuft mit der Probe, nie gegen den echten Kalender des Simulators.
     for name, body in re.findall(r"\n    func (testCalendar\w+)\(\) throws \{(.*?)\n    \}\n", tests, re.S):
         assert '"--calendar-probe"' in body, name
-    assert len(re.findall(r"\n    func testCalendar\w+\(\)", tests)) >= 7
+    assert len(re.findall(r"\n    func testCalendar\w+\(\)", tests)) >= 8
 
 
 PROMISES = ("Einladungen versendet", "Einladung versendet", "Besprechungsplanung", "sobald dieses iPhone mit dem PC", "abgeglichen",
             "synchronisiert", "an den PC", "Kalender eingetragen wird", "wird in den Kalender")
 HONEST = "Es wird keine Einladung verschickt und nichts in den Kalender eingetragen."
+KEPT_HINT = ("Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben mit dem freigegebenen Stand im lokalen Archiv.",
+             "Danach gelten sie wie selbst eingegebene Inhalte – auch beim Export, bei freigegebener KI-Nutzung und beim Abgleich von Besprechungen, sofern dieser verfügbar und aktiviert ist.",
+             "Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.",
+             "Die Freigabe für die KI während der Aufnahme wählst du getrennt.")
 TAKEOVER_SENTENCES = ("Alles ist zunächst aus.", "die Angaben aus dem Termin werden wieder entfernt.",
-                      "wird Teil der Besprechung und bleibt mit ihr auf diesem iPhone gesichert.",
+                      " ".join(KEPT_HINT),
                       "Sie gehen an das Sprachmodell erst, wenn du im nächsten Schritt auch der KI-Auswertung zustimmst.",
                       "Ein Stand, der mit diesen Angaben entsteht, wird nach dem Ende nicht aufbewahrt.",
                       "Die Aufnahme startet erst, wenn alle Anwesenden zugestimmt haben.",
@@ -391,12 +449,17 @@ def text_guard(sources):
     assert sources[SHEET].count("Text(CalendarTakeoverText.blocked)") == 1
     # Ob Übernommenes nach dem Ende bleibt, steht an einer Stelle; beide Sätze liegen bereit, gezeigt wird der passende.
     assert 'static let conversation = "Alles ist zunächst aus. " + (CalendarTakeoverChoice.archiveKeepsTakeover ? kept : removed)' in page
+    assert '"Nur Angaben, die du oben übernimmst. ' + TAKEOVER_SENTENCES[3] + '" + (CalendarTakeoverChoice.archiveKeepsTakeover ? "" : " " + standRemoved)' in page
     mentions = [path for path, source in sources.items() for _ in re.findall(r"\barchiveKeepsTakeover\b", code(source))]
-    assert sorted(mentions) == sorted([PAGE, CHOICE]), mentions
+    assert sorted(mentions) == sorted([PAGE, PAGE, CHOICE]), mentions
     keeps = re.search(r"public static let archiveKeepsTakeover = (true|false)\n", sources[CHOICE])[1] == "true"
-    logic = code(sources["VoiceCore/Sources/VoiceCore/CalendarTakeover.swift"])
-    # Solange die Logik Kalenderfelder beim Abschluss entfernt, darf die Seite nichts anderes sagen.
-    assert keeps == ("withoutCalendarForArchive" not in logic), "Text und Archivgrenze der Logik passen nicht zusammen"
+    # Die Seite sagt, was die Logik beim Abschluss tut: Entfernt sie den übernommenen Titel, steht dort „entfernt“.
+    archive = block(code(sources["VoiceCore/Sources/VoiceCore/CalendarTakeover.swift"]), "public func withoutCalendarForArchive() -> Self {")
+    removes = bool(re.search(r"ownsTitle\s*\{\s*result\.title\s*=\s*\"\"", archive))
+    assert keeps != removes, "Text und Archivgrenze der Logik passen nicht zusammen"
+    # Bleiben die Angaben, steht der verbindliche Hinweis der Logik-Doku wörtlich auf der Seite.
+    binding = " ".join(read("docs/1138-termin-uebernahme.md").split())
+    assert not keeps or all(part in binding for part in KEPT_HINT), "Hinweis weicht von der Logik-Doku ab"
     assert "Entwürfe bleiben auf diesem iPhone. " + HONEST in sources[SHEET]
     assert "Der Entwurf bleibt auf diesem iPhone. " + HONEST in sources[FORM]
     ask = block(sources[SHEET], "@ViewBuilder private var askCard: some View {")
@@ -444,7 +507,7 @@ class CalendarViewContracts(unittest.TestCase):
                                                      "for: UIApplication.didBecomeActiveNotification)) { _ in Task { await model.allowFromUserAction() } }"),
             "Abfrage beim Verwerfen der Auswahl": self.broken(SHEET, "        if calendarChanged || model.device.access != .fullAccess { taking = nil }\n",
                                                               "        if calendarChanged || model.device.access != .fullAccess { taking = nil }\n        Task { await model.allowFromUserAction() }\n"),
-            "Neuladen ohne Lesen": self.broken(SHEET, "        model.reload()\n        guard let selected = taking", "        guard let selected = taking"),
+            "Neuladen ohne Lesen": self.broken(SHEET, "        model.reload()\n        if calendarChanged {", "        if calendarChanged {"),
             "Auswahl bleibt nach Kalenderänderung": self.broken(SHEET, "if calendarChanged || model.device.access != .fullAccess { taking = nil }",
                                                                  "if model.device.access != .fullAccess { taking = nil }"),
             "Seite lädt beim Erscheinen": self.broken(PAGE, "        .accessibilityIdentifier(\"calendarTakeover\")\n",
@@ -455,8 +518,8 @@ class CalendarViewContracts(unittest.TestCase):
                                                 "        device = CalendarAgendaSnapshot(access: agenda.access)\n        Task { await allowFromUserAction() }\n"),
             "Abfrage im Blick": self.broken(AGENDA, "            let events = try reader.events(in: window)\n",
                                             "            Task { try await reader.requestAccessFromUserAction() }\n            let events = try reader.events(in: window)\n"),
-            "Abfrage aus den Gesprächen": self.broken("iPhone/MeetingLibrary.swift", "CalendarButton { calendarRoute = .list }",
-                                                      "CalendarButton { calendarRoute = .list; Task { try await EventKitCalendarStore().requestAccessFromUserAction() } }"),
+            "Abfrage aus den Gesprächen": self.broken("iPhone/MeetingLibrary.swift", "CalendarButton { openCalendar() }",
+                                                      "CalendarButton { openCalendar(); Task { try await EventKitCalendarStore().requestAccessFromUserAction() } }"),
             "Abfrage beim Wechsel des Zeitraums": self.broken(SHEET, "    // MARK: Zeitraum\n",
                                                               "    func changed() { Task { await model.allowFromUserAction() } }\n    // MARK: Zeitraum\n"),
             "Abfrage ohne Empfänger aus einer Hilfsfunktion": self.broken(MODEL, "    /// Liest nur. Ohne vollen Zugriff",
@@ -517,8 +580,8 @@ class CalendarViewContracts(unittest.TestCase):
     def test_recording_from_an_appointment_starts_with_everything_off_and_has_one_way_out(self):
         takeover_guard(self.sources)
         probes = {
-            "Auswahl ohne Tipp": self.broken(SHEET, "            model.reload()\n        }\n        // Zurück aus den Systemeinstellungen",
-                                             "            model.reload()\n            taking = model.device.events.first.map { CalendarTakeoverRequest(event: $0, source: .device, timed: true) }\n        }\n        // Zurück aus den Systemeinstellungen"),
+            "Auswahl ohne Tipp": self.broken(SHEET, "drafts: timedDrafts)\n        }\n        // Zurück aus den Systemeinstellungen",
+                                             "drafts: timedDrafts)\n            taking = model.device.events.first.map { CalendarTakeoverRequest(event: $0, source: .device, timed: true) }\n        }\n        // Zurück aus den Systemeinstellungen"),
             "Aufnehmen auch bei Vergangenem": self.broken(SHEET, "guard let recording, model.range == .upcoming else { return nil }", "guard let recording else { return nil }"),
             "Aufnehmen trotz laufender Aufnahme": self.broken(PAGE, "        .disabled(blocked)\n", ""),
             "Zweiter Weg hinaus": self.broken(SHEET, "            if let next = request() { taking = next }\n", "            if let next = request() { taking = next; recording.start(next.event, CalendarSharingPermissions()) }\n"),
@@ -537,13 +600,41 @@ class CalendarViewContracts(unittest.TestCase):
                                                                 "            liveMeeting.presentCalendarMeeting(event, permissions: permissions)\n"),
             "Termin bleibt in „Gespräche“ stehen": self.broken(LIBRARY, "        calendarStart = nil\n        liveMeeting.presentCalendarMeeting", "        liveMeeting.presentCalendarMeeting"),
             "Termin gesichert": self.broken(LIBRARY, "struct CalendarStart {", "struct CalendarStart: Codable {"),
-            "Aufnahme trotz laufender Besprechung": self.broken(LIBRARY, "blocked: liveMeeting.showsAsRunning || LiveMeetingModel.activeId != nil", "blocked: false"),
+            "Aufnahme trotz laufender Besprechung": self.broken(LIBRARY, "CalendarRecording(blocked: calendarBlocked,", "CalendarRecording(blocked: false,"),
+            "Vorschlag startet ohne Auswahl": self.broken(LIBRARY, "            calendarSuggested = nil\n        }\n    }\n",
+                                                          "            calendarSuggested = nil\n        }.onAppear { liveMeeting.presentCalendarMeeting(request.event, permissions: .init()) }\n    }\n"),
             "Zweiter Aufrufer": self.broken("iPhone/ModelPanel.swift", "struct AblageMenuItem: View {",
                                            "@MainActor func calendarShortcut(_ event: CalendarEvent) { MeetingLibrary.shared.liveMeeting.presentCalendarMeeting(event, permissions: .init()) }\nstruct AblageMenuItem: View {"),
         }
         for what, changed in probes.items():
             with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
                 takeover_guard(changed)
+
+    def test_capsule_suggestion_loads_once_per_calendar_tap_and_only_queries_memory(self):
+        suggestion_guard(self.sources)
+        probes = {
+            "Aktion beim Erscheinen": self.broken(SHEET, "            model.loadSuggestions(recording?.suggestions, drafts: timedDrafts)\n",
+                                                  "            model.loadSuggestions(CalendarSuggestionLoad(action: CalendarSuggestionLoadAction(), cache: CalendarCurrentSuggestions()), drafts: timedDrafts)\n"),
+            "Aktion für „Termin planen“": self.broken(LIBRARY, "{ calendarRoute = .plan }", "{ calendarLoad = CalendarSuggestionLoadAction(); calendarRoute = .plan }"),
+            "Aktion bleibt nach dem Schließen": self.broken(LIBRARY, "        calendarLoad = nil\n        guard let start = calendarStart", "        guard let start = calendarStart"),
+            "Laden beim Zurückkehren": self.broken(SHEET, "        if calendarChanged { recording?.suggestions?.cache.invalidate() }\n",
+                                                   "        if calendarChanged { recording?.suggestions?.cache.invalidate() }\n        model.loadSuggestions(recording?.suggestions, drafts: timedDrafts)\n"),
+            "Laden aus der Zeile": self.broken(BAR, "        blocked() ? nil : cache.suggestions(at: now).first\n",
+                                               "        blocked() ? nil : cache.suggestions(at: now).first ?? CalendarSheetModel.forSheet().device.events.first\n"),
+            "Zeile lädt beim Erscheinen": self.broken(BAR, "        .id(dismissed)\n", "        .id(dismissed)\n        .onAppear { dismissed += 1 }\n"),
+            "Laden am Blick vorbei": self.broken(MODEL, "        agenda.loadSuggestions(into: load.cache, action: load.action, drafts: drafts)\n",
+                                                 "        agenda.loadSuggestions(into: load.cache, action: load.action, drafts: drafts)\n        try? load.cache.loadFromUserAction(action: load.action, reader: CalendarReader(store: EventKitCalendarStore()), in: DateInterval())\n"),
+            "Abfrage beim Laden der Vorschläge": self.broken(AGENDA, "        try? cache.loadFromUserAction(action: action, reader: reader, in: window, drafts: drafts, now: now)\n",
+                                                             "        Task { try await reader.requestAccessFromUserAction() }\n        try? cache.loadFromUserAction(action: action, reader: reader, in: window, drafts: drafts, now: now)\n"),
+            "Vorschlag startet die Aufnahme": self.broken(LIBRARY, "            calendarSuggested = CalendarTakeoverRequest(event: event,",
+                                                          "            liveMeeting.presentCalendarMeeting(event, permissions: .init()); calendarSuggested = CalendarTakeoverRequest(event: event,"),
+            "Vorschlag auch während einer Besprechung": self.broken(LIBRARY, "{ LiveMeetingCapsuleSlot(capsule: suggestionBar) }", "{ suggestionBar }"),
+            "Zweite Zeile": self.broken("iPhone/ModelPanel.swift", "struct AblageMenuItem: View {",
+                                       "@MainActor func extraBar() -> some View { CalendarSuggestionBar(cache: MeetingLibrary.shared.liveMeeting.calendarSuggestions, blocked: { false }) { _ in } }\nstruct AblageMenuItem: View {"),
+        }
+        for what, changed in probes.items():
+            with self.subTest(counterprobe=what), self.assertRaises(AssertionError):
+                suggestion_guard(changed)
 
     def test_drafts_are_protected_local_and_never_overwrite_an_unreadable_file(self):
         source = self.sources[STORE]
@@ -608,10 +699,11 @@ class CalendarViewContracts(unittest.TestCase):
                                                        "\")\n                .font(.subheadline).accessibilityIdentifier(\"calendarAskText\")"),
             "Zustand fällt in einen Sammelfall": self.broken(SHEET, "        case .unknown:\n", "        default:\n"),
             "Hinweis zum Ende fehlt": self.broken(PAGE, " Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt.", ""),
-            "Hinweis zum Stand fehlt": self.broken(PAGE, " Ein Stand, der mit diesen Angaben entsteht, wird nach dem Ende nicht aufbewahrt.", ""),
+            "Hinweis zum Stand hängt nicht an der einen Stelle": self.broken(PAGE, '(CalendarTakeoverChoice.archiveKeepsTakeover ? "" : " " + standRemoved)', '""'),
             "Einwilligung nicht genannt": self.broken(PAGE, "            Text(CalendarTakeoverText.consent)\n", "            Text(\"\")\n"),
             "Versprechen auf der Seite": self.broken(PAGE, "Alles ist zunächst aus. \" +", "Alles ist zunächst aus und wird später mit dem PC abgeglichen. \" +"),
-            "Text sagt Aufbewahren, die Logik entfernt": self.broken(CHOICE, "public static let archiveKeepsTakeover = false", "public static let archiveKeepsTakeover = true"),
+            "Text sagt Entfernen, die Logik bewahrt auf": self.broken(CHOICE, "public static let archiveKeepsTakeover = true", "public static let archiveKeepsTakeover = false"),
+            "Hinweis verkürzt": self.broken(PAGE, " Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.", ""),
             "Archivgrenze an zweiter Stelle": self.broken(SHEET, "    // MARK: Zeitraum\n", "    var keeps: Bool { CalendarTakeoverChoice.archiveKeepsTakeover }\n    // MARK: Zeitraum\n"),
             "Text hängt nicht an der einen Stelle": self.broken(PAGE, "(CalendarTakeoverChoice.archiveKeepsTakeover ? kept : removed)", "kept"),
         }
