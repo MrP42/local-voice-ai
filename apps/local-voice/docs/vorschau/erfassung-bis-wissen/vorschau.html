@@ -311,6 +311,16 @@ const S=[
  <p style="font-size:12px;color:var(--sec);margin:6px 4px 0;line-height:1.35">Was du ausschaltest, wird aus dieser Besprechung entfernt.</p>
  <div class="gh">Zusätzlich an das Sprachmodell</div><div class="list"><div class="frm"><div>Titel</div><div class="sw on"></div></div><div class="frm" style="opacity:.45"><div>Zeit</div><div class="sw"></div></div><div class="frm" style="opacity:.45"><div>Ort</div><div class="sw"></div></div><div class="frm"><div>Teilnehmende</div><div class="sw"></div></div></div>
  <p style="font-size:12px;color:var(--sec);margin:6px 4px 10px;line-height:1.35">Änderst du, was an das Sprachmodell geht, beginnt der Stand neu: Was mit den bisherigen Angaben entstanden ist, wird entfernt. Was schon an das Sprachmodell gegangen ist, lässt sich nicht zurückholen.</p>
+ </div><div class="homei"></div>`},
+{t:'32 · Einwilligung: sagen, was noch fehlt',d:'Folge zu #1194 (Bilder vom Simulator). Bisher war der Startknopf blass, ohne Grund, und stand unter dem sichtbaren Bereich. Jetzt stehen Hinweis und Startknopf fest am unteren Rand; der Hinweis nennt, was fehlt (Zweck, wer verantwortlich ist), und ein Tipp springt in das Feld. Sind alle Angaben da, verschwindet der Hinweis und der Knopf wird aktiv. „Abbrechen“ steht darunter und nicht in der Kopfleiste, damit der Titel nicht gekürzt wird. Bei sehr großer Schrift bleibt alles im Formular, und der Titel wird mehrzeilig statt gekürzt.',
+ h:()=>sb+head('Gespräche',['cal','plus'])+`<div class="body">${liste}</div><div class="dim"></div><div class="sheet" style="overflow:hidden;padding-bottom:0"><div class="grab"></div><div class="sh" style="justify-content:center"><b style="font-size:16px">Besprechung aufnehmen</b></div>
+ <div class="list"><div class="frm"><div>TEST Teamrunde Haushalt</div></div></div>
+ <div class="list" style="margin-top:14px"><div class="frm"><div>${i('mic','s')} Zustimmung umfasst: <b>Aufnahme</b> und <b>Transkription</b> auf diesem iPhone.</div></div><div class="frm"><div>${i('spark','s')} Optional zusätzlich: <b>KI-Auswertung</b> auf dem iPhone</div><div class="sw"></div></div></div>
+ <div class="list" style="margin-top:14px"><div class="frm"><div>Protokoll der Besprechung</div></div><div class="frm"><div style="color:var(--sec)">Verantwortlich (z. B. Amt 12)</div></div><div class="frm"><div>Löschfrist: 90 Tage</div><div style="color:var(--sec)">− +</div></div><div class="frm"><div>Widerruf<small>Aufnahme stoppen, Dokument löschen</small></div></div></div>
+ <p style="font-size:12px;color:var(--sec);margin:6px 4px 0;line-height:1.35">Alle Anwesenden müssen vor dem Start zugestimmt haben. Deine Bestätigung wird mit Zeitpunkt an der Aufnahme gespeichert.</p>
+ <div style="position:sticky;bottom:0;margin:12px -16px 0;padding:10px 20px 18px;background:var(--bg);border-top:1px solid var(--line,rgba(127,127,127,.25))">
+ <div style="font-size:13px;min-height:30px;display:flex;align-items:center;gap:6px">${i('q','s')}Zum Starten fehlt noch: wer verantwortlich ist.</div>
+ <div class="btn" style="opacity:.4;margin-top:6px">Alle haben zugestimmt – Aufnahme starten</div><div style="text-align:center;font-size:15px;color:var(--sec);padding:12px 0 0">Abbrechen</div></div>
  </div><div class="homei"></div>`}];
 
 const q=new URLSearchParams(location.search),s=+q.get('s'),t=q.get('t');

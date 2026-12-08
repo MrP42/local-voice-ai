@@ -5,9 +5,11 @@ import SwiftUI
 // LiveStandViews.swift, LiveTableView.swift; Vorschau docs/vorschau/erfassung-bis-wissen.
 
 /// Einwilligung vor dem Start und bei „Person kommt hinzu“. Ohne vollständige
-/// Angaben bleibt der Startknopf aus.
+/// Angaben bleibt der Startknopf aus; darunter steht dann, was fehlt (lva#1194). Bei gewöhnlicher Schriftgröße
+/// stehen Hinweis und Startknopf fest am unteren Rand, bei sehr großer Schrift am Ende des Formulars.
 struct ConsentSheet: View {
     enum Mode { case start, personJoined(Double) }
+    private enum Entry { case purpose, controller }
     let mode: Mode
     let onConfirm: (ConsentRecord, String) -> Void
     let onCancel: () -> Void
@@ -17,6 +19,8 @@ struct ConsentSheet: View {
     // KI-Auswertung ist Opt-in je Aufnahme: nie vorbelegt, nicht gespeichert.
     @State private var ai = false
     @State private var title = ""
+    @FocusState private var focus: Entry?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(mode: Mode, initialTitle: String = "", onConfirm: @escaping (ConsentRecord, String) -> Void,
          onCancel: @escaping () -> Void) {
@@ -32,11 +36,66 @@ struct ConsentSheet: View {
                              purpose: purpose, controller: controller, retentionDays: retentionDays, audioOffset: offset)
     }
 
+    /// Die Angaben, die der Einwilligung noch fehlen, in der Reihenfolge des Formulars.
+    private var missing: [Entry] {
+        var entries: [Entry] = []
+        if purpose.trimmingCharacters(in: .whitespaces).isEmpty { entries.append(.purpose) }
+        if controller.trimmingCharacters(in: .whitespaces).isEmpty { entries.append(.controller) }
+        return entries
+    }
+    /// Sagt, warum der Startknopf aus ist. Leer, sobald die Einwilligung vollständig ist.
+    private var missingHint: String? {
+        guard !record.isComplete else { return nil }
+        let names = missing.map { $0 == .purpose ? "der Zweck" : "wer verantwortlich ist" }
+        guard !names.isEmpty else { return "Die Angaben sind noch nicht vollständig." }
+        return (isStart ? "Zum Starten fehlt noch: " : "Zum Fortsetzen fehlt noch: ") + names.joined(separator: " und ") + "."
+    }
+    private var pinsActions: Bool { !typeSize.isAccessibilitySize }
+
+    /// Hinweis und Startknopf. Ein Tipp auf den Hinweis springt in das erste fehlende Feld.
+    @ViewBuilder private var confirmBlock: some View {
+        if let missingHint {
+            Button { focus = missing.first } label: {
+                Label(missingHint, systemImage: "exclamationmark.circle")
+                    .font(.footnote).foregroundStyle(VoicePalette.text)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Springt in das fehlende Feld")
+            .accessibilityIdentifier("consentMissing")
+        }
+        Button { onConfirm(record, title) } label: {
+            Text(isStart ? "Alle haben zugestimmt – Aufnahme starten" : "Alle haben zugestimmt – fortsetzen")
+                .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(VoicePalette.ink)
+        }
+        .buttonStyle(VoicePrimaryButtonStyle(recording: false))
+        .disabled(!record.isComplete).opacity(record.isComplete ? 1 : 0.4)
+        .accessibilityIdentifier("consentConfirm")
+    }
+    /// Fester unterer Rand bei gewöhnlicher Schriftgröße: deckend, damit das Formular nicht durchscheint.
+    /// „Abbrechen“ steht hier und nicht in der Kopfleiste: Dort kürzte es „Besprechung aufnehmen“.
+    private var pinnedActions: some View {
+        VStack(spacing: 4) {
+            confirmBlock
+            Button("Abbrechen", role: .cancel, action: onCancel).frame(maxWidth: .infinity, minHeight: 44)
+        }
+            .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 4)
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) { Divider() }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 if isStart {
-                    Section { TextField("Titel, z. B. Teamrunde Haushalt", text: $title) }
+                    Section {
+                        // Bei sehr großer Schrift mehrzeilig, sonst wird ein vorbelegter Titel gekürzt.
+                        if typeSize.isAccessibilitySize {
+                            TextField("Titel, z. B. Teamrunde Haushalt", text: $title, axis: .vertical).lineLimit(1...4)
+                        } else {
+                            TextField("Titel, z. B. Teamrunde Haushalt", text: $title)
+                        }
+                    }
                 }
                 Section {
                     Label { Text("Zustimmung umfasst: **Aufnahme** und **Transkription** auf diesem iPhone.") } icon: { Image(systemName: "record.circle") }
@@ -45,8 +104,9 @@ struct ConsentSheet: View {
                     }.frame(minHeight: 44)
                 }
                 Section {
-                    TextField("Zweck", text: $purpose)
-                    TextField("Verantwortlich (z. B. Amt 12)", text: $controller)
+                    TextField("Zweck", text: $purpose).focused($focus, equals: .purpose).accessibilityIdentifier("consentPurpose")
+                    TextField("Verantwortlich (z. B. Amt 12)", text: $controller).focused($focus, equals: .controller)
+                        .accessibilityIdentifier("consentController")
                     Stepper("Löschfrist: \(retentionDays) Tage", value: $retentionDays, in: 1...3650)
                     LabeledContent("Widerruf", value: "Aufnahme stoppen, Dokument löschen")
                 } footer: {
@@ -54,17 +114,14 @@ struct ConsentSheet: View {
                          ? "Alle Anwesenden müssen vor dem Start zugestimmt haben. Kommt jemand hinzu, pausiere die Aufnahme und hole die Zustimmung erneut ein. Deine Bestätigung wird mit Zeitpunkt an der Aufnahme gespeichert."
                          : "Die Aufnahme ist pausiert. Erst wenn auch die neu hinzugekommene Person zugestimmt hat, geht es weiter.")
                 }
-                Section {
-                    Button { onConfirm(record, title) } label: {
-                        Text(isStart ? "Alle haben zugestimmt – Aufnahme starten" : "Alle haben zugestimmt – fortsetzen")
-                            .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(VoicePalette.ink)
+                if !pinsActions {
+                    Section {
+                        confirmBlock
+                        Button("Abbrechen", role: .cancel, action: onCancel).frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(VoicePrimaryButtonStyle(recording: false))
-                    .disabled(!record.isComplete).opacity(record.isComplete ? 1 : 0.4)
-                    .accessibilityIdentifier("consentConfirm")
-                    Button("Abbrechen", role: .cancel, action: onCancel).frame(maxWidth: .infinity, minHeight: 44)
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if pinsActions { pinnedActions } }
             .navigationTitle(isStart ? "Besprechung aufnehmen" : "Person kommt hinzu")
             .navigationBarTitleDisplayMode(.inline)
         }

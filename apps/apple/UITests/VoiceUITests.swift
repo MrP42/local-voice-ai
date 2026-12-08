@@ -732,6 +732,45 @@ final class VoiceUITests: XCTestCase {
         XCTAssertEqual(takeTitle.value as? String, "0", "Abbrechen lässt die Freigaben, wie sie waren")
         #endif
     }
+    /// Einwilligung vor der Aufnahme (lva#1194): Fehlt eine Angabe, sagt das Blatt, welche, statt nur einen blassen Knopf zu
+    /// zeigen. Der Startknopf steht ohne Scrollen im Bild; ein Tipp auf den Hinweis springt in das fehlende Feld.
+    func testConsentSaysWhatIsMissingAndKeepsStartInReach() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(de)", "-AppleLocale", "de_DE", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let meeting = app.buttons["recordMeeting"]
+        XCTAssertTrue(meeting.waitForExistence(timeout: 10)); meeting.tap()
+        let confirm = app.buttons["consentConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 15))
+        XCTAssertTrue(confirm.isHittable, "Der Startknopf steht ohne Scrollen im Bild")
+        // „Verantwortlich“ bleibt über Läufe gespeichert: ein früherer Eintrag wird erst geleert.
+        let controller = app.textFields["consentController"]
+        XCTAssertTrue(bring(controller, in: app))
+        if let old = controller.value as? String, !old.isEmpty, old != controller.placeholderValue {
+            controller.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            controller.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        }
+        let missing = app.buttons["consentMissing"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 5), "Ohne Verantwortlichen sagt das Blatt, was fehlt")
+        XCTAssertTrue(missing.label.contains("wer verantwortlich ist"), missing.label)
+        XCTAssertFalse(confirm.isEnabled, "Ohne Verantwortlichen startet nichts")
+        XCTAssertTrue(confirm.isHittable)
+        keepScreenshot(app, name: "Einwilligung-fehlt")
+        // Der Hinweis springt in das fehlende Feld; ausgefüllt verschwindet er, und der Start ist frei.
+        missing.tap()
+        app.typeText("TEST Amt 12")
+        XCTAssertTrue(missing.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(controller.value as? String, "TEST Amt 12", "Der Tipp auf den Hinweis hat das fehlende Feld geöffnet")
+        XCTAssertTrue(confirm.isEnabled)
+        keepScreenshot(app, name: "Einwilligung-vollstaendig")
+        cancelConsent(app)
+        XCTAssertTrue(settle(add), "Abbrechen startet nichts")
+        XCTAssertFalse(app.buttons["liveMeetingBar"].exists)
+        #endif
+    }
     /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
     /// zwei Symbole, Ablage und Plus (in „Gespräche“ seit I3 Kalender und Plus), also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
     /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
