@@ -872,13 +872,14 @@ final class VoiceUITests: XCTestCase {
             let title = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "AX5")
             keepScreenshot(app, name: "Kopfzeile-\(tab)-AX5")
             #if canImport(UIKit)
-            // Schriftgröße aus der Höhe der (einzeiligen) Titelzeile, dann die Breite des ganzen Texts in dieser Größe.
-            // Gekürzt fehlte fast die Hälfte; 15 % Spielraum fangen Rundung und Zeilenabstand ab.
-            let unit = UIFont.systemFont(ofSize: 100, weight: .bold).lineHeight / 100
-            let size = title.height / unit
-            let needed = (tab as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: .bold)]).width
-            XCTContext.runActivity(named: "\(tab) (AX5): Titel \(title.width)×\(title.height) pt, Schrift ≈ \(size) pt, ganzer Text \(needed) pt") { _ in }
-            XCTAssertGreaterThanOrEqual(title.width, needed * 0.85,
+            // Großtitel-Schrift bei AX5 (34 pt fett, mit der Schriftgrößen-Kurve von `.largeTitle` skaliert) und die Breite
+            // des ganzen Texts darin; gekürzt fehlte fast die Hälfte. Toleranz nur für Rundung (2 pt).
+            let ax5 = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge)
+            let font = UIFontMetrics(forTextStyle: .largeTitle)
+                .scaledFont(for: UIFont.systemFont(ofSize: 34, weight: .bold), compatibleWith: ax5)
+            let needed = (tab as NSString).size(withAttributes: [.font: font]).width
+            XCTContext.runActivity(named: "\(tab) (AX5): Titel \(title.width)×\(title.height) pt, Großtitel \(font.pointSize) pt, ganzer Text \(needed) pt") { _ in }
+            XCTAssertGreaterThanOrEqual(title.width, needed - 2,
                                         "\(tab) (AX5): Der Titel ist gekürzt (\(title.width) statt \(needed) pt)")
             #endif
         }
@@ -893,9 +894,13 @@ final class VoiceUITests: XCTestCase {
         // Zeile (`.large`, Bedienungshilfen-Größen) kann ein ausgeblendeter kleiner Titel daneben im Baum stehen: Es zählt
         // der sichtbare, höchste.
         let matches = bar.staticTexts.matching(NSPredicate(format: "label == %@", tab))
-        _ = matches.firstMatch.waitForExistence(timeout: 10)
-        let title = matches.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
-            .max { $0.frame.height < $1.frame.height } ?? matches.firstMatch
+        var title = matches.firstMatch
+        let end = Date().addingTimeInterval(10)
+        repeat {
+            if let shown = matches.allElementsBoundByIndex.filter({ $0.exists && $0.isHittable })
+                .max(by: { $0.frame.height < $1.frame.height }) { title = shown; break }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < end
         XCTAssertTrue(settle(title), "\(tab) (\(state)): Der Titel steht nicht sichtbar in der Kopfleiste", file: file, line: line)
         XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
         XCTAssertTrue(settle(app.buttons[more]), "\(tab) (\(state)): Das Menü „Mehr“ fehlt in der Kopfleiste", file: file, line: line)
