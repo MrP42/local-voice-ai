@@ -972,15 +972,16 @@ final class VoiceUITests: XCTestCase {
                 // Halb oben angeschnitten: nur ein kurzer Zug zurück, damit es nicht um das Ziel pendelt.
                 if frame.minY < window.minY {
                     let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-                    start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: window.minY - frame.minY + 40)))
+                    start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: min(window.minY - frame.minY + 40, window.height * 0.4))))
                     continue
                 }
             }
             app.swipeUp(velocity: .slow)
         }
         // Nach dem letzten Wisch noch einmal prüfen.
+        guard element.exists else { return false }
         let frame = element.frame
-        return element.exists && frame.minY >= window.minY && frame.maxY <= window.maxY && element.isHittable && settle(element)
+        return frame.minY >= window.minY && frame.maxY <= window.maxY && element.isHittable && settle(element)
     }
     /// Nur beobachten: kein Swipe/Tipp darf einen fehlenden Zitat-Scroll im Produkt verdecken.
     /// Synchrones Polling auf MainActor vermeidet nichtisolierte NSPredicate-Callbacks unter Swift 6.
