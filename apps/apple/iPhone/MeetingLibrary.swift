@@ -235,6 +235,7 @@ final class MeetingLibrary: ObservableObject {
     /// und Live-Stand in einem Schritt ins Archiv. Erst danach wird der Laufend-Ordner
     /// entfernt; scheitert etwas, bleibt er für den nächsten Versuch.
     func importLive(_ url: URL, _ session: LiveMeetingModel.SessionFile) async {
+        let session = session.withoutCalendarForArchive()
         guard let archive, !importingLive.contains(session.id) else { return }
         importingLive.insert(session.id); defer { importingLive.remove(session.id) }
         let folder = url.deletingLastPathComponent()
@@ -258,7 +259,8 @@ final class MeetingLibrary: ObservableObject {
             let live = MeetingArchive.LiveImport(consent: session.consent, live: session.live.legacyView, segments: session.segments, notes: session.notes,
                                                  deferredRefinement: session.deferredRefinement, title: session.title,
                                                  participantNames: session.participantNames, startedAt: session.startedAt, kind: session.kind,
-                                                 liveStand: session.live, markers: session.markers)
+                                                 liveStand: session.live, markers: session.markers,
+                                                 calendarDerivedFieldsRemoved: session.calendarDerivedFieldsRemoved)
             // Feste Kennung = Sitzungskennung: nach einem Absturz liefert die Wiederholung dasselbe Dokument.
             _ = try await archive.importMedia(url, duration: duration, live: live, id: session.id,
                 minutesRouteKey: UserDefaults.standard.string(forKey: ModelSelection.settingsKey(.meetingMinutes)))
@@ -958,12 +960,48 @@ struct MeetingLibraryView: View {
     @State private var showAblage = AblageButton.opensAtLaunch
     /// Blatt „Termine“ (I3, lva#1138): Liste über den Kalender-Knopf, Formular über „Termin planen“ im Plus-Menü.
     @State private var calendarRoute: CalendarRoute?
+    /// Aus dem Blatt „Termine“ gewählt; die Aufnahme öffnet erst, wenn das Blatt zu ist. Steht nur im Speicher.
+    @State private var calendarStart: CalendarStart?
+    /// Vorschlag aus der Kapsel, zu dem gerade die Auswahl offen ist.
+    @State private var calendarSuggested: CalendarTakeoverRequest?
 
     init(voice: VoiceModel, capsule: AnyView, recovery: AnyView?, startAssistant: @escaping () -> Void) {
         self.voice = voice
         self.capsule = capsule
         self.recovery = recovery
         self.startAssistant = startAssistant
+    }
+
+    /// Was das Blatt „Termine“ braucht, um eine Aufnahme anzustoßen. Es schließt sich zuerst; `startFromCalendar` öffnet danach.
+    private var calendarRecording: CalendarRecording {
+        CalendarRecording(blocked: calendarBlocked, suggestions: liveMeeting.calendarSuggestions) { event, permissions in
+            calendarStart = CalendarStart(event: event, permissions: permissions)
+            calendarRoute = nil
+        }
+    }
+
+    /// Es läuft schon eine Aufnahme oder ein Diktat.
+    private var calendarBlocked: Bool { liveMeeting.showsAsRunning || LiveMeetingModel.activeId != nil }
+
+    /// Nach dem Schließen des Blatts: Einwilligung zur Aufnahme mit dem gewählten Termin und genau den erteilten Freigaben.
+    private func startFromCalendar() {
+        guard let start = calendarStart else { return }
+        calendarStart = nil
+        liveMeeting.presentCalendarMeeting(start.event, permissions: start.permissions)
+    }
+
+    /// Vorschlag für einen laufenden Termin; steht über der Aufnahme-Kapsel und wie sie nur, solange keine Besprechung läuft.
+    private var suggestionBar: AnyView {
+        AnyView(CalendarSuggestionBar(cache: liveMeeting.calendarSuggestions, blocked: { LiveMeetingModel.activeId != nil }) { event in
+            calendarSuggested = CalendarTakeoverRequest(event: event, source: event.id.hasPrefix("draft:") ? .draft : .device)
+        })
+    }
+
+    private func suggestionSheet(_ request: CalendarTakeoverRequest) -> some View {
+        CalendarSuggestionSheet(request: request) { permissions in
+            calendarStart = CalendarStart(event: request.event, permissions: permissions)
+            calendarSuggested = nil
+        }
     }
 
     /// Sichtbare Einträge nach Art und Suche, nach Tagen gruppiert (neueste zuerst).
@@ -1110,6 +1148,7 @@ struct MeetingLibraryView: View {
             .scrollContentBackground(.hidden)
             .background(VoicePalette.background)
             // Kopfzeile und Suche wie in allen Reitern: großer Titel oben in der Leiste, Suche beim Herunterziehen.
+            .safeAreaInset(edge: .bottom, spacing: 0) { LiveMeetingCapsuleSlot(capsule: suggestionBar) }
             .safeAreaInset(edge: .bottom, spacing: 0) { LiveMeetingCapsuleSlot(capsule: capsule) }
             .searchable(text: $query, prompt: "Titel, Person oder Inhalt")
             .navigationTitle("Gespräche").toolbarTitleDisplayMode(.inlineLarge)
@@ -1139,7 +1178,7 @@ struct MeetingLibraryView: View {
             // die Leiste den großen Titel schon in Standardgröße („Gesprä…“): Deshalb steht die Ablage in diesem Reiter als eigener
             // Abschnitt „Ablage öffnen“ im Plus-Menü, darunter die Einstellungen. Die anderen Reiter behalten den Ordner-Knopf.
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { CalendarButton { calendarRoute = .list } }
+                ToolbarItem(placement: .topBarTrailing) { CalendarButton(suggestions: liveMeeting.calendarSuggestions) { calendarRoute = .list } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button("Besprechung aufnehmen", systemImage: "record.circle") { liveMeeting.present() }
@@ -1167,7 +1206,8 @@ struct MeetingLibraryView: View {
                 }
             }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }
-            .sheet(item: $calendarRoute) { route in CalendarSheetHost(route: route) }
+            .sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }
+            .sheet(item: $calendarSuggested, onDismiss: startFromCalendar) { request in suggestionSheet(request) }
             .fileImporter(isPresented: $importer, allowedContentTypes: [.audio, .movie], allowsMultipleSelection: false) { result in
                 switch result {
                 case .success(let urls):
@@ -1203,6 +1243,12 @@ struct MeetingLibraryView: View {
         .task { await library.importProbe() }
         #endif
     }
+}
+
+/// Termin und Freigaben auf dem Weg vom Blatt „Termine“ in die Einwilligung zur Aufnahme; nur im Speicher.
+struct CalendarStart {
+    let event: CalendarEvent
+    let permissions: CalendarSharingPermissions
 }
 
 /// Offene Zustimmung zu einer externen Protokoll-Auswertung (lva#801 T3b). Keine Inhalte, nur Bezug und Ziel.
