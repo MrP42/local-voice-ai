@@ -564,7 +564,7 @@ def text_guard(sources):
     assert 'static let conversation = "Alles ist zunächst aus. " + (keepsTakeover ? kept : removed)' in page
     assert len(re.findall(r"\bkeepsTakeover\b", code(page))) == 2
     readers = {path: len(re.findall(r"\barchiveKeepsConfirmedTakeover\b", code(source))) for path, source in sources.items()}
-    assert {path: count for path, count in readers.items() if count} == {CORE: 2, PAGE: 1}, readers
+    assert {path: count for path, count in readers.items() if count} == {CORE: 3, PAGE: 1}, readers
     assert not re.search(r"\bcalendarArchiveProjection\b|\bwithoutCalendarForArchive\b", code(page))
     # Ein Stand, den Kalenderangaben beeinflusst haben, kommt bei beiden Grenzen nicht ins Archiv: Der Satz steht immer da.
     assert '"Nur Angaben, die du oben übernimmst. ' + TAKEOVER_SENTENCES[3] + ' " + standRemoved' in page

@@ -51,6 +51,15 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
     Weitergabe. Ein bloßer Kalenderzugriff oder das Anzeigen eines Vorschlags
     reicht nicht. Die Terminverknüpfung der bestätigten Agenda wird entfernt;
     ihre ID entsteht stabil aus der Sitzungs-ID für Wiederanlauf/Importwiederholung.
+- **Sitzungsbezogener Nachweis:** Erhalt verlangt zusätzlich
+  `CalendarLocalOrigin.archiveTakeoverConfirmed == true`. Nur `install` setzt den
+  optionalen Nachweis bei einer neuen Übernahme-ID unter Variante A. Er übersteht
+  den lokalen JSON-Wiederanlauf; in alten JSON-Ständen fehlt er und die
+  Kalenderkopien werden wie bei `false` entfernt, mit und ohne Modelleinsatz.
+  Erneutes Installieren derselben Übernahme sowie Freigabeänderungen und Widerruf
+  bewahren den gespeicherten Nachweis, auch dessen Fehlen. Erst eine neue
+  Übernahme mit dem neuen Hinweis erlaubt Erhalt. Mit `calendarOrigin` wird der
+  Nachweis vor Archiv, Export und Weitergabe entfernt.
 - **Inhaltsbereinigung bei beiden Varianten:**
   `calendarArchiveContent()` entfernt zuerst den gesamten Stand, wenn
   `modelInfluencedStand` gesetzt ist: Zusammenfassung, Blöcke, offene Vorschläge
@@ -62,7 +71,7 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   kann den Stand beeinflussen und löst dieselbe Entfernung aus. Der Merker bleibt
   in der lokalen Sitzung bis zu dieser Bereinigung wirksam, auch nach Wiederanlauf.
   Ohne Modelleinsatz bleiben eigenständiger Stand und eigene Agenda samt Belegen
-  erhalten; die übernommene Agenda bleibt nur bei `true` erhalten.
+  erhalten; die übernommene Agenda bleibt nur bei `true` und vorhandenem Nachweis erhalten.
   Rohereignis, Kalender-ID, nicht übernommene Felder, Modellfreigaben und vom
   Modell beeinflusster Stand aus Kalenderfeldern verlassen das Gerät nie und
   werden vor Archivierung entfernt. `calendarOrigin` wird bei beiden Werten
