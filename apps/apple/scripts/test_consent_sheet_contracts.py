@@ -88,7 +88,11 @@ def ui_test_guard(t, tests):
     body = tests.split("func testConsentSaysWhatIsMissingAndKeepsStartInReach()", 1)[1].split("\n    func ", 1)[0]
     for line in ('"consentMissing"', '"consentConfirm"', '"consentController"', "wer verantwortlich ist", "cancelConsent("):
         t.assertIn(line, body)
-    t.assertEqual(tests.count('["consentTakeover"]'), 2)
+    t.assertEqual(tests.count('["consentTakeover"]'), 3)
+    # Lange Agenda bei größter Schrift: letzter Punkt lesbar, Startknopf am Formularende erreichbar (Codex zu #1206).
+    long = tests.split("func testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize()", 1)[1].split("\n    func ", 1)[0]
+    for line in ('"--calendar-probe-long-agenda"', "UICTContentSizeCategoryAccessibilityXXXL", '"TEST Punkt 14:"', 'app.buttons["consentConfirm"]'):
+        t.assertIn(line, long)
 
 
 class ConsentSheetContracts(unittest.TestCase):

@@ -617,6 +617,39 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(settle(calendar))
         #endif
     }
+    /// Variante A (lva#1138, #1206): Eine lange übernommene Agenda steht bei größter Schrift vollständig in der Einwilligung,
+    /// und der Startknopf am Ende des Formulars bleibt erreichbar.
+    func testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "--calendar-probe-long-agenda",
+                               "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15)); calendar.tap()
+        let record = app.buttons.matching(identifier: "calendarRecordDraft")
+            .matching(NSPredicate(format: "label CONTAINS %@", "TEST Rückblick Pilotstart")).firstMatch
+        XCTAssertTrue(bring(record, in: app)); record.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["calendarTakeoverEvent"].firstMatch.waitForExistence(timeout: 10))
+        let all = app.buttons["calendarTakeAll"]
+        XCTAssertTrue(bring(all, in: app)); all.tap()
+        let next = app.buttons["calendarTakeoverContinue"]
+        XCTAssertTrue(bring(next, in: app)); next.tap()
+        let preview = app.descendants(matching: .any)["consentTakeover"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 15), "Die übernommene Agenda steht in der Einwilligung")
+        keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-oben")
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "TEST Punkt 14:")).firstMatch
+        XCTAssertTrue(bring(last, in: app, drags: 30), "Auch der letzte Punkt der Agenda steht da")
+        keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-Ende")
+        let confirm = app.buttons["consentConfirm"]
+        XCTAssertTrue(bring(confirm, in: app, drags: 30), "Der Startknopf bleibt am Ende des Formulars erreichbar")
+        keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-Start")
+        let cancel = app.buttons["Abbrechen"].firstMatch
+        XCTAssertTrue(bring(cancel, in: app)); cancel.tap()
+        XCTAssertTrue(settle(calendar))
+        #endif
+    }
     /// I3 Teil B (lva#1138): Der Vorschlag über der Aufnahme-Kapsel erscheint erst, nachdem das Blatt „Termine“ über den
     /// Kalender-Knopf geöffnet war; „Termin planen“ im Plus-Menü lädt nichts. Ein Tipp öffnet nur die Auswahl, alles ist aus.
     /// „Schließen“ nimmt den Vorschlag weg, bis der Kalender wieder geöffnet wird.
