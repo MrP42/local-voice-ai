@@ -24,7 +24,7 @@ struct CalendarButton: View {
         } label: {
             // Bild mit eigenem 44-pt-Rahmen wie Ordner und Plus. Am Mac gemessen (06.12.2026): Mit Titel und Symbol als
             // Etikett maß der Knopf in der Kopfleiste nur 41 × 36 pt, auch mit eigenem Etikettstil samt 44-pt-Rahmen.
-            Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Termine").accessibilityHint("Zeigt Termine und eigene Entwürfe")
         .accessibilityIdentifier("conversationsCalendar")

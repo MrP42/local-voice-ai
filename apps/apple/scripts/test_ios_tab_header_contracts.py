@@ -15,6 +15,11 @@ I3 (lva#1138, Patrick 05.12.2026: „Kalender-Symbol oben rechts“; Zielbild §
 stehen Kalender und Plus in der Kopfzeile. Für ein drittes Symbol reicht der Platz nicht, deshalb führt dieser Reiter
 die Ablage als eigenen Abschnitt „Ablage öffnen“ im Plus-Menü, direkt über den Einstellungen. „Vorlesen“ und
 „Bibliothek“ behalten den Ordner-Knopf.
+
+Patrick 10.12.2026 (Gerät): „Die drei Punkte oben rechts haben immer noch keine Funktion und die Einstellungen sind immer
+noch unter dem Plus aufgeführt“. Jede Kopfzeile trägt deshalb ganz rechts das Menü „Mehr“ (`MoreMenu`, „…“) mit den
+Einstellungen; das Plus fügt nur hinzu. In „Gespräche“ steht dort auch „Ablage öffnen“, in „Bibliothek“ „Konto und Sync“.
+Drei Symbole, alle rechts; links nichts (ein Symbol links verdrängt iOS in ein „…“ ohne Funktion).
 """
 import pathlib
 import re
@@ -30,6 +35,12 @@ CALENDAR_ITEM = "ToolbarItem(placement: .topBarTrailing) { CalendarButton(sugges
 # Erstes Symbol der Kopfzeile je Reiter, links vom Plus.
 FIRST_ITEM = {"Gespräche": CALENDAR_ITEM, "Vorlesen": ABLAGE_ITEM, "Bibliothek": ABLAGE_ITEM}
 ABLAGE_MENU = "AblageMenuItem(shown: $showAblage)"
+# Menü „Mehr“ je Reiter, rechts vom Plus.
+MORE = {
+    "Gespräche": 'MoreMenu(identifier: "conversationsMore") {',
+    "Vorlesen": 'ToolbarItem(placement: .topBarTrailing) { MoreMenu(identifier: "pagesMore") }',
+    "Bibliothek": 'MoreMenu(identifier: "libraryMore") {',
+}
 # Reiter mit Zugang zur Ablage: Datei und der Anfang des Plus-Menüs, vor dem das erste Symbol stehen muss.
 ABLAGE_ACCESS = {
     "Gespräche": ("iPhone/MeetingLibrary.swift", 'Button("Besprechung aufnehmen"'),
@@ -102,16 +113,18 @@ def ablage_access_guard(sources):
     button = sources[BUTTON]
     assert "struct AblageButton: View {" in button
     assert '.accessibilityLabel("Ablage")' in button
-    assert 'Image(systemName: "folder").frame(minWidth: 44, minHeight: 44)' in button
+    # Kopfzeilen-Symbole: 30 pt Rahmen + 7 pt Rand der Leiste je Seite = 44 pt Trefferfläche (am Mac gemessen, #1206); mit
+    # 44 pt Rahmen maß jeder Knopf 58 pt, und drei davon kürzten „Gespräche“ zu „Gesprä…“.
+    assert 'Image(systemName: "folder").frame(minWidth: 30, minHeight: 44)' in button
     entry = button.split("struct AblageMenuItem: View {", 1)[1].split("\n}\n", 1)[0]
-    # Eigener Abschnitt: Trennlinie davor, dann der Eintrag; er öffnet dieselbe Seite wie der Knopf.
-    assert ('        Divider()\n        Button("Ablage öffnen", systemImage: "folder") { shown = true }\n'
+    # Der Eintrag öffnet dieselbe Seite wie der Knopf; die Trennlinie zu den Einstellungen setzt das Menü „Mehr“.
+    assert ('    var body: some View {\n        Button("Ablage öffnen", systemImage: "folder") { shown = true }\n'
             '            .accessibilityIdentifier("ablageMenuItem")\n') in entry
     calendar = sources[CALENDAR].split("struct CalendarButton: View {", 1)[1].split("\n}\n", 1)[0]
     # Nur das Symbol, mit 44 pt Trefferfläche; der Name „Termine“ gilt für VoiceOver.
     # Wie Ordner und Plus: Bild mit eigenem 44-pt-Rahmen als Etikett. Am Mac gemessen (06.12.2026): Mit Titel und
     # Symbol als Etikett misst der Knopf in der Kopfleiste nur 41 × 36 pt, auch mit eigenem Etikettstil.
-    assert re.search(r'\} label: \{\n(?:\s*//[^\n]*\n)*\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 44, minHeight: 44\)'
+    assert re.search(r'\} label: \{\n(?:\s*//[^\n]*\n)*\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 30, minHeight: 44\)'
                      r'\.contentShape\(Rectangle\(\)\)\n\s*\}\n\s*\.accessibilityLabel\("Termine"\)', calendar), calendar
     assert not re.search(r"\bLabel\(", calendar) and "labelStyle" not in calendar and "systemImage" not in calendar
     assert "LabelStyle" not in sources[CALENDAR]
@@ -123,25 +136,26 @@ def ablage_access_guard(sources):
         assert source.count(item) == 1, name
         assert plus in source and source.index(item) < source.index(plus), name
         assert source.count(".navigationDestination(isPresented: $showAblage) { AblageStart() }") == 1, name
+        more = MORE[name]
         if item == CALENDAR_ITEM:
-            # Kein Ordner-Knopf neben dem Kalender; die Ablage ist der Abschnitt direkt über den Einstellungen.
+            # Kein Ordner-Knopf neben dem Kalender; die Ablage ist der erste Eintrag im Menü „Mehr“, mit Linie davor zu
+            # den Einstellungen.
             assert "AblageButton(shown:" not in source, name
             assert source.count(ABLAGE_MENU) == 1, name
-            assert source.index(plus) < source.index(ABLAGE_MENU), name
-            tail = source[source.index(ABLAGE_MENU) + len(ABLAGE_MENU):]
-            assert tail.lstrip().startswith("SettingsMenuItem()"), name
+            assert source.count(more) == 1 and source.index(more) < source.index(ABLAGE_MENU), name
+            tail = source[source.index(more) + len(more):]
+            assert tail.lstrip().startswith(ABLAGE_MENU + "\n                        Divider()\n                    }"), name
             assert source.count(".sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }") == 1, name
         else:
             assert "AblageMenuItem" not in source and "CalendarButton" not in source, name
-        # Zwei Symbole je Kopfzeile (Mac-Bilder zu lva#1175: mit drei kürzt die Leiste den Titel zu „Gesprä…“):
-        # Die Einstellungen stehen immer im Plus-Menü, als letzter Eintrag; kein eigener Knopf in der Leiste.
-        assert source.count("SettingsMenuItem()") == 1, name
-        assert source.index(plus) < source.index("SettingsMenuItem()"), name
-        after = source[source.index("SettingsMenuItem()") + len("SettingsMenuItem()"):]
-        assert after.lstrip().startswith("} label: {"), name
-        assert "isAccessibilitySize { SettingsMenuItem() }" not in source, name
+        # Die Einstellungen stehen im Menü „Mehr“ rechts vom Plus, nie im Plus-Menü und nie als eigener Knopf.
+        assert source.count(more) == 1 and source.index(plus) < source.index(more), name
+        add = plus_menu(source, plus)
+        for gone in ("Einstellungen", "settingsMenuItem", "SettingsMenuItem", "AblageMenuItem", "Konto und Sync", "MoreMenu"):
+            assert gone not in add, (name, gone)
+        assert "SettingsMenuItem" not in source and "isAccessibilitySize { MoreMenu" not in source, name
         assert "SettingsButton()" not in source, name
-    assert "struct SettingsMenuItem: View {" in button
+    more_menu_guard(button)
     ablage = sources["iPhone/Ablage/AblageViews.swift"]
     start = ablage.split("struct AblageStart: View {", 1)[1].split("// MARK: Baum und Liste", 1)[0]
     # Unterseite: kein eigener Stapel und nichts links in der Leiste (dort steht „Zurück“).
@@ -149,29 +163,53 @@ def ablage_access_guard(sources):
     assert ".topBarLeading" not in start
 
 
+def plus_menu(source, plus):
+    """Inhalt des Plus-Menüs: vom ersten Eintrag bis zum Etikett."""
+    return source.split(plus, 1)[1].split("} label: {", 1)[0]
+
+
+def more_menu_guard(button):
+    """`MoreMenu`: Menü mit „…“ im eigenen 44-pt-Rahmen, Name „Mehr“; die Einstellungen stehen als letzter Eintrag."""
+    assert button.count("struct MoreMenu<Extra: View>: View {") == 1
+    menu = button.split("struct MoreMenu<Extra: View>: View {", 1)[1].split("\n}\n", 1)[0]
+    assert ('        Menu {\n            extra()\n'
+            '            Button("Einstellungen", systemImage: "slider.horizontal.3") { AppSettings.shared.shown = true }\n'
+            '                .accessibilityIdentifier("settingsMenuItem")\n        } label: {\n') in menu, menu
+    label = menu.split("} label: {", 1)[1]
+    assert 'Image(systemName: "ellipsis").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())' in label
+    assert not re.search(r"(?<![A-Za-z.])Label\(", label)
+    assert '.accessibilityLabel("Mehr")' in label and ".accessibilityIdentifier(identifier)" in label
+    assert button.count('.accessibilityIdentifier("settingsMenuItem")') == 1
+    assert "struct SettingsMenuItem" not in button
+
+
 def two_symbols_guard(sources):
-    """Genau zwei Symbole je Reiter-Kopfzeile: erst die Ablage (in „Gespräche“ der Kalender), dann das Plus als Menü;
-    links nichts, kein drittes."""
+    """Genau drei Symbole je Reiter-Kopfzeile: erst die Ablage (in „Gespräche“ der Kalender), dann das Plus als Menü,
+    dann „Mehr“; links nichts, kein viertes."""
     destination = ".navigationDestination(isPresented: $showAblage) { AblageStart() }"
     for name, (path, plus) in ABLAGE_ACCESS.items():
         item = FIRST_ITEM[name]
         source = sources[path]
         assert ".topBarLeading" not in source, name
         before, after = source.split(item, 1)
-        # Das erste Symbol ist der erste Eintrag der Leiste; bis zur Ablage-Seite folgt genau ein weiterer: das Plus-Menü.
+        # Das erste Symbol ist der erste Eintrag der Leiste; bis zur Ablage-Seite folgen genau zwei weitere: das Plus-Menü
+        # und danach „Mehr“.
         assert before.rstrip().endswith(".toolbar {"), name
         bar = after.split(destination, 1)[0]
-        assert bar.count("ToolbarItem(") == 1, name
+        assert bar.count("ToolbarItem(") == 2, name
         assert ".toolbar" not in bar, name
         assert re.match(r"\s*ToolbarItem\(placement: \.topBarTrailing\) \{\s*Menu \{", bar), name
         assert plus in bar, name
+        last = bar.rsplit("ToolbarItem(", 1)[1]
+        assert re.match(r"placement: \.topBarTrailing\) \{\s*MoreMenu\(identifier: ", last), name
+        assert MORE[name].split("MoreMenu(", 1)[1] in last, name
         # Die ganze Ansicht des Reiters hat genau diese eine Leiste mit genau diesen zwei Einträgen, auch hinter der
         # Ablage-Seite und an keiner Unteransicht.
         root = source.split(TAB_ROOTS[name], 1)[1]
         root = root[:re.search(r"\n}\n", root).start()]
         assert item in root, name
         assert len(re.findall(r"\.toolbar\s*[({]", root)) == 1, name
-        assert root.count("ToolbarItem(") == 2 and "ToolbarItemGroup(" not in root, name
+        assert root.count("ToolbarItem(") == 3 and "ToolbarItemGroup(" not in root, name
 
 
 def reading_title_guard(source):
@@ -220,19 +258,21 @@ class TabHeaderTests(unittest.TestCase):
         kleine Titel nach dem Scrollen in allen Reitern mittig und der Knopf maß 37×36 pt; mit dem Bild im eigenen
         44-pt-Rahmen (Stand 9d8b0396, 218bf3a9) stand er links. Alle drei Reiter nutzen deshalb dasselbe Etikett."""
         for name, (path, plus) in ABLAGE_ACCESS.items():
-            # Das Etikett folgt auf den letzten Eintrag des Menüs (Einstellungen) und endet an der Kennung des Menüs.
-            menu = read(path).split(plus, 1)[1].split("SettingsMenuItem()", 1)[1].split(".accessibilityIdentifier(", 1)[0]
+            # Das Etikett folgt auf den letzten Eintrag des Menüs und endet an der Kennung des Menüs.
+            menu = read(path).split(plus, 1)[1].split("} label: {", 1)[1].split(".accessibilityIdentifier(", 1)[0]
+            menu = "} label: {" + menu
             with self.subTest(tab=name):
                 self.assertIn('} label: {', menu)
                 label = menu.split("} label: {", 1)[1]
-                self.assertIn('Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())', label)
+                self.assertIn('Image(systemName: "plus").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())', label)
                 # Kein Label als Etikett, an keiner Stelle der Zeile; `.accessibilityLabel(` ist kein Label.
                 self.assertNotRegex(label, r"(?<![A-Za-z.])Label\(")
 
-    def test_tab_headers_carry_exactly_two_symbols(self):
-        """Patrick 05.12.2026 (Gerät): „Die drei Punkte oben rechts in Bibliothek öffnet nichts“. Ein drittes Symbol in der
-        Leiste verdrängt iOS neben dem großen Titel in ein „…“. Deshalb: links nichts, rechts Ablage (in „Gespräche“
-        der Kalender) und Plus; „Konto und Sync“ steht im Plus-Menü, ein Sync-Fehler im Inhalt."""
+    def test_tab_headers_carry_exactly_three_symbols(self):
+        """Patrick 05.12.2026 (Gerät): „Die drei Punkte oben rechts in Bibliothek öffnet nichts“: Ein Symbol links verdrängt
+        iOS neben dem großen Titel in ein „…“. Patrick 10.12.2026: Einstellungen nicht unter dem Plus, „…“ mit Funktion.
+        Deshalb: links nichts, rechts Ablage (in „Gespräche“ der Kalender), Plus und „Mehr“; „Konto und Sync“ steht im
+        Menü „Mehr“, ein Sync-Fehler im Inhalt."""
         sources = all_sources()
         two_symbols_guard(sources)
         for name, (path, _) in ABLAGE_ACCESS.items():
@@ -240,7 +280,10 @@ class TabHeaderTests(unittest.TestCase):
             source = sources[path]
             before, after = source.split(item, 1)
             broken = {
-                "drittes Symbol rechts": before + item + "\n            ToolbarItem(placement: .topBarTrailing) { Button(\"Mehr\") {} }" + after,
+                "viertes Symbol rechts": before + item + "\n            ToolbarItem(placement: .topBarTrailing) { Button(\"Mehr\") {} }" + after,
+                "Mehr fehlt": source.replace(MORE[name], "EmptyView()" + (" {" if MORE[name].endswith("{") else ""), 1),
+                "Mehr vor dem Plus": before + item + "\n                ToolbarItem(placement: .topBarTrailing) { MoreMenu(identifier: \"x\") }"
+                                     + after.replace(MORE[name], "EmptyView()" + (" {" if MORE[name].endswith("{") else ""), 1),
                 "Symbol links": before + item + "\n            ToolbarItem(placement: .topBarLeading) { Button(\"Mehr\") {} }" + after,
                 "Knopf statt Menü": before + item + after.replace("Menu {", "Button {", 1),
                 "erstes Symbol nicht vorn": before + "ToolbarItem(placement: .topBarTrailing) { Button(\"Mehr\") {} }\n            " + item + after,
@@ -261,8 +304,9 @@ class TabHeaderTests(unittest.TestCase):
                 with self.subTest(tab=name, counterprobe=what), self.assertRaises(AssertionError):
                     two_symbols_guard(changed)
         library = sources["iPhone/Library/LibraryViews.swift"]
-        menu = library.split("TextIntakeMenuItems(importingFiles: $importing", 1)[1].split("SettingsMenuItem()", 1)[0]
-        self.assertIn('Button { showSync = true } label: { Label("Konto und Sync", systemImage: syncIcon) }', menu)
+        more = library.split(MORE["Bibliothek"], 1)[1].split(".fileImporter(", 1)[0]
+        self.assertIn('Button { showSync = true } label: { Label("Konto und Sync", systemImage: syncIcon) }', more)
+        self.assertNotIn("Konto und Sync", plus_menu(library, ABLAGE_ACCESS["Bibliothek"][1]))
         self.assertIn("if sync.account != nil, sync.error != nil {", library)
         self.assertIn('.accessibilityIdentifier("librarySyncError")', library)
 
@@ -294,33 +338,38 @@ class TabHeaderTests(unittest.TestCase):
         ablage_access_guard(sources)
         destination = ".navigationDestination(isPresented: $showAblage) { AblageStart() }"
         probes = [(BUTTON, '.accessibilityLabel("Ablage")', ""),
-                  (BUTTON, ".frame(minWidth: 44, minHeight: 44)", ".frame(minWidth: 30, minHeight: 30)"),
+                  (BUTTON, 'Image(systemName: "folder").frame(minWidth: 30, minHeight: 44)', 'Image(systemName: "folder").frame(minWidth: 20, minHeight: 30)'),
                   ("iPhone/Ablage/AblageViews.swift", ".toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }",
                    ".toolbar { ToolbarItem(placement: .topBarLeading) { SettingsButton() } }"),
                   ("iPhone/Ablage/AblageViews.swift", "        List {\n            if konto.account == nil {", "        NavigationStack { List {\n            if konto.account == nil {")]
-        for name, (path, _) in ABLAGE_ACCESS.items():
+        for name, (path, plus) in ABLAGE_ACCESS.items():
             item = FIRST_ITEM[name]
+            add = plus_menu(sources[path], plus)
             probes += [(path, item, ""), (path, destination, ""),
-                       (path, "SettingsMenuItem()", ""),
-                       (path, "SettingsMenuItem()", "if typeSize.isAccessibilitySize { SettingsMenuItem() }"),
+                       (path, MORE[name], "EmptyView()" + (" {" if MORE[name].endswith("{") else "")),
+                       (path, add, add + '                        Button("Einstellungen") { }\n'),
                        (path, item, item + "\n                ToolbarItem(placement: .topBarTrailing) { SettingsButton() }")]
         # „Gespräche“ (I3): Kalender statt Ordner in der Leiste, die Ablage als Abschnitt direkt über den Einstellungen.
         path, plus = ABLAGE_ACCESS["Gespräche"]
         item = CALENDAR_ITEM
         probes += [(path, CALENDAR_ITEM, ABLAGE_ITEM),
                    (path, "                        " + ABLAGE_MENU + "\n", ""),
-                   (path, ABLAGE_MENU + "\n                        SettingsMenuItem()", "SettingsMenuItem()\n                        " + ABLAGE_MENU),
+                   (path, ABLAGE_MENU + "\n                        Divider()\n", ABLAGE_MENU + "\n"),
+                   (path, add_g := plus_menu(sources[path], plus), add_g + "                        " + ABLAGE_MENU + "\n"),
                    (path, "                        " + ABLAGE_MENU + "\n", "                        AblageButton(shown: $showAblage)\n"),
                    (path, ".sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }", ""),
-                   (BUTTON, '        Divider()\n        Button("Ablage öffnen"', '        Button("Ablage öffnen"'),
+                   (BUTTON, '        Button("Ablage öffnen"', '        Divider()\n        Button("Ablage öffnen"'),
+                   (BUTTON, 'Image(systemName: "ellipsis").frame(minWidth: 30, minHeight: 44)', 'Image(systemName: "ellipsis").frame(minWidth: 20, minHeight: 30)'),
+                   (BUTTON, '.accessibilityLabel("Mehr")', ""),
+                   (BUTTON, '            extra()\n            Button("Einstellungen"', '            Button("Einstellungen"'),
                    (BUTTON, '{ shown = true }\n            .accessibilityIdentifier("ablageMenuItem")', '{ }\n            .accessibilityIdentifier("ablageMenuItem")'),
                    (CALENDAR, '.accessibilityLabel("Termine")', ""),
-                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44)', 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 30)'),
-                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())',
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44)', 'Image(systemName: "calendar").frame(minWidth: 20, minHeight: 30)'),
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())',
                     'Label("Kalender", systemImage: "calendar")'),
-                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())',
-                    'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).labelStyle(.iconOnly)'),
-                   ("iPhone/Library/LibraryViews.swift", "SettingsMenuItem()", ABLAGE_MENU + "\n SettingsMenuItem()")]
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())',
+                    'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle()).labelStyle(.iconOnly)'),
+                   ("iPhone/Library/LibraryViews.swift", 'MoreMenu(identifier: "libraryMore") {', 'MoreMenu(identifier: "libraryMore") {\n ' + ABLAGE_MENU)]
         # Kalender hinter dem Plus statt davor: den Eintrag hinter das Plus-Menü setzen.
         end = '                    .accessibilityIdentifier("conversationsAdd")\n                }\n'
         moved = sources[path].replace("                " + item + "\n", "", 1).replace(end, end + "                " + item + "\n", 1)

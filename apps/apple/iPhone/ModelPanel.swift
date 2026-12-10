@@ -15,36 +15,52 @@ struct SettingsButton: View {
     }
 }
 
-/// Einstellungen als Eintrag im Plus-Menü der drei Reiter: Der große Titel braucht den Platz (mit drei Symbolen kürzt die Leiste
-/// „Gespräche“ schon in Standardgröße). Ablage und Plus bleiben immer als Knöpfe sichtbar (Auflage der Codex-Prüfung zu lva#1171).
+/// „Mehr“ (…) ganz rechts in der Kopfzeile der drei Reiter (Patrick 10.12.2026, Gerät: „Die drei Punkte oben rechts haben immer
+/// noch keine Funktion und die Einstellungen sind immer noch unter dem Plus aufgeführt“). Das Plus fügt nur hinzu; die Einstellungen
+/// und was selten gebraucht wird, stehen hier. `extra` steht über den Einstellungen und bringt seine Trennlinie selbst mit.
+/// Etikett wie beim Plus: Bild mit eigenem 44-pt-Rahmen (mit `Label` setzt iOS 26 den kleinen Titel mittig, lva#1198).
 /// Seiten mit kleinem Titel (Ablage, Detailseiten) behalten `SettingsButton`.
-struct SettingsMenuItem: View {
+struct MoreMenu<Extra: View>: View {
+    let identifier: String
+    @ViewBuilder var extra: () -> Extra
     var body: some View {
-        Divider()
-        Button("Einstellungen", systemImage: "slider.horizontal.3") { AppSettings.shared.shown = true }
-            .accessibilityIdentifier("settingsMenuItem")
+        Menu {
+            extra()
+            Button("Einstellungen", systemImage: "slider.horizontal.3") { AppSettings.shared.shown = true }
+                .accessibilityIdentifier("settingsMenuItem")
+        } label: {
+            Image(systemName: "ellipsis").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Mehr")
+        .accessibilityIdentifier(identifier)
     }
 }
 
-/// Ablage als eigener Abschnitt im Plus-Menü von „Gespräche“ (I3, lva#1138): Dort stehen Kalender und Plus in der Kopfzeile,
-/// für einen dritten Knopf reicht der Platz neben dem großen Titel nicht. Die Seite öffnet wie beim Ordner-Knopf im selben Stapel.
+extension MoreMenu where Extra == EmptyView {
+    init(identifier: String) {
+        self.identifier = identifier
+        self.extra = { EmptyView() }
+    }
+}
+
+/// Ablage als Eintrag im Menü „Mehr“ von „Gespräche“ (I3, lva#1138): Dort steht der Kalender links vom Plus, für einen vierten
+/// Knopf reicht der Platz neben dem großen Titel nicht. Die Seite öffnet wie beim Ordner-Knopf im selben Stapel.
 struct AblageMenuItem: View {
     @Binding var shown: Bool
     var body: some View {
-        Divider()
         Button("Ablage öffnen", systemImage: "folder") { shown = true }
             .accessibilityIdentifier("ablageMenuItem")
     }
 }
 
 /// Ablage aus der Kopfzeile öffnen (I11, lva#1171; Patrick 05.12.2026: kein eigener Menüpunkt unten). Der Knopf steht in „Vorlesen“
-/// und „Bibliothek“ links vom Plus; „Gespräche“ hat dort den Kalender und führt die Ablage im Plus-Menü (`AblageMenuItem`). Die Seite schiebt der jeweilige Reiter mit `.navigationDestination(isPresented:)` in seinen eigenen Stapel:
+/// und „Bibliothek“ links vom Plus; „Gespräche“ hat dort den Kalender und führt die Ablage im Menü „Mehr“ (`AblageMenuItem`). Die Seite schiebt der jeweilige Reiter mit `.navigationDestination(isPresented:)` in seinen eigenen Stapel:
 /// „Zurück“ führt an die Ausgangsstelle, Aufnahme und Wiedergabe laufen weiter.
 struct AblageButton: View {
     @Binding var shown: Bool
     var body: some View {
         Button { shown = true } label: {
-            Image(systemName: "folder").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            Image(systemName: "folder").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Ablage").accessibilityHint("Öffnet die Ablage als eigene Seite")
         .accessibilityIdentifier("ablageButton")

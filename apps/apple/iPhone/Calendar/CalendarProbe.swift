@@ -5,7 +5,8 @@ import Foundation
 /// Ersetzt den Gerätekalender durch erfundene Termine (kein EventKit, kein Systemdialog) und legt die Entwürfe in eine
 /// frische Datei im temporären Ordner. `--calendar-probe-access <ask|denied|restricted|writeOnly|full|unknown>` wählt den
 /// Zugriff (Vorgabe `ask`). Ein Tipp auf „Kalender erlauben“ führt zu vollem Zugriff, mit `--calendar-probe-decline`
-/// zur Ablehnung. `--calendar-probe-empty` startet ohne Entwürfe.
+/// zur Ablehnung. `--calendar-probe-empty` startet ohne Entwürfe. `--calendar-probe-long-agenda` gibt dem Entwurf
+/// „TEST Rückblick Pilotstart“ eine lange Agenda (Bild der Einwilligung bei größter Schrift, #1206).
 enum CalendarProbe {
     private static var arguments: [String] { ProcessInfo.processInfo.arguments }
     static var active: Bool { arguments.contains("--calendar-probe") }
@@ -41,6 +42,13 @@ enum CalendarProbe {
         return file
     }
 
+    /// Vierzehn erfundene Punkte mit langen Titeln, der erste wie in der kurzen Agenda.
+    private static var longAgenda: [MeetingPlanDraft.Point] {
+        [.init(title: "TEST Punkt Rückblick", minutes: 10)] + (2...14).map {
+            .init(title: "TEST Punkt \($0): Rückmeldungen der Pilotämter zur Einführung sammeln und offene Fragen klären", minutes: 5)
+        }
+    }
+
     static func drafts(now: Date) -> [MeetingPlanDraft] {
         let day = Calendar.current.startOfDay(for: now)
         return [
@@ -48,7 +56,8 @@ enum CalendarProbe {
                              place: "TEST-Raum 2", people: [.init(name: "Testperson A", role: "Organisation"), .init(name: "Testperson B", role: "Personalrat")],
                              updatedAt: now),
             MeetingPlanDraft(title: "TEST Rückblick Pilotstart",
-                             agenda: [.init(title: "TEST Punkt Rückblick", minutes: 10), .init(title: "TEST Punkt Lücken", minutes: 15), .init(title: "TEST Punkt Schritte", minutes: 10)],
+                             agenda: arguments.contains("--calendar-probe-long-agenda") ? longAgenda
+                                 : [.init(title: "TEST Punkt Rückblick", minutes: 10), .init(title: "TEST Punkt Lücken", minutes: 15), .init(title: "TEST Punkt Schritte", minutes: 10)],
                              updatedAt: now),
         ]
     }

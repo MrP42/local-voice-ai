@@ -294,11 +294,11 @@ def archive_policy_guard(core, production_sources):
     """Closed archive wiring: one policy constant, one call, one projection.
 
     This intentionally fixes the small boundary grammar; Swift tests exercise
-    both branches. A second flag, override or caller must not silently decide
+    both branches, including missing legacy confirmation. A second flag, override or caller must not silently decide
     a different archive policy elsewhere in production.
     """
     source = code(core)
-    declaration = "public static let archiveKeepsConfirmedTakeover: Bool = false"
+    declaration = "public static let archiveKeepsConfirmedTakeover: Bool = true"
     assert source.count(declaration) == 1
     owner = re.search(r"public final class CalendarMeetingTakeover\s*\{", source)
     assert owner
@@ -309,7 +309,8 @@ def archive_policy_guard(core, production_sources):
     for path, text in {**production_sources, CORE: core}.items():
         masked = masked_strings(code(text))
         for symbol in ("archiveKeepsConfirmedTakeover", "calendarArchiveProjection"):
-            expected = 2 if path == CORE else 1 if (path, symbol) == (PAGE, "archiveKeepsConfirmedTakeover") else 0
+            expected = (3 if symbol == "archiveKeepsConfirmedTakeover" else 2) if path == CORE else (
+                1 if (path, symbol) == (PAGE, "archiveKeepsConfirmedTakeover") else 0)
             assert len(re.findall(r"\b" + symbol + r"\b", masked)) == expected, (path, symbol)
         if path == PAGE:
             # Display only: one immutable reader choosing between two hint texts.
@@ -320,6 +321,23 @@ def archive_policy_guard(core, production_sources):
     def compact(text):
         return re.sub(r"\s+", "", text)
 
+    # Optional Codable evidence is absent in old JSON. Only a new takeover ID
+    # may acquire it; permission changes/reinstall preserve the session evidence.
+    assert "public fileprivate(set) var archiveTakeoverConfirmed: Bool?" in source
+    assert "archiveTakeoverConfirmed = previous?.archiveTakeoverConfirmed" in source
+    assert compact(body(core, "install")) == compact("""
+        if session.calendarOrigin?.appointmentID != appointmentID {
+            origin.archiveTakeoverConfirmed = Self.archiveKeepsConfirmedTakeover ? true : nil
+        } else {
+            origin.archiveTakeoverConfirmed = session.calendarOrigin?.archiveTakeoverConfirmed
+        }
+        session.calendarOrigin = origin
+        session = session.localCalendarSafeSnapshot()
+    """)
+    for path, text in {**production_sources, CORE: core}.items():
+        expected = 7 if path == CORE else 0
+        assert len(re.findall(r"\barchiveTakeoverConfirmed\b", masked_strings(code(text)))) == expected, path
+
     assert compact(body(core, "withoutCalendarForArchive")) == compact("""
         return calendarArchiveProjection(keepingConfirmedTakeover: CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)
     """)
@@ -329,7 +347,7 @@ def archive_policy_guard(core, production_sources):
     assert compact(body(core, "calendarArchiveProjection")) == compact("""
         guard let origin = calendarOrigin else { return self }
         var result = calendarArchiveContent()
-        if !keepingConfirmedTakeover {
+        if !keepingConfirmedTakeover || origin.archiveTakeoverConfirmed != true {
             if origin.ownsTitle { result.title = "" }
             if origin.ownsParticipants { result.participantNames = nil }
             result.live.agenda.removeAll {
@@ -398,19 +416,26 @@ class CalendarTakeoverContracts(unittest.TestCase):
         self.core, self.model, self.summarizer, self.session, self.library = map(
             read, (CORE, MODEL, SUMMARIZER, SESSION, LIBRARY))
 
-    def test_archive_boundary_has_one_default_false_constant_and_no_other_production_decision(self):
+    def test_archive_boundary_has_one_variant_a_constant_and_no_other_production_decision(self):
         sources = production_swift_sources()
         archive_policy_guard(self.core, sources)
         mutations = [
-            self.core.replace("archiveKeepsConfirmedTakeover: Bool = false", "archiveKeepsConfirmedTakeover: Bool = true"),
+            self.core.replace("archiveKeepsConfirmedTakeover: Bool = true", "archiveKeepsConfirmedTakeover: Bool = false"),
             self.core.replace("public static let archiveKeepsConfirmedTakeover", "private static let archiveKeepsConfirmedTakeover"),
             self.core + "\nlet archiveKeepsConfirmedTakeover = false",
             self.core.replace("nonisolated public static let", "public static let"),
             self.core.replace("CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)", "false)"),
             self.core.replace("CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)", "true)"),
             self.core.replace("return calendarArchiveProjection(", "return self // calendarArchiveProjection("),
-            self.core.replace("if !keepingConfirmedTakeover {", "if keepingConfirmedTakeover {"),
-            self.core.replace("if !keepingConfirmedTakeover {", "if false {"),
+            self.core.replace("if !keepingConfirmedTakeover || origin.archiveTakeoverConfirmed != true {", "if keepingConfirmedTakeover {"),
+            self.core.replace("if !keepingConfirmedTakeover || origin.archiveTakeoverConfirmed != true {", "if false {"),
+            self.core.replace(" || origin.archiveTakeoverConfirmed != true", ""),
+            self.core.replace("origin.archiveTakeoverConfirmed != true", "origin.archiveTakeoverConfirmed == false"),
+            self.core.replace("archiveTakeoverConfirmed: Bool?", "archiveTakeoverConfirmed: Bool = true"),
+            self.core.replace("archiveTakeoverConfirmed = previous?.archiveTakeoverConfirmed", "archiveTakeoverConfirmed = true"),
+            self.core.replace("session.calendarOrigin?.appointmentID != appointmentID", "true"),
+            self.core.replace("origin.archiveTakeoverConfirmed = session.calendarOrigin?.archiveTakeoverConfirmed",
+                              "origin.archiveTakeoverConfirmed = true"),
             self.core.replace("keepingConfirmedTakeover: Bool)", "keepingConfirmedTakeover: Bool = false)"),
             self.core.replace("    func calendarArchiveProjection(", "    public func calendarArchiveProjection("),
             self.core.replace('if origin.ownsTitle { result.title = "" }', ""),
@@ -418,7 +443,7 @@ class CalendarTakeoverContracts(unittest.TestCase):
             self.core.replace("result.live.agenda.removeAll {", "result.live.agenda.forEach {"),
             self.core.replace("var result = calendarArchiveContent()", "var result = localCalendarSafeSnapshot()"),
             self.core.replace("return result\n    }\n}", 'result.title = ""; return result\n    }\n}'),
-            self.core.replace("if !keepingConfirmedTakeover {", "let otherArchivePolicy = false; if otherArchivePolicy {"),
+            self.core.replace("if !keepingConfirmedTakeover || origin.archiveTakeoverConfirmed != true {", "let otherArchivePolicy = false; if otherArchivePolicy {"),
         ]
         for index, mutant in enumerate(mutations):
             self.assertNotEqual(mutant, self.core, f"Inactive archive mutation {index}")

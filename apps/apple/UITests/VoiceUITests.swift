@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 final class VoiceUITests: XCTestCase {
@@ -229,10 +232,10 @@ final class VoiceUITests: XCTestCase {
         XCTAssertEqual(record.label, "Sprechen")
     }
     /// Öffnet das Gespräch über die Sprech-Optionen der Aufnahme-Kapsel › Freisprechen › Hauptknopf (Freisprechen wird danach mit `closeAssistant` zurückgesetzt).
-    /// Die Einstellungen stehen im Plus-Menü der Kopfzeile (I11: oben bleiben nur Ablage und Plus, damit der Titel Platz hat).
+    /// Die Einstellungen stehen im Menü „Mehr“ ganz rechts in der Kopfzeile (Patrick 10.12.2026: nicht unter dem Plus).
     private func openSettings(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let add = app.buttons["conversationsAdd"]
-        XCTAssertTrue(add.waitForExistence(timeout: 15), file: file, line: line); add.tap()
+        let more = app.buttons["conversationsMore"]
+        XCTAssertTrue(more.waitForExistence(timeout: 15), file: file, line: line); more.tap()
         let item = app.buttons["settingsMenuItem"]
         XCTAssertTrue(item.waitForExistence(timeout: 10), file: file, line: line); item.tap()
     }
@@ -558,6 +561,8 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 15), "Vor der Aufnahme steht die Einwilligung")
         let title = app.textFields.firstMatch
         XCTAssertEqual(title.value as? String, "TEST Jour fixe Digitalisierung", "Der übernommene Titel steht in der Einwilligung")
+        // Ohne übernommene Namen und Agenda zeigt die Einwilligung keinen Abschnitt „Aus dem Termin übernommen“.
+        XCTAssertFalse(app.descendants(matching: .any)["consentTakeover"].exists, "Nur Übernommenes steht zur Prüfung da")
         keepScreenshot(app, name: "Einwilligung-aus-Termin")
         cancelConsent(app)
         XCTAssertTrue(settle(calendar), "Abbrechen führt zurück nach „Gespräche“")
@@ -602,10 +607,57 @@ final class VoiceUITests: XCTestCase {
         keepScreenshot(app, name: "Termin-Uebernahme-AX5-Modell")
         let next = app.buttons["calendarTakeoverContinue"]
         XCTAssertTrue(bring(next, in: app)); next.tap()
+        // Variante A (Patrick 10.12.2026): Übernommene Agenda steht vor dem Start zur Prüfung in der Einwilligung.
+        let preview = app.descendants(matching: .any)["consentTakeover"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 15), "Die übernommene Agenda steht in der Einwilligung")
+        let point = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "TEST Punkt Rückblick")).firstMatch
+        XCTAssertTrue(bring(point, in: app), "Die Agenda ist lesbar")
+        keepScreenshot(app, name: "Einwilligung-Uebernahme-AX5")
         let confirm = app.buttons["consentConfirm"]
-        XCTAssertTrue(bring(confirm, in: app), "Vor der Aufnahme steht die Einwilligung")
+        // Bei größter Schrift steht die Einwilligung mit Agenda viele Bildschirme lang im Formular (Mac #1206, 16e):
+        // `bring` kommt mit kurzen Zügen nicht bis zum Startknopf, `scrollIntoView` wischt ganze Bildschirme.
+        XCTAssertTrue(scrollIntoView(confirm, in: app), "Vor der Aufnahme steht die Einwilligung")
         let cancel = app.buttons["Abbrechen"].firstMatch
-        XCTAssertTrue(bring(cancel, in: app)); cancel.tap()
+        XCTAssertTrue(scrollIntoView(cancel, in: app)); cancel.tap()
+        XCTAssertTrue(settle(calendar))
+        #endif
+    }
+    /// Variante A (lva#1138, #1206): Eine lange übernommene Agenda steht bei größter Schrift vollständig in der Einwilligung,
+    /// und der Startknopf am Ende des Formulars bleibt erreichbar.
+    func testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["--calendar-probe", "--calendar-probe-access", "full", "--calendar-probe-long-agenda",
+                               "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let calendar = app.buttons["conversationsCalendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 15)); calendar.tap()
+        let record = app.buttons.matching(identifier: "calendarRecordDraft")
+            .matching(NSPredicate(format: "label CONTAINS %@", "TEST Rückblick Pilotstart")).firstMatch
+        XCTAssertTrue(bring(record, in: app)); record.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["calendarTakeoverEvent"].firstMatch.waitForExistence(timeout: 10))
+        let all = app.buttons["calendarTakeAll"]
+        XCTAssertTrue(bring(all, in: app)); all.tap()
+        let next = app.buttons["calendarTakeoverContinue"]
+        XCTAssertTrue(bring(next, in: app)); next.tap()
+        let preview = app.descendants(matching: .any)["consentTakeover"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 15), "Die übernommene Agenda steht in der Einwilligung")
+        keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-oben")
+        // Das Formular ist bei größter Schrift viele Bildschirme lang (am 17 Pro über 4000 pt): `bring` mit seinen kurzen,
+        // langsamen Zügen reicht dafür nicht, `scrollIntoView` wischt ganze Bildschirme und prüft den Rahmen.
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "TEST Punkt 14:")).firstMatch
+        XCTAssertTrue(scrollIntoView(last, in: app), "Auch der letzte Punkt der Agenda steht da")
+        // Jeder Punkt ist ein eigenes Element; der letzte steht wirklich im Bild, nicht nur im Baum.
+        let window = app.windows.firstMatch.frame
+        XCTAssertLessThanOrEqual(last.frame.maxY, window.maxY, "Punkt 14 endet im sichtbaren Bereich (\(last.frame))")
+        XCTAssertGreaterThanOrEqual(last.frame.minY, window.minY, "Punkt 14 beginnt im sichtbaren Bereich (\(last.frame))")
+        keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-Ende")
+        let confirm = app.buttons["consentConfirm"]
+        XCTAssertTrue(scrollIntoView(confirm, in: app), "Der Startknopf bleibt am Ende des Formulars erreichbar")
+        keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-Start")
+        let cancel = app.buttons["Abbrechen"].firstMatch
+        XCTAssertTrue(scrollIntoView(cancel, in: app)); cancel.tap()
         XCTAssertTrue(settle(calendar))
         #endif
     }
@@ -732,24 +784,72 @@ final class VoiceUITests: XCTestCase {
         XCTAssertEqual(takeTitle.value as? String, "0", "Abbrechen lässt die Freigaben, wie sie waren")
         #endif
     }
+    /// Einwilligung vor der Aufnahme (lva#1194): Fehlt eine Angabe, sagt das Blatt, welche, statt nur einen blassen Knopf zu
+    /// zeigen. Der Startknopf steht ohne Scrollen im Bild; ein Tipp auf den Hinweis springt in das fehlende Feld.
+    func testConsentSaysWhatIsMissingAndKeepsStartInReach() throws {
+        #if os(iOS)
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(de)", "-AppleLocale", "de_DE", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL"]
+        app.launch()
+        let add = app.buttons["conversationsAdd"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15)); add.tap()
+        let meeting = app.buttons["recordMeeting"]
+        XCTAssertTrue(meeting.waitForExistence(timeout: 10)); meeting.tap()
+        let confirm = app.buttons["consentConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 15))
+        XCTAssertTrue(confirm.isHittable, "Der Startknopf steht ohne Scrollen im Bild")
+        // „Verantwortlich“ bleibt über Läufe gespeichert: ein früherer Eintrag wird erst geleert.
+        let controller = app.textFields["consentController"]
+        XCTAssertTrue(bring(controller, in: app))
+        if let old = controller.value as? String, !old.isEmpty, old != controller.placeholderValue {
+            controller.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+            controller.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
+        }
+        let missing = app.buttons["consentMissing"]
+        XCTAssertTrue(missing.waitForExistence(timeout: 5), "Ohne Verantwortlichen sagt das Blatt, was fehlt")
+        XCTAssertTrue(missing.label.contains("wer verantwortlich ist"), missing.label)
+        XCTAssertFalse(confirm.isEnabled, "Ohne Verantwortlichen startet nichts")
+        XCTAssertTrue(confirm.isHittable)
+        keepScreenshot(app, name: "Einwilligung-fehlt")
+        // Der Hinweis springt in das fehlende Feld; ausgefüllt verschwindet er, und der Start ist frei.
+        missing.tap()
+        app.typeText("TEST Amt 12")
+        XCTAssertTrue(missing.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(controller.value as? String, "TEST Amt 12", "Der Tipp auf den Hinweis hat das fehlende Feld geöffnet")
+        XCTAssertTrue(confirm.isEnabled)
+        keepScreenshot(app, name: "Einwilligung-vollstaendig")
+        cancelConsent(app)
+        XCTAssertTrue(settle(add), "Abbrechen startet nichts")
+        XCTAssertFalse(app.buttons["liveMeetingBar"].exists)
+        #endif
+    }
     /// Kopfzeilen der drei Reiter zur Laufzeit (lva#1198, Rückmeldung vom Gerät 05.12.2026): In der Kopfleiste stehen genau
     /// zwei Symbole, Ablage und Plus (in „Gespräche“ seit I3 Kalender und Plus), also auch kein Überlauf-„…“ ohne Funktion. Der Titel steht links am Inhaltsrand,
     /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
     /// Der kleine Titel nach dem Scrollen ist nur erreichbar, wenn die Liste lang genug ist; der Test hält fest,
     /// welcher Zustand gemessen wurde (lange Testlisten: Folgepunkt in lva#1194).
-    func testTabHeadersCarryTwoSymbolsAndTitlesSitLeft() {
+    func testTabHeadersCarryThreeSymbolsAndTitlesSitLeft() {
         let app = XCUIApplication()
         // Feste Sprache: Die Reiter und Titel werden über ihre deutschen Namen gesucht.
         app.launchArguments = ["--original-playback-probe", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
         app.launch()
-        for (tab, first, plus) in [("Gespräche", "conversationsCalendar", "conversationsAdd"), ("Vorlesen", "ablageButton", "pagesAdd"),
-                                   ("Bibliothek", "ablageButton", "libraryAdd")] {
+        for (tab, first, plus, more) in [("Gespräche", "conversationsCalendar", "conversationsAdd", "conversationsMore"),
+                                         ("Vorlesen", "ablageButton", "pagesAdd", "pagesMore"),
+                                         ("Bibliothek", "ablageButton", "libraryAdd", "libraryMore")] {
             let button = app.tabBars.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 15), "Reiter \(tab) fehlt"); button.tap()
-            let fresh = checkHeader(app, tab: tab, first: first, plus: plus, state: "frisch")
+            let freshTitle = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "frisch")
             keepScreenshot(app, name: "Kopfzeile-\(tab)-frisch")
+            // Der große Titel steht vollständig neben den drei Symbolen, nicht „Gesprä…“ (Mac-Bilder zu #1206, 17 Pro): Sein
+            // Rahmen ist so breit wie der ganze Text im Großtitel-Schnitt (34 pt, fett). Gekürzt maß er 144 statt 172 pt.
+            #if canImport(UIKit)
+            let needed = (tab as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 34, weight: .bold)]).width
+            XCTAssertGreaterThanOrEqual(freshTitle.width, needed - 2,
+                                        "\(tab) (frisch): Der Titel ist gekürzt (\(freshTitle.width) statt \(needed) pt)")
+            #endif
+            let fresh = freshTitle.height
             app.swipeUp()
-            let scrolled = checkHeader(app, tab: tab, first: first, plus: plus, state: "gescrollt")
+            let scrolled = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "gescrollt").height
             // Der Wechsel vom großen zum kleinen Titel zeigt sich an der Höhe der Titelzeile.
             let small = scrolled < fresh - 4
             XCTContext.runActivity(named: "\(tab): nach dem Scrollen \(small ? "kleiner Titel" : "großer Titel, Liste zu kurz zum Scrollen") gemessen (\(fresh) → \(scrolled) pt)") { _ in }
@@ -757,28 +857,30 @@ final class VoiceUITests: XCTestCase {
             app.swipeDown()
         }
     }
-    /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt die Höhe des Titels zurück.
+    /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt den Rahmen des Titels zurück.
     @discardableResult
-    private func checkHeader(_ app: XCUIApplication, tab: String, first: String, plus: String, state: String,
-                             file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+    private func checkHeader(_ app: XCUIApplication, tab: String, first: String, plus: String, more: String, state: String,
+                             file: StaticString = #filePath, line: UInt = #line) -> CGRect {
         let bar = app.navigationBars.firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 10), "\(tab) (\(state)): Die Kopfleiste fehlt", file: file, line: line)
         // Nur der Titel in der Kopfleiste zählt, und nur, wenn er sichtbar ist und still steht.
         let title = bar.staticTexts[tab].firstMatch
         XCTAssertTrue(settle(title), "\(tab) (\(state)): Der Titel steht nicht sichtbar in der Kopfleiste", file: file, line: line)
         XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
+        XCTAssertTrue(settle(app.buttons[more]), "\(tab) (\(state)): Das Menü „Mehr“ fehlt in der Kopfleiste", file: file, line: line)
         let symbols = bar.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
         // Um ein Menü mit eigenem Etikett legt die Kopfleiste eine Hülle ohne Namen und Kennung, deckungsgleich mit dem
-        // Menü (am Mac gemessen, lva#1198). Sie ist kein drittes Symbol; ein namenloser Knopf, der das Menü nur berührt
-        // oder an anderer Stelle steht, schon.
-        let menu = app.buttons[plus].frame
-        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && Self.covers($0.frame, menu)) }
+        // Menü (am Mac gemessen, lva#1198). Sie ist kein eigenes Symbol; ein namenloser Knopf, der ein Menü nur berührt
+        // oder an anderer Stelle steht (etwa das „…“ für verdrängte Symbole), schon.
+        let menu = app.buttons[plus].frame, moreFrame = app.buttons[more].frame
+        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && (Self.covers($0.frame, menu) || Self.covers($0.frame, moreFrame))) }
         let names = shown.map { $0.identifier.isEmpty ? "„" + $0.label + "“ bei \($0.frame)" : $0.identifier }.sorted()
-        XCTAssertEqual(names, [first, plus].sorted(),
-                       "\(tab) (\(state)): In der Kopfleiste stehen genau \(first) und Plus", file: file, line: line)
-        // Das erste Symbol steht links vom Plus.
+        XCTAssertEqual(names, [first, plus, more].sorted(),
+                       "\(tab) (\(state)): In der Kopfleiste stehen genau \(first), Plus und Mehr", file: file, line: line)
+        // Reihenfolge: erstes Symbol, Plus, „Mehr“ ganz rechts.
         XCTAssertLessThan(app.buttons[first].frame.midX, menu.midX, "\(tab) (\(state)): \(first) steht links vom Plus", file: file, line: line)
-        // Beide Symbole sind mindestens 44 pt breit. Die Höhe gibt die Kopfleiste vor: iOS 26 meldet für ihre Knöpfe
+        XCTAssertLessThan(menu.midX, moreFrame.midX, "\(tab) (\(state)): „Mehr“ steht rechts vom Plus", file: file, line: line)
+        // Alle Symbole sind mindestens 44 pt breit. Die Höhe gibt die Kopfleiste vor: iOS 26 meldet für ihre Knöpfe
         // 36 pt, auch beim Ablage-Knopf mit 44-pt-Rahmen (am Mac gemessen, lva#1198); weniger wäre ein Fehler.
         for symbol in shown {
             let size = symbol.frame.size
@@ -793,7 +895,7 @@ final class VoiceUITests: XCTestCase {
         let frame = title.frame
         XCTAssertLessThanOrEqual(frame.minX, bar.frame.minX + 32,
                                  "\(tab) (\(state)): Der Titel beginnt links am Inhaltsrand, nicht mittig (Rahmen \(frame))", file: file, line: line)
-        return frame.height
+        return frame
     }
     /// Zwei Rahmen decken sich, wenn ihre Schnittfläche mindestens 80 % des kleineren ausmacht (Rundung, Hülle mit Rand).
     private static func covers(_ one: CGRect, _ other: CGRect) -> Bool {
@@ -858,6 +960,28 @@ final class VoiceUITests: XCTestCase {
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         return false
+    }
+    /// Wischt in langen Formularen ganze Bildschirme, bis das Element vollständig im Fenster steht; liegt es darüber, zurück.
+    /// Für sehr lange Inhalte (größte Schrift), bei denen `bring` mit kurzen Zügen nicht ankommt.
+    private func scrollIntoView(_ element: XCUIElement, in app: XCUIApplication, swipes: Int = 40) -> Bool {
+        let window = app.windows.firstMatch.frame
+        for _ in 0..<swipes {
+            if element.exists {
+                let frame = element.frame
+                if frame.minY >= window.minY, frame.maxY <= window.maxY, element.isHittable { return settle(element) }
+                // Halb oben angeschnitten: nur ein kurzer Zug zurück, damit es nicht um das Ziel pendelt.
+                if frame.minY < window.minY {
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+                    start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: min(window.minY - frame.minY + 40, window.height * 0.4))))
+                    continue
+                }
+            }
+            app.swipeUp(velocity: .slow)
+        }
+        // Nach dem letzten Wisch noch einmal prüfen.
+        guard element.exists else { return false }
+        let frame = element.frame
+        return frame.minY >= window.minY && frame.maxY <= window.maxY && element.isHittable && settle(element)
     }
     /// Nur beobachten: kein Swipe/Tipp darf einen fehlenden Zitat-Scroll im Produkt verdecken.
     /// Synchrones Polling auf MainActor vermeidet nichtisolierte NSPredicate-Callbacks unter Swift 6.
@@ -1690,12 +1814,13 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Gespräche"].exists)
         XCTAssertFalse(app.tabBars.buttons["Verlauf"].exists)
         XCTAssertFalse(app.buttons["historyButton"].exists)
-        // Die Ablage ist kein Reiter (I11). In „Gespräche“ steht oben der Kalender (I3), die Ablage ist ein eigener Abschnitt
-        // im Plus-Menü; sie öffnet als Seite, „Zurück“ führt zur Liste.
+        // Die Ablage ist kein Reiter (I11). In „Gespräche“ steht oben der Kalender (I3), die Ablage ist ein Eintrag im Menü
+        // „Mehr“; sie öffnet als Seite, „Zurück“ führt zur Liste. Im Plus-Menü steht sie nicht (es fügt nur hinzu).
         XCTAssertFalse(app.tabBars.buttons["Ablage"].exists)
         XCTAssertFalse(app.tabBars.buttons["Transkripte"].exists)
         XCTAssertFalse(app.buttons["ablageButton"].exists)
-        app.buttons["conversationsAdd"].tap()
+        let more = app.buttons["conversationsMore"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
         let ablage = app.buttons["ablageMenuItem"]
         XCTAssertTrue(ablage.waitForExistence(timeout: 10)); ablage.tap()
         XCTAssertTrue(app.navigationBars["Ablage"].waitForExistence(timeout: 10))
@@ -1706,10 +1831,11 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         // Die Zeile zeigt die Antwort der Notiz, nicht nur ihren Stand.
         XCTAssertTrue(app.staticTexts["Testantwort."].exists)
-        // Zwei Symbole in der Kopfzeile: Die Einstellungen sind dort kein eigener Knopf mehr (sie stehen im Plus-Menü).
+        // Drei Symbole in der Kopfzeile: Die Einstellungen sind dort kein eigener Knopf (sie stehen im Menü „Mehr“).
         // Geprüft über die Beschriftung, und zwar in der ganzen App: Bei geschlossenem Menü und Blatt gibt es keinen solchen Knopf.
         XCTAssertTrue(app.buttons["conversationsCalendar"].exists)
         XCTAssertTrue(app.buttons["conversationsAdd"].exists)
+        XCTAssertTrue(app.buttons["conversationsMore"].exists)
         XCTAssertFalse(app.buttons["Einstellungen"].exists)
         entry.tap()
         XCTAssertTrue(app.staticTexts["Deine Aufnahme"].waitForExistence(timeout: 10))

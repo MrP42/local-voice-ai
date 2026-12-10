@@ -5,10 +5,33 @@ import SwiftUI
 // LiveStandViews.swift, LiveTableView.swift; Vorschau docs/vorschau/erfassung-bis-wissen.
 
 /// Einwilligung vor dem Start und bei „Person kommt hinzu“. Ohne vollständige
-/// Angaben bleibt der Startknopf aus.
+/// Angaben bleibt der Startknopf aus; darunter steht dann, was fehlt (lva#1194). Bei gewöhnlicher Schriftgröße
+/// stehen Hinweis und Startknopf fest am unteren Rand, bei sehr großer Schrift am Ende des Formulars.
+/// Aus dem Termin übernommene Namen und Agenda, nur zur Prüfung vor dem Start (lva#1138, Variante A: Patrick 10.12.2026).
+/// Reine Anzeige: Daraus folgt keine Freigabe und keine Speicherung; was gilt, bestimmt allein die Übernahme.
+struct ConsentTakeoverPreview: Equatable {
+    var names: [String]
+    /// Die Punkte der Agenda, je Zeile einer.
+    var agenda: [String]
+
+    init(fields: CalendarEventFields) {
+        func clean(_ value: String?) -> String? {
+            let text = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
+        }
+        names = (fields.participantNames ?? []).compactMap(clean)
+        agenda = (fields.agenda ?? "").split(whereSeparator: \.isNewline).compactMap { clean(String($0)) }
+    }
+
+    var isEmpty: Bool { names.isEmpty && agenda.isEmpty }
+}
+
 struct ConsentSheet: View {
     enum Mode { case start, personJoined(Double) }
+    private enum Entry { case purpose, controller }
     let mode: Mode
+    /// Nur beim Start aus einem Termin: was an Namen und Agenda mitgeht.
+    let takeover: ConsentTakeoverPreview?
     let onConfirm: (ConsentRecord, String) -> Void
     let onCancel: () -> Void
     @AppStorage("consent.purpose") private var purpose = "Protokoll der Besprechung"
@@ -17,10 +40,13 @@ struct ConsentSheet: View {
     // KI-Auswertung ist Opt-in je Aufnahme: nie vorbelegt, nicht gespeichert.
     @State private var ai = false
     @State private var title = ""
+    @FocusState private var focus: Entry?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(mode: Mode, initialTitle: String = "", onConfirm: @escaping (ConsentRecord, String) -> Void,
-         onCancel: @escaping () -> Void) {
+    init(mode: Mode, initialTitle: String = "", takeover: ConsentTakeoverPreview? = nil,
+         onConfirm: @escaping (ConsentRecord, String) -> Void, onCancel: @escaping () -> Void) {
         self.mode = mode; self.onConfirm = onConfirm; self.onCancel = onCancel
+        self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }
         _title = State(initialValue: initialTitle)
     }
 
@@ -32,12 +58,95 @@ struct ConsentSheet: View {
                              purpose: purpose, controller: controller, retentionDays: retentionDays, audioOffset: offset)
     }
 
+    /// Die Angaben, die der Einwilligung noch fehlen, in der Reihenfolge des Formulars.
+    private var missing: [Entry] {
+        var entries: [Entry] = []
+        if purpose.trimmingCharacters(in: .whitespaces).isEmpty { entries.append(.purpose) }
+        if controller.trimmingCharacters(in: .whitespaces).isEmpty { entries.append(.controller) }
+        return entries
+    }
+    /// Sagt, warum der Startknopf aus ist. Leer, sobald die Einwilligung vollständig ist.
+    private var missingHint: String? {
+        guard !record.isComplete else { return nil }
+        let names = missing.map { $0 == .purpose ? "der Zweck" : "wer verantwortlich ist" }
+        guard !names.isEmpty else { return "Die Angaben sind noch nicht vollständig." }
+        return (isStart ? "Zum Starten fehlt noch: " : "Zum Fortsetzen fehlt noch: ") + names.joined(separator: " und ") + "."
+    }
+    private var pinsActions: Bool { !typeSize.isAccessibilitySize }
+
+    /// Hinweis und Startknopf. Ein Tipp auf den Hinweis springt in das erste fehlende Feld.
+    @ViewBuilder private var confirmBlock: some View {
+        if let missingHint {
+            Button { focus = missing.first } label: {
+                Label(missingHint, systemImage: "exclamationmark.circle")
+                    .font(.footnote).foregroundStyle(VoicePalette.text)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Springt in das fehlende Feld")
+            .accessibilityIdentifier("consentMissing")
+        }
+        Button { onConfirm(record, title) } label: {
+            Text(isStart ? "Alle haben zugestimmt – Aufnahme starten" : "Alle haben zugestimmt – fortsetzen")
+                .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(VoicePalette.ink)
+        }
+        .buttonStyle(VoicePrimaryButtonStyle(recording: false))
+        .disabled(!record.isComplete).opacity(record.isComplete ? 1 : 0.4)
+        .accessibilityIdentifier("consentConfirm")
+    }
+    /// Fester unterer Rand bei gewöhnlicher Schriftgröße: deckend, damit das Formular nicht durchscheint.
+    /// „Abbrechen“ steht hier und nicht in der Kopfleiste: Dort kürzte es „Besprechung aufnehmen“.
+    private var pinnedActions: some View {
+        VStack(spacing: 4) {
+            confirmBlock
+            Button("Abbrechen", role: .cancel, action: onCancel).frame(maxWidth: .infinity, minHeight: 44)
+        }
+            .padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 4)
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .bottom))
+            .overlay(alignment: .top) { Divider() }
+    }
+
+    /// Namen und Agenda aus dem Termin vor dem Start zur Prüfung. Ändern lässt es sich während der Aufnahme im Menü.
+    private func takeoverSection(_ takeover: ConsentTakeoverPreview) -> some View {
+        Section {
+            if !takeover.names.isEmpty {
+                LabeledContent("Teilnehmende") { Text(takeover.names.joined(separator: ", ")).multilineTextAlignment(.trailing) }
+            }
+            if !takeover.agenda.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Agenda").foregroundStyle(VoicePalette.secondaryText)
+                    // Jeder Punkt vollständig und als eigenes Element (VoiceOver, UI-Test): Geprüft wird, was bleibt (Codex zu #1206).
+                    ForEach(takeover.agenda.indices, id: \.self) { index in
+                        Text(takeover.agenda[index]).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
+            }
+        } header: {
+            Text("Aus dem Termin übernommen")
+        } footer: {
+            Text(Self.takeoverNote)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("consentTakeover")
+    }
+    static let takeoverNote = "Diese Angaben bleiben nach dem Ende in der gespeicherten Besprechung. Was nicht passt, schaltest du während der Aufnahme im Menü unter „Angaben aus dem Termin“ aus."
+
     var body: some View {
         NavigationStack {
             Form {
                 if isStart {
-                    Section { TextField("Titel, z. B. Teamrunde Haushalt", text: $title) }
+                    Section {
+                        // Bei sehr großer Schrift mehrzeilig, sonst wird ein vorbelegter Titel gekürzt.
+                        if typeSize.isAccessibilitySize {
+                            TextField("Titel, z. B. Teamrunde Haushalt", text: $title, axis: .vertical).lineLimit(1...4)
+                        } else {
+                            TextField("Titel, z. B. Teamrunde Haushalt", text: $title)
+                        }
+                    }
                 }
+                if isStart, let takeover { takeoverSection(takeover) }
                 Section {
                     Label { Text("Zustimmung umfasst: **Aufnahme** und **Transkription** auf diesem iPhone.") } icon: { Image(systemName: "record.circle") }
                     Toggle(isOn: $ai) {
@@ -45,8 +154,9 @@ struct ConsentSheet: View {
                     }.frame(minHeight: 44)
                 }
                 Section {
-                    TextField("Zweck", text: $purpose)
-                    TextField("Verantwortlich (z. B. Amt 12)", text: $controller)
+                    TextField("Zweck", text: $purpose).focused($focus, equals: .purpose).accessibilityIdentifier("consentPurpose")
+                    TextField("Verantwortlich (z. B. Amt 12)", text: $controller).focused($focus, equals: .controller)
+                        .accessibilityIdentifier("consentController")
                     Stepper("Löschfrist: \(retentionDays) Tage", value: $retentionDays, in: 1...3650)
                     LabeledContent("Widerruf", value: "Aufnahme stoppen, Dokument löschen")
                 } footer: {
@@ -54,17 +164,14 @@ struct ConsentSheet: View {
                          ? "Alle Anwesenden müssen vor dem Start zugestimmt haben. Kommt jemand hinzu, pausiere die Aufnahme und hole die Zustimmung erneut ein. Deine Bestätigung wird mit Zeitpunkt an der Aufnahme gespeichert."
                          : "Die Aufnahme ist pausiert. Erst wenn auch die neu hinzugekommene Person zugestimmt hat, geht es weiter.")
                 }
-                Section {
-                    Button { onConfirm(record, title) } label: {
-                        Text(isStart ? "Alle haben zugestimmt – Aufnahme starten" : "Alle haben zugestimmt – fortsetzen")
-                            .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(VoicePalette.ink)
+                if !pinsActions {
+                    Section {
+                        confirmBlock
+                        Button("Abbrechen", role: .cancel, action: onCancel).frame(maxWidth: .infinity, minHeight: 44)
                     }
-                    .buttonStyle(VoicePrimaryButtonStyle(recording: false))
-                    .disabled(!record.isComplete).opacity(record.isComplete ? 1 : 0.4)
-                    .accessibilityIdentifier("consentConfirm")
-                    Button("Abbrechen", role: .cancel, action: onCancel).frame(maxWidth: .infinity, minHeight: 44)
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if pinsActions { pinnedActions } }
             .navigationTitle(isStart ? "Besprechung aufnehmen" : "Person kommt hinzu")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -213,7 +320,9 @@ struct LiveMeetingScreen: View {
     }
 
     private func consentSheet(_ mode: ConsentSheet.Mode) -> some View {
-        ConsentSheet(mode: mode, initialTitle: model.title, onConfirm: { record, title in
+        ConsentSheet(mode: mode, initialTitle: model.title,
+                     takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.conversationFields) },
+                     onConfirm: { record, title in
             consentFor = nil
             if case .start = mode { Task { await model.start(title: title, consent: record, participantNames: model.calendarParticipantNames) } } else { Task { await model.confirmJoin(record) } }
         }, onCancel: {

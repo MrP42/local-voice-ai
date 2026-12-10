@@ -232,7 +232,7 @@ BUTTON_TAP = ["let action = CalendarSuggestionLoadAction()", "let now = Date()",
               "in: CalendarAgenda.suggestionWindow(around: now),",
               "drafts: CalendarDraftStore.shared.upcoming().compactMap(\\.calendarEvent), now: now)",
               "} catch {", "}", "open()"]
-BUTTON_LABEL = r'\} label: \{\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 44, minHeight: 44\)\.contentShape\(Rectangle\(\)\)\s*\}\s*\.accessibilityLabel\("Termine"\)'
+BUTTON_LABEL = r'\} label: \{\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 30, minHeight: 44\)\.contentShape\(Rectangle\(\)\)\s*\}\s*\.accessibilityLabel\("Termine"\)'
 
 
 def takeover_guard(sources):
@@ -529,11 +529,10 @@ def identifier_guard(sources, tests):
 PROMISES = ("Einladungen versendet", "Einladung versendet", "Besprechungsplanung", "sobald dieses iPhone mit dem PC", "abgeglichen",
             "synchronisiert", "an den PC", "Kalender eingetragen wird", "wird in den Kalender")
 HONEST = "Es wird keine Einladung verschickt und nichts in den Kalender eingetragen."
-KEPT_HINT = ("Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben im lokalen Archiv.",
-             "Ungeprüfter, durch Kalenderkontext beeinflusster KI-Stand wird beim Archivieren entfernt.",
-             "Danach gelten die bestätigten Angaben wie selbst eingegebene Inhalte – auch beim Export und bei einer von dir ausgelösten Weitergabe über die dafür freigegebenen Wege.",
-             "Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.",
-             "Die Freigabe für die KI während der Aufnahme wählst du getrennt.")
+KEPT_HINT = ("Bestätigte Titel, Namen und Agenda bleiben nach dem Ende in der gespeicherten Besprechung und können beim Export oder Teilen mitgegeben werden.",
+             "Zeit und Ort werden nicht aufbewahrt.",
+             "Der ursprüngliche Termin bleibt im Kalender.",
+             "Die Freigabe für das Sprachmodell wählst du getrennt.")
 ARCHIVE_FLAG = "CalendarMeetingTakeover.archiveKeepsConfirmedTakeover"
 # Hinweis bei der heutigen Grenze (false); steht wortgleich in docs/1138-termin-uebernahme.md.
 REMOVED_HINT = ("Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. "
@@ -565,7 +564,7 @@ def text_guard(sources):
     assert 'static let conversation = "Alles ist zunächst aus. " + (keepsTakeover ? kept : removed)' in page
     assert len(re.findall(r"\bkeepsTakeover\b", code(page))) == 2
     readers = {path: len(re.findall(r"\barchiveKeepsConfirmedTakeover\b", code(source))) for path, source in sources.items()}
-    assert {path: count for path, count in readers.items() if count} == {CORE: 2, PAGE: 1}, readers
+    assert {path: count for path, count in readers.items() if count} == {CORE: 3, PAGE: 1}, readers
     assert not re.search(r"\bcalendarArchiveProjection\b|\bwithoutCalendarForArchive\b", code(page))
     # Ein Stand, den Kalenderangaben beeinflusst haben, kommt bei beiden Grenzen nicht ins Archiv: Der Satz steht immer da.
     assert '"Nur Angaben, die du oben übernimmst. ' + TAKEOVER_SENTENCES[3] + ' " + standRemoved' in page
@@ -881,7 +880,7 @@ class CalendarViewContracts(unittest.TestCase):
             "Versprechen auf der Seite": self.broken(PAGE, "Alles ist zunächst aus. \" +", "Alles ist zunächst aus und wird später mit dem PC abgeglichen. \" +"),
             "Eigener Schalter statt der Logik": self.broken(PAGE, "static let keepsTakeover = " + ARCHIVE_FLAG, "static let keepsTakeover = false"),
             "Logik lässt beeinflussten Stand stehen": self.broken(CORE, "        if origin.modelInfluencedStand {\n            result.live = LiveStandV2(", "        if false {\n            result.live = LiveStandV2("),
-            "Hinweis verkürzt": self.broken(PAGE, " Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.", ""),
+            "Hinweis verkürzt": self.broken(PAGE, " Zeit und Ort werden nicht aufbewahrt.", ""),
             "Archivgrenze an zweiter Stelle": self.broken(SHEET, "    // MARK: Zeitraum\n", "    var keeps: Bool { " + ARCHIVE_FLAG + " }\n    // MARK: Zeitraum\n"),
             "Text hängt nicht an der einen Stelle": self.broken(PAGE, "(keepsTakeover ? kept : removed)", "kept"),
             "Text sagt immer Entfernen": self.broken(PAGE, "(keepsTakeover ? kept : removed)", "removed"),

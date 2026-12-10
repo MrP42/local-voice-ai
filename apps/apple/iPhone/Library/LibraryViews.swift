@@ -358,23 +358,26 @@ struct LibraryShelf: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     TextIntakeMenuItems(importingFiles: $importing, pickingPhotos: $pickingPhotos, scanning: $scanning)
-                    Divider()
-                    Button { showSync = true } label: { Label("Konto und Sync", systemImage: syncIcon) }
-                        .accessibilityLabel("Konto und Sync: \(sync.status)")
-                        .accessibilityIdentifier("librarySync")
-                    SettingsMenuItem()
                 } label: {
-                    // Bild mit eigenem 44-pt-Rahmen, in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
+                    // Bild mit eigenem Rahmen (30 pt + 7 pt Rand der Leiste je Seite = 44 pt Trefferfläche), in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
                     // Label als Etikett setzt iOS 26 den kleinen Titel nach dem Scrollen mittig und der Knopf misst nur 37×36 pt;
                     // mit diesem Etikett bleibt der Titel links. Die Kopfleiste legt dafür eine namenlose Hülle um das Menü.
-                    Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Image(systemName: "plus").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Buch, Hörbuch oder Text hinzufügen")
                 .accessibilityIdentifier("libraryAdd")
             }
-            // Einstellungen und „Konto und Sync“ stehen im Plus-Menü (wie in „Gespräche“). Genau zwei Symbole in der
-            // Leiste: Ein drittes (früher die Wolke links) verdrängt iOS neben dem großen Titel in ein „…“, das auf dem
-            // Gerät nichts öffnet (Patrick 05.12.2026).
+            // „Konto und Sync“ und Einstellungen im Menü „Mehr“ ganz rechts (Patrick 10.12.2026); das Plus fügt nur hinzu.
+            // Nichts links in der Leiste: Ein Symbol dort (früher die Wolke) verdrängt iOS neben dem großen Titel in ein
+            // „…“, das auf dem Gerät nichts öffnet (Patrick 05.12.2026).
+            ToolbarItem(placement: .topBarTrailing) {
+                MoreMenu(identifier: "libraryMore") {
+                    Button { showSync = true } label: { Label("Konto und Sync", systemImage: syncIcon) }
+                        .accessibilityLabel("Konto und Sync: \(sync.status)")
+                        .accessibilityIdentifier("librarySync")
+                    Divider()
+                }
+            }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: PhoneLibrary.importTypes + [.image], allowsMultipleSelection: true) { result in
             guard case .success(let all) = result else { return }
