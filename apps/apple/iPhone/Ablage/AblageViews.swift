@@ -161,7 +161,7 @@ struct AblageStart: View {
         .background(VoicePalette.background)
         .navigationTitle("Ablage")
         // Kopfzeile und Suche wie in allen Reitern: großer Titel oben in der Leiste, Suche beim Herunterziehen.
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .tabTitleMode()
         .searchable(text: $frage, prompt: "Dateien und Inhalte suchen")
         .autocorrectionDisabled()
         // Die Ablage ist eine Unterseite (I11, lva#1171): links steht „Zurück“, Konto und Abgleich stehen als Zeile über dem Baum.

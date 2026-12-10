@@ -15,6 +15,21 @@ struct SettingsButton: View {
     }
 }
 
+/// Titelmodus der Reiter und der Ablage: großer Titel in einer Zeile mit den Knöpfen (`.inlineLarge`, Patrick 05.12.2026).
+/// Bei Bedienungshilfen-Schriftgrößen steht der große Titel in eigener Zeile unter den Knöpfen (`.large`), weil er neben drei
+/// Symbolen sonst gekürzt wird („Gespr…“, „Bibliot…“; Mac-Bilder zu #1206, lva#1194).
+struct TabTitleMode: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+    func body(content: Content) -> some View {
+        content.toolbarTitleDisplayMode(size.isAccessibilitySize ? .large : .inlineLarge)
+    }
+}
+
+extension View {
+    /// Titelmodus aller Reiter und der Ablage, siehe `TabTitleMode`.
+    func tabTitleMode() -> some View { modifier(TabTitleMode()) }
+}
+
 /// „Mehr“ (…) ganz rechts in der Kopfzeile der drei Reiter (Patrick 10.12.2026, Gerät: „Die drei Punkte oben rechts haben immer
 /// noch keine Funktion und die Einstellungen sind immer noch unter dem Plus aufgeführt“). Das Plus fügt nur hinzu; die Einstellungen
 /// und was selten gebraucht wird, stehen hier. `extra` steht über den Einstellungen und bringt seine Trennlinie selbst mit.
