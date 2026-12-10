@@ -14,6 +14,8 @@ public struct CalendarLocalOrigin: Codable, Equatable, Sendable {
     public var isAllDay: Bool?
     public var location: String?
     public var modelInfluencedStand: Bool
+    /// Session-local evidence of the Variant A hint; absent in legacy JSON.
+    public fileprivate(set) var archiveTakeoverConfirmed: Bool?
 
     fileprivate init(id: String, fields: CalendarEventFields, previous: Self? = nil) {
         appointmentID = id
@@ -22,6 +24,7 @@ public struct CalendarLocalOrigin: Codable, Equatable, Sendable {
         title = fields.title; participantNames = fields.participantNames; agenda = fields.agenda
         start = fields.start; end = fields.end; isAllDay = fields.isAllDay; location = fields.location
         modelInfluencedStand = previous?.modelInfluencedStand ?? false
+        archiveTakeoverConfirmed = previous?.archiveTakeoverConfirmed
     }
 
     fileprivate var standAgenda: StandAgenda? {
@@ -99,6 +102,13 @@ public final class CalendarMeetingTakeover {
     }
 
     public func install(in session: inout LiveMeetingSession) {
+        // Reinstall/permission changes must preserve missing legacy evidence.
+        // A new takeover ID represents a new confirmation with the current hint.
+        if session.calendarOrigin?.appointmentID != appointmentID {
+            origin.archiveTakeoverConfirmed = Self.archiveKeepsConfirmedTakeover ? true : nil
+        } else {
+            origin.archiveTakeoverConfirmed = session.calendarOrigin?.archiveTakeoverConfirmed
+        }
         session.calendarOrigin = origin
         session = session.localCalendarSafeSnapshot()
     }
@@ -203,7 +213,7 @@ extension LiveMeetingSession {
     }
 
     /// Shared by finish and recovery; export/transfer consume the resulting archive.
-    /// Only the central constant decides whether confirmed copies survive.
+    /// Retention requires both the central policy and session-local confirmation.
     public func withoutCalendarForArchive() -> Self {
         return calendarArchiveProjection(keepingConfirmedTakeover: CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)
     }
@@ -213,7 +223,7 @@ extension LiveMeetingSession {
     func calendarArchiveProjection(keepingConfirmedTakeover: Bool) -> Self {
         guard let origin = calendarOrigin else { return self }
         var result = calendarArchiveContent()
-        if !keepingConfirmedTakeover {
+        if !keepingConfirmedTakeover || origin.archiveTakeoverConfirmed != true {
             if origin.ownsTitle { result.title = "" }
             if origin.ownsParticipants { result.participantNames = nil }
             result.live.agenda.removeAll {

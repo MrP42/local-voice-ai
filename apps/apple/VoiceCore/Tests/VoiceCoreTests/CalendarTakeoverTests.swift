@@ -238,6 +238,53 @@ final class CalendarTakeoverTests: XCTestCase {
                        "Wiederholter Import derselben gesicherten Sitzung erhält dieselben Agenda-IDs")
     }
 
+    func testLegacyJSONWithoutArchiveConfirmationIsStrippedEvenAfterPermissionChanges() throws {
+        for modelUsed in [false, true] {
+            let takeover = CalendarMeetingTakeover(event: event(), permissions: permissions)
+            var s = session()
+            takeover.install(in: &s)
+            if modelUsed { takeover.noteModelUse() }
+            s.calendarOrigin = takeover.origin
+            s.live.summary = "Eigenständiger oder abgeleiteter Stand"
+            s.live.agenda.append(.init(id: "manual", title: "Eigene Agenda", status: "open"))
+            // Simulate an actual old disk format, not a new initializer default.
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Any])
+            var origin = try XCTUnwrap(json["calendarOrigin"] as? [String: Any])
+            origin.removeValue(forKey: "archiveTakeoverConfirmed")
+            json["calendarOrigin"] = origin
+            let oldJSON = try JSONSerialization.data(withJSONObject: json)
+            var recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: oldJSON)
+            XCTAssertNil(recovered.calendarOrigin?.archiveTakeoverConfirmed)
+
+            func assertRemoved(_ value: LiveMeetingSession, file: StaticString = #filePath, line: UInt = #line) {
+                let archive = value.withoutCalendarForArchive()
+                XCTAssertEqual(archive.title, "", file: file, line: line)
+                XCTAssertNil(archive.participantNames, file: file, line: line)
+                XCTAssertFalse(archive.live.agenda.contains { $0.title == "Freigegebene Modellagenda" }, file: file, line: line)
+                XCTAssertNil(archive.calendarOrigin, file: file, line: line)
+                XCTAssertEqual(archive.calendarDerivedFieldsRemoved, true, file: file, line: line)
+            }
+            assertRemoved(recovered)
+            XCTAssertEqual(recovered.withoutCalendarForArchive().live.summary,
+                           modelUsed ? "" : "Eigenständiger oder abgeleiteter Stand")
+            XCTAssertEqual(recovered.withoutCalendarForArchive().live.agenda.map(\.id), modelUsed ? [] : ["manual"])
+            // The still-running takeover object must not upgrade old disk evidence.
+            var changed = permissions
+            changed.model = .init()
+            changed.conversation.location = false
+            takeover.updatePermissions(changed, in: &recovered)
+            assertRemoved(recovered)
+            takeover.updatePermissions(permissions, in: &recovered)
+            takeover.install(in: &recovered)
+            recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: JSONEncoder().encode(recovered))
+            assertRemoved(recovered)
+            // Only a new explicit takeover may acquire the new confirmation.
+            let fresh = CalendarMeetingTakeover(event: event(), permissions: permissions)
+            fresh.install(in: &recovered)
+            XCTAssertEqual(recovered.withoutCalendarForArchive().title, "Nur Gesprächstitel")
+        }
+    }
+
     func testBothArchivePoliciesAfterFakePersistenceAndRecovery() throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         for modelUsed in [false, true] {
@@ -262,6 +309,7 @@ final class CalendarTakeoverTests: XCTestCase {
             disk.save(s)
             let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: encoder.encode(disk.latest!))
             let source = try encoder.encode(recovered)
+            XCTAssertEqual(recovered.calendarOrigin?.archiveTakeoverConfirmed, true)
 
             for keepConfirmed in [false, true] {
                 let clean = recovered.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)
@@ -289,7 +337,7 @@ final class CalendarTakeoverTests: XCTestCase {
                 XCTAssertEqual(clean.notes, "Eigene Notiz")
                 let exported = String(decoding: try encoder.encode(clean), as: UTF8.self)
                 for secret in ["Nur Gesprächsraum", "device:synthetic-private-id", takeover.appointmentID,
-                               "calendarOrigin", "modelInfluencedStand", "isAllDay"] {
+                               "calendarOrigin", "modelInfluencedStand", "archiveTakeoverConfirmed", "isAllDay"] {
                     XCTAssertFalse(exported.contains(secret))
                 }
                 XCTAssertEqual(try encoder.encode(clean.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)),
