@@ -73,6 +73,10 @@ def takeover_guard(t, views, sheet):
     t.assertIn("self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }", sheet)
     t.assertIn("if isStart, let takeover { takeoverSection(takeover) }", sheet)
     t.assertIn('.accessibilityIdentifier("consentTakeover")', sheet)
+    # Die Agenda steht vollständig da: Geprüft wird, was nach dem Ende bleibt.
+    section = sheet.split("private func takeoverSection(", 1)[1].split("static let takeoverNote", 1)[0]
+    t.assertIn("Text(agenda).fixedSize(horizontal: false, vertical: true)", section)
+    t.assertNotIn("lineLimit", section)
     t.assertIn('Text("Aus dem Termin übernommen")', sheet)
     t.assertIn("Diese Angaben bleiben nach dem Ende in der gespeicherten Besprechung.", sheet)
     t.assertIn("takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.conversationFields) }", views)
@@ -106,6 +110,7 @@ class ConsentSheetContracts(unittest.TestCase):
              "takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.modelFields) }"),
             ("if isStart, let takeover { takeoverSection(takeover) }", "if let takeover { takeoverSection(takeover) }"),
             ("agenda = clean(fields.agenda)", "agenda = clean(fields.location)"),
+            ("Text(agenda).fixedSize(horizontal: false, vertical: true)", "Text(agenda).lineLimit(3)"),
             ("self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }", "self.takeover = takeover"),
         ]
         for old, new in probes:

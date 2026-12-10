@@ -114,7 +114,8 @@ struct ConsentSheet: View {
             if let agenda = takeover.agenda {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Agenda").foregroundStyle(VoicePalette.secondaryText)
-                    Text(agenda).lineLimit(CalendarTakeoverText.valueLines(typeSize))
+                    // Vollständig, nicht gekürzt: Geprüft wird, was bleibt (Codex NIEDRIG zu #1206).
+                    Text(agenda).fixedSize(horizontal: false, vertical: true)
                 }
             }
         } header: {
