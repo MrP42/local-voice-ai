@@ -1,0 +1,110 @@
+Kopfzeilen, gemessen per XCUITest auf iPhone-Simulator (Breite 402 pt), Stand 8a04ff82. Titel: x, Breite w, Hoehe h; Knoepfe: id, Breite x Hoehe.
+
+### gespraeche frisch std
+Titel (Gespräche): 'Gespräche' x=16 w=144 h=40
+alle Texte der Leiste: 'Gespräche'
+Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='conversationsCalendar' label='Termine' x=175 y=66 w=58 h=36
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' x=249 y=66 w=58 h=36
+  Knopf id='conversationsMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### gespraeche gescrollt std
+Titel (Gespräche): 'Gespräche' x=16 w=86 h=20
+alle Texte der Leiste: 'Gespräche'
+Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 54.0)
+  Knopf id='conversationsCalendar' label='Termine' x=175 y=66 w=58 h=36
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' x=249 y=66 w=58 h=36
+  Knopf id='conversationsMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### gespraeche frisch AX5
+Titel (Gespräche): 'Gespräche' x=16 w=144 h=46
+alle Texte der Leiste: 'Gespräche'
+Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 194.0)
+  Knopf id='conversationsCalendar' label='Termine' x=175 y=66 w=58 h=36
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' x=249 y=66 w=58 h=36
+  Knopf id='conversationsMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### gespraeche gescrollt AX5
+Titel (Gespräche): 'Gespräche' x=15 w=104 h=25
+alle Texte der Leiste: 'Gespräche'
+Leiste 0 'Gespräche' frame=(0.0, 61.99999999999997, 402.0, 53.999999999999986)
+  Knopf id='conversationsCalendar' label='Termine' x=175 y=65 w=58 h=35
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' x=249 y=65 w=58 h=35
+  Knopf id='conversationsMore' label='Mehr' x=324 y=65 w=58 h=35
+  Knopf id='' label='' x=250 y=65 w=58 h=35
+  Knopf id='' label='' x=324 y=65 w=58 h=35
+### vorlesen frisch std
+Titel (Vorlesen): 'Vorlesen' x=16 w=139 h=40
+alle Texte der Leiste: 'Vorlesen'
+Leiste 0 'Vorlesen' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='ablageButton' label='Ablage' x=175 y=66 w=58 h=36
+  Knopf id='pagesAdd' label='Seite hinzufügen' x=249 y=66 w=58 h=36
+  Knopf id='pagesMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### vorlesen gescrollt std
+Titel (Vorlesen): 'Vorlesen' x=16 w=69 h=20
+alle Texte der Leiste: 'Vorlesen'
+Leiste 0 'Vorlesen' frame=(0.0, 62.0, 402.0, 54.0)
+  Knopf id='ablageButton' label='Ablage' x=175 y=66 w=58 h=36
+  Knopf id='pagesAdd' label='Seite hinzufügen' x=249 y=66 w=58 h=36
+  Knopf id='pagesMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### vorlesen frisch AX5
+Titel (Vorlesen): 'Vorlesen' x=16 w=144 h=46
+alle Texte der Leiste: 'Vorlesen'
+Leiste 0 'Vorlesen' frame=(0.0, 62.0, 402.0, 194.0)
+  Knopf id='ablageButton' label='Ablage' x=175 y=66 w=58 h=36
+  Knopf id='pagesAdd' label='Seite hinzufügen' x=249 y=66 w=58 h=36
+  Knopf id='pagesMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### vorlesen gescrollt AX5
+Titel (Vorlesen): 'Vorlesen' x=16 w=84 h=25
+alle Texte der Leiste: 'Vorlesen'
+Leiste 0 'Vorlesen' frame=(0.0, 62.00000000000003, 402.0, 54.000000000000014)
+  Knopf id='ablageButton' label='Ablage' x=175 y=66 w=58 h=36
+  Knopf id='pagesAdd' label='Seite hinzufügen' x=249 y=66 w=58 h=36
+  Knopf id='pagesMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### bibliothek frisch std
+Titel (Bibliothek): 'Bibliothek' x=16 w=144 h=40
+alle Texte der Leiste: 'Bibliothek'
+Leiste 0 'Bibliothek' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='ablageButton' label='Ablage' x=175 y=66 w=58 h=36
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' x=249 y=66 w=58 h=36
+  Knopf id='libraryMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### bibliothek gescrollt std
+Titel (Bibliothek): 'Bibliothek' x=16 w=79 h=20
+alle Texte der Leiste: 'Bibliothek'
+Leiste 0 'Bibliothek' frame=(0.0, 62.0, 402.0, 54.0)
+  Knopf id='ablageButton' label='Ablage' x=175 y=66 w=58 h=36
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' x=249 y=66 w=58 h=36
+  Knopf id='libraryMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### bibliothek frisch AX5
+Titel (Bibliothek): 'Bibliothek' x=16 w=144 h=46
+alle Texte der Leiste: 'Bibliothek'
+Leiste 0 'Bibliothek' frame=(0.0, 62.0, 402.0, 194.0)
+  Knopf id='ablageButton' label='Ablage' x=175 y=66 w=58 h=36
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' x=249 y=66 w=58 h=36
+  Knopf id='libraryMore' label='Mehr' x=324 y=66 w=58 h=36
+  Knopf id='' label='' x=250 y=66 w=58 h=36
+  Knopf id='' label='' x=324 y=66 w=58 h=36
+### bibliothek gescrollt AX5
+Titel (Bibliothek): 'Bibliothek' x=16 w=96 h=25
+alle Texte der Leiste: 'Bibliothek'
+Leiste 0 'Bibliothek' frame=(0.0, 61.99999999999997, 402.0, 53.999999999999986)
+  Knopf id='ablageButton' label='Ablage' x=175 y=65 w=58 h=35
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' x=249 y=65 w=58 h=35
+  Knopf id='libraryMore' label='Mehr' x=324 y=65 w=58 h=35
+  Knopf id='' label='' x=250 y=65 w=58 h=35
+  Knopf id='' label='' x=324 y=65 w=58 h=35

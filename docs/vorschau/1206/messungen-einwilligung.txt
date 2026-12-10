@@ -1,0 +1,17 @@
+Einwilligung (Messungen, 8a04ff82)
+
+## std hell/dunkel, ohne Scrollen
+Start hittable=true enabled=false frame=(20.0, 736.0, 362.0, 52.0)
+Hinweis vorhanden=true label=Zum Starten fehlt noch: wer verantwortlich ist. hittable=true
+## AX5 hell, ohne Scrollen
+Ohne Scrollen: Start vorhanden=false hittable=false enabled=false frame=-
+Hinweis vorhanden=false label=- hittable=false
+## AX5 hell, Plus-Menue
+recordMeeting im Menue: vorhanden=true hittable=false nach 0 Zuegen
+## AX5 hell, nach Wischern
+Nach 5 Wischern: Start vorhanden=true hittable=true Hinweis=true Zum Starten fehlt noch: wer verantwortlich ist.
+## AX5, lange Agenda (eigener Lauf testLangeAgendaAX5)
+Startknopf nach 13 schnellen Wischern: vorhanden=true hittable=true enabled=false frame=(16.0, 439.33333333333394, 370.0, 287.33333333333337)
+Hinweis vorhanden=true label=Zum Starten fehlt noch: wer verantwortlich ist.
+## Entwurf mit Agenda
+consentTakeover vorhanden=true

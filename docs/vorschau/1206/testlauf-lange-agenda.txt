@@ -1,0 +1,5 @@
+UI-Test testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize auf 8a04ff82, iPhone-Simulator, Ergebnis: ROT. Meldungen wörtlich:
+:643: error: -[VoicePhoneUITests.VoiceUITests testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize] : XCTAssertTrue failed - Auch der letzte Punkt der Agenda steht da
+:646: error: -[VoicePhoneUITests.VoiceUITests testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize] : XCTAssertLessThanOrEqual failed: ("4078.9999999999986") is greater than ("874.0") - Punkt 14 endet im sichtbaren 
+:650: error: -[VoicePhoneUITests.VoiceUITests testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize] : XCTAssertTrue failed - Der Startknopf bleibt am Ende des Formulars erreichbar
+:653: error: -[VoicePhoneUITests.VoiceUITests testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize] : XCTAssertTrue failed
