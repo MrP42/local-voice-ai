@@ -857,14 +857,45 @@ final class VoiceUITests: XCTestCase {
             app.swipeDown()
         }
     }
+    /// lva#1194 (Mac-Bilder zu #1206): Bei größter Schrift stand der Titel neben den drei Symbolen gekürzt („Gespr…“).
+    /// `.tabTitleMode()` setzt ihn bei Bedienungshilfen-Größen in eigene Zeile; gemessen wird, dass er ganz dasteht.
+    func testTabTitlesStayWholeAtLargestTextSize() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--original-playback-probe", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        for (tab, first, plus, more) in [("Gespräche", "conversationsCalendar", "conversationsAdd", "conversationsMore"),
+                                         ("Vorlesen", "ablageButton", "pagesAdd", "pagesMore"),
+                                         ("Bibliothek", "ablageButton", "libraryAdd", "libraryMore")] {
+            let button = app.tabBars.buttons[tab]
+            XCTAssertTrue(button.waitForExistence(timeout: 15), "Reiter \(tab) fehlt"); button.tap()
+            let title = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "AX5")
+            keepScreenshot(app, name: "Kopfzeile-\(tab)-AX5")
+            #if canImport(UIKit)
+            // Schriftgröße aus der Höhe der (einzeiligen) Titelzeile, dann die Breite des ganzen Texts in dieser Größe.
+            // Gekürzt fehlte fast die Hälfte; 15 % Spielraum fangen Rundung und Zeilenabstand ab.
+            let unit = UIFont.systemFont(ofSize: 100, weight: .bold).lineHeight / 100
+            let size = title.height / unit
+            let needed = (tab as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: .bold)]).width
+            XCTContext.runActivity(named: "\(tab) (AX5): Titel \(title.width)×\(title.height) pt, Schrift ≈ \(size) pt, ganzer Text \(needed) pt") { _ in }
+            XCTAssertGreaterThanOrEqual(title.width, needed * 0.85,
+                                        "\(tab) (AX5): Der Titel ist gekürzt (\(title.width) statt \(needed) pt)")
+            #endif
+        }
+    }
     /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt den Rahmen des Titels zurück.
     @discardableResult
     private func checkHeader(_ app: XCUIApplication, tab: String, first: String, plus: String, more: String, state: String,
                              file: StaticString = #filePath, line: UInt = #line) -> CGRect {
         let bar = app.navigationBars.firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 10), "\(tab) (\(state)): Die Kopfleiste fehlt", file: file, line: line)
-        // Nur der Titel in der Kopfleiste zählt, und nur, wenn er sichtbar ist und still steht.
-        let title = bar.staticTexts[tab].firstMatch
+        // Nur der Titel in der Kopfleiste zählt, und nur, wenn er sichtbar ist und still steht. Mit großem Titel in eigener
+        // Zeile (`.large`, Bedienungshilfen-Größen) kann ein ausgeblendeter kleiner Titel daneben im Baum stehen: Es zählt
+        // der sichtbare, höchste.
+        let matches = bar.staticTexts.matching(NSPredicate(format: "label == %@", tab))
+        _ = matches.firstMatch.waitForExistence(timeout: 10)
+        let title = matches.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+            .max { $0.frame.height < $1.frame.height } ?? matches.firstMatch
         XCTAssertTrue(settle(title), "\(tab) (\(state)): Der Titel steht nicht sichtbar in der Kopfleiste", file: file, line: line)
         XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
         XCTAssertTrue(settle(app.buttons[more]), "\(tab) (\(state)): Das Menü „Mehr“ fehlt in der Kopfleiste", file: file, line: line)

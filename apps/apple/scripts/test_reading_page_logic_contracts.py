@@ -193,7 +193,7 @@ def list_text_guard(views, core, model):
     # Titel und Titelmodus hängen an jeder Unteransicht (lva#1198), gemeinsam über `ReadingTabTitle`.
     assert ".modifier(ReadingTabTitle())" in tab
     title = section(views, "private struct ReadingTabTitle: ViewModifier {", "\n}")
-    assert ".navigationTitle(\"Vorlesen\")\n            .toolbarTitleDisplayMode(.inlineLarge)" in title
+    assert ".navigationTitle(\"Vorlesen\")\n            .tabTitleMode()" in title
     assert '.searchable(text: $query, prompt: "Titel oder Text")' in views
     assert "navigationBarDrawer" not in views
     row = section(views, "struct ReadingPageRow: View {", "// MARK: - Seite")
@@ -295,7 +295,7 @@ class ReadingPageConnectionTests(unittest.TestCase):
         model = read("iPhone/Library/ReadingPagesModel.swift")
         list_text_guard(views, core, model)
         for old, new in [
-            ("            .toolbarTitleDisplayMode(.inlineLarge)\n", ""),
+            ("            .tabTitleMode()\n", ""),
             ('.searchable(text: $query, prompt: "Titel oder Text")',
              '.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Titel oder Text")'),
             ("return summary?.preview", "return ReadingPageListText.preview(text: page.text, title: page.title)"),
