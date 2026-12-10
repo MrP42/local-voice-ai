@@ -4,7 +4,7 @@
 
 Aufbau auf PR A (`1138-calendar-logic.md`), ohne neue sichtbare UI, Commit oder
 Branchwechsel. Swift 6; ausschließlich synthetische Tests. Archiventscheidung:
-Variante A, Patrick, 09.12.2026; Python-Verträge in dieser Runde ausführen.
+Variante A, Patrick, 10.12.2026; Python-Verträge in dieser Runde ausführen.
 
 1. Tests für Übernahme, zweckgetrennte Prompts, Widerruf, lokale Persistenz und
    Archivgrenze sowie den ausschließlich explizit gefüllten Vorschlagsstand anlegen.
@@ -27,7 +27,7 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   `sitzung.json`, einschließlich Herkunft. Rohereignis, Kalender-ID und
   Modellfreigaben bleiben ausschließlich im Speicher. `appointment_id` ist eine
   zufällige lokale Übernahme-ID, keine EventKit-ID oder Planungs-Sync-ID.
-- **Archivgrenze (Variante A, Patrick, 09.12.2026):** Genau eine öffentliche,
+- **Archivgrenze (Variante A, Patrick, 10.12.2026):** Genau eine öffentliche,
   unveränderliche Konstante an `CalendarMeetingTakeover` entscheidet die Grenze:
   `public static let archiveKeepsConfirmedTakeover: Bool = true`.
   `nonisolated` erlaubt den Zugriff auch bei Wiederanlauf außerhalb des MainActor.
@@ -70,7 +70,7 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   `calendarDerivedFieldsRemoved` wird bei Entfernung beeinflussten Stands `true`,
   bei `false` wie bisher auch bei Entfernung der Kalenderkopien. Bestehende
   Löschmerker bleiben erhalten; entfernte Altinhalte werden nicht rekonstruiert.
-- **Weitergabe/Sync:** Variante A ist entschieden (Patrick, 09.12.2026).
+- **Weitergabe/Sync:** Variante A ist entschieden (Patrick, 10.12.2026).
   Die Übernahme aktiviert keinen Weitergabeweg und erteilt
   keine Anbieter-/Modell-/Sync-Freigabe. Die
   getrennte Modellfreigabe bleibt während der laufenden Sitzung erforderlich und
@@ -246,7 +246,7 @@ Kalendertitel-Freigabe bleiben davon unberührt.
 
 „Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt.“
 
-### Entscheidungen für die UI: Variante A (Patrick, 09.12.2026)
+### Entscheidungen für die UI: Variante A (Patrick, 10.12.2026)
 
 **a) Bestätigung von Namen und Agenda – Entscheidung und Begründung:**
 
@@ -275,7 +275,7 @@ Hinweis zum Entfernen des kalenderbeeinflussten Stands bleibt daneben bestehen.
 **Übergabe an den Claude-Thread (UI hier unverändert):**
 
 - `apps/apple/iPhone/Calendar/CalendarTakeoverPage.swift:91–92`: Kommentar auf
-  „Variante A, Patrick, 09.12.2026“ aktualisieren.
+  „Variante A, Patrick, 10.12.2026“ aktualisieren.
 - Dieselbe Datei, Zeile 98: `CalendarTakeoverText.kept` durch den obigen
   verbindlichen Wortlaut ersetzen. Zeilen 93–94 und 100–103 behalten ihre
   Verdrahtung: zentraler Anzeige-Leser, getrennte Modellfreigabe und Hinweis
@@ -304,7 +304,7 @@ Weitergabe über die dafür freigegebenen Wege.
 Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.
 Die Freigabe für die KI während der Aufnahme wählst du getrennt.“
 
-Variante A gilt seit Patricks Entscheidung vom 09.12.2026.
+Variante A gilt seit Patricks Entscheidung vom 10.12.2026.
 Die UI muss den verbindlichen Hinweis b) vor der Bestätigung zeigen;
 die Feldfreigaben allein
 dürfen nicht als stillschweigende Weitergabeerlaubnis dargestellt werden. Kein
@@ -444,7 +444,7 @@ diese Texte dokumentiert; sichtbare UI bleibt Gegenstand des folgenden PRs.
   `EKEventStoreChanged` dürfen weder direkt noch über Helfer laden oder Aktionen
   erzeugen. Das Blatt fragt ausschließlich den flüchtigen Speicher ab.
 - Die Weitergabepolitik bestätigter Archivwerte ist mit Variante A entschieden
-  (Patrick, 09.12.2026); die zentrale Grenze ist `true`. Die
+  (Patrick, 10.12.2026); die zentrale Grenze ist `true`. Die
   Inhaltsbereinigung ist davon getrennt. Im
   Gespräch tatsächlich ausgesprochene Inhalte und von Hand geschriebene Notizen
   sind ebenfalls eigenständiger Nutzerinhalt; es gibt keinen textuellen Filter

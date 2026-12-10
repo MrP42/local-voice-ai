@@ -178,7 +178,7 @@ Bildschirme 15, 29 und 30.
 - Die Auswahl eines Gerätetermins ist eine Kopie. Ändert sich der Kalender oder ist der Zugriff nach der Rückkehr
   entzogen, verwirft das Blatt sie; nach Zugriff gefragt wird dabei nie.
 - Archivgrenze: Ob bestätigte Übernahmen bei der gesicherten Besprechung bleiben, entscheidet allein
-  `CalendarMeetingTakeover.archiveKeepsConfirmedTakeover` in der Logik: **Variante A, Patrick, 09.12.2026, `true`**.
+  `CalendarMeetingTakeover.archiveKeepsConfirmedTakeover` in der Logik: **Variante A, Patrick, 10.12.2026, `true`**.
   Nur ausdrücklich bestätigte, weiterhin freigegebene Titel, Namen und Agenda bleiben als Besprechungsinhalt;
   Rohereignis, Kalenderkennung, lokale Terminverknüpfung und kalenderbeeinflusster Modellstand werden entfernt.
   Zeit und Ort haben keine Archivzielfelder. Abschluss und Wiederherstellung nutzen denselben bereinigten Import.

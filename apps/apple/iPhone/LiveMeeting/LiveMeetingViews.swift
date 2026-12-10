@@ -7,10 +7,30 @@ import SwiftUI
 /// Einwilligung vor dem Start und bei „Person kommt hinzu“. Ohne vollständige
 /// Angaben bleibt der Startknopf aus; darunter steht dann, was fehlt (lva#1194). Bei gewöhnlicher Schriftgröße
 /// stehen Hinweis und Startknopf fest am unteren Rand, bei sehr großer Schrift am Ende des Formulars.
+/// Aus dem Termin übernommene Namen und Agenda, nur zur Prüfung vor dem Start (lva#1138, Variante A: Patrick 10.12.2026).
+/// Reine Anzeige: Daraus folgt keine Freigabe und keine Speicherung; was gilt, bestimmt allein die Übernahme.
+struct ConsentTakeoverPreview: Equatable {
+    var names: [String]
+    var agenda: String?
+
+    init(fields: CalendarEventFields) {
+        func clean(_ value: String?) -> String? {
+            let text = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return text.isEmpty ? nil : text
+        }
+        names = (fields.participantNames ?? []).compactMap(clean)
+        agenda = clean(fields.agenda)
+    }
+
+    var isEmpty: Bool { names.isEmpty && agenda == nil }
+}
+
 struct ConsentSheet: View {
     enum Mode { case start, personJoined(Double) }
     private enum Entry { case purpose, controller }
     let mode: Mode
+    /// Nur beim Start aus einem Termin: was an Namen und Agenda mitgeht.
+    let takeover: ConsentTakeoverPreview?
     let onConfirm: (ConsentRecord, String) -> Void
     let onCancel: () -> Void
     @AppStorage("consent.purpose") private var purpose = "Protokoll der Besprechung"
@@ -22,9 +42,10 @@ struct ConsentSheet: View {
     @FocusState private var focus: Entry?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(mode: Mode, initialTitle: String = "", onConfirm: @escaping (ConsentRecord, String) -> Void,
-         onCancel: @escaping () -> Void) {
+    init(mode: Mode, initialTitle: String = "", takeover: ConsentTakeoverPreview? = nil,
+         onConfirm: @escaping (ConsentRecord, String) -> Void, onCancel: @escaping () -> Void) {
         self.mode = mode; self.onConfirm = onConfirm; self.onCancel = onCancel
+        self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }
         _title = State(initialValue: initialTitle)
     }
 
@@ -84,6 +105,28 @@ struct ConsentSheet: View {
             .overlay(alignment: .top) { Divider() }
     }
 
+    /// Namen und Agenda aus dem Termin vor dem Start zur Prüfung. Ändern lässt es sich während der Aufnahme im Menü.
+    private func takeoverSection(_ takeover: ConsentTakeoverPreview) -> some View {
+        Section {
+            if !takeover.names.isEmpty {
+                LabeledContent("Teilnehmende") { Text(takeover.names.joined(separator: ", ")).multilineTextAlignment(.trailing) }
+            }
+            if let agenda = takeover.agenda {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Agenda").foregroundStyle(VoicePalette.secondaryText)
+                    Text(agenda).lineLimit(CalendarTakeoverText.valueLines(typeSize))
+                }
+            }
+        } header: {
+            Text("Aus dem Termin übernommen")
+        } footer: {
+            Text(Self.takeoverNote)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("consentTakeover")
+    }
+    static let takeoverNote = "Diese Angaben bleiben nach dem Ende in der gespeicherten Besprechung. Was nicht passt, schaltest du während der Aufnahme im Menü unter „Angaben aus dem Termin“ aus."
+
     var body: some View {
         NavigationStack {
             Form {
@@ -97,6 +140,7 @@ struct ConsentSheet: View {
                         }
                     }
                 }
+                if isStart, let takeover { takeoverSection(takeover) }
                 Section {
                     Label { Text("Zustimmung umfasst: **Aufnahme** und **Transkription** auf diesem iPhone.") } icon: { Image(systemName: "record.circle") }
                     Toggle(isOn: $ai) {
@@ -270,7 +314,9 @@ struct LiveMeetingScreen: View {
     }
 
     private func consentSheet(_ mode: ConsentSheet.Mode) -> some View {
-        ConsentSheet(mode: mode, initialTitle: model.title, onConfirm: { record, title in
+        ConsentSheet(mode: mode, initialTitle: model.title,
+                     takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.conversationFields) },
+                     onConfirm: { record, title in
             consentFor = nil
             if case .start = mode { Task { await model.start(title: title, consent: record, participantNames: model.calendarParticipantNames) } } else { Task { await model.confirmJoin(record) } }
         }, onCancel: {

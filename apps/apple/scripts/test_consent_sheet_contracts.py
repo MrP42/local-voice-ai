@@ -61,11 +61,30 @@ def layout_guard(t, sheet):
     t.assertIn("axis: .vertical).lineLimit(1...4)", sheet)
 
 
+def takeover_guard(t, views, sheet):
+    """Variante A (lva#1138, Patrick 10.12.2026): Übernommene Namen und Agenda stehen vor dem Start zur Prüfung da.
+    Reine Anzeige aus den Gesprächswerten der Übernahme; keine Freigabe, keine Speicherung, nur beim Start."""
+    preview = views.split("struct ConsentTakeoverPreview: Equatable {", 1)[1].split("struct ConsentSheet: View {", 1)[0]
+    t.assertIn("init(fields: CalendarEventFields) {", preview)
+    t.assertIn("names = (fields.participantNames ?? []).compactMap(clean)", preview)
+    t.assertIn("agenda = clean(fields.agenda)", preview)
+    for gone in ("start", "location", "modelFields", "UserDefaults", "AppStorage", "write(", "save"):
+        t.assertNotIn(gone, preview)
+    t.assertIn("self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }", sheet)
+    t.assertIn("if isStart, let takeover { takeoverSection(takeover) }", sheet)
+    t.assertIn('.accessibilityIdentifier("consentTakeover")', sheet)
+    t.assertIn('Text("Aus dem Termin übernommen")', sheet)
+    t.assertIn("Diese Angaben bleiben nach dem Ende in der gespeicherten Besprechung.", sheet)
+    t.assertIn("takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.conversationFields) }", views)
+    t.assertEqual(views.count("ConsentTakeoverPreview(fields:"), 1)
+
+
 def ui_test_guard(t, tests):
     t.assertIn("func testConsentSaysWhatIsMissingAndKeepsStartInReach()", tests)
     body = tests.split("func testConsentSaysWhatIsMissingAndKeepsStartInReach()", 1)[1].split("\n    func ", 1)[0]
     for line in ('"consentMissing"', '"consentConfirm"', '"consentController"', "wer verantwortlich ist", "cancelConsent("):
         t.assertIn(line, body)
+    t.assertEqual(tests.count('["consentTakeover"]'), 2)
 
 
 class ConsentSheetContracts(unittest.TestCase):
@@ -78,6 +97,22 @@ class ConsentSheetContracts(unittest.TestCase):
 
     def test_layout(self):
         layout_guard(self, self.sheet)
+
+    def test_takeover(self):
+        views = read(VIEWS)
+        takeover_guard(self, views, self.sheet)
+        probes = [
+            ("takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.conversationFields) }",
+             "takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.modelFields) }"),
+            ("if isStart, let takeover { takeoverSection(takeover) }", "if let takeover { takeoverSection(takeover) }"),
+            ("agenda = clean(fields.agenda)", "agenda = clean(fields.location)"),
+            ("self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }", "self.takeover = takeover"),
+        ]
+        for old, new in probes:
+            changed = views.replace(old, new, 1)
+            self.assertNotEqual(changed, views, old)
+            with self.subTest(counterprobe=old), self.assertRaises(AssertionError):
+                takeover_guard(self, changed, sheet_of(changed))
 
     def test_ui_test(self):
         ui_test_guard(self, self.tests)

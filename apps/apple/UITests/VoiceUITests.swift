@@ -558,6 +558,8 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(confirm.waitForExistence(timeout: 15), "Vor der Aufnahme steht die Einwilligung")
         let title = app.textFields.firstMatch
         XCTAssertEqual(title.value as? String, "TEST Jour fixe Digitalisierung", "Der übernommene Titel steht in der Einwilligung")
+        // Ohne übernommene Namen und Agenda zeigt die Einwilligung keinen Abschnitt „Aus dem Termin übernommen“.
+        XCTAssertFalse(app.descendants(matching: .any)["consentTakeover"].exists, "Nur Übernommenes steht zur Prüfung da")
         keepScreenshot(app, name: "Einwilligung-aus-Termin")
         cancelConsent(app)
         XCTAssertTrue(settle(calendar), "Abbrechen führt zurück nach „Gespräche“")
@@ -602,6 +604,12 @@ final class VoiceUITests: XCTestCase {
         keepScreenshot(app, name: "Termin-Uebernahme-AX5-Modell")
         let next = app.buttons["calendarTakeoverContinue"]
         XCTAssertTrue(bring(next, in: app)); next.tap()
+        // Variante A (Patrick 10.12.2026): Übernommene Agenda steht vor dem Start zur Prüfung in der Einwilligung.
+        let preview = app.descendants(matching: .any)["consentTakeover"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 15), "Die übernommene Agenda steht in der Einwilligung")
+        let point = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "TEST Punkt Rückblick")).firstMatch
+        XCTAssertTrue(bring(point, in: app), "Die Agenda ist lesbar")
+        keepScreenshot(app, name: "Einwilligung-Uebernahme-AX5")
         let confirm = app.buttons["consentConfirm"]
         XCTAssertTrue(bring(confirm, in: app), "Vor der Aufnahme steht die Einwilligung")
         let cancel = app.buttons["Abbrechen"].firstMatch

@@ -88,14 +88,14 @@ struct CalendarRecordRow<Content: View>: View {
 
 /// Texte der Seite. Sie sagen, was mit den Angaben geschieht, und versprechen nicht mehr.
 enum CalendarTakeoverText {
-    /// Ob Übernommenes nach dem Ende bleibt, entscheidet allein die Logik (Entscheidung von Patrick offen, bis dahin
-    /// `false`). Die Seite liest diese eine Konstante an genau dieser Stelle und zeigt den dazu passenden Satz.
+    /// Ob Übernommenes nach dem Ende bleibt, entscheidet allein die Logik (Variante A, Patrick 10.12.2026: bestätigte Titel,
+    /// Namen und Agenda bleiben). Die Seite liest diese eine Konstante an genau dieser Stelle und zeigt den dazu passenden Satz.
     static let keepsTakeover = CalendarMeetingTakeover.archiveKeepsConfirmedTakeover
     static let conversation = "Alles ist zunächst aus. " + (keepsTakeover ? kept : removed)
     /// So viele Zeilen zeigt ein Schalter von der Angabe selbst; bei sehr großer Schrift mehr, damit lesbar bleibt, was mitgeht.
     static func valueLines(_ size: DynamicTypeSize) -> Int { size.isAccessibilitySize ? 8 : 3 }
-    /// Hinweis für Variante A aus apps/apple/docs/1138-termin-uebernahme.md; gezeigt nur, wenn die Logik aufbewahrt.
-    static let kept = "Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben im lokalen Archiv. Ungeprüfter, durch Kalenderkontext beeinflusster KI-Stand wird beim Archivieren entfernt. Danach gelten die bestätigten Angaben wie selbst eingegebene Inhalte – auch beim Export und bei einer von dir ausgelösten Weitergabe über die dafür freigegebenen Wege. Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen. Die Freigabe für die KI während der Aufnahme wählst du getrennt."
+    /// Hinweis für Variante A, Wortlaut von Codex festgelegt (apps/apple/docs/1138-termin-uebernahme.md, Entscheidung b).
+    static let kept = "Bestätigte Titel, Namen und Agenda bleiben nach dem Ende in der gespeicherten Besprechung und können beim Export oder Teilen mitgegeben werden. Zeit und Ort werden nicht aufbewahrt. Der ursprüngliche Termin bleibt im Kalender. Die Freigabe für das Sprachmodell wählst du getrennt."
     static let removed = "Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt."
     static let model = "Nur Angaben, die du oben übernimmst. Sie gehen an das Sprachmodell erst, wenn du im nächsten Schritt auch der KI-Auswertung zustimmst. " + standRemoved
     /// Gilt bei beiden Grenzen: Ein Stand, den Kalenderangaben beeinflusst haben, kommt nie ins Archiv.
