@@ -178,7 +178,10 @@ Bildschirme 15, 29 und 30.
 - Die Auswahl eines Gerätetermins ist eine Kopie. Ändert sich der Kalender oder ist der Zugriff nach der Rückkehr
   entzogen, verwirft das Blatt sie; nach Zugriff gefragt wird dabei nie.
 - Archivgrenze: Ob bestätigte Übernahmen bei der gesicherten Besprechung bleiben, entscheidet allein
-  `CalendarMeetingTakeover.archiveKeepsConfirmedTakeover` in der Logik (Entscheidung von Patrick offen, bis dahin `false`).
+  `CalendarMeetingTakeover.archiveKeepsConfirmedTakeover` in der Logik: **Variante A, Patrick, 09.12.2026, `true`**.
+  Nur ausdrücklich bestätigte, weiterhin freigegebene Titel, Namen und Agenda bleiben als Besprechungsinhalt;
+  Rohereignis, Kalenderkennung, lokale Terminverknüpfung und kalenderbeeinflusster Modellstand werden entfernt.
+  Zeit und Ort haben keine Archivzielfelder. Abschluss und Wiederherstellung nutzen denselben bereinigten Import.
   Die Oberfläche liest die Konstante an genau einer Stelle, `CalendarTakeoverText.keepsTakeover`, und zeigt den dazu
   passenden Satz: bei `false` „… die Angaben aus dem Termin werden wieder entfernt“, bei `true` den Hinweis für Variante A
   aus `1138-termin-uebernahme.md`. Der Satz zum Stand („wird nach dem Ende nicht aufbewahrt“) steht bei beiden Werten da,
@@ -212,5 +215,7 @@ Bildschirme 15, 29 und 30.
   `testCalendarDraftRecordingStaysUsableAtLargestTextSize`, `testCalendarRecordingIsOffWhileAMeetingRuns`,
   `testCalendarSuggestionOffersTheRunningAppointmentOnlyAfterACalendarTap`,
   `testCalendarGrantsChangeDuringTheMeetingAndWithdrawalTakesTheModelAlong` (mit `--live-calendar-probe`).
-- Offen: Variante A braucht im Einwilligungsblatt einen Hinweis und die ausdrückliche Bestätigung von Namen und Agenda
-  (Folgeumfang, nur falls Patrick `true` wählt).
+- UI-Folgeumfang zur entschiedenen Variante A: Namen und Agenda je Feld über die vorhandenen Übernahmeschalter
+  bestätigen, gewählte Werte vor dem Start prüfen und den kurzen Hinweis b) aus `1138-termin-uebernahme.md` zeigen.
+  Dort stehen die Begründungen und die konkreten UI-Zeilen für den Claude-Thread. Zusätzliche Archivfreigaben entfallen;
+  getrennte Modellfreigabe und bestehende Anbieter-/Versandfreigaben bleiben erforderlich.
