@@ -298,7 +298,7 @@ def archive_policy_guard(core, production_sources):
     a different archive policy elsewhere in production.
     """
     source = code(core)
-    declaration = "public static let archiveKeepsConfirmedTakeover: Bool = false"
+    declaration = "public static let archiveKeepsConfirmedTakeover: Bool = true"
     assert source.count(declaration) == 1
     owner = re.search(r"public final class CalendarMeetingTakeover\s*\{", source)
     assert owner
@@ -398,11 +398,11 @@ class CalendarTakeoverContracts(unittest.TestCase):
         self.core, self.model, self.summarizer, self.session, self.library = map(
             read, (CORE, MODEL, SUMMARIZER, SESSION, LIBRARY))
 
-    def test_archive_boundary_has_one_default_false_constant_and_no_other_production_decision(self):
+    def test_archive_boundary_has_one_variant_a_constant_and_no_other_production_decision(self):
         sources = production_swift_sources()
         archive_policy_guard(self.core, sources)
         mutations = [
-            self.core.replace("archiveKeepsConfirmedTakeover: Bool = false", "archiveKeepsConfirmedTakeover: Bool = true"),
+            self.core.replace("archiveKeepsConfirmedTakeover: Bool = true", "archiveKeepsConfirmedTakeover: Bool = false"),
             self.core.replace("public static let archiveKeepsConfirmedTakeover", "private static let archiveKeepsConfirmedTakeover"),
             self.core + "\nlet archiveKeepsConfirmedTakeover = false",
             self.core.replace("nonisolated public static let", "public static let"),

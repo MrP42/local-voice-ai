@@ -54,10 +54,10 @@ public struct CalendarModelContext: Equatable, Sendable {
 /// the same object is consulted again after suspension at the inference gate.
 @MainActor
 public final class CalendarMeetingTakeover {
-    /// Pending Patrick's decision. The sole archive/export/transfer policy:
+    /// Variant A, decided by Patrick on 2026-12-09. Sole archive/export/transfer policy:
     /// false strips calendar copies; true treats confirmed copies as user content.
     /// Immutable and nonisolated so recovery can project sessions off MainActor.
-    nonisolated public static let archiveKeepsConfirmedTakeover: Bool = false
+    nonisolated public static let archiveKeepsConfirmedTakeover: Bool = true
 
     private let event: CalendarEvent
     public private(set) var permissions: CalendarSharingPermissions

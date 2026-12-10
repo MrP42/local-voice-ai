@@ -2,8 +2,9 @@
 
 ## Auftrag und Umsetzungsschritte
 
-Aufbau auf PR A (`1138-calendar-logic.md`), ohne neue sichtbare UI, Commit,
-Branchwechsel oder Testausführung. Swift 6; ausschließlich synthetische Tests.
+Aufbau auf PR A (`1138-calendar-logic.md`), ohne neue sichtbare UI, Commit oder
+Branchwechsel. Swift 6; ausschließlich synthetische Tests. Archiventscheidung:
+Variante A, Patrick, 09.12.2026; Python-Verträge in dieser Runde ausführen.
 
 1. Tests für Übernahme, zweckgetrennte Prompts, Widerruf, lokale Persistenz und
    Archivgrenze sowie den ausschließlich explizit gefüllten Vorschlagsstand anlegen.
@@ -26,25 +27,25 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   `sitzung.json`, einschließlich Herkunft. Rohereignis, Kalender-ID und
   Modellfreigaben bleiben ausschließlich im Speicher. `appointment_id` ist eine
   zufällige lokale Übernahme-ID, keine EventKit-ID oder Planungs-Sync-ID.
-- **Archivgrenze (Entscheidung durch Patrick offen):** Genau eine öffentliche,
+- **Archivgrenze (Variante A, Patrick, 09.12.2026):** Genau eine öffentliche,
   unveränderliche Konstante an `CalendarMeetingTakeover` entscheidet die Grenze:
-  `public static let archiveKeepsConfirmedTakeover: Bool = false`.
+  `public static let archiveKeepsConfirmedTakeover: Bool = true`.
   `nonisolated` erlaubt den Zugriff auch bei Wiederanlauf außerhalb des MainActor.
   `withoutCalendarForArchive()` liest ausschließlich diese Konstante und ruft
   die interne `calendarArchiveProjection(keepingConfirmedTakeover:)` auf. Deren
   Parameter macht beide Werte testbar; produktive Aufrufer dürfen ihn nicht
   umgehen. Für eine spätere Umstellung der Produktlogik genügt diese eine Zeile.
-  Der Python-Vertrag sichert den derzeit beauftragten Standard `false`; bei einer
+  Der Python-Vertrag sichert die entschiedene Variante A (`true`); bei einer
   bewussten Umstellung muss auch seine Standardvorgabe angepasst werden.
   Die Oberfläche (Seite „Aus dem Termin aufnehmen“) liest die Konstante genau einmal, in
   `CalendarTakeoverText.keepsTakeover`, um den zur aktiven Grenze passenden Hinweis zu zeigen. Sie entscheidet damit
   keinen Archivinhalt; `archive_policy_guard` erlaubt genau diesen einen Anzeige-Leser.
-  - **`false` (Standard, Grenze wie in `30f65029`):** Titel und Namen aus dem
+  - **`false` (nur noch getestete Alternative, Grenze wie in `30f65029`):** Titel und Namen aus dem
     Termin werden vor der Archivierung geleert, die übernommene Agenda und
     kalenderbeeinflusster Stand entfernt. „Kein Kalenderinhalt verlässt das Gerät
     außer über den Abgleich der Planung“. Auch ein im Einwilligungsblatt
     bearbeiteter Kalendertitel behält seine Herkunft und wird entfernt.
-  - **`true` (Variante A):** Im Einwilligungsblatt ausdrücklich bestätigte
+  - **`true` (verbindliche Variante A):** Vor dem Start ausdrücklich bestätigte
     Übernahmen von Titel, Namen und Agenda gelten ab Bestätigung als Nutzerinhalt
     dieser Besprechung, auch für Archiv, Export und vom Nutzer ausgelöste
     Weitergabe. Ein bloßer Kalenderzugriff oder das Anzeigen eines Vorschlags
@@ -69,8 +70,8 @@ dem Auftrag, keine zusätzliche globale Einwilligung.
   `calendarDerivedFieldsRemoved` wird bei Entfernung beeinflussten Stands `true`,
   bei `false` wie bisher auch bei Entfernung der Kalenderkopien. Bestehende
   Löschmerker bleiben erhalten; entfernte Altinhalte werden nicht rekonstruiert.
-- **Weitergabe/Sync:** Patrick entscheidet zwischen den beiden Grenzen; bis
-  dahin gilt `false`. Die Übernahme aktiviert keinen Weitergabeweg und erteilt
+- **Weitergabe/Sync:** Variante A ist entschieden (Patrick, 09.12.2026).
+  Die Übernahme aktiviert keinen Weitergabeweg und erteilt
   keine Anbieter-/Modell-/Sync-Freigabe. Die
   getrennte Modellfreigabe bleibt während der laufenden Sitzung erforderlich und
   wird nicht dauerhaft übernommen. `LibrarySync` überträgt Bibliotheksdaten,
@@ -241,11 +242,59 @@ der bestätigte, gegebenenfalls bearbeitete Titel nur bei `true` erhalten.
 Eigenständige Titel einer Aufnahme ohne
 Kalendertitel-Freigabe bleiben davon unberührt.
 
-### Hinweistext im Übernahme-/Einwilligungsblatt bei `false` (Standard)
+### Hinweistext bei `false` (getestete Alternative)
 
 „Was du einschaltest, steht während der Aufnahme auf diesem iPhone bereit. Nach dem Ende bleiben Ton, Transkript und deine Notizen; die Angaben aus dem Termin werden wieder entfernt.“
 
-### Hinweisentwurf bei `true` (Variante A, Entscheidung offen)
+### Entscheidungen für die UI: Variante A (Patrick, 09.12.2026)
+
+**a) Bestätigung von Namen und Agenda – Entscheidung und Begründung:**
+
+Namen und Agenda werden je Feld ausdrücklich bestätigt, mit den vorhandenen,
+anfangs ausgeschalteten Übernahmeschaltern; „Alle übernehmen“ bleibt eine bewusste
+Auswahl aller angezeigten Felder. Das hält die Übernahme datensparsam und lässt
+die K-/Anbieterfreigaben des Bestands sowie die getrennte Modellfreigabe
+unverändert: Ein übernommenes Feld ist keine Versandfreigabe. Die abschließende
+Einwilligung bestätigt den Start mit dieser Auswahl; zusätzliche Archivschalter
+oder eine zweite Bestätigung je Feld würden nur den Bedienaufwand erhöhen.
+
+**b) Bildschirm 15 – verbindlicher Wortlaut des Hinweises:**
+
+„Bestätigte Titel, Namen und Agenda bleiben nach dem Ende in der gespeicherten
+Besprechung und können beim Export oder Teilen mitgegeben werden. Zeit und Ort
+werden nicht aufbewahrt. Der ursprüngliche Termin bleibt im Kalender. Die
+Freigabe für das Sprachmodell wählst du getrennt.“
+
+Der Hinweis benennt die drei tatsächlich aufbewahrten Felder und die Entfernung
+von Zeit und Ort; so verspricht er keine Speicherung aller eingeschalteten Angaben.
+Export und Teilen bleiben bewusste Aktionen über die vorhandenen Wege mit deren
+Freigaben, und die getrennte Modellfreigabe bleibt sichtbar. Vier kurze Sätze
+ersetzen den langen Entwurf ohne zusätzlichen Bestätigungsschritt; der vorhandene
+Hinweis zum Entfernen des kalenderbeeinflussten Stands bleibt daneben bestehen.
+
+**Übergabe an den Claude-Thread (UI hier unverändert):**
+
+- `apps/apple/iPhone/Calendar/CalendarTakeoverPage.swift:91–92`: Kommentar auf
+  „Variante A, Patrick, 09.12.2026“ aktualisieren.
+- Dieselbe Datei, Zeile 98: `CalendarTakeoverText.kept` durch den obigen
+  verbindlichen Wortlaut ersetzen. Zeilen 93–94 und 100–103 behalten ihre
+  Verdrahtung: zentraler Anzeige-Leser, getrennte Modellfreigabe und Hinweis
+  zur Entfernung des beeinflussten Stands.
+- Zeilen 203–205 und 227–240: Die vorhandenen Feldschalter, die bewusste
+  Sammelauswahl und „Weiter zur Einwilligung“ erfüllen a); keine zusätzliche
+  Gesamtfreigabe einführen. Beim Einwilligungsblatt die gewählten Namen und
+  die Agenda vor dem Start sichtbar zur Prüfung zeigen: In
+  `apps/apple/iPhone/LiveMeeting/LiveMeetingViews.swift:21–24` die gewählten
+  Gesprächswerte als reine Vorschau entgegennehmen, bei Zeile 40 anzeigen und
+  am Aufruf in Zeilen 215–218 aus `model.calendarTakeover?.conversationFields`
+  übergeben. Dort wird bisher nur der Titel gezeigt; keine weiteren Freigaben
+  daraus ableiten und keine neue Speicherung ergänzen.
+- `apps/apple/scripts/test_calendar_view_contracts.py:531–536`: `KEPT_HINT`
+  gemeinsam mit dem UI-Text aktualisieren; der Vertrag bindet den Wortlaut an
+  diese Dokumentation. Die jetzige UI und ihr Vertrag verwenden noch den
+  nachfolgend festgehaltenen alten Entwurf.
+
+### Bisheriger UI-Text bei `true` (durch b) abzulösen)
 
 „Die ausgewählten Angaben werden in diese Besprechung übernommen und bleiben
 im lokalen Archiv. Ungeprüfter, durch Kalenderkontext beeinflusster KI-Stand
@@ -255,8 +304,8 @@ Weitergabe über die dafür freigegebenen Wege.
 Der ursprüngliche Termin und seine Kalenderkennung werden nicht übernommen.
 Die Freigabe für die KI während der Aufnahme wählst du getrennt.“
 
-Der Hinweis für Variante A gilt erst nach Patricks Entscheidung für `true`.
-Die UI muss den zur aktiven Grenze passenden Hinweis vor der Bestätigung zeigen;
+Variante A gilt seit Patricks Entscheidung vom 09.12.2026.
+Die UI muss den verbindlichen Hinweis b) vor der Bestätigung zeigen;
 die Feldfreigaben allein
 dürfen nicht als stillschweigende Weitergabeerlaubnis dargestellt werden. Kein
 zusätzliches Archiv-Opt-in: Die informierte Bestätigung der Übernahme ist die
@@ -268,13 +317,62 @@ diese Texte dokumentiert; sichtbare UI bleibt Gegenstand des folgenden PRs.
 
 ## Prüfung und offene Punkte
 
+### Archiventscheidungsrunde unter Windows
+
+- `calendarArchiveProjection`: Rekonstruktion aus den aktuell freigegebenen
+  Gesprächswerten, vorher Entfernung des gesamten modellbeeinflussten Stands.
+  Widerrufene Kalender-Spalten und Agendaeinträge werden auch bei veralteten
+  Sitzungskopien nicht wiederhergestellt. Die Archivagenda erhält eine stabile
+  Sitzungs-ID; Herkunft, Übernahme-ID, Rohereignis, Kalenderkennung und nicht
+  übernommene Werte gelangen nicht ins Archiv.
+- Live-Zusammenfassung: `LiveSummarizer.tick` baut nur `modelContext` ein,
+  prüft die Revision nach Tokenzählung/Inferenz-Gate und markiert Modelleinsatz
+  vor dem Aufruf. `LiveMeetingModel.tick` prüft vor Ergebnisübernahme erneut
+  Revision, Abbruch, Transkriptversion und Einwilligung. Widerruf verwirft den
+  beeinflussten Stand; Pause/Fortsetzen erteilt keine neue Feldfreigabe.
+- Abschluss und Wiederherstellung: `MeetingLibrary.importLive` projiziert vor
+  `MeetingArchive.LiveImport`; `recoverLive` nutzt denselben Eingang. Der lokale
+  Herkunftsmerker überlebt JSON-Wiederanlauf, sodass auch dann keine ungeprüfte
+  Ableitung ins Archiv gelangt. Alte, bereits bereinigte Archive werden nicht
+  rückwirkend mit entfernten Kalenderwerten angereichert.
+- Protokollversand: `MeetingLibrary.createLocalMinutes` öffnet weiterhin `ModelGate`
+  für `.meetingMinutes`; `ModelPolicy`, Zielauflösung und gespeicherte
+  Anbieterzustimmung werden nicht durch Kalenderfreigaben ersetzt.
+  `MinutesPipeline.run` verarbeitet nur einwilligungsgedeckte Transkriptsegmente
+  aus `minutesSegments()`, keine zusätzlichen Kalendernamen oder Agenda aus
+  dem Archiv. Der bestehende JSON-Export kann die bestätigten Archivwerte
+  enthalten; er enthält keinen Sitzungskontext und kein Rohereignis.
+- Ausgeführt: Übernahme-Vertrag zunächst mit den zwei erwarteten Fehlern gegen
+  die alte Grenze, nach Aktivierung von Variante A **10 Tests erfolgreich**.
+  Erweiterter Quellenvertragslauf (Kalender, Protokoll, Wiederholungslogik,
+  Besprechungsdetails): **60 erfolgreich, 1 vorbestehender Fehler** in
+  `test_minutes_contracts.py::MinutesContracts::test_changed_files_use_lf`
+  wegen CRLF in der unberührten `Models/ModelProvider.swift`. Kein Umformatieren
+  fremder Dateien. Ruff für `test_calendar_takeover_contracts.py` erfolgreich.
+  Separater Abschlusslauf aller drei Kalender-Vertragsdateien: **28 erfolgreich**.
+  Alle fünf geänderten Dateien sind UTF-8 ohne BOM mit LF; gezielte Diff-Prüfung
+  ohne Whitespacefehler.
+- Der erste erweiterte pytest-Aufruf brach bereits bei der Sammlung ab:
+  `test_meeting_resume.py` ist ein Simulator-Skript mit Pflichtargumenten
+  `--device` und `--output`, kein importierbarer Quellenvertrag. Es wurde
+  anschließend aus dem Windows-Quellenvertragslauf herausgenommen.
+- Swift/XCTest und Xcode-Build bleiben ungeprüft: Hier sind weder Swift noch
+  das Apple-SDK verfügbar. Auf dem Mac die `CalendarTakeoverTests` und die
+  iPhone-Verdrahtung unter Swift 6/strict concurrency prüfen; die Konstante
+  bleibt dafür unveränderlich und `nonisolated`. Keine TypeScript-Änderung,
+  daher kein tsc-Lauf erforderlich. Keine neue Quelle oder Abhängigkeit.
+
+### Vorherige Prüfrunden und Testumfang
+
 - Archivgrenzenrunde: Swift-Fälle für beide Parameterwerte mit Fake-Persistenz
   und JSON-Wiederanlauf, mit/ohne Modelleinsatz, bestätigtem bearbeitetem Titel,
   Teilfreigaben und Widerruf. Geprüfte Erwartungen: Erhalt eigener Inhalte,
   Entfernung von Rohkennung/Herkunft/nicht übernommenen Feldern und Modellstand,
   stabile Projektion/Agenda-ID, unveränderte Quelle und zentrale öffentliche
-  Standardprojektion. Bestehende Erhaltungstests verwenden ausdrücklich `true`.
-  Python-Vertrag: genau eine Konstante mit Standard `false`, genau ein produktiver
+  Standardprojektion. Erhaltung, Standardverweigerung und Teilwiderruf werden auch
+  über den produktiven Einstieg `withoutCalendarForArchive()` geprüft; die
+  Standarderwartung ist unabhängig von der Konstante ausdrücklich `true`.
+  Python-Vertrag: genau eine Konstante mit Standard `true`, genau ein produktiver
   Leser in `withoutCalendarForArchive()`, keine weiteren produktiven Aufrufer der
   internen Projektion. Die kleine Archivprojektion hat eine geschlossene
   Quellengrammatik. Gegenproben ändern Standard, Sichtbarkeit, Leser, Zweig und
@@ -332,8 +430,8 @@ diese Texte dokumentiert; sichtbare UI bleibt Gegenstand des folgenden PRs.
   In dieser Runde: Python-Vertragsdatei ausschließlich per AST auf Syntax
   gelesen, Diff statisch gesichtet und `git diff --check` geprüft. Keine neue
   Quelldatei; Generator und Projektdatei benötigen keine Anpassung.
-- **Nicht ausgeführt:** Swift-/Python-Tests, Swift-/Xcode-Build. Swift ist in
-  dieser Windows-Arbeitskopie nicht verfügbar. Swift-6-Kompilierung und sämtliche
+- **Nicht ausgeführt (vor dieser Archiventscheidungsrunde):** Swift-/Python-Tests, Swift-/Xcode-Build. Swift ist in
+  dieser Windows-Arbeitskopie nicht verfügbar. Swift-6-Kompilierung und die Swift-
   Testläufe bleiben als Mac-Prüfung offen. Der bestehende Xcode-Generator setzt
   weiterhin Swift 5; VoiceCore verwendet Swift-Tools 6.0. Für die spätere Prüfung
   der iPhone-Verdrahtung Swift 6/strict concurrency explizit aktivieren, ohne in
@@ -345,8 +443,8 @@ diese Texte dokumentiert; sichtbare UI bleibt Gegenstand des folgenden PRs.
   frischen Aktion. App-/Sitzungs-/Blatt-Tasks, `onAppear`, Aktivierung und
   `EKEventStoreChanged` dürfen weder direkt noch über Helfer laden oder Aktionen
   erzeugen. Das Blatt fragt ausschließlich den flüchtigen Speicher ab.
-- Die Weitergabepolitik bestätigter Archivwerte bleibt bis zur Entscheidung
-  Patricks offen (HOCH 1); bis dahin gilt die strikte Grenze `false`. Die
+- Die Weitergabepolitik bestätigter Archivwerte ist mit Variante A entschieden
+  (Patrick, 09.12.2026); die zentrale Grenze ist `true`. Die
   Inhaltsbereinigung ist davon getrennt. Im
   Gespräch tatsächlich ausgesprochene Inhalte und von Hand geschriebene Notizen
   sind ebenfalls eigenständiger Nutzerinhalt; es gibt keinen textuellen Filter

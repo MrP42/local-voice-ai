@@ -181,6 +181,11 @@ final class CalendarTakeoverTests: XCTestCase {
         XCTAssertEqual(denied.title, "")
         XCTAssertNil(denied.participantNames)
         XCTAssertTrue(denied.live.agenda.isEmpty)
+        let deniedArchive = denied.withoutCalendarForArchive()
+        XCTAssertEqual(deniedArchive.title, "")
+        XCTAssertNil(deniedArchive.participantNames)
+        XCTAssertTrue(deniedArchive.live.agenda.isEmpty)
+        XCTAssertNil(deniedArchive.calendarOrigin)
         let takeover = CalendarMeetingTakeover(event: event(), permissions: permissions)
         var s = session()
         takeover.install(in: &s)
@@ -201,7 +206,7 @@ final class CalendarTakeoverTests: XCTestCase {
         disk.save(s)
         let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: JSONEncoder().encode(disk.latest!))
         XCTAssertEqual(recovered.calendarOrigin?.modelInfluencedStand, true)
-        let clean = recovered.calendarArchiveProjection(keepingConfirmedTakeover: true)
+        let clean = recovered.withoutCalendarForArchive()
         XCTAssertEqual(clean.title, "Nur Gesprächstitel")
         XCTAssertEqual(clean.participantNames, ["Synthetische Person"])
         XCTAssertEqual(clean.live.agenda.count, 1)
@@ -295,7 +300,7 @@ final class CalendarTakeoverTests: XCTestCase {
             }
             XCTAssertEqual(try encoder.encode(recovered.withoutCalendarForArchive()),
                            try encoder.encode(recovered.calendarArchiveProjection(
-                            keepingConfirmedTakeover: CalendarMeetingTakeover.archiveKeepsConfirmedTakeover)))
+                            keepingConfirmedTakeover: true)))
         }
     }
 
@@ -316,6 +321,10 @@ final class CalendarTakeoverTests: XCTestCase {
                                       appointment_id: takeover.appointmentID, status: "open"))
             let disk = FakePersistence(); disk.save(s)
             let recovered = try JSONDecoder().decode(LiveMeetingSession.self, from: encoder.encode(disk.latest!))
+            let archive = recovered.withoutCalendarForArchive()
+            XCTAssertEqual(archive.title, grants.conversation.title ? "Nur Gesprächstitel" : "")
+            XCTAssertEqual(archive.participantNames, grants.conversation.participants ? ["Synthetische Person"] : nil)
+            XCTAssertEqual(archive.live.agenda.map(\.title), grants.conversation.agenda ? ["Freigegebene Modellagenda"] : [])
             for keepConfirmed in [false, true] {
                 let clean = recovered.calendarArchiveProjection(keepingConfirmedTakeover: keepConfirmed)
                 XCTAssertEqual(clean.title, keepConfirmed && grants.conversation.title ? "Nur Gesprächstitel" : "")
@@ -398,7 +407,7 @@ final class CalendarTakeoverTests: XCTestCase {
         s.live.summary = "Eigenständiger Stand"
         s.live.agenda = [.init(id: "manual", title: "Getippte Agenda", status: "open")]
         takeover.install(in: &s)
-        let archive = s.calendarArchiveProjection(keepingConfirmedTakeover: true)
+        let archive = s.withoutCalendarForArchive()
         XCTAssertEqual(archive.title, "Nur Gesprächstitel")
         XCTAssertEqual(archive.participantNames, ["Getippte Person"])
         XCTAssertEqual(archive.live, s.live)
