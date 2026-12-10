@@ -1,0 +1,1 @@
+UI-Test testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize auf cf05a2da, AC9C69D1: GRUEN (passed, 220.6 s), keine Fehlermeldung.

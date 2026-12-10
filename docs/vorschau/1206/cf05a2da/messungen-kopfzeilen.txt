@@ -1,0 +1,56 @@
+Kopfzeilen auf cf05a2da, Standardschrift hell, gemessen per XCUITest (Breite 402 pt). Titel: x, Breite w, Hoehe h; Knoepfe: id, x, Breite x Hoehe.
+
+### gespraeche frisch
+Titel (Gespräche): 'Gespräche' x=16 w=172 h=40
+alle Texte der Leiste: 'Gespräche'
+Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='conversationsCalendar' label='Termine' x=218 y=66 w=43 h=36
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' x=278 y=66 w=44 h=36
+  Knopf id='conversationsMore' label='Mehr' x=338 y=66 w=44 h=36
+  Knopf id='' label='' x=278 y=66 w=44 h=36
+  Knopf id='' label='' x=338 y=66 w=44 h=36
+### gespraeche gescrollt
+Titel (Gespräche): 'Gespräche' x=16 w=86 h=20
+alle Texte der Leiste: 'Gespräche'
+Leiste 0 'Gespräche' frame=(0.0, 62.0, 402.0, 54.0)
+  Knopf id='conversationsCalendar' label='Termine' x=218 y=66 w=43 h=36
+  Knopf id='conversationsAdd' label='Aufnehmen oder importieren' x=278 y=66 w=44 h=36
+  Knopf id='conversationsMore' label='Mehr' x=338 y=66 w=44 h=36
+  Knopf id='' label='' x=278 y=66 w=44 h=36
+  Knopf id='' label='' x=338 y=66 w=44 h=36
+### vorlesen frisch
+Titel (Vorlesen): 'Vorlesen' x=16 w=139 h=40
+alle Texte der Leiste: 'Vorlesen'
+Leiste 0 'Vorlesen' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='ablageButton' label='Ablage' x=218 y=66 w=43 h=36
+  Knopf id='pagesAdd' label='Seite hinzufügen' x=278 y=66 w=44 h=36
+  Knopf id='pagesMore' label='Mehr' x=338 y=66 w=44 h=36
+  Knopf id='' label='' x=278 y=66 w=44 h=36
+  Knopf id='' label='' x=338 y=66 w=44 h=36
+### vorlesen gescrollt
+Titel (Vorlesen): 'Vorlesen' x=16 w=69 h=20
+alle Texte der Leiste: 'Vorlesen'
+Leiste 0 'Vorlesen' frame=(0.0, 62.0, 402.0, 54.0)
+  Knopf id='ablageButton' label='Ablage' x=218 y=66 w=43 h=36
+  Knopf id='pagesAdd' label='Seite hinzufügen' x=278 y=66 w=44 h=36
+  Knopf id='pagesMore' label='Mehr' x=338 y=66 w=44 h=36
+  Knopf id='' label='' x=278 y=66 w=44 h=36
+  Knopf id='' label='' x=338 y=66 w=44 h=36
+### bibliothek frisch
+Titel (Bibliothek): 'Bibliothek' x=16 w=159 h=40
+alle Texte der Leiste: 'Bibliothek'
+Leiste 0 'Bibliothek' frame=(0.0, 62.0, 402.0, 114.0)
+  Knopf id='ablageButton' label='Ablage' x=218 y=66 w=43 h=36
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' x=278 y=66 w=44 h=36
+  Knopf id='libraryMore' label='Mehr' x=338 y=66 w=44 h=36
+  Knopf id='' label='' x=278 y=66 w=44 h=36
+  Knopf id='' label='' x=338 y=66 w=44 h=36
+### bibliothek gescrollt
+Titel (Bibliothek): 'Bibliothek' x=16 w=79 h=20
+alle Texte der Leiste: 'Bibliothek'
+Leiste 0 'Bibliothek' frame=(0.0, 62.0, 402.0, 54.0)
+  Knopf id='ablageButton' label='Ablage' x=218 y=66 w=43 h=36
+  Knopf id='libraryAdd' label='Buch, Hörbuch oder Text hinzufügen' x=278 y=66 w=44 h=36
+  Knopf id='libraryMore' label='Mehr' x=338 y=66 w=44 h=36
+  Knopf id='' label='' x=278 y=66 w=44 h=36
+  Knopf id='' label='' x=338 y=66 w=44 h=36
