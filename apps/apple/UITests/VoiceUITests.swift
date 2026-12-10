@@ -614,9 +614,11 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(bring(point, in: app), "Die Agenda ist lesbar")
         keepScreenshot(app, name: "Einwilligung-Uebernahme-AX5")
         let confirm = app.buttons["consentConfirm"]
-        XCTAssertTrue(bring(confirm, in: app), "Vor der Aufnahme steht die Einwilligung")
+        // Bei größter Schrift steht die Einwilligung mit Agenda viele Bildschirme lang im Formular (Mac #1206, 16e):
+        // `bring` kommt mit kurzen Zügen nicht bis zum Startknopf, `scrollIntoView` wischt ganze Bildschirme.
+        XCTAssertTrue(scrollIntoView(confirm, in: app), "Vor der Aufnahme steht die Einwilligung")
         let cancel = app.buttons["Abbrechen"].firstMatch
-        XCTAssertTrue(bring(cancel, in: app)); cancel.tap()
+        XCTAssertTrue(scrollIntoView(cancel, in: app)); cancel.tap()
         XCTAssertTrue(settle(calendar))
         #endif
     }
