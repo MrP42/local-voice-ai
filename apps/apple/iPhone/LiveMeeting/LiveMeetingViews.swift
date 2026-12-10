@@ -11,7 +11,8 @@ import SwiftUI
 /// Reine Anzeige: Daraus folgt keine Freigabe und keine Speicherung; was gilt, bestimmt allein die Übernahme.
 struct ConsentTakeoverPreview: Equatable {
     var names: [String]
-    var agenda: String?
+    /// Die Punkte der Agenda, je Zeile einer.
+    var agenda: [String]
 
     init(fields: CalendarEventFields) {
         func clean(_ value: String?) -> String? {
@@ -19,10 +20,10 @@ struct ConsentTakeoverPreview: Equatable {
             return text.isEmpty ? nil : text
         }
         names = (fields.participantNames ?? []).compactMap(clean)
-        agenda = clean(fields.agenda)
+        agenda = (fields.agenda ?? "").split(whereSeparator: \.isNewline).compactMap { clean(String($0)) }
     }
 
-    var isEmpty: Bool { names.isEmpty && agenda == nil }
+    var isEmpty: Bool { names.isEmpty && agenda.isEmpty }
 }
 
 struct ConsentSheet: View {
@@ -111,12 +112,16 @@ struct ConsentSheet: View {
             if !takeover.names.isEmpty {
                 LabeledContent("Teilnehmende") { Text(takeover.names.joined(separator: ", ")).multilineTextAlignment(.trailing) }
             }
-            if let agenda = takeover.agenda {
+            if !takeover.agenda.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Agenda").foregroundStyle(VoicePalette.secondaryText)
-                    // Vollständig, nicht gekürzt: Geprüft wird, was bleibt (Codex NIEDRIG zu #1206).
-                    Text(agenda).fixedSize(horizontal: false, vertical: true)
+                    // Jeder Punkt vollständig und als eigenes Element (VoiceOver, UI-Test): Geprüft wird, was bleibt (Codex zu #1206).
+                    ForEach(takeover.agenda.indices, id: \.self) { index in
+                        Text(takeover.agenda[index]).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .contain)
             }
         } header: {
             Text("Aus dem Termin übernommen")

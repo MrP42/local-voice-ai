@@ -67,7 +67,7 @@ def takeover_guard(t, views, sheet):
     preview = views.split("struct ConsentTakeoverPreview: Equatable {", 1)[1].split("struct ConsentSheet: View {", 1)[0]
     t.assertIn("init(fields: CalendarEventFields) {", preview)
     t.assertIn("names = (fields.participantNames ?? []).compactMap(clean)", preview)
-    t.assertIn("agenda = clean(fields.agenda)", preview)
+    t.assertIn("agenda = (fields.agenda ?? \"\").split(whereSeparator: \\.isNewline).compactMap { clean(String($0)) }", preview)
     for gone in ("start", "location", "modelFields", "UserDefaults", "AppStorage", "write(", "save"):
         t.assertNotIn(gone, preview)
     t.assertIn("self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }", sheet)
@@ -75,7 +75,9 @@ def takeover_guard(t, views, sheet):
     t.assertIn('.accessibilityIdentifier("consentTakeover")', sheet)
     # Die Agenda steht vollständig da: Geprüft wird, was nach dem Ende bleibt.
     section = sheet.split("private func takeoverSection(", 1)[1].split("static let takeoverNote", 1)[0]
-    t.assertIn("Text(agenda).fixedSize(horizontal: false, vertical: true)", section)
+    t.assertIn("ForEach(takeover.agenda.indices, id: \\.self) { index in", section)
+    t.assertIn("Text(takeover.agenda[index]).fixedSize(horizontal: false, vertical: true)", section)
+    t.assertIn(".accessibilityElement(children: .contain)", section)
     t.assertNotIn("lineLimit", section)
     t.assertIn('Text("Aus dem Termin übernommen")', sheet)
     t.assertIn("Diese Angaben bleiben nach dem Ende in der gespeicherten Besprechung.", sheet)
@@ -91,7 +93,8 @@ def ui_test_guard(t, tests):
     t.assertEqual(tests.count('["consentTakeover"]'), 3)
     # Lange Agenda bei größter Schrift: letzter Punkt lesbar, Startknopf am Formularende erreichbar (Codex zu #1206).
     long = tests.split("func testCalendarLongAgendaKeepsConsentUsableAtLargestTextSize()", 1)[1].split("\n    func ", 1)[0]
-    for line in ('"--calendar-probe-long-agenda"', "UICTContentSizeCategoryAccessibilityXXXL", '"TEST Punkt 14:"', 'app.buttons["consentConfirm"]'):
+    for line in ('"--calendar-probe-long-agenda"', "UICTContentSizeCategoryAccessibilityXXXL", '"TEST Punkt 14:"', 'app.buttons["consentConfirm"]',
+                 "XCTAssertLessThanOrEqual(last.frame.maxY, window.maxY", "XCTAssertGreaterThanOrEqual(last.frame.minY, window.minY"):
         t.assertIn(line, long)
 
 
@@ -113,8 +116,9 @@ class ConsentSheetContracts(unittest.TestCase):
             ("takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.conversationFields) }",
              "takeover: model.calendarTakeover.map { ConsentTakeoverPreview(fields: $0.modelFields) }"),
             ("if isStart, let takeover { takeoverSection(takeover) }", "if let takeover { takeoverSection(takeover) }"),
-            ("agenda = clean(fields.agenda)", "agenda = clean(fields.location)"),
-            ("Text(agenda).fixedSize(horizontal: false, vertical: true)", "Text(agenda).lineLimit(3)"),
+            ("split(whereSeparator: \\.isNewline).compactMap { clean(String($0)) }", "split(whereSeparator: \\.isNewline).prefix(3).compactMap { clean(String($0)) }"),
+            ("(fields.agenda ?? \"\")", "(fields.location ?? \"\")"),
+            ("Text(takeover.agenda[index]).fixedSize(horizontal: false, vertical: true)", "Text(takeover.agenda[index]).lineLimit(1)"),
             ("self.takeover = takeover.flatMap { $0.isEmpty ? nil : $0 }", "self.takeover = takeover"),
         ]
         for old, new in probes:

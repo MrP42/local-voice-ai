@@ -641,6 +641,10 @@ final class VoiceUITests: XCTestCase {
         keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-oben")
         let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "TEST Punkt 14:")).firstMatch
         XCTAssertTrue(bring(last, in: app, drags: 30), "Auch der letzte Punkt der Agenda steht da")
+        // Jeder Punkt ist ein eigenes Element; der letzte steht wirklich im Bild, nicht nur im Baum.
+        let window = app.windows.firstMatch.frame
+        XCTAssertLessThanOrEqual(last.frame.maxY, window.maxY, "Punkt 14 endet im sichtbaren Bereich (\(last.frame))")
+        XCTAssertGreaterThanOrEqual(last.frame.minY, window.minY, "Punkt 14 beginnt im sichtbaren Bereich (\(last.frame))")
         keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-Ende")
         let confirm = app.buttons["consentConfirm"]
         XCTAssertTrue(bring(confirm, in: app, drags: 30), "Der Startknopf bleibt am Ende des Formulars erreichbar")
