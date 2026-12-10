@@ -66,7 +66,6 @@ struct ReadingPagesTab: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         ReadingPageAddItems(pickingPhotos: $pickingPhotos, scanning: $scanning, onPaste: paste)
-                        SettingsMenuItem()
                     } label: {
                         // Bild mit eigenem 44-pt-Rahmen, in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
                         // Label als Etikett setzt iOS 26 den kleinen Titel nach dem Scrollen mittig und der Knopf misst nur 37×36 pt;
@@ -76,7 +75,8 @@ struct ReadingPagesTab: View {
                     .accessibilityLabel("Seite hinzufügen")
                     .accessibilityIdentifier("pagesAdd")
                 }
-                // Die Einstellungen stehen im Plus-Menü (wie in „Gespräche“): Zwei Symbole lassen dem großen Titel Platz.
+                // Einstellungen im Menü „Mehr“ ganz rechts, wie in allen Reitern (Patrick 10.12.2026); das Plus fügt nur hinzu.
+                ToolbarItem(placement: .topBarTrailing) { MoreMenu(identifier: "pagesMore") }
             }
             .navigationDestination(for: String.self) { id in ReadingPageDetail(pageID: id) }
             .navigationDestination(isPresented: $showAblage) { AblageStart() }

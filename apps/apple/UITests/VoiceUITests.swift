@@ -229,10 +229,10 @@ final class VoiceUITests: XCTestCase {
         XCTAssertEqual(record.label, "Sprechen")
     }
     /// Öffnet das Gespräch über die Sprech-Optionen der Aufnahme-Kapsel › Freisprechen › Hauptknopf (Freisprechen wird danach mit `closeAssistant` zurückgesetzt).
-    /// Die Einstellungen stehen im Plus-Menü der Kopfzeile (I11: oben bleiben nur Ablage und Plus, damit der Titel Platz hat).
+    /// Die Einstellungen stehen im Menü „Mehr“ ganz rechts in der Kopfzeile (Patrick 10.12.2026: nicht unter dem Plus).
     private func openSettings(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let add = app.buttons["conversationsAdd"]
-        XCTAssertTrue(add.waitForExistence(timeout: 15), file: file, line: line); add.tap()
+        let more = app.buttons["conversationsMore"]
+        XCTAssertTrue(more.waitForExistence(timeout: 15), file: file, line: line); more.tap()
         let item = app.buttons["settingsMenuItem"]
         XCTAssertTrue(item.waitForExistence(timeout: 10), file: file, line: line); item.tap()
     }
@@ -776,19 +776,20 @@ final class VoiceUITests: XCTestCase {
     /// frisch geöffnet und nach dem Scrollen. Gezählt und gemessen wird, was die App wirklich anzeigt, nicht der Quelltext.
     /// Der kleine Titel nach dem Scrollen ist nur erreichbar, wenn die Liste lang genug ist; der Test hält fest,
     /// welcher Zustand gemessen wurde (lange Testlisten: Folgepunkt in lva#1194).
-    func testTabHeadersCarryTwoSymbolsAndTitlesSitLeft() {
+    func testTabHeadersCarryThreeSymbolsAndTitlesSitLeft() {
         let app = XCUIApplication()
         // Feste Sprache: Die Reiter und Titel werden über ihre deutschen Namen gesucht.
         app.launchArguments = ["--original-playback-probe", "-AppleLanguages", "(de)", "-AppleLocale", "de_DE"]
         app.launch()
-        for (tab, first, plus) in [("Gespräche", "conversationsCalendar", "conversationsAdd"), ("Vorlesen", "ablageButton", "pagesAdd"),
-                                   ("Bibliothek", "ablageButton", "libraryAdd")] {
+        for (tab, first, plus, more) in [("Gespräche", "conversationsCalendar", "conversationsAdd", "conversationsMore"),
+                                         ("Vorlesen", "ablageButton", "pagesAdd", "pagesMore"),
+                                         ("Bibliothek", "ablageButton", "libraryAdd", "libraryMore")] {
             let button = app.tabBars.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 15), "Reiter \(tab) fehlt"); button.tap()
-            let fresh = checkHeader(app, tab: tab, first: first, plus: plus, state: "frisch")
+            let fresh = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "frisch")
             keepScreenshot(app, name: "Kopfzeile-\(tab)-frisch")
             app.swipeUp()
-            let scrolled = checkHeader(app, tab: tab, first: first, plus: plus, state: "gescrollt")
+            let scrolled = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "gescrollt")
             // Der Wechsel vom großen zum kleinen Titel zeigt sich an der Höhe der Titelzeile.
             let small = scrolled < fresh - 4
             XCTContext.runActivity(named: "\(tab): nach dem Scrollen \(small ? "kleiner Titel" : "großer Titel, Liste zu kurz zum Scrollen") gemessen (\(fresh) → \(scrolled) pt)") { _ in }
@@ -798,7 +799,7 @@ final class VoiceUITests: XCTestCase {
     }
     /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt die Höhe des Titels zurück.
     @discardableResult
-    private func checkHeader(_ app: XCUIApplication, tab: String, first: String, plus: String, state: String,
+    private func checkHeader(_ app: XCUIApplication, tab: String, first: String, plus: String, more: String, state: String,
                              file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
         let bar = app.navigationBars.firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 10), "\(tab) (\(state)): Die Kopfleiste fehlt", file: file, line: line)
@@ -806,18 +807,20 @@ final class VoiceUITests: XCTestCase {
         let title = bar.staticTexts[tab].firstMatch
         XCTAssertTrue(settle(title), "\(tab) (\(state)): Der Titel steht nicht sichtbar in der Kopfleiste", file: file, line: line)
         XCTAssertTrue(settle(app.buttons[plus]), "\(tab) (\(state)): Das Plus-Menü fehlt in der Kopfleiste", file: file, line: line)
+        XCTAssertTrue(settle(app.buttons[more]), "\(tab) (\(state)): Das Menü „Mehr“ fehlt in der Kopfleiste", file: file, line: line)
         let symbols = bar.buttons.allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
         // Um ein Menü mit eigenem Etikett legt die Kopfleiste eine Hülle ohne Namen und Kennung, deckungsgleich mit dem
-        // Menü (am Mac gemessen, lva#1198). Sie ist kein drittes Symbol; ein namenloser Knopf, der das Menü nur berührt
-        // oder an anderer Stelle steht, schon.
-        let menu = app.buttons[plus].frame
-        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && Self.covers($0.frame, menu)) }
+        // Menü (am Mac gemessen, lva#1198). Sie ist kein eigenes Symbol; ein namenloser Knopf, der ein Menü nur berührt
+        // oder an anderer Stelle steht (etwa das „…“ für verdrängte Symbole), schon.
+        let menu = app.buttons[plus].frame, moreFrame = app.buttons[more].frame
+        let shown = symbols.filter { !($0.identifier.isEmpty && $0.label.isEmpty && (Self.covers($0.frame, menu) || Self.covers($0.frame, moreFrame))) }
         let names = shown.map { $0.identifier.isEmpty ? "„" + $0.label + "“ bei \($0.frame)" : $0.identifier }.sorted()
-        XCTAssertEqual(names, [first, plus].sorted(),
-                       "\(tab) (\(state)): In der Kopfleiste stehen genau \(first) und Plus", file: file, line: line)
-        // Das erste Symbol steht links vom Plus.
+        XCTAssertEqual(names, [first, plus, more].sorted(),
+                       "\(tab) (\(state)): In der Kopfleiste stehen genau \(first), Plus und Mehr", file: file, line: line)
+        // Reihenfolge: erstes Symbol, Plus, „Mehr“ ganz rechts.
         XCTAssertLessThan(app.buttons[first].frame.midX, menu.midX, "\(tab) (\(state)): \(first) steht links vom Plus", file: file, line: line)
-        // Beide Symbole sind mindestens 44 pt breit. Die Höhe gibt die Kopfleiste vor: iOS 26 meldet für ihre Knöpfe
+        XCTAssertLessThan(menu.midX, moreFrame.midX, "\(tab) (\(state)): „Mehr“ steht rechts vom Plus", file: file, line: line)
+        // Alle Symbole sind mindestens 44 pt breit. Die Höhe gibt die Kopfleiste vor: iOS 26 meldet für ihre Knöpfe
         // 36 pt, auch beim Ablage-Knopf mit 44-pt-Rahmen (am Mac gemessen, lva#1198); weniger wäre ein Fehler.
         for symbol in shown {
             let size = symbol.frame.size
@@ -1729,12 +1732,13 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Gespräche"].exists)
         XCTAssertFalse(app.tabBars.buttons["Verlauf"].exists)
         XCTAssertFalse(app.buttons["historyButton"].exists)
-        // Die Ablage ist kein Reiter (I11). In „Gespräche“ steht oben der Kalender (I3), die Ablage ist ein eigener Abschnitt
-        // im Plus-Menü; sie öffnet als Seite, „Zurück“ führt zur Liste.
+        // Die Ablage ist kein Reiter (I11). In „Gespräche“ steht oben der Kalender (I3), die Ablage ist ein Eintrag im Menü
+        // „Mehr“; sie öffnet als Seite, „Zurück“ führt zur Liste. Im Plus-Menü steht sie nicht (es fügt nur hinzu).
         XCTAssertFalse(app.tabBars.buttons["Ablage"].exists)
         XCTAssertFalse(app.tabBars.buttons["Transkripte"].exists)
         XCTAssertFalse(app.buttons["ablageButton"].exists)
-        app.buttons["conversationsAdd"].tap()
+        let more = app.buttons["conversationsMore"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
         let ablage = app.buttons["ablageMenuItem"]
         XCTAssertTrue(ablage.waitForExistence(timeout: 10)); ablage.tap()
         XCTAssertTrue(app.navigationBars["Ablage"].waitForExistence(timeout: 10))
@@ -1745,10 +1749,11 @@ final class VoiceUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
         // Die Zeile zeigt die Antwort der Notiz, nicht nur ihren Stand.
         XCTAssertTrue(app.staticTexts["Testantwort."].exists)
-        // Zwei Symbole in der Kopfzeile: Die Einstellungen sind dort kein eigener Knopf mehr (sie stehen im Plus-Menü).
+        // Drei Symbole in der Kopfzeile: Die Einstellungen sind dort kein eigener Knopf (sie stehen im Menü „Mehr“).
         // Geprüft über die Beschriftung, und zwar in der ganzen App: Bei geschlossenem Menü und Blatt gibt es keinen solchen Knopf.
         XCTAssertTrue(app.buttons["conversationsCalendar"].exists)
         XCTAssertTrue(app.buttons["conversationsAdd"].exists)
+        XCTAssertTrue(app.buttons["conversationsMore"].exists)
         XCTAssertFalse(app.buttons["Einstellungen"].exists)
         entry.tap()
         XCTAssertTrue(app.staticTexts["Deine Aufnahme"].waitForExistence(timeout: 10))
