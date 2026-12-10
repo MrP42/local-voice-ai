@@ -232,7 +232,7 @@ BUTTON_TAP = ["let action = CalendarSuggestionLoadAction()", "let now = Date()",
               "in: CalendarAgenda.suggestionWindow(around: now),",
               "drafts: CalendarDraftStore.shared.upcoming().compactMap(\\.calendarEvent), now: now)",
               "} catch {", "}", "open()"]
-BUTTON_LABEL = r'\} label: \{\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 44, minHeight: 44\)\.contentShape\(Rectangle\(\)\)\s*\}\s*\.accessibilityLabel\("Termine"\)'
+BUTTON_LABEL = r'\} label: \{\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 30, minHeight: 44\)\.contentShape\(Rectangle\(\)\)\s*\}\s*\.accessibilityLabel\("Termine"\)'
 
 
 def takeover_guard(sources):

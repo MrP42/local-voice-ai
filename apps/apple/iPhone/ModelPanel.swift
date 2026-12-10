@@ -29,7 +29,7 @@ struct MoreMenu<Extra: View>: View {
             Button("Einstellungen", systemImage: "slider.horizontal.3") { AppSettings.shared.shown = true }
                 .accessibilityIdentifier("settingsMenuItem")
         } label: {
-            Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            Image(systemName: "ellipsis").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Mehr")
         .accessibilityIdentifier(identifier)
@@ -60,7 +60,7 @@ struct AblageButton: View {
     @Binding var shown: Bool
     var body: some View {
         Button { shown = true } label: {
-            Image(systemName: "folder").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            Image(systemName: "folder").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Ablage").accessibilityHint("Öffnet die Ablage als eigene Seite")
         .accessibilityIdentifier("ablageButton")

@@ -359,10 +359,10 @@ struct LibraryShelf: View {
                 Menu {
                     TextIntakeMenuItems(importingFiles: $importing, pickingPhotos: $pickingPhotos, scanning: $scanning)
                 } label: {
-                    // Bild mit eigenem 44-pt-Rahmen, in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
+                    // Bild mit eigenem Rahmen (30 pt + 7 pt Rand der Leiste je Seite = 44 pt Trefferfläche), in allen drei Reitern gleich. Am Mac gemessen (lva#1198, 05.12.2026): Mit einem
                     // Label als Etikett setzt iOS 26 den kleinen Titel nach dem Scrollen mittig und der Knopf misst nur 37×36 pt;
                     // mit diesem Etikett bleibt der Titel links. Die Kopfleiste legt dafür eine namenlose Hülle um das Menü.
-                    Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Image(systemName: "plus").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Buch, Hörbuch oder Text hinzufügen")
                 .accessibilityIdentifier("libraryAdd")

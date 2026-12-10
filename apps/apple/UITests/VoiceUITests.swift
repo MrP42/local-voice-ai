@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 final class VoiceUITests: XCTestCase {
@@ -639,18 +642,20 @@ final class VoiceUITests: XCTestCase {
         let preview = app.descendants(matching: .any)["consentTakeover"].firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 15), "Die übernommene Agenda steht in der Einwilligung")
         keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-oben")
+        // Das Formular ist bei größter Schrift viele Bildschirme lang (am 17 Pro über 4000 pt): `bring` mit seinen kurzen,
+        // langsamen Zügen reicht dafür nicht, `scrollIntoView` wischt ganze Bildschirme und prüft den Rahmen.
         let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "TEST Punkt 14:")).firstMatch
-        XCTAssertTrue(bring(last, in: app, drags: 30), "Auch der letzte Punkt der Agenda steht da")
+        XCTAssertTrue(scrollIntoView(last, in: app), "Auch der letzte Punkt der Agenda steht da")
         // Jeder Punkt ist ein eigenes Element; der letzte steht wirklich im Bild, nicht nur im Baum.
         let window = app.windows.firstMatch.frame
         XCTAssertLessThanOrEqual(last.frame.maxY, window.maxY, "Punkt 14 endet im sichtbaren Bereich (\(last.frame))")
         XCTAssertGreaterThanOrEqual(last.frame.minY, window.minY, "Punkt 14 beginnt im sichtbaren Bereich (\(last.frame))")
         keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-Ende")
         let confirm = app.buttons["consentConfirm"]
-        XCTAssertTrue(bring(confirm, in: app, drags: 30), "Der Startknopf bleibt am Ende des Formulars erreichbar")
+        XCTAssertTrue(scrollIntoView(confirm, in: app), "Der Startknopf bleibt am Ende des Formulars erreichbar")
         keepScreenshot(app, name: "Einwilligung-lange-Agenda-AX5-Start")
         let cancel = app.buttons["Abbrechen"].firstMatch
-        XCTAssertTrue(bring(cancel, in: app)); cancel.tap()
+        XCTAssertTrue(scrollIntoView(cancel, in: app)); cancel.tap()
         XCTAssertTrue(settle(calendar))
         #endif
     }
@@ -831,10 +836,18 @@ final class VoiceUITests: XCTestCase {
                                          ("Bibliothek", "ablageButton", "libraryAdd", "libraryMore")] {
             let button = app.tabBars.buttons[tab]
             XCTAssertTrue(button.waitForExistence(timeout: 15), "Reiter \(tab) fehlt"); button.tap()
-            let fresh = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "frisch")
+            let freshTitle = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "frisch")
             keepScreenshot(app, name: "Kopfzeile-\(tab)-frisch")
+            // Der große Titel steht vollständig neben den drei Symbolen, nicht „Gesprä…“ (Mac-Bilder zu #1206, 17 Pro): Sein
+            // Rahmen ist so breit wie der ganze Text im Großtitel-Schnitt (34 pt, fett). Gekürzt maß er 144 statt 172 pt.
+            #if canImport(UIKit)
+            let needed = (tab as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 34, weight: .bold)]).width
+            XCTAssertGreaterThanOrEqual(freshTitle.width, needed - 2,
+                                        "\(tab) (frisch): Der Titel ist gekürzt (\(freshTitle.width) statt \(needed) pt)")
+            #endif
+            let fresh = freshTitle.height
             app.swipeUp()
-            let scrolled = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "gescrollt")
+            let scrolled = checkHeader(app, tab: tab, first: first, plus: plus, more: more, state: "gescrollt").height
             // Der Wechsel vom großen zum kleinen Titel zeigt sich an der Höhe der Titelzeile.
             let small = scrolled < fresh - 4
             XCTContext.runActivity(named: "\(tab): nach dem Scrollen \(small ? "kleiner Titel" : "großer Titel, Liste zu kurz zum Scrollen") gemessen (\(fresh) → \(scrolled) pt)") { _ in }
@@ -842,10 +855,10 @@ final class VoiceUITests: XCTestCase {
             app.swipeDown()
         }
     }
-    /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt die Höhe des Titels zurück.
+    /// Zählt die antippbaren Knöpfe der Kopfleiste und misst, wo der Titel steht. Gibt den Rahmen des Titels zurück.
     @discardableResult
     private func checkHeader(_ app: XCUIApplication, tab: String, first: String, plus: String, more: String, state: String,
-                             file: StaticString = #filePath, line: UInt = #line) -> CGFloat {
+                             file: StaticString = #filePath, line: UInt = #line) -> CGRect {
         let bar = app.navigationBars.firstMatch
         XCTAssertTrue(bar.waitForExistence(timeout: 10), "\(tab) (\(state)): Die Kopfleiste fehlt", file: file, line: line)
         // Nur der Titel in der Kopfleiste zählt, und nur, wenn er sichtbar ist und still steht.
@@ -880,7 +893,7 @@ final class VoiceUITests: XCTestCase {
         let frame = title.frame
         XCTAssertLessThanOrEqual(frame.minX, bar.frame.minX + 32,
                                  "\(tab) (\(state)): Der Titel beginnt links am Inhaltsrand, nicht mittig (Rahmen \(frame))", file: file, line: line)
-        return frame.height
+        return frame
     }
     /// Zwei Rahmen decken sich, wenn ihre Schnittfläche mindestens 80 % des kleineren ausmacht (Rundung, Hülle mit Rand).
     private static func covers(_ one: CGRect, _ other: CGRect) -> Bool {
@@ -943,6 +956,20 @@ final class VoiceUITests: XCTestCase {
             let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: start))
             let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: back ? start + 0.15 : start - 0.15))
             from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        return false
+    }
+    /// Wischt in langen Formularen ganze Bildschirme, bis das Element vollständig im Fenster steht; liegt es darüber, zurück.
+    /// Für sehr lange Inhalte (größte Schrift), bei denen `bring` mit kurzen Zügen nicht ankommt.
+    private func scrollIntoView(_ element: XCUIElement, in app: XCUIApplication, swipes: Int = 40) -> Bool {
+        let window = app.windows.firstMatch.frame
+        for _ in 0..<swipes {
+            if element.exists {
+                let frame = element.frame
+                if frame.minY >= window.minY, frame.maxY <= window.maxY, element.isHittable { return settle(element) }
+                if frame.minY < window.minY { app.swipeDown(velocity: .slow); continue }
+            }
+            app.swipeUp(velocity: .slow)
         }
         return false
     }

@@ -113,7 +113,9 @@ def ablage_access_guard(sources):
     button = sources[BUTTON]
     assert "struct AblageButton: View {" in button
     assert '.accessibilityLabel("Ablage")' in button
-    assert 'Image(systemName: "folder").frame(minWidth: 44, minHeight: 44)' in button
+    # Kopfzeilen-Symbole: 30 pt Rahmen + 7 pt Rand der Leiste je Seite = 44 pt Trefferfläche (am Mac gemessen, #1206); mit
+    # 44 pt Rahmen maß jeder Knopf 58 pt, und drei davon kürzten „Gespräche“ zu „Gesprä…“.
+    assert 'Image(systemName: "folder").frame(minWidth: 30, minHeight: 44)' in button
     entry = button.split("struct AblageMenuItem: View {", 1)[1].split("\n}\n", 1)[0]
     # Der Eintrag öffnet dieselbe Seite wie der Knopf; die Trennlinie zu den Einstellungen setzt das Menü „Mehr“.
     assert ('    var body: some View {\n        Button("Ablage öffnen", systemImage: "folder") { shown = true }\n'
@@ -122,7 +124,7 @@ def ablage_access_guard(sources):
     # Nur das Symbol, mit 44 pt Trefferfläche; der Name „Termine“ gilt für VoiceOver.
     # Wie Ordner und Plus: Bild mit eigenem 44-pt-Rahmen als Etikett. Am Mac gemessen (06.12.2026): Mit Titel und
     # Symbol als Etikett misst der Knopf in der Kopfleiste nur 41 × 36 pt, auch mit eigenem Etikettstil.
-    assert re.search(r'\} label: \{\n(?:\s*//[^\n]*\n)*\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 44, minHeight: 44\)'
+    assert re.search(r'\} label: \{\n(?:\s*//[^\n]*\n)*\s*Image\(systemName: "calendar"\)\.frame\(minWidth: 30, minHeight: 44\)'
                      r'\.contentShape\(Rectangle\(\)\)\n\s*\}\n\s*\.accessibilityLabel\("Termine"\)', calendar), calendar
     assert not re.search(r"\bLabel\(", calendar) and "labelStyle" not in calendar and "systemImage" not in calendar
     assert "LabelStyle" not in sources[CALENDAR]
@@ -174,7 +176,7 @@ def more_menu_guard(button):
             '            Button("Einstellungen", systemImage: "slider.horizontal.3") { AppSettings.shared.shown = true }\n'
             '                .accessibilityIdentifier("settingsMenuItem")\n        } label: {\n') in menu, menu
     label = menu.split("} label: {", 1)[1]
-    assert 'Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())' in label
+    assert 'Image(systemName: "ellipsis").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())' in label
     assert not re.search(r"(?<![A-Za-z.])Label\(", label)
     assert '.accessibilityLabel("Mehr")' in label and ".accessibilityIdentifier(identifier)" in label
     assert button.count('.accessibilityIdentifier("settingsMenuItem")') == 1
@@ -262,7 +264,7 @@ class TabHeaderTests(unittest.TestCase):
             with self.subTest(tab=name):
                 self.assertIn('} label: {', menu)
                 label = menu.split("} label: {", 1)[1]
-                self.assertIn('Image(systemName: "plus").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())', label)
+                self.assertIn('Image(systemName: "plus").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())', label)
                 # Kein Label als Etikett, an keiner Stelle der Zeile; `.accessibilityLabel(` ist kein Label.
                 self.assertNotRegex(label, r"(?<![A-Za-z.])Label\(")
 
@@ -336,7 +338,7 @@ class TabHeaderTests(unittest.TestCase):
         ablage_access_guard(sources)
         destination = ".navigationDestination(isPresented: $showAblage) { AblageStart() }"
         probes = [(BUTTON, '.accessibilityLabel("Ablage")', ""),
-                  (BUTTON, ".frame(minWidth: 44, minHeight: 44)", ".frame(minWidth: 30, minHeight: 30)"),
+                  (BUTTON, 'Image(systemName: "folder").frame(minWidth: 30, minHeight: 44)', 'Image(systemName: "folder").frame(minWidth: 20, minHeight: 30)'),
                   ("iPhone/Ablage/AblageViews.swift", ".toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }",
                    ".toolbar { ToolbarItem(placement: .topBarLeading) { SettingsButton() } }"),
                   ("iPhone/Ablage/AblageViews.swift", "        List {\n            if konto.account == nil {", "        NavigationStack { List {\n            if konto.account == nil {")]
@@ -357,16 +359,16 @@ class TabHeaderTests(unittest.TestCase):
                    (path, "                        " + ABLAGE_MENU + "\n", "                        AblageButton(shown: $showAblage)\n"),
                    (path, ".sheet(item: $calendarRoute, onDismiss: startFromCalendar) { route in CalendarSheetHost(route: route, recording: calendarRecording) }", ""),
                    (BUTTON, '        Button("Ablage öffnen"', '        Divider()\n        Button("Ablage öffnen"'),
-                   (BUTTON, 'Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44)', 'Image(systemName: "ellipsis").frame(minWidth: 30, minHeight: 30)'),
+                   (BUTTON, 'Image(systemName: "ellipsis").frame(minWidth: 30, minHeight: 44)', 'Image(systemName: "ellipsis").frame(minWidth: 20, minHeight: 30)'),
                    (BUTTON, '.accessibilityLabel("Mehr")', ""),
                    (BUTTON, '            extra()\n            Button("Einstellungen"', '            Button("Einstellungen"'),
                    (BUTTON, '{ shown = true }\n            .accessibilityIdentifier("ablageMenuItem")', '{ }\n            .accessibilityIdentifier("ablageMenuItem")'),
                    (CALENDAR, '.accessibilityLabel("Termine")', ""),
-                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44)', 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 30)'),
-                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())',
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44)', 'Image(systemName: "calendar").frame(minWidth: 20, minHeight: 30)'),
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())',
                     'Label("Kalender", systemImage: "calendar")'),
-                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())',
-                    'Image(systemName: "calendar").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).labelStyle(.iconOnly)'),
+                   (CALENDAR, 'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle())',
+                    'Image(systemName: "calendar").frame(minWidth: 30, minHeight: 44).contentShape(Rectangle()).labelStyle(.iconOnly)'),
                    ("iPhone/Library/LibraryViews.swift", 'MoreMenu(identifier: "libraryMore") {', 'MoreMenu(identifier: "libraryMore") {\n ' + ABLAGE_MENU)]
         # Kalender hinter dem Plus statt davor: den Eintrag hinter das Plus-Menü setzen.
         end = '                    .accessibilityIdentifier("conversationsAdd")\n                }\n'
