@@ -5481,95 +5481,95 @@
     {
       "id": "llm-runtime-windows-x64-vulkan",
       "name": "Sprachmodell-Laufzeit (Windows, Vulkan)",
-      "description": "llama.cpp b10938 llama-server fuer Windows x64 mit Vulkan-Backend: laeuft auf jeder Grafikkarte (NVIDIA, AMD, Intel).",
+      "description": "llama.cpp b12220 llama-server fuer Windows x64 mit Vulkan-Backend: laeuft auf jeder Grafikkarte (NVIDIA, AMD, Intel).",
       "purpose": "llm-runtime",
       "license": "MIT AND Apache-2.0 WITH LLVM-exception",
       "license_url": "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE",
       "license_note": "llama.cpp (MIT) samt LLVM-OpenMP-Laufzeit libomp.dll (Apache-2.0 mit LLVM-Ausnahme, Datei LICENSE-LLVM-OpenMP im Archiv).",
       "files": [
         {
-          "filename": "llama-b10938-bin-win-vulkan-x64.zip",
+          "filename": "llama-b12220-bin-win-vulkan-x64.zip",
           "quant": "archive",
-          "size_bytes": 31673604,
-          "sha256": "caf934c42fcdb504fe49b0ac24e4bac5568520295bbc37ddd6a28b7132109c86",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10938/llama-b10938-bin-win-vulkan-x64.zip"
+          "size_bytes": 37846996,
+          "sha256": "5df033b72421e4c423438f3f5007bb0e439ad0c3e9d364c5c6b3407bf94c1e45",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12220/llama-b12220-bin-win-vulkan-x64.zip"
         }
       ]
     },
     {
       "id": "llm-runtime-windows-x64-cpu",
       "name": "Sprachmodell-Laufzeit (Windows, CPU)",
-      "description": "llama.cpp b10938 llama-server fuer Windows x64, nur Prozessor: Rueckfall ohne Grafikkarte.",
+      "description": "llama.cpp b12220 llama-server fuer Windows x64, nur Prozessor: Rueckfall ohne Grafikkarte.",
       "purpose": "llm-runtime",
       "license": "MIT AND Apache-2.0 WITH LLVM-exception",
       "license_url": "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE",
       "license_note": "llama.cpp (MIT) samt LLVM-OpenMP-Laufzeit libomp.dll (Apache-2.0 mit LLVM-Ausnahme, Datei LICENSE-LLVM-OpenMP im Archiv).",
       "files": [
         {
-          "filename": "llama-b10938-bin-win-cpu-x64.zip",
+          "filename": "llama-b12220-bin-win-cpu-x64.zip",
           "quant": "archive",
-          "size_bytes": 18426584,
-          "sha256": "ba39502946f4c0e966e5e93393618953dc4c005a252fbaf8c9786c33a9f8b60d",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10938/llama-b10938-bin-win-cpu-x64.zip"
+          "size_bytes": 24887452,
+          "sha256": "b5420965bafbed3933d80f592f694ad3e37c2e6cb09dfd13ffd917de1231a500",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12220/llama-b12220-bin-win-cpu-x64.zip"
         }
       ]
     },
     {
       "id": "llm-runtime-windows-x64-cuda",
-      "name": "Sprachmodell-Laufzeit (Windows, CUDA 13.3)",
-      "description": "llama.cpp b10938 llama-server fuer Windows x64 mit CUDA 13.3 samt Runtime-Bibliotheken: nur NVIDIA, dafuer am schnellsten.",
+      "name": "Sprachmodell-Laufzeit (Windows, CUDA 13.5)",
+      "description": "llama.cpp b12220 llama-server fuer Windows x64 mit CUDA 13.5 samt Runtime-Bibliotheken: nur NVIDIA, dafuer am schnellsten.",
       "purpose": "llm-runtime",
       "license": "MIT; CUDA-Bibliotheken: NVIDIA CUDA Toolkit EULA",
       "license_url": "https://docs.nvidia.com/cuda/eula/index.html",
       "license_note": "llama.cpp (MIT) samt libomp.dll (Apache-2.0 mit LLVM-Ausnahme). Das cudart-Paket enthält cudart64_13.dll, cublas64_13.dll und cublasLt64_13.dll von NVIDIA unter der CUDA Toolkit EULA (weitergabefähige Laufzeit-Bibliotheken).",
       "files": [
         {
-          "filename": "llama-b10938-bin-win-cuda-13.3-x64.zip",
+          "filename": "llama-b12220-bin-win-cuda-13.5-x64.zip",
           "quant": "archive",
-          "size_bytes": 149707659,
-          "sha256": "a1e1afa6b5de4b0517b2da995716a2c7b065bfee56dc367995b1c866b42dc0ce",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10938/llama-b10938-bin-win-cuda-13.3-x64.zip"
+          "size_bytes": 170949209,
+          "sha256": "1b36049dcc43224cbf161ca123a7faf8c1eebd29df84da882f6823a751433360",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12220/llama-b12220-bin-win-cuda-13.5-x64.zip"
         },
         {
-          "filename": "cudart-llama-bin-win-cuda-13.3-x64.zip",
+          "filename": "cudart-llama-bin-win-cuda-13.5-x64.zip",
           "quant": "archive",
-          "size_bytes": 390970417,
-          "sha256": "1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10938/cudart-llama-bin-win-cuda-13.3-x64.zip"
+          "size_bytes": 426314199,
+          "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12220/cudart-llama-bin-win-cuda-13.5-x64.zip"
         }
       ]
     },
     {
       "id": "llm-runtime-macos-aarch64",
       "name": "Sprachmodell-Laufzeit (macOS, Apple Silicon)",
-      "description": "llama.cpp b10938 llama-server fuer macOS arm64 mit Metal.",
+      "description": "llama.cpp b12220 llama-server fuer macOS arm64 mit Metal.",
       "purpose": "llm-runtime",
       "license": "MIT",
       "license_url": "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE",
       "files": [
         {
-          "filename": "llama-b10938-bin-macos-arm64.tar.gz",
+          "filename": "llama-b12220-bin-macos-arm64.tar.gz",
           "quant": "archive",
-          "size_bytes": 11146574,
-          "sha256": "69f236c8aa148eb32bfd76774a0a449e2f9b754c595e8f6d90b12cf7fecb8399",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10938/llama-b10938-bin-macos-arm64.tar.gz"
+          "size_bytes": 16712175,
+          "sha256": "f295642030ae56cda6ebdd9cfa85707fa50d4fac3eabe9da2b49302682237458",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12220/llama-b12220-bin-macos-arm64.tar.gz"
         }
       ]
     },
     {
       "id": "llm-runtime-macos-x64",
       "name": "Sprachmodell-Laufzeit (macOS, Intel)",
-      "description": "llama.cpp b10938 llama-server fuer macOS x64.",
+      "description": "llama.cpp b12220 llama-server fuer macOS x64.",
       "purpose": "llm-runtime",
       "license": "MIT",
       "license_url": "https://github.com/ggml-org/llama.cpp/blob/master/LICENSE",
       "files": [
         {
-          "filename": "llama-b10938-bin-macos-x64.tar.gz",
+          "filename": "llama-b12220-bin-macos-x64.tar.gz",
           "quant": "archive",
-          "size_bytes": 11194750,
-          "sha256": "13179741dd10cc0642cc5d09a69a08b6e3f59af40e70d4803c9f6f0b5a0bc10a",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b10938/llama-b10938-bin-macos-x64.tar.gz"
+          "size_bytes": 12456538,
+          "sha256": "2efa5c743ab7e618f91a089ffa159fb2b9473f947f1c70a26299bfe6fc7b2864",
+          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12220/llama-b12220-bin-macos-x64.tar.gz"
         }
       ]
     },
@@ -5784,6 +5784,28 @@
           "size_bytes": 16464440224,
           "sha256": "322e194ff79741c7baa497c240f677f54b201b0efab44ca8e50f122b39123482",
           "url": "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf"
+        }
+      ]
+    },
+    {
+      "id": "llm-bonsai2.5-27b-q2",
+      "name": "Ternary Bonsai 2.5 27B",
+      "description": "Ternär komprimiertes Qwen 3.8 27B: Verständnis eines großen Modells in 7,7 GB, passt auf eine Grafikkarte mit 12 GB oder mehr neben der Spracherkennung. Stark bei Protokollen und Werkzeugaufrufen; denkt vor jeder Antwort und ist deshalb kein Gesprächsmodell. Braucht die Sprachmodell-Laufzeit b11556 oder neuer.",
+      "purpose": "llm-model",
+      "license": "Apache-2.0",
+      "license_url": "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/blob/main/LICENSE",
+      "license_note": "Created using Bonsai by Prism ML. Basis Qwen3.8-27B (Alibaba Cloud, Apache-2.0).",
+      "tags": [
+        "mehrsprachig",
+        "qualitaet"
+      ],
+      "files": [
+        {
+          "filename": "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+          "quant": "Q2_0",
+          "size_bytes": 7673194848,
+          "sha256": "84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa",
+          "url": "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/main/Ternary-Bonsai-2.5-27B-Q2_0.gguf"
         }
       ]
     },
