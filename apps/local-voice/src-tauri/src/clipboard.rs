@@ -727,6 +727,18 @@ pub fn copy_text_verified(app_handle: &AppHandle, text: &str) -> bool {
     write_clipboard_verified(app_handle, text)
 }
 
+/// Prueft nach den Wartezeiten erneut das Zielfenster, unmittelbar vor Ctrl+V.
+fn notice_paste_focus_check(
+    target: Option<PasteTarget>,
+    current_foreground: Option<isize>,
+) -> Result<(), PasteFallback> {
+    let target = target.ok_or(PasteFallback::NoTarget)?;
+    if current_foreground != Some(target.hwnd) {
+        return Err(PasteFallback::FocusChanged);
+    }
+    Ok(())
+}
+
 /// G2 (#497): fuegt einen Hinweistext auf ausdruecklichen Knopfdruck in das
 /// fokussierte Chatfeld des Fensters `target` ein.
 ///
@@ -797,6 +809,12 @@ pub fn paste_notice_guarded(
     };
 
     std::thread::sleep(Duration::from_millis(settings.paste_delay_ms));
+
+    if cfg!(target_os = "windows") {
+        if let Err(reason) = notice_paste_focus_check(target, paste_guard::current_foreground()) {
+            return GuardedPasteOutcome::Fallback(reason);
+        }
+    }
 
     // Genau ein Versuch, und nur der Einfuege-Tastendruck.
     if let Err(error) = input::send_paste_ctrl_v(&mut enigo) {
@@ -1174,6 +1192,27 @@ pub fn paste(text: String, app_handle: AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_paste_focus_check_allows_the_same_window() {
+        let target = PasteTarget { hwnd: 11, pid: 42 };
+        assert_eq!(notice_paste_focus_check(Some(target), Some(11)), Ok(()));
+    }
+
+    #[test]
+    fn notice_paste_focus_check_rejects_a_changed_or_missing_window() {
+        let target = PasteTarget { hwnd: 11, pid: 42 };
+        for foreground in [Some(12), None] {
+            assert_eq!(
+                notice_paste_focus_check(Some(target), foreground),
+                Err(PasteFallback::FocusChanged)
+            );
+        }
+        assert_eq!(
+            notice_paste_focus_check(None, None),
+            Err(PasteFallback::NoTarget)
+        );
+    }
 
     const POLL: Duration = Duration::from_millis(2);
 
