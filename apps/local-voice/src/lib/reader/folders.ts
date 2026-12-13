@@ -90,20 +90,64 @@ export const showsBooks = (key: string): boolean =>
   key === FOLDER_BOOKS || key.startsWith(BOOK_PREFIX);
 
 /**
+ * Projekte im Vorlesen (wie in „Gespräche“): ein App-Projekt (Raum, lva#826)
+ * zeigt die Seiten, die ihm zugeordnet sind; „Ohne Projekt“ die eigenen Texte
+ * in keinem Projekt. Projekt-IDs kommen aus `projekteListe` (ULIDs).
+ */
+export const FOLDER_NO_PROJECT = "ohne-projekt";
+const PROJECT_PREFIX = "projekt:";
+export const projectFolderKey = (projectId: string) =>
+  `${PROJECT_PREFIX}${projectId}`;
+/** Projekt-ID einer Auswahl oder `null`, wenn kein Projekt gewählt ist. */
+export const projectIdOf = (key: string): string | null =>
+  key.startsWith(PROJECT_PREFIX) ? key.slice(PROJECT_PREFIX.length) : null;
+
+/** Seiten je Projekt (Projekt-ID → Seiten-IDs). */
+export type ProjectPages = Map<string, Set<string>>;
+
+/**
  * Ist die gespeicherte Auswahl noch gültig? Sonst „Texte“ (FOLDER_ALL).
+ * Projekte: `projectIds` = die bekannten Projekte; `null` (noch nicht
+ * geladen) lässt eine Projektauswahl stehen, statt sie beim Start zu verlieren.
  * Seit lva#784 verwaltet die Bibliothek die Bücher: „Bücher“ und „Ohne Buch“
  * gibt es im Vorlesen nicht mehr, alte Auswahlen landen bei den Texten. Ein
  * Buch-Ordner bleibt gültig, solange ein Buch aus der Bibliothek offen ist.
  */
-export const resolveFolder = (folders: PageFolders, key: string): string =>
-  folders.books.some((b) => bookFolderKey(b.bookId) === key) ? key : FOLDER_ALL;
+export const resolveFolder = (
+  folders: PageFolders,
+  key: string,
+  projectIds: string[] | null = [],
+): string => {
+  if (key === FOLDER_NO_PROJECT) return key;
+  const project = projectIdOf(key);
+  if (project !== null) {
+    return projectIds === null || projectIds.includes(project)
+      ? key
+      : FOLDER_ALL;
+  }
+  return folders.books.some((b) => bookFolderKey(b.bookId) === key)
+    ? key
+    : FOLDER_ALL;
+};
 
 /** Seiten-IDs, die die Liste für die Auswahl zeigt (Reihenfolge der Seitenliste). */
 export const pagesInFolder = (
   folders: PageFolders,
   key: string,
   allIds: string[],
+  projectPages: ProjectPages = new Map(),
 ): string[] => {
+  const project = projectIdOf(key);
+  if (project !== null) {
+    const ids = projectPages.get(project) ?? new Set<string>();
+    return allIds.filter((id) => ids.has(id));
+  }
+  if (key === FOLDER_NO_PROJECT) {
+    const loose = new Set(folders.loose);
+    const filed = new Set<string>();
+    for (const ids of projectPages.values()) ids.forEach((id) => filed.add(id));
+    return allIds.filter((id) => loose.has(id) && !filed.has(id));
+  }
   // lva#784: Buchseiten erscheinen nur im Ordner ihres Buchs (geöffnet aus
   // der Bibliothek), sonst zeigt Vorlesen die eigenen Texte.
   const book = folders.books.find((b) => bookFolderKey(b.bookId) === key);
@@ -140,3 +184,30 @@ export function followFolder(
   const owner = folderOf(folders, activePage);
   return owner ? bookFolderKey(owner) : FOLDER_ALL;
 }
+
+/** Seiten, deren Titel oder Vorschau den Suchtext enthält (ohne Groß/klein). */
+export const searchPages = (
+  pages: { id: string; title: string; preview?: string | null }[],
+  query: string,
+): string[] => {
+  const q = query.trim().toLocaleLowerCase();
+  if (q === "") return pages.map((p) => p.id);
+  return pages
+    .filter(
+      (p) =>
+        p.title.toLocaleLowerCase().includes(q) ||
+        (p.preview ?? "").toLocaleLowerCase().includes(q),
+    )
+    .map((p) => p.id);
+};
+
+/** Die zuletzt bearbeiteten Seiten (neueste zuerst), höchstens `limit`. */
+export const recentPages = (
+  pages: { id: string; modified_ms?: number | null }[],
+  limit = 5,
+): string[] =>
+  pages
+    .filter((p) => (p.modified_ms ?? 0) > 0)
+    .sort((a, b) => (b.modified_ms ?? 0) - (a.modified_ms ?? 0))
+    .slice(0, limit)
+    .map((p) => p.id);

@@ -1,77 +1,127 @@
-import React from "react";
+import React, { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FileText, Library } from "lucide-react";
-import type { LibraryBook } from "@/bindings";
+import { Library, Plus, Search, X } from "lucide-react";
+import {
+  commands,
+  type LibraryBook,
+  type PageInfo,
+  type SuiteProjekt,
+} from "@/bindings";
+import { auspacken, fehlerText } from "@/lib/projekte";
+import { meldeProjekte, oeffneProjekt } from "@/lib/projekteBus";
 import { BookCover } from "../../library/BookCover";
 import { Select } from "../../ui/Select";
+import { ContextMenu } from "../meetings/search/FolderChips";
+import { ProjectRow } from "../meetings/projects/ProjectRow";
+import { relativeTime } from "./WorkspaceSidebars";
 import {
   FOLDER_ALL,
+  FOLDER_NO_PROJECT,
   bookFolderKey,
+  projectFolderKey,
   type PageFolders,
 } from "@/lib/reader/folders";
 
+/** Neue Projekte aus dem Vorlesen: Schutzklasse wie im Chat vorbelegt. */
+const NEW_PROJECT_CLASS = "PERSONAL";
+
 /**
- * Ordnerleiste im Vorlesen (lva#365 P1). Seit lva#784 verwaltet die
- * Bibliothek die Bücher (wie am iPhone): hier stehen die eigenen Texte und,
- * nur solange ein Buch aus der Bibliothek offen ist, dieses eine Buch. Der
- * Weg zu allen Büchern führt in die Bibliothek.
+ * Leiste im Vorlesen, aufgebaut wie in „Gespräche“: Suche, „Alle Texte“, Weg
+ * zur Bibliothek, Projekte mit Zählern, „Ohne Projekt“, „Neues Projekt“ und
+ * „Zuletzt“. Die Zeilen sind dieselbe Komponente wie dort (`ProjectRow`). Die
+ * Seiten der gewählten Zeile stehen aufgeklappt darunter (`list`), sofern die
+ * Spalte breit genug ist; im Umbruch-Layout steht statt der Leiste eine
+ * Auswahl und die Seiten folgen darunter.
+ *
+ * Seit lva#784 verwaltet die Bibliothek die Bücher: ein Buch steht hier nur,
+ * solange es aus der Bibliothek offen ist.
  */
 export const ReaderFolders: React.FC<{
   folders: PageFolders;
   books: LibraryBook[];
   selection: string;
   onSelect: (key: string) => void;
-}> = ({ folders, books, selection, onSelect }) => {
-  const { t } = useTranslation();
+  projekte: SuiteProjekt[];
+  /** Zahl der Seiten einer Auswahl (dieselbe Abbildung wie die Liste). */
+  countOf: (key: string) => number;
+  query: string;
+  onQuery: (query: string) => void;
+  /** Seiten der gewählten Zeile; `null`: zugeklappt oder schmal. */
+  list?: React.ReactNode;
+  listOpen?: boolean;
+  pages: PageInfo[];
+  recentIds: string[];
+  activeId: string;
+  onOpenPage: (id: string) => void;
+}> = ({
+  folders,
+  books,
+  selection,
+  onSelect,
+  projekte,
+  countOf,
+  query,
+  onQuery,
+  list,
+  listOpen = true,
+  pages,
+  recentIds,
+  activeId,
+  onOpenPage,
+}) => {
+  const { t, i18n } = useTranslation();
+  const [creating, setCreating] = useState(false);
+  const [projectMenu, setProjectMenu] = useState<{
+    x: number;
+    y: number;
+    project: SuiteProjekt;
+  } | null>(null);
   const open = folders.books.find((f) => bookFolderKey(f.bookId) === selection);
   const openBook = open ? books.find((b) => b.id === open.bookId) : undefined;
+  const searching = query.trim() !== "";
   const toLibrary = () =>
     window.dispatchEvent(
       new CustomEvent("lv-navigate", { detail: { section: "library" } }),
     );
 
+  const nested = (key: string) =>
+    !searching && selection === key && listOpen && list ? list : null;
+
   const row = (
     key: string,
-    label: string,
-    count: number,
-    icon: React.ReactNode,
+    kind: "all" | "project" | "none",
+    name: string,
     extra?: {
-      indent?: boolean;
-      trailing?: React.ReactNode;
-      expanded?: boolean;
+      icon?: React.ReactNode;
+      onContextMenu?: (x: number, y: number) => void;
     },
   ) => (
-    <button
-      key={key}
-      type="button"
-      data-testid="reader-folder"
-      data-folder={key}
-      aria-current={selection === key ? "true" : undefined}
-      aria-expanded={extra?.expanded}
-      onClick={() => onSelect(key)}
-      className={`flex w-full min-h-[44px] items-center gap-2 rounded-md text-start text-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-logo-primary ${
-        extra?.indent ? "ps-6 pe-2" : "px-2"
-      } ${
-        selection === key
-          ? "bg-logo-primary/15 font-semibold text-text"
-          : "text-text/80 hover:bg-mid-gray/15 hover:text-text"
-      }`}
-    >
-      <span className="flex w-6 shrink-0 justify-center" aria-hidden="true">
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className="text-xs text-text/60">{count}</span>
-      {extra?.trailing}
-    </button>
+    <React.Fragment key={key}>
+      <ProjectRow
+        id={key}
+        folderKey={key}
+        kind={kind}
+        name={name}
+        count={countOf(key)}
+        selected={!searching && selection === key}
+        open={listOpen}
+        tall
+        icon={extra?.icon}
+        dropTarget={false}
+        dropActive={false}
+        onActivate={() => onSelect(key)}
+        onContextMenu={extra?.onContextMenu}
+      />
+      {nested(key)}
+    </React.Fragment>
   );
 
   // Umbruch-Layout (≤ 1100 px): die Seitenliste ist dort ein flaches Regal
-  // über dem Text; statt der ganzen Ordnerleiste steht dann eine Auswahl.
+  // über dem Text; statt der ganzen Leiste steht dann eine Auswahl.
   const options = [
     {
       value: FOLDER_ALL,
-      label: `${t("tts.folders.texts")} (${folders.loose.length})`,
+      label: `${t("tts.folders.allTexts")} (${countOf(FOLDER_ALL)})`,
     },
     ...(open
       ? [
@@ -81,6 +131,14 @@ export const ReaderFolders: React.FC<{
           },
         ]
       : []),
+    ...projekte.map((p) => ({
+      value: projectFolderKey(p.id),
+      label: `${p.title} (${countOf(projectFolderKey(p.id))})`,
+    })),
+    {
+      value: FOLDER_NO_PROJECT,
+      label: `${t("tts.folders.noProject")} (${countOf(FOLDER_NO_PROJECT)})`,
+    },
   ];
   const compact = (
     <div
@@ -113,47 +171,201 @@ export const ReaderFolders: React.FC<{
     </div>
   );
 
+  const pageById = new Map(pages.map((p) => [p.id, p]));
+  const recent = recentIds
+    .map((id) => pageById.get(id))
+    .filter((p): p is PageInfo => !!p);
+
   return (
     <>
       {compact}
       <nav
         aria-label={t("tts.folders.label")}
         data-testid="reader-folders"
-        className="reader-folders__full space-y-0.5 border-b border-mid-gray/20 pb-2 mb-1"
+        className="reader-folders__full space-y-0.5 pb-2 mb-1"
       >
-        {row(
-          FOLDER_ALL,
-          t("tts.folders.texts"),
-          folders.loose.length,
-          <FileText width={16} height={16} />,
-        )}
-        {open &&
-          row(
-            bookFolderKey(open.bookId),
-            open.title,
-            open.pageIds.length,
-            openBook ? (
-              <span className="block w-5">
-                <BookCover book={openBook} size="xs" />
-              </span>
-            ) : (
-              <Library width={16} height={16} />
-            ),
+        <div className="relative mb-1">
+          <Search
+            width={16}
+            height={16}
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-text/60"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => onQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && query) {
+                e.preventDefault();
+                e.stopPropagation();
+                onQuery("");
+              }
+            }}
+            placeholder={t("tts.folders.search")}
+            aria-label={t("tts.folders.search")}
+            data-testid="reader-search"
+            className="h-9 w-full rounded-lg border border-mid-gray/30 bg-background ps-8 pe-8 text-sm text-text placeholder:text-text/60 focus-visible:border-logo-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => onQuery("")}
+              aria-label={t("tts.folders.searchClear")}
+              title={t("tts.folders.searchClear")}
+              className="absolute end-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-text/60 hover:bg-mid-gray/15 hover:text-text"
+            >
+              <X width={14} height={14} aria-hidden="true" />
+            </button>
           )}
+        </div>
+
+        {searching && (
+          <section data-testid="reader-search-hits">
+            <h3 className="px-2 pb-1 pt-2 text-xs font-semibold text-text/70">
+              {t("tts.folders.hits")}
+            </h3>
+            {list}
+          </section>
+        )}
+
+        {row(FOLDER_ALL, "all", t("tts.folders.allTexts"))}
         <button
           type="button"
           onClick={toLibrary}
-          className="flex w-full min-h-[44px] items-center gap-2 rounded-md px-2 text-start text-sm text-text/70 transition-colors hover:bg-mid-gray/15 hover:text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-logo-primary"
+          className="flex w-full min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-start text-sm text-text/80 transition-colors hover:bg-mid-gray/10 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60"
           data-testid="reader-folders-library"
         >
-          <span className="flex w-6 shrink-0 justify-center" aria-hidden="true">
-            <Library width={16} height={16} />
-          </span>
+          <span className="w-[14px] shrink-0" aria-hidden="true" />
+          <Library
+            width={16}
+            height={16}
+            aria-hidden="true"
+            className="shrink-0 text-text/60"
+          />
           <span className="min-w-0 flex-1 truncate">
             {t("tts.folders.booksInLibrary")}
           </span>
         </button>
+        {open &&
+          row(bookFolderKey(open.bookId), "project", open.title, {
+            icon: openBook ? (
+              <span className="block w-4 shrink-0" aria-hidden="true">
+                <BookCover book={openBook} size="xs" />
+              </span>
+            ) : (
+              <Library
+                width={16}
+                height={16}
+                aria-hidden="true"
+                className="shrink-0 text-text/60"
+              />
+            ),
+          })}
+
+        <h3 className="px-2 pb-1 pt-4 text-xs font-semibold text-text/70">
+          {t("tts.folders.projects")}
+        </h3>
+        {projekte.map((p) =>
+          row(projectFolderKey(p.id), "project", p.title, {
+            onContextMenu: (x, y) => setProjectMenu({ x, y, project: p }),
+          }),
+        )}
+        {creating && (
+          <ProjectRow
+            id="__new"
+            kind="project"
+            name=""
+            count={null}
+            selected={false}
+            open={false}
+            tall
+            dropTarget={false}
+            dropActive={false}
+            editing
+            onActivate={() => {}}
+            onCommit={async (name) => {
+              try {
+                const p = auspacken(
+                  await commands.projektAnlegen(name, NEW_PROJECT_CLASS, false),
+                );
+                setCreating(false);
+                meldeProjekte("projekte");
+                onSelect(projectFolderKey(p.id));
+                return null;
+              } catch (e) {
+                return fehlerText(e, t);
+              }
+            }}
+            onCancel={() => setCreating(false)}
+          />
+        )}
+        {row(FOLDER_NO_PROJECT, "none", t("tts.folders.noProject"))}
+        <button
+          type="button"
+          data-testid="reader-project-add"
+          onClick={() => setCreating(true)}
+          className="flex w-full min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-start text-sm text-text/80 transition-colors hover:bg-mid-gray/10 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60"
+        >
+          <span className="w-[14px] shrink-0" aria-hidden="true" />
+          <Plus
+            width={16}
+            height={16}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          <span className="min-w-0 flex-1 truncate">
+            {t("tts.folders.newProject")}
+          </span>
+        </button>
+
+        {recent.length > 0 && (
+          <section data-testid="reader-recent">
+            <h3 className="px-2 pb-1 pt-4 text-xs font-semibold text-text/70">
+              {t("tts.folders.recent")}
+            </h3>
+            {recent.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                data-testid="reader-recent-row"
+                data-page-id={p.id}
+                aria-current={p.id === activeId ? "true" : undefined}
+                onClick={() => onOpenPage(p.id)}
+                className={`block w-full rounded-lg px-2 py-1.5 text-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 ${
+                  p.id === activeId
+                    ? "bg-logo-primary/15"
+                    : "hover:bg-mid-gray/10"
+                }`}
+              >
+                <span className="block truncate text-[13px] font-semibold text-text">
+                  {p.title}
+                </span>
+                <span className="block text-xs text-text/70">
+                  {relativeTime(p.modified_ms ?? 0, i18n.language)}
+                </span>
+              </button>
+            ))}
+          </section>
+        )}
       </nav>
+      {projectMenu && (
+        <ContextMenu
+          x={projectMenu.x}
+          y={projectMenu.y}
+          label={projectMenu.project.title}
+          onClose={() => setProjectMenu(null)}
+          items={[
+            {
+              label: t("tts.folders.openRoom"),
+              onSelect: () => {
+                setProjectMenu(null);
+                oeffneProjekt(projectMenu.project.id);
+              },
+            },
+          ]}
+        />
+      )}
     </>
   );
 };

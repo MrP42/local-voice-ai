@@ -909,6 +909,10 @@ html[data-fluent] .lva-logo__accent {
     display: none !important;
   }
 }
+/* Seiten der gewählten Zeile, eingerückt wie die Gespräche eines Projekts. */
+.tts-pages__nested {
+  margin-inline-start: 1.25rem;
+}
 /* Buch-Ordner (lva#365 P1b): Bedienziele 44 px, auch bei Fluent-Buttons. */
 .reader-folders__btn.lv-btn {
   min-height: 44px;

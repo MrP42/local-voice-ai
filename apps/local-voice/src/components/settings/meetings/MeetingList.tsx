@@ -636,9 +636,18 @@ export const MeetingList: React.FC<MeetingListProps> = ({
         aria-disabled={pmMode && !pickable ? true : undefined}
         aria-label={checkable ? label : undefined}
         tabIndex={0}
-        data-meeting-id={isRecent && !selected ? undefined : meeting.id}
+        // Unter dem Projekt in der Leiste steht dieselbe Besprechung wie in der
+        // Uebersicht: eigene Kennung, damit `data-meeting-id` eindeutig bleibt.
+        data-meeting-id={(isRecent && !selected) || nested ? undefined : meeting.id}
         data-recent-id={isRecent ? meeting.id : undefined}
-        data-testid={isRecent && !selected ? "recent-meeting-row" : "meeting-row"}
+        data-rail-meeting-id={nested ? meeting.id : undefined}
+        data-testid={
+          nested
+            ? "project-meeting-row"
+            : isRecent && !selected
+              ? "recent-meeting-row"
+              : "meeting-row"
+        }
         data-pickable={pmMode ? String(pickable) : undefined}
         title={
           reason
@@ -825,6 +834,40 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             </section>
           );
         })}
+      </div>
+    );
+  };
+
+  // Die Besprechungen des gewaehlten Projekts (bzw. "Ohne Projekt") stehen
+  // aufgeklappt unter seiner Zeile in der Leiste, auch wenn rechts eine
+  // Besprechung offen ist (seit Y6 standen sie nur noch in der Uebersicht).
+  const nestedMeetings = () => {
+    if (loading && items.length === 0) return null;
+    return (
+      <div data-testid="project-meetings" role="list" aria-label={selectionName}>
+        {items.length === 0 ? (
+          <p className="ms-5 px-2 py-1.5 text-xs text-text/60">
+            {searching
+              ? t("meetings.search.noResults")
+              : t("meetings.projects.emptyProject")}
+          </p>
+        ) : (
+          items.map((item) => (
+            <div role="listitem" key={item.meeting.id}>
+              {meetingRow(item, true)}
+            </div>
+          ))
+        )}
+        {hasMore && items.length > 0 && (
+          <button
+            type="button"
+            data-testid="project-meetings-more"
+            onClick={() => void loadPage(items.length)}
+            className="ms-5 flex min-h-9 items-center rounded-lg px-2 text-start text-xs text-text/70 hover:bg-mid-gray/10 hover:text-text"
+          >
+            {t("meetings.projects.loadMore")}
+          </button>
+        )}
       </div>
     );
   };
@@ -1104,6 +1147,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               count={counts.all}
               selected={selection === ALL_PROJECTS}
               open={listOpen}
+              expandable={false}
               dropTarget={false}
               dropActive={false}
               onActivate={() => activate(ALL_PROJECTS)}
@@ -1165,6 +1209,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                         onOpenRun={() => onOpenProjectRun?.(folder.id)}
                       />
                     )}
+                    {nestedMeetings()}
                   </>
                 )}
               </React.Fragment>
@@ -1209,6 +1254,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   : undefined
               }
             />
+            {selection === NO_PROJECT && listOpen && nestedMeetings()}
             <button type="button" data-testid="projects-add" onClick={() => { setRenamingId(null); setCreating(true); }} className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-start text-sm text-text/70 hover:bg-mid-gray/10">
               <Plus width={16} height={16} aria-hidden="true" />{t("meetings.projects.new")}
             </button>
