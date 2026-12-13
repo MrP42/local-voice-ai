@@ -22,6 +22,13 @@ interface ProjectRowProps {
   selected: boolean;
   /** Aufgeklappt (nur sinnvoll, wenn gewaehlt): die Besprechungen stehen darunter. */
   open: boolean;
+  /** Vorlesen (Touch-Ziel 44 px) und eigene Test-/Ordnerkennung (`data-folder`). */
+  tall?: boolean;
+  folderKey?: string;
+  /** Eigenes Bild statt des Ordnersymbols (z. B. Buchumschlag). */
+  icon?: React.ReactNode;
+  /** Klappt eine Liste unter sich auf (Pfeil); "Alle" hat dafuer "Zuletzt". */
+  expandable?: boolean;
   /** Eine Besprechung wird gerade ueber diese Zeile gezogen. */
   dropActive: boolean;
   /** Nimmt abgelegte Besprechungen an (nicht "Alle Aufnahmen"). */
@@ -57,6 +64,10 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
   color,
   selected,
   open,
+  tall = false,
+  folderKey,
+  icon,
+  expandable = true,
   dropActive,
   dropTarget,
   onActivate,
@@ -166,10 +177,11 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
       type="button"
       data-testid="project-row"
       data-project-id={id}
+      data-folder={folderKey}
       {...(dropTarget ? { [DROP_ATTR]: id } : {})}
       aria-current={selected ? "true" : undefined}
-      aria-expanded={selected ? open : undefined}
-      className={`flex min-h-[32px] w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-start text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 ${
+      aria-expanded={selected && expandable ? open : undefined}
+      className={`flex ${tall ? "min-h-[44px]" : "min-h-[32px]"} w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-start text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 ${
         dropActive
           ? "border-logo-primary bg-logo-primary/15"
           : selected
@@ -206,20 +218,26 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
         }
       }}
     >
-      <Chevron
-        width={14}
-        height={14}
-        aria-hidden="true"
-        className="shrink-0 text-text/40"
-      />
-      <Icon
-        width={16}
-        height={16}
-        aria-hidden="true"
-        className="shrink-0 text-text/60"
-        data-testid={kind === "project" ? "project-color" : undefined}
-        style={color ? { color } : undefined}
-      />
+      {expandable ? (
+        <Chevron
+          width={14}
+          height={14}
+          aria-hidden="true"
+          className="shrink-0 text-text/40"
+        />
+      ) : (
+        <span className="w-[14px] shrink-0" aria-hidden="true" />
+      )}
+      {icon ?? (
+        <Icon
+          width={16}
+          height={16}
+          aria-hidden="true"
+          className="shrink-0 text-text/60"
+          data-testid={kind === "project" ? "project-color" : undefined}
+          style={color ? { color } : undefined}
+        />
+      )}
       <span className="min-w-0 flex-1 truncate">{name}</span>
       {count !== null && (
         <span

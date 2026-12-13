@@ -524,11 +524,8 @@ test("Seitenwechsel bei verzögerter Bibliotheksantwort", async ({ page }) => {
     w.__lvBooks = books;
     w.__lvLibSlow = 1500;
   }, BOOKS);
-  const row = page
-    .getByTestId("tts-pages")
-    .locator("[data-page-id='p2'], :scope *")
-    .filter({ hasText: "Zweite Seite" })
-    .first();
+  // Die Seitenzeile selbst (sie steht in der Leiste unter „Alle Texte“).
+  const row = page.locator("[data-page-row='p2']");
   await row.hover();
   await page
     .getByTestId("tts-pages")
@@ -903,9 +900,10 @@ for (const old of ["books", "texts", "book:gibt-es-nicht"]) {
     await expect(
       page.getByTestId("reader-folders").locator('[data-folder="all"]'),
     ).toHaveAttribute("aria-current", "true");
+    // Kein Buch-Ordner bleibt stehen (daneben steht „Ohne Projekt“).
     await expect(
-      page.getByTestId("reader-folders").locator("[data-folder]"),
-    ).toHaveCount(1);
+      page.getByTestId("reader-folders").locator('[data-folder^="book:"]'),
+    ).toHaveCount(0);
   });
 }
 

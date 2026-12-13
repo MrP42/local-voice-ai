@@ -14,7 +14,7 @@ import { Button } from "../../ui/Button";
 import { IconButton } from "../../ui/IconButton";
 import { Input } from "../../ui/Input";
 import { Dialog } from "../../ui/Dialog";
-import { useContextMenu } from "../../ui/ContextMenu";
+import { useContextMenu, type ContextMenuItem } from "../../ui/ContextMenu";
 import { createPortal } from "react-dom";
 import { useHelpDockSlot } from "../../shell/PageHeaderSlot";
 import { splitFileNameTail } from "@/lib/utils/exportName";
@@ -123,6 +123,8 @@ export const ColumnStrip = ({
   </div>
 );
 
+const WIDE = "not all and (max-width: 1100px)";
+
 export const PagesSidebar: React.FC<{
   pages: PageInfo[];
   activeId: string;
@@ -134,8 +136,14 @@ export const PagesSidebar: React.FC<{
   onReplaceSpeaker?: () => void;
   /** Breite in Pixeln (Ziehgriff); ohne Angabe gilt die Standardbreite. */
   width?: number;
-  /** Ordnerleiste über der Liste (lva#365): Alle, Buch-Ordner, Texte. */
-  folders?: ReactNode;
+  /**
+   * Ordnerleiste über der Liste (lva#365). Als Funktion bekommt sie die Liste
+   * der Seiten, um sie wie in „Gespräche“ unter der gewählten Zeile
+   * aufzuklappen (nur in der breiten Spalte; schmal folgt die Liste darunter).
+   */
+  folders?: ReactNode | ((list: ReactNode) => ReactNode);
+  /** Zusätzliche Einträge im Rechtsklick-Menü einer Seite (z. B. Projekte). */
+  pageMenuExtra?: (page: PageInfo) => ContextMenuItem[];
   /** Nur diese Seiten zeigen (Auswahl der Ordnerleiste); ohne Angabe alle. */
   visibleIds?: string[];
   /** Sprache je Seite, wenn sie Fassung eines Buchs ist („de“, „en“ …). */
@@ -167,6 +175,7 @@ export const PagesSidebar: React.FC<{
   onReplaceSpeaker,
   width,
   folders,
+  pageMenuExtra,
   visibleIds,
   langOf,
   contents,
@@ -187,6 +196,19 @@ export const PagesSidebar: React.FC<{
   const [exportTarget, setExportTarget] = useState<PageInfo | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const rowMenu = useContextMenu(t("tts.pages.title"));
+  // Breite Spalte (> 1100 px): die Seiten stehen eingerückt unter der
+  // gewählten Ordnerzeile; darunter ist die Leiste eine Auswahl (App.css).
+  const [wide, setWide] = useState(
+    () => typeof window === "undefined" || window.matchMedia(WIDE).matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(WIDE);
+    const on = () => setWide(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const nestList = typeof folders === "function" && wide;
 
   const create = async () => {
     const result = await commands.pagesCreate("");
@@ -245,54 +267,8 @@ export const PagesSidebar: React.FC<{
     );
   }
 
-  return (
-    <div
-      data-testid="tts-pages"
-      data-mlevel={mobileLevel}
-      className="tts-workspace__pages shrink-0 space-y-1 min-h-0 overflow-y-auto"
-      style={width ? ({ "--tts-w": `${width}px` } as CSSProperties) : undefined}
-    >
-      <div className="flex items-center justify-between pb-1">
-        <span className="text-xs font-semibold text-text/60">
-          {t("tts.pages.title")}
-        </span>
-        <div className="lv-touch-icons flex items-center">
-          <IconButton
-            onClick={create}
-            label={t("tts.pages.create")}
-            icon={<Plus width={16} height={16} />}
-          />
-          <IconButton
-            onClick={() => setImportOpen(true)}
-            label={t("tts.pages.package.importTitle")}
-            data-testid="page-import-open"
-            icon={<PackageOpen width={16} height={16} />}
-          />
-          <IconButton
-            onClick={onToggle}
-            label={t("tts.pages.collapse")}
-            icon={<PanelLeftClose width={16} height={16} />}
-          />
-        </div>
-      </div>
-
-      {onBack && (
-        <button
-          type="button"
-          className="tts-mback tts-mback--list"
-          onClick={onBack}
-          title={t("tts.folders.backToFolders")}
-          data-testid="mback-list"
-        >
-          <ArrowLeft width={18} height={18} aria-hidden="true" />
-          {/* Name = „Zurück“ + sichtbares „Ordner“ (WCAG 2.5.3). */}
-          <span className="sr-only">{t("tts.folders.back")} </span>
-          <span>{t("tts.folders.label")}</span>
-        </button>
-      )}
-
-      {folders}
-
+  const listInner = (
+    <>
       {bookFolder?.head}
       {bookFolder && (
         <p className={`${GROUP_HEAD} tts-pages__list`}>
@@ -303,6 +279,7 @@ export const PagesSidebar: React.FC<{
       {shown.map((page, index) => (
         <div
           key={page.id}
+          data-page-row={page.id}
           className={`tts-pages__list group relative flex items-center gap-1 rounded-md px-2 py-1.5 cursor-pointer transition-colors ${
             page.id === activeId
               ? "bg-logo-primary/15 text-text"
@@ -360,6 +337,7 @@ export const PagesSidebar: React.FC<{
                     },
                   ]
                 : []),
+              ...(pageMenuExtra ? pageMenuExtra(page) : []),
               {
                 id: "delete",
                 label: t("tts.pages.delete"),
@@ -409,7 +387,7 @@ export const PagesSidebar: React.FC<{
                   </span>
                 )}
                 {/* Verlauf statt blosser Titel: was drinsteht und wann es
-                    zuletzt angefasst wurde, ohne die Seite zu oeffnen. */}
+                      zuletzt angefasst wurde, ohne die Seite zu oeffnen. */}
                 <span className="block truncate text-xs text-text/60">
                   {page.preview || t("tts.pages.emptyPreview")}
                 </span>
@@ -420,8 +398,8 @@ export const PagesSidebar: React.FC<{
                 )}
               </span>
               {/* Schwebt über der Zeile statt Platz zu belegen: fünf Aktionen à
-                    24 px würden in der schmalen Leiste Titel und Vorschau auf
-                    wenige Zeichen zusammendrücken. */}
+                      24 px würden in der schmalen Leiste Titel und Vorschau auf
+                      wenige Zeichen zusammendrücken. */}
               <span className="hidden group-hover:flex group-focus-within:flex items-center absolute end-1 top-1 rounded-md border border-mid-gray/20 bg-background shadow-sm">
                 <button
                   type="button"
@@ -514,6 +492,68 @@ export const PagesSidebar: React.FC<{
           </Button>
         </div>
       )}
+    </>
+  );
+  const listBlock = nestList ? (
+    <div className="tts-pages__nested space-y-0.5" data-testid="reader-nested">
+      {listInner}
+    </div>
+  ) : (
+    listInner
+  );
+
+  return (
+    <div
+      data-testid="tts-pages"
+      data-mlevel={mobileLevel}
+      className="tts-workspace__pages shrink-0 space-y-1 min-h-0 overflow-y-auto"
+      style={width ? ({ "--tts-w": `${width}px` } as CSSProperties) : undefined}
+    >
+      <div className="flex items-center justify-between pb-1">
+        <span className="text-xs font-semibold text-text/60">
+          {t("tts.pages.title")}
+        </span>
+        <div className="lv-touch-icons flex items-center">
+          <IconButton
+            onClick={create}
+            label={t("tts.pages.create")}
+            icon={<Plus width={16} height={16} />}
+          />
+          <IconButton
+            onClick={() => setImportOpen(true)}
+            label={t("tts.pages.package.importTitle")}
+            data-testid="page-import-open"
+            icon={<PackageOpen width={16} height={16} />}
+          />
+          <IconButton
+            onClick={onToggle}
+            label={t("tts.pages.collapse")}
+            icon={<PanelLeftClose width={16} height={16} />}
+          />
+        </div>
+      </div>
+
+      {onBack && (
+        <button
+          type="button"
+          className="tts-mback tts-mback--list"
+          onClick={onBack}
+          title={t("tts.folders.backToFolders")}
+          data-testid="mback-list"
+        >
+          <ArrowLeft width={18} height={18} aria-hidden="true" />
+          {/* Name = „Zurück“ + sichtbares „Ordner“ (WCAG 2.5.3). */}
+          <span className="sr-only">{t("tts.folders.back")} </span>
+          <span>{t("tts.folders.label")}</span>
+        </button>
+      )}
+
+      {typeof folders === "function"
+        ? (folders as (list: ReactNode) => ReactNode)(
+            nestList ? listBlock : null,
+          )
+        : folders}
+      {!nestList && listBlock}
 
       {contents && <div className="tts-pages__list">{contents}</div>}
 

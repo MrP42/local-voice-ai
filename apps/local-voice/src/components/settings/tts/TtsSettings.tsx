@@ -37,7 +37,6 @@ import {
   TtsHelpDock,
 } from "./WorkspaceSidebars";
 import { ReaderFolders } from "./ReaderFolders";
-import { ProjekteGruppe } from "../../projekte/ProjekteGruppe";
 import { useReaderFolders } from "./useReaderFolders";
 import {
   BookFolderGroups,
@@ -50,8 +49,11 @@ import { editionsOf, readingEdition } from "@/lib/library/editions";
 import {
   FOLDER_ALL,
   bookFolderKey,
+  projectIdOf,
   type BookFolder as FolderEntry,
 } from "@/lib/reader/folders";
+import { auspacken, fehlerText } from "@/lib/projekte";
+import { meldeProjekte } from "@/lib/projekteBus";
 import { ResizeHandle } from "../../ui/ResizeHandle";
 import { useWorkspaceLayout } from "./useWorkspaceLayout";
 import { SettingsGroup } from "../../ui/SettingsGroup";
@@ -90,7 +92,7 @@ import { useEngineCaps } from "./useEngineCaps";
 import { SpeakerSwapDialog } from "./speakers/SpeakerSwapDialog";
 import { ReplaceSpeakerDialog } from "./speakers/ReplaceSpeakerDialog";
 import type { SentenceClock } from "./reader/useSentenceClock";
-import { useContextMenu } from "../../ui/ContextMenu";
+import { useContextMenu, type ContextMenuItem } from "../../ui/ContextMenu";
 import {
   applySwap,
   speakersInText,
@@ -147,6 +149,8 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { Glyph } from "../../ui/AudioPlayer";
 import {
   ArrowLeft,
+  FolderMinus,
+  FolderPlus,
   MessageSquare,
   PanelRightClose,
   Plug,
@@ -1150,6 +1154,59 @@ export const TtsSettings = () => {
   );
   // lva#365 P1: Ordnerleiste (Alle, Buch-Ordner, Texte) über der Seitenliste.
   const readerFolders = useReaderFolders(pages, activePage, sectionActive);
+  // Seiten einem Projekt zuordnen oder daraus nehmen (Rechtsklick auf die
+  // Seite), wie Besprechungen in „Gespräche“.
+  const pageProjectMenu = useCallback(
+    (page: PageInfo): ContextMenuItem[] => {
+      const run = async (job: () => Promise<unknown>) => {
+        try {
+          await job();
+          meldeProjekte("projekte");
+        } catch (e) {
+          toast.error(fehlerText(e, t));
+        }
+      };
+      const inProject = (id: string) =>
+        readerFolders.projectPages.get(id)?.has(page.id) ?? false;
+      const items: ContextMenuItem[] = readerFolders.projekte
+        .filter((p) => !inProject(p.id))
+        .map((p, i) => ({
+          id: `projekt-${p.id}`,
+          label: t("tts.folders.addToProject", { name: p.title }),
+          icon: FolderPlus,
+          testId: "page-menu-project",
+          separatorBefore: i === 0,
+          onSelect: () =>
+            void run(async () =>
+              auspacken(await commands.projektSeiteZuordnen(p.id, page.id)),
+            ),
+        }));
+      const current = projectIdOf(readerFolders.selection);
+      const project = readerFolders.projekte.find((p) => p.id === current);
+      if (project && inProject(project.id)) {
+        items.push({
+          id: "projekt-entfernen",
+          label: t("tts.folders.removeFromProject", { name: project.title }),
+          icon: FolderMinus,
+          testId: "page-menu-project-remove",
+          separatorBefore: items.length === 0,
+          onSelect: () =>
+            void run(async () =>
+              auspacken(
+                await commands.projektSeiteEntfernen(project.id, page.id),
+              ),
+            ),
+        });
+      }
+      return items;
+    },
+    [
+      readerFolders.projekte,
+      readerFolders.projectPages,
+      readerFolders.selection,
+      t,
+    ],
+  );
   // Schmal (≤ 620 px): drei Ebenen Ordner → Liste → Reader (lva#365 P1b). Wer
   // Vorlesen wieder öffnet, landet im Reader, wo er aufgehört hat.
   const narrow = useSyncExternalStore(
@@ -1179,7 +1236,7 @@ export const TtsSettings = () => {
         ? '[data-testid="mback-reader"]'
         : mobileLevel === "list"
           ? '[data-testid="mback-list"]'
-          : '[data-testid="reader-folder"][aria-current="true"], [data-testid="reader-folder"]';
+          : '[data-testid="reader-folders"] [data-folder][aria-current="true"], [data-testid="reader-folders"] [data-folder]';
     requestAnimationFrame(() =>
       document.querySelector<HTMLElement>(target)?.focus(),
     );
@@ -4976,20 +5033,31 @@ export const TtsSettings = () => {
             contents={tocRightVisible ? null : tocElement}
             visibleIds={readerFolders.visibleIds}
             langOf={readerFolders.langOf}
-            folders={
-              <>
-                <ReaderFolders
-                  folders={readerFolders.folders}
-                  books={readerFolders.books}
-                  selection={readerFolders.selection}
-                  onSelect={(key) => {
-                    readerFolders.select(key, setActivePage, true);
-                    setMobileLevel("list");
-                  }}
-                />
-                <ProjekteGruppe />
-              </>
-            }
+            folders={(list) => (
+              <ReaderFolders
+                folders={readerFolders.folders}
+                books={readerFolders.books}
+                selection={readerFolders.selection}
+                onSelect={(key) => {
+                  readerFolders.select(key, setActivePage, true);
+                  setMobileLevel("list");
+                }}
+                projekte={readerFolders.projekte}
+                countOf={readerFolders.countOf}
+                query={readerFolders.query}
+                onQuery={readerFolders.setQuery}
+                list={list}
+                listOpen={readerFolders.listOpen}
+                pages={pages}
+                recentIds={readerFolders.recentIds}
+                activeId={activePage}
+                onOpenPage={(id) => {
+                  setActivePage(id);
+                  setMobileLevel("reader");
+                }}
+              />
+            )}
+            pageMenuExtra={pageProjectMenu}
           />
         )}
         {pagesCollapsed !== "1" && !inLibrary && (

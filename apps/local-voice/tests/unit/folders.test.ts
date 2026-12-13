@@ -153,3 +153,53 @@ test("Bücher nur in der Bibliothek (lva#784): kein Ordner „Bücher“ mehr", 
   assert.equal(followFolder(f, ["p1", "p3"], all, "p5"), "book:b");
   assert.equal(showsBooks(FOLDER_ALL), false);
 });
+
+// Projekte im Vorlesen wie in „Gespräche“ (Alle, Projekte, Ohne Projekt).
+test("Projekt zeigt seine Seiten, Ohne Projekt die übrigen losen Texte", async () => {
+  const m = await import("../../src/lib/reader/folders.ts");
+  const books = [{ id: "b1", title: "Buch", text: { page_id: "p3" } }];
+  const folders = groupPages(pages, books);
+  const all = pages.map((p) => p.id);
+  const projectPages = new Map([["P1", new Set(["p1", "p3"])]]);
+  assert.deepEqual(
+    m.pagesInFolder(folders, m.projectFolderKey("P1"), all, projectPages),
+    ["p1", "p3"],
+  );
+  assert.deepEqual(
+    m.pagesInFolder(folders, m.FOLDER_NO_PROJECT, all, projectPages),
+    ["p2", "p4", "p5"],
+  );
+  assert.deepEqual(m.pagesInFolder(folders, m.FOLDER_ALL, all, projectPages), [
+    "p1",
+    "p2",
+    "p4",
+    "p5",
+  ]);
+});
+
+test("Projektauswahl bleibt, solange die Projekte laden; gelöschtes fällt auf Alle", async () => {
+  const m = await import("../../src/lib/reader/folders.ts");
+  const folders = groupPages(pages, []);
+  const key = m.projectFolderKey("P1");
+  assert.equal(m.resolveFolder(folders, key, null), key);
+  assert.equal(m.resolveFolder(folders, key, ["P1"]), key);
+  assert.equal(m.resolveFolder(folders, key, ["P2"]), m.FOLDER_ALL);
+  assert.equal(
+    m.resolveFolder(folders, m.FOLDER_NO_PROJECT, []),
+    m.FOLDER_NO_PROJECT,
+  );
+  assert.equal(m.projectIdOf(key), "P1");
+  assert.equal(m.projectIdOf(m.FOLDER_ALL), null);
+});
+
+test("Suche und Zuletzt", async () => {
+  const m = await import("../../src/lib/reader/folders.ts");
+  const list = [
+    { id: "a", title: "Die drei Feen", preview: "Wolke", modified_ms: 3 },
+    { id: "b", title: "Case Podcast", preview: "Plattform", modified_ms: 9 },
+    { id: "c", title: "Leer", modified_ms: 0 },
+  ];
+  assert.deepEqual(m.searchPages(list, "wolke"), ["a"]);
+  assert.deepEqual(m.searchPages(list, "  "), ["a", "b", "c"]);
+  assert.deepEqual(m.recentPages(list, 5), ["b", "a"]);
+});

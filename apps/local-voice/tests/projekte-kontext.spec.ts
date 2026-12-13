@@ -450,22 +450,23 @@ test.describe("Projekte mit Als Kontext", () => {
     });
   });
 
-  test("Gruppe Projekte in Vorlesen, Klick oeffnet den Projektraum im Chat", async ({
+  test("Projekte in der Vorlesen-Leiste wie in Gespraeche, Menue oeffnet den Projektraum", async ({
     page,
   }) => {
     await setup(page, { ziel: "Vorlesen" });
-    const gruppe = page.locator('[data-testid="projekte-gruppe"]:visible');
-    await expect(gruppe).toBeVisible();
-    await expect(gruppe.getByTestId("projekte-gruppe-zeile")).toHaveCount(4);
-    await expect(
-      gruppe
-        .getByTestId("projekte-gruppe-zeile")
-        .filter({ hasText: "Finanzwissen" }),
-    ).toContainText("9");
-    await gruppe
-      .getByTestId("projekte-gruppe-zeile")
-      .filter({ hasText: "KI-Strategie LRA" })
-      .click();
+    const leiste = page.getByTestId("reader-folders");
+    await expect(leiste).toBeVisible();
+    // Wie in „Gespräche“: Projekte mit Zähler, „Ohne Projekt“, „Neues Projekt“.
+    await expect(leiste.locator('[data-folder^="projekt:"]')).toHaveCount(4);
+    await expect(leiste.locator('[data-folder="ohne-projekt"]')).toBeVisible();
+    await expect(leiste.getByTestId("reader-project-add")).toBeVisible();
+    const zeile = leiste
+      .locator('[data-folder^="projekt:"]')
+      .filter({ hasText: "KI-Strategie LRA" });
+    await zeile.click();
+    await expect(zeile).toHaveAttribute("aria-current", "true");
+    await zeile.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Projektraum öffnen" }).click();
     // lva#826: der Klick fuehrt in den Chat (Start), dort steht der Raum des Projekts.
     await expect(page.getByTestId("projekt-raum")).toBeVisible();
     await expect(page.getByTestId("projekt-raum-titel")).toHaveText(
@@ -1347,8 +1348,8 @@ test.describe("Projekte mit Als Kontext", () => {
       eigeneWahl: true,
       los: async (p) => {
         await expect(
-          p.locator('[data-testid="projekte-gruppe"]:visible'),
-        ).toBeVisible();
+          p.getByTestId("reader-folders").locator('[data-folder^="projekt:"]'),
+        ).toHaveCount(4);
       },
     },
     {
