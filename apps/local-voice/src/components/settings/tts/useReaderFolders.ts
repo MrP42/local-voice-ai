@@ -5,12 +5,18 @@ import { usePersistentState } from "../../../hooks/usePersistentState";
 import {
   FOLDER_ALL,
   bookFolderKey,
+  bookPageIds,
   followFolder,
   groupPages,
   pageLanguages,
   pagesInFolder,
+  recentPages,
   resolveFolder,
+  searchPages,
+  type ProjectPages,
 } from "@/lib/reader/folders";
+import { buchIdVon, seiteIdVon } from "@/lib/projekteKontext";
+import { useProjekteStand } from "../../projekte/useProjekte";
 
 /**
  * Ordnerleiste im Vorlesen (lva#365 P1): lädt die Bücher, ordnet die Seiten
@@ -92,11 +98,49 @@ export function useReaderFolders(
   }, [reloadBooks]);
 
   const folders = useMemo(() => groupPages(pages, books), [pages, books]);
-  const selection = resolveFolder(folders, stored);
+
+  // Projekte wie in „Gespräche“: die App-Projekte (Räume) mit ihren Seiten.
+  // Ein Buch im Projekt bringt seine Seiten mit.
+  const projekte = useProjekteStand();
+  const projectPages: ProjectPages = useMemo(() => {
+    const out: ProjectPages = new Map();
+    for (const p of projekte.projekte) {
+      const ids = new Set<string>();
+      for (const e of projekte.eintraege[p.id] ?? []) {
+        const seite = seiteIdVon(e.link);
+        if (seite) ids.add(seite);
+        const buch = buchIdVon(e.link);
+        const book = buch ? books.find((b) => b.id === buch) : undefined;
+        if (book) bookPageIds(book).forEach((id) => ids.add(id));
+      }
+      out.set(p.id, ids);
+    }
+    return out;
+  }, [projekte.projekte, projekte.eintraege, books]);
+  const projectIds = useMemo(
+    () => (projekte.geladen ? projekte.projekte.map((p) => p.id) : null),
+    [projekte.geladen, projekte.projekte],
+  );
+
+  const selection = resolveFolder(folders, stored, projectIds);
   const allIds = useMemo(() => pages.map((p) => p.id), [pages]);
+  // Suche oben in der Leiste: Treffer aus allen Seiten, solange Text steht.
+  const [query, setQuery] = useState("");
+  const searching = query.trim() !== "";
   const visibleIds = useMemo(
-    () => pagesInFolder(folders, selection, allIds),
-    [folders, selection, allIds],
+    () =>
+      searching
+        ? searchPages(pages, query)
+        : pagesInFolder(folders, selection, allIds, projectPages),
+    [searching, pages, query, folders, selection, allIds, projectPages],
+  );
+  const recentIds = useMemo(() => recentPages(pages), [pages]);
+  // Die gewählte Zeile steht immer aufgeklappt (wie in „Gespräche“, Y6:
+  // ein zweiter Klick zeigt dieselbe Liste, statt sie zu schließen).
+  const listOpen = true;
+  const countOf = useCallback(
+    (key: string) => pagesInFolder(folders, key, allIds, projectPages).length,
+    [folders, allIds, projectPages],
   );
   const langOf = useMemo(() => pageLanguages(books), [books]);
   // Buch des gewählten Buch-Ordners (lva#365 P1b), sonst `null`.
@@ -116,7 +160,14 @@ export function useReaderFolders(
   useEffect(() => {
     // Bei gescheiterter Anfrage bleibt `seen` unverändert: gelingt die
     // nächste, folgt die Auswahl dann mit gültigen Büchern.
-    if (pending || failed || !activePage || !allIds.includes(activePage))
+    if (
+      pending ||
+      projectIds === null ||
+      failed ||
+      searching ||
+      !activePage ||
+      !allIds.includes(activePage)
+    )
       return;
     const visible = visibleIds.includes(activePage);
     const last = seen.current;
@@ -128,7 +179,9 @@ export function useReaderFolders(
     if (target) setStored(target);
   }, [
     pending,
+    projectIds,
     failed,
+    searching,
     activePage,
     selection,
     visibleIds,
@@ -145,7 +198,7 @@ export function useReaderFolders(
   const select = useCallback(
     (key: string, open: (id: string) => void, openFirst = true) => {
       setStored(key);
-      const ids = pagesInFolder(folders, key, allIds);
+      const ids = pagesInFolder(folders, key, allIds, projectPages);
       const opens = openFirst && ids.length > 0 && !ids.includes(activePage);
       if (opens) open(ids[0]);
       // Eine bewusste Wahl gilt als gesehen, auch während Bücher laden:
@@ -156,7 +209,7 @@ export function useReaderFolders(
         visible: opens || ids.includes(activePage),
       };
     },
-    [folders, allIds, activePage, setStored],
+    [folders, allIds, activePage, setStored, projectPages],
   );
 
   return {
@@ -167,6 +220,14 @@ export function useReaderFolders(
     select,
     visibleIds,
     langOf,
+    projekte: projekte.projekte,
+    projectPages,
+    countOf,
+    query,
+    setQuery,
+    searching,
+    recentIds,
+    listOpen,
     total: pages.length,
     /** Bücher geladen: erst dann darf „Noch keine Bücher“ erscheinen. */
     booksReady: !pending && !failed,
