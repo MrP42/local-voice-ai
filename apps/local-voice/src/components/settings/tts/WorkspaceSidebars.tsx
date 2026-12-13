@@ -123,7 +123,7 @@ export const ColumnStrip = ({
   </div>
 );
 
-const WIDE = "(min-width: 1101px)";
+const WIDE = "not all and (max-width: 1100px)";
 
 export const PagesSidebar: React.FC<{
   pages: PageInfo[];

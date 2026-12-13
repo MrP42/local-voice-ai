@@ -162,6 +162,7 @@ export function useReaderFolders(
     // nächste, folgt die Auswahl dann mit gültigen Büchern.
     if (
       pending ||
+      projectIds === null ||
       failed ||
       searching ||
       !activePage ||
@@ -178,6 +179,7 @@ export function useReaderFolders(
     if (target) setStored(target);
   }, [
     pending,
+    projectIds,
     failed,
     searching,
     activePage,

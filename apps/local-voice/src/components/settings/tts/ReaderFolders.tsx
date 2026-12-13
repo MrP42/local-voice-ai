@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Library, Plus, Search, X } from "lucide-react";
 import {
@@ -79,6 +79,12 @@ export const ReaderFolders: React.FC<{
   const open = folders.books.find((f) => bookFolderKey(f.bookId) === selection);
   const openBook = open ? books.find((b) => b.id === open.bookId) : undefined;
   const searching = query.trim() !== "";
+  // Ohne Platz für die verschachtelte Liste gibt es kein Suchfeld: ein
+  // stehender Suchtext würde sonst die Liste unsichtbar ersetzen.
+  const narrow = list == null;
+  useEffect(() => {
+    if (narrow && query) onQuery("");
+  }, [narrow, query, onQuery]);
   const toLibrary = () =>
     window.dispatchEvent(
       new CustomEvent("lv-navigate", { detail: { section: "library" } }),
@@ -104,12 +110,15 @@ export const ReaderFolders: React.FC<{
         name={name}
         count={countOf(key)}
         selected={!searching && selection === key}
-        open={listOpen}
+        open={listOpen && list != null}
         tall
         icon={extra?.icon}
         dropTarget={false}
         dropActive={false}
-        onActivate={() => onSelect(key)}
+        onActivate={() => {
+          if (query) onQuery("");
+          onSelect(key);
+        }}
         onContextMenu={extra?.onContextMenu}
       />
       {nested(key)}
@@ -184,43 +193,45 @@ export const ReaderFolders: React.FC<{
         data-testid="reader-folders"
         className="reader-folders__full space-y-0.5 pb-2 mb-1"
       >
-        <div className="relative mb-1">
-          <Search
-            width={16}
-            height={16}
-            aria-hidden="true"
-            className="pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-text/60"
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => onQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && query) {
-                e.preventDefault();
-                e.stopPropagation();
-                onQuery("");
-              }
-            }}
-            placeholder={t("tts.folders.search")}
-            aria-label={t("tts.folders.search")}
-            data-testid="reader-search"
-            className="h-9 w-full rounded-lg border border-mid-gray/30 bg-background ps-8 pe-8 text-sm text-text placeholder:text-text/60 focus-visible:border-logo-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 [&::-webkit-search-cancel-button]:hidden"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => onQuery("")}
-              aria-label={t("tts.folders.searchClear")}
-              title={t("tts.folders.searchClear")}
-              className="absolute end-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-text/60 hover:bg-mid-gray/15 hover:text-text"
-            >
-              <X width={14} height={14} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        {list != null && (
+          <div className="relative mb-1">
+            <Search
+              width={16}
+              height={16}
+              aria-hidden="true"
+              className="pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-text/60"
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => onQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onQuery("");
+                }
+              }}
+              placeholder={t("tts.folders.search")}
+              aria-label={t("tts.folders.search")}
+              data-testid="reader-search"
+              className="h-9 w-full rounded-lg border border-mid-gray/30 bg-background ps-8 pe-8 text-sm text-text placeholder:text-text/60 focus-visible:border-logo-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => onQuery("")}
+                aria-label={t("tts.folders.searchClear")}
+                title={t("tts.folders.searchClear")}
+                className="absolute end-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-text/60 hover:bg-mid-gray/15 hover:text-text"
+              >
+                <X width={14} height={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
-        {searching && (
+        {searching && list != null && (
           <section data-testid="reader-search-hits">
             <h3 className="px-2 pb-1 pt-2 text-xs font-semibold text-text/70">
               {t("tts.folders.hits")}
