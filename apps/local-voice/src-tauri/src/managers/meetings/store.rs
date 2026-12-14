@@ -172,6 +172,8 @@ pub(crate) static MIGRATIONS: &[M] = &[
     // P5, muss `P5_INDEX` mit (der Test `p5_index_zeigt_auf_die_p5_migration` meldet es). Eine
     // Datenbank aus einem Build mit P5 an frueherer Stelle zieht `adopt_p5_first_database` nach.
     M::up(crate::managers::planning::protokoll::PROTOKOLL_MIGRATION),
+    // lva#722, Index 25: Auch eine kurze Unterbrechung der Freigabe sperrt gepufferten Ton.
+    M::up(crate::managers::planning::AUFNAHME_TOR_MIGRATION),
 ];
 
 /// Position von P5 (`PROTOKOLL_MIGRATION`) in [`MIGRATIONS`] (Index, nicht Version): die einzige

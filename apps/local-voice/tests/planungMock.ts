@@ -371,6 +371,21 @@ export async function installMock(
       };
       const w = window as unknown as Record<string, any>;
       w.__calls = [] as unknown[];
+      w.__aufnahmeGestoppt = () => {
+        const payload = {
+          kind: "state",
+          meeting_id: w.__aufnahme,
+          status: "processing",
+          paused: false,
+        };
+        w.__aufnahme = null;
+        for (const [cmd, args] of w.__calls) {
+          if (cmd === "plugin:event|listen" && args.event === "meeting-event") {
+            const fn = callbacks.get(args.handler);
+            if (typeof fn === "function") fn({ payload });
+          }
+        }
+      };
       w.__daten = daten;
       // Tests halten einzelne Antworten an oder lassen sie ohne Inhaltsdaten fehlschlagen.
       w.__steuerung = {};
@@ -724,6 +739,10 @@ export async function installMock(
               return { phase: "stopped", message: null };
             if (cmd === "get_custom_sounds")
               return { start: false, stop: false };
+            if (cmd === "meetings_recording_position")
+              return w.__aufnahme
+                ? { meeting_id: w.__aufnahme, position_ms: 0 }
+                : null;
             if (cmd === "meetings_is_recording") return false;
             // lva#868: Stopp nur der erwarteten Besprechung, ohne Nebenwirkung bei Fehlern.
             if (cmd === "meetings_stop_erwartet") {
