@@ -31,6 +31,7 @@ Stufen: `contract.rs:24`; Streaming-Werte laut adapter-contract.md §4. Lizenzen
 |---|---|
 | [adapter-contract.md](adapter-contract.md) | Vertrag, Fehlerklassen, Abbruch, Cache-Tag, neuen Anbieter hinzufügen, Einbindung (§11) |
 | [cli-and-automation.md](cli-and-automation.md) | CLI-Schalter, Exit-Codes, Agentenbrücke, was bewusst fehlt |
+| [aussprache-pruefstand.md](aussprache-pruefstand.md) | Synthetische Hörproben mit Anton, Whisper-Vergleich und Lexikonvorschläge |
 | [installation-troubleshooting.md](installation-troubleshooting.md) | Einrichtung und Fehlersuche je Anbieter, bekannte Grenzen |
 | [licenses.md](licenses.md) | Lizenzübersicht, Widersprüche, Durchsetzung in der App |
 | [provider-research.md](provider-research.md) | Primärquellen-Recherche |

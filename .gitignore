@@ -4,6 +4,8 @@ dist/
 *.log
 .env
 *.wav
+# Extern erzeugte Aussprache-Prüfläufe samt Berichten
+lva-aussprache-*/
 *.gguf
 *.bin
 # Heruntergeladene Modellgewichte — NICHT `models/`: das schluckt jedes
