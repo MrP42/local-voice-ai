@@ -6,8 +6,7 @@ import { Select } from "../ui/Select";
 import { errorText } from "./model";
 
 type Outcome =
-  | { status: "ok"; data: OpdsStatus }
-  | { status: "error"; error: string };
+  { status: "ok"; data: OpdsStatus } | { status: "error"; error: string };
 
 const stamp = (ms: number, language: string): string =>
   new Date(ms).toLocaleString(language, {
@@ -44,7 +43,9 @@ export const OpdsPanel: React.FC = () => {
       }
       if (a.status === "ok") {
         setAddresses(a.data);
-        setAddress((cur) => (cur && a.data.includes(cur) ? cur : (a.data[0] ?? null)));
+        setAddress((cur) =>
+          cur && a.data.includes(cur) ? cur : (a.data[0] ?? null),
+        );
       }
       if (p.status === "ok") setProjects(p.data.filter((x) => !x.archived));
     } catch {
@@ -153,13 +154,18 @@ export const OpdsPanel: React.FC = () => {
                 onClick={() => void copy()}
                 data-testid="opds-copy"
               >
-                {copied ? t("integrations.opds.copied") : t("integrations.opds.copy")}
+                {copied
+                  ? t("integrations.opds.copied")
+                  : t("integrations.opds.copy")}
               </Button>
             </div>
             <p className="mt-2 text-xs text-text-muted">
               {t("integrations.opds.secretHint")}
             </p>
-            <p className="mt-1 text-xs text-text-muted" data-testid="opds-requests">
+            <p
+              className="mt-1 text-xs text-text-muted"
+              data-testid="opds-requests"
+            >
               {lastRequest != null
                 ? t("integrations.opds.requests", {
                     count: Number(status.requests),
@@ -187,9 +193,13 @@ export const OpdsPanel: React.FC = () => {
               onChange={(v) => setAddress(v)}
               disabled={busy}
               className="max-w-xs"
+              isClearable={false}
             />
           ) : (
-            <p className="text-sm text-text-muted" data-testid="opds-no-network">
+            <p
+              className="text-sm text-text-muted"
+              data-testid="opds-no-network"
+            >
               {t("integrations.opds.noNetwork")}
             </p>
           )}

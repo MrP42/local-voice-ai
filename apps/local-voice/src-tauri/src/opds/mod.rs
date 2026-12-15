@@ -284,7 +284,9 @@ async fn send(
 }
 
 /// Private IPv4-Adressen dieses Rechners mit eindeutigem Netzpräfix (Auswahl in der Oberfläche).
-fn private_addresses<'a>(networks: impl Iterator<Item = &'a sysinfo::IpNetwork> + Clone) -> Vec<String> {
+fn private_addresses<'a>(
+    networks: impl Iterator<Item = &'a sysinfo::IpNetwork> + Clone,
+) -> Vec<String> {
     let mut out: Vec<String> = networks
         .clone()
         .filter_map(|n| match n.addr {

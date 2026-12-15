@@ -8693,6 +8693,14 @@ async opdsStatus() : Promise<Result<OpdsStatus, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async opdsAddresses() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_addresses") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async opdsEnable(address: string, collectionIds: string[]) : Promise<Result<OpdsStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("opds_enable", { address, collectionIds }) };
