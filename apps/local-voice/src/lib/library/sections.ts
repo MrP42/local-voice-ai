@@ -111,10 +111,8 @@ interface Word {
 }
 
 /** Ein Segment eines Abschnitts mit Zeiten in der Datei und seinen Wörtern. */
-interface Seg {
-  text: string;
-  start_ms: number;
-  end_ms: number;
+interface Seg extends TranscriptSegment {
+  timedTokens?: TranscriptSegment["words"];
   /** Erstes Wort und Zahl der Wörter in der Wortliste des Abschnitts. */
   first: number;
   count: number;
@@ -137,12 +135,30 @@ function prepare({ part, segments }: SectionResult): Prepared {
     const start = s.start_ms + part.start_ms;
     const end = s.end_ms + part.start_ms;
     const tokens = s.text.split(/\s+/).filter(Boolean);
+    const times = s.words?.map((w) => ({
+      text: w.text,
+      start_ms: w.start_ms + part.start_ms,
+      end_ms: w.end_ms + part.start_ms,
+    }));
+    const timedTokens =
+      times?.length === tokens.length &&
+      times.every(
+        (w, i) =>
+          normWord(w.text) === normWord(tokens[i]) &&
+          w.start_ms >= (i ? times[i - 1].end_ms : start) &&
+          w.end_ms > w.start_ms &&
+          w.end_ms <= end,
+      )
+        ? times
+        : undefined;
     const first = words.length;
     tokens.forEach((text, i) =>
       words.push({
         text,
         norm: normWord(text),
-        t: start + ((i + 0.5) / tokens.length) * (end - start),
+        t: timedTokens
+          ? (timedTokens[i].start_ms + timedTokens[i].end_ms) / 2
+          : start + ((i + 0.5) / tokens.length) * (end - start),
         seg: segs.length,
       }),
     );
@@ -150,6 +166,8 @@ function prepare({ part, segments }: SectionResult): Prepared {
       text: s.text,
       start_ms: start,
       end_ms: end,
+      words: times,
+      timedTokens,
       first,
       count: tokens.length,
     });
@@ -242,17 +260,28 @@ function slice(p: Prepared, from: number, to: number): TranscriptSegment[] {
     const hi = Math.min(to, s.first + s.count);
     if (hi <= lo) continue;
     if (lo === s.first && hi === s.first + s.count) {
-      out.push({ text: s.text, start_ms: s.start_ms, end_ms: s.end_ms });
+      out.push({
+        text: s.text,
+        start_ms: s.start_ms,
+        end_ms: s.end_ms,
+        ...(s.words?.length ? { words: s.words } : {}),
+      });
       continue;
     }
     const len = s.end_ms - s.start_ms;
+    // An der Naht nur die zum behaltenen Text gehörenden Wortzeiten mitnehmen.
+    const times = s.timedTokens?.slice(lo - s.first, hi - s.first);
     out.push({
       text: p.words
         .slice(lo, hi)
         .map((w) => w.text)
         .join(" "),
-      start_ms: s.start_ms + ((lo - s.first) / s.count) * len,
-      end_ms: s.start_ms + ((hi - s.first) / s.count) * len,
+      start_ms:
+        times?.[0].start_ms ?? s.start_ms + ((lo - s.first) / s.count) * len,
+      end_ms:
+        times?.[times.length - 1].end_ms ??
+        s.start_ms + ((hi - s.first) / s.count) * len,
+      ...(times ? { words: times } : {}),
     });
   }
   return out;

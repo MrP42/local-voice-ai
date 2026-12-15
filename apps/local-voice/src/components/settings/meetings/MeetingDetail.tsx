@@ -18,6 +18,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
+import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
@@ -293,6 +294,8 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   // Neuladen, Seitenwechsel und Neustart.
   // Eine laufende Aufnahme zeigt das Live-Transkript in der Mitte und den
   // Notizblock rechts; danach darf jeder Reiter wechseln.
+  const onCenterTabRef = useRef(setCenterTab);
+  onCenterTabRef.current = setCenterTab;
   const onLowerTabRef = useRef(onLowerTab);
   onLowerTabRef.current = onLowerTab;
   useEffect(() => {
@@ -747,6 +750,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   // Beginn eintraf. Das Ergebnis ist die Vereinigung beider nach
   // `segment_index`: nichts doppelt, nichts verloren. Ein `reset` (Neu-
   // Transkription) macht eine laufende Ladung ungueltig.
+  const revokedId = useRef<string | null>(null);
   const loadSeq = useRef(0);
   const liveBuffer = useRef<StoredSegment[] | null>(null);
   const loadSegments = useCallback(async () => {
@@ -868,6 +872,39 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     }
     return false;
   }, [meetingId]);
+  useEffect(() => {
+    let active = true;
+    const unlisten = listen<[string, boolean]>(
+      "meeting-audio-removed",
+      ({ payload: [id, revoked] }) => {
+        if (!active || id !== meetingId) return;
+        if (revoked) {
+          revokedId.current = id;
+          loadSeq.current += 1;
+          liveBuffer.current = null;
+          setSegments([]);
+          setSpeakers([]);
+          setAiSeen(false);
+          setExportOpen(false);
+          setFollowupOpen(false);
+          setPendingDoc(null);
+          setDocActions(null);
+          setEpochKey((key) => key + 1);
+          onCenterTabRef.current("notes");
+          onLowerTabRef.current("notes");
+        }
+        void releasePlayers().then(() => {
+          if (active) void reloadAfterTrim();
+        });
+        notifyMeetingsChanged();
+      },
+    );
+    return () => {
+      active = false;
+      void unlisten.then((stop) => stop()).catch(() => {});
+    };
+  }, [meetingId, releasePlayers, reloadAfterTrim]);
+
   const onTrimmed = useCallback(async () => {
     const attempt = async (): Promise<void> => {
       if (await reloadAfterTrim()) return;
@@ -898,6 +935,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         setSegments([]);
         setEpochKey((k) => k + 1);
       } else if (payload.kind === "segments") {
+        if (revokedId.current === meetingId) return;
         setNoSpeech(false);
         liveBuffer.current?.push(...payload.appended);
         setSegments((prev) => mergeSegments(prev, payload.appended));
@@ -944,7 +982,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     const un = events.speakersChanged.listen((e) => {
       if (e.payload.meeting_id !== meetingId) return;
       void commands.meetingsGetSegments(meetingId).then((result) => {
-        if (result.status === "ok") {
+        if (result.status === "ok" && revokedId.current !== meetingId) {
           setSegments([...result.data].sort((a, b) => a.start_ms - b.start_ms));
         }
       });
@@ -969,7 +1007,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   /** Nach einer Änderung im Popover: Segmente und Sprecher frisch holen. */
   const onSpeakersChanged = useCallback(() => {
     void commands.meetingsGetSegments(meetingId).then((result) => {
-      if (result.status === "ok") {
+      if (result.status === "ok" && revokedId.current !== meetingId) {
         setSegments([...result.data].sort((a, b) => a.start_ms - b.start_ms));
       }
     });
@@ -1734,6 +1772,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   /** Kopf der Besprechung samt Reitern (Transkript, Protokoll) und deren Inhalt (Mitte). */
   const contentPart = (
     <>
+      {meeting.audio_retention_until === 0 && (
+        <p role="alert">{t("meetings.audioDeleteFailed")}</p>
+      )}
       {youtube.panel}
       <MeetingHeader
         meeting={meeting}
@@ -2110,6 +2151,8 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       />
       <MeetingDetailsDialog
         open={detailsOpen}
+        releasePlayers={releasePlayers}
+        reload={reloadAfterTrim}
         onOpenChange={setDetailsOpen}
         meeting={meeting}
         progress={jobProgress}

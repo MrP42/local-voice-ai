@@ -361,6 +361,24 @@ pub async fn meetings_trim_audio(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn meetings_delete_audio(
+    app: tauri::AppHandle,
+    meeting_id: String,
+) -> Result<(), String> {
+    let store = store_of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::managers::meetings::retention::delete_audio(&store, &meeting_id, Some(&app))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .filter(|(_, complete)| *complete)
+    .map(|_| ())
+    .ok_or_else(|| "audio_delete_failed".to_string())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn meetings_get_documents(
     app: tauri::AppHandle,
     meeting_id: String,
@@ -464,6 +482,8 @@ pub async fn meetings_minutes_file(
     app: tauri::AppHandle,
     meeting_id: String,
 ) -> Result<Option<String>, String> {
+    let store = store_of(&app)?;
+    crate::managers::meetings::retention::check_access(&store, &meeting_id)?;
     let path = latest_minutes_file(&app, &meeting_id).map_err(|e| e.to_string())?;
     Ok(path.map(|p| p.to_string_lossy().into_owned()))
 }

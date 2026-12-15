@@ -176,6 +176,8 @@ pub(crate) static MIGRATIONS: &[M] = &[
     M::up(crate::managers::planning::AUFNAHME_TOR_MIGRATION),
     // lva#722, Index 26: Zuordnung einer Planung zwischen zwei Tonblöcken.
     M::up(crate::managers::planning::START_TOR_MIGRATION),
+    // lva#1219, Index 27: dauerhafte Tonsperre und Löschauftrag.
+    M::up(include_str!("retention.sql")),
 ];
 
 /// Position von P5 (`PROTOKOLL_MIGRATION`) in [`MIGRATIONS`] (Index, nicht Version): die einzige
@@ -2150,7 +2152,12 @@ impl MeetingStore {
         let conn = self.get_connection()?;
         let now = Utc::now().timestamp();
         let updated = conn.execute(
-            "UPDATE meetings SET ended_at = ?1, updated_at = ?2 WHERE id = ?3 AND deleted_at IS NULL",
+            "UPDATE meetings SET ended_at = ?1, updated_at = ?2,
+                audio_retention_until = CASE WHEN source IN ('live','youtube') AND audio_state = 'kept'
+                    AND (mic_audio_path IS NOT NULL OR system_audio_path IS NOT NULL)
+                    THEN min(coalesce(audio_retention_until, ?1 + 86400), ?1 + 86400)
+                    ELSE audio_retention_until END
+             WHERE id = ?3 AND deleted_at IS NULL",
             params![ended_at, now, id],
         )?;
         if updated == 0 {
@@ -2216,7 +2223,7 @@ impl MeetingStore {
         );
         let updated = tx.execute(
             "UPDATE meetings SET mic_audio_path = ?1, system_audio_path = ?2, duration_ms = NULL,
-                    metadata_json = ?3, updated_at = ?4
+                    metadata_json = ?3, updated_at = ?4, capture_started_at = ?4
              WHERE id = ?5 AND deleted_at IS NULL",
             params![
                 mic,
@@ -2317,8 +2324,12 @@ impl MeetingStore {
         let conn = self.get_connection()?;
         let now = Utc::now().timestamp();
         let updated = conn.execute(
-            "UPDATE meetings SET audio_retention_until = ?1, updated_at = ?2
-             WHERE id = ?3 AND deleted_at IS NULL",
+            "UPDATE meetings SET audio_retention_until = CASE
+                WHEN source IN ('live','youtube') AND ended_at IS NOT NULL
+                    AND (mic_audio_path IS NOT NULL OR system_audio_path IS NOT NULL)
+                THEN min(coalesce(?1, ended_at + 86400), ended_at + 86400)
+                ELSE ?1 END, updated_at = ?2
+             WHERE id = ?3 AND deleted_at IS NULL AND audio_state = 'kept'",
             params![until, now, id],
         )?;
         if updated == 0 {
@@ -2327,9 +2338,39 @@ impl MeetingStore {
         Ok(())
     }
 
-    /// Meetings whose audio is due for hard-deletion: not soft-deleted (that
-    /// cascade already hard-deletes on its own path) and past their
-    /// `audio_retention_until`. Task 12 (`retention::purge_due_audio`).
+    /// Include pending unlinks even if the meeting itself has since been deleted.
+    /// lva#1219 (Codex H2 zu PR 1222): Die Sicherungen vor einer Migration
+    /// (`meetings.db.bak-v<N>`, auch liegengebliebene `.tmp`) enthalten den alten
+    /// Stand samt Transkripten. Ein Widerruf muss sie mit erfassen; eine gezielte
+    /// Bereinigung über alle alten Schemata ist nicht verlässlich, also entfallen
+    /// sie ganz. Liefert die Zahl entfernter Dateien; jeder Fehler ist ein Fehler.
+    pub(crate) fn remove_migration_backups(&self) -> std::io::Result<u32> {
+        let Some(name) = self.db_path.file_name().and_then(|n| n.to_str()) else {
+            return Err(std::io::Error::other("database path without a file name"));
+        };
+        let prefix = format!("{name}.bak-v");
+        let Some(dir) = self.db_path.parent() else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(file) = file_name.to_str() else {
+                continue;
+            };
+            if !file.starts_with(&prefix) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(removed)
+    }
+
     pub fn meetings_with_due_audio(&self, now_unix: i64) -> Result<Vec<Meeting>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(
@@ -2337,7 +2378,7 @@ impl MeetingStore {
                     mic_audio_path, system_audio_path, duration_ms, consent_confirmed_at,
                     audio_retention_until, source_path, description, created_at, deleted_at
              FROM meetings
-             WHERE deleted_at IS NULL
+             WHERE (deleted_at IS NULL OR (audio_state <> 'kept' AND audio_retention_until = 0))
                AND audio_retention_until IS NOT NULL
                AND audio_retention_until <= ?1",
         )?;

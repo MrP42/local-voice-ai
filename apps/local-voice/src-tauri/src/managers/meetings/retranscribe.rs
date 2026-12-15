@@ -127,6 +127,7 @@ pub async fn rerun_meeting(
 ) -> Result<(), String> {
     // lva#522: ein ungueltiger Bereich scheitert vor jeder Aenderung.
     let range = range.map(TimeRange::validate).transpose()?;
+    super::retention::check_access(&store, &meeting_id)?;
     let request = RunRequest {
         language,
         model_id: model_id.clone(),
@@ -470,7 +471,14 @@ fn run_retranscribe(
                 return Err(e.to_command_error());
             }
         };
-        let decoded = crate::media::ensure_wav_cancellable(&downloaded.file, 16_000, &cancel);
+        let dir = super::retention::media_dir(store, meeting_id)?;
+        let decoded = crate::media::ensure_wav_range_cancellable(
+            &downloaded.file,
+            16_000,
+            None,
+            &cancel,
+            &dir,
+        );
         let samples = match decoded {
             Ok((wav, _tmp)) => read_wav_i16_mono_16k(&wav).map(|mut samples| {
                 if let Some(range) = range {

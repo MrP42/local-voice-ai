@@ -187,11 +187,19 @@ pub async fn besprechungsplanung_verknuepfung(
 #[tauri::command]
 #[specta::specta]
 pub async fn besprechungsplanung_einwilligung_setzen(
+    app: tauri::AppHandle,
     store: State<'_, Arc<MeetingStore>>,
     einwilligung: Consent,
 ) -> Result<(), String> {
     blockierend(store, move |store| {
-        planning::einwilligung_setzen(store, &einwilligung, now_ms())
+        planning::einwilligung_setzen(store, &einwilligung, now_ms())?;
+        crate::managers::meetings::retention::sweep(
+            store,
+            chrono::Utc::now().timestamp(),
+            Some(&app),
+        )
+        .map(|_| ())
+        .map_err(|_| "audio_delete_failed".to_string())
     })
     .await
 }

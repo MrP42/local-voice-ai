@@ -229,9 +229,10 @@ export const BookDetail: React.FC<Props> = ({
     });
 
   const transcribing = pendingJobs(book).length > 0 || job !== undefined;
-  const canTranscribe = !!book.audio_path && !!book.audio && !book.text && !transcribing;
+  const hasTranscript = !!book.audio?.transcript_page_id || book.text?.origin === "transcript";
+  const canTranscribe = !!book.audio_path && !!book.audio && !hasTranscript && !transcribing;
   const missingParts =
-    !book.text && tracksOf(book.audio).some((x) => !jobsOfTrack(x).length);
+    !hasTranscript && tracksOf(book.audio).some((x) => !jobsOfTrack(x).length);
   const canResume =
     job !== undefined &&
     (missingParts ||

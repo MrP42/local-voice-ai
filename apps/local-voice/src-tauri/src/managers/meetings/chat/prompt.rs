@@ -95,7 +95,10 @@ pub fn card_line(card: &MeetingCard) -> String {
 /// Verlauf fuer den Prompt: die juengsten Beitraege, die in `max_chars`
 /// passen, chronologisch. Anzeige-Nummern `[n]` fallen weg (das Modell
 /// kennt nur `[Q<k>]` der aktuellen Auszuege).
-pub fn render_history(messages: &[ChatMessageRow], max_chars: usize) -> String {
+pub fn render_history(
+    messages: &[ChatMessageRow],
+    max_chars: usize,
+) -> (String, &[ChatMessageRow]) {
     let marks = regex::Regex::new(r"\s*\[\d+\]").expect("Regex");
     let mut picked: Vec<String> = Vec::new();
     let mut used = 0usize;
@@ -121,7 +124,10 @@ pub fn render_history(messages: &[ChatMessageRow], max_chars: usize) -> String {
         picked.push(line);
     }
     picked.reverse();
-    picked.join("\n")
+    (
+        picked.join("\n"),
+        &messages[messages.len() - picked.len()..],
+    )
 }
 
 /// Zeilen eines Auszugs, wie das Modell sie sieht. Transkriptzeilen ohne
@@ -298,15 +304,16 @@ mod tests {
             row("assistant", "Es sind 5 000 Euro [1][2]."),
             row("assistant", ""),
         ];
-        let all = render_history(&msgs, 10_000);
+        let (all, _) = render_history(&msgs, 10_000);
         assert_eq!(
             all,
             "Nutzer: Erste Frage ganz alt\nAssistent: Alte Antwort\nNutzer: Wie hoch ist das Budget?\nAssistent: Es sind 5 000 Euro.\nAssistent: (kein Beleg gefunden)"
         );
-        let newest = render_history(&msgs, 100);
+        let (newest, used) = render_history(&msgs, 100);
+        assert_eq!(used.len(), 3);
         assert!(newest.starts_with("Nutzer: Wie hoch"), "war: {newest}");
         assert!(!newest.contains("ganz alt"));
-        assert_eq!(render_history(&[], 100), "");
+        assert_eq!(render_history(&[], 100).0, "");
     }
 
     // ---- D5: Folien ----------------------------------------------------------

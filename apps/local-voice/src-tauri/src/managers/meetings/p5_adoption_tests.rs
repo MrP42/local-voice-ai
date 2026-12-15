@@ -669,7 +669,8 @@ fn i_der_pfad_7c50_fa3c_kopf_landet_im_schema_einer_frischen_datenbank() {
                 "SELECT * FROM meeting_plan_protocols ORDER BY plan_id",
             ),
             hoerbuch_zeilen(&conn, "audiobook_adoption"),
-            dump(&conn, "SELECT * FROM meetings ORDER BY id"),
+            // #1219 ergänzt den Zustand und den hier unbekannten Aufnahmestart.
+            dump(&conn, "SELECT *, 'kept', NULL FROM meetings ORDER BY id"),
             dump(&conn, "SELECT * FROM import_part ORDER BY rowid"),
             dump(&conn, "SELECT * FROM meeting_plans ORDER BY id"),
             dump(&conn, "SELECT * FROM meeting_plan_consents ORDER BY rowid"),

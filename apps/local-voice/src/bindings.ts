@@ -3409,9 +3409,9 @@ async libraryTranscriptionCancel(bookId: string, keepPartial: boolean) : Promise
     else return { status: "error", error: e  as any };
 }
 },
-async libraryTranscriptionFinish(book: LibraryBook, token: string) : Promise<Result<LibraryBook, string>> {
+async libraryTranscriptionFinish(book: LibraryBook, token: string, segments: TimedSegment[]) : Promise<Result<LibraryBook, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("library_transcription_finish", { book, token }) };
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_finish", { book, token, segments }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -3489,6 +3489,14 @@ async meetingsContinue(meetingId: string) : Promise<Result<null, string>> {
 async meetingsGetDocuments(meetingId: string) : Promise<Result<MeetingDocument[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meetings_get_documents", { meetingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async meetingsDeleteAudio(meetingId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_delete_audio", { meetingId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8726,6 +8734,17 @@ async opdsSetCollections(collectionIds: string[]) : Promise<Result<OpdsStatus, s
 }
 },
 /**
+ * Stabile Fassungs-ID wie bei library_set_primary_edition.
+ */
+async libraryTimeline(bookId: string, edition: string) : Promise<Result<Timeline | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_timeline", { bookId, edition }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Anlegen (leere Kennung) oder ändern. Gibt das gespeicherte Buch zurück.
  */
 async librarySave(book: LibraryBook) : Promise<Result<LibraryBook, string>> {
@@ -11586,6 +11605,10 @@ file: string; duration_ms: number | null; narrator: string | null;
  * den Auftrag je Teil in [`AudioTrack::transcript_job`].
  */
 transcript_job: string | null;
+/**
+ * Bleibt dem Hörbuch zugeordnet, auch wenn ein EPUB die Leseseite wird.
+ */
+transcript_page_id?: string | null;
 /**
  * Teile eines mehrteiligen Hörbuchs in Hörreihenfolge. Leer bedeutet:
  * ein Teil, nämlich `file` ([`tracks_of`]).
@@ -16712,6 +16735,26 @@ export type Theme = "system" | "light" | "dark"
  * Ein Bereich der Aufnahme in Millisekunden, `[start_ms, end_ms)`.
  */
 export type TimeRange = { start_ms: number; end_ms: number }
+/**
+ * A transcript span with millisecond timestamps. Produced by
+ * `transcribe_segments()` (see docs/superpowers/plans/2026-08-19-m8-meetings-fundament.md).
+ */
+export type TimedSegment = { start_ms: number; end_ms: number; text: string;
+/**
+ * M2-P2d: word timings (relative to the clip like `start_ms`), when the
+ * engine produced them (transcribe-cpp word rows). `None` otherwise.
+ */
+words?: WordTime[] | null }
+/**
+ * Die Offsets gelten ausschließlich für diese Seite. Beim Hörbuch bedeutet
+ * fallback = true, dass die Transkriptseite statt des Buchtexts zu zeigen ist.
+ */
+export type Timeline = { page_id: string; fallback: boolean; entries: TimelineEntry[] }
+/**
+ * Kapitel und Satz ab 0. Halboffene Bereiche in globalen Audio-ms bei
+ * Tempo 1 und UTF-16-Codeeinheiten der Seite (wie JS String.slice).
+ */
+export type TimelineEntry = { chapter: number; sentence: number; start_ms: number; end_ms: number; text_start: number; text_end: number }
 /**
  * Token-Zahlen eines Laufs, geschätzt oder gemessen.
  */

@@ -491,17 +491,16 @@ pub fn ensure_wav_cancellable(
     sample_rate: u32,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(PathBuf, Option<tempfile::TempPath>), String> {
-    if extension_of(input) == "wav" {
-        return Ok((input.to_path_buf(), None));
-    }
-    let tmp = tempfile::Builder::new()
+    ensure_wav_range_cancellable(input, sample_rate, None, cancel, &std::env::temp_dir())
+}
+
+pub(crate) fn temporary_wav(dir: &Path) -> Result<tempfile::TempPath, String> {
+    Ok(tempfile::Builder::new()
         .prefix("lva-media-")
         .suffix(".wav")
-        .tempfile()
+        .tempfile_in(dir)
         .map_err(|e| e.to_string())?
-        .into_temp_path();
-    decode_media_to_wav_cancellable(input, &tmp, sample_rate, cancel)?;
-    Ok((tmp.to_path_buf(), Some(tmp)))
+        .into_temp_path())
 }
 
 /// Wie [`ensure_wav_cancellable`], aber nur der Bereich `range` (ms) der Datei.
@@ -512,16 +511,12 @@ pub fn ensure_wav_range_cancellable(
     sample_rate: u32,
     range: Option<(u64, Option<u64>)>,
     cancel: &std::sync::atomic::AtomicBool,
+    dir: &Path,
 ) -> Result<(PathBuf, Option<tempfile::TempPath>), String> {
-    if range.is_none() {
-        return ensure_wav_cancellable(input, sample_rate, cancel);
+    if range.is_none() && extension_of(input) == "wav" {
+        return Ok((input.to_path_buf(), None));
     }
-    let tmp = tempfile::Builder::new()
-        .prefix("lva-media-")
-        .suffix(".wav")
-        .tempfile()
-        .map_err(|e| e.to_string())?
-        .into_temp_path();
+    let tmp = temporary_wav(dir)?;
     decode_media_range_to_wav_cancellable(input, &tmp, sample_rate, range, cancel)?;
     Ok((tmp.to_path_buf(), Some(tmp)))
 }
@@ -817,6 +812,17 @@ mod tests {
         let reader = hound::WavReader::open(&out).unwrap();
         assert_eq!(reader.spec().sample_rate, 16_000);
         assert!((reader.duration() as f32 / 16_000.0 - 1.0).abs() < 0.15);
+
+        let meeting = dir.path().join("meeting");
+        std::fs::create_dir(&meeting).unwrap();
+        let (decoded, guard) =
+            ensure_wav_range_cancellable(&src, 16_000, Some((0, Some(500))), &go, &meeting)
+                .unwrap();
+        assert_eq!(decoded.parent(), Some(meeting.as_path()));
+        assert!(hound::WavReader::open(&decoded).unwrap().duration() > 0);
+        drop(guard);
+        assert!(!decoded.exists());
+        assert!(src.exists());
 
         let out2 = dir.path().join("out2.wav");
         let stop = AtomicBool::new(true);

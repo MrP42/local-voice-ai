@@ -77,6 +77,7 @@ use super::slides::SlideOccurrence;
 use super::store::{MeetingStore, StoredSegment};
 
 mod folder;
+pub(super) use folder::{meeting_dir, open_folder, Unusable};
 
 #[cfg(test)]
 mod tests;

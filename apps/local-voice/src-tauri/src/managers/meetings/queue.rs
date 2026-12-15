@@ -510,7 +510,7 @@ pub enum RunOutcome {
     /// geschrieben.
     Done,
     /// Gescheitert: der Lauf hat die Besprechung auf `failed` gesetzt (die
-    /// Warteschlange tut es sicherheitshalber noch einmal) und der Text geht ins Log.
+    /// Warteschlange tut es sicherheitshalber noch einmal).
     Failed(String),
     /// Der Lauf konnte nicht beginnen (keine eigene Engine ladbar): die Datei
     /// wartet wieder an ihrer Stelle, die Warteschlange wartet kurz.
@@ -1319,7 +1319,10 @@ impl Inner {
             }
             Ok(RunOutcome::Failed(reason)) => {
                 self.lock().clear_defer(&meeting_id);
-                warn!("meetings: queued import failed ({meeting_id}): {reason}");
+                // Ablehnungen zählt der Import bereits anonym.
+                if !crate::managers::planning::ist_ablehnung(&reason) {
+                    warn!("meetings: queued import failed ({meeting_id}): {reason}");
+                }
                 let _ = deps.store.queue_finish(&meeting_id);
                 // Sicherheitsnetz: nie `processing` zuruecklassen.
                 if deps.store.queue_fail_meeting(&meeting_id).unwrap_or(false) {
@@ -2190,7 +2193,7 @@ mod tests {
     enum Release {
         Yield,
         Done,
-        Fail,
+        Fail(&'static str),
         Panic,
         Defer,
     }
@@ -2315,7 +2318,7 @@ mod tests {
                         );
                         RunOutcome::Done
                     }
-                    Release::Fail => RunOutcome::Failed("kaputt".into()),
+                    Release::Fail(reason) => RunOutcome::Failed(reason.into()),
                     Release::Panic => panic!("Absturz im Lauf"),
                     Release::Defer => {
                         RunOutcome::Deferred(DeferReason::Memory, "kein Speicher".into())
@@ -3474,11 +3477,25 @@ mod tests {
     }
 
     #[test]
+    fn refused_import_never_logs_the_meeting_or_the_reason() {
+        crate::testlog::installieren();
+        let r = rig(RigOptions::default());
+        let id = r.add("refused");
+        let reason = "nur_notizen: vertraulicher_testgrund";
+        r.finish(&id, Release::Fail(reason));
+        assert!(r.queue.wait_idle(IDLE));
+        assert_eq!(r.status(&id), "failed");
+        assert!(!crate::testlog::zeilen()
+            .iter()
+            .any(|line| line.contains(&id) || line.contains(reason)));
+    }
+
+    #[test]
     fn a_failing_or_crashing_run_never_stalls_the_queue() {
         let r = rig(RigOptions::default());
         let (a, b, c) = (r.add("a"), r.add("b"), r.add("c"));
         eventually(|| r.started() == vec![a.clone()], "a beginnt");
-        r.finish(&a, Release::Fail);
+        r.finish(&a, Release::Fail("kaputt"));
         eventually(|| r.started().len() == 2, "b beginnt nach dem Fehler");
         assert_eq!(r.status(&a), "failed", "nie `processing` zuruecklassen");
         r.finish(&b, Release::Panic);

@@ -362,7 +362,7 @@ export const AddBookDialog: React.FC<{
             </p>
           </section>
 
-          {picked.kind === "audio" && !(duplicate && attach && duplicate.text) && (
+          {picked.kind === "audio" && (
             <label className="library-meta" style={{ display: "flex", gap: 8 }}>
               <input
                 type="checkbox"

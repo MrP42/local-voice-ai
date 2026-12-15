@@ -147,7 +147,7 @@ export interface AddOptions {
   authors?: string[];
   /** Ausgabe aus Open Library (Metadaten und Cover). */
   candidate?: MetadataCandidate | null;
-  /** Hörbuch ohne Text: auf Wunsch lokal transkribieren (Vorgabe: nein). */
+  /** Hörbuch auf Wunsch lokal transkribieren (Vorgabe: nein). */
   transcribe?: boolean;
   /** Fehler, die das Aufnehmen nicht verhindern (z. B. Transkription). */
   onWarning?(message: string): void;
@@ -207,6 +207,9 @@ export async function addToLibrary(
     }
     book = {
       ...book,
+      audio: book.audio && book.text?.origin === "transcript"
+        ? { ...book.audio, transcript_page_id: book.text.page_id }
+        : book.audio,
       text: { page_id: created.data.id, origin: "document", source_name: file.name },
     };
   }
@@ -228,7 +231,7 @@ export async function addToLibrary(
     book = imported.data;
     // Neue Hördatei: alte Aufträge, Transkript und Hörposition passen nicht mehr.
     if (current?.audio) await cleanupReplaced(current);
-    if (transcribe && !book.text && book.audio_path && book.audio) {
+    if (transcribe && book.audio_path && book.audio) {
       // Ein Hörbuch, keine Gesprächsaufnahme: keine Einwilligung nötig. Lange
       // Dateien laufen in Abschnitten (lva#208).
       const withJobs = await transcribeTracks(book.id, onWarning);
@@ -345,7 +348,7 @@ export async function transcribeTracks(
   const book = await freshBook(bookId);
   if (!book?.audio) return book;
   // Ein fremder Text (EPUB …) bleibt; ein Transkript wächst nur um neue Teile.
-  if (book.text && (book.text.origin !== "transcript" || from === undefined))
+  if ((book.audio.transcript_page_id || book.text?.origin === "transcript") && from === undefined)
     return book;
   const tracks = tracksOf(book.audio);
   const paths = pathsOf(book);
@@ -453,8 +456,6 @@ async function resumeLocked(
 ): Promise<LibraryBook | null> {
   const book = await freshBook(bookId);
   if (!book?.audio) return book;
-  // Ein fremder Text bleibt; an ein Transkript hängt nur noch Fehlendes.
-  if (book.text && book.text.origin !== "transcript") return book;
   // Jeder Auftrag einzeln: nur fehlgeschlagen, abgebrochen oder wirklich nicht
   // gefunden zählt. Was wartet oder läuft, und was sich nicht lesen lässt, bleibt.
   const ids = pendingJobs(book);
@@ -495,7 +496,7 @@ async function resumeLocked(
     // Ohne Aufträge: nur ein Hörbuch ohne Text startet hier; mit Transkript
     // sind solche Teile schon im Text.
     if (!jobs.length) {
-      if (book.text) {
+      if (book.audio.transcript_page_id || book.text?.origin === "transcript") {
         next.push(track);
         continue;
       }
@@ -625,7 +626,7 @@ export async function addAudioGroup(
       book.id,
       onWarning,
       // Angehängte Teile an ein Transkript: nur die neuen Teile transkribieren.
-      append && current?.text?.origin === "transcript"
+      append && current && (current.audio?.transcript_page_id || current.text?.origin === "transcript")
         ? tracksOf(current.audio).length
         : undefined,
     );
@@ -653,9 +654,12 @@ export async function addAudioGroup(
 export async function cleanupReplaced(before: LibraryBook): Promise<void> {
   for (const id of pendingJobs(before)) await commands.meetingsDelete(id);
   removeProgress(primaryAudioKey(before));
-  if (before.text?.origin === "transcript") {
-    removeProgress(textProgressKey(before.text.page_id));
-    await commands.pagesDelete(before.text.page_id);
+  const transcript = before.text?.origin === "transcript"
+    ? before.text.page_id
+    : before.audio?.transcript_page_id;
+  if (transcript && (before.text?.origin === "transcript" || before.text?.page_id !== transcript)) {
+    removeProgress(textProgressKey(transcript));
+    await commands.pagesDelete(transcript);
   }
 }
 

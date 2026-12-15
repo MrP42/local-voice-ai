@@ -256,18 +256,27 @@ fn longest_chain(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
     if pairs.is_empty() {
         return Vec::new();
     }
-    let n = pairs.len();
-    let mut len = vec![1usize; n];
-    let mut prev = vec![usize::MAX; n];
-    for i in 0..n {
-        for j in 0..i {
-            if pairs[j].0 < pairs[i].0 && pairs[j].1 < pairs[i].1 && len[j] + 1 > len[i] {
-                len[i] = len[j] + 1;
-                prev[i] = j;
+    // Kleinste Endposition je Kettenlänge, binär gesucht (O(n log n)).
+    // Gleiche Hörpositionen in umgekehrter Buchreihenfolge können sich
+    // nicht gegenseitig verlängern (Paare sind lexikographisch sortiert).
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev = vec![usize::MAX; pairs.len()];
+    let mut start = 0;
+    for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+        for i in (start..start + group.len()).rev() {
+            let k = tails.partition_point(|&j| pairs[j].1 < pairs[i].1);
+            if k > 0 {
+                prev[i] = tails[k - 1];
+            }
+            if k == tails.len() {
+                tails.push(i);
+            } else {
+                tails[k] = i;
             }
         }
+        start += group.len();
     }
-    let mut best = (0..n).max_by_key(|&i| len[i]).unwrap_or(0);
+    let mut best = tails[tails.len() - 1];
     let mut out = Vec::new();
     loop {
         out.push(pairs[best]);

@@ -239,6 +239,9 @@ pub struct MessageMeta {
     pub uncited: bool,
     pub provider_local: bool,
     pub excerpt_chunk_ids: Vec<i64>,
+    /// Quellen des Prompts einschließlich Karten und Verlauf. Bei alten
+    /// Antworten fehlen sie, Chunk-IDs überleben keine Neuindizierung.
+    pub source_meeting_ids: Option<Vec<String>>,
 }
 
 impl ChatMessage {
