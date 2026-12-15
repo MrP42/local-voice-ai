@@ -8,6 +8,7 @@ mod appdata_migration;
 mod apple_intelligence;
 mod assistent; // ADR-0028 A2: Einstufung, Ansagen, Messung (wai-assistent)
 mod audio_feedback;
+mod bindings_stabil; // lva#1217: stabile bindings.ts
 pub mod audio_toolkit;
 mod background_activity; // lva#806 P1a
 mod book_ai; // lva#181: KI-Funktionen im Buch-Reader
@@ -3051,17 +3052,21 @@ fn specta_builder() -> Builder<tauri::Wry> {
 /// Schreibt `bindings.ts` ohne App-Start (headless, z. B. im Windows-Tor):
 /// `cargo run --example bindings_export -- ../src/bindings.ts`.
 pub fn export_bindings(path: &std::path::Path) -> Result<(), String> {
+    let fehler = |e: &dyn std::fmt::Display| {
+        format!(
+            "Bindings-Export nach {} fehlgeschlagen: {e}",
+            path.display()
+        )
+    };
     specta_builder()
         .export(
             Typescript::default().bigint(BigIntExportBehavior::Number),
             path,
         )
-        .map_err(|e| {
-            format!(
-                "Bindings-Export nach {} fehlgeschlagen: {e}",
-                path.display()
-            )
-        })
+        .map_err(|e| fehler(&e))?;
+    // lva#1217: auf jedem Rechner dieselben Bytes (Typreihenfolge, Zeilenenden).
+    let roh = std::fs::read_to_string(path).map_err(|e| fehler(&e))?;
+    std::fs::write(path, bindings_stabil::bindings_stabil(&roh)).map_err(|e| fehler(&e))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -3091,6 +3096,10 @@ pub fn run(cli_args: CliArgs) {
             "../src/bindings.ts",
         )
         .expect("Failed to export typescript bindings");
+    #[cfg(debug_assertions)]
+    if let Ok(roh) = std::fs::read_to_string("../src/bindings.ts") {
+        let _ = std::fs::write("../src/bindings.ts", bindings_stabil::bindings_stabil(&roh));
+    }
 
     let invoke_handler = specta_builder.invoke_handler();
 
