@@ -68,6 +68,17 @@ def info(name_or_path: str) -> dict:
             "smoke_count": sum(1 for i in items if i.get("smoke"))}
 
 
+def contact_errors(text: str) -> list[str]:
+    """Kontaktdaten außerhalb der synthetischen Beispieldomains erkennen."""
+    errors = []
+    for dom in _EMAIL_RE.findall(text):
+        if dom.lower().rstrip(".") not in _SAFE_DOMAINS:
+            errors.append(f"E-Mail-Domain '{dom}' ist keine Beispiel-Domain")
+    if _PHONE_RE.search(text):
+        errors.append("Text enthält eine telefonnummernartige Ziffernfolge")
+    return errors
+
+
 def validate(items: list[dict], *, min_sentences: int = 100, min_per_category: int = 10,
              smoke_size: int | None = 12, required_categories: tuple[str, ...] | None = CATEGORIES,
              check_spoken: bool = True) -> tuple[list[str], dict]:
@@ -111,11 +122,7 @@ def validate(items: list[dict], *, min_sentences: int = 100, min_per_category: i
             errors.append(f"{where}: expected_normalized ist nicht idempotent")
         if check_spoken and "spoken" in it and nz.normalize(it["spoken"]) != it["expected_normalized"]:
             errors.append(f"{where}: normalize(spoken) = '{nz.normalize(it['spoken'])}' != expected_normalized")
-        for dom in _EMAIL_RE.findall(it["text"]):
-            if dom.lower().rstrip(".") not in _SAFE_DOMAINS:
-                errors.append(f"{where}: E-Mail-Domain '{dom}' ist keine Beispiel-Domain")
-        if _PHONE_RE.search(it["text"]):
-            errors.append(f"{where}: Text enthaelt eine telefonnummernartige Ziffernfolge")
+        errors.extend(f"{where}: {msg}" for msg in contact_errors(it["text"]))
     for t, c in texts.items():
         if c > 1:
             errors.append(f"doppelter Text: '{t[:40]}...'")
