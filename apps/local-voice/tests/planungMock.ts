@@ -371,6 +371,7 @@ export async function installMock(
       };
       const w = window as unknown as Record<string, any>;
       w.__calls = [] as unknown[];
+      let lauf: { planId: string; anwesende: (string | null)[] } | null = null;
       w.__aufnahmeGestoppt = () => {
         const payload = {
           kind: "state",
@@ -379,6 +380,7 @@ export async function installMock(
           paused: false,
         };
         w.__aufnahme = null;
+        lauf = null;
         for (const [cmd, args] of w.__calls) {
           if (cmd === "plugin:event|listen" && args.event === "meeting-event") {
             const fn = callbacks.get(args.handler);
@@ -599,14 +601,6 @@ export async function installMock(
             // (`__steuerung.meeting_followup_open = { gekuerzt: true }`).
             if (cmd === "meeting_followup_open")
               return steuerung?.gekuerzt === true;
-            if (cmd === "besprechungsplanung_anwesende_ergaenzen") {
-                const liste = (d.ergaenzt[args?.meetingId] ??= []);
-                for (const eingabe of args?.personen ?? []) {
-                    const person = eingabe.startsWith("id:") ? eingabe : eingabe.toLowerCase();
-                    if (!liste.includes(person)) liste.push(person);
-                }
-                return null;
-            }
             // Das Starttor prüft den aktuellen Nachweis, unabhängig von der Oberfläche.
             const identitaet = (eingabe: string | null) => {
               const wert = (eingabe ?? "").trim().toLowerCase();
@@ -636,6 +630,25 @@ export async function installMock(
                 ? { modus: "nur_notizen", nicht_geplant: false, offen, abgelehnt }
                 : { modus: "mit_transkription" };
             };
+            // Wie das Aufnahmetor im Recorder nur auf Änderungen am laufenden
+            // Termin reagieren. Die Anzeigeabfrage start_modus hat keine Nebenwirkung.
+            const pruefeAufnahme = (planId: string) => {
+              if (lauf?.planId !== planId || w.__aufnahme !== "m_aufnahme") return;
+              if (startModus(planId, lauf.anwesende).modus === "nur_notizen")
+                w.__aufnahmeGestoppt();
+            };
+            if (cmd === "besprechungsplanung_anwesende_ergaenzen") {
+              const liste = (d.ergaenzt[args?.meetingId] ??= []);
+              for (const eingabe of args?.personen ?? []) {
+                const person = eingabe.startsWith("id:") ? eingabe : eingabe.toLowerCase();
+                if (!liste.includes(person)) liste.push(person);
+              }
+              if (lauf && args?.meetingId === w.__aufnahme && args?.id === lauf.planId) {
+                lauf.anwesende.push(...liste);
+                pruefeAufnahme(lauf.planId);
+              }
+              return null;
+            }
             if (cmd === "besprechungsplanung_einwilligungs_verlauf")
               return JSON.parse(JSON.stringify(d.verlauf[args?.id] ?? []));
             if (cmd === "besprechungsplanung_start_modus")
@@ -651,13 +664,14 @@ export async function installMock(
               const id = Object.keys(d.links).find(
                 (id) => termin && d.links[id]?.ical_uid === termin.uid,
               );
-              const modus = startModus(id ?? "", (termin?.attendees ?? []).map((a) => a.email));
+              const anwesende = (termin?.attendees ?? []).map((a) => a.email);
+              const modus = startModus(id ?? "", anwesende);
               if (modus.modus === "nur_notizen") {
                 const grund = modus.nicht_geplant ? "nicht_geplant"
                   : modus.abgelehnt?.length ? "abgelehnt" : "offen";
                 throw new Error(`nur_notizen: ${grund}`);
               }
-              // lva#844: Die Aufnahme läuft, bis „Besprechung beenden“ sie stoppt.
+              lauf = { planId: id ?? "", anwesende };
               w.__aufnahme = "m_aufnahme";
               return { id: "m_aufnahme", title: args?.title ?? termin?.title ?? "Besprechung" };
             }
@@ -683,6 +697,7 @@ export async function installMock(
               (d.verlauf[c.plan_id] ??= []).push({
                 einwilligung: { ...c }, festgehalten_am: Date.now(),
               });
+              pruefeAufnahme(c.plan_id);
               return null;
             }
             if (cmd === "besprechungsplanung_pruefen")
@@ -739,16 +754,17 @@ export async function installMock(
               return { phase: "stopped", message: null };
             if (cmd === "get_custom_sounds")
               return { start: false, stop: false };
+            if (cmd === "meetings_recording_id") return w.__aufnahme ?? null;
             if (cmd === "meetings_recording_position")
-              return w.__aufnahme
+              return w.__aufnahme && !steuerung?.fehlt
                 ? { meeting_id: w.__aufnahme, position_ms: 0 }
                 : null;
-            if (cmd === "meetings_is_recording") return false;
+            if (cmd === "meetings_is_recording") return !!w.__aufnahme;
             // lva#868: Stopp nur der erwarteten Besprechung, ohne Nebenwirkung bei Fehlern.
             if (cmd === "meetings_stop_erwartet") {
               if (!w.__aufnahme) throw new Error("kein_lauf");
               if (w.__aufnahme !== args?.meetingId) throw new Error("anderer_lauf");
-              w.__aufnahme = null;
+              w.__aufnahmeGestoppt();
               return "";
             }
             if (cmd === "get_selected_model") return "";

@@ -174,6 +174,8 @@ pub(crate) static MIGRATIONS: &[M] = &[
     M::up(crate::managers::planning::protokoll::PROTOKOLL_MIGRATION),
     // lva#722, Index 25: Auch eine kurze Unterbrechung der Freigabe sperrt gepufferten Ton.
     M::up(crate::managers::planning::AUFNAHME_TOR_MIGRATION),
+    // lva#722, Index 26: Zuordnung einer Planung zwischen zwei Tonblöcken.
+    M::up(crate::managers::planning::START_TOR_MIGRATION),
 ];
 
 /// Position von P5 (`PROTOKOLL_MIGRATION`) in [`MIGRATIONS`] (Index, nicht Version): die einzige

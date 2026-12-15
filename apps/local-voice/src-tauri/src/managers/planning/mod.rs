@@ -1542,6 +1542,122 @@ pub(crate) const AUFNAHME_TOR_MIGRATION: &str = "
         );
     END;";
 
+/// Beim nachträglichen Zuordnen fehlt bis zur ersten bestandenen Prüfung
+/// die Planungsbindung. Die Sperre bleibt an der Besprechung, auch wenn ihr
+/// Kalenderlink ersetzt wird oder der Start ohne expliziten Termin erfolgte.
+pub(crate) const START_TOR_MIGRATION: &str = "
+    CREATE TABLE meeting_recording_blocks (
+        meeting_id TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+        block_generation INTEGER NOT NULL DEFAULT 1
+    );
+    -- Wie start_bezug: Ohne Cache kennt nur der Starttermin die genaue Instanz.
+    CREATE VIEW meeting_recording_start AS
+    WITH events AS (
+        SELECT meeting_id, event_key, uid, instance_start, 1 AS instance_known FROM meeting_start_events
+        UNION ALL
+        SELECT meeting_id, event_key, uid, NULL, 0 FROM meeting_calendar_links
+    ),
+    -- Wie alle_paare: Anwesende aller aktiven Bindungen zählen für jede Planung.
+    attendees AS (
+        SELECT t.meeting_id, t.event_key, a.rowid AS attendee_id,
+               CASE WHEN substr(trim(a.email), 1, 3) = 'id:' THEN trim(a.email)
+                    WHEN instr(a.email, '@') > 0 THEN lower(trim(a.email)) END AS person
+        FROM events t
+        JOIN calendar_event_attendees a ON a.event_key = t.event_key
+        UNION ALL
+        SELECT t.meeting_id, t.event_key, NULL, a.value
+        FROM events t
+        JOIN meeting_plan_bindings b ON b.meeting_id = t.meeting_id
+        JOIN meeting_plans p ON p.id = b.plan_id AND p.deleted_at IS NULL
+        JOIN json_each(b.attendees_json) a
+    )
+    SELECT t.meeting_id, l.plan_id, a.attendee_id, a.person,
+           p.transcription_planned = 0 OR NOT EXISTS (
+               SELECT 1 FROM meeting_plan_consents c
+               WHERE c.plan_id = l.plan_id AND c.person = a.person
+                 AND c.state = 'zugestimmt' AND c.channel IS NOT NULL AND c.recorded_at IS NOT NULL
+           ) AS blocked
+    FROM events t
+    LEFT JOIN calendar_events e ON e.key = t.event_key
+    JOIN meeting_plan_links l
+      ON (l.remote_id = COALESCE(e.uid, t.uid) OR l.ical_uid = COALESCE(e.uid, t.uid))
+     AND ((e.key IS NULL AND NOT t.instance_known)
+          OR l.instance_start IS CASE WHEN e.key IS NULL THEN t.instance_start ELSE e.instance_start END)
+    JOIN meeting_plans p ON p.id = l.plan_id AND p.deleted_at IS NULL
+    LEFT JOIN attendees a ON a.meeting_id = t.meeting_id AND a.event_key IS t.event_key;
+
+    -- Auch wer vor der ersten Bindung wieder verschwindet, kann Ton im Puffer
+    -- hinterlassen. Die Zeilen-ID erfasst auch Personen ohne bekannte Adresse.
+    CREATE VIEW meeting_recording_start_unapproved AS
+    SELECT s.meeting_id, s.attendee_id FROM meeting_recording_start s
+    WHERE s.blocked AND NOT EXISTS (
+        SELECT 1 FROM meeting_plan_bindings b
+        WHERE b.meeting_id = s.meeting_id AND b.plan_id = s.plan_id
+    );
+    -- Beim Kalenderabgleich die Sicht nur für Termine einer Besprechung auswerten.
+    CREATE TRIGGER meeting_recording_start_join AFTER INSERT ON calendar_event_attendees
+    WHEN EXISTS (SELECT 1 FROM meeting_start_events WHERE event_key = NEW.event_key)
+      OR EXISTS (SELECT 1 FROM meeting_calendar_links WHERE event_key = NEW.event_key)
+    BEGIN
+        INSERT INTO meeting_recording_blocks (meeting_id)
+        SELECT id FROM meetings WHERE id IN (
+            SELECT meeting_id FROM meeting_recording_start_unapproved WHERE attendee_id = NEW.rowid)
+        ON CONFLICT(meeting_id) DO UPDATE SET block_generation = block_generation + 1;
+    END;
+    CREATE TRIGGER meeting_recording_start_change
+    AFTER UPDATE OF event_key, email ON calendar_event_attendees
+    WHEN EXISTS (SELECT 1 FROM meeting_start_events WHERE event_key = NEW.event_key)
+      OR EXISTS (SELECT 1 FROM meeting_calendar_links WHERE event_key = NEW.event_key)
+    BEGIN
+        INSERT INTO meeting_recording_blocks (meeting_id)
+        SELECT id FROM meetings WHERE id IN (
+            SELECT meeting_id FROM meeting_recording_start_unapproved WHERE attendee_id = NEW.rowid)
+        ON CONFLICT(meeting_id) DO UPDATE SET block_generation = block_generation + 1;
+    END;
+
+    CREATE TRIGGER meeting_recording_start_transcription_blocked
+    AFTER UPDATE OF transcription_planned ON meeting_plans
+    WHEN OLD.transcription_planned <> 0 AND NEW.transcription_planned = 0
+    BEGIN
+        INSERT INTO meeting_recording_blocks (meeting_id)
+        SELECT id FROM meetings
+        WHERE id IN (SELECT meeting_id FROM meeting_recording_start WHERE plan_id = NEW.id)
+          AND NOT EXISTS (SELECT 1 FROM meeting_plan_bindings b
+              WHERE b.meeting_id = meetings.id AND b.plan_id = NEW.id)
+        ON CONFLICT(meeting_id) DO UPDATE SET block_generation = block_generation + 1;
+    END;
+
+    -- Vor der ersten Bindung greift meeting_recording_consent noch nicht.
+    -- Beim Schreiben des Verlaufs ist die bisherige Zustimmung noch sichtbar.
+    CREATE TRIGGER meeting_recording_start_consent AFTER INSERT ON meeting_plan_consent_log
+    BEGIN
+        INSERT INTO meeting_recording_blocks (meeting_id)
+        SELECT id FROM meetings
+        WHERE id IN (SELECT meeting_id FROM meeting_recording_start
+            WHERE plan_id = NEW.plan_id AND person = NEW.person
+              AND (NEW.state <> 'zugestimmt' OR blocked))
+          AND NOT EXISTS (SELECT 1 FROM meeting_plan_bindings b
+              WHERE b.meeting_id = meetings.id AND b.plan_id = NEW.plan_id)
+        ON CONFLICT(meeting_id) DO UPDATE SET block_generation = block_generation + 1;
+    END;
+    CREATE TRIGGER meeting_recording_link AFTER INSERT ON meeting_plan_links
+    BEGIN
+        INSERT INTO meeting_recording_blocks (meeting_id)
+        SELECT id FROM meetings WHERE id IN (
+            SELECT meeting_id FROM meeting_recording_start WHERE plan_id = NEW.plan_id AND blocked)
+        ON CONFLICT(meeting_id) DO UPDATE SET block_generation = block_generation + 1;
+    END;
+    CREATE TRIGGER meeting_recording_relink
+    AFTER UPDATE OF remote_id, ical_uid, instance_start ON meeting_plan_links
+    WHEN OLD.remote_id IS NOT NEW.remote_id OR OLD.ical_uid IS NOT NEW.ical_uid
+      OR OLD.instance_start IS NOT NEW.instance_start
+    BEGIN
+        INSERT INTO meeting_recording_blocks (meeting_id)
+        SELECT id FROM meetings WHERE id IN (
+            SELECT meeting_id FROM meeting_recording_start WHERE plan_id = NEW.plan_id AND blocked)
+        ON CONFLICT(meeting_id) DO UPDATE SET block_generation = block_generation + 1;
+    END;";
+
 /// lva#722: Ein Tonblock kann aus einem Treiberpuffer stammen. Ein Widerruf mit
 /// anschließender Zustimmung zwischen zwei Blöcken darf ihn nicht freigeben.
 /// Deshalb vor dem Öffnen der Quelle den Stand der Sperrzähler merken.
@@ -1552,8 +1668,11 @@ pub(crate) fn aufnahme_tor(
     let db = verbindung(&store).map_err(|e| TorFehler::nicht_pruefbar(e).code())?;
     let sperren = |db: &Connection, meeting_id: &str| {
         db.query_row(
-            "SELECT COALESCE(SUM(block_generation), 0)
-             FROM meeting_plan_bindings WHERE meeting_id = ?1",
+            "SELECT COALESCE(SUM(block_generation), 0) FROM (
+                SELECT block_generation FROM meeting_plan_bindings WHERE meeting_id = ?1
+                UNION ALL
+                SELECT block_generation FROM meeting_recording_blocks WHERE meeting_id = ?1
+             )",
             [meeting_id],
             |r| r.get::<_, i64>(0),
         )

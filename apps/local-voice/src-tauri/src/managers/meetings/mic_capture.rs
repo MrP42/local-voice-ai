@@ -182,6 +182,21 @@ pub struct MeetingMicCapture {
 }
 
 impl MeetingMicCapture {
+    #[cfg(test)]
+    pub(crate) fn for_test(on_stop: impl FnOnce() + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            stream_stop_tx: Some(tx),
+            stream_handle: Some(std::thread::spawn(move || {
+                let _ = rx.recv();
+                on_stop();
+            })),
+            consumer_handle: None,
+            msg_tx: None,
+            error_flag: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     /// Startet die Aufnahme. `device_name` wird wie beim Diktat-Pfad
     /// (`managers/audio.rs:408-447`) per Namensabgleich aufgelöst; findet sich
     /// der Name nicht (oder ist keiner angegeben), fällt es auf das

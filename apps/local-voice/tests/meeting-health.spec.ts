@@ -98,6 +98,8 @@ test.beforeEach(async ({ page }) => {
               return "";
             case "meetings_is_recording":
               return w.__recording;
+            case "meetings_recording_id":
+              return w.__recording ? "m1" : null;
             case "meetings_stop":
               w.__recording = false;
               return "m1";

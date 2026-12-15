@@ -239,6 +239,12 @@ pub async fn meetings_is_recording(app: tauri::AppHandle) -> Result<bool, String
 
 #[tauri::command]
 #[specta::specta]
+pub async fn meetings_recording_id(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    Ok(recorder_of(&app)?.recording_id())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn meetings_list(
     app: tauri::AppHandle,
     offset: u32,

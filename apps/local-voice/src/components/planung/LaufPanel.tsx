@@ -137,18 +137,42 @@ export const LaufPanel: React.FC<Props> = ({
     }
   };
 
-  const positionNoetig =
+  const entfernen = async (id: string) => {
+    if (gesperrt.current) return;
+    const rest = anwesende.filter((p) => p.id !== id);
+    // Die Bindung im Backend behält frühere Anwesende. Nur die Oberfläche
+    // weiß, wann niemand mehr da ist. Erst nach dem Stopp auf Notizen wechseln.
+    if (rest.length === 0 && lauf.art === "transkription") {
+      gesperrt.current = true;
+      setBeschaeftigt(true);
+      setFehler(null);
+      try {
+        await api.aufnahmeBeenden(lauf.meetingId);
+        setAufnahmeGesperrt(true);
+      } catch {
+        setFehler(t("planung.beendenDialog.fehler.allgemein"));
+        return;
+      } finally {
+        gesperrt.current = false;
+        setBeschaeftigt(false);
+      }
+    }
+    setAnwesende(rest);
+    setModus(null);
+  };
+
+  const statusNoetig =
     lauf.art === "transkription" &&
     !aufnahmeGesperrt &&
     modus?.modus === "mit_transkription";
   const pruefung =
     (modus === null && !modusFehler) ||
-    (positionNoetig && aufnahme.status === "pending");
-  const positionsFehler = positionNoetig && aufnahme.status === "error";
+    (statusNoetig && aufnahme.status === "pending");
+  const statusFehler = statusNoetig && aufnahme.status === "error";
   const nichtPruefbar =
-    lauf.art === "transkription" && (modusFehler || positionsFehler);
+    lauf.art === "transkription" && (modusFehler || statusFehler);
   const aktiv =
-    positionNoetig && aufnahme.active && aufnahme.meetingId === lauf.meetingId;
+    statusNoetig && aufnahme.active && aufnahme.meetingId === lauf.meetingId;
   const transkriptionGesperrt =
     lauf.art === "transkription" && modus?.modus === "nur_notizen";
   const gruende = transkriptionGesperrt && modus ? startGruende(modus) : null;
@@ -184,7 +208,7 @@ export const LaufPanel: React.FC<Props> = ({
         {t(
           {
             pruefung: "planung.lauf.pruefung",
-            nicht_pruefbar: positionsFehler
+            nicht_pruefbar: statusFehler
               ? "planung.insel.laeuftNichtPruefbar"
               : "planung.lauf.nichtPruefbar",
             transkription: "planung.lauf.mitTranskription",
@@ -251,11 +275,7 @@ export const LaufPanel: React.FC<Props> = ({
                   disabled={beschaeftigt}
                   data-testid="planung-lauf-entfernen"
                   aria-label={t("planung.beginnen.entfernen", { name })}
-                  onClick={() => {
-                    if (gesperrt.current) return;
-                    setAnwesende((liste) => liste.filter((p) => p.id !== a.id));
-                    setModus(null);
-                  }}
+                  onClick={() => void entfernen(a.id)}
                 >
                   {t("planung.beginnen.entfernen", { name })}
                 </Button>

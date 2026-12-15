@@ -1164,6 +1164,7 @@ fn erst_wenn_wirksam(
 /// Recorder die DSP-Pipeline leeren und die WAV-Dateien abschließen.
 struct TonEingang {
     tx: Option<mpsc::SyncSender<TonBlock>>,
+    pause_ausstehend: bool,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1176,6 +1177,26 @@ enum TonBlock {
     Ton(Vec<i16>, Option<u64>),
     Stille(Arc<std::sync::atomic::AtomicUsize>, Option<u64>),
     Pause,
+}
+
+impl TonEingang {
+    fn senden(&mut self, block: TonBlock) -> Result<(), mpsc::TrySendError<TonBlock>> {
+        let Some(tx) = &self.tx else {
+            return Err(mpsc::TrySendError::Disconnected(block));
+        };
+        if matches!(block, TonBlock::Pause) {
+            let ergebnis = tx.try_send(block);
+            self.pause_ausstehend = ergebnis.is_err();
+            return ergebnis;
+        }
+        // War die Queue bis zum Fortsetzen voll, darf weder Ton noch Stille
+        // die Grenze überholen. Bei erneutem Überlauf bleibt sie ausstehend.
+        if self.pause_ausstehend {
+            tx.try_send(TonBlock::Pause)?;
+            self.pause_ausstehend = false;
+        }
+        tx.try_send(block)
+    }
 }
 
 impl Drop for TonEingang {
@@ -1223,6 +1244,7 @@ fn capture_callback(
                 }
                 frei.load(Ordering::Acquire)
             };
+            let mut in_pause = false;
             loop {
                 let block = match rx.recv_timeout(WRITE_WATCH_INTERVAL) {
                     Ok(block) => block,
@@ -1231,6 +1253,9 @@ fn capture_callback(
                         if frei.load(Ordering::Acquire) && !pruefen() {
                             break;
                         }
+                        if in_pause {
+                            inner(&[], None);
+                        }
                         continue;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1238,6 +1263,7 @@ fn capture_callback(
                 if !pruefen() {
                     break;
                 }
+                in_pause = matches!(block, TonBlock::Pause);
                 match block {
                     TonBlock::Ton(samples, qpc) => inner(&samples, qpc),
                     TonBlock::Pause => inner(&[], None),
@@ -1254,15 +1280,16 @@ fn capture_callback(
             }
         })
         .map_err(|_| "dsp_thread_failed".to_string())?;
-    let eingang = TonEingang {
+    let mut eingang = TonEingang {
         tx: Some(tx),
+        pause_ausstehend: false,
         worker: Some(worker),
     };
     let flags = Arc::clone(&session.write_flags);
     let paused = Arc::clone(&session.paused);
     let offen = Arc::clone(wirksam);
     let mut stille: Option<(Arc<std::sync::atomic::AtomicUsize>, Option<u64>)> = None;
-    let mut pause_gemeldet = false;
+    let mut pause_eingereiht = false;
     Ok(erst_wenn_wirksam(
         Arc::clone(wirksam),
         move |samples, qpc| {
@@ -1271,7 +1298,7 @@ fn capture_callback(
             let block = if pause {
                 // Eine Grenze genügt bis zum nächsten Ton, auch wenn der
                 // Loopback während der Pause tausende Blöcke nachliefert.
-                if pause_gemeldet {
+                if pause_eingereiht {
                     return;
                 }
                 TonBlock::Pause
@@ -1293,18 +1320,16 @@ fn capture_callback(
             } else {
                 TonBlock::Ton(samples.to_vec(), qpc)
             };
-            if let Some(tx) = &eingang.tx {
-                match tx.try_send(block) {
-                    Ok(()) => pause_gemeldet = pause,
-                    Err(mpsc::TrySendError::Full(_)) => {
-                        // Echter Überlauf: Verlust melden, die Freigabe bleibt gültig.
-                        stille = None;
+            match eingang.senden(block) {
+                Ok(()) => pause_eingereiht = pause,
+                Err(mpsc::TrySendError::Full(_)) => {
+                    // Echter Überlauf: Verlust melden, die Freigabe bleibt gültig.
+                    stille = None;
+                    flags.flag(channel).store(true, Ordering::Release);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    if offen.swap(false, Ordering::AcqRel) {
                         flags.flag(channel).store(true, Ordering::Release);
-                    }
-                    Err(mpsc::TrySendError::Disconnected(_)) => {
-                        if offen.swap(false, Ordering::AcqRel) {
-                            flags.flag(channel).store(true, Ordering::Release);
-                        }
                     }
                 }
             }
@@ -1354,6 +1379,12 @@ fn capture_beenden(
 ) -> (SessionParts, CaptureEnd, Finalizing<'_, RecordingSession>) {
     let mut parts = session.into_parts();
     parts.watch_stop.store(true, Ordering::Release);
+    // Der Mikrofon-Join wartet auch auf das Tor. Vorher schon dem Loopback
+    // den Stopp signalisieren, damit er in dieser Zeit keinen Ton mehr erfasst.
+    if let Some(loopback) = &parts.loopback {
+        let (stop, _) = loopback.watch_flags();
+        stop.store(true, Ordering::Release);
+    }
     if let Some(capture) = parts.mic_capture.take() {
         if capture.had_error() {
             mic_fehler(&parts.meeting_id);
@@ -1703,6 +1734,12 @@ impl MeetingRecorderManager {
         // Hotkey-Pfad des Diktats: vergiftete Sperren werden uebergangen, nie
         // zur Panik (#15).
         self.core.is_recording()
+    }
+
+    /// Auch pausierte Sitzungen und solche ohne funktionierenden WAV-Writer laufen weiter.
+    pub fn recording_id(&self) -> Option<String> {
+        self.core
+            .with_session(|session| session.map(|s| s.meeting_id.clone()))
     }
 
     pub(crate) fn update_belegt(&self) -> Result<bool, ()> {
@@ -3475,6 +3512,33 @@ fn reset_unrecorded_capture_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_retries_a_pause_after_the_gate_queue_was_full_until_resume() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut eingang = TonEingang {
+            tx: Some(tx),
+            pause_ausstehend: false,
+            worker: None,
+        };
+        let ton = |s| TonBlock::Ton(vec![s], None);
+        eingang.senden(ton(1)).unwrap();
+        eingang.senden(ton(2)).unwrap();
+        assert!(matches!(
+            eingang.senden(TonBlock::Pause),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        // Auch beim ersten Ton nach der Pause ist noch kein Platz.
+        assert!(eingang.senden(ton(3)).is_err());
+        for sample in [1, 2] {
+            assert!(matches!(rx.try_recv(), Ok(TonBlock::Ton(s, _)) if s == [sample]));
+        }
+        eingang.senden(ton(4)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(TonBlock::Pause)));
+        assert!(matches!(rx.try_recv(), Ok(TonBlock::Ton(s, _)) if s == [4]));
+        eingang.senden(ton(5)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(TonBlock::Ton(s, _)) if s == [5]));
+    }
 
     #[test]
     fn only_channel_states_become_health_events() {
@@ -5741,6 +5805,74 @@ mod tests {
                     assert_eq!(erlaubt(), vorher, "Kalender={kalender}, vorher={vorher}");
                 }
             }
+        }
+
+        #[test]
+        fn capture_stops_loopback_before_waiting_for_the_mic_gate() {
+            let umfeld = TestUmfeld::neu();
+            let id = begin_live_row(&umfeld.store, "Test", 1, None).unwrap().id;
+            let wirksam = Arc::new(AtomicBool::new(true));
+            let Aufnahme {
+                mut session,
+                callback,
+            } = aufnahme_aufbauen(
+                &umfeld,
+                &id,
+                umfeld.finals.live_beginnen().unwrap(),
+                &wirksam,
+                &Arc::new(AtomicUsize::new(0)),
+            );
+            let mut mic = capture_callback(
+                &umfeld.store,
+                &session,
+                &wirksam,
+                CHANNEL_MIC,
+                Arc::clone(session.system_sink.as_ref().unwrap()),
+                session
+                    .pipeline
+                    .as_ref()
+                    .unwrap()
+                    .feed(CHANNEL_MIC)
+                    .unwrap(),
+                Arc::new(CountingLevels::default()),
+            )
+            .unwrap();
+            let loopback = LoopbackCapture::for_test(move |ctx| {
+                while !ctx.stop.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                drop(callback);
+                Ok(())
+            });
+            let (stop, _) = loopback.watch_flags();
+            session.loopback = Some(loopback);
+            let (tx, rx) = mpsc::channel();
+            session.mic_capture = Some(MeetingMicCapture::for_test(move || {
+                mic(&[42; 480], None);
+                let _ = tx.send(stop.load(Ordering::Acquire));
+                drop(mic); // wartet auf das gehaltene Tor
+            }));
+            let core = RunCore::new();
+            let start = core.begin_start(None, Some(&id)).unwrap();
+            assert!(core.publish_started(&start, &id, session).is_ok());
+            drop(start);
+            let sperre = crate::managers::planning::tor_sperre();
+            let ende = std::thread::spawn(move || {
+                let Ok(StopStep::Running(session, ticket)) =
+                    core.begin_stop(None, Instant::now() + START_CANCEL_WAIT)
+                else {
+                    panic!("Stopp fehlgeschlagen");
+                };
+                let (parts, _, _abschluss) = capture_beenden(session, ticket, |_| {});
+                parts.pipeline.unwrap().drain();
+            });
+            let gestoppt = rx.recv_timeout(Duration::from_secs(5));
+            drop(sperre);
+            ende.join().unwrap();
+            assert!(
+                gestoppt.unwrap(),
+                "Systemton lief beim Mikrofon-Join weiter"
+            );
         }
 
         #[test]

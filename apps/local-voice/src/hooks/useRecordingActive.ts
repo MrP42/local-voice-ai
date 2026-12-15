@@ -47,14 +47,14 @@ export function useRecordingActive(expectedMeetingId?: string): {
     // Erst zuhören, dann abfragen. Ein jüngeres Ereignis gewinnt auch gegen
     // eine verspätete Antwort, die noch eine laufende Aufnahme meldet.
     void un
-      .then(() => commands.meetingsRecordingPosition())
+      .then(() => commands.meetingsRecordingId())
       .then((result) => {
         if (cancelled || updated) return;
         if (result.status === "error") {
           setStatus("error");
           return;
         }
-        recordingId = result.data?.meeting_id ?? null;
+        recordingId = result.data ?? null;
         setActive(recordingId !== null);
         setMeetingId(recordingId);
         setStatus("known");

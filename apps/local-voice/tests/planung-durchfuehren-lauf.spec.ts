@@ -27,6 +27,10 @@ const zumLauf = (page: Page) =>
 
 const modus = (page: Page) => page.getByTestId("planung-lauf-modus");
 const sperre = (page: Page) => page.getByTestId("planung-lauf-gesperrt");
+const aufnahme = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __aufnahme: string | null }).__aufnahme,
+  );
 const aufnahmeGestoppt = (page: Page) =>
   page.evaluate(() =>
     (
@@ -134,6 +138,7 @@ test("Widerruf sperrt Transkription und erhält frühere Nachweise", async ({
     .click();
   await zumLauf(page);
   await expect(modus(page)).toHaveAttribute("data-modus", "notizen");
+  expect(await aufnahme(page)).toBeNull();
   await expect(sperre(page)).toBeVisible();
   await expect(sperre(page)).toContainText("b@example.org");
   await expect(sperre(page)).toContainText(/Zustimmung fehlt/i);
@@ -150,8 +155,24 @@ test("Widerruf sperrt Transkription und erhält frühere Nachweise", async ({
   expect((await verlauf.allTextContents()).slice(1)).toEqual(vorher);
 });
 
+test("Ohne WAV-Position bleibt die laufende Aufnahme beim Einhängen sichtbar", async ({
+  page,
+}) => {
+  await oeffnen(page);
+  await startVorbereiten(page);
+  await page.evaluate(() => {
+    const { __steuerung } = window as unknown as {
+      __steuerung: Record<string, unknown>;
+    };
+    __steuerung.meetings_recording_position = { fehlt: true };
+  });
+  await page.getByTestId("planung-start-los").click();
+  await expect(modus(page)).toHaveAttribute("data-modus", "transkription");
+  expect(await aufnahme(page)).toBe("m_aufnahme");
+});
+
 for (const fehler of [false, true]) {
-  test(`Positionsabfrage ${fehler ? "gescheitert" : "ausstehend"} meldet keinen Stopp`, async ({
+  test(`Recorderabfrage ${fehler ? "gescheitert" : "ausstehend"} meldet keinen Stopp`, async ({
     page,
   }) => {
     await oeffnen(page);
@@ -160,7 +181,7 @@ for (const fehler of [false, true]) {
       const { __steuerung } = window as unknown as {
         __steuerung: Record<string, unknown>;
       };
-      __steuerung.meetings_recording_position = { pause: !fehler, fehler };
+      __steuerung.meetings_recording_id = { pause: !fehler, fehler };
     }, fehler);
     await page.getByTestId("planung-start-los").click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -170,7 +191,7 @@ for (const fehler of [false, true]) {
         const { __freigaben } = window as unknown as {
           __freigaben: Record<string, unknown[]>;
         };
-        return __freigaben.meetings_recording_position?.length;
+        return __freigaben.meetings_recording_id?.length;
       });
     }
     await expect(modus(page)).toHaveAttribute(
@@ -189,7 +210,7 @@ for (const fehler of [false, true]) {
         const { __freigaben } = window as unknown as {
           __freigaben: Record<string, (() => void)[]>;
         };
-        for (const weiter of __freigaben.meetings_recording_position) weiter();
+        for (const weiter of __freigaben.meetings_recording_id) weiter();
       });
       await expect(modus(page)).toHaveAttribute("data-modus", "transkription");
     }
@@ -220,7 +241,7 @@ test("Späte Zustimmung startet die gestoppte Aufnahme nicht neu", async ({
   await expect(modus(page)).toHaveAttribute("data-modus", "notizen");
   await expect(sperre(page)).toBeVisible();
   await expect(sperre(page)).toContainText("d@example.org");
-  await aufnahmeGestoppt(page);
+  expect(await aufnahme(page)).toBeNull();
   await laufPerson(page, "d@example.org")
     .getByTestId("planung-lauf-zustimmen")
     .click();
@@ -292,6 +313,51 @@ test("Notizlauf bleibt trotz vollständiger Zustimmung ein Notizlauf", async ({
   await expect(page.getByTestId("planung-lauf-zustimmen")).toHaveCount(0);
 });
 
+test("Entfernen der letzten Person stoppt die Aufnahme dauerhaft", async ({
+  page,
+}) => {
+  await startMitTranskription(page);
+  const entfernen = page.getByTestId("planung-lauf-entfernen");
+  await entfernen.first().click();
+  await entfernen.first().click();
+  await expect(entfernen).toHaveCount(1);
+  expect(await aufnahme(page)).toBe("m_aufnahme");
+  await entfernen.click();
+  await expect(entfernen).toHaveCount(0);
+  await expect(modus(page)).toHaveAttribute("data-modus", "notizen");
+  expect(await aufnahme(page)).toBeNull();
+  expect(
+    (await aufrufe(page)).filter(([cmd]) => cmd === "meetings_stop_erwartet"),
+  ).toEqual([["meetings_stop_erwartet", { meetingId: "m_aufnahme" }]]);
+  await hinzufuegen(page, "a@example.org");
+  await expect(entfernen).toHaveCount(1);
+  await expect(sperre(page)).toHaveCount(0);
+  await expect(modus(page)).toHaveAttribute("data-modus", "notizen");
+  expect(await aufnahme(page)).toBeNull();
+});
+
+test("Bei fehlgeschlagenem Stopp bleibt die letzte Person im laufenden Termin", async ({
+  page,
+}) => {
+  await startMitTranskription(page);
+  const entfernen = page.getByTestId("planung-lauf-entfernen");
+  await entfernen.first().click();
+  await entfernen.first().click();
+  await page.evaluate(() => {
+    const { __steuerung } = window as unknown as {
+      __steuerung: Record<string, unknown>;
+    };
+    __steuerung.meetings_stop_erwartet = { fehler: true };
+  });
+  await entfernen.click();
+  await expect(
+    page.getByTestId("planung-lauf").getByRole("alert"),
+  ).toBeVisible();
+  await expect(entfernen).toHaveCount(1);
+  await expect(modus(page)).toHaveAttribute("data-modus", "transkription");
+  expect(await aufnahme(page)).toBe("m_aufnahme");
+});
+
 test("Entfernen der späten Person startet keine Aufnahme", async ({ page }) => {
   await startMitTranskription(page);
   await hinzufuegen(page);
@@ -304,6 +370,7 @@ test("Entfernen der späten Person startet keine Aufnahme", async ({ page }) => 
   await expect(page.getByTestId("planung-lauf-person")).toHaveCount(3);
   await expect(sperre(page)).toHaveCount(0);
   await expect(modus(page)).toHaveAttribute("data-modus", "notizen");
+  expect(await aufnahme(page)).toBeNull();
 });
 
 test("Anzeige schließen zeigt wieder den Start", async ({ page }) => {

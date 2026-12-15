@@ -3271,6 +3271,14 @@ async meetingsIsRecording() : Promise<Result<boolean, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async meetingsRecordingId() : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_recording_id") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async meetingsList(offset: number, limit: number) : Promise<Result<Meeting[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("meetings_list", { offset, limit }) };

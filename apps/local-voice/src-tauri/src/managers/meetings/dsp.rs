@@ -283,6 +283,7 @@ pub struct ChannelFeed {
     tx: SyncSender<DspMsg>,
     stats: Arc<DspStats>,
     pending_gap: u64,
+    pending_pause: Option<u64>,
     was_paused: bool,
 }
 
@@ -293,6 +294,7 @@ impl ChannelFeed {
             tx,
             stats,
             pending_gap: 0,
+            pending_pause: None,
             was_paused: false,
         }
     }
@@ -310,6 +312,14 @@ impl ChannelFeed {
     /// Liefert einen Block samt QPC-Stempel seines ersten Samples. Voll oder
     /// DSP-Thread weg: Samples zaehlen, nicht blockieren.
     pub fn push_stamped(&mut self, samples: &[i16], qpc: Option<u64>) {
+        // Kein Ton darf eine noch nicht zugestellte Pausengrenze überholen.
+        if self.pending_pause.is_some() {
+            self.pause();
+            if self.pending_pause.is_some() {
+                self.overflow(samples.len() as u64);
+                return;
+            }
+        }
         self.was_paused = false;
         let msg = DspMsg::Samples {
             channel: self.channel,
@@ -319,17 +329,18 @@ impl ChannelFeed {
         };
         match self.tx.try_send(msg) {
             Ok(()) => self.pending_gap = 0,
-            Err(TrySendError::Full(_)) => {
-                self.pending_gap += samples.len() as u64;
-                self.stats.overflow_samples[self.slot()]
-                    .fetch_add(samples.len() as u64, Ordering::Relaxed);
-            }
+            Err(TrySendError::Full(_)) => self.overflow(samples.len() as u64),
             Err(TrySendError::Disconnected(_)) => {
                 self.stats
                     .lost_samples
                     .fetch_add(samples.len() as u64, Ordering::Relaxed);
             }
         }
+    }
+
+    fn overflow(&mut self, samples: u64) {
+        self.pending_gap += samples;
+        self.stats.overflow_samples[self.slot()].fetch_add(samples, Ordering::Relaxed);
     }
 
     /// Nur fuer Dateiquellen (Simulation, nie im Audio-Callback): wartet bei
@@ -351,13 +362,21 @@ impl ChannelFeed {
         if self.was_paused {
             return;
         }
+        // Lücken vor und nach der Grenze getrennt halten, auch bei mehreren Versuchen.
+        let gap_before = self
+            .pending_pause
+            .unwrap_or_else(|| std::mem::take(&mut self.pending_gap));
         let msg = DspMsg::Boundary {
             channel: self.channel,
-            gap_before: self.pending_gap,
+            gap_before,
         };
-        if self.tx.try_send(msg).is_ok() {
-            self.was_paused = true;
-            self.pending_gap = 0;
+        match self.tx.try_send(msg) {
+            Ok(()) => {
+                self.was_paused = true;
+                self.pending_pause = None;
+            }
+            Err(TrySendError::Full(_)) => self.pending_pause = Some(gap_before),
+            Err(TrySendError::Disconnected(_)) => self.pending_pause = None,
         }
     }
 }
@@ -3045,6 +3064,26 @@ mod tests {
             health_of(&log),
             vec![(1, HealthState::NoData), (1, HealthState::Recovered)]
         );
+    }
+
+    #[test]
+    fn a_full_queue_retries_the_pause_boundary_before_resumed_audio() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut feed = ChannelFeed::new(0, tx, Arc::new(DspStats::default()));
+        feed.push(&[1]);
+        feed.push(&[2]);
+        feed.pause();
+        feed.push(&[3]); // auch beim Fortsetzen noch voll
+        assert_eq!(rx.try_iter().count(), 2);
+        feed.push(&[4]);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DspMsg::Boundary { gap_before: 0, .. })
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(DspMsg::Samples { samples, gap_before: 1, .. }) if samples == [4]
+        ));
     }
 
     #[test]
