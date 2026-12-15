@@ -252,14 +252,15 @@ fn audio_entry(base: &str, b: &Publication) -> String {
 fn entry(base: &str, b: &Publication) -> String {
     let key = &b.key;
     let title = xml(&b.title);
+    let authors = authors(b);
+    let updated = b.updated();
     // OPDS 1.2 verlangt mindestens einen Erwerbslink je Eintrag. Reine
-    // Hörbücher deshalb als Metadaten am Feed, ohne Audio-Erwerbslink.
+    // Hörbücher erhalten nur eine Textdatei mit Metadaten, nie das Audio.
     if b.audio_only() {
         return format!(
-            r#"<link rel="related" title="Hörbuch: {title}" type="text/plain" href="{base}{key}.txt"/>"#
+            r#"<entry><id>urn:lva:{key}</id><title>{title}</title><updated>{updated}</updated>{authors}<summary>Hörbuch – nur Metadaten</summary><link rel="http://opds-spec.org/acquisition" type="text/plain" href="{base}{key}.txt"/></entry>"#
         );
     }
-    let authors = authors(b);
     let mut links = String::new();
     for (available, ext, kind) in [(b.epub, "epub", EPUB), (b.pdf.is_some(), "pdf", PDF)] {
         if available {

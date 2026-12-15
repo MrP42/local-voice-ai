@@ -8,6 +8,7 @@ import { TabList } from "../ui/TabList";
 import { CalendarConnectDialog } from "../settings/meetings/CalendarConnectDialog";
 import { MeetingMcpSettings } from "../settings/meetings/MeetingMcpSettings";
 import { SprachdienstPanel } from "./SprachdienstPanel";
+import { OpdsPanel } from "./OpdsPanel";
 import { usePersistentState } from "../../hooks/usePersistentState";
 import { commands } from "@/bindings";
 import { AutomationsPanel } from "../automations/AutomationsPanel";
@@ -289,6 +290,8 @@ export const IntegrationsPage: React.FC = () => {
           </section>
 
           <SprachdienstPanel />
+
+          <OpdsPanel />
         </div>
       )}
 

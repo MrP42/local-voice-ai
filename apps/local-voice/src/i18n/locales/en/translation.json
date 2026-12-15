@@ -8022,7 +8022,9 @@
       "mcp": "MCP and agents",
       "mcpHint": "Lets AI clients on this computer read your meetings. Writing access with rights per tool will follow.",
       "sprachdienst": "Speech service for other apps",
-      "sprachdienstHint": "Lets paired WAI apps on this computer listen (speech recognition) and speak (speech output). Off by default."
+      "sprachdienstHint": "Lets paired WAI apps on this computer listen (speech recognition) and speak (speech output). Off by default.",
+      "opds": "Share with e-readers (OPDS)",
+      "opdsHint": "E-readers and reading apps on the same Wi-Fi (e.g. KOReader, Thorium) load books of selected projects as EPUB or PDF. Off by default, local network only, ends with the app."
     },
     "status": {
       "off": "Off",
@@ -8033,6 +8035,36 @@
       "read": "Read only",
       "write": "Write only",
       "both": "Read and write"
+    },
+    "opds": {
+      "status": {
+        "on": "Shared",
+        "off": "Not shared"
+      },
+      "address": "Catalog address for the e-reader",
+      "copy": "Copy address",
+      "copied": "Copied",
+      "secretHint": "The address contains a secret key. Only enter it on your own devices. It stops working when sharing ends.",
+      "requests_one": "{{count}} request, last {{time}}",
+      "requests_other": "{{count}} requests, last {{time}}",
+      "noRequests": "No requests yet.",
+      "network": "Network",
+      "noNetwork": "No private network found. Connect this computer to Wi-Fi or LAN.",
+      "collections": "Shared projects",
+      "noProjects": "Create a project first and add books to it.",
+      "enable": "Share",
+      "disable": "Stop sharing",
+      "errors": {
+        "generic": "Sharing did not work.",
+        "copy": "Could not copy.",
+        "invalid_address": "This address does not belong to a private network of this computer.",
+        "bind": "The catalog could not be started.",
+        "invalid_collections": "At least one project is unavailable or archived.",
+        "unavailable": "Projects are unavailable right now.",
+        "disabled": "Sharing has already ended.",
+        "stopped": "Sharing has ended.",
+        "token": "No secure key available."
+      }
     },
     "sprachdienst": {
       "loadError": "The speech service could not be loaded.",

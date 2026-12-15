@@ -125,6 +125,11 @@ fn only_private_ipv4_and_nearby_peers() {
     assert_eq!(unique_prefix(ip, networks[..1].iter()), None);
     assert_eq!(unique_prefix(ip, networks[..2].iter()), Some(23));
     assert_eq!(unique_prefix(ip, networks.iter()), None);
+    // Auswahl: nur private IPv4 mit eindeutigem Präfix, sortiert, ohne Doppel.
+    assert_eq!(private_addresses(networks[..2].iter()), vec!["10.0.0.1", "192.168.1.10"]);
+    assert_eq!(private_addresses(networks.iter()), vec!["10.0.0.1"]);
+    let public = [sysinfo::IpNetwork { addr: "8.8.8.8".parse().unwrap(), prefix: 24 }];
+    assert!(private_addresses(public.iter()).is_empty());
     assert!(nearby(ip, 24, "192.168.1.11".parse().unwrap()));
     assert!(!nearby(ip, 23, "192.168.2.11".parse().unwrap()));
     assert!(nearby(ip, 23, "192.168.0.11".parse().unwrap()));

@@ -8022,7 +8022,9 @@
       "mcp": "MCP und Agenten",
       "mcpHint": "Lässt KI-Clients auf diesem Rechner deine Besprechungen lesen. Schreibende Zugänge mit Rechten je Werkzeug folgen.",
       "sprachdienst": "Sprachdienst für andere Apps",
-      "sprachdienstHint": "Lässt gekoppelte WAI-Apps auf diesem Computer hören (Spracherkennung) und sprechen (Sprachausgabe). Standardmäßig aus."
+      "sprachdienstHint": "Lässt gekoppelte WAI-Apps auf diesem Computer hören (Spracherkennung) und sprechen (Sprachausgabe). Standardmäßig aus.",
+      "opds": "Für E-Reader freigeben (OPDS)",
+      "opdsHint": "E-Reader und Lese-Apps im selben WLAN (z. B. KOReader, Thorium) laden Bücher ausgewählter Projekte als EPUB oder PDF. Standardmäßig aus, nur im lokalen Netz, endet mit der App."
     },
     "status": {
       "off": "Aus",
@@ -8033,6 +8035,36 @@
       "read": "Nur lesen",
       "write": "Nur schreiben",
       "both": "Lesen und schreiben"
+    },
+    "opds": {
+      "status": {
+        "on": "Freigegeben",
+        "off": "Nicht freigegeben"
+      },
+      "address": "Katalogadresse für den E-Reader",
+      "copy": "Adresse kopieren",
+      "copied": "Kopiert",
+      "secretHint": "Die Adresse enthält einen geheimen Schlüssel. Gib sie nur in eigene Geräte ein. Nach dem Beenden der Freigabe ist sie ungültig.",
+      "requests_one": "{{count}} Abruf, zuletzt {{time}}",
+      "requests_other": "{{count}} Abrufe, zuletzt {{time}}",
+      "noRequests": "Noch keine Abrufe.",
+      "network": "Netzwerk",
+      "noNetwork": "Kein privates Netzwerk gefunden. Verbinde den Computer mit einem WLAN oder LAN.",
+      "collections": "Freigegebene Projekte",
+      "noProjects": "Lege zuerst ein Projekt an und ordne ihm Bücher zu.",
+      "enable": "Freigeben",
+      "disable": "Freigabe beenden",
+      "errors": {
+        "generic": "Die Freigabe hat nicht geklappt.",
+        "copy": "Kopieren nicht möglich.",
+        "invalid_address": "Diese Adresse gehört zu keinem privaten Netzwerk dieses Computers.",
+        "bind": "Der Katalog konnte nicht gestartet werden.",
+        "invalid_collections": "Mindestens ein Projekt ist nicht verfügbar oder archiviert.",
+        "unavailable": "Projekte sind gerade nicht verfügbar.",
+        "disabled": "Die Freigabe ist bereits beendet.",
+        "stopped": "Die Freigabe wurde beendet.",
+        "token": "Kein sicherer Schlüssel verfügbar."
+      }
     },
     "sprachdienst": {
       "loadError": "Der Sprachdienst konnte nicht geladen werden.",

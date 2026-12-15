@@ -283,6 +283,31 @@ async fn send(
     Ok(())
 }
 
+/// Private IPv4-Adressen dieses Rechners mit eindeutigem Netzpräfix (Auswahl in der Oberfläche).
+fn private_addresses<'a>(networks: impl Iterator<Item = &'a sysinfo::IpNetwork> + Clone) -> Vec<String> {
+    let mut out: Vec<String> = networks
+        .clone()
+        .filter_map(|n| match n.addr {
+            IpAddr::V4(ip) if ip.is_private() && unique_prefix(ip, networks.clone()).is_some() => {
+                Some(ip.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn opds_addresses() -> Result<Vec<String>, String> {
+    let interfaces = sysinfo::Networks::new_with_refreshed_list();
+    Ok(private_addresses(
+        interfaces.iter().flat_map(|(_, i)| i.ip_networks()),
+    ))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn opds_status(state: State<'_, Mutex<Opds>>) -> Result<OpdsStatus, String> {

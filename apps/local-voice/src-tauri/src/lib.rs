@@ -2876,6 +2876,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             isbn::isbn_lookup,
             library::library_list,
             opds::opds_status,
+            opds::opds_addresses,
             opds::opds_enable,
             opds::opds_disable,
             opds::opds_set_collections,
