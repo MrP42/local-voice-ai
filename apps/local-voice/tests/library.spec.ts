@@ -2564,6 +2564,106 @@ test("Wechsel Lesen → Hören mit Satz-Zeitleiste: Start an der gelesenen Satzs
     .toBeLessThanOrEqual(1);
 });
 
+test("Gerätewechsel mit Satz-Zeitleiste: am iPhone Gehörtes wird am PC zur Lesestelle und umgekehrt", async ({
+  page,
+}) => {
+  await mitlesenSetup(page, false);
+  await withTimeline(page);
+  const { text } = followText();
+  const start9 = text.indexOf("Absatz 9:");
+  const start4 = text.indexOf("Absatz 4:");
+  // iPhone hat zuletzt gehört: Mitte von Absatz 9 (26,6–27,3 s).
+  await page.addInitScript(
+    ([length]) => {
+      const now = Date.now();
+      const put = (key: string, rec: object) =>
+        window.localStorage.setItem(`lva.ui.progress.${key}`, JSON.stringify(rec));
+      put("text:page_m:original", {
+        offset: 0,
+        length,
+        heard: [],
+        read: [],
+        updated: now - 600_000,
+        unit: "chars",
+      });
+      put("audio:book_m", {
+        offset: 26_950,
+        length: 30_000,
+        heard: [],
+        read: [],
+        updated: now - 1000,
+        unit: "ms",
+      });
+    },
+    [text.length] as const,
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  const offsetOf = (key: string) =>
+    page.evaluate(
+      (k) =>
+        JSON.parse(window.localStorage.getItem(`lva.ui.progress.${k}`) ?? "{}")
+          .offset as number,
+      key,
+    );
+  await expect
+    .poll(() => offsetOf("text:page_m:original"), { timeout: 10_000 })
+    .toBe(start9 + 4);
+  // Danach am PC weitergelesen: der Hörstand folgt für das iPhone.
+  await page.evaluate(
+    ([offset, length]) => {
+      const key = "lva.ui.progress.text:page_m:original";
+      const rec = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({ ...rec, offset, length, updated: Date.now() + 5000 }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("lv-progress-changed", {
+          detail: { key: "text:page_m:original" },
+        }),
+      );
+    },
+    [start4 + 2, text.length] as const,
+  );
+  // Absatz 4 liegt laut Zeitleiste bei 6,0–7,9 s.
+  await expect
+    .poll(() => offsetOf("audio:book_m"), { timeout: 10_000 })
+    .toBe(6000 + Math.round((2 / 8) * 1900));
+});
+
+test("Satz-Zeitleiste lädt gespeicherte Handkorrekturen des Live-Abgleichs", async ({
+  page,
+}) => {
+  await mitlesenSetup(page, false);
+  await withTimeline(page);
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+      };
+      __audiosyncLoads?: number;
+    };
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__audiosyncLoads = 0;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args?: unknown) => {
+      if (cmd === "audiosync_load") w.__audiosyncLoads! += 1;
+      return original(cmd, args);
+    };
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await openFollow(page);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __audiosyncLoads: number }).__audiosyncLoads,
+      ),
+    )
+    .toBeGreaterThan(0);
+});
+
 const progressAtStart = async (page: Page, audioAge: number, textAge: number) => {
   const { text, sync } = followText();
   await page.addInitScript(

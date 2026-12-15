@@ -32,6 +32,9 @@ import {
   removeSyncedKeys,
 } from "./lib/library/progress";
 import { listen } from "@tauri-apps/api/event";
+import { startProgressBridge } from "./lib/library/progressBridge";
+// Lesen am PC ↔ Hören am iPhone über die Satz-Zeitleiste (lva#1209).
+startProgressBridge();
 void hydrateProgress();
 // Geräte-Sync (lva#210): Fortschritt und Lesezeichen anderer Geräte übernehmen.
 void listen("sync-changed", () => void adoptSyncedProgress()).catch(() => {});

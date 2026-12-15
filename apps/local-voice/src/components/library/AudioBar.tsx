@@ -281,9 +281,13 @@ export const AudioBar: React.FC<Props> = ({
     [book.text?.origin, book.audio?.sync],
   );
   // Auch ohne offene Lesefläche: die Satzzeile über der Leiste braucht die Stelle.
+  // Mit Satz-Zeitleiste bleiben Handkorrekturen, gespeicherte Einschübe und die
+  // Suche aktiv; nur die automatische Erkennung ruht dort, wo die Zeitleiste
+  // die Stelle schon kennt (Lücken erkennt sie weiter).
   const live = useLiveSync({
     bookId: book.id,
-    enabled: !!text && transcriptSync.length === 0 && timelineSync.length === 0,
+    enabled: !!text && transcriptSync.length === 0,
+    skip: (ms) => coveredBy(timelineSync, ms),
     playing,
     positionMs: at * 1000,
     totalMs: total,
