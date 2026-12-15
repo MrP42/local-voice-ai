@@ -5030,7 +5030,7 @@
     },
     "retention": {
       "title": "Audio file retention",
-      "description": "Controls how long the recording is kept after the meeting ends.",
+      "description": "This setting applies to imports. Recorded audio is deleted when minutes are created or 24 hours after recording ends, whichever comes first. Deletion starts immediately if consent is withdrawn.",
       "afterMinutes": "Until minutes are generated",
       "days3": "3 days",
       "days14": "14 days",
@@ -5528,6 +5528,9 @@
         "generate": "Generate {{title}}"
       }
     },
+    "deleteAudio": "Delete audio",
+    "audioDeleted": "Audio deleted.",
+    "audioDeleteFailed": "Could not delete all audio. Please try again.",
     "detailsDialog": {
       "title": "Details",
       "close": "Close",

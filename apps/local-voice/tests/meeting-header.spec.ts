@@ -251,6 +251,43 @@ test.describe("Detailkopf", () => {
     await expect(page.getByRole("dialog", { name: "Details" })).toBeVisible();
   });
 
+  test("Ton löschen gibt die Player frei und behält die Besprechung", async ({
+    page,
+  }) => {
+    await openM2(page);
+    await page.getByTestId("date-chip").click();
+    const dialog = page.getByRole("dialog", { name: "Details" });
+    await dialog.getByRole("button", { name: "Ton löschen" }).click();
+    await expect
+      .poll(() => calls(page, "meetings_delete_audio"))
+      .toEqual([{ cmd: "meetings_delete_audio", args: { meetingId: "m2" } }]);
+    await expect(page.locator("audio[src]")).toHaveCount(0);
+    await expect(dialog.getByTestId("details-title")).toHaveText(TITLE_M2);
+    expect(await calls(page, "meetings_delete")).toEqual([]);
+  });
+
+  test("Ausstehende Tonlöschung bleibt sichtbar und lässt sich wiederholen", async ({
+    page,
+  }) => {
+    await openM2(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      const meeting = w.__meetings.find((m: { id: string }) => m.id === "m2");
+      meeting.mic_audio_path = null;
+      meeting.audio_retention_until = 0;
+      w.__segments = [];
+      w.__documents = [];
+      w.__emit("meeting-audio-removed", ["m2", true]);
+    });
+    await expect(page.getByText(/Ton konnte nicht vollständig/)).toBeVisible();
+    await expect(page.locator("audio[src]")).toHaveCount(0);
+    await page.getByTestId("date-chip").click();
+    const dialog = page.getByRole("dialog", { name: "Details" });
+    await expect(dialog.getByTestId("details-segments")).toHaveText("0");
+    await dialog.getByRole("button", { name: "Ton löschen" }).click();
+    await expect(page.getByText(/Ton konnte nicht vollständig/)).toHaveCount(0);
+  });
+
   test("Projekt-Chip und Menue: In Projekt verschieben oeffnet die Auswahl mit den aktuellen Projekten", async ({
     page,
   }) => {

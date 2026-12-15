@@ -263,7 +263,10 @@ pub(super) fn names_dir(path: &Path, dir: &Dir) -> bool {
 
 /// Der Besprechungsordner: Datenwurzel (Ordner der Datenbank) plus Besprechungs-ID,
 /// nie aus gespeicherten Pfaden. `None` bei einer ID, die kein einzelner Name ist.
-pub(super) fn meeting_dir(store: &MeetingStore, meeting_id: &str) -> Option<PathBuf> {
+pub(in crate::managers::meetings) fn meeting_dir(
+    store: &MeetingStore,
+    meeting_id: &str,
+) -> Option<PathBuf> {
     let mut parts = Path::new(meeting_id).components();
     let single = matches!(
         (parts.next(), parts.next()),
@@ -289,7 +292,7 @@ fn is_link(meta: &Metadata) -> bool {
 }
 
 /// Der geoeffnete Besprechungsordner: ein echtes Verzeichnis direkt in der Datenwurzel.
-pub(super) struct Folder {
+pub(in crate::managers::meetings) struct Folder {
     /// Pfad (Datenwurzel plus ID), zum Benennen der neuen Dateien in der Datenbank.
     pub path: PathBuf,
     /// Das Verzeichnis selbst: alles entsteht relativ dazu.
@@ -298,7 +301,7 @@ pub(super) struct Folder {
 
 /// Warum sich der Besprechungsordner nicht oeffnen laesst.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Unusable {
+pub(in crate::managers::meetings) enum Unusable {
     /// Gibt es nicht (mehr).
     Missing,
     /// Verweis, kein Verzeichnis oder keine einfache ID: nichts anlegen.
@@ -330,7 +333,10 @@ fn require_plain_dir(parent: &Dir, name: &Path) -> Result<(), Unusable> {
 /// Oeffnet den Besprechungsordner relativ zur Datenwurzel (siehe Moduldoku): vor dem
 /// Oeffnen als Nicht-Verweis geprueft, danach noch einmal, und das Handle muss derselbe
 /// Ordner sein wie der unter dem Pfad.
-pub(super) fn open_folder(store: &MeetingStore, meeting_id: &str) -> Result<Folder, Unusable> {
+pub(in crate::managers::meetings) fn open_folder(
+    store: &MeetingStore,
+    meeting_id: &str,
+) -> Result<Folder, Unusable> {
     let path = meeting_dir(store, meeting_id).ok_or(Unusable::Unsafe)?;
     let data_root = store.db_path().parent().ok_or(Unusable::Unsafe)?;
     let root = Dir::open_ambient_dir(data_root, ambient_authority()).map_err(|e| classify(&e))?;
@@ -343,6 +349,17 @@ pub(super) fn open_folder(store: &MeetingStore, meeting_id: &str) -> Result<Fold
         return Err(Unusable::Changed);
     }
     Ok(Folder { path, dir })
+}
+
+impl Folder {
+    pub(in crate::managers::meetings) fn open_trim(&self, name: &Path) -> Result<Dir, Unusable> {
+        require_plain_dir(&self.dir, name)?;
+        let dir = self.dir.open_dir(name).map_err(|e| classify(&e))?;
+        require_plain_dir(&self.dir, name)?;
+        names_dir(&self.path.join(name), &dir)
+            .then_some(dir)
+            .ok_or(Unusable::Changed)
+    }
 }
 
 // ---------------------------------------------------------------------------

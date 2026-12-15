@@ -562,6 +562,9 @@ pub(crate) fn einwilligungen_zuruecksetzen(
     plan_id: &str,
     jetzt: i64,
 ) -> Res<()> {
+    // #1219: Nur beim Terminwechsel zuerst den Stand zurücksetzen. So sieht
+    // meeting_revoke beim Verlauf keine entzogene Zustimmung. Die Aufnahmesperre
+    // reagiert weiterhin auf „offen“. Beides liegt in derselben Transaktion.
     for c in plan_store::einwilligungen(conn, plan_id)? {
         if c.state == besprechungsplanung::model::ConsentState::Offen
             && c.channel.is_none()
@@ -569,13 +572,18 @@ pub(crate) fn einwilligungen_zuruecksetzen(
         {
             continue;
         }
-        let offen = Consent {
-            state: besprechungsplanung::model::ConsentState::Offen,
-            channel: None,
-            recorded_at: None,
-            ..c
-        };
-        plan_store::einwilligung_setzen(conn, &offen, jetzt)?;
+        conn.execute(
+            "UPDATE meeting_plan_consents SET state = 'offen', channel = NULL, recorded_at = NULL
+             WHERE plan_id = ?1 AND person = ?2",
+            params![plan_id, c.person],
+        )
+        .map_err(sql)?;
+        conn.execute(
+            "INSERT INTO meeting_plan_consent_log (plan_id, person, state, logged_at)
+             VALUES (?1, ?2, 'offen', ?3)",
+            params![plan_id, c.person, jetzt],
+        )
+        .map_err(sql)?;
     }
     Ok(())
 }
@@ -1672,6 +1680,8 @@ pub(crate) fn aufnahme_tor(
                 SELECT block_generation FROM meeting_plan_bindings WHERE meeting_id = ?1
                 UNION ALL
                 SELECT block_generation FROM meeting_recording_blocks WHERE meeting_id = ?1
+                UNION ALL
+                SELECT 1 FROM meetings WHERE id = ?1 AND audio_state <> 'kept'
              )",
             [meeting_id],
             |r| r.get::<_, i64>(0),
@@ -2142,6 +2152,11 @@ fn tor_entscheiden(
                 });
                 break;
             }
+        }
+    }
+    if let Some(id) = target_meeting_id {
+        if crate::managers::meetings::retention::revoked(conn, id).map_err(sql)? {
+            grund.get_or_insert("abgelehnt");
         }
     }
     Ok(TorLesung { paare, grund })

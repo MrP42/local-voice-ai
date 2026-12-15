@@ -484,18 +484,11 @@ fn initialize_core_logic(app_handle: &AppHandle) {
         }
         // A meeting still marked 'recording' means the app died mid recording:
         // repair the WAV headers and hand the meeting back as 'ready'.
+        // #1219: before recovery opens any audio, then also while the app stays open.
+        managers::meetings::retention::start(app_handle, &store);
         recorder.recover_orphans();
         // Mehrere Audiodateien: Gruppen, deren Teile schon fertig sind, zusammenfuehren.
         managers::meetings::parts::resume_pending_later(app_handle.clone(), store.clone());
-        // Retention (Task 12): sweep for audio whose `audio_retention_until`
-        // already passed while the app was closed (e.g. a `Days(n)` policy).
-        // The `AfterMinutes` fast path also purges inline right after a
-        // protocol is generated, so this mainly catches the elapsed-days case.
-        if let Err(e) =
-            managers::meetings::retention::purge_due_audio(&store, chrono::Utc::now().timestamp())
-        {
-            log::warn!("meetings: startup retention purge failed: {e}");
-        }
         let index_store = store.clone(); // M4-P4b
         let calendar_store = store.clone(); // M5-P5b
         let workflow_store = store.clone(); // B2
@@ -2365,6 +2358,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::meeting_jobs::meetings_job_stop,
             commands::meeting_jobs::meetings_continue,
             commands::meetings::meetings_get_documents,
+            commands::meetings::meetings_delete_audio,
             commands::meetings::meetings_delete,
             commands::meetings::meetings_import_file,
             commands::meetings::meetings_import_audiobook_part,

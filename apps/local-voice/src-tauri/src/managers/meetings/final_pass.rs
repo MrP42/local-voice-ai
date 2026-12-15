@@ -1262,10 +1262,13 @@ fn final_pass(
         written_at: chrono::Utc::now().timestamp(),
         segments: snapshot.segments,
     };
-    if let Err(e) = write_live_copy(&dir, &copy) {
-        warn!("meetings: {LIVE_TRANSCRIPT_FILE} not written ({e}) - live transcript kept");
-        return Err(KeepReason::BackupFailed);
-    }
+    crate::managers::planning::unter_tor_schreiben(store, &meeting.id, |_| {
+        write_live_copy(&dir, &copy).map_err(|_| "backup_failed".to_string())
+    })
+    .map_err(|e| match e {
+        crate::managers::planning::SchreibFehler::Tor(_) => KeepReason::NoConsent,
+        crate::managers::planning::SchreibFehler::Schreiben(_) => KeepReason::BackupFailed,
+    })?;
 
     let granularity = if with_words { "word@1" } else { "segment@1" };
     let replaced = match turns {
@@ -5283,13 +5286,13 @@ mod tests {
         }
 
         /// Blocker 2: Tor offen, der Auftrag wird geplant -> Widerruf -> `run_job`: KEIN Aufruf
-        /// der Spracherkennung und des Sprecher-Modells, das Transkript bleibt. `run_job`
+        /// der Spracherkennung und des Sprecher-Modells, das Transkript entfällt. `run_job`
         /// entscheidet das Tor selbst (es gibt kein Tor mehr davor, das veralten koennte).
         #[test]
         fn a_revocation_after_planning_reaches_run_job_without_any_model_call() {
             let f = fixture(true, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-a", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let freigegeben = job(&f, run_plan(LARGE));
             assert_eq!(
                 crate::managers::planning::tor_pruefen_besprechung(&f.store, &f.id),
@@ -5304,7 +5307,7 @@ mod tests {
             assert_eq!(*runs.borrow(), 0, "kein Sprecher-Modell");
             assert!(env.loads.is_empty(), "nicht einmal ein Modell wird geladen");
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
-            assert_eq!(texte(&f), before, "Transkript unveraendert");
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
             assert_eq!(f.store.get_meeting(&f.id).unwrap().unwrap().status, "ready");
         }
 
@@ -5402,7 +5405,7 @@ mod tests {
         fn a_revocation_during_a_running_call_discards_its_result_and_stops_further_calls() {
             let f = fixture(true, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-e", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let db = f._dir.path().join("meetings.db");
             let plan_id = p.id.clone();
             let mut env = FakeEnv::new();
@@ -5422,21 +5425,17 @@ mod tests {
             let out = run_job(&f.store, &job(&f, run_plan(LARGE)), &mut env);
             assert_eq!(env.calls, 1, "kein weiterer Aufruf nach dem Widerruf");
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
-            assert_eq!(
-                texte(&f),
-                before,
-                "das verworfene Ergebnis steht nicht im Transkript"
-            );
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
         }
 
         /// (c) fuers Fortsetzen: Widerruf waehrend des ersten Nachhol-Blocks: strenger Lauf endet
-        /// `cancelled` und bleibt mit Marke fortsetzbar, ohne weiteren Aufruf.
+        /// `cancelled` mit Marke, ohne weiteren Aufruf.
         #[test]
-        fn a_revocation_during_a_catch_up_call_stops_the_resume_and_keeps_it_resumable() {
+        fn a_revocation_during_a_catch_up_call_stops_the_resume() {
             let f = fixture(true, MeetingStatus::Processing);
             let spec = partial_job(&f);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-f", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let db = f._dir.path().join("meetings.db");
             let plan_id = p.id.clone();
             let mut env = FakeEnv::new();
@@ -5453,7 +5452,7 @@ mod tests {
             }));
             run_job(&f.store, &spec, &mut env);
             assert_eq!(env.calls, 1);
-            assert_eq!(texte(&f), before);
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
             assert!(!marker(&f).is_null(), "Marke bleibt");
             assert_eq!(
                 f.store.get_meeting(&f.id).unwrap().unwrap().status,
@@ -5616,7 +5615,7 @@ mod tests {
         fn a_revoked_and_failed_first_attempt_is_not_retried() {
             let f = fixture(true, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-r2", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let mut env = FakeEnv::new();
             env.attempts = 3;
             env.fail_transcribe = true;
@@ -5624,7 +5623,7 @@ mod tests {
             let out = run_job(&f.store, &job(&f, run_plan(LARGE)), &mut env);
             assert_eq!(env.calls, 1, "genau ein Modellaufruf, keine Wiederholung");
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
-            assert_eq!(texte(&f), before);
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
         }
 
         /// R4-2, Gegenprobe: ohne Widerruf wird derselbe gescheiterte Versuch wiederholt, und zwar
@@ -5656,7 +5655,7 @@ mod tests {
         fn a_revoked_and_failed_first_catch_up_attempt_is_not_retried() {
             let f = fixture(true, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-r2c", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let mut spec = job(&f, FinalPlan::Keep(KeepReason::CpuOnly));
             spec.catch_up_model = Some("meeting-model".into());
             let mut env = FakeEnv::new();
@@ -5667,18 +5666,17 @@ mod tests {
             assert_eq!(env.calls, 1);
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
             assert_eq!(out.report.catch_up_gaps, 0);
-            assert_eq!(texte(&f), before);
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
         }
 
         /// R4-3: ein GEWOEHNLICHER Recovery-Lauf (keine Lauf-Marke, kein `PartialRerun`) wird
-        /// waehrend der Spracherkennung widerrufen: keine Luecke, der Status ist fortsetzbar
-        /// (`cancelled`), und nach der Zustimmung verarbeitet "Fortsetzen" den Rest wirklich.
+        /// während der Spracherkennung widerrufen. Kein Nachholen nach erneuter Zustimmung.
         #[test]
-        fn a_revocation_during_a_normal_catch_up_leaves_no_gap_and_stays_resumable() {
+        fn a_revocation_during_a_normal_catch_up_prevents_resume() {
             let f = fixture(true, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-r3", true);
             assert!(marker(&f).is_null(), "kein Neu-Lauf im Spiel");
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let mut spec = job(&f, FinalPlan::Keep(KeepReason::CpuOnly));
             spec.catch_up_model = Some("meeting-model".into());
             spec.recover_from = Some("processing".into());
@@ -5689,16 +5687,12 @@ mod tests {
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
             assert_eq!(out.report.catch_up_gaps, 0);
             assert_eq!(out.report.catch_up_segments, 0);
-            assert_eq!(
-                texte(&f),
-                before,
-                "weder der verworfene Block noch eine Luecke"
-            );
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
             keine_luecke(&f);
             assert_eq!(
                 f.store.get_meeting(&f.id).unwrap().unwrap().status,
                 "cancelled",
-                "fortsetzbar"
+                "abgebrochen"
             );
             assert!(!env.kinds().contains(&"final"), "kein TranscriptFinal");
             assert!(env.events.iter().any(|e| matches!(
@@ -5714,7 +5708,7 @@ mod tests {
             assert_eq!((env.calls, env.loads.len()), (0, 0));
             assert_eq!(zustand(&f), vorher);
 
-            // ... und mit Zustimmung holt es den Rest nach.
+            // Auch nach erneuter Zustimmung bleibt die Aufnahme gesperrt.
             crate::managers::planning::einwilligung_setzen(
                 &f.store,
                 &th::zustimmung(&p.id, th::BERT),
@@ -5723,16 +5717,17 @@ mod tests {
             .unwrap();
             let mut env = FakeEnv::new();
             let out = run_job(&f.store, &spec, &mut env);
-            assert_eq!(
-                out.report.catch_up_segments, 2,
-                "je Kanal die zweite Aeusserung"
-            );
+            assert_eq!((env.calls, env.loads.len()), (0, 0));
+            assert_eq!(out.report.catch_up_segments, 0);
             assert_eq!(out.report.catch_up_gaps, 0);
-            let segs = f.store.get_segments(&f.id).unwrap();
-            assert_eq!(segs.len(), 4);
-            assert!(segs[2].text.contains("meeting-model"));
-            keine_luecke(&f);
-            assert_eq!(f.store.get_meeting(&f.id).unwrap().unwrap().status, "ready");
+            assert!(texte(&f).is_empty());
+            assert!(f
+                .store
+                .get_meeting(&f.id)
+                .unwrap()
+                .unwrap()
+                .audio_paths()
+                .is_empty());
         }
 
         /// R4-3, Schreibebene: der Widerruf faellt ZWISCHEN Modell und Speichern (nach der
@@ -5741,12 +5736,11 @@ mod tests {
         fn the_store_refuses_a_model_result_once_the_gate_closed() {
             let f = fixture(true, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-r3b", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let delta = TranscriptDelta {
                 new_segments: vec![seg(2, 0, 3_000, 5_000)],
             };
-            // Ausserhalb von Modellarbeit ist das eine Aenderung von Hand: erlaubt, auch nach
-            // einem Widerruf (die Regel sperrt Transkription, nicht das Bearbeiten).
+            // Auch nach Ende der Modellarbeit darf kein altes Delta zurückkehren.
             let _arbeit = crate::managers::planning::Modellarbeit::beginnen(&f.id);
             widerrufen(&f, &p.id);
             let fehler = f.store.append_delta(&f.id, &delta).unwrap_err().to_string();
@@ -5755,18 +5749,17 @@ mod tests {
                 "{fehler}"
             );
             assert!(f.store.clear_segments(&f.id).is_err());
-            assert_eq!(texte(&f), before);
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
             assert!(!crate::managers::planning::unter_tor_sperre());
             drop(_arbeit);
-            f.store.append_delta(&f.id, &delta).unwrap();
-            assert_eq!(texte(&f).len(), before.len() + 1);
+            assert!(f.store.append_delta(&f.id, &delta).is_err());
+            assert!(texte(&f).is_empty());
         }
 
         /// R4-4: das Sprecher-Modell hat erfolgreich gerechnet (Turns, die Segmente zuordnen
-        /// wuerden), der Widerruf faellt in die Spracherkennung. Danach ist ALLES wie vorher:
-        /// Segmente, Revision, Epoche, Sprecherzeilen, Hinweise.
+        /// würden), der Widerruf fällt in die Spracherkennung. Auch die Hinweise entfallen.
         #[test]
-        fn a_revocation_during_stt_leaves_segments_speakers_and_hints_untouched() {
+        fn a_revocation_during_stt_clears_segments_speakers_and_hints() {
             // Gegenprobe: ohne Widerruf ordnet derselbe Lauf Sprecher zu.
             let g = fixture(true, MeetingStatus::Processing);
             let (mut env, _) = FakeEnv::new().with_turns(&two_speakers());
@@ -5781,12 +5774,12 @@ mod tests {
             let (mut env, runs) = FakeEnv::new().with_turns(&two_speakers());
             env.many_words = true;
             env.on_call = widerruf_im_aufruf(&f, &p.id, 1);
-            let vorher = zustand(&f);
+            assert!(!texte(&f).is_empty());
             let out = run_job(&f.store, &job(&f, run_plan(LARGE)), &mut env);
             assert_eq!(*runs.borrow(), 1, "die Sprecherberechnung ist gelaufen");
             assert_eq!(env.calls, 1, "Widerruf im ersten STT-Aufruf");
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
-            assert_eq!(zustand(&f), vorher);
+            assert!(texte(&f).is_empty());
             assert_eq!(f.store.speaker_hints(&f.id).unwrap(), None);
             assert!(f.store.speaker_rows(&f.id).unwrap().is_empty());
         }
@@ -5801,7 +5794,6 @@ mod tests {
             let (mut env, runs) = FakeEnv::new().with_turns(&two_speakers());
             // Die beiden Schritte von `run_job` einzeln, damit der Widerruf genau ZWISCHEN der
             // erfolgreichen Berechnung der Turns und dem Anwenden auf das Transkript liegt.
-            let vorher = zustand(&f);
             let spec = job(&f, FinalPlan::Keep(KeepReason::CpuOnly));
             let _arbeit = crate::managers::planning::Modellarbeit::beginnen(&f.id);
             let meeting = f.store.get_meeting(&f.id).unwrap().unwrap();
@@ -5810,6 +5802,7 @@ mod tests {
             assert!(turns.is_some(), "Turns berechnet");
             assert_eq!(*runs.borrow(), 1);
             widerrufen(&f, &p.id);
+            let vorher = zustand(&f);
             apply_speakers_to_live(&f.store, &meeting, turns.as_ref(), &mut env, &mut report);
             drop(_arbeit);
             assert_eq!(
@@ -5857,20 +5850,18 @@ mod tests {
             let c = f.store.get_connection().unwrap();
             assert_eq!(
                 super::super::super::variants::active_id(&c, &f.id).unwrap(),
-                Some(aktiv_vorher),
-                "die vom Nutzer gewaehlte Fassung bleibt aktiv"
+                None,
+                "auch die gewählte Fassung {aktiv_vorher} ist gelöscht"
             );
         }
 
         /// R4-5 / R4-3, Recovery ohne Neu-Lauf: nach einem spaeten Widerruf repariert der Auftrag
-        /// nur noch die Dateien (`prepare_orphan`, kein Modell): kein Nachholen, keine Luecke. Er
-        /// endet fortsetzbar (`cancelled`, nicht `ready`), und nach der Zustimmung verarbeitet
-        /// "Fortsetzen" den Rest.
+        /// keine Dateien und holt nach erneuter Zustimmung nichts nach.
         #[test]
         fn a_late_revocation_before_a_recovery_runs_no_model_and_writes_no_gap() {
             let f = fixture(true, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-r5b", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let mut spec = job(&f, FinalPlan::Keep(KeepReason::CpuOnly));
             spec.catch_up_model = Some("meeting-model".into());
             spec.recover_from = Some("processing".into());
@@ -5879,17 +5870,17 @@ mod tests {
             let out = run_job(&f.store, &spec, &mut env);
             assert_eq!((env.calls, env.loads.len(), *runs.borrow()), (0, 0, 0));
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
-            assert_eq!(texte(&f), before);
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
             keine_luecke(&f);
             // Nicht `ready`: der Rest gaelte sonst als erledigt, und "Fortsetzen" waere gesperrt.
             assert_eq!(
                 f.store.get_meeting(&f.id).unwrap().unwrap().status,
                 "cancelled",
-                "fortsetzbar"
+                "abgebrochen"
             );
             assert!(!env.kinds().contains(&"final"), "kein TranscriptFinal");
 
-            // Nach der Zustimmung holt "Fortsetzen" den Rest wirklich nach.
+            // Auch nach erneuter Zustimmung bleibt die Aufnahme gesperrt.
             crate::managers::planning::einwilligung_setzen(
                 &f.store,
                 &th::zustimmung(&p.id, th::BERT),
@@ -5899,23 +5890,22 @@ mod tests {
             spec.recover_from = Some("cancelled".into());
             let mut env = FakeEnv::new();
             let out = run_job(&f.store, &spec, &mut env);
-            assert_eq!(
-                out.report.catch_up_segments, 2,
-                "je Kanal die zweite Aeusserung"
-            );
+            assert_eq!((env.calls, env.loads.len()), (0, 0));
+            assert_eq!(out.report.catch_up_segments, 0);
             assert_eq!(out.report.catch_up_gaps, 0);
-            keine_luecke(&f);
-            assert_eq!(f.store.get_meeting(&f.id).unwrap().unwrap().status, "ready");
+            assert!(texte(&f).is_empty());
+            assert!(f
+                .store
+                .get_meeting(&f.id)
+                .unwrap()
+                .unwrap()
+                .audio_paths()
+                .is_empty());
         }
 
-        /// Import: beendet das Einwilligungs-Tor einen Import, dessen Audiodatei schon in der
-        /// Besprechung steht (`import::mark_refused`, der Endzustand von `run_import` nach
-        /// `nur_notizen`), bleibt er fortsetzbar: `cancelled` statt `failed`, das bis dahin
-        /// gespeicherte Transkript unveraendert, keine Luecke. "Fortsetzen" rechnet ohne
-        /// Zustimmung weiter nichts und holt den Rest danach wirklich nach. Ohne Audiodatei
-        /// (Ablehnung vor dem Dekodieren) gibt es nichts fortzusetzen: `failed`.
+        /// Auch ein unter Einwilligung verarbeiteter Import verliert die interne Kopie.
         #[test]
-        fn an_import_ended_by_the_gate_stays_resumable_and_is_caught_up_after_consent() {
+        fn a_revoked_import_cannot_be_resumed_after_consent() {
             use crate::managers::meetings::import::mark_refused;
             let dir = tempfile::tempdir().unwrap();
             let store = MeetingStore::open_at(&dir.path().join("meetings.db")).unwrap();
@@ -5954,7 +5944,7 @@ mod tests {
                     .map(|s| s.text)
                     .collect()
             };
-            let before = texte(&store);
+            assert!(texte(&store).is_empty());
 
             let status = mark_refused(
                 &store,
@@ -5962,16 +5952,11 @@ mod tests {
                 1_800_000_000,
                 &MeetingAudioRetention::Days(7),
             );
-            assert_eq!(status, "cancelled");
+            assert_eq!(status, "failed");
             let after = store.get_meeting(&m.id).unwrap().unwrap();
-            assert_eq!(after.status, "cancelled", "fortsetzbar, nicht gescheitert");
-            assert_eq!(
-                texte(&store),
-                before,
-                "Transkript unveraendert, keine Luecke"
-            );
+            assert_eq!(after.status, "failed");
+            assert!(after.audio_paths().is_empty());
 
-            // "Fortsetzen" ohne Zustimmung: kein Modell, kein Schreiben, weiter fortsetzbar.
             let spec = JobSpec {
                 meeting_id: m.id.clone(),
                 catch_up_model: Some("meeting-model".into()),
@@ -5987,13 +5972,10 @@ mod tests {
                 env.events.is_empty(),
                 "die Ablehnung gewinnt, bevor etwas fortgesetzt wird"
             );
-            assert_eq!(texte(&store), before);
-            assert_eq!(
-                store.get_meeting(&m.id).unwrap().unwrap().status,
-                "cancelled"
-            );
+            assert!(texte(&store).is_empty());
+            assert_eq!(store.get_meeting(&m.id).unwrap().unwrap().status, "failed");
 
-            // Nach der Zustimmung holt dasselbe "Fortsetzen" den Rest nach, ohne Luecke.
+            // Auch eine neue Zustimmung erlaubt keinen Zugriff.
             crate::managers::planning::einwilligung_setzen(
                 &store,
                 &th::zustimmung(&p.id, th::BERT),
@@ -6002,17 +5984,9 @@ mod tests {
             .unwrap();
             let mut env = FakeEnv::new();
             let out = run_job(&store, &spec, &mut env);
-            assert!(out.report.catch_up_segments >= 1);
-            assert_eq!(out.report.catch_up_gaps, 0);
-            let segs = store.get_segments(&m.id).unwrap();
-            assert!(
-                segs.iter().map(|s| s.end_ms).max().unwrap() >= 5_000,
-                "bis zum Ende"
-            );
-            assert!(segs
-                .iter()
-                .all(|s| !s.text.starts_with("[Nicht transkribiert")));
-            assert_eq!(store.get_meeting(&m.id).unwrap().unwrap().status, "ready");
+            assert_eq!((env.calls, env.loads.len()), (0, 0));
+            assert_eq!(out.report.catch_up_segments, 0);
+            assert!(texte(&store).is_empty());
 
             // Ohne Audiodatei gibt es nichts fortzusetzen.
             let leer = store
@@ -6033,18 +6007,13 @@ mod tests {
             );
         }
 
-        /// R5-2: das Laden des Modells scheitert, und waehrenddessen widerruft eine Person. Der
-        /// Luecken-Marker fuer den Rest wird vom Schreibschutz des Tors verworfen. Das ist kein
-        /// erledigtes Nachholen: kein Modellaufruf, Segmente unveraendert, keine Luecke, Status
-        /// `cancelled`, kein `TranscriptFinal`; nach der Zustimmung holt "Fortsetzen" den Rest
-        /// wirklich nach. EINE Spur (wie ein Import): es gibt danach keine weitere Spur, deren
-        /// Pruefung vor dem Laden die Ablehnung ohnehin bemerkte; der verworfene Marker ist die
-        /// einzige Stelle, an der sie auffaellt.
+        /// R5-2: Widerruf während des Ladens. Auch der Lücken-Marker darf das
+        /// Transkript nicht neu anlegen.
         #[test]
-        fn a_gap_marker_refused_by_the_gate_leaves_the_catch_up_resumable() {
+        fn a_gap_marker_refused_by_the_gate_cannot_restore_revoked_audio() {
             let f = fixture(false, MeetingStatus::Processing);
             let (p, _) = th::plan_fuer_besprechung(&f.store, &f.id, "u-r5-2", true);
-            let before = texte(&f);
+            assert!(!texte(&f).is_empty());
             let mut spec = job(&f, FinalPlan::Keep(KeepReason::CpuOnly));
             spec.catch_up_model = Some("meeting-model".into());
             spec.recover_from = Some("processing".into());
@@ -6067,17 +6036,17 @@ mod tests {
             assert_eq!(env.calls, 0, "kein Modellaufruf");
             assert_eq!(out.report.catch_up_gaps, 0);
             assert_eq!(out.report.catch_up_segments, 0);
-            assert_eq!(texte(&f), before, "Segmente unveraendert");
+            assert!(texte(&f).is_empty(), "Widerruf löscht das Transkript");
             keine_luecke(&f);
             assert_eq!(out.report.kept, Some(KeepReason::NoConsent));
             assert_eq!(
                 f.store.get_meeting(&f.id).unwrap().unwrap().status,
                 "cancelled",
-                "fortsetzbar, nicht erledigt"
+                "abgebrochen"
             );
             assert!(!env.kinds().contains(&"final"), "kein TranscriptFinal");
 
-            // Nach der Zustimmung holt "Fortsetzen" den Rest nach.
+            // Auch nach erneuter Zustimmung bleibt die Aufnahme gesperrt.
             crate::managers::planning::einwilligung_setzen(
                 &f.store,
                 &th::zustimmung(&p.id, th::BERT),
@@ -6087,13 +6056,17 @@ mod tests {
             spec.recover_from = Some("cancelled".into());
             let mut env = FakeEnv::new();
             let out = run_job(&f.store, &spec, &mut env);
-            assert_eq!(
-                out.report.catch_up_segments, 1,
-                "die zweite Aeusserung der Spur"
-            );
+            assert_eq!((env.calls, env.loads.len()), (0, 0));
+            assert_eq!(out.report.catch_up_segments, 0);
             assert_eq!(out.report.catch_up_gaps, 0);
-            keine_luecke(&f);
-            assert_eq!(f.store.get_meeting(&f.id).unwrap().unwrap().status, "ready");
+            assert!(texte(&f).is_empty());
+            assert!(f
+                .store
+                .get_meeting(&f.id)
+                .unwrap()
+                .unwrap()
+                .audio_paths()
+                .is_empty());
         }
 
         /// R5-3: das Tor laesst sich vor einem Modellaufruf nicht LESEN (Datenbankfehler,

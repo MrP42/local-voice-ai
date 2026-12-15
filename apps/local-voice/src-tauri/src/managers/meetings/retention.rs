@@ -9,8 +9,21 @@
 //! cascade (a tombstoned meeting must never leave an orphaned WAV behind).
 
 use log::warn;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::store::{Meeting, MeetingStore};
+use super::store::MeetingStore;
+
+pub(super) static RECORDINGS_STARTED: AtomicUsize = AtomicUsize::new(0);
+pub(super) static IMPORTS_REFUSED: AtomicUsize = AtomicUsize::new(0);
+
+/// Nur im eigenen, geprüften Ordner dekodieren. So erreicht auch der
+/// Löschlauf nach einem Absturz die WAV des Decoders.
+pub(super) fn media_dir(store: &MeetingStore, id: &str) -> Result<std::path::PathBuf, String> {
+    let path = super::trim::meeting_dir(store, id).ok_or("meeting_dir_failed")?;
+    std::fs::create_dir_all(&path).map_err(|_| "meeting_dir_failed")?;
+    super::trim::open_folder(store, id).map_err(|_| "meeting_dir_failed")?;
+    Ok(path)
+}
 
 /// How long a meeting's audio survives after the meeting ends.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, specta::Type)]
@@ -45,143 +58,277 @@ pub fn retention_until(
     }
 }
 
-/// Outcome of one attempted file deletion. `removed` is true only when this
-/// call actually unlinked the file (for the "files actually deleted"
-/// counters). `cleared` is true when the DB path may safely be nulled —
-/// either `removed`, or the file was already gone (`NotFound`, e.g. a
-/// previous sweep that died between deleting the file and clearing the
-/// path). Any other error (permission denied, file still open, ...) leaves
-/// `cleared` false so the caller keeps both the path and the retention
-/// marker for a retry.
-struct DeleteOutcome {
-    path: String,
-    removed: bool,
-    cleared: bool,
-}
-
-fn delete_audio_file(path: &str) -> DeleteOutcome {
-    let (removed, cleared) = match std::fs::remove_file(path) {
-        Ok(()) => (true, true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, true),
-        Err(e) => {
-            // Path only, never file content — D9 log privacy.
-            warn!("meetings: could not delete audio file {path}: {e}");
-            (false, false)
-        }
-    };
-    DeleteOutcome {
-        path: path.to_string(),
-        removed,
-        cleared,
-    }
-}
-
-/// Pure decision logic: given a meeting's current mic/system paths and the
-/// delete outcome for each path that was attempted, decides which of the two
-/// DB columns may be cleared. A path that was never attempted (already
-/// `None`) counts as cleared (there is nothing to keep). Exposed separately
-/// from the filesystem I/O so the retry-on-failure behaviour is unit
-/// testable without depending on a platform-specific way to make a file
-/// undeletable.
-fn paths_to_clear(
-    mic: Option<&str>,
-    system: Option<&str>,
-    outcomes: &[DeleteOutcome],
-) -> (bool, bool) {
-    let was_cleared = |candidate: &str| {
-        outcomes
-            .iter()
-            .find(|o| o.path == candidate)
-            .map(|o| o.cleared)
-            .unwrap_or(true)
-    };
-    (
-        mic.map(was_cleared).unwrap_or(true),
-        system.map(was_cleared).unwrap_or(true),
+/// Permanent, even when the same person consents again. Also used inside
+/// the planning gate's read and write transactions.
+pub(crate) fn revoked(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM meetings WHERE id = ?1 AND audio_state = 'revoked')",
+        [id],
+        |r| r.get(0),
     )
 }
 
-/// Hard-deletes one meeting's own audio files and updates its DB state
-/// honestly: a path (and, if both are gone, the retention marker) is only
-/// cleared once its file is actually gone (removed now, or already
-/// `NotFound`). If deletion fails for another reason (locked file,
-/// permissions, ...) the path AND the retention marker are kept so the next
-/// sweep retries instead of silently losing the pointer to audio that is
-/// still on disk. Returns the number of files actually removed. Shared by
-/// `purge_due_audio` (the startup/periodic sweep) and the `AfterMinutes`
-/// fast path right after a protocol is generated (`minutes::generate_minutes`).
-pub fn purge_meeting_audio(store: &MeetingStore, meeting: &Meeting) -> u32 {
-    let paths = meeting.audio_paths();
-    let outcomes: Vec<DeleteOutcome> = paths.iter().map(|p| delete_audio_file(p)).collect();
-    // M2-P2c2: die entechote Kopie der Mikrofonspur (`mic_aec.wav`) teilt das
-    // Schicksal der `mic.wav`; ist sie nicht loeschbar, bleibt auch der
-    // mic-Pfad fuer den naechsten Versuch stehen.
-    let derived: Vec<DeleteOutcome> = meeting
-        .mic_audio_path
-        .as_deref()
-        .map(super::derived_audio_paths)
-        .unwrap_or_default()
-        .iter()
-        .map(|p| delete_audio_file(p))
-        .collect();
-    let deleted = outcomes
-        .iter()
-        .chain(&derived)
-        .filter(|o| o.removed)
-        .count() as u32;
-
-    let (clear_mic, clear_system) = paths_to_clear(
-        meeting.mic_audio_path.as_deref(),
-        meeting.system_audio_path.as_deref(),
-        &outcomes,
-    );
-    let clear_mic = clear_mic && derived.iter().all(|o| o.cleared);
-    let new_mic = if clear_mic {
-        None
-    } else {
-        meeting.mic_audio_path.as_deref()
-    };
-    let new_system = if clear_system {
-        None
-    } else {
-        meeting.system_audio_path.as_deref()
-    };
-    if let Err(e) = store.set_audio_paths(&meeting.id, new_mic, new_system, meeting.duration_ms) {
-        warn!(
-            "meetings: purge could not update audio paths for {}: {e}",
-            meeting.id
-        );
+pub(crate) fn check_access(store: &MeetingStore, id: &str) -> Result<(), String> {
+    let conn = store.get_connection().map_err(|_| "store_failed")?;
+    if revoked(&conn, id).map_err(|_| "store_failed")? {
+        return Err("nur_notizen: abgelehnt".into());
     }
-
-    if clear_mic && clear_system {
-        if let Err(e) = store.set_retention_until(&meeting.id, None) {
-            warn!(
-                "meetings: purge could not clear retention marker for {}: {e}",
-                meeting.id
-            );
-        }
-    } else {
-        warn!(
-            "meetings: purge kept {} due for retry — at least one audio file could not be deleted",
-            meeting.id
-        );
-    }
-
-    deleted
+    Ok(())
 }
 
-/// Hard-deletes every audio file whose meeting is due (`audio_retention_until
-/// <= now_unix`). See `purge_meeting_audio` for the per-meeting honesty
-/// guarantee. Returns the number of files actually removed across all due
-/// meetings.
+pub(crate) fn locked(store: &MeetingStore, id: &str) -> anyhow::Result<bool> {
+    Ok(store.get_connection()?.query_row(
+        "SELECT audio_state <> 'kept' FROM meetings WHERE id = ?1 AND deleted_at IS NULL",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Removal {
+    Temporary,
+    Audio,
+    Revoked,
+}
+
+/// Never interpret a database path or the original import as a deletion target.
+/// The app owns the WAVs in this one folder, including obsolete and unfinished trims.
+fn remove_tracks(
+    store: &MeetingStore,
+    id: &str,
+    removal: Removal,
+    app: Option<&tauri::AppHandle>,
+) -> (u32, bool) {
+    use super::trim::{open_folder, Unusable};
+    use tauri::Manager;
+    let home = match open_folder(store, id) {
+        Ok(home) => home,
+        Err(Unusable::Missing) => return (0, true),
+        Err(_) => return (0, false),
+    };
+    let mut deleted = 0;
+    let mut complete = true;
+    let mut dirs = vec![(home.dir.try_clone(), home.path.clone())];
+    while let Some((dir, path)) = dirs.pop() {
+        let Ok(dir) = dir else {
+            complete = false;
+            continue;
+        };
+        let Ok(entries) = dir.entries() else {
+            complete = false;
+            continue;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                complete = false;
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if removal == Removal::Temporary
+                && !(name.starts_with("lva-media-") && name.ends_with(".wav"))
+            {
+                continue;
+            }
+            if path == home.path
+                && name
+                    .strip_prefix("trim-")
+                    .is_some_and(|s| ulid::Ulid::from_string(s).is_ok())
+            {
+                match home.open_trim(name.as_ref()) {
+                    Ok(trim) => dirs.push((Ok(trim), path.join(name))),
+                    Err(_) => complete = false,
+                }
+                continue;
+            }
+            let audio =
+                name.ends_with(".wav") || name.ends_with(".wav.tmp") || name.ends_with(".wav.part");
+            let derived = matches!(
+                name,
+                "transcript_live.json" | "transcript_live.json.tmp" | "protokoll.md"
+            ) || (name.starts_with("protokoll_") && name.ends_with(".md"));
+            if audio || (removal == Removal::Revoked && derived) {
+                if let Some(app) = app {
+                    let _ = app.asset_protocol_scope().forbid_file(path.join(name));
+                }
+                match dir.remove_file(name) {
+                    Ok(()) => deleted += 1,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(_) => complete = false,
+                }
+            }
+        }
+    }
+    (deleted, complete)
+}
+
+/// Mark first, unlink second. The pending marker survives a crash or a locked
+/// file. A concurrent revocation upgrades a tone-only request and must win.
+pub(crate) fn delete_audio(
+    store: &MeetingStore,
+    id: &str,
+    app: Option<&tauri::AppHandle>,
+) -> anyhow::Result<(u32, bool)> {
+    use tauri::{Emitter, Manager};
+    let conn = store.get_connection()?;
+    conn.execute(
+        "UPDATE meetings SET audio_state = 'deleted'
+         WHERE id = ?1 AND deleted_at IS NULL AND audio_state = 'kept'
+           AND (mic_audio_path IS NOT NULL OR system_audio_path IS NOT NULL)",
+        [id],
+    )?;
+    let (state, pending): (String, bool) = conn.query_row(
+        "SELECT audio_state, audio_retention_until IS 0 FROM meetings
+         WHERE id = ?1 AND (deleted_at IS NULL OR audio_state <> 'kept')",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if state == "kept" || !pending {
+        return Ok((0, true));
+    }
+    let withdrawn = state == "revoked";
+    if withdrawn {
+        crate::managers::people::prep::cache_clear();
+        crate::commands::meeting_voiceprint::forget_meeting(id);
+        let _ = super::job::global().stop(id);
+    }
+    if let Some(app) = app {
+        let _ = app.emit("meeting-audio-removed", (id, withdrawn));
+    }
+    let removal = if withdrawn {
+        Removal::Revoked
+    } else {
+        Removal::Audio
+    };
+    // ffmpeg oder eine begonnene Kopie kann die Datei nach dem ersten
+    // Durchlauf noch anlegen. Erst nach Ende des Auftrags quittieren.
+    let writing = withdrawn && super::job::global().is_running(id);
+    let (deleted, complete) = remove_tracks(store, id, removal, app);
+    let complete = complete && !writing;
+    if !complete {
+        if let (Some(app), Some(folder)) = (app, super::trim::meeting_dir(store, id)) {
+            app.asset_protocol_scope().forbid_directory(folder, true)?;
+        }
+    } else {
+        conn.execute(
+            "UPDATE meetings SET audio_retention_until = NULL WHERE id = ?1 AND audio_state = ?2",
+            [id, &state],
+        )?;
+    }
+    Ok((deleted, complete))
+}
+
+// Apply the cap to older recordings too. After a crash the start is the
+// earliest possible end time. Never extend a shorter, existing deadline.
+fn prepare_startup(store: &MeetingStore) -> anyhow::Result<()> {
+    let conn = store.get_connection()?;
+    conn.execute(
+        "UPDATE meetings SET audio_retention_until = min(
+             coalesce(audio_retention_until, 9223372036854775807),
+             coalesce(ended_at, capture_started_at, created_at) + 86400),
+             audio_state = CASE WHEN EXISTS (SELECT 1 FROM meeting_documents
+                 WHERE meeting_id = meetings.id AND kind = 'minutes')
+                 THEN 'deleted' ELSE 'kept' END
+         WHERE source IN ('live','youtube') AND deleted_at IS NULL AND audio_state = 'kept'
+           AND (mic_audio_path IS NOT NULL OR system_audio_path IS NOT NULL)",
+        [],
+    )?;
+    Ok(())
+}
+
+fn cleanup_temporary(store: &MeetingStore) -> anyhow::Result<()> {
+    let conn = store.get_connection()?;
+    // Der TempPath-Guard konnte nach einem Absturz nicht mehr laufen. Auch
+    // bei weiter aufbewahrtem Ton gehören Dekodierkopien nicht zum Bestand.
+    let mut stmt = conn.prepare("SELECT id FROM meetings WHERE source IN ('import','youtube')")?;
+    let mut failed = 0;
+    for id in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        let id = id?;
+        if !super::job::global().is_running(&id)
+            && !remove_tracks(store, &id, Removal::Temporary, None).1
+        {
+            failed += 1;
+        }
+    }
+    anyhow::ensure!(failed == 0, "temporary audio deletions pending: {failed}");
+    Ok(())
+}
+
+// Der Recorder setzt vor dem Abschluss den Status auf „processing“. Fehlt
+// danach die Endzeit, zählt der tatsächliche Aufnahmestart. Nur bei Altbeständen
+// ohne beide Zeitpunkte bleibt die frühere Anlage als sichere Untergrenze.
+fn repair_deadlines(store: &MeetingStore) -> anyhow::Result<()> {
+    store.get_connection()?.execute(
+        "UPDATE meetings SET audio_retention_until = coalesce(ended_at, capture_started_at, created_at) + 86400
+         WHERE source IN ('live','youtube') AND status <> 'recording' AND deleted_at IS NULL
+           AND audio_state = 'kept' AND audio_retention_until IS NULL
+           AND (mic_audio_path IS NOT NULL OR system_audio_path IS NOT NULL)",
+        [],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn start(app: &tauri::AppHandle, store: &std::sync::Arc<MeetingStore>) {
+    let app = app.clone();
+    let store = store.clone();
+    let mut prepared = false;
+    let mut cleaned = false;
+    let mut run = move || {
+        let started = RECORDINGS_STARTED.swap(0, Ordering::Relaxed);
+        let refused = IMPORTS_REFUSED.swap(0, Ordering::Relaxed);
+        if started + refused > 0 {
+            log::info!("meetings: recordings started: {started}, imports refused: {refused}");
+        }
+        let deadlines = if prepared {
+            repair_deadlines(&store)
+        } else {
+            prepare_startup(&store)
+        };
+        prepared |= deadlines.is_ok();
+        cleaned = cleaned || cleanup_temporary(&store).is_ok();
+        // Sweep one tick ahead so the polling interval does not extend the cap.
+        if sweep(&store, chrono::Utc::now().timestamp() + 10, Some(&app)).is_err()
+            || deadlines.is_err()
+            || !cleaned
+        {
+            warn!("meetings: audio deletion sweeps failed: 1");
+        }
+    };
+    run();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        run();
+    });
+}
+
 pub fn purge_due_audio(store: &MeetingStore, now_unix: i64) -> anyhow::Result<u32> {
-    let due = store.meetings_with_due_audio(now_unix)?;
-    let mut deleted = 0u32;
-    for meeting in due {
-        if store.audiobook_retains_audio(&meeting.id)? {
+    sweep(store, now_unix, None)
+}
+
+pub(crate) fn sweep(
+    store: &MeetingStore,
+    now_unix: i64,
+    app: Option<&tauri::AppHandle>,
+) -> anyhow::Result<u32> {
+    let mut deleted = 0;
+    let mut failed = 0;
+    for meeting in store.meetings_with_due_audio(now_unix)? {
+        if meeting.deleted_at.is_none()
+            && !locked(store, &meeting.id)?
+            && store.audiobook_retains_audio(&meeting.id)?
+        {
             continue;
         }
-        deleted += purge_meeting_audio(store, &meeting);
+        match delete_audio(store, &meeting.id, app) {
+            Ok((n, complete)) => {
+                deleted += n;
+                failed += u32::from(!complete);
+            }
+            Err(_) => failed += 1,
+        }
+    }
+    if failed > 0 {
+        warn!("meetings: audio deletion pending: {failed}");
     }
     Ok(deleted)
 }
@@ -197,8 +344,7 @@ pub fn delete_audio_files(paths: &[String]) -> u32 {
     paths
         .iter()
         .flat_map(|p| std::iter::once(p.clone()).chain(super::derived_audio_paths(p)))
-        .map(|p| delete_audio_file(&p))
-        .filter(|o| o.removed)
+        .filter(|p| std::fs::remove_file(p).is_ok())
         .count() as u32
 }
 
@@ -243,6 +389,377 @@ mod tests {
     }
 
     #[test]
+    fn withdrawal_while_decoding_blocks_the_late_import_even_after_consent() {
+        use crate::managers::planning::{self, testhilfe as th};
+        let (s, _dir) = store();
+        let id = s
+            .create_meeting("T", MeetingSource::Import, None)
+            .unwrap()
+            .id;
+        let (plan, _) = th::plan_fuer_besprechung(&s, &id, "decode", true);
+        planning::tor_pruefen_besprechung(&s, &id).unwrap();
+        let job = super::super::job::global()
+            .try_start(&id, std::sync::Arc::new(|_| {}))
+            .unwrap();
+        let dir = media_dir(&s, &id).unwrap();
+        let temp = crate::media::temporary_wav(&dir).unwrap().keep().unwrap();
+        planning::einwilligung_setzen(&s, &th::widerruf(&plan.id, th::ANNA), th::NOW + 1).unwrap();
+        assert_eq!(delete_audio(&s, &id, None).unwrap(), (1, false));
+        assert!(!temp.exists());
+        assert!(job.handle().is_stopped());
+        let late = dir.join("import.wav");
+        std::fs::write(&late, b"RIFF").unwrap();
+        drop(job);
+        assert_eq!(purge_due_audio(&s, 1).unwrap(), 1);
+        assert!(!late.exists());
+        planning::einwilligung_setzen(&s, &th::zustimmung(&plan.id, th::ANNA), th::NOW + 2)
+            .unwrap();
+        assert!(planning::tor_pruefen_besprechung(&s, &id).is_err());
+        assert!(s
+            .set_audio_paths(&id, Some("import.wav"), None, None)
+            .is_err());
+    }
+
+    #[test]
+    fn resetting_the_appointment_preserves_audio_but_explicit_open_revokes() {
+        use crate::managers::planning::{self, testhilfe as th};
+        let (s, _dir) = store();
+        let id = s.create_meeting("T", MeetingSource::Live, None).unwrap().id;
+        let (plan, _) = th::plan_fuer_besprechung(&s, &id, "reset", true);
+        planning::tor_pruefen_besprechung(&s, &id).unwrap();
+        s.begin_capture(&id, Some("mic.wav"), None).unwrap();
+        planning::identitaet_loesen(&s, &plan.id, th::NOW + 1).unwrap();
+        assert!(!locked(&s, &id).unwrap());
+        assert!(planning::tor_pruefen_besprechung(&s, &id).is_err());
+        let open = planning::einwilligungen(&s, &plan.id).unwrap().remove(0);
+        planning::einwilligung_setzen(&s, &th::zustimmung(&plan.id, &open.person), th::NOW + 2)
+            .unwrap();
+        planning::einwilligung_setzen(&s, &open, th::NOW + 3).unwrap();
+        assert!(revoked(&s.get_connection().unwrap(), &id).unwrap());
+    }
+
+    #[test]
+    fn migration_honours_a_past_withdrawal_only_for_recordings_already_bound() {
+        use super::super::store::MIGRATIONS;
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        let migrations = rusqlite_migration::Migrations::new(MIGRATIONS.to_vec());
+        migrations
+            .to_version(&mut db, MIGRATIONS.len() - 1)
+            .unwrap();
+        db.execute_batch(
+            "INSERT INTO meetings(id,title,status,source,created_at,updated_at,mic_audio_path)
+             VALUES ('m','M','ready','live',1,1,'mic.wav'), ('later','L','ready','live',1,1,'mic.wav'),
+                    ('bare','R','ready','live',1,1,'mic.wav'), ('open','O','ready','live',1,1,'mic.wav');
+             UPDATE meetings SET metadata_json = '{\"capture_open\":{\"at\":1234}}' WHERE id = 'later';
+             INSERT INTO meeting_plans(id,title,goal_type,goal_text,duration_min,transcription_planned,status,created_at,updated_at)
+             VALUES ('p','t','t','t',1,1,'ok',1,1);
+             INSERT INTO meeting_plan_bindings(meeting_id,plan_id,attendees_json,created_at)
+             VALUES ('m','p','[\"a@example.org\"]',1000), ('later','p','[\"a@example.org\"]',4000),
+                    ('bare','p','[\"b@example.org\"]',1000), ('open','p','[\"c@example.org\"]',1000);
+             INSERT INTO meeting_plan_consent_log(plan_id,person,state,logged_at)
+             VALUES ('p','a@example.org','zugestimmt',900), ('p','a@example.org','abgelehnt',2000),
+                    ('p','a@example.org','zugestimmt',3000),
+                    ('p','b@example.org','zugestimmt',900), ('p','b@example.org','offen',2000),
+                    ('p','b@example.org','zugestimmt',3000),
+                    ('p','c@example.org','zugestimmt',900);
+             INSERT INTO meeting_plan_consent_log(plan_id,person,state,logged_at,channel,recorded_at)
+             VALUES ('p','c@example.org','offen',2000,'muendlich_bei_start',2000);
+             INSERT INTO meeting_plan_consents VALUES ('p','a@example.org','zugestimmt','test',3000);
+             INSERT INTO meeting_plan_consents VALUES ('p','b@example.org','zugestimmt','test',3000);
+             INSERT INTO transcripts(id,meeting_id,created_at,updated_at) VALUES ('t','m',1,1);",
+        ).unwrap();
+        migrations.to_latest(&mut db).unwrap();
+        assert!(revoked(&db, "m").unwrap());
+        assert!(!revoked(&db, "later").unwrap());
+        assert_eq!(
+            db.query_row(
+                "SELECT capture_started_at FROM meetings WHERE id = 'later'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
+            1234
+        );
+        assert!(revoked(&db, "bare").unwrap());
+        assert!(revoked(&db, "open").unwrap());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM transcripts", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn widerruf_loescht_beide_spuren_auch_bei_erneuter_zustimmung() {
+        use crate::managers::planning::{self, testhilfe as th};
+        let (s, dir) = store();
+        let id = s
+            .create_meeting("T", MeetingSource::Live, Some(1))
+            .unwrap()
+            .id;
+        let (plan, _) = th::plan_fuer_besprechung(&s, &id, "u-1219", true);
+        planning::tor_pruefen_besprechung(&s, &id).unwrap();
+        let folder = dir.path().join(&id);
+        std::fs::create_dir(&folder).unwrap();
+        let files = [
+            "mic.wav",
+            "system.wav",
+            "mic_aec.wav",
+            "system.wav.tmp",
+            "transcript_live.json",
+            "protokoll_2026-12-15_12-00-00.md",
+        ];
+        for name in files {
+            std::fs::write(folder.join(name), b"RIFF").unwrap();
+        }
+        s.begin_capture(
+            &id,
+            folder.join("mic.wav").to_str(),
+            folder.join("system.wav").to_str(),
+        )
+        .unwrap();
+        let note = super::super::notes::model::NoteBlock {
+            id: "n".into(),
+            kind: super::super::notes::model::NoteBlockKind::Paragraph,
+            text: "Selbst geschrieben".into(),
+            at_ms: Some(12),
+            checked: false,
+        };
+        s.save_notes(&id, std::slice::from_ref(&note), 0).unwrap();
+        let delta = super::super::store::TranscriptDelta {
+            new_segments: vec![],
+        };
+        s.append_delta(&id, &delta).unwrap();
+        s.upsert_document(&id, "enhanced_notes", "json", "{}", None)
+            .unwrap();
+        s.get_connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO chat_messages VALUES ('a','t','assistant','summary',?1,NULL,1)",
+                [serde_json::json!([{"meeting_id": id}]).to_string()],
+            )
+            .unwrap();
+        planning::einwilligung_setzen(&s, &th::widerruf(&plan.id, "absent@example.org"), th::NOW)
+            .unwrap();
+        assert_eq!(s.get_documents(&id).unwrap().len(), 1);
+        planning::einwilligung_setzen(&s, &th::widerruf(&plan.id, th::ANNA), th::NOW + 1).unwrap();
+        planning::einwilligung_setzen(&s, &th::zustimmung(&plan.id, th::ANNA), th::NOW + 2)
+            .unwrap();
+        assert!(planning::tor_pruefen_besprechung(&s, &id).is_err());
+        assert!(super::super::export::build_bundle(&s, &id).is_err());
+        assert!(s.ki_lage(&id).is_err());
+        assert!(s.append_delta(&id, &delta).is_err());
+        assert!(s
+            .upsert_document(&id, "minutes", "markdown", "late", None)
+            .is_err());
+        assert!(s
+            .set_audio_paths(&id, folder.join("mic.wav").to_str(), None, None)
+            .is_err());
+        assert_eq!(s.get_notes(&id).unwrap().blocks, [note]);
+        assert!(s.get_documents(&id).unwrap().is_empty());
+        let db = s.get_connection().unwrap();
+        for table in [
+            "transcripts",
+            "transcript_deltas",
+            "meeting_documents",
+            "chat_messages",
+        ] {
+            assert_eq!(
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        purge_due_audio(&s, chrono::Utc::now().timestamp()).unwrap();
+        for name in files {
+            assert!(!folder.join(name).exists(), "{name}");
+        }
+        assert!(s
+            .get_meeting(&id)
+            .unwrap()
+            .unwrap()
+            .audio_paths()
+            .is_empty());
+    }
+
+    #[test]
+    fn live_audio_expires_at_minutes_or_one_day_even_with_forever() {
+        for minutes in [false, true] {
+            let (s, dir) = store();
+            let id = s
+                .create_meeting("T", MeetingSource::Live, Some(1))
+                .unwrap()
+                .id;
+            let folder = dir.path().join(&id);
+            let trim = folder.join(format!("trim-{}", ulid::Ulid::new()));
+            std::fs::create_dir_all(&trim).unwrap();
+            let mic = trim.join("mic.wav");
+            let old = folder.join("mic.wav");
+            for path in [&mic, &old] {
+                std::fs::write(path, b"RIFF").unwrap();
+            }
+            s.set_audio_paths(&id, mic.to_str(), None, Some(10))
+                .unwrap();
+            s.set_ended_at(&id, 100).unwrap();
+            s.set_retention_until(&id, None).unwrap();
+            assert_eq!(purge_due_audio(&s, 86499).unwrap(), 0);
+            if minutes {
+                s.upsert_document(&id, "minutes", "markdown", "Protokoll", None)
+                    .unwrap();
+            }
+            assert_eq!(
+                purge_due_audio(&s, if minutes { 86499 } else { 86500 }).unwrap(),
+                2
+            );
+            assert!(!mic.exists() && !old.exists());
+            assert_eq!(s.get_documents(&id).unwrap().len(), usize::from(minutes));
+        }
+    }
+
+    #[test]
+    fn repair_uses_capture_time_even_for_an_old_entry_or_a_future_meeting_date() {
+        use super::super::{
+            metadata::MetadataEdit, recorder::begin_live_row, store::MeetingStatus,
+        };
+        for future in [false, true] {
+            let (s, dir) = store();
+            let id = s.create_empty_meeting("Alt", None).unwrap().id;
+            s.get_connection()
+                .unwrap()
+                .execute("UPDATE meetings SET created_at = 1 WHERE id = ?1", [&id])
+                .unwrap();
+            begin_live_row(&s, "T", 1, Some(&id)).unwrap();
+            let mic = dir.path().join(&id).join("mic.wav");
+            std::fs::create_dir(dir.path().join(&id)).unwrap();
+            std::fs::write(&mic, b"RIFF").unwrap();
+            let before = chrono::Utc::now().timestamp();
+            s.begin_capture(&id, mic.to_str(), None).unwrap();
+            let after = chrono::Utc::now().timestamp();
+            s.set_status(&id, MeetingStatus::Processing).unwrap();
+            if future {
+                s.end_capture(&id).unwrap();
+                s.update_metadata(
+                    &id,
+                    &MetadataEdit {
+                        started_at: Some(after + 86400 * 10),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                prepare_startup(&s).unwrap();
+            } else {
+                repair_deadlines(&s).unwrap();
+            }
+            assert_eq!(purge_due_audio(&s, before + 10).unwrap(), 0);
+            assert!(mic.exists());
+            assert_eq!(purge_due_audio(&s, after + 86400).unwrap(), 1);
+            assert!(!mic.exists());
+        }
+    }
+
+    #[test]
+    fn periodic_repair_after_a_failed_end_time_write_skips_running_recordings() {
+        use super::super::store::MeetingStatus;
+        let (s, _dir) = store();
+        let m = s.create_meeting("T", MeetingSource::Live, None).unwrap();
+        s.begin_capture(&m.id, Some("mic.wav"), None).unwrap();
+        repair_deadlines(&s).unwrap();
+        assert_eq!(
+            s.get_meeting(&m.id).unwrap().unwrap().audio_retention_until,
+            None
+        );
+        s.set_status(&m.id, MeetingStatus::Processing).unwrap();
+        let conn = s.get_connection().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_end BEFORE UPDATE OF ended_at ON meetings
+                            BEGIN SELECT RAISE(ABORT, 'write failed'); END;",
+        )
+        .unwrap();
+        assert!(s.set_ended_at(&m.id, m.created_at + 100).is_err());
+        conn.execute_batch("DROP TRIGGER fail_end").unwrap();
+        repair_deadlines(&s).unwrap();
+        assert_eq!(
+            s.get_meeting(&m.id).unwrap().unwrap().audio_retention_until,
+            Some(capture_start(&s, &m.id) + 86400)
+        );
+    }
+
+    #[test]
+    fn startup_removes_orphaned_decoder_temp_but_keeps_the_import() {
+        let (s, dir) = store();
+        let id = s
+            .create_meeting("T", MeetingSource::Import, None)
+            .unwrap()
+            .id;
+        let folder = dir.path().join(&id);
+        std::fs::create_dir(&folder).unwrap();
+        let path = crate::media::temporary_wav(&folder)
+            .unwrap()
+            .keep()
+            .unwrap();
+        assert_eq!(path.parent(), Some(folder.as_path()));
+        std::fs::write(&path, b"RIFF").unwrap();
+        let audio = folder.join("import.wav");
+        std::fs::write(&audio, b"RIFF").unwrap();
+        let reopened = MeetingStore::open_at(s.db_path()).unwrap();
+        cleanup_temporary(&reopened).unwrap();
+        assert!(!path.exists());
+        assert!(audio.exists());
+    }
+
+    fn capture_start(s: &MeetingStore, id: &str) -> i64 {
+        s.metadata_json(id).unwrap().unwrap()["capture_open"]["at"]
+            .as_i64()
+            .unwrap()
+    }
+
+    #[test]
+    fn startup_caps_an_unfinished_recording_without_extending_an_earlier_deadline() {
+        let (s, _dir) = store();
+        let id = s
+            .create_meeting("T", MeetingSource::Live, Some(1))
+            .unwrap()
+            .id;
+        s.begin_capture(&id, Some("mic.wav"), None).unwrap();
+        let start = capture_start(&s, &id);
+        for earlier in [None, Some(start + 60)] {
+            s.set_retention_until(&id, earlier).unwrap();
+            prepare_startup(&s).unwrap();
+            assert_eq!(
+                s.get_meeting(&id).unwrap().unwrap().audio_retention_until,
+                earlier.or(Some(start + 86400))
+            );
+        }
+    }
+
+    #[test]
+    fn manual_delete_only_removes_owned_audio() {
+        let (s, dir) = store();
+        let id = s
+            .create_meeting("T", MeetingSource::Import, None)
+            .unwrap()
+            .id;
+        let folder = dir.path().join(&id);
+        std::fs::create_dir(&folder).unwrap();
+        let original = dir.path().join("original.wav");
+        let copy = folder.join("import.wav");
+        let minutes = folder.join("protokoll.md");
+        for path in [&original, &copy, &minutes] {
+            std::fs::write(path, b"test").unwrap();
+        }
+        s.set_audio_paths(&id, copy.to_str(), original.to_str(), None)
+            .unwrap();
+        s.upsert_document(&id, "minutes", "markdown", "Protokoll", None)
+            .unwrap();
+        assert_eq!(delete_audio(&s, &id, None).unwrap(), (1, true));
+        assert!(original.exists() && minutes.exists() && !copy.exists());
+        assert_eq!(s.get_documents(&id).unwrap().len(), 1);
+        assert_eq!(delete_audio(&s, &id, None).unwrap(), (0, true));
+    }
+
+    #[test]
     fn after_minutes_policy_expires_once_minutes_exist() {
         let p = MeetingAudioRetention::AfterMinutes;
         assert_eq!(retention_until(&p, 1_000, 900, false), None);
@@ -267,8 +784,8 @@ mod tests {
     }
 
     /// Regression for the review finding: a `Days(n)` expiry must stay
-    /// anchored to the meeting's real `ended_at` (persisted via
-    /// `set_ended_at`, mirroring what `stop()`/import do) even when it is
+    /// anchored to the import's real `ended_at` (persisted via
+    /// `set_ended_at`) even when it is
     /// recomputed much later — e.g. once minutes are generated well after
     /// the meeting ended. Recomputing with "now" instead of the stored
     /// `ended_at` would silently push the expiry further into the future
@@ -276,7 +793,9 @@ mod tests {
     #[test]
     fn days_retention_stays_anchored_to_stored_ended_at_when_recomputed_later() {
         let (s, _dir) = store();
-        let meeting = s.create_meeting("T", MeetingSource::Live, Some(1)).unwrap();
+        let meeting = s
+            .create_meeting("T", MeetingSource::Import, Some(1))
+            .unwrap();
 
         let ended_at = 1_000_000;
         s.set_ended_at(&meeting.id, ended_at).unwrap();
@@ -284,7 +803,7 @@ mod tests {
         let policy = MeetingAudioRetention::Days(3);
         let expected = Some(ended_at + 3 * 86_400);
 
-        // Computed right at meeting end (mirrors `stop()`).
+        // Computed at import time.
         let now_at_end = ended_at + 100;
         let until_at_end = retention_until(&policy, now_at_end, ended_at, false);
         s.set_retention_until(&meeting.id, until_at_end).unwrap();
@@ -306,8 +825,10 @@ mod tests {
         let (s, dir) = store();
         let meeting = s.create_meeting("T", MeetingSource::Live, Some(1)).unwrap();
 
-        let mic_path = dir.path().join("mic.wav");
-        let system_path = dir.path().join("system.wav");
+        let folder = dir.path().join(&meeting.id);
+        std::fs::create_dir(&folder).unwrap();
+        let mic_path = folder.join("mic.wav");
+        let system_path = folder.join("system.wav");
         std::fs::write(&mic_path, b"RIFF....WAVEfmt ").unwrap();
         std::fs::write(&system_path, b"RIFF....WAVEfmt ").unwrap();
 
@@ -336,43 +857,6 @@ mod tests {
             s.meetings_with_due_audio(1_000_000).unwrap().is_empty(),
             "nichts mehr faellig"
         );
-    }
-
-    // -- Review finding #2: purge must not claim deletion that didn't happen --
-
-    #[test]
-    fn paths_to_clear_keeps_a_path_whose_deletion_failed() {
-        let outcomes = vec![
-            DeleteOutcome {
-                path: "mic.wav".into(),
-                removed: false,
-                cleared: false, // e.g. locked / permission denied
-            },
-            DeleteOutcome {
-                path: "system.wav".into(),
-                removed: true,
-                cleared: true,
-            },
-        ];
-        let (clear_mic, clear_system) =
-            paths_to_clear(Some("mic.wav"), Some("system.wav"), &outcomes);
-        assert!(!clear_mic, "an undeletable file must keep its DB path");
-        assert!(clear_system, "a successfully deleted file clears its path");
-    }
-
-    #[test]
-    fn paths_to_clear_clears_a_path_that_was_already_gone() {
-        let outcomes = vec![DeleteOutcome {
-            path: "mic.wav".into(),
-            removed: false, // NotFound: nothing to unlink
-            cleared: true,  // but nothing left to keep a pointer to either
-        }];
-        let (clear_mic, clear_system) = paths_to_clear(Some("mic.wav"), None, &outcomes);
-        assert!(
-            clear_mic,
-            "NotFound clears the path just like a real delete"
-        );
-        assert!(clear_system, "a path that was never set is trivially clear");
     }
 
     #[test]
@@ -410,13 +894,15 @@ mod tests {
     /// stand-in for "a file that exists at the stored path but cannot be
     /// removed by `remove_file`".
     #[test]
-    fn purge_keeps_path_and_marker_when_the_file_cannot_be_deleted() {
+    fn purge_hides_path_and_retries_after_restart() {
         let (s, dir) = store();
         let meeting = s.create_meeting("T", MeetingSource::Live, Some(1)).unwrap();
 
         // A directory at the audio path: `remove_file` errors on it (neither
         // `Ok` nor `NotFound`) on every platform, deterministically.
-        let mic_path = dir.path().join("mic.wav");
+        let folder = dir.path().join(&meeting.id);
+        std::fs::create_dir(&folder).unwrap();
+        let mic_path = folder.join("mic.wav");
         std::fs::create_dir(&mic_path).unwrap();
 
         s.set_audio_paths(&meeting.id, mic_path.to_str(), None, Some(1_000))
@@ -429,15 +915,38 @@ mod tests {
         assert!(mic_path.exists(), "file must survive an undeletable purge");
 
         let stored = s.get_meeting(&meeting.id).unwrap().unwrap();
+        assert!(stored.audio_paths().is_empty());
+        assert_eq!(stored.audio_retention_until, Some(0));
+        std::fs::remove_dir(&mic_path).unwrap();
+        std::fs::write(&mic_path, b"RIFF").unwrap();
+        let reopened = MeetingStore::open_at(s.db_path()).unwrap();
+        assert_eq!(purge_due_audio(&reopened, 1001).unwrap(), 1);
+        assert!(!mic_path.exists());
         assert_eq!(
-            stored.mic_audio_path.as_deref(),
-            mic_path.to_str(),
-            "path must be kept so a real orphan isn't created"
+            reopened
+                .get_meeting(&meeting.id)
+                .unwrap()
+                .unwrap()
+                .audio_retention_until,
+            None
         );
-        assert!(
-            stored.audio_retention_until.is_some(),
-            "retention marker must survive so the next sweep retries"
-        );
+    }
+
+    #[test]
+    fn tombstone_does_not_cancel_a_failed_deletion() {
+        let (s, dir) = store();
+        let id = s.create_meeting("T", MeetingSource::Live, None).unwrap().id;
+        let mic = dir.path().join(&id).join("mic.wav");
+        std::fs::create_dir_all(&mic).unwrap();
+        s.begin_capture(&id, mic.to_str(), None).unwrap();
+        assert_eq!(delete_audio(&s, &id, None).unwrap(), (0, false));
+        s.soft_delete_meeting(&id).unwrap();
+        std::fs::remove_dir(&mic).unwrap();
+        std::fs::write(&mic, b"RIFF").unwrap();
+        let reopened = MeetingStore::open_at(s.db_path()).unwrap();
+        assert_eq!(purge_due_audio(&reopened, 1001).unwrap(), 1);
+        assert!(!mic.exists());
+        assert!(reopened.meetings_with_due_audio(1002).unwrap().is_empty());
     }
 
     #[test]
@@ -445,7 +954,9 @@ mod tests {
         let (s, dir) = store();
         let meeting = s.create_meeting("T", MeetingSource::Live, Some(1)).unwrap();
 
-        let mic_path = dir.path().join("mic.wav");
+        let folder = dir.path().join(&meeting.id);
+        std::fs::create_dir(&folder).unwrap();
+        let mic_path = folder.join("mic.wav");
         std::fs::write(&mic_path, b"RIFF....WAVEfmt ").unwrap();
         s.set_audio_paths(&meeting.id, mic_path.to_str(), None, Some(1_000))
             .unwrap();
@@ -463,8 +974,10 @@ mod tests {
     fn purge_and_delete_also_remove_the_echo_free_mic_track() {
         let (s, dir) = store();
         let meeting = s.create_meeting("T", MeetingSource::Live, Some(1)).unwrap();
-        let mic_path = dir.path().join("mic.wav");
-        let aec_path = dir.path().join(super::super::MIC_AEC_FILE);
+        let folder = dir.path().join(&meeting.id);
+        std::fs::create_dir(&folder).unwrap();
+        let mic_path = folder.join("mic.wav");
+        let aec_path = folder.join(super::super::MIC_AEC_FILE);
         std::fs::write(&mic_path, b"RIFF....WAVEfmt ").unwrap();
         std::fs::write(&aec_path, b"RIFF....WAVEfmt ").unwrap();
         s.set_audio_paths(&meeting.id, mic_path.to_str(), None, Some(1_000))

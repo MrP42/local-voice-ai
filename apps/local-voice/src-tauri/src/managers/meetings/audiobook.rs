@@ -848,7 +848,8 @@ mod tests {
             .unwrap()
             .id;
         let book_wav = dir.path().join("retained.wav");
-        let meeting_wav = dir.path().join("expired.wav");
+        std::fs::create_dir(dir.path().join(&meeting)).unwrap();
+        let meeting_wav = dir.path().join(&meeting).join("expired.wav");
         std::fs::write(&book_wav, b"synthetic").unwrap();
         std::fs::write(&meeting_wav, b"synthetic").unwrap();
         for (id, wav) in [(&id, &book_wav), (&meeting, &meeting_wav)] {

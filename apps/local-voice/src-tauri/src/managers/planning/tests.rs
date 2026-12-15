@@ -177,8 +177,15 @@ fn planning_steps_follow_the_crate() {
 }
 
 fn dump(conn: &Connection, table: &str) -> Vec<String> {
+    // #1219 ergänzt den Zustand und den hier unbekannten Aufnahmestart.
+    let columns =
+        if table == "meetings" && conn.prepare("SELECT audio_state FROM meetings").is_err() {
+            "*, 'kept', NULL"
+        } else {
+            "*"
+        };
     let mut st = conn
-        .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+        .prepare(&format!("SELECT {columns} FROM {table} ORDER BY rowid"))
         .unwrap();
     let n = st.column_count();
     st.query_map([], |row| {

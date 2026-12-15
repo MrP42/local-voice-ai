@@ -10,6 +10,7 @@ import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
 import { StatusChip } from "./MeetingHeader";
 import { MeetingMetadataForm } from "./MeetingMetadataForm";
+import { DeleteAudioButton } from "./DeleteAudioButton";
 import { MeetingAiRelease } from "./MeetingAiRelease";
 import type { QueuePlace } from "@/lib/meetingQueue";
 
@@ -32,6 +33,8 @@ interface MeetingDetailsDialogProps {
   onOpenChange: (open: boolean) => void;
   meeting: Meeting;
   progress?: LiveProgress;
+  releasePlayers?: () => Promise<void>;
+  reload?: () => Promise<boolean>;
   segmentCount: number;
   projectNames: string[];
   /** U7: Platz in der Import-Warteschlange, solange die Besprechung wartet. */
@@ -75,6 +78,8 @@ export const MeetingDetailsDialog: React.FC<MeetingDetailsDialogProps> = ({
   onOpenChange,
   meeting,
   progress,
+  releasePlayers,
+  reload,
   segmentCount,
   projectNames,
   queue,
@@ -306,10 +311,26 @@ export const MeetingDetailsDialog: React.FC<MeetingDetailsDialogProps> = ({
     {
       key: "retention",
       label: t("meetings.meta.retentionUntil"),
-      value:
-        meeting.audio_retention_until !== null
-          ? dateTime(meeting.audio_retention_until)
-          : t("meetings.detailsDialog.retentionNever"),
+      value: (
+        <>
+          {meeting.audio_retention_until === 0
+            ? null
+            : meeting.audio_retention_until !== null
+              ? dateTime(meeting.audio_retention_until)
+              : tracks.length > 0
+                ? t("meetings.detailsDialog.retentionNever")
+                : t("meetings.detailsDialog.trackNone")}
+          {(tracks.length > 0 || meeting.audio_retention_until === 0) && (
+            <DeleteAudioButton
+              key={meeting.id}
+              meetingId={meeting.id}
+              pending={meeting.audio_retention_until === 0}
+              releasePlayers={releasePlayers}
+              reload={reload}
+            />
+          )}
+        </>
+      ),
     },
     {
       key: "segments",

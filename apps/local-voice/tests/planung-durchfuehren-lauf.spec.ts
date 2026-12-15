@@ -142,6 +142,11 @@ test("Widerruf sperrt Transkription und erhält frühere Nachweise", async ({
   await expect(sperre(page)).toBeVisible();
   await expect(sperre(page)).toContainText("b@example.org");
   await expect(sperre(page)).toContainText(/Zustimmung fehlt/i);
+  await sperre(page).getByRole("button", { name: "Ton löschen" }).click();
+  expect(await aufrufe(page)).toContainEqual([
+    "meetings_delete_audio",
+    { meetingId: "m_aufnahme" },
+  ]);
   await expect.poll(() => anzahlPruefungen(page)).toBeGreaterThan(pruefungen);
   await expect(verlauf).toHaveCount(vorher.length + 1);
   await expect(verlauf.first()).toContainText("b@example.org");

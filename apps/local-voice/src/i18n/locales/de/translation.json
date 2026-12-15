@@ -5030,7 +5030,7 @@
     },
     "retention": {
       "title": "Aufbewahrung der Audiodatei",
-      "description": "Bestimmt, wie lange die Aufnahme nach dem Ende der Besprechung aufbewahrt wird.",
+      "description": "Diese Einstellung gilt für importierte Dateien. Bei Aufnahmen wird der Ton nach dem Protokoll gelöscht, spätestens 24 Stunden nach Aufnahmeende. Bei Widerruf beginnt die Löschung sofort.",
       "afterMinutes": "Bis das Protokoll erstellt ist",
       "days3": "3 Tage",
       "days14": "14 Tage",
@@ -5528,6 +5528,9 @@
         "generate": "{{title}} erzeugen"
       }
     },
+    "deleteAudio": "Ton löschen",
+    "audioDeleted": "Der Ton ist gelöscht.",
+    "audioDeleteFailed": "Ton konnte nicht vollständig gelöscht werden. Bitte erneut versuchen.",
     "detailsDialog": {
       "title": "Details",
       "close": "Schließen",

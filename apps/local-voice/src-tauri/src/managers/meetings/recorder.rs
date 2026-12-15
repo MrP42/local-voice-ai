@@ -464,31 +464,20 @@ pub(crate) fn discard_failed_start(
     meeting_id: &str,
     dir: &std::path::Path,
 ) -> Rueckfall {
-    let mut vollstaendig = true;
-    if let Err(e) = store.set_status(meeting_id, MeetingStatus::Failed) {
-        warn!("meetings: failed start of {meeting_id}: status not stored: {e}");
-        vollstaendig = false;
-    }
+    let mut vollstaendig = store.set_status(meeting_id, MeetingStatus::Failed).is_ok();
     // lva#538, fail-closed: hat die Pipeline vor dem Abbruch schon Saetze gespeichert (oder
     // laesst sich das nicht pruefen), bleiben Transkript UND Audio stehen. Geloescht wird
     // nur, was nachweislich leer ist.
     match store.get_segments(meeting_id) {
         Ok(segments) if segments.is_empty() => {}
         Ok(_) | Err(_) => {
-            warn!("meetings: failed start of {meeting_id}: a transcript exists or is unreadable - audio kept");
             return Rueckfall::Unvollstaendig;
         }
     }
     vollstaendig &= remove_capture_files(dir);
-    if let Err(e) = store.set_audio_paths(meeting_id, None, None, None) {
-        warn!("meetings: failed start of {meeting_id}: audio paths not cleared: {e}");
-        vollstaendig = false;
-    }
+    vollstaendig &= store.set_audio_paths(meeting_id, None, None, None).is_ok();
     // Es gibt kein Audio mehr, das der Marker schuetzen koennte.
-    if let Err(e) = store.end_capture(meeting_id) {
-        warn!("meetings: failed start of {meeting_id}: capture marker not cleared: {e}");
-        vollstaendig = false;
-    }
+    vollstaendig &= store.end_capture(meeting_id).is_ok();
     Rueckfall::wenn(vollstaendig)
 }
 
@@ -506,9 +495,8 @@ pub(crate) fn remove_capture_files(dir: &std::path::Path) -> bool {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            // Pfad nur, nie Inhalt (Log-Datenschutz).
-            Err(e) => {
-                warn!("meetings: could not remove {path:?} after a failed start: {e}");
+            Err(_) => {
+                warn!("meetings: recording files not removed: 1");
                 alle_weg = false;
             }
         }
@@ -1405,7 +1393,6 @@ fn capture_beenden(
 /// `Err`. Die typisierte Ablehnung lässt den Worker auch geparkte Texte verwerfen.
 /// `abgelehnt` sperrt die Aufnahme einmalig.
 pub(crate) fn live_block_gated(
-    meeting_id: &str,
     told: &AtomicBool,
     call: impl FnOnce() -> Result<Vec<crate::managers::transcription::TimedSegment>, String>,
     abgelehnt: impl FnOnce(),
@@ -1413,7 +1400,6 @@ pub(crate) fn live_block_gated(
     match call() {
         Ok(segments) => super::dsp::LiveBlock::Segments(segments),
         Err(code) => {
-            warn!("meetings: Block nicht transkribiert ({meeting_id}, {code})");
             if !told.swap(true, Ordering::Relaxed) {
                 abgelehnt();
             }
@@ -1484,7 +1470,7 @@ fn start_hinter_tor(
         &crate::managers::planning::Gebunden,
         LiveHalter,
     ) -> Result<Meeting, String>,
-    zuruecksetzen: impl FnOnce(&str, &str) -> Rueckfall,
+    zuruecksetzen: impl FnOnce(&str) -> Rueckfall,
 ) -> Result<Meeting, String> {
     let store = umfeld.store();
     let (angelegt, live) = umfeld.finals().start_unter_tor(
@@ -1505,24 +1491,24 @@ fn start_hinter_tor(
         // Die Zeile steht, die Bindung nicht: aufraeumen, ausserhalb der Tor-Sperre. Der
         // Rueckfall ist hier ohne Folge fuer Bindungen (es gibt keine neue).
         Angelegt::BindungFehlt(meeting, e) => {
-            let _ = zuruecksetzen(&meeting.id, &e);
+            let _ = zuruecksetzen(&meeting.id);
             return Err(e);
         }
     };
     let meeting_id = meeting.id.clone();
     vor_aufbau(&meeting_id)?;
     let started = aufbauen(meeting, &gebunden, live);
-    let Err(e) = &started else { return started };
-    match zuruecksetzen(&meeting_id, e) {
+    if started.is_ok() {
+        return started;
+    }
+    match zuruecksetzen(&meeting_id) {
         Rueckfall::Vollstaendig => {
             // Nichts wurde aufgenommen und nichts blieb: was DIESER Start gebunden hat, faellt
             // wieder weg.
             crate::managers::planning::bindung_verwerfen(store, gebunden);
         }
         Rueckfall::Unvollstaendig => {
-            info!(
-                "meetings: Start von {meeting_id} gescheitert, Rueckfall unvollstaendig: Ton oder Saetze bleiben, die Bindungen an die Planung auch"
-            );
+            warn!("meetings: incomplete recording start rollbacks: 1");
         }
     }
     started
@@ -1535,20 +1521,15 @@ fn undo_live_start(
     umfeld: &dyn StartUmfeld,
     target_meeting_id: Option<&str>,
     meeting_id: &str,
-    e: &str,
 ) -> Rueckfall {
     match target_meeting_id {
-        Some(target) => undo_live_target_start(umfeld, target, e),
+        Some(target) => undo_live_target_start(umfeld, target),
         // #15: eine neue Besprechung bleibt als `failed` stehen, ohne die
         // Null-Header-WAVs und ohne dass der naechste App-Start sie als
         // "Absturzrest" wiederbelebt.
         None => match umfeld.daten_ordner() {
-            Ok(base) => {
-                info!("meetings: Start gescheitert ({e}), {meeting_id} wird aufgeraeumt");
-                discard_failed_start(umfeld.store(), meeting_id, &base.join(meeting_id))
-            }
-            Err(err) => {
-                warn!("meetings: Start gescheitert, Datenordner unbekannt ({err})");
+            Ok(base) => discard_failed_start(umfeld.store(), meeting_id, &base.join(meeting_id)),
+            Err(_) => {
                 let _ = umfeld.store().set_status(meeting_id, MeetingStatus::Failed);
                 Rueckfall::Unvollstaendig
             }
@@ -1561,38 +1542,22 @@ fn undo_live_start(
 /// (die Pipeline hat schon Saetze gespeichert, die Datenbank antwortet nicht), steht er auf
 /// `failed`, mit Transkript und Audio. `Vollstaendig` nur, wenn der Eintrag leer ist UND der
 /// Ordner der Aufnahme weg ist.
-fn undo_live_target_start(umfeld: &dyn StartUmfeld, target: &str, error: &str) -> Rueckfall {
+fn undo_live_target_start(umfeld: &dyn StartUmfeld, target: &str) -> Rueckfall {
     let store = umfeld.store();
     match store.restore_empty_meeting(target) {
         Ok(true) => {
-            info!("meetings: Start gescheitert ({error}), Eintrag {target} ist wieder leer");
             let entfernt = match umfeld.daten_ordner() {
                 Ok(dir) => match std::fs::remove_dir_all(dir.join(target)) {
                     Ok(()) => true,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                    Err(e) => {
-                        warn!("meetings: Aufnahmeordner von {target} nicht entfernt: {e}");
-                        false
-                    }
+                    Err(_) => false,
                 },
-                Err(err) => {
-                    warn!("meetings: Datenordner unbekannt, Aufnahme von {target} bleibt ({err})");
-                    false
-                }
+                Err(_) => false,
             };
             umfeld.zeile_wiederhergestellt(target);
             Rueckfall::wenn(entfernt)
         }
-        Ok(false) => {
-            warn!(
-                "meetings: Eintrag {target} nicht wiederherstellbar, wird `failed` (Audio bleibt)"
-            );
-            let _ = store.set_status(target, MeetingStatus::Failed);
-            umfeld.zeile_gescheitert(target);
-            Rueckfall::Unvollstaendig
-        }
-        Err(err) => {
-            warn!("meetings: Eintrag {target} nicht wiederhergestellt: {err}");
+        Ok(false) | Err(_) => {
             let _ = store.set_status(target, MeetingStatus::Failed);
             umfeld.zeile_gescheitert(target);
             Rueckfall::Unvollstaendig
@@ -1620,16 +1585,12 @@ fn undo_playback_start(umfeld: &dyn StartUmfeld, meeting_id: &str) -> Rueckfall 
         Ok(true) => {
             let entfernt = match umfeld.daten_ordner() {
                 Ok(base) => remove_capture_files(&base.join(meeting_id)),
-                Err(err) => {
-                    warn!("meetings: Mitschnitt gescheitert, Datenordner unbekannt ({err})");
-                    false
-                }
+                Err(_) => false,
             };
             umfeld.zeile_wiederhergestellt(meeting_id);
             Rueckfall::wenn(entfernt)
         }
         Ok(false) | Err(_) => {
-            warn!("meetings: Eintrag {meeting_id} nicht wiederhergestellt, wird `failed`");
             let _ = store.set_status(meeting_id, MeetingStatus::Failed);
             umfeld.zeile_gescheitert(meeting_id);
             Rueckfall::Unvollstaendig
@@ -1656,15 +1617,9 @@ fn wirksam_veroeffentlichen(
     // seit der Bindung gewinnt) und nur der Merker umgelegt. Scheitert die Pruefung, wurde nichts
     // aufgenommen: die Sitzung faellt durch die Barriere, der Start gilt als gescheitert und der
     // Aufrufer raeumt auf.
-    if let Err(code) = gebunden.wirksam(store, || {
+    gebunden.wirksam(store, || {
         wirksam.store(true, Ordering::Release);
-    }) {
-        info!(
-            "meetings: Start nicht wirksam ({}, {code})",
-            gebunden.meeting_id()
-        );
-        return Err(code);
-    }
+    })?;
     nach_wirksam();
     // Zustand und Sitzung zusammen unter der Sperre des Lebenszyklus und erst jetzt, wo die
     // Captures laufen (#15). Ein Stopp, der zwischen der Pruefung und hier kam, hat den
@@ -1919,7 +1874,7 @@ impl MeetingRecorderManager {
                     &starting,
                 )
             },
-            |meeting_id, e| undo_live_start(self, target_meeting_id, meeting_id, e),
+            |meeting_id| undo_live_start(self, target_meeting_id, meeting_id),
         );
         // G2 (#497): erst der erfolgreiche Start verbraucht den Dialog und
         // uebernimmt seinen Nachweis; gescheiterte Starts lassen ihn offen.
@@ -2008,10 +1963,7 @@ impl MeetingRecorderManager {
                     &starting,
                 )
             },
-            |meeting_id, e| {
-                info!("meetings: Mitschnitt gescheitert ({e}), {meeting_id} wird zurueckgesetzt");
-                undo_playback_start(self, meeting_id)
-            },
+            |meeting_id| undo_playback_start(self, meeting_id),
         )
     }
 
@@ -2156,7 +2108,7 @@ impl MeetingRecorderManager {
         self.set_indicator(Some(sources));
         self.emit_state(&meeting_id, "recording", false);
         self.start_write_watch(&meeting_id, write_flags, watch_stop, wirksam);
-        info!("meetings: recording started ({meeting_id})");
+        super::retention::RECORDINGS_STARTED.fetch_add(1, Ordering::Relaxed);
         Ok(meeting)
     }
 
@@ -2460,7 +2412,6 @@ impl MeetingRecorderManager {
             cfg,
             move |chunk: &Chunk| {
                 live_block_gated(
-                    &gate_meeting,
                     &refusal_told,
                     || {
                         super::import::transcribe_chunk_resilient(
@@ -2570,6 +2521,18 @@ impl MeetingRecorderManager {
         session: RecordingSession,
         stopping: StopTicket<'_, RecordingSession>,
     ) -> Result<String, String> {
+        let ended_at = chrono::Utc::now().timestamp();
+        let lock = super::retention::locked(&self.store, &session.meeting_id);
+        if !matches!(lock, Ok(false)) {
+            let id = session.meeting_id.clone();
+            self.discard_running(session, stopping);
+            let _ = self.store.set_status(&id, MeetingStatus::Cancelled);
+            let _ = self.store.set_ended_at(&id, ended_at);
+            let _ = self.store.end_capture(&id);
+            lock.map_err(|_| "store_failed")?;
+            let _ = super::retention::delete_audio(&self.store, &id, Some(&self.app));
+            return Ok(id);
+        }
         let (parts, capture_end, _finalizing) = capture_beenden(session, stopping, |id| {
             self.emit_error(id, "mic_stream_error")
         });
@@ -2684,16 +2647,10 @@ impl MeetingRecorderManager {
         // minutes document exists yet at this point. `ended_at` is recorded
         // here so later recomputations (e.g. after minutes generation) stay
         // anchored to this moment instead of drifting to whenever they run.
-        let now = chrono::Utc::now().timestamp();
-        if let Err(e) = self.store.set_ended_at(&meeting_id, now) {
-            warn!("meetings: ended_at not stored: {e}");
+        if self.store.set_ended_at(&meeting_id, ended_at).is_err() {
+            warn!("meetings: recording deadlines not stored: 1");
+            self.emit_error(&meeting_id, "store_failed");
         }
-        let policy = crate::settings::get_meeting_audio_retention(&self.app);
-        let until = super::retention::retention_until(&policy, now, now, false);
-        if let Err(e) = self.store.set_retention_until(&meeting_id, until) {
-            warn!("meetings: retention_until not stored: {e}");
-        }
-        info!("meetings: recording stopped ({meeting_id}, {duration_ms} ms, final pass {plan:?})");
         // `ready` + `TranscriptFinal` come from the job: at once when the live
         // transcript stays, after the final pass otherwise.
         let job = JobSpec {
@@ -2804,7 +2761,6 @@ impl MeetingRecorderManager {
         let selected = crate::settings::get_settings(&self.app).selected_model;
         self.transcription.initiate_model_load_target(&selected);
         self.emit_state(&meeting_id, "cancelled", false);
-        info!("meetings: recording ended because its meeting is deleted ({meeting_id})");
     }
 
     /// lva#538: der Waechter der WAV-Writer. Ein Schreibfehler (Platte voll, RIFF-Grenze,
@@ -2894,6 +2850,10 @@ impl MeetingRecorderManager {
                     continue;
                 }
                 if !is_orphan_status(&meeting.status) {
+                    continue;
+                }
+                if super::retention::locked(&self.store, &meeting.id).unwrap_or(true) {
+                    let _ = self.store.set_status(&meeting.id, MeetingStatus::Cancelled);
                     continue;
                 }
                 // lva#523: WAV-Header, Dauer und `processing` erst unter dem Auftrag
@@ -6018,7 +5978,7 @@ mod tests {
                                 th::NOW + 3,
                             )
                             .unwrap();
-                            planning::tor_pruefen_besprechung(store, &id).unwrap();
+                            assert!(planning::tor_pruefen_besprechung(store, &id).is_err());
                         }
                     }
                     "kalender" => {
@@ -6108,7 +6068,6 @@ mod tests {
                 offset_ms: 0,
             };
             match live_block_gated(
-                meeting_id,
                 told,
                 || {
                     super::super::super::import::block_mit_wiederholung(
@@ -6138,6 +6097,7 @@ mod tests {
         /// Modell-Ergebnis an: die Planung haengt seit dem Start als Bindung an der Besprechung.
         #[test]
         fn a_revocation_before_finish_start_stops_the_live_block() {
+            crate::testlog::installieren();
             let (_dir, store) = store();
             let (p, termin) = th::plan_mit_termin(&store, "u-6a", true);
             let slot = FinalSlot::default();
@@ -6178,6 +6138,9 @@ mod tests {
             .unwrap();
             assert!(live_block(&store, &meeting.id, &told, &aufrufe, &meldungen).is_empty());
             assert!(live_block(&store, &meeting.id, &told, &aufrufe, &meldungen).is_empty());
+            assert!(!crate::testlog::zeilen()
+                .iter()
+                .any(|line| line.contains(&meeting.id)));
             assert_eq!(
                 aufrufe.load(Ordering::SeqCst),
                 1,
@@ -6303,7 +6266,6 @@ mod tests {
             };
             let block = |widerruf_im_aufruf: bool| {
                 live_block_gated(
-                    &m.id,
                     &told,
                     || {
                         super::super::super::import::block_mit_wiederholung(
@@ -6527,6 +6489,56 @@ mod tests {
             )
         }
 
+        #[test]
+        fn a_withdrawal_at_the_second_start_check_leaves_no_id_in_the_log() {
+            crate::testlog::installieren();
+            let umfeld = TestUmfeld::neu();
+            let store = &umfeld.store;
+            let (plan, termin) = th::plan_mit_termin(store, "u-1219-start", true);
+            let core = RunCore::new();
+            let starting = core.begin_start(Some("op-1219"), None).unwrap();
+            let wirksam = Arc::new(AtomicBool::new(false));
+            let mut id = String::new();
+            let result = start_hinter_tor(
+                &umfeld,
+                Some(&termin),
+                None,
+                || begin_live_row(store, "Test", 1, None),
+                |id| starting.set_target(id),
+                |meeting, gebunden, live| {
+                    id = meeting.id.clone();
+                    let aufnahme = aufnahme_aufbauen(
+                        &umfeld,
+                        &id,
+                        live,
+                        &wirksam,
+                        &Arc::new(AtomicUsize::new(0)),
+                    );
+                    crate::managers::planning::einwilligung_setzen(
+                        store,
+                        &th::widerruf(&plan.id, th::BERT),
+                        th::NOW + 1,
+                    )?;
+                    wirksam_veroeffentlichen(
+                        &core,
+                        store,
+                        &starting,
+                        gebunden,
+                        &wirksam,
+                        aufnahme.session,
+                        || panic!("Start trotz Widerruf"),
+                    )?;
+                    Ok(meeting)
+                },
+                |id| undo_live_start(&umfeld, None, id),
+            );
+            assert_eq!(result.err().as_deref(), Some("nur_notizen: abgelehnt"));
+            assert!(!wirksam.load(Ordering::Acquire));
+            assert!(!crate::testlog::zeilen()
+                .iter()
+                .any(|line| line.contains(&id)));
+        }
+
         /// B1, die Verkettung: ein Live-Start aus einem geplanten Termin wird WIRKSAM (Tor zum
         /// zweiten Mal bestanden, Callbacks liefern), ein Live-Block wird vollstaendig gespeichert,
         /// DANN bricht der Start ab (vor `publish_started`). Audio und Transkript bleiben
@@ -6583,7 +6595,7 @@ mod tests {
                     )?;
                     Ok(meeting)
                 },
-                |id, e| undo_live_start(&umfeld, None, id, e),
+                |id| undo_live_start(&umfeld, None, id),
             );
             assert_eq!(ergebnis.err(), Some(START_CANCELLED.to_string()));
             assert_eq!(
@@ -6631,10 +6643,9 @@ mod tests {
             });
             assert_eq!(versuch, Err("nur_notizen: abgelehnt".to_string()));
             assert_eq!(aufrufe.load(Ordering::SeqCst), 0, "null Modellaufrufe");
-            assert_eq!(
-                store.get_segments(&id).unwrap(),
-                segmente,
-                "die Saetze sind unveraendert"
+            assert!(
+                store.get_segments(&id).unwrap().is_empty(),
+                "Widerruf löscht die Sätze"
             );
         }
 
@@ -6664,7 +6675,7 @@ mod tests {
                     drop(aufnahme.session);
                     Err("mic_start_failed: kein Geraet (Test)".to_string())
                 },
-                |id, e| undo_live_start(&umfeld, None, id, e),
+                |id| undo_live_start(&umfeld, None, id),
             );
             assert_eq!(
                 ergebnis.err(),
@@ -6724,7 +6735,7 @@ mod tests {
                     },
                     |_| Ok(()),
                     |_meeting, _gebunden, _live| Err("playback_capture_failed".to_string()),
-                    |id, _e| undo_playback_start(&umfeld, id),
+                    |id| undo_playback_start(&umfeld, id),
                 );
                 assert_eq!(ergebnis.err(), Some("playback_capture_failed".to_string()));
                 assert!(!umfeld.finals.live_aktiv());
@@ -6768,6 +6779,7 @@ mod tests {
         /// des Tors (`tor_nicht_pruefbar`), und die Anmeldung faellt.
         #[test]
         fn a_binding_that_cannot_be_written_is_cleaned_up_outside_the_gate() {
+            crate::testlog::installieren();
             let umfeld = TestUmfeld::neu();
             let store = Arc::clone(&umfeld.store);
             let (_plan, termin) = th::plan_mit_termin(&store, "u-b1-bf", true);
@@ -6798,12 +6810,12 @@ mod tests {
                     aufgebaut.fetch_add(1, Ordering::SeqCst);
                     Err("darf nie laufen".to_string())
                 },
-                |id, e| {
+                |id| {
                     aufgeraeumt.lock().unwrap().push((
                         id.to_string(),
                         crate::managers::planning::unter_tor_sperre(),
                     ));
-                    undo_live_start(&umfeld, None, id, e)
+                    undo_live_start(&umfeld, None, id)
                 },
             );
             assert_eq!(
@@ -6817,6 +6829,9 @@ mod tests {
                 [(id.clone(), false)],
                 "genau einmal, ausserhalb der Tor-Sperre"
             );
+            assert!(!crate::testlog::zeilen()
+                .iter()
+                .any(|line| line.contains(&id)));
             assert!(umfeld.gemeldet().iter().all(|(_, _, unter_tor)| !unter_tor));
             assert_eq!(
                 store.get_meeting(&id).unwrap().unwrap().status,
@@ -6875,7 +6890,7 @@ mod tests {
                     |_meeting, _gebunden, _live| -> Result<Meeting, String> {
                         panic!("ein abgewiesener Start baut nichts auf")
                     },
-                    |_, _| Rueckfall::Vollstaendig,
+                    |_| Rueckfall::Vollstaendig,
                 );
                 let fehler = ergebnis.expect_err("der Start wird abgewiesen");
                 if grund == "tor" {
@@ -6927,7 +6942,7 @@ mod tests {
                 |_meeting, _gebunden, _live| -> Result<Meeting, String> {
                     panic!("ein abgewiesener Start baut nichts auf")
                 },
-                |_, _| Rueckfall::Vollstaendig,
+                |_| Rueckfall::Vollstaendig,
             );
             assert_eq!(
                 ergebnis.expect_err("die Zielpruefung weist ab"),
@@ -6956,7 +6971,7 @@ mod tests {
             std::fs::create_dir_all(&ordner).unwrap();
             std::fs::write(ordner.join("system.wav"), b"RIFF").unwrap();
             assert_eq!(
-                undo_live_target_start(&umfeld, &ziel.id, "x"),
+                undo_live_target_start(&umfeld, &ziel.id),
                 Rueckfall::Vollstaendig
             );
             assert!(!ordner.exists());
@@ -6988,7 +7003,7 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                undo_live_target_start(&umfeld, &ziel.id, "x"),
+                undo_live_target_start(&umfeld, &ziel.id),
                 Rueckfall::Unvollstaendig
             );
             assert_eq!(umfeld.store.get_segments(&ziel.id).unwrap().len(), 1);
@@ -6999,13 +7014,13 @@ mod tests {
             let ziel = umfeld.store.create_empty_meeting("Ziel", None).unwrap();
             begin_live_row(&umfeld.store, "Ziel", 1, Some(&ziel.id)).unwrap();
             assert_eq!(
-                undo_live_target_start(&umfeld, &ziel.id, "x"),
+                undo_live_target_start(&umfeld, &ziel.id),
                 Rueckfall::Unvollstaendig
             );
             // Dasselbe fuer eine neue Zeile ohne Ziel.
             let neu = begin_live_row(&umfeld.store, "Neu", 1, None).unwrap();
             assert_eq!(
-                undo_live_start(&umfeld, None, &neu.id, "x"),
+                undo_live_start(&umfeld, None, &neu.id),
                 Rueckfall::Unvollstaendig
             );
         }
