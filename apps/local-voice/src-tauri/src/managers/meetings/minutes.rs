@@ -2275,7 +2275,6 @@ fn write_minutes_file(
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(&path, body)?;
-    info!("meetings: Protokoll abgelegt unter {}", path.display());
     Ok(path)
 }
 
@@ -2302,37 +2301,31 @@ pub async fn generate_minutes(
     // bestaetigen muss. Die Datenbank bleibt die Quelle der Wahrheit — schlaegt
     // das Schreiben fehl, ist das Protokoll trotzdem erzeugt, also wird hier
     // nur gewarnt statt die Erzeugung zu verwerfen.
-    if let Err(e) = write_minutes_file(app, meeting_id, &document.body) {
-        log::warn!("meetings: Protokolldatei nicht geschrieben ({meeting_id}): {e}");
-    }
+    crate::managers::planning::unter_tor_schreiben(&store, meeting_id, |_| {
+        if write_minutes_file(app, meeting_id, &document.body).is_err() {
+            log::warn!("meetings: minutes files not written: 1");
+        }
+        Ok(())
+    })
+    .map_err(|_| "nur_notizen: abgelehnt")?;
 
-    // A minutes document now exists — recompute the audio's retention.
-    // Anchored to the meeting's actual `ended_at` (falling back to
-    // `created_at` for the vanishingly unlikely case it's still unset), not
-    // to "now" — minutes are often generated well after the meeting ended,
-    // and a `Days(n)` policy must not silently extend from that later time.
-    // Under the (default) `AfterMinutes` policy this is due right now
-    // regardless of `ended_at`, and waiting for the next startup sweep would
-    // delay the deletion the spec wants to happen immediately, so purge this
-    // meeting's audio inline.
+    // Live recordings are already locked atomically with the minutes insert.
+    // Imports keep their configurable retention policy.
     let now = chrono::Utc::now().timestamp();
-    let policy = settings.meeting_audio_retention;
-    let meeting = store.get_meeting(meeting_id).map_err(|e| e.to_string())?;
-    let ended_at = meeting.as_ref().map(|m| m.ended_at.unwrap_or(m.created_at));
-    let until = ended_at
-        .and_then(|ended_at| super::retention::retention_until(&policy, now, ended_at, true));
-    if let Err(e) = store.set_retention_until(meeting_id, until) {
-        log::warn!("meetings: retention_until not stored after minutes: {e}");
-    }
-    if until.is_some_and(|due| due <= now) {
-        if let Some(meeting) = meeting {
-            // `purge_meeting_audio` only clears a path (and the retention
-            // marker) once its file is actually gone — a locked/undeletable
-            // WAV keeps its path so the meeting isn't left pointing at
-            // audio that a later `recover_orphans` could never find again.
-            super::retention::purge_meeting_audio(&store, &meeting);
+    if let Some(meeting) = store.get_meeting(meeting_id).map_err(|_| "store_failed")? {
+        if meeting.source == "import" && !meeting.audio_paths().is_empty() {
+            let until = super::retention::retention_until(
+                &settings.meeting_audio_retention,
+                now,
+                meeting.ended_at.unwrap_or(meeting.created_at),
+                true,
+            );
+            store
+                .set_retention_until(meeting_id, until)
+                .map_err(|_| "store_failed")?;
         }
     }
+    super::retention::sweep(&store, now, Some(app)).map_err(|_| "store_failed")?;
 
     Ok(document)
 }

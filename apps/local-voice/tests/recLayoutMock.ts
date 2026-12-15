@@ -1,3 +1,4 @@
+import type { Meeting } from "../src/bindings";
 import type { Page } from "@playwright/test";
 
 /**
@@ -291,6 +292,23 @@ export const installRecMock = async (
               case "meetings_rename":
                 w.__meetings = w.__meetings.map((m: any) =>
                   m.id === args.meetingId ? { ...m, title: args.title } : m,
+                );
+                return null;
+              case "meetings_get":
+                return (
+                  w.__meetings.find((m: Meeting) => m.id === args.meetingId) ??
+                  null
+                );
+              case "meetings_delete_audio":
+                w.__meetings = w.__meetings.map((m: Meeting) =>
+                  m.id === args.meetingId
+                    ? {
+                        ...m,
+                        mic_audio_path: null,
+                        system_audio_path: null,
+                        audio_retention_until: null,
+                      }
+                    : m,
                 );
                 return null;
               case "meetings_delete":

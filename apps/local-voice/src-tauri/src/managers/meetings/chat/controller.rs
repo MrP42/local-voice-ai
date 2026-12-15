@@ -264,6 +264,10 @@ pub async fn ask(
         ChatScope::Meeting { meeting_id } => Some(meeting_id.clone()),
         ChatScope::Global { .. } => None,
     };
+    if let Some(id) = &meeting_scope {
+        super::super::retention::check_access(&store, id)
+            .map_err(|_| ChatError::code_only(CODE_MEETING_NOT_FOUND))?;
+    }
     let live = live.filter(|s| meeting_scope.as_deref() == Some(s.meeting.id.as_str()));
 
     // 2. Recipe: Text und Filter, Fehler vor jedem LLM-Aufruf.
@@ -286,12 +290,16 @@ pub async fn ask(
     let (history_rows, previous_chunks) = match &req.thread_id {
         None => (Vec::new(), Vec::new()),
         Some(id) => {
-            let (thread, messages) = store
+            let (thread, mut messages) = store
                 .thread_get(id)
                 .map_err(store_err)?
                 .ok_or_else(|| ChatError::code_only(CODE_THREAD_NOT_FOUND))?;
             if thread.meeting_id != meeting_scope {
                 return Err(ChatError::new(CODE_INVALID_REQUEST, "thread_scope"));
+            }
+            // Alte globale Antworten ohne sichere Zuordnung nie wieder ins Modell geben.
+            if meeting_scope.is_none() {
+                messages.retain(|row| row.role == "user" || message_sources(row).is_some());
             }
             let previous = last_excerpt_chunks(&messages);
             (messages, previous)
@@ -354,7 +362,7 @@ pub async fn ask(
     );
 
     // 5. Runden.
-    let history = render_history(&history_rows, history_budget_chars());
+    let (history, used_history) = render_history(&history_rows, history_budget_chars());
     let today = date_de(Some(env.now));
     let live_position = live.as_ref().map(LiveSnapshot::end_ms);
     // Global: Breite vor Tiefe, Tiefe je Besprechung nach Budget (`pack_dynamic`);
@@ -377,6 +385,7 @@ pub async fn ask(
         ..Coverage::default()
     };
     let mut read_meetings: HashSet<String> = HashSet::new();
+    let mut sources = HashSet::new();
     let mut read_chunks: Vec<i64> = Vec::new();
     let mut excerpts = plan.primary;
     let mut secondary = plan.secondary;
@@ -410,6 +419,10 @@ pub async fn ask(
         });
         on_progress(ChatProgress::Stage(ChatStage::Answering, round));
         let system = system_prompt_for(&excerpts);
+        // The global search may have collected these before a withdrawal.
+        read_meetings.extend(excerpts.iter().map(|e| e.meeting_id.clone()));
+        sources.extend(prompt_sources(&read_meetings, &cards, used_history));
+        check_sources(&store, &sources)?;
         let raw = call_llm(
             &provider,
             api_key.clone(),
@@ -419,6 +432,7 @@ pub async fn ask(
             on_progress,
         )
         .await?;
+        check_sources(&store, &sources)?;
         // Inzwischen geloeschte Besprechungen: ihre Zitate fallen weg.
         let alive = drop_deleted(&store, &excerpts);
         let (text, citations, dropped, not_found) = postprocess(&raw, &alive);
@@ -431,7 +445,6 @@ pub async fn ask(
         coverage.rounds = round;
         coverage.dropped_citations += dropped;
         coverage.excerpts_read += excerpts.len() as u32;
-        read_meetings.extend(excerpts.iter().map(|e| e.meeting_id.clone()));
         read_chunks.extend(excerpts.iter().filter_map(|e| e.chunk_id));
         outcome = (text, citations, not_found);
         if !(not_found && round == 1 && !secondary.is_empty()) {
@@ -469,6 +482,7 @@ pub async fn ask(
         uncited,
         provider_local: local,
         excerpt_chunk_ids: read_chunks,
+        source_meeting_ids: Some(sources.into_iter().collect()),
     };
     let citations_json = serde_json::to_string(&citations)
         .map_err(|e| ChatError::new(CODE_STORE_FAILED, e.to_string()))?;
@@ -493,6 +507,43 @@ pub async fn ask(
         uncited,
         provider_local: local,
     })
+}
+
+fn message_sources(row: &ChatMessageRow) -> Option<Vec<String>> {
+    serde_json::from_str::<MessageMeta>(row.coverage_json.as_deref()?)
+        .ok()?
+        .source_meeting_ids
+}
+
+fn prompt_sources(
+    read: &HashSet<String>,
+    cards: &[MeetingCard],
+    history: &[ChatMessageRow],
+) -> HashSet<String> {
+    read.iter()
+        .cloned()
+        .chain(cards.iter().map(|card| card.meeting.id.clone()))
+        .chain(history.iter().filter_map(message_sources).flatten())
+        .collect()
+}
+
+fn check_sources(store: &MeetingStore, sources: &HashSet<String>) -> Result<(), ChatError> {
+    let conn = store.get_connection().map_err(store_err)?;
+    let mut allowed = conn
+        .prepare(
+            "SELECT EXISTS(SELECT 1 FROM meetings
+             WHERE id = ?1 AND deleted_at IS NULL AND audio_state <> 'revoked')",
+        )
+        .map_err(|e| store_err(e.into()))?;
+    for id in sources {
+        if !allowed
+            .query_row([id], |r| r.get::<_, bool>(0))
+            .unwrap_or(false)
+        {
+            return Err(ChatError::code_only(CODE_MEETING_NOT_FOUND));
+        }
+    }
+    Ok(())
 }
 
 /// Die Chunk-IDs, die die letzte Antwort gelesen hat (fuer den Prompt-Cache).
@@ -549,15 +600,16 @@ fn drop_deleted(store: &MeetingStore, excerpts: &[Excerpt]) -> Vec<Excerpt> {
     excerpts
         .iter()
         .filter(|e| {
-            *alive.entry(e.meeting_id.clone()).or_insert_with(|| {
-                matches!(store.get_meeting(&e.meeting_id), Ok(Some(m)) if m.deleted_at.is_none())
-            })
+            *alive
+                .entry(e.meeting_id.clone())
+                .or_insert_with(|| meeting_ref(store, &e.meeting_id).is_some())
         })
         .cloned()
         .collect()
 }
 
 fn meeting_ref(store: &MeetingStore, id: &str) -> Option<MeetingRef> {
+    super::super::retention::check_access(store, id).ok()?;
     let m = store.get_meeting(id).ok().flatten()?;
     if m.deleted_at.is_some() {
         return None;
@@ -1724,6 +1776,83 @@ mod tests {
         );
     }
 
+    #[test]
+    fn withdrawal_after_soft_delete_erases_global_answers_and_blocks_stale_sources() {
+        use crate::managers::planning::{self, testhilfe as th};
+        let (_dir, store) = tmp_store();
+        let id = ready_meeting(&store, "A", 1_000).id;
+        let (plan, _) = th::plan_fuer_besprechung(&store, &id, "withdraw-deleted", true);
+        planning::tor_pruefen_besprechung(&store, &id).unwrap();
+        store
+            .set_audio_paths(&id, Some("mic.wav"), None, None)
+            .unwrap();
+        let thread = store.thread_create("{}", None, None).unwrap().id;
+        let meta = serde_json::to_string(&MessageMeta {
+            source_meeting_ids: Some(vec![id.clone()]),
+            ..Default::default()
+        })
+        .unwrap();
+        let append = || store.thread_append(&thread, "assistant", "Text", Some("[]"), Some(&meta));
+        append().unwrap();
+        let sources = HashSet::from([id.clone()]);
+        store.soft_delete_meeting(&id).unwrap();
+        assert!(check_sources(&store, &sources).is_err());
+        assert!(append().is_err());
+        planning::einwilligung_setzen(&store, &th::widerruf(&plan.id, th::ANNA), th::NOW + 1)
+            .unwrap();
+        assert!(store.thread_get(&thread).unwrap().unwrap().1.is_empty());
+        assert!(
+            super::super::super::retention::revoked(&store.get_connection().unwrap(), &id).unwrap()
+        );
+    }
+
+    #[test]
+    fn uncited_answers_and_followups_keep_their_sources_across_reindexing() {
+        let (_dir, store) = tmp_store();
+        let a = ready_meeting(&store, "A", 1_000);
+        let b = ready_meeting(&store, "B", 2_000);
+        let chunks = index(&store, &a, &[("Budget freigegeben", 1)]);
+        let card = card_for(&store, meeting_ref(&store, &b.id).unwrap(), &HashMap::new());
+        let thread = store.thread_create("{}", None, None).unwrap().id;
+        let append = |sources: HashSet<String>, chunks| {
+            let meta = serde_json::to_string(&MessageMeta {
+                source_meeting_ids: Some(sources.into_iter().collect()),
+                excerpt_chunk_ids: chunks,
+                uncited: true,
+                ..Default::default()
+            })
+            .unwrap();
+            store.thread_append(
+                &thread,
+                "assistant",
+                "Budget frei.",
+                Some("[]"),
+                Some(&meta),
+            )
+        };
+        let first = prompt_sources(&HashSet::from([a.id.clone()]), &[card], &[]);
+        append(first, chunks.clone()).unwrap();
+        index(&store, &a, &[("Ersatz", 1)]);
+        assert!(store.get_chunks(&chunks).unwrap().is_empty());
+        let messages = store.thread_get(&thread).unwrap().unwrap().1;
+        let (_, history) = render_history(&messages, history_budget_chars());
+        let sources = prompt_sources(&HashSet::new(), &[], history);
+        assert_eq!(sources, HashSet::from([a.id.clone(), b.id.clone()]));
+        check_sources(&store, &sources).unwrap();
+        append(sources.clone(), vec![]).unwrap();
+        store
+            .get_connection()
+            .unwrap()
+            .execute(
+                "UPDATE meetings SET audio_state = 'revoked' WHERE id = ?1",
+                [&a.id],
+            )
+            .unwrap();
+        assert!(store.thread_get(&thread).unwrap().unwrap().1.is_empty());
+        assert!(check_sources(&store, &sources).is_err());
+        assert!(append(sources, vec![]).is_err());
+    }
+
     #[tokio::test]
     async fn a_follow_up_keeps_the_previous_excerpts_first_and_sees_the_history() {
         let (_dir, store) = tmp_store();
@@ -1767,7 +1896,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn citations_of_a_meeting_deleted_during_the_chat_are_dropped() {
+    async fn a_meeting_deleted_during_the_chat_blocks_the_whole_answer() {
         let (_dir, store) = tmp_store();
         let store = Arc::new(store);
         let a = ready_meeting(&store, "A", 1_000);
@@ -1785,12 +1914,10 @@ mod tests {
         })
         .await;
         let settings = settings_with_mock_provider(port);
-        let answer = run(&settings, &store, request(global(), "Budget?"))
+        let error = run(&settings, &store, request(global(), "Budget?"))
             .await
-            .unwrap();
-        assert_eq!(answer.citations.len(), 1);
-        assert_eq!(answer.citations[0].meeting_id, b.id);
-        assert_eq!(answer.coverage.dropped_citations, 1);
+            .unwrap_err();
+        assert_eq!(error.code, CODE_MEETING_NOT_FOUND);
     }
 
     #[tokio::test]

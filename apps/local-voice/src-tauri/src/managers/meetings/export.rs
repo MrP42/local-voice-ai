@@ -572,6 +572,7 @@ impl ExportBundle {
 /// (noch keine KI-Notizen, kein Protokoll), bleibt leer statt den Export
 /// scheitern zu lassen.
 pub fn build_bundle(store: &MeetingStore, meeting_id: &str) -> Result<ExportBundle, String> {
+    super::retention::check_access(store, meeting_id)?;
     let meeting = store
         .get_meeting(meeting_id)
         .map_err(|e| e.to_string())?
