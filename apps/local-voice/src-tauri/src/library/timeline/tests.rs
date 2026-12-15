@@ -43,6 +43,28 @@ fn pdf_marks_keep_original_utf16_offsets() {
     assert_eq!(rows[1].text_start, units(text) - 5);
 }
 
+#[test]
+fn bracket_tags_in_page_and_synthesis_keep_offsets() {
+    // Seite deutsch beschriftet, Synthese englisch kanonisiert oder ohne Tag
+    // (Piper): die Zeitleiste entsteht trotzdem, Offsets bleiben UTF-16-treu.
+    let text = "[Kurze Pause] Hallo 🌙. [Entspannt]Welt.";
+    for spoken in [
+        [
+            "[short pause] Hallo 🌙.".to_string(),
+            "[relaxed]Welt.".to_string(),
+        ],
+        ["Hallo 🌙.".to_string(), "Welt.".to_string()],
+    ] {
+        let rows = tts_rows(text, &spoken, &[[0, 500_000], [500_000, 900_000]]).unwrap();
+        assert_eq!(rows.len(), 2);
+        let hallo = text.encode_utf16().count() as u32
+            - "Hallo 🌙. [Entspannt]Welt.".encode_utf16().count() as u32;
+        assert_eq!(rows[0].text_start, hallo);
+        assert_eq!(rows[1].text_end, units(text));
+        assert_eq!(rows[1].text_start, units(text) - units("Welt."));
+    }
+}
+
 fn segment(text: &str, start_ms: u64, end_ms: u64) -> TimedSegment {
     TimedSegment {
         text: text.into(),
@@ -233,7 +255,8 @@ fn joined_transcript_recovers_and_appends_without_speaking_headings() {
         source_name: None,
     });
     // joinTranscripts setzt die Stützpunkte erst hinter die Überschriften.
-    let text = "# Buch\n\n## Teil 1\n\nErster Absatz.\n\nZweiter Absatz.\n\n## Teil 🌙\n\nDritter Absatz.";
+    let text =
+        "# Buch\n\n## Teil 1\n\nErster Absatz.\n\nZweiter Absatz.\n\n## Teil 🌙\n\nDritter Absatz.";
     let point = |word, ms| SyncPoint {
         chars: units(text.split_once(word).unwrap().0),
         ms,
@@ -241,26 +264,53 @@ fn joined_transcript_recovers_and_appends_without_speaking_headings() {
     let a = book.audio.as_mut().unwrap();
     a.transcript_page_id = Some("page_1".into());
     a.duration_ms = Some(12000.0);
-    a.sync = vec![point("Erster", 0.0), point("Zweiter", 4000.0), point("Dritter", 10500.0)];
+    a.sync = vec![
+        point("Erster", 0.0),
+        point("Zweiter", 4000.0),
+        point("Dritter", 10500.0),
+    ];
     let path = source_path(&dir, &key(&book.id, &edition, &a.sync).unwrap());
     write_book(&dir, &book).unwrap();
     let load = |body: &str| {
-        load_in(root.path(), "book_1", &edition, |_, _| Ok(Some(body.into())), |_| None)
-            .unwrap().unwrap().entries
+        load_in(
+            root.path(),
+            "book_1",
+            &edition,
+            |_, _| Ok(Some(body.into())),
+            |_| None,
+        )
+        .unwrap()
+        .unwrap()
+        .entries
     };
     let rows = load(text);
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[1].text_end, units(text.split_once("\n\n## Teil 🌙").unwrap().0));
+    assert_eq!(
+        rows[1].text_end,
+        units(text.split_once("\n\n## Teil 🌙").unwrap().0)
+    );
     assert_eq!((rows[2].chapter, rows[2].sentence), (1, 0));
-    assert_eq!((rows[2].text_start, rows[2].start_ms), (point("Dritter", 0.0).chars, 10500));
+    assert_eq!(
+        (rows[2].text_start, rows[2].start_ms),
+        (point("Dritter", 0.0).chars, 10500)
+    );
     std::fs::write(&path, "{").unwrap();
     assert_eq!(load(text), rows);
     std::fs::write(&path, "{").unwrap();
     let expanded = format!("{text}\n\nVierter Absatz.");
     let a = book.audio.as_mut().unwrap();
-    a.sync.push(SyncPoint { chars: units(text) + 2, ms: 12000.0 });
+    a.sync.push(SyncPoint {
+        chars: units(text) + 2,
+        ms: 12000.0,
+    });
     a.duration_ms = Some(14000.0);
-    adopt_in(root.path(), &book, &[segment("Vierter Absatz.", 12000, 13500)], |_, _| Ok(Some(expanded.clone()))).unwrap();
+    adopt_in(
+        root.path(),
+        &book,
+        &[segment("Vierter Absatz.", 12000, 13500)],
+        |_, _| Ok(Some(expanded.clone())),
+    )
+    .unwrap();
     write_book(&dir, &book).unwrap();
     let appended = load(&expanded);
     assert_eq!(&appended[..3], rows.as_slice());
@@ -420,4 +470,39 @@ fn import_both_orders_repair_timing_and_bind_the_fallback_page() {
         assert_eq!(appended.entries.len(), 2);
         assert_eq!(appended.entries[1].start_ms, 2600);
     }
+}
+
+#[test]
+fn split_editions_keep_their_page_in_the_source_book() {
+    let root = Path::new("/bib");
+    let dir = root.join("buecher").join("neu");
+    let own = dir.join("fassungen").join("seite_1");
+    let other = root
+        .join("buecher")
+        .join("alt")
+        .join("fassungen")
+        .join("seite_1");
+    let project = root.join("projects").join("seite_1");
+    assert!(page_allowed(&dir, "seite_1", &own));
+    assert!(page_allowed(&dir, "seite_1", &other));
+    assert!(page_allowed(&dir, "seite_1", &project));
+    assert!(!page_allowed(&dir, "seite_2", &other));
+    assert!(!page_allowed(
+        &dir,
+        "seite_1",
+        &root
+            .join("fremd")
+            .join("x")
+            .join("fassungen")
+            .join("seite_1")
+    ));
+    assert!(!page_allowed(
+        &dir,
+        "seite_1",
+        &root
+            .join("buecher")
+            .join("alt")
+            .join("andere")
+            .join("seite_1")
+    ));
 }
