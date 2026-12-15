@@ -2207,8 +2207,9 @@ fn sperrstand_vor_bindung(f: &Fix, id: &str) -> i64 {
         .unwrap()
 }
 
-#[test]
-fn capture_remembers_a_block_when_a_plan_joins_the_start_event_between_packets() {
+testhilfe::aufnahme_test! {
+    capture_remembers_a_block_when_a_plan_joins_the_start_event_between_packets;
+
     #[derive(Debug, PartialEq)]
     enum Luecke {
         Keine,
@@ -2311,8 +2312,113 @@ fn capture_remembers_a_block_when_a_plan_joins_the_start_event_between_packets()
     }
 }
 
-#[test]
-fn capture_checks_bound_attendees_of_other_plans_when_linking_the_start_event() {
+// lva#1217 (Codex HOCH zu #1218): Wer ohne Zustimmung nachgemeldet wird, sperrt dauerhaft.
+// Auch wenn die Planung danach gelöscht wird, gibt die nächste Prüfung keinen Ton mehr frei.
+testhilfe::aufnahme_test! {
+    capture_stays_blocked_after_an_unconsented_attendee_and_a_deleted_plan;
+
+    for zugestimmt in [false, true] {
+        let f = fix();
+        let (p, id) = aufnahme_mit_planung(&f);
+        zustimmen(&f, &p.id, "anna@example.com");
+        zustimmen(&f, &p.id, "bert@example.org");
+        if zugestimmt {
+            zustimmen(&f, &p.id, "carl@example.net");
+        }
+        mit_tor_besprechung(&f.store, &id, |tor| tor.binden(&f.store, &id)).unwrap();
+        let store = MeetingStore::open_at(f.store.db_path()).unwrap();
+        let mut erlaubt = aufnahme_tor(store, id.clone()).unwrap();
+        assert!(erlaubt());
+        anwesende_ergaenzen(&f.store, &id, &p.id, &["carl@example.net".to_string()]).unwrap();
+        if !zugestimmt {
+            plan_loeschen(&f.store, &p.id, NOW).unwrap();
+        }
+        assert_eq!(erlaubt(), zugestimmt, "zugestimmt={zugestimmt}");
+    }
+}
+
+testhilfe::aufnahme_test! {
+    capture_remembers_missing_consent_to_a_second_plan_deleted_after_join;
+
+    let f = fix();
+    let (a, id) = aufnahme_mit_planung(&f);
+    let (b, termin_b) = weitere_planung(&f, "u2");
+    for plan in [&a, &b] {
+        zustimmen(&f, &plan.id, "anna@example.com");
+        zustimmen(&f, &plan.id, "bert@example.org");
+        zustimmen(&f, &plan.id, "dora@example.net");
+    }
+    zustimmen(&f, &a.id, "carl@example.net");
+    mit_tor(&f.store, Some(&termin_b), Some(&id), |tor| {
+        tor.binden(&f.store, &id)
+    })
+    .unwrap();
+    assert_eq!(bindungs_zeilen(&f, &id).len(), 2);
+    let store = MeetingStore::open_at(f.store.db_path()).unwrap();
+    let mut erlaubt = aufnahme_tor(store, id.clone()).unwrap();
+    assert!(erlaubt());
+
+    anwesende_ergaenzen(&f.store, &id, &a.id, &["dora@example.net".into()]).unwrap();
+    assert!(erlaubt(), "Dora hat beiden Planungen zugestimmt");
+
+    // Zwischen zwei Tonblöcken fehlt kurz die Zustimmung zu B.
+    anwesende_ergaenzen(&f.store, &id, &a.id, &["carl@example.net".into()]).unwrap();
+    plan_loeschen(&f.store, &b.id, NOW).unwrap();
+    tor_pruefen_besprechung(&f.store, &id).unwrap();
+    assert!(!erlaubt(), "Gepufferter Ton bleibt gesperrt");
+}
+
+// lva#1217: Eine kurz belegte Datenbank stoppt eine zugestimmte Aufnahme nicht.
+// Erst wenn sie über die Nachfrist hinaus belegt bleibt, sperrt das Tor (fail-closed).
+testhilfe::aufnahme_test! {
+    capture_gate_waits_out_a_short_busy_database_but_closes_after_the_grace_period;
+
+    for halten in [
+        std::time::Duration::from_millis(300),
+        AUFNAHME_TOR_NACHFRIST + std::time::Duration::from_millis(600),
+    ] {
+        let f = fix();
+        let mut t = termin("nachtrag", NOW + 2 * D, None);
+        t.attendees = vec![person("bert@example.org")];
+        cache(&f.store, std::slice::from_ref(&t));
+        let id = f.store.create_empty_meeting("Ziel", None).unwrap().id;
+        mit_tor(&f.store, Some(&t), None, |tor| tor.binden(&f.store, &id)).unwrap();
+        let store = MeetingStore::open_at(f.store.db_path()).unwrap();
+        let mut erlaubt = aufnahme_tor(store, id.clone()).unwrap();
+        assert!(erlaubt());
+        let (p, e) = uebergeben(&f.store);
+        zustimmen(&f, &p.id, "bert@example.org");
+        t.description = Some(beschreibung(&e));
+        cache(&f.store, std::slice::from_ref(&t));
+        assert_eq!(lauf(&f.store).geaendert, 1);
+        // Die nächste Prüfung muss die Bindung schreiben, ein anderer Schreiber hält die Sperre.
+        assert!(bindungs_zeilen(&f, &id).is_empty());
+        let sperre = f.store.get_connection().unwrap();
+        sperre.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let freigeben = std::thread::spawn(move || {
+            std::thread::sleep(halten);
+            sperre.execute_batch("ROLLBACK").unwrap();
+        });
+        TEST_WARTEZEIT.with(|c| c.set(Some(std::time::Duration::from_millis(1))));
+        let beginn = std::time::Instant::now();
+        let frei = erlaubt();
+        let dauer = beginn.elapsed();
+        TEST_WARTEZEIT.with(|c| c.set(None));
+        freigeben.join().unwrap();
+        if halten < AUFNAHME_TOR_NACHFRIST {
+            assert!(frei, "kurz belegt darf nicht sperren");
+            assert!(dauer >= std::time::Duration::from_millis(250), "{dauer:?}");
+            assert_eq!(bindungs_zeilen(&f, &id)[0].0, p.id);
+        } else {
+            assert!(!frei, "dauerhaft belegt sperrt");
+            assert!(dauer >= AUFNAHME_TOR_NACHFRIST - 2 * AUFNAHME_TOR_TAKT, "{dauer:?}");
+        }
+    }
+}
+
+testhilfe::aufnahme_test! {
+    capture_checks_bound_attendees_of_other_plans_when_linking_the_start_event;
+
     for (vorher, widerrufen) in [(false, false), (true, false), (true, true)] {
         let f = fix();
         let (a, id) = aufnahme_mit_planung(&f);
@@ -2925,8 +3031,8 @@ impl Drop for HakenAus {
 
 /// Eine Aenderung "eines anderen Prozesses" genau zwischen dem Lesen des Tors und der
 /// Schreib-Transaktion der Bindung: eine EIGENE Verbindung (ohne Tor-Sperre, wie ein fremder
-/// Prozess) fuehrt `aenderung` in einer eigenen Schreib-Transaktion aus und committet. Der Haken
-/// sitzt in `bindung_schreiben`; dass er lief, belegt damit auch, dass das Lesen davor bestand.
+/// Prozess) führt `aenderung` in einer eigenen Schreib-Transaktion aus und committet unmittelbar
+/// vor dem `BEGIN IMMEDIATE` in `schreib_tx`.
 /// Deterministisch: kein Thread, keine Zeit. Gibt die Zahl der Aufrufe zurueck.
 fn fremde_aenderung_in_der_luecke(
     f: &Fix,
@@ -2947,6 +3053,33 @@ fn fremde_aenderung_in_der_luecke(
         }));
     });
     aufrufe
+}
+
+#[test]
+fn a_plan_deleted_just_before_the_write_transaction_rejects_late_attendees() {
+    let f = fix();
+    let (a, id) = zugestimmte_aufnahme(&f);
+    let (b, termin_b) = weitere_planung(&f, "u2");
+    zustimmen(&f, &b.id, "anna@example.com");
+    zustimmen(&f, &b.id, "bert@example.org");
+    mit_tor(&f.store, Some(&termin_b), Some(&id), |tor| {
+        tor.binden(&f.store, &id)
+    })
+    .unwrap();
+    let vorher = bindungs_zeilen(&f, &id);
+    assert_eq!(vorher.len(), 2);
+
+    // Carl hat weder A noch B zugestimmt. Eine Bindung an das gelöschte A
+    // wäre für das Tor von B unsichtbar.
+    let _aus = HakenAus;
+    let plan_id = a.id.clone();
+    let aufrufe = fremde_aenderung_in_der_luecke(&f, move |tx| {
+        plan_store::plan_loeschen(tx, &plan_id, NOW).unwrap();
+    });
+    let ergebnis = anwesende_ergaenzen(&f.store, &id, &a.id, &["carl@example.net".into()]);
+    assert_eq!(aufrufe.get(), 1);
+    assert_eq!(ergebnis, Err("besprechung_ohne_planung".into()));
+    assert_eq!(bindungs_zeilen(&f, &id), vorher);
 }
 
 /// Der Widerruf der Person `bert` fuer die Planung `plan_id`, geschrieben von einer fremden

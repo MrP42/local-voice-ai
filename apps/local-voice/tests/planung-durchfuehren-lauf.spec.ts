@@ -478,3 +478,17 @@ test("Personen-Ids behalten ihre Groß- und Kleinschreibung", async ({
   ]);
   expect(await ergaenztVon(page, "m_aufnahme")).toEqual(["id:ABC", "id:abc"]);
 });
+
+// lva#1217: Die Planungsseite hat keine RecorderCard. Beendet das Tor die Aufnahme,
+// meldet das Panel es selbst und zeigt nur noch Notizen.
+test("Sperre durch das Einwilligungs-Tor erscheint im laufenden Termin", async ({
+  page,
+}) => {
+  await startMitTranskription(page);
+  expect(await aufnahme(page)).toBe("m_aufnahme");
+  await page.evaluate(() => (window as any).__torSperre());
+  await expect(modus(page)).toHaveAttribute("data-modus", "notizen");
+  const meldung = page.getByTestId("planung-lauf").getByRole("alert");
+  await expect(meldung).toContainText("Aufnahme wurde beendet");
+  await expect(meldung).not.toContainText("nur_notizen");
+});

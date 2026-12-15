@@ -1161,6 +1161,14 @@ struct TonEingang {
 const STILLE_SAMPLES: usize = 480;
 const STILLE_QPC: u64 = 300_000;
 
+/// lva#1217: Die Queue vor dem Tor puffert mindestens die Nachfrist des Tors
+/// (`planning::AUFNAHME_TOR_NACHFRIST`, 2 s) mit Reserve. Bei 10-ms-Blöcken sind das
+/// gut 10 s, je Spur rund 1 MB. Erst ein echter Überlauf meldet `audio_incomplete`.
+const TOR_QUEUE_BLOECKE: usize = 1024;
+
+/// lva#1217: Ereignis, wenn das Einwilligungs-Tor eine laufende Aufnahme beendet hat.
+const AUFNAHME_GESPERRT: &str = "nur_notizen: aufnahme_beendet";
+
 enum TonBlock {
     Ton(Vec<i16>, Option<u64>),
     Stille(Arc<std::sync::atomic::AtomicUsize>, Option<u64>),
@@ -1218,7 +1226,7 @@ fn capture_callback(
     let mut erlaubt =
         crate::managers::planning::aufnahme_tor(store.nonblocking(), session.meeting_id.clone())?;
     let frei = Arc::clone(wirksam);
-    let (tx, rx) = mpsc::sync_channel(256);
+    let (tx, rx) = mpsc::sync_channel(TOR_QUEUE_BLOECKE);
     let worker = std::thread::Builder::new()
         .name("meeting-audio-gate".into())
         .spawn(move || {
@@ -2806,7 +2814,8 @@ impl MeetingRecorderManager {
                 };
                 let _update_notice = crate::update_gate::Aenderung(stop_app.clone());
                 if session.write_flags.failed_channels().is_empty() {
-                    recorder.emit_error(&session.meeting_id, "nur_notizen");
+                    // lva#1217: Eigener Grund, damit die Meldung sagt, dass der Ton angehalten ist.
+                    recorder.emit_error(&session.meeting_id, AUFNAHME_GESPERRT);
                 }
                 let _ = recorder.finish_stop(session, ticket);
             },
@@ -5675,8 +5684,9 @@ mod tests {
             assert_eq!(gesehen.load(Ordering::SeqCst), 2);
         }
 
-        #[test]
-        fn capture_keeps_loopback_silence_and_audio_before_a_pause_under_backlog() {
+        th::aufnahme_test! {
+            capture_keeps_loopback_silence_and_audio_before_a_pause_under_backlog;
+
             for pause in [false, true] {
                 let umfeld = TestUmfeld::neu();
                 let id = begin_live_row(&umfeld.store, "Test", 1, None).unwrap().id;
@@ -5715,8 +5725,9 @@ mod tests {
             }
         }
 
-        #[test]
-        fn capture_checks_consent_at_join_even_between_two_checks() {
+        th::aufnahme_test! {
+            capture_checks_consent_at_join_even_between_two_checks;
+
             use crate::managers::planning;
 
             for kalender in [false, true] {
@@ -5884,8 +5895,9 @@ mod tests {
             assert!(core.is_idle());
         }
 
-        #[test]
-        fn capture_discards_audio_as_soon_as_consent_is_missing() {
+        th::aufnahme_test! {
+            capture_discards_audio_as_soon_as_consent_is_missing;
+
             use crate::managers::planning;
 
             for grund in [
@@ -6539,14 +6551,15 @@ mod tests {
                 .any(|line| line.contains(&id)));
         }
 
-        /// B1, die Verkettung: ein Live-Start aus einem geplanten Termin wird WIRKSAM (Tor zum
-        /// zweiten Mal bestanden, Callbacks liefern), ein Live-Block wird vollstaendig gespeichert,
-        /// DANN bricht der Start ab (vor `publish_started`). Audio und Transkript bleiben
-        /// (`discard_failed_start` behaelt sie), und deshalb bleiben die Bindungen: ein Widerruf
-        /// der Planung erreicht die Besprechung weiter, ein erneuter Modellversuch wird abgelehnt.
-        /// Vor der Korrektur verwarf der Start die Bindungen trotzdem, und der Versuch lief durch.
-        #[test]
-        fn a_start_cancelled_after_it_became_effective_keeps_audio_transcript_and_bindings() {
+        // B1, die Verkettung: ein Live-Start aus einem geplanten Termin wird WIRKSAM (Tor zum
+        // zweiten Mal bestanden, Callbacks liefern), ein Live-Block wird vollstaendig gespeichert,
+        // DANN bricht der Start ab (vor `publish_started`). Audio und Transkript bleiben
+        // (`discard_failed_start` behaelt sie), und deshalb bleiben die Bindungen: ein Widerruf
+        // der Planung erreicht die Besprechung weiter, ein erneuter Modellversuch wird abgelehnt.
+        // Vor der Korrektur verwarf der Start die Bindungen trotzdem, und der Versuch lief durch.
+        th::aufnahme_test! {
+            a_start_cancelled_after_it_became_effective_keeps_audio_transcript_and_bindings;
+
             let umfeld = TestUmfeld::neu();
             let store = Arc::clone(&umfeld.store);
             let (plan, termin) = th::plan_mit_termin(&store, "u-b1-live", true);

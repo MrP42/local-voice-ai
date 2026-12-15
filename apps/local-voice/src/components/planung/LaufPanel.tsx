@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { events } from "@/bindings";
 import type { Consent, Plan, StartModus } from "@/bindings";
 import { useRecordingActive } from "@/hooks/useRecordingActive";
 import { DeleteAudioButton } from "../settings/meetings/DeleteAudioButton";
+import { translateMeetingError } from "../settings/meetings/meetingErrors";
 import { Button } from "../ui/Button";
 import { AgendaZeitboxen } from "./AgendaZeitboxen";
 import type { StartErgebnis } from "./StartPanel";
@@ -61,6 +63,23 @@ export const LaufPanel: React.FC<Props> = ({
     null,
   );
   const gesperrt = useRef(false);
+
+  // lva#1217: Die Planungsseite hat keine RecorderCard. Beendet das Einwilligungs-Tor
+  // die Aufnahme, zeigt das Panel die Meldung selbst und wechselt auf Notizen.
+  useEffect(() => {
+    let aktiv = true;
+    const un = events.meetingEvent.listen((e) => {
+      const p = e.payload;
+      if (!aktiv || p.kind !== "error" || p.meeting_id !== lauf.meetingId) return;
+      if (p.message.split(":")[0].trim() !== "nur_notizen") return;
+      setAufnahmeGesperrt(true);
+      setFehler(translateMeetingError(p.message, t));
+    });
+    return () => {
+      aktiv = false;
+      void un.then((f) => f()).catch(() => {});
+    };
+  }, [lauf.meetingId, t]);
 
   useEffect(() => {
     let aktuell = true;

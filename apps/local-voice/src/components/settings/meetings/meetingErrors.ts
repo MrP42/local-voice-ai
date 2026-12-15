@@ -121,6 +121,7 @@ const ERROR_KEY_MAP: Record<string, string> = {
  * einer Planung, in der nicht alle Anwesenden der Transkription zugestimmt haben, antworten Befehle
  * mit `"nur_notizen: <grund>"`; Ereignisse tragen den Code ohne Grund (`"nur_notizen"`). Der Grund
  * steht hinter dem ersten Doppelpunkt (nie ein Name): `nicht_geplant`, `abgelehnt`, `offen`, oder
+ * `aufnahme_beendet` (eine laufende Aufnahme wurde angehalten, lva#1217) oder
  * `tor_nicht_pruefbar`, wenn sich die Einwilligungen nicht lesen oder die Zuordnung sich nicht
  * schreiben liess (das Tor sperrt dann, nichts startet). Jeder andere Grund (etwa
  * `ohne_modellarbeit`, ein Fehler des Programms) bekommt den allgemeinen Text.
@@ -130,6 +131,8 @@ const NOTES_ONLY_REASON_KEYS: Record<string, string> = {
   abgelehnt: "meetings.errors.notesOnlyRefused",
   offen: "meetings.errors.notesOnlyOpen",
   tor_nicht_pruefbar: "meetings.errors.gateUnverifiable",
+  // lva#1217: Das Tor hat eine laufende Aufnahme beendet (Ton angehalten).
+  aufnahme_beendet: "meetings.errors.notesOnlyRecordingStopped",
 };
 
 /** Der Grund hinter `nur_notizen:` (leer, wenn keiner dasteht). */
