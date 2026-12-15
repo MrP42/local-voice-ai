@@ -7,6 +7,7 @@ use crate::managers::model::download::{anchor::Anchor, safe::file_info};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const EPUB: &str = "application/epub+zip";
 pub(super) const PDF: &str = "application/pdf";
@@ -50,7 +51,7 @@ impl Publication {
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     }
 
-    pub fn download(&self, route: &str) -> Option<(&'static str, Vec<u8>)> {
+    pub fn download(&self, route: &str, cancel: &AtomicBool) -> Option<(&'static str, Vec<u8>)> {
         if self.audio_only() && route == format!("{}.txt", self.key) {
             let info = format!("Hörbuch\n{}\n{}", self.title, self.authors.join(", "));
             return Some(("text/plain; charset=utf-8", info.into_bytes()));
@@ -76,7 +77,7 @@ impl Publication {
                 .text
         };
         let body = clean::for_export(&text);
-        if body.is_empty() {
+        if body.is_empty() || cancel.load(Ordering::Relaxed) {
             return None;
         }
         let meta = epub::EpubMeta {
@@ -103,12 +104,20 @@ fn documents(dir: &Path) -> Option<Vec<KiDocument>> {
     )
 }
 
-pub(super) fn list(data: &Path, ids: BTreeSet<String>) -> Option<Vec<Publication>> {
+pub(super) fn list(
+    data: &Path,
+    ids: BTreeSet<String>,
+    cancel: &AtomicBool,
+) -> Option<Vec<Publication>> {
     let _library = library::lock();
     let _pages = crate::commands::pages::lock_lesend().ok()?;
     let locations = layout::Fundortkarte::aufbauen(data);
     let mut items = vec![];
     for id in ids {
+        // Abgebrochene Abrufe geben zwischen zwei Büchern auf.
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let dir = data.join("library").join(&id);
         let Some(mut book) = read(&dir, "buch.json", 8 * 1024 * 1024)
             .and_then(|b| serde_json::from_slice::<LibraryBook>(&b).ok())

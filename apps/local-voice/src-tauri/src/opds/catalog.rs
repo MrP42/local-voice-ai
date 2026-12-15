@@ -1,7 +1,12 @@
 use super::publications::{self, Publication, EPUB, PDF};
-use super::Share;
+use super::{CancelOnDrop, Share};
 use crate::projekte::{herkunft, lokaler_principal};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// Obergrenze je Feed. Größere Bibliotheken findet die Suche.
+pub(super) const MAX_ENTRIES: usize = 500;
 use wai_projekte::{Art, Eintragsansicht};
 
 #[derive(PartialEq)]
@@ -124,15 +129,21 @@ impl Share {
         let base = base.to_owned();
         let route = route.to_owned();
         let title = title.to_owned();
+        // Der Platz wandert in die blockierende Arbeit: ein abgebrochener
+        // Abruf hält ihn, bis er am nächsten Prüfpunkt aufgibt.
+        let permit = self.jobs.clone().acquire_owned().await.ok()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _guard = CancelOnDrop(cancel.clone());
         let response = tokio::task::spawn_blocking(move || {
-            let mut books = publications::list(&data, ids)?;
+            let _permit = permit;
+            let mut books = publications::list(&data, ids, &cancel)?;
             if download {
                 if let Some(key) = route.strip_suffix("/metadata") {
                     let book = books.iter().find(|b| b.key == key && b.audio_only())?;
                     let info = format!("{} – {}", book.title, book.authors.join(", "));
                     return Some(feed(&base, &route, &info, ACQ, &entry(&base, book)));
                 }
-                return books.iter().find_map(|b| b.download(&route));
+                return books.iter().find_map(|b| b.download(&route, &cancel));
             }
             if let Some(query) = route.strip_prefix("search?") {
                 let (_, term) =
@@ -151,15 +162,23 @@ impl Share {
             } else {
                 books.sort_by_cached_key(|b| b.title.to_lowercase());
             }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             if route == "audiobooks" {
                 let entries = books
                     .iter()
                     .filter(|b| b.audio_only())
+                    .take(MAX_ENTRIES)
                     .map(|b| audio_entry(&base, b))
                     .collect::<String>();
                 return Some(feed(&base, &route, &title, NAV, &entries));
             }
-            let entries = books.iter().map(|b| entry(&base, b)).collect::<String>();
+            let entries = books
+                .iter()
+                .take(MAX_ENTRIES)
+                .map(|b| entry(&base, b))
+                .collect::<String>();
             Some(feed(&base, &route, &title, ACQ, &entries))
         })
         .await

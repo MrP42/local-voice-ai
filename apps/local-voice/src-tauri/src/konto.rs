@@ -254,6 +254,13 @@ pub fn init(app: &AppHandle) {
     app.manage(KontoState::default());
 }
 
+/// Kennung des aktiven Profils (blockierend). `None`, wenn der Speicher
+/// nicht lesbar ist. Die OPDS-Freigabe endet, sobald sich der Wert ändert.
+pub(crate) fn aktives_profil(app: &AppHandle) -> Option<String> {
+    let speicher = app.try_state::<KontoState>()?.speicher(app).ok()?;
+    speicher.lesen().ok().map(|datei| datei.aktiv)
+}
+
 fn melden(app: &AppHandle) {
     let _ = app.emit(EVENT_GEAENDERT, ());
 }
@@ -313,6 +320,7 @@ pub async fn konto_aktivieren(
     })
     .await?;
     melden(&app);
+    crate::opds::profil_gewechselt(&app).await;
     Ok(status)
 }
 
@@ -334,6 +342,7 @@ pub async fn konto_anlegen(
     })
     .await?;
     melden(&app);
+    crate::opds::profil_gewechselt(&app).await;
     Ok(profil.into())
 }
 

@@ -16,8 +16,9 @@ const stamp = (ms: number, language: string): string =>
 
 /**
  * OPDS-Katalog für E-Reader (lva#1210): standardmäßig aus, nur im lokalen Netz,
- * nur für ausgewählte Projekte. Die Adresse enthält ein geheimes Token und gilt
- * nur bis zum Beenden der Freigabe oder der App.
+ * nur für ausgewählte Projekte. Anmeldung per Benutzername und Kennwort (HTTP
+ * Basic); beide gelten nur bis zum Beenden der Freigabe, der App oder bis zum
+ * Profilwechsel. Die Adresse selbst enthält kein Geheimnis.
  */
 export const OpdsPanel: React.FC = () => {
   const { t, i18n } = useTranslation();
@@ -28,7 +29,7 @@ export const OpdsPanel: React.FC = () => {
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -93,16 +94,44 @@ export const OpdsPanel: React.FC = () => {
     if (enabled) void run(() => commands.opdsSetCollections(next));
   };
 
-  const copy = async () => {
-    if (!status?.url) return;
+  const copy = async (key: string, value: string | null) => {
+    if (!value) return;
     try {
-      await navigator.clipboard.writeText(status.url);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(value);
+      setCopied(key);
+      window.setTimeout(() => setCopied(null), 2000);
     } catch {
       setError(t("integrations.opds.errors.copy"));
     }
   };
+
+  const fields: {
+    key: string;
+    label: string;
+    copy: string;
+    value: string | null;
+  }[] = status?.enabled
+    ? [
+        {
+          key: "url",
+          label: t("integrations.opds.address"),
+          copy: t("integrations.opds.copy"),
+          value: status.url,
+        },
+        {
+          key: "user",
+          label: t("integrations.opds.user"),
+          copy: t("integrations.opds.copyUser"),
+          value: status.user,
+        },
+        {
+          key: "password",
+          label: t("integrations.opds.password"),
+          copy: t("integrations.opds.copyPassword"),
+          value: status.password,
+        },
+      ]
+    : [];
 
   const lastRequest = status?.recentMs[0];
 
@@ -138,27 +167,37 @@ export const OpdsPanel: React.FC = () => {
         </p>
         {enabled && status?.url && (
           <>
-            <p className="mt-1 text-xs text-text-muted">
-              {t("integrations.opds.address")}
-            </p>
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <code
-                className="min-w-0 flex-1 break-all rounded bg-mid-gray/10 px-2 py-1 text-xs"
-                data-testid="opds-url"
-              >
-                {status.url}
-              </code>
-              <Button
-                variant="secondary"
-                size="lg"
-                onClick={() => void copy()}
-                data-testid="opds-copy"
-              >
-                {copied
-                  ? t("integrations.opds.copied")
-                  : t("integrations.opds.copy")}
-              </Button>
-            </div>
+            <dl className="mt-1 space-y-2">
+              {fields.map((f) => (
+                <div key={f.key}>
+                  <dt
+                    className="text-xs text-text-muted"
+                    id={`opds-${f.key}-label`}
+                  >
+                    {f.label}
+                  </dt>
+                  <dd className="mt-1 flex flex-wrap items-center gap-2">
+                    <code
+                      className="min-w-0 flex-1 break-all rounded bg-mid-gray/10 px-2 py-1 text-xs"
+                      aria-labelledby={`opds-${f.key}-label`}
+                      data-testid={`opds-${f.key}`}
+                    >
+                      {f.value}
+                    </code>
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      onClick={() => void copy(f.key, f.value)}
+                      data-testid={`opds-copy-${f.key}`}
+                    >
+                      {copied === f.key
+                        ? t("integrations.opds.copied")
+                        : f.copy}
+                    </Button>
+                  </dd>
+                </div>
+              ))}
+            </dl>
             <p className="mt-2 text-xs text-text-muted">
               {t("integrations.opds.secretHint")}
             </p>
@@ -176,6 +215,15 @@ export const OpdsPanel: React.FC = () => {
           </>
         )}
       </div>
+
+      <ul
+        className="list-disc space-y-1 ps-5 text-xs text-text-muted"
+        data-testid="opds-notices"
+      >
+        <li>{t("integrations.opds.lanNotice")}</li>
+        {!enabled && <li>{t("integrations.opds.firewallNotice")}</li>}
+        <li>{t("integrations.opds.throttled")}</li>
+      </ul>
 
       {!enabled && (
         <div className="space-y-1">

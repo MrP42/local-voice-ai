@@ -7,19 +7,20 @@ import { installIntegrationsMock, NOW } from "./integrationsMock";
 import { geheZu } from "./profilmenue";
 
 // lva#1210 U3: OPDS-Freigabe auf der Seite Integrationen gegen eine Tauri-Attrappe.
-// Netz, Token, Sammlungsfilter und EDR-Grenzen prüfen die Rust-Tests
+// Netz, Anmeldung, Drosselung, Sammlungsfilter und EDR-Grenzen prüfen die Rust-Tests
 // (`cargo test --lib opds`). Bilder nur mit LVA_SCREENS=1.
 
 test.use({ timezoneId: "Europe/Berlin", locale: "de-DE" });
 
-const URL = "http://192.168.178.20:41733/Zk9vYmFyX3Rva2VuX3N5bnRoZXRpc2No/";
+const URL = "http://192.168.178.20:41733/opds/";
+const PASSWORD = "abcd-efgh-ijkm-npqr-stuv";
 
 const installOpdsMock = async (
   page: Page,
   options: { enabled?: boolean; addresses?: string[] } = {},
 ) => {
   await page.addInitScript(
-    ({ options, now, url }) => {
+    ({ options, now, url, password }) => {
       const w = window as any;
       const state = {
         enabled: options.enabled ?? false,
@@ -30,6 +31,8 @@ const installOpdsMock = async (
           ? {
               enabled: true,
               url,
+              user: "lesen",
+              password,
               collectionIds: [...state.ids],
               requests: 3,
               recentMs: [now - 600_000],
@@ -37,6 +40,8 @@ const installOpdsMock = async (
           : {
               enabled: false,
               url: null,
+              user: null,
+              password: null,
               collectionIds: [],
               requests: 0,
               recentMs: [],
@@ -88,7 +93,7 @@ const installOpdsMock = async (
         }
       };
     },
-    { options, now: NOW, url: URL },
+    { options, now: NOW, url: URL, password: PASSWORD },
   );
 };
 
@@ -121,12 +126,21 @@ test("standardmäßig aus; Freigeben braucht mindestens ein Projekt", async ({
     "false",
   );
   await expect(page.getByTestId("opds-url")).toHaveCount(0);
+  // Vor dem Einschalten: Hinweise zu unverschlüsseltem LAN und Firewall.
+  const notices = page.getByTestId("opds-notices");
+  await expect(notices).toContainText("unverschlüsselt (HTTP)");
+  await expect(notices).toContainText("Firewall nicht selbst");
   const enable = page.getByTestId("opds-enable");
   await expect(enable).toBeDisabled();
   await page.getByTestId("opds-project-p-2").check();
   await expect(enable).toBeEnabled();
   await enable.click();
   await expect(page.getByTestId("opds-url")).toHaveText(URL);
+  await expect(page.getByTestId("opds-user")).toHaveText("lesen");
+  await expect(page.getByTestId("opds-password")).toHaveText(PASSWORD);
+  // Das Kennwort steht nicht in der Adresse.
+  expect(URL).not.toContain(PASSWORD);
+  await expect(page.getByTestId("opds-notices")).not.toContainText("Firewall");
   expect((await calls(page, "opds_enable")).map((c) => c.args)).toEqual([
     { address: "192.168.178.20", collectionIds: ["p-2"] },
   ]);

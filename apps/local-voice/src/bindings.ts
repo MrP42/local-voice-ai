@@ -14865,9 +14865,17 @@ allow_remote: boolean;
 languages: string[] }
 export type OpdsStatus = { enabled: boolean;
 /**
- * Enthält das geheime Pfad-Token. Nur zum Kopieren und für den QR-Code.
+ * Katalogadresse ohne Geheimnis.
  */
 url: string | null;
+/**
+ * Benutzername für die HTTP-Basic-Anmeldung.
+ */
+user: string | null;
+/**
+ * Kennwort dieser Sitzung. Nur zum Abtippen im Lesegerät.
+ */
+password: string | null;
 /**
  * IDs der freigegebenen Suite-Projekte.
  */

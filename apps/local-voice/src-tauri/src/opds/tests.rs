@@ -1,6 +1,7 @@
 use super::*;
 use crate::library::{AudioVersion, LibraryBook, TextVersion};
 use crate::projekte::tests_p4c::{buch, env, projekt, Env};
+use std::collections::BTreeSet;
 use std::fs;
 use tokio::io::AsyncReadExt;
 use wai_projekte::Klasse;
@@ -66,6 +67,8 @@ async fn fixture() -> (Env, Share, String) {
         data,
         projects: e.dienst.clone(),
         ids: vec![shared],
+        profile: None,
+        jobs: Arc::new(Semaphore::new(1)),
         pause: None,
     };
     (e, share, hidden)
@@ -185,13 +188,14 @@ async fn removal_during_epub_preparation_cancels_the_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let status = state.start(listener, share.clone()).await.unwrap();
-    let url = url::Url::parse(&status.url.unwrap()).unwrap();
+    let url = url::Url::parse(status.url.as_deref().unwrap()).unwrap();
     let mut client = TcpStream::connect(addr).await.unwrap();
     client
         .write_all(
             format!(
-                "GET {}book_1/page_1.epub HTTP/1.1\r\nHost: {addr}\r\n\r\n",
-                url.path()
+                "GET {}book_1/page_1.epub HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Basic {}\r\n\r\n",
+                url.path(),
+                auth(&status)
             )
             .as_bytes(),
         )
@@ -211,10 +215,14 @@ async fn removal_during_epub_preparation_cancels_the_connection() {
         .unwrap();
     assert!(bytes.is_empty());
     assert_eq!(state.status().await.requests, 0);
-    assert!(get(addr, &format!("{}book_1/page_1.epub", url.path()))
-        .await
-        .0
-        .starts_with("HTTP/1.1 404 "));
+    assert!(get(
+        addr,
+        &auth(&status),
+        &format!("{}book_1/page_1.epub", url.path())
+    )
+    .await
+    .0
+    .starts_with("HTTP/1.1 404 "));
     state.disable().await;
 }
 
@@ -246,10 +254,10 @@ async fn deleting_one_selection_keeps_only_the_surviving_project() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let status = state.start(listener, share.clone()).await.unwrap();
-    let url = url::Url::parse(&status.url.unwrap()).unwrap();
+    let url = url::Url::parse(status.url.as_deref().unwrap()).unwrap();
     e.dienst.loeschen(&share.ids[0]).await.unwrap();
     assert_eq!(state.status().await.collection_ids, vec![hidden]);
-    let (_, bytes) = get(addr, &format!("{}all", url.path())).await;
+    let (_, bytes) = get(addr, &auth(&status), &format!("{}all", url.path())).await;
     assert!(xml(&bytes).contains("Privat"));
     assert!(!xml(&bytes).contains("book_1"));
     state.disable().await;
@@ -314,11 +322,25 @@ async fn audiobooks_are_navigable_atom_entries() {
         .is_none());
 }
 
-async fn get(addr: SocketAddr, path: &str) -> (String, Vec<u8>) {
+fn auth(status: &OpdsStatus) -> String {
+    STANDARD.encode(format!(
+        "{}:{}",
+        status.user.as_deref().unwrap(),
+        status.password.as_deref().unwrap()
+    ))
+}
+
+async fn get(addr: SocketAddr, auth: &str, path: &str) -> (String, Vec<u8>) {
+    get_raw(
+        addr,
+        &format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Basic {auth}\r\n\r\n"),
+    )
+    .await
+}
+
+async fn get_raw(addr: SocketAddr, request: &str) -> (String, Vec<u8>) {
     let mut s = TcpStream::connect(addr).await.unwrap();
-    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
-        .await
-        .unwrap();
+    s.write_all(request.as_bytes()).await.unwrap();
     let mut bytes = vec![];
     s.read_to_end(&mut bytes).await.unwrap();
     let i = bytes.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
@@ -336,28 +358,159 @@ async fn unauthorized_has_no_body_and_disable_closes_even_with_pending_client() 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let status = state.start(listener, share).await.unwrap();
-    let url = url::Url::parse(&status.url.unwrap()).unwrap();
-    for path in [
-        "/",
-        "/wrong/all",
-        "/wrong/search.xml",
-        "/wrong/book_1/page_1.epub",
-        &format!("{}x/all", url.path().trim_end_matches('/')),
+    let url = url::Url::parse(status.url.as_deref().unwrap()).unwrap();
+    let password = status.password.clone().unwrap();
+    // Das Geheimnis steht nicht in der Adresse.
+    assert_eq!(url.path(), "/opds/");
+    assert!(!status.url.as_deref().unwrap().contains(&password));
+    assert_eq!(password.len(), 24);
+    let wrong = STANDARD.encode(format!("lesen:{}x", password));
+    for request in [
+        format!("GET /opds/ HTTP/1.1\r\nHost: {addr}\r\n\r\n"),
+        format!("GET /opds/all HTTP/1.1\r\nAuthorization: Basic {wrong}\r\n\r\n"),
+        format!("GET /opds/book_1/page_1.epub HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n", auth(&status)),
+        // Doppelte Felder sind mehrdeutig und werden abgewiesen.
+        format!(
+            "GET /opds/ HTTP/1.1\r\nAuthorization: Basic {wrong}\r\nAuthorization: Basic {}\r\n\r\n",
+            auth(&status)
+        ),
     ] {
-        let (head, body) = get(addr, path).await;
-        assert!(head.starts_with("HTTP/1.1 401 "));
+        let (head, body) = get_raw(addr, &request).await;
+        assert!(head.starts_with("HTTP/1.1 401 "), "{head}");
+        assert!(head.contains("WWW-Authenticate: Basic realm=\"Local Voice AI\""));
         assert!(body.is_empty());
     }
-    let (head, body) = get(addr, url.path()).await;
+    let (head, _) = get(addr, &auth(&status), "/anderes/all").await;
+    assert!(head.starts_with("HTTP/1.1 404 "));
+    // Kleinschreibung des Feldnamens ist erlaubt.
+    let (head, body) = get_raw(
+        addr,
+        &format!(
+            "GET /opds/ HTTP/1.1\r\nauthorization: basic {}\r\n\r\n",
+            auth(&status)
+        ),
+    )
+    .await;
     assert!(head.starts_with("HTTP/1.1 200 "));
-    assert!(xml(&body).contains("kind=navigation"));
+    let feed = xml(&body);
+    assert!(feed.contains("kind=navigation"));
+    assert!(feed.contains(&format!("href=\"http://{addr}/opds/all\"")));
+    assert!(!feed.contains(&password));
+    let (head, _) = get(addr, &auth(&status), "/opds").await;
+    assert!(head.starts_with("HTTP/1.1 200 "));
     let status = state.status().await;
-    assert_eq!(status.requests, 1);
-    assert_eq!(status.recent_ms.len(), 1);
+    assert_eq!(status.requests, 2);
+    assert_eq!(status.recent_ms.len(), 2);
     let _idle = TcpStream::connect(addr).await.unwrap();
     state.disable().await;
     assert!(!state.status().await.enabled);
     assert!(TcpStream::connect(addr).await.is_err());
+}
+
+#[test]
+fn limiter_caps_requests_failures_and_bytes_per_minute() {
+    let mut limit = Limiter::new();
+    let start = limit.start;
+    for _ in 0..MAX_REQUESTS {
+        assert!(limit.admit(start));
+    }
+    assert!(!limit.admit(start));
+    assert!(limit.admit(start + WINDOW));
+    limit.failures = MAX_FAILURES;
+    assert!(!limit.admit(start + WINDOW));
+    let later = start + WINDOW * 2;
+    assert!(limit.admit(later));
+    limit.bytes = MAX_BYTES;
+    assert!(!limit.admit(later));
+}
+
+#[tokio::test]
+async fn brute_force_is_throttled_with_retry_after() {
+    let (_e, share, _) = fixture().await;
+    let mut state = Opds::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let status = state.start(listener, share).await.unwrap();
+    for _ in 0..MAX_FAILURES {
+        let (head, _) = get(addr, "bGVzZW46eA==", "/opds/").await;
+        assert!(head.starts_with("HTTP/1.1 401 "));
+    }
+    // Danach auch das richtige Kennwort erst nach der Pause.
+    let (head, body) = get(addr, &auth(&status), "/opds/").await;
+    assert!(head.starts_with("HTTP/1.1 429 "), "{head}");
+    assert!(head.contains("Retry-After: 60"));
+    assert!(body.is_empty());
+    state.disable().await;
+}
+
+#[tokio::test]
+async fn profile_switch_ends_the_share() {
+    let (_e, mut share, _) = fixture().await;
+    let current = Arc::new(std::sync::Mutex::new("profil_a".to_string()));
+    let probe: ProfileProbe = {
+        let current = current.clone();
+        Arc::new(move || Some(current.lock().unwrap().clone()))
+    };
+    share.profile = Some(("profil_a".into(), probe));
+    let mut state = Opds::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let status = state.start(listener, share).await.unwrap();
+    assert!(status.enabled);
+    *current.lock().unwrap() = "profil_b".into();
+    assert!(!state.status().await.enabled);
+    assert!(TcpStream::connect(addr).await.is_err());
+}
+
+#[tokio::test]
+async fn profile_switch_from_another_app_closes_on_next_request() {
+    let (_e, mut share, _) = fixture().await;
+    let current = Arc::new(std::sync::Mutex::new("profil_a".to_string()));
+    let probe: ProfileProbe = {
+        let current = current.clone();
+        Arc::new(move || Some(current.lock().unwrap().clone()))
+    };
+    share.profile = Some(("profil_a".into(), probe));
+    let mut state = Opds::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let status = state.start(listener, share).await.unwrap();
+    *current.lock().unwrap() = "profil_b".into();
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!(
+            "GET /opds/ HTTP/1.1\r\nAuthorization: Basic {}\r\n\r\n",
+            auth(&status)
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut bytes = vec![];
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut bytes)).await;
+    assert!(bytes.is_empty());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !state.0.as_ref().unwrap().task.is_finished() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!state.status().await.enabled);
+}
+
+#[tokio::test]
+async fn cancelled_generation_stops_between_books() {
+    let (_e, share, _) = fixture().await;
+    let ids = BTreeSet::from(["book_1".to_string(), "book_3".to_string()]);
+    let cancel = AtomicBool::new(true);
+    assert!(publications::list(&share.data, ids.clone(), &cancel).is_none());
+    cancel.store(false, Ordering::Relaxed);
+    let books = publications::list(&share.data, ids, &cancel).unwrap();
+    let book = books.iter().find(|b| b.key == "book_1/page_1").unwrap();
+    assert!(book.download("book_1/page_1.epub", &cancel).is_some());
+    cancel.store(true, Ordering::Relaxed);
+    assert!(book.download("book_1/page_1.epub", &cancel).is_none());
 }
 
 #[tokio::test]
@@ -467,14 +620,18 @@ async fn changing_collections_revokes_direct_links_and_empty_selection_stops() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let status = state.start(listener, share).await.unwrap();
-    let url = url::Url::parse(&status.url.unwrap()).unwrap();
+    let url = url::Url::parse(status.url.as_deref().unwrap()).unwrap();
     state.set_collections(vec![hidden]).await.unwrap();
-    let (_, bytes) = get(addr, &format!("{}all", url.path())).await;
+    let (_, bytes) = get(addr, &auth(&status), &format!("{}all", url.path())).await;
     assert!(xml(&bytes).contains("Privat"));
-    assert!(get(addr, &format!("{}book_1/page_1.pdf", url.path()))
-        .await
-        .1
-        .is_empty());
+    assert!(get(
+        addr,
+        &auth(&status),
+        &format!("{}book_1/page_1.pdf", url.path())
+    )
+    .await
+    .1
+    .is_empty());
     assert!(!state.set_collections(vec![]).await.unwrap().enabled);
     assert!(TcpStream::connect(addr).await.is_err());
 }
