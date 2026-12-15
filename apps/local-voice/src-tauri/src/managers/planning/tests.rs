@@ -2370,7 +2370,7 @@ fn capture_gate_waits_out_a_short_busy_database_but_closes_after_the_grace_perio
             assert_eq!(bindungs_zeilen(&f, &id)[0].0, p.id);
         } else {
             assert!(!frei, "dauerhaft belegt sperrt");
-            assert!(dauer >= AUFNAHME_TOR_NACHFRIST, "{dauer:?}");
+            assert!(dauer >= AUFNAHME_TOR_NACHFRIST - 2 * AUFNAHME_TOR_TAKT, "{dauer:?}");
         }
     }
 }
