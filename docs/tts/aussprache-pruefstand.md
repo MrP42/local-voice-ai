@@ -11,7 +11,7 @@ Der [Prüfstand](../../scripts/bench/tts/aussprache.py) liest 14 [synthetische S
 
 Die Pfadprüfung gilt auch für Modell- und Stimmdateien. Sie folgt lokalen Snapshot-Links schrittweise und weist UNC-Pfade sowie unter Windows verbundene Netzlaufwerke vor dem Dateizugriff zurück. Unter Linux liest sie `/proc/self/mountinfo`, unter macOS die Ausgabe von `/sbin/mount`. Bei einem Netzdateisystem, einem unbekannten Dateisystemtyp im Pfad oder einer unlesbaren Mount-Tabelle bricht der Lauf ab. Unter macOS muss das Dateisystem zusätzlich als `local` gekennzeichnet sein. Modellordner, Links und Einhängepunkte während des Laufs unverändert lassen.
 
-Für die Ausgabe schließt der Prüfstand unter Linux auch eingehängte Teilverzeichnisse und mehrfach eingehängte Dateisystemwurzeln aus. Ein Bind-Mount könnte sonst einen Repo-Unterordner außerhalb des Arbeitsbaums zugänglich machen und dabei das übergeordnete `.git` verbergen. Diese Prüfung kann auch Btrfs-Subvolumes ausschließen.
+Für die Ausgabe schließt der Prüfstand unter Linux auch eingehängte Teilverzeichnisse und mehrfach eingehängte Dateisystemwurzeln aus. Ein Bind-Mount könnte sonst einen Repo-Unterordner außerhalb des Arbeitsbaums zugänglich machen und dabei das übergeordnete `.git` verbergen. Maßgeblich ist das Dateisystem des aufgelösten Ausgabeordners. Liegt `/` auf dem Btrfs-Subvolume `/@`, kann ein separat und eindeutig eingehängtes `tmpfs` unter `/tmp` weiterhin als Ausgabeziel dienen.
 
 ## Aufruf aus der Repo-Wurzel
 

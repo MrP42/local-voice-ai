@@ -11,8 +11,9 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from dataclasses import dataclass, field
 from importlib.metadata import version
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from ttsbench import corpus, normalize
 
@@ -178,17 +179,39 @@ def mountname(pfad: str) -> str:
     return pfad
 
 
-def gesperrte_mounts(*, ausgabe: bool = False) -> set[str]:
-    """Mount-Tabelle lesen, ohne die eingehängten Pfade selbst abzufragen."""
-    if sys.platform == "win32":
-        return set()  # GetDriveTypeW übernimmt die Prüfung.
+@dataclass
+class Mounts:
+    gesperrt: set[str] = field(default_factory=set)
+    wurzel_id: int | None = None
+    kinder: dict[tuple[int, str], int] = field(default_factory=dict)
+    ausgabe_gesperrt: set[int] = field(default_factory=set)
 
-    gesperrt = set()
-    wurzel = False
+    def pruefe_ausgabe(self, ziel: PurePath) -> None:
+        sichtbar = self.wurzel_id
+        if sichtbar is None:  # Nur Linux liefert Mount-IDs.
+            return
+        # Nur Kinder des gerade sichtbaren Mounts sind erreichbar. Am selben
+        # Einhängepunkt können mehrere Mounts übereinanderliegen.
+        for pfad in (*reversed(ziel.parents), ziel):
+            name = mountname(pfad.as_posix())
+            while (sichtbar, name) in self.kinder:
+                sichtbar = self.kinder[sichtbar, name]
+        if sichtbar in self.ausgabe_gesperrt:
+            raise ValueError("Kein eindeutiges Dateisystem für die Ausgabe.")
+
+
+def mounttabelle() -> Mounts:
+    """Mount-Tabelle lesen, ohne die eingehängten Pfade selbst abzufragen."""
+    mounts = Mounts()
+    if sys.platform == "win32":
+        return mounts  # GetDriveTypeW übernimmt die Prüfung.
+
     fehler = "Dateisystem nicht eindeutig lokal."
+    wurzel = False
     if sys.platform == "linux":
         daten = Path("/proc/self/mountinfo").read_bytes()
-        mount_je_geraet: dict[bytes, str] = {}
+        mount_ids: set[int] = set()
+        mount_je_geraet: dict[bytes, int] = {}
         lokaltypen = {
             "ext2",
             "ext3",
@@ -221,18 +244,24 @@ def gesperrte_mounts(*, ausgabe: bool = False) -> set[str]:
             pfad = os.fsdecode(
                 re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), felder[4])
             )
+            mount_id, eltern_id = int(felder[0]), int(felder[1])
+            if mount_id in mount_ids or (eltern_id, pfad) in mounts.kinder:
+                raise ValueError(fehler)
+            mount_ids.add(mount_id)
+            mounts.kinder[eltern_id, pfad] = mount_id
             erlaubt = os.fsdecode(details[0]) in lokaltypen
             # Feld 4 ist die eingehängte Wurzel im Dateisystem. Bei einem
             # Teilbaum kann ein Bind-Mount die übergeordnete .git verdecken.
-            if ausgabe and erlaubt:
+            if erlaubt:
                 if felder[3] != b"/":
-                    erlaubt = False
+                    mounts.ausgabe_gesperrt.add(mount_id)
                 elif felder[2] in mount_je_geraet:
                     # Dieselbe Gerätekennung an mehreren Einhängepunkten.
-                    gesperrt.add(mount_je_geraet[felder[2]])
-                    erlaubt = False
+                    mounts.ausgabe_gesperrt.update(
+                        (mount_je_geraet[felder[2]], mount_id)
+                    )
                 else:
-                    mount_je_geraet[felder[2]] = pfad
+                    mount_je_geraet[felder[2]] = mount_id
         else:
             eintrag = re.fullmatch(r".+? on (/.*) \(([^()]+)\)", os.fsdecode(zeile))
             if not eintrag or " on /" in eintrag[1]:
@@ -245,10 +274,20 @@ def gesperrte_mounts(*, ausgabe: bool = False) -> set[str]:
         if pfad == "/":
             wurzel = True
         if not erlaubt:
-            gesperrt.add(mountname(pfad))
-    if not wurzel or "/" in gesperrt:
+            mounts.gesperrt.add(mountname(pfad))
+    if not wurzel or "/" in mounts.gesperrt:
         raise ValueError(fehler)
-    return gesperrt
+    if sys.platform == "linux":
+        # Der Eltern-Mount der Wurzel kann außerhalb der Prozesssicht liegen.
+        wurzeln = [
+            (eltern_id, pfad)
+            for (eltern_id, pfad), mount_id in mounts.kinder.items()
+            if eltern_id not in mount_ids or eltern_id == mount_id
+        ]
+        if len(wurzeln) != 1 or wurzeln[0][1] != "/":
+            raise ValueError(fehler)
+        mounts.wurzel_id = mounts.kinder.pop(wurzeln[0])
+    return mounts
 
 
 def lokal(
@@ -280,7 +319,7 @@ def lokal(
         ):
             raise ValueError("Nur lokale Laufwerke zulässig.")
 
-    gesperrt = gesperrte_mounts(ausgabe=ausgabe)
+    mounts = mounttabelle()
     aktuell = Path(pfad.anchor)
     for teil in pfad.parts[1:]:
         if teil == "..":
@@ -289,7 +328,7 @@ def lokal(
         if os.name == "nt" and ":" in teil:
             raise ValueError("Ungültiger lokaler Pfad.")
         kandidat = aktuell / teil
-        if gesperrt and mountname(kandidat.as_posix()) in gesperrt:
+        if mounts.gesperrt and mountname(kandidat.as_posix()) in mounts.gesperrt:
             raise ValueError("Nur eindeutige lokale Dateisysteme zulässig.")
         try:
             info = kandidat.lstat()
@@ -299,9 +338,11 @@ def lokal(
         if stat.S_ISLNK(info.st_mode) or (
             getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         ):
-            aktuell = lokal(os.readlink(kandidat), aktuell, links + 1, ausgabe=ausgabe)
+            aktuell = lokal(os.readlink(kandidat), aktuell, links + 1)
         else:
             aktuell = kandidat
+    if ausgabe:
+        mounts.pruefe_ausgabe(aktuell)
     return aktuell
 
 

@@ -9,7 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -154,7 +154,44 @@ def test_linux_mountinfo(monkeypatch, typ):
     )
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(Path, "read_bytes", lambda self: daten.encode())
-    assert pruefstand.gesperrte_mounts() == {"/mnt/mit Leerzeichen"}
+    assert pruefstand.mounttabelle().gesperrt == {"/mnt/mit Leerzeichen"}
+
+
+def test_btrfs_systemwurzel_erlaubt_ausgabe_nur_auf_eigenem_tmpfs(monkeypatch):
+    daten = (
+        b"1 0 0:1 /@ / rw - btrfs /dev/sda1 rw\n"
+        b"2 1 0:2 / /tmp rw - tmpfs tmpfs rw\n"
+        b"3 2 0:1 /@/repo/docs /tmp/alias rw - btrfs /dev/sda1 rw\n"
+    )
+    wurzel = Path(pruefstand.ROOT.anchor)
+    tmp = wurzel / "tmp"
+    link = tmp / "zurueck"
+
+    def lstat(pfad):
+        if pfad == link:
+            return SimpleNamespace(st_mode=stat.S_IFLNK)
+        if pfad in (tmp, tmp / "alias"):
+            return SimpleNamespace(st_mode=stat.S_IFDIR)
+        raise FileNotFoundError
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(pruefstand, "mountname", lambda p: p.removeprefix(wurzel.drive))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: daten)
+    monkeypatch.setattr(Path, "lstat", lstat)
+    monkeypatch.setattr(os, "readlink", lambda pfad: "..")
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    mkdir = Mock()
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    ziel = tmp / "neu"
+    monkeypatch.setattr(tempfile, "mkdtemp", Mock(return_value=str(ziel / "lauf")))
+
+    for pfad in (wurzel / "tmp2", tmp / ".." / "neu", tmp / "alias", link / "neu"):
+        with pytest.raises(ValueError, match="Dateisystem"):
+            pruefstand.ausgabeordner(pfad)
+    mkdir.assert_not_called()
+    assert pruefstand.lokal(link / "tmp" / "neu", ausgabe=True) == ziel
+    assert pruefstand.ausgabeordner(ziel) == ziel / "lauf"
+    tempfile.mkdtemp.assert_called_once_with(prefix="lva-aussprache-", dir=ziel)
 
 
 def test_bind_mount_eines_repo_unterordners_verhindert_ausgabe(monkeypatch):
@@ -175,7 +212,39 @@ def test_bind_mount_eines_repo_unterordners_verhindert_ausgabe(monkeypatch):
     assert pruefstand.lokal(ziel) == ziel
     with pytest.raises(ValueError, match="Mount|Dateisystem"):
         pruefstand.ausgabeordner(ziel)
-    assert pruefstand.gesperrte_mounts(ausgabe=True) == {"/mnt/mit Leerzeichen"}
+    assert pruefstand.mounttabelle().ausgabe_gesperrt == {2}
+
+
+@pytest.mark.parametrize("eltern_id", [1, 3], ids=["verdeckt", "sichtbar"])
+def test_tmpfs_unter_bind_mount(monkeypatch, eltern_id):
+    daten = (
+        "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+        f"2 {eltern_id} 0:2 / /mnt/out/cache rw - tmpfs tmpfs rw\n"
+        "3 1 8:1 /repo/docs /mnt/out rw - ext4 /dev/sda1 rw\n"
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(Path, "read_bytes", lambda self: daten.encode())
+    mounts = pruefstand.mounttabelle()
+    ziel = PurePosixPath("/mnt/out/cache/neu")
+    if eltern_id == 1:
+        with pytest.raises(ValueError, match="Dateisystem"):
+            mounts.pruefe_ausgabe(ziel)
+    else:
+        mounts.pruefe_ausgabe(ziel)
+
+
+def test_gestapelter_bind_mount_verdeckt_kind_des_unteren_mounts(monkeypatch):
+    daten = (
+        b"4 2 8:1 /repo/docs /mnt/out rw - ext4 /dev/sda1 rw\n"
+        b"3 2 0:3 / /mnt/out/cache rw - tmpfs tmpfs rw\n"
+        b"2 1 0:2 / /mnt/out rw - tmpfs tmpfs rw\n"
+        b"1 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(Path, "read_bytes", lambda self: daten)
+    mounts = pruefstand.mounttabelle()
+    with pytest.raises(ValueError, match="Dateisystem"):
+        mounts.pruefe_ausgabe(PurePosixPath("/mnt/out/cache/neu"))
 
 
 def test_doppelt_eingehaengtes_dateisystem_als_ausgabe_gesperrt(monkeypatch):
@@ -186,8 +255,11 @@ def test_doppelt_eingehaengtes_dateisystem_als_ausgabe_gesperrt(monkeypatch):
     )
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(Path, "read_bytes", lambda self: daten)
-    assert pruefstand.gesperrte_mounts() == set()
-    assert pruefstand.gesperrte_mounts(ausgabe=True) == {"/tmp/alias", "/repo/docs"}
+    mounts = pruefstand.mounttabelle()
+    assert mounts.gesperrt == set()
+    for pfad in ("/tmp/alias", "/repo/docs"):
+        with pytest.raises(ValueError, match="Dateisystem"):
+            mounts.pruefe_ausgabe(PurePosixPath(pfad))
 
 
 def test_macos_mounts(monkeypatch):
@@ -201,7 +273,7 @@ def test_macos_mounts(monkeypatch):
     )
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(subprocess, "check_output", Mock(return_value=daten.encode()))
-    assert pruefstand.gesperrte_mounts() == {
+    assert pruefstand.mounttabelle().gesperrt == {
         "/volumes/im netz",
         "/volumes/nfs",
         "/volumes/unbekannt",
@@ -216,7 +288,7 @@ def test_keine_lokale_wurzel(monkeypatch, daten):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(Path, "read_bytes", lambda self: daten)
     with pytest.raises(ValueError, match="lokal"):
-        pruefstand.gesperrte_mounts()
+        pruefstand.mounttabelle()
 
 
 @pytest.fixture
@@ -308,11 +380,8 @@ def test_mount_vor_modellzugriff_und_ausgabe_abweisen(monkeypatch, modellordner)
     with monkeypatch.context() as m:
         simuliere_links(m, {link: "freigabe"})
         m.setattr(Path, "lstat", lstat)
-        m.setattr(
-            pruefstand,
-            "gesperrte_mounts",
-            lambda **kw: {pruefstand.mountname(mount.as_posix())},
-        )
+        mounts = pruefstand.Mounts(gesperrt={pruefstand.mountname(mount.as_posix())})
+        m.setattr(pruefstand, "mounttabelle", lambda: mounts)
         with pytest.raises(ValueError, match="lokal"):
             pruefstand.datei(link / "model.bin")
         with pytest.raises(ValueError, match="lokal"):
@@ -605,7 +674,7 @@ def test_cli_ohne_audio(monkeypatch, modellordner, optionen, name, vokabular):
     monkeypatch.setattr(pruefstand, "version", lambda paket: "1.1.1")
     monkeypatch.setattr(pruefstand, "ausgabeordner", lambda pfad: pfad)
     # Unter macOS verwendet auch die Mount-Prüfung subprocess.check_output.
-    monkeypatch.setattr(pruefstand, "gesperrte_mounts", lambda **kw: set())
+    monkeypatch.setattr(pruefstand, "mounttabelle", pruefstand.Mounts)
     # Der simulierte Prozess erzeugt keine WAV im Arbeitsbaum.
     wav_im_speicher(monkeypatch, wav_bytes())
     version = Mock(return_value="ptts 0.4.2\n")
