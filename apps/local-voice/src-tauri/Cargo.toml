@@ -81,7 +81,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 cpal = "0.16.0"
 anyhow = "1.0.95"
 # RAM-Messung fuer die Fussleiste (Sprachmodelle: passt es rein?).
-sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+sysinfo = { version = "0.39", default-features = false, features = ["system", "network"] }
 rubato = "0.16.2"
 # Echo-Unterdrueckung (AEC3, Port von WebRTC M145) fuer die Ich-Spur einer
 # Besprechung: managers/meetings/echo.rs. Reines Rust, BSD-3-Clause. Version

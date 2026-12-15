@@ -8685,12 +8685,60 @@ async libraryList() : Promise<Result<LibraryBook[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async opdsStatus() : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async opdsEnable(address: string, collectionIds: string[]) : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_enable", { address, collectionIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async opdsDisable() : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_disable") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async opdsSetCollections(collectionIds: string[]) : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_set_collections", { collectionIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Anlegen (leere Kennung) oder ändern. Gibt das gespeicherte Buch zurück.
  */
 async librarySave(book: LibraryBook) : Promise<Result<LibraryBook, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_save", { book }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryPreparePdf(path: string) : Promise<Result<[string, string | null], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_prepare_pdf", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryStorePdf(pageId: string, path: string, hash: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_store_pdf", { pageId, path, hash }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -14807,6 +14855,15 @@ allow_remote: boolean;
  * Sprachen des Modells (`und`, wenn leer: Ollama nennt sie nicht).
  */
 languages: string[] }
+export type OpdsStatus = { enabled: boolean;
+/**
+ * Enthält das geheime Pfad-Token. Nur zum Kopieren und für den QR-Code.
+ */
+url: string | null;
+/**
+ * IDs der freigegebenen Suite-Projekte.
+ */
+collectionIds: string[]; requests: number; recentMs: number[] }
 /**
  * Einstellungen des generischen Sprachserver-Adapters.
  */

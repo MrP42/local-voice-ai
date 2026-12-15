@@ -152,14 +152,28 @@ fn lokale_listener_binden_nur_an_loopback() {
     );
     assert_eq!(listener_ohne_loopback("UdpSocket::bind(adresse)"), vec![1]);
     assert!(listener_ohne_loopback("TcpListener::bind(\"127.0.0.1:0\")").is_empty());
+    // Einzige LAN-Ausnahme (#1210, #872): E-Reader im WLAN, nur nach aktiver
+    // Projektfreigabe an der gewählten privaten IPv4-Adresse, Port vom OS.
+    let opds = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/opds/mod.rs");
+    let mut opds_binds = 0;
     let mut fundstellen = Vec::new();
     for pfad in quelldateien() {
         let text = std::fs::read_to_string(&pfad)
             .unwrap_or_else(|_| panic!("Quelldatei nicht lesbar: {}", pfad.display()));
         for zeile in listener_ohne_loopback(&text) {
+            if pfad == opds
+                && text.lines().nth(zeile - 1).map(str::trim)
+                    == Some(
+                        r#"let listener = TcpListener::bind((ip, 0)).await.map_err(|_| "opds.bind")?;"#,
+                    )
+            {
+                opds_binds += 1;
+                continue;
+            }
             fundstellen.push(format!("{}:{zeile}", pfad.display()));
         }
     }
+    assert_eq!(opds_binds, 1, "OPDS-Ausnahme prüfen (#1210)");
     assert!(
         fundstellen.is_empty(),
         "Listener ohne Loopback: {fundstellen:?}"
