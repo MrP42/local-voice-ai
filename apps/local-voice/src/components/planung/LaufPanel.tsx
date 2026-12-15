@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { events } from "@/bindings";
 import type { Consent, Plan, StartModus } from "@/bindings";
 import { useRecordingActive } from "@/hooks/useRecordingActive";
+import { DeleteAudioButton } from "../settings/meetings/DeleteAudioButton";
 import { translateMeetingError } from "../settings/meetings/meetingErrors";
 import { Button } from "../ui/Button";
 import { AgendaZeitboxen } from "./AgendaZeitboxen";
@@ -242,6 +243,7 @@ export const LaufPanel: React.FC<Props> = ({
           data-testid="planung-lauf-gesperrt"
         >
           <p>{t("planung.lauf.gesperrt")}</p>
+          <DeleteAudioButton key={lauf.meetingId} meetingId={lauf.meetingId} />
           {gruende.nichtGeplant && (
             <p>{t("planung.beginnen.grund.nichtGeplant")}</p>
           )}

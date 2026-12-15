@@ -316,11 +316,12 @@ pub(super) fn run_import(
         tm.initiate_meeting_model_load(&crate::settings::get_settings(app));
         // P8a: ein Stopp beendet ffmpeg (ueber sein Handle, nie ueber den Namen).
         let retained = retained_audiobook_wav(store, meeting_id)?;
+        let dir = super::retention::media_dir(store, meeting_id)?;
         let (wav_path, _tmp_guard) = if let Some(wav) = retained {
             // Vorhandene Bereichs-WAV ist die Cursorachse, nicht erneut dekodieren.
             (wav, None)
         } else {
-            match media::ensure_wav_range_cancellable(path, 16_000, range, &job.stop_flag()) {
+            match media::ensure_wav_range_cancellable(path, 16_000, range, &job.stop_flag(), &dir) {
                 Ok(decoded) => decoded,
                 Err(e) if e == media::DECODE_CANCELLED => return Ok(ImportEnd::Stopped),
                 Err(e) => return Err(e),
@@ -331,10 +332,12 @@ pub(super) fn run_import(
         }
         let samples = read_wav_i16_mono_16k(&wav_path)?;
 
-        let dir = super::meetings_data_dir(app)
-            .map_err(|e| format!("app_data_dir_failed: {e}"))?
-            .join(meeting_id);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("meeting_dir_failed: {e}"))?;
+        // Während der Dekodierung kann die Zustimmung entfallen sein.
+        // Der Datenbanktrigger schützt zusätzlich die spätere Registrierung.
+        crate::managers::planning::tor_pruefen_besprechung(store, meeting_id)?;
+        if super::retention::locked(store, meeting_id).map_err(|_| "store_failed")? {
+            return Err("no_audio".into());
+        }
         let import_wav_path = dir.join("import.wav");
         if wav_path != import_wav_path {
             copy_import_wav_with(
@@ -461,14 +464,13 @@ pub(super) fn run_import(
             match mark_stopped(store, meeting_id, chrono::Utc::now().timestamp(), &policy) {
                 Ok(()) => {
                     emit_state(app, meeting_id, "cancelled");
-                    info!("meetings: import stopped by the user ({meeting_id})");
                     Ok(())
                 }
                 // Der Endzustand liess sich nicht schreiben (Platte voll, Datei
                 // gesperrt): wie jeder andere Fehler `failed` statt `processing`,
                 // und das Diktatmodell kommt trotzdem zurueck.
                 Err(e) => {
-                    error!("meetings: stop not stored ({meeting_id}): {e}");
+                    error!("meetings: import stops not stored: 1");
                     mark_import_failed(store, meeting_id);
                     emit_state(app, meeting_id, "failed");
                     emit_error(app, meeting_id, "import_failed");
@@ -480,7 +482,7 @@ pub(super) fn run_import(
         // oder beim Speichern). Kein Fehler der Verarbeitung: was gespeichert ist, bleibt, es
         // gibt keine Luecke, und mit eingetragener Audiodatei endet die Besprechung fortsetzbar.
         Err(e) if crate::managers::planning::ist_ablehnung(&e) => {
-            info!("meetings: import ended by the consent gate ({meeting_id}): {e}");
+            super::retention::IMPORTS_REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let policy = crate::settings::get_meeting_audio_retention(app);
             let status = mark_refused(store, meeting_id, chrono::Utc::now().timestamp(), &policy);
             emit_state(app, meeting_id, status);
@@ -489,7 +491,7 @@ pub(super) fn run_import(
         }
         Err(e) if e == super::audiobook::YIELDED => Err(e),
         Err(e) => {
-            error!("meetings: import failed ({meeting_id}): {e}");
+            error!("meetings: imports failed: 1");
             mark_import_failed(store, meeting_id);
             // Same branch as the status write right above — see
             // `mark_import_failed`'s doc comment for why this call itself
@@ -583,12 +585,12 @@ pub(super) fn mark_stopped(
     store
         .set_status(meeting_id, MeetingStatus::Cancelled)
         .map_err(|e| format!("status_cancelled_failed: {e}"))?;
-    if let Err(e) = store.set_ended_at(meeting_id, now) {
-        log::warn!("meetings: ended_at not stored after stop: {e}");
+    if store.set_ended_at(meeting_id, now).is_err() {
+        log::warn!("meetings: import end times not stored: 1");
     }
     let until = super::retention::retention_until(policy, now, now, false);
-    if let Err(e) = store.set_retention_until(meeting_id, until) {
-        log::warn!("meetings: retention_until not stored after stop: {e}");
+    if store.set_retention_until(meeting_id, until).is_err() {
+        log::warn!("meetings: import deadlines not stored: 1");
     }
     Ok(())
 }

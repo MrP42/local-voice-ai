@@ -232,7 +232,7 @@ fn without_consent_no_voiceprint_model_is_loaded() {
 }
 
 /// Widerruf WAEHREND des ersten Abdrucks: der Abdruck wird verworfen, es folgt kein weiterer,
-/// nichts landet im Zwischenspeicher (nach erneuter Zustimmung wird alles neu gerechnet).
+/// nichts landet im Zwischenspeicher, und eine erneute Zustimmung gibt den Ton nicht wieder frei.
 #[test]
 fn a_revocation_during_the_first_voiceprint_stops_the_comparison() {
     use crate::managers::planning::testhilfe as th;
@@ -266,7 +266,8 @@ fn a_revocation_during_the_first_voiceprint_stops_the_comparison() {
     assert!(r.matches.is_empty());
     assert_eq!(embeds.get(), 1, "kein zweiter Abdruck");
 
-    // Wieder zugestimmt: nichts stand im Zwischenspeicher, das Modell rechnet alles neu.
+    // Wieder zugestimmt (lva#1219): der Widerruf hat den Ton dieser Aufnahme dauerhaft gesperrt.
+    // Eine neue Zustimmung gibt ihn nicht frei, das Modell wird nicht einmal geladen.
     crate::managers::planning::einwilligung_setzen(
         &f.store,
         &th::zustimmung(&p.id, th::BERT),
@@ -275,7 +276,7 @@ fn a_revocation_during_the_first_voiceprint_stops_the_comparison() {
     .unwrap();
     let (loads, neu) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let r = run(&f, &loads, &neu);
-    assert_eq!(r.state, "ready");
-    assert_eq!(loads.get(), 1);
-    assert!(neu.get() >= 3, "{}", neu.get());
+    assert_eq!(r.state, "no_consent");
+    assert!(r.matches.is_empty());
+    assert_eq!((loads.get(), neu.get()), (0, 0));
 }

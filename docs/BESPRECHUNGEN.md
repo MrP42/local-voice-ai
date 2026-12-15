@@ -203,6 +203,32 @@ Dienst der App; es gibt keine Telemetrie. Netzverkehr entsteht nur, wenn Sie ihn
 | Kalender verbunden | Abruf der ICS-Adresse beim Kalenderanbieter |
 | Externer Sprachmodell-Anbieter gewählt | Auszüge für KI-Notizen, Chat oder Follow-up, mit Hinweis vorab |
 
-Mit einem lokalen Sprachmodell bleibt alles auf dem Rechner. **Aufbewahrung** der Audiodatei: 3, 14 oder 90 Tage,
-unbegrenzt oder bis das Protokoll steht (Einstellung „Aufbewahrung der Audiodatei“). Transkript und Notizen
-bleiben bis zum Löschen der Besprechung.
+### Ton löschen
+
+Über das Datum der Besprechung öffnen Sie **Details**. **Ton löschen** entfernt die Tonspuren
+einschließlich der bereinigten Spur und der Schnittkopien. Die Besprechung, das Transkript
+und Ihre Notizen bleiben erhalten. Die App löscht den Ton einer Aufnahme automatisch mit dem
+Protokoll, spätestens 24 Stunden nach Aufnahmeende. Die einstellbare Aufbewahrung gilt für
+Importe. Die ursprüngliche Importdatei bleibt bei Ihnen.
+
+Widerruft eine anwesende Person ihre Zustimmung, endet die Aufnahme auf beiden Spuren.
+Ab diesem Zeitpunkt verwirft die App auch gepufferten Ton ohne Nachfrist. Für den vorherigen
+Ton beginnt die Löschung sofort und ohne Rückfrage. Die Frist beträgt höchstens eine Stunde.
+Auch Transkriptfassungen, KI-Zusammenfassungen und daraus erzeugte Notizen entfallen.
+Eigene Einträge im Notizblock bleiben erhalten. Eine erneute Zustimmung gibt die alte Aufnahme
+nicht wieder frei.
+
+Bei einem Löschfehler bleibt der Ton gesperrt. Die App versucht die Löschung im laufenden
+Betrieb und beim nächsten Start erneut. Über **Ton löschen** im Widerrufshinweis oder in den
+Details können Sie den Versuch wiederholen. Schließen Sie gegebenenfalls andere Programme,
+die die Datei geöffnet haben. Bei ausgeschaltetem Gerät oder geschlossener App kann die
+Löschung erst beim nächsten Start erfolgen. Bereits exportierte Kopien verwalten Sie separat.
+
+### Verwaltungen in Baden-Württemberg
+
+Prüfen Sie vor der Einführung mit dem Personalrat, ob die Technik zur Überwachung von
+Verhalten und Leistung der Beschäftigten geeignet ist. Dann greift die eingeschränkte
+Mitbestimmung nach [§ 75 Abs. 4 Nr. 11 LPVG BW](https://www.landesrecht-bw.de/bsbw/document/jlr-PersVGBW2015V10P75).
+Regeln Sie Zweck, Zugriffsrechte, Widerruf, Löschfristen und den Umgang mit Exporten in einer
+Dienstvereinbarung, soweit [§ 85 LPVG BW](https://www.landesrecht-bw.de/bsbw/?query=DOKNR%3Ajlr-NNLBW00007FD7NN00000000123&source=PermaLink)
+dies zulässt.

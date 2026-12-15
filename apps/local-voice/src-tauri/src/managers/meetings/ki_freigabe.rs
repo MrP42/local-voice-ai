@@ -341,6 +341,9 @@ impl MeetingStore {
         conn: &rusqlite::Connection,
         meeting_id: &str,
     ) -> Result<Teilnehmerlage> {
+        if super::retention::revoked(conn, meeting_id)? {
+            anyhow::bail!("nur_notizen: abgelehnt");
+        }
         let termin: Option<(String, i64, Option<i64>)> = conn
             .query_row(
                 "SELECT e.key, e.ends_at, s.last_ok_at FROM meeting_calendar_links l

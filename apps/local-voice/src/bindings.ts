@@ -3494,6 +3494,14 @@ async meetingsGetDocuments(meetingId: string) : Promise<Result<MeetingDocument[]
     else return { status: "error", error: e  as any };
 }
 },
+async meetingsDeleteAudio(meetingId: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("meetings_delete_audio", { meetingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Soft-deletes the meeting, then hard-deletes its audio files from disk
  * (Spec A2 — a tombstoned meeting must never leave an orphaned WAV behind).

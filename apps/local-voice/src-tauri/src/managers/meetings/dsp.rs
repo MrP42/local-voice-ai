@@ -2136,7 +2136,7 @@ mod delta_retry_tests {
             let mut stored = Vec::new();
             let told = AtomicBool::new(false);
             let mut transcribe = |chunk: &Chunk| {
-                super::super::recorder::live_block_gated("test", &told, || {
+                super::super::recorder::live_block_gated(&told, || {
                     if chunk.offset_ms == 1000 {
                         send(2000);
                         tx.send(WorkItem::Shutdown).unwrap();
