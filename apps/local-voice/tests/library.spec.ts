@@ -2470,6 +2470,209 @@ test("Mitlesen ohne Zeitachse (EPUB-Text + Hörbuch): anteilig und als „ungef�
     .toBeLessThanOrEqual(1.5);
 });
 
+// lva#1208/#1209: Die Satz-Zeitleiste ersetzt die anteilige Schätzung. Absatz 7
+// steht hier bewusst bei 25 s (anteilig wären es etwa 16 s).
+const withTimeline = async (page: Page) => {
+  const { text } = followText();
+  const starts = Array.from({ length: 12 }, (_, k) =>
+    text.indexOf(`Absatz ${k + 1}:`),
+  );
+  const entries = starts.map((start, k) => ({
+    chapter: 0,
+    sentence: k,
+    start_ms: k < 6 ? k * 2000 : 25_000 + (k - 6) * 800,
+    end_ms: k < 6 ? k * 2000 + 1900 : 25_000 + (k - 6) * 800 + 700,
+    text_start: start,
+    text_end: start + 8,
+  }));
+  await page.addInitScript((rows) => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+      };
+      __timelineCalls?: unknown[];
+    };
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__timelineCalls = [];
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args?: unknown) => {
+      if (cmd === "library_timeline") {
+        w.__timelineCalls!.push(args);
+        return { page_id: "page_m", fallback: false, entries: rows };
+      }
+      return original(cmd, args);
+    };
+  }, entries);
+};
+
+test("Mitlesen mit Satz-Zeitleiste: Klick springt an die genaue Satzzeit, keine Schätzung", async ({
+  page,
+}) => {
+  await mitlesenSetup(page, false);
+  await withTimeline(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await openFollow(page);
+  await page
+    .locator(".library-follow__p", { hasText: /^Absatz 7:/ })
+    .dispatchEvent("click");
+  const seek = page.getByTestId("library-audiobar-seek");
+  await expect
+    .poll(async () => Math.abs(Number(await seek.inputValue()) - 25))
+    .toBeLessThanOrEqual(1);
+  await expect(page.getByTestId("library-follow-approx")).toBeHidden();
+  await expect.poll(() => activeText(page)).toMatch(/^Absatz 7:/);
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { __timelineCalls: unknown[] }).__timelineCalls
+          .length,
+    ),
+  ).toBeGreaterThan(0);
+});
+
+test("Wechsel Lesen → Hören mit Satz-Zeitleiste: Start an der gelesenen Satzstelle", async ({
+  page,
+}) => {
+  await mitlesenSetup(page, false);
+  await withTimeline(page);
+  const { text } = followText();
+  const chars = text.indexOf("Absatz 8:");
+  await page.addInitScript(
+    ([length, offset]) => {
+      window.localStorage.setItem(
+        "lva.ui.progress.text:page_m:original",
+        JSON.stringify({
+          offset,
+          length,
+          heard: [],
+          read: [],
+          updated: Date.now(),
+          unit: "chars",
+        }),
+      );
+    },
+    [text.length, chars] as const,
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await openDetail(page);
+  await page.getByTestId("library-detail-play").click();
+  const seek = page.getByTestId("library-audiobar-seek");
+  // Absatz 8 beginnt laut Zeitleiste bei 25,8 s, ohne Suche im Hörbuch.
+  await expect
+    .poll(async () => Math.abs(Number(await seek.inputValue()) - 25.8))
+    .toBeLessThanOrEqual(1);
+});
+
+test("Gerätewechsel mit Satz-Zeitleiste: am iPhone Gehörtes wird am PC zur Lesestelle und umgekehrt", async ({
+  page,
+}) => {
+  await mitlesenSetup(page, false);
+  await withTimeline(page);
+  const { text } = followText();
+  const start9 = text.indexOf("Absatz 9:");
+  const start4 = text.indexOf("Absatz 4:");
+  // iPhone hat zuletzt gehört: Mitte von Absatz 9 (26,6–27,3 s).
+  await page.addInitScript(
+    ([length]) => {
+      const now = Date.now();
+      const put = (key: string, rec: object) =>
+        window.localStorage.setItem(`lva.ui.progress.${key}`, JSON.stringify(rec));
+      put("text:page_m:original", {
+        offset: 0,
+        length,
+        heard: [],
+        read: [],
+        updated: now - 600_000,
+        unit: "chars",
+      });
+      put("audio:book_m", {
+        offset: 26_950,
+        length: 30_000,
+        heard: [],
+        read: [],
+        updated: now - 1000,
+        unit: "ms",
+      });
+    },
+    [text.length] as const,
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  const offsetOf = (key: string) =>
+    page.evaluate(
+      (k) =>
+        JSON.parse(window.localStorage.getItem(`lva.ui.progress.${k}`) ?? "{}")
+          .offset as number,
+      key,
+    );
+  await expect
+    .poll(() => offsetOf("text:page_m:original"), { timeout: 10_000 })
+    .toBe(start9 + 4);
+  // „Weiterlesen“ im Reader schlägt dieselbe Stelle auf.
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(
+        window.localStorage.getItem("lva.ui.tts.resume.page_m:original") ??
+          "{}",
+      ),
+    ),
+  ).toEqual({ offset: start9 + 4, anchor: "" });
+  // Danach am PC weitergelesen: der Hörstand folgt für das iPhone.
+  await page.evaluate(
+    ([offset, length]) => {
+      const key = "lva.ui.progress.text:page_m:original";
+      const rec = JSON.parse(window.localStorage.getItem(key) ?? "{}");
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({ ...rec, offset, length, updated: Date.now() + 5000 }),
+      );
+      window.dispatchEvent(
+        new CustomEvent("lv-progress-changed", {
+          detail: { key: "text:page_m:original" },
+        }),
+      );
+    },
+    [start4 + 2, text.length] as const,
+  );
+  // Absatz 4 liegt laut Zeitleiste bei 6,0–7,9 s.
+  await expect
+    .poll(() => offsetOf("audio:book_m"), { timeout: 10_000 })
+    .toBe(6000 + Math.round((2 / 8) * 1900));
+});
+
+test("Satz-Zeitleiste lädt gespeicherte Handkorrekturen des Live-Abgleichs", async ({
+  page,
+}) => {
+  await mitlesenSetup(page, false);
+  await withTimeline(page);
+  await page.addInitScript(() => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__: {
+        invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+      };
+      __audiosyncLoads?: number;
+    };
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__audiosyncLoads = 0;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args?: unknown) => {
+      if (cmd === "audiosync_load") w.__audiosyncLoads! += 1;
+      return original(cmd, args);
+    };
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await openFollow(page);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as unknown as { __audiosyncLoads: number }).__audiosyncLoads,
+      ),
+    )
+    .toBeGreaterThan(0);
+});
+
 const progressAtStart = async (page: Page, audioAge: number, textAge: number) => {
   const { text, sync } = followText();
   await page.addInitScript(

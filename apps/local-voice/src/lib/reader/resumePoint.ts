@@ -64,6 +64,12 @@ export function loadResumePoint(key: string, text: string): number | null {
   if (typeof stored?.offset !== "number" || typeof stored.anchor !== "string") {
     return null;
   }
+  // Ohne Anker: Stelle aus einem anderen Gerät (Hörstand über die
+  // Satz-Zeitleiste, lva#1209); gilt, solange sie im Text liegt.
+  if (stored.anchor === "")
+    return stored.offset > 0 && stored.offset < text.length
+      ? stored.offset
+      : null;
   const at = resolveAnchor(text, stored.offset, stored.anchor);
   return at !== null && at > 0 ? at : null;
 }

@@ -101,6 +101,12 @@ export function useLiveSync(opts: {
   totalMs: number;
   /** Geschätzte Zeichenstelle zu einer Zeit (für den Suchhinweis). */
   hintOf(ms: number): number;
+  /**
+   * Zeiten, die schon eine genauere Quelle abdeckt (Satz-Zeitleiste,
+   * lva#1208): dort keine automatische Erkennung. Gespeicherte Stellen,
+   * Handkorrekturen und die Suche (`find`) bleiben verfügbar.
+   */
+  skip?(ms: number): boolean;
 }): LiveSync {
   const { bookId, enabled, playing, positionMs, totalMs } = opts;
   const [state, setState] = useState<InnerState>(EMPTY);
@@ -108,6 +114,8 @@ export function useLiveSync(opts: {
   const loaded = !enabled || state.loadedFor === bookId;
   const hintOf = useRef(opts.hintOf);
   hintOf.current = opts.hintOf;
+  const skip = useRef(opts.skip);
+  skip.current = opts.skip;
   /** Laufende oder wartende Fenster (die Erkennung läuft seriell). */
   const pending = useRef(0);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -205,7 +213,7 @@ export function useLiveSync(opts: {
     if (pending.current > 0 || searching.current) return;
     if (Date.now() - failedAt.current < RETRY_MS) return;
     const w = nextWindow(state.covered, positionMs, totalMs);
-    if (!w) return;
+    if (!w || skip.current?.(w.from)) return;
     const c = chain.current;
     const hint =
       c && Math.abs(c.toMs - w.from) < 1500 ? c.chars : hintOf.current(w.from);

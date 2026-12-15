@@ -16,7 +16,12 @@ import {
   RotateCw,
   X,
 } from "lucide-react";
-import { commands, type AudioVersion, type LibraryBook } from "@/bindings";
+import {
+  commands,
+  type AudioVersion,
+  type LibraryBook,
+  type Timeline,
+} from "@/bindings";
 import { IconButton } from "../ui/IconButton";
 import { BookCover } from "./BookCover";
 import { FollowPane, textStartOf } from "./FollowPane";
@@ -41,6 +46,7 @@ import { saveResumePoint } from "@/lib/reader/resumePoint";
 import { usePersistentState } from "@/hooks/usePersistentState";
 import { probeDuration } from "@/lib/library/probe";
 import { mergeLayers, nearAnchor, spanAt } from "@/lib/library/liveSync";
+import { coveredBy, timelinePoints } from "@/lib/library/timelineSync";
 import { sentenceAt, sentencesOf, type Span } from "@/lib/library/sentences";
 import { useLiveSync } from "@/lib/library/useLiveSync";
 import { deviceId, primaryEdition } from "@/lib/library/editions";
@@ -182,7 +188,15 @@ export const AudioBar: React.FC<Props> = ({
   const currentRef = useRef(0);
   const [playing, setPlaying] = useState(false);
   const [at, setAt] = useState(0);
-  useReadingSession(book.id, edition?.id ?? book.language ?? "original", "audio", "ms", playing, at * 1000, playing);
+  useReadingSession(
+    book.id,
+    edition?.id ?? book.language ?? "original",
+    "audio",
+    "ms",
+    playing,
+    at * 1000,
+    playing,
+  );
   const wantPlay = useRef(startPlaying);
   const switching = useRef(false);
   /** Das Element überlebt das Abmelden des Refs beim Schließen. */
@@ -227,26 +241,62 @@ export const AudioBar: React.FC<Props> = ({
   }, [book.text?.page_id]);
 
   const paragraphs = useMemo(() => (text ? splitParagraphs(text) : []), [text]);
+  // Satz-Zeitleiste (lva#1208): genaue Satzzeiten für Mitlesen und den
+  // Wechsel zwischen Lesen und Hören (lva#1209). Ohne sie wie bisher.
+  const timelineEdition = edition?.id ?? primaryEdition(book)?.id;
+  const [timeline, setTimeline] = useState<Timeline | null>(null);
+  /** Startstelle erst nach der Antwort bestimmen (sonst grober Sprung). */
+  const [timelineLoaded, setTimelineLoaded] = useState(false);
+  useEffect(() => {
+    setTimeline(null);
+    if (!timelineEdition || !book.text) {
+      setTimelineLoaded(true);
+      return;
+    }
+    let stop = false;
+    void commands
+      .libraryTimeline(book.id, timelineEdition)
+      .then((r) => {
+        if (!stop && r.status === "ok") setTimeline(r.data);
+      })
+      .catch(() => {
+        /* ohne Zeitleiste weiter */
+      })
+      .finally(() => {
+        if (!stop) setTimelineLoaded(true);
+      });
+    return () => {
+      stop = true;
+    };
+  }, [book.id, timelineEdition, book.text?.page_id, book.audio?.sync]);
+  const timelineSync = useMemo(
+    () => timelinePoints(timeline, book.text?.page_id, text?.length ?? 0),
+    [timeline, book.text?.page_id, text],
+  );
   const total = dur.reduce((a, b) => a + b, 0);
   // Hörbuch-Sync: Text und Hörbuch ohne gemeinsames Transkript (EPUB/PDF zu
   // einem Hörbuch) werden beim Mitlesen live abgeglichen.
   const transcriptSync = useMemo(
-    () => book.text?.origin === "transcript" ? book.audio?.sync ?? [] : [],
+    () => (book.text?.origin === "transcript" ? (book.audio?.sync ?? []) : []),
     [book.text?.origin, book.audio?.sync],
   );
   // Auch ohne offene Lesefläche: die Satzzeile über der Leiste braucht die Stelle.
+  // Mit Satz-Zeitleiste bleiben Handkorrekturen, gespeicherte Einschübe und die
+  // Suche aktiv; nur die automatische Erkennung ruht dort, wo die Zeitleiste
+  // die Stelle schon kennt (Lücken erkennt sie weiter).
   const live = useLiveSync({
     bookId: book.id,
     enabled: !!text && transcriptSync.length === 0,
+    skip: (ms) => coveredBy(timelineSync, ms),
     playing,
     positionMs: at * 1000,
     totalMs: total,
     hintOf: (ms) => mapRef.current.msToChars(ms),
   });
-  // Vorrang: Hand-Stellen, dann Transkript, dann Live-Abgleich.
+  // Vorrang: Hand-Stellen, dann Satz-Zeitleiste, dann Transkript, dann Live-Abgleich.
   const syncPoints = useMemo(
-    () => mergeLayers(live.anchors, transcriptSync, live.points),
-    [live.anchors, transcriptSync, live.points],
+    () => mergeLayers(live.anchors, timelineSync, transcriptSync, live.points),
+    [live.anchors, timelineSync, transcriptSync, live.points],
   );
   const map = useMemo(
     () => makeFollowMap(syncPoints, text?.length ?? 0, total),
@@ -257,6 +307,7 @@ export const AudioBar: React.FC<Props> = ({
   /** Stelle nur geschätzt: weder Transkript noch Live-Abgleich deckt sie ab. */
   const approxNow =
     transcriptSync.length === 0 &&
+    !coveredBy(timelineSync, at * 1000) &&
     !spanAt(live.covered, at * 1000) &&
     !nearAnchor(live.anchors, at * 1000);
   /** Startstelle wird im Hörbuch gesucht („Hören und mitlesen“). */
@@ -302,7 +353,8 @@ export const AudioBar: React.FC<Props> = ({
   // statt sie nur anteilig zu schätzen.
   const started = useRef(false);
   useEffect(() => {
-    if (!textReady || !live.loaded || started.current) return;
+    if (!textReady || !timelineLoaded || !live.loaded || started.current)
+      return;
     started.current = true;
     let stop = false;
     let done = false;
@@ -332,6 +384,7 @@ export const AudioBar: React.FC<Props> = ({
         ms = Math.round(m.charsToMs(textRec.offset));
         const sure =
           transcriptSync.length > 0 ||
+          coveredBy(timelineSync, ms) ||
           !!spanAt(live.covered, ms) ||
           nearAnchor(live.anchors, ms);
         if (!sure && totalNow > 0) {
@@ -369,7 +422,7 @@ export const AudioBar: React.FC<Props> = ({
       // Abgebrochen, bevor die Stelle feststand: beim nächsten Lauf neu.
       if (!done) started.current = false;
     };
-  }, [textReady, live.loaded]);
+  }, [textReady, timelineLoaded, live.loaded]);
 
   /** Dauern aller Teile ermitteln, die noch fehlen; speichert sie am Buch. */
   const measuring = useRef<Promise<number[] | null> | null>(null);
