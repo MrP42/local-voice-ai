@@ -1998,7 +1998,6 @@ mod tests {
             description: None,
             instance_start: None,
             attendees,
-            instance_start: None,
         }
     }
 
