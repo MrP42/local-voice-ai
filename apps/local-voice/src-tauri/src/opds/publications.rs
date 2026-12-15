@@ -87,7 +87,11 @@ impl Publication {
             language: &self.language,
             modified: &self.updated(),
         };
-        Some((EPUB, epub::build(&meta, &body, None).ok()?))
+        let cancelled = || cancel.load(Ordering::Relaxed);
+        Some((
+            EPUB,
+            epub::build_cancellable(&meta, &body, None, &cancelled).ok()?,
+        ))
     }
 }
 

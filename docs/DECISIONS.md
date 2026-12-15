@@ -270,3 +270,25 @@ noch Token noch `K`. Alle Schritte landen im Audit des Hubs. Kontendienst bleibt
 Keycloak-Betrieb der Hub (wai-portal); danach wird nur die Token-Ausstellung getauscht.
 Verworfen: Token/Schlüssel direkt im QR (ein Foto wäre Vollzugriff), reines RFC 8628
 (überträgt `K` nicht). Details: `docs/superpowers/specs/2026-11-05-geraete-kopplung-qr.md`.
+
+## D16 — OPDS-Katalog (lva#1210): HTTP Basic im eigenen LAN statt TLS
+**Datum:** 2026-12-15 · **Status:** entschieden (bewusste Ausnahme, PR #1224)
+
+Der OPDS-Katalog für E-Reader läuft im lokalen Netz über **unverschlüsseltes HTTP**.
+Viele E-Reader und Lese-Apps können mit selbstsignierten Zertifikaten nicht umgehen; ein
+öffentlich vertrauenswürdiges Zertifikat für eine private LAN-Adresse gibt es nicht. Das
+Restrisiko „Kennwort und Inhalte im eigenen LAN mitlesbar“ wird deshalb bewusst getragen.
+
+Ausgleich:
+- Freigabe standardmäßig aus, nur auf ausdrücklichen Klick, nur eine gewählte private
+  IPv4-Adresse, TTL 1, nur Gegenstellen aus demselben Netz, endet mit App, Ausschalten
+  oder Profilwechsel (Profil samt Sitzungsrevision).
+- Anmeldung per HTTP Basic, Kennwort zufällig (100 Bit), nie in Adresse oder Links;
+  es gilt **höchstens 60 Minuten** und wird danach automatisch neu erzeugt.
+- Drosselung je Minute (120 Abrufe, 512 MiB, 10 Fehlanmeldungen → 429).
+- Die Oberfläche nennt vor dem Einschalten: unverschlüsselt im LAN, nur vertrauenswürdige
+  Netze, Firewall-Abfrage, Firmenrichtlinien werden nicht umgangen.
+
+Verworfen: Token im Pfad (gespeicherte/mitgelesene URL wäre dauerhafter Zugang),
+selbstsigniertes TLS (bricht die Hauptzielgeräte). Neu bewerten, sobald die Zielgeräte
+eigene Vertrauensanker oder Zertifikats-Pinning unterstützen.

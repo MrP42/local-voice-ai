@@ -14873,9 +14873,13 @@ url: string | null;
  */
 user: string | null;
 /**
- * Kennwort dieser Sitzung. Nur zum Abtippen im Lesegerät.
+ * Aktuelles Kennwort. Nur zum Abtippen im Lesegerät.
  */
 password: string | null;
+/**
+ * Zeitpunkt (ms seit 1970), ab dem ein neues Kennwort gilt.
+ */
+passwordExpiresMs: number | null;
 /**
  * IDs der freigegebenen Suite-Projekte.
  */

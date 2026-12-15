@@ -254,11 +254,16 @@ pub fn init(app: &AppHandle) {
     app.manage(KontoState::default());
 }
 
-/// Kennung des aktiven Profils (blockierend). `None`, wenn der Speicher
-/// nicht lesbar ist. Die OPDS-Freigabe endet, sobald sich der Wert ändert.
-pub(crate) fn aktives_profil(app: &AppHandle) -> Option<String> {
+/// Aktives Profil samt Sitzungsrevision (blockierend), z. B. `p1#7`. Die
+/// Revision steigt bei jedem Wechsel, so fällt auch A → B → A auf. `None`,
+/// wenn der Speicher nicht lesbar ist. Die OPDS-Freigabe endet, sobald sich
+/// der Wert ändert oder er nicht mehr lesbar ist.
+pub(crate) fn profil_sitzung(app: &AppHandle) -> Option<String> {
     let speicher = app.try_state::<KontoState>()?.speicher(app).ok()?;
-    speicher.lesen().ok().map(|datei| datei.aktiv)
+    speicher
+        .lesen()
+        .ok()
+        .map(|datei| format!("{}#{}", datei.aktiv, datei.sitzungsrevision))
 }
 
 fn melden(app: &AppHandle) {

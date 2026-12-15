@@ -635,3 +635,78 @@ async fn changing_collections_revokes_direct_links_and_empty_selection_stops() {
     assert!(!state.set_collections(vec![]).await.unwrap().enabled);
     assert!(TcpStream::connect(addr).await.is_err());
 }
+
+#[test]
+fn password_rotates_after_the_ttl() {
+    let start = Instant::now();
+    let mut credential = Credential::new(start).unwrap();
+    let first = credential.password.clone();
+    let expires = credential.expires_ms();
+    assert_eq!(
+        expires - credential.issued_ms,
+        PASSWORD_TTL.as_millis() as i64
+    );
+    let same = credential
+        .current(start + PASSWORD_TTL - Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(same.password, first);
+    let next = credential.current(start + PASSWORD_TTL).unwrap();
+    assert_ne!(next.password, first);
+    assert_eq!(next.expected, basic(&next.password));
+}
+
+#[tokio::test]
+async fn rotated_password_replaces_the_old_one() {
+    let (_e, share, _) = fixture().await;
+    let mut state = Opds::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let old = state.start(listener, share).await.unwrap();
+    assert!(old.password_expires_ms.is_some());
+    // Ablauf simulieren: Ausgabezeit eine Stunde zurückdatieren.
+    {
+        let session = state.0.as_ref().unwrap();
+        let mut c = session.credential.lock().unwrap();
+        c.issued = Instant::now() - PASSWORD_TTL;
+    }
+    let (head, _) = get(addr, &auth(&old), "/opds/").await;
+    assert!(head.starts_with("HTTP/1.1 401 "), "{head}");
+    let new = state.status().await;
+    assert_ne!(new.password, old.password);
+    let (head, _) = get(addr, &auth(&new), "/opds/").await;
+    assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+    state.disable().await;
+}
+
+#[tokio::test]
+async fn switching_back_to_the_same_profile_still_ends_the_share() {
+    let (_e, mut share, _) = fixture().await;
+    let current = Arc::new(std::sync::Mutex::new("profil_a#1".to_string()));
+    let probe: ProfileProbe = {
+        let current = current.clone();
+        Arc::new(move || Some(current.lock().unwrap().clone()))
+    };
+    share.profile = Some(("profil_a#1".into(), probe));
+    let mut state = Opds::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    state.start(listener, share).await.unwrap();
+    // A → B → A: gleiche Profilkennung, aber neue Sitzungsrevision.
+    *current.lock().unwrap() = "profil_a#3".into();
+    assert!(!state.status().await.enabled);
+}
+
+#[test]
+fn epub_generation_stops_between_chapters_when_cancelled() {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let cancelled = || calls.fetch_add(1, Ordering::Relaxed) >= 1;
+    let meta = crate::library_export::epub::EpubMeta {
+        id: "urn:test",
+        title: "Titel",
+        authors: &[],
+        language: "de",
+        modified: "2026-01-01T00:00:00Z",
+    };
+    let text = "# Eins\n\nA\n\n# Zwei\n\nB\n\n# Drei\n\nC";
+    assert!(crate::library_export::epub::build_cancellable(&meta, text, None, &cancelled).is_err());
+    assert!(crate::library_export::epub::build_cancellable(&meta, text, None, &|| false).is_ok());
+}

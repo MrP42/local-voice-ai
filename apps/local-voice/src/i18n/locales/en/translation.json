@@ -8048,6 +8048,8 @@
       "copyUser": "Copy user name",
       "copyPassword": "Copy password",
       "lanNotice": "The catalog runs unencrypted (HTTP) on the local network. Only share it on trusted networks such as at home, not on public Wi-Fi.",
+      "policyNotice": "If a company policy blocks access from the network, the catalog stays unreachable. Local Voice AI does not bypass this. Contact your IT team in that case.",
+      "passwordExpires": "Valid until {{time}}. After that the app creates a new password; enter it again on your reader.",
       "firewallNotice": "When you share for the first time, Windows may ask whether Local Voice AI may be reached on the network. Local Voice AI does not change the firewall itself. Only allow access for private networks.",
       "throttled": "Too many requests or failed sign-ins lock the catalog for one minute each.",
       "copy": "Copy address",

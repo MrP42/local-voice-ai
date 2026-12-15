@@ -8048,6 +8048,8 @@
       "copyUser": "Benutzername kopieren",
       "copyPassword": "Kennwort kopieren",
       "lanNotice": "Der Katalog läuft unverschlüsselt (HTTP) im lokalen Netz. Gib ihn nur in vertrauenswürdigen Netzen frei, etwa zu Hause, nicht in öffentlichen WLANs.",
+      "policyNotice": "Blockiert eine Firmenrichtlinie den Zugriff aus dem Netz, bleibt der Katalog unerreichbar. Local Voice AI umgeht das nicht. Wende dich in dem Fall an deine IT.",
+      "passwordExpires": "Gilt bis {{time}}. Danach erzeugt die App ein neues Kennwort; trage es dann im Lesegerät neu ein.",
       "firewallNotice": "Beim ersten Freigeben kann Windows fragen, ob Local Voice AI im Netzwerk erreichbar sein darf. Local Voice AI ändert die Firewall nicht selbst. Erlaube den Zugriff nur für private Netzwerke.",
       "throttled": "Zu viele Abrufe oder Fehlanmeldungen sperren den Katalog jeweils für eine Minute.",
       "copy": "Adresse kopieren",

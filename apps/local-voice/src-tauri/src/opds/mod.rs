@@ -31,15 +31,18 @@ pub struct OpdsStatus {
     url: Option<String>,
     /// Benutzername für die HTTP-Basic-Anmeldung.
     user: Option<String>,
-    /// Kennwort dieser Sitzung. Nur zum Abtippen im Lesegerät.
+    /// Aktuelles Kennwort. Nur zum Abtippen im Lesegerät.
     password: Option<String>,
+    /// Zeitpunkt (ms seit 1970), ab dem ein neues Kennwort gilt.
+    password_expires_ms: Option<i64>,
     /// IDs der freigegebenen Suite-Projekte.
     collection_ids: Vec<String>,
     requests: u64,
     recent_ms: Vec<i64>,
 }
 
-/// Liefert das aktive Profil. Die Freigabe endet, sobald es wechselt.
+/// Liefert aktives Profil und Sitzungsrevision. Die Freigabe endet, sobald
+/// sich der Wert ändert.
 type ProfileProbe = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 #[derive(Clone)]
@@ -89,6 +92,50 @@ fn password() -> Result<String, String> {
 fn basic(password: &str) -> String {
     STANDARD.encode(format!("{USER}:{password}"))
 }
+
+/// Klartext-HTTP im eigenen LAN ist eine bewusste Ausnahme (Entscheidung
+/// zu PR #1224: viele E-Reader scheitern an selbstsignierten Zertifikaten).
+/// Ausgleich: das Kennwort gilt höchstens eine Stunde und wird dann neu
+/// erzeugt; ein mitgelesenes Kennwort verfällt damit von selbst.
+pub(super) const PASSWORD_TTL: Duration = Duration::from_secs(60 * 60);
+
+struct Credential {
+    password: String,
+    expected: String,
+    issued: Instant,
+    issued_ms: i64,
+}
+
+impl Credential {
+    fn new(now: Instant) -> Result<Self, String> {
+        let password = password()?;
+        Ok(Self {
+            expected: basic(&password),
+            password,
+            issued: now,
+            issued_ms: chrono::Utc::now().timestamp_millis(),
+        })
+    }
+
+    /// Rotiert nach Ablauf. Schlägt die Erzeugung fehl, gilt kein Kennwort.
+    fn current(&mut self, now: Instant) -> Option<&Self> {
+        if now.duration_since(self.issued) >= PASSWORD_TTL {
+            *self = Self::new(now).ok()?;
+        }
+        Some(self)
+    }
+
+    fn expires_ms(&self) -> i64 {
+        self.issued_ms + PASSWORD_TTL.as_millis() as i64
+    }
+}
+
+type SharedCredential = Arc<std::sync::Mutex<Credential>>;
+
+/// Eine Erzeugung zur Zeit über alle Freigaben hinweg: auch ein nach dem
+/// Ausschalten noch auslaufender Export blockiert eine neue Freigabe.
+static JOBS: std::sync::LazyLock<Arc<Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 /// Genau ein `Authorization: Basic …`-Feld mit dem erwarteten Wert.
 fn authorized(head: &str, expected: &str) -> bool {
@@ -159,7 +206,7 @@ pub struct Opds(Option<Session>);
 struct Session {
     share: Share,
     url: String,
-    password: String,
+    credential: SharedCredential,
     stop: oneshot::Sender<()>,
     task: JoinHandle<Option<TcpListener>>,
     audit: Arc<Mutex<Audit>>,
@@ -248,12 +295,22 @@ impl Opds {
             self.disable().await;
             return OpdsStatus::default();
         };
+        let credential = {
+            let mut c = s.credential.lock().unwrap_or_else(|e| e.into_inner());
+            c.current(Instant::now())
+                .map(|c| (c.password.clone(), c.expires_ms()))
+        };
+        let Some((password, expires)) = credential else {
+            self.disable().await;
+            return OpdsStatus::default();
+        };
         let audit = s.audit.lock().await;
         OpdsStatus {
             enabled: true,
             url: Some(s.url.clone()),
             user: Some(USER.into()),
-            password: Some(s.password.clone()),
+            password: Some(password),
+            password_expires_ms: Some(expires),
             collection_ids,
             requests: audit.count,
             recent_ms: audit.recent.clone(),
@@ -263,7 +320,8 @@ impl Opds {
     async fn start(&mut self, listener: TcpListener, share: Share) -> Result<OpdsStatus, String> {
         let addr = listener.local_addr().map_err(|_| "opds.bind")?;
         let url = format!("http://{addr}/opds/");
-        self.run(listener, share, url, password()?, Arc::default());
+        let credential = Arc::new(std::sync::Mutex::new(Credential::new(Instant::now())?));
+        self.run(listener, share, url, credential, Arc::default());
         Ok(self.status().await)
     }
 
@@ -272,7 +330,7 @@ impl Opds {
         listener: TcpListener,
         share: Share,
         url: String,
-        password: String,
+        credential: SharedCredential,
         audit: Arc<Mutex<Audit>>,
     ) {
         let (stop, rx) = oneshot::channel();
@@ -280,14 +338,14 @@ impl Opds {
             listener,
             share.clone(),
             url.clone(),
-            basic(&password),
+            credential.clone(),
             audit.clone(),
             rx,
         ));
         self.0 = Some(Session {
             share,
             url,
-            password,
+            credential,
             stop,
             task,
             audit,
@@ -314,7 +372,7 @@ impl Opds {
                 .collections()
                 .await
                 .ok_or("opds.invalid_collections")?;
-            self.run(listener, s.share, s.url, s.password, s.audit);
+            self.run(listener, s.share, s.url, s.credential, s.audit);
         }
         Ok(self.status().await)
     }
@@ -326,7 +384,7 @@ async fn serve(
     listener: TcpListener,
     mut share: Share,
     url: String,
-    expected: String,
+    credential: SharedCredential,
     audit: Arc<Mutex<Audit>>,
     mut stop: oneshot::Receiver<()>,
 ) -> Option<TcpListener> {
@@ -347,7 +405,7 @@ async fn serve(
             biased;
             _ = &mut stop => return Some(listener),
             _ = revoked => {},
-            _ = serve_requests(&listener, &share, &url, &expected, &audit, &limiter) => return None,
+            _ = serve_requests(&listener, &share, &url, &credential, &audit, &limiter) => return None,
         }
     }
 }
@@ -356,7 +414,7 @@ async fn serve_requests(
     listener: &TcpListener,
     share: &Share,
     url: &str,
-    expected: &str,
+    credential: &std::sync::Mutex<Credential>,
     audit: &Mutex<Audit>,
     limiter: &Mutex<Limiter>,
 ) -> std::io::Result<()> {
@@ -390,7 +448,13 @@ async fn serve_requests(
                 )
                 .await;
             }
-            if !authorized(&head, expected) {
+            let expected = credential
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .current(Instant::now())
+                .map(|c| c.expected.clone())
+                .unwrap_or_default();
+            if expected.is_empty() || !authorized(&head, &expected) {
                 limiter.lock().await.failures += 1;
                 return send(&mut stream, "401 Unauthorized", "text/plain", &[], false).await;
             }
@@ -412,7 +476,23 @@ async fn serve_requests(
             let Some((kind, body)) = share.response(url, route).await else {
                 return send(&mut stream, "404 Not Found", "text/plain", &[], false).await;
             };
-            limiter.lock().await.bytes += body.len() as u64;
+            {
+                // Budget vor dem Senden belasten: eine Antwort über dem
+                // Restbudget der Minute geht gar nicht erst hinaus.
+                let mut limit = limiter.lock().await;
+                if limit.bytes.saturating_add(body.len() as u64) > MAX_BYTES {
+                    drop(limit);
+                    return send(
+                        &mut stream,
+                        "429 Too Many Requests",
+                        "text/plain",
+                        &[],
+                        false,
+                    )
+                    .await;
+                }
+                limit.bytes += body.len() as u64;
+            }
             send(&mut stream, "200 OK", kind, &body, method == "HEAD").await?;
             let mut log = audit.lock().await;
             log.count += 1;
@@ -501,13 +581,16 @@ pub async fn opds_enable(
     interface_prefix(ip).ok_or("opds.invalid_address")?;
     let probe: ProfileProbe = {
         let app = app.clone();
-        Arc::new(move || crate::konto::aktives_profil(&app))
+        Arc::new(move || crate::konto::profil_sitzung(&app))
     };
     let profile = {
         let probe = probe.clone();
+        // Ohne lesbares Profil keine Freigabe (fail closed).
         tokio::task::spawn_blocking(move || probe())
             .await
-            .map_err(|_| "opds.unavailable")?
+            .ok()
+            .flatten()
+            .ok_or("opds.unavailable")?
     };
     let share = Share {
         projects: projects
@@ -518,8 +601,8 @@ pub async fn opds_enable(
             .clone(),
         data: crate::commands::pages::data_root(&app).map_err(|_| "opds.unavailable")?,
         ids: collection_ids,
-        profile: profile.map(|id| (id, probe)),
-        jobs: Arc::new(Semaphore::new(1)),
+        profile: Some((profile, probe)),
+        jobs: JOBS.clone(),
         #[cfg(test)]
         pause: None,
     };

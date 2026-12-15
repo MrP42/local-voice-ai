@@ -33,6 +33,7 @@ const installOpdsMock = async (
               url,
               user: "lesen",
               password,
+              passwordExpiresMs: now + 3_600_000,
               collectionIds: [...state.ids],
               requests: 3,
               recentMs: [now - 600_000],
@@ -42,6 +43,7 @@ const installOpdsMock = async (
               url: null,
               user: null,
               password: null,
+              passwordExpiresMs: null,
               collectionIds: [],
               requests: 0,
               recentMs: [],
@@ -130,6 +132,7 @@ test("standardmäßig aus; Freigeben braucht mindestens ein Projekt", async ({
   const notices = page.getByTestId("opds-notices");
   await expect(notices).toContainText("unverschlüsselt (HTTP)");
   await expect(notices).toContainText("Firewall nicht selbst");
+  await expect(notices).toContainText("Firmenrichtlinie");
   const enable = page.getByTestId("opds-enable");
   await expect(enable).toBeDisabled();
   await page.getByTestId("opds-project-p-2").check();
@@ -138,6 +141,7 @@ test("standardmäßig aus; Freigeben braucht mindestens ein Projekt", async ({
   await expect(page.getByTestId("opds-url")).toHaveText(URL);
   await expect(page.getByTestId("opds-user")).toHaveText("lesen");
   await expect(page.getByTestId("opds-password")).toHaveText(PASSWORD);
+  await expect(page.getByTestId("opds-expires")).toContainText("Gilt bis");
   // Das Kennwort steht nicht in der Adresse.
   expect(URL).not.toContain(PASSWORD);
   await expect(page.getByTestId("opds-notices")).not.toContainText("Firewall");

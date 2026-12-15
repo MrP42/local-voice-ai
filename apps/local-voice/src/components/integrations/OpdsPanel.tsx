@@ -85,6 +85,17 @@ export const OpdsPanel: React.FC = () => {
 
   const enabled = status?.enabled ?? false;
 
+  // Das Kennwort rotiert stündlich; bei aktiver Freigabe regelmäßig nachladen.
+  useEffect(() => {
+    if (!enabled) return;
+    const id = window.setInterval(() => {
+      void commands.opdsStatus().then((r) => {
+        if (r.status === "ok") setStatus(r.data);
+      });
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [enabled]);
+
   const toggleProject = (id: string) => {
     const next = selected.includes(id)
       ? selected.filter((x) => x !== id)
@@ -198,6 +209,16 @@ export const OpdsPanel: React.FC = () => {
                 </div>
               ))}
             </dl>
+            {status.passwordExpiresMs != null && (
+              <p
+                className="mt-2 text-xs text-text-muted"
+                data-testid="opds-expires"
+              >
+                {t("integrations.opds.passwordExpires", {
+                  time: stamp(status.passwordExpiresMs, i18n.language),
+                })}
+              </p>
+            )}
             <p className="mt-2 text-xs text-text-muted">
               {t("integrations.opds.secretHint")}
             </p>
@@ -222,6 +243,7 @@ export const OpdsPanel: React.FC = () => {
       >
         <li>{t("integrations.opds.lanNotice")}</li>
         {!enabled && <li>{t("integrations.opds.firewallNotice")}</li>}
+        {!enabled && <li>{t("integrations.opds.policyNotice")}</li>}
         <li>{t("integrations.opds.throttled")}</li>
       </ul>
 

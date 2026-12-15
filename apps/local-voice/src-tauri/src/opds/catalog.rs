@@ -4,10 +4,14 @@ use crate::projekte::{herkunft, lokaler_principal};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use wai_projekte::{Art, Eintragsansicht};
 
 /// Obergrenze je Feed. Größere Bibliotheken findet die Suche.
 pub(super) const MAX_ENTRIES: usize = 500;
-use wai_projekte::{Art, Eintragsansicht};
+/// Höchstens so viele Bücher werden je Abruf überhaupt eingelesen.
+pub(super) const MAX_BOOKS: usize = 2000;
+/// Höchstens so viele Projekte im Wurzelfeed.
+pub(super) const MAX_COLLECTIONS: usize = 100;
 
 #[derive(PartialEq)]
 pub(super) struct Collection {
@@ -85,7 +89,7 @@ impl Share {
             let mut entries = navigation(base, "all", "Alle", ACQ)
                 + &navigation(base, "recent", "Zuletzt", ACQ)
                 + &navigation(base, "audiobooks", "Hörbücher", NAV);
-            for (id, collection) in &collections {
+            for (id, collection) in collections.iter().take(MAX_COLLECTIONS) {
                 entries.push_str(&navigation(
                     base,
                     &format!("collection/{id}"),
@@ -124,6 +128,11 @@ impl Share {
                 return None;
             }
             ids = BTreeSet::from([id.to_owned()]);
+        }
+        // Vor dem Einlesen begrenzen: gelesen werden höchstens MAX_BOOKS
+        // Bücher, nicht erst alle und danach gekürzt.
+        if !download && ids.len() > MAX_BOOKS {
+            ids = ids.into_iter().take(MAX_BOOKS).collect();
         }
         let data = self.data.clone();
         let base = base.to_owned();
