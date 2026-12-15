@@ -288,23 +288,18 @@ fn seiten_laut_buch_json(pfad: &Path) -> Vec<String> {
     seiten_aus_buch(&wert)
 }
 
-/// Seiten eines gelesenen `buch.json`: `text.page_id` und `editions[].text.page_id`.
+/// Leseseiten und separat zugeordnete Transkripte aller Fassungen.
 fn seiten_aus_buch(wert: &serde_json::Value) -> Vec<String> {
-    let seite_von = |text: Option<&serde_json::Value>| -> Option<String> {
-        text?
-            .get("page_id")?
-            .as_str()
-            .filter(|id| gueltige_seite(id))
-            .map(str::to_owned)
-    };
     let mut seiten = BTreeSet::new();
-    if let Some(id) = seite_von(wert.get("text")) {
-        seiten.insert(id);
-    }
-    if let Some(fassungen) = wert.get("editions").and_then(|e| e.as_array()) {
-        for fassung in fassungen {
-            if let Some(id) = seite_von(fassung.get("text")) {
-                seiten.insert(id);
+    let fassungen = wert.get("editions").and_then(|e| e.as_array());
+    for fassung in std::iter::once(wert).chain(fassungen.into_iter().flatten()) {
+        for feld in ["/text/page_id", "/audio/transcript_page_id"] {
+            if let Some(id) = fassung
+                .pointer(feld)
+                .and_then(|v| v.as_str())
+                .filter(|id| gueltige_seite(id))
+            {
+                seiten.insert(id.to_owned());
             }
         }
     }

@@ -345,6 +345,8 @@ enum Claim {
 enum Fetch {
     /// Mit Cache; rechnet ein anderer den Satz gerade, gilt [`Claim`].
     Cached(Claim),
+    /// Übersprungene Sätze nur lokal messen, niemals an Netz-Anbieter senden.
+    Timeline { cache_only: bool },
     /// Ohne Cache (Sprachdienst, ADR-0021).
     Uncached,
 }
@@ -771,7 +773,7 @@ impl TtsCore {
         let texts = protocol::split_sentences(&prepared.text);
         let paragraphs = paragraph_ends(&prepared.text, &texts);
         let sentences = single_voice(texts);
-        self.speak_sentence_run_paragraphs(sentences, &paragraphs, 0, None, None)
+        self.speak_sentence_run_paragraphs(sentences, &paragraphs, 0, None, None, None)
             .await
     }
 
@@ -786,21 +788,39 @@ impl TtsCore {
         on_playing: Option<OnPlaying>,
         on_played: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     ) -> Result<usize, String> {
-        self.speak_sentence_run_paragraphs(sentences, &[], start_index, on_playing, on_played)
+        self.speak_sentence_run_paragraphs(sentences, &[], start_index, on_playing, on_played, None)
             .await
+    }
+
+    // Nur der tatsächlich abzuspielende Teil entscheidet über den Engine-Start.
+    fn playback_cached(&self, sentences: &[Utterance], start: usize) -> bool {
+        let max_chars = *self.max_chars.lock().unwrap();
+        start < sentences.len() && sentences[start..].iter().all(|(line, speaker)| {
+            let Some(part) = protocol::prepare_text(line, max_chars) else {
+                return true;
+            };
+            protocol::split_pauses(&part.text).iter().all(|piece| match piece {
+                protocol::SpeechPart::Silence(_) => true,
+                protocol::SpeechPart::Speak(text) => match speaker {
+                    Some(voice) => self.has_cached_for(text, Some(voice)),
+                    None => self.has_cached(text),
+                },
+            })
+        })
     }
 
     /// Wie [`Self::speak_sentence_run`], mit den Absatzenden der Sätze
     /// ([`paragraph_ends`], gleicher Index wie `sentences`; fehlende Einträge
     /// zählen als „kein Absatzende"): hinter einem Absatzende liegt die längere
     /// Absatzpause des Sprachflusses.
-    pub async fn speak_sentence_run_paragraphs(
+    async fn speak_sentence_run_paragraphs(
         &self,
         sentences: Vec<Utterance>,
         paragraph_ends: &[bool],
         start_index: usize,
         on_playing: Option<OnPlaying>,
         on_played: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+        gap: Option<TimelineGap>,
     ) -> Result<usize, String> {
         if sentences.is_empty() {
             return Err("empty text".into());
@@ -816,16 +836,70 @@ impl TtsCore {
         *self.last_used.lock().unwrap() = Instant::now();
 
         self.set_phase(TtsPhase::Speaking, None);
-        let result = self
-            .fetch_and_play_pipelined(
-                &sentences,
-                start_index,
-                my_cancel.clone(),
-                on_playing,
-                on_played,
-                paragraph_ends,
-            )
-            .await;
+        // Erst nach dem tatsächlichen Wiedergabestart nachmessen. Ein Sprung,
+        // Stopp oder das Ende der Wiedergabe beendet auch die Nebenarbeit.
+        let started = Arc::new(tokio::sync::Notify::new());
+        let playing: Option<OnPlaying> = match (&gap, &on_playing) {
+            (Some(_), Some(cb)) => {
+                let (cb, signal) = (cb.clone(), started.clone());
+                Some(Arc::new(move |idx, timing, piece| {
+                    cb(idx, timing, piece);
+                    if idx == start_index && piece == 0 {
+                        signal.notify_one();
+                    }
+                }))
+            }
+            _ => on_playing.clone(),
+        };
+        let measure = async {
+            let (Some(TimelineGap { from, cache_only }), Some(measured)) = (gap, &on_playing) else {
+                return;
+            };
+            started.notified().await;
+            let max_chars = *self.max_chars.lock().unwrap();
+            for (idx, (line, speaker)) in sentences.iter().enumerate().take(start_index).skip(from)
+            {
+                if my_cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some(prepared) = protocol::prepare_text(line, max_chars) else {
+                    break;
+                };
+                let voice = self.utterance_voice(speaker.as_ref());
+                let Ok(blobs) = self
+                    .prepare_sentence(
+                        &protocol::split_pauses(&prepared.text),
+                        voice.as_deref(),
+                        &my_cancel,
+                        paragraph_ends.get(idx).copied().unwrap_or(false),
+                        Fetch::Timeline { cache_only },
+                    )
+                    .await
+                else {
+                    break;
+                };
+                let timing = timing::sentence_timing(blobs.iter().map(|(b, _)| b.as_slice()));
+                if timing.duration_us == 0 || my_cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                measured(idx, &timing, 0);
+                tokio::task::yield_now().await;
+            }
+        };
+        let play = self.fetch_and_play_pipelined(
+            &sentences,
+            start_index,
+            my_cancel.clone(),
+            playing,
+            on_played,
+            paragraph_ends,
+        );
+        tokio::pin!(play);
+        let result = tokio::select! {
+            biased;
+            result = &mut play => result,
+            () = measure => play.await,
+        };
         // Nur der jüngste, NICHT stornierte Auftrag darf den Endzustand
         // setzen — nach einem Abbruch gehört die Phase dem Abbrecher
         // (cancel_core → Ready, stop_server → Stopped).
@@ -1017,10 +1091,14 @@ impl TtsCore {
         // synthetisiert ist, braucht keine Engine — egal welche.
         let engine_tag = engine.cache_tag(voice.as_deref());
         let cache_key = WavCache::key(&engine_tag, text, seed, voice.as_deref());
-        let Fetch::Cached(claim) = fetch else {
-            return self
-                .engine_synthesize(&engine, port, seed, text, voice.as_deref(), cancel)
-                .await;
+        let claim = match fetch {
+            Fetch::Cached(claim) => claim,
+            Fetch::Timeline { .. } => Claim::Wait,
+            Fetch::Uncached => {
+                return self
+                    .engine_synthesize(&engine, port, seed, text, voice.as_deref(), cancel)
+                    .await
+            }
         };
         // Einmal rechnen (lva#150): rechnet den Satz schon jemand (Vorpuffer oder
         // Wiedergabe), wartet dieser Abruf und trifft danach den Cache.
@@ -1044,6 +1122,11 @@ impl TtsCore {
                         .insert(cache_key, bytes.clone());
                     return Ok(bytes);
                 }
+            }
+        }
+        if let Fetch::Timeline { cache_only } = fetch {
+            if cache_only || matches!(&engine, EngineImpl::Provider(p) if !p.is_local()) {
+                return Err("timeline_missing".into());
             }
         }
         // Cache-Miss: durch den Engine-Schnappschuss (Fish: der bisherige
@@ -1276,6 +1359,7 @@ impl TtsCore {
         voice: Option<&str>,
         cancelled: &Arc<AtomicBool>,
         paragraph_end: bool,
+        fetch: Fetch,
     ) -> Result<Vec<(Vec<u8>, f32)>, String> {
         let flow = *self.flow.lock().unwrap();
         let mut blobs: Vec<(Vec<u8>, f32)> = Vec::new();
@@ -1293,7 +1377,15 @@ impl TtsCore {
                     // solange der Server die Referenz im Speicher haelt
                     // (`use_memory_cache`).
                     let bytes = self
-                        .fetch_wav_cancellable(port, seed, text, voice, Some(cancelled))
+                        .fetch_wav_inner(
+                            port,
+                            seed,
+                            text,
+                            voice,
+                            Some(cancelled),
+                            fetch,
+                            &Schutz::leer(),
+                        )
                         .await?;
                     let rate = wav_sample_rate(&bytes).unwrap_or(44_100);
                     last_rate = Some(rate);
@@ -1557,8 +1649,13 @@ impl TtsCore {
 
                 // 1. Satz berechnen, solange er noch zur Stimme passt.
                 let computed = {
-                    let work =
-                        self.prepare_sentence(&parts, voice.as_deref(), &cancelled, paragraph_end);
+                    let work = self.prepare_sentence(
+                        &parts,
+                        voice.as_deref(),
+                        &cancelled,
+                        paragraph_end,
+                        Fetch::Cached(Claim::Wait),
+                    );
                     tokio::pin!(work);
                     loop {
                         tokio::select! {
@@ -1803,7 +1900,15 @@ struct TranslateJobHandle {
     done: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
 }
 
+struct TimelineGap {
+    from: usize,
+    cache_only: bool,
+}
+
 struct SpeakSession {
+    /// Buch und Seite beim Start, auch nach Pause oder Seitenwechsel.
+    book_page: Option<(String, String)>,
+    timing: timing::BookTiming,
     /// Satz samt Stimme — sonst spraeche ein "Fortsetzen" den Rest eines
     /// Dialogs mit der falschen Stimme weiter.
     sentences: Vec<Utterance>,
@@ -1920,7 +2025,47 @@ enum ExportSink {
     Memory(hound::WavWriter<SharedWavBuffer>),
 }
 
+fn export_timing(
+    marks: Vec<(String, Option<String>, usize, usize)>,
+    rate: u64,
+) -> (Vec<String>, Vec<[u64; 2]>) {
+    marks
+        .into_iter()
+        .map(|(line, _, start, end)| {
+            (line, [start, end].map(|n| n as u64 * 1_000_000 / rate))
+        })
+        .unzip()
+}
+
 impl ExportSink {
+    /// Liefert den ersten Sample-Index nach der vorangestellten Pause.
+    fn write_piece(
+        &mut self,
+        reader: &mut hound::WavReader<impl std::io::Read>,
+        gain: f32,
+        silence_ms: u32,
+        written: &mut usize,
+    ) -> Result<usize, String> {
+        let spec = reader.spec();
+        let count = silence_sample_count(silence_ms, spec.sample_rate, spec.channels);
+        for _ in 0..count {
+            self.write_sample(0).map_err(|e| e.to_string())?;
+        }
+        *written += count;
+        let start = *written;
+        for sample in reader.samples::<i16>() {
+            let sample = sample.map_err(|e| format!("Teilstück beschädigt: {e}"))?;
+            let sample = if gain == 1.0 {
+                sample
+            } else {
+                (sample as f32 * gain).clamp(i16::MIN as f32, i16::MAX as f32) as i16
+            };
+            self.write_sample(sample).map_err(|e| e.to_string())?;
+            *written += 1;
+        }
+        Ok(start)
+    }
+
     fn write_sample(&mut self, sample: i16) -> Result<(), hound::Error> {
         match self {
             ExportSink::File(w) => w.write_sample(sample),
@@ -2948,6 +3093,8 @@ impl TtsManager {
         let start = clamp_start_sentence(sentence_index, sentences.len());
         let paragraphs = utterance_paragraph_ends(&prepared.text, &sentences);
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
+            book_page: self.book_page(),
+            timing: timing::BookTiming::default(),
             sentences: sentences.clone(),
             paragraph_ends: paragraphs.clone(),
             position: start,
@@ -2989,6 +3136,8 @@ impl TtsManager {
             (sentences, paragraphs, index)
         };
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
+            book_page: if only_one { None } else { self.book_page() },
+            timing: timing::BookTiming::default(),
             sentences: session_sentences.clone(),
             paragraph_ends: session_paragraphs.clone(),
             position: start,
@@ -3274,6 +3423,33 @@ impl TtsManager {
         }
     }
 
+    fn book_page(&self) -> Option<(String, String)> {
+        let context = self.lexikon_kontext.lock().ok()?;
+        Some((context.buch_id.clone()?, context.seite_id.clone()?))
+    }
+
+    /// Nur lückenlos gemessene Zeiten. Nach einem Sprung über noch nicht
+    /// erzeugte Sätze ist die absolute Audioposition unbekannt.
+    pub(crate) fn book_timing(
+        &self,
+        book: &str,
+        page: &str,
+    ) -> Option<(Vec<String>, Vec<[u64; 2]>)> {
+        let session = self.speak_session.lock().ok()?;
+        let session = session.as_ref()?;
+        let (id, p) = session.book_page.as_ref()?;
+        if id != book || p != page || session.timing.times_us.is_empty() {
+            return None;
+        }
+        let spoken = session
+            .sentences
+            .iter()
+            .take(session.timing.times_us.len())
+            .map(|(line, _)| line.clone())
+            .collect();
+        Some((spoken, session.timing.times_us.clone()))
+    }
+
     async fn run_speak_session(
         self: &Arc<Self>,
         sentences: Vec<Utterance>,
@@ -3293,12 +3469,38 @@ impl TtsManager {
         // Das Vorlesen gewinnt: eine laufende Probestimme eines Anbieters
         // verstummt, statt sich mit ihm zu überlagern.
         self.provider_preview.cancel_active();
+        let book_page = self
+            .speak_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|s| s.book_page.clone());
+        // Wiederaufnahme auch nach einem Sitzungswechsel. Keine Bibliothekssperre
+        // unter dem Sitzungs-Mutex halten (library_timeline sperrt umgekehrt).
+        let mut measure_from = None;
+        if let Some((book, page)) = &book_page {
+            let saved = if start > 0 {
+                let spoken: Vec<_> = sentences.iter().map(|s| s.0.clone()).collect();
+                crate::library::timeline::tts_prefix(&self.app, book, page, &spoken)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if let Some(s) = self.speak_session.lock().unwrap().as_mut() {
+                if s.book_page == book_page && s.sentences == sentences {
+                    s.timing.resume(saved);
+                    if s.timing.times_us.len() < start {
+                        measure_from = Some(s.timing.times_us.len());
+                    }
+                }
+            }
+        }
         // Engine bereitmachen. Dauert das (Serverstart: bis zu Minuten) und
         // wechselt die Stimme in dieser Zeit, gilt die neue -- also noch einmal
         // einlesen und bereitmachen, bis die Epoche stillsteht. Auch eine schon
         // berechnete Sitzung (Fortsetzen nach Pause) liest mit der JETZT gewaehlten
         // Stimme: gilt keine Sprecherzuordnung, tragen die Saetze keine eigene Stimme.
-        let sentences = loop {
+        let (sentences, cache_only) = loop {
             let epoch = self.core.voice_epoch();
             self.refresh_from_settings();
             let single = self.core.fixed_voice.load(Ordering::Acquire);
@@ -3307,16 +3509,17 @@ impl TtsManager {
                 self.core.engine_caps().voice_switching,
                 single,
             );
-            let texts: Vec<String> = current[start.min(current.len())..]
-                .iter()
-                .map(|(text, _)| text.clone())
-                .collect();
-            self.ensure_server_for(&texts).await?;
+            let cache_only = self.core.playback_cached(&current, start);
+            if !cache_only {
+                self.ensure_engine_ready().await?;
+            }
             // Standardstimme an ihre Referenz binden, damit sie ueber Saetze
             // hinweg dieselbe bleibt (siehe ensure_seed_reference).
-            self.bind_seed_voice().await;
+            if !cache_only {
+                self.bind_seed_voice().await;
+            }
             if self.core.voice_epoch() == epoch {
-                break current;
+                break (current, cache_only);
             }
         };
         let total = sentences.len();
@@ -3332,20 +3535,42 @@ impl TtsManager {
         // Live-Anzeige des Satzes, der gerade zu hören ist.
         let now_manager = Arc::clone(self);
         let now_sentences: Vec<String> = sentences.iter().map(|(text, _)| text.clone()).collect();
+        let playing_page = book_page.clone();
         let on_playing: OnPlaying = Arc::new(move |idx, timing, piece| {
+            if piece == 0 && playing_page.is_some() {
+                if let Some(s) = now_manager.speak_session.lock().unwrap().as_mut() {
+                    if s.book_page == playing_page
+                        && s.sentences.get(idx).map(|p| &p.0) == now_sentences.get(idx)
+                    {
+                        s.timing.record(idx, timing);
+                    }
+                }
+            }
+            if idx < start {
+                return;
+            }
             emit_sentence_piece(&now_manager.app, "speak", idx, timing, piece, || {
                 now_sentences.get(idx).cloned().unwrap_or_default()
             });
         });
-        self.core
+        let result = self
+            .core
             .speak_sentence_run_paragraphs(
                 sentences,
                 &paragraphs,
                 start,
                 Some(on_playing),
                 Some(on_played),
+                measure_from.map(|from| TimelineGap { from, cache_only }),
             )
-            .await
+            .await;
+        if let Some((book, page)) = book_page {
+            if let Some((spoken, times)) = self.book_timing(&book, &page) {
+                let _ =
+                    crate::library::timeline::record_tts(&self.app, &book, &page, &spoken, &times);
+            }
+        }
+        result
     }
 
     /// Server sicherstellen — mit einem zweiten Anlauf, wenn der erste an
@@ -4654,6 +4879,7 @@ impl TtsManager {
         raw: &str,
         out_path: &str,
     ) -> Result<(usize, String), String> {
+        let book_page = self.book_page();
         let max_chars = *self.core.max_chars.lock().unwrap();
         // Der GANZE Text, nicht die ersten `tts_max_chars` Zeichen. Die
         // Grenze schuetzt das Vorlesen davor, sich an einem Monsterdokument
@@ -4731,7 +4957,7 @@ impl TtsManager {
             let Some(part) = protocol::prepare_text(sentence, max_chars) else {
                 continue;
             };
-            let segment_start = written;
+            let mut segment_start = None;
             // Pausen werden vor `fetch_wav` herausgeloest: der Server sieht
             // sie nie und kann sie deshalb auch nicht vorlesen. Die Stille
             // schreiben wir selbst als Nullsamples in den Writer.
@@ -4792,33 +5018,16 @@ impl TtsManager {
                     });
                 }
                 let sink = writer.as_mut().expect("writer exists");
-                if pending_silence_ms > 0 {
-                    let count =
-                        silence_sample_count(pending_silence_ms, spec.sample_rate, spec.channels);
-                    for _ in 0..count {
-                        sink.write_sample(0i16)
-                            .map_err(|e| format!("could not write {out_path}: {e}"))?;
-                        written += 1;
-                    }
-                    pending_silence_ms = 0;
-                }
-                for sample in reader.samples::<i16>() {
-                    let sample = sample.map_err(|e| format!("Teilstueck beschaedigt: {e}"))?;
-                    let sample = if gain == 1.0 {
-                        sample
-                    } else {
-                        (sample as f32 * gain).clamp(i16::MIN as f32, i16::MAX as f32) as i16
-                    };
-                    sink.write_sample(sample)
-                        .map_err(|e| format!("could not write {out_path}: {e}"))?;
-                    written += 1;
-                }
+                let start =
+                    sink.write_piece(&mut reader, gain, pending_silence_ms, &mut written)?;
+                pending_silence_ms = 0;
+                segment_start.get_or_insert(start);
                 last_spec = Some(spec);
             }
             marks.push((
                 sentence.clone(),
                 self.note_voice(voice.as_deref()),
-                segment_start,
+                segment_start.unwrap_or(written),
                 written,
             ));
             // Absatzende: die Stille kommt vor das nächste Stück (oder ans
@@ -4886,6 +5095,14 @@ impl TtsManager {
                     .unwrap_or_default(),
             },
         );
+        if let (Some((book, page)), Some(spec)) = (book_page, last_spec) {
+            let rate = u64::from(spec.sample_rate) * u64::from(spec.channels);
+            if rate > 0 {
+                let (spoken, times) = export_timing(marks, rate);
+                let _ =
+                    crate::library::timeline::record_tts(&self.app, &book, &page, &spoken, &times);
+            }
+        }
         self.emit_export_progress(total, total, false);
         Ok((written, out_path.to_string()))
     }
@@ -5162,6 +5379,7 @@ impl TtsManager {
                     start as usize,
                     Some(on_playing),
                     Some(on_played),
+                    None,
                 )
                 .await;
             if let Err(e) = result {
@@ -6314,6 +6532,148 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         assert_eq!(clamp_start_sentence(7, 0), 0);
     }
 
+    #[tokio::test]
+    async fn timeline_cached_seek_starts_without_synthesizing_the_gap() {
+        let core = TtsCore::for_test(1);
+        let engine = Arc::new(MockEngine::tagged("timeline"));
+        *core.engine.lock().unwrap() = EngineImpl::Mock(engine.clone());
+        core.fetch_wav(1, 42, "Ziel.", None).await.unwrap();
+        engine.fail.store(true, Ordering::SeqCst);
+        let lines = single_voice(vec!["Lücke.".into(), "Ziel.".into()]);
+        let cache_only = core.playback_cached(&lines, 1);
+        assert!(cache_only);
+        assert!(!core.playback_cached(&lines, 0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let starts = seen.clone();
+        let observed = engine.clone();
+        let playing: OnPlaying = Arc::new(move |idx, _, _| {
+            starts.lock().unwrap().push((idx, observed.calls.load(Ordering::SeqCst)));
+        });
+        core.speak_sentence_run_paragraphs(
+            lines,
+            &[],
+            1,
+            Some(playing),
+            None,
+            Some(TimelineGap { from: 0, cache_only }),
+        ).await.unwrap();
+        assert_eq!(*seen.lock().unwrap(), [(1, 1)]);
+        assert_eq!(engine.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn timeline_resume_uses_exported_paragraph_boundary() {
+        use flow::SpeechFlow;
+        for value in [SpeechFlow::AUDIOBOOK, SpeechFlow::CALM] {
+            let core = TtsCore::for_test(1);
+            let flow = SpeechFlow::new(value);
+            *core.flow.lock().unwrap() = flow;
+            *core.engine.lock().unwrap() = EngineImpl::Mock(Arc::new(MockEngine::tagged("timeline")));
+            let lines = single_voice(vec!["Anfang.".into(), "Ziel.".into()]);
+            let paragraphs = utterance_paragraph_ends("Anfang.\n\nZiel.", &lines);
+            assert!(paragraphs[0]);
+            let buffer = SharedWavBuffer::default();
+            let mut sink = None;
+            let mut written = 0;
+            let mut marks = Vec::new();
+            let mut pause = 0;
+            for (i, (line, voice)) in lines.iter().enumerate() {
+                let bytes = core.fetch_wav(1, 42, line, None).await.unwrap();
+                let audio = prepare_sentence_audio(bytes, None, flow);
+                let mut reader = hound::WavReader::new(std::io::Cursor::new(audio)).unwrap();
+                let writer = sink.get_or_insert_with(|| ExportSink::Memory(
+                    hound::WavWriter::new(buffer.clone(), reader.spec()).unwrap(),
+                ));
+                let start = writer.write_piece(&mut reader, 1.0, pause, &mut written).unwrap();
+                marks.push((line.clone(), voice.clone(), start, written));
+                if paragraphs[i] {
+                    pause = paragraph_extra_ms(flow);
+                }
+            }
+            sink.unwrap().finalize().unwrap();
+            let rate = 24_000;
+            let expected = marks[1].2 as u64 * 1_000_000 / rate;
+            let (spoken, exported) = export_timing(marks, rate);
+            let saved = crate::library::timeline::tests::round_trip_tts(
+                "Anfang.\n\nZiel.", &spoken, exported,
+            );
+            let times = Arc::new(Mutex::new(timing::BookTiming::default()));
+            times.lock().unwrap().resume(saved);
+            let captured = times.clone();
+            let playing: OnPlaying = Arc::new(move |idx, timing, piece| {
+                if piece == 0 {
+                    captured.lock().unwrap().record(idx, timing);
+                }
+            });
+            core.speak_sentence_run_paragraphs(lines, &paragraphs, 1, Some(playing), None, None).await.unwrap();
+            let actual = times.lock().unwrap().times_us[1][0];
+            assert!(actual.abs_diff(expected) <= 300_000, "{actual} vs {expected}");
+        }
+    }
+
+    #[tokio::test]
+    async fn timeline_resume_measures_only_missing_sentences_and_leading_pause() {
+        let player = Arc::new(ScriptedPlayer::new());
+        player.gate_playback();
+        let core = TtsCore::new(player.clone());
+        let engine = Arc::new(MockEngine::tagged("timeline"));
+        *core.engine.lock().unwrap() = EngineImpl::Mock(engine.clone());
+        core.lookahead.store(0, Ordering::SeqCst);
+        let times = Arc::new(Mutex::new(timing::BookTiming::default()));
+        times.lock().unwrap().resume(vec![[0, 700_000]]);
+        let captured = times.clone();
+        let release = player.clone();
+        let on_playing: OnPlaying = Arc::new(move |idx, timing, piece| {
+            if piece == 0 {
+                let mut times = captured.lock().unwrap();
+                times.record(idx, timing);
+                if idx == 2 {
+                    assert_eq!(times.times_us.len(), 1);
+                } else {
+                    release.release(2);
+                }
+            }
+        });
+        let play = core.speak_sentence_run_paragraphs(
+            single_voice(vec![
+                "Alt.".into(),
+                "Lücke.".into(),
+                "[long pause] Neu.".into(),
+            ]),
+            &[false; 3],
+            2,
+            Some(on_playing),
+            None,
+            Some(TimelineGap { from: 1, cache_only: false }),
+        );
+        let result = tokio::time::timeout(Duration::from_secs(5), play).await;
+        player.release(2);
+        result.unwrap().unwrap();
+        let times = &times.lock().unwrap().times_us;
+        assert_eq!(times.len(), 3);
+        assert_eq!(engine.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(times[1][0], 700_000);
+        assert!((times[2][0] - times[1][1]).abs_diff(1_000_000) <= 300_000);
+        assert!(times[2][1] > times[2][0]);
+    }
+
+    #[test]
+    fn timeline_export_starts_after_written_silence() {
+        let bytes = test_support::sine_wav(24_000, 12_000);
+        let mut reader = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+        let buffer = SharedWavBuffer::default();
+        let mut sink =
+            ExportSink::Memory(hound::WavWriter::new(buffer.clone(), reader.spec()).unwrap());
+        let mut written = 0;
+        let start = sink
+            .write_piece(&mut reader, 1.0, 1000, &mut written)
+            .unwrap();
+        sink.finalize().unwrap();
+        let wav = buffer.take();
+        assert_eq!(wav_duration_ms(&wav), 1500);
+        assert_eq!((start, written), (24_000, 36_000));
+    }
+
     #[test]
     fn eine_gewaehlte_stimme_liest_alles_das_skript_nur_ohne_wahl() {
         // Fish, "Skript mit Sprechern": Marker schalten.
@@ -6893,6 +7253,9 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
                 gate.acquire().await.map_err(|e| e.to_string())?.forget();
             }
             self.finished.lock().unwrap().push(job);
+            if self.tag == "timeline" {
+                return Ok(test_support::sine_wav(24_000, 12_000));
+            }
             // Beschriftung "<engine>|<stimme>|<text>" hinter dem RIFF-Kennwort.
             let label = format!("{}|{}|{}", self.tag, req.voice.unwrap_or("-"), req.text);
             let mut wav = b"RIFF".to_vec();

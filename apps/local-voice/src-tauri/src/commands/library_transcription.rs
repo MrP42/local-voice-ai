@@ -88,12 +88,16 @@ pub fn library_transcription_finish(
     store: State<'_, Arc<MeetingStore>>,
     book: crate::library::LibraryBook,
     token: String,
+    segments: Vec<crate::managers::transcription::TimedSegment>,
 ) -> Result<crate::library::LibraryBook, String> {
     let _book = crate::library::lock();
     let ids = job_ids(&app, &book.id)?;
     store
         .audiobook_check_claim(&book.id, &token, &ids)
         .map_err(|e| e.to_string())?;
+    // Nach erfolgreicher Übernahme löscht die Oberfläche die Hilfsaufnahmen.
+    // Zeiten vorher sichern, unter demselben Claim wie den Seitenstand.
+    crate::library::timeline::adopt(&app, &book, &segments)?;
     let saved = crate::library::save_locked(app, book)?;
     // Das Buch ist bereits gespeichert: ein Freigabefehler darf keinen
     // Frontend-Rollback ausloesen. Finally versucht die Freigabe erneut.
