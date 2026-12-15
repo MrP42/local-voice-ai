@@ -129,7 +129,7 @@ pub(crate) fn run(module: &str, function: &str, deadline: Duration) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

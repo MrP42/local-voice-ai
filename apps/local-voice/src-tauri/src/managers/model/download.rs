@@ -33,7 +33,7 @@ pub(crate) mod anchor;
 pub(crate) mod linktest;
 
 /// Tests, die haengen koennten, laufen in einem Kindprozess mit harter Frist.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod childtest;
 
 /// Hat der Downloader die Datei als Link, Reparse-Punkt oder Nicht-Datei abgelehnt

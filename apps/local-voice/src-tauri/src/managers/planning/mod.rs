@@ -226,8 +226,8 @@ std::thread_local! {
     /// (`PRAGMA defer_foreign_keys`) mit verletzender Zeile wird erst beim `COMMIT` geprueft.
     pub(crate) static VOR_COMMIT: std::cell::RefCell<Option<CommitHaken>> =
         const { std::cell::RefCell::new(None) };
-    /// Testhaken: laeuft in [`bindung_schreiben`] NACH dem Lesen des Tors und VOR der
-    /// Schreib-Transaktion, also genau in der Luecke, die ein anderer Prozess nutzen koennte. Er
+    /// Testhaken: läuft in [`schreib_tx`] unmittelbar vor der Schreibsperre, etwa bei
+    /// [`bindung_schreiben`] oder einer Nachmeldung in [`anwesende_ergaenzen`]. Er
     /// haelt keine Sperre der Datenbank und darf auf einer eigenen Verbindung schreiben (eine
     /// Einwilligung widerrufen, einen Teilnehmer ergaenzen), ohne die Tor-Sperre zu nehmen, wie
     /// es ein fremder Prozess taete.
@@ -263,6 +263,12 @@ fn fremdschluessel_pruefen(conn: &Connection) -> Res<()> {
 
 /// Beginnt eine Schreib-Transaktion mit sofortiger Schreibsperre.
 pub(crate) fn schreib_tx(conn: &mut Connection) -> Res<Transaction<'_>> {
+    #[cfg(test)]
+    ZWISCHEN_LESEN_UND_SCHREIBEN.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f();
+        }
+    });
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("sql: {e}"))
 }
@@ -1274,12 +1280,6 @@ fn bindung_schreiben(
     if !bindung_offen(&conn, meeting_id, paare, termin).map_err(TorFehler::nicht_pruefbar)? {
         return Ok(nichts());
     }
-    #[cfg(test)]
-    ZWISCHEN_LESEN_UND_SCHREIBEN.with(|h| {
-        if let Some(f) = h.borrow().as_ref() {
-            f();
-        }
-    });
     let tx = schreib_tx(&mut conn).map_err(TorFehler::nicht_pruefbar)?;
     let lesung = tor_entscheiden(&tx, store, termin, ziel).map_err(TorFehler::nicht_pruefbar)?;
     if let Some(grund) = lesung.grund {
@@ -1340,8 +1340,8 @@ pub(crate) fn bezug_der_besprechung(store: &MeetingStore, meeting_id: &str) -> R
 
 /// Meldet Anwesende, die nicht im Termin stehen, an die Bindung der Besprechung (P4): ab dem
 /// nächsten Tonblock gilt das Tor auch für sie. Die Besprechung muss zur Planung gehören
-/// (`bezug_der_besprechung`), sonst `besprechung_ohne_planung`. Personen ohne Identitaet werden
-/// abgelehnt (`person_ungueltig`): die Oberflaeche nimmt nur Adressen oder Personen-Ids an.
+/// (`eigene_paare`), sonst `besprechung_ohne_planung`. Personen ohne Identität werden
+/// abgelehnt (`person_ungueltig`): die Oberfläche nimmt nur Adressen oder Personen-Ids an.
 pub fn anwesende_ergaenzen(
     store: &MeetingStore,
     meeting_id: &str,
@@ -1355,33 +1355,24 @@ pub fn anwesende_ergaenzen(
     if personen.iter().any(|p| consent::identitaet(p).is_none()) {
         return Err("person_ungueltig".to_string());
     }
-    if !bezug_der_besprechung(store, meeting_id)?
-        .iter()
-        .any(|(id, _)| id == plan_id)
-    {
-        return Err("besprechung_ohne_planung".to_string());
-    }
-    // Nur ergaenzen, nie entfernen: entfernte Personen bleiben gebunden und sperren weiter
-    // (wie in `bindungs_zeile` beschrieben).
     in_tx(store, |tx| {
-        binden(tx, meeting_id, &[(plan_id.to_string(), personen.to_vec())])?;
-        // lva#1217 (Codex HOCH): Fehlt einer nachgemeldeten Person die Zustimmung, sperrt das
-        // dauerhaft im Sperrzähler derselben Transaktion. Ein späteres Löschen der Planung oder
-        // eine Zustimmung danach gibt gepufferten Ton dieser Aufnahme nie mehr frei.
-        let mut ohne_zustimmung = false;
-        for person in personen.iter().filter_map(|p| consent::identitaet(p)) {
-            let zugestimmt: bool = tx
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM meeting_plan_consents c
-                     WHERE c.plan_id = ?1 AND c.person = ?2 AND c.state = 'zugestimmt'
-                       AND c.channel IS NOT NULL AND c.recorded_at IS NOT NULL)",
-                    rusqlite::params![plan_id, person],
-                    |r| r.get(0),
-                )
-                .map_err(sql)?;
-            ohne_zustimmung |= !zugestimmt;
+        // Erst unter der Schreibsperre prüfen, damit kein anderer Prozess die
+        // Planung zwischen Prüfung und Bindung löschen kann.
+        if !eigene_paare(tx, store, None, Some(meeting_id))?
+            .iter()
+            .any(|(id, _)| id == plan_id)
+        {
+            return Err("besprechung_ohne_planung".to_string());
         }
-        if ohne_zustimmung {
+        // Nur ergänzen, nie entfernen (siehe `bindungs_zeile`).
+        binden(tx, meeting_id, &[(plan_id.to_string(), personen.to_vec())])?;
+        // Die Nachmeldung gilt für alle Planungen der Besprechung. Eine Lücke muss
+        // schon in dieser Transaktion zählen, auch wenn die betroffene Planung vor
+        // dem nächsten Tonblock gelöscht wird oder die Zustimmung noch eintrifft.
+        if tor_entscheiden(tx, store, None, Some(meeting_id))?
+            .grund
+            .is_some()
+        {
             tx.execute(
                 "UPDATE meeting_plan_bindings SET block_generation = block_generation + 1
                  WHERE meeting_id = ?1",
