@@ -262,7 +262,9 @@ fn legacy(
             sentence = 0;
         }
     }
-    valid(&rows, text).then_some(rows).ok_or_else(|| INVALID.into())
+    valid(&rows, text)
+        .then_some(rows)
+        .ok_or_else(|| INVALID.into())
 }
 
 // Wie PAGE_MARKS in spokenScript.ts. Die umgebenden Leerzeichen sind
@@ -276,6 +278,18 @@ fn pdf_mark_len(text: &str) -> Option<usize> {
 
 /// TTS verbindet ggf. kurze Sätze. Nur die tatsächlich gesprochenen
 /// Grenzen verwenden. Markdown fällt beim Sprechen weg, nie beim Zählen.
+fn without_tags(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut last = 0;
+    for span in protocol::tag_spans(line) {
+        out.push_str(&line[last..span.start]);
+        out.push(' ');
+        last = span.end;
+    }
+    out.push_str(&line[last..]);
+    out
+}
+
 fn tts_rows(
     text: &str,
     spoken: &[String],
@@ -284,14 +298,27 @@ fn tts_rows(
     let mut markers = protocol::scan_marker_candidates(text)
         .into_iter()
         .peekable();
+    // Klammer-Tags ([short pause], [Kurze Pause] …) spricht die Engine nicht
+    // als Wörter. Die Oberfläche schreibt sie deutsch oder englisch, die
+    // Synthese bekommt die englische Form: auf beiden Seiten überspringen,
+    // offsettreu auf der Seite (lva#1208, Codex B1).
+    let mut tags = protocol::tag_spans(text).into_iter().peekable();
     let mut chars = text.char_indices().peekable();
     let (mut pos, mut chapter, mut sentence) = (0, 0, 0);
     let mut rows = vec![];
     for (line, &[start_us, end_us]) in spoken.iter().zip(times) {
         let mut start = None;
+        let line = without_tags(line);
         for wanted in line.chars().filter(|c| c.is_alphanumeric()) {
             loop {
                 let (at, c) = chars.next().ok_or(INVALID)?;
+                while tags.next_if(|t| t.end <= at).is_some() {}
+                if tags.peek().is_some_and(|t| t.start == at) {
+                    let end = tags.next().ok_or(INVALID)?.end;
+                    pos += units(&text[at..end]);
+                    while chars.next_if(|(i, _)| *i < end).is_some() {}
+                    continue;
+                }
                 if let Some(len) = pdf_mark_len(&text[at..]) {
                     pos += len as u32;
                     while chars.next_if(|(i, _)| *i < at + len).is_some() {}
@@ -548,17 +575,31 @@ fn book_in(root: &Path, id: &str) -> Result<(PathBuf, LibraryBook), String> {
     Ok((dir, book))
 }
 
+/// Seite eines Buchs: eigener Fassungsordner, Projektseite oder – nach dem
+/// Aufteilen (`editions::split_in`) – der Fassungsordner eines anderen Buchs
+/// derselben Bibliothek, in dem die Seite liegen geblieben ist.
+fn page_allowed(dir: &Path, id: &str, found: &Path) -> bool {
+    let Some(books) = dir.parent() else {
+        return false;
+    };
+    let Some(root) = books.parent() else {
+        return false;
+    };
+    if found == root.join("projects").join(id) {
+        return true;
+    }
+    let edition_dir = found.parent();
+    found.file_name() == Some(std::ffi::OsStr::new(id))
+        && edition_dir.and_then(Path::file_name) == Some(std::ffi::OsStr::new("fassungen"))
+        && edition_dir.and_then(Path::parent).and_then(Path::parent) == Some(books)
+}
+
 fn page(app: &AppHandle, dir: &Path, id: &str) -> Result<Option<String>, String> {
     let _pages = pages::lock_lesend().map_err(|_| INVALID)?;
     let Some(found) = pages::page_lookup(app, id).map_err(|_| INVALID)? else {
         return Ok(None);
     };
-    let projects = dir
-        .parent()
-        .and_then(Path::parent)
-        .ok_or(INVALID)?
-        .join("projects");
-    if found != dir.join("fassungen").join(id) && found != projects.join(id) {
+    if !page_allowed(dir, id, &found) {
         return Err(INVALID.into());
     }
     checked(found.parent().ok_or(INVALID)?)?;
@@ -708,7 +749,9 @@ fn adopt_in(
         }
     }
     let from = sync.get(count).ok_or(INVALID)?.chars;
-    let (chapter, first) = entries.last().map_or((0, 0), |r| (r.chapter, r.sentence + 1));
+    let (chapter, first) = entries
+        .last()
+        .map_or((0, 0), |r| (r.chapter, r.sentence + 1));
     for mut r in transcript(&text, from, segments)? {
         if r.chapter == 0 {
             r.sentence += first;
