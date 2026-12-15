@@ -8693,6 +8693,46 @@ async libraryList() : Promise<Result<LibraryBook[], string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async opdsStatus() : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async opdsAddresses() : Promise<Result<string[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_addresses") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async opdsEnable(address: string, collectionIds: string[]) : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_enable", { address, collectionIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async opdsDisable() : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_disable") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async opdsSetCollections(collectionIds: string[]) : Promise<Result<OpdsStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("opds_set_collections", { collectionIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Stabile Fassungs-ID wie bei library_set_primary_edition.
  */
@@ -8710,6 +8750,22 @@ async libraryTimeline(bookId: string, edition: string) : Promise<Result<Timeline
 async librarySave(book: LibraryBook) : Promise<Result<LibraryBook, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_save", { book }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryPreparePdf(path: string) : Promise<Result<[string, string | null], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_prepare_pdf", { path }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryStorePdf(pageId: string, path: string, hash: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_store_pdf", { pageId, path, hash }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -14830,6 +14886,27 @@ allow_remote: boolean;
  * Sprachen des Modells (`und`, wenn leer: Ollama nennt sie nicht).
  */
 languages: string[] }
+export type OpdsStatus = { enabled: boolean;
+/**
+ * Katalogadresse ohne Geheimnis.
+ */
+url: string | null;
+/**
+ * Benutzername für die HTTP-Basic-Anmeldung.
+ */
+user: string | null;
+/**
+ * Aktuelles Kennwort. Nur zum Abtippen im Lesegerät.
+ */
+password: string | null;
+/**
+ * Zeitpunkt (ms seit 1970), ab dem ein neues Kennwort gilt.
+ */
+passwordExpiresMs: number | null;
+/**
+ * IDs der freigegebenen Suite-Projekte.
+ */
+collectionIds: string[]; requests: number; recentMs: number[] }
 /**
  * Einstellungen des generischen Sprachserver-Adapters.
  */

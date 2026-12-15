@@ -8026,7 +8026,9 @@
       "mcp": "MCP and agents",
       "mcpHint": "Lets AI clients on this computer read your meetings. Writing access with rights per tool will follow.",
       "sprachdienst": "Speech service for other apps",
-      "sprachdienstHint": "Lets paired WAI apps on this computer listen (speech recognition) and speak (speech output). Off by default."
+      "sprachdienstHint": "Lets paired WAI apps on this computer listen (speech recognition) and speak (speech output). Off by default.",
+      "opds": "Share with e-readers (OPDS)",
+      "opdsHint": "E-readers and reading apps on the same Wi-Fi (e.g. KOReader, Thorium) load books of selected projects as EPUB or PDF. Off by default, local network only, ends with the app."
     },
     "status": {
       "off": "Off",
@@ -8037,6 +8039,45 @@
       "read": "Read only",
       "write": "Write only",
       "both": "Read and write"
+    },
+    "opds": {
+      "status": {
+        "on": "Shared",
+        "off": "Not shared"
+      },
+      "address": "Catalog address for the e-reader",
+      "user": "User name",
+      "password": "Password",
+      "copyUser": "Copy user name",
+      "copyPassword": "Copy password",
+      "lanNotice": "The catalog runs unencrypted (HTTP) on the local network. Only share it on trusted networks such as at home, not on public Wi-Fi.",
+      "policyNotice": "If a company policy blocks access from the network, the catalog stays unreachable. Local Voice AI does not bypass this. Contact your IT team in that case.",
+      "passwordExpires": "Valid until {{time}}. After that the app creates a new password; enter it again on your reader.",
+      "firewallNotice": "When you share for the first time, Windows may ask whether Local Voice AI may be reached on the network. Local Voice AI does not change the firewall itself. Only allow access for private networks.",
+      "throttled": "Too many requests or failed sign-ins lock the catalog for one minute each.",
+      "copy": "Copy address",
+      "copied": "Copied",
+      "secretHint": "Only enter the user name and password on your own devices. They stop working when sharing ends or the profile changes.",
+      "requests_one": "{{count}} request, last {{time}}",
+      "requests_other": "{{count}} requests, last {{time}}",
+      "noRequests": "No requests yet.",
+      "network": "Network",
+      "noNetwork": "No private network found. Connect this computer to Wi-Fi or LAN.",
+      "collections": "Shared projects",
+      "noProjects": "Create a project first and add books to it.",
+      "enable": "Share",
+      "disable": "Stop sharing",
+      "errors": {
+        "generic": "Sharing did not work.",
+        "copy": "Could not copy.",
+        "invalid_address": "This address does not belong to a private network of this computer.",
+        "bind": "The catalog could not be started.",
+        "invalid_collections": "At least one project is unavailable or archived.",
+        "unavailable": "Projects are unavailable right now.",
+        "disabled": "Sharing has already ended.",
+        "stopped": "Sharing has ended.",
+        "token": "No secure key available."
+      }
     },
     "sprachdienst": {
       "loadError": "The speech service could not be loaded.",

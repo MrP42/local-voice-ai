@@ -42,6 +42,7 @@ export interface PreparedFile {
   kind: "text" | "audio";
   /** Extrahierter Text (nur Textfassung). */
   text?: string;
+  pdfHash?: string;
   title: string;
   authors: string[];
   description?: string;
@@ -64,18 +65,26 @@ export async function prepareFile(path: string): Promise<PreparedFile> {
   const name = path.split(/[\\/]/).pop() ?? path;
   let guess = guessFromFileName(path);
   let text: string | undefined;
+  let pdfHash: string | undefined;
   let description: string | undefined;
   if (kind === "text") {
-    const r = await commands.ttsExtractDocument(path);
-    if (r.status === "error") throw new ImportError(r.error);
-    text = r.data;
+    if (extensionOf(path) === "pdf") {
+      const r = await commands.libraryPreparePdf(path);
+      if (r.status === "error") throw new ImportError(r.error);
+      text = r.data[0];
+      pdfHash = r.data[1] ?? undefined;
+    } else {
+      const r = await commands.ttsExtractDocument(path);
+      if (r.status === "error") throw new ImportError(r.error);
+      text = r.data;
+    }
     guess = guessFromText(text) ?? guess;
     if (extensionOf(path) === "epub") {
       const metadata = await commands.libraryEpubDescription(path);
       if (metadata.status === "ok") description = metadata.data ?? undefined;
     }
   }
-  return { path, name, kind, text, description, ...guess };
+  return { path, name, kind, text, pdfHash, description, ...guess };
 }
 
 /** Hat das Buch schon eine Fassung dieser Art? */
@@ -188,6 +197,13 @@ export async function addToLibrary(
     if (stored.status === "error") {
       await commands.pagesDelete(created.data.id);
       throw new ImportError(stored.error);
+    }
+    if (file.pdfHash) {
+      const pdf = await commands.libraryStorePdf(created.data.id, file.path, file.pdfHash);
+      if (pdf.status === "error") {
+        await commands.pagesDelete(created.data.id);
+        throw new ImportError(pdf.error);
+      }
     }
     book = {
       ...book,

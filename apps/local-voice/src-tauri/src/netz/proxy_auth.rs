@@ -181,7 +181,7 @@ fn ungueltig() -> io::Error {
 }
 
 // Kein Vorlesen: Bytes hinter dem Kopf gehören bereits zum Tunnel oder Rumpf.
-async fn lies_kopf(sock: &mut TcpStream) -> io::Result<String> {
+pub(crate) async fn lies_kopf(sock: &mut TcpStream) -> io::Result<String> {
     timeout(KOPF_FRIST, async {
         let mut kopf = Vec::new();
         loop {
@@ -212,7 +212,7 @@ fn felder(kopf: &str) -> io::Result<Vec<(&str, &str)>> {
         .collect()
 }
 
-fn konstant_gleich(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn konstant_gleich(a: &[u8], b: &[u8]) -> bool {
     let mut unterschied = a.len() ^ b.len();
     for i in 0..a.len().max(b.len()) {
         unterschied |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));

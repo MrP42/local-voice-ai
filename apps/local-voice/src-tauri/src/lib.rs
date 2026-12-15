@@ -41,6 +41,7 @@ mod konto; // ADR-0024 Paket 1: Suite-Profil (lokal)
 mod library; // lva#152: Bibliothek für Bücher und Hörbücher
 mod library_export; // lva#236: Fassungen einzeln exportieren (EPUB, PDF, Word, M4B, MP3)
 mod library_layout; // lva#365 P2a: Buch-Ordner-Ablage (Kern ohne Tauri)
+mod opds;
 mod live_uebersetzung; // lva#1158 Ü1: gemeinsamer, noch unverdrahteter Live-Kern
 mod llm_client;
 mod llm_keys;
@@ -439,6 +440,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     konto::init(app_handle);
     // ADR-0026 PR-7: Suite-Projekte und Recherche (Dateien oeffnen beim ersten Gebrauch).
     app_handle.manage(projekte::zustand::ProjekteZustand::neu(app_handle.clone()));
+    app_handle.manage(tokio::sync::Mutex::new(opds::Opds::default()));
     projekte::zustand::pflege_starten(app_handle);
     app_handle.manage(tray::CurrentTrayIconState::new());
 
@@ -2868,8 +2870,15 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::tts::tts_extract_url,
             isbn::isbn_lookup,
             library::library_list,
+            opds::opds_status,
+            opds::opds_addresses,
+            opds::opds_enable,
+            opds::opds_disable,
+            opds::opds_set_collections,
             library::timeline::library_timeline,
             library::library_save,
+            library::pdf::library_prepare_pdf,
+            library::pdf::library_store_pdf,
             library::library_delete,
             library::library_trash,
             library::library_restore,

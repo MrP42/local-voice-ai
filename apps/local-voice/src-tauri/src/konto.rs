@@ -254,6 +254,18 @@ pub fn init(app: &AppHandle) {
     app.manage(KontoState::default());
 }
 
+/// Aktives Profil samt Sitzungsrevision (blockierend), z. B. `p1#7`. Die
+/// Revision steigt bei jedem Wechsel, so fällt auch A → B → A auf. `None`,
+/// wenn der Speicher nicht lesbar ist. Die OPDS-Freigabe endet, sobald sich
+/// der Wert ändert oder er nicht mehr lesbar ist.
+pub(crate) fn profil_sitzung(app: &AppHandle) -> Option<String> {
+    let speicher = app.try_state::<KontoState>()?.speicher(app).ok()?;
+    speicher
+        .lesen()
+        .ok()
+        .map(|datei| format!("{}#{}", datei.aktiv, datei.sitzungsrevision))
+}
+
 fn melden(app: &AppHandle) {
     let _ = app.emit(EVENT_GEAENDERT, ());
 }
@@ -313,6 +325,7 @@ pub async fn konto_aktivieren(
     })
     .await?;
     melden(&app);
+    crate::opds::profil_gewechselt(&app).await;
     Ok(status)
 }
 
@@ -334,6 +347,7 @@ pub async fn konto_anlegen(
     })
     .await?;
     melden(&app);
+    crate::opds::profil_gewechselt(&app).await;
     Ok(profil.into())
 }
 

@@ -67,6 +67,42 @@ function library(code = source, initial = null) {
 const file = { path: "synthetic/one.mp3", name: "one.mp3", kind: "audio", title: "Synthetic", authors: [] };
 const group = { paths: [file.path, "synthetic/two.mp3"], title: file.title, authors: [] };
 
+test("PDF-Import bindet das geprüfte Original an die neue Seite und räumt bei Fehlern auf", async () => {
+  for (const changed of [false, true]) {
+    const { api, book, deleted } = library();
+    const path = "synthetic/quelle.pdf";
+    const stored = [];
+    Object.assign(api, {
+      kindOfFile: () => "text",
+      extensionOf: () => "pdf",
+      guessFromFileName: () => ({ title: "Test", authors: [] }),
+      guessFromText: () => null,
+      detectLanguage: () => null,
+    });
+    Object.assign(api.commands, {
+      libraryPreparePdf: async () => ({ status: "ok", data: ["Test", "digest"] }),
+      ttsExtractDocument: async () => ({ status: "ok", data: "Test" }),
+      pagesCreate: async () => ({ status: "ok", data: { id: "page_1" } }),
+      pageStateSave: async () => ({ status: "ok" }),
+      pagesDelete: async (id) => deleted.push(id),
+      libraryStorePdf: async (...args) => {
+        stored.push(args);
+        return changed ? { status: "error", error: "geändert" } : { status: "ok" };
+      },
+    });
+    const prepared = await api.prepareFile(path);
+    if (changed) {
+      await assert.rejects(api.addToLibrary(prepared), /geändert/);
+      assert.deepEqual(deleted, ["page_1"]);
+      assert.equal(book(), null);
+    } else {
+      await api.addToLibrary(prepared);
+      assert.equal(book().text.page_id, "page_1");
+    }
+    assert.deepEqual(stored, [["page_1", path, "digest"]]);
+  }
+});
+
 for (const [name, invoke] of [
   ["Einzeldatei", (api, options) => api.addToLibrary(file, options)],
   ["Gruppe", (api, options) => api.addAudioGroup(group, options)],

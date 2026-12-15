@@ -141,6 +141,16 @@ fn extract_docx(path: &Path) -> Result<String, String> {
     Ok(docx_xml_to_markdown(&xml))
 }
 
+pub(crate) fn pdf_text(bytes: &[u8]) -> Result<String, String> {
+    let book =
+        crate::pdf_text::read_pdf(bytes).map_err(|e| format!("PDF text extraction failed: {e}"))?;
+    let text = crate::ebook::pdf_book_to_text(&book);
+    if text.trim().is_empty() {
+        return Err("Das Dokument enthält keinen extrahierbaren Text".into());
+    }
+    Ok(text.trim().to_owned())
+}
+
 /// Text aus einem Dokument extrahieren. Der Rückgabetext ist unverändert —
 /// Kürzung auf `tts_max_chars` passiert erst beim Sprechen.
 pub fn extract_document_text(path: &Path) -> Result<String, String> {
@@ -159,10 +169,7 @@ pub fn extract_document_text(path: &Path) -> Result<String, String> {
         "pdf" => {
             let bytes =
                 std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            crate::ebook::pdf_book_to_text(
-                &crate::pdf_text::read_pdf(&bytes)
-                    .map_err(|e| format!("PDF text extraction failed: {e}"))?,
-            )
+            return pdf_text(&bytes);
         }
         "docx" => extract_docx(path)?,
         "epub" => {

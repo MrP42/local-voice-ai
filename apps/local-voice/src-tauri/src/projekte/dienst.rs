@@ -225,6 +225,7 @@ pub struct ProjektDienst {
     dokumentenablage: Option<PathBuf>,
     /// Widerruf nach jeder Änderung, die den Kontext eines Projekts betrifft (P4c-1).
     widerruf: Option<Widerruf>,
+    widerrufe: tokio::sync::broadcast::Sender<String>,
     /// Serialisiert Zuordnen und Abgleich: sonst koennte eine Momentaufnahme veralten, waehrend ein
     /// Eintrag fuer eine gerade angelegte Herkunft entsteht, und der Abgleich ihn faelschlich entfernen.
     sperre: tokio::sync::Mutex<()>,
@@ -273,6 +274,7 @@ impl ProjektDienst {
             ablage: None,
             dokumentenablage: None,
             widerruf: None,
+            widerrufe: tokio::sync::broadcast::channel(16).0,
             sperre: tokio::sync::Mutex::new(()),
         })
     }
@@ -300,7 +302,12 @@ impl ProjektDienst {
         self
     }
 
+    pub(crate) fn widerrufe(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.widerrufe.subscribe()
+    }
+
     fn widerrufen(&self, projekt: &str) {
+        let _ = self.widerrufe.send(projekt.to_owned());
         if let Some(f) = &self.widerruf {
             f(projekt);
         }

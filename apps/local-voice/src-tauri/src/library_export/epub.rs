@@ -42,6 +42,17 @@ pub fn build(
     markdown: &str,
     cover: Option<&EpubCover<'_>>,
 ) -> Result<Vec<u8>, String> {
+    build_cancellable(meta, markdown, cover, &|| false)
+}
+
+/// Wie [`build`], gibt aber zwischen zwei Kapiteln auf, sobald `cancelled`
+/// wahr meldet (OPDS-Abruf abgebrochen oder Freigabe beendet, lva#1210).
+pub fn build_cancellable(
+    meta: &EpubMeta<'_>,
+    markdown: &str,
+    cover: Option<&EpubCover<'_>>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, String> {
     let chapters = chapters(markdown, meta.title);
     let lang = if meta.language.trim().is_empty() {
         "und"
@@ -85,6 +96,9 @@ pub fn build(
             )?;
         }
         for (i, ch) in chapters.iter().enumerate() {
+            if cancelled() {
+                return Err("epub: abgebrochen".into());
+            }
             put(
                 &format!("OEBPS/text/{}", chapter_file(i)),
                 page(lang, &ch.title, &ch.body).as_bytes(),

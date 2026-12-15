@@ -119,6 +119,12 @@ Die App nutzt nach aussen nur ausgehendes HTTPS auf Port 443. Sie lauscht nur au
 127.0.0.1 (Weiterleiter fuer die Proxy-Anmeldung, Anmeldung bei Microsoft 365). Die
 Loopback-Bindung ist durch Quelltext-Tests abgesichert.
 
+Einzige Ausnahme: der OPDS-Katalog fuer E-Reader (lva#1210). Er ist standardmaessig aus,
+lauscht nach ausdruecklichem Einschalten auf einer gewaehlten privaten LAN-Adresse (HTTP,
+Basic-Anmeldung, Kennwort max. 60 Minuten) und aendert keine Firewall-Regeln. Blockiert
+eine Firmenrichtlinie den eingehenden Zugriff, bleibt der Katalog unerreichbar; die App
+umgeht das nicht. Begruendung: `docs/DECISIONS.md` D16.
+
 ## Zieladressen
 
 Diese Tabelle wird aus `apps/local-voice/src-tauri/src/netz/ziele.rs` erzeugt; ein Test prueft, dass sie nicht abweicht. In der App: Einstellungen, Netz, Adressliste kopieren.
