@@ -200,11 +200,14 @@ pub(crate) fn delete_audio(
     } else {
         Removal::Audio
     };
-    // ffmpeg oder eine begonnene Kopie kann die Datei nach dem ersten
-    // Durchlauf noch anlegen. Erst nach Ende des Auftrags quittieren.
-    let writing = withdrawn && super::job::global().is_running(id);
+    // ffmpeg, ein Zuschnitt oder eine begonnene Kopie kann die Datei nach dem
+    // ersten Durchlauf noch anlegen, auch beim reinen Tonlöschen. Erst nach Ende
+    // des Auftrags quittieren; bis dahin bleibt der Marker für den nächsten Lauf.
+    let writing = super::job::global().is_running(id);
     let (deleted, complete) = remove_tracks(store, id, removal, app);
-    let complete = complete && !writing;
+    // Sicherungen vor Migrationen tragen widerrufene Inhalte weiter (Codex H2).
+    let backups = !withdrawn || store.remove_migration_backups().is_ok();
+    let complete = complete && backups && !writing && !super::job::global().is_running(id);
     if !complete {
         if let (Some(app), Some(folder)) = (app, super::trim::meeting_dir(store, id)) {
             app.asset_protocol_scope().forbid_directory(folder, true)?;
@@ -418,6 +421,90 @@ mod tests {
         assert!(s
             .set_audio_paths(&id, Some("import.wav"), None, None)
             .is_err());
+    }
+
+    /// Codex H1 zu PR 1222: Auch beim reinen Tonlöschen darf ein laufender Auftrag
+    /// (z. B. ein Zuschnitt mit offenem Ausgabestrom) die Löschung nicht vorzeitig
+    /// quittieren. Der Marker bleibt, bis der Auftrag endet und der Rest weg ist.
+    #[test]
+    fn deleting_audio_waits_for_a_running_trim_before_it_confirms() {
+        let (s, _dir) = store();
+        let id = s.create_meeting("T", MeetingSource::Live, None).unwrap().id;
+        let dir = media_dir(&s, &id).unwrap();
+        let mic = dir.join("mic.wav");
+        std::fs::write(&mic, b"RIFF").unwrap();
+        s.begin_capture(&id, Some(&mic.to_string_lossy()), None)
+            .unwrap();
+        let job = super::super::job::global()
+            .try_start(&id, std::sync::Arc::new(|_| {}))
+            .unwrap();
+        assert_eq!(delete_audio(&s, &id, None).unwrap(), (1, false));
+        assert!(!mic.exists());
+        assert!(
+            !job.handle().is_stopped(),
+            "Tonlöschen bricht keinen Auftrag ab"
+        );
+        let pending = |s: &MeetingStore| -> bool {
+            s.get_connection()
+                .unwrap()
+                .query_row(
+                    "SELECT audio_retention_until IS 0 FROM meetings WHERE id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert!(pending(&s), "Marker bleibt, solange geschrieben wird");
+        // Der Zuschnitt legt seine Ausgabe noch nach der ersten Runde an.
+        let late = dir.join("mic_trim.wav.part");
+        std::fs::write(&late, b"RIFF").unwrap();
+        assert_eq!(purge_due_audio(&s, 1).unwrap(), 1);
+        assert!(!late.exists());
+        assert!(
+            pending(&s),
+            "noch nicht quittiert, der Auftrag läuft weiter"
+        );
+        let late = dir.join("mic_trim.wav");
+        std::fs::write(&late, b"RIFF").unwrap();
+        drop(job);
+        assert_eq!(purge_due_audio(&s, 1).unwrap(), 1);
+        assert!(!late.exists());
+        assert!(!pending(&s));
+    }
+
+    /// Codex H2 zu PR 1222: Eine Sicherung vor der Migration enthält das Transkript.
+    /// Der Widerruf entfernt sie, das reine Tonlöschen lässt sie stehen.
+    #[test]
+    fn a_withdrawal_removes_migration_backups_but_plain_audio_deletion_keeps_them() {
+        use crate::managers::planning::{self, testhilfe as th};
+        let (s, dir) = store();
+        let backup = dir.path().join("meetings.db.bak-v26");
+        let stale = dir.path().join("meetings.db.bak-v25.4711.tmp");
+        let other = dir.path().join("andere.db.bak-v26");
+        for f in [&backup, &stale, &other] {
+            std::fs::write(f, b"SQLite format 3").unwrap();
+        }
+
+        let plain = s.create_meeting("T", MeetingSource::Live, None).unwrap().id;
+        let mic = media_dir(&s, &plain).unwrap().join("mic.wav");
+        std::fs::write(&mic, b"RIFF").unwrap();
+        s.begin_capture(&plain, Some(&mic.to_string_lossy()), None)
+            .unwrap();
+        assert_eq!(delete_audio(&s, &plain, None).unwrap(), (1, true));
+        assert!(backup.exists() && stale.exists());
+
+        let id = s.create_meeting("T", MeetingSource::Live, None).unwrap().id;
+        let (plan, _) = th::plan_fuer_besprechung(&s, &id, "backup", true);
+        planning::tor_pruefen_besprechung(&s, &id).unwrap();
+        let mic = media_dir(&s, &id).unwrap().join("mic.wav");
+        std::fs::write(&mic, b"RIFF").unwrap();
+        s.begin_capture(&id, Some(&mic.to_string_lossy()), None)
+            .unwrap();
+        planning::einwilligung_setzen(&s, &th::widerruf(&plan.id, th::ANNA), th::NOW + 1).unwrap();
+        assert_eq!(delete_audio(&s, &id, None).unwrap(), (1, true));
+        assert!(!backup.exists());
+        assert!(!stale.exists());
+        assert!(other.exists(), "nur die Sicherungen dieser Datenbank");
     }
 
     #[test]

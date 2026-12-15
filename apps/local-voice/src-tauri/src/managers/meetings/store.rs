@@ -2339,6 +2339,38 @@ impl MeetingStore {
     }
 
     /// Include pending unlinks even if the meeting itself has since been deleted.
+    /// lva#1219 (Codex H2 zu PR 1222): Die Sicherungen vor einer Migration
+    /// (`meetings.db.bak-v<N>`, auch liegengebliebene `.tmp`) enthalten den alten
+    /// Stand samt Transkripten. Ein Widerruf muss sie mit erfassen; eine gezielte
+    /// Bereinigung über alle alten Schemata ist nicht verlässlich, also entfallen
+    /// sie ganz. Liefert die Zahl entfernter Dateien; jeder Fehler ist ein Fehler.
+    pub(crate) fn remove_migration_backups(&self) -> std::io::Result<u32> {
+        let Some(name) = self.db_path.file_name().and_then(|n| n.to_str()) else {
+            return Err(std::io::Error::other("database path without a file name"));
+        };
+        let prefix = format!("{name}.bak-v");
+        let Some(dir) = self.db_path.parent() else {
+            return Ok(0);
+        };
+        let mut removed = 0;
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(file) = file_name.to_str() else {
+                continue;
+            };
+            if !file.starts_with(&prefix) || !entry.file_type()?.is_file() {
+                continue;
+            }
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(removed)
+    }
+
     pub fn meetings_with_due_audio(&self, now_unix: i64) -> Result<Vec<Meeting>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(

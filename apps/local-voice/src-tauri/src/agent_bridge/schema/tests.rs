@@ -25,6 +25,26 @@ fn count(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
+/// Spalten, die erst spaetere Schritte der Kette an Alttabellen anhaengen. Sie gehoeren
+/// nicht zu den Altdaten; ihr Standardwert ist kein veraenderter Inhalt.
+const LATER_COLUMNS: &[(&str, &str)] = &[
+    // lva#1219, retention.sql
+    ("meetings", "audio_state"),
+    ("meetings", "capture_started_at"),
+];
+
+/// Nur die Tabellen, die es vorher schon gab: spaetere Schritte der Kette legen
+/// eigene (anfangs leere) Tabellen an, die nicht zu den Altdaten gehoeren.
+fn alt(
+    after: Vec<(String, Vec<String>)>,
+    before: &[(String, Vec<String>)],
+) -> Vec<(String, Vec<String>)> {
+    after
+        .into_iter()
+        .filter(|(t, _)| before.iter().any(|(b, _)| b == t))
+        .collect()
+}
+
 /// Inhalt der Tabellen der Kette bis Index 7 als Text (zum Vergleich vorher/nachher).
 fn snapshot(conn: &Connection) -> Vec<(String, Vec<String>)> {
     let mut tables: Vec<String> = conn
@@ -41,7 +61,31 @@ fn snapshot(conn: &Connection) -> Vec<(String, Vec<String>)> {
     tables
         .into_iter()
         .map(|t| {
-            let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+            let cols: Vec<String> = conn
+                .prepare(&format!(
+                    "SELECT name FROM pragma_table_info('{t}') ORDER BY cid"
+                ))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            (t, cols)
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|(t, cols)| {
+            // Nur die Spalten von vorher: spaetere Schritte duerfen Spalten anhaengen
+            // (z. B. lva#1219 `audio_state`), die Altwerte muessen gleich bleiben.
+            let list = cols
+                .iter()
+                .filter(|c| !LATER_COLUMNS.contains(&(t.as_str(), c.as_str())))
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut stmt = conn
+                .prepare(&format!("SELECT {list} FROM \"{t}\""))
+                .unwrap();
             let n = stmt.column_count();
             let rows: Vec<String> = stmt
                 .query_map([], |row| {
@@ -122,7 +166,11 @@ fn a_database_from_before_a7_keeps_all_its_data() {
     let store = MeetingStore::open_at(&path).unwrap();
     let conn = store.get_connection().unwrap();
     assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
-    assert_eq!(snapshot(&conn), before, "Altdaten unveraendert");
+    assert_eq!(
+        alt(snapshot(&conn), &before),
+        before,
+        "Altdaten unveraendert"
+    );
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM agent_clients"), 0);
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM agent_tool_grants"), 0);
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM agent_approvals"), 0);
@@ -182,7 +230,11 @@ fn an_abort_in_the_step_leaves_the_database_as_it_was() {
     for t in ["agent_clients", "agent_tool_grants", "agent_approvals"] {
         assert!(!has_table(&conn, t), "{t} darf nicht halb angelegt sein");
     }
-    assert_eq!(snapshot(&conn), before, "Altdaten unveraendert");
+    assert_eq!(
+        alt(snapshot(&conn), &before),
+        before,
+        "Altdaten unveraendert"
+    );
     drop(conn);
 
     // Mit dem richtigen Stand startet die App danach ganz normal.
@@ -190,7 +242,7 @@ fn an_abort_in_the_step_leaves_the_database_as_it_was() {
     let conn = store.get_connection().unwrap();
     assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
     assert!(has_table(&conn, "agent_clients"));
-    assert_eq!(snapshot(&conn), before);
+    assert_eq!(alt(snapshot(&conn), &before), before);
 }
 
 #[test]
