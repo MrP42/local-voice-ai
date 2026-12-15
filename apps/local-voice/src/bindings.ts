@@ -11525,7 +11525,7 @@ transcript_job: string | null;
 /**
  * Bleibt dem Hörbuch zugeordnet, auch wenn ein EPUB die Leseseite wird.
  */
-transcript_page_id?: string | null;
+transcript_page_id?: string | null; 
 /**
  * Teile eines mehrteiligen Hörbuchs in Hörreihenfolge. Leer bedeutet:
  * ein Teil, nämlich `file` ([`tracks_of`]).
@@ -16635,7 +16635,7 @@ export type TimeRange = { start_ms: number; end_ms: number }
  * A transcript span with millisecond timestamps. Produced by
  * `transcribe_segments()` (see docs/superpowers/plans/2026-08-19-m8-meetings-fundament.md).
  */
-export type TimedSegment = { start_ms: number; end_ms: number; text: string;
+export type TimedSegment = { start_ms: number; end_ms: number; text: string; 
 /**
  * M2-P2d: word timings (relative to the clip like `start_ms`), when the
  * engine produced them (transcribe-cpp word rows). `None` otherwise.
