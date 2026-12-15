@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Consent, Plan, StartModus } from "@/bindings";
+import { useRecordingActive } from "@/hooks/useRecordingActive";
 import { Button } from "../ui/Button";
 import { AgendaZeitboxen } from "./AgendaZeitboxen";
 import type { StartErgebnis } from "./StartPanel";
@@ -47,6 +48,8 @@ export const LaufPanel: React.FC<Props> = ({
       name: null,
     })),
   );
+  const aufnahme = useRecordingActive(lauf.meetingId);
+  const [aufnahmeGesperrt, setAufnahmeGesperrt] = useState(false);
   const [modus, setModus] = useState<StartModus | null>(null);
   const [modusFehler, setModusFehler] = useState(false);
   const [beschaeftigt, setBeschaeftigt] = useState(false);
@@ -64,7 +67,11 @@ export const LaufPanel: React.FC<Props> = ({
     setModusFehler(false);
     void api.startModus(plan.id, anwesendeFuerBackend(anwesende)).then(
       (ergebnis) => {
-        if (aktuell) setModus(ergebnis);
+        if (!aktuell) return;
+        // Bis das Stopp-Ereignis eintrifft, kann die Zustimmung schon wieder
+        // vorliegen. Eine gesperrte Sitzung nimmt der Recorder nie wieder auf.
+        if (ergebnis.modus === "nur_notizen") setAufnahmeGesperrt(true);
+        setModus(ergebnis);
       },
       () => {
         if (aktuell) setModusFehler(true);
@@ -130,40 +137,47 @@ export const LaufPanel: React.FC<Props> = ({
     }
   };
 
-  const pruefung = modus === null && !modusFehler;
+  const entfernen = async (id: string) => {
+    if (gesperrt.current) return;
+    const rest = anwesende.filter((p) => p.id !== id);
+    // Die Bindung im Backend behält frühere Anwesende. Nur die Oberfläche
+    // weiß, wann niemand mehr da ist. Erst nach dem Stopp auf Notizen wechseln.
+    if (rest.length === 0 && lauf.art === "transkription") {
+      gesperrt.current = true;
+      setBeschaeftigt(true);
+      setFehler(null);
+      try {
+        await api.aufnahmeBeenden(lauf.meetingId);
+        setAufnahmeGesperrt(true);
+      } catch {
+        setFehler(t("planung.beendenDialog.fehler.allgemein"));
+        return;
+      } finally {
+        gesperrt.current = false;
+        setBeschaeftigt(false);
+      }
+    }
+    setAnwesende(rest);
+    setModus(null);
+  };
+
+  const statusNoetig =
+    lauf.art === "transkription" &&
+    !aufnahmeGesperrt &&
+    modus?.modus === "mit_transkription";
+  const pruefung =
+    (modus === null && !modusFehler) ||
+    (statusNoetig && aufnahme.status === "pending");
+  const statusFehler = statusNoetig && aufnahme.status === "error";
+  const nichtPruefbar =
+    lauf.art === "transkription" && (modusFehler || statusFehler);
   const aktiv =
-    lauf.art === "transkription" && modus?.modus === "mit_transkription";
+    statusNoetig && aufnahme.active && aufnahme.meetingId === lauf.meetingId;
   const transkriptionGesperrt =
     lauf.art === "transkription" && modus?.modus === "nur_notizen";
   const gruende = transkriptionGesperrt && modus ? startGruende(modus) : null;
 
-  useEffect(() => {
-    if (pruefung) return;
-    onStand?.({
-      meetingId: lauf.meetingId,
-      // Ein Prüffehler ist kein „nur Notizen“: die Insel zeigt ihn als „nicht prüfbar“.
-      art:
-        lauf.art === "notizen"
-          ? "notizen"
-          : modusFehler
-            ? "nicht_pruefbar"
-            : aktiv
-              ? "transkription"
-              : "notizen",
-      anwesende: anwesende.length,
-    });
-  }, [
-    pruefung,
-    aktiv,
-    modusFehler,
-    anwesende.length,
-    onStand,
-    lauf.meetingId,
-    lauf.art,
-  ]);
-
   // Derselbe Zustand wie in Insel und Registerinfo: ein Prüffehler heißt „nicht prüfbar“.
-  const nichtPruefbar = lauf.art === "transkription" && modusFehler;
   const anzeige = pruefung
     ? "pruefung"
     : nichtPruefbar
@@ -171,6 +185,15 @@ export const LaufPanel: React.FC<Props> = ({
       : aktiv
         ? "transkription"
         : "notizen";
+
+  useEffect(() => {
+    if (anzeige === "pruefung") return;
+    onStand?.({
+      meetingId: lauf.meetingId,
+      art: anzeige,
+      anwesende: anwesende.length,
+    });
+  }, [anzeige, anwesende.length, onStand, lauf.meetingId]);
 
   return (
     <section data-testid="planung-lauf">
@@ -185,7 +208,9 @@ export const LaufPanel: React.FC<Props> = ({
         {t(
           {
             pruefung: "planung.lauf.pruefung",
-            nicht_pruefbar: "planung.lauf.nichtPruefbar",
+            nicht_pruefbar: statusFehler
+              ? "planung.insel.laeuftNichtPruefbar"
+              : "planung.lauf.nichtPruefbar",
             transkription: "planung.lauf.mitTranskription",
             notizen: "planung.lauf.nurNotizen",
           }[anzeige],
@@ -250,11 +275,7 @@ export const LaufPanel: React.FC<Props> = ({
                   disabled={beschaeftigt}
                   data-testid="planung-lauf-entfernen"
                   aria-label={t("planung.beginnen.entfernen", { name })}
-                  onClick={() => {
-                    if (gesperrt.current) return;
-                    setAnwesende((liste) => liste.filter((p) => p.id !== a.id));
-                    setModus(null);
-                  }}
+                  onClick={() => void entfernen(a.id)}
                 >
                   {t("planung.beginnen.entfernen", { name })}
                 </Button>

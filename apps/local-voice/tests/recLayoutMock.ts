@@ -396,6 +396,8 @@ export const installRecMock = async (
                 return "";
               case "meetings_is_recording":
                 return w.__recording;
+              case "meetings_recording_id":
+                return w.__recording ? "m1" : null;
               case "meetings_recording_position":
                 return w.__position;
               case "meetings_list":

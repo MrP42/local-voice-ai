@@ -225,6 +225,8 @@ test.beforeEach(async ({ page }) => {
             }
             case "meetings_is_recording":
               return w.__position !== null;
+            case "meetings_recording_id":
+              return w.__position?.meeting_id ?? null;
             case "meetings_recording_position":
               return w.__position;
             case "meetings_list":

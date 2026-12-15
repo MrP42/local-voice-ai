@@ -120,8 +120,8 @@ use super::empty::{coded_error, EmptyFill};
 use super::final_pass::{self, FinalChoice, FinalPlan, JobSpec, KeepReason};
 pub use super::lifecycle::START_CANCELLED;
 use super::lifecycle::{
-    lock_recovering, CancelOp, DeleteStep, RunCore, StartTicket, StopStep, StopTarget, StopTicket,
-    MEETING_NOT_FOUND, START_BUSY,
+    lock_recovering, CancelOp, DeleteStep, Finalizing, RunCore, StartTicket, StopStep, StopTarget,
+    StopTicket, MEETING_NOT_FOUND, START_BUSY,
 };
 use super::mic_capture::MeetingMicCapture;
 use super::signal_watch::HealthState;
@@ -1159,11 +1159,251 @@ fn erst_wenn_wirksam(
     }
 }
 
+/// lva#722: Die Quelle wartet nie auf die Datenbank. Beim Stopp fällt ihr Callback
+/// und damit der letzte Sender. Erst nach dem letzten geprüften Block darf der
+/// Recorder die DSP-Pipeline leeren und die WAV-Dateien abschließen.
+struct TonEingang {
+    tx: Option<mpsc::SyncSender<TonBlock>>,
+    pause_ausstehend: bool,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+// Der Loopback holt ganze Zeitlücken in 30-ms-Blöcken nach. Solange der
+// Worker den Zähler noch nicht übernommen hat, belegen sie nur einen Platz.
+const STILLE_SAMPLES: usize = 480;
+const STILLE_QPC: u64 = 300_000;
+
+enum TonBlock {
+    Ton(Vec<i16>, Option<u64>),
+    Stille(Arc<std::sync::atomic::AtomicUsize>, Option<u64>),
+    Pause,
+}
+
+impl TonEingang {
+    fn senden(&mut self, block: TonBlock) -> Result<(), mpsc::TrySendError<TonBlock>> {
+        let Some(tx) = &self.tx else {
+            return Err(mpsc::TrySendError::Disconnected(block));
+        };
+        if matches!(block, TonBlock::Pause) {
+            let ergebnis = tx.try_send(block);
+            self.pause_ausstehend = ergebnis.is_err();
+            return ergebnis;
+        }
+        // War die Queue bis zum Fortsetzen voll, darf weder Ton noch Stille
+        // die Grenze überholen. Bei erneutem Überlauf bleibt sie ausstehend.
+        if self.pause_ausstehend {
+            tx.try_send(TonBlock::Pause)?;
+            self.pause_ausstehend = false;
+        }
+        tx.try_send(block)
+    }
+}
+
+impl Drop for TonEingang {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Vor WAV, DSP (einschließlich Echo-Spur) und Pegel. Nur die beiden Capture-Threads
+/// liefern hierhin. Eine Ablehnung sperrt beide Spuren bis zum Ende dieser Sitzung,
+/// damit auch gepufferter Ton nach einer erneuten Zustimmung nicht durchkommt.
+fn capture_callback(
+    store: &MeetingStore,
+    session: &RecordingSession,
+    wirksam: &Arc<AtomicBool>,
+    channel: u8,
+    sink: Arc<Mutex<ChannelSink>>,
+    feed: ChannelFeed,
+    levels: Arc<dyn LevelSink>,
+) -> Result<impl FnMut(&[i16], Option<u64>) + Send + 'static, String> {
+    let mut inner = channel_callback(
+        channel,
+        sink,
+        Arc::clone(&session.write_flags),
+        feed,
+        levels,
+    );
+    let mut erlaubt =
+        crate::managers::planning::aufnahme_tor(store.nonblocking(), session.meeting_id.clone())?;
+    let frei = Arc::clone(wirksam);
+    let (tx, rx) = mpsc::sync_channel(256);
+    let worker = std::thread::Builder::new()
+        .name("meeting-audio-gate".into())
+        .spawn(move || {
+            let mut pruefen = || {
+                if !frei.load(Ordering::Acquire) {
+                    return false;
+                }
+                if !erlaubt() {
+                    frei.store(false, Ordering::Release);
+                    return false;
+                }
+                frei.load(Ordering::Acquire)
+            };
+            let mut in_pause = false;
+            loop {
+                let block = match rx.recv_timeout(WRITE_WATCH_INTERVAL) {
+                    Ok(block) => block,
+                    // Auch ohne Pakete muss ein Widerruf den Systemton stoppen.
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if frei.load(Ordering::Acquire) && !pruefen() {
+                            break;
+                        }
+                        if in_pause {
+                            inner(&[], None);
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                if !pruefen() {
+                    break;
+                }
+                in_pause = matches!(block, TonBlock::Pause);
+                match block {
+                    TonBlock::Ton(samples, qpc) => inner(&samples, qpc),
+                    TonBlock::Pause => inner(&[], None),
+                    TonBlock::Stille(anzahl, mut qpc) => {
+                        for i in 0..anzahl.swap(0, Ordering::AcqRel) {
+                            if i > 0 && !pruefen() {
+                                return;
+                            }
+                            inner(&[0; STILLE_SAMPLES], qpc);
+                            qpc = qpc.map(|t| t.saturating_add(STILLE_QPC));
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(|_| "dsp_thread_failed".to_string())?;
+    let mut eingang = TonEingang {
+        tx: Some(tx),
+        pause_ausstehend: false,
+        worker: Some(worker),
+    };
+    let flags = Arc::clone(&session.write_flags);
+    let paused = Arc::clone(&session.paused);
+    let offen = Arc::clone(wirksam);
+    let mut stille: Option<(Arc<std::sync::atomic::AtomicUsize>, Option<u64>)> = None;
+    let mut pause_eingereiht = false;
+    Ok(erst_wenn_wirksam(
+        Arc::clone(wirksam),
+        move |samples, qpc| {
+            let vorher = stille.take();
+            let pause = paused.load(Ordering::Relaxed);
+            let block = if pause {
+                // Eine Grenze genügt bis zum nächsten Ton, auch wenn der
+                // Loopback während der Pause tausende Blöcke nachliefert.
+                if pause_eingereiht {
+                    return;
+                }
+                TonBlock::Pause
+            } else if channel == CHANNEL_SYSTEM
+                && samples.len() == STILLE_SAMPLES
+                && samples.iter().all(|&s| s == 0)
+            {
+                let weiter = qpc.map(|t| t.saturating_add(STILLE_QPC));
+                if let Some((anzahl, erwartet)) = vorher {
+                    // Null heißt abgeholt. Dann bekommt der Block einen neuen Platz.
+                    if erwartet == qpc && anzahl.fetch_add(1, Ordering::AcqRel) != 0 {
+                        stille = Some((anzahl, weiter));
+                        return;
+                    }
+                }
+                let anzahl = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+                stille = Some((Arc::clone(&anzahl), weiter));
+                TonBlock::Stille(anzahl, qpc)
+            } else {
+                TonBlock::Ton(samples.to_vec(), qpc)
+            };
+            match eingang.senden(block) {
+                Ok(()) => pause_eingereiht = pause,
+                Err(mpsc::TrySendError::Full(_)) => {
+                    // Echter Überlauf: Verlust melden, die Freigabe bleibt gültig.
+                    stille = None;
+                    flags.flag(channel).store(true, Ordering::Release);
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    if offen.swap(false, Ordering::AcqRel) {
+                        flags.flag(channel).store(true, Ordering::Release);
+                    }
+                }
+            }
+        },
+    ))
+}
+
+/// Der Wächter läuft außerhalb der Capture- und Modell-Threads, die der Stopp
+/// selbst abwartet. Nur Meldungen und Abschluss brauchen die App.
+fn watch_writes(
+    core: Arc<RunCore<RecordingSession>>,
+    meeting_id: String,
+    stop: Arc<AtomicBool>,
+    wirksam: Arc<AtomicBool>,
+    mut pruefe_writer: impl FnMut(&str) + Send + 'static,
+    abschliessen: impl FnOnce(RecordingSession, StopTicket<'_, RecordingSession>) + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("meeting-write-watch".into())
+        .spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                if !wirksam.load(Ordering::Acquire) {
+                    match core.begin_stop(
+                        Some(StopTarget::Meeting(&meeting_id)),
+                        Instant::now() + START_CANCEL_WAIT,
+                    ) {
+                        Ok(StopStep::Running(session, ticket)) => {
+                            abschliessen(session, ticket);
+                            return;
+                        }
+                        Err(e) if e == START_BUSY => {}
+                        _ => return,
+                    }
+                }
+                pruefe_writer(&meeting_id);
+                std::thread::sleep(WRITE_WATCH_INTERVAL);
+            }
+        })
+}
+
+/// Gemeinsame Stopp-Barriere für manuellen und automatischen Stopp und Löschen.
+/// Erst nach dem letzten Callback darf der Recorder wieder Idle melden.
+fn capture_beenden(
+    session: RecordingSession,
+    stopping: StopTicket<'_, RecordingSession>,
+    mic_fehler: impl FnOnce(&str),
+) -> (SessionParts, CaptureEnd, Finalizing<'_, RecordingSession>) {
+    let mut parts = session.into_parts();
+    parts.watch_stop.store(true, Ordering::Release);
+    // Der Mikrofon-Join wartet auch auf das Tor. Vorher schon dem Loopback
+    // den Stopp signalisieren, damit er in dieser Zeit keinen Ton mehr erfasst.
+    if let Some(loopback) = &parts.loopback {
+        let (stop, _) = loopback.watch_flags();
+        stop.store(true, Ordering::Release);
+    }
+    if let Some(capture) = parts.mic_capture.take() {
+        if capture.had_error() {
+            mic_fehler(&parts.meeting_id);
+        }
+        capture.stop();
+    }
+    let end = parts
+        .loopback
+        .take()
+        .map(|capture| stop_loopback(&parts.meeting_id, capture))
+        .unwrap_or_default();
+    (parts, end, stopping.finish())
+}
+
 /// EIN Block der Live-Transkription hinter dem Einwilligungs-Tor (lva#534, lva#544). `call`
 /// rechnet den Block; JEDER Modellversuch darin steht fuer sich hinter dem Tor
 /// (`import::transcribe_chunk_resilient` -> `planning::modell_lauf`) und meldet eine Ablehnung als
-/// `Err`. Die typisierte Ablehnung laesst den Worker auch geparkte Texte verwerfen; die Aufnahme
-/// selbst laeuft weiter. `abgelehnt` meldet das einmal je Aufnahme an die Oberflaeche.
+/// `Err`. Die typisierte Ablehnung lässt den Worker auch geparkte Texte verwerfen.
+/// `abgelehnt` sperrt die Aufnahme einmalig.
 pub(crate) fn live_block_gated(
     meeting_id: &str,
     told: &AtomicBool,
@@ -1448,7 +1688,7 @@ pub struct MeetingRecorderManager {
     /// (lva#538, `lifecycle.rs`). Ein laufender Start zaehlt als "Aufnahme aktiv" (M2-P2d:
     /// ein `TranscriptFinal` des eben abgebrochenen Enddurchlaufs startet keine lokalen
     /// KI-Notizen neben der neuen Aufnahme).
-    core: RunCore<RecordingSession>,
+    core: Arc<RunCore<RecordingSession>>,
     /// M2-P2d: Enddurchlauf bzw. Recovery im Hintergrund (hoechstens einer).
     finals: FinalSlot,
 }
@@ -1485,7 +1725,7 @@ impl MeetingRecorderManager {
             app: app.clone(),
             store,
             transcription,
-            core: RunCore::new(),
+            core: Arc::new(RunCore::new()),
             finals: FinalSlot::default(),
         }
     }
@@ -1494,6 +1734,12 @@ impl MeetingRecorderManager {
         // Hotkey-Pfad des Diktats: vergiftete Sperren werden uebergangen, nie
         // zur Panik (#15).
         self.core.is_recording()
+    }
+
+    /// Auch pausierte Sitzungen und solche ohne funktionierenden WAV-Writer laufen weiter.
+    pub fn recording_id(&self) -> Option<String> {
+        self.core
+            .with_session(|session| session.map(|s| s.meeting_id.clone()))
     }
 
     pub(crate) fn update_belegt(&self) -> Result<bool, ()> {
@@ -1909,7 +2155,7 @@ impl MeetingRecorderManager {
 
         self.set_indicator(Some(sources));
         self.emit_state(&meeting_id, "recording", false);
-        self.watch_writes(&meeting_id, &write_flags, &watch_stop);
+        self.start_write_watch(&meeting_id, write_flags, watch_stop, wirksam);
         info!("meetings: recording started ({meeting_id})");
         Ok(meeting)
     }
@@ -1934,7 +2180,7 @@ impl MeetingRecorderManager {
             .then(|| self.echo_setup(&meeting_id, &dir.join(super::MIC_AEC_FILE)));
 
         let pipeline = self
-            .start_pipeline(&meeting_id, echo, mode)
+            .start_pipeline(&meeting_id, echo, mode, Arc::clone(wirksam))
             .inspect_err(|_| {
                 let _ = self.store.set_status(&meeting_id, MeetingStatus::Failed);
             })?;
@@ -1972,17 +2218,15 @@ impl MeetingRecorderManager {
         if let Some(sink) = session.mic_sink.clone() {
             let mic_feed = mic_feed.ok_or("dsp_thread_failed")?;
             starting.check()?;
-            let callback = erst_wenn_wirksam(
-                Arc::clone(wirksam),
-                channel_callback(
-                    CHANNEL_MIC,
-                    sink,
-                    Arc::clone(&session.paused),
-                    Arc::clone(&session.write_flags),
-                    mic_feed,
-                    Arc::clone(&levels),
-                ),
-            );
+            let callback = capture_callback(
+                &self.store,
+                session,
+                wirksam,
+                CHANNEL_MIC,
+                sink,
+                mic_feed,
+                Arc::clone(&levels),
+            )?;
             let capture = MeetingMicCapture::start(
                 crate::settings::get_settings(&self.app).selected_microphone,
                 mic_overflow,
@@ -2015,17 +2259,15 @@ impl MeetingRecorderManager {
             (_, Some(_), None) => None,
         };
         if let Some((sink, feed)) = loopback_parts {
-            let callback = erst_wenn_wirksam(
-                Arc::clone(wirksam),
-                channel_callback(
-                    CHANNEL_SYSTEM,
-                    Arc::clone(&sink),
-                    Arc::clone(&session.paused),
-                    Arc::clone(&session.write_flags),
-                    feed,
-                    Arc::clone(&levels),
-                ),
-            );
+            let callback = capture_callback(
+                &self.store,
+                session,
+                wirksam,
+                CHANNEL_SYSTEM,
+                Arc::clone(&sink),
+                feed,
+                Arc::clone(&levels),
+            )?;
             let started = self.start_loopback(
                 &meeting_id,
                 mode,
@@ -2179,6 +2421,7 @@ impl MeetingRecorderManager {
         meeting_id: &str,
         echo: Option<EchoSetup>,
         mode: CaptureMode,
+        wirksam: Arc<AtomicBool>,
     ) -> Result<LivePipeline, String> {
         let app = self.app.clone();
         let transcription = Arc::clone(&self.transcription);
@@ -2210,7 +2453,7 @@ impl MeetingRecorderManager {
         let gate_store = Arc::clone(&self.store);
         let gate_meeting = meeting_id.to_string();
         let refusal_told = AtomicBool::new(false);
-        let refusal_app = self.app.clone();
+        let beim_schreiben = Arc::clone(&wirksam);
         LivePipeline::start(
             meeting_id.to_string(),
             Arc::clone(&self.store),
@@ -2228,16 +2471,15 @@ impl MeetingRecorderManager {
                             chunk,
                         )
                     },
-                    || {
-                        let _ = (MeetingEvent::Error {
-                            meeting_id: gate_meeting.clone(),
-                            message: "nur_notizen".to_string(),
-                        })
-                        .emit(&refusal_app);
-                    },
+                    || wirksam.store(false, Ordering::Release),
                 )
             },
             move |event| {
+                if matches!(&event, MeetingEvent::Error { message, .. } if message == "nur_notizen")
+                {
+                    beim_schreiben.store(false, Ordering::Release);
+                    return; // Der Wächter meldet die Sperre einmal für beide Spuren.
+                }
                 let _ = event.emit(&emit_app);
             },
         )
@@ -2320,33 +2562,30 @@ impl MeetingRecorderManager {
                 };
             }
         };
+        self.finish_stop(session, stopping)
+    }
+
+    fn finish_stop(
+        &self,
+        session: RecordingSession,
+        stopping: StopTicket<'_, RecordingSession>,
+    ) -> Result<String, String> {
+        let (parts, capture_end, _finalizing) = capture_beenden(session, stopping, |id| {
+            self.emit_error(id, "mic_stream_error")
+        });
         let SessionParts {
             meeting_id,
             mode,
-            mic_capture,
-            loopback,
             mic_sink,
             system_sink,
             mic_path,
             system_path,
             pipeline,
             write_flags,
-            watch_stop,
             live,
-        } = session.into_parts();
-        watch_stop.store(true, Ordering::Release);
-
-        // Captures first: once they are stopped no callback can touch the
-        // sinks or the DSP queue any more, so draining and finalizing below is
-        // race-free.
-        let capture_end = self.stop_captures(&meeting_id, mic_capture, loopback);
-        // Mikrofon und Loopback sind zu: jetzt ist die Maschine nicht mehr in
-        // Aufnahme. ZUERST der Zustand, DANACH der Indikator: `hide_recording_overlay`
-        // fragt den Zustand und stellte den Indikator sonst wieder auf. Der Abschluss
-        // (Pipeline leeren, Writer schliessen) laeuft weiter und haelt `Finalizing` bis zum
-        // Ende dieser Funktion (alle Rueckgabewege): ein Loeschen dieser Besprechung wartet
-        // darauf, statt Dateien unter einem offenen Writer zu loeschen (lva#538).
-        let _finalizing = stopping.finish();
+            ..
+        } = parts;
+        // Der Indikator fragt den Zustand ab. Erst nach Idle ausblenden.
         self.set_indicator(None);
 
         if let Err(e) = self
@@ -2482,27 +2721,6 @@ impl MeetingRecorderManager {
         Ok(meeting_id)
     }
 
-    /// Beendet die Captures einer Aufnahme (Mikrofon, Loopback) und meldet, was sie
-    /// unterwegs zu sagen hatten. Danach ruft kein Callback mehr in Sinks oder DSP-Queue.
-    /// Rueckgabe: wie der Loopback endete (lva#538 Runde 5): jeder nicht saubere Abschluss macht
-    /// den Systemkanal unvollstaendig.
-    fn stop_captures(
-        &self,
-        meeting_id: &str,
-        mic_capture: Option<MeetingMicCapture>,
-        loopback: Option<LoopbackCapture>,
-    ) -> CaptureEnd {
-        if let Some(capture) = mic_capture {
-            if capture.had_error() {
-                self.emit_error(meeting_id, "mic_stream_error");
-            }
-            capture.stop();
-        }
-        loopback
-            .map(|capture| stop_loopback(meeting_id, capture))
-            .unwrap_or_default()
-    }
-
     /// Der Mitschnitt hat keinen einzigen Ton aufgenommen: Eintrag wie vorher, leere
     /// Capture-Dateien weg. `true`, wenn zurueckgesetzt.
     fn undo_empty_capture(&self, meeting_id: &str, system_path: Option<&std::path::Path>) -> bool {
@@ -2560,22 +2778,19 @@ impl MeetingRecorderManager {
         session: RecordingSession,
         stopping: StopTicket<'_, RecordingSession>,
     ) {
+        let (parts, _, _finalizing) = capture_beenden(session, stopping, |id| {
+            self.emit_error(id, "mic_stream_error")
+        });
         let SessionParts {
             meeting_id,
-            mic_capture,
-            loopback,
             mic_sink,
             system_sink,
             pipeline,
             write_flags,
-            watch_stop,
-            // Die Anmeldung faellt erst am Ende: bis dahin laeuft kein Enddurchlauf mit Modell.
+            // Die Anmeldung fällt erst am Ende: bis dahin läuft kein Enddurchlauf mit Modell.
             live: _live,
             ..
-        } = session.into_parts();
-        watch_stop.store(true, Ordering::Release);
-        self.stop_captures(&meeting_id, mic_capture, loopback);
-        let _finalizing = stopping.finish();
+        } = parts;
         self.set_indicator(None);
         if let Some(pipeline) = pipeline {
             pipeline.abort();
@@ -2596,37 +2811,50 @@ impl MeetingRecorderManager {
     /// Kopf-Flush) setzt im Callback nur ein Merkzeichen; hier wird daraus, noch waehrend der
     /// Aufnahme, der dauerhafte Marker `audio_incomplete` (ein Absturz danach verliert ihn
     /// nicht) und eine Meldung an den Nutzer. Laesst sich der Marker nicht speichern, versucht
-    /// der Waechter es im Takt weiter (die Meldung geht trotzdem sofort raus). Endet mit der
-    /// Aufnahme (`stop`) oder, wenn Marker und Meldung stehen.
-    fn watch_writes(&self, meeting_id: &str, flags: &Arc<WriteFlags>, stop: &Arc<AtomicBool>) {
+    /// der Waechter es im Takt weiter (die Meldung geht trotzdem sofort raus). Bis zum
+    /// Stopp überwacht er auch die gemeinsame Freigabe beider Tonquellen.
+    fn start_write_watch(
+        &self,
+        meeting_id: &str,
+        flags: Arc<WriteFlags>,
+        stop: Arc<AtomicBool>,
+        wirksam: Arc<AtomicBool>,
+    ) {
         let store = Arc::clone(&self.store);
         let app = self.app.clone();
-        let flags = Arc::clone(flags);
-        let stop = Arc::clone(stop);
-        let meeting_id = meeting_id.to_string();
-        let _ = std::thread::Builder::new()
-            .name("meeting-write-watch".to_string())
-            .spawn(move || {
-                while !stop.load(Ordering::Acquire) {
-                    let failed = flags.failed_channels();
-                    if !failed.is_empty() {
-                        warn!(
-                            "meetings: the recording could not be written any more ({meeting_id})"
-                        );
-                        if flags.first_report() {
-                            let _ = (MeetingEvent::Error {
-                                meeting_id: meeting_id.clone(),
-                                message: AUDIO_WRITE_FAILED.to_string(),
-                            })
-                            .emit(&app);
-                        }
-                        if persist_audio_incomplete(&store, &meeting_id, &failed, 1) {
-                            return;
-                        }
+        let stop_app = self.app.clone();
+        let mut marked = false;
+        let _ = watch_writes(
+            Arc::clone(&self.core),
+            meeting_id.to_string(),
+            stop,
+            wirksam,
+            move |id| {
+                let failed = flags.failed_channels();
+                if !marked && !failed.is_empty() {
+                    warn!("meetings: the recording could not be written any more ({id})");
+                    if flags.first_report() {
+                        let _ = (MeetingEvent::Error {
+                            meeting_id: id.to_string(),
+                            message: AUDIO_WRITE_FAILED.to_string(),
+                        })
+                        .emit(&app);
                     }
-                    std::thread::sleep(WRITE_WATCH_INTERVAL);
+                    marked = persist_audio_incomplete(&store, id, &failed, 1);
                 }
-            });
+            },
+            move |session, ticket| {
+                let Some(recorder) = stop_app.try_state::<Arc<Self>>() else {
+                    drop(session);
+                    return;
+                };
+                let _update_notice = crate::update_gate::Aenderung(stop_app.clone());
+                if session.write_flags.failed_channels().is_empty() {
+                    recorder.emit_error(&session.meeting_id, "nur_notizen");
+                }
+                let _ = recorder.finish_stop(session, ticket);
+            },
+        );
     }
 
     /// App start: a meeting still marked `recording` or `processing` means the
@@ -2975,7 +3203,6 @@ fn audio_paths_error(error: &anyhow::Error) -> String {
 fn channel_callback(
     channel: u8,
     sink: Arc<Mutex<ChannelSink>>,
-    paused: Arc<AtomicBool>,
     write_flags: Arc<WriteFlags>,
     mut feed: ChannelFeed,
     levels: Arc<dyn LevelSink>,
@@ -2986,7 +3213,7 @@ fn channel_callback(
         if sink.closed {
             return;
         }
-        if paused.load(Ordering::Relaxed) {
+        if samples.is_empty() {
             feed.pause();
             return;
         }
@@ -3285,6 +3512,33 @@ fn reset_unrecorded_capture_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_retries_a_pause_after_the_gate_queue_was_full_until_resume() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut eingang = TonEingang {
+            tx: Some(tx),
+            pause_ausstehend: false,
+            worker: None,
+        };
+        let ton = |s| TonBlock::Ton(vec![s], None);
+        eingang.senden(ton(1)).unwrap();
+        eingang.senden(ton(2)).unwrap();
+        assert!(matches!(
+            eingang.senden(TonBlock::Pause),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        // Auch beim ersten Ton nach der Pause ist noch kein Platz.
+        assert!(eingang.senden(ton(3)).is_err());
+        for sample in [1, 2] {
+            assert!(matches!(rx.try_recv(), Ok(TonBlock::Ton(s, _)) if s == [sample]));
+        }
+        eingang.senden(ton(4)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(TonBlock::Pause)));
+        assert!(matches!(rx.try_recv(), Ok(TonBlock::Ton(s, _)) if s == [4]));
+        eingang.senden(ton(5)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(TonBlock::Ton(s, _)) if s == [5]));
+    }
 
     #[test]
     fn only_channel_states_become_health_events() {
@@ -4039,7 +4293,6 @@ mod tests {
         let callback = channel_callback(
             CHANNEL_SYSTEM,
             Arc::clone(&sink),
-            Arc::new(AtomicBool::new(false)),
             Arc::clone(&flags),
             pipeline.feed(CHANNEL_SYSTEM).unwrap(),
             Arc::clone(&levels) as Arc<dyn LevelSink>,
@@ -4373,7 +4626,6 @@ mod tests {
         let callback = channel_callback(
             CHANNEL_SYSTEM,
             Arc::clone(&sink),
-            Arc::new(AtomicBool::new(false)),
             Arc::clone(&flags),
             pipeline.feed(CHANNEL_SYSTEM).unwrap(),
             Arc::clone(&levels) as Arc<dyn LevelSink>,
@@ -5463,6 +5715,374 @@ mod tests {
             assert_eq!(gesehen.load(Ordering::SeqCst), 2);
         }
 
+        #[test]
+        fn capture_keeps_loopback_silence_and_audio_before_a_pause_under_backlog() {
+            for pause in [false, true] {
+                let umfeld = TestUmfeld::neu();
+                let id = begin_live_row(&umfeld.store, "Test", 1, None).unwrap().id;
+                let wirksam = Arc::new(AtomicBool::new(true));
+                let Aufnahme {
+                    session,
+                    mut callback,
+                } = aufnahme_aufbauen(
+                    &umfeld,
+                    &id,
+                    umfeld.finals.live_beginnen().unwrap(),
+                    &wirksam,
+                    &Arc::new(AtomicUsize::new(0)),
+                );
+                // Der erste Block wartet sicher bis nach der Pause bzw. der ganzen Lücke.
+                let sperre = crate::managers::planning::tor_sperre();
+                callback(&[42; 480], Some(1));
+                if pause {
+                    session.paused.store(true, Ordering::Relaxed);
+                }
+                for i in 1..=2_000 {
+                    callback(&[0; 480], Some(1 + i * 300_000));
+                }
+                session.paused.store(false, Ordering::Relaxed);
+                callback(&[17; 480], Some(600_300_001));
+                drop(sperre);
+                drop(callback);
+                assert!(wirksam.load(Ordering::Acquire));
+                assert!(session.write_flags.failed_channels().is_empty());
+                assert_eq!(
+                    MeetingRecorderManager::session_position(&session)
+                        .unwrap()
+                        .1,
+                    if pause { 60 } else { 60_060 }
+                );
+            }
+        }
+
+        #[test]
+        fn capture_checks_consent_at_join_even_between_two_checks() {
+            use crate::managers::planning;
+
+            for kalender in [false, true] {
+                for vorher in [false, true] {
+                    let umfeld = TestUmfeld::neu();
+                    let store = &umfeld.store;
+                    let id = begin_live_row(store, "Test", 1, None).unwrap().id;
+                    let (plan, termin) = th::plan_fuer_besprechung(store, &id, "u-beitritt", true);
+                    let mut erlaubt =
+                        planning::aufnahme_tor(store.nonblocking(), id.clone()).unwrap();
+                    assert!(erlaubt());
+                    let neu = "neu@example.org";
+                    let zusage = || {
+                        planning::einwilligung_setzen(
+                            store,
+                            &th::zustimmung(&plan.id, neu),
+                            th::NOW,
+                        )
+                        .unwrap();
+                    };
+                    if vorher {
+                        zusage();
+                    }
+                    if kalender {
+                        // Zwei Commits, kein Toraufruf dazwischen. Die Person wird nie gebunden.
+                        let db = store.get_connection().unwrap();
+                        db.execute(
+                            "INSERT INTO calendar_event_attendees (event_key, email) VALUES (?1, ?2)",
+                            [&termin.key[..], neu],
+                        )
+                        .unwrap();
+                        db.execute(
+                            "DELETE FROM calendar_event_attendees WHERE event_key = ?1 AND email = ?2",
+                            [&termin.key[..], neu],
+                        )
+                        .unwrap();
+                    } else {
+                        planning::anwesende_ergaenzen(store, &id, &plan.id, &[neu.into()]).unwrap();
+                    }
+                    if !vorher {
+                        zusage();
+                    }
+                    // Jetzt ist das Modelltor wieder offen. Gepufferter Ton braucht
+                    // dagegen eine lückenlose Freigabe seit dem Aufnahmestart.
+                    planning::tor_pruefen_besprechung(store, &id).unwrap();
+                    assert_eq!(erlaubt(), vorher, "Kalender={kalender}, vorher={vorher}");
+                }
+            }
+        }
+
+        #[test]
+        fn capture_stops_loopback_before_waiting_for_the_mic_gate() {
+            let umfeld = TestUmfeld::neu();
+            let id = begin_live_row(&umfeld.store, "Test", 1, None).unwrap().id;
+            let wirksam = Arc::new(AtomicBool::new(true));
+            let Aufnahme {
+                mut session,
+                callback,
+            } = aufnahme_aufbauen(
+                &umfeld,
+                &id,
+                umfeld.finals.live_beginnen().unwrap(),
+                &wirksam,
+                &Arc::new(AtomicUsize::new(0)),
+            );
+            let mut mic = capture_callback(
+                &umfeld.store,
+                &session,
+                &wirksam,
+                CHANNEL_MIC,
+                Arc::clone(session.system_sink.as_ref().unwrap()),
+                session
+                    .pipeline
+                    .as_ref()
+                    .unwrap()
+                    .feed(CHANNEL_MIC)
+                    .unwrap(),
+                Arc::new(CountingLevels::default()),
+            )
+            .unwrap();
+            let loopback = LoopbackCapture::for_test(move |ctx| {
+                while !ctx.stop.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                drop(callback);
+                Ok(())
+            });
+            let (stop, _) = loopback.watch_flags();
+            session.loopback = Some(loopback);
+            let (tx, rx) = mpsc::channel();
+            session.mic_capture = Some(MeetingMicCapture::for_test(move || {
+                mic(&[42; 480], None);
+                let _ = tx.send(stop.load(Ordering::Acquire));
+                drop(mic); // wartet auf das gehaltene Tor
+            }));
+            let core = RunCore::new();
+            let start = core.begin_start(None, Some(&id)).unwrap();
+            assert!(core.publish_started(&start, &id, session).is_ok());
+            drop(start);
+            let sperre = crate::managers::planning::tor_sperre();
+            let ende = std::thread::spawn(move || {
+                let Ok(StopStep::Running(session, ticket)) =
+                    core.begin_stop(None, Instant::now() + START_CANCEL_WAIT)
+                else {
+                    panic!("Stopp fehlgeschlagen");
+                };
+                let (parts, _, _abschluss) = capture_beenden(session, ticket, |_| {});
+                parts.pipeline.unwrap().drain();
+            });
+            let gestoppt = rx.recv_timeout(Duration::from_secs(5));
+            drop(sperre);
+            ende.join().unwrap();
+            assert!(
+                gestoppt.unwrap(),
+                "Systemton lief beim Mikrofon-Join weiter"
+            );
+        }
+
+        #[test]
+        fn capture_stops_the_running_session_even_without_another_packet() {
+            let umfeld = TestUmfeld::neu();
+            let id = begin_live_row(&umfeld.store, "Test", 1, None).unwrap().id;
+            let (plan, _) = th::plan_fuer_besprechung(&umfeld.store, &id, "u-stopp", true);
+            let wirksam = Arc::new(AtomicBool::new(true));
+            let Aufnahme { session, callback } = aufnahme_aufbauen(
+                &umfeld,
+                &id,
+                umfeld.finals.live_beginnen().unwrap(),
+                &wirksam,
+                &Arc::new(AtomicUsize::new(0)),
+            );
+            let core = Arc::new(RunCore::new());
+            let stop = Arc::clone(&session.watch_stop);
+            let start = core.begin_start(None, Some(&id)).unwrap();
+            assert!(core.publish_started(&start, &id, session).is_ok());
+            drop(start);
+            let (bereit, wartet) = mpsc::sync_channel(1);
+            let waechter = watch_writes(
+                Arc::clone(&core),
+                id,
+                Arc::clone(&stop),
+                Arc::clone(&wirksam),
+                move |_| {
+                    let _ = bereit.try_send(());
+                },
+                move |session, ticket| {
+                    drop(callback);
+                    let (parts, _, _abschluss) = capture_beenden(session, ticket, |_| {});
+                    parts.pipeline.unwrap().drain();
+                },
+            )
+            .unwrap();
+            wartet.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(core.is_recording());
+            crate::managers::planning::einwilligung_setzen(
+                &umfeld.store,
+                &th::widerruf(&plan.id, th::ANNA),
+                th::NOW + 1,
+            )
+            .unwrap();
+            until("automatischer Stopp ohne Ton", || waechter.is_finished());
+            waechter.join().unwrap();
+            assert!(!wirksam.load(Ordering::Acquire));
+            assert!(stop.load(Ordering::Acquire));
+            assert!(core.is_idle());
+        }
+
+        #[test]
+        fn capture_discards_audio_as_soon_as_consent_is_missing() {
+            use crate::managers::planning;
+
+            for grund in [
+                "widerruf",
+                "beitritt",
+                "lesefehler",
+                "erneut",
+                "nachtrag",
+                "umgeplant",
+                "kalender",
+            ] {
+                let umfeld = TestUmfeld::neu();
+                let store = &umfeld.store;
+                let id = begin_live_row(store, "Test", 1, None).unwrap().id;
+                let (plan, termin) = th::plan_fuer_besprechung(store, &id, "u-722", true);
+                let wirksam = Arc::new(AtomicBool::new(true));
+                let engine = Arc::new(AtomicUsize::new(0));
+                let Aufnahme {
+                    session,
+                    mut callback,
+                } = aufnahme_aufbauen(
+                    &umfeld,
+                    &id,
+                    umfeld.finals.live_beginnen().unwrap(),
+                    &wirksam,
+                    &engine,
+                );
+                // Eine wiederholte Zusage und der Widerruf einer nicht anwesenden
+                // Person dürfen die Aufnahme nicht sperren.
+                planning::einwilligung_setzen(store, &th::zustimmung(&plan.id, th::ANNA), th::NOW)
+                    .unwrap();
+                planning::einwilligung_setzen(
+                    store,
+                    &th::widerruf(&plan.id, "abwesend@example.org"),
+                    th::NOW + 1,
+                )
+                .unwrap();
+                speisen(&mut callback, 1);
+                let position = || {
+                    MeetingRecorderManager::session_position(&session)
+                        .unwrap()
+                        .1
+                };
+                until("erste Sekunde gespeichert", || {
+                    position() == 1_000 || !wirksam.load(Ordering::Acquire)
+                });
+                assert_eq!(position(), 1_000);
+                let mic_sink = Arc::new(Mutex::new(ChannelSink::new(
+                    StreamingWavWriter::create(&umfeld.dir.path().join("mic.wav"), SAMPLE_RATE)
+                        .unwrap(),
+                )));
+                let mut mic = capture_callback(
+                    store,
+                    &session,
+                    &wirksam,
+                    CHANNEL_MIC,
+                    Arc::clone(&mic_sink),
+                    session
+                        .pipeline
+                        .as_ref()
+                        .unwrap()
+                        .feed(CHANNEL_MIC)
+                        .unwrap(),
+                    Arc::new(CountingLevels::default()),
+                )
+                .unwrap();
+                let mic_frames = || {
+                    lock_recovering(&mic_sink)
+                        .writer
+                        .as_ref()
+                        .unwrap()
+                        .frames_written()
+                };
+                mic(&[3_000; 16_000], None);
+                until("Mikrofon schreibt", || mic_frames() == 16_000);
+
+                match grund {
+                    "widerruf" | "erneut" => {
+                        planning::einwilligung_setzen(
+                            store,
+                            &th::widerruf(&plan.id, th::BERT),
+                            th::NOW + 2,
+                        )
+                        .unwrap();
+                        // Der Treiber liefert gepufferten Ton erst nach erneuter Zustimmung.
+                        if grund == "erneut" {
+                            planning::einwilligung_setzen(
+                                store,
+                                &th::zustimmung(&plan.id, th::BERT),
+                                th::NOW + 3,
+                            )
+                            .unwrap();
+                            planning::tor_pruefen_besprechung(store, &id).unwrap();
+                        }
+                    }
+                    "kalender" => {
+                        let db = store.get_connection().unwrap();
+                        for (alt, neu) in
+                            [(th::ANNA, "neu@example.org"), ("neu@example.org", th::ANNA)]
+                        {
+                            db.execute(
+                                "UPDATE calendar_event_attendees SET email = ?3
+                                 WHERE event_key = ?1 AND email = ?2",
+                                [termin.key.as_str(), alt, neu],
+                            )
+                            .unwrap();
+                        }
+                        planning::tor_pruefen_besprechung(store, &id).unwrap();
+                    }
+                    "umgeplant" => {
+                        let db = store.get_connection().unwrap();
+                        for geplant in [false, true] {
+                            db.execute(
+                                "UPDATE meeting_plans SET transcription_planned = ?2 WHERE id = ?1",
+                                rusqlite::params![plan.id, geplant],
+                            )
+                            .unwrap();
+                        }
+                        planning::tor_pruefen_besprechung(store, &id).unwrap();
+                    }
+                    "beitritt" | "nachtrag" => {
+                        let neu = "neu@example.org";
+                        planning::anwesende_ergaenzen(store, &id, &plan.id, &[neu.into()]).unwrap();
+                        if grund == "nachtrag" {
+                            planning::einwilligung_setzen(
+                                store,
+                                &th::zustimmung(&plan.id, neu),
+                                th::NOW + 3,
+                            )
+                            .unwrap();
+                        }
+                    }
+                    _ => store
+                        .get_connection()
+                        .unwrap()
+                        .execute_batch("ALTER TABLE meeting_plan_bindings RENAME TO fehlt")
+                        .unwrap(),
+                }
+                // Noch kein Modelllauf. Auch ein manuelles Fortsetzen darf das Tor nicht öffnen.
+                session.paused.store(true, Ordering::Relaxed);
+                callback(&[42; 1_600], None);
+                session.paused.store(false, Ordering::Relaxed);
+                speisen(&mut callback, 21);
+                drop(callback);
+                assert!(!wirksam.load(Ordering::Acquire), "{grund}");
+                assert_eq!(position(), 1_000, "{grund}");
+                // Auch der andere Kanal bleibt gesperrt.
+                mic(&[42; 480], None);
+                drop(mic);
+                assert_eq!(mic_frames(), 16_000, "{grund}");
+                let mut session = session;
+                session.pipeline.take().unwrap().drain();
+                // Beim Leeren erreicht nur der erlaubte Anfang beider Spuren den Worker.
+                assert_eq!(engine.load(Ordering::SeqCst), 2, "{grund}");
+            }
+        }
+
         fn ein_segment() -> Vec<crate::managers::transcription::TimedSegment> {
             vec![crate::managers::transcription::TimedSegment {
                 text: "hallo".into(),
@@ -5865,17 +6485,16 @@ mod tests {
                 |_event| {},
             )
             .unwrap();
-            let callback = erst_wenn_wirksam(
-                Arc::clone(wirksam),
-                channel_callback(
-                    CHANNEL_SYSTEM,
-                    sink,
-                    Arc::clone(&session.paused),
-                    Arc::clone(&session.write_flags),
-                    pipeline.feed(CHANNEL_SYSTEM).unwrap(),
-                    Arc::new(CountingLevels::default()) as Arc<dyn LevelSink>,
-                ),
-            );
+            let callback = capture_callback(
+                &umfeld.store,
+                &session,
+                wirksam,
+                CHANNEL_SYSTEM,
+                sink,
+                pipeline.feed(CHANNEL_SYSTEM).unwrap(),
+                Arc::new(CountingLevels::default()),
+            )
+            .unwrap();
             session.pipeline = Some(pipeline);
             Aufnahme {
                 session,

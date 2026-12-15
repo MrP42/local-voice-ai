@@ -2187,6 +2187,168 @@ fn start_termin_zeilen(f: &Fix, meeting_id: &str) -> Vec<(String, String)> {
     rows.map(|r| r.unwrap()).collect()
 }
 
+fn sperrstand_vor_bindung(f: &Fix, id: &str) -> i64 {
+    f.store
+        .get_connection()
+        .unwrap()
+        .query_row(
+            "SELECT COALESCE(MAX(block_generation), 0)
+             FROM meeting_recording_blocks WHERE meeting_id = ?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn capture_remembers_a_block_when_a_plan_joins_the_start_event_between_packets() {
+    #[derive(Debug, PartialEq)]
+    enum Luecke {
+        Keine,
+        ZustimmungFehlt,
+        Widerruf,
+        TranskriptionAus,
+        UnbekannterBeitritt,
+        AdresseEntfernt,
+    }
+    use Luecke::*;
+
+    for (kalenderlink, luecke) in [false, true].into_iter().flat_map(|link| {
+        [
+            Keine,
+            ZustimmungFehlt,
+            Widerruf,
+            TranskriptionAus,
+            UnbekannterBeitritt,
+            AdresseEntfernt,
+        ]
+        .map(|fall| (link, fall))
+    }) {
+        let f = fix();
+        let mut t = termin("nachtrag", NOW + 2 * D, None);
+        t.attendees = vec![person("bert@example.org")];
+        cache(&f.store, std::slice::from_ref(&t));
+        let id = f.store.create_empty_meeting("Ziel", None).unwrap().id;
+        if kalenderlink {
+            // start_into übergibt nur die Ziel-ID, keinen Starttermin.
+            f.store.link_meeting_event(&id, &t, "prompt", NOW).unwrap();
+            mit_tor_besprechung(&f.store, &id, |tor| tor.binden(&f.store, &id)).unwrap();
+            assert!(start_termin_zeilen(&f, &id).is_empty());
+        } else {
+            mit_tor(&f.store, Some(&t), None, |tor| tor.binden(&f.store, &id)).unwrap();
+        }
+        let store = MeetingStore::open_at(f.store.db_path()).unwrap();
+        let mut erlaubt = aufnahme_tor(store, id.clone()).unwrap();
+        assert!(erlaubt());
+        let stand = sperrstand_vor_bindung(&f, &id);
+
+        let (p, e) = uebergeben(&f.store);
+        if luecke != ZustimmungFehlt {
+            zustimmen(&f, &p.id, "bert@example.org");
+        }
+        t.description = Some(beschreibung(&e));
+        cache(&f.store, std::slice::from_ref(&t));
+        assert_eq!(lauf(&f.store).geaendert, 1);
+        assert_eq!(
+            sperrstand_vor_bindung(&f, &id) > stand,
+            luecke == ZustimmungFehlt
+        );
+        if luecke == UnbekannterBeitritt {
+            // Für den kurzen Beitritt gibt es weder Toraufruf noch Einwilligungseintrag.
+            let mut mit_gast = t.clone();
+            mit_gast.attendees.push(Attendee {
+                email: None,
+                name: Some("Chris Ohne Adresse".into()),
+                organizer: false,
+                is_self: false,
+                partstat: None,
+            });
+            cache(&f.store, &[mit_gast]);
+        }
+        if luecke == AdresseEntfernt {
+            let db = f.store.get_connection().unwrap();
+            assert_eq!(
+                db.execute(
+                    "UPDATE calendar_event_attendees SET email = '' WHERE event_key = ?1",
+                    [&t.key],
+                )
+                .unwrap(),
+                1
+            );
+        }
+        if matches!(luecke, Keine | UnbekannterBeitritt | AdresseEntfernt) {
+            cache(&f.store, &[t]);
+            assert_eq!(sperrstand_vor_bindung(&f, &id) > stand, luecke != Keine);
+        }
+        if luecke == Widerruf {
+            einwilligung_setzen(&f.store, &widerruf(&p.id, NOW), NOW).unwrap();
+        }
+        if luecke == TranskriptionAus {
+            let mut input = eingabe();
+            input.transcription_planned = false;
+            plan_aendern(&f.store, &p.id, &input, NOW).unwrap();
+            plan_aendern(&f.store, &p.id, &eingabe(), NOW).unwrap();
+        }
+        if matches!(luecke, ZustimmungFehlt | Widerruf) {
+            zustimmen(&f, &p.id, "bert@example.org");
+        }
+        assert!(bindungs_zeilen(&f, &id).is_empty());
+        // Die erste Prüfung bindet die inzwischen freigegebene Planung.
+        tor_pruefen_besprechung(&f.store, &id).unwrap();
+        assert_eq!(bindungs_zeilen(&f, &id)[0].0, p.id);
+        assert_eq!(
+            erlaubt(),
+            luecke == Keine,
+            "Kalenderlink={kalenderlink}, {luecke:?}"
+        );
+    }
+}
+
+#[test]
+fn capture_checks_bound_attendees_of_other_plans_when_linking_the_start_event() {
+    for (vorher, widerrufen) in [(false, false), (true, false), (true, true)] {
+        let f = fix();
+        let (a, id) = aufnahme_mit_planung(&f);
+        zustimmen(&f, &a.id, "anna@example.com");
+        zustimmen(&f, &a.id, "bert@example.org");
+        let mut termine = f.store.calendar_events_between(0, i64::MAX, false).unwrap();
+        let mut t = termin("nachtrag", NOW + 5 * D, None);
+        t.attendees = vec![person("anna@example.com")];
+        termine.push(t.clone());
+        cache(&f.store, &termine);
+        mit_tor(&f.store, Some(&t), Some(&id), |tor| {
+            tor.binden(&f.store, &id)
+        })
+        .unwrap();
+        let store = MeetingStore::open_at(f.store.db_path()).unwrap();
+        let mut erlaubt = aufnahme_tor(store, id.clone()).unwrap();
+        assert!(erlaubt());
+        // Die ersten Zusagen für A liegen bereits vor dem Aufnahmestart.
+        let stand = sperrstand_vor_bindung(&f, &id);
+
+        // Bert ist nur über A gebunden. Auch die neue Planung B braucht seine Zustimmung.
+        let (b, e) = uebergeben(&f.store);
+        zustimmen(&f, &b.id, "anna@example.com");
+        if vorher {
+            zustimmen(&f, &b.id, "bert@example.org");
+        }
+        termine.last_mut().unwrap().description = Some(beschreibung(&e));
+        cache(&f.store, &termine);
+        assert_eq!(lauf(&f.store).geaendert, 1);
+        let bindungen = bindungs_zeilen(&f, &id);
+        assert_eq!(bindungen.len(), 1);
+        assert_eq!(bindungen[0].0, a.id);
+        assert_eq!(sperrstand_vor_bindung(&f, &id) > stand, !vorher);
+        if widerrufen {
+            einwilligung_setzen(&f.store, &widerruf(&b.id, NOW), NOW).unwrap();
+            assert!(sperrstand_vor_bindung(&f, &id) > stand);
+        }
+        zustimmen(&f, &b.id, "bert@example.org");
+        assert_eq!(erlaubt(), vorher && !widerrufen);
+        tor_pruefen_besprechung(&f.store, &id).unwrap();
+    }
+}
+
 /// Zuordnung, Quelle "Termin des Starts": der Start bindet auch den uebergebenen TERMIN an die
 /// Besprechung, unter der Sperre und vor dem wirksamen Beginn. Eine Planung, die diesem Termin
 /// erst NACH dem Start zugeordnet wird (hier: bevor irgendeine Verknuepfung mit dem Termin
