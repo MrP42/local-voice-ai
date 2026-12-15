@@ -26,6 +26,7 @@ use tauri::AppHandle;
 use crate::commands::pages::write_atomic;
 
 pub mod editions;
+pub(crate) mod timeline;
 pub use editions::{
     Alignment, Edition, EditionTombstone, LanguagePair, ReadingPosition, ReadingState, Stamp,
 };
@@ -65,6 +66,9 @@ pub struct AudioVersion {
     /// ist. Gilt für Altbestand mit einer Datei; mehrteilige Hörbücher führen
     /// den Auftrag je Teil in [`AudioTrack::transcript_job`].
     pub transcript_job: Option<String>,
+    /// Bleibt dem Hörbuch zugeordnet, auch wenn ein EPUB die Leseseite wird.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_page_id: Option<String>,
     /// Teile eines mehrteiligen Hörbuchs in Hörreihenfolge. Leer bedeutet:
     /// ein Teil, nämlich `file` ([`tracks_of`]).
     #[serde(default)]
@@ -649,6 +653,11 @@ fn with_tracks(previous: Option<AudioVersion>, new: Vec<AudioTrack>, append: boo
         transcript_job: None,
         // Angehängte Teile ändern die Zeitachse der vorderen nicht.
         sync: if append { previous.sync } else { Vec::new() },
+        transcript_page_id: if append {
+            previous.transcript_page_id
+        } else {
+            None
+        },
         tracks,
     }
 }
@@ -2234,6 +2243,7 @@ fn merge_audio_in(
         }),
         transcript_job: None,
         sync: previous.sync,
+        transcript_page_id: previous.transcript_page_id,
         tracks,
     });
     // Ein Favorit unter den Quellen macht das zusammengeführte Buch zum Favoriten.

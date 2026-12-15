@@ -1,8 +1,9 @@
-import type { SyncPoint } from "@/bindings";
+import type { SyncPoint, WordTime } from "@/bindings";
 
 /** Transkript → Lesetext und Zeitachse (ohne Tauri-Abhängigkeit). */
 
 export interface TranscriptSegment {
+  words?: WordTime[] | null;
   text: string;
   start_ms: number;
   end_ms: number;

@@ -27,6 +27,9 @@ function library(code = source, initial = null) {
     primaryAudioKey: () => "synthetic-progress",
     removeProgress() {},
     commands: {
+      pagesCreate: async () => ({ status: "ok", data: { id: "page_epub" } }),
+      pageStateSave: async () => ({ status: "ok" }),
+      libraryCoverFromFile: async () => ({ status: "ok", data: book }),
       libraryList: async () => ({ status: "ok", data: book ? [book] : [] }),
       librarySave: async (next) => {
         book = { ...next, id: "synthetic-book" };
@@ -69,6 +72,16 @@ for (const [name, invoke] of [
   ["Gruppe", (api, options) => api.addAudioGroup(group, options)],
   ["Gruppe mit einer Datei", (api, options) => api.addAudioGroup({ ...group, paths: [file.path] }, options)],
 ]) {
+  test(`${name} mit EPUB startet nur auf Wunsch und behält die Leseseite`, async () => {
+    const epub = { id: "synthetic-book", title: "Test", text: { page_id: "page_epub", origin: "document" } };
+    for (const transcribe of [false, true]) {
+      const current = library(source, epub);
+      await invoke(current.api, { attachTo: epub, transcribe });
+      assert.equal(current.started.length > 0, transcribe);
+      assert.equal(current.book().text.page_id, "page_epub");
+    }
+  });
+
   test(`${name}: Import ohne Auftrag; ausdrückliche Auswahl startet Transkription`, async () => {
     const plain = library();
     await invoke(plain.api);
@@ -129,15 +142,29 @@ test("Dialog startet und öffnet erneut ohne Transkript-Auswahl", () => {
   assert.notEqual(dialog.replace("[transcribe, setTranscribe] = useState(false)", "[transcribe, setTranscribe] = useState(true)").match(/\[transcribe, setTranscribe\] = useState\((true|false)\)/)?.[1], "false");
 });
 
-test("Startknopf nur bei Audio ohne Text und ohne vorhandenen Auftrag", () => {
+test("EPUB nach Hörbuch behält die Verknüpfung zum alten Transkript", async () => {
+  const before = {
+    id: "synthetic-book", title: "Test", text: { page_id: "page_old", origin: "transcript" },
+    audio: { file: file.name, sync: [{ chars: 5, ms: 310 }] },
+  };
+  const current = library(source, before);
+  await current.api.addToLibrary({ ...file, path: "test.epub", kind: "text", text: "Test." }, { attachTo: before });
+  assert.equal(current.book().text.page_id, "page_epub");
+  assert.equal(current.book().audio.transcript_page_id, "page_old");
+  assert.deepEqual(current.book().audio.sync, before.audio.sync);
+});
+
+test("Startknopf nur bei Audio ohne Transkript und ohne vorhandenen Auftrag", () => {
   const detail = read("src/components/library/BookDetail.tsx");
-  const declarations = detail.match(/  const transcribing = [^\n]+\n  const canTranscribe = [^\n]+/)?.[0];
+  const declarations = detail.match(/  const transcribing = [^\n]+\n  const hasTranscript = [^\n]+\n  const canTranscribe = [^\n]+/)?.[0];
   assert.ok(declarations);
   const canStart = runInNewContext(`(book, job) => { ${declarations} return canTranscribe; }`, {
     pendingJobs: (b) => tracksOf(b.audio).flatMap((t) => t.transcript_job ? [t.transcript_job] : []),
   });
   const book = { audio_path: "synthetic/one.mp3", audio: { transcript_job: null }, text: null };
   assert.equal(canStart(book), true);
+  assert.equal(canStart({ ...book, text: { origin: "document" } }), true);
+  assert.equal(canStart({ ...book, text: { origin: "document" }, audio: { transcript_page_id: "page_old" } }), false);
   assert.equal(canStart({ ...book, text: { origin: "transcript" } }), false);
   assert.equal(canStart({ ...book, audio: { transcript_job: "synthetic-existing" } }), false);
   assert.equal(canStart(book, { status: "processing" }), false);

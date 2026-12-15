@@ -28,6 +28,9 @@ const MIN_SPAN_MS: u32 = 30;
 /// Zeitangaben zu einem Satz, der gerade zu spielen beginnt (ms bei Tempo 1).
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct SentenceTiming {
+    /// Für die Buchzeitleiste erst nach dem Aufsummieren auf ms kürzen.
+    #[serde(skip)]
+    pub duration_us: u64,
     /// Dauer aller Stücke des Satzes samt Pausen.
     pub duration_ms: u32,
     /// Stimmhafte Abschnitte `[Beginn, Ende)` ab Satzbeginn, aufsteigend.
@@ -38,6 +41,42 @@ pub struct SentenceTiming {
     pub pieces_ms: Vec<u32>,
 }
 
+/// Nur der lückenlose Teil hat absolute Zeiten. Während die Vorgänger
+/// nachgemessen werden, reichen je gespieltem Satz Vorlauf und Dauer.
+#[derive(Default)]
+pub(crate) struct BookTiming {
+    pub times_us: Vec<[u64; 2]>,
+    pending: std::collections::BTreeMap<usize, [u64; 2]>,
+}
+
+impl BookTiming {
+    pub fn resume(&mut self, saved: Vec<[u64; 2]>) {
+        self.pending.clear();
+        if self.times_us.is_empty() {
+            self.times_us = saved;
+        }
+    }
+
+    pub fn record(&mut self, idx: usize, timing: &SentenceTiming) {
+        let lead = timing.speech_ms.first().map_or(0, |s| u64::from(s[0]) * 1000);
+        if idx > self.times_us.len() {
+            self.pending.insert(idx, [lead, timing.duration_us]);
+            return;
+        }
+        // Im Export liegt die Absatzpause zwischen den Marken, beim
+        // Vorlesen im Vorgängersatz. Den Vorlauf nie doppelt zählen.
+        let anchor = self.times_us.get(idx).map_or(0, |t| t[0].saturating_sub(lead));
+        self.times_us.truncate(idx);
+        let start = self.times_us.last().map_or(0, |t| t[1].max(anchor));
+        let mut end = start + timing.duration_us;
+        self.times_us.push([start + lead, end]);
+        while let Some([lead, duration]) = self.pending.remove(&self.times_us.len()) {
+            self.times_us.push([end + lead, end + duration]);
+            end += duration;
+        }
+    }
+}
+
 /// Die stimmhaften Abschnitte der Stücke eines Satzes, in Spielreihenfolge.
 pub fn sentence_timing<'a>(blobs: impl IntoIterator<Item = &'a [u8]>) -> SentenceTiming {
     let mut timing = SentenceTiming::default();
@@ -46,7 +85,9 @@ pub fn sentence_timing<'a>(blobs: impl IntoIterator<Item = &'a [u8]>) -> Sentenc
         let offset = timing.duration_ms;
         timing.pieces_ms.push(offset);
         let Some((mono, rate)) = decode_mono(wav) else {
-            timing.duration_ms = offset.saturating_add(super::wav_duration_ms(wav));
+            let ms = super::wav_duration_ms(wav);
+            timing.duration_us += u64::from(ms) * 1000;
+            timing.duration_ms = offset.saturating_add(ms);
             readable = false;
             continue;
         };
@@ -58,7 +99,8 @@ pub fn sentence_timing<'a>(blobs: impl IntoIterator<Item = &'a [u8]>) -> Sentenc
                 _ => timing.speech_ms.push(span),
             }
         }
-        timing.duration_ms = offset.saturating_add(ms_of(mono.len(), rate));
+        timing.duration_us += (mono.len() as u64 * 1_000_000) / u64::from(rate.max(1));
+        timing.duration_ms = (timing.duration_us / 1000).min(u64::from(u32::MAX)) as u32;
     }
     if !readable {
         timing.speech_ms.clear();
@@ -133,6 +175,14 @@ mod tests {
     use super::*;
 
     const RATE: u32 = 24_000;
+
+    #[test]
+    fn timeline_keeps_submillisecond_samples_over_a_whole_book() {
+        // 12 018 Samples = 500,75 ms. Abrunden je Satz verliert hier 750 ms.
+        let audio = wav(&vec![0.1; 12_018]);
+        let timing = sentence_timing(std::iter::repeat_n(audio.as_slice(), 1000));
+        assert!(timing.duration_ms.abs_diff(500_750) <= 300);
+    }
 
     fn tone(ms: u32) -> Vec<f32> {
         (0..RATE * ms / 1000)

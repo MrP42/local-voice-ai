@@ -230,7 +230,10 @@ export const AudioBar: React.FC<Props> = ({
   const total = dur.reduce((a, b) => a + b, 0);
   // Hörbuch-Sync: Text und Hörbuch ohne gemeinsames Transkript (EPUB/PDF zu
   // einem Hörbuch) werden beim Mitlesen live abgeglichen.
-  const transcriptSync = book.audio?.sync ?? [];
+  const transcriptSync = useMemo(
+    () => book.text?.origin === "transcript" ? book.audio?.sync ?? [] : [],
+    [book.text?.origin, book.audio?.sync],
+  );
   // Auch ohne offene Lesefläche: die Satzzeile über der Leiste braucht die Stelle.
   const live = useLiveSync({
     bookId: book.id,
@@ -242,8 +245,8 @@ export const AudioBar: React.FC<Props> = ({
   });
   // Vorrang: Hand-Stellen, dann Transkript, dann Live-Abgleich.
   const syncPoints = useMemo(
-    () => mergeLayers(live.anchors, book.audio?.sync, live.points),
-    [live.anchors, book.audio?.sync, live.points],
+    () => mergeLayers(live.anchors, transcriptSync, live.points),
+    [live.anchors, transcriptSync, live.points],
   );
   const map = useMemo(
     () => makeFollowMap(syncPoints, text?.length ?? 0, total),
