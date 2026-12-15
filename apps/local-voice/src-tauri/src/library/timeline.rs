@@ -347,13 +347,21 @@ fn tts_rows(
                 }
             }
         }
-        while chars.peek().is_some_and(|(i, c)| {
-            *c != '<'
-                && !c.is_whitespace()
-                && !c.is_alphanumeric()
-                && pdf_mark_len(&text[*i..]).is_none()
-        }) {
-            pos += chars.next().ok_or(INVALID)?.1.len_utf16() as u32;
+        // Satzzeichen hinter dem letzten Wort gehören zum Satz, ein Tag nicht:
+        // er bleibt ganz für den nächsten Satz (sonst hinge die Suche mitten
+        // im Tag, lva#1208 Codex B1).
+        while let Some(&(i, c)) = chars.peek() {
+            while tags.next_if(|t| t.end <= i).is_some() {}
+            if c == '<'
+                || c.is_whitespace()
+                || c.is_alphanumeric()
+                || tags.peek().is_some_and(|t| t.start == i)
+                || pdf_mark_len(&text[i..]).is_some()
+            {
+                break;
+            }
+            pos += c.len_utf16() as u32;
+            chars.next();
         }
         if let Some(text_start) = start.filter(|_| end_us > start_us) {
             rows.push(TimelineEntry {
@@ -602,7 +610,16 @@ fn page(app: &AppHandle, dir: &Path, id: &str) -> Result<Option<String>, String>
     if !page_allowed(dir, id, &found) {
         return Err(INVALID.into());
     }
-    checked(found.parent().ok_or(INVALID)?)?;
+    // Ganze Kette ab der Bibliothek prüfen: auch der Ordner eines anderen
+    // Buchs (nach `split_in`) darf kein Link oder Junction sein.
+    // Die Bibliothekswurzel selbst prüft `book_in`; darüber liegt das System.
+    let root = dir.parent().and_then(Path::parent).ok_or(INVALID)?;
+    for ancestor in found.ancestors().skip(1) {
+        if ancestor == root {
+            break;
+        }
+        checked(ancestor)?;
+    }
     checked(&found)?;
     let Some(bytes) = read(&found.join("state.json"))? else {
         return Ok(None);
