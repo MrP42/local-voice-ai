@@ -388,6 +388,21 @@ export async function installMock(
           }
         }
       };
+      // lva#1217: Das Einwilligungs-Tor beendet die laufende Aufnahme (Fehler, dann Stopp).
+      w.__torSperre = () => {
+        const payload = {
+          kind: "error",
+          meeting_id: w.__aufnahme,
+          message: "nur_notizen: aufnahme_beendet",
+        };
+        for (const [cmd, args] of w.__calls) {
+          if (cmd === "plugin:event|listen" && args.event === "meeting-event") {
+            const fn = callbacks.get(args.handler);
+            if (typeof fn === "function") fn({ payload });
+          }
+        }
+        w.__aufnahmeGestoppt();
+      };
       w.__daten = daten;
       // Tests halten einzelne Antworten an oder lassen sie ohne Inhaltsdaten fehlschlagen.
       w.__steuerung = {};

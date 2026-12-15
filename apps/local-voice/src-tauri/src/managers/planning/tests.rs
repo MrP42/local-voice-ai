@@ -2304,6 +2304,30 @@ fn capture_remembers_a_block_when_a_plan_joins_the_start_event_between_packets()
     }
 }
 
+/// lva#1217 (Codex HOCH zu #1218): Wer ohne Zustimmung nachgemeldet wird, sperrt dauerhaft.
+/// Auch wenn die Planung danach gelöscht wird, gibt die nächste Prüfung keinen Ton mehr frei.
+#[test]
+fn capture_stays_blocked_after_an_unconsented_attendee_and_a_deleted_plan() {
+    for zugestimmt in [false, true] {
+        let f = fix();
+        let (p, id) = aufnahme_mit_planung(&f);
+        zustimmen(&f, &p.id, "anna@example.com");
+        zustimmen(&f, &p.id, "bert@example.org");
+        if zugestimmt {
+            zustimmen(&f, &p.id, "carl@example.net");
+        }
+        mit_tor_besprechung(&f.store, &id, |tor| tor.binden(&f.store, &id)).unwrap();
+        let store = MeetingStore::open_at(f.store.db_path()).unwrap();
+        let mut erlaubt = aufnahme_tor(store, id.clone()).unwrap();
+        assert!(erlaubt());
+        anwesende_ergaenzen(&f.store, &id, &p.id, &["carl@example.net".to_string()]).unwrap();
+        if !zugestimmt {
+            plan_loeschen(&f.store, &p.id, NOW).unwrap();
+        }
+        assert_eq!(erlaubt(), zugestimmt, "zugestimmt={zugestimmt}");
+    }
+}
+
 /// lva#1217: Eine kurz belegte Datenbank stoppt eine zugestimmte Aufnahme nicht.
 /// Erst wenn sie über die Nachfrist hinaus belegt bleibt, sperrt das Tor (fail-closed).
 #[test]

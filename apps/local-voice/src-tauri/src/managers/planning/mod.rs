@@ -859,6 +859,29 @@ pub fn tor_sperre() -> TorSperre {
     TorSperre { _sperre: g }
 }
 
+/// lva#1217: Wie [`tor_sperre`], wartet aber höchstens bis `bis`. `None`: nicht bekommen.
+fn tor_sperre_bis(bis: std::time::Instant) -> Option<TorSperre> {
+    debug_assert!(
+        !UNTER_TOR.with(|c| c.get()),
+        "Sperrordnung verletzt: die Tor-Sperre wird im selben Thread zum zweiten Mal genommen"
+    );
+    loop {
+        let g = match TOR_SPERRE.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= bis {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+        };
+        UNTER_TOR.with(|c| c.set(true));
+        return Some(TorSperre { _sperre: g });
+    }
+}
+
 /// Haelt dieser Thread gerade die Tor-Sperre?
 pub fn unter_tor_sperre() -> bool {
     UNTER_TOR.with(|c| c.get())
@@ -1342,6 +1365,30 @@ pub fn anwesende_ergaenzen(
     // (wie in `bindungs_zeile` beschrieben).
     in_tx(store, |tx| {
         binden(tx, meeting_id, &[(plan_id.to_string(), personen.to_vec())])?;
+        // lva#1217 (Codex HOCH): Fehlt einer nachgemeldeten Person die Zustimmung, sperrt das
+        // dauerhaft im Sperrzähler derselben Transaktion. Ein späteres Löschen der Planung oder
+        // eine Zustimmung danach gibt gepufferten Ton dieser Aufnahme nie mehr frei.
+        let mut ohne_zustimmung = false;
+        for person in personen.iter().filter_map(|p| consent::identitaet(p)) {
+            let zugestimmt: bool = tx
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM meeting_plan_consents c
+                     WHERE c.plan_id = ?1 AND c.person = ?2 AND c.state = 'zugestimmt'
+                       AND c.channel IS NOT NULL AND c.recorded_at IS NOT NULL)",
+                    rusqlite::params![plan_id, person],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            ohne_zustimmung |= !zugestimmt;
+        }
+        if ohne_zustimmung {
+            tx.execute(
+                "UPDATE meeting_plan_bindings SET block_generation = block_generation + 1
+                 WHERE meeting_id = ?1",
+                [meeting_id],
+            )
+            .map_err(sql)?;
+        }
         Ok(())
     })
 }
@@ -1684,14 +1731,23 @@ pub(crate) fn aufnahme_tor(
         // lva#1217: Eine kurz belegte Datenbank (busy_timeout 0) ist keine Ablehnung.
         // Nur „nicht prüfbar“ wird innerhalb der Nachfrist wiederholt; der Ton wartet
         // so lange in der Queue vor WAV und DSP. Danach gilt weiter fail-closed.
-        let beginn = std::time::Instant::now();
+        let bis = std::time::Instant::now() + AUFNAHME_TOR_NACHFRIST;
         loop {
-            match aufnahme_tor_einmal(&db, &store, &meeting_id, generation, &mut geprueft, sperren)
-            {
-                Ok(frei) => return frei,
+            let versuch = aufnahme_tor_einmal(
+                &db,
+                &store,
+                &meeting_id,
+                generation,
+                &mut geprueft,
+                sperren,
+                bis,
+            );
+            match versuch {
+                // Eine Freigabe nach Ablauf der Frist zählt nicht (Codex-Review zu #1218).
+                Ok(frei) => return frei && std::time::Instant::now() < bis,
                 Err(TorFehler::Abgelehnt(_)) => return false,
                 Err(TorFehler::NichtPruefbar) => {
-                    if beginn.elapsed() >= AUFNAHME_TOR_NACHFRIST {
+                    if std::time::Instant::now() + AUFNAHME_TOR_TAKT >= bis {
                         return false;
                     }
                     std::thread::sleep(AUFNAHME_TOR_TAKT);
@@ -1714,6 +1770,7 @@ fn aufnahme_tor_einmal(
     generation: i64,
     geprueft: &mut Option<i64>,
     sperren: impl Fn(&Connection, &str) -> rusqlite::Result<i64>,
+    bis: std::time::Instant,
 ) -> Result<bool, TorFehler> {
     // Nur auf derselben, selbst nie schreibenden Verbindung vergleichbar.
     // Jeder fremde Commit (auch aus anderen Prozessen) entwertet die Prüfung.
@@ -1723,7 +1780,11 @@ fn aufnahme_tor_einmal(
     if *geprueft == Some(stand) {
         return Ok(true);
     }
-    tor_pruefen_typ(store, meeting_id)?;
+    {
+        // Auch das Warten auf die Tor-Sperre zählt zur Nachfrist.
+        let _sperre = tor_sperre_bis(bis).ok_or(TorFehler::NichtPruefbar)?;
+        tor_und_binden(store, None, Some(meeting_id))?;
+    }
     let aktuell = sperren(db, meeting_id).map_err(|e| TorFehler::nicht_pruefbar(sql(e)))?;
     if aktuell != generation {
         return Ok(false);
