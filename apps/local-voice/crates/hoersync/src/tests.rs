@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn ankerkette_ist_streng_und_skaliert_auf_ganze_buecher() {
+    let pairs = [(0, 3), (1, 1), (1, 2), (2, 2), (3, 2), (4, 4)];
+    let chain = longest_chain(&pairs);
+    assert_eq!(chain.len(), 3);
+    assert!(chain.windows(2).all(|p| p[0].0 < p[1].0 && p[0].1 < p[1].1));
+    let many: Vec<_> = (0..100_000).map(|i| (i, i)).collect();
+    assert_eq!(longest_chain(&many), many);
+}
+
 /// Deterministischer Buchtext: Sätze aus einem kleinen Wortschatz (viele
 /// Wiederholungen wie in echter Prosa) plus seltene Wörter.
 fn book_text(sentences: usize) -> String {

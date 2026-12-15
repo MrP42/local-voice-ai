@@ -129,9 +129,9 @@ export function viewOf(book: LibraryBook, pageAudio: boolean): BookView {
     audioSource: shown.audio_path ? "audiobook" : pageAudio ? "narrated" : null,
     transcription: pendingJobs(shown).length
       ? "running"
-      : shown.text?.origin === "transcript"
+      : shown.audio?.transcript_page_id || shown.text?.origin === "transcript"
         ? "done"
-        : shown.audio_path && !shown.text
+        : shown.audio_path
           ? "possible"
           : "none",
     textFraction,

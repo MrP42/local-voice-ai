@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
+import { mergeSections } from "../src/lib/library/sections.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const imports = read("src/lib/library/importFile.ts");
@@ -137,7 +138,7 @@ test("EN and DE contain the same control and tempo keys", () => {
   assert.deepEqual(Object.keys(en).sort(), Object.keys(de).sort());
 });
 
-const hook = read("src/components/library/useLibrary.ts");
+const hook = read("src/components/library/useLibrary.ts").replaceAll("\r\n", "\n");
 const finish = hook.slice(
   hook.indexOf("async (bookId: string, durations:"),
   hook.indexOf("\n    [reload, giveUp]", hook.indexOf("const finishTranscript")),
@@ -147,7 +148,7 @@ const retryAdoption = hook.slice(
   hook.indexOf("\n    [reload]", hook.indexOf("const retryTranscript")),
 ).trim().replace(/,$/, "");
 
-async function finishDuringDiscard(source, { append = false, editAfterWrite = false, editText = false, failFinish = false, discardDuringRead = true, secondAttempt = false, explicitRetry = false, rollbackFailure = false, firstWriteFailure = false } = {}) {
+async function finishDuringDiscard(source, { document = false, append = false, editAfterWrite = false, editText = false, failFinish = false, discardDuringRead = true, secondAttempt = false, explicitRetry = false, rollbackFailure = false, firstWriteFailure = false } = {}) {
   const track = { file: "synthetic.wav", duration_ms: 1000, transcript_job: "job" };
   const book = { id: "book", title: "Synthetic", authors: [], text: null, audio: { tracks: [track] } };
   const calls = [];
@@ -155,14 +156,18 @@ async function finishDuringDiscard(source, { append = false, editAfterWrite = fa
   let generation = 0;
   let claimed = false;
   let page = { text: "before", summary: "before-summary" };
-  if (append) book.text = { page_id: "page", origin: "transcript" };
+  if (append) {
+    book.text = { page_id: "page", origin: "transcript" };
+    book.audio.tracks.unshift({ file: "first.wav", duration_ms: 5000, transcript_job: null });
+  }
+  if (document) book.text = { page_id: "epub", origin: "document" };
   const context = {
     Map, Set, Error,
     Superseded: class extends Error {},
     gaveUpRef: { current: new Set() },
     freshBook: async () => book,
     tracksOf: (audio) => audio.tracks,
-    jobsOfTrack: (t) => [{ job: t.transcript_job }],
+    jobsOfTrack: (t) => t.transcript_job ? [{ job: t.transcript_job, start_ms: 0, from_ms: 0 }] : [],
     pendingJobs: () => ["job"],
     jobKey: (t) => t.transcript_job,
     isSectioned: () => false,
@@ -197,7 +202,7 @@ async function finishDuringDiscard(source, { append = false, editAfterWrite = fa
       }
       return true;
     } }),
-    mergeSections: (sections) => sections[0].segments,
+    mergeSections,
     transcriptParagraphs: (segments) => segments,
     textWithSync: (_paragraphs, prefix) => ({ text: `${prefix}synthetic`, sync: [{ chars: 0, ms: 0 }] }),
     reload: async () => {},
@@ -214,7 +219,11 @@ async function finishDuringDiscard(source, { append = false, editAfterWrite = fa
       meetingsGetSegments: async () => {
         // Poll war fertig, der Text wird gelesen, danach verwirft der Nutzer.
         if (discardDuringRead) generation++;
-        return { status: "ok", data: [{ text: "synthetic", start_ms: 0, end_ms: 1000 }] };
+        return { status: "ok", data: [
+          { text: "synthetic", start_ms: 500.5, end_ms: 1000,
+            words: [{ text: "synthetic", start_ms: 900, end_ms: 970 }] },
+          { text: "synthetic", start_ms: 0, end_ms: 500.5 },
+        ] };
       },
       pagesCreate: async () => ({ status: "ok", data: { id: "page" } }),
       pageStateSave: async () => {
@@ -223,9 +232,11 @@ async function finishDuringDiscard(source, { append = false, editAfterWrite = fa
         return { status: "ok" };
       },
       pagesDelete: async () => calls.push("rollback-page"),
-      libraryTranscriptionFinish: async (_book, token) => {
+      libraryTranscriptionFinish: async (_book, token, segments) => {
         if (failFinish || token !== "token" || !claimed)
           return { status: "error", error: failFinish ? "synthetic-save-failure" : "stale_audiobook_completion" };
+        context.segments = segments;
+        context.saved = _book;
         calls.push("saved-book");
         return { status: "ok" };
       },
@@ -246,8 +257,48 @@ async function finishDuringDiscard(source, { append = false, editAfterWrite = fa
     }
     await context.finish("book", new Map());
   }
-  return { calls, page, afterFailure, messages };
+  return { calls, page, afterFailure, messages, segments: context.segments, saved: context.saved };
 }
+
+test("EPUB first keeps the document and adopts a separate transcript", async () => {
+  const { saved, calls } = await finishDuringDiscard(finish, { document: true, discardDuringRead: false });
+  assert.ok(calls.includes("saved-book"));
+  assert.equal(saved.text.page_id, "epub");
+  assert.equal(saved.audio.transcript_page_id, "page");
+});
+
+test("word times survive a section seam and the file offset", () => {
+  const segment = (base) => ({
+    text: "eins zwei drei vier",
+    start_ms: base, end_ms: base + 4000,
+    words: ["eins", "zwei", "drei", "vier"].map((text, i) => ({
+      text, start_ms: base + 1000 * i + 100, end_ms: base + 1000 * i + 900,
+    })),
+  });
+  const merged = mergeSections([
+    { part: { start_ms: 0, from_ms: 0 }, segments: [segment(1000)] },
+    { part: { start_ms: 1000, from_ms: 3000 }, segments: [segment(0)] },
+  ]);
+  assert.deepEqual(merged.flatMap(s => s.words), segment(1000).words);
+});
+
+test("adoption passes merged segment times before deleting the helper job", async () => {
+  const { calls, segments } = await finishDuringDiscard(finish, { discardDuringRead: false });
+  assert.equal(segments?.length, 2);
+  assert.equal(segments[0].start_ms, 0);
+  assert.equal(segments[0].end_ms, 501);
+  assert.equal(segments[1].start_ms, 501);
+  assert.equal(segments[1].end_ms, 1000);
+  assert.equal(segments[1].words?.[0].start_ms, 900);
+  assert.ok(calls.indexOf("saved-book") < calls.indexOf("deleted-job"));
+});
+
+test("appended track shifts segment and word times by the preceding duration", async () => {
+  const { segments } = await finishDuringDiscard(finish, { append: true, discardDuringRead: false });
+  assert.equal(segments[1].start_ms, 5501);
+  assert.equal(segments[1].words[0].start_ms, 5900);
+  assert.equal(segments[1].words[0].end_ms, 5970);
+});
 
 test("discard after reading ready segments prevents transfer and job deletion, with counterprobe", async () => {
   assert.deepEqual((await finishDuringDiscard(finish)).calls, []);

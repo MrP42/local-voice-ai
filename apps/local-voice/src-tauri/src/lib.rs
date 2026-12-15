@@ -2870,6 +2870,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::tts::tts_extract_url,
             isbn::isbn_lookup,
             library::library_list,
+            library::timeline::library_timeline,
             library::library_save,
             library::library_delete,
             library::library_trash,

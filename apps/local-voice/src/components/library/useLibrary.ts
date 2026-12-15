@@ -206,8 +206,10 @@ export function useLibrary() {
       const withJob = startTracks.filter((t) => jobsOfTrack(t).length);
       if (!withJob.length) return;
       // Anhängen an ein Transkript: der Text wächst, sonst entsteht er neu.
-      const appendTo = start.text?.origin === "transcript" ? start.text : null;
-      if (start.text && !appendTo) return;
+      const appendTo = start.text?.origin === "transcript"
+        ? start.text.page_id
+        : start.audio.transcript_page_id;
+      if (appendTo && start.text?.origin === "document" && appendTo === start.text.page_id) return;
       // Fehlt einem Teil der Auftrag (z. B. Abbruch beim Starten), nachstarten
       // statt ewig zu warten; ein zweites Mal meldet es sich als Fehler.
       if (!appendTo && withJob.length < startTracks.length) {
@@ -289,9 +291,16 @@ export function useLibrary() {
               text: x.text,
               start_ms: x.start_ms + offset,
               end_ms: x.end_ms + offset,
+              words: x.words?.map((w) => ({
+                text: w.text,
+                start_ms: Math.round(w.start_ms + offset),
+                end_ms: Math.round(w.end_ms + offset),
+              })),
             });
           offset += lengths[i];
         }
+        // Dieselbe Reihenfolge für Absatztext und Satzzeiten, auch an Abschnittsnähten.
+        shifted.sort((a, b) => a.start_ms - b.start_ms);
         const paragraphs = transcriptParagraphs(shifted);
         const claim = await commands.libraryTranscriptionClaim(bookId, control.data.generations);
         if (claim.status !== "ok") {
@@ -303,7 +312,7 @@ export function useLibrary() {
         let sync: { chars: number; ms: number }[];
         let pageId: string;
         if (appendTo) {
-          pageId = appendTo.page_id;
+          pageId = appendTo;
           // Wie bisher in die Datei, nur über den einen Schreibpfad (Kette,
           // frisch gelesen): eine gesicherte Rohfassung der Seite bleibt erhalten.
           const outcome: {
@@ -372,9 +381,9 @@ export function useLibrary() {
           [...evaluatedKeys].every(([file, key]) =>
             latestTracks.some((t) => t.file === file && jobKey(t) === key),
           ) &&
-          (appendTo
-            ? latest.text?.page_id === appendTo.page_id
-            : !latest.text);
+          latest.text?.page_id === start.text?.page_id &&
+          latest.text?.origin === start.text?.origin &&
+          latest.audio.transcript_page_id === start.audio.transcript_page_id;
         if (!unchanged || !latest.audio) {
           done = true;
           throw new Superseded();
@@ -382,11 +391,10 @@ export function useLibrary() {
         const multi = !!latest.audio.tracks?.length;
         const saved = await commands.libraryTranscriptionFinish({
           ...latest,
-          text: appendTo
-            ? latest.text
-            : { page_id: pageId, origin: "transcript", source_name: latest.audio.file ?? null },
+          text: latest.text ?? { page_id: pageId, origin: "transcript", source_name: latest.audio.file ?? null },
           audio: {
             ...latest.audio,
+            transcript_page_id: pageId,
             transcript_job: null,
             sync,
             duration_ms: multi
@@ -402,7 +410,12 @@ export function useLibrary() {
                 })
               : [],
           },
-        }, claimToken);
+        }, claimToken, shifted.map(({ text, start_ms, end_ms, words }) => ({
+          text,
+          start_ms: Math.round(start_ms),
+          end_ms: Math.round(end_ms),
+          words: words ?? null,
+        })));
         if (saved.status === "error" && saved.error === "stale_audiobook_completion")
           throw new Superseded();
         if (saved.status !== "ok") throw new Error(saved.error);
