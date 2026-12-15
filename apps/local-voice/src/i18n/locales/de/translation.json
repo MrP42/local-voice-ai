@@ -5026,6 +5026,7 @@
       "notesOnlyNotPlanned": "Für diese Besprechung ist in der Planung keine Transkription vorgesehen. Es gibt nur Notizen.",
       "notesOnlyRefused": "Mindestens eine anwesende Person lehnt die Transkription ab. Es gibt nur Notizen.",
       "notesOnlyOpen": "Noch nicht alle Anwesenden haben der Transkription zugestimmt. Bis dahin gibt es nur Notizen.",
+      "notesOnlyRecordingStopped": "Die Aufnahme wurde beendet: Ohne die Zustimmung aller Anwesenden wird kein Ton aufgenommen. Der Ton bis zu diesem Zeitpunkt bleibt gespeichert, wird aber nicht transkribiert. Sie können ihn mit der Besprechung löschen. Ergänzen Sie die Zustimmungen in der Planung oder arbeiten Sie mit Notizen weiter.",
       "gateUnverifiable": "Die Einwilligungen ließen sich gerade nicht prüfen, deshalb wird nichts transkribiert. Bitte in einem Moment noch einmal versuchen; hilft das nicht, steht die Ursache in der Protokolldatei."
     },
     "retention": {

@@ -1681,23 +1681,55 @@ pub(crate) fn aufnahme_tor(
         sperren(&db, &meeting_id).map_err(|e| TorFehler::nicht_pruefbar(sql(e)).code())?;
     let mut geprueft = None;
     Ok(move || {
-        // Nur auf derselben, selbst nie schreibenden Verbindung vergleichbar.
-        // Jeder fremde Commit (auch aus anderen Prozessen) entwertet die Prüfung.
-        let Ok(stand) = db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)) else {
-            return false;
-        };
-        if geprueft == Some(stand) {
-            return true;
+        // lva#1217: Eine kurz belegte Datenbank (busy_timeout 0) ist keine Ablehnung.
+        // Nur „nicht prüfbar“ wird innerhalb der Nachfrist wiederholt; der Ton wartet
+        // so lange in der Queue vor WAV und DSP. Danach gilt weiter fail-closed.
+        let beginn = std::time::Instant::now();
+        loop {
+            match aufnahme_tor_einmal(&db, &store, &meeting_id, generation, &mut geprueft, sperren)
+            {
+                Ok(frei) => return frei,
+                Err(TorFehler::Abgelehnt(_)) => return false,
+                Err(TorFehler::NichtPruefbar) => {
+                    if beginn.elapsed() >= AUFNAHME_TOR_NACHFRIST {
+                        return false;
+                    }
+                    std::thread::sleep(AUFNAHME_TOR_TAKT);
+                }
+            }
         }
-        if tor_pruefen_besprechung(&store, &meeting_id).is_err() {
-            return false;
-        }
-        if sperren(&db, &meeting_id).ok() != Some(generation) {
-            return false;
-        }
-        geprueft = Some(stand);
-        true
     })
+}
+
+/// lva#1217: So lange darf das Aufnahme-Tor bei einer belegten Datenbank wiederholen,
+/// bevor es fail-closed sperrt. Die Gate-Queue im Recorder muss diese Zeit puffern.
+pub(crate) const AUFNAHME_TOR_NACHFRIST: std::time::Duration = std::time::Duration::from_secs(2);
+const AUFNAHME_TOR_TAKT: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Ein Prüfversuch von [`aufnahme_tor`]. `Ok(false)`: die Sperrzähler haben sich bewegt.
+fn aufnahme_tor_einmal(
+    db: &Connection,
+    store: &MeetingStore,
+    meeting_id: &str,
+    generation: i64,
+    geprueft: &mut Option<i64>,
+    sperren: impl Fn(&Connection, &str) -> rusqlite::Result<i64>,
+) -> Result<bool, TorFehler> {
+    // Nur auf derselben, selbst nie schreibenden Verbindung vergleichbar.
+    // Jeder fremde Commit (auch aus anderen Prozessen) entwertet die Prüfung.
+    let stand = db
+        .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+        .map_err(|e| TorFehler::nicht_pruefbar(sql(e)))?;
+    if *geprueft == Some(stand) {
+        return Ok(true);
+    }
+    tor_pruefen_typ(store, meeting_id)?;
+    let aktuell = sperren(db, meeting_id).map_err(|e| TorFehler::nicht_pruefbar(sql(e)))?;
+    if aktuell != generation {
+        return Ok(false);
+    }
+    *geprueft = Some(stand);
+    Ok(true)
 }
 
 /// [`tor_pruefen_besprechung`] mit dem Fehler als Typ ([`TorFehler`]).

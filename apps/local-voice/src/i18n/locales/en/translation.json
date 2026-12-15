@@ -5026,6 +5026,7 @@
       "notesOnlyNotPlanned": "The plan for this meeting does not include a transcript. It is notes only.",
       "notesOnlyRefused": "At least one person present declines the transcript. It is notes only.",
       "notesOnlyOpen": "Not everyone present has agreed to the transcript yet. Until then it is notes only.",
+      "notesOnlyRecordingStopped": "The recording was stopped: without the consent of everyone present, no audio is recorded. The audio up to this point remains stored but is not transcribed. You can delete it together with the meeting. Add the consents in the plan or continue with notes.",
       "gateUnverifiable": "The consents could not be checked just now, so nothing is transcribed. Please try again in a moment; if that does not help, the cause is in the log file."
     },
     "retention": {

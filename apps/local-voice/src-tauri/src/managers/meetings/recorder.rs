@@ -1173,6 +1173,14 @@ struct TonEingang {
 const STILLE_SAMPLES: usize = 480;
 const STILLE_QPC: u64 = 300_000;
 
+/// lva#1217: Die Queue vor dem Tor puffert mindestens die Nachfrist des Tors
+/// (`planning::AUFNAHME_TOR_NACHFRIST`, 2 s) mit Reserve. Bei 10-ms-Blöcken sind das
+/// gut 10 s, je Spur rund 1 MB. Erst ein echter Überlauf meldet `audio_incomplete`.
+const TOR_QUEUE_BLOECKE: usize = 1024;
+
+/// lva#1217: Ereignis, wenn das Einwilligungs-Tor eine laufende Aufnahme beendet hat.
+const AUFNAHME_GESPERRT: &str = "nur_notizen: aufnahme_beendet";
+
 enum TonBlock {
     Ton(Vec<i16>, Option<u64>),
     Stille(Arc<std::sync::atomic::AtomicUsize>, Option<u64>),
@@ -1230,7 +1238,7 @@ fn capture_callback(
     let mut erlaubt =
         crate::managers::planning::aufnahme_tor(store.nonblocking(), session.meeting_id.clone())?;
     let frei = Arc::clone(wirksam);
-    let (tx, rx) = mpsc::sync_channel(256);
+    let (tx, rx) = mpsc::sync_channel(TOR_QUEUE_BLOECKE);
     let worker = std::thread::Builder::new()
         .name("meeting-audio-gate".into())
         .spawn(move || {
@@ -2850,7 +2858,8 @@ impl MeetingRecorderManager {
                 };
                 let _update_notice = crate::update_gate::Aenderung(stop_app.clone());
                 if session.write_flags.failed_channels().is_empty() {
-                    recorder.emit_error(&session.meeting_id, "nur_notizen");
+                    // lva#1217: Eigener Grund, damit die Meldung sagt, dass der Ton angehalten ist.
+                    recorder.emit_error(&session.meeting_id, AUFNAHME_GESPERRT);
                 }
                 let _ = recorder.finish_stop(session, ticket);
             },

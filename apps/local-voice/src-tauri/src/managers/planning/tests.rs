@@ -2304,6 +2304,53 @@ fn capture_remembers_a_block_when_a_plan_joins_the_start_event_between_packets()
     }
 }
 
+/// lva#1217: Eine kurz belegte Datenbank stoppt eine zugestimmte Aufnahme nicht.
+/// Erst wenn sie über die Nachfrist hinaus belegt bleibt, sperrt das Tor (fail-closed).
+#[test]
+fn capture_gate_waits_out_a_short_busy_database_but_closes_after_the_grace_period() {
+    for halten in [
+        std::time::Duration::from_millis(300),
+        AUFNAHME_TOR_NACHFRIST + std::time::Duration::from_millis(600),
+    ] {
+        let f = fix();
+        let mut t = termin("nachtrag", NOW + 2 * D, None);
+        t.attendees = vec![person("bert@example.org")];
+        cache(&f.store, std::slice::from_ref(&t));
+        let id = f.store.create_empty_meeting("Ziel", None).unwrap().id;
+        mit_tor(&f.store, Some(&t), None, |tor| tor.binden(&f.store, &id)).unwrap();
+        let store = MeetingStore::open_at(f.store.db_path()).unwrap();
+        let mut erlaubt = aufnahme_tor(store, id.clone()).unwrap();
+        assert!(erlaubt());
+        let (p, e) = uebergeben(&f.store);
+        zustimmen(&f, &p.id, "bert@example.org");
+        t.description = Some(beschreibung(&e));
+        cache(&f.store, std::slice::from_ref(&t));
+        assert_eq!(lauf(&f.store).geaendert, 1);
+        // Die nächste Prüfung muss die Bindung schreiben, ein anderer Schreiber hält die Sperre.
+        assert!(bindungs_zeilen(&f, &id).is_empty());
+        let sperre = f.store.get_connection().unwrap();
+        sperre.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let freigeben = std::thread::spawn(move || {
+            std::thread::sleep(halten);
+            sperre.execute_batch("ROLLBACK").unwrap();
+        });
+        TEST_WARTEZEIT.with(|c| c.set(Some(std::time::Duration::from_millis(1))));
+        let beginn = std::time::Instant::now();
+        let frei = erlaubt();
+        let dauer = beginn.elapsed();
+        TEST_WARTEZEIT.with(|c| c.set(None));
+        freigeben.join().unwrap();
+        if halten < AUFNAHME_TOR_NACHFRIST {
+            assert!(frei, "kurz belegt darf nicht sperren");
+            assert!(dauer >= std::time::Duration::from_millis(250), "{dauer:?}");
+            assert_eq!(bindungs_zeilen(&f, &id)[0].0, p.id);
+        } else {
+            assert!(!frei, "dauerhaft belegt sperrt");
+            assert!(dauer >= AUFNAHME_TOR_NACHFRIST, "{dauer:?}");
+        }
+    }
+}
+
 #[test]
 fn capture_checks_bound_attendees_of_other_plans_when_linking_the_start_event() {
     for (vorher, widerrufen) in [(false, false), (true, false), (true, true)] {
