@@ -32,6 +32,8 @@ const GRUENDE = [
   "abgelehnt",
   "offen",
   "tor_nicht_pruefbar",
+  // lva#1217: Das Tor hat eine laufende Aufnahme beendet.
+  "aufnahme_beendet",
 ] as const;
 
 test("nur_notizen und tor_nicht_pruefbar werden in Deutsch und Englisch uebersetzt", () => {
@@ -65,6 +67,15 @@ test("nur_notizen und tor_nicht_pruefbar werden in Deutsch und Englisch ueberset
     ).toBe(nichtPruefbar);
     expect(nichtPruefbar).not.toContain("database is locked");
   }
+});
+
+test("eine vom Tor beendete Aufnahme sagt, dass der Ton angehalten ist", () => {
+  const de = translateMeetingError("nur_notizen: aufnahme_beendet", tOf("de"));
+  expect(de).toContain("Aufnahme wurde beendet");
+  expect(de).toContain("löschen");
+  const en = translateMeetingError("nur_notizen: aufnahme_beendet", tOf("en"));
+  expect(en).toContain("recording was stopped");
+  expect(en).toContain("delete");
 });
 
 test("die deutschen Tor-Texte nutzen echte Umlaute", () => {

@@ -1807,7 +1807,7 @@ async rechercheAdresseSetzen(adresse: string | null) : Promise<Result<RechercheS
  * Chat-Werkzeug "recherche" (Modus Schnell). Der Kontext einer Besprechung ist mindestens
  * `PERSONAL`; die Klasse des Projekts hebt sie an. Ab `PERSONAL` haelt der Lauf an
  * (`status` = "freigabe") und wartet auf die Entscheidung in `recherche_freigabe_entscheiden`.
- * 
+ *
  * `mit_kontext` (lva#365 P4c-3): Die Recherche nimmt den Kontext des Projekts hinzu. Den liest das
  * Versandtor frisch, ebenso Klassen und Modell; die Oberflaeche bestimmt davon nichts. Der Lauf haelt
  * dann immer vor dem ersten Webzugriff an. Ist die Sperre der KI im Projekt gesetzt (Rückbau,
@@ -1943,7 +1943,7 @@ async syncRevokeDevice(id: number) : Promise<Result<null, string>> {
 /**
  * Engine des Vorlesens: "fish" (Grafikkarte), "piper" (CPU) oder
  * "provider:<id>" (Anbieter der Registry, Goal tts-provider).
- * 
+ *
  * Unbekannte Werte werden abgewiesen, statt still auf Fish zurueckzufallen:
  * ein Schalter, der etwas anderes tut als er sagt, ist schlimmer als ein
  * Fehler. Der Setter ist KEIN Freigabeweg: ob ein Anbieter benutzt werden
@@ -2611,7 +2611,7 @@ async changeTranscribeGpuDevice(device: number) : Promise<Result<null, string>> 
 },
 /**
  * Return which accelerators and GPU devices are available for this build.
- * 
+ *
  * First-call cost is dominated by enumerating GPU devices through the
  * transcribe.cpp Metal/Vulkan backend, which loads dynamic libraries and
  * probes hardware. Run it on the blocking pool so the webview thread
@@ -2764,7 +2764,7 @@ async isPortable() : Promise<boolean> {
 },
 /**
  * Subscribe the main window to microphone level events.
- * 
+ *
  * Off by default: the levels fire at audio-callback rate, and delivering them
  * to a webview that draws nothing is pure overhead (see the note on issue
  * #1279 in overlay.rs). The dictation test turns this on while it is visible
@@ -3146,11 +3146,11 @@ async updateRecordingRetentionPeriod(period: string) : Promise<Result<null, stri
 /**
  * Starting touches audio hardware and can block for seconds (loopback
  * start-up), hence `spawn_blocking` rather than running on the command task.
- * 
+ *
  * G1 (#70): mit `target_meeting_id` nimmt die Aufnahme in einem vorhandenen
  * LEEREN Eintrag auf (Notizen, Projekte und Id bleiben); ist das Ziel nicht
  * (mehr) leer, kommt `target_not_empty`. Die Einwilligung gilt in jedem Fall.
- * 
+ *
  * G2 (#497): `notice_token` ist das Token des Startdialogs (`meeting_notice_dialog_open`),
  * in dem der Hinweis an Teilnehmende bereitgestellt wurde; ohne es gilt bei Pflicht
  * `notice_required`.
@@ -3187,14 +3187,14 @@ async meetingsCreateEmpty(title: string, folderId: string | null) : Promise<Resu
  * `meetings_start`: dort ist das Ziel ein LEERER Eintrag und es gibt einen Titel,
  * ein Mikrofon und einen Systemton-Schalter; hier ist das Ziel ein YouTube-Eintrag
  * ohne Transkript, und es gibt nichts davon zu waehlen.
- * 
+ *
  * Die Einwilligung (`consent_confirmed`) gilt zuerst. Fehler (Codes, die die
  * Oberflaeche uebersetzt): `consent_required`, `already_recording`,
  * `dictation_active`, `meeting_not_found`, `target_not_empty` (kein YouTube-Eintrag
  * ohne Transkript und Aufnahme), `playback_capture_failed`,
  * `playback_capture_timeout` (der Systemton liess sich nicht oeffnen; der Eintrag
  * ist danach wie vorher), `start_cancelled` (ein Abbruch oder Stopp kam dazwischen).
- * 
+ *
  * lva#538: `op_id` ist die Vorgangs-Id, die die Oberflaeche fuer diesen Start erzeugt. Mit
  * ihr adressiert `meetings_cancel_start` genau diesen Start, auch wenn der Abbruch-Befehl den
  * Start-Befehl ueberholt (der Abbruch wird vermerkt, der Start endet bei seiner
@@ -3331,7 +3331,7 @@ async meetingsRename(meetingId: string, title: string) : Promise<Result<null, st
  * Re-runs the transcription of a finished meeting from its stored audio,
  * optionally with a different model and language (G5; `auto`/`None`: detect). The old
  * transcript stays as a version — see `retranscribe_meeting`.
- * 
+ *
  * lva#522: `range` (ms) transcribes only that part of the recording; the segments keep the
  * absolute times of the recording. An invalid range is `invalid_range`.
  */
@@ -3497,7 +3497,7 @@ async meetingsGetDocuments(meetingId: string) : Promise<Result<MeetingDocument[]
 /**
  * Soft-deletes the meeting, then hard-deletes its audio files from disk
  * (Spec A2 — a tombstoned meeting must never leave an orphaned WAV behind).
- * 
+ *
  * lva#538: zuerst reserviert das Loeschen die Besprechung und bringt den Recorder in einen
  * Zustand, in dem ihre Dateien weg duerfen: ein laufender Start in sie endet mit
  * `meeting_not_found` und hat aufgeraeumt, die laufende Aufnahme ist beendet (ohne
@@ -3523,7 +3523,7 @@ async meetingsDelete(meetingId: string) : Promise<Result<null, string>> {
  * LEEREN Eintrag (Titel, Projekte und Notizen bleiben; der Titel wird nur
  * ersetzt, solange er der vorgeschlagene ist) und kehrt mit dessen Id zurueck;
  * ist das Ziel nicht (mehr) leer, kommt `target_not_empty`.
- * 
+ *
  * U7: Audio und Video werden in die Import-Warteschlange gestellt und der
  * Befehl kehrt SOFORT mit der ID der neuen Besprechung (Status `queued`)
  * zurueck, statt bis zum Ende der Transkription zu laufen: weitere Dateien
@@ -4100,7 +4100,7 @@ async meetingSlideVisionDownload() : Promise<Result<null, string>> {
  * Writes a document the user assembled in the app to a path they picked in
  * the system save dialog — as Markdown, plain text or Word, chosen by the
  * file extension.
- * 
+ *
  * This deliberately does NOT go through the fs plugin from the frontend:
  * its capability scope is limited to `$APPDATA`, so saving into Documents —
  * what the save dialog offers — failed with "not allowed by ACL". The path
@@ -4121,7 +4121,7 @@ async meetingsExportDocument(path: string, body: string) : Promise<Result<null, 
  * Zeitpunkt, Quellen, Konfidenz und Ausloeser. `content_type` ist die Art
  * (`transcript`, `document`, ...), `id` die Kennung des Inhalts: bei
  * `transcript` die Besprechung, bei `document` die Dokument-ID.
- * 
+ *
  * Gibt es keinen gespeicherten Eintrag (Inhalt aus der Zeit vor der
  * Provenienz), wird die Herkunft aus den alten Daten abgeleitet
  * (`origin: "derived"`); ist auch das nicht moeglich, ist die Liste leer.
@@ -4943,7 +4943,7 @@ async voiceCallTurn(requestId: string, messages: VoiceCallMessage[], modelId: st
 },
 /**
  * Bricht eine laufende Antwort ab (Unterbrechen durch den Sprecher).
- * 
+ *
  * Ohne laufenden Durchgang (`CANCELS`) und ohne laufende Synthese wird der Abbruch vorgemerkt: er
  * gilt dem Start, der noch folgt (`voice_call_chat`, `voice_call_turn`, `voice_call_synthesize`).
  */
@@ -5008,7 +5008,7 @@ async voiceCallInterfaceUtterance(conversationId: string, answerId: string, mode
 },
 /**
  * Ein Häppchen mit der eingestellten Stimme zu WAV (Base64).
- * 
+ *
  * `teile`: optional der Text in Stücken, `ersetzt: true` für die vom Frontend nach den Aussprache-Regeln
  * eingesetzten Stücke. Diese bleiben in der Aufbereitung unangetastet (keine Abkürzungs-, Datums-,
  * Lexikon- oder Punktregel); Marken wie `[lachen]` werden auch über Stückgrenzen hinweg erkannt und
@@ -5306,7 +5306,7 @@ async chatRecipesDuplicate(id: string) : Promise<Result<RecipeItem, string>> {
  * ergibt sich aus der Endung (`md`, `txt`, `docx`, `html`, `pdf`, `srt`,
  * `vtt`, `json`). `parts` wählt die Teile (SRT/VTT enthalten immer nur das
  * Transkript). Audio wird nie exportiert.
- * 
+ *
  * `pdf` läuft über ein verstecktes WebView2-Fenster (`meetings::pdf`, höchstens
  * 20 s). Ein Fehler beginnt mit `pdf_unavailable`, `pdf_timeout`,
  * `pdf_low_memory` oder `pdf_failed`; daran erkennt die Oberfläche, dass sie
@@ -6706,7 +6706,7 @@ async sprachdienstKopplungEntscheiden(id: string, bestaetigen: boolean) : Promis
  * eingegeben hat, sonst der Termintitel; Vorlage = die der letzten Besprechung
  * derselben Serie (UID), sonst die Standardvorlage; danach Verknuepfung und
  * Teilnehmenden-Schnappschuss. `meetings_start` bleibt unveraendert.
- * 
+ *
  * `link_mode`: `prompt` (Hinweisfenster, Terminkarte; Standard) oder `auto`
  * (Titelvorschlag der Aufnahmekarte). `app_key` gehoert der Erkennung (P5c) und
  * wird bis dahin nicht gelesen. Ohne bestaetigte Einwilligung startet nichts
@@ -7226,7 +7226,7 @@ async ttsCancel() : Promise<Result<null, string>> {
 /**
  * Alles beenden, was auf dem TTS-Port lauscht — ohne Gesundheitsprüfung.
  * Der Ausweg, wenn ein hängender Server die Grafikkarte festhält.
- * 
+ *
  * Asynchron mit `spawn_blocking`: ein synchroner Tauri-Befehl laeuft auf dem
  * Hauptthread, und dort warteten `taskkill`, `netstat` und das Prozessende —
  * das Fenster fror fuer die Dauer ein (beobachtet 16.09.2026, Piper wie Fish).
@@ -7325,7 +7325,7 @@ async ttsSaveSeedVoice(name: string) : Promise<Result<string, string>> {
 },
 /**
  * Welche Modelle das lokale Ollama gerade geladen hat.
- * 
+ *
  * Grundlage der Sprachmodell-Anzeige neben dem Serversymbol. Kein lokales
  * Ollama konfiguriert oder nicht erreichbar → leere Liste: fuer die Anzeige
  * ist "nichts geladen" und "nichts da" derselbe graue Zustand.
@@ -7346,7 +7346,7 @@ async llmUnload() : Promise<Result<number, string>> {
 },
 /**
  * Das konfigurierte Modell vorwaermen: laden, ohne etwas zu erzeugen.
- * 
+ *
  * Fuer den Fall "gleich uebersetze ich mehrmals": das Laden passiert jetzt,
  * nicht mitten im ersten Auftrag. keep_alive bewusst begrenzt — wer es
  * laenger halten will, waermt erneut oder laesst die Uebersetzung selbst
@@ -7766,12 +7766,12 @@ async libraryFfmpegAvailable() : Promise<boolean> {
 },
 /**
  * Hörbuch exportieren.
- * 
+ *
  * - `original`: ein Teil → Kopie nach `out_path` (Endung des Originals);
  * mehrere Teile → `out_path` ist ein Ordner, darin „01 – Titel.ext“ …
  * - `m4b` / `mp3`: alle Teile über ffmpeg in EINE Datei; M4B mit einer
  * Kapitelmarke je Teil, wenn alle Teile eine Dauer haben.
- * 
+ *
  * Rückgabe: die geschriebenen Dateien.
  */
 async libraryExportAudio(paths: string[], chapters: LibraryExportChapter[], outPath: string, format: string, title: string) : Promise<Result<string[], string>> {
@@ -9246,7 +9246,7 @@ async audiosyncLoad(bookId: string) : Promise<Result<AudioSyncCache, string>> {
 },
 /**
  * Ein Fenster des Hörbuchs erkennen und gegen den Text legen.
- * 
+ *
  * `from_ms` und `len_ms` gelten global über alle Teile; ein Fenster endet
  * am Ende seines Teils. `hint`: erwartete Zeichenstelle (aus dem letzten
  * Fenster oder der Schätzung); ohne Hinweis wird das ganze Buch durchsucht.
@@ -9296,12 +9296,12 @@ async ttsVoicechangeFile(wavPath: string) : Promise<Result<string, string>> {
 },
 /**
  * Den Vorlesetext samt Sprecherwechseln in eine Audiodatei schreiben.
- * 
+ *
  * Kehrt SOFORT zurueck; der Lauf arbeitet im Hintergrund weiter und meldet
  * sich ueber `tts-export-progress`. Ein langer Text braucht Minuten — die
  * Oberflaeche darf solange nicht blockiert sein, und der Fortschritt gehoert
  * sichtbar auf den Schirm statt in eine wartende Zusage.
- * 
+ *
  * Rueckgabe: der Pfad, der TATSAECHLICH entsteht. Das Format bestimmt die
  * Einstellung `tts_export_format`, nicht die Endung des Zielpfads.
  */
@@ -9514,15 +9514,15 @@ async ttsSaveSeedVoiceV2(seed: number, displayName: string, meta: VoiceMeta) : P
  * danach ein verständlicher Fehler statt eines möglicherweise veränderten
  * Texts). `provider_override`: `None` = aktiver Post-Processing-Provider,
  * `Some("anthropic")` = fest Claude (Modell aus `tts_tag_model`).
- * 
+ *
  * Der Text wird ABSCHNITTSWEISE getaggt; je fertigem Abschnitt geht ein
  * `tts-autotag-progress`-Event `{done, total, insertions}` an die UI —
  * Tags erscheinen damit fortlaufend statt alle am Ende. Abbrechen:
  * `tts_auto_tag_cancel`; die Rückgabe ist dann das bis dahin Gesammelte.
- * 
+ *
  * Gerätewahl (`tts_tag_device`, nur lokales Ollama): "cpu"/"gpu" fest,
  * "auto" = GPU nur, wenn der TTS-Server sie gerade nicht braucht.
- * 
+ *
  * Rückgabe: `offset_in_original` ist ein BYTE-Offset in `text` (Rust-Art);
  * das Frontend arbeitet mit UTF-16-Offsets und muss `offset_chars`
  * (Unicode-Skalarwert-Zählung) selbst umrechnen — siehe die Dokumentation
@@ -9685,10 +9685,10 @@ async ttsImportVoiceArchive(archivePath: string, displayNameOverride: string | n
  * wandert, die Metadaten bekommen den neuen Anzeigenamen, und die
  * Einstellung `tts_voice` wird nachgezogen, wenn sie auf die alte id zeigte.
  * Sonst spraeche die App danach mit einer Stimme, die es nicht mehr gibt.
- * 
+ *
  * Schlaegt das Schreiben der Metadaten fehl, wird der Ordner
  * zurueckbenannt — ein halber Umzug waere schlimmer als ein Fehlschlag.
- * 
+ *
  * Rueckgabe: die neue `voice_id`.
  */
 async ttsRenameVoiceId(oldId: string, newDisplayName: string) : Promise<Result<string, string>> {
@@ -10184,19 +10184,19 @@ ttsProviderVoiceSample: "tts-provider-voice-sample"
 /**
  * Ergebnis eines Abgleich-Laufs. Enthaelt nur Ids, Codes und Zahlen, keine Inhalte.
  */
-export type AbgleichBericht = { 
+export type AbgleichBericht = {
 /**
  * Offene Verknuepfungen dieses Adapters.
  */
-geprueft: number; 
+geprueft: number;
 /**
  * Planungen, bei denen sich etwas geaendert hat (gespeichert).
  */
-geaendert: number; ereignisse: PlanEreignis[]; 
+geaendert: number; ereignisse: PlanEreignis[];
 /**
  * Die Marke steht auf mehreren Terminen: nichts verknuepft, Auswahl noetig.
  */
-mehrdeutig: string[]; 
+mehrdeutig: string[];
 /**
  * Termin nicht im Cache, aber ohne Aussage dazu (ausserhalb des Fensters, Quelle weg).
  */
@@ -10205,19 +10205,19 @@ uebersprungen: number; fehler: PlanFehler[] }
  * Eine Anbieterart für Cloud-Ausnahmen (D7-Rest): konfigurierte Verbindung, gefiltert nach Regelwerk und
  * Datenklasse.
  */
-export type AblageAnbieter = { 
+export type AblageAnbieter = {
 /**
  * Kennung wie in `freigabe.json` (Vorlagenkennung der Verbindung).
  */
-id: string; 
+id: string;
 /**
  * Bezeichnung der Verbindung (Anzeige).
  */
-name: string; 
+name: string;
 /**
  * Für „Vertraulich“ wählbar: Regelwerk erlaubt den Anbieter und er nimmt `confidential` an.
  */
-waehlbar: boolean; 
+waehlbar: boolean;
 /**
  * Warum nicht wählbar: `regelwerk` (der Anbieter erfüllt das Regelwerk nicht) oder `klasse` (er nimmt
  * höchstens „Intern“ an); sonst `null`.
@@ -10226,7 +10226,7 @@ grund: string | null }
 /**
  * Anbieterliste für die Cloud-Ausnahme eines Ordners.
  */
-export type AblageAnbieterListe = { 
+export type AblageAnbieterListe = {
 /**
  * Aktives Regelwerk: `eu`, `nur_lokal` oder `keines`.
  */
@@ -10236,29 +10236,29 @@ export type AblageArt = "datei" | "ordner"
  * Cloud-Ausnahmen (D3/D7-Rest, Spec §5.1) in der Sicht. Nur, was gilt: der Ordner, an dem die Ausnahme
  * hängt, ist wirksam „Vertraulich“. Anbieter-Kennungen wie in `freigabe.json`, sortiert.
  */
-export type AblageCloud = { 
+export type AblageCloud = {
 /**
  * Ausnahmen an diesem Ordner selbst (bei Dateien immer leer).
  */
-anbieter: string[]; 
+anbieter: string[];
 /**
  * Ausnahmen, die von einem übergeordneten Ordner gelten (bei Dateien auch vom eigenen Ordner).
  */
 geerbt: string[] }
-export type AblageDatei = { id: string; name: string; ordner: string; typ: string; groesse: number; geaendert: number; fassungen: number; konflikt: boolean; klasse: string; ki: AblageKi; nur_geraet: boolean; 
+export type AblageDatei = { id: string; name: string; ordner: string; typ: string; groesse: number; geaendert: number; fassungen: number; konflikt: boolean; klasse: string; ki: AblageKi; nur_geraet: boolean;
 /**
  * Stand der Textfassung der aktuellen Fassung: `ausstehend`, `ok`, `kein_text` oder `fehler`;
  * `null` = Format ohne Textfassung (z. B. Bilder).
  */
-text: string | null; 
+text: string | null;
 /**
  * Fehlercode bei `fehler` (z. B. `extrakt.zeit`, `extrakt.zip_grenze`); nie Inhalt.
  */
-text_code: string | null; 
+text_code: string | null;
 /**
  * D7: Datei eines verknüpften Ordners (nur lesen; Name = Pfad im verknüpften Ordner).
  */
-verknuepft: boolean; 
+verknuepft: boolean;
 /**
  * D7-Rest: Cloud-Ausnahmen, die für diese Datei gelten (alle geerbt).
  */
@@ -10267,7 +10267,7 @@ export type AblageEinstellungen = { datenklasse: string | null; nur_geraet: bool
 /**
  * Ergebnis von `ablage_entwurf_anlegen`.
  */
-export type AblageEntwurf = { dat: string; fas: string; ordner: string; name: string; 
+export type AblageEntwurf = { dat: string; fas: string; ordner: string; name: string;
 /**
  * Wirksame Klasse des Entwurfs (`public` … `personal`).
  */
@@ -10276,22 +10276,22 @@ export type AblageFassung = { fas: string; nummer: number; vorgaenger: string | 
 /**
  * Fundstelle in einer Datei.
  */
-export type AblageFundstelle = { 
+export type AblageFundstelle = {
 /**
  * Anker nach Markenformat v1 (`seite=3`, `absatz=12`, `blatt=…&zeilen=2-21`, `teil=kopf`, …).
  */
-anker: string; 
+anker: string;
 /**
  * Überschriftenpfad (DOCX/ODT/HTML) bzw. Blattname.
  */
 pfad: string[]; auszug: string }
 export type AblageGefunden = { dat: string; typ: string; groesse: number }
-export type AblageImportStand = "abgelegt" | "neue_fassung" | 
+export type AblageImportStand = "abgelegt" | "neue_fassung" |
 /**
  * Name vorhanden: nichts geschrieben, die Bedienung wählt.
  */
 "kollision" | "uebersprungen" | "fehler"
-export type AblageImportZeile = { quelle: string; stand: AblageImportStand; 
+export type AblageImportZeile = { quelle: string; stand: AblageImportStand;
 /**
  * Zielordner dieser Datei (bei Ordnerimport der Unterordner): für die Wiederholung mit Wahl.
  */
@@ -10300,19 +10300,19 @@ ordner: string | null; dat: string | null; fas: string | null; name: string | nu
  * Bericht eines Abgleichs (Tests, Oberfläche).
  */
 export type AblageIndexBericht = { geschrieben: number; entfernt: number; dateien: number; stuecke: number }
-export type AblageKi = { 
+export type AblageKi = {
 /**
  * `an`, `aus`, `gesperrt` oder `unklar`.
  */
-zustand: string; 
+zustand: string;
 /**
  * Ordner, von dem der Zustand stammt, wenn geerbt.
  */
-von: string | null; 
+von: string | null;
 /**
  * Name dieses Ordners (für „geerbt von …“).
  */
-von_name: string | null; 
+von_name: string | null;
 /**
  * Kein Eintrag in der Kette (Vorgabe aus).
  */
@@ -10322,45 +10322,45 @@ export type AblageKorb = { art: AblageArt; id: string; name: string; typ: string
 /**
  * Warum die Ablage nicht geladen werden kann.
  */
-export type AblageLage = 
+export type AblageLage =
 /**
  * Fehlt, obwohl Dateien vorhanden sind.
  */
-"fehlt" | 
+"fehlt" |
 /**
  * Kaputt oder mit ungültigen Kennungen.
  */
-"defekt" | 
+"defekt" |
 /**
  * Von einer neueren App-Version: nicht lesbar und nie neu aufbaubar.
  */
-"neuer" | 
+"neuer" |
 /**
  * Vorübergehend nicht lesbar (Rechte, Sperre, Datenträger): später erneut.
  */
 "nicht_lesbar"
 export type AblageLoeschBericht = { dateien: number; ordner: number }
-export type AblageOrdner = { id: string; name: string; 
+export type AblageOrdner = { id: string; name: string;
 /**
  * Wirksamer Elternordner; `null` = oberste Ebene.
  */
-eltern: string | null; 
+eltern: string | null;
 /**
  * Zyklus oder begrabener Elternordner: vorläufig unter „Wiederhergestellt“.
  */
-wiederhergestellt: boolean; 
+wiederhergestellt: boolean;
 /**
  * Gespeicherte Datenklasse (`erbt`, `public`, …).
  */
-datenklasse: string; 
+datenklasse: string;
 /**
  * Wirksame Klasse (`public` … `personal`, `unbekannt`).
  */
-klasse: string; nur_geraet: boolean; nur_geraet_wirksam: boolean; zielordner_ki: boolean; ki: AblageKi; dateien: number; 
+klasse: string; nur_geraet: boolean; nur_geraet_wirksam: boolean; zielordner_ki: boolean; ki: AblageKi; dateien: number;
 /**
  * D7: verknüpfter Ordner (nur lesen, nur dieses Gerät).
  */
-verknuepft: boolean; 
+verknuepft: boolean;
 /**
  * D7-Rest: Cloud-Ausnahmen (nur an vertraulichen Ordnern).
  */
@@ -10368,77 +10368,77 @@ cloud: AblageCloud }
 /**
  * Zustand der semantischen Suche für die Seite „Ablage“.
  */
-export type AblageSemantik = { 
+export type AblageSemantik = {
 /**
  * Einstellung „Semantische Suche“.
  */
-an: boolean; 
+an: boolean;
 /**
  * Ist die semantische Suche Standard (Eval-Tor bestanden)?
  */
-standard: boolean; 
+standard: boolean;
 /**
  * Modell und Zerleger liegen vor.
  */
-modell_bereit: boolean; 
+modell_bereit: boolean;
 /**
  * Download läuft.
  */
-laedt: boolean; 
+laedt: boolean;
 /**
  * Fortschritt des Downloads über alle Dateien (0–100, nur bei `laedt`).
  */
-prozent: number; 
+prozent: number;
 /**
  * Halbe Downloads liegen im Modellordner (können entfernt werden).
  */
-reste: boolean; 
+reste: boolean;
 /**
  * Downloadgröße in MB.
  */
-groesse_mb: number; 
+groesse_mb: number;
 /**
  * Das Modell ließ sich nicht laden (lexikalische Suche aktiv).
  */
-ladefehler: boolean; 
+ladefehler: boolean;
 /**
  * Vektoren werden gerade erstellt.
  */
-nachziehen: boolean; 
+nachziehen: boolean;
 /**
  * Stücke ohne Vektor (bis zum Ende des Nachziehens wirkt nur die lexikalische Suche).
  */
-vektoren_fehlen: number; 
+vektoren_fehlen: number;
 /**
  * Der Index liegt noch nicht im Vektorraum des Modells (das Nachziehen übernimmt ihn).
  */
-neuaufbau: boolean; 
+neuaufbau: boolean;
 /**
  * Der Zustand des Suchindex ließ sich nicht lesen.
  */
-index_fehler: boolean; 
+index_fehler: boolean;
 /**
  * Die Suche nutzt gerade Vektoren.
  */
 aktiv: boolean }
-export type AblageSicht = { 
+export type AblageSicht = {
 /**
  * `null` = lesbar; sonst blockiert alles bis zur Bedienung „Bestand neu aufbauen“ (falls möglich).
  */
-lage: AblageLage | null; 
+lage: AblageLage | null;
 /**
  * Freigabe unklar: die ganze Ablage ist für die KI gesperrt.
  */
-freigabe_unklar: KiUnklar | null; ordner: AblageOrdner[]; dateien: AblageDatei[]; papierkorb: AblageKorb[]; gefunden: AblageGefunden[]; 
+freigabe_unklar: KiUnklar | null; ordner: AblageOrdner[]; dateien: AblageDatei[]; papierkorb: AblageKorb[]; gefunden: AblageGefunden[];
 /**
  * Summe der Größen aller Fassungen (lokal belegt).
  */
-belegt: number; 
+belegt: number;
 /**
  * KI-Freigaben wurden automatisch aus der Sicherung wiederhergestellt: Ordner ohne eigenen oder
  * geerbten Eintrag sind gesperrt, bis die Bedienung sie neu setzt oder den Stand bestätigt.
  */
-freigabe_wiederhergestellt: boolean; 
+freigabe_wiederhergestellt: boolean;
 /**
  * D7: verknüpfte Ordner (gerätelokal, nur lesen) und ihre Dateien.
  */
@@ -10446,7 +10446,7 @@ verknuepft: AblageVerknuepft[]; verknuepft_dateien: AblageDatei[] }
 /**
  * Suchtreffer: Name und/oder Inhalt einer lebenden Datei.
  */
-export type AblageSuchtreffer = { dat: string; name: string; ordner: string; typ: string; 
+export type AblageSuchtreffer = { dat: string; name: string; ordner: string; typ: string;
 /**
  * Bester Rang der Fundstellen (0..1).
  */
@@ -10455,11 +10455,11 @@ export type AblageSyncEintrag = { id: string; zustand: AblageSyncZustand }
 /**
  * Stand des Abgleichs für die Seite „Ablage“.
  */
-export type AblageSyncStand = { 
+export type AblageSyncStand = {
 /**
  * Ein Konto ist angemeldet (sonst zeigt die Seite keine Sync-Zustände).
  */
-verbunden: boolean; letzter_lauf_ms: number | null; fehler: string | null; kontingent_voll: boolean; 
+verbunden: boolean; letzter_lauf_ms: number | null; fehler: string | null; kontingent_voll: boolean;
 /**
  * Belegt und Kontingent in Bytes (vom Hub), falls bekannt.
  */
@@ -10471,11 +10471,11 @@ export type AblageSyncZustand = "synchronisiert" | "ausstehend" | "konflikt" | "
 /**
  * Ein Unterordner eines verknüpften Ordners für den Baum der Oberfläche (nur lesen).
  */
-export type AblageUnterordner = { 
+export type AblageUnterordner = {
 /**
  * Relativer Pfad mit `/`.
  */
-pfad: string; 
+pfad: string;
 /**
  * Liegt nur online (er selbst oder ein Vorfahr): wird nie betreten.
  */
@@ -10483,24 +10483,24 @@ nur_online: boolean }
 /**
  * Ein verknüpfter Ordner für die Oberfläche.
  */
-export type AblageVerknuepft = { ordner: AblageOrdner; erreichbar: boolean; 
+export type AblageVerknuepft = { ordner: AblageOrdner; erreichbar: boolean;
 /**
  * Übersprungene Einträge (Verknüpfungen, Hartlinks, zu tief).
  */
-ausgelassen: number; 
+ausgelassen: number;
 /**
  * Dateien und Ordner, die nur online liegen (OneDrive „Dateien bei Bedarf“): die Dateien stehen mit Name
  * und Größe in der Liste, werden aber nie gelesen; Ordner werden nicht betreten.
  */
-nur_online: number; 
+nur_online: number;
 /**
  * Mehr als [`MAX_DATEIEN`] Dateien: nur die ersten sind erfasst.
  */
-zu_viele: boolean; 
+zu_viele: boolean;
 /**
  * Letztes Abtasten (ms), 0 = noch nie.
  */
-abgetastet: number; 
+abgetastet: number;
 /**
  * Unterordner (sortiert), auch leere; nur Pfade relativ zum verknüpften Ordner.
  */
@@ -10509,19 +10509,19 @@ unterordner: AblageUnterordner[] }
  * Warum eine Datei nicht als Text geliefert wird. Die Namen entsprechen den Fehlercodes der Profilprüfung
  * (`json`, `laenge`, `zu_viele`, `wert`); der Pfad ist immer `""`.
  */
-export type Abweisung = 
+export type Abweisung =
 /**
  * Kein Text: Symlink, FIFO, Socket, Gerät, nicht lesbar oder kein gültiges UTF-8.
  */
-"json" | 
+"json" |
 /**
  * Größer als 256 KiB (nicht gelesen).
  */
-"laenge" | 
+"laenge" |
 /**
  * Jenseits der ersten 200 Namen (nicht gelesen).
  */
-"zu_viele" | 
+"zu_viele" |
 /**
  * Nur für `aktiv.json`: belegt, also kein Auswahldokument.
  */
@@ -10531,19 +10531,19 @@ export type AccountState = "not_configured" | "no_capabilities" | "needs_sign_in
  * Eine Aufgabe (Zeile in `action_items`). `assignee_label` ist Freitext, die
  * Verknuepfung mit der `humans`-Tabelle folgt in M9.
  */
-export type ActionItem = { id: string; meeting_id: string; text: string; 
+export type ActionItem = { id: string; meeting_id: string; text: string;
 /**
  * `todo` | `done`
  */
-status: string; assignee_label: string | null; 
+status: string; assignee_label: string | null;
 /**
  * Erzeugende KI-Notizen-Version (`None` bei `manual`).
  */
-document_id: string | null; 
+document_id: string | null;
 /**
  * Eintrag darin ("E7").
  */
-entry_id: string | null; source_segment_ids: number[]; 
+entry_id: string | null; source_segment_ids: number[];
 /**
  * `ai` | `user` | `manual`
  */
@@ -10551,11 +10551,11 @@ source: string }
 /**
  * Wer den Inhalt ausgeloest hat (Spalte `provenance.actor_kind`).
  */
-export type ActorKind = 
+export type ActorKind =
 /**
  * Der Nutzer per Knopfdruck.
  */
-"user" | 
+"user" |
 /**
  * Die App von selbst (Enddurchlauf, Automatik nach der Aufnahme).
  */
@@ -10563,20 +10563,20 @@ export type ActorKind =
 /**
  * Ueber welchen Weg der Termin mit Outlook verbunden ist (Konzept 3.3).
  */
-export type AdapterKind = 
+export type AdapterKind =
 /**
  * A: Microsoft Graph.
  */
-"graph" | 
+"graph" |
 /**
  * B: Outlook lokal ueber COM (Windows).
  */
-"outlook_com" | 
+"outlook_com" |
 /**
  * C: Text ueber die Zwischenablage, Zuordnung ueber die Marke im ICS-Feed.
  */
 "ics_marker"
-export type Aenderung = { id: string; art: AenderungArt; 
+export type Aenderung = { id: string; art: AenderungArt;
 /**
  * Halboffener Byte-Bereich in der eingefrorenen Basis.
  */
@@ -10586,7 +10586,7 @@ export type AenderungStatus = "offen" | "angenommen" | "abgelehnt"
 /**
  * Ein Agendapunkt mit Zeitbox.
  */
-export type AgendaItem = { minutes: number; topic: string; 
+export type AgendaItem = { minutes: number; topic: string;
 /**
  * Verantwortliche Person (Anzeigename), frei.
  */
@@ -10594,7 +10594,7 @@ owner?: string | null }
 /**
  * Ein Zugang (ohne Token).
  */
-export type AgentClient = { id: string; label: string; 
+export type AgentClient = { id: string; label: string;
 /**
  * Agent-Integration, deren Rechte als Obergrenze gelten.
  */
@@ -10608,17 +10608,17 @@ export type AlignGroup = { a: number[]; b: number[]; confirmed: boolean }
  * Kapitelzuordnung zweier Fassungen, lückenlos in Gruppen.
  */
 export type Alignment = { a: string; b: string; updated: number; device?: string; groups: AlignGroup[] }
-export type AnmeldeErgebnis = { status: SyncStatus; 
+export type AnmeldeErgebnis = { status: SyncStatus;
 /**
  * `Some`: das Modal zeigen; `None`: ohne Rückfrage freigegeben.
  */
 entscheidung: Entscheidung | null }
 export type AnmeldeWahl = "zusammenfuehren" | "getrennt_halten" | "entfernen"
-export type Antwort = { 
+export type Antwort = {
 /**
  * Normalisierte E-Mail-Adresse; kein Anzeigename.
  */
-person: string; vorschlag_nr: number; wert: Wert; quelle: Quelle; 
+person: string; vorschlag_nr: number; wert: Wert; quelle: Quelle;
 /**
  * Bei Freitext erst nach ausdruecklicher Bestaetigung setzen.
  */
@@ -10628,19 +10628,19 @@ export type AntwortWert = { vorschlag_nr: number; wert: Wert }
 /**
  * Anfrage an den Abruf.
  */
-export type AppContextRequest = { question: string; 
+export type AppContextRequest = { question: string;
 /**
  * Letzte Nutzerfrage (nur bei Rückbezug verwendet).
  */
-previous: string | null; 
+previous: string | null;
 /**
  * Das laufende Gespräch: bleibt verborgen.
  */
-conversation_id: string | null; 
+conversation_id: string | null;
 /**
  * Bücher (Seiten-Ids) mit ausdrücklicher Ganzes-Buch-Freigabe.
  */
-whole_books?: string[]; 
+whole_books?: string[];
 /**
  * Begrenzung der Bereiche für diese Anfrage (Schlüssel wie `voice_call_knowledge`, vom gewählten Assistenten,
  * lva#556). Sie schneidet nur: die Freigabe der Einstellungen gilt weiter, die Begrenzung öffnet nie mehr.
@@ -10650,15 +10650,15 @@ area_cap?: string[] | null }
 /**
  * Zustand für die Oberfläche (Infozeile, Einstellungen).
  */
-export type AppContextStatus = { enabled: boolean; areas: SourceKind[]; documents: number; chunks: number; epoch: number; 
+export type AppContextStatus = { enabled: boolean; areas: SourceKind[]; documents: number; chunks: number; epoch: number;
 /**
  * Dauer des letzten Abgleichs (ms); 0, wenn keiner lief.
  */
-sync_ms: number; 
+sync_ms: number;
 /**
  * Abrufe verworfen, weil schon einer lief (höchstens einer gleichzeitig).
  */
-busy_dropped: number; 
+busy_dropped: number;
 /**
  * Abrufe verworfen, weil sie das Zeitbudget überschritten.
  */
@@ -10670,251 +10670,251 @@ over_budget: number }
  * object, so a partial store can never fail the whole load (#1619).
  * Field-level defaults below take precedence where present.
  */
-export type AppSettings = { 
+export type AppSettings = {
 /**
  * Internal settings schema marker for one-time migrations. Fresh installs
  * start at the current version; existing stores missing this key are
  * treated as version 0 and migrated forward.
  */
-settings_schema_version?: number; 
+settings_schema_version?: number;
 /**
  * Defaults to empty on partial stores; the load path merges in the
  * default bindings for any missing keys before the settings are used.
  */
-bindings?: Partial<{ [key in string]: ShortcutBinding }>; push_to_talk?: boolean; audio_feedback?: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean; 
+bindings?: Partial<{ [key in string]: ShortcutBinding }>; push_to_talk?: boolean; audio_feedback?: boolean; audio_feedback_volume?: number; sound_theme?: SoundTheme; start_hidden?: boolean; autostart_enabled?: boolean; update_checks_enabled?: boolean;
 /**
  * Ordner, in dem die App nach neueren Installern sucht (lokale
  * Abnahmestaende ohne GitHub-Signatur). `None` = aus.
  */
-local_update_dir?: string | null; 
+local_update_dir?: string | null;
 /**
  * lva#573: Proxy für Modell-Downloads (`host:port`, `http://host:port`
  * oder `direkt`). `None` = wie Windows (PAC/Auto-Erkennung, Systemproxy).
  */
-download_proxy?: string | null; show_whats_new_on_update?: boolean; 
+download_proxy?: string | null; show_whats_new_on_update?: boolean;
 /**
  * The app version whose What's New the user has already seen. Fresh installs
  * default to the current version (nothing is "new" to them). Existing users
  * upgrading from before this key existed are blanked by the migration so they
  * see the current release's notes — see `apply_settings_migrations`.
  */
-whats_new_last_seen_version?: string; selected_model?: string; onboarding_completed?: boolean; always_on_microphone?: boolean; selected_microphone?: string | null; clamshell_microphone?: string | null; selected_output_device?: string | null; translate_to_english?: boolean; selected_language?: string; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number; 
+whats_new_last_seen_version?: string; selected_model?: string; onboarding_completed?: boolean; always_on_microphone?: boolean; selected_microphone?: string | null; clamshell_microphone?: string | null; selected_output_device?: string | null; translate_to_english?: boolean; selected_language?: string; overlay_position?: OverlayPosition; debug_mode?: boolean; log_level?: LogLevel; custom_words?: string[]; model_unload_timeout?: ModelUnloadTimeout; word_correction_threshold?: number;
 /**
  * Speicherschutz: kein Modell laden, das die RAM-Grenze ueberschreiten
  * wuerde (siehe `memory_guard`).
  */
-memory_guard_enabled?: boolean; 
+memory_guard_enabled?: boolean;
 /**
  * Grenze fuer den gesamten Arbeitsspeicher in Prozent (60 bis 98).
  */
-memory_guard_percent?: number; 
+memory_guard_percent?: number;
 /**
  * lva#654: einmalige Umstellung des Altstandards 90 % auf 98 % ist erfolgt. Ein vom Nutzer
  * bewusst gesetzter anderer Wert bleibt unberuehrt; neue Installationen starten mit `true`.
  */
-memory_guard_percent_98_migriert?: boolean; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null; 
+memory_guard_percent_98_migriert?: boolean; history_limit?: number; recording_retention_period?: RecordingRetentionPeriod; paste_method?: PasteMethod; clipboard_handling?: ClipboardHandling; auto_submit?: boolean; auto_submit_key?: AutoSubmitKey; post_process_enabled?: boolean; post_process_provider_id?: string; post_process_providers?: PostProcessProvider[]; post_process_api_keys?: SecretMap; post_process_models?: Partial<{ [key in string]: string }>; post_process_prompts?: LLMPrompt[]; post_process_selected_prompt_id?: string | null;
 /**
  * Sprachmodell-Verbindungen und freigegebene Modelle (Schema 2). Die
  * aelteren Felder `post_process_provider_id` / `post_process_models`
  * bleiben als Spiegel des aktiven Modells bestehen, bis alle Verbraucher
  * auf `active_llm_model` umgestellt sind (siehe `sync_legacy_from_llm`).
  */
-llm_connections?: LlmConnection[]; llm_models?: LlmModelConfig[]; llm_active_model_id?: string | null; 
+llm_connections?: LlmConnection[]; llm_models?: LlmModelConfig[]; llm_active_model_id?: string | null;
 /**
  * Modelle je Funktion; fehlt ein Eintrag oder ist er leer, gilt das Standardmodell.
  */
-function_models?: Partial<{ [key in string]: FunctionModel }>; 
+function_models?: Partial<{ [key in string]: FunctionModel }>;
 /**
  * Weitere Ordner mit Sprachmodellen (GGUF-Ordner wie der von LM Studio
  * oder der Modellspeicher von Ollama). Die App laedt die Modelle von
  * dort, statt sie ein zweites Mal herunterzuladen
  * (`managers::llm::external`).
  */
-llm_model_dirs?: string[]; 
+llm_model_dirs?: string[];
 /**
  * Regelwerk fuer Sprachmodelle (`managers::compliance`): EU, nur lokal
  * oder keine Einschraenkung. Gesperrte Modelle sind nicht waehlbar und
  * bekommen keine Anfrage.
  */
-compliance_profile?: ComplianceProfile; 
+compliance_profile?: ComplianceProfile;
 /**
  * G2 (#497): Hinweis an Teilnehmende einer Besprechung (Textbausteine
  * fuer Teams, Webex und neutral, Nachweis, Pflicht vor Aufnahmebeginn).
  * Standard: an, nicht Pflicht.
  */
-meeting_notice?: MeetingNoticeSettings; 
+meeting_notice?: MeetingNoticeSettings;
 /**
  * Effort fuer Abo-Modelle ueber die CLI, wenn das Modell keinen eigenen
  * hat (`low` … `max`). Vorgabe `medium`.
  */
-llm_default_effort?: string; 
+llm_default_effort?: string;
 /**
  * Neue Modelle der Anbieter uebernehmen: `ask` (beim ersten Fund fragen),
  * `on` (aelteres derselben Familie ersetzen) oder `off` (nur als "neu"
  * kennzeichnen). Siehe `managers::llm::updates`.
  */
-llm_auto_update_models?: string; 
+llm_auto_update_models?: string;
 /**
  * Veraltet (lva#745): ohne Wirkung, die App aktualisiert keine CLI.
  * Standard aus; Schema 7 setzt ein altes true einmalig auf false.
  */
-cli_auto_update?: boolean; 
+cli_auto_update?: boolean;
 /**
  * Firmenrichtlinie (lva#831): Direktdownloads der Abo-Programme sperren.
  */
-cli_download_disabled?: boolean; 
+cli_download_disabled?: boolean;
 /**
  * Explizit gewaehlte lokale Programme, nach Vorlagenkennung.
  */
-llm_cli_paths?: Partial<{ [key in string]: string }>; 
+llm_cli_paths?: Partial<{ [key in string]: string }>;
 /**
  * Erkennungsverlauf der Modelle, siehe [`LlmModelSeen`].
  */
-llm_model_history?: LlmModelSeen[]; 
+llm_model_history?: LlmModelSeen[];
 /**
  * Superseded by `dictation_audio` (schema 4 migrates `true` to `Mute`).
  * Kept so older stores still deserialize; no longer read by the audio path.
  */
-mute_while_recording?: boolean; dictation_audio?: DictationAudio; 
+mute_while_recording?: boolean; dictation_audio?: DictationAudio;
 /**
  * Target master volume in percent while dictating with `Duck`.
  */
-dictation_audio_duck_percent?: number; append_trailing_space?: boolean; app_language?: string; theme?: Theme; 
+dictation_audio_duck_percent?: number; append_trailing_space?: boolean; app_language?: string; theme?: Theme;
 /**
  * Erscheinungsbild (SDK-Baustein „Erscheinungsbild“): Farbschema,
  * Kontrast, Animationen, Design und Akzent als JSON-Objekt. Die
  * Oberfläche prüft und normalisiert den Inhalt; `theme` bleibt der
  * Spiegel des Farbschemas für Fensterrahmen und Nebenfenster.
  */
-appearance?: string | null; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation; 
+appearance?: string | null; experimental_enabled?: boolean; lazy_stream_close?: boolean; keyboard_implementation?: KeyboardImplementation;
 /**
  * lva#874: bewusste Backend-Wahl oder Bestandsschutz eines eigenen Altkuerzels.
  */
-keyboard_hooks_explicitly_enabled?: boolean; 
+keyboard_hooks_explicitly_enabled?: boolean;
 /**
  * lva#874: nur bis zur ersten Registrierung eines migrierten Wunschkuerzels.
  */
-keyboard_hooks_migration_pending?: boolean; show_tray_icon?: boolean; paste_delay_ms?: number; paste_delay_after_ms?: number; typing_tool?: TypingTool; external_script_path?: string | null; custom_filler_words?: string[] | null; transcribe_accelerator?: TranscribeAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; transcribe_gpu_device?: number; extra_recording_buffer_ms?: number; vad_enabled?: boolean; 
+keyboard_hooks_migration_pending?: boolean; show_tray_icon?: boolean; paste_delay_ms?: number; paste_delay_after_ms?: number; typing_tool?: TypingTool; external_script_path?: string | null; custom_filler_words?: string[] | null; transcribe_accelerator?: TranscribeAcceleratorSetting; ort_accelerator?: OrtAcceleratorSetting; transcribe_gpu_device?: number; extra_recording_buffer_ms?: number; vad_enabled?: boolean;
 /**
  * Emit each spoken sentence as soon as the speaker pauses, instead of
  * pasting the whole dictation in one block when recording stops.
  * With a streaming-capable model, insert committed text at the caret while
  * the user is still speaking instead of pasting once at the end.
  */
-stream_injection?: boolean; 
+stream_injection?: boolean;
 /**
  * Agreeing hypotheses a prefix needs before streaming freezes it and it
  * may be typed into the document. Lower reacts faster, higher is safer;
  * 0 keeps the library default (3). Committed text cannot be retracted
  * from a foreign window, so this trades latency against correctness.
  */
-stream_commit_agreement?: number; 
+stream_commit_agreement?: number;
 /**
  * Microphone sensitivity, 0.0 (only loud, close speech counts) to 1.0
  * (picks up quiet speech, and more background noise with it). Mapped onto
  * the Silero VAD threshold, inverted: more sensitive means a lower
  * threshold. 0.5 reproduces the previous fixed threshold of 0.3.
  */
-mic_sensitivity?: number; 
+mic_sensitivity?: number;
 /**
  * Right-hand attention context for Parakeet-family cache-aware streaming,
  * in encoder frames. This is what actually governs how long the model
  * waits before committing a word: less look-ahead, less delay, less
  * accuracy. 0 keeps the model's own default.
- * 
+ *
  * **Only values the model was trained for are accepted.** Nemotron
  * Streaming 3.5 lists `13, 6, 3, 0` — at roughly 80 ms per frame that is
  * about 1.0 s, 480 ms, 240 ms and none. Anything else is rejected by the
  * engine; the app then falls back to the default and logs the accepted
  * values, so read the log rather than guessing.
  */
-stream_lookahead_frames?: number; 
+stream_lookahead_frames?: number;
 /**
  * Run local Ollama-based refinement for text that continuous streaming has
  * already inserted into the target application.
  */
-refine_enabled?: boolean; 
+refine_enabled?: boolean;
 /**
  * Exact Ollama model name. When absent, the refiner chooses from the live
  * local model list using its allowlisted preference order.
  */
-refine_model?: string | null; refine_sentence_timeout_ms?: number; refine_final_timeout_ms?: number; segment_injection?: boolean; 
+refine_model?: string | null; refine_sentence_timeout_ms?: number; refine_final_timeout_ms?: number; segment_injection?: boolean;
 /**
  * Silence after speech, in ms, that counts as a sentence boundary.
  */
-segment_pause_ms?: number; 
+segment_pause_ms?: number;
 /**
  * Which recording overlay to show: None / Minimal / Live. Streaming mode is
  * not gated on this — that follows model capability. Migrated from the old
  * `overlay_position` (position `none` → style `None`).
  */
-overlay_style?: OverlayStyle; 
+overlay_style?: OverlayStyle;
 /**
  * TP1 Vorlesen: Fish-Speech-Installationsverzeichnis (enthält .venv und tools/).
  */
-tts_fish_dir?: string; 
+tts_fish_dir?: string;
 /**
  * Port des lokalen TTS-Servers; Host ist fest 127.0.0.1.
  */
-tts_port?: number; 
+tts_port?: number;
 /**
  * Fester Sampling-Seed → konsistente Stimme, solange keine Referenzstimme (TP2) gewählt ist.
  */
-tts_seed?: number; 
+tts_seed?: number;
 /**
  * Leerlauf in Minuten, nach dem ein selbst gestarteter Server beendet wird (0 = nie).
  */
-tts_idle_minutes?: number; 
+tts_idle_minutes?: number;
 /**
  * Obergrenze vorzulesender Zeichen; längere Texte werden mit Hinweis gekürzt.
  */
-tts_max_chars?: number; 
+tts_max_chars?: number;
 /**
  * Aktive Referenzstimme (reference_id im Fish-Server) oder None =
  * Seed-Standardstimme. TP2 Stimmen klonen.
  */
-tts_voice?: string | null; 
+tts_voice?: string | null;
 /**
  * Server mit torch.compile starten (triton-windows). Gemessen 2026-08-18:
  * RTF 0,63–0,72 statt ~6 (9x), dafür ~60 s längerer Serverstart.
  */
-tts_compile?: boolean; 
+tts_compile?: boolean;
 /**
  * Zielsprache der Audio-Übersetzung (TP3), als englischer Sprachname
  * für den Übersetzungs-Prompt (z. B. "English", "German").
  */
-tts_translate_lang?: string; 
+tts_translate_lang?: string;
 /**
  * Wiedergabelautstärke des Vorlesens (0.0–1.0), unabhängig von den
  * Feedback-Sounds.
  */
-tts_volume?: number; 
+tts_volume?: number;
 /**
  * Alle Stimmen auf denselben Pegel bringen (-20 LUFS nach ITU-R
  * BS.1770-4) — beim Aufnehmen/Importieren einer Referenz und beim
  * Vorlesen. Aus bedeutet: der rohe Pegel des Servers, wie er kommt.
  */
-tts_normalize?: boolean; 
+tts_normalize?: boolean;
 /**
  * Den Fish-Speech-Server schon beim Start der App hochfahren.
- * 
+ *
  * Verkürzt die Wartezeit nicht — sie verlagert sie dorthin, wo man
  * ohnehin etwas anderes tut. Standardmäßig aus: der Server belegt rund
  * 17 GB Grafikspeicher, und wer die App nur zum Diktieren öffnet, will
  * das nicht.
  */
-tts_prewarm?: boolean; 
+tts_prewarm?: boolean;
 /**
  * Klangbearbeitung der Sprache: Hochpass, Rauschgatter, Kompressor,
  * Begrenzer. Wirkt an drei Stellen — beim Aufnehmen und Importieren
  * einer Referenzstimme, beim Vorlesen und beim Datei-Export. Am meisten
  * bringt sie bei der Referenz: Fish Speech klont, was darin steckt.
  */
-tts_enhance?: boolean; 
+tts_enhance?: boolean;
 /**
  * Wie stark die Klangbearbeitung eingreift.
  */
-tts_enhance_strength?: Strength; 
+tts_enhance_strength?: Strength;
 /**
  * Referenzaufnahmen fuers Klonen selbst transkribieren. Das
  * Transkript (`sample.lab`) muss zur Aufnahme passen, sonst lernt
@@ -10923,47 +10923,47 @@ tts_enhance_strength?: Strength;
  * Vorgabe; aus geschaltet bleibt das Textfeld leer und wartet auf
  * Eingabe, wie vor diesem Schalter.
  */
-tts_reference_auto_transcribe?: boolean; 
+tts_reference_auto_transcribe?: boolean;
 /**
  * Wiedergabegeschwindigkeit (0.5–2.0; verändert per Resampling auch die
  * Tonhöhe leicht — kleiner Bereich um 1.0 klingt natürlich).
  */
-tts_speed?: number; 
+tts_speed?: number;
 /**
  * Sprachfluss (0–1): Länge der Pausen an Komma, Satz- und Absatzende.
  * 0 zügig, 0,5 Hörbuch-Standard, 1 ruhig.
  */
-tts_flow?: number; 
+tts_flow?: number;
 /**
  * Ausgabeformat für den Datei-Export ("wav" | "mp3" | "opus") — der
  * Fish-Server encodiert direkt.
  */
-tts_export_format?: string; 
+tts_export_format?: string;
 /**
  * Bitrate des MP3-Exports in kbit/s. Nur 128, 192, 256 und 320 sind
  * erlaubt; gelesen wird immer über `clamp_tts_export_bitrate`, damit ein
  * von Hand verbogener Wert nichts kaputtmacht.
  */
-tts_export_bitrate?: number; 
+tts_export_bitrate?: number;
 /**
  * Windows-Explorer-Kontextmenü „Mit Local Voice AI vorlesen" für
  * Dokumente (txt/md/pdf/docx). Benutzer-Registry, kein Admin nötig.
  */
-tts_context_menu?: boolean; 
+tts_context_menu?: boolean;
 /**
  * TTS-Engine des Vorlesens: "fish" (Standard, GPU) oder "piper" (CPU,
  * Paket E1). Unbekannte Werte fallen auf Fish zurück.
  */
-tts_engine?: string; 
+tts_engine?: string;
 /**
  * Engine für die schnelle Vorschau ("" = aus): spricht sofort mit einer
  * leichten CPU-Stimme, während die Hauptengine noch lädt.
  */
-tts_preview_engine?: string; 
+tts_preview_engine?: string;
 /**
  * Gewählte Piper-Stimme (Modellkennung) oder None = keine gewählt.
  */
-tts_piper_voice?: string | null; 
+tts_piper_voice?: string | null;
 /**
  * Sprachausgabe-Anbieter (Goal tts-provider, P3a): Konfiguration von
  * phonon / openai-speech / ollama-speech samt Opt-in, Lizenz-
@@ -10972,35 +10972,35 @@ tts_piper_voice?: string | null;
  * über die `tts_provider_*`-Befehle, nie über diesen Schlüssel (siehe
  * `managers::tts::providers::policy`).
  */
-tts_providers?: TtsProvidersSettings; 
+tts_providers?: TtsProvidersSettings;
 /**
  * Piper: Sprache je Satz erkennen und die passende geladene Stimme nehmen.
  */
-tts_piper_auto_language?: boolean; 
+tts_piper_auto_language?: boolean;
 /**
  * Skript-Pruefung im Vorlesen: vor dem Vorlesen bzw. Speichern werden
  * Sprechermarker ohne Stimme und Tags, die die aktive Engine nicht
  * kennt, gefunden und angezeigt. Ein Befund blockiert nichts, fragt aber
  * nach. Aus = keine Pruefung, keine Anzeige.
  */
-tts_script_check?: boolean; 
+tts_script_check?: boolean;
 /**
  * T2 Tag-Palette: favorisierte Tag-Ids (Registry-`id`, z. B. "whisper").
  * Reine UI-Bequemlichkeit, kein Wirkungsfeld — die Reihenfolge ist die
  * Einfuege-Reihenfolge in der Palette, nicht alphabetisch.
  */
-tts_tag_favorites?: string[]; 
+tts_tag_favorites?: string[];
 /**
  * T4 Auto-Tagging: welcher Provider die Tag-Vorschläge liefert.
  * "" = aktiver Post-Processing-Provider, "anthropic" = fest Claude
  * (Modell aus `tts_tag_model`). Der Anthropic-Key selbst wird NICHT
  * hier gepflegt, sondern im bestehenden Post-Processing-Tab.
  */
-tts_tag_provider?: string; 
+tts_tag_provider?: string;
 /**
  * T4 Auto-Tagging: Claude-Modell, wenn `tts_tag_provider == "anthropic"`.
  */
-tts_tag_model?: string; 
+tts_tag_model?: string;
 /**
  * Auto-Tagging mit einem LOKALEN Ollama: auf welchem Gerät das Modell
  * läuft. "auto" = GPU nur, wenn der TTS-Server sie gerade nicht braucht
@@ -11008,29 +11008,29 @@ tts_tag_model?: string;
  * "gpu" = immer GPU (schnell, kann neben Fish-Speech knapp werden).
  * Bei entfernten Anbietern wirkungslos.
  */
-tts_tag_device?: string; 
+tts_tag_device?: string;
 /**
  * Sprache der Tags im Vorlesetext: "auto" (= Oberflaeche), "de", "en".
  * Betrifft nur Anzeige und Einfuegen; die Engine bekommt immer die
  * englische Form.
  */
-tts_tag_language?: string; 
+tts_tag_language?: string;
 /**
  * Auto-Tagging-Vorlagen (Dialog vor dem Lauf): benannte Einstellungen,
  * die ein neues Projekt uebernehmen kann.
  */
-tts_autotag_presets?: AutoTagPreset[]; 
+tts_autotag_presets?: AutoTagPreset[];
 /**
  * Zuletzt benutzte Auto-Tagging-Einstellungen — Vorbelegung fuer eine
  * Seite, die noch keine eigenen hat.
  */
-tts_autotag_last?: AutoTagOptions | null; 
+tts_autotag_last?: AutoTagOptions | null;
 /**
  * M8 Meetings: wie lange Audiodateien nach einer Aufnahme/einem Import
  * aufbewahrt werden, bevor sie hart gelöscht werden. Default: sobald ein
  * Protokoll existiert (Spec Default-Verhalten).
  */
-meeting_audio_retention?: MeetingAudioRetention; 
+meeting_audio_retention?: MeetingAudioRetention;
 /**
  * M8 Meetings: eigene Sprachabsicht der Meeting-Transkription ("auto" oder
  * ein Sprachcode). Bewusst getrennt vom Diktat (`selected_language`), und
@@ -11039,62 +11039,62 @@ meeting_audio_retention?: MeetingAudioRetention;
  * Protokoll, das wegen einer Diktat-Einstellung englisch erscheint, ist
  * ein Defekt).
  */
-meeting_language?: string; 
+meeting_language?: string;
 /**
  * M8 Meetings: eigenes Transkriptionsmodell fuer Besprechungen/Importe.
  * None/leer = wie das Diktat (`selected_model`). Streaming-Modelle sind
  * fuers Diktat optimiert; Meetings transkribieren in Batches und
  * profitieren von Batch-Modellen (z. B. Parakeet V3).
  */
-meeting_model?: string | null; 
+meeting_model?: string | null;
 /**
  * Genaues Modell fuer schwierige Aufnahmen: damit laesst sich ein einzelner
  * Verlaufseintrag erneut transkribieren, waehrend das Diktatmodell
  * (`selected_model`) geladen bleibt. None/leer = nicht eingerichtet.
  */
-accurate_model?: string | null; 
+accurate_model?: string | null;
 /**
  * M1-P1f: Systemton (Loopback) ist beim Start einer Besprechung
  * vorangehakt. Die Oberflaeche merkt sich die letzte Wahl hier; ohne den
  * Schluessel (aeltere settings.json) gilt `true`.
  */
-meeting_capture_system?: boolean; 
+meeting_capture_system?: boolean;
 /**
  * M1-P1f (E2): KI-Notizen starten automatisch, sobald das Live-Transkript
  * endgueltig ist (`MeetingEvent::TranscriptFinal`). Import loest nie aus.
  */
-meeting_auto_enhance?: boolean; 
+meeting_auto_enhance?: boolean;
 /**
  * M1-P1f: Vorlage, die neue Besprechungen vorbelegt. `None` = die
  * Standardvorlage (`builtin:allgemein`).
  */
-meeting_default_template_id?: string | null; 
+meeting_default_template_id?: string | null;
 /**
  * M4-P4b (E6): semantische Suche in Besprechungen (Vektoren ueber das
  * Embedding-Modell BGE-M3). Wirkt erst, wenn das Modell per Knopf
  * heruntergeladen ist; ohne den Schluessel gilt `true`.
  */
-meeting_semantic_search?: boolean; 
+meeting_semantic_search?: boolean;
 /**
  * Buch-Gespraech (lva#308): Schluessel `Verbindung::Modell` (je Modell,
  * lva#309), an die Buchauszuege gesendet werden duerfen. Lokale Modelle
  * brauchen keine Freigabe; ein anderes Modell ohne Eintrag ergibt den Code
  * `consent_required`.
  */
-book_talk_cloud_consent?: string[]; 
+book_talk_cloud_consent?: string[];
 /**
  * Buch-Gespraech (lva#308): Schalter „KI-Antworten (Vorschau)“, Standard
  * aus. Ein: auch Tupel ohne Eval-Eintrag (ungeprueft) antworten, mit
  * Vorschau-Kennzeichnung in der Oberflaeche; Tupel mit Status
  * „durchgefallen“ (`book_talk_eval_pass.json`) nie. Aus: nur Fundstellen.
  */
-book_talk_enabled?: boolean; 
+book_talk_enabled?: boolean;
 /**
  * Buch-Gespraech (lva#320, Spec 11.3): Das gekoppelte iPhone darf die
  * freigegebenen Abo-Modelle (Claude, Codex) ueber diesen PC nutzen. Standard
  * aus; nur dann veroeffentlicht der PC seine Modellliste im Hub.
  */
-book_talk_relay_enabled?: boolean; 
+book_talk_relay_enabled?: boolean;
 /**
  * Buch-Gespraech (lva#334): Schalter „Abo-Vorschau“ fuer Claude Code und
  * Codex ueber das Abo. Standard aus; nur nach dem Risikohinweis
@@ -11103,25 +11103,25 @@ book_talk_relay_enabled?: boolean;
  * Relay-Anfragen, aber nur mit gueltigem Tupel in
  * `book_talk_preview_bindings`.
  */
-book_talk_subscription_preview?: boolean; 
+book_talk_subscription_preview?: boolean;
 /**
  * Buch-Gespraech (lva#334): beim Einschalten gebundene Tupel (Anbieter,
  * Modell, CLI-Version, SHA-256 des Programms) je Abo-Modell. Weicht eines
  * ab, ist die Freigabe fuer dieses Modell ungueltig (erneut bestaetigen).
  */
-book_talk_preview_bindings?: PreviewBinding[]; 
+book_talk_preview_bindings?: PreviewBinding[];
 /**
  * Stimmprofile 2a: Vorschläge „klingt wie …, zusammenführen?“ aus Stimmabdrücken
  * innerhalb einer Besprechung (CAM++). Wirkt erst, wenn das Modell per Knopf
  * geladen ist; ohne den Schluessel gilt `true`. Kein Abgleich ueber Besprechungen.
  */
-meeting_voice_suggestions?: boolean; 
+meeting_voice_suggestions?: boolean;
 /**
  * Ablage D6: semantische Suche (lokale Vektoren mit multilingual-e5-small). Wirkt erst, wenn
  * das Modell geladen ist; ohne Modell bleibt die Suche lexikalisch. Standard aus dem Eval-Tor
  * (`ablage::semantik::SEMANTIK_STANDARD`).
  */
-ablage_semantische_suche?: boolean; 
+ablage_semantische_suche?: boolean;
 /**
  * D3 (#70): Bildanalyse fuer Folien. Gemma 4 E4B liest den Text erkannter Folien neu
  * (Zahlen und Tabellen stimmen) und beschreibt sie; dafuer startet der lokale Server
@@ -11129,26 +11129,26 @@ ablage_semantische_suche?: boolean;
  * Download, die Analyse braucht eine Grafikkarte); ohne die Voraussetzungen bleibt es
  * bei der Windows-Texterkennung, auch wenn der Schalter an ist.
  */
-meeting_slide_vision?: boolean; 
+meeting_slide_vision?: boolean;
 /**
  * M2-P2c2: Echo-Unterdrückung der Ich-Spur (`auto` | `on` | `off`). Ohne
  * den Schlüssel (ältere settings.json) gilt `auto`.
  */
-meeting_echo_cancellation?: MeetingEchoCancellation; 
+meeting_echo_cancellation?: MeetingEchoCancellation;
 /**
  * M2-P2d: Enddurchlauf nach dem Stopp: `auto` (mit GPU Qwen3-ASR 1.7B
  * bzw. Whisper large-v3, nur CPU: Live-Transkript = Endtranskript), `off`
  * oder eine Modell-ID (laeuft auch auf der CPU). Ohne den Schluessel
  * (aeltere settings.json) gilt `auto`.
  */
-meeting_final_model?: string; 
+meeting_final_model?: string;
 /**
  * M3-P3b: Sprechertrennung nach dem Stopp, beim Import und bei der
  * Neu-Transkription: `auto` (Standard, lokal, keine Speicherung
  * biometrischer Merkmale) oder `off`. Ohne den Schluessel (aeltere
  * settings.json) gilt `auto`; jeder andere Wert als `off` zaehlt als `auto`.
  */
-meeting_diarization?: string; 
+meeting_diarization?: string;
 /**
  * U7: wie viele Dateien der Import-Warteschlange gleichzeitig transkribiert
  * werden: 0 = Automatisch (Standard, nach Kernen, Arbeits- und
@@ -11159,94 +11159,94 @@ meeting_diarization?: string;
  * zaehlen als 4. Schema 5 stellt den alten Standard 1 einmalig auf
  * Automatisch um.
  */
-meeting_import_parallel?: number; 
+meeting_import_parallel?: number;
 /**
  * lva#806: Hoerbuchbudget, am naechsten Audioblock wirksam.
  */
-audiobook_tempo?: AudiobookTempo; 
+audiobook_tempo?: AudiobookTempo;
 /**
  * M5-P5c (F16): Ad-hoc-Erkennung laufender Besprechungen ueber die
  * Mikrofonnutzung: `off` | `meeting_apps` (Standard) | `all_apps`. Nur ein
  * Hinweis, nie ein automatischer Start.
  */
-meeting_detect_mode?: DetectMode; 
+meeting_detect_mode?: DetectMode;
 /**
  * M5-P5c: Programme, die nie gemeldet werden (Dateiname, Anzeigename oder
  * Teil des Registry-Schluessels, ohne Gross-/Kleinschreibung).
  */
-meeting_detect_ignored_apps?: string[]; 
+meeting_detect_ignored_apps?: string[];
 /**
  * M6-P6c: Meine E-Mail-Adressen. Personen mit diesen Adressen zaehlen bei
  * der Follow-up-Mail als "ich" und werden nicht Empfaenger. Ohne den
  * Schluessel (aeltere settings.json) leer.
  */
-meeting_self_emails?: string[]; 
+meeting_self_emails?: string[];
 /**
  * U8: Mein Name. Der Kanal "Ich" und der dominante Sprecher am Mikrofon
  * tragen ihn (statt "Ich"); in Personen ist er als "ich" markiert. Ohne den
  * Schluessel (aeltere settings.json) oder leer: "Ich".
  */
-meeting_self_name?: string | null; 
+meeting_self_name?: string | null;
 /**
  * Briefkopf fuer Word- und PDF-Export (Entwurf 2026-10-13, Etappe 2): Id eines
  * Profils `lva.briefkopf/1`. Ohne den Schluessel: `neutral` (Owner-Annahme 3).
  */
-document_letterhead_id?: string; 
+document_letterhead_id?: string;
 /**
  * M5-P5b (E11): Vorlauf der Erinnerung vor einem Termin in Sekunden;
  * 0 = Erinnerung aus. Ohne den Schluessel (aeltere settings.json) gilt 60.
  */
-meeting_reminder_lead_s?: number; 
+meeting_reminder_lead_s?: number;
 /**
  * M5-P5b (E11): auch Termine ohne Teilnehmende und ohne Beitritts-Adresse
  * erinnern. Standard aus: ein Einzeltermin ohne Gegenueber ist keine Besprechung.
  */
-meeting_reminder_all_events?: boolean; 
+meeting_reminder_all_events?: boolean;
 /**
  * G4 (#499): vor einem Termin zwei bis drei offene Punkte aus den eigenen
  * frueheren Notizen zeigen („Vorbereitet aus deinen letzten Notizen“). Standard an.
  */
-meeting_prep_enabled?: boolean; 
+meeting_prep_enabled?: boolean;
 /**
  * G4 (#499): die Vorbereitung vorab fuer die Termine des Tages erzeugen (nach dem
  * ersten Kalenderabruf des Tages), nur mit einem lokalen Modell. Standard aus.
  */
-meeting_prep_prefetch?: boolean; 
+meeting_prep_prefetch?: boolean;
 /**
  * M6-P6e (F21, E13): der lokale MCP-Server (`local-voice-ai.exe --mcp`)
  * gibt Besprechungsinhalte an einen KI-Client weiter. Standard AUS; der
  * Server liest diese Datei bei jedem Aufruf frisch (`mcp::read_settings`),
  * der Name des Feldes ist dort fest verdrahtet (ein Test haelt beide zusammen).
  */
-meeting_mcp_enabled?: boolean; 
+meeting_mcp_enabled?: boolean;
 /**
  * M6-P6e (E13): darf der MCP-Server auch das Transkript liefern (`get_transcript`,
  * Treffer aus dem Transkript)? Nur wirksam mit `meeting_mcp_enabled`.
  */
-meeting_mcp_include_transcript?: boolean; 
+meeting_mcp_include_transcript?: boolean;
 /**
  * G9a-2 (lva#578, ADR-0031 E2.6): Eigene Domänen. `example.org` gilt genau,
  * `*.example.org` auch für Subdomänen. Ohne Eintrag ist keine Besprechung intern, KI-Clients
  * (MCP, Agentenbrücke) sehen dann nur Besprechungen, die als extern bestätigt sind und nur
  * mit `meeting_cloud_with_externals`. Der MCP-Server liest den Schlüssel selbst.
  */
-meeting_own_domains?: string[]; 
+meeting_own_domains?: string[];
 /**
  * G9a-2: „Cloud-Modelle in Besprechungen mit Externen“. Standard AUS.
  */
-meeting_cloud_with_externals?: boolean; 
+meeting_cloud_with_externals?: boolean;
 /**
  * ADR-0028 A2 (E4): Ansagen und S0-Vorlagen der Oberflaeche (lokale Einstufung S0-S3).
  * Standard AN. Steuert NUR die Oberflaeche; das Tor vor dem Modellaufruf (Rust,
  * `assistent::tor`) bleibt immer aktiv.
  */
-assistent_einstufung_aktiv?: boolean; 
+assistent_einstufung_aktiv?: boolean;
 /**
  * Stufe 2 des Sprachgesprächs: darf die Sprach-KI Transkripte von Besprechungen lesen
  * (`meeting_transcript`, Treffer aus dem Transkript)? Getrennt vom MCP-Server; Standard AUS
  * (ADR-0021).
  */
-voice_call_read_transcripts?: boolean; 
+voice_call_read_transcripts?: boolean;
 /**
  * Wissensbereiche, die das Sprachgespräch nachschlagen darf (Schlüssel aus
  * `agent_bridge::voice::areas::Area`: `meetings`, `dictations`, `conversations`,
@@ -11254,29 +11254,29 @@ voice_call_read_transcripts?: boolean;
  * Das Transkript ist der Unterschalter `voice_call_read_transcripts` und wirkt nur mit
  * `meetings`. Getrennt von den Rechten externer Agenten.
  */
-voice_call_knowledge?: string[]; 
+voice_call_knowledge?: string[];
 /**
  * Notizbuch-Abschnitte, die das Gespräch lesen darf (lva#396 N2, Spec lva#398 §3.2), nur
  * zusammen mit dem Bereich `notebook`: `abschnitt:<id>` oder `notizbuch:<id>` (ganzes
  * Notizbuch samt künftiger Abschnitte). Standard LEER: dann ist nichts sichtbar.
  */
-voice_call_notebook_sections?: string[]; 
+voice_call_notebook_sections?: string[];
 /**
  * Globaler Sprachassistent (lva#325): Abrufindex über die freigegebenen Bereiche
  * (`voice_call_knowledge`, inkl. `books`, `book_notes`, `ki_docs`). Standard AUS: dann
  * kein Indexaufbau, kein Vorwärmen, kein Abruf. Freischaltung erst nach Eval-Tor (Plan M8).
  */
-voice_global_context_enabled?: boolean; 
+voice_global_context_enabled?: boolean;
 /**
  * Stufe 3 des Sprachgesprächs: aus Korrekturen lernen (ADR-0021). Standard AUS; ohne diesen
  * Schalter wird kein Paar gespeichert.
  */
-speech_learning_enabled?: boolean; 
+speech_learning_enabled?: boolean;
 /**
  * Gelernte Paare mit genug Vorkommen gleich in `custom_words` übernehmen statt vorzuschlagen.
  * Standard AUS; wirkt nur bei `speech_learning_enabled`.
  */
-speech_learning_auto_apply?: boolean; 
+speech_learning_auto_apply?: boolean;
 /**
  * M5-P5f (E14): Anwendungs-(Client-)ID der EIGENEN Entra-App fuer die
  * Microsoft-Anmeldung (oeffentlicher Client, Weiterleitungs-URI
@@ -11284,18 +11284,18 @@ speech_learning_auto_apply?: boolean;
  * Anmeldung gesperrt. Keine Geheimnisse (das Erneuerungs-Token liegt DPAPI-
  * verschluesselt in `secrets/`).
  */
-calendar_graph_client_id?: string | null; 
+calendar_graph_client_id?: string | null;
 /**
  * M5-P5f: Verzeichnis (Tenant) der Anmeldung; `None` = `common`.
  */
-calendar_graph_tenant?: string | null; 
+calendar_graph_tenant?: string | null;
 /**
  * A2 (Goal Integrationen, E1): Schalter „privat/experimentell“. An UND ein
  * selbst installiertes yt-dlp gefunden: A3 darf darueber Audio und Untertitel
  * fuer den eigenen Gebrauch holen. Standard AUS; yt-dlp wird weder gebuendelt
  * noch geladen. Bleibt auf dem Geraet (kein Sync).
  */
-meeting_youtube_private?: boolean; 
+meeting_youtube_private?: boolean;
 /**
  * A2: Pfad (Datei oder Ordner) eines selbst installierten yt-dlp; `None` =
  * im PATH suchen. Bleibt auf dem Geraet.
@@ -11304,11 +11304,11 @@ meeting_youtube_tool_path?: string | null }
 /**
  * Eine Freigabe-Anfrage: ein Aufrufer will etwas tun, das „fragen“ verlangt.
  */
-export type Approval = { id: string; created_at: number; caller: string; integration_id: string | null; 
+export type Approval = { id: string; created_at: number; caller: string; integration_id: string | null;
 /**
  * Faehigkeit oder Werkzeugname.
  */
-tool_or_capability: string; 
+tool_or_capability: string;
 /**
  * Fuer den Menschen: Ziel und Kurzfassung der Argumente, ohne Geheimnisse.
  */
@@ -11316,7 +11316,7 @@ args_preview: string | null; state: ApprovalState; decided_at: number | null }
 /**
  * Zustand einer Freigabe-Anfrage.
  */
-export type ApprovalState = "pending" | "approved" | "denied" | "expired" | 
+export type ApprovalState = "pending" | "approved" | "denied" | "expired" |
 /**
  * Eine genehmigte Anfrage wurde eingeloest (einmalig).
  */
@@ -11324,19 +11324,19 @@ export type ApprovalState = "pending" | "approved" | "denied" | "expired" |
 /**
  * Bewertung eines Modells unter einem Profil.
  */
-export type Assessment = { verdict: Verdict; 
+export type Assessment = { verdict: Verdict;
 /**
  * Laeuft das Modell bei einem Anbieter (nicht auf diesem Rechner)?
  */
-cloud: boolean; 
+cloud: boolean;
 /**
  * Serverstandorte als ISO-3166-Kuerzel ("US", "FR"), "EU" fuer EU-weit.
  */
-countries: string[]; 
+countries: string[];
 /**
  * Gruende als Kennungen (uebersetzt in der Oberflaeche), wichtigster zuerst.
  */
-reasons: string[]; 
+reasons: string[];
 /**
  * Woher die Angaben stammen (URL) und wann sie geprueft wurden.
  */
@@ -11352,15 +11352,15 @@ export type AssistentenAktiv = { id: string | null; belegt: boolean }
 /**
  * Eine Datei des Verzeichnisses: der Text (unverändert, nicht kodiert) oder der Grund, warum es keinen gibt.
  */
-export type AssistentenDatei = { 
+export type AssistentenDatei = {
 /**
  * Dateiname mit Endung (`eigen-abc.json`).
  */
-name: string; 
+name: string;
 /**
  * Der Text der Datei, wenn sie gelesen wurde.
  */
-inhalt: string | null; 
+inhalt: string | null;
 /**
  * Der Grund, wenn nicht.
  */
@@ -11368,41 +11368,41 @@ abgewiesen: Abweisung | null }
 /**
  * Fehler der Befehle. Ein Fehler ändert nie etwas am Verzeichnis.
  */
-export type AssistentenFehler = 
+export type AssistentenFehler =
 /**
  * Die Id verletzt das Muster oder ist ein Windows-Gerätename.
  */
-"invalid_id" | 
+"invalid_id" |
 /**
  * Vorbehaltene Id (`alles`, `aktiv`, `vorlage-…`): nicht zu speichern, zu löschen oder als Datei zu lesen.
  */
-"reserved_id" | 
+"reserved_id" |
 /**
  * Es gibt die Datei (für den Speicher) nicht.
  */
-"not_found" | 
+"not_found" |
 /**
  * Der Text ist größer als 256 KiB.
  */
-"too_large" | 
+"too_large" |
 /**
  * Schon 200 Dateien im Verzeichnis.
  */
-"too_many" | 
+"too_many" |
 /**
  * Unter dieser Id liegt etwas, das nicht der erwartete eigene Stand ist (abgewiesene Datei, fremde
  * Änderung, jenseits der Auswahl, belegte `aktiv.json`). Es wird nichts verändert.
  */
-"occupied" | 
+"occupied" |
 /**
  * Schreiben oder Löschen ist fehlgeschlagen (Datenträger voll, gesperrt, kein Zugriff). Der alte
  * Stand bleibt.
  */
-"write_failed" | 
+"write_failed" |
 /**
  * Das Verzeichnis ließ sich nicht lesen.
  */
-"read_failed" | 
+"read_failed" |
 /**
  * Das Verzeichnis der Assistenten ist ein Link (Symlink, unter Windows Junction oder anderer Reparse-Punkt):
  * nichts wird gelesen, geschrieben oder gelöscht, auch nicht außerhalb.
@@ -11411,25 +11411,25 @@ export type AssistentenFehler =
 /**
  * Alles, was im Verzeichnis liegt, in einem Zug (unter der Sperre, also ein stimmiger Stand).
  */
-export type AssistentenListe = { 
+export type AssistentenListe = {
 /**
  * Die Dateien, nach Bytes des Namens sortiert; eine belegte `aktiv.json` (kein Verzeichnis) steht am Ende.
  */
-dateien: AssistentenDatei[]; 
+dateien: AssistentenDatei[];
 /**
  * Die Id in `aktiv.json`, wenn sie ein Auswahldokument ist (ob es das Profil gibt, prüft TypeScript).
  */
-aktiv_id: string | null; 
+aktiv_id: string | null;
 /**
  * `aktiv.json` ist belegt (kein Auswahldokument): `voice_assistant_active_set` meldet `occupied`.
  */
 aktiv_belegt: boolean }
-export type Attendee = { 
+export type Attendee = {
 /**
  * Klein geschrieben, ohne `mailto:`; `None`, wenn die Quelle keine
  * Adresse liefert (nur ein Name).
  */
-email: string | null; name: string | null; organizer: boolean; 
+email: string | null; name: string | null; organizer: boolean;
 /**
  * Wird erst von der Personen-/Einstellungsschicht gesetzt (P5b/P5d).
  */
@@ -11440,24 +11440,24 @@ export type AudioDevice = { index: string; name: string; is_default: boolean }
  * Float) oder ein vollständiger WAV-Container.
  */
 export type AudioEncoding = "pcm16_le" | "f32_le" | "wav"
-export type AudioNote = { 
+export type AudioNote = {
 /**
  * Der Text, aus dem die Aufnahme entstand — vollstaendig, damit er
  * zurueck in den Editor kann.
  */
-text: string; 
+text: string;
 /**
  * Kennung der verwendeten Stimme; `None` ist die Standardstimme.
  */
-voice: string | null; 
+voice: string | null;
 /**
  * Seed der Standardstimme zum Zeitpunkt der Aufnahme.
  */
-seed: number; 
+seed: number;
 /**
  * Zeitpunkt in Millisekunden seit dem 01.01.1970.
  */
-created_ms: number; 
+created_ms: number;
 /**
  * Die Saetze mit ihrer Lage in der Aufnahme. Leer bei Aufnahmen aus
  * aelteren Fassungen — die Oberflaeche zeigt dann nur den Text.
@@ -11465,13 +11465,13 @@ created_ms: number;
 segments?: AudioSegment[] }
 /**
  * Ein Satz der Aufnahme mit seiner Lage in der Datei.
- * 
+ *
  * Damit kann die Wiedergabe mitlaufen: welcher Satz gerade klingt und wer
  * ihn spricht. Ohne Zeitmarken bliebe nur der Fortschrittsbalken, und in
  * einem Hoerspiel mit mehreren Sprechern sagt der nichts darueber, wo man
  * gerade ist.
  */
-export type AudioSegment = { text: string; 
+export type AudioSegment = { text: string;
 /**
  * Sprecher dieses Satzes; `None` ist die Stimme des Stuecks.
  */
@@ -11479,11 +11479,11 @@ voice: string | null; start_ms: number; end_ms: number }
 /**
  * Inhalt von `sync-live.json`.
  */
-export type AudioSyncCache = { 
+export type AudioSyncCache = {
 /**
  * Fingerabdruck des Buchtexts; passt er nicht, ist der Cache verworfen.
  */
-text_key: string; points: SyncPoint[]; inserts: AudioSyncInsert[]; covered: AudioSyncSpan[]; 
+text_key: string; points: SyncPoint[]; inserts: AudioSyncInsert[]; covered: AudioSyncSpan[];
 /**
  * Von Hand gesetzte Stellen („dieser Satz ist gerade zu hören“). Sie
  * gehen den erkannten Punkten vor.
@@ -11500,11 +11500,11 @@ export type AudioSyncSpan = { from_ms: number; to_ms: number }
 /**
  * Ergebnis eines Fensters.
  */
-export type AudioSyncWindow = { points: SyncPoint[]; inserts: AudioSyncInsert[]; 
+export type AudioSyncWindow = { points: SyncPoint[]; inserts: AudioSyncInsert[];
 /**
  * Anteil der gehörten Wörter mit Treffer (0..1).
  */
-coverage: number; 
+coverage: number;
 /**
  * Hinweis für das nächste Fenster (Buchwort-Index nach dem letzten Treffer).
  */
@@ -11512,44 +11512,44 @@ next_hint: number | null; from_ms: number; to_ms: number }
 /**
  * Ein Teil (Datei) eines Hörbuchs.
  */
-export type AudioTrack = { 
+export type AudioTrack = {
 /**
  * Dateiname unter `<id>/audio/` (`teil_001.mp3`, …).
  */
-file: string; 
+file: string;
 /**
  * Anzeigename, beim Import der Dateiname ohne Endung.
  */
-title: string; duration_ms: number | null; 
+title: string; duration_ms: number | null;
 /**
  * Laufende Transkription dieses Teils (Import-Warteschlange).
  */
-transcript_job: string | null; 
+transcript_job: string | null;
 /**
  * Lange Einzeldatei in Abschnitten (lva#208): ein Auftrag je Zeitabschnitt.
  * Nicht leer: ersetzt `transcript_job`. Leer: wie bisher ein Auftrag je Teil.
  */
 transcript_jobs?: TranscriptPart[] }
-export type AudioVersion = { 
+export type AudioVersion = {
 /**
  * Dateiname unter `<id>/audio/`. Bei mehreren Teilen der erste Teil.
  */
-file: string; duration_ms: number | null; narrator: string | null; 
+file: string; duration_ms: number | null; narrator: string | null;
 /**
  * Laufende Transkription (Import-Warteschlange), bis der Text übernommen
  * ist. Gilt für Altbestand mit einer Datei; mehrteilige Hörbücher führen
  * den Auftrag je Teil in [`AudioTrack::transcript_job`].
  */
-transcript_job: string | null; 
+transcript_job: string | null;
 /**
  * Bleibt dem Hörbuch zugeordnet, auch wenn ein EPUB die Leseseite wird.
  */
-transcript_page_id?: string | null; 
+transcript_page_id?: string | null;
 /**
  * Teile eines mehrteiligen Hörbuchs in Hörreihenfolge. Leer bedeutet:
  * ein Teil, nämlich `file` ([`tracks_of`]).
  */
-tracks?: AudioTrack[]; 
+tracks?: AudioTrack[];
 /**
  * Zeitachse Text ↔ Audio aus dem Transkript (Absatzbeginn → Gesamt-ms).
  */
@@ -11558,7 +11558,7 @@ export type AudiobookTempo = "gentle" | "balanced" | "fast"
 /**
  * Ein Eintrag des Audit-Logs.
  */
-export type AuditEntry = { id: number; ts: number; caller: string; integration_id: string | null; capability: string | null; target: string | null; 
+export type AuditEntry = { id: number; ts: number; caller: string; integration_id: string | null; capability: string | null; target: string | null;
 /**
  * `ok`, `denied`, `error` oder `pending`.
  */
@@ -11575,28 +11575,28 @@ export type AusspracheTeil = { text: string; ersetzt: boolean }
 /**
  * Wie sich der Dienst anmeldet. Das Geheimnis steht immer im Fach `token`.
  */
-export type AuthKind = 
+export type AuthKind =
 /**
  * Das Geheimnis ist eine Webhook-Adresse (Schluessel im Pfad).
  */
-"webhook_url" | 
+"webhook_url" |
 /**
  * `Authorization: Bearer <token>`.
  */
-"bearer" | 
+"bearer" |
 /**
  * `Authorization: <token>` ohne Vorsilbe (ClickUp, monday, Linear-API-Key).
  */
-"raw_authorization" | 
+"raw_authorization" |
 /**
  * HTTP Basic mit E-Mail (Feld `email`) und Token (Atlassian; iCloud: Apple-ID und
  * app-spezifisches Passwort).
  */
-"basic_email_token" | 
+"basic_email_token" |
 /**
  * `x-api-token: <token>` (Pipedrive).
  */
-"api_token_header" | 
+"api_token_header" |
 /**
  * Trello: oeffentlicher API-Key (Feld `api_key`) und Nutzer-Token, als OAuth-Kopfzeile.
  */
@@ -11604,15 +11604,15 @@ export type AuthKind =
 /**
  * Wie eine automatische Wahl zustande kam.
  */
-export type AutoOutcome = 
+export type AutoOutcome =
 /**
  * Das Modell hat eine Vorlage der Liste benannt.
  */
-"model" | 
+"model" |
 /**
  * Leere oder unbekannte Antwort: "Allgemein".
  */
-"uncertain" | 
+"uncertain" |
 /**
  * Der Aufruf ist gescheitert (Fehler, Zeitlimit): "Allgemein".
  */
@@ -11628,19 +11628,19 @@ export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
  * Einstellungen eines Auto-Tagging-Laufs (Dialog vor dem Start; je Seite
  * persistiert, dazu Vorlagen in den Einstellungen).
  */
-export type AutoTagOptions = { 
+export type AutoTagOptions = {
 /**
  * Tags (Registry-`insert`), die das Modell bevorzugen soll.
  */
-preferred_tags: string[]; 
+preferred_tags: string[];
 /**
  * "sparse" | "balanced" | "rich" — wie dicht getaggt wird.
  */
-coverage: string; 
+coverage: string;
 /**
  * Freier Stil-Hinweis ("kindgerecht, ruhig", "dramatisch").
  */
-style_hint: string; 
+style_hint: string;
 /**
  * Obergrenze je Satz (1–3).
  */
@@ -11662,12 +11662,12 @@ export type Bereich = { von_ms: number; bis_ms: number }
 /**
  * Bestätigung der Einstufung durch den Nutzer beim Start oder nach einem Wechsel.
  */
-export type Bestaetigung = { 
+export type Bestaetigung = {
 /**
  * Vom Nutzer bestätigte Einstufung; zählt nur, wenn sie nicht lockerer ist als die
  * berechnete.
  */
-einstufung: Einstufung; 
+einstufung: Einstufung;
 /**
  * Fingerabdruck der Teilnehmerliste zum Zeitpunkt der Bestätigung.
  */
@@ -11677,54 +11677,54 @@ export type BindingResponse = { success: boolean; binding: ShortcutBinding | nul
 /**
  * Warum die Vorschau (noch) nicht freigegeben ist.
  */
-export type Blocked = 
+export type Blocked =
 /**
  * Keine CLI zu finden oder nicht lesbar.
  */
-"no_cli" | 
+"no_cli" |
 /**
  * Das tatsaechlich gestartete Programm ist nicht bestimmbar.
  */
-"payload_unknown" | 
+"payload_unknown" |
 /**
  * Fuer dieses Modell wurde nie bestaetigt.
  */
-"binding_missing" | 
+"binding_missing" |
 /**
  * Version, Programm oder Modell weichen vom bestaetigten Tupel ab.
  */
-"binding_changed" | 
+"binding_changed" |
 /**
  * Fuer diese CLI-Version sind nicht alle Isolationsfaehigkeiten belegt.
  */
-"isolation_unverified" | 
+"isolation_unverified" |
 /**
  * Keine Messung fuer (CLI, Version, Programm, Modell) auf diesem Geraet.
  */
-"measurement_missing" | 
+"measurement_missing" |
 /**
  * Der Kontext des Modells ist nicht belegt.
  */
-"context_unknown" | 
+"context_unknown" |
 /**
  * Codex gibt es in der Vorschau nicht (Phase 2, eigenes Issue).
  */
-"codex_preview_not_available" | 
+"codex_preview_not_available" |
 /**
  * Das Claude-Programm ist keine native Binaerdatei (npm-, Node- oder
  * Skript-Launcher): nicht bindbar.
  */
-"claude_not_native" | 
+"claude_not_native" |
 /**
  * Dieses System kann das geprueft gehaltene Programm nicht ohne
  * Austauschfenster starten (kein `/proc`, macOS, andere Unix): gesperrt.
  */
 "platform_unsupported"
-export type Book = { id: string; title: string; created_ms: number; 
+export type Book = { id: string; title: string; created_ms: number;
 /**
  * Seiten in Reihenfolge der Teile.
  */
-page_ids: string[]; characters: BookCharacter[]; 
+page_ids: string[]; characters: BookCharacter[];
 /**
  * Sprache der Geschichte (BCP-47-Kurzform), Vorgabe "de".
  */
@@ -11732,24 +11732,24 @@ language?: string }
 /**
  * Prognose vor dem Start (`book_ai_estimate`).
  */
-export type BookAiEstimate = { figures: TokenFigures; 
+export type BookAiEstimate = { figures: TokenFigures;
 /**
  * Läuft das aktive Modell lokal?
  */
-local: boolean; 
+local: boolean;
 /**
  * Wurde mit dem Tokenizer des Modells kalibriert (sonst Durchschnittswert)?
  */
-measured: boolean; 
+measured: boolean;
 /**
  * Bereits zwischengespeicherte Arbeitsschritte, die nichts mehr kosten.
  */
-cached_steps: number; 
+cached_steps: number;
 /**
  * Modell, nach dessen Preis gerechnet wurde (ohne Anbieter).
  */
 model: string }
-export type BookCharacter = { name: string; 
+export type BookCharacter = { name: string;
 /**
  * voice_id der Stimme, mit der die Figur spricht (`None` = Standard).
  */
@@ -11757,32 +11757,32 @@ voice_id: string | null; description: string }
 /**
  * Eine Notiz, ein Anhang oder ein Transkript im Buch-Ordner.
  */
-export type BookFolderFile = { 
+export type BookFolderFile = {
 /**
  * Pfad relativ zum Buch-Ordner, mit `/` (etwa `notizen/Gedanken.md`).
  */
-rel: string; 
+rel: string;
 /**
  * `notiz`, `anhang` oder `transkript`.
  */
-role: string; name: string; bytes: number; modified_ms: number; 
+role: string; name: string; bytes: number; modified_ms: number;
 /**
  * Fassung (Transkript), sonst leer.
  */
-edition: string; 
+edition: string;
 /**
  * Von einem anderen Gerät gemeldet, noch nicht geladen.
  */
-pending: boolean; 
+pending: boolean;
 /**
  * Konfliktkopie aus dem Abgleich.
  */
-conflict: boolean; 
+conflict: boolean;
 /**
  * Bekannt, fehlt aber lokal (im Explorer gelöscht, Ordner fehlt): vom Hub
  * wiederherstellen oder in der App löschen.
  */
-missing: boolean; 
+missing: boolean;
 /**
  * Von einem anderen Gerät gemeldet, zurückgehalten: der Name fiele mit einer anderen
  * Datei zusammen (Groß-/Kleinschreibung, Unicode-Form).
@@ -11792,24 +11792,24 @@ export type BookPreview = { title: string; pages: number; voices: PackageVoice[]
 /**
  * Die Antwort in zwei Formen (D5; Form wie `BookTalkAnswer` im Vertrag).
  */
-export type BookTalkAnswer = { intent: BookTalkIntent; sentences: BookTalkSentence[]; text: string; 
+export type BookTalkAnswer = { intent: BookTalkIntent; sentences: BookTalkSentence[]; text: string;
 /**
  * Sprechfassung: Satz-Sprechfassungen, dann Rückfrage bzw. „bis Seite N“.
  */
-speech: string; citations: BookTalkCitation[]; 
+speech: string; citations: BookTalkCitation[];
 /**
  * Ohne belegte Modellantwort: nur Fundstellen oder ein Hinweis.
  */
-found_only: boolean; 
+found_only: boolean;
 /**
  * Grund für `found_only` (Codes des Vertrags oder `no_hits`); fehlt, wenn
  * das Modell Sätze lieferte, aber keiner belegbar war.
  */
-reason?: string | null; 
+reason?: string | null;
 /**
  * Verworfene (unbelegte) Sätze der Modellantwort.
  */
-dropped: number; scope: BookTalkScope; frontier: number; 
+dropped: number; scope: BookTalkScope; frontier: number;
 /**
  * Die Antwort stammt aus der Abo-Vorschau (lva#334: Claude Code oder
  * Codex ueber das Abo, Budget nur empirisch, nicht bewiesen). Die
@@ -11819,15 +11819,15 @@ preview: boolean }
 /**
  * Ein Beleg: Stelle im Buch mit wörtlichem Zitat (Form wie `Citation` im Vertrag).
  */
-export type BookTalkCitation = { 
+export type BookTalkCitation = {
 /**
  * Auszugsnummer `Q<k>` im Prompt.
  */
-q: number; 
+q: number;
 /**
  * Seite aus der letzten Seitenmarke vor `start`; fehlt, wenn keine kam.
  */
-page?: number | null; chapter_index: number; chapter_title: string; 
+page?: number | null; chapter_index: number; chapter_title: string;
 /**
  * UTF-16-Offsets im Originaltext (Ende exklusiv).
  */
@@ -11836,7 +11836,7 @@ start: number; end: number; quote: string }
  * Ein Sprachbefehl, Form wie `Command` im Vertrag: `{ "kind": "jump" }`.
  */
 export type BookTalkCommand = { kind: BookTalkCommandKind }
-export type BookTalkCommandKind = "jump" | "read_citation" | 
+export type BookTalkCommandKind = "jump" | "read_citation" |
 /**
  * „Ja“: nach der Rückfrage „Soll ich dir die Stelle vorlesen?“ gleich
  * `ReadCitation`, sonst eine Frage (siehe `resolve_confirm`).
@@ -11851,20 +11851,20 @@ export type BookTalkIntent = "recap" | "locate" | "explain" | "question"
 /**
  * Zustand der Abo-Vorschau für die Oberfläche.
  */
-export type BookTalkPreviewStatus = { 
+export type BookTalkPreviewStatus = {
 /**
  * Schalter `book_talk_subscription_preview`.
  */
-enabled: boolean; 
+enabled: boolean;
 /**
  * Das Gesprächsmodell ist ein Abo-Modell (CLI).
  */
-applies: boolean; 
+applies: boolean;
 /**
  * `reconfirm`: der Schalter ist an, wirkt aber nicht, bis erneut bestätigt
  * wird; `not_released`: Isolation oder Messung auf diesem Gerät fehlen.
  */
-state: PreviewState; 
+state: PreviewState;
 /**
  * Warum die Vorschau (noch) nicht wirkt (`measurement_missing`,
  * `isolation_unverified`, `binding_changed` …); sonst `None`.
@@ -11874,7 +11874,7 @@ blocked: Blocked | null }
  * Anfrage (Form wie `BookTalkRequest` im Vertrag). Bereich und Grenze gelten
  * für genau diese Anfrage.
  */
-export type BookTalkRequest = { book_id: string; request_id: string; question: string; 
+export type BookTalkRequest = { book_id: string; request_id: string; question: string;
 /**
  * Spoilergrenze: weitester gelesener oder gehörter Stand (UTF-16 im
  * Originaltext). Fehlt sie, gilt Schutz mit 0 (`no_frontier`).
@@ -11883,11 +11883,11 @@ frontier?: number | null; scope: BookTalkScope; input: BookTalkInput }
 /**
  * Bereich der Suche (D4).
  */
-export type BookTalkScope = 
+export type BookTalkScope =
 /**
  * Nur der gelesene oder gehörte Teil (Standard).
  */
-"until_position" | 
+"until_position" |
 /**
  * Das ganze Buch.
  */
@@ -11895,70 +11895,70 @@ export type BookTalkScope =
 /**
  * Ein geprüfter Satz (Form wie `Sentence` im Vertrag).
  */
-export type BookTalkSentence = { index: number; 
+export type BookTalkSentence = { index: number;
 /**
  * Satz ohne `[Q<k>]`-Marker.
  */
-text: string; 
+text: string;
 /**
  * Sprechfassung, der erste belegte Satz mit gesprochenem Zitat.
  */
-speech: string; citations: BookTalkCitation[]; 
+speech: string; citations: BookTalkCitation[];
 /**
  * Allgemeinwissen, ohne Beleg.
  */
 general: boolean }
-export type BookTemplate = { id: string; title: string; 
+export type BookTemplate = { id: string; title: string;
 /**
  * Gruppe in der Auswahl: "ueberblick" | "lernen" | "analyse" | "anwenden".
  */
-category: string; 
+category: string;
 /**
  * Ein Satz für die Auswahl.
  */
-description: string; 
+description: string;
 /**
  * Zweck und Haltung des Ergebnisses.
  */
-context: string; 
+context: string;
 /**
  * Leer bei Fließtext ohne Gliederung.
  */
-sections: BookTemplateSection[]; 
+sections: BookTemplateSection[];
 /**
  * Zielumfang des ganzen Ergebnisses in Wörtern.
  */
-target_words: number; form: TemplateForm; 
+target_words: number; form: TemplateForm;
 /**
  * "allgemein" | "fachpublikum" | "management" | "einfache_sprache" | "lernende"
  */
-audience: string; 
+audience: string;
 /**
  * Mitgeliefert und schreibgeschützt.
  */
 builtin: boolean }
 export type BookTemplateSection = { title: string; instruction: string }
-export type BookTerm = { 
+export type BookTerm = {
 /**
  * Normalisierter Begriff (klein, Leerraum zusammengezogen).
  */
-id: string; term: string; variants: string[]; kind: TermKind; 
+id: string; term: string; variants: string[]; kind: TermKind;
 /**
  * Was das Buch über den Begriff sagt. Leer, wenn es nichts erklärt.
  */
-from_book: string; 
+from_book: string;
 /**
  * Allgemeines Modellwissen, getrennt gekennzeichnet und nicht geprüft.
  */
-general: string; 
+general: string;
 /**
  * Kapitel, in dem der Begriff zuerst gefunden wurde.
  */
-chapter: string; 
+chapter: string;
 /**
  * Vom Nutzer geändert oder angelegt: Läufe überschreiben ihn nicht.
  */
-user_edited: boolean; 
+user_edited: boolean;
 /**
  * Vom Nutzer ausgeblendet: wird nicht hervorgehoben und nicht neu angelegt.
  */
@@ -11966,15 +11966,15 @@ hidden: boolean }
 /**
  * Zustand der Bruecke fuer die Oberflaeche.
  */
-export type BridgeStatus = { running: boolean; 
+export type BridgeStatus = { running: boolean;
 /**
  * Name der Pipe (nie ein Geheimnis; der Nutzer traegt ihn bei Bedarf in Skripte ein).
  */
-pipe_name: string | null; 
+pipe_name: string | null;
 /**
  * Warum sie nicht laeuft.
  */
-error: string | null; 
+error: string | null;
 /**
  * Pfad der laufenden Programmdatei: die Oberflaeche zeigt damit die fertigen Befehle zum
  * Anbinden (`claude mcp add ... -- "<Pfad>" --mcp`). Kein Geheimnis.
@@ -11983,24 +11983,24 @@ exe_path?: string | null }
 /**
  * Was die Oberflaeche fuer den Knopf „Vorbereiten“ braucht.
  */
-export type BriefInfo = { event_key: string; event_title: string; 
+export type BriefInfo = { event_key: string; event_title: string;
 /**
  * Teilnehmende des Termins ohne mich (Anzeige).
  */
-names: string[]; 
+names: string[];
 /**
  * Anzahl der fruehere Besprechungen mit gemeinsamen Teilnehmenden (0 =
  * Knopf deaktiviert).
  */
-shared_meetings: number; 
+shared_meetings: number;
 /**
  * Scope fuer `meeting_chat_ask`.
  */
-filter: ScopeFilter; recipe_id: string; 
+filter: ScopeFilter; recipe_id: string;
 /**
  * Wert der Recipe-Variable `teilnehmende` (Namen als ein Text).
  */
-recipe_var: string; recipe_value: string; 
+recipe_var: string; recipe_value: string;
 /**
  * Der gespeicherte Brief-Verlauf dieses Termins (zweiter Klick).
  */
@@ -12016,11 +12016,11 @@ export type BuchUmfang = { zeichen: number; kapitel: number; anfragen: number; z
 /**
  * Budgetstand einer Verbindung im laufenden Kalendermonat.
  */
-export type BudgetState = { connection_id: string; spent_micro: number; 
+export type BudgetState = { connection_id: string; spent_micro: number;
 /**
  * Monatslimit in Mikro-Dollar; `None`, wenn keins gesetzt ist.
  */
-limit_micro: number | null; 
+limit_micro: number | null;
 /**
  * Anteil 0..∞ des Limits; `None` ohne Limit.
  */
@@ -12028,11 +12028,11 @@ ratio: number | null; enforced: boolean }
 /**
  * Der Arbeitsstand einer noch nicht gespeicherten Stimme.
  */
-export type BuilderDraft = { id: string; display_name: string; description: string; probe_text: string; tags: string[]; 
+export type BuilderDraft = { id: string; display_name: string; description: string; probe_text: string; tags: string[];
 /**
  * Tiefe-Regler, 1,00 bis 1,15 (siehe `dsp::resample_stretch`).
  */
-depth: number; candidates: Candidate[]; 
+depth: number; candidates: Candidate[];
 /**
  * Seed des gewaehlten Kandidaten.
  */
@@ -12043,16 +12043,16 @@ selected: number | null; created_at: number; updated_at: number }
  * Fehlschlag einzelner Stimmen bricht den Lauf nicht ab — wer zwanzig
  * Stimmen sichert, will nicht wegen einer halben nochmal anfangen.
  */
-export type BulkExportReport = { 
+export type BulkExportReport = {
 /**
  * Der Ordner (ungepackt) oder die Zip-Datei (gepackt).
  */
-path: string; exported: string[]; 
+path: string; exported: string[];
 /**
  * (voice_id, Fehlermeldung)
  */
 failed: ([string, string])[] }
-export type CalEvent = { 
+export type CalEvent = {
 /**
  * `source:uid:start_ms` - stabil ueber Abrufe, damit `reminded_at` und
  * `dismissed_at` einen erneuten Abruf ueberleben.
@@ -12081,20 +12081,20 @@ export type Caller = "user" | "workflow" | "agent_external" | "agent_local"
 /**
  * Das Recht EINES Aufrufers fuer EINE Faehigkeit.
  */
-export type CallerMode = { caller: Caller; 
+export type CallerMode = { caller: Caller;
 /**
  * Die gespeicherte Zeile; `None`: es gilt die Vorgabe (E3).
  */
-stored: GrantMode | null; 
+stored: GrantMode | null;
 /**
  * Die Vorgabe (E3), wenn keine Zeile gespeichert ist; auch dann sichtbar, wenn
  * die Richtung die Faehigkeit sperrt und `effective` deshalb „aus“ ist.
  */
-default_mode: GrantMode; 
+default_mode: GrantMode;
 /**
  * Was tatsaechlich gilt (Richtung, Schalter und Sperren eingerechnet).
  */
-effective: GrantMode; 
+effective: GrantMode;
 /**
  * Maschinenlesbarer Grund, wenn `effective` = aus (`grant_off`,
  * `direction_blocks`, `integration_disabled`, ...).
@@ -12103,18 +12103,18 @@ off_reason: string | null }
 /**
  * Ein Kandidat: ein Wurf, der als Datei auf der Platte liegt.
  */
-export type Candidate = { 
+export type Candidate = {
 /**
  * Kennzahl des Kandidaten — die Oberflaeche adressiert ihn darueber.
  * Bei einem gewuerfelten ist das der echte Seed, bei einem
  * eingespielten nur eine Nummer aus dem ULID-Zufallsanteil.
  */
-seed: number; 
+seed: number;
 /**
  * Dateiname innerhalb des Entwurfsordners, NICHT der volle Pfad —
  * damit ein verschobener Stimmenordner den Entwurf nicht entwertet.
  */
-file: string; created_at: number; 
+file: string; created_at: number;
 /**
  * Woher der Kandidat stammt. Ein gewuerfelter traegt seinen Seed, ein
  * eingespielter nicht — beim Speichern darf dann kein Seed-Vermerk
@@ -12123,20 +12123,20 @@ file: string; created_at: number;
 source?: CandidateSource }
 /**
  * Woher ein Kandidat stammt.
- * 
+ *
  * `Seed` ist der Standard, damit eine `draft.json` aus Etappe 1 — die dieses
  * Feld noch nicht kennt — weiter gelesen wird und ihre Kandidaten das
  * bleiben, was sie waren: gewuerfelte.
  */
-export type CandidateSource = 
+export type CandidateSource =
 /**
  * Aus der Seed-Lotterie gewuerfelt — `seed` reproduziert ihn.
  */
-"Seed" | 
+"Seed" |
 /**
  * Selbst eingesprochen.
  */
-"Recording" | 
+"Recording" |
 /**
  * Aus einer vorhandenen WAV-Datei uebernommen.
  */
@@ -12145,65 +12145,65 @@ export type CandidateSource =
  * Eine Faehigkeit, fuer die es je Integration und Aufrufer ein Recht gibt.
  * Die Schreibweise mit Punkt ist die der Oberflaeche und des Audit-Logs.
  */
-export type Capability = "calendar.availability" | "mail.answers" | "calendar.read" | "calendar.write" | "mail.send" | "files.read" | "files.write" | "knowledge.search" | "knowledge.read" | "vault.write" | 
+export type Capability = "calendar.availability" | "mail.answers" | "calendar.read" | "calendar.write" | "mail.send" | "files.read" | "files.write" | "knowledge.search" | "knowledge.read" | "vault.write" |
 /**
  * YouTube-Datei holen (externes Werkzeug, Schalter „privat“, E1).
  */
-"media.fetch" | "youtube.add" | "meeting.create" | 
+"media.fetch" | "youtube.add" | "meeting.create" |
 /**
  * Aufnahme starten: nie `allow` (Einwilligungsdialog, § 201 StGB).
  */
-"recording.start" | "transcribe.file" | "tts.render" | 
+"recording.start" | "transcribe.file" | "tts.render" |
 /**
  * Sprachausgabe-Anbieter, Stimmen, Gesundheit und Benchmark-Ergebnisse lesen
  * (Goal tts-provider, P3b). Nur lesend: Freigaben der Anbieter setzt kein Werkzeug.
  */
-"tts.read" | 
+"tts.read" |
 /**
  * Daten an einen Webhook senden (B5, n8n-Bruecke).
  */
-"webhook.post" | 
+"webhook.post" |
 /**
  * Ablaeufe auflisten und Laufprotokolle lesen (B8, Agentenbruecke).
  */
-"workflow.read" | 
+"workflow.read" |
 /**
  * Einen Ablauf starten (B8): Trockenlauf oder, bei scharfem Ablauf, ein echter Lauf.
  */
-"workflow.run" | 
+"workflow.run" |
 /**
  * Besprechungen auflisten, durchsuchen und das Transkript lesen (Sprachgespraech Stufe 2).
  * Nur lesend; das Transkript folgt der Freigabe des lokalen MCP-Servers.
  */
-"meeting.read" | 
+"meeting.read" |
 /**
  * In einen Kanal posten (Slack, Teams, Discord).
  */
-"chat.post" | 
+"chat.post" |
 /**
  * Aufgabe/Ticket anlegen (Asana, Jira, Todoist, ...).
  */
-"task.create" | 
+"task.create" |
 /**
  * Seite anlegen oder ergaenzen (Notion, Confluence).
  */
-"page.write" | 
+"page.write" |
 /**
  * Notiz im CRM (HubSpot, Pipedrive).
  */
-"crm.write" | 
+"crm.write" |
 /**
  * Datensatz anhaengen (Airtable).
  */
-"record.write" | 
+"record.write" |
 /**
  * Mail als Entwurf im Postfach ablegen (Outlook, Scope `Mail.ReadWrite`); geht an niemanden.
  */
-"mail.draft" | 
+"mail.draft" |
 /**
  * Besprechungspaket in den Austauschordner des Presenters schreiben (Etappe 4).
  */
-"presenter.send" | 
+"presenter.send" |
 /**
  * Anfrage des Presenters bearbeiten: fehlende Dokumente erzeugen (Modellaufruf) und ein
  * Paket schreiben. Schreibend, Vorgabe "fragen" (Owner-Annahme 9).
@@ -12212,32 +12212,32 @@ export type Capability = "calendar.availability" | "mail.answers" | "calendar.re
 /**
  * Eine Zeile der Rechte-Matrix.
  */
-export type CapabilityView = { capability: Capability; 
+export type CapabilityView = { capability: Capability;
 /**
  * Veraendert diese Faehigkeit etwas (Mail senden, Datei schreiben)?
  */
-writes: boolean; 
+writes: boolean;
 /**
  * Nie dauerhaft erlaubt (Aufnahme starten): die Oberflaeche bietet „erlaubt“ nicht an.
  */
-never_allow: boolean; 
+never_allow: boolean;
 /**
  * Erlaubt die Richtung der Integration diese Faehigkeit ueberhaupt?
  */
 direction_allows: boolean; modes: CallerMode[] }
-export type ChatAnswer = { thread_id: string; message_id: string; 
+export type ChatAnswer = { thread_id: string; message_id: string;
 /**
  * Antworttext mit `[1]`, `[2]` ... (leer bei `not_found`).
  */
-text: string; citations: Citation[]; coverage: Coverage; 
+text: string; citations: Citation[]; coverage: Coverage;
 /**
  * Das Modell fand in den Auszuegen keinen Beleg (UI zeigt den i18n-Text).
  */
-not_found: boolean; 
+not_found: boolean;
 /**
  * Antwort ohne ein einziges gueltiges Zitat (UI-Hinweis "ohne Beleg").
  */
-uncited: boolean; 
+uncited: boolean;
 /**
  * Lokales Modell (sonst gingen Auszuege an einen externen Anbieter).
  */
@@ -12247,20 +12247,20 @@ provider_local: boolean }
  * (`meeting_chat_thread`). Unlesbares JSON einer Zeile kostet deren Zitate,
  * nicht den Verlauf.
  */
-export type ChatMessage = { id: string; 
+export type ChatMessage = { id: string;
 /**
  * `user` | `assistant`
  */
 role: string; text: string; citations: Citation[]; coverage: Coverage | null; not_found: boolean; uncited: boolean; created_at: number }
-export type ChatRequest = { 
+export type ChatRequest = {
 /**
  * Von der UI vergeben; Schluessel fuer Deltas und `meeting_chat_cancel`.
  */
-request_id: string; 
+request_id: string;
 /**
  * `None` = neuer Verlauf.
  */
-thread_id: string | null; scope: ChatScope; 
+thread_id: string | null; scope: ChatScope;
 /**
  * Freitext; darf leer sein, wenn ein Recipe gewaehlt ist (dann ergaenzt er es).
  */
@@ -12281,7 +12281,7 @@ export type ChunkSource = "title" | "transcript" | "user_notes" | "ai_notes" | "
  * Transkript: `segment_index` + `start_ms` (Epoche `epoch`); Notizen:
  * `ref_key` (NoteBlock-ID bzw. KI-Notizen-Eintrag "E7").
  */
-export type Citation = { n: number; meeting_id: string; meeting_title: string; started_at: number | null; source: ChunkSource; epoch: number; segment_index: number | null; start_ms: number | null; ref_key: string | null; 
+export type Citation = { n: number; meeting_id: string; meeting_title: string; started_at: number | null; source: ChunkSource; epoch: number; segment_index: number | null; start_ms: number | null; ref_key: string | null;
 /**
  * Hoechstens 200 Zeichen aus der belegten Stelle.
  */
@@ -12290,15 +12290,15 @@ quote: string }
  * Was die Oberflaeche ueber die CLI eines Anbieters wissen muss (lva#739):
  * gefunden oder nicht, und wohin die offizielle Anleitung fuehrt.
  */
-export type CliInstallInfo = { 
+export type CliInstallInfo = {
 /**
  * Vorlagenkennung der Verbindung (`claude_cli`, `codex_cli`).
  */
-kind: string; found: boolean; 
+kind: string; found: boolean;
 /**
  * Fundort der Programmdatei (nur wenn gefunden).
  */
-path: string | null; 
+path: string | null;
 /**
  * Offizielle Installationsanleitung des Anbieters (nur https).
  */
@@ -12306,29 +12306,29 @@ docs_url: string; configured_path: string | null; configured_path_invalid: boole
 /**
  * Zustand einer CLI auf diesem Rechner, fuer die Verbindungsseite.
  */
-export type CliStatus = { installed: boolean; 
+export type CliStatus = { installed: boolean;
 /**
  * `None`: die CLI hat keine lesbare Antwort gegeben.
  */
 logged_in: boolean | null }
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
-export type CloneRequest = { source: CloneSource; 
+export type CloneRequest = { source: CloneSource;
 /**
  * Anzeigename der neuen Stimme.
  */
-name: string; 
+name: string;
 /**
  * Sprache der Aufnahme: `en`, `fr`, `de`, `es`, `pt`.
  */
-language: string; 
+language: string;
 /**
  * Sekunde, ab der die Sprache beginnt (aus Datei oder Fish-Referenz; bei Mikrofon 0).
  */
-start_s: number; 
+start_s: number;
 /**
  * Die sprechende Person hat eingewilligt (Häkchen). Ohne `true` geschieht nichts.
  */
-consent: boolean; 
+consent: boolean;
 /**
  * Eine vorhandene eigene Stimme dieses Namens ersetzen.
  */
@@ -12336,15 +12336,15 @@ overwrite: boolean }
 /**
  * Woher die Stimme kommt.
  */
-export type CloneSource = 
+export type CloneSource =
 /**
  * Audiodatei (wav, mp3, m4a, flac, …).
  */
-{ kind: "file"; path: string } | 
+{ kind: "file"; path: string } |
 /**
  * Referenzaufnahme einer vorhandenen Fish-Stimme.
  */
-{ kind: "fish"; voice_id: string } | 
+{ kind: "fish"; voice_id: string } |
 /**
  * Die letzte Mikrofonaufnahme (`phonon_voice_record_*`).
  */
@@ -12352,30 +12352,30 @@ export type CloneSource =
 /**
  * Kann der `llama-server` der App die Datei laden?
  */
-export type Compat = 
+export type Compat =
 /**
  * Noch nicht geprueft -- aktivierbar; der erste Start zeigt es.
  */
-{ state: "unchecked" } | 
+{ state: "unchecked" } |
 /**
  * Ladeversuch bestanden.
  */
-{ state: "ok" } | 
+{ state: "ok" } |
 /**
  * Laedt nicht; der Grund steht dabei.
  */
 { state: "incompatible"; reason: string }
-export type ComplianceProfile = 
+export type ComplianceProfile =
 /**
  * EU-KI-VO und DSGVO: Verarbeitung in EU/EWR, oder in einem Drittland mit
  * Angemessenheitsbeschluss (EU-US Data Privacy Framework) -- jeweils mit
  * Auftragsverarbeitungsvertrag und ohne Training mit den Daten.
  */
-"eu" | 
+"eu" |
 /**
  * Nichts verlaesst den Rechner.
  */
-"local_only" | 
+"local_only" |
 /**
  * Keine Einschraenkung; Cloud-Modelle werden nur gekennzeichnet.
  */
@@ -12396,15 +12396,15 @@ export type ConsentState = "offen" | "zugestimmt" | "abgelehnt"
 /**
  * Ein Treffer für Prompt und Verlauf.
  */
-export type ContextHit = { 
+export type ContextHit = {
 /**
  * Belegnummer `Q<k>`, ab 1 in Rangfolge.
  */
-k: number; kind: SourceKind; title: string; 
+k: number; kind: SourceKind; title: string;
 /**
  * Kapitel (nur Bücher).
  */
-chapter: string | null; at_ms: number; excerpt: string; jump: Jump; score: number; 
+chapter: string | null; at_ms: number; excerpt: string; jump: Jump; score: number;
 /**
  * Quellversion (Hash des Dokuments beim Abruf), für die Belegprüfung.
  */
@@ -12412,32 +12412,32 @@ version: string }
 /**
  * Ergebnis eines Abrufs.
  */
-export type ContextHits = { hits: ContextHit[]; 
+export type ContextHits = { hits: ContextHit[];
 /**
  * Bereiche, die freigegeben waren (für die Anzeige „gesucht in …“).
  */
-searched: SourceKind[]; 
+searched: SourceKind[];
 /**
  * Dauer des Abrufs (ms), für die Latenzmessung.
  */
-retrieve_ms: number; 
+retrieve_ms: number;
 /**
  * Stand des Index beim Abruf. Jede Löschung, jeder Widerruf und jede
  * Umklassifizierung erhöht ihn; ein Ergebnis mit älterem Stand ist
  * ungültig und wird verworfen (Codex Must-fix 2).
  */
-epoch: number; 
+epoch: number;
 /**
  * Fingerabdruck der Frage, zu der abgerufen wurde: das Backend gibt den
  * Kontext nur zu genau dieser Frage weiter (Codex M5 Must-fix 6).
  */
-question_hash?: string; 
+question_hash?: string;
 /**
  * Berechtigungsversion beim Start des Abrufs (`berechtigung`): ändert sich der Inhaltszugriff,
  * bevor die Auszüge ins Modell gehen, ist das Ergebnis ungültig (lva#509). `0` heißt unbekannt
  * und passt nie.
  */
-berechtigung?: number; 
+berechtigung?: number;
 /**
  * Marker: der Inhaltszugriff hat sich während des Abrufs geändert; deshalb gibt es keine Auszüge.
  */
@@ -12445,11 +12445,11 @@ berechtigung_geaendert?: boolean }
 /**
  * Verknüpfte Quelle (Vertrag `ContextSource`).
  */
-export type ContextSource = { 
+export type ContextSource = {
 /**
  * `meeting`, `document`, `case` oder `conversation`.
  */
-kind: string; 
+kind: string;
 /**
  * `wai://`-Kennung.
  */
@@ -12462,7 +12462,7 @@ export type Conversation = { schema_version: string; id: string; ts: string; tra
 /**
  * Anhang eines Beitrags (Vertrag `ConversationAttachment`).
  */
-export type ConversationAttachment = { id: string; name: string; mime: string; 
+export type ConversationAttachment = { id: string; name: string; mime: string;
 /**
  * Fehlt, wenn die Größe nicht zu ermitteln war.
  */
@@ -12474,15 +12474,15 @@ export type ConversationDetail = { conversation: Conversation; entries: Conversa
 /**
  * Beitrag (Vertrag `ConversationEntry`).
  */
-export type ConversationEntry = { schema_version: string; id: string; ts: string; trace_id: string; conversation_id: string; 
+export type ConversationEntry = { schema_version: string; id: string; ts: string; trace_id: string; conversation_id: string;
 /**
  * `user`, `assistant`, `system` oder `tool`.
  */
-role: string; 
+role: string;
 /**
  * `typed`, `spoken`, `dictated`, `transcribed` oder `system`.
  */
-mode: string; text: string; 
+mode: string; text: string;
 /**
  * `complete`, `interrupted` oder `error`.
  */
@@ -12494,11 +12494,11 @@ export type ConversationExt = { "local-voice-ai"?: VoiceExt | null }
 /**
  * Teilnehmer (Vertrag `ConversationParticipant`).
  */
-export type ConversationParticipant = { id: string; 
+export type ConversationParticipant = { id: string;
 /**
  * `person`, `ai`, `agent` oder `voicebot`.
  */
-kind: string; 
+kind: string;
 /**
  * `owner`, `member` oder `reader`.
  */
@@ -12510,11 +12510,11 @@ export type ConversationScope = { data_class: string; special_category: boolean;
 /**
  * Zeile der Verlaufsliste.
  */
-export type ConversationSummary = { id: string; title: string; updated_at: string; pinned: boolean; archived: boolean; entry_count: number; 
+export type ConversationSummary = { id: string; title: string; updated_at: string; pinned: boolean; archived: boolean; entry_count: number;
 /**
  * Anfang des jüngsten Beitrags, höchstens 120 Zeichen, einzeilig.
  */
-last_text: string; 
+last_text: string;
 /**
  * Projekt des Gesprächs (`scope.project_id`, nur wenn es ein Text ist); `None` außerhalb eines
  * Projekts. Nur für die Einordnung in der Seitenleiste (lva#826), keine Freigabe.
@@ -12523,19 +12523,19 @@ project_id?: string | null }
 /**
  * Ein Cover-Vorschlag für die Auswahl „Cover ändern“.
  */
-export type CoverCandidate = { 
+export type CoverCandidate = {
 /**
  * `audio` (in der Hördatei eingebettet) oder `openlibrary`.
  */
-source: string; 
+source: string;
 /**
  * Open-Library-Cover-Kennung.
  */
-cover_id: number | null; isbn: string | null; 
+cover_id: number | null; isbn: string | null;
 /**
  * Vorschau: Web-Adresse (Open Library) oder lokaler Pfad.
  */
-preview: string; 
+preview: string;
 /**
  * Kurz: Titel, Jahr, Verlag der Ausgabe.
  */
@@ -12544,27 +12544,27 @@ label: string }
  * Was der Chat gesehen hat (deterministisch; die UI formt daraus die graue
  * Abdeckungszeile).
  */
-export type Coverage = { meetings_in_scope: number; meetings_with_hits: number; meetings_read: number; excerpts_read: number; 
+export type Coverage = { meetings_in_scope: number; meetings_with_hits: number; meetings_read: number; excerpts_read: number;
 /**
  * Ohne Vektoren gesucht (nur Stichwortsuche).
  */
-lexical_only: boolean; 
+lexical_only: boolean;
 /**
  * LLM-Runden (0 = ohne Treffer gar nicht gefragt, 2 = mit Wiederholung).
  */
-rounds: number; 
+rounds: number;
 /**
  * Es gab mehr passende Stellen, als ins Budget passten.
  */
-truncated: boolean; 
+truncated: boolean;
 /**
  * Waehrend der Aufnahme gefragt (Live-Auszuege ohne Index).
  */
-live: boolean; 
+live: boolean;
 /**
  * Zitate auf unbekannte Auszugs-IDs, verworfen.
  */
-dropped_citations: number; 
+dropped_citations: number;
 /**
  * Lokales Modell auf CPU: kleineres Budget ("CPU: weniger Auszuege gelesen").
  */
@@ -12575,11 +12575,11 @@ export type Decision = "Wartet" | "Rueckfrage" | "Freigegeben" | "Abgelehnt" | "
  * lva#684: eine zurueckgestellte Datei (kein Speicher fuer eine eigene Engine) und
  * wie oft das schon geschah. Nur ID und Zaehler, keine Inhalte.
  */
-export type DeferInfo = { meeting_id: string; reason: DeferReason; 
+export type DeferInfo = { meeting_id: string; reason: DeferReason;
 /**
  * Bisherige Zurueckstellungen (ab 1).
  */
-tries: number; 
+tries: number;
 /**
  * Danach nimmt die Datei nur noch den gemeinsamen Platz (`MAX_DEFERS`).
  */
@@ -12587,11 +12587,11 @@ max: number }
 /**
  * lva#684: warum eine Datei zurueckgestellt wurde.
  */
-export type DeferReason = 
+export type DeferReason =
 /**
  * Die eigene Engine liess sich nicht laden (Speicher).
  */
-"memory" | 
+"memory" |
 /**
  * Ein genauer Lauf haelt den Extra-Platz: "wartet auf freien Platz".
  */
@@ -12599,15 +12599,15 @@ export type DeferReason =
 /**
  * Einstellung `meeting_detect_mode`.
  */
-export type DetectMode = 
+export type DetectMode =
 /**
  * Keine Erkennung; die Registry wird nicht einmal gelesen.
  */
-"off" | 
+"off" |
 /**
  * Katalog-Apps und Browser (Standard).
  */
-"meeting_apps" | 
+"meeting_apps" |
 /**
  * Jedes Programm mit Mikrofonzugriff, auch ausserhalb des Katalogs.
  */
@@ -12616,7 +12616,7 @@ export type DetectMode =
  * Wo gerechnet wird.
  */
 export type Device = "cpu" | "cuda" | "metal" | "remote"
-export type DiarizationModelStatus = { 
+export type DiarizationModelStatus = {
 /**
  * Katalogkennung (fuer die Fortschrittsereignisse `model-download-*`).
  */
@@ -12625,19 +12625,19 @@ model_id: string; model_ready: boolean; downloading: boolean; size_mb: number }
  * What happens to the system's audio output while a dictation runs, so
  * music or a video neither disturbs the speaker nor ends up in the recording.
  */
-export type DictationAudio = 
+export type DictationAudio =
 /**
  * Leave the output alone.
  */
-"off" | 
+"off" |
 /**
  * Mute the default output device; restored afterwards.
  */
-"mute" | 
+"mute" |
 /**
  * Lower the master volume to `dictation_audio_duck_percent`; restored afterwards.
  */
-"duck" | 
+"duck" |
 /**
  * Pause whatever media is playing (Windows: system media sessions) and
  * resume it afterwards. Elsewhere this falls back to `Mute`.
@@ -12650,11 +12650,11 @@ export type Direction = "read" | "write" | "both"
 /**
  * Die Wahl beim Erzeugen.
  */
-export type DocBasis = { 
+export type DocBasis = {
 /**
  * Kennung der Fassung, aus der erzeugt wird; `None`: die aktive Fassung.
  */
-variant_id: string | null; 
+variant_id: string | null;
 /**
  * Sprache des Dokuments (Code); `None` oder `auto`: wie das Transkript.
  */
@@ -12662,15 +12662,15 @@ output_language: string | null }
 /**
  * Wer ein Dokument erzeugt.
  */
-export type DocEngine = 
+export type DocEngine =
 /**
  * Das vorhandene Protokoll (Vorlage der Besprechung, `kind = minutes`).
  */
-"minutes" | 
+"minutes" |
 /**
  * Ein Dokumenttyp dieses Katalogs, erzeugt im Protokoll-Motor.
  */
-"document" | 
+"document" |
 /**
  * Der vorhandene Follow-up-Dialog (`followup.rs`, `mail.rs`); kein eigener Lauf.
  */
@@ -12678,7 +12678,7 @@ export type DocEngine =
 /**
  * Was die Oberflaeche ueber einen Typ wissen muss (ohne Prompt-Texte).
  */
-export type DocTypeInfo = { key: string; title: string; audience: string; length: string; depth: string; engine: DocEngine; 
+export type DocTypeInfo = { key: string; title: string; audience: string; length: string; depth: string; engine: DocEngine;
 /**
  * `kind` der Dokumente dieses Typs (`minutes` oder `doc:<key>`); leer bei `Followup`.
  */
@@ -12686,15 +12686,15 @@ kind: string; sections: string[] }
 /**
  * Was in den Metadaten der Dokumentversion steht und der Oberflaeche gemeldet wird.
  */
-export type DocumentBasis = { variant_id: string | null; variant_number: number | null; 
+export type DocumentBasis = { variant_id: string | null; variant_number: number | null;
 /**
  * `translation`, `stt`, `retranscribed`, ...
  */
-variant_kind: string | null; 
+variant_kind: string | null;
 /**
  * Sprache der Grundlage.
  */
-language: string | null; 
+language: string | null;
 /**
  * Ausgabesprache; `None`: wie die Grundlage.
  */
@@ -12709,11 +12709,11 @@ export type DokumentArt = "buch" | "seite" | "gespraech"
  * Ergebnis für die Oberfläche. Name und Ordner sind die der Ablage (die Person hat sie selbst
  * angegeben); der Inhalt des Dokuments ist nicht dabei.
  */
-export type DokumentErgebnis = { dat: string; name: string; ordner: string; 
+export type DokumentErgebnis = { dat: string; name: string; ordner: string;
 /**
  * Wirksame Klasse des Entwurfs (`public` … `personal`).
  */
-klasse: string; nurGeraet: boolean; 
+klasse: string; nurGeraet: boolean;
 /**
  * Ist der Entwurf Mitglied des Projekts (als Eintrag, ausgeschaltet)? `false`, wenn nur die
  * Mitgliedschaft scheiterte: Der Entwurf liegt dann in der Ablage.
@@ -12722,35 +12722,35 @@ imProjekt: boolean }
 /**
  * Eine Sprachfassung: Text und/oder Hörbuch in einer Sprache.
  */
-export type Edition = { 
+export type Edition = {
 /**
  * Stabil: `ed_<buch>` (migriert) oder `ed_<ms>_<zufall>`.
  */
-id: string; 
+id: string;
 /**
  * Sprachcode (`de`, `en`), leer = unbekannt.
  */
-lang: string; title: string; subtitle?: string | null; isbn?: string | null; 
+lang: string; title: string; subtitle?: string | null; isbn?: string | null;
 /**
  * Open-Library-Werk (`/works/OL…W`): belegt Werkgleichheit über Sprachen.
  */
-work_key?: string | null; text?: TextVersion | null; audio?: AudioVersion | null; 
+work_key?: string | null; text?: TextVersion | null; audio?: AudioVersion | null;
 /**
  * Dauerhafte Fortschrittsreferenz des Hörbuchs; wird nie umgeschlüsselt.
  */
-audio_key?: string; 
+audio_key?: string;
 /**
  * `migration`, `import`, `merge` oder `split`.
  */
-origin?: string; 
+origin?: string;
 /**
  * Beim Zusammenlegen: Kennung des Quellbuchs (für „Abtrennen“).
  */
-origin_book?: string | null; added_ms?: number; 
+origin_book?: string | null; added_ms?: number;
 /**
  * Letzte Änderung dieser Fassung (Sync-Merge je Kennung).
  */
-updated?: number; device?: string; 
+updated?: number; device?: string;
 /**
  * Nur zur Anzeige: absolute Pfade der Hörbuchteile (leer = fehlt).
  */
@@ -12762,11 +12762,11 @@ export type EditionTombstone = { id: string; removed_ms: number }
 /**
  * Ergebnis von [`eigene_domaenen_bereinigen`].
  */
-export type EigeneDomaenenBereinigt = { 
+export type EigeneDomaenenBereinigt = {
 /**
  * Wirksame Einträge, normalisiert (`example.org`, `*.example.org`), sortiert, ohne Doppelte.
  */
-gueltig: string[]; 
+gueltig: string[];
 /**
  * Eingaben, die nie als eigen gelten (ungültig, öffentliche Mail-/Hosting-Domäne,
  * Länder-Suffix), unverändert zum Anzeigen.
@@ -12775,7 +12775,7 @@ abgelehnt: string[] }
 /**
  * Der fertige Einladungstext.
  */
-export type Einladung = { html: string; text: string; 
+export type Einladung = { html: string; text: string;
 /**
  * Pruefsumme des Blocks (aus `text`), fuer `meeting_plan_links.body_hash`.
  */
@@ -12784,16 +12784,16 @@ block_hash: string }
  * Einstufung einer Besprechung nach ihren Teilnehmenden. Die Reihenfolge der Varianten
  * ist die Strenge: ein größerer Wert ist strenger.
  */
-export type Einstufung = 
+export type Einstufung =
 /**
  * Alle Teilnehmenden haben eine Adresse aus den eigenen Domänen (laut Einladung).
  */
-"intern" | 
+"intern" |
 /**
  * Mindestens eine Person ohne verwertbare Adresse, Liste nicht aus einem Termin
  * (Ad-hoc), leere Liste oder keine eigenen Domänen hinterlegt.
  */
-"unbekannt" | 
+"unbekannt" |
 /**
  * Mindestens eine Adresse außerhalb der eigenen Domänen.
  */
@@ -12801,15 +12801,15 @@ export type Einstufung =
 /**
  * Ergebnis der Einstufung (Vertragstyp `Einstufung` des Kerns).
  */
-export type EinstufungDto = { stufe: StufeDto; 
+export type EinstufungDto = { stufe: StufeDto;
 /**
  * Kennung der Absicht (Slug der Regeltabelle), z. B. `uhrzeit` oder `mail-lesen`.
  */
-absicht: string; 
+absicht: string;
 /**
  * Ansage ab S1 (Vorlage der Tabelle).
  */
-ansage: string | null; 
+ansage: string | null;
 /**
  * Vorlagenantwort bei S0.
  */
@@ -12817,19 +12817,19 @@ antwort: string | null }
 /**
  * Ergebnis von [`einstufen`].
  */
-export type EinstufungsErgebnis = { einstufung: Einstufung; 
+export type EinstufungsErgebnis = { einstufung: Einstufung;
 /**
  * Adressen außerhalb der eigenen Domänen (normalisiert, ohne Doppelte).
  */
-externe: string[]; 
+externe: string[];
 /**
  * Zahl der Teilnehmenden ohne verwertbare Adresse.
  */
-ohne_adresse: number; 
+ohne_adresse: number;
 /**
  * Liste stammt aus einem Termin (sonst Ad-hoc: nie belegt intern).
  */
-aus_termin: boolean; 
+aus_termin: boolean;
 /**
  * Fingerabdruck der Teilnehmerliste, an den eine Bestätigung gebunden wird.
  */
@@ -12837,11 +12837,11 @@ fingerabdruck: string }
 /**
  * Eintrag des Projektordners. Ohne Leserecht fehlen `title` und `subtitle` (`available` = false).
  */
-export type EintragSicht = { id: string; kind: string; title: string | null; subtitle: string | null; originApp: string | null; dataClass: string | null; available: boolean; assignedAt: string | null; 
+export type EintragSicht = { id: string; kind: string; title: string | null; subtitle: string | null; originApp: string | null; dataClass: string | null; available: boolean; assignedAt: string | null;
 /**
  * `person` oder `automation`.
  */
-assignedBy: string | null; 
+assignedBy: string | null;
 /**
  * Verweis auf die Herkunft (`wai://lva/...`), nur bei lesbaren Eintraegen.
  */
@@ -12849,12 +12849,12 @@ link: string | null }
 /**
  * Eine Zeile im Verlauf der Einwilligungen: der damalige Stand und wann er festgehalten wurde.
  */
-export type EinwilligungsEintrag = { einwilligung: Consent; 
+export type EinwilligungsEintrag = { einwilligung: Consent;
 /**
  * Zeitpunkt des Eintrags in ms (Nachweis; `recorded_at` der Einwilligung ist der der Zusage).
  */
 festgehalten_am: number }
-export type EngineType = 
+export type EngineType =
 /**
  * Any GGML/GGUF model loaded through transcribe-cpp (Whisper, Parakeet,
  * Voxtral, Qwen3-ASR, Nemotron, …). The architecture is auto-detected from
@@ -12862,31 +12862,31 @@ export type EngineType =
  */
 "TranscribeCpp" | "Parakeet" | "Moonshine" | "MoonshineStreaming" | "SenseVoice" | "GigaAM" | "Canary" | "Cohere"
 export type EnhanceStats = { user_notes_total: number; user_notes_by_model: number; user_notes_by_fallback: number; ai_entries: number; ai_entries_sourced: number; dropped_source_ids: number; chunks_total: number; chunks_failed: number[]; single_pass: boolean }
-export type EnhancedEntry = { 
+export type EnhancedEntry = {
 /**
  * "E1", "E2", ... in Ausgabereihenfolge.
  */
-id: string; origin: Origin; text: string; 
+id: string; origin: Origin; text: string;
 /**
  * Bei `origin = User`: der Block, aus dem der Text stammt.
  */
-note_id: string | null; source_segment_ids: number[]; 
+note_id: string | null; source_segment_ids: number[];
 /**
  * D5: Nummern der Folien (`meeting_slides.number`), auf die sich der Eintrag
  * belegt (`F7`). Fehlt in aelteren Dokumenten: dann leer.
  */
 source_slide_ids?: number[]; assignee: string | null; due: string | null; flags: EntryFlags }
-export type EnhancedNotes = { 
+export type EnhancedNotes = {
 /**
  * Immer "enhanced@1".
  */
-format: string; template_id: string | null; template_title: string; 
+format: string; template_id: string | null; template_title: string;
 /**
  * `transcripts.segment_epoch` zum Zeitpunkt der Erzeugung.
  */
 segment_epoch: number; sections: EnhancedSection[]; stats: EnhanceStats }
 export type EnhancedSection = { id: string; title: string; kind: SectionKind; entries: EnhancedEntry[] }
-export type EntryFlags = { 
+export type EntryFlags = {
 /**
  * KI-Eintrag ohne gueltige Quelle.
  */
@@ -12895,7 +12895,7 @@ unsupported: boolean; dropped_sources: number; placed_by_fallback: boolean; edit
  * Wo ein Eintrag herkommt: Aufnahme und Stelle darin. Ein Klick darauf oeffnet
  * die Aufnahme und springt zur Audiostelle (`segment_index`, `start_ms`).
  */
-export type EntrySource = { 
+export type EntrySource = {
 /**
  * `SourceRecording::index`.
  */
@@ -12904,11 +12904,11 @@ recording: number; meeting_id: string; segment_index: number; start_ms: number }
  * Eine Antwortfassung (Vertrag `Variant`, ohne Quellen- und Werkzeugfelder).
  */
 export type EntryVariant = { id: string; text: string; model: string; provider_id?: string | null; status: string; created_at: string; notice?: string | null }
-export type Entscheidung = { konto: string; 
+export type Entscheidung = { konto: string;
 /**
  * Konto, aus dem die lokalen Daten zuletzt kamen, wenn es ein anderes ist.
  */
-vorher_konto: string | null; seiten: number; buecher: number; fortschritte: number; dateien: number; einstellungen: boolean; 
+vorher_konto: string | null; seiten: number; buecher: number; fortschritte: number; dateien: number; einstellungen: boolean;
 /**
  * Größe der Sicherung in Bytes (geschätzt aus dem lokalen Bestand).
  */
@@ -12916,18 +12916,18 @@ sicherung_bytes: number; kollisionen: Kollision[] }
 /**
  * Was sich beim Abgleich ergeben hat (fuer Liste, Hinweise und Audit).
  */
-export type Ereignis = { art: "verknuepft" } | { art: "verschoben"; alt_beginn: number | null; neu_beginn: number } | { art: "ort_geaendert" } | { art: "abgesagt" } | { art: "wiederhergestellt" } | { art: "konflikt" } | { art: "konflikt_aufgeloest" } | { art: "verwaist" } | 
+export type Ereignis = { art: "verknuepft" } | { art: "verschoben"; alt_beginn: number | null; neu_beginn: number } | { art: "ort_geaendert" } | { art: "abgesagt" } | { art: "wiederhergestellt" } | { art: "konflikt" } | { art: "konflikt_aufgeloest" } | { art: "verwaist" } |
 /**
  * Ein verwaister Termin ist wieder auffindbar.
  */
-{ art: "wiederverknuepft" } | 
+{ art: "wiederverknuepft" } |
 /**
  * Die Beobachtung gehoert zu einem anderen Termin bzw. einer anderen Instanz
  * der Serie und wurde verworfen. Entsteht einmal je Abweichung; erst eine
  * passende Beobachtung setzt den Merker zurueck.
  */
 { art: "anderer_termin"; erwartet: number | null; gesehen: number | null }
-export type Ergebnis = { art: ErgebnisArt; werte: AntwortWert[]; quelle: Quelle | null; sicher: boolean; 
+export type Ergebnis = { art: ErgebnisArt; werte: AntwortWert[]; quelle: Quelle | null; sicher: boolean;
 /**
  * Fester Hinweis ohne Mailinhalt oder personenbezogene Daten.
  */
@@ -12944,11 +12944,11 @@ export type Erreicht = "ja" | "teilweise" | "nein"
  */
 export type ExportParts = { ai_notes: boolean; notes: boolean; minutes: boolean; transcript: boolean; participants: boolean }
 export type ExternalInfo = { source: ExternalSource; path: string; compat: Compat }
-export type ExternalSource = 
+export type ExternalSource =
 /**
  * Ein Ordner mit `.gguf`-Dateien.
  */
-"folder" | 
+"folder" |
 /**
  * Der Modellspeicher von Ollama (`manifests/` + `blobs/`).
  */
@@ -12956,27 +12956,27 @@ export type ExternalSource =
 /**
  * Farben als `#RRGGBB`.
  */
-export type Farben = { 
+export type Farben = {
 /**
  * Akzentflaeche (Balken, Tabellenkopf).
  */
-akzent: string; 
+akzent: string;
 /**
  * Text auf der Akzentflaeche.
  */
-akzent_text: string; 
+akzent_text: string;
 /**
  * Fliesstext.
  */
-text: string; 
+text: string;
 /**
  * Ueberschriften.
  */
-titel: string; 
+titel: string;
 /**
  * Kopf-/Fusszeilen, Hinweise.
  */
-gedaempft: string; 
+gedaempft: string;
 /**
  * Linien und Tabellenraster.
  */
@@ -12984,15 +12984,15 @@ linie: string }
 /**
  * Was `feedback` gemacht hat. `reason`: `ok`, `nothing`, `rewrite` oder `off`.
  */
-export type FeedbackOutcome = { reason: string; 
+export type FeedbackOutcome = { reason: string;
 /**
  * Paare, die gespeichert oder hochgezählt wurden.
  */
-learned: number; 
+learned: number;
 /**
  * Paare, die dadurch neu zum Vorschlag wurden.
  */
-suggestions: number; 
+suggestions: number;
 /**
  * Paare, die dadurch (automatisch) übernommen wurden.
  */
@@ -13001,11 +13001,11 @@ export type FehlerCode = "KeinLokalesModell" | "Quelle" | "Uebersetzung"
 /**
  * Wo in OneDrive geschrieben wird.
  */
-export type FilesMode = 
+export type FilesMode =
 /**
  * Das ganze OneDrive (`Files.ReadWrite`): Arbeits-/Schulkonten und private Konten.
  */
-"full" | 
+"full" |
 /**
  * Nur der App-Ordner (`Files.ReadWrite.AppFolder`): nur private Konten.
  */
@@ -13014,24 +13014,24 @@ export type FilesMode =
  * Firmenangaben im Kopf.
  */
 export type Firma = { name: string; zeilen?: string[] }
-export type FitReport = { estimate: MemoryEstimate; 
+export type FitReport = { estimate: MemoryEstimate;
 /**
  * Freies Budget des massgeblichen Speichers (MiB) -- GPU, sonst RAM.
  */
 free_mb: number; on_gpu: boolean; verdict: FitVerdict }
-export type FitVerdict = 
+export type FitVerdict =
 /**
  * Bedarf unter dem freien Budget abzueglich Reserve.
  */
-"fits" | 
+"fits" |
 /**
  * Bedarf passt gerade noch -- ohne Reserve.
  */
-"tight" | 
+"tight" |
 /**
  * Bedarf uebersteigt das freie Budget.
  */
-"unlikely" | 
+"unlikely" |
 /**
  * Kein GPU-Budget messbar -- Urteil nur gegen den RAM.
  */
@@ -13039,12 +13039,12 @@ export type FitVerdict =
 /**
  * Ein Satz, den die Treuepruefung markiert hat.
  */
-export type FlaggedSentence = { segment_index: number; 
+export type FlaggedSentence = { segment_index: number;
 /**
  * `numbers`, `names`, `sentences`, `empty`, `length`, `not_translated`.
  */
 reasons: string[] }
-export type Folder = { id: string; name: string; color: string | null; sort: number; meeting_count: number; created_at: number; updated_at: number; 
+export type Folder = { id: string; name: string; color: string | null; sort: number; meeting_count: number; created_at: number; updated_at: number;
 /**
  * ADR-0026 PR-7: Suite-Projekt, auf das dieser Ordner zeigt (`None` = nicht verknuepft).
  */
@@ -13057,30 +13057,30 @@ export type FolderCounts = { all: number; unfiled: number }
 /**
  * Ausgang eines Follow-up-Entwurfs für `meeting_followup_open`.
  */
-export type FollowupMode = 
+export type FollowupMode =
 /**
  * HTML + Text in die Zwischenablage.
  */
-"copy" | 
+"copy" |
 /**
  * Mailprogramm per `mailto:` öffnen.
  */
-"mailto" | 
+"mailto" |
 /**
  * Als .eml-Datei speichern (`path`).
  */
 "eml"
 export type Fortschritt = { abschnitte_fertig: number; abschnitte_gesamt: number }
-export type FreiBelegt = { eintraege: KalenderWert[]; 
+export type FreiBelegt = { eintraege: KalenderWert[];
 /**
  * Nur sicher bekannte Kernzeiten der einladenden Person (+1 pro Vorschlag).
  */
 kernzeit_vorschlaege: number[] }
-export type FreigabeAktion = 
+export type FreigabeAktion =
 /**
  * Die ausgewaehlten Anfragen senden.
  */
-"senden" | 
+"senden" |
 /**
  * "Nur im Projekt suchen": nichts senden (ein Projektindex folgt mit PR-9).
  */
@@ -13088,17 +13088,17 @@ export type FreigabeAktion =
 /**
  * Angehaltene Recherche, die auf die Freigabe der Suchanfragen wartet.
  */
-export type FreigabeInfo = { id: string; question: string; dataClass: string; 
+export type FreigabeInfo = { id: string; question: string; dataClass: string;
 /**
  * Frist des Halts in Sekunden (Rest ab jetzt).
  */
-expiresInSecs: number; projectId: string | null; queries: FreigabeZeile[]; 
+expiresInSecs: number; projectId: string | null; queries: FreigabeZeile[];
 /**
  * Die Anfragen entstanden mit dem Kontext des Projekts (Recherche mit Projektkontext): Die Person
  * sieht, was aus ihrem Projekt in die Suche eingeht.
  */
 withContext: boolean }
-export type FreigabeZeile = { id: string; text: string; 
+export type FreigabeZeile = { id: string; text: string;
 /**
  * Datenklasse (`PERSONAL` ...) der Anfrage, wenn sie eine Freigabe verlangt; die Oberflaeche
  * bildet daraus den Hinweis in ihrer Sprache.
@@ -13107,15 +13107,15 @@ hintClass: string | null }
 /**
  * Was der Nutzer mit der Bestätigung erklärt (ADR-0031 E2 Nr. 7).
  */
-export type Freigabenachweis = { 
+export type Freigabenachweis = {
 /**
  * Die Teilnehmenden sind über Zweck, Empfänger, Cloud-Nutzung und Speicherdauer informiert.
  */
-informiert: boolean; 
+informiert: boolean;
 /**
  * Die geprüfte Rechtsgrundlage; ohne sie keine Freigabe.
  */
-rechtsgrundlage: Rechtsgrundlage | null; 
+rechtsgrundlage: Rechtsgrundlage | null;
 /**
  * Bei Einwilligung: Sie liegt von allen Teilnehmenden vor (ein Hinweis ersetzt sie nicht).
  */
@@ -13124,7 +13124,7 @@ einwilligungen_liegen_vor: boolean }
  * Modell einer Funktion (Modelle je Funktion, Vorschlag E1, 01.11.2026). Leere
  * `model_id` = das Standardmodell (`llm_active_model_id`) gilt.
  */
-export type FunctionModel = { model_id?: string; 
+export type FunctionModel = { model_id?: string;
 /**
  * Effort nur fuer diese Funktion (`low` … `max`); `None` = der des Modells.
  */
@@ -13137,7 +13137,7 @@ export type Fusszeile = { zeilen?: string[]; seitenzahl?: boolean }
  * Datei im Projektordner ohne Journaleintrag (Absturz), zum bewussten Aufnehmen angeboten.
  */
 export type GefundeneDatei = { id: string; name: string; size: number }
-export type GenerateOptions = { book_id: string | null; template_id: string; prompt: string; part_title: string; length_words: number; audience: string; tone: string; language: string; with_tags: boolean; allowed_tags: string[]; 
+export type GenerateOptions = { book_id: string | null; template_id: string; prompt: string; part_title: string; length_words: number; audience: string; tone: string; language: string; with_tags: boolean; allowed_tags: string[];
 /**
  * Figuren, die vorkommen sollen (Namen aus dem Buch).
  */
@@ -13147,11 +13147,11 @@ export type GeneratedScript = { title: string; script: string; memory: MemoryPro
  * Erscheinungsbild der Einladung. Die App fuellt es aus dem gewaehlten Briefkopf
  * (Vorgabe `neutral`); das Crate kennt keine Marken oder Organisationen.
  */
-export type Gestaltung = { 
+export type Gestaltung = {
 /**
  * Name der einladenden Organisationseinheit, optional.
  */
-absender: string | null; 
+absender: string | null;
 /**
  * Akzentfarbe `#RRGGBB`; ungueltige Werte fallen auf [`AKZENT_NEUTRAL`] zurueck.
  */
@@ -13161,19 +13161,19 @@ akzentfarbe: string }
  */
 export type GoalType = "klaeren" | "feedback" | "entscheiden" | "information"
 export type GpuDeviceOption = { id: number; name: string; total_vram_mb: number }
-export type GpuMemory = { name: string; 
+export type GpuMemory = { name: string;
 /**
  * Budget, das der Treiber diesem Prozess einraeumt (MiB).
  */
-budget_mb: number; 
+budget_mb: number;
 /**
  * Davon aktuell belegt (MiB) -- systemweit ueber alle Prozesse.
  */
-used_mb: number; 
+used_mb: number;
 /**
  * Dedizierter Speicher laut Adapter (MiB); 0 bei reinen iGPUs.
  */
-dedicated_mb: number; 
+dedicated_mb: number;
 /**
  * Gemeinsamer Speicher mit der CPU (iGPU, Apple Silicon).
  */
@@ -13194,19 +13194,19 @@ export type Herkunft = "keine" | "datei" | "datei_fehlerhaft"
 /**
  * Ergebnis der Zugangsprüfung.
  */
-export type HfAccessCheck = 
+export type HfAccessCheck =
 /**
  * Hugging Face liefert das Modell aus.
  */
-"granted" | 
+"granted" |
 /**
  * Kein Zugang abgelegt.
  */
-"missing" | 
+"missing" |
 /**
  * Zugang abgelehnt: Bedingungen noch nicht angenommen oder Zugang ungültig.
  */
-"denied" | 
+"denied" |
 /**
  * Netz oder Server: später erneut prüfen.
  */
@@ -13214,11 +13214,11 @@ export type HfAccessCheck =
 /**
  * Woher der Zugang kommt.
  */
-export type HfAccessSource = 
+export type HfAccessSource =
 /**
  * `HF_TOKEN` oder die Token-Datei von Hugging Face.
  */
-"system" | 
+"system" |
 /**
  * Im Tresor der App.
  */
@@ -13226,7 +13226,7 @@ export type HfAccessSource =
 /**
  * Zustand für die Oberfläche; nie der Wert selbst.
  */
-export type HfAccessStatus = { present: boolean; source: HfAccessSource | null; 
+export type HfAccessStatus = { present: boolean; source: HfAccessSource | null;
 /**
  * Ein abgelegter Zugang ist nicht lesbar (anderes Konto, beschädigt).
  */
@@ -13234,11 +13234,11 @@ problem: string | null }
 /**
  * Hinweise im Fuss der Einladung.
  */
-export type Hints = { 
+export type Hints = {
 /**
  * Darf die Einladung weitergeleitet werden?
  */
-weiterleiten_erlaubt?: boolean | null; barrierefreiheit?: string | null; 
+weiterleiten_erlaubt?: boolean | null; barrierefreiheit?: string | null;
 /**
  * Bis wann das Ergebnis vorliegt, frei.
  */
@@ -13254,7 +13254,7 @@ export type HubStatus = { hub_seq?: number; objects?: Partial<{ [key in string]:
 /**
  * Result of changing keyboard implementation
  */
-export type ImplementationChangeResult = { success: boolean; 
+export type ImplementationChangeResult = { success: boolean;
 /**
  * List of binding IDs that were reset to defaults due to incompatibility
  */
@@ -13270,27 +13270,27 @@ export type ImportedVoice = { id: string; transcript: string }
  * Besprechungen: `total` fertige, davon `lexical_done` mit Stichwortindex
  * (inkl. eingebetteter) und `embedded` mit allen Vektoren.
  */
-export type IndexStatus = { total: number; pending: number; lexical_done: number; embedded: number; chunks: number; vectors: number; 
+export type IndexStatus = { total: number; pending: number; lexical_done: number; embedded: number; chunks: number; vectors: number;
 /**
  * Embedding-Modell heruntergeladen.
  */
-model_ready: boolean; 
+model_ready: boolean;
 /**
  * Download laeuft.
  */
-downloading: boolean; 
+downloading: boolean;
 /**
  * Einstellung `meeting_semantic_search`.
  */
-enabled: boolean; 
+enabled: boolean;
 /**
  * Der Indexer hat Arbeit (Queue, Entprellung oder fehlende Vektoren).
  */
-running: boolean; 
+running: boolean;
 /**
  * Der Embedding-Server laeuft gerade.
  */
-server_running: boolean; 
+server_running: boolean;
 /**
  * Code des letzten Fehlers der Vektorstufe (`memory_low`, `no_model`, ...).
  */
@@ -13304,11 +13304,11 @@ export type InstallFortschritt = { kind: string; phase: string; received: number
 /**
  * Eine Integration, wie Oberflaeche und Dump sie sehen. Enthaelt kein Geheimnis.
  */
-export type Integration = { id: string; kind: Kind; label: string; enabled: boolean; direction: Direction; 
+export type Integration = { id: string; kind: Kind; label: string; enabled: boolean; direction: Direction;
 /**
  * Art-spezifische Einstellungen als JSON-Objekt, ohne Geheimnisse.
  */
-config_json: string; 
+config_json: string;
 /**
  * Konto/Host zur Anzeige (z. B. `outlook.office365.com`), nie die Adresse.
  */
@@ -13316,15 +13316,15 @@ account_hint: string | null; data_class: string | null; created_at: number; upda
 /**
  * Eine Integration mit allem, was die Seite zeigt.
  */
-export type IntegrationView = { integration: Integration; 
+export type IntegrationView = { integration: Integration;
 /**
  * Richtungen, die diese Art kennt (ICS nur lesen, SMTP nur schreiben).
  */
-directions: Direction[]; capabilities: CapabilityView[]; secrets: SecretSlotView[]; 
+directions: Direction[]; capabilities: CapabilityView[]; secrets: SecretSlotView[];
 /**
  * Name und Schalter gehoeren dem Kalender (Karte „Kalender“).
  */
-calendar_managed: boolean; 
+calendar_managed: boolean;
 /**
  * Offene Freigaben zu dieser Integration.
  */
@@ -13333,11 +13333,11 @@ export type InterfaceError = "KennungUngueltig" | "Widerspruch" | "ZuViele" | "B
 /**
  * Was Open Library zu einer ISBN weiß, so weit es die App braucht.
  */
-export type IsbnBook = { 
+export type IsbnBook = {
 /**
  * Normalisierte ISBN (nur Ziffern bzw. `X`).
  */
-isbn: string; title: string; subtitle: string | null; authors: string[]; publishers: string[]; publish_date: string | null; pages: number | null; 
+isbn: string; title: string; subtitle: string | null; authors: string[]; publishers: string[]; publish_date: string | null; pages: number | null;
 /**
  * Link auf die Open-Library-Seite (zum Nachsehen der Ausgabe).
  */
@@ -13345,35 +13345,35 @@ url: string | null }
 /**
  * Was ein Auftrag gerade tut. Die Oberflaeche benennt daran den Fortschritt.
  */
-export type JobPhase = 
+export type JobPhase =
 /**
  * Audio lesen und dekodieren (Import); Groesse noch unbekannt.
  */
-"prepare" | 
+"prepare" |
 /**
  * Transkription in Bloecken (Import, Neu-Transkription, Nachholen).
  */
-"transcription" | 
+"transcription" |
 /**
  * Enddurchlauf nach dem Stopp einer Aufnahme.
  */
-"final_pass" | 
+"final_pass" |
 /**
  * Sprechertrennung (ein Modelllauf je Kanal).
  */
-"speakers" | 
+"speakers" |
 /**
  * KI-Notizen (Schritte statt Audiodauer).
  */
-"notes" | 
+"notes" |
 /**
  * Protokoll (Bloecke statt Audiodauer).
  */
-"minutes" | 
+"minutes" |
 /**
  * G5: Uebersetzung einer Transkript-Fassung (Bloecke statt Audiodauer).
  */
-"translation" | 
+"translation" |
 /**
  * D1 (#70, M7): Folien aus einem Video erkennen. `done`/`total` zaehlen ms
  * POSITION IM VIDEO (Abtastung, danach die Bilder, jeweils von vorn).
@@ -13385,11 +13385,11 @@ export type JobPhase =
  * `minutes` Schritte (Bloecke).
  * `total == 0`: Groesse (noch) unbekannt.
  */
-export type JobProgress = { meeting_id: string; phase: JobPhase; done: number; total: number; 
+export type JobProgress = { meeting_id: string; phase: JobPhase; done: number; total: number;
 /**
  * Laufzeit des ganzen Auftrags ohne Pausen.
  */
-elapsed_ms: number; 
+elapsed_ms: number;
 /**
  * Geschaetzte Restdauer der Phase; `None` in der Anlaufzeit.
  */
@@ -13397,11 +13397,11 @@ eta_ms: number | null; state: JobRunState; pausable: boolean }
 /**
  * Zustand des Auftrags fuer die Anzeige.
  */
-export type JobRunState = "running" | 
+export type JobRunState = "running" |
 /**
  * Pause ist verlangt, der laufende Block wird noch fertig.
  */
-"pausing" | "paused" | 
+"pausing" | "paused" |
 /**
  * Stopp ist verlangt, der laufende Block wird noch fertig.
  */
@@ -13409,20 +13409,20 @@ export type JobRunState = "running" |
 /**
  * Warum ein Journal nicht geladen werden kann.
  */
-export type JournalLage = 
+export type JournalLage =
 /**
  * Fehlt, obwohl Dateien vorhanden sind.
  */
-"fehlt" | 
+"fehlt" |
 /**
  * Kaputt oder mit ungültigen Namen.
  */
-"defekt" | 
+"defekt" |
 /**
  * Von einer neueren App-Version: nicht lesbar und nie neu aufbaubar (die Version wird vor der
  * übrigen Form geprüft).
  */
-"neuer" | 
+"neuer" |
 /**
  * Vorübergehend nicht lesbar (Rechte, Sperre, Datenträger): später erneut.
  */
@@ -13430,12 +13430,12 @@ export type JournalLage =
 /**
  * Sprungziel eines Treffers in der App.
  */
-export type Jump = { kind: SourceKind; id: string; 
+export type Jump = { kind: SourceKind; id: string;
 /**
  * UTF-16-Offset im Original (Bücher) bzw. Zeichenoffset (sonst).
  */
 offset: number; page: number | null; book_id: string | null }
-export type KalenderWert = { person: string; vorschlag_nr: number; 
+export type KalenderWert = { person: string; vorschlag_nr: number;
 /**
  * Fuer das ganze Zeitfenster aggregiert, nicht nur dessen Beginn.
  */
@@ -13443,30 +13443,30 @@ wert: Verfuegbarkeit }
 /**
  * Zustand des Schlüssels für die Oberfläche; nie der Schlüssel selbst.
  */
-export type KeyStatus = { 
+export type KeyStatus = {
 /**
  * Dieses System kann Geheimnisse verschlüsselt ablegen (Windows/DPAPI, macOS/Schlüsselbund).
  */
-supported: boolean; present: boolean; 
+supported: boolean; present: boolean;
 /**
  * Ein Schlüssel liegt vor, ist aber nicht lesbar (anderes Konto, beschädigt).
  */
 problem: string | null }
 export type KeyboardImplementation = "tauri" | "handy_keys"
-export type KiDocument = { id: string; title: string; template_id: string; template_title: string; source: SummarySource; 
+export type KiDocument = { id: string; title: string; template_id: string; template_title: string; source: SummarySource;
 /**
  * Anzeige der Quelle, z. B. „Ganzes Buch“ oder „Kapitel 3“.
  */
-source_label: string; created_ms: number; modified_ms: number; words: number; 
+source_label: string; created_ms: number; modified_ms: number; words: number;
 /**
  * Anbieter und Modell, mit dem das Dokument entstand.
  */
-model: string; 
+model: string;
 /**
  * Token: Prognose vor dem Start und tatsächlicher Verbrauch (fehlt bei
  * älteren und übernommenen Dokumenten).
  */
-usage?: KiUsage | null; 
+usage?: KiUsage | null;
 /**
  * Sprache des Ergebnisses ("de", "en", …; lva#217). Fehlt bei älteren
  * Dokumenten und Importen.
@@ -13475,7 +13475,7 @@ language?: string | null }
 /**
  * Stand der Freigabe für die Oberfläche.
  */
-export type KiFreigabeStand = { ergebnis: EinstufungsErgebnis; bestaetigung: Bestaetigung | null; 
+export type KiFreigabeStand = { ergebnis: EinstufungsErgebnis; bestaetigung: Bestaetigung | null;
 /**
  * Entscheidung für KI-Clients mit den aktuellen Einstellungen.
  */
@@ -13484,15 +13484,15 @@ export type KiStufe = "an" | "aus" | "gesperrt"
 /**
  * Warum die Freigabe unklar ist.
  */
-export type KiUnklar = 
+export type KiUnklar =
 /**
  * Kaputt, ungültig oder gelöscht, obwohl es eine `.vorher` gibt.
  */
-"defekt" | 
+"defekt" |
 /**
  * Gerade nicht lesbar (Rechte, Sperre, Datenträger): später erneut.
  */
-"unlesbar" | 
+"unlesbar" |
 /**
  * Von einer neueren App-Version.
  */
@@ -13500,7 +13500,7 @@ export type KiUnklar =
 /**
  * Verbrauch eines KI-Dokuments: was vorher geschätzt und was gebraucht wurde.
  */
-export type KiUsage = { estimate: TokenFigures | null; actual: TokenFigures | null; 
+export type KiUsage = { estimate: TokenFigures | null; actual: TokenFigures | null;
 /**
  * Lief auf diesem Rechner (keine Kosten bei einem Anbieter).
  */
@@ -13509,22 +13509,22 @@ local: boolean }
  * Art einer Integration. `Ics` und `Graph` sind die Kalenderquellen, die das
  * Register aus `calendar_sources` uebernimmt (gleiche ID).
  */
-export type Kind = "youtube" | "ics" | "graph" | "m365" | "smtp" | "folder" | "obsidian" | "wissen" | "agent" | 
+export type Kind = "youtube" | "ics" | "graph" | "m365" | "smtp" | "folder" | "obsidian" | "wissen" | "agent" |
 /**
  * Webhook als Ziel (B5): Adresse eines n8n-Ablaufs o. ae., die Adresse liegt im
  * Geheimnisspeicher.
  */
-"webhook" | 
+"webhook" |
 /**
  * Ein Dienst aus dem Register `services::registry` (Slack, Notion, Jira, ...): welcher,
  * steht in `config_json.service`; Schluessel oder Webhook-Adresse im Fach `token`.
  */
-"service" | 
+"service" |
 /**
  * WAI Presenter (Etappe 4): Austauschordner fuer Besprechungspakete (`presenter.rs`).
  */
 "presenter"
-export type Kollision = { titel: string; 
+export type Kollision = { titel: string;
 /**
  * `seite` (wird unter neuer Kennung lokal behalten) oder `buch` (bleibt in der Sicherung).
  */
@@ -13532,27 +13532,27 @@ art: string }
 /**
  * Form, in der ein Eintrag als Kontext dient.
  */
-export type KontextForm = 
+export type KontextForm =
 /**
  * Buch: Kurzbuch der gewählten Fassung (Vorgabe).
  */
-"kurzbuch" | 
+"kurzbuch" |
 /**
  * Buch: Volltext der gewählten Fassung (nur auf ausdrückliche Wahl).
  */
-"volltext" | 
+"volltext" |
 /**
  * Aufnahme: Protokoll (Vorgabe).
  */
-"protokoll" | 
+"protokoll" |
 /**
  * Aufnahme: Transkript (nur auf ausdrückliche Wahl).
  */
-"transkript" | 
+"transkript" |
 /**
  * Text, Datei, Recherche: der Text selbst.
  */
-"text" | 
+"text" |
 /**
  * Ablage-Eintrag (Datei oder Ordner, Spec Ablage §5.3): je Frage Top-k-Auszüge mit Abdeckung.
  */
@@ -13560,7 +13560,7 @@ export type KontextForm =
 /**
  * Übersicht für die Oberfläche: Zeilen, Summe, Anzahl, Stand.
  */
-export type KontextUebersicht = { rows: KontextZeile[]; tokens: number; count: number; stand: string; 
+export type KontextUebersicht = { rows: KontextZeile[]; tokens: number; count: number; stand: string;
 /**
  * Die Auswahl war nicht lesbar; alles gilt als aus, bis neu geschaltet wird.
  */
@@ -13568,15 +13568,15 @@ reset: boolean }
 /**
  * Zeile der Übersicht für die Oberfläche (ohne Inhalte).
  */
-export type KontextZeile = { id: string; on: boolean; form: KontextForm; 
+export type KontextZeile = { id: string; on: boolean; form: KontextForm;
 /**
  * Wählbare Formen (erste = Vorgabe).
  */
-forms: KontextForm[]; edition: string | null; 
+forms: KontextForm[]; edition: string | null;
 /**
  * Geschätzte Token des Kontexttexts in der gewählten Form; fehlt, wenn es keinen gibt.
  */
-tokens: number | null; 
+tokens: number | null;
 /**
  * Hinweis-Code, wenn der Eintrag keinen Text beiträgt.
  */
@@ -13587,7 +13587,7 @@ hint: string | null; hintText: string | null }
  */
 export type KontoAenderung = { anzeigename: string | null; vorname: string | null; nachname: string | null; email: string | null; telefon: string | null; mobil: string | null; position: string | null; abteilung: string | null; organisation: string | null; standort: string | null; farbe: number | null }
 export type KontoAnmeldungDto = { issuer: string; subject: string; seitMs: number; idpFelder: string[] }
-export type KontoProfilDto = { id: string; anzeigename: string; vorname: string | null; nachname: string | null; email: string | null; telefon: string | null; mobil: string | null; position: string | null; abteilung: string | null; organisation: string | null; standort: string | null; farbe: number; hatBild: boolean; gesperrt: boolean; 
+export type KontoProfilDto = { id: string; anzeigename: string; vorname: string | null; nachname: string | null; email: string | null; telefon: string | null; mobil: string | null; position: string | null; abteilung: string | null; organisation: string | null; standort: string | null; farbe: number; hatBild: boolean; gesperrt: boolean;
 /**
  * Zeitpunkt der letzten Änderung des Profils (auch von Bild setzen/entfernen); das
  * Frontend lädt das Bild nur nach, wenn sich dieser Wert ändert.
@@ -13598,27 +13598,27 @@ export type LLMPrompt = { id: string; name: string; prompt: string }
 /**
  * Was der Chip im Kopf der Besprechung braucht.
  */
-export type LanguageInfo = { 
+export type LanguageInfo = {
 /**
  * Die Sprache der Besprechung (Code); `None`: unbekannt.
  */
-code: string | null; 
+code: string | null;
 /**
  * `probe`, `text`, `user`, `setting`; `None`: nichts gespeichert (Altbestand).
  */
-source: string | null; confidence: number | null; 
+source: string | null; confidence: number | null;
 /**
  * Die feste Einstellung, gegen die der Text widersprach.
  */
-forced: string | null; 
+forced: string | null;
 /**
  * Der Text widersprach der gewaehlten Sprache.
  */
-mismatch: string | null; 
+mismatch: string | null;
 /**
  * Das Modell, das transkribiert hat, und ob es die Sprache abdeckt.
  */
-model_id: string | null; model_name: string | null; model_covers: boolean | null; 
+model_id: string | null; model_name: string | null; model_covers: boolean | null;
 /**
  * Bessere Wahl, wenn das Modell die Sprache nicht abdeckt.
  */
@@ -13626,28 +13626,28 @@ suggestion: ModelSuggestion | null }
 /**
  * Vermutlich dieselbe Arbeit in zwei Sprachen.
  */
-export type LanguagePair = { a: string; b: string; 
+export type LanguagePair = { a: string; b: string;
 /**
  * Sicher: gleicher Werkschlüssel oder gleicher Kerntitel und Autor.
  */
-sure: boolean; 
+sure: boolean;
 /**
  * `work_key`, `title_author` oder `author_only`.
  */
 reason: string }
-export type LaufAntwort = { 
+export type LaufAntwort = {
 /**
  * `fertig`, `freigabe` (wartet auf Entscheidung), `abgelehnt` oder `fehler`.
  */
-status: string; rechercheId: string | null; 
+status: string; rechercheId: string | null;
 /**
  * Deutscher Text (Rueckfall und Log-Zwecke).
  */
-message: string | null; 
+message: string | null;
 /**
  * Stabiler Code von `message` (z. B. `web_gesperrt`); die Oberflaeche uebersetzt ihn.
  */
-code: string | null; 
+code: string | null;
 /**
  * Bei `fehler` einer Freigabe: der Halt besteht weiter und kann abgebrochen werden.
  */
@@ -13655,7 +13655,7 @@ haltBleibt: boolean }
 /**
  * Ein gelerntes Paar, wie es die Oberfläche sieht.
  */
-export type LearnedPair = { id: number; bereich: string; gehoert: string; korrigiert: string; anzahl: number; zuletzt: string; 
+export type LearnedPair = { id: number; bereich: string; gehoert: string; korrigiert: string; anzahl: number; zuletzt: string;
 /**
  * `beobachtet`, `vorschlag`, `uebernommen` oder `abgelehnt`.
  */
@@ -13663,21 +13663,21 @@ status: string }
 /**
  * Ein Briefkopf.
  */
-export type Letterhead = { schema: string; id: string; name: string; 
+export type Letterhead = { schema: string; id: string; name: string;
 /**
  * Mitgeliefert (schreibgeschuetzt). Geht an die Oberflaeche; beim Speichern und
  * Laden eigener Profile immer auf `false` gesetzt, ein Wert aus der Datei zaehlt nie.
  */
 builtin?: boolean; firma: Firma; logo?: Logo | null; farben: Farben; fusszeile: Fusszeile }
 export type LexikonEintrag = { wort: string; aussprache: string; gross_klein: boolean }
-export type LexikonKontext = { buch_id: string | null; seite_id: string | null; 
+export type LexikonKontext = { buch_id: string | null; seite_id: string | null;
 /**
  * Vom Kern vergebene Ladezählung der Oberfläche und laufende
  * Nummer des Aufrufs (lva#992): ein verspätet eintreffender älterer Aufruf
  * wird verworfen. 0 = ohne Angabe.
  */
 sitzung?: number; epoche?: number }
-export type LexikonVorschlaege = { vorschlaege: LexikonEintrag[]; 
+export type LexikonVorschlaege = { vorschlaege: LexikonEintrag[];
 /**
  * Ohne bereitgestellte lokale Wortliste laufen nur die Heuristiken.
  */
@@ -13686,11 +13686,11 @@ export type LexikonZiel = { art: "global" } | { art: "buch"; id: string } | { ar
 /**
  * Eine Sicherung unter `sicherungen/`.
  */
-export type LibraryBackup = { name: string; 
+export type LibraryBackup = { name: string;
 /**
  * Erstellt am (Unix-ms).
  */
-erstellt_ms: number; dateien: number; bytes: number; 
+erstellt_ms: number; dateien: number; bytes: number;
 /**
  * Älter als die Aufbewahrung (30 Tage): die Oberfläche fragt, ob sie gehen darf.
  */
@@ -13698,15 +13698,15 @@ abgelaufen: boolean }
 /**
  * Ergebnis von „Sicherung exportieren“.
  */
-export type LibraryBackupExport = { 
+export type LibraryBackupExport = {
 /**
  * Neuer Ordner mit der Sicherung (absolut).
  */
-ordner: string; dateien: number; 
+ordner: string; dateien: number;
 /**
  * `false`: kopiert und geprüft, aber auch das Ziel sichert nicht dauerhaft.
  */
-dauerhaft: boolean; 
+dauerhaft: boolean;
 /**
  * `false`: das Ziel liegt nachweislich nicht im Datenordner, aber mindestens ein Glied
  * seines Pfads war nur über die Prüfmarke auszuschließen (keine Kennung).
@@ -13715,64 +13715,64 @@ ziel_vollstaendig_geprueft: boolean }
 /**
  * Ergebnis von „Sicherung zurückspielen“.
  */
-export type LibraryBackupRestore = { dateien: number; 
+export type LibraryBackupRestore = { dateien: number;
 /**
  * Papierkorb mit den Zielen, die weichen mussten (relativ zum Datenordner).
  */
 papierkorb: string | null }
-export type LibraryBook = { 
+export type LibraryBook = {
 /**
  * Aussprache-Regeln des Buchs (lva#943), vor dem globalen Lexikon.
  */
-aussprache_lexikon: LexikonEintrag[]; 
+aussprache_lexikon: LexikonEintrag[];
 /**
  * Leer beim Anlegen; das Backend vergibt `book_<ms>`.
  */
-id: string; title: string; subtitle: string | null; authors: string[]; language: string | null; isbn: string | null; publisher: string | null; publish_date: string | null; pages: number | null; description: string | null; 
+id: string; title: string; subtitle: string | null; authors: string[]; language: string | null; isbn: string | null; publisher: string | null; publish_date: string | null; pages: number | null; description: string | null;
 /**
  * Woher die Metadaten stammen: `openlibrary`, `epub`, `manual`.
  */
-metadata_source: string | null; 
+metadata_source: string | null;
 /**
  * Woher das Cover stammt: `openlibrary`, `epub`, `audio`, `file` oder
  * `generated`.
  */
-cover_source: string; text: TextVersion | null; audio: AudioVersion | null; added_ms: number; finished: boolean; 
+cover_source: string; text: TextVersion | null; audio: AudioVersion | null; added_ms: number; finished: boolean;
 /**
  * Favorit: steht in der Bibliothek vor den übrigen Büchern. Gehört zum
  * Buch (nicht zur Anzeige) und reist deshalb in der Sync-Sammlung `book` mit.
  */
-favorite?: boolean; 
+favorite?: boolean;
 /**
  * Schema der Datei: fehlt = 1, ab lva#344 = 2 (Sprachfassungen).
  */
-schema: number; 
+schema: number;
 /**
  * Open-Library-Werk der Hauptfassung (`/works/OL…W`).
  */
-work_key?: string | null; 
+work_key?: string | null;
 /**
  * Sprachfassungen (lva#344), gleichwertig. `text`, `audio` und
  * `language` oben sind die Arbeitskopie der Hauptfassung.
  */
-editions: Edition[]; 
+editions: Edition[];
 /**
  * Hauptfassung als zeitgestempeltes Register.
  */
-primary?: Stamp | null; edition_tombstones: EditionTombstone[]; 
+primary?: Stamp | null; edition_tombstones: EditionTombstone[];
 /**
  * Zuletzt gewählte Sprachfassung samt Stelle (geräteübergreifend).
  */
-reading?: ReadingState | null; alignments: Alignment[]; 
+reading?: ReadingState | null; alignments: Alignment[];
 /**
  * Nur zur Anzeige, wird beim Auflisten gesetzt: absoluter Pfad des Covers
  * samt Änderungszeit (`?v=`), damit ein neues Cover sofort erscheint.
  */
-cover_path: string | null; 
+cover_path: string | null;
 /**
  * Nur zur Anzeige: absoluter Pfad des importierten Hörbuchs (erster Teil).
  */
-audio_path: string | null; 
+audio_path: string | null;
 /**
  * Nur zur Anzeige: absolute Pfade aller Teile in Hörreihenfolge. Ein
  * fehlender Teil steht als leerer Text an seiner Stelle; ist keiner da,
@@ -13782,11 +13782,11 @@ audio_paths?: string[] }
 /**
  * Ein Eintrag der Ansicht „Dateien im Buch-Ordner“.
  */
-export type LibraryBookFile = { 
+export type LibraryBookFile = {
 /**
  * Pfad relativ zum Buch-Ordner, mit `/`.
  */
-rel: string; tiefe: number; ordner: boolean; bytes: number; dateien: number; 
+rel: string; tiefe: number; ordner: boolean; bytes: number; dateien: number;
 /**
  * Inhalt nicht einzeln gezeigt (zu tief oder zu viele Dateien).
  */
@@ -13798,11 +13798,11 @@ export type LibraryExportChapter = { title: string; duration_ms: number | null }
 /**
  * Angaben des Buchs für Kopf und Cover der Exportdatei.
  */
-export type LibraryExportMeta = { title: string; authors: string[]; 
+export type LibraryExportMeta = { title: string; authors: string[];
 /**
  * Sprachcode der Fassung (`de`, `en`); fehlt: unbekannt.
  */
-language: string | null; 
+language: string | null;
 /**
  * Absoluter Pfad des Covers (mit oder ohne `?v=`), nur für EPUB.
  */
@@ -13810,15 +13810,15 @@ cover_path: string | null }
 /**
  * Ein Befund, der die Buch-Ordner-Ablage anhält.
  */
-export type LibraryLayoutProblem = { 
+export type LibraryLayoutProblem = {
 /**
  * Seiten-ID (leer bei einem allgemeinen Fehler).
  */
-seite: string; 
+seite: string;
 /**
  * `doppelt`, `fehlt`, `unerwartet` oder `fehler`.
  */
-art: string; meldung: string; 
+art: string; meldung: string;
 /**
  * Betroffene Pfade relativ zum Datenordner.
  */
@@ -13826,11 +13826,11 @@ pfade: string[] }
 /**
  * Ergebnis von Migration oder Rückfall.
  */
-export type LibraryLayoutReport = { phase: string | null; 
+export type LibraryLayoutReport = { phase: string | null;
 /**
  * Schritte, die in diesem Lauf etwas geändert haben.
  */
-erledigt: number; 
+erledigt: number;
 /**
  * Angehalten: an dieser Stelle wurde nichts weiter verschoben.
  */
@@ -13838,28 +13838,28 @@ angehalten: boolean; probleme: LibraryLayoutProblem[]; hinweise: string[] }
 /**
  * Zustand der Buch-Ordner-Ablage.
  */
-export type LibraryLayoutStatus = { 
+export type LibraryLayoutStatus = {
 /**
  * 1 = Seiten unter `projects/`, 2 = Fassungen im Buch-Ordner.
  */
-layout: number; 
+layout: number;
 /**
  * Phase des Journals: `geplant`, `gesichert`, `fertig`, `rueckfall`,
  * `zurueckgenommen`; `None`, wenn es keines gibt.
  */
-phase: string | null; probleme: LibraryLayoutProblem[]; 
+phase: string | null; probleme: LibraryLayoutProblem[];
 /**
  * Übersprungene Seiten mit Grund.
  */
-hinweise: string[]; 
+hinweise: string[];
 /**
  * Seiten, die noch zu verschieben sind.
  */
-zu_verschieben: number; 
+zu_verschieben: number;
 /**
  * Nötiger Platz für die Sicherung (Bytes).
  */
-platz_benoetigt: number; 
+platz_benoetigt: number;
 /**
  * Freier Platz auf dem Datenträger (Bytes), falls bekannt.
  */
@@ -13867,16 +13867,16 @@ platz_frei: number | null }
 /**
  * Was das Laufwerk des Datenordners beim Sichern tatsächlich kann (lva#371).
  */
-export type LibrarySyncCheck = { 
+export type LibrarySyncCheck = {
 /**
  * `ok`, `nicht_unterstuetzt` (Ordner-Sync), `datei_nicht_unterstuetzt` oder `fehler`.
  */
-ergebnis: string; 
+ergebnis: string;
 /**
  * Bei `fehler`: die Ursache.
  */
 meldung: string | null }
-export type LibraryTranscriptionControl = { book_id: string; 
+export type LibraryTranscriptionControl = { book_id: string;
 /**
  * `running`, `pausing`, `paused`, `stopping`, `cancelled`.
  */
@@ -13886,7 +13886,7 @@ state: string; generations: ([string, number])[] }
  * solange `fingerprint` dem aktuellen Stand entspricht (siehe
  * [`license_fingerprint`]).
  */
-export type LicenseAck = { provider_id: string; fingerprint: string; 
+export type LicenseAck = { provider_id: string; fingerprint: string;
 /**
  * RFC 3339, UTC.
  */
@@ -13901,54 +13901,54 @@ export type LicenseConfig = { code: string; weights: string; non_commercial: boo
  * bekannt (`source_url`, `verified_on`). Alles andere ist `false` und
  * braucht eine `note`, die sagt, was noch zu prüfen ist.
  */
-export type LicenseInfo = { 
+export type LicenseInfo = {
 /**
  * Lizenz des Codes (SPDX-Kennung bzw. Klartext).
  */
-code: string; 
+code: string;
 /**
  * Lizenz der Gewichte/Stimmen.
  */
-weights: string; non_commercial: boolean; verified: boolean; source_url: string; 
+weights: string; non_commercial: boolean; verified: boolean; source_url: string;
 /**
  * Datum der Prüfung (`JJJJ-MM-TT`), nur zusammen mit `verified`.
  */
 verified_on: string | null; note: string }
-export type LiveRequest = { 
+export type LiveRequest = {
 /**
  * Vom Reader vergebene Sitzungskennung; bei einem neuen Reader neu vergeben.
  */
-session_id: string; 
+session_id: string;
 /**
  * Ab 1 streng steigend je neuer session_id, appweit; innerhalb der Sitzung fest.
  */
-session_generation: number; page_id: string; 
+session_generation: number; page_id: string;
 /**
  * Exakt der angezeigte Originaltext, ohne Normalisierung der Quellkoordinaten.
  */
-text: string; target_lang: string; 
+text: string; target_lang: string;
 /**
  * UTF-16 im Original. Ein Wechsel nach dem aktuellen Satz übergibt dessen Ende.
  */
-source_offset: number; 
+source_offset: number;
 /**
  * Streng steigend je Sitzung, auch bei Vorlauf-Nachbestellungen und Abbruch.
  */
 epoch: number; rate: number }
-export type LiveResult = 
+export type LiveResult =
 /**
  * Vorrang vor Live; keine Zuordnung zu einzelnen Originalsätzen behaupten.
  */
 { kind: "existing"; translation: string } | { kind: "window"; sentences: number }
-export type LiveSpeechRequest = { session_id: string; 
+export type LiveSpeechRequest = { session_id: string;
 /**
  * Appweit aufsteigende Reader-Sitzung, wie bei A1.
  */
-session_generation: number; page_id: string; 
+session_generation: number; page_id: string;
 /**
  * Unveränderter Originaltext; alle Offsets sind UTF-16.
  */
-text: string; target_lang: string; source_offset: number; 
+text: string; target_lang: string; source_offset: number;
 /**
  * Sprech-Epoche: nur bei Sprung/Wechsel/Abbruch erhöhen, nicht beim Vorlauf.
  */
@@ -13961,24 +13961,24 @@ export type LiveSpeechSentence = { source_start: number; source_end: number; tra
 export type LlmAvailability = { unavailable_connection_ids: string[]; fallback_model_id: string | null }
 /**
  * Eine konfigurierte Verbindung zu einem Sprachmodell-Anbieter.
- * 
+ *
  * `kind` ist die Vorlage aus `post_process_providers` (z. B. "openai",
  * "ollama", "local"); Verbindung und Vorlage sind getrennt, damit zwei
  * OpenAI-kompatible Konten nebeneinander bestehen koennen. Der Schluessel
  * liegt unter der Verbindungs-`id` in `post_process_api_keys`.
  */
-export type LlmConnection = { id: string; kind: string; label: string; base_url: string; enabled?: boolean; 
+export type LlmConnection = { id: string; kind: string; label: string; base_url: string; enabled?: boolean;
 /**
  * Monatsbudget in USD; `None` heisst kein Limit. Ab 80 % warnt die
  * Fussleiste.
  */
-monthly_budget_usd?: number | null; 
+monthly_budget_usd?: number | null;
 /**
  * Hartes Budget: bei 100 % werden Aufrufe verweigert statt nur gewarnt.
  * Standard aus -- eine Warnung ist selten falsch, eine Sperre mitten
  * im Protokoll schon.
  */
-budget_enforced?: boolean; 
+budget_enforced?: boolean;
 /**
  * Der Nutzer bestaetigt, dass das Training mit seinen Daten im Konto des
  * Anbieters abgeschaltet ist (Mistral, Abo-Plaene). Zaehlt fuer das
@@ -13988,24 +13988,24 @@ training_opt_out?: boolean }
 /**
  * Ein Eintrag fuer die Modellseite: Laufzeitpaket oder Modell.
  */
-export type LlmDownloadInfo = { id: string; kind: LlmDownloadKind; name: string; description: string; size_mb: number; is_downloaded: boolean; is_downloading: boolean; 
+export type LlmDownloadInfo = { id: string; kind: LlmDownloadKind; name: string; description: string; size_mb: number; is_downloaded: boolean; is_downloading: boolean;
 /**
  * Kuratierte Merkmale (nur Modelle).
  */
-tags: string[]; 
+tags: string[];
 /**
  * Backend-Kennung (nur Laufzeiten): "cuda", "vulkan", "cpu", "metal".
  */
-backend: string | null; 
+backend: string | null;
 /**
  * Ob dieses Paket fuer diesen Rechner gedacht ist. Fremde Plattformen
  * bleiben im Katalog sichtbar, aber nicht ladbar.
  */
-for_this_platform: boolean; 
+for_this_platform: boolean;
 /**
  * Nur Modelle aus einem Modellordner: woher, welche Datei, laedt es?
  */
-external: ExternalInfo | null; 
+external: ExternalInfo | null;
 /**
  * Nur geladene Katalogmodelle: Name eines geprueften fremden Modells,
  * das dasselbe ist -- die App-Kopie ist dann entbehrlich.
@@ -14019,12 +14019,12 @@ export type LlmDownloadKind = "runtime" | "model"
  * allein mehrdeutig ist: Kontext, Eingabe und Ausgabe sind drei Zahlen.
  * Preise je Million Token; `None` heisst unbekannt, nie null.
  */
-export type LlmModelConfig = { id: string; connection_id: string; remote_id: string; label: string; enabled?: boolean; context_limit?: number | null; max_input_tokens?: number | null; max_output_tokens?: number | null; price_input_per_mtok?: number | null; price_output_per_mtok?: number | null; tags?: string[]; 
+export type LlmModelConfig = { id: string; connection_id: string; remote_id: string; label: string; enabled?: boolean; context_limit?: number | null; max_input_tokens?: number | null; max_output_tokens?: number | null; price_input_per_mtok?: number | null; price_output_per_mtok?: number | null; tags?: string[];
 /**
  * Effort (Denktiefe) fuer Abo-Modelle ueber die CLI: `low` bis `max` (Codex
  * auch `ultra`); `None` = Vorgabe der CLI.
  */
-effort?: string | null; 
+effort?: string | null;
 /**
  * Fast-Modus der Codex-Modelle (`service_tier = "fast"`: schneller, verbraucht
  * mehr vom Abo-Kontingent); nur wirksam, wo der Codex-Katalog ihn anbietet.
@@ -14036,17 +14036,17 @@ fast?: boolean }
  * "kenne ich schon" und von "ersetzt/abgelehnt" -- ein Modell, das nicht in
  * `llm_models` steht, ist nicht automatisch neu.
  */
-export type LlmModelSeen = { key: string; 
+export type LlmModelSeen = { key: string;
 /**
  * `seen` (bekannt), `new` (neu, noch nicht freigegeben), `replaced`
  * (durch ein neueres ersetzt), `dismissed` (abgelehnt), `absent`
  * (Kandidat ausprobiert, Anbieter kennt ihn nicht).
  */
-status: string; 
+status: string;
 /**
  * Unix-Sekunden der letzten Aenderung (bei `absent`: wann geprueft).
  */
-at?: number; 
+at?: number;
 /**
  * Bei `replaced`: der Schluessel des Nachfolgers.
  */
@@ -14056,7 +14056,7 @@ export type LocalLlmPhase = "stopped" | "starting" | "ready" | "error"
  * Zustand fuer die Oberflaeche: was laeuft, wo, mit welchem Backend.
  */
 export type LocalLlmStatus = { phase: LocalLlmPhase; model_id: string | null; backend: string | null; port: number | null; message: string | null }
-export type LocalUpdate = { version: string; path: string; file_name: string; 
+export type LocalUpdate = { version: string; path: string; file_name: string;
 /**
  * Release-Notes (Markdown) aus `<installer>.notes.md` neben dem Installer, fuer
  * alle Versionen seit der installierten (neueste zuerst); `None` ohne Datei.
@@ -14076,7 +14076,7 @@ export type LogLevel = "trace" | "debug" | "info" | "warn" | "error"
  * Profile `logo.png`/`logo.jpg`) oder, bei mitgelieferten Profilen,
  * `builtin:<name>`.
  */
-export type Logo = { datei: string; 
+export type Logo = { datei: string;
 /**
  * Breite im Dokument in Millimetern.
  */
@@ -14095,11 +14095,11 @@ export type LokaleZeit = { stunde: number; minute: number }
  * (`m365_*` oder `m365_gate|<grund>`), dazu ein Hinweis (z. B. der Ablageort).
  */
 export type M365ActionResult = { ok: boolean; code: string; detail: string | null }
-export type M365Status = { state: AccountState; client_id: string; tenant: string; account: string | null; display_name: string | null; enabled_capabilities: Capability[]; 
+export type M365Status = { state: AccountState; client_id: string; tenant: string; account: string | null; display_name: string | null; enabled_capabilities: Capability[];
 /**
  * Faehigkeiten, die sich an diesem Konto einschalten lassen.
  */
-available_capabilities: Capability[]; files_mode: FilesMode; files_folder: string; required_scopes: string[]; granted_scopes: string[]; missing_scopes: string[]; 
+available_capabilities: Capability[]; files_mode: FilesMode; files_folder: string; required_scopes: string[]; granted_scopes: string[]; missing_scopes: string[];
 /**
  * Zustand des Geheimnisses: `present`, `missing` oder `broken`.
  */
@@ -14113,7 +14113,7 @@ export type MailDraft = { to: string[]; subject: string; body_text: string; body
 /**
  * Eine Unterlage, als Link (Datenminimierung: Links statt Anhaenge).
  */
-export type Material = { label: string; url?: string | null; 
+export type Material = { label: string; url?: string | null;
 /**
  * Bis wann lesen, `YYYY-MM-DD` (frei, nur angezeigt).
  */
@@ -14121,18 +14121,18 @@ due_date?: string | null }
 /**
  * Angaben fuer die Konfig-Schnipsel (`claude mcp add ...`, Claude Desktop, Codex).
  */
-export type McpInfo = { 
+export type McpInfo = {
 /**
  * Voller Pfad der laufenden EXE; der Client startet sie mit `--mcp`.
  */
 exe_path: string }
-export type Meeting = { id: string; title: string; status: string; source: string; started_at: number | null; ended_at: number | null; language: string | null; mic_audio_path: string | null; system_audio_path: string | null; duration_ms: number | null; consent_confirmed_at: number | null; audio_retention_until: number | null; 
+export type Meeting = { id: string; title: string; status: string; source: string; started_at: number | null; ended_at: number | null; language: string | null; mic_audio_path: string | null; system_audio_path: string | null; duration_ms: number | null; consent_confirmed_at: number | null; audio_retention_until: number | null;
 /**
  * Original file path an imported meeting came from. `None` for live
  * recordings. Kept separately from `title` because the title is
  * user-editable (M9) and must be allowed to diverge from the file name.
  */
-source_path: string | null; 
+source_path: string | null;
 /**
  * U7: freie Beschreibung (mehrzeilig), vom Nutzer gepflegt. Durchsuchbar
  * (Such-Index) und Kontext fuer Chat, KI-Notizen und MCP.
@@ -14141,17 +14141,17 @@ description: string | null; created_at: number; deleted_at: number | null }
 /**
  * How long a meeting's audio survives after the meeting ends.
  */
-export type MeetingAudioRetention = 
+export type MeetingAudioRetention =
 /**
  * Delete the audio as soon as a minutes document exists for the
  * meeting (the spec default — the transcript plus protocol are the
  * durable record, the raw audio is not).
  */
-"after_minutes" | 
+"after_minutes" |
 /**
  * Keep the audio for a fixed number of days after the meeting ended.
  */
-{ days: number } | 
+{ days: number } |
 /**
  * Never delete the audio automatically.
  */
@@ -14171,23 +14171,23 @@ export type MeetingChatEvent = { kind: "delta"; request_id: string; text: string
  * Ereignis an Fenster und Rust-Verbraucher (Muster `MeetingEvent`).
  */
 export type MeetingDetectEvent = { kind: "started"; app_key: string; label: string; class: string } | { kind: "ended"; app_key: string }
-export type MeetingDocument = { id: string; meeting_id: string; kind: string; body_format: string; body: string; version: number; 
+export type MeetingDocument = { id: string; meeting_id: string; kind: string; body_format: string; body: string; version: number;
 /**
  * Seconds since the epoch.
  */
-created_at: number; 
+created_at: number;
 /**
  * Template the document was generated from (KI-Notizen); `None` for
  * minutes and for rows written before M1.
  */
-template_id: string | null; 
+template_id: string | null;
 /**
  * Version stamp for the optimistic lock of `update_document_body`.
  * Milliseconds since the epoch for rows written from M1 on; rows written
  * earlier still carry seconds — the value is only ever compared for
  * equality, never interpreted, so both work.
  */
-updated_at: number; 
+updated_at: number;
 /**
  * Von Hand bearbeitet (Protokoll-Editor, KI-Notizen): der Stempel liegt
  * deutlich hinter dem Anlegen. Abgeleitet, keine eigene Spalte (siehe
@@ -14198,7 +14198,7 @@ edited: boolean }
  * M2-P2c2: Echo-Unterdrückung der Ich-Spur einer Besprechung (der Systemton
  * dient als Referenz; Rauschunterdrückung und AGC bleiben immer aus).
  */
-export type MeetingEchoCancellation = 
+export type MeetingEchoCancellation =
 /**
  * An, sobald der Systemton aufgenommen wird. Heute gleichbedeutend mit
  * `on`; Platz für eine spätere Headset-Erkennung.
@@ -14208,13 +14208,13 @@ export type MeetingEchoCancellation =
  * Typed frontend event (pattern: `HistoryUpdatePayload`). `message` on the
  * error variant carries an i18n-able code string, never a prose sentence.
  */
-export type MeetingEvent = { kind: "state"; meeting_id: string; status: string; paused: boolean } | { kind: "segments"; meeting_id: string; appended: StoredSegment[] } | { kind: "levels"; mic: number; system: number } | { kind: "error"; meeting_id: string; message: string } | 
+export type MeetingEvent = { kind: "state"; meeting_id: string; status: string; paused: boolean } | { kind: "segments"; meeting_id: string; appended: StoredSegment[] } | { kind: "levels"; mic: number; system: number } | { kind: "error"; meeting_id: string; message: string } |
 /**
  * Every segment of this meeting was discarded (re-transcription started).
  * Consumers that keep a local segment list must clear it — otherwise the
  * new run's segments, which restart at index 0, would append to the old.
  */
-{ kind: "reset"; meeting_id: string } | 
+{ kind: "reset"; meeting_id: string } |
 /**
  * The transcript is final and stored: after the final pass (P2d), or at
  * once when the live transcript stays (setting `off`, CPU only, skipped).
@@ -14223,14 +14223,14 @@ export type MeetingEvent = { kind: "state"; meeting_id: string; status: string; 
  * error. Consumers that build on the transcript (AI notes, index) start
  * here, not at `stop()`.
  */
-{ kind: "transcript_final"; meeting_id: string; epoch: number; model: string | null } | 
+{ kind: "transcript_final"; meeting_id: string; epoch: number; model: string | null } |
 /**
  * Zustandswechsel des Ausfallwaechters (M2-P2e, `signal_watch.rs`).
  * `channel`: 0 = Mikrofon, 1 = Systemton. Nur Wechsel, nie Dauerfeuer;
  * `recovered` nimmt die Kanalwarnung zurueck, `vad_unavailable` und
  * `loopback_died` bleiben bis zum Ende der Besprechung stehen.
  */
-{ kind: "health"; meeting_id: string; channel: number; state: HealthState } | 
+{ kind: "health"; meeting_id: string; channel: number; state: HealthState } |
 /**
  * P8a: Fortschritt einer Verarbeitung (Import, Enddurchlauf, Neu-
  * Transkription, Sprecher, Notizen, Protokoll); hoechstens 2 / s je
@@ -14238,13 +14238,13 @@ export type MeetingEvent = { kind: "state"; meeting_id: string; status: string; 
  * `total` zaehlen ms Audio (Notizen und Protokoll: Bloecke), `total` 0 =
  * Groesse unbekannt, `eta_ms` `None` = noch in der Anlaufzeit.
  */
-{ kind: "progress"; meeting_id: string; phase: JobPhase; done: number; total: number; elapsed_ms: number; eta_ms: number | null; state: JobRunState; pausable: boolean } | 
+{ kind: "progress"; meeting_id: string; phase: JobPhase; done: number; total: number; elapsed_ms: number; eta_ms: number | null; state: JobRunState; pausable: boolean } |
 /**
  * P8a: der Auftrag zu `meeting_id` ist zu Ende (fertig, gestoppt oder
  * gescheitert): eine Ansicht, die beim Ende nicht offen war, laedt ihr
  * Ergebnis daraufhin neu und nimmt den Laufzustand zurueck.
  */
-{ kind: "job_ended"; meeting_id: string; phase: JobPhase; stopped: boolean } | 
+{ kind: "job_ended"; meeting_id: string; phase: JobPhase; stopped: boolean } |
 /**
  * lva#688: die Transkription ist fertig, aber ohne einen einzigen Abschnitt (stilles
  * Signal oder keine Sprache erkannt). Eigener Endzustand statt einer Besprechung, die
@@ -14256,11 +14256,11 @@ export type MeetingEvent = { kind: "state"; meeting_id: string; status: string; 
  * Filter der Listensuche. `source` ist die HERKUNFT der Besprechung
  * (`live` | `import` | `subtitle`), nicht die Chunk-Quelle.
  */
-export type MeetingFilter = { folder_id: string | null; from: number | null; to: number | null; source: string | null; has_notes: boolean | null; 
+export type MeetingFilter = { folder_id: string | null; from: number | null; to: number | null; source: string | null; has_notes: boolean | null;
 /**
  * M5-P5d: nur Besprechungen, an denen diese Person (`humans.id`) teilnahm.
  */
-person_id: string | null; 
+person_id: string | null;
 /**
  * U3 (Projekte): nur Besprechungen ohne lebenden Ordner ("Ohne Projekt").
  * Hat Vorrang vor `folder_id`.
@@ -14285,29 +14285,29 @@ export type MeetingNotes = { meeting_id: string; blocks: NoteBlock[]; revision: 
 export type MeetingNotesEvent = { kind: "progress"; meeting_id: string; step: number; total: number } | { kind: "done"; meeting_id: string; document_id: string } | { kind: "failed"; meeting_id: string; code: string }
 /**
  * Einstellungen des Hinweises (`AppSettings::meeting_notice`).
- * 
+ *
  * Standard des persoenlichen Profils: an, nicht Pflicht. Die Pflicht gehoert
  * zum Regelwerk (Einstellungen > Regeln) und wirkt nur bei eingeschalteter
  * Funktion.
  */
-export type MeetingNoticeSettings = { enabled: boolean; 
+export type MeetingNoticeSettings = { enabled: boolean;
 /**
  * Die Aufnahme startet erst nach einem bereitgestellten Hinweis oder der
  * Bestaetigung "muendlich informiert".
  */
-required: boolean; 
+required: boolean;
 /**
  * Eine Zeile im Protokollexport.
  */
-export_line: boolean; default_app: NoticeApp; default_lang: NoticeLang; 
+export_line: boolean; default_app: NoticeApp; default_lang: NoticeLang;
 /**
  * Wert fuer `{purpose}`; leer = Standard der Sprache.
  */
-purpose: string; 
+purpose: string;
 /**
  * Wert fuer `{retention}`; leer = der Satz entfaellt.
  */
-retention: string; 
+retention: string;
 /**
  * Angepasste Textbausteine (je App und Sprache hoechstens einer).
  */
@@ -14315,7 +14315,7 @@ templates: NoticeTemplate[] }
 /**
  * Ein Teil einer Besprechung (Anzeige).
  */
-export type MeetingPart = { part_index: number; title: string; source_path: string | null; 
+export type MeetingPart = { part_index: number; title: string; source_path: string | null;
 /**
  * Beginn des Teils auf der Zeitachse der Besprechung.
  */
@@ -14328,40 +14328,40 @@ export type MeetingPromptEvent = { kind: "show"; prompt_id: string } | { kind: "
 /**
  * Inhalt eines Hinweises.
  */
-export type MeetingPromptPayload = { prompt_id: string; 
+export type MeetingPromptPayload = { prompt_id: string;
 /**
  * `reminder` (Termin steht an); `detected` folgt mit P5c.
  */
-kind: string; event: CalEvent | null; 
+kind: string; event: CalEvent | null;
 /**
  * Verschiedene Teilnehmende des Termins (0 ohne Termin).
  */
-attendee_count: number; 
+attendee_count: number;
 /**
  * Name der erkannten Anwendung (P5c), sonst `None`.
  */
-app_label: string | null; 
+app_label: string | null;
 /**
  * B2: nur bei `kind == "workflow_recording"`: ein Ablauf bittet um die Einwilligung
  * zur Aufnahme. Entschieden wird ueber `meeting_prompt_workflow_decide`, nie ueber
  * `meetings_start*`: die Aufnahme startet erst, wenn der Ablauf nach der Freigabe
  * weiterlaeuft.
  */
-workflow?: PromptWorkflow | null; 
+workflow?: PromptWorkflow | null;
 /**
  * Planungen des Termins mit Einwilligungsstand (P4); leer ohne Planung.
  */
 plaene?: PlanZumTermin[] }
-export type MeetingSearchItem = { meeting: Meeting; 
+export type MeetingSearchItem = { meeting: Meeting;
 /**
  * HTML-sicher: alles ausser den Treffermarkierungen `<mark>...</mark>` ist maskiert.
  */
 snippet: string | null; hit_source: ChunkSource | null }
-export type MeetingSearchPage = { items: MeetingSearchItem[]; 
+export type MeetingSearchPage = { items: MeetingSearchItem[];
 /**
  * Besprechungen mit Treffern. Bei `truncated` eine Untergrenze.
  */
-total: number; 
+total: number;
 /**
  * Die Trefferliste wurde bei `SEARCH_CANDIDATES` Chunks gekappt (Allerwelts-Suchwort).
  */
@@ -14369,24 +14369,24 @@ truncated: boolean }
 /**
  * Eine Folie, wie die Oberflaeche sie liest.
  */
-export type MeetingSlide = { id: string; meeting_id: string; 
+export type MeetingSlide = { id: string; meeting_id: string;
 /**
  * 1..n in der Reihenfolge der Anlage (bei der ersten Erkennung: nach dem
  * ersten Auftreten im Video).
  */
-number: number; 
+number: number;
 /**
  * `video` | `image`.
  */
-origin: string; 
+origin: string;
 /**
  * Relativ zum Besprechungsordner: `slides/0007.jpg`.
  */
-image_path: string; thumb_path: string | null; 
+image_path: string; thumb_path: string | null;
 /**
  * Wo im Video die Folie zu sehen ist; Ruecksprung = mehrere Bereiche.
  */
-occurrences: SlideOccurrence[]; ocr_text: string | null; ocr_engine: string | null; kind: string | null; description: string | null; description_model: string | null; 
+occurrences: SlideOccurrence[]; ocr_text: string | null; ocr_engine: string | null; kind: string | null; description: string | null; description_model: string | null;
 /**
  * Vom Nutzer ausgeblendet (Sprecherbild, Dublette).
  */
@@ -14401,51 +14401,51 @@ export type MeetingSlidesEvent = { kind: "done"; meeting_id: string; slides: num
 /**
  * Ein Sprecher einer Besprechung, wie das Popover ihn braucht.
  */
-export type MeetingSpeaker = { 
+export type MeetingSpeaker = {
 /**
  * 0 = Mikrofon, 1 = Systemton (Gegenseite), 2 = Import (Mischspur).
  */
-channel: number; 
+channel: number;
 /**
  * Nummer im Kanal, ab 1; 0 = der ganze Kanal ohne Sprechertrennung
  * ("Aufnahme", "Ich", "Gegenseite"), benennbar wie jeder Sprecher.
  */
-speaker_index: number; 
+speaker_index: number;
 /**
  * Anzeige: der Name, sonst "Gegenseite 2" / "Raum 1" / "Person 1".
  */
-label: string; 
+label: string;
 /**
  * Der vom Nutzer vergebene Name.
  */
-display_name: string | null; 
+display_name: string | null;
 /**
  * Verweis auf die Personentabelle (gefuellt ab P3d/P5d).
  */
-human_id: string | null; 
+human_id: string | null;
 /**
  * Redeanteil an der gesamten Sprechzeit, in Prozent (eine Nachkommastelle).
  */
-share_pct: number; 
+share_pct: number;
 /**
  * Sprechzeit in Millisekunden (Summe der Segmentdauern).
  */
-speech_ms: number; 
+speech_ms: number;
 /**
  * Beginn des ersten Segments dieses Sprechers (`None`: keins, nur eine
  * Zeile in `speakers`). Ordnet die Tabelle "Sprecher & Redeanteile".
  */
-first_ms: number | null; 
+first_ms: number | null;
 /**
  * Frühere Namen (älteste zuerst): Texte, die vor dem Umbenennen entstanden
  * sind, zeigen über sie den aktuellen Namen.
  */
-former_names: string[]; 
+former_names: string[];
 /**
  * Standardbezeichnung ohne Namen ("Person 2", "Aufnahme").
  */
 default_label: string }
-export type MemoryEstimate = { weights_mb: number; kv_mb: number; overhead_mb: number; total_mb: number; context_tokens: number; 
+export type MemoryEstimate = { weights_mb: number; kv_mb: number; overhead_mb: number; total_mb: number; context_tokens: number;
 /**
  * Woher die KV-Zahlen kommen: aus den Metadaten oder geraten.
  */
@@ -14460,11 +14460,11 @@ export type MessungDto = { beitrag_id: string; erste_ansage_ms: number | null; e
 /**
  * Ein Treffer aus Open Library, als Vorschlag für den Dialog.
  */
-export type MetadataCandidate = { title: string; subtitle: string | null; authors: string[]; first_publish_year: number | null; publisher: string | null; isbn: string | null; language: string | null; pages: number | null; 
+export type MetadataCandidate = { title: string; subtitle: string | null; authors: string[]; first_publish_year: number | null; publisher: string | null; isbn: string | null; language: string | null; pages: number | null;
 /**
  * Open-Library-Cover-Kennung (`cover_i`).
  */
-cover_id: number | null; 
+cover_id: number | null;
 /**
  * Werk-Schlüssel (`/works/OL…W`) für den Klappentext.
  */
@@ -14473,15 +14473,15 @@ work_key: string | null }
  * Was geaendert werden soll. `None` = unveraendert; eine leere Beschreibung
  * loescht sie; `participant_ids` und `folder_ids` ersetzen die Menge.
  */
-export type MetadataEdit = { title: string | null; description: string | null; 
+export type MetadataEdit = { title: string | null; description: string | null;
 /**
  * Beginn in Unix-Sekunden.
  */
-started_at: number | null; 
+started_at: number | null;
 /**
  * Personen (`humans.id`), die teilgenommen haben.
  */
-participant_ids: string[] | null; 
+participant_ids: string[] | null;
 /**
  * Projekte (Ordner-IDs).
  */
@@ -14497,15 +14497,15 @@ export type MinutesEvent = { kind: "progress"; meeting_id: string; phase: Minute
  * Was die Anzeige zu einem erzeugten Protokoll braucht (aus den Metadaten der
  * Dokumentversion): mit welcher Vorlage, und ob etwas fehlt.
  */
-export type MinutesMeta = { document_id: string; template_id: string | null; template_title: string | null; 
+export type MinutesMeta = { document_id: string; template_id: string | null; template_title: string | null;
 /**
  * Die automatische Wahl, wenn "Automatisch" gewaehlt war.
  */
-auto: AutoTemplateInfo | null; 
+auto: AutoTemplateInfo | null;
 /**
  * Teile des Transkripts konnten nicht ausgewertet werden.
  */
-incomplete: boolean; 
+incomplete: boolean;
 /**
  * Die fehlenden Zeitbereiche (`mm:ss-mm:ss`).
  */
@@ -14513,15 +14513,15 @@ gaps: string[]; chunks_total: number; chunks_split: number }
 /**
  * Woran der Lauf gerade arbeitet.
  */
-export type MinutesPhase = 
+export type MinutesPhase =
 /**
  * Vorlage bestimmen (bei "Automatisch" ein kurzer Modellaufruf).
  */
-"template" | 
+"template" |
 /**
  * Transkript auswerten: ein Aufruf oder Block fuer Block.
  */
-"write" | 
+"write" |
 /**
  * Blockergebnisse zusammenfuehren.
  */
@@ -14535,11 +14535,11 @@ export type MinutesProgress = { phase: MinutesPhase; done: number; total: number
 /**
  * Zustand fuer die Oberflaeche, abfragbar beim Einblenden des Reiters.
  */
-export type MinutesRunState = { running: boolean; progress: MinutesProgress | null; 
+export type MinutesRunState = { running: boolean; progress: MinutesProgress | null;
 /**
  * Ein Stopp ist angefordert, der Lauf endet vor dem naechsten Aufruf.
  */
-cancelling: boolean; 
+cancelling: boolean;
 /**
  * Beginn des Laufs (Sekunden seit der Epoche); fuer die Laufzeitanzeige.
  */
@@ -14547,15 +14547,15 @@ started_at: number | null }
 /**
  * Ergebnis einer Pruefung auf neue Modelle.
  */
-export type ModelCheck = { 
+export type ModelCheck = {
 /**
  * Einstellung `llm_auto_update_models` zum Zeitpunkt der Pruefung.
  */
-mode: string; 
+mode: string;
 /**
  * Ohne Rueckfrage uebernommen (nur bei `on`).
  */
-applied: ModelUpdate[]; 
+applied: ModelUpdate[];
 /**
  * Warten auf die Antwort des Nutzers (nur bei `ask`).
  */
@@ -14567,35 +14567,35 @@ export type ModelCompliance = { model_id: string; assessment: Assessment }
 /**
  * Was ein Modellordner an Gewichten enthält (nur Dateisystem, kein Prozess).
  */
-export type ModelFolderInfo = { 
+export type ModelFolderInfo = {
 /**
  * Der Pfad ist ein vorhandener Ordner.
  */
-is_dir: boolean; 
+is_dir: boolean;
 /**
  * `model.safetensors` (f32-Gewichte) liegt vor.
  */
-has_f32: boolean; 
+has_f32: boolean;
 /**
  * `model.q8.gguf` (8-Bit-Gewichte) liegt vor.
  */
 has_q8: boolean }
-export type ModelInfo = { id: string; name: string; description: string; filename: string; source: ModelSource; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean; supports_streaming: boolean; supports_language_detection: boolean; 
+export type ModelInfo = { id: string; name: string; description: string; filename: string; source: ModelSource; size_mb: number; is_downloaded: boolean; is_downloading: boolean; partial_size: number; is_directory: boolean; engine_type: EngineType; accuracy_score: number; speed_score: number; supports_translation: boolean; is_recommended: boolean; supported_languages: string[]; supports_language_selection: boolean; is_custom: boolean; supports_streaming: boolean; supports_language_detection: boolean;
 /**
  * Whether the streaming look-ahead (`att_context_right`) can be chosen for
  * this model. Only the cache-aware Parakeet family accepts it; sending it
  * to any other engine makes the stream refuse to start, so this gates the
  * control rather than letting the user discover the failure mid-dictation.
  */
-supports_stream_lookahead: boolean; 
+supports_stream_lookahead: boolean;
 /**
  * Lizenz laut Katalog/Modellkarte (None bei lokalen und Altmodellen).
  */
-license?: string | null; 
+license?: string | null;
 /**
  * Link auf den Lizenztext.
  */
-license_url?: string | null; 
+license_url?: string | null;
 /**
  * Nur nicht-kommerziell nutzbar (z. B. CC-BY-NC-4.0): die Oberflaeche
  * zeigt dann einen deutlichen Hinweis (Issue #7, Canary 1B).
@@ -14606,21 +14606,21 @@ export type ModelLoadStatus = { is_loaded: boolean; current_model: string | null
  * Where a model comes from and how Handy obtains it — the routing discriminant
  * for downloading and on-disk resolution.
  */
-export type ModelSource = 
+export type ModelSource =
 /**
  * Direct HTTP download from a URL (current blob.handy.computer hosting).
  */
-{ Url: { url: string; 
+{ Url: { url: string;
 /**
  * Expected SHA-256 for integrity verification; `None` skips it.
  */
-sha256: string | null } } | 
+sha256: string | null } } |
 /**
  * A file inside a Hugging Face Hub repo, fetched via hf-hub into the shared
  * HF cache (so other tools reuse it). The file within the repo is
  * [`ModelInfo::filename`].
  */
-{ HuggingFace: { repo_id: string; revision: string } } | 
+{ HuggingFace: { repo_id: string; revision: string } } |
 /**
  * Already present on disk — a user-provided custom model, or one discovered
  * in a shared cache. Nothing to download.
@@ -14629,7 +14629,7 @@ sha256: string | null } } |
 /**
  * Ein Modellvorschlag fuer die Sprache.
  */
-export type ModelSuggestion = { model_id: string; name: string; 
+export type ModelSuggestion = { model_id: string; name: string;
 /**
  * Schon installiert (sonst muss es erst unter Modelle geladen werden).
  */
@@ -14638,11 +14638,11 @@ export type ModelUnloadTimeout = "never" | "immediately" | "min_2" | "min_5" | "
 /**
  * Ein neues Modell, das zur Uebernahme ansteht.
  */
-export type ModelUpdate = { connection_id: string; connection_label: string; remote_id: string; 
+export type ModelUpdate = { connection_id: string; connection_label: string; remote_id: string;
 /**
  * Das freigegebene Modell (`connection_id:remote_id`), das es ersetzt.
  */
-replaces: string | null; replaces_remote_id: string | null; 
+replaces: string | null; replaces_remote_id: string | null;
 /**
  * Das zu ersetzende Modell ist gerade das aktive.
  */
@@ -14651,7 +14651,7 @@ export type ModellArt = { funktion: Schritt; ziel_art: ZielArt }
 /**
  * Eine Belegstelle: der Satz, in dem die Person angesprochen wird.
  */
-export type NameEvidence = { segment_index: number; start_ms: number; quote: string; 
+export type NameEvidence = { segment_index: number; start_ms: number; quote: string;
 /**
  * `thanks`, `address`, `greeting` oder `intro`.
  */
@@ -14659,7 +14659,7 @@ rule: string }
 /**
  * "Person 2 ist vermutlich Andre (3 Belege)".
  */
-export type NameSuggestion = { channel: number; speaker_index: number; name: string; 
+export type NameSuggestion = { channel: number; speaker_index: number; name: string;
 /**
  * 0.5 bis 1.0.
  */
@@ -14698,31 +14698,31 @@ export type NoticeApp = "teams" | "webex" | "neutral"
  * ABSICHTLICH in der Zwischenablage (damit der Nutzer selbst einfuegen kann);
  * die Meldung der Oberflaeche sagt das.
  */
-export type NoticeFallback = 
+export type NoticeFallback =
 /**
  * Kein anderes Fenster im Vordergrund gefunden.
  */
-"no_target" | 
+"no_target" |
 /**
  * Im Vordergrund stand diese App selbst.
  */
-"own_window" | 
+"own_window" |
 /**
  * Im Vordergrund stand keine Besprechungs-App und kein Browser.
  */
-"not_meeting_app" | 
+"not_meeting_app" |
 /**
  * Der Fokus wechselte vor oder waehrend des Einfuegens.
  */
-"focus_changed" | 
+"focus_changed" |
 /**
  * Das Zielfenster laeuft mit hoeheren Rechten.
  */
-"target_elevated" | 
+"target_elevated" |
 /**
  * Der Tastendruck selbst scheiterte.
  */
-"injection_failed" | 
+"injection_failed" |
 /**
  * macOS: keine Berechtigung fuer Tastendruecke.
  */
@@ -14731,7 +14731,7 @@ export type NoticeLang = "de" | "en"
 /**
  * Ergebnis von Kopieren, Einfuegen und "muendlich informiert".
  */
-export type NoticeOutcome = { record: NoticeRecord; 
+export type NoticeOutcome = { record: NoticeRecord;
 /**
  * Gesetzt, wenn aus dem Einfuegen nur ein Kopieren wurde.
  */
@@ -14739,20 +14739,20 @@ fallback: NoticeFallback | null }
 /**
  * Ein Nachweis: wann, welcher Text, auf welchem Weg.
  */
-export type NoticeRecord = { 
+export type NoticeRecord = {
 /**
  * Unix-Sekunden.
  */
-at: number; way: NoticeWay; app: NoticeApp; lang: NoticeLang; 
+at: number; way: NoticeWay; app: NoticeApp; lang: NoticeLang;
 /**
  * Der verwendete Text (bei `oral` leer).
  */
-text: string; 
+text: string;
 /**
  * Kommt die Zeile in den Protokollexport? Entschieden beim Anlegen
  * (Einstellung `export_line`).
  */
-in_export: boolean; 
+in_export: boolean;
 /**
  * Nur bei `paste`: die Besprechungs-App bzw. der Browser, in dem das
  * Einfuegen ausgeloest wurde (Name aus dem Katalog, nie ein
@@ -14762,11 +14762,11 @@ target: string | null }
 /**
  * Stand fuer die Oberflaeche.
  */
-export type NoticeStatus = { 
+export type NoticeStatus = {
 /**
  * Nachweise der Besprechung bzw. die geltenden des Startdialogs (aelteste zuerst).
  */
-records: NoticeRecord[]; 
+records: NoticeRecord[];
 /**
  * Kann diese Plattform in ein fremdes Fenster einfuegen? (Nur Windows kann
  * pruefen, dass der Fokus im Zielfenster blieb.)
@@ -14780,15 +14780,15 @@ export type NoticeTemplate = { app: NoticeApp; lang: NoticeLang; text: string }
  * Auf welchem Weg der Hinweis die Teilnehmenden erreichen soll (oder
  * erreicht hat).
  */
-export type NoticeWay = 
+export type NoticeWay =
 /**
  * Text in die Zwischenablage gelegt; Einfuegen und Senden macht der Nutzer.
  */
-"clipboard" | 
+"clipboard" |
 /**
  * Text auf Knopfdruck in das fokussierte Chatfeld eingefuegt (nie gesendet).
  */
-"paste" | 
+"paste" |
 /**
  * Der Nutzer bestaetigt, die Teilnehmenden muendlich informiert zu haben.
  */
@@ -14796,28 +14796,28 @@ export type NoticeWay =
 /**
  * Einstellungen des Ollama-Sprachanbieters.
  */
-export type OllamaSpeechConfig = { 
+export type OllamaSpeechConfig = {
 /**
  * Adresse des Ollama-Dienstes (ohne `/v1`; ein angehängtes `/v1` wird toleriert).
  */
-base_url: string; 
+base_url: string;
 /**
  * Modell in Ollama (Standard `phonon`; z. B. `phonon:de`).
  */
-model: string; 
+model: string;
 /**
  * Stimme; `None` = Vorgabe des Modells.
  */
-voice: string | null; 
+voice: string | null;
 /**
  * Statt der Plattformsperre eine Mini-Probe gegen den Dienst machen
  * (lädt das Sprachmodell in Ollama; Standard: aus).
  */
-probe_speech: boolean; 
+probe_speech: boolean;
 /**
  * Dienst außerhalb von Loopback erlauben (Standard: nein).
  */
-allow_remote: boolean; 
+allow_remote: boolean;
 /**
  * Sprachen des Modells (`und`, wenn leer: Ollama nennt sie nicht).
  */
@@ -14825,39 +14825,39 @@ languages: string[] }
 /**
  * Einstellungen des generischen Sprachserver-Adapters.
  */
-export type OpenAiSpeechConfig = { 
+export type OpenAiSpeechConfig = {
 /**
  * Kennung des Anbieters (`[a-z0-9][a-z0-9_-]*`).
  */
-id: string; label: string; 
+id: string; label: string;
 /**
  * Basis ohne `/audio/speech`, z. B. `http://127.0.0.1:8880/v1`.
  */
-base_url: string; 
+base_url: string;
 /**
  * Wird immer gesendet (OpenAI-Pflichtfeld); manche Server ignorieren es.
  */
-model: string; 
+model: string;
 /**
  * Stimme; `None` = nicht senden (Servervorgabe).
  */
-voice: string | null; 
+voice: string | null;
 /**
  * Abtastrate der Rohdaten (`pcm`); bei `wav` zählt der Kopf.
  */
-sample_rate: number; 
+sample_rate: number;
 /**
  * Sprachkürzel, die der Server spricht (`und` = alle).
  */
-languages: string[]; 
+languages: string[];
 /**
  * Server außerhalb von Loopback erlauben (Standard: nein).
  */
-allow_remote: boolean; 
+allow_remote: boolean;
 /**
  * NAME einer Umgebungsvariablen mit dem API-Schlüssel (nie der Schlüssel selbst).
  */
-api_key_env: string | null; 
+api_key_env: string | null;
 /**
  * Lizenzangaben des Nutzers (immer ungeprüft).
  */
@@ -14869,11 +14869,11 @@ export type OrtAcceleratorSetting = "auto" | "cpu" | "cuda" | "directml" | "rocm
  * berechnet und gegen UTC geprueft. Ohne diese Angabe raet der Parser keine
  * Zeitzone aus UTC. Der Versatz gilt je Vorschlag (Sommer-/Winterzeit).
  */
-export type Ortszeit = { jahr: number; monat: number; tag: number; 
+export type Ortszeit = { jahr: number; monat: number; tag: number;
 /**
  * ISO-Wochentag, Montag = 1, Sonntag = 7.
  */
-wochentag: number; stunde: number; minute: number; 
+wochentag: number; stunde: number; minute: number;
 /**
  * Ortszeit minus UTC in Minuten. Pflichtangabe, kein stiller UTC-Default.
  */
@@ -14889,43 +14889,43 @@ export type OverlayStyle = "none" | "minimal" | "live"
 /**
  * Eine eigene Stimme für die Oberfläche.
  */
-export type OwnVoice = { 
+export type OwnVoice = {
 /**
  * Dateiname ohne Endung: die Stimmenkennung im Adapter.
  */
-id: string; 
+id: string;
 /**
  * Anzeigename, wie eingegeben.
  */
-name: string; 
+name: string;
 /**
  * `import` oder `gradium-clone`.
  */
-origin: string; 
+origin: string;
 /**
  * Kennung bei Gradium (leer beim Import).
  */
-voice_id: string; 
+voice_id: string;
 /**
  * Sprache der Aufnahme (`de`, `en`, …); leer beim Import.
  */
-language: string; created_at: string; 
+language: string; created_at: string;
 /**
  * Zeitpunkt der bestätigten Einwilligung (Gradium-Klon).
  */
-consent_at: string | null; 
+consent_at: string | null;
 /**
  * Woraus die Stimme entstand (z. B. „Fish-Stimme: erzaehler“).
  */
-source_note: string | null; 
+source_note: string | null;
 /**
  * Immer „eigene/unbekannt“: Rechte und Einwilligung liegen beim Nutzer.
  */
-license: string; 
+license: string;
 /**
  * Immer `false`: die App prüft keine Lizenz eigener Stimmen.
  */
-verified: boolean; 
+verified: boolean;
 /**
  * Kennungen der Modelle, in denen die Datei liegt.
  */
@@ -14933,15 +14933,15 @@ in_models: string[] }
 /**
  * Eigene Stimmen und das, was die Oberfläche zum Anzeigen braucht.
  */
-export type OwnVoicesOverview = { voices: OwnVoice[]; 
+export type OwnVoicesOverview = { voices: OwnVoice[];
 /**
  * Kennungen der installierten Phonon-Modelle (dorthin wird kopiert).
  */
-models: string[]; 
+models: string[];
 /**
  * Sprachen, die Gradium beim Erstellen annimmt.
  */
-languages: string[]; 
+languages: string[];
 /**
  * Es läuft gerade eine Erstellung.
  */
@@ -14950,7 +14950,7 @@ busy: boolean }
  * Vorschau vor Export und Import — dieselbe Form für beide Richtungen.
  */
 export type PackagePreview = { title: string; files: string[]; voices: PackageVoice[]; rights_confirmed: boolean }
-export type PackageVoice = { id: string; display_name: string; 
+export type PackageVoice = { id: string; display_name: string;
 /**
  * Beim Export: ob die Stimme vollständig vorliegt (sonst nicht wählbar).
  * Beim Import: ob sie auf diesem Rechner schon existiert (dann wird sie
@@ -14958,24 +14958,24 @@ export type PackageVoice = { id: string; display_name: string;
  */
 present: boolean }
 export type PageFile = { name: string; size: number; modified_ms: number }
-export type PageInfo = { id: string; title: string; 
+export type PageInfo = { id: string; title: string;
 /**
  * Wann der Arbeitsstand zuletzt gespeichert wurde (Unix-Millisekunden,
  * 0 = nie). Wird bei jeder Auflistung aus `state.json` frisch gelesen;
  * der Wert im Index ist nur ein Abdruck und zählt nicht.
  */
-modified_ms?: number; 
+modified_ms?: number;
 /**
  * Anfang des Originaltexts, damit die Seitenliste als Verlauf taugt:
  * man erkennt eine Seite am Inhalt, nicht nur am Titel. Best-effort aus
  * `state.json` gelesen — das Schema gehört der Oberfläche, fehlt das
  * Feld, bleibt die Vorschau leer.
  */
-preview?: string; 
+preview?: string;
 /**
  * Quellenhinweis aus `state.source`; unbekannte Quellen bleiben unsichtbar.
  */
-source?: string; 
+source?: string;
 /**
  * Buch, in dessen Ordner die Seite liegt (`library/<buch>/fassungen/<id>`,
  * lva#365). Leer: die Seite liegt unter `projects/<id>`. Fehlt in älteren
@@ -14983,48 +14983,48 @@ source?: string;
  */
 buch?: string | null }
 export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }
-export type PairStage = 
+export type PairStage =
 /**
  * QR anzeigen; mit `device_name` ist das iPhone erkannt und die Verbindung entsteht.
  */
-"qr" | 
+"qr" |
 /**
  * Vergleichscode zeigen, Ja/Nein abfragen.
  */
-"sas" | 
+"sas" |
 /**
  * Freigegeben, warte auf die Bestätigung des iPhones.
  */
-"wait_confirm" | "connected" | 
+"wait_confirm" | "connected" |
 /**
  * Freigegeben, aber keine gültige Bestätigung: Gerät abmelden anbieten.
  */
-"unconfirmed" | "expired" | "aborted" | 
+"unconfirmed" | "expired" | "aborted" |
 /**
  * Hub vorübergehend nicht erreichbar, bevor das iPhone gescannt hat.
  */
 "network"
-export type PairView = { stage: PairStage; 
+export type PairView = { stage: PairStage;
 /**
  * SVG des QR-Codes, schwarz auf weiß (nur Stufe `qr`).
  */
-qr_svg: string | null; 
+qr_svg: string | null;
 /**
  * Restzeit bis zum Ablauf des Codes in Sekunden.
  */
-remaining_s: number; 
+remaining_s: number;
 /**
  * Vom iPhone angegebener Name (nicht geprüft, nur angezeigt).
  */
-device_name: string | null; 
+device_name: string | null;
 /**
  * Sechsstelliger Vergleichscode.
  */
-sas: string | null; 
+sas: string | null;
 /**
  * Begründung für Abbruch, Netzfehler oder fehlende Bestätigung.
  */
-reason: string | null; 
+reason: string | null;
 /**
  * Bei `unconfirmed`: das neu verbundene Gerät, das abgemeldet werden sollte.
  */
@@ -15032,7 +15032,7 @@ suspect: PairedDevice | null }
 /**
  * Ein Gerät des Kontos (`GET /api/v1/voice/devices`).
  */
-export type PairedDevice = { id: number; name: string; created_at?: string | null; last_used_at?: string | null; current?: boolean; via_pairing?: boolean; paired_by?: number | null; 
+export type PairedDevice = { id: number; name: string; created_at?: string | null; last_used_at?: string | null; current?: boolean; via_pairing?: boolean; paired_by?: number | null;
 /**
  * Geräte, die beim Abmelden dieses Geräts mit abgemeldet werden.
  */
@@ -15040,19 +15040,19 @@ revokes_with?: number[] }
 /**
  * Wodurch die Empfehlung begrenzt ist (fuer die Begruendung in der Oberflaeche).
  */
-export type ParallelLimitedBy = 
+export type ParallelLimitedBy =
 /**
  * Die Obergrenze der App ([`MAX_PARALLEL`]).
  */
-"maximum" | 
+"maximum" |
 /**
  * Die Zahl der Prozessorkerne.
  */
-"cpu" | 
+"cpu" |
 /**
  * Der Arbeitsspeicher.
  */
-"ram" | 
+"ram" |
 /**
  * Der Grafikspeicher.
  */
@@ -15060,31 +15060,31 @@ export type ParallelLimitedBy =
 /**
  * Empfehlung fuer diesen Rechner, wie die Einstellungen sie zeigen.
  */
-export type ParallelRecommendation = { 
+export type ParallelRecommendation = {
 /**
  * So viele Transkriptionen laufen bei "Automatisch" gleichzeitig.
  */
-recommended: number; 
+recommended: number;
 /**
  * Hoechster einstellbarer Wert.
  */
-max: number; limited_by: ParallelLimitedBy; 
+max: number; limited_by: ParallelLimitedBy;
 /**
  * Laeufe, die jeder Faktor allein erlauben wuerde (ohne Obergrenze).
  */
-by_cpu: number; by_ram: number | null; by_vram: number | null; 
+by_cpu: number; by_ram: number | null; by_vram: number | null;
 /**
  * Bedarf je weiterem Lauf (das Modell wird je Lauf neu geladen).
  */
-ram_per_run_mb: number; vram_per_run_mb: number | null; cpus: number; ram_total_mb: number; 
+ram_per_run_mb: number; vram_per_run_mb: number | null; cpus: number; ram_total_mb: number;
 /**
  * `None`: keine GPU fuer die Transkription oder nicht messbar.
  */
-vram_total_mb: number | null; 
+vram_total_mb: number | null;
 /**
  * Groesse des Besprechungsmodells (MB), mit der gerechnet wurde.
  */
-model_size_mb: number; 
+model_size_mb: number;
 /**
  * Das Besprechungsmodell rechnet auf der GPU.
  */
@@ -15092,11 +15092,11 @@ gpu_model: boolean }
 /**
  * Eine teilnehmende Person einer Besprechung.
  */
-export type Participant = { human_id: string; name: string; email: string | null; company: string | null; 
+export type Participant = { human_id: string; name: string; email: string | null; company: string | null;
 /**
  * `organizer`, `attendee` oder `speaker`.
  */
-role: string; 
+role: string;
 /**
  * `calendar`, `speaker` oder `manual`.
  */
@@ -15104,15 +15104,15 @@ source: string; is_self: boolean; meeting_count: number }
 /**
  * Alles, was die Oberflaeche ueber die Teile einer Besprechung braucht.
  */
-export type PartsInfo = { 
+export type PartsInfo = {
 /**
  * Die zusammengefuehrten Teile (leer = ein einziger Teil).
  */
-parts: MeetingPart[]; 
+parts: MeetingPart[];
 /**
  * Teile, die noch laufen oder warten und danach angehaengt werden.
  */
-pending: PendingPart[]; 
+pending: PendingPart[];
 /**
  * Diese Besprechung ist selbst ein wartender Teil: Ziel (ID, Titel).
  */
@@ -15132,11 +15132,11 @@ export type PersonAvailability = { address: string; intervals: Availability[] }
 /**
  * Eine Person mit allem fuer das Popover.
  */
-export type PersonDetail = { id: string; name: string; email: string | null; company: string | null; is_self: boolean; meeting_count: number; 
+export type PersonDetail = { id: string; name: string; email: string | null; company: string | null; is_self: boolean; meeting_count: number;
 /**
  * Weitere Adressen, die nach einem Zusammenfuehren zur Person gehoeren.
  */
-other_emails: string[]; 
+other_emails: string[];
 /**
  * Die juengsten Besprechungen mit der Person, neueste zuerst.
  */
@@ -15145,11 +15145,11 @@ export type PersonMeeting = { id: string; title: string; started_at: number | nu
 /**
  * Eine Person in der Liste („Personen verwalten“, Filter).
  */
-export type PersonSummary = { id: string; name: string; email: string | null; company: string | null; 
+export type PersonSummary = { id: string; name: string; email: string | null; company: string | null;
 /**
  * „Ich“: Kennzeichen an der Person oder Adresse aus „Meine E-Mail-Adressen“.
  */
-is_self: boolean; 
+is_self: boolean;
 /**
  * Lebende Besprechungen, an denen die Person teilnahm.
  */
@@ -15157,36 +15157,36 @@ meeting_count: number }
 /**
  * Einstellungen des Phonon-Adapters.
  */
-export type PhononConfig = { 
+export type PhononConfig = {
 /**
  * Pfad zur `ptts`-Programmdatei (oder ein Name im `PATH`).
  */
-exe_path: string; 
+exe_path: string;
 /**
  * Lokaler Modellordner (mit `config.json`, `tokenizer.json`, Gewichten)
  * oder `hf://OWNER/MODEL[@REVISION]`.
  */
-model: string; 
+model: string;
 /**
  * `None` (f32) oder `"q8"` (q8-GGUF, läuft immer auf der CPU).
  */
-quant: string | null; 
+quant: string | null;
 /**
  * Sprache der Textnormalisierung: de, en, fr, es, pt oder none.
  */
-lang: string; 
+lang: string;
 /**
  * Stimme (Name, `.safetensors`-Pfad); `None` = Standardstimme des Modells.
  */
-voice: string | null; 
+voice: string | null;
 /**
  * Rechen-Threads (`--threads`); `None` = Vorgabe des Programms.
  */
-threads: number | null; 
+threads: number | null;
 /**
  * Ort des Hugging-Face-Caches (`HF_HOME`); `None` = Umgebung/Standard.
  */
-hf_home: string | null; 
+hf_home: string | null;
 /**
  * Downloads vom Hugging Face erlauben (Standard: nein).
  */
@@ -15204,11 +15204,11 @@ export type PlacedInfo = { rel: string; bytes: number }
 /**
  * Eine Planung, wie Oberflaeche und Befehle sie sehen.
  */
-export type Plan = { 
+export type Plan = {
 /**
  * ULID/UUID der App; zugleich die Marke im Termin (`lva-plan:<id>`).
  */
-id: string; 
+id: string;
 /**
  * Die Besprechung (leerer Eintrag), sobald angelegt.
  */
@@ -15233,40 +15233,40 @@ export type PlanKurz = { id: string; title: string; goal_type: GoalType; goal_te
 /**
  * Die Verknuepfung einer Planung mit einem Kalendertermin.
  */
-export type PlanLink = { plan_id: string; adapter: AdapterKind; 
+export type PlanLink = { plan_id: string; adapter: AdapterKind;
 /**
  * Kalenderquelle der App (`calendar_sources.id`), falls ueber den Feed gefunden.
  */
-source_id: string | null; 
+source_id: string | null;
 /**
  * Graph ImmutableId bzw. COM GlobalAppointmentID.
  */
-remote_id: string | null; ical_uid: string | null; change_key: string | null; starts_at: number | null; ends_at: number | null; location: string | null; join_url: string | null; 
+remote_id: string | null; ical_uid: string | null; change_key: string | null; starts_at: number | null; ends_at: number | null; location: string | null; join_url: string | null;
 /**
  * Pruefsumme des Blocks, den die App zuletzt geschrieben hat.
  */
-body_hash: string | null; last_seen_at: number | null; last_change_at: number | null; 
+body_hash: string | null; last_seen_at: number | null; last_change_at: number | null;
 /**
  * Verdichteter Zustand fuer Liste und Status (Vorrang siehe `sync`).
  */
-sync_state: SyncState; 
+sync_state: SyncState;
 /**
  * Eine Verschiebung ist noch nicht bestaetigt. Getrennt vom `sync_state`
  * gefuehrt, damit sie unter Konflikt oder Absage nicht verloren geht.
  */
-verschiebung_offen?: boolean; 
+verschiebung_offen?: boolean;
 /**
  * Der App-Block weicht von der zuletzt geschriebenen Fassung ab.
  */
-block_konflikt?: boolean; 
+block_konflikt?: boolean;
 /**
  * Der Termin ist abgesagt (bleibt auch unter `verwaist` erhalten).
  */
-abgesagt?: boolean; 
+abgesagt?: boolean;
 /**
  * Serientermin: urspruenglicher Beginn der Instanz (UTC-ms), sonst `None`.
  */
-instanz?: number | null; 
+instanz?: number | null;
 /**
  * Zuletzt wurde ein anderer Termin bzw. eine andere Instanz beobachtet und
  * verworfen. Merker, damit die Meldung nur einmal entsteht.
@@ -15291,11 +15291,11 @@ export type PostProcessProvider = { id: string; label: string; base_url: string;
 /**
  * Die Vorbereitung zu einem Termin. `points` leer = nichts anzuzeigen.
  */
-export type Prep = { points: PrepPoint[]; mode: PrepMode; 
+export type Prep = { points: PrepPoint[]; mode: PrepMode;
 /**
  * Wie viele fruehere Besprechungen in die Auswahl kamen.
  */
-meetings: number; 
+meetings: number;
 /**
  * Ein nicht-lokales Modell koennte zusammenfassen, wurde aber nicht gefragt:
  * die Karte bietet „Mit KI zusammenfassen“ an, erst der Klick sendet.
@@ -15304,15 +15304,15 @@ summarizable: boolean }
 /**
  * Art eines offenen Punktes.
  */
-export type PrepKind = 
+export type PrepKind =
 /**
  * Offene Aufgabe.
  */
-"task" | 
+"task" |
 /**
  * Ungeklaerte Frage.
  */
-"question" | 
+"question" |
 /**
  * Zugesagte Lieferung.
  */
@@ -15320,11 +15320,11 @@ export type PrepKind =
 /**
  * Womit die Punkte entstanden sind.
  */
-export type PrepMode = 
+export type PrepMode =
 /**
  * Das gewaehlte Sprachmodell hat ausgewaehlt und gekuerzt.
  */
-"model" | 
+"model" |
 /**
  * Regelbasiert: Texte aus den Notizen ohne Umformulierung.
  */
@@ -15333,7 +15333,7 @@ export type PrepPoint = { text: string; kind: PrepKind; source: PrepSource }
 /**
  * Woher ein Punkt stammt: die fruehere Besprechung (Sprung dorthin).
  */
-export type PrepSource = { meeting_id: string; title: string; 
+export type PrepSource = { meeting_id: string; title: string;
 /**
  * Zeitpunkt der Besprechung in Sekunden.
  */
@@ -15350,11 +15350,11 @@ export type PrepTarget = { local: boolean; label: string; key: string }
  * dort nicht, damit das Backend die Regel („nicht-lokal nur auf Klick“) selbst
  * durchsetzt und nicht der Aufrufer.
  */
-export type PrepTrigger = 
+export type PrepTrigger =
 /**
  * Die Karte wird angezeigt.
  */
-"view" | 
+"view" |
 /**
  * Der Nutzer hat „Mit KI zusammenfassen“ gedrueckt.
  */
@@ -15363,24 +15363,24 @@ export type PrepTrigger =
  * Das Tupel, an das die Freigabe gebunden ist. Aendert sich eines der Felder,
  * ist die Freigabe ungueltig und muss erneut bestaetigt werden.
  */
-export type PreviewBinding = { 
+export type PreviewBinding = {
 /**
  * `claude_cli` oder `codex_cli`.
  */
-provider: string; 
+provider: string;
 /**
  * Modell, wie in der Konfiguration eingetragen (inkl. Effort-Endung).
  */
-model_id: string; 
+model_id: string;
 /**
  * Konkrete Modell-ID statt Alias, soweit bekannt (nur Anzeige; die
  * Pruefung nutzt das in der Messung gemeldete Modell).
  */
-concrete_model?: string | null; 
+concrete_model?: string | null;
 /**
  * Ausgabe von `<cli> --version` (erste Zeile).
  */
-cli_version: string; 
+cli_version: string;
 /**
  * SHA-256 (hex) des tatsaechlich gestarteten Programms ([`payload_path`]).
  */
@@ -15392,26 +15392,26 @@ export type PreviewPhase = "started" | "first_audio" | "done" | "cancelled" | "e
 /**
  * Wirkt die Vorschau fuer diesen Aufruf?
  */
-export type PreviewState = 
+export type PreviewState =
 /**
  * Schalter aus.
  */
-"off" | 
+"off" |
 /**
  * Schalter an, Tupel gueltig, Isolation und Messung belegt.
  */
-"active" | 
+"active" |
 /**
  * Schalter an, aber das Tupel fehlt oder weicht ab (oder die CLI ist nicht
  * zu pruefen): der Schalter wirkt nicht, die Oberflaeche fragt erneut.
  */
-"reconfirm" | 
+"reconfirm" |
 /**
  * Schalter an, Tupel gueltig, aber Isolation oder Messung auf diesem
  * Geraet fehlen: „Noch nicht freigegeben“.
  */
 "not_released"
-export type ProgressEntry = { key: string; 
+export type ProgressEntry = { key: string;
 /**
  * `None` löscht den Eintrag.
  */
@@ -15419,24 +15419,24 @@ value: string | null }
 /**
  * Eine Aufnahme der Auswahl in der Liste der Oberflaeche.
  */
-export type ProjectCandidate = { meeting_id: string; 
+export type ProjectCandidate = { meeting_id: string;
 /**
  * Waehlbar? Sonst `reason`.
  */
-eligible: boolean; 
+eligible: boolean;
 /**
  * `meeting_not_finished` | `no_transcript` | `empty_entry`.
  */
-reason: string | null; 
+reason: string | null;
 /**
  * Zahl der Segmente mit Text.
  */
 segments: number }
-export type ProjectEntry = { text: string; assignee: string | null; due: string | null; 
+export type ProjectEntry = { text: string; assignee: string | null; due: string | null;
 /**
  * Gueltige Belege, chronologisch. Leer = `unsupported`.
  */
-sources: EntrySource[]; 
+sources: EntrySource[];
 /**
  * Das Modell hat keinen gueltigen Beleg genannt (der Eintrag bleibt, ist
  * aber markiert; sonst waere die Belegquote geschoent).
@@ -15449,11 +15449,11 @@ export type ProjectKind = "minutes" | "summary"
 /**
  * Ein gespeichertes Projekt-Protokoll samt allem, was die Anzeige braucht.
  */
-export type ProjectMinutes = { id: string; folder_id: string; kind: ProjectKind; title: string; 
+export type ProjectMinutes = { id: string; folder_id: string; kind: ProjectKind; title: string;
 /**
  * Das Markdown (Export, Kopieren).
  */
-body: string; sections: ProjectSection[]; recordings: SourceRecording[]; meta: ProjectMinutesMeta; 
+body: string; sections: ProjectSection[]; recordings: SourceRecording[]; meta: ProjectMinutesMeta;
 /**
  * Erzeugungszeitpunkt (Sekunden).
  */
@@ -15470,23 +15470,23 @@ export type ProjectMinutesEvent = { kind: "done"; folder_id: string; minutes_id:
  * Herkunft eines Projekt-Protokolls (wie bei Einzelprotokollen): Modell,
  * Anbieter, Vorlage, Verfahren, Luecken.
  */
-export type ProjectMinutesMeta = { model: string; provider: string; template_id: string; template_title: string; 
+export type ProjectMinutesMeta = { model: string; provider: string; template_id: string; template_title: string;
 /**
  * Die automatische Wahl, wenn "Automatisch" gewaehlt war.
  */
-auto: AutoTemplateInfo | null; single_pass: boolean; chunks_total: number; chunks_split: number; 
+auto: AutoTemplateInfo | null; single_pass: boolean; chunks_total: number; chunks_split: number;
 /**
  * Teile des Transkripts konnten nicht ausgewertet werden.
  */
-incomplete: boolean; 
+incomplete: boolean;
 /**
  * Die fehlenden Stellen (`Aufnahme 2, 03:15-07:40`).
  */
-gaps: string[]; 
+gaps: string[];
 /**
  * Quellen-IDs des Modells, die es im Transkript nicht gab.
  */
-dropped_sources: number; 
+dropped_sources: number;
 /**
  * Eintraege ohne gueltigen Beleg.
  */
@@ -15499,15 +15499,15 @@ export type ProjectSection = { id: string; title: string; kind: SectionKind; ent
 /**
  * Der Ablauf hinter einer Bitte um Einwilligung (B2).
  */
-export type PromptWorkflow = { 
+export type PromptWorkflow = {
 /**
  * Name des Ablaufs („Kundentermin protokollieren“); bei einem Agenten sein Name.
  */
-name: string; 
+name: string;
 /**
  * Titel des Termins bzw. der Besprechung, wenn der Ausloeser einen hat.
  */
-title: string | null; 
+title: string | null;
 /**
  * A8: die Bitte kommt von einem externen Agenten (Claude Code, Codex, ein Skript) statt
  * von einem Ablauf; `name` ist der Name seines Zugangs.
@@ -15516,11 +15516,11 @@ agent?: boolean }
 /**
  * Der Entwurf samt Hinweisen fuer die Oberflaeche.
  */
-export type ProtokollEntwurf = { entwurf: MailDraft; 
+export type ProtokollEntwurf = { entwurf: MailDraft;
 /**
  * Teilnehmende ohne brauchbare E-Mail-Adresse (stehen nicht im An-Feld).
  */
-ohne_adresse: number; 
+ohne_adresse: number;
 /**
  * Der Termin war im Kalender-Cache; sonst stammen die Adressen aus dem Stand beim Start.
  */
@@ -15528,31 +15528,31 @@ termin_gefunden: boolean }
 /**
  * Stand des Protokolls einer Planung, wie die Oberflaeche ihn braucht.
  */
-export type ProtokollStand = { plan_id: string; 
+export type ProtokollStand = { plan_id: string;
 /**
  * Die Besprechung der Planung; `None`, solange es keine gibt.
  */
-meeting_id: string | null; 
+meeting_id: string | null;
 /**
  * Die Vorlage aus der Agenda, falls schon angelegt.
  */
-vorlage_id: string | null; 
+vorlage_id: string | null;
 /**
  * Das juengste Protokoll der Besprechung.
  */
-dokument_id: string | null; dokument_version: number | null; 
+dokument_id: string | null; dokument_version: number | null;
 /**
  * "Ziel erreicht", von Hand gesetzt.
  */
-erreicht: Erreicht | null; 
+erreicht: Erreicht | null;
 /**
  * Das Protokoll traegt keine Zeile "Ziel erreicht" (vor P5 erzeugt oder von Hand entfernt).
  */
-kopf_fehlt: boolean; 
+kopf_fehlt: boolean;
 /**
  * Das juengste Protokoll ist freigegeben und seither unveraendert.
  */
-freigegeben: boolean; freigegeben_am: number | null; 
+freigegeben: boolean; freigegeben_am: number | null;
 /**
  * Es war freigegeben, der Text wurde seither geaendert oder neu erzeugt: erneut freigeben.
  */
@@ -15560,24 +15560,24 @@ geaendert_seit_freigabe: boolean }
 /**
  * Ein Eintrag, wie die Oberflaeche ihn zeigt.
  */
-export type ProvenanceEntry = { id: string; subject_kind: SubjectKind; subject_id: string; subject_revision: number | null; 
+export type ProvenanceEntry = { id: string; subject_kind: SubjectKind; subject_id: string; subject_revision: number | null;
 /**
  * Millisekunden UTC.
  */
-created_at: number; operation: string; 
+created_at: number; operation: string;
 /**
  * `None` bei rekonstruierten Eintraegen: aus alten Daten ist der
  * Ausloeser nicht ablesbar.
  */
-actor_kind: ActorKind | null; actor_ref: string | null; provider: string | null; locality: Locality | null; model_id: string | null; model_label: string | null; usage_event_id: number | null; 
+actor_kind: ActorKind | null; actor_ref: string | null; provider: string | null; locality: Locality | null; model_id: string | null; model_label: string | null; usage_event_id: number | null;
 /**
  * Token ein (Prompt). `None`, wenn der Anbieter keine meldet.
  */
-prompt_tokens: number | null; 
+prompt_tokens: number | null;
 /**
  * Token aus (Antwort).
  */
-completion_tokens: number | null; duration_ms: number | null; sources: SourceRef[]; confidence: number | null; 
+completion_tokens: number | null; duration_ms: number | null; sources: SourceRef[]; confidence: number | null;
 /**
  * Weitere Angaben als JSON-Text (Objekt) oder `None`.
  */
@@ -15591,26 +15591,26 @@ export type ProvenanceOrigin = "recorded" | "derived"
 /**
  * Was ein Anbieter kann.
  */
-export type ProviderCaps = { 
+export type ProviderCaps = {
 /**
  * Sprachkürzel (`de`, `en`, …); `und` = sprachunabhängig/mehrsprachig.
  */
-languages: string[]; streaming: StreamingMode; 
+languages: string[]; streaming: StreamingMode;
 /**
  * Kodierungen, die `SynthesisOptions::format` für den Stream annimmt.
  */
-formats: AudioEncoding[]; sample_rates: number[]; cloning: boolean; devices: Device[]; 
+formats: AudioEncoding[]; sample_rates: number[]; cloning: boolean; devices: Device[];
 /**
  * Plattformkennungen wie im Katalog (`windows-x64`, `macos-aarch64`, …).
  */
-platforms: string[]; style_tags: boolean; 
+platforms: string[]; style_tags: boolean;
 /**
  * Spricht der Anbieter je Auftrag eine andere Stimme (`SynthesisOptions::voice`) und
  * liefert er dafür eine Stimmenliste (`list_voices`)? Dann gelten Sprechermarker im
  * Skript (`<Name>`): die Satz-Pipeline wählt je Satz die Stimme seines Sprechers.
  * Fish: ja; Piper: nein (eine gewählte Stimme je Lauf).
  */
-voice_switching?: boolean; 
+voice_switching?: boolean;
 /**
  * Setzt Tempo-Tags (`[slower]`, `[faster]`) je Satz um, auch ohne `style_tags`.
  * Phonon: `--condition duration_delta` (siehe [`crate::managers::tts::protocol::take_pace`]).
@@ -15620,11 +15620,11 @@ pace_tags?: boolean }
 /**
  * Statische Beschreibung eines Anbieters.
  */
-export type ProviderDescriptor = { 
+export type ProviderDescriptor = {
 /**
  * Stabile Kennung, `[a-z0-9][a-z0-9_-]*`.
  */
-id: string; label: string; tier: ProviderTier; 
+id: string; label: string; tier: ProviderTier;
 /**
  * Nur nach Freischaltung durch den Nutzer anbieten (Guardrails in `commands`).
  */
@@ -15633,7 +15633,7 @@ opt_in: boolean; caps: ProviderCaps; license: LicenseInfo }
  * Ergebnis einer Gesundheitsprüfung. Nicht verfügbar heißt immer: `reason`
  * sagt warum (für den Nutzer lesbar), `hint` was zu tun ist.
  */
-export type ProviderHealth = { available: boolean; reason: string | null; hint: string | null; device: Device | null; version: string | null; 
+export type ProviderHealth = { available: boolean; reason: string | null; hint: string | null; device: Device | null; version: string | null;
 /**
  * Dauer der Prüfung in Millisekunden (die Registry setzt den gemessenen Wert).
  */
@@ -15641,23 +15641,23 @@ checked_ms: number }
 /**
  * Ein Sprecher eines Anbieters, so wie ihn die Oberfläche braucht.
  */
-export type ProviderSpeaker = { 
+export type ProviderSpeaker = {
 /**
  * Kennung der Stimme beim Anbieter (`SynthesisOptions::voice`).
  */
-id: string; 
+id: string;
 /**
  * Name im Marker (`<Name>`) und in der Anzeige.
  */
-name: string; 
+name: string;
 /**
  * Weitere Schreibweisen, die denselben Sprecher treffen (die ganze Beschriftung).
  */
-aliases: string[]; 
+aliases: string[];
 /**
  * `female`/`male`/… wie vom Anbieter gemeldet (`None` = unbekannt).
  */
-gender: string | null; 
+gender: string | null;
 /**
  * Sprachkürzel der Stimme (`und` = beliebig).
  */
@@ -15665,19 +15665,19 @@ language: string }
 /**
  * Wie verbindlich ein Anbieter angeboten wird.
  */
-export type ProviderTier = 
+export type ProviderTier =
 /**
  * Teil des Standardumfangs (Fish, Piper).
  */
-"supported" | 
+"supported" |
 /**
  * Nur nach ausdrücklichem Opt-in sichtbar.
  */
-"experimental" | 
+"experimental" |
 /**
  * Nur für Benchmark/Tests (Mock).
  */
-"benchmark_only" | 
+"benchmark_only" |
 /**
  * Bekannt, aber hier nicht benutzbar (nur Statuszeile).
  */
@@ -15685,7 +15685,7 @@ export type ProviderTier =
 /**
  * Eine Stimme eines Anbieters für das Vorlesen-Dropdown.
  */
-export type ProviderVoiceOption = { provider_id: string; provider_label: string; 
+export type ProviderVoiceOption = { provider_id: string; provider_label: string;
 /**
  * Der Anbieter wechselt die Stimme je Satz (`ProviderCaps::voice_switching`): seine
  * Standardstimme im Dropdown heißt dann "Skript mit Sprechern", seine Stimmen sind die
@@ -15698,7 +15698,7 @@ voice_switching: boolean; voice: VoiceDescriptor }
 export type ProviderVoiceSample = { voice_id: string; wav_path: string | null }
 export type Pufferzustand = "Fuellend" | "Bereit" | "Leer"
 export type Quelle = "knopf" | "auswahl" | "freitext" | "kalender"
-export type QuelleSicht = { index: number; title: string; url: string; retrievedAt: string; excerpt: string; 
+export type QuelleSicht = { index: number; title: string; url: string; retrievedAt: string; excerpt: string;
 /**
  * Code: official, scholarly, press, forum, unknown (die Oberflaeche uebersetzt).
  */
@@ -15711,28 +15711,28 @@ export type QuellenraumSicht = { sources: QuellenZeile[]; selectedCount: number;
  * Stand der Warteschlange. Reihenfolge = Reihenfolge der Abarbeitung; die
  * Position einer wartenden Datei ist ihr Platz in `waiting` (ab 1).
  */
-export type QueueSnapshot = { 
+export type QueueSnapshot = {
 /**
  * Wartende Besprechungen, die naechste zuerst.
  */
-waiting: string[]; 
+waiting: string[];
 /**
  * Laufende Besprechungen (die Reihenfolge des Starts).
  */
-running: string[]; 
+running: string[];
 /**
  * Davon wegen einer Aufnahme angehalten.
  */
-held: string[]; 
+held: string[];
 /**
  * Eingestellte Zahl gleichzeitiger Laeufe.
  */
-limit: number; 
+limit: number;
 /**
  * Warum die wartenden nicht beginnen; `None`, wenn nichts wartet oder der
  * naechste gleich beginnt.
  */
-blocked: WaitReason | null; 
+blocked: WaitReason | null;
 /**
  * lva#684: wartende Dateien, die auf einem Extra-Platz zurueckgestellt wurden.
  */
@@ -15741,7 +15741,7 @@ export type Rang = { nr: number; punkte: number; ausgeschlossen: boolean; begrue
 /**
  * Ereignis `reader-live-sentence`: genau ein fertiger Satz, keine Token-Deltas.
  */
-export type ReaderLiveSentence = { session_id: string; page_id: string; epoch: number; target_lang: string; source_start: number; 
+export type ReaderLiveSentence = { session_id: string; page_id: string; epoch: number; target_lang: string; source_start: number;
 /**
  * Ausschließlich; beide Offsets beziehen sich auf UTF-16 der Quellfassung.
  */
@@ -15749,11 +15749,11 @@ source_end: number; translation: string }
 /**
  * Fortschritt eines Dokuments — Persistenz-Eintrag und Event-Payload.
  */
-export type ReadingInfo = { 
+export type ReadingInfo = {
 /**
  * Absoluter Dateipfad = stabile Identität des Dokuments.
  */
-key: string; title: string; 
+key: string; title: string;
 /**
  * Nächster zu spielender Satz (0-basiert) = Anzahl fertig gehörter Sätze.
  */
@@ -15761,15 +15761,15 @@ position: number; total: number; finished: boolean; playing: boolean }
 /**
  * Stelle, mit der gewechselt wurde.
  */
-export type ReadingPosition = { 
+export type ReadingPosition = {
 /**
  * Fortschrittsschlüssel der Zielfassung (`audio:…` oder `text:…`).
  */
-key: string; 
+key: string;
 /**
  * `ms` oder `chars`.
  */
-unit: string; offset: number; 
+unit: string; offset: number;
 /**
  * Hash des normalisierten Texts; ohne Hash gilt die Rohtextkoordinate.
  */
@@ -15786,11 +15786,11 @@ export type RechercheKurz = { id: string; question: string; createdAt: string; d
  * Recherche-Dokument fuer die Oberflaeche. Nur Modus Schnell; die uebrigen Felder des Schemas
  * (Vertrauensstufe, Pruefsummen, Kennungen) bleiben im Speicher.
  */
-export type RechercheSicht = { id: string; question: string; createdAt: string; dataClass: string; projectId: string | null; webApproved: boolean; 
+export type RechercheSicht = { id: string; question: string; createdAt: string; dataClass: string; projectId: string | null; webApproved: boolean;
 /**
  * `budget` oder `cancelled`, wenn der Lauf vorzeitig endete.
  */
-stoppedReason: string | null; model: string; answer: AntwortSicht[]; sources: QuelleSicht[]; contradictions: WiderspruchSicht[]; followUps: string[]; queries: string[]; 
+stoppedReason: string | null; model: string; answer: AntwortSicht[]; sources: QuelleSicht[]; contradictions: WiderspruchSicht[]; followUps: string[]; queries: string[];
 /**
  * Text fuer das Vorlesen ueber die vorhandene Sprachausgabe.
  */
@@ -15798,19 +15798,19 @@ readAloud: string }
 /**
  * Zustand der Recherche fuer die Oberflaeche.
  */
-export type RechercheStatus = { available: boolean; 
+export type RechercheStatus = { available: boolean;
 /**
  * Verstaendlicher Grund, wenn nicht verfuegbar (deutscher Text, Rueckfall).
  */
-reason: string | null; 
+reason: string | null;
 /**
  * Stabiler Code des Grundes (`nicht_eingerichtet`); die Oberflaeche uebersetzt ihn.
  */
-reasonCode: string | null; 
+reasonCode: string | null;
 /**
  * Eingestellte Suchadresse (Betreiberangabe, keine Zugangsdaten).
  */
-searxngUrl: string | null; 
+searxngUrl: string | null;
 /**
  * Darf die anfragende Person die Suchadresse aendern (nur Administration).
  */
@@ -15819,27 +15819,27 @@ canConfigure: boolean }
  * Rechtsgrundlage der Weitergabe an KI-Clients (ADR-0031 E2 Nr. 7). Die App prüft sie nicht
  * rechtlich; sie hält fest, auf welche geprüfte Grundlage der Nutzer die Freigabe stützt.
  */
-export type Rechtsgrundlage = 
+export type Rechtsgrundlage =
 /**
  * Art. 6 Abs. 1 lit. a DSGVO; nur mit [`Freigabenachweis::einwilligungen_liegen_vor`].
  */
-"einwilligung" | 
+"einwilligung" |
 /**
  * Art. 6 Abs. 1 lit. b DSGVO.
  */
-"vertrag" | 
+"vertrag" |
 /**
  * Art. 6 Abs. 1 lit. c DSGVO.
  */
-"rechtliche_pflicht" | 
+"rechtliche_pflicht" |
 /**
  * Art. 6 Abs. 1 lit. e DSGVO (öffentliche Aufgabe).
  */
-"oeffentliche_aufgabe" | 
+"oeffentliche_aufgabe" |
 /**
  * Art. 6 Abs. 1 lit. f DSGVO.
  */
-"berechtigtes_interesse" | 
+"berechtigtes_interesse" |
 /**
  * Dienst- oder Betriebsvereinbarung (Beschäftigte, LDSG BW bzw. § 26 BDSG).
  */
@@ -15855,16 +15855,16 @@ export type RecipeCall = { recipe_id: string; values?: Partial<{ [key in string]
  */
 export type RecipeItem = { id: string; title: string; builtin: boolean; spec: RecipeSpec; updated_at: number }
 export type RecipeScope = "meeting" | "global" | "any"
-export type RecipeSpec = { 
+export type RecipeSpec = {
 /**
  * Immer 1.
  */
-version: number; prompt: string; variables?: RecipeVar[]; scope: RecipeScope; 
+version: number; prompt: string; variables?: RecipeVar[]; scope: RecipeScope;
 /**
  * Auch waehrend der Aufnahme anbietbar.
  */
 live_ok?: boolean }
-export type RecipeVar = { 
+export type RecipeVar = {
 /**
  * `[a-z_]{1,24}`, im Prompt als `{{name}}`.
  */
@@ -15885,15 +15885,15 @@ export type ReferenceAnalysis = { quiet: boolean; suggested_tags: string[] }
 /**
  * Eine Freigabe, wie die Oberflaeche sie zeigt (ohne Schluessel).
  */
-export type RelayGrantInfo = { device_key: string; name: string; key_id: string; model_ids: string[]; model_chat_models: string[]; created_at_ms: number; 
+export type RelayGrantInfo = { device_key: string; name: string; key_id: string; model_ids: string[]; model_chat_models: string[]; created_at_ms: number;
 /**
  * Ablauf der Freigabe (90 Tage).
  */
-expires_at_ms: number; 
+expires_at_ms: number;
 /**
  * `true`, solange das iPhone den Einrichtungscode noch nicht benutzt hat.
  */
-pending: boolean; 
+pending: boolean;
 /**
  * Ablauf des Einrichtungscodes (10 Minuten ab Erzeugung).
  */
@@ -15915,15 +15915,15 @@ export type Rueckgaengig = { text: string; original: boolean; warnung: string | 
 /**
  * Zustand eines Laufs (Spalte `workflow_runs.state`, CHECK in der Migration).
  */
-export type RunState = 
+export type RunState =
 /**
  * Wartet auf einen freien Platz oder (mit `next_run_at`) auf einen Zeitpunkt.
  */
-"queued" | 
+"queued" |
 /**
  * Ein Arbeiter haelt den Lauf (Mietvertrag `lease_until`).
  */
-"running" | 
+"running" |
 /**
  * Wartet auf die Entscheidung des Nutzers.
  */
@@ -15931,15 +15931,15 @@ export type RunState =
 /**
  * Zustand einer Laufzeit fuer die Oberflaeche.
  */
-export type RuntimeState = { 
+export type RuntimeState = {
 /**
  * Gibt es diese Laufzeit fuer die Plattform/Architektur ueberhaupt?
  */
-supported: boolean; 
+supported: boolean;
 /**
  * Vollstaendig vorhanden und startfaehig.
  */
-ready: boolean; 
+ready: boolean;
 /**
  * Fehlende Dateien (leer, wenn bereit oder nicht unterstuetzt).
  */
@@ -15955,19 +15955,19 @@ export type Schritt = "struktur" | "format" | "sprache" | "glaetten"
  * Eingrenzung fuer Chat und Suche ueber viele Besprechungen (M4 §6). Alle
  * gesetzten Felder gelten zugleich (UND).
  */
-export type ScopeFilter = { meeting_ids: string[] | null; folder_id: string | null; person: string | null; from: number | null; to: number | null; 
+export type ScopeFilter = { meeting_ids: string[] | null; folder_id: string | null; person: string | null; from: number | null; to: number | null;
 /**
  * M5-P5d: eine bekannte Person (`humans.id`) statt Freitext; trifft auf
  * ihre Teilnahmen (`meeting_participants`).
  */
-person_id: string | null; 
+person_id: string | null;
 /**
  * M5-P5d: der Kalendertermin (Serien-UID), fuer den ein Vorbereitungs-Brief
  * gefragt wurde. Grenzt nichts ein; der Chat-Verlauf traegt ihn im
  * `scope_json`, damit ein zweiter Klick den gespeicherten Brief oeffnet.
  */
 event_uid: string | null }
-export type ScriptTemplate = { id: string; name: string; body: string; builtin: boolean; 
+export type ScriptTemplate = { id: string; name: string; body: string; builtin: boolean;
 /**
  * Eingebaute Vorlage, deren Text der Nutzer geändert hat.
  */
@@ -15981,21 +15981,21 @@ export type SectionKind = "text" | "tasks"
 /**
  * Verbindungsart.
  */
-export type Security = 
+export type Security =
 /**
  * Klartext verbinden, dann `STARTTLS` (Port 587).
  */
-"starttls" | 
+"starttls" |
 /**
  * Sofort TLS (Port 465).
  */
-"tls" | 
+"tls" |
 /**
  * Klartext: nur gegen Loopback (lokaler Testserver).
  */
 "plain"
 export type ServiceField = { key: string; required: boolean }
-export type ServiceId = "slack" | "teams" | "discord" | "notion" | "confluence" | "asana" | "clickup" | "jira" | "trello" | "todoist" | "monday" | "linear" | "github" | "hubspot" | "pipedrive" | "airtable" | 
+export type ServiceId = "slack" | "teams" | "discord" | "notion" | "confluence" | "asana" | "clickup" | "jira" | "trello" | "todoist" | "monday" | "linear" | "github" | "hubspot" | "pipedrive" | "airtable" |
 /**
  * iCloud-Kalender per CalDAV (Welle 3): Folgetermine schreiben.
  */
@@ -16008,7 +16008,7 @@ export type ServiceInfo = { id: ServiceId; label: string; auth: AuthKind; capabi
  * Ergebnis der Einrichtung durch Vorlesen. `reason`: `ok`, `nothing` oder `rewrite`
  * (der Nutzer hat etwas ganz anderes gelesen oder die Aufnahme war unbrauchbar).
  */
-export type SetupOutcome = { reason: string; 
+export type SetupOutcome = { reason: string;
 /**
  * Anteil der Wörter, die richtig erkannt wurden (0 bis 100).
  */
@@ -16020,11 +16020,11 @@ export type SetupText = { sentences: string[]; text: string }
 /**
  * Antwort von `voice_call_inhaltszugriff_setzen`.
  */
-export type Setzen = 
+export type Setzen =
 /**
  * Geschrieben; `version` ist die neue Version.
  */
-{ status: "ok"; version: number } | 
+{ status: "ok"; version: number } |
 /**
  * Nichts geschrieben: die erwartete Version war nicht mehr die aktuelle.
  */
@@ -16037,7 +16037,7 @@ export type ShieldCheck = { id: string; level: ShieldLevel; detail: string | nul
 export type ShieldLevel = "green" | "yellow" | "red"
 export type ShieldStatus = { level: ShieldLevel; profile: ComplianceProfile; active_model: string | null; active: Assessment | null; checks: ShieldCheck[] }
 export type ShortcutBinding = { id: string; name: string; description: string; default_binding: string; current_binding: string }
-export type Sicherung = { name: string; erstellt_ms: number; anlass: string; konto: string | null; seiten: number; buecher: number; dateien: number; bytes: number; 
+export type Sicherung = { name: string; erstellt_ms: number; anlass: string; konto: string | null; seiten: number; buecher: number; dateien: number; bytes: number;
 /**
  * Voller Pfad des Sicherungsordners (für „Ordner öffnen“).
  */
@@ -16049,11 +16049,11 @@ export type SlideOccurrence = { start_ms: number; end_ms: number }
 /**
  * Optionen eines Starts von der Oberflaeche (`detect_meeting_slides`).
  */
-export type SlideOptions = { 
+export type SlideOptions = {
 /**
  * Videodatei; ohne Angabe die Quelle des Imports (`Meeting::source_path`).
  */
-video_path: string | null; 
+video_path: string | null;
 /**
  * Abtastabstand in Sekunden (Voreinstellung 1, zulaessig 0,25 bis 10).
  */
@@ -16062,27 +16062,27 @@ sample_interval_s: number | null }
  * Zustand der Bildanalyse fuer die Einstellungszeile: Schalter, Dateien, und ob sie auf
  * diesem Rechner ueberhaupt angeboten werden kann.
  */
-export type SlideVisionStatus = { 
+export type SlideVisionStatus = {
 /**
  * Der Schalter (`meeting_slide_vision`).
  */
-enabled: boolean; 
+enabled: boolean;
 /**
  * Gemma 4 E4B (das Modell des Projektors) ist geladen.
  */
-model_ready: boolean; 
+model_ready: boolean;
 /**
  * Der Bild-Projektor ist geladen.
  */
-projector_ready: boolean; 
+projector_ready: boolean;
 /**
  * Der Projektor wird gerade geladen.
  */
-downloading: boolean; 
+downloading: boolean;
 /**
  * Groesse des Projektor-Downloads in MB.
  */
-projector_size_mb: number; 
+projector_size_mb: number;
 /**
  * `ready`, wenn die Analyse laufen koennte, sonst der Grund: `vision_no_gpu` (keine
  * Grafikkarte oder Speicher nicht messbar), `vision_low_vram` (zu wenig freier
@@ -16100,11 +16100,11 @@ export type SourceKind = "book" | "book_note" | "ki_doc" | "meeting" | "dictatio
  * Eine Aufnahme, die in das Projekt-Protokoll einging. `index` zaehlt ab 1 in
  * chronologischer Reihenfolge (`R1`, `R2` im Prompt, `A1`, `A2` im Markdown).
  */
-export type SourceRecording = { index: number; meeting_id: string; title: string; 
+export type SourceRecording = { index: number; meeting_id: string; title: string;
 /**
  * Startzeit der Aufnahme (Sekunden); Importe ohne Start: Anlagezeit.
  */
-started_at: number; duration_ms: number | null; 
+started_at: number; duration_ms: number | null;
 /**
  * Zahl der ausgewerteten Transkriptsegmente.
  */
@@ -16120,7 +16120,7 @@ export type SourceRef = { kind: string; ref: string; title: string | null; url: 
  * Kontextnachricht selbst und nur, wenn der Empfänger lokal ist und Stand,
  * Freigaben und Quellen noch stimmen (Codex M5/M6, Auflagen 4–6, 11).
  */
-export type SpeakerContext = { hits: ContextHits; german: boolean; 
+export type SpeakerContext = { hits: ContextHits; german: boolean;
 /**
  * Schritt, für den abgerufen wurde; muss die Anfrage-ID sein.
  */
@@ -16128,32 +16128,32 @@ turn_id: string }
 /**
  * Für die Oberfläche: eine Zusammenführung, die sich trennen lässt.
  */
-export type SpeakerMerge = { id: string; channel: number; 
+export type SpeakerMerge = { id: string; channel: number;
 /**
  * Der aufgegangene Sprecher.
  */
-from: number; 
+from: number;
 /**
  * Der Sprecher, in dem er aufging.
  */
-into: number; 
+into: number;
 /**
  * Bezeichnung von `from` beim Zusammenführen.
  */
-from_label: string; 
+from_label: string;
 /**
  * Standardbezeichnung von `from` ohne Namen ("Person 3", "Aufnahme"):
  * unterscheidet zusammengeführte Sprecher mit gleichem Namen.
  */
-from_default_label: string; 
+from_default_label: string;
 /**
  * Wie viele Segmente zurückgehen.
  */
-segment_count: number; 
+segment_count: number;
 /**
  * Zeitpunkt (Sekunden).
  */
-at: number; 
+at: number;
 /**
  * `false`: eine spätere Zusammenführung hat `into` selbst aufgenommen;
  * erst die trennen.
@@ -16167,12 +16167,12 @@ export type SpeakersChanged = { meeting_id: string }
 /**
  * Warum eine Verarbeitung gesperrt ist. Die App zeigt alle Gründe, nicht nur den ersten.
  */
-export type Sperrgrund = "assistent_aus" | "aufbewahrung_offen" | "freigabe_offen" | "freigabe_abgelehnt" | 
+export type Sperrgrund = "assistent_aus" | "aufbewahrung_offen" | "freigabe_offen" | "freigabe_abgelehnt" |
 /**
  * Freigabe für eine frühere Runde erteilt (Person hinzu, entfernt, ersetzt oder später
  * eingetreten): Pause bis zur erneuten Freigabe, auch lokal.
  */
-"freigabe_veraltet" | "kundenprofil_nur_lokal" | "profil_nur_lokal" | "anbieter_nicht_freigegeben" | "cloud_nicht_gewaehlt" | "einstufung_unbestaetigt" | "einstufung_veraltet" | "teilnehmende_unbekannt" | 
+"freigabe_veraltet" | "kundenprofil_nur_lokal" | "profil_nur_lokal" | "anbieter_nicht_freigegeben" | "cloud_nicht_gewaehlt" | "einstufung_unbestaetigt" | "einstufung_veraltet" | "teilnehmende_unbekannt" |
 /**
  * Liste nicht aus einem Termin (Ad-hoc): braucht eine passende Bestätigung.
  */
@@ -16180,15 +16180,15 @@ export type Sperrgrund = "assistent_aus" | "aufbewahrung_offen" | "freigabe_offe
 /**
  * Eine Kopplungsanfrage, die auf die Bestätigung wartet.
  */
-export type SprachKopplung = { id: string; 
+export type SprachKopplung = { id: string;
 /**
  * Kennung der App (`client` im Vertrag), neben dem frei gewählten Namen anzuzeigen.
  */
-client: string; anzeige: string; 
+client: string; anzeige: string;
 /**
  * Sechsstelliger Code, den die anfragende App zeigt; nur ein Vergleich für den Nutzer.
  */
-code: string; 
+code: string;
 /**
  * Ablauf der Frist (ms seit 1970, UTC).
  */
@@ -16197,11 +16197,11 @@ bis_ms: number }
  * Eine gekoppelte App, ohne Fingerabdruck.
  */
 export type SprachZugang = { zugang: string; client: string; anzeige: string; hoeren: boolean; sprechen: boolean; erstellt_ms: number; zuletzt_ms: number | null; widerrufen_ms: number | null }
-export type SprachdienstStatus = { 
+export type SprachdienstStatus = {
 /**
  * Vom Nutzer eingeschaltet (Opt-in, Standard aus).
  */
-aktiv: boolean; laeuft: boolean; 
+aktiv: boolean; laeuft: boolean;
 /**
  * Name der Pipe bzw. Pfad des Sockets.
  */
@@ -16220,44 +16220,44 @@ export type Status = { epoch: number; position_ms: number; bereit: Bereich; puff
 /**
  * Zustand eines Schrittversuchs (Spalte `workflow_run_steps.state`).
  */
-export type StepState = 
+export type StepState =
 /**
  * Der Baustein laeuft oder lief, als die App endete: Wirkung unbestimmt.
  */
-"running" | "done" | 
+"running" | "done" |
 /**
  * Endgueltig gescheitert (nicht mehr wiederholt).
  */
-"failed" | 
+"failed" |
 /**
  * Vorubergehend gescheitert, ein weiterer Versuch ist eingeplant.
  */
-"retrying" | 
+"retrying" |
 /**
  * Das Recht fehlt (aus) oder die Freigabe wurde verweigert/ist verfallen.
  */
-"denied" | 
+"denied" |
 /**
  * Bedingung falsch.
  */
-"skipped" | 
+"skipped" |
 /**
  * Trockenlauf: geplant, nichts getan.
  */
-"planned" | "awaiting_approval" | 
+"planned" | "awaiting_approval" |
 /**
  * Der Baustein hat auf spaeter verschoben (`wake_at`).
  */
-"waiting" | 
+"waiting" |
 /**
  * Absturz oder Zeitueberschreitung mit Aussenwirkung: unklar, ob sie eintrat.
  */
-"uncertain" | 
+"uncertain" |
 /**
  * Die App endete mitten im Schritt; er wurde neu eingeplant (ohne Aussenwirkung).
  */
 "interrupted"
-export type StoredSegment = { segment_index: number; text: string; start_ms: number; end_ms: number; channel: number; speaker_index: number | null; 
+export type StoredSegment = { segment_index: number; text: string; start_ms: number; end_ms: number; channel: number; speaker_index: number | null;
 /**
  * M2-P2d: Wortzeiten auf der Kanal-Achse, wenn die Engine sie liefert
  * (Grundlage fuer M3). Fehlt in allen aelteren `segments_json` und wird
@@ -16268,11 +16268,11 @@ words?: WordTime[] | null }
 /**
  * Ein gespeicherter Wechsel (Form wie `StoredTurn` im Vertrag).
  */
-export type StoredTurn = { question: string; answer: BookTalkAnswer; scope: BookTalkScope; 
+export type StoredTurn = { question: string; answer: BookTalkAnswer; scope: BookTalkScope;
 /**
  * Spoilergrenze (UTF-16 im Originaltext) zum Zeitpunkt der Frage.
  */
-frontier: number; input: BookTalkInput; 
+frontier: number; input: BookTalkInput;
 /**
  * Zeitpunkt (RFC 3339, UTC).
  */
@@ -16280,13 +16280,13 @@ at: string }
 /**
  * Phase of the streaming overlay card, emitted to drive its UI state.
  */
-export type StreamPhase = 
+export type StreamPhase =
 /**
  * Receiving audio / live text (or waiting for the stream to begin). Rust
  * does not emit this today; the frontend starts in this phase and Rust only
  * emits transitions away from it.
  */
-"listening" | 
+"listening" |
 /**
  * Finalizing or post-processing — show a spinner.
  */
@@ -16294,7 +16294,7 @@ export type StreamPhase =
 /**
  * Emitted to switch the streaming overlay to a working spinner.
  */
-export type StreamPhaseEvent = { phase: StreamPhase; 
+export type StreamPhaseEvent = { phase: StreamPhase;
 /**
  * Present only when `phase` is `Working`.
  */
@@ -16318,15 +16318,15 @@ export type StreamingMode = "none" | "sentence" | "chunk"
 /**
  * Wie stark die Kette eingreift.
  */
-export type Strength = 
+export type Strength =
 /**
  * Aufräumen, nichts formen. Für gute Aufnahmen.
  */
-"gentle" | 
+"gentle" |
 /**
  * Der Normalfall: hörbar ruhiger, ohne dass die Stimme sich ändert.
  */
-"medium" | 
+"medium" |
 /**
  * Für hörbar verrauschte Aufnahmen. Kann die Stimme etwas verfärben.
  */
@@ -16334,15 +16334,15 @@ export type Strength =
 /**
  * Wie schwer ein Hinweis wiegt.
  */
-export type Stufe = 
+export type Stufe =
 /**
  * Uebergabe nicht moeglich.
  */
-"fehler" | 
+"fehler" |
 /**
  * Abweichung von der Empfehlung, Uebergabe trotzdem moeglich.
  */
-"warnung" | 
+"warnung" |
 /**
  * Nur zur Information.
  */
@@ -16355,36 +16355,36 @@ export type StufeDto = "S0" | "S1" | "S2" | "S3"
  * Art des erzeugten Inhalts (Spalte `provenance.subject_kind`). Die Liste ist
  * fest und steht zusaetzlich als CHECK in der Migration.
  */
-export type SubjectKind = 
+export type SubjectKind =
 /**
  * Transkript einer Besprechung; `subject_id` ist die Besprechungs-ID (je
  * Besprechung gibt es genau ein aktives Transkript).
  */
-"transcript" | 
+"transcript" |
 /**
  * Fassung eines Transkripts (Untertitel, STT, Zusammenfuehrung; A3).
  */
-"transcript_variant" | 
+"transcript_variant" |
 /**
  * Dokument einer Besprechung: Protokoll, KI-Notizen (`meeting_documents.id`).
  */
-"document" | 
+"document" |
 /**
  * Zusammenfassung (Video, Buch, A3).
  */
-"summary" | 
+"summary" |
 /**
  * Notiz im Wissensspeicher / Vault (A6).
  */
-"knowledge_note" | 
+"knowledge_note" |
 /**
  * Erzeugtes Audio (Vorlesen).
  */
-"tts_audio" | 
+"tts_audio" |
 /**
  * Ausgabe nach aussen: Follow-up-Entwurf, Export, Mail.
  */
-"export" | 
+"export" |
 /**
  * Ergebnis eines Workflow-Laufs (Goal B).
  */
@@ -16392,15 +16392,15 @@ export type SubjectKind =
 /**
  * Eine verfuegbare Untertitelspur.
  */
-export type SubtitleTrack = { 
+export type SubtitleTrack = {
 /**
  * Sprachcode wie von yt-dlp genannt (`de`, `en`, `de-orig`).
  */
-language: string; name: string; 
+language: string; name: string;
 /**
  * Automatisch erzeugt (Spracherkennung von YouTube), nicht hochgeladen.
  */
-auto: boolean; 
+auto: boolean;
 /**
  * Die Spur, die ohne Nachfrage genommen wird.
  */
@@ -16408,20 +16408,20 @@ recommended: boolean }
 /**
  * Suite-Projekt in der Sicht der Oberflaeche.
  */
-export type SuiteProjekt = { id: string; title: string; goal: string | null; dataClass: string; specialCategory: boolean; archived: boolean; 
+export type SuiteProjekt = { id: string; title: string; goal: string | null; dataClass: string; specialCategory: boolean; archived: boolean;
 /**
  * Web ist fuer dieses Projekt freigegeben (Opt-in, protokolliert).
  */
 webResearchEnabled: boolean; entryCount: number; revision: string }
-export type SummaryOptions = { 
+export type SummaryOptions = {
 /**
  * "kurz" (~150 Wörter) | "mittel" (~400) | "lang" (~900)
  */
-length: string; 
+length: string;
 /**
  * "ueberblick" | "ausgewogen" | "detailliert"
  */
-detail: string; 
+detail: string;
 /**
  * "allgemein" | "fachpublikum" | "management" | "einfache_sprache"
  */
@@ -16429,11 +16429,11 @@ audience: string }
 /**
  * Was zusammengefasst wird.
  */
-export type SummarySource = 
+export type SummarySource =
 /**
  * Der ganze Seitentext.
  */
-{ kind: "book" } | 
+{ kind: "book" } |
 /**
  * Ein Ausschnitt, zum Beispiel ein Kapitel oder eine Markierung
  * (UTF-16-Offsets, Ende exklusiv).
@@ -16442,19 +16442,19 @@ export type SummarySource =
 /**
  * Ergebnis des Abgleichs eines Ordners mit seinem Suite-Projekt.
  */
-export type SyncBericht = { 
+export type SyncBericht = {
 /**
  * Neu zugeordnete Besprechungen.
  */
-zugeordnet: number; 
+zugeordnet: number;
 /**
  * Bereits zugeordnete Besprechungen.
  */
-bereits: number; 
+bereits: number;
 /**
  * Nicht zugeordnet, weil ihre Datenklasse ueber der des Suite-Projekts liegt.
  */
-uebersprungen: number; 
+uebersprungen: number;
 /**
  * Eintraege, die den Ordner verlassen haben oder deren Herkunft nicht mehr existiert.
  */
@@ -16467,56 +16467,56 @@ export type SyncPoint = { chars: number; ms: number }
 /**
  * Zustand der Verknuepfung Planung <-> Termin.
  */
-export type SyncState = "ok" | "verschoben" | "abgesagt" | 
+export type SyncState = "ok" | "verschoben" | "abgesagt" |
 /**
  * Der App-Block wurde in Outlook geaendert; die App schreibt nicht mehr.
  */
-"konflikt" | 
+"konflikt" |
 /**
  * Termin geloescht oder Marke entfernt.
  */
 "verwaist"
-export type SyncStatus = { connected: boolean; user_email: string | null; device_name: string | null; hub_url: string | null; running: boolean; last_success_ms: number | null; last_error: string | null; 
+export type SyncStatus = { connected: boolean; user_email: string | null; device_name: string | null; hub_url: string | null; running: boolean; last_success_ms: number | null; last_error: string | null;
 /**
  * Objekte, die lokal geändert und noch nicht bestätigt sind.
  */
-pending: number; dead_letters: number; 
+pending: number; dead_letters: number;
 /**
  * Der Hub trägt Objekte mit einem anderen Schlüssel (Passwort geändert?).
  */
-key_mismatch: boolean; 
+key_mismatch: boolean;
 /**
  * Anzahl synchronisierter Seiten laut Ledger.
  */
-pages: number; 
+pages: number;
 /**
  * Einträge, die nur auf diesem Gerät bleiben (lva#400 U5).
  */
-nur_lokal?: number; 
+nur_lokal?: number;
 /**
  * Eine Anmeldung wartet auf die Entscheidung über lokale Daten (lva#400 U1).
  */
-anmeldung_offen?: boolean; 
+anmeldung_offen?: boolean;
 /**
  * Ein Token-Widerruf am Hub steht noch aus (lva#400 U10).
  */
-widerruf_offen?: boolean; 
+widerruf_offen?: boolean;
 /**
  * Ein Übergang ist angehalten (z. B. Sicherung nicht lesbar, lva#400 U11).
  */
 uebergang_fehler?: string | null }
-export type SystemMemory = { ram_total_mb: number; ram_used_mb: number; 
+export type SystemMemory = { ram_total_mb: number; ram_used_mb: number;
 /**
  * Leer, wenn kein Adapter messbar ist. Software-Adapter (Microsoft
  * Basic Render Driver) sind herausgefiltert.
  */
-gpus: GpuMemory[]; 
+gpus: GpuMemory[];
 /**
  * Anteil der App (Local Voice AI samt Kindprozessen wie llama-server)
  * am RAM, Arbeitssatz in MiB. 0 in `system_memory()`; gefuellt von
  * `system_memory_with_app()`.
  */
-app_ram_mb: number; 
+app_ram_mb: number;
 /**
  * Anteil der App am dedizierten GPU-Speicher der ersten Karte in MiB.
  * `None`: nicht messbar (kein Windows-Leistungsindikator, keine
@@ -16529,23 +16529,23 @@ export type TagInsertion = { offset_in_original: number; offset_chars: number; t
  * werden ignoriert. `secret` ist das Passwort (SMTP), der Schluessel (Wissen) oder die
  * Adresse (Webhook); leer oder fehlend bedeutet beim Aendern „unveraendert“.
  */
-export type TargetSettings = { 
+export type TargetSettings = {
 /**
  * Ordner oder Vault (absoluter Pfad).
  */
-path: string | null; 
+path: string | null;
 /**
  * Unterordner (Ordner: fuer Exporte; Vault: fuer neue Notizen).
  */
-subfolder: string | null; host: string | null; port: number | null; security: Security | null; username: string | null; from_address: string | null; from_name: string | null; context_area: string | null; tier: string | null; endpoint: string | null; search_tool: string | null; area: string | null; secret: string | null; 
+subfolder: string | null; host: string | null; port: number | null; security: Security | null; username: string | null; from_address: string | null; from_name: string | null; context_area: string | null; tier: string | null; endpoint: string | null; search_tool: string | null; area: string | null; secret: string | null;
 /**
  * Dienst bei der Art `service` (`slack`, `jira`, ...); nur beim Anlegen.
  */
-service: string | null; 
+service: string | null;
 /**
  * Felder des Dienstes (Projekt-ID, Site, E-Mail, ...), siehe `services::registry`.
  */
-fields: Partial<{ [key in string]: string }> | null; 
+fields: Partial<{ [key in string]: string }> | null;
 /**
  * WAI Presenter: Katalog der Besprechungen schreiben (Vorgabe an).
  */
@@ -16555,19 +16555,19 @@ catalog: boolean | null }
  * Vorlesen; die anderen Formen werden vor dem Vorlesen von Formatzeichen
  * befreit.
  */
-export type TemplateForm = 
+export type TemplateForm =
 /**
  * Zusammenhängender Text ohne Überschriften und Listen.
  */
-"prose" | 
+"prose" |
 /**
  * Überschriften je Abschnitt, darunter Text.
  */
-"structured" | 
+"structured" |
 /**
  * Aufzählung.
  */
-"list" | 
+"list" |
 /**
  * Markdown-Tabelle.
  */
@@ -16591,7 +16591,7 @@ export type TemplateSpec = { version: number; context: string; sections: Templat
 /**
  * Fundstelle eines Begriffs im Seitentext (UTF-16-Offsets, Ende exklusiv).
  */
-export type TermHit = { term_id: string; start: number; end: number; 
+export type TermHit = { term_id: string; start: number; end: number;
 /**
  * Letzte Seitenmarke vor der Stelle.
  */
@@ -16600,15 +16600,15 @@ export type TermKind = "fachbegriff" | "person" | "ort" | "ereignis" | "konzept"
 /**
  * Ergebnis eines Begriffslaufs.
  */
-export type TermsRun = { 
+export type TermsRun = {
 /**
  * Kapitel, die in diesem Lauf bewertet wurden.
  */
-chapters_done: number; 
+chapters_done: number;
 /**
  * Kapitel, die schon aktuell waren.
  */
-chapters_skipped: number; 
+chapters_skipped: number;
 /**
  * Kapitel ohne lesbare Modellantwort; sie kommen im nächsten Lauf wieder.
  */
@@ -16616,27 +16616,27 @@ chapters_failed: number; terms: BookTerm[] }
 /**
  * Ergebnis von „Verbindung testen“: Code fuer die Oberflaeche, kein Freitext.
  */
-export type TestResult = { ok: boolean; 
+export type TestResult = { ok: boolean;
 /**
  * `folder_ok`, `folder_path_not_found`, `folder_path_not_a_folder`,
  * `folder_unreadable`, `test_not_available`; SMTP `smtp_*`, Vault `vault_*`,
  * Wissensbasis `wissen_*` (A6).
  */
-code: string; 
+code: string;
 /**
  * Klartext zum Fehler (geschwaerzt), soweit der Code allein nicht reicht.
  */
 detail: string | null }
-export type TextVersion = { 
+export type TextVersion = {
 /**
  * Vorlesen-Seite mit dem Text. Sie bleibt die Quelle, damit Leseposition,
  * Lesezeichen und Seitenmarken erhalten bleiben.
  */
-page_id: string; 
+page_id: string;
 /**
  * `document` (EPUB, PDF, DOCX, TXT, MD) oder `transcript` (aus dem Hörbuch).
  */
-origin: string; 
+origin: string;
 /**
  * Dateiname der Quelle, nur zur Anzeige.
  */
@@ -16654,7 +16654,7 @@ export type TimeRange = { start_ms: number; end_ms: number }
  * A transcript span with millisecond timestamps. Produced by
  * `transcribe_segments()` (see docs/superpowers/plans/2026-08-19-m8-meetings-fundament.md).
  */
-export type TimedSegment = { start_ms: number; end_ms: number; text: string; 
+export type TimedSegment = { start_ms: number; end_ms: number; text: string;
 /**
  * M2-P2d: word timings (relative to the clip like `start_ms`), when the
  * engine produced them (transcribe-cpp word rows). `None` otherwise.
@@ -16673,11 +16673,11 @@ export type TimelineEntry = { chapter: number; sentence: number; start_ms: numbe
 /**
  * Token-Zahlen eines Laufs, geschätzt oder gemessen.
  */
-export type TokenFigures = { input_tokens: number; output_tokens: number; 
+export type TokenFigures = { input_tokens: number; output_tokens: number;
 /**
  * Modellaufrufe (ohne Cache-Treffer).
  */
-calls: number; 
+calls: number;
 /**
  * Kosten in Mikro-Dollar; `None`, wenn für das Modell kein Preis hinterlegt ist.
  */
@@ -16685,15 +16685,15 @@ cost_micro: number | null }
 /**
  * Ergebnis der Erkennung fuer die Oberflaeche.
  */
-export type ToolStatus = { found: boolean; 
+export type ToolStatus = { found: boolean;
 /**
  * Der geprueft Pfad (auch wenn es misslang, zur Anzeige).
  */
-path: string | null; version: string | null; 
+path: string | null; version: string | null;
 /**
  * `configured` oder `path`.
  */
-source: string | null; 
+source: string | null;
 /**
  * Code eines Fehlers (siehe `ToolError::code`), sonst `None`.
  */
@@ -16701,19 +16701,19 @@ error: string | null }
 /**
  * Ein Werkzeug aus Sicht eines Zugangs.
  */
-export type ToolView = { name: string; title: string; description: string; capability: Capability; 
+export type ToolView = { name: string; title: string; description: string; capability: Capability;
 /**
  * Recht des Zugangs (ohne Zeile: `off`).
  */
-client_mode: GrantMode; 
+client_mode: GrantMode;
 /**
  * Was das Tor tatsaechlich entscheidet (Obergrenze der Agent-Integration eingerechnet).
  */
-effective_mode: GrantMode; 
+effective_mode: GrantMode;
 /**
  * Warum `effective_mode` „aus“ ist (`grant_off`, `tool_off`, `integration_disabled`, ...).
  */
-off_reason: string | null; 
+off_reason: string | null;
 /**
  * Hat diese App-Version das Werkzeug? Ohne Handler fehlt es in `tools/list`, auch wenn erlaubt.
  */
@@ -16726,23 +16726,23 @@ export type TranscribeAcceleratorSetting = "auto" | "cpu" | "gpu"
  * kein Wort zerschnitten wird; beim Zusammenführen gehört jedes Segment dem
  * Abschnitt, in dessen Bereich `from_ms`…`to_ms` seine Mitte liegt.
  */
-export type TranscriptPart = { 
+export type TranscriptPart = {
 /**
  * Hilfs-Besprechung der Import-Warteschlange.
  */
-job: string; 
+job: string;
 /**
  * Beginn des dekodierten Bereichs in der Datei (ms); Versatz der Segmente.
  */
-start_ms: number; 
+start_ms: number;
 /**
  * Ende des dekodierten Bereichs (ms); `None` = bis zum Dateiende.
  */
-end_ms: number | null; 
+end_ms: number | null;
 /**
  * Ab hier gehören die Segmente diesem Abschnitt (ms in der Datei).
  */
-from_ms: number; 
+from_ms: number;
 /**
  * Bis hier (ausschließlich); `None` beim letzten Abschnitt.
  */
@@ -16750,27 +16750,27 @@ to_ms: number | null }
 /**
  * Eine Fassung, wie die Oberflaeche sie liest.
  */
-export type TranscriptVariant = { id: string; meeting_id: string; 
+export type TranscriptVariant = { id: string; meeting_id: string;
 /**
  * `subtitles_manual`, `subtitles_auto`, `stt`, `merged`, `retranscribed`, `translation`.
  */
-kind: string; language: string | null; model: string | null; 
+kind: string; language: string | null; model: string | null;
 /**
  * Laufende Nummer je Besprechung (v1, v2, ...).
  */
-number: number; 
+number: number;
 /**
  * Sekunden UTC.
  */
-created_at: number; active: boolean; segment_count: number; 
+created_at: number; active: boolean; segment_count: number;
 /**
  * G5: bei einer Uebersetzung die Fassung, aus der sie entstand.
  */
-source_variant_id: string | null; 
+source_variant_id: string | null;
 /**
  * G5: bei einer Uebersetzung die Sprache der Quellfassung.
  */
-source_language: string | null; 
+source_language: string | null;
 /**
  * G5: bei einer Uebersetzung die Zahl der Saetze, die die Treuepruefung markiert hat.
  */
@@ -16780,15 +16780,15 @@ flagged: number }
  * Backend: schließt die Oberfläche, läuft er weiter, und sie holt sich den
  * Stand mit `tts_translate_job` wieder.
  */
-export type TranslateJob = { lang: string; 
+export type TranslateJob = { lang: string;
 /**
  * Schlüssel des Originaltexts (wie der Dateiname im Ganztext-Cache).
  */
-textKey: string; done: number; total: number; chapters: number; workers: WorkerProgress[]; 
+textKey: string; done: number; total: number; chapters: number; workers: WorkerProgress[];
 /**
  * Bisher zusammenhängend fertiger Text (vom Anfang an lückenlos).
  */
-partial: string; error: string | null; running: boolean; 
+partial: string; error: string | null; running: boolean;
 /**
  * Beanstandungen der Schlussprüfung (Kapitel/Abschnitt), die trotz
  * zweitem Versuch blieben.
@@ -16798,15 +16798,15 @@ export type TranslateOutcome = { transcript: string; translation: string }
 /**
  * Der Pruefbericht einer Uebersetzung (steht in der Fassung, `meta_json`).
  */
-export type TranslationReport = { source_variant_id: string; source_language: string | null; target_language: string; model: string | null; 
+export type TranslationReport = { source_variant_id: string; source_language: string | null; target_language: string; model: string | null;
 /**
  * Geprueft wurden alle Saetze.
  */
-checked: number; 
+checked: number;
 /**
  * Die markierten Saetze (der Name `flagged` wird von `variants` gezaehlt).
  */
-flagged: FlaggedSentence[]; 
+flagged: FlaggedSentence[];
 /**
  * Bloecke, in denen mindestens die Haelfte der Zeilen fehlte.
  */
@@ -16814,11 +16814,11 @@ failed_blocks: number; blocks: number }
 /**
  * Ein Eintrag im Papierkorb.
  */
-export type TrashEntry = { book: LibraryBook; 
+export type TrashEntry = { book: LibraryBook;
 /**
  * Entfernt am (Unix-ms).
  */
-removed_ms: number; 
+removed_ms: number;
 /**
  * Belegter Platz des Buchordners (Bytes).
  */
@@ -16826,76 +16826,76 @@ bytes: number }
 /**
  * Ergebnis von [`trim_meeting`].
  */
-export type TrimResult = { 
+export type TrimResult = {
 /**
  * Neue Dauer der Aufnahme in ms.
  */
 duration_ms: number }
-export type TtsDownloadInfo = { id: string; kind: TtsDownloadKind; name: string; description: string; 
+export type TtsDownloadInfo = { id: string; kind: TtsDownloadKind; name: string; description: string;
 /**
  * Primary language of a voice ("de", "en", …); `None` for the runtime.
  */
-language: string | null; size_mb: number; is_downloaded: boolean; is_downloading: boolean; 
+language: string | null; size_mb: number; is_downloaded: boolean; is_downloading: boolean;
 /**
  * Heruntergeladen UND startfaehig: bei einer Stimme zusaetzlich zu den
  * beiden Dateien eine vollstaendige Piper-Laufzeit (sonst scheitert das
  * Vorlesen erst spaet); bei der Laufzeit gleich `is_downloaded`. Nur
  * verwendbare Stimmen darf die Oberflaeche zur Auswahl anbieten.
  */
-is_usable: boolean; 
+is_usable: boolean;
 /**
  * Grund, warum es diesen Eintrag auf dieser Plattform nicht gibt (z. B.
  * `incomplete_archive`); dann kein Download-Angebot. `None` = normal.
  */
-unsupported_reason: string | null; 
+unsupported_reason: string | null;
 /**
  * Lizenz laut Katalog (Issue #7) und Link auf den Text.
  */
-license: string | null; license_url: string | null; 
+license: string | null; license_url: string | null;
 /**
  * Nur nicht-kommerziell nutzbar: die Oberflaeche warnt deutlich.
  */
-license_non_commercial: boolean; 
+license_non_commercial: boolean;
 /**
  * Zu welcher Engine die Zeile gehoert: `"piper"` oder `"phonon"`.
  */
-engine: string; 
+engine: string;
 /**
  * Genaue Groesse in Bytes (`size_mb` rundet ab; Stimmen sind kleiner als 1 MB).
  */
-size_bytes: number; 
+size_bytes: number;
 /**
  * Phonon: gesperrtes Modell, der Download braucht angenommene Bedingungen und ein
  * Hugging-Face-Token.
  */
-gated: boolean; 
+gated: boolean;
 /**
  * Kennung der Zeile, die zuerst installiert sein muss (Stimme -> Modell -> Programm).
  */
-requires: string | null; 
+requires: string | null;
 /**
  * Herkunft in lesbarer Form (z. B. `hf://gradium/phonon-40m-de@79cfc7b4...`).
  */
-source: string | null; 
+source: string | null;
 /**
  * SHA-256 der Datei, wenn der Eintrag aus genau einer besteht (sonst steht er je Datei im Katalog).
  */
-sha256: string | null; 
+sha256: string | null;
 /**
  * Herkunfts- und Lizenzhinweis aus dem Katalog.
  */
-license_note: string | null; 
+license_note: string | null;
 /**
  * Phonon-Modell: so viele Stimmen werden mit dem Modell geliefert (Piper und Programm: 0).
  * Ihre Groesse steckt schon in `size_bytes`.
  */
-bundled_voices?: number; 
+bundled_voices?: number;
 /**
  * Davon sind vollstaendig installiert. Weniger als `bundled_voices` bei installiertem Modell:
  * „Stimmen fehlen“, die Oberflaeche bietet „Stimmen nachladen“ an.
  */
 bundled_voices_present?: number }
-export type TtsDownloadKind = "runtime" | "voice" | 
+export type TtsDownloadKind = "runtime" | "voice" |
 /**
  * Phonon: ein Modellordner (mehrere Dateien).
  */
@@ -16916,49 +16916,49 @@ export type TtsPhase = "stopped" | "starting" | "ready" | "speaking" | "error"
 /**
  * Ein Anbieter in der Liste der Oberfläche.
  */
-export type TtsProviderEntry = { descriptor: ProviderDescriptor; 
+export type TtsProviderEntry = { descriptor: ProviderDescriptor;
 /**
  * Ergebnis der Prüfung (mit Frist; ein hängender Anbieter ist „nicht
  * verfügbar“ mit Grund).
  */
-health: ProviderHealth; 
+health: ProviderHealth;
 /**
  * Opt-in erteilt (Anbieter ohne Opt-in: immer `true`).
  */
-enabled: boolean; license_needs_ack: boolean; 
+enabled: boolean; license_needs_ack: boolean;
 /**
  * Gültige Zustimmung zum AKTUELLEN Stand (Modell/Lizenz) liegt vor.
  */
-license_acked: boolean; 
+license_acked: boolean;
 /**
  * Fernzugriff ausdrücklich erlaubt.
  */
-allow_remote: boolean; 
+allow_remote: boolean;
 /**
  * Die wirksame Adresse liegt außerhalb von Loopback.
  */
-remote: boolean; 
+remote: boolean;
 /**
  * Aktueller Fingerabdruck der Lizenzlage — beim Bestätigen zurückgeben.
  */
-fingerprint: string; 
+fingerprint: string;
 /**
  * Warum die Nutzung jetzt gesperrt ist (`None` = erlaubt).
  */
-blocked: TtsError | null; 
+blocked: TtsError | null;
 /**
  * Dieser Anbieter liest vor (`tts_engine`).
  */
-selected: boolean; 
+selected: boolean;
 /**
  * Gewählte Stimme (leer = Vorgabe des Anbieters).
  */
-voice: string | null; 
+voice: string | null;
 /**
  * Stimmen, die im Vorlesen-Dropdown stehen (leer = alle). Siehe
  * [`TtsProvidersSettings::visible_voices`]; gesetzt über `tts_provider_set_visible_voices`.
  */
-visible_voices: string[]; 
+visible_voices: string[];
 /**
  * Eigene Anzeigenamen je Stimmen-Kennung ([`TtsProvidersSettings::voice_names`]); gesetzt über
  * `tts_provider_set_voice_name`. Die Stimmenlisten der Befehle tragen sie schon in `label`.
@@ -16967,15 +16967,15 @@ voice_names: Partial<{ [key in string]: string }> }
 /**
  * Ereignis `tts-provider-preview` (siehe Moduldoku).
  */
-export type TtsProviderPreview = { request_id: string; phase: PreviewPhase; 
+export type TtsProviderPreview = { request_id: string; phase: PreviewPhase;
 /**
  * Nur bei `first_audio`: Millisekunden vom Start bis zum ersten Teil.
  */
-ttfa_ms: number | null; 
+ttfa_ms: number | null;
 /**
  * Nur bei `error`.
  */
-error_kind: TtsErrorKind | null; 
+error_kind: TtsErrorKind | null;
 /**
  * Nur bei `error`: Text für den Nutzer.
  */
@@ -16988,54 +16988,54 @@ export type TtsProviderVoiceSample = { provider_id: string; voice_id: string; wa
  * Einstellungsfeld `tts_providers` (optional: alte Dateien ohne das Feld
  * bleiben gültig, alles ist aus bzw. leer).
  */
-export type TtsProvidersSettings = { phonon: PhononConfig; openai_speech: OpenAiSpeechConfig; ollama_speech: OllamaSpeechConfig; 
+export type TtsProvidersSettings = { phonon: PhononConfig; openai_speech: OpenAiSpeechConfig; ollama_speech: OllamaSpeechConfig;
 /**
  * Opt-in je Anbieter-Kennung. Nur über `tts_provider_set_enabled`.
  */
-enabled: string[]; 
+enabled: string[];
 /**
  * Lizenz-Zustimmungen. Nur über `tts_provider_acknowledge_license`.
  */
-license_acks: LicenseAck[]; 
+license_acks: LicenseAck[];
 /**
  * Anbieter, deren Server/Netzzugriff außerhalb von Loopback liegen darf.
  * Nur über `tts_provider_set_allow_remote`.
  */
-allow_remote: string[]; 
+allow_remote: string[];
 /**
  * Letzte Stimmenauswahl je Anbieter-Kennung (`tts_provider_select`).
  */
-voices: Partial<{ [key in string]: string }>; 
+voices: Partial<{ [key in string]: string }>;
 /**
  * Welche Stimmen eines Anbieters im Vorlesen-Dropdown stehen (nur
  * `tts_provider_set_visible_voices`). Kein Eintrag oder eine leere Liste: alle sichtbar.
  * Die Liste „keine“ ist `["default"]` (die Standardstimme steht immer da). Die gerade gewählte
  * Stimme bleibt in jedem Fall sichtbar ([`visible_voice`]).
  */
-visible_voices: Partial<{ [key in string]: string[] }>; 
+visible_voices: Partial<{ [key in string]: string[] }>;
 /**
  * Eigene Anzeigenamen je Anbieter und Stimme (nur `tts_provider_set_voice_name`), z. B.
  * `phonon` → `Erzaehlerin` → `Erzählerin`. Die Kennung der Stimme bleibt unverändert (Synthese,
  * Auswahl, Sichtbarkeit, Hörproben); nur die Beschriftung wechselt ([`apply_voice_names`]).
  * Gilt für alle Anbieter mit Stimmenliste und für Piper (`piper` → Katalog-Kennung).
  */
-voice_names: Partial<{ [key in string]: Partial<{ [key in string]: string }> }>; 
+voice_names: Partial<{ [key in string]: Partial<{ [key in string]: string }> }>;
 /**
  * Anbieter, deren Vorgabestimme die App schon einmal selbst gewählt hat (Phonon: Anton,
  * sobald der Anbieter freigegeben und das deutsche Modell da ist; wie am iPhone). Danach gilt
  * nur noch die eigene Wahl. Setzt allein die App (`apply_default_voice`), nie ein Befehl.
  */
 default_voice_applied: string[] }
-export type TtsRuntimeStatus = { 
+export type TtsRuntimeStatus = {
 /**
  * `windows-x64`, `macos-aarch64`, ... (wie im Katalog).
  */
-platform: string; piper: RuntimeState; fish: RuntimeState; 
+platform: string; piper: RuntimeState; fish: RuntimeState;
 /**
  * Ordner, in dem Fish erwartet wird (Einstellung `tts_fish_dir`).
  */
 fish_dir: string }
-export type TtsStatus = { phase: TtsPhase; owns_server: boolean; message: string | null; 
+export type TtsStatus = { phase: TtsPhase; owns_server: boolean; message: string | null;
 /**
  * Laeuft wirklich ein Fish-Server (Starten, Bereit, Sprechen)? Die Phase
  * gilt auch fuer das Vorlesen mit Piper -- dort gibt es keinen Server, und
@@ -17055,17 +17055,17 @@ export type UsageBucket = { key: string; label: string; calls: number; prompt_to
 /**
  * Ein gebuchter Aufruf.
  */
-export type UsageEvent = { id: number; 
+export type UsageEvent = { id: number;
 /**
  * Unix-Sekunden.
  */
-ts: number; purpose: string; connection_id: string; connection_kind: string; connection_label: string; model_id: string; model_label: string; prompt_tokens: number; completion_tokens: number; price_input_per_mtok: number | null; price_output_per_mtok: number | null; 
+ts: number; purpose: string; connection_id: string; connection_kind: string; connection_label: string; model_id: string; model_label: string; prompt_tokens: number; completion_tokens: number; price_input_per_mtok: number | null; price_output_per_mtok: number | null;
 /**
  * Kosten in Mikro-Dollar (1 USD = 1 000 000).
  */
 cost_micro: number; duration_ms: number; ok: boolean; error: string | null }
 export type UsageRange = "today" | "week" | "month" | "all"
-export type UsageSummary = { range: UsageRange; calls: number; failed: number; prompt_tokens: number; completion_tokens: number; cost_micro: number; by_model: UsageBucket[]; by_purpose: UsageBucket[]; 
+export type UsageSummary = { range: UsageRange; calls: number; failed: number; prompt_tokens: number; completion_tokens: number; cost_micro: number; by_model: UsageBucket[]; by_purpose: UsageBucket[];
 /**
  * Je Kalendertag (lokale Zeit), Schluessel `JJJJ-MM-TT`, aufsteigend.
  */
@@ -17075,44 +17075,44 @@ export type VadFehler = "ZuGross" | "ZuViele" | "ModellFehlt" | "Unbekannt" | "B
 /**
  * Ergebnis von „in Obsidian ablegen“.
  */
-export type VaultSaveInfo = { 
+export type VaultSaveInfo = {
 /**
  * Pfad der Notiz relativ zum Vault.
  */
-rel: string; 
+rel: string;
 /**
  * `created`, `updated` oder `unchanged`.
  */
 result: string }
-export type Verdict = "allowed" | 
+export type Verdict = "allowed" |
 /**
  * Erlaubt, aber mit einer Bedingung oder Unsicherheit (Schild gelb).
  */
 "conditional" | "blocked"
 export type Verfuegbarkeit = "frei" | "vorlaeufig" | "belegt" | "abwesend" | "anderswo" | "unbekannt"
-export type VoiceCallMessage = { 
+export type VoiceCallMessage = {
 /**
  * `system` | `user` | `assistant`
  */
-role: string; content: string; 
+role: string; content: string;
 /**
  * Aus App-Kontext entstanden (Frage oder Antwort eines Schritts mit
  * Auszügen): geht nur an einen lokalen Empfänger (Codex M6).
  */
 derived?: boolean }
-export type VoiceCallReady = { 
+export type VoiceCallReady = {
 /**
  * Anzeigename des Sprachmodells (`Anbieter · Modell`), leer wenn keins eingerichtet ist.
  */
-llm: string; 
+llm: string;
 /**
  * Lokales Sprachmodell (kostenlos, aber CPU/GPU-lastig).
  */
-llm_local: boolean; 
+llm_local: boolean;
 /**
  * Hinweise, die das Gespräch verlangsamen würden (nichts Hartes).
  */
-warnings: string[]; 
+warnings: string[];
 /**
  * Dauer des Vorwärmens in Millisekunden.
  */
@@ -17120,11 +17120,11 @@ warmup_ms: number }
 /**
  * Eine wählbare Stimme.
  */
-export type VoiceDescriptor = { id: string; label: string; 
+export type VoiceDescriptor = { id: string; label: string;
 /**
  * Sprachkürzel; `und` = beliebige Sprache (z. B. geklonte Fish-Stimme).
  */
-language: string; gender: string | null; 
+language: string; gender: string | null;
 /**
  * Eigene Lizenz der Stimme, wenn sie von der des Anbieters abweicht.
  */
@@ -17132,7 +17132,7 @@ license: LicenseInfo | null }
 /**
  * Verbrauch und Herkunft einer Antwort. Nur lokal, nie Teil des Vertrags.
  */
-export type VoiceExt = { prompt_tokens?: number | null; completion_tokens?: number | null; 
+export type VoiceExt = { prompt_tokens?: number | null; completion_tokens?: number | null;
 /**
  * Ereignisse des Verbrauchs-Ledgers (`usage.db`).
  */
@@ -17140,7 +17140,7 @@ usage_event_ids: number[]; provider_id?: string | null; local?: boolean | null }
 /**
  * Eine Stimme mit ihren Metadaten, für die Stimmenübersicht.
  */
-export type VoiceInfo = { id: string; meta: VoiceMeta; origin: VoiceOrigin; 
+export type VoiceInfo = { id: string; meta: VoiceMeta; origin: VoiceOrigin;
 /**
  * Absoluter Pfad zur Avatar-Datei, falls eine existiert — die
  * Oberfläche spielt sie über das asset-Protokoll aus, ohne sie zu
@@ -17150,7 +17150,7 @@ avatar_path: string | null }
 /**
  * Ein Vorschlag: Sprecher `a` und `b` derselben Spur klingen gleich.
  */
-export type VoiceMatch = { channel: number; a: number; b: number; 
+export type VoiceMatch = { channel: number; a: number; b: number;
 /**
  * Ähnlichkeit in Prozent (Kosinus × 100, gerundet).
  */
@@ -17163,26 +17163,26 @@ export type VoiceMatches = { state: string; matches: VoiceMatch[] }
 /**
  * Metadaten einer Referenzstimme.
  */
-export type VoiceMeta = { version?: number; 
+export type VoiceMeta = { version?: number;
 /**
  * Freier Anzeigename (Umlaute erlaubt) — NICHT die voice_id (die bleibt
  * der sanierte Ordnername, siehe `voices::sanitize_voice_id`).
  */
-display_name: string; 
+display_name: string;
 /**
  * Palette-Key (`"teal"`, `"rose"`, …), KEIN Hex-Wert.
  */
-color: string; avatar?: Avatar | null; 
+color: string; avatar?: Avatar | null;
 /**
  * BCP-47-Sprachcode, z. B. `"de-DE"`.
  */
-language?: string | null; description?: string | null; 
+language?: string | null; description?: string | null;
 /**
  * Tags, die beim Vorlesen mit dieser Stimme automatisch gelten sollen —
  * z. B. `["volume up"]` als dauerhafte Kompensation einer leisen
  * Referenz (siehe [`ReferenceAnalysis`]).
  */
-default_tags?: string[]; default_style?: string | null; styles?: VoiceStyle[]; 
+default_tags?: string[]; default_style?: string | null; styles?: VoiceStyle[];
 /**
  * Dauerhafte Klangregler dieser Stimme — gelten bei JEDEM Vorlesen, nicht
  * nur im Baukasten.
@@ -17196,12 +17196,12 @@ export type VoiceOrigin = { kind: "seed"; value: number } | { kind: "recording" 
 /**
  * Hoerprobe einer Stimme: derselbe Demotext, mit dieser Stimme erzeugt.
  */
-export type VoiceSample = { 
+export type VoiceSample = {
 /**
  * Absoluter Pfad zur WAV — die Oberflaeche spielt sie ueber das
  * asset-Protokoll ab, ohne sie zu kopieren.
  */
-wav_path: string; 
+wav_path: string;
 /**
  * Der gesprochene Satz. Fuer alle Stimmen derselbe, sonst vergleicht man
  * Aufnahmen statt Stimmen.
@@ -17213,17 +17213,17 @@ transcript: string }
  * der Nutzerregler benutzt (multiplikativ zu ihm, siehe
  * `TtsCore::voice_speed`), die Lautheit als zusaetzlicher Faktor NACH der
  * Normalisierung (siehe `TtsCore::playback_gain`).
- * 
+ *
  * Grenzen wie beim Nutzerregler (`PlaybackControls::set_speed`): Tempo per
  * Resampling zieht die Tonhoehe mit, ausserhalb 0,5..2,0 klingt es nicht mehr
  * nach der Stimme. `gain_db` bleibt bei +-12 dB, weil die
  * Aussteuerungsgrenze ohnehin das letzte Wort hat.
  */
-export type VoiceSound = { 
+export type VoiceSound = {
 /**
  * Wiedergabetempo, 0,5 bis 2,0. 1,0 = unveraendert.
  */
-speed: number; 
+speed: number;
 /**
  * Zusaetzliche Lautstaerke in Dezibel, -12 bis +12. 0 = unveraendert.
  */
@@ -17232,11 +17232,11 @@ gain_db: number }
  * Ein benannter Stil einer Stimme (z. B. „fluesternd") mit eigener,
  * optionaler Referenzaufnahme.
  */
-export type VoiceStyle = { 
+export type VoiceStyle = {
 /**
  * Saniert, eindeutig je Stimme.
  */
-id: string; name: string; tags?: string[]; 
+id: string; name: string; tags?: string[];
 /**
  * Interne reference_id `__style_<voice>_<style>` — siehe
  * [`super::voices::style_dir`].
@@ -17245,11 +17245,11 @@ reference?: string | null }
 /**
  * Ein Werkzeug, wie das Frontend es dem Sprachmodell anbietet.
  */
-export type VoiceToolInfo = { name: string; title: string; description: string; 
+export type VoiceToolInfo = { name: string; title: string; description: string;
 /**
  * Schema der Argumente (JSON-Text; specta kennt kein freies JSON).
  */
-parameters_json: string; 
+parameters_json: string;
 /**
  * Fähigkeit des Katalogs, z. B. `meeting.read`.
  */
@@ -17257,7 +17257,7 @@ capability: string }
 /**
  * Stand für die Einstellungszeile.
  */
-export type VoiceprintStatus = { enabled: boolean; model_ready: boolean; downloading: boolean; 
+export type VoiceprintStatus = { enabled: boolean; model_ready: boolean; downloading: boolean;
 /**
  * Größe des Modells in MB (gerundet).
  */
@@ -17270,16 +17270,16 @@ export type Vorschlag = { nr: number; start: number; ende: number; ortszeit?: Or
 /**
  * Warum die wartenden Dateien nicht beginnen.
  */
-export type WaitReason = 
+export type WaitReason =
 /**
  * Alle erlaubten Plaetze sind belegt (eine Transkription laeuft).
  */
-"slot" | 
+"slot" |
 /**
  * Fuer einen weiteren gleichzeitigen Lauf reicht der Arbeitsspeicher (oder
  * Grafikspeicher) nicht: "wartet auf Arbeitsspeicher".
  */
-"memory" | 
+"memory" |
 /**
  * Eine Live-Aufnahme laeuft und hat Vorrang.
  */
@@ -17290,7 +17290,7 @@ export type WaitReason =
 export type WegDto = "lokal" | "relay"
 export type Wert = "passt" | "notfalls" | "passt_nicht" | "offen"
 export type WiderspruchSicht = { statement: string; sourceIndices: number[] }
-export type WiederherstellBericht = { zurueck: number; zusaetzlich: number; gleich: number; 
+export type WiederherstellBericht = { zurueck: number; zusaetzlich: number; gleich: number;
 /**
  * Abweichende Bücher, die in der Sicherung bleiben (Titel oder Kennung).
  */
@@ -17299,7 +17299,7 @@ export type WindowsMicrophonePermissionStatus = { supported: boolean; overall_ac
 /**
  * Ein Treffer der Suche (alles fremder Text, bereinigt).
  */
-export type WissenHit = { title: string; path: string; area: string; snippet: string; score: number; 
+export type WissenHit = { title: string; path: string; area: string; snippet: string; score: number;
 /**
  * `vault` oder `buch`.
  */
@@ -17314,11 +17314,11 @@ export type WordTime = { text: string; start_ms: number; end_ms: number }
  * Fortschritt eines Arbeiters.
  */
 export type WorkerProgress = { done: number; total: number }
-export type WorkflowActionSpec = { id: string; title: string; effect_text: string; fields: WorkflowFieldSpec[]; 
+export type WorkflowActionSpec = { id: string; title: string; effect_text: string; fields: WorkflowFieldSpec[];
 /**
  * `pure`, `idempotent` oder `external`.
  */
-effect: string; heavy_label: string | null; 
+effect: string; heavy_label: string | null;
 /**
  * Faehigkeit der Integration, die der Baustein braucht (`mail.send`), sonst leer.
  */
@@ -17326,11 +17326,11 @@ capability: string | null }
 /**
  * Ein Werkzeug, das ein `agent.route`-Schritt anbieten darf.
  */
-export type WorkflowAgentTool = { name: string; 
+export type WorkflowAgentTool = { name: string;
 /**
  * Der Baustein, der es ausfuehrt (hat sein eigenes Recht und seine Freigabe).
  */
-action: string; description: string; 
+action: string; description: string;
 /**
  * `true`: geht an andere; dann ist die Empfaengerregel Pflicht.
  */
@@ -17338,11 +17338,11 @@ sends_mail: boolean; params: WorkflowAgentToolParam[] }
 /**
  * Ein Argument eines Werkzeugs, das das Modell fuellt.
  */
-export type WorkflowAgentToolParam = { key: string; 
+export type WorkflowAgentToolParam = { key: string;
 /**
  * `text` oder `date` (Zeitangabe, das Datum rechnet der Code).
  */
-kind: string; required: boolean; description: string; 
+kind: string; required: boolean; description: string;
 /**
  * Hoechstzahl Zeichen (nur `text`).
  */
@@ -17359,15 +17359,15 @@ export type WorkflowCloudFile = { workflow_id: string; workflow_name: string; na
 /**
  * Beschreibung eines Felds fuer das Formular.
  */
-export type WorkflowFieldSpec = { name: string; 
+export type WorkflowFieldSpec = { name: string;
 /**
  * `text`, `id`, `int`, `bool`, `text_list`, `choice` oder `any`.
  */
-kind: string; required: boolean; 
+kind: string; required: boolean;
 /**
  * Nur feste Werte, nie `{{...}}` (Empfaenger, Adressen).
  */
-literal: boolean; min: number | null; max: number | null; options: string[]; 
+literal: boolean; min: number | null; max: number | null; options: string[];
 /**
  * Bei Feldern vom Typ `id`: welche Faehigkeit die Integration haben muss (zum Filtern der Auswahl).
  */
@@ -17379,20 +17379,20 @@ export type WorkflowIssue = { path: string; message: string }
 /**
  * Ein Ablauf in der Liste.
  */
-export type WorkflowItem = { id: string; name: string; enabled: boolean; 
+export type WorkflowItem = { id: string; name: string; enabled: boolean;
 /**
  * `true`: nicht scharf, jeder Lauf plant nur (Trockenlauf).
  */
-dry_run: boolean; updated_at: number; 
+dry_run: boolean; updated_at: number;
 /**
  * Die Definition als JSON-Text (gespeicherte, normalisierte Form).
  */
-definition_json: string; 
+definition_json: string;
 /**
  * Kennung des Ausloesers (`calendar.event_starting`) und Zahl der Schritte, ohne die
  * Definition in der Oberflaeche parsen zu muessen.
  */
-trigger_kind: string; step_count: number; last_run: WorkflowRunSummary | null; 
+trigger_kind: string; step_count: number; last_run: WorkflowRunSummary | null;
 /**
  * Laeufe, die noch nicht beendet sind (wartend, laufend, auf Freigabe wartend).
  */
@@ -17400,31 +17400,31 @@ open_runs: number }
 /**
  * Ein Lauf mit Schritten und Herkunft.
  */
-export type WorkflowRunDetail = { run: WorkflowRunSummary; 
+export type WorkflowRunDetail = { run: WorkflowRunSummary;
 /**
  * Daten des Ausloesers und Variablen des Laufs (JSON-Text).
  */
-context_json: string; 
+context_json: string;
 /**
  * Die Definition, mit der der Lauf lief (JSON-Text).
  */
-definition_json: string; 
+definition_json: string;
 /**
  * Alle Versuche aller Schritte, in der Reihenfolge der Schritte, dann nach Versuch.
  */
-steps: WorkflowStepRow[]; 
+steps: WorkflowStepRow[];
 /**
  * Herkunft der Ausgaben des Laufs (Schritt, Modell, Quellen).
  */
-provenance: ProvenanceEntry[]; 
+provenance: ProvenanceEntry[];
 /**
  * Der Lauf ist gescheitert und laesst sich wiederholen.
  */
-can_retry: boolean; 
+can_retry: boolean;
 /**
  * Eine Wiederholung braucht die ausdrueckliche Bestaetigung (Wirkung unklar).
  */
-retry_needs_confirmation: boolean; 
+retry_needs_confirmation: boolean;
 /**
  * Der Lauf ist noch nicht beendet und laesst sich abbrechen.
  */
@@ -17432,7 +17432,7 @@ can_cancel: boolean }
 /**
  * Kurzfassung eines Laufs fuer Listen.
  */
-export type WorkflowRunSummary = { id: string; workflow_id: string; workflow_name: string; 
+export type WorkflowRunSummary = { id: string; workflow_id: string; workflow_name: string;
 /**
  * Herkunft des Starts: `trigger`, `manual` oder `agent`.
  */
@@ -17446,25 +17446,25 @@ export type WorkflowSaveResult = { workflow: WorkflowItem | null; issues: Workfl
  */
 export type WorkflowStarted = { run_id: string; created: boolean; dry_run: boolean }
 export type WorkflowStatus = { cloud_only: WorkflowCloudFile[]; channels: WorkflowChannelStatus[] }
-export type WorkflowStepRow = { step_id: string; attempt: number; ordinal: number; action: string; 
+export type WorkflowStepRow = { step_id: string; attempt: number; ordinal: number; action: string;
 /**
  * Klartext des Bausteins aus dem Katalog.
  */
-action_title: string | null; state: StepState; error_class: string | null; input_json: string | null; output_json: string | null; error: string | null; 
+action_title: string | null; state: StepState; error_class: string | null; input_json: string | null; output_json: string | null; error: string | null;
 /**
  * Freigabe, auf die der Schritt wartet (Seite „Integrationen“ / Freigabedialog).
  */
 approval_id: string | null; wake_at: number | null; started_at: number | null; ended_at: number | null }
-export type WorkflowTemplate = { id: string; name: string; description: string; 
+export type WorkflowTemplate = { id: string; name: string; description: string;
 /**
  * Die Vorlage als JSON-Text.
  */
 definition_json: string }
-export type WorkflowTriggerSpec = { id: string; title: string; fields: WorkflowFieldSpec[]; 
+export type WorkflowTriggerSpec = { id: string; title: string; fields: WorkflowFieldSpec[];
 /**
  * Felder, die der Ausloeser unter `trigger.<feld>` liefert (fuer die Hilfe zu Variablen).
  */
-provides: string[]; 
+provides: string[];
 /**
  * Startet von selbst (Kalender, Zeitplan, Datei, Kanal) und nicht auf Zuruf.
  */
@@ -17472,7 +17472,7 @@ automatic: boolean }
 /**
  * Ergebnis einer Sendung.
  */
-export type WrittenPackage = { 
+export type WrittenPackage = {
 /**
  * Paketordner relativ zum Austauschordner (`pakete/...`).
  */
@@ -17484,11 +17484,11 @@ export type YoutubeLinkInfo = { video_id: string; url: string; start_s: number |
 /**
  * Die Angaben zur Quelle, wie die Oberflaeche sie liest (Player, Kopf, Herkunft).
  */
-export type YoutubeSource = { video_id: string; 
+export type YoutubeSource = { video_id: string;
 /**
  * Bereinigte Adresse (nur die ID), immer aus `video_id` abgeleitet.
  */
-url: string; title: string; channel: string; channel_url: string | null; thumbnail_url: string | null; 
+url: string; title: string; channel: string; channel_url: string | null; thumbnail_url: string | null;
 /**
  * Startzeit aus dem Link in Sekunden.
  */

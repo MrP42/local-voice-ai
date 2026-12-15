@@ -18,6 +18,28 @@ const QUELLE: &str = "testhilfe-quelle";
 pub(crate) const ANNA: &str = "anna@example.com";
 pub(crate) const BERT: &str = "bert@example.org";
 
+// Die Nachfrist umfasst auch das Warten auf die prozessweite Tor-Sperre.
+// Im eigenen Prozess teilen alle Threads einer Aufnahme die echte Sperre,
+// ohne dass parallele Tests mit anderen Datenbanken die Frist aufbrauchen.
+macro_rules! aufnahme_test {
+    ($name:ident; $($test:tt)*) => {
+        #[test]
+        fn $name() {
+            use $crate::managers::model::download::childtest;
+            let Some(work) = childtest::child_dir() else {
+                return childtest::run(
+                    module_path!(),
+                    stringify!($name),
+                    std::time::Duration::from_secs(120),
+                );
+            };
+            { $($test)* }
+            childtest::done(&work);
+        }
+    };
+}
+pub(crate) use aufnahme_test;
+
 fn eingabe() -> PlanInput {
     PlanInput {
         title: "Abstimmung Posteingang".into(),

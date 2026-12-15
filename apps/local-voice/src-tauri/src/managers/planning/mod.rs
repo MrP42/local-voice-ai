@@ -226,8 +226,8 @@ std::thread_local! {
     /// (`PRAGMA defer_foreign_keys`) mit verletzender Zeile wird erst beim `COMMIT` geprueft.
     pub(crate) static VOR_COMMIT: std::cell::RefCell<Option<CommitHaken>> =
         const { std::cell::RefCell::new(None) };
-    /// Testhaken: laeuft in [`bindung_schreiben`] NACH dem Lesen des Tors und VOR der
-    /// Schreib-Transaktion, also genau in der Luecke, die ein anderer Prozess nutzen koennte. Er
+    /// Testhaken: läuft in [`schreib_tx`] unmittelbar vor der Schreibsperre, etwa bei
+    /// [`bindung_schreiben`] oder einer Nachmeldung in [`anwesende_ergaenzen`]. Er
     /// haelt keine Sperre der Datenbank und darf auf einer eigenen Verbindung schreiben (eine
     /// Einwilligung widerrufen, einen Teilnehmer ergaenzen), ohne die Tor-Sperre zu nehmen, wie
     /// es ein fremder Prozess taete.
@@ -263,6 +263,12 @@ fn fremdschluessel_pruefen(conn: &Connection) -> Res<()> {
 
 /// Beginnt eine Schreib-Transaktion mit sofortiger Schreibsperre.
 pub(crate) fn schreib_tx(conn: &mut Connection) -> Res<Transaction<'_>> {
+    #[cfg(test)]
+    ZWISCHEN_LESEN_UND_SCHREIBEN.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f();
+        }
+    });
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|e| format!("sql: {e}"))
 }
@@ -859,6 +865,29 @@ pub fn tor_sperre() -> TorSperre {
     TorSperre { _sperre: g }
 }
 
+/// lva#1217: Wie [`tor_sperre`], wartet aber höchstens bis `bis`. `None`: nicht bekommen.
+fn tor_sperre_bis(bis: std::time::Instant) -> Option<TorSperre> {
+    debug_assert!(
+        !UNTER_TOR.with(|c| c.get()),
+        "Sperrordnung verletzt: die Tor-Sperre wird im selben Thread zum zweiten Mal genommen"
+    );
+    loop {
+        let g = match TOR_SPERRE.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= bis {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                continue;
+            }
+        };
+        UNTER_TOR.with(|c| c.set(true));
+        return Some(TorSperre { _sperre: g });
+    }
+}
+
 /// Haelt dieser Thread gerade die Tor-Sperre?
 pub fn unter_tor_sperre() -> bool {
     UNTER_TOR.with(|c| c.get())
@@ -1251,12 +1280,6 @@ fn bindung_schreiben(
     if !bindung_offen(&conn, meeting_id, paare, termin).map_err(TorFehler::nicht_pruefbar)? {
         return Ok(nichts());
     }
-    #[cfg(test)]
-    ZWISCHEN_LESEN_UND_SCHREIBEN.with(|h| {
-        if let Some(f) = h.borrow().as_ref() {
-            f();
-        }
-    });
     let tx = schreib_tx(&mut conn).map_err(TorFehler::nicht_pruefbar)?;
     let lesung = tor_entscheiden(&tx, store, termin, ziel).map_err(TorFehler::nicht_pruefbar)?;
     if let Some(grund) = lesung.grund {
@@ -1317,8 +1340,8 @@ pub(crate) fn bezug_der_besprechung(store: &MeetingStore, meeting_id: &str) -> R
 
 /// Meldet Anwesende, die nicht im Termin stehen, an die Bindung der Besprechung (P4): ab dem
 /// nächsten Tonblock gilt das Tor auch für sie. Die Besprechung muss zur Planung gehören
-/// (`bezug_der_besprechung`), sonst `besprechung_ohne_planung`. Personen ohne Identitaet werden
-/// abgelehnt (`person_ungueltig`): die Oberflaeche nimmt nur Adressen oder Personen-Ids an.
+/// (`eigene_paare`), sonst `besprechung_ohne_planung`. Personen ohne Identität werden
+/// abgelehnt (`person_ungueltig`): die Oberfläche nimmt nur Adressen oder Personen-Ids an.
 pub fn anwesende_ergaenzen(
     store: &MeetingStore,
     meeting_id: &str,
@@ -1332,16 +1355,31 @@ pub fn anwesende_ergaenzen(
     if personen.iter().any(|p| consent::identitaet(p).is_none()) {
         return Err("person_ungueltig".to_string());
     }
-    if !bezug_der_besprechung(store, meeting_id)?
-        .iter()
-        .any(|(id, _)| id == plan_id)
-    {
-        return Err("besprechung_ohne_planung".to_string());
-    }
-    // Nur ergaenzen, nie entfernen: entfernte Personen bleiben gebunden und sperren weiter
-    // (wie in `bindungs_zeile` beschrieben).
     in_tx(store, |tx| {
+        // Erst unter der Schreibsperre prüfen, damit kein anderer Prozess die
+        // Planung zwischen Prüfung und Bindung löschen kann.
+        if !eigene_paare(tx, store, None, Some(meeting_id))?
+            .iter()
+            .any(|(id, _)| id == plan_id)
+        {
+            return Err("besprechung_ohne_planung".to_string());
+        }
+        // Nur ergänzen, nie entfernen (siehe `bindungs_zeile`).
         binden(tx, meeting_id, &[(plan_id.to_string(), personen.to_vec())])?;
+        // Die Nachmeldung gilt für alle Planungen der Besprechung. Eine Lücke muss
+        // schon in dieser Transaktion zählen, auch wenn die betroffene Planung vor
+        // dem nächsten Tonblock gelöscht wird oder die Zustimmung noch eintrifft.
+        if tor_entscheiden(tx, store, None, Some(meeting_id))?
+            .grund
+            .is_some()
+        {
+            tx.execute(
+                "UPDATE meeting_plan_bindings SET block_generation = block_generation + 1
+                 WHERE meeting_id = ?1",
+                [meeting_id],
+            )
+            .map_err(sql)?;
+        }
         Ok(())
     })
 }
@@ -1681,23 +1719,69 @@ pub(crate) fn aufnahme_tor(
         sperren(&db, &meeting_id).map_err(|e| TorFehler::nicht_pruefbar(sql(e)).code())?;
     let mut geprueft = None;
     Ok(move || {
-        // Nur auf derselben, selbst nie schreibenden Verbindung vergleichbar.
-        // Jeder fremde Commit (auch aus anderen Prozessen) entwertet die Prüfung.
-        let Ok(stand) = db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)) else {
-            return false;
-        };
-        if geprueft == Some(stand) {
-            return true;
+        // lva#1217: Eine kurz belegte Datenbank (busy_timeout 0) ist keine Ablehnung.
+        // Nur „nicht prüfbar“ wird innerhalb der Nachfrist wiederholt; der Ton wartet
+        // so lange in der Queue vor WAV und DSP. Danach gilt weiter fail-closed.
+        let bis = std::time::Instant::now() + AUFNAHME_TOR_NACHFRIST;
+        loop {
+            let versuch = aufnahme_tor_einmal(
+                &db,
+                &store,
+                &meeting_id,
+                generation,
+                &mut geprueft,
+                sperren,
+                bis,
+            );
+            match versuch {
+                // Eine Freigabe nach Ablauf der Frist zählt nicht (Codex-Review zu #1218).
+                Ok(frei) => return frei && std::time::Instant::now() < bis,
+                Err(TorFehler::Abgelehnt(_)) => return false,
+                Err(TorFehler::NichtPruefbar) => {
+                    if std::time::Instant::now() + AUFNAHME_TOR_TAKT >= bis {
+                        return false;
+                    }
+                    std::thread::sleep(AUFNAHME_TOR_TAKT);
+                }
+            }
         }
-        if tor_pruefen_besprechung(&store, &meeting_id).is_err() {
-            return false;
-        }
-        if sperren(&db, &meeting_id).ok() != Some(generation) {
-            return false;
-        }
-        geprueft = Some(stand);
-        true
     })
+}
+
+/// lva#1217: So lange darf das Aufnahme-Tor bei einer belegten Datenbank wiederholen,
+/// bevor es fail-closed sperrt. Die Gate-Queue im Recorder muss diese Zeit puffern.
+pub(crate) const AUFNAHME_TOR_NACHFRIST: std::time::Duration = std::time::Duration::from_secs(2);
+const AUFNAHME_TOR_TAKT: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Ein Prüfversuch von [`aufnahme_tor`]. `Ok(false)`: die Sperrzähler haben sich bewegt.
+fn aufnahme_tor_einmal(
+    db: &Connection,
+    store: &MeetingStore,
+    meeting_id: &str,
+    generation: i64,
+    geprueft: &mut Option<i64>,
+    sperren: impl Fn(&Connection, &str) -> rusqlite::Result<i64>,
+    bis: std::time::Instant,
+) -> Result<bool, TorFehler> {
+    // Nur auf derselben, selbst nie schreibenden Verbindung vergleichbar.
+    // Jeder fremde Commit (auch aus anderen Prozessen) entwertet die Prüfung.
+    let stand = db
+        .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+        .map_err(|e| TorFehler::nicht_pruefbar(sql(e)))?;
+    if *geprueft == Some(stand) {
+        return Ok(true);
+    }
+    {
+        // Auch das Warten auf die Tor-Sperre zählt zur Nachfrist.
+        let _sperre = tor_sperre_bis(bis).ok_or(TorFehler::NichtPruefbar)?;
+        tor_und_binden(store, None, Some(meeting_id))?;
+    }
+    let aktuell = sperren(db, meeting_id).map_err(|e| TorFehler::nicht_pruefbar(sql(e)))?;
+    if aktuell != generation {
+        return Ok(false);
+    }
+    *geprueft = Some(stand);
+    Ok(true)
 }
 
 /// [`tor_pruefen_besprechung`] mit dem Fehler als Typ ([`TorFehler`]).

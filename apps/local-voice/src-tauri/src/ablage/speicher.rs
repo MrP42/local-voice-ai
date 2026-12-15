@@ -311,7 +311,9 @@ impl Stand {
     /// erschöpft, gibt es einen Fehler und es wird nichts geschrieben (nie ein Umlauf auf 0).
     fn zaehler(&self) -> Res<u64> {
         let max = zf::groesster_zaehler(&self.ordner, &self.dateien);
-        max.checked_add(1).filter(|n| *n <= zf::ZAEHLER_MAX).ok_or_else(zaehler_erschoepft)
+        max.checked_add(1)
+            .filter(|n| *n <= zf::ZAEHLER_MAX)
+            .ok_or_else(zaehler_erschoepft)
     }
 
     fn eltern(&self) -> BTreeMap<String, Eltern> {
@@ -340,7 +342,10 @@ impl Stand {
 
     fn system_datei(&self, id: &str) -> bool {
         super::system::ist_datei(id)
-            || self.dateien.get(id).is_some_and(|d| self.system_ordner(&d.ordner.wert))
+            || self
+                .dateien
+                .get(id)
+                .is_some_and(|d| self.system_ordner(&d.ordner.wert))
     }
 
     fn dokument_pruefen(&self, id: &str) -> Res<()> {
@@ -1025,8 +1030,13 @@ impl Ablage {
     pub(crate) fn dokument_kennungen(&self) -> Res<BTreeSet<String>> {
         let _g = sperren();
         let st = self.laden()?;
-        Ok(st.ordner.keys().chain(st.dateien.keys())
-            .filter(|id| st.dokument_pruefen(id).is_ok()).cloned().collect())
+        Ok(st
+            .ordner
+            .keys()
+            .chain(st.dateien.keys())
+            .filter(|id| st.dokument_pruefen(id).is_ok())
+            .cloned()
+            .collect())
     }
 
     fn sichern(&self, st: &mut Stand) -> Res<()> {
@@ -1484,7 +1494,11 @@ impl Ablage {
                     dateien: st
                         .dateien
                         .values()
-                        .filter(|d| !st.system_datei(&d.id) && d.ordner.wert == o.id && d.papierkorb.wert.is_none())
+                        .filter(|d| {
+                            !st.system_datei(&d.id)
+                                && d.ordner.wert == o.id
+                                && d.papierkorb.wert.is_none()
+                        })
                         .count() as u32,
                     verknuepft: false,
                     cloud,
@@ -1840,8 +1854,12 @@ impl Ablage {
     pub fn freigaben_neu_festlegen(&self) -> Res<()> {
         let _g = sperren();
         let st = self.laden()?;
-        let mut alle: Vec<String> = st.ordner.keys()
-            .filter(|id| !st.system_ordner(id)).cloned().collect();
+        let mut alle: Vec<String> = st
+            .ordner
+            .keys()
+            .filter(|id| !st.system_ordner(id))
+            .cloned()
+            .collect();
         alle.extend(super::verknuepft::kennungen(&self.dir));
         freigabe::neu_festlegen(&self.dir, &alle).map(|_| ())
     }
@@ -2436,7 +2454,9 @@ impl Ablage {
                 let dat = st
                     .dateien
                     .values()
-                    .filter(|d| unterbaum.contains(&d.ordner.wert) && (system || !st.system_datei(&d.id)))
+                    .filter(|d| {
+                        unterbaum.contains(&d.ordner.wert) && (system || !st.system_datei(&d.id))
+                    })
                     .map(|d| d.id.clone())
                     .collect();
                 (dat, unterbaum.into_iter().collect())
@@ -2752,7 +2772,9 @@ impl Ablage {
         datei_id_pruefen(dat)?;
         let _g = sperren();
         let mut st = self.laden_intern()?;
-        if !system { st.dokument_pruefen(dat)?; }
+        if !system {
+            st.dokument_pruefen(dat)?;
+        }
         st.nicht_offen_geloescht(Some(dat), None)?;
         let d = st.dateien.get(dat).ok_or_else(nicht_gefunden)?;
         let weg = super::aufbewahrung::zu_entfernen(d, jetzt);
@@ -2921,7 +2943,8 @@ impl Ablage {
         let (offen, _) = st.offen_geloescht();
         let mut aus = Vec::new();
         for d in st.dateien.values() {
-            if st.system_datei(&d.id) || !st.datei_lebt(&eltern, d) || offen.contains(d.id.as_str()) {
+            if st.system_datei(&d.id) || !st.datei_lebt(&eltern, d) || offen.contains(d.id.as_str())
+            {
                 continue;
             }
             let Some(f) = aktuelle_fassung(d) else {
@@ -2963,7 +2986,10 @@ impl Ablage {
         super::system::ablehnen(dat)?;
         datei_id_pruefen(dat)?;
         // Aufrufer halten gegebenenfalls bereits die Sperre; hier nur lesen, nie Wartung starten.
-        self.lage().map_err(AblageLage::fehler)?.0.dokument_pruefen(dat)?;
+        self.lage()
+            .map_err(AblageLage::fehler)?
+            .0
+            .dokument_pruefen(dat)?;
         if textrev.len() != 64 || !textrev.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(Fehler::ungueltig("Textfassung ungültig."));
         }
