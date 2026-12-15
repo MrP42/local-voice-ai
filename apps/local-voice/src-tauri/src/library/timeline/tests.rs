@@ -65,6 +65,24 @@ fn bracket_tags_in_page_and_synthesis_keep_offsets() {
     }
 }
 
+#[test]
+fn tag_after_the_last_word_stays_with_the_next_sentence() {
+    let text = "Ein langer erster Satz[Kurze Pause]. Danach folgt der zweite Satz.";
+    let spoken = [
+        "Ein langer erster Satz[short pause].".to_string(),
+        "Danach folgt der zweite Satz.".to_string(),
+    ];
+    let rows = tts_rows(text, &spoken, &[[0, 500_000], [500_000, 900_000]]).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text_start, 0);
+    assert_eq!(rows[0].text_end, units("Ein langer erster Satz"));
+    assert_eq!(
+        rows[1].text_start,
+        units("Ein langer erster Satz[Kurze Pause]. ")
+    );
+    assert_eq!(rows[1].text_end, units(text));
+}
+
 fn segment(text: &str, start_ms: u64, end_ms: u64) -> TimedSegment {
     TimedSegment {
         text: text.into(),
