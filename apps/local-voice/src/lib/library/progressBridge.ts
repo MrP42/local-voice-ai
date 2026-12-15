@@ -12,6 +12,7 @@ import {
   HYDRATED_EVENT,
   loadProgress,
   saveProgress,
+  setLocal,
 } from "./progress";
 import { bridgeProgress, timelinePoints, type Point } from "./timelineSync";
 
@@ -85,6 +86,13 @@ export async function bridgeOnce(changed: Set<string> | null): Promise<number> {
       unit: step.target === "audio" ? "ms" : "chars",
       updated: step.updated,
     });
+    // „Weiterlesen“ im Reader liest die gemerkte Stelle, nicht den
+    // Fortschritt: sie mitsetzen (ohne Textanker, siehe loadResumePoint).
+    if (step.target === "text")
+      setLocal(
+        `tts.resume.${p.textKey.slice("text:".length)}`,
+        JSON.stringify({ offset: step.offset, anchor: "" }),
+      );
     written += 1;
   }
   return written;

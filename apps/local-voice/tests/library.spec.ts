@@ -2609,6 +2609,15 @@ test("Gerätewechsel mit Satz-Zeitleiste: am iPhone Gehörtes wird am PC zur Les
   await expect
     .poll(() => offsetOf("text:page_m:original"), { timeout: 10_000 })
     .toBe(start9 + 4);
+  // „Weiterlesen“ im Reader schlägt dieselbe Stelle auf.
+  expect(
+    await page.evaluate(() =>
+      JSON.parse(
+        window.localStorage.getItem("lva.ui.tts.resume.page_m:original") ??
+          "{}",
+      ),
+    ),
+  ).toEqual({ offset: start9 + 4, anchor: "" });
   // Danach am PC weitergelesen: der Hörstand folgt für das iPhone.
   await page.evaluate(
     ([offset, length]) => {
