@@ -59,7 +59,7 @@ export async function bridgeOnce(changed: Set<string> | null): Promise<number> {
   let books: LibraryBook[];
   try {
     const r = await commands.libraryList();
-    if (r.status !== "ok") return 0;
+    if (r.status !== "ok" || !Array.isArray(r.data)) return 0;
     books = r.data;
   } catch {
     return 0;
@@ -109,14 +109,21 @@ export function startProgressBridge(): void {
       const keys = pending;
       pending = new Set();
       running = true;
-      void bridgeOnce(keys).finally(() => {
-        running = false;
-      });
+      void bridgeOnce(keys)
+        .catch(() => 0)
+        .finally(() => {
+          running = false;
+        });
     }, DEBOUNCE_MS);
   };
   window.addEventListener(CHANGED_EVENT, (e) => {
     const key = (e as CustomEvent<{ key?: string }>).detail?.key;
-    if (typeof key === "string") schedule(key);
+    // Nur Lese- und Hörstände; Lesezeichen u. Ä. lösen keinen Lauf aus.
+    if (
+      typeof key === "string" &&
+      (key.startsWith("text:") || key.startsWith("audio:"))
+    )
+      schedule(key);
   });
   window.addEventListener(HYDRATED_EVENT, () => schedule(null));
   // Einmal nach dem Start: auch ohne neue Meldung den Stand angleichen.
