@@ -213,6 +213,21 @@ pub(crate) fn needs_pinned(
     bound_context || (local && messages.iter().any(|m| m.derived))
 }
 
+/// Waehlt das Ausgabetor, auch wenn eine angefragte Quellenbindung leer bleibt.
+fn chat_ausgabetor(
+    sprache: wai_assistent::Sprache,
+    quellen: &[(u32, String)],
+    quellen_angefragt: bool,
+) -> (Ausgabetor, bool) {
+    let ohne_quelle = !quellen_angefragt && quellen.is_empty();
+    let tor = if ohne_quelle {
+        Ausgabetor::fuer_freien_turn(sprache, quellen)
+    } else {
+        Ausgabetor::neu(sprache, quellen)
+    };
+    (tor, ohne_quelle)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct VoiceCallReady {
     /// Anzeigename des Sprachmodells (`Anbieter · Modell`), leer wenn keins eingerichtet ist.
@@ -615,6 +630,11 @@ pub async fn voice_call_chat(
     let messages = for_receiver(messages, local);
     // Nur von Rust gelieferte Werkzeugergebnisse zaehlen, vor dem Einrahmen als Datenbloecke.
     let werkzeug_quellen = tor::werkzeug_quellen(&messages);
+    // Eine fehlgeschlagene/leere Bindung darf eine Quellenanfrage nicht zum freien Turn machen.
+    let quellen_angefragt = context.is_some()
+        || messages
+            .iter()
+            .any(|m| m.role == "user" && tor::werkzeugdaten(&m.content));
     // Werkzeugrolle (Codex lva#414 M5) auch im alten Weg: Ergebnisse als Datenbloecke.
     let messages = assistent::schutz::werkzeugrolle(messages, &assistent::schutz::neue_kennung());
     let guarded = needs_pinned(context.is_some(), &messages, local);
@@ -684,10 +704,10 @@ pub async fn voice_call_chat(
     let messages = if quellen.is_empty() && !werkzeug_quellen.is_empty() {
         tor::mit_werkzeugregel(messages, sprache, werkzeug_quellen.len())
     } else {
-        tor::mit_antwortregel(messages, sprache, !quellen.is_empty())
+        tor::mit_antwortregel(messages, sprache, quellen_angefragt || !quellen.is_empty())
     };
     let quellen = if quellen.is_empty() { werkzeug_quellen } else { quellen };
-    let ohne_quelle = quellen.is_empty();
+    let (ausgabetor, ohne_quelle) = chat_ausgabetor(sprache, &quellen, quellen_angefragt);
     let pinned = needs_pinned(context.is_some(), &messages, local);
     // Gesendet wird an genau die vor der Prüfung gestartete Adresse.
     let pinned_local: Option<String> = if pinned { local_base.clone() } else { None };
@@ -704,8 +724,8 @@ pub async fn voice_call_chat(
         .map(|m| StreamMessage::new(&m.role, m.content))
         .collect();
 
-    // Belegregel (E4.2) bei Belegen; sonst gehen ganze Saetze ohne Quellenmarken hinaus.
-    let tor_strom = Arc::new(Mutex::new(Ausgabetor::fuer_freien_turn(sprache, &quellen)));
+    // Belegregel (E4.2) bei angefragten Quellen, auch wenn deren Bindung fehlgeschlagen ist.
+    let tor_strom = Arc::new(Mutex::new(ausgabetor));
     let index = Arc::new(Mutex::new(0u32));
     let emit_piece = {
         let app = app.clone();
@@ -1145,6 +1165,31 @@ mod tests {
         let got: Vec<&str> = out.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(got, ["S", "a", "b", "K\n\nc"]);
         assert_eq!(with_context_message(msgs, None).len(), 4);
+    }
+
+    #[test]
+    fn angefragter_kontext_ohne_gebundene_quellen_bleibt_streng() {
+        // None (geaendert/unlesbar oder fehlgeschlagener Hintergrundtask) und eine leere
+        // Bindung liefern beide keine Belege. Die urspruengliche Anfrage bleibt massgeblich.
+        for quellen in [None, Some(Vec::<(u32, String)>::new())] {
+            let quellen = quellen.unwrap_or_default();
+            let (mut tor, ohne_quelle) =
+                chat_ausgabetor(wai_assistent::Sprache::De, &quellen, true);
+            assert!(!ohne_quelle);
+            assert!(tor
+                .einspeisen("Paris ist die Hauptstadt von Frankreich. ")
+                .is_empty());
+            assert!(tor.beenden_geprueft().is_err());
+            assert!(tor.freigegebener_text().is_empty());
+        }
+        let (mut tor, ohne_quelle) = chat_ausgabetor(wai_assistent::Sprache::De, &[], false);
+        assert!(ohne_quelle);
+        tor.einspeisen("Paris ist die Hauptstadt von Frankreich. ");
+        assert!(tor.beenden_geprueft().is_ok());
+        assert_eq!(
+            tor.freigegebener_text(),
+            "Paris ist die Hauptstadt von Frankreich."
+        );
     }
 
     fn msg(role: &str, content: &str, derived: bool) -> VoiceCallMessage {

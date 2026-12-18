@@ -1124,9 +1124,20 @@ pub fn orchestrator_tor(
     werkzeuge: Vec<Werkzeug>,
 ) -> (StromTor, Vec<VoiceCallMessage>) {
     let quellen = werkzeug_quellen(&nachrichten);
-    let tor = StromTor::fuer_freien_turn(sprache, &quellen, werkzeuge);
-    let nachrichten = if quellen.is_empty() {
+    // Unbestaetigte, veraenderte oder aus dem Speicher verdraengte Ergebnisse bleiben Daten:
+    // fehlende Provenienz ist kein freier Gespraechsweg.
+    let hat_werkzeugdaten = nachrichten
+        .iter()
+        .any(|m| m.role == "user" && werkzeugdaten(&m.content));
+    let tor = if hat_werkzeugdaten {
+        StromTor::neu(sprache, &quellen, werkzeuge)
+    } else {
+        StromTor::fuer_freien_turn(sprache, &quellen, werkzeuge)
+    };
+    let nachrichten = if !hat_werkzeugdaten && quellen.is_empty() {
         mit_antwortregel(nachrichten, sprache, false)
+    } else if quellen.is_empty() {
+        mit_markerregel(nachrichten, sprache)
     } else {
         mit_werkzeugregel(nachrichten, sprache, quellen.len())
     };
