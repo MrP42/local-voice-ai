@@ -14,8 +14,9 @@ export function mitQuellen(
   turnId: string,
   hits: ContextHit[],
   nachgereicht = false,
+  ohneQuelle = false,
 ): VoiceLine[] | null {
-  if (hits.length === 0) return null;
+  if (hits.length === 0 && !ohneQuelle) return null;
   const i = nachgereicht
     ? zeileDesAuftrags(lines, turnId)
     : zeileNachFrage(lines, turnId);
@@ -23,6 +24,7 @@ export function mitQuellen(
   const out = [...lines];
   out[i] = {
     ...out[i],
+    ohneQuelle,
     sources: hits.map((h) => ({
       k: h.k,
       kind: h.kind,

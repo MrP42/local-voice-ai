@@ -862,3 +862,153 @@ fn gespraech_erkennt_verworfene_ausgabe_statt_sie_durch_eine_vorlage_zu_ersetzen
     strom.einspeisen("Synthetisches Geheimnis ist wahr.");
     assert!(strom.beenden_geprueft().is_err());
 }
+
+// ---------------------------------------------------------------- Freier Gespraechsweg ohne Belege (lva#1232)
+
+#[test]
+fn freier_turn_ohne_belege_gibt_ganze_saetze_ohne_marke_frei() {
+    for stueck in [1, 5, 1000] {
+        let mut tor = Ausgabetor::fuer_freien_turn(Sprache::De, &[]);
+        let aus = lauf(&mut tor, "Paris ist die Hauptstadt von Frankreich.", stueck);
+        assert_eq!(aus, vec!["Paris ist die Hauptstadt von Frankreich."]);
+        assert_eq!(tor.verworfen(), 0);
+        assert_eq!(tor.freigegebener_text(), aus[0]);
+    }
+    let mut tor = Ausgabetor::fuer_freien_turn(Sprache::En, &[]);
+    assert!(tor.einspeisen("A sentence with").is_empty());
+    assert_eq!(
+        tor.einspeisen("out a source. "),
+        vec!["A sentence without a source."]
+    );
+    assert!(tor.beenden_geprueft().is_ok());
+}
+
+#[test]
+fn freier_turn_mit_belegen_verwirft_saetze_ohne_marke_weiterhin() {
+    let quellen = [(1, AUSZUG.to_string())];
+    let mut tor = Ausgabetor::fuer_freien_turn(Sprache::De, &quellen);
+    tor.einspeisen("Paris ist die Hauptstadt von Frankreich.");
+    assert!(tor.beenden_geprueft().is_err());
+    assert_eq!(tor.verworfen(), 1);
+    assert!(tor.freigegebener_text().is_empty());
+
+    let mut tor = Ausgabetor::fuer_freien_turn(Sprache::De, &quellen);
+    assert_eq!(
+        lauf(
+            &mut tor,
+            "Die Ausschreibung l?uft bis zum 15. M?rz 2027. [Q:1]",
+            3
+        ),
+        vec!["Die Ausschreibung l?uft bis zum 15. M?rz 2027. [Q1]"]
+    );
+}
+
+#[test]
+fn freier_strom_ohne_belege_bleibt_auch_nach_werkzeugaufruf_frei() {
+    for stueck in [1, 7, 1000] {
+        let mut tor = StromTor::fuer_freien_turn(Sprache::De, &[], register());
+        let aus = strom(
+            &mut tor,
+            &format!("Ein freier Satz. {AUFRUF} Noch ein Satz."),
+            stueck,
+        );
+        assert_eq!(aus, format!("Ein freier Satz. {AUFRUF}Noch ein Satz. "));
+        assert_eq!(tor.prosa(), "Ein freier Satz. Noch ein Satz.");
+    }
+    let quellen = mit_quellen();
+    let mut tor = StromTor::fuer_freien_turn(Sprache::De, &quellen, register());
+    tor.einspeisen("Ein Satz ohne Marke.");
+    assert!(tor.beenden_geprueft().is_err());
+    let mut tor = StromTor::fuer_freien_turn(Sprache::En, &[], Vec::new());
+    tor.einspeisen("A free sentence.");
+    assert!(tor.beenden_geprueft().is_ok());
+    assert_eq!(tor.prosa(), "A free sentence.");
+}
+
+#[test]
+fn freier_turn_bekommt_nur_mit_belegen_die_markerregel() {
+    for sprache in [Sprache::De, Sprache::En] {
+        let nachrichten = mit_antwortregel(vec![msg("system", "System.")], sprache, false);
+        assert!(nachrichten[0].content.starts_with("System."));
+        assert!(!nachrichten[0].content.contains(markerregel(sprache)));
+        assert!(!nachrichten[0].content.contains("[Q"));
+        let nachrichten = mit_antwortregel(vec![], sprache, true);
+        assert_eq!(nachrichten[0].content, markerregel(sprache));
+    }
+}
+
+#[test]
+fn modellfragen_werden_genau_erkannt_de_und_en() {
+    for text in [
+        "welches Modell",
+        "welches modell?",
+        "  WELCHES   MODELL?!  ",
+        "Wer bist du?",
+        "Welches Modell nutzt du?",
+        "Welches Modell verwendest du?",
+        "which model",
+        "Which model?",
+        "what model are you",
+        "Who are you?",
+        "Which model do you use?",
+    ] {
+        assert!(ist_modellfrage(text), "{text}");
+    }
+    for text in [
+        "",
+        "Hallo",
+        "Welches Modell passt zu meinem Rechner?",
+        "Wer bist du im Roman?",
+        "Sag mir welches Modell",
+        "Which model should I buy?",
+        "What model are you comparing?",
+        "who are your customers",
+        "which models",
+        "welchesmodell",
+        "welches Modell? Und warum?",
+    ] {
+        assert!(!ist_modellfrage(text), "{text}");
+    }
+}
+
+#[test]
+fn modellantwort_nutzt_den_letzten_nutzerbeitrag_und_die_aufgeloeste_konfiguration() {
+    let nachrichten = vec![
+        msg("user", "Eine alte Frage."),
+        msg("assistant", "Welches Modell?"),
+        msg("user", "welches modell?"),
+        nachricht_werkzeug("x", "Keine Nutzerfrage."),
+    ];
+    assert_eq!(
+        modellantwort(&nachrichten, Sprache::De, "modell-123", "Anbieter A").as_deref(),
+        Some("Ich bin der Assistent von Local Voice und nutze gerade das Modell modell-123 (Anbieter A).")
+    );
+    assert_eq!(
+        modellantwort(
+            &[msg("user", "who are you?")],
+            Sprache::En,
+            "model-456",
+            "Provider B"
+        )
+        .as_deref(),
+        Some("I am the Local Voice assistant and currently use the model model-456 (Provider B).")
+    );
+    assert!(modellantwort(&[msg("system", "which model?")], Sprache::En, "m", "p").is_none());
+    let nachrichten = vec![
+        msg("user", "welches modell?"),
+        msg("user", "Erkl?re mir Rust."),
+    ];
+    assert!(modellantwort(&nachrichten, Sprache::De, "m", "p").is_none());
+    // Die vorhandene Einstufung darf auch fuer Modellfragen vor dem direkten Zweig bleiben.
+    for (text, sprache) in [
+        ("welches modell?", Sprache::De),
+        ("wer bist du", Sprache::De),
+        ("which model", Sprache::En),
+        ("what model are you", Sprache::En),
+    ] {
+        assert!(
+            vor_modellaufruf_mit(text, sprache, tabelle(), &uhr(), None).is_ok(),
+            "{text}"
+        );
+    }
+}

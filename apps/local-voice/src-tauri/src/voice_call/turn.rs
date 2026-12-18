@@ -24,7 +24,7 @@
 //! | 6 | Abbruch oder Fehler nach schon verbrauchten Token | Ereignis `usage` kommt trotzdem | wie `voice_call_chat` |
 //! | 2 | Abbruch (`voice_call_cancel` mit der Kennung des Durchgangs) | endet mit `Ok("")`, nichts mehr gesendet | wie `voice_call_chat` |
 //! | 3 | Abbruch vor dem Start (IPC-Reihenfolge) | `EARLY_CANCELS` fängt ihn | wie `voice_call_chat` |
-//! | 7 | Antwort des Sprechers ohne Beleg | verworfen, bei leerem Ergebnis feste Vorlage | `tor::StromTor`, Tests in `assistent/tor/tests.rs` |
+//! | 7 | Unbelegte Aussage bei vorhandenen Belegen | verworfen; ohne Belege freie Antwort | `tor::StromTor`, Tests in `assistent/tor/tests.rs` |
 //! | 4 | Modellfehler | Fehlertext zurück (ohne Inhalte), Ereignis `failed` | wie `voice_call_chat` |
 //!
 //! Texte stehen nie im Log.
@@ -196,16 +196,34 @@ pub async fn voice_call_turn(
                 e
             }
         })?;
+    if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
+        // Die Modellfrage beantwortet das eigentliche Gespraechsmodell, nicht der Sofort-Sprecher.
+        if nur_sprecher {
+            return Ok(String::new());
+        }
+        schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
+            .map_err(|_| Code::SchutzGesperrt.fehler())?;
+        tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
+        super::direkte_antwort(&app, &request_id, &antwort, "delta");
+        return Ok(antwort);
+    }
     // Belegregel (E4.2) fuer JEDEN Durchgang, gleich welche Funktion: was Rust Richtung Oberflaeche
     // verlaesst (Deltas, Rueckgabewert), geht durch das Tor. Ausnahme: der Denktext des Modells
     // (Ereignis `reasoning`, `super::denksenke`) ist keine Aussage, nur Anzeige, und nie bei
     // geschuetzten Inhalten. Belege sind die Werkzeugergebnisse, die
-    // Rust selbst geliefert hat; ausgenommen sind nur voll gueltige Werkzeugaufrufe.
-    let (strom, messages) = tor::orchestrator_tor(
-        messages,
+    // Rust selbst geliefert hat. Ohne Belege ist Prosa frei; Werkzeugaufrufe bleiben geprueft.
+    let quellen = tor::werkzeug_quellen(&messages);
+    let ohne_quelle = quellen.is_empty();
+    let strom = tor::StromTor::fuer_freien_turn(
         sprache,
+        &quellen,
         crate::commands::voice_tools::werkzeug_register(&app),
     );
+    let messages = if ohne_quelle {
+        tor::mit_antwortregel(messages, sprache, false)
+    } else {
+        tor::mit_werkzeugregel(messages, sprache, quellen.len())
+    };
     let tor_strom = Arc::new(Mutex::new(strom));
     // Werkzeugrolle (M5): Ergebnisse als Datenbloecke mit Zufallskennung, Vertrag im Systemtext.
     let messages = schutz::werkzeugrolle(messages, &schutz::neue_kennung());
@@ -243,7 +261,7 @@ pub async fn voice_call_turn(
             };
             let _ = app.emit(
                 EVENT,
-                serde_json::json!({"kind": "delta", "request_id": request_id, "text": text}),
+                serde_json::json!({"kind": "delta", "request_id": request_id, "text": text, "ohne_quelle": ohne_quelle}),
             );
         }
     };
@@ -309,7 +327,7 @@ pub async fn voice_call_turn(
             if !hinaus.is_empty() {
                 let _ = app.emit(
                     EVENT,
-                    serde_json::json!({"kind": "delta", "request_id": request_id, "text": hinaus}),
+                    serde_json::json!({"kind": "delta", "request_id": request_id, "text": hinaus, "ohne_quelle": ohne_quelle}),
                 );
             }
             if !gesichert {

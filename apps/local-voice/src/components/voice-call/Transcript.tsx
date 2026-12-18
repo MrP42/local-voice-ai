@@ -347,6 +347,11 @@ export const Transcript: React.FC<{
                       line.text
                     )}
                     {line.interrupted ? " …" : ""}
+                    {!user && line.ohneQuelle && (
+                      <div className="mt-1 text-xs text-text/50">
+                        {t("voiceCall.sources.without")}
+                      </div>
+                    )}
                     {line.sources && line.sources.length > 0 && (
                       <ul
                         aria-label={t("voiceCall.sources.label")}

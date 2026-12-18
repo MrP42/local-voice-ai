@@ -264,6 +264,23 @@ fn usage_payload(calls: &[CapturedCall]) -> serde_json::Value {
     })
 }
 
+/// Konfigurationsantwort ohne Modellaufruf: derselbe Ereignisweg wie bei einer Modellausgabe.
+fn direkte_antwort(app: &AppHandle, request_id: &str, text: &str, art: &str) {
+    let _ = app.emit(
+        EVENT,
+        serde_json::json!({
+            "kind": art, "request_id": request_id, "index": 0, "text": text,
+            "ohne_quelle": true,
+        }),
+    );
+    let _ = app.emit(
+        EVENT,
+        serde_json::json!({
+            "kind": "done", "request_id": request_id, "usage": usage_payload(&[]),
+        }),
+    );
+}
+
 /// Wärmt STT, TTS und LLM vor und meldet, was das Gespräch verlangsamen würde.
 #[tauri::command]
 #[specta::specta]
@@ -587,7 +604,16 @@ pub async fn voice_call_chat(
     if pruefung.geschuetzt && !local {
         return Err(diagnose::Code::NurLokal.fehler());
     }
-    let messages = tor::mit_markerregel(for_receiver(messages, local), sprache);
+    if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
+        assistent::schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
+            .map_err(|_| diagnose::Code::SchutzGesperrt.fehler())?;
+        tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
+        direkte_antwort(&app, &request_id, &antwort, "sentence");
+        return Ok(antwort);
+    }
+    let messages = for_receiver(messages, local);
+    // Nur von Rust gelieferte Werkzeugergebnisse zaehlen, vor dem Einrahmen als Datenbloecke.
+    let werkzeug_quellen = tor::werkzeug_quellen(&messages);
     // Werkzeugrolle (Codex lva#414 M5) auch im alten Weg: Ergebnisse als Datenbloecke.
     let messages = assistent::schutz::werkzeugrolle(messages, &assistent::schutz::neue_kennung());
     let guarded = needs_pinned(context.is_some(), &messages, local);
@@ -653,6 +679,14 @@ pub async fn voice_call_chat(
         Some(g) => (Some(g.nachricht), g.quellen),
         None => (None, Vec::new()),
     };
+    // Kontexttreffer behalten ihre Nummern; ohne Treffer gelten die Werkzeugbelege.
+    let messages = if quellen.is_empty() && !werkzeug_quellen.is_empty() {
+        tor::mit_werkzeugregel(messages, sprache, werkzeug_quellen.len())
+    } else {
+        tor::mit_antwortregel(messages, sprache, !quellen.is_empty())
+    };
+    let quellen = if quellen.is_empty() { werkzeug_quellen } else { quellen };
+    let ohne_quelle = quellen.is_empty();
     let pinned = needs_pinned(context.is_some(), &messages, local);
     // Gesendet wird an genau die vor der Prüfung gestartete Adresse.
     let pinned_local: Option<String> = if pinned { local_base.clone() } else { None };
@@ -669,8 +703,8 @@ pub async fn voice_call_chat(
         .map(|m| StreamMessage::new(&m.role, m.content))
         .collect();
 
-    // Belegregel (E4.2): nur geprüft freigegebene Sätze gehen an Anzeige und Sprachausgabe.
-    let tor_strom = Arc::new(Mutex::new(Ausgabetor::neu(sprache, &quellen)));
+    // Belegregel (E4.2) bei Belegen; sonst gehen ganze Saetze ohne Quellenmarken hinaus.
+    let tor_strom = Arc::new(Mutex::new(Ausgabetor::fuer_freien_turn(sprache, &quellen)));
     let index = Arc::new(Mutex::new(0u32));
     let emit_piece = {
         let app = app.clone();
@@ -680,7 +714,7 @@ pub async fn voice_call_chat(
             let mut i = index.lock().unwrap_or_else(|e| e.into_inner());
             let _ = app.emit(
                 EVENT,
-                serde_json::json!({"kind": "sentence", "request_id": request_id, "index": *i, "text": text}),
+                serde_json::json!({"kind": "sentence", "request_id": request_id, "index": *i, "text": text, "ohne_quelle": ohne_quelle}),
             );
             *i += 1;
         })
