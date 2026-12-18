@@ -439,6 +439,7 @@ pub async fn llm_warm(app: AppHandle) -> Result<String, String> {
         .ok_or("Vorwaermen geht nur mit einem lokalen Ollama")?;
     let url = chat.replace("/api/chat", "/api/generate");
     let body = serde_json::json!({ "model": model, "keep_alive": "10m" });
+    crate::model_lifecycle::remember_ollama(&provider.base_url, &model);
     let resp = reqwest::Client::new()
         .post(&url)
         .json(&body)

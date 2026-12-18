@@ -52,6 +52,7 @@ mod media;
 mod media_translation; // lva#620 V1a: reine Logik der Live-Übersetzung (Fenster-Planer, Sätze, Cache, Ereignisse)
 mod meeting_prompt; // M5-P5b
 mod memory_guard;
+mod model_lifecycle;
 mod netz; // lva#573: Proxy wie Windows, verständliche Netzfehler
 mod overlay;
 mod paste_guard;
@@ -664,6 +665,12 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                     Err(e) => log::error!("Failed to unload model via tray: {}", e),
                 }
             }
+            "unload_llm" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    model_lifecycle::unload_active_llm(&app).await;
+                });
+            }
             "cancel" => {
                 use crate::utils::cancel_current_operation;
 
@@ -712,6 +719,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     app_handle.listen("model-state-changed", move |_| {
         tray::update_tray_menu(&app_handle_for_listener, None);
     });
+    model_lifecycle::start_monitor(app_handle);
 
     // Get the autostart manager and configure based on user setting
     let autostart_manager = app_handle.autolaunch();
@@ -3897,6 +3905,7 @@ pub fn run(cli_args: CliArgs) {
             }
             // Teardown transcribe.cpp before exit
             tauri::RunEvent::Exit => {
+                model_lifecycle::begin_exit();
                 // B2: die Workflow-Arbeiter zuerst (hoechstens 3 s); ein laufender Lauf wird
                 // beim naechsten Start fortgesetzt.
                 if let Some(hub) = app.try_state::<Arc<managers::workflows::hub::WorkflowHub>>() {
@@ -3905,6 +3914,7 @@ pub fn run(cli_args: CliArgs) {
                 if let Some(tm) = app.try_state::<Arc<TranscriptionManager>>() {
                     let _ = tm.unload_model();
                 }
+                model_lifecycle::unload_ollama_on_exit();
                 // Der lokale Sprachmodell-Server ist unser Kind: er stirbt mit
                 // der App, ueber seine PID, nie ueber den Prozessnamen.
                 if let Some(llm) = app.try_state::<Arc<managers::llm::LocalLlmServer>>() {

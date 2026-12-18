@@ -363,15 +363,25 @@ impl Drop for LoadingGuard {
 /// normal return, early return, or a panic in an engine call that unwinds the
 /// detached worker thread. Tokens prevent an older worker from clearing a newer
 /// worker's state if a start/finalize race ever slips through.
-struct StreamWorkerGuard {
+struct StreamWorkerGuard<'a> {
+    manager: &'a TranscriptionManager,
+    leased_model_id: Option<String>,
     worker_id: u64,
     active_stream_worker: Arc<AtomicU64>,
     active_engine_lease: Arc<AtomicU64>,
     stream_active: Arc<AtomicBool>,
 }
 
-impl Drop for StreamWorkerGuard {
+impl Drop for StreamWorkerGuard<'_> {
     fn drop(&mut self) {
+        // A panic drops the borrowed engine. Invalidate its loaded ID as well,
+        // unless this worker already returned it or a different model replaced it.
+        if thread::panicking()
+            && self.leased_model_id.is_some()
+            && self.manager.get_current_model() == self.leased_model_id
+        {
+            let _ = self.manager.unload_model();
+        }
         if self.active_stream_worker.load(Ordering::Acquire) == self.worker_id {
             self.stream_active.store(false, Ordering::Release);
         }
@@ -434,8 +444,8 @@ pub struct TranscriptionManager {
     /// closes the router but before the first worker has fully exited.
     active_stream_worker: Arc<AtomicU64>,
     /// Nonzero while the streaming worker has taken the engine out of `engine`.
-    /// `is_model_loaded()` consults this so the model still reports "loaded"
-    /// while the worker holds it.
+    /// Excludes concurrent workers while the engine is borrowed. Loaded status
+    /// follows `current_model_id`, including during batch transcription.
     active_engine_lease: Arc<AtomicU64>,
 }
 
@@ -621,9 +631,10 @@ impl TranscriptionManager {
     }
 
     pub fn is_model_loaded(&self) -> bool {
-        // The engine may be leased out to the streaming worker (taken out of
-        // the mutex). It's still loaded, just in use, so report true.
-        self.lock_engine().is_some() || self.active_engine_lease.load(Ordering::Acquire) != 0
+        // Batch and streaming both take the engine out of its mutex. The ID is
+        // kept until unload/switch/panic, so a borrowed engine stays loaded and
+        // an invalidated streaming lease no longer enables the tray action.
+        crate::model_lifecycle::logic::asr_unload_enabled(self.get_current_model().as_deref())
     }
 
     /// Accelerator changes should not disturb the current transcription. Mark
@@ -687,7 +698,10 @@ impl TranscriptionManager {
             *engine = None;
         }
         {
-            let mut current_model = self.current_model_id.lock().unwrap();
+            let mut current_model = self
+                .current_model_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             *current_model = None;
         }
 
@@ -838,6 +852,11 @@ impl TranscriptionManager {
         {
             let mut current_model = self.current_model_id.lock().unwrap();
             *current_model = None;
+        }
+        // loading_started was emitted while the old engine still existed. Once
+        // it is dropped, disable unload during the potentially long replacement load.
+        if self.app_handle.try_state::<tauri::tray::TrayIcon>().is_some() {
+            crate::tray::update_tray_menu(&self.app_handle, None);
         }
 
         // Create appropriate engine based on model type
@@ -1534,7 +1553,10 @@ impl TranscriptionManager {
     }
 
     pub fn get_current_model(&self) -> Option<String> {
-        let current_model = self.current_model_id.lock().unwrap();
+        let current_model = self
+            .current_model_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         current_model.clone()
     }
 
@@ -1602,7 +1624,9 @@ impl TranscriptionManager {
     }
 
     fn run_stream_worker(&self, rx: mpsc::Receiver<StreamCmd>, worker_id: u64) {
-        let _worker = StreamWorkerGuard {
+        let mut worker = StreamWorkerGuard {
+            manager: self,
+            leased_model_id: None,
             worker_id,
             active_stream_worker: Arc::clone(&self.active_stream_worker),
             active_engine_lease: Arc::clone(&self.active_engine_lease),
@@ -1653,6 +1677,7 @@ impl TranscriptionManager {
                 return;
             }
         };
+        worker.leased_model_id = Some(model_id.clone());
 
         // Only transcribe-cpp models expose streaming; ONNX engines fall back to
         // batch. The loaded session (not the ModelManager copy) is the source of
@@ -1694,6 +1719,7 @@ impl TranscriptionManager {
 
         if !supports_streaming {
             self.return_engine(engine, &model_id);
+            worker.leased_model_id = None;
             self.router.clear();
             drain_until_finalize(rx);
             return;
@@ -1873,15 +1899,17 @@ impl TranscriptionManager {
             // caller falls back to batch transcription. Return the engine first
             // so the fallback can immediately use it.
             self.return_engine(engine, &model_id);
+            worker.leased_model_id = None;
             drain_until_finalize(rx);
             return;
         }
 
         self.return_engine(engine, &model_id);
+        worker.leased_model_id = None;
         if let (Some(reply), Some(result)) = (finalize_reply, finalize_result) {
             let _ = reply.send(result);
         }
-        // `_worker` drops here, clearing this worker's active/lease flags after
+        // `worker` drops here, clearing this worker's active/lease flags after
         // the engine has been returned to the pool.
     }
 

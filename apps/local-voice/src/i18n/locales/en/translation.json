@@ -5,6 +5,7 @@
     "checkUpdates": "Check for Updates...",
     "copyLastTranscript": "Copy Last Transcript",
     "unloadModel": "Unload Model",
+    "unloadLlm": "Unload Language Model",
     "model": "Model",
     "quit": "Quit",
     "cancel": "Cancel"
