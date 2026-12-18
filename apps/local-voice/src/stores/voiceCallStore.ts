@@ -127,6 +127,8 @@ export interface VoiceLine {
   latencyMs?: number;
   /** Geprüfte Belege des globalen Wissens (lva#325), nur bei Antworten. */
   sources?: VoiceSource[];
+  /** Freie Modellantwort ohne Belege (nur Anzeige, nicht gesprochen). */
+  ohneQuelle?: boolean;
   /** Gesprochen (Anruf) oder getippt; so steht es im gespeicherten Beitrag. */
   mode?: "typed" | "spoken";
   /** Kennung der Äußerung in der Engine (für spätere Korrekturen im Verlauf der KI). */
@@ -690,9 +692,9 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
             metrics: s.metrics.filter((m) => m.turnId !== turnId),
           })),
         // Das Ergebnis eines Auftrags findet seine Zeile über `auftragVon` (stabile Kennung), nicht über ihre Lage.
-        onCitations: (turnId, hits, nachgereicht) =>
+        onCitations: (turnId, hits, nachgereicht, ohneQuelle) =>
           set((s) => {
-            const lines = mitQuellen(s.lines, turnId, hits, nachgereicht);
+            const lines = mitQuellen(s.lines, turnId, hits, nachgereicht, ohneQuelle);
             return lines ? { lines } : {};
           }),
         onError: (error) => set({ error, denken: null }),

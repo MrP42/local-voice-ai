@@ -2,19 +2,21 @@
 //!
 //! # Vor dem Aufruf: Einstufung in Rust
 //! [`vor_nachrichten`] stuft den letzten Nutzerbeitrag der uebergebenen Nachrichten selbst ein (die
-//! Regeltabelle, nie ein Ergebnis aus der Oberflaeche). S0, ein Fehler, leerer oder zu langer Text:
-//! `Err`, es geht nichts ans Netz. Der Schalter `assistent_einstufung_aktiv` steuert dieses Tor
-//! nicht; er gilt nur fuer Ansagen und S0-Vorlagen in der Oberflaeche.
+//! Regeltabelle, nie ein Ergebnis aus der Oberflaeche). S0 bleibt Routinginformation und geht
+//! ebenfalls zum Modell. Fehler, leerer oder zu langer Text: `Err`, kein Modellaufruf. Der Schalter
+//! `assistent_einstufung_aktiv` steuert nur optionale Ansagen und lokale Bedienung in der Oberfläche.
 //!
 //! # Nach dem Aufruf: Belegregel im Strom
 //! [`Ausgabetor`] zerlegt die Modellausgabe in ganze Saetze. Jeder Aussagesatz muss mit `[Q:<k>]`
 //! (auch `[Qk]`) auf einen Treffer dieses Turns zeigen; `wai_assistent::pruefen` prueft ihn gegen den
 //! Auszug des Treffers. Rueckfragen und bekannte Ansagen sind frei, alles andere wird verworfen und
-//! weder gestreamt noch gesprochen. Bleibt nichts uebrig, kommt `keine_quelle_angebot` (ohne
-//! Treffer) bzw. `kein_beleg`. Die Modellmarken verschwinden; fuer die Anzeige haengt das Tor
-//! die geprueften Marken kanonisch als ` [Qk]` an.
+//! weder gestreamt noch gesprochen. Bleibt nichts uebrig, meldet `beenden_geprueft` einen Fehler;
+//! die App zeigt einen Systemhinweis und spricht keine Ersatzantwort. Die Modellmarken verschwinden;
+//! fuer die Anzeige haengt das Tor die geprueften Marken kanonisch als ` [Qk]` an.
 //! Die Quellen stammen aus `app_context::service::bind_for_speaker_quellen`: dort liest Rust die
 //! Dokumente frisch und verlangt, dass der Auszug wirklich im Dokument steht.
+//! Im freien Gespraechsweg lassen die Konstruktoren `fuer_freien_turn` ohne Belege ganze Saetze
+//! ohne Belegpruefung durch. `neu` und der Projektweg bleiben auch ohne Treffer streng.
 //!
 //! # Orchestrator
 //! [`StromTor`] gilt fuer `voice_call_turn` des Sprechers: Text vor einem Werkzeugmarker geht durch
@@ -32,10 +34,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 
 use once_cell::sync::Lazy;
-use wai_assistent::{
-    einstufen, kein_beleg, keine_quelle_angebot, pruefen, Beleg, QuellenMap, Regeltabelle, Satz,
-    SatzArt, Sprache, Uhr,
-};
+use wai_assistent::{einstufen, pruefen, Beleg, QuellenMap, Regeltabelle, Satz, SatzArt, Sprache, Uhr};
 
 use super::uhr::SystemUhr;
 use super::{ansagen, tabelle, EinstufungDto, StufeDto};
@@ -44,10 +43,6 @@ use crate::voice_call::VoiceCallMessage;
 
 /// Laengste Aeusserung, die eingestuft wird.
 pub const MAX_TEXT_ZEICHEN: usize = 4_000;
-
-/// Feste Antwort, wenn kein sicheres Ergebnis moeglich ist (Spiegel in `assistentPlan.ts`).
-pub const FEHLER_DE: &str = "Das kann ich gerade nicht sicher beantworten.";
-pub const FEHLER_EN: &str = "I can't answer that reliably right now.";
 
 /// Beginn von Nachrichten, die der Orchestrator als „user“ einstreut (Werkzeugergebnisse, Denker):
 /// sie sind kein Nutzerbeitrag.
@@ -80,8 +75,8 @@ pub fn endet_mit_rueckfrage(text: &str) -> bool {
 
 /// Eine Bestaetigung („ja“, „okay“) ist nur dann eine Fortsetzung, wenn die letzte vom Tor
 /// freigegebene Ausgabe dieses Gespraechs mit einer Rueckfrage endet. Das entscheidet allein
-/// Rust aus dem eigenen Speicher (`letzte`), nie eine Angabe der Oberflaeche. Sonst bleibt es S0
-/// mit der Vorlage und geht nicht ans Modell.
+/// Rust aus dem eigenen Speicher (`letzte`), nie eine Angabe der Oberflaeche. Sonst bleibt es S0;
+/// beide Einstufungen gehen ans Modell.
 pub fn mit_fortsetzung(dto: EinstufungDto, letzte: Option<&str>) -> EinstufungDto {
     if dto.stufe == StufeDto::S0
         && dto.absicht == "bestaetigung"
@@ -102,7 +97,12 @@ fn de(sprache: Sprache) -> bool {
 }
 
 fn fehlertext(sprache: Sprache) -> String {
-    (if de(sprache) { FEHLER_DE } else { FEHLER_EN }).to_string()
+    (if de(sprache) {
+        "Einstufung fehlgeschlagen."
+    } else {
+        "Classification failed."
+    })
+    .to_string()
 }
 
 /// Ist das eine vom Orchestrator eingestreute Nachricht (Werkzeugergebnis, Denker) und kein Beitrag der
@@ -168,13 +168,6 @@ pub fn vor_modellaufruf_mit(
         });
     }
     let dto = mit_fortsetzung(einstufen_geschuetzt(text, sprache, tabelle, uhr)?, letzte);
-    if dto.stufe == StufeDto::S0 {
-        return Err(if de(sprache) {
-            "Das beantwortet die App direkt, ohne Modell.".into()
-        } else {
-            "The app answers this directly, without a model.".into()
-        });
-    }
     Ok(dto)
 }
 
@@ -207,6 +200,74 @@ pub fn vor_nachrichten(
     )
     .unwrap_or("");
     vor_modellaufruf(text, sprache, conversation_id)
+}
+
+/// Uhrzeit/Datum sind Laufzeitkontext für das Modell, niemals fertige Antworten aus der Tabelle.
+pub fn mit_zeitkontext(
+    nachrichten: Vec<VoiceCallMessage>,
+    einstufung: &EinstufungDto,
+    sprache: Sprache,
+    uhr: &dyn Uhr,
+) -> Vec<VoiceCallMessage> {
+    if !matches!(einstufung.absicht.as_str(), "uhrzeit" | "datum") {
+        return nachrichten;
+    }
+    let z = uhr.jetzt();
+    let zeit = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        z.jahr, z.monat, z.tag, z.stunde, z.minute
+    );
+    let kontext = if de(sprache) {
+        format!("Aktuelle lokale Zeit: {zeit}. Formuliere die Antwort selbst.")
+    } else {
+        format!("Current local time: {zeit}. Compose your own answer.")
+    };
+    mit_regel(nachrichten, kontext)
+}
+
+/// Kleine, absichtlich genaue Erkennung: keine Inhaltsfrage mit dem Wort „Modell“ abfangen.
+fn ist_modellfrage(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['?', '!', '.', '…']).trim();
+    let text = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    matches!(
+        text.as_str(),
+        "welches modell"
+            | "welches modell bist du"
+            | "welches modell nutzt du"
+            | "welches modell verwendest du"
+            | "wer bist du"
+            | "which model"
+            | "which model are you"
+            | "which model do you use"
+            | "what model are you"
+            | "what model do you use"
+            | "who are you"
+    )
+}
+
+/// Antwort aus der aufgeloesten Konfiguration, nie aus einer Selbstauskunft des Modells.
+/// Erst NACH `vor_nachrichten` und den Empfaengerpruefungen aufrufen.
+pub fn modellantwort(
+    nachrichten: &[VoiceCallMessage],
+    sprache: Sprache,
+    modell: &str,
+    anbieter: &str,
+) -> Option<String> {
+    let text = menschentext(
+        nachrichten.iter().map(|m| (m.role.as_str(), m.content.as_str())),
+    )?;
+    if !ist_modellfrage(text) {
+        return None;
+    }
+    Some(if de(sprache) {
+        format!("Ich bin der Assistent von Local Voice und nutze gerade das Modell {modell} ({anbieter}).")
+    } else {
+        format!("I am the Local Voice assistant and currently use the model {modell} ({anbieter}).")
+    })
 }
 
 // ---------------------------------------------------------------- Markenregel fuer das Modell
@@ -248,6 +309,23 @@ pub fn mit_markerregel(
     sprache: Sprache,
 ) -> Vec<VoiceCallMessage> {
     mit_regel(nachrichten, markerregel(sprache).to_string())
+}
+
+/// Ohne Belege frei antworten; keine Quellenmarken erfinden. Der Projektweg bleibt streng.
+pub fn mit_antwortregel(
+    nachrichten: Vec<VoiceCallMessage>,
+    sprache: Sprache,
+    hat_belege: bool,
+) -> Vec<VoiceCallMessage> {
+    if hat_belege {
+        return mit_markerregel(nachrichten, sprache);
+    }
+    let regel = if de(sprache) {
+        "Für diesen Turn liegen keine Quellen vor. Antworte frei ohne Quellen und erfinde keine Quellenmarken."
+    } else {
+        "There are no sources for this turn. Answer freely without sources and do not invent source markers."
+    };
+    mit_regel(nachrichten, regel.to_string())
 }
 
 /// Markenregel fuer den Orchestrator: die Werkzeugergebnisse sind die Belege, nummeriert in der
@@ -381,8 +459,7 @@ struct Stueck {
 
 /// Belegtor fuer eine Modellausgabe, Satz fuer Satz (siehe Modulkopf).
 pub struct Ausgabetor {
-    sprache: Sprache,
-    hatte_treffer: bool,
+    ohne_belege_frei: bool,
     quellen: QuellenMap,
     roh: String,
     sauber: String,
@@ -397,14 +474,13 @@ pub struct Ausgabetor {
 
 impl Ausgabetor {
     /// `quellen`: (Treffernummer, Auszug), von Rust geprueft (`bind_for_speaker_quellen`).
-    pub fn neu(sprache: Sprache, quellen: &[(u32, String)]) -> Self {
+    pub fn neu(_sprache: Sprache, quellen: &[(u32, String)]) -> Self {
         let mut map = QuellenMap::new();
         for (k, auszug) in quellen {
             map.einfuegen(format!("Q{k}"), auszug.clone());
         }
         Self {
-            sprache,
-            hatte_treffer: !quellen.is_empty(),
+            ohne_belege_frei: false,
             quellen: map,
             roh: String::new(),
             sauber: String::new(),
@@ -416,6 +492,13 @@ impl Ausgabetor {
             freigegeben: Vec::new(),
             verworfen: 0,
         }
+    }
+
+    /// Freier Gespraechsweg: ohne Belege nur Saetze zerlegen, mit Belegen unveraendert pruefen.
+    pub fn fuer_freien_turn(sprache: Sprache, quellen: &[(u32, String)]) -> Self {
+        let mut tor = Self::neu(sprache, quellen);
+        tor.ohne_belege_frei = quellen.is_empty();
+        tor
     }
 
     /// Neuer Text aus dem Strom; gibt die jetzt freigegebenen Saetze zurueck.
@@ -436,15 +519,9 @@ impl Ausgabetor {
         self.freigeben(true)
     }
 
-    /// Ende des Stroms: Rest pruefen, bei leerem Ergebnis die feste Vorlage.
+    /// Ende des Stroms: nur Modelltext freigeben, niemals eine Vorlage ergänzen.
     pub fn beenden(&mut self) -> Vec<String> {
-        let mut aus = self.abschliessen();
-        if self.freigegeben.is_empty() {
-            let vorlage = self.vorlage();
-            self.freigegeben.push(vorlage.clone());
-            aus.push(vorlage);
-        }
-        aus
+        self.abschliessen()
     }
 
     /// Alles, was das Tor freigegeben hat, als ein Text.
@@ -462,18 +539,6 @@ impl Ausgabetor {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn verworfen(&self) -> u32 {
         self.verworfen
-    }
-
-    fn vorlage(&self) -> String {
-        if !self.hatte_treffer {
-            return keine_quelle_angebot(self.sprache).to_string();
-        }
-        let ort = if de(self.sprache) {
-            "deinen Inhalten"
-        } else {
-            "your content"
-        };
-        kein_beleg(self.sprache, ort)
     }
 
     /// Entfernt vollstaendige Marken aus dem Rohtext und merkt ihre Stelle; gibt den bereinigten
@@ -542,7 +607,7 @@ impl Ausgabetor {
         while let Some(stueck) = self.stuecke.get(self.naechstes).cloned() {
             let bis = self.erweitertes_ende(stueck.ende);
             // Solange noch nichts hinter dem Satz steht, kann seine Marke noch kommen.
-            if !beendet && self.sauber[bis..].trim().is_empty() {
+            if !self.ohne_belege_frei && !beendet && self.sauber[bis..].trim().is_empty() {
                 break;
             }
             let erstes = self.naechstes == 0;
@@ -571,6 +636,9 @@ impl Ausgabetor {
         // Werkzeugmarker-Zeichen gehoeren nie in freigegebene Prosa, auch nicht in eine Rueckfrage.
         if roh_text.contains(MARKER_AUF) || roh_text.contains(MARKER_ZU) {
             return None;
+        }
+        if self.ohne_belege_frei {
+            return Some(glatt(roh_text));
         }
         let text = roh_text;
         let frei = |art: SatzArt| {
@@ -886,7 +954,7 @@ pub fn aufruf_gueltig(marker: &str, werkzeuge: &[Werkzeug]) -> bool {
 /// Denker). Alles, was Rust Richtung Oberflaeche verlaesst, geht durch die Belegregel; ausgenommen
 /// sind nur vollstaendig gueltige Werkzeugaufrufe ([`aufruf_gueltig`]). Ungueltige oder offene Marker
 /// sind Prosa und fallen durch das Tor, ein offener Marker am Stromende wird verworfen. Eine Ausgabe
-/// ohne Freigabe und ohne Aufruf bekommt die feste Vorlage.
+/// ohne Freigabe und ohne Aufruf bleibt leer; der Aufrufer meldet einen Systemhinweis.
 pub struct StromTor {
     sprache: Sprache,
     quellen: Vec<(u32, String)>,
@@ -924,6 +992,22 @@ impl StromTor {
         }
     }
 
+    /// Auch im freien Weg bleiben Werkzeugmarker unter der bisherigen Pruefung.
+    pub fn fuer_freien_turn(
+        sprache: Sprache,
+        quellen: &[(u32, String)],
+        werkzeuge: Vec<Werkzeug>,
+    ) -> Self {
+        let mut strom = Self::neu(sprache, quellen, werkzeuge);
+        strom.tor = Ausgabetor::fuer_freien_turn(sprache, quellen);
+        strom
+    }
+
+    /// Belegstatus desselben Quellenschnappschusses, der auch die Freigabe steuert.
+    pub fn ohne_quelle(&self) -> bool {
+        self.tor.ohne_belege_frei
+    }
+
     fn freigeben(&mut self, pieces: Vec<String>) -> String {
         let aus = stuecke(&pieces);
         for p in pieces {
@@ -945,7 +1029,9 @@ impl StromTor {
     /// Prosa vor einem Aufruf abschliessen; danach beginnt ein frisches Tor.
     fn prosa_abschliessen(&mut self) -> String {
         let pieces = self.tor.abschliessen();
+        let ohne_belege_frei = self.tor.ohne_belege_frei;
         self.tor = Ausgabetor::neu(self.sprache, &self.quellen);
+        self.tor.ohne_belege_frei = ohne_belege_frei;
         self.freigeben(pieces)
     }
 
@@ -1003,15 +1089,10 @@ impl StromTor {
         aus
     }
 
-    /// Ende des Stroms: ein offener Marker wird verworfen; ohne Freigabe und ohne Aufruf kommt die
-    /// feste Vorlage.
+    /// Ende des Stroms: offene Marker verwerfen, ausschließlich Modelltext freigeben.
     pub fn beenden(&mut self) -> String {
         self.offen = None;
-        let pieces = if self.teile.is_empty() {
-            self.tor.beenden()
-        } else {
-            self.tor.abschliessen()
-        };
+        let pieces = self.tor.beenden();
         self.freigeben(pieces)
     }
 
@@ -1043,8 +1124,24 @@ pub fn orchestrator_tor(
     werkzeuge: Vec<Werkzeug>,
 ) -> (StromTor, Vec<VoiceCallMessage>) {
     let quellen = werkzeug_quellen(&nachrichten);
-    let tor = StromTor::neu(sprache, &quellen, werkzeuge);
-    (tor, mit_werkzeugregel(nachrichten, sprache, quellen.len()))
+    // Unbestaetigte, veraenderte oder aus dem Speicher verdraengte Ergebnisse bleiben Daten:
+    // fehlende Provenienz ist kein freier Gespraechsweg.
+    let hat_werkzeugdaten = nachrichten
+        .iter()
+        .any(|m| m.role == "user" && werkzeugdaten(&m.content));
+    let tor = if hat_werkzeugdaten {
+        StromTor::neu(sprache, &quellen, werkzeuge)
+    } else {
+        StromTor::fuer_freien_turn(sprache, &quellen, werkzeuge)
+    };
+    let nachrichten = if !hat_werkzeugdaten && quellen.is_empty() {
+        mit_antwortregel(nachrichten, sprache, false)
+    } else if quellen.is_empty() {
+        mit_markerregel(nachrichten, sprache)
+    } else {
+        mit_werkzeugregel(nachrichten, sprache, quellen.len())
+    };
+    (tor, nachrichten)
 }
 
 // ---------------------------------------------------------------- Letzte Ausgabe je Gespraech

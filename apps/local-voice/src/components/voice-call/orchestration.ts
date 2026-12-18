@@ -112,6 +112,7 @@ export interface TurnEvent {
   kind: string;
   text?: string;
   usage?: TurnUsage;
+  ohne_quelle?: boolean;
 }
 
 export interface OrchestrationDeps {
@@ -130,6 +131,8 @@ export interface OrchestrationDeps {
   ausgabeKey?(): string | null | Promise<string | null>;
   /** Denktext (Reasoning) eines Modells zur Anfrage `requestId`; nur für die Denk-Anzeige. */
   onDenktext?(requestId: string, text: string): void;
+  /** Belegstatus der tatsächlichen Antwort, nicht des Sofort-Sprechers. */
+  onBelegstatus?(requestId: string, ohneQuelle: boolean): void;
 }
 
 export interface Prepared {
@@ -433,12 +436,19 @@ function makeModel(
       const usageP = new Promise<void>((r) => (usageSeen = r));
       let onText = req.onText;
       const off = await deps.subscribe(turnId, (e) => {
+        if (
+          e.kind === "delta" && e.text &&
+          e.ohne_quelle !== undefined && !ohneGespraech
+        )
+          deps.onBelegstatus?.(req.requestId, e.ohne_quelle);
         if (e.kind === "delta" && e.text) onText(e.text);
         // Denktext nur für die Anzeige; der Sofort-Sprecher zeigt keinen.
         if (e.kind === "reasoning" && e.text && !ohneGespraech)
           deps.onDenktext?.(req.requestId, e.text);
-        if (e.kind === "usage" && e.usage) deps.onUsage(e.usage);
-        if (e.kind === "usage" || e.kind === "failed") usageSeen();
+        if ((e.kind === "usage" || e.kind === "done") && e.usage)
+          deps.onUsage(e.usage);
+        if (e.kind === "usage" || e.kind === "done" || e.kind === "failed")
+          usageSeen();
       });
       const cancel = () => {
         clearTimeout(timer);

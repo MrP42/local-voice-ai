@@ -272,31 +272,25 @@ fn anbieterfehler_quelltest_erkennt_weitergabe_und_protokollierung() {
 
 const ENGINE: &str = include_str!("../../../src/components/voice-call/engine.ts");
 
-/// Beide Wege der Oberfläche (Text und Sprache) zeigen und sprechen bei einem Stopp des Tors im Projekt
-/// keine Vorlage („Das kann ich gerade nicht sicher beantworten“): Die Hinweisleiste nennt den Grund.
+/// Beide Wege der Oberfläche (Text und Sprache), mit und ohne Projekt, zeigen und sprechen
+/// bei einem Stopp des Tors keine Ersatzantwort: Die Hinweisleiste nennt den Grund.
 /// Das Verhalten des Textwegs prüft Playwright (`projekte-ki-gespraech.spec.ts`); der Sprachweg hat keinen
 /// Browsertest, darum hält dieser Test die Reihenfolge fest.
 #[test]
-fn stopp_im_projekt_zeigt_und_spricht_keine_vorlage() {
+fn tor_stopp_zeigt_und_spricht_in_keinem_modus_eine_ersatzantwort() {
     let e = ENGINE.replace("\r\n", "\n");
     let vorlagen: Vec<usize> = e
         .match_indices("onPiece(vorlage(\"fehler\"")
         .map(|(i, _)| i)
         .collect();
-    assert_eq!(vorlagen.len(), 1, "nur der Sprachweg hat noch eine Fehlervorlage");
+    assert!(vorlagen.is_empty(), "auch der Sprachweg darf keine Fehlervorlage ausgeben");
     let stopps: Vec<usize> = e
         .match_indices("projektStopp")
         .filter(|(i, _)| e[*i..].starts_with("projektStopp = h !== null"))
         .map(|(i, _)| i)
         .collect();
     assert_eq!(stopps.len(), 2, "beide Wege merken sich den Stopp");
-    for v in vorlagen {
-        let davor = &e[v.saturating_sub(900)..v];
-        assert!(
-            davor.contains("projektStopp"),
-            "vor der Vorlage wird der Stopp im Projekt geprüft"
-        );
-    }
+    assert!(!e.contains("sicher beantworten"));
     // Auch gewöhnliche Turnfehler zeigen ihre konkrete Ursache in derselben Leiste.
     assert!(e.contains("const h = hinweisAusFehler(e);"));
 }

@@ -9451,6 +9451,7 @@
     },
     "sources": {
       "label": "Sources",
+      "without": "without source",
       "entry": "[Q{{k}}] {{kind}}: {{title}}",
       "open": "Open source",
       "page": "page {{page}}",

@@ -213,6 +213,21 @@ pub(crate) fn needs_pinned(
     bound_context || (local && messages.iter().any(|m| m.derived))
 }
 
+/// Waehlt das Ausgabetor, auch wenn eine angefragte Quellenbindung leer bleibt.
+fn chat_ausgabetor(
+    sprache: wai_assistent::Sprache,
+    quellen: &[(u32, String)],
+    quellen_angefragt: bool,
+) -> (Ausgabetor, bool) {
+    let ohne_quelle = !quellen_angefragt && quellen.is_empty();
+    let tor = if ohne_quelle {
+        Ausgabetor::fuer_freien_turn(sprache, quellen)
+    } else {
+        Ausgabetor::neu(sprache, quellen)
+    };
+    (tor, ohne_quelle)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct VoiceCallReady {
     /// Anzeigename des Sprachmodells (`Anbieter · Modell`), leer wenn keins eingerichtet ist.
@@ -262,6 +277,23 @@ fn usage_payload(calls: &[CapturedCall]) -> serde_json::Value {
         "provider_id": calls.last().map(|c| c.provider_id.clone()),
         "local": calls.last().map(|c| c.local).unwrap_or(false),
     })
+}
+
+/// Konfigurationsantwort ohne Modellaufruf: derselbe Ereignisweg wie bei einer Modellausgabe.
+fn direkte_antwort(app: &AppHandle, request_id: &str, text: &str, art: &str) {
+    let _ = app.emit(
+        EVENT,
+        serde_json::json!({
+            "kind": art, "request_id": request_id, "index": 0, "text": text,
+            "ohne_quelle": true,
+        }),
+    );
+    let _ = app.emit(
+        EVENT,
+        serde_json::json!({
+            "kind": "done", "request_id": request_id, "usage": usage_payload(&[]),
+        }),
+    );
 }
 
 /// Wärmt STT, TTS und LLM vor und meldet, was das Gespräch verlangsamen würde.
@@ -563,8 +595,8 @@ pub async fn voice_call_chat(
         )
         .await;
     }
-    // ADR-0028 E4: Einstufung in Rust vor jedem Modellaufruf. S0, Fehler, leerer oder zu langer
-    // Text: kein Netzaufruf, unabhängig vom Schalter der Oberfläche.
+    // Einstufung und Validierung in Rust vor jedem Modellaufruf. S0 geht ebenfalls zum Modell;
+    // leerer oder zu langer Text bleibt ein Fehler, unabhängig vom Schalter der Oberfläche.
     let sprache = assistent::sprache_der_app(&app);
     // Notizbuchdaten (Codex lva#414): auch der alte Weg ersetzt entzogene Inhalte und schickt
     // geschützte nur an einen lokalen Empfänger.
@@ -574,8 +606,9 @@ pub async fn voice_call_chat(
         return Err(diagnose::Code::SchutzGesperrt.fehler());
     }
     let messages = pruefung.nachrichten.clone();
-    tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
+    let einstufung = tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
         .map_err(|_| diagnose::Code::Einstufung.fehler())?;
+    let messages = tor::mit_zeitkontext(messages, &einstufung, sprache, &assistent::uhr::SystemUhr);
     let settings =
         crate::settings::get_settings(&app).for_function(crate::settings::FN_VOICE_SPEAKER);
     let (provider, model, api_key) =
@@ -587,7 +620,21 @@ pub async fn voice_call_chat(
     if pruefung.geschuetzt && !local {
         return Err(diagnose::Code::NurLokal.fehler());
     }
-    let messages = tor::mit_markerregel(for_receiver(messages, local), sprache);
+    if let Some(antwort) = tor::modellantwort(&messages, sprache, &model, &provider.label) {
+        assistent::schutz::abgeleitet_merken(&pruefung, &antwort, conversation_id.as_deref())
+            .map_err(|_| diagnose::Code::SchutzGesperrt.fehler())?;
+        tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
+        direkte_antwort(&app, &request_id, &antwort, "sentence");
+        return Ok(antwort);
+    }
+    let messages = for_receiver(messages, local);
+    // Nur von Rust gelieferte Werkzeugergebnisse zaehlen, vor dem Einrahmen als Datenbloecke.
+    let werkzeug_quellen = tor::werkzeug_quellen(&messages);
+    // Eine fehlgeschlagene/leere Bindung darf eine Quellenanfrage nicht zum freien Turn machen.
+    let quellen_angefragt = context.is_some()
+        || messages
+            .iter()
+            .any(|m| m.role == "user" && tor::werkzeugdaten(&m.content));
     // Werkzeugrolle (Codex lva#414 M5) auch im alten Weg: Ergebnisse als Datenbloecke.
     let messages = assistent::schutz::werkzeugrolle(messages, &assistent::schutz::neue_kennung());
     let guarded = needs_pinned(context.is_some(), &messages, local);
@@ -653,6 +700,14 @@ pub async fn voice_call_chat(
         Some(g) => (Some(g.nachricht), g.quellen),
         None => (None, Vec::new()),
     };
+    // Kontexttreffer behalten ihre Nummern; ohne Treffer gelten die Werkzeugbelege.
+    let messages = if quellen.is_empty() && !werkzeug_quellen.is_empty() {
+        tor::mit_werkzeugregel(messages, sprache, werkzeug_quellen.len())
+    } else {
+        tor::mit_antwortregel(messages, sprache, quellen_angefragt || !quellen.is_empty())
+    };
+    let quellen = if quellen.is_empty() { werkzeug_quellen } else { quellen };
+    let (ausgabetor, ohne_quelle) = chat_ausgabetor(sprache, &quellen, quellen_angefragt);
     let pinned = needs_pinned(context.is_some(), &messages, local);
     // Gesendet wird an genau die vor der Prüfung gestartete Adresse.
     let pinned_local: Option<String> = if pinned { local_base.clone() } else { None };
@@ -669,8 +724,8 @@ pub async fn voice_call_chat(
         .map(|m| StreamMessage::new(&m.role, m.content))
         .collect();
 
-    // Belegregel (E4.2): nur geprüft freigegebene Sätze gehen an Anzeige und Sprachausgabe.
-    let tor_strom = Arc::new(Mutex::new(Ausgabetor::neu(sprache, &quellen)));
+    // Belegregel (E4.2) bei angefragten Quellen, auch wenn deren Bindung fehlgeschlagen ist.
+    let tor_strom = Arc::new(Mutex::new(ausgabetor));
     let index = Arc::new(Mutex::new(0u32));
     let emit_piece = {
         let app = app.clone();
@@ -680,7 +735,7 @@ pub async fn voice_call_chat(
             let mut i = index.lock().unwrap_or_else(|e| e.into_inner());
             let _ = app.emit(
                 EVENT,
-                serde_json::json!({"kind": "sentence", "request_id": request_id, "index": *i, "text": text}),
+                serde_json::json!({"kind": "sentence", "request_id": request_id, "index": *i, "text": text, "ohne_quelle": ohne_quelle}),
             );
             *i += 1;
         })
@@ -1110,6 +1165,31 @@ mod tests {
         let got: Vec<&str> = out.iter().map(|m| m.content.as_str()).collect();
         assert_eq!(got, ["S", "a", "b", "K\n\nc"]);
         assert_eq!(with_context_message(msgs, None).len(), 4);
+    }
+
+    #[test]
+    fn angefragter_kontext_ohne_gebundene_quellen_bleibt_streng() {
+        // None (geaendert/unlesbar oder fehlgeschlagener Hintergrundtask) und eine leere
+        // Bindung liefern beide keine Belege. Die urspruengliche Anfrage bleibt massgeblich.
+        for quellen in [None, Some(Vec::<(u32, String)>::new())] {
+            let quellen = quellen.unwrap_or_default();
+            let (mut tor, ohne_quelle) =
+                chat_ausgabetor(wai_assistent::Sprache::De, &quellen, true);
+            assert!(!ohne_quelle);
+            assert!(tor
+                .einspeisen("Paris ist die Hauptstadt von Frankreich. ")
+                .is_empty());
+            assert!(tor.beenden_geprueft().is_err());
+            assert!(tor.freigegebener_text().is_empty());
+        }
+        let (mut tor, ohne_quelle) = chat_ausgabetor(wai_assistent::Sprache::De, &[], false);
+        assert!(ohne_quelle);
+        tor.einspeisen("Paris ist die Hauptstadt von Frankreich. ");
+        assert!(tor.beenden_geprueft().is_ok());
+        assert_eq!(
+            tor.freigegebener_text(),
+            "Paris ist die Hauptstadt von Frankreich."
+        );
     }
 
     fn msg(role: &str, content: &str, derived: bool) -> VoiceCallMessage {

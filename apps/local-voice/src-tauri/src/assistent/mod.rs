@@ -1,18 +1,18 @@
 //! Assistent-Kern in Local Voice AI (ADR-0028 Stufe A2, Epic lva#384, Issue lva#387).
 //!
-//! * [`uhr`]: `SystemUhr` (lokale Zeit) fuer Uhrzeit und Datum der S0-Antworten.
+//! * [`uhr`]: `SystemUhr` (lokale Zeit) fuer den Uhrzeit-/Datumkontext des Modells.
 //! * Einstufung: `assistent_einstufen` stuft eine Aeusserung lokal nach Schwierigkeit S0-S3 ein
 //!   (Regeltabelle `wai_assistent::Regeltabelle::standard()`, einmal geladen). S0 liefert eine
-//!   Vorlagenantwort (`antwort`), ab S1 eine Ansage (`ansage`); kein Modell erzeugt diesen Text.
+//!   historische Vorlagenantwort (`antwort`), die die App nicht ausgibt, ab S1 eine Ansage (`ansage`).
 //! * Messung: `assistent_messung_melden` nimmt die Messpunkte E9 entgegen (nur Zeiten und Merkmale).
 //!
 //! Einstellung `assistent_einstufung_aktiv` (Standard an): sie steuert NUR die Ansagen und die
-//! S0-Vorlagen in der Oberflaeche (`assistent_einstufen` liefert bei „aus“ `None`). Das Tor vor
+//! lokale Bedienung in der Oberflaeche (`assistent_einstufen` liefert bei „aus“ `None`). Das Tor vor
 //! dem Modellaufruf ([`tor`]) bleibt immer aktiv.
 //!
 //! # Eingehaengt
 //! * `voice_call::voice_call_chat` und `voice_call::turn::voice_call_turn` rufen vor jedem
-//!   Modellaufruf [`tor::vor_nachrichten`] (Einstufung in Rust, S0/Fehler = kein Netzaufruf);
+//!   Modellaufruf [`tor::vor_nachrichten`] (Einstufung in Rust, auch S0 geht zum Modell);
 //!   `book_ai::talk::book_talk_ask` ebenso ([`tor::vor_modellaufruf`]).
 //! * `voice_call_chat` schickt die Modellausgabe durch [`tor::Ausgabetor`] (Belegregel E4.2) und
 //!   gibt nur geprueft freigegebene Saetze an Anzeige und Sprachausgabe. Belege sind dort die von
@@ -21,11 +21,11 @@
 //!   Belegregel). Belege sind die Werkzeugergebnisse, die `voice_tool_call` selbst geliefert hat
 //!   ([`tor::werkzeugergebnis_merken`], [`tor::werkzeug_quellen`]); Werkzeugaufrufe `⟦…⟧` gehen
 //!   unveraendert durch. Die Ausgabe des Denkers ist nie sichtbar, sie geht nur an den Sprecher.
-//! * Das Tor weist jede S0-Absicht ab. Einzige Ausnahme: eine Bestaetigung („ja“) nach einer
+//! * Das Tor lässt S0 passieren. Eine Bestaetigung („ja“) nach einer
 //!   Rueckfrage des Modells (letzte freigegebene Ausgabe des Gespraechs endet mit `?`, aus dem
 //!   Rust-Speicher) ist die S1-Absicht `fortsetzung` ([`tor::mit_fortsetzung`]). Lauter, leiser,
 //!   schneller, langsamer fuehrt die Oberflaeche lokal aus.
-//! * `src/components/voice-call/engine.ts` stuft fuer Ansagen und S0-Vorlagen ein (ohne Modell).
+//! * `src/components/voice-call/engine.ts` stuft fuer Denk-Anzeige und lokale Bedienung ein.
 //!
 //! # Datenschutz
 //! Weder die Aeusserung noch Antworten stehen im Log. Die Messung traegt Kennung, Zeiten und
@@ -143,9 +143,9 @@ pub fn sprache_der_app(app: &AppHandle) -> Sprache {
     sprache_aus(&crate::settings::get_settings(app).app_language)
 }
 
-/// Einstufung fuer Ansagen und S0-Vorlagen der Oberflaeche, mit Schalter und Uhr von aussen
+/// Einstufung fuer Denk-Anzeige und lokale Bedienung, mit Schalter und Uhr von aussen
 /// (testbar). `Ok(None)`: Schalter aus, leerer oder zu langer Text. `Err`: die Einstufung ist
-/// gescheitert (die Oberflaeche geht dann nicht ans Modell, sondern zeigt die feste Meldung).
+/// gescheitert (die Oberfläche fragt trotzdem das Modell; das Rust-Tor validiert unabhängig).
 pub fn einstufen_mit(
     aktiv: bool,
     text: &str,
@@ -162,7 +162,7 @@ pub fn einstufen_mit(
         .map(Some)
 }
 
-/// Stuft eine Aeusserung lokal ein (ADR-0028 E4.1) fuer Ansagen und S0-Vorlagen. `None`, wenn
+/// Stuft eine Aeusserung lokal ein (ADR-0028 E4.1) fuer Denk-Anzeige und lokale Bedienung. `None`, wenn
 /// diese abgeschaltet sind (`assistent_einstufung_aktiv`); das Tor vor dem Modell bleibt davon
 /// unberuehrt. Der Text wird nicht protokolliert.
 #[tauri::command]
@@ -274,7 +274,7 @@ pub fn assistent_ausgabe_vergessen(conversation_id: Option<String>) {
     tor::ausgabe_vergessen(conversation_id.as_deref());
 }
 
-/// Ansagen und S0-Vorlagen der Oberflaeche ein- oder ausschalten (Standard an); das Tor bleibt aktiv.
+/// Denk-Anzeige und lokale Bedienung ein- oder ausschalten (Standard an); das Tor bleibt aktiv.
 #[tauri::command]
 #[specta::specta]
 pub fn change_assistent_einstufung_aktiv_setting(

@@ -33,23 +33,17 @@ test("Einstufung ohne Ergebnis (Ansagen und Vorlagen aus): weiter, das Tor in Ru
   assert.deepEqual(planAssistent(ok(null), "de"), { kind: "weiter" });
 });
 
-test("Einstufung fehlgeschlagen: feste Meldung, nie weiter zum Modell", () => {
-  assert.deepEqual(planAssistent({ art: "fehler" }, "de"), {
-    kind: "fehler",
-    text: "Das kann ich gerade nicht sicher beantworten.",
-  });
-  assert.deepEqual(planAssistent({ art: "fehler" }, "en"), {
-    kind: "fehler",
-    text: "I can't answer that reliably right now.",
-  });
+test("Optionale UI-Einstufung fehlgeschlagen: zum Modell statt Ersatzantwort", () => {
+  for (const sprache of ["de", "en"])
+    assert.deepEqual(planAssistent({ art: "fehler" }, sprache), { kind: "weiter" });
 });
 
-test("S0: Vorlagenantwort ohne Modellaufruf", () => {
-  assert.deepEqual(planAssistent(s0("uhrzeit", "Es ist 14:05 Uhr."), "de"), {
-    kind: "antwort",
-    text: "Es ist 14:05 Uhr.",
-    absicht: "uhrzeit",
-  });
+test("S0-Gespräch: Modellantwort statt Tabellenvorlage, unabhängig von Sprache und Antwortfeld", () => {
+  // Die Einstufung bleibt erhalten; sie darf die frei formulierte Modellantwort nicht ersetzen.
+  for (const sprache of ["de", "en"])
+    for (const absicht of ["gruss", "bestaetigung", "smalltalk", "uhrzeit", "datum", "stopp"])
+      for (const antwort of ["Alte feste Vorlage.", null])
+        assert.deepEqual(planAssistent(s0(absicht, antwort), sprache), { kind: "weiter" });
 });
 
 test("S0 wiederholen ist ein eigener Plan (Text kommt aus Rust, nicht aus der Vorlage)", () => {
@@ -66,11 +60,9 @@ test("S0-Bedienung (lauter, leiser, schneller, langsamer) wird lokal ausgeführt
     });
 });
 
-test("Bestätigung: S0 mit Vorlage, nach einer Rückfrage (Rust: S1 fortsetzung) zum Modell", () => {
+test("Bestätigung: S0 und S1 fortsetzung gehen beide zum Modell", () => {
   assert.deepEqual(planAssistent(s0("bestaetigung", "In Ordnung."), "de"), {
-    kind: "antwort",
-    text: "In Ordnung.",
-    absicht: "bestaetigung",
+    kind: "weiter",
   });
   assert.deepEqual(
     planAssistent(
@@ -125,8 +117,8 @@ test("Bedienung: Stufen, Grenzen und wahre Meldungen", () => {
   assert.ok(LAUTSTAERKE[start.lautstaerke] === 1 && TEMPO[start.tempo] === 1);
 });
 
-test("S0 ohne Antworttext: feste Meldung (das Tor lässt S0 nicht ans Modell)", () => {
-  assert.equal(planAssistent(s0("gruss", null), "de").kind, "fehler");
+test("S0 ohne Antworttext geht ebenfalls zum Modell", () => {
+  assert.equal(planAssistent(s0("gruss", null), "de").kind, "weiter");
 });
 
 test("S1 bis S3: Ansage, danach das Modell", () => {
@@ -170,7 +162,7 @@ test("Vorlagen gibt es auf Deutsch und Englisch", () => {
     vorlage("nichts-zu-wiederholen", "de"),
     "Ich habe noch nichts gesagt, das ich wiederholen kann.",
   );
-  for (const n of ["fehler", "wiederhole", "nichts-zu-wiederholen"])
+  for (const n of ["wiederhole", "nichts-zu-wiederholen"])
     assert.notEqual(vorlage(n, "de"), vorlage(n, "en"));
 });
 
