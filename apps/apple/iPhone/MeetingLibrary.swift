@@ -1151,7 +1151,7 @@ struct MeetingLibraryView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { LiveMeetingCapsuleSlot(capsule: suggestionBar) }
             .safeAreaInset(edge: .bottom, spacing: 0) { LiveMeetingCapsuleSlot(capsule: capsule) }
             .searchable(text: $query, prompt: "Titel, Person oder Inhalt")
-            .navigationTitle("Gespräche").toolbarTitleDisplayMode(.inlineLarge)
+            .navigationTitle("Gespräche").tabTitleMode()
             .alert("Besprechung umbenennen", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Titel", text: $renameText).accessibilityIdentifier("meetingTitleField")
                 Button("Abbrechen", role: .cancel) { renaming = nil }

@@ -351,7 +351,7 @@ struct LibraryShelf: View {
         .navigationTitle("Bibliothek")
         // Kopfzeile und Suche wie in allen Reitern (Patrick 05.12.2026): großer Titel oben in der Leiste,
         // Suche in Standardplatzierung (rund, erscheint beim Herunterziehen) statt eines eigenen Suchfelds im Inhalt.
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .tabTitleMode()
         .searchable(text: $query, prompt: "Titel oder Autor suchen")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { AblageButton(shown: $showAblage) }
