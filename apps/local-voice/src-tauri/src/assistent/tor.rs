@@ -15,6 +15,8 @@
 //! die geprueften Marken kanonisch als ` [Qk]` an.
 //! Die Quellen stammen aus `app_context::service::bind_for_speaker_quellen`: dort liest Rust die
 //! Dokumente frisch und verlangt, dass der Auszug wirklich im Dokument steht.
+//! Im freien Gespraechsweg lassen die Konstruktoren `fuer_freien_turn` ohne Belege ganze Saetze
+//! ohne Belegpruefung durch. `neu` und der Projektweg bleiben auch ohne Treffer streng.
 //!
 //! # Orchestrator
 //! [`StromTor`] gilt fuer `voice_call_turn` des Sprechers: Text vor einem Werkzeugmarker geht durch
@@ -209,6 +211,51 @@ pub fn vor_nachrichten(
     vor_modellaufruf(text, sprache, conversation_id)
 }
 
+/// Kleine, absichtlich genaue Erkennung: keine Inhaltsfrage mit dem Wort „Modell“ abfangen.
+fn ist_modellfrage(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['?', '!', '.', '…']).trim();
+    let text = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    matches!(
+        text.as_str(),
+        "welches modell"
+            | "welches modell bist du"
+            | "welches modell nutzt du"
+            | "welches modell verwendest du"
+            | "wer bist du"
+            | "which model"
+            | "which model are you"
+            | "which model do you use"
+            | "what model are you"
+            | "what model do you use"
+            | "who are you"
+    )
+}
+
+/// Antwort aus der aufgeloesten Konfiguration, nie aus einer Selbstauskunft des Modells.
+/// Erst NACH `vor_nachrichten` und den Empfaengerpruefungen aufrufen.
+pub fn modellantwort(
+    nachrichten: &[VoiceCallMessage],
+    sprache: Sprache,
+    modell: &str,
+    anbieter: &str,
+) -> Option<String> {
+    let text = menschentext(
+        nachrichten.iter().map(|m| (m.role.as_str(), m.content.as_str())),
+    )?;
+    if !ist_modellfrage(text) {
+        return None;
+    }
+    Some(if de(sprache) {
+        format!("Ich bin der Assistent von Local Voice und nutze gerade das Modell {modell} ({anbieter}).")
+    } else {
+        format!("I am the Local Voice assistant and currently use the model {modell} ({anbieter}).")
+    })
+}
+
 // ---------------------------------------------------------------- Markenregel fuer das Modell
 
 /// Anweisung an das Modell, jeden Aussagesatz mit der Marke seines Auszugs zu schliessen.
@@ -248,6 +295,23 @@ pub fn mit_markerregel(
     sprache: Sprache,
 ) -> Vec<VoiceCallMessage> {
     mit_regel(nachrichten, markerregel(sprache).to_string())
+}
+
+/// Ohne Belege frei antworten; keine Quellenmarken erfinden. Der Projektweg bleibt streng.
+pub fn mit_antwortregel(
+    nachrichten: Vec<VoiceCallMessage>,
+    sprache: Sprache,
+    hat_belege: bool,
+) -> Vec<VoiceCallMessage> {
+    if hat_belege {
+        return mit_markerregel(nachrichten, sprache);
+    }
+    let regel = if de(sprache) {
+        "Für diesen Turn liegen keine Quellen vor. Antworte frei ohne Quellen und erfinde keine Quellenmarken."
+    } else {
+        "There are no sources for this turn. Answer freely without sources and do not invent source markers."
+    };
+    mit_regel(nachrichten, regel.to_string())
 }
 
 /// Markenregel fuer den Orchestrator: die Werkzeugergebnisse sind die Belege, nummeriert in der
@@ -383,6 +447,7 @@ struct Stueck {
 pub struct Ausgabetor {
     sprache: Sprache,
     hatte_treffer: bool,
+    ohne_belege_frei: bool,
     quellen: QuellenMap,
     roh: String,
     sauber: String,
@@ -405,6 +470,7 @@ impl Ausgabetor {
         Self {
             sprache,
             hatte_treffer: !quellen.is_empty(),
+            ohne_belege_frei: false,
             quellen: map,
             roh: String::new(),
             sauber: String::new(),
@@ -416,6 +482,13 @@ impl Ausgabetor {
             freigegeben: Vec::new(),
             verworfen: 0,
         }
+    }
+
+    /// Freier Gespraechsweg: ohne Belege nur Saetze zerlegen, mit Belegen unveraendert pruefen.
+    pub fn fuer_freien_turn(sprache: Sprache, quellen: &[(u32, String)]) -> Self {
+        let mut tor = Self::neu(sprache, quellen);
+        tor.ohne_belege_frei = quellen.is_empty();
+        tor
     }
 
     /// Neuer Text aus dem Strom; gibt die jetzt freigegebenen Saetze zurueck.
@@ -542,7 +615,7 @@ impl Ausgabetor {
         while let Some(stueck) = self.stuecke.get(self.naechstes).cloned() {
             let bis = self.erweitertes_ende(stueck.ende);
             // Solange noch nichts hinter dem Satz steht, kann seine Marke noch kommen.
-            if !beendet && self.sauber[bis..].trim().is_empty() {
+            if !self.ohne_belege_frei && !beendet && self.sauber[bis..].trim().is_empty() {
                 break;
             }
             let erstes = self.naechstes == 0;
@@ -571,6 +644,9 @@ impl Ausgabetor {
         // Werkzeugmarker-Zeichen gehoeren nie in freigegebene Prosa, auch nicht in eine Rueckfrage.
         if roh_text.contains(MARKER_AUF) || roh_text.contains(MARKER_ZU) {
             return None;
+        }
+        if self.ohne_belege_frei {
+            return Some(glatt(roh_text));
         }
         let text = roh_text;
         let frei = |art: SatzArt| {
@@ -924,6 +1000,17 @@ impl StromTor {
         }
     }
 
+    /// Auch im freien Weg bleiben Werkzeugmarker unter der bisherigen Pruefung.
+    pub fn fuer_freien_turn(
+        sprache: Sprache,
+        quellen: &[(u32, String)],
+        werkzeuge: Vec<Werkzeug>,
+    ) -> Self {
+        let mut strom = Self::neu(sprache, quellen, werkzeuge);
+        strom.tor = Ausgabetor::fuer_freien_turn(sprache, quellen);
+        strom
+    }
+
     fn freigeben(&mut self, pieces: Vec<String>) -> String {
         let aus = stuecke(&pieces);
         for p in pieces {
@@ -945,7 +1032,9 @@ impl StromTor {
     /// Prosa vor einem Aufruf abschliessen; danach beginnt ein frisches Tor.
     fn prosa_abschliessen(&mut self) -> String {
         let pieces = self.tor.abschliessen();
+        let ohne_belege_frei = self.tor.ohne_belege_frei;
         self.tor = Ausgabetor::neu(self.sprache, &self.quellen);
+        self.tor.ohne_belege_frei = ohne_belege_frei;
         self.freigeben(pieces)
     }
 

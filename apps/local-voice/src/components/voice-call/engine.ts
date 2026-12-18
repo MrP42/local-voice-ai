@@ -165,6 +165,8 @@ interface VoiceCallEvent {
   index?: number;
   text?: string;
   usage?: CallUsageEvent;
+  /** Rust hat für diesen Turn keine Belege erhalten. */
+  ohne_quelle?: boolean;
   /** `projekt`: Hinweis aus dem Projektweg (Code, Zähler, Budgetanteile; nie Inhalte). */
   code?: string;
   zurueckgesetzt?: boolean;
@@ -295,6 +297,7 @@ export interface CallCallbacks {
     turnId: string,
     hits: ContextHit[],
     nachgereicht?: boolean,
+    ohneQuelle?: boolean,
   ): void;
   /** Zeitpunkte des Kontexts (Messung t2/t3, Plan M7). */
   onContextTiming?(
@@ -375,6 +378,8 @@ interface Turn {
   sofortStop?: () => void;
   /** Der Schritt antwortet mit App-Kontext (Widerruf beendet ihn). */
   withContext?: boolean;
+  /** Belegstatus der Antwort aus Rust, unabhängig von angefragtem Kontext. */
+  ohneQuelle?: boolean;
   /**
    * Alle Häppchen in Einreihreihenfolge. Was der Nutzer gehört hat, wird daraus gelesen (`gehoert`):
    * nur Inhaltshäppchen (ohne Ansage und Vorlage) gehören in den Verlauf.
@@ -631,6 +636,7 @@ export class VoiceCallEngine {
     partial: string;
     side?: ChatSide;
     withContext?: boolean;
+    ohneQuelle?: boolean;
     /** Bricht einen noch wartenden Sofort-Sprecher ab. */
     sofortStop?: () => void;
   } | null = null;
@@ -724,6 +730,17 @@ export class VoiceCallEngine {
       conversationId: async () => (await this.cb.conversationId?.()) ?? null,
       ausgabeKey: () => this.ausgabeSchluessel(),
       onDenktext: (id, text) => this.denkText(id, text),
+      onBelegstatus: (id, ohneQuelle) => {
+        const lauf =
+          this.textRun?.id === id
+            ? this.textRun
+            : this.turn?.id === id
+              ? this.turn
+              : this.auftrag?.turnId === id
+                ? this.auftrag.turn
+                : null;
+        if (lauf) lauf.ohneQuelle = ohneQuelle;
+      },
     });
     // Ändern sich Modelle, Verbindungen, Regelwerk oder Einstellungen, liest der nächste Schritt neu.
     // Ein offener Auftrag fällt bei Regelwechsel und bei Modellwechsel weg.
@@ -989,7 +1006,13 @@ export class VoiceCallEngine {
     answer: string,
     ctx: PreparedContext | null,
     nachgereicht = false,
+    ohneQuelle = false,
   ): Promise<void> {
+    if (ohneQuelle) {
+      this.globalContext.discard(turnId);
+      this.cb.onCitations?.(turnId, [], nachgereicht, true);
+      return;
+    }
     if (!ctx || ctx.hits.hits.length === 0) return;
     const gen = this.generation;
     const ok = await this.globalContext.verify(answer, ctx);
@@ -2557,6 +2580,7 @@ export class VoiceCallEngine {
           const projekt = this.projekt();
           this.sentenceHandlers.set(id, (e) => {
             if (stale()) return;
+            if (e.ohne_quelle !== undefined) run.ohneQuelle = e.ohne_quelle;
             if (e.kind === "projekt") {
               this.meldeProjekt(hinweisAusEreignis(e));
               return;
@@ -2684,7 +2708,7 @@ export class VoiceCallEngine {
         ...(run.withContext ? { ctx: true } : {}),
       });
       this.cb.onAssistant(answer, true, false);
-      void this.reportCitations(id, answer, gctx);
+      void this.reportCitations(id, answer, gctx, false, run.ohneQuelle);
     } catch (e) {
       if (!stale()) this.meldeProjekt(hinweisAusFehler(e));
     } finally {
@@ -3091,6 +3115,7 @@ export class VoiceCallEngine {
         turn.withContext =
           !projekt && (!!context || messages.some((m) => m.derived));
         this.sentenceHandlers.set(turn.id, (e) => {
+          if (e.ohne_quelle !== undefined) turn.ohneQuelle = e.ohne_quelle;
           if (e.kind === "projekt") {
             this.meldeProjekt(hinweisAusEreignis(e), turn.id);
             return;
@@ -3249,7 +3274,9 @@ export class VoiceCallEngine {
     // werden (nichts vom Denker zu hören), melden sie erst, wenn sein Inhalt beginnt: ein Auftrag meldet
     // sie beim Nachreichen und nie für eine Zeile, die sein Ergebnis nicht trägt.
     const quellen = () =>
-      void this.reportCitations(turn.id, modelText, turnCtx);
+      void this.reportCitations(
+        turn.id, modelText, turnCtx, false, turn.ohneQuelle,
+      );
     if (this.darfAuftrag(turn)) turn.quellenMelden = quellen;
     else quellen();
     // Ende der Wiedergabe meldet player.onIdle -> finishTurn.
@@ -3655,7 +3682,9 @@ export class VoiceCallEngine {
     // Die Quellen des Ergebnisses, wie bei einem gewöhnlichen Abschluss (nur der Text des Denkers), und erst mit
     // dem echten Beginn des Tons: ein zurückgestelltes Nachreichen meldet keine, nur der gültige Versuch.
     const quellen = () =>
-      void this.reportCitations(a.turnId, text, a.turn.kontext ?? null, true);
+      void this.reportCitations(
+        a.turnId, text, a.turn.kontext ?? null, true, a.turn.ohneQuelle,
+      );
     if (this.warZuHoeren(turn)) quellen();
     else turn.quellenMelden = quellen;
     if (!this.player?.active) this.finishTurn();
