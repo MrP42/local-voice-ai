@@ -28,19 +28,20 @@ fn vor_mit(text: &str, letzte: Option<&str>) -> Result<EinstufungDto, String> {
 // ---------------------------------------------------------------- Tor vor dem Aufruf
 
 #[test]
-fn s0_wird_abgewiesen_kein_modellaufruf() {
-    for text in ["Wie spät ist es?", "Hallo", "stopp", "wiederhole das"] {
-        assert!(vor(text).is_err(), "{text:?}");
+fn s0_geht_zum_modell_einstufung_bleibt_erhalten() {
+    // Die Tabelle klassifiziert weiterhin S0; sie entscheidet nicht mehr gegen einen Modellaufruf.
+    for text in ["hi", "Wie spät ist es?", "Hallo", "stopp", "wiederhole das"] {
+        assert_eq!(vor(text).unwrap().stufe, StufeDto::S0, "{text:?}");
     }
     let en = vor_modellaufruf_mit("what time is it", Sprache::En, tabelle(), &uhr(), None);
-    assert!(en.is_err());
+    assert_eq!(en.unwrap().stufe, StufeDto::S0);
 }
 
 const FRAGE: &str = "Soll ich die Zusage an Herrn Berger schicken?";
 const AUSSAGE: &str = "Die Ausschreibung läuft bis zum 15. März 2027. [Q1]";
 
 #[test]
-fn bedienung_und_s0_bleiben_immer_gesperrt() {
+fn s0_wird_auch_nach_rueckfrage_nicht_gesperrt() {
     for text in [
         "lauter",
         "leiser",
@@ -50,10 +51,10 @@ fn bedienung_und_s0_bleiben_immer_gesperrt() {
         "stopp",
         "Wie spät ist es?",
     ] {
-        assert!(vor(text).is_err(), "{text:?}");
+        assert_eq!(vor(text).unwrap().stufe, StufeDto::S0, "{text:?}");
         // Auch eine Rueckfrage davor aendert daran nichts.
         assert!(
-            vor_mit(text, Some(FRAGE)).is_err(),
+            vor_mit(text, Some(FRAGE)).is_ok(),
             "{text:?} nach Rueckfrage"
         );
     }
@@ -79,15 +80,16 @@ fn ja_nach_rueckfrage_ist_fortsetzung_und_geht_zum_modell() {
 }
 
 #[test]
-fn ja_ohne_rueckfrage_bleibt_s0_mit_vorlage() {
+fn ja_ohne_rueckfrage_bleibt_s0_und_geht_trotzdem_zum_modell() {
     for letzte in [None, Some(AUSSAGE), Some("Das ist erledigt."), Some("")] {
-        assert!(vor_mit("Ja", letzte).is_err(), "{letzte:?}");
+        assert_eq!(vor_mit("Ja", letzte).unwrap().stufe, StufeDto::S0, "{letzte:?}");
         let e = einstufen_mit(true, "Ja", Sprache::De, tabelle(), &uhr(), letzte)
             .unwrap()
             .unwrap();
         assert_eq!(e.stufe, StufeDto::S0, "{letzte:?}");
         assert_eq!(e.absicht, "bestaetigung");
-        assert!(e.antwort.is_some(), "Vorlage statt Modell");
+        // Vendor darf die alte Vorlage noch liefern; die App verwendet sie nicht als Antwort.
+        assert!(e.antwort.is_some());
     }
 }
 
@@ -115,8 +117,12 @@ fn letzte_ausgabe_aus_dem_rust_speicher_entscheidet() {
     let e = vor_modellaufruf("Ja", Sprache::De, Some("fortsetzung-test")).unwrap();
     assert_eq!(e.absicht, FORTSETZUNG);
     ausgabe_merken(Some("fortsetzung-test"), AUSSAGE);
-    assert!(vor_modellaufruf("Ja", Sprache::De, Some("fortsetzung-test")).is_err());
-    assert!(vor_modellaufruf("Ja", Sprache::De, Some("anderes-gespraech")).is_err());
+    for id in ["fortsetzung-test", "anderes-gespraech"] {
+        assert_eq!(
+            vor_modellaufruf("Ja", Sprache::De, Some(id)).unwrap().stufe,
+            StufeDto::S0
+        );
+    }
     ausgabe_vergessen(Some("fortsetzung-test"));
 }
 
@@ -148,9 +154,9 @@ fn fehler_der_einstufung_wird_abgewiesen() {
         }
     }
     let r = vor_modellaufruf_mit("Wie spät ist es?", Sprache::De, tabelle(), &Kaputt, None);
-    assert_eq!(r.unwrap_err(), FEHLER_DE);
+    assert_eq!(r.unwrap_err(), "Einstufung fehlgeschlagen.");
     let r = vor_modellaufruf_mit("what time is it", Sprache::En, tabelle(), &Kaputt, None);
-    assert_eq!(r.unwrap_err(), FEHLER_EN);
+    assert_eq!(r.unwrap_err(), "Classification failed.");
 }
 
 #[test]
@@ -165,8 +171,9 @@ fn schalter_aus_haelt_das_tor_aktiv() {
         None,
     );
     assert_eq!(aus, Ok(None));
-    // ... das Tor kennt keinen Schalter: S0 bleibt abgewiesen.
-    assert!(vor("Wie spät ist es?").is_err());
+    // ... das Tor kennt keinen Schalter: S0 darf passieren, Validierung bleibt aktiv.
+    assert!(vor("Wie spät ist es?").is_ok());
+    assert!(vor("").is_err());
 }
 
 #[test]
@@ -218,7 +225,10 @@ fn nutzertext_ist_der_letzte_echte_nutzerbeitrag() {
         msg("assistant", "x"),
         msg("user", "Aufgabe vom Sprecher: Wetter"),
     ];
-    assert!(vor_nachrichten(&s0, Sprache::De, None).is_err());
+    assert_eq!(
+        vor_nachrichten(&s0, Sprache::De, None).unwrap().stufe,
+        StufeDto::S0
+    );
     assert!(vor_nachrichten(&[msg("system", "nur System")], Sprache::De, None).is_err());
 }
 
@@ -332,8 +342,8 @@ fn satz_mit_falscher_q_id_faellt_raus() {
         "Die Ausschreibung läuft bis zum 15. März 2027. [Q:9]",
         6,
     );
-    // Nichts übrig: die feste Vorlage, nicht der Satz.
-    assert_eq!(aus, vec![kein_beleg(Sprache::De, "deinen Inhalten")]);
+    // Nichts übrig: keine Ersatzantwort. Der Aufrufer meldet den Systemhinweis.
+    assert!(aus.is_empty(), "{aus:?}");
     assert_eq!(t.verworfen(), 1);
 }
 
@@ -345,14 +355,14 @@ fn satz_mit_falscher_zahl_faellt_raus() {
         "Die Ausschreibung läuft bis zum 20. April 2027. [Q:1]",
         6,
     );
-    assert_eq!(aus, vec![kein_beleg(Sprache::De, "deinen Inhalten")]);
+    assert!(aus.is_empty(), "{aus:?}");
 }
 
 #[test]
 fn polaritaet_falsch_faellt_raus() {
     let mut t = tor_mit_treffer();
     let aus = lauf(&mut t, "Die Ausschreibung läuft noch. [Q:2]", 5);
-    assert_eq!(aus, vec![kein_beleg(Sprache::De, "deinen Inhalten")]);
+    assert!(aus.is_empty(), "{aus:?}");
     assert_eq!(t.verworfen(), 1);
     let mut t = tor_mit_treffer();
     let ok = lauf(&mut t, "Die Ausschreibung läuft nicht mehr. [Q:2]", 5);
@@ -363,32 +373,19 @@ fn polaritaet_falsch_faellt_raus() {
 }
 
 #[test]
-fn alles_raus_ergibt_die_vorlage() {
-    // Mit Treffern: kein Beleg.
-    let mut t = tor_mit_treffer();
-    let aus = lauf(&mut t, "Das ist meine freie Meinung. Und noch eine.", 8);
-    assert_eq!(
-        aus,
-        vec!["Dazu finde ich keinen Beleg in deinen Inhalten.".to_string()]
-    );
-    assert_eq!(t.freigegebener_text(), aus[0]);
-    // Ohne Treffer: Rechercheangebot.
-    let mut ohne = Ausgabetor::neu(Sprache::De, &[]);
-    let aus = lauf(&mut ohne, "Paris ist die Hauptstadt von Frankreich.", 8);
-    assert_eq!(aus, vec![keine_quelle_angebot(Sprache::De).to_string()]);
-    // Leere Modellausgabe: ebenfalls die Vorlage, nie Stille.
-    let mut leer = Ausgabetor::neu(Sprache::De, &[]);
-    assert_eq!(
-        lauf(&mut leer, "", 4),
-        vec![keine_quelle_angebot(Sprache::De).to_string()]
-    );
-    // Englisch.
-    let mut en = Ausgabetor::neu(Sprache::En, &[(1, AUSZUG.into())]);
-    let aus = lauf(&mut en, "Some unsupported claim.", 6);
-    assert_eq!(
-        aus,
-        vec!["I can't find any evidence for that in your content.".to_string()]
-    );
+fn alles_raus_bleibt_leer_statt_einer_sprechbaren_vorlage() {
+    // Strenger Projektweg: keine erfundene Antwort, auch bei fehlenden Treffern oder leerem Modell.
+    // beenden_geprueft meldet die Ablehnung separat an die Hinweisleiste.
+    for quellen in [vec![], vec![(1, AUSZUG.to_string())]] {
+        for sprache in [Sprache::De, Sprache::En] {
+            for text in ["Das ist meine freie Meinung.", ""] {
+                let mut t = Ausgabetor::neu(sprache, &quellen);
+                assert!(lauf(&mut t, text, 8).is_empty());
+                assert!(t.freigegebener_text().is_empty());
+                assert!(t.beenden_geprueft().is_err());
+            }
+        }
+    }
 }
 
 #[test]
@@ -416,7 +413,7 @@ fn rueckfrage_und_bekannte_ansage_sind_frei() {
 fn erfundene_ansage_zaehlt_nicht() {
     let mut t = tor_mit_treffer();
     let aus = lauf(&mut t, "Ich habe alles erledigt.", 6);
-    assert_eq!(aus, vec![kein_beleg(Sprache::De, "deinen Inhalten")]);
+    assert!(aus.is_empty(), "{aus:?}");
 }
 
 #[test]
@@ -599,12 +596,12 @@ fn orchestrator_belegter_satz_geht_durch_unbelegter_nicht() {
 }
 
 #[test]
-fn orchestrator_alles_verworfen_ergibt_die_vorlage() {
+fn strenger_orchestrator_alles_verworfen_bleibt_leer() {
     let mut t = StromTor::neu(Sprache::De, &[], register());
     let aus = strom(&mut t, "Das Wetter wird morgen sonnig.", 4);
     assert!(!aus.contains("sonnig"));
-    assert_eq!(aus.trim(), keine_quelle_angebot(Sprache::De));
-    assert_eq!(t.ausgabe(), keine_quelle_angebot(Sprache::De));
+    assert_eq!(aus.trim(), "");
+    assert!(t.ausgabe().is_empty());
 }
 
 #[test]
@@ -646,7 +643,7 @@ fn text_vor_dem_aufruf_wird_geprueft_der_aufruf_bleibt() {
     let aus = strom(&mut t, &format!("Es regnet morgen. {AUFRUF}"), 3);
     assert!(aus.ends_with(AUFRUF), "{aus}");
     assert!(!aus.contains("regnet"));
-    assert!(!aus.contains(keine_quelle_angebot(Sprache::De)));
+    assert_eq!(aus, AUFRUF);
 }
 
 #[test]
@@ -680,7 +677,7 @@ fn ungueltiger_marker_mit_prosa_danach_die_prosa_wird_geprueft() {
             !aus.contains('⟦') && !aus.contains("regnet"),
             "{marker}: {aus}"
         );
-        assert_eq!(aus.trim(), keine_quelle_angebot(Sprache::De), "{marker}");
+        assert_eq!(aus.trim(), "", "{marker}");
     }
     // Belegte Prosa nach einem ungueltigen Marker kommt durch, der Marker selbst nicht.
     let q = mit_quellen();
@@ -702,7 +699,7 @@ fn offener_marker_am_stromende_wird_verworfen() {
         let mut t = StromTor::neu(Sprache::De, &[], register());
         let aus = strom(&mut t, "⟦werkzeug calendar_events {\"tage\": 3", stueck);
         assert!(!aus.contains('⟦'), "{aus}");
-        assert_eq!(aus.trim(), keine_quelle_angebot(Sprache::De));
+        assert_eq!(aus.trim(), "");
         assert!(!t.ausgabe().contains('⟦'));
     }
     // Nach einem gueltigen Aufruf: der offene Rest faellt weg, es kommt keine Vorlage.
@@ -753,7 +750,7 @@ fn ueberlanger_offener_marker_verwirft_bis_zum_schluss() {
             aus.len()
         );
         assert!(!t.ausgabe().contains("fortfahren") && !t.prosa().contains("fortfahren"));
-        assert_eq!(aus.trim(), keine_quelle_angebot(Sprache::De), "{stueck}");
+        assert_eq!(aus.trim(), "", "{stueck}");
     }
     // Danach wieder normale Verarbeitung.
     let mut t = StromTor::neu(Sprache::De, &[], register());
@@ -762,7 +759,7 @@ fn ueberlanger_offener_marker_verwirft_bis_zum_schluss() {
     // Ueberlanger Marker ohne Schluss bis Stromende: alles verworfen.
     let mut t = StromTor::neu(Sprache::De, &[], register());
     let aus = strom(&mut t, &format!("⟦{} Soll ich?", "y".repeat(20_000)), 999);
-    assert_eq!(aus.trim(), keine_quelle_angebot(Sprache::De));
+    assert_eq!(aus.trim(), "");
 }
 
 #[test]
@@ -795,9 +792,9 @@ fn orchestrator_tor_haengt_nicht_von_der_funktion_ab() {
     // Es gibt keinen Parameter fuer die Funktion: jeder Durchgang bekommt Tor und Regel.
     let (mut t, n) = orchestrator_tor(vec![msg("user", "Hallo")], Sprache::De, Vec::new());
     assert_eq!(n[0].role, "system");
-    assert!(n[0].content.contains("Belegregel"));
+    assert!(!n[0].content.contains(markerregel(Sprache::De)));
     let aus = strom(&mut t, "Das Wetter wird sonnig.", 100);
-    assert!(!aus.contains("sonnig"));
+    assert_eq!(aus.trim(), "Das Wetter wird sonnig.");
 }
 
 #[test]
@@ -866,6 +863,70 @@ fn gespraech_erkennt_verworfene_ausgabe_statt_sie_durch_eine_vorlage_zu_ersetzen
 // ---------------------------------------------------------------- Freier Gespraechsweg ohne Belege (lva#1232)
 
 #[test]
+fn gruss_geht_durch_eingang_und_belegfreien_ausgang_ohne_ersatzantwort() {
+    for text in ["hi", "hallo"] {
+        let nachrichten = vec![msg("system", "Basis"), msg("user", text)];
+        assert_eq!(
+            vor_nachrichten(&nachrichten, Sprache::De, None).unwrap().stufe,
+            StufeDto::S0
+        );
+        for stueck in [1, 7, 1000] {
+            let (mut t, n) = orchestrator_tor(nachrichten.clone(), Sprache::De, register());
+            assert!(t.ohne_quelle());
+            assert!(!n[0].content.contains(markerregel(Sprache::De)));
+            assert_eq!(
+                strom(&mut t, "Schön, von dir zu hören!", stueck).trim(),
+                "Schön, von dir zu hören!"
+            );
+            assert!(t.beenden_geprueft().is_ok());
+            assert_eq!(t.prosa(), "Schön, von dir zu hören!");
+        }
+    }
+}
+
+#[test]
+fn leere_freie_modellausgabe_erzeugt_auch_beim_abschluss_keine_vorlage() {
+    for sprache in [Sprache::De, Sprache::En] {
+        let mut t = Ausgabetor::fuer_freien_turn(sprache, &[]);
+        assert!(t.beenden().is_empty());
+        assert!(t.freigegebener_text().is_empty());
+        assert!(t.beenden_geprueft().is_err());
+        let mut t = StromTor::fuer_freien_turn(sprache, &[], register());
+        assert!(t.beenden().is_empty());
+        assert!(t.ausgabe().is_empty());
+        assert!(t.beenden_geprueft().is_err());
+    }
+}
+
+#[test]
+fn zeit_und_datum_werden_modellkontext_statt_vorlagenantwort() {
+    for text in ["Wie spät ist es?", "Welches Datum ist heute?"] {
+        let e = vor(text).unwrap();
+        let n = mit_zeitkontext(
+            vec![msg("system", "Basis"), msg("user", text)],
+            &e,
+            Sprache::De,
+            &uhr(),
+        );
+        assert!(n[0].content.starts_with("Basis\n\nAktuelle lokale Zeit: 2026-11-08 14:05"));
+        assert_eq!(n[1].content, text);
+        assert_eq!(n.len(), 2);
+    }
+    let n = vec![msg("user", "hi")];
+    assert_eq!(
+        mit_zeitkontext(n.clone(), &vor("hi").unwrap(), Sprache::De, &uhr())[0].content,
+        n[0].content
+    );
+    let n = mit_zeitkontext(
+        vec![],
+        &vor("Wie spät ist es?").unwrap(),
+        Sprache::En,
+        &uhr(),
+    );
+    assert!(n[0].content.starts_with("Current local time: 2026-11-08 14:05"));
+}
+
+#[test]
 fn freier_turn_ohne_belege_gibt_ganze_saetze_ohne_marke_frei() {
     for stueck in [1, 5, 1000] {
         let mut tor = Ausgabetor::fuer_freien_turn(Sprache::De, &[]);
@@ -896,10 +957,10 @@ fn freier_turn_mit_belegen_verwirft_saetze_ohne_marke_weiterhin() {
     assert_eq!(
         lauf(
             &mut tor,
-            "Die Ausschreibung l?uft bis zum 15. M?rz 2027. [Q:1]",
+            "Die Ausschreibung läuft bis zum 15. März 2027. [Q:1]",
             3
         ),
-        vec!["Die Ausschreibung l?uft bis zum 15. M?rz 2027. [Q1]"]
+        vec!["Die Ausschreibung läuft bis zum 15. März 2027. [Q1]"]
     );
 }
 
@@ -917,6 +978,7 @@ fn freier_strom_ohne_belege_bleibt_auch_nach_werkzeugaufruf_frei() {
     }
     let quellen = mit_quellen();
     let mut tor = StromTor::fuer_freien_turn(Sprache::De, &quellen, register());
+    assert!(!tor.ohne_quelle());
     tor.einspeisen("Ein Satz ohne Marke.");
     assert!(tor.beenden_geprueft().is_err());
     let mut tor = StromTor::fuer_freien_turn(Sprache::En, &[], Vec::new());

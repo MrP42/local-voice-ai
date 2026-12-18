@@ -681,7 +681,7 @@ test("Textmodus: Sprecher antwortet allein, kein Fehlertext trotz abgebrochenem 
   }
 });
 
-test("Weitersprechen ist keine Antwort: bleibt der Denker aus, kommt die Vorlage, kein Verlauf", async () => {
+test("Weitersprechen ist keine Antwort: bleibt der Denker aus, keine Ersatzantwort und kein Verlauf", async () => {
   const s = lokal("WEITER: Deine Mails, gute Frage.");
   const t = neu({ voice_call_chat: denker(undefined) }, s);
   const alt = TUNING.modelFristMs;
@@ -690,7 +690,6 @@ test("Weitersprechen ist keine Antwort: bleibt der Denker aus, kommt die Vorlage
     await t.start("Was steht in meinen Mails?");
     assert.deepEqual(t.player.enqueued, [
       "wav:Deine Mails, gute Frage.",
-      "wav:Das kann ich gerade nicht sicher beantworten.",
     ]);
     assert.deepEqual(t.verlauf(), []);
   } finally {

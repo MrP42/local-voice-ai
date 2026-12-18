@@ -13,8 +13,8 @@ export function aktuelleSprache(): Sprache {
 
 /**
  * Lokale Einstufung der Äußerung (ADR-0028 E4.1). `einstufung: null`, wenn Ansagen und
- * S0-Vorlagen abgeschaltet sind (`assistent_einstufung_aktiv`). Ein Fehler ist ein eigenes
- * Ergebnis: die Oberfläche zeigt dann die feste Meldung und geht nie ans Modell.
+ * lokale Bedienung abgeschaltet sind (`assistent_einstufung_aktiv`). Ein Fehler ist ein eigenes
+ * Ergebnis; die Oberfläche fragt dann weiterhin das Modell, ohne Ersatzantwort.
  */
 export async function einstufen(
   text: string,

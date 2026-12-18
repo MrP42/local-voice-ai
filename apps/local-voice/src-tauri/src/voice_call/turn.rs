@@ -184,8 +184,14 @@ pub async fn voice_call_turn(
     let messages = pruefung.nachrichten.clone();
     // ADR-0028 E4: Einstufung in Rust vor jedem Modellaufruf (Sprecher und Denker).
     let sprache = crate::assistent::sprache_der_app(&app);
-    tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
+    let einstufung = tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
         .map_err(|_| Code::Einstufung.fehler())?;
+    let messages = tor::mit_zeitkontext(
+        messages,
+        &einstufung,
+        sprache,
+        &crate::assistent::uhr::SystemUhr,
+    );
     let settings = crate::settings::get_settings(&app);
     let stufe_wirksam = wirksame_stufe(&stufe, pruefung.geschuetzt, nur_sprecher);
     let (provider, model, api_key) =
@@ -212,18 +218,12 @@ pub async fn voice_call_turn(
     // (Ereignis `reasoning`, `super::denksenke`) ist keine Aussage, nur Anzeige, und nie bei
     // geschuetzten Inhalten. Belege sind die Werkzeugergebnisse, die
     // Rust selbst geliefert hat. Ohne Belege ist Prosa frei; Werkzeugaufrufe bleiben geprueft.
-    let quellen = tor::werkzeug_quellen(&messages);
-    let ohne_quelle = quellen.is_empty();
-    let strom = tor::StromTor::fuer_freien_turn(
+    let (strom, messages) = tor::orchestrator_tor(
+        messages,
         sprache,
-        &quellen,
         crate::commands::voice_tools::werkzeug_register(&app),
     );
-    let messages = if ohne_quelle {
-        tor::mit_antwortregel(messages, sprache, false)
-    } else {
-        tor::mit_werkzeugregel(messages, sprache, quellen.len())
-    };
+    let ohne_quelle = strom.ohne_quelle();
     let tor_strom = Arc::new(Mutex::new(strom));
     // Werkzeugrolle (M5): Ergebnisse als Datenbloecke mit Zufallskennung, Vertrag im Systemtext.
     let messages = schutz::werkzeugrolle(messages, &schutz::neue_kennung());

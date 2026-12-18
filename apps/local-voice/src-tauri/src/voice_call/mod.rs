@@ -580,8 +580,8 @@ pub async fn voice_call_chat(
         )
         .await;
     }
-    // ADR-0028 E4: Einstufung in Rust vor jedem Modellaufruf. S0, Fehler, leerer oder zu langer
-    // Text: kein Netzaufruf, unabhängig vom Schalter der Oberfläche.
+    // Einstufung und Validierung in Rust vor jedem Modellaufruf. S0 geht ebenfalls zum Modell;
+    // leerer oder zu langer Text bleibt ein Fehler, unabhängig vom Schalter der Oberfläche.
     let sprache = assistent::sprache_der_app(&app);
     // Notizbuchdaten (Codex lva#414): auch der alte Weg ersetzt entzogene Inhalte und schickt
     // geschützte nur an einen lokalen Empfänger.
@@ -591,8 +591,9 @@ pub async fn voice_call_chat(
         return Err(diagnose::Code::SchutzGesperrt.fehler());
     }
     let messages = pruefung.nachrichten.clone();
-    tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
+    let einstufung = tor::vor_nachrichten(&messages, sprache, conversation_id.as_deref())
         .map_err(|_| diagnose::Code::Einstufung.fehler())?;
+    let messages = tor::mit_zeitkontext(messages, &einstufung, sprache, &assistent::uhr::SystemUhr);
     let settings =
         crate::settings::get_settings(&app).for_function(crate::settings::FN_VOICE_SPEAKER);
     let (provider, model, api_key) =

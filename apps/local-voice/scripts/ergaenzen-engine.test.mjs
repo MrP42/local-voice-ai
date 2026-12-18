@@ -452,18 +452,18 @@ test("Der Hinweis gilt nur für den nächsten Aufruf", async () => {
 
 // -- Nicht zusammenführen: Vorlagen ---------------------------------------------------
 
-test("S0-Vorlage wird nie zusammengeführt (sie wirkt und steht schon im Verlauf): neuer Beitrag", async () => {
+test("Lokale Bedienung wird nie zusammengeführt (sie wirkt sofort): neuer Beitrag", async () => {
   const stt = deferred();
   const t = neu({
     assistent_einstufen: () => ({
       stufe: "S0",
-      absicht: "uhrzeit",
+      absicht: "lauter",
       ansage: null,
-      antwort: "Es ist zehn Uhr.",
+      antwort: "Lauter.",
     }),
     voice_call_transcribe: () => stt.promise,
   });
-  const alt = await t.start("Wie spät ist es?");
+  const alt = await t.start("Sprich lauter");
   t.barge();
   t.fruehEnde();
   t.engine.onEnd();
