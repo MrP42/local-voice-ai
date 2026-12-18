@@ -24,7 +24,6 @@ const { DEFAULT_TURN_CONFIG } =
 const { SpeechPlayer } = await import("./test-stubs/audio.ts");
 
 const FEHLER_DE = "Das kann ich gerade nicht sicher beantworten.";
-const FEHLER_EN = "I can't answer that reliably right now.";
 const BRUECKE = "Moment, ich schaue kurz nach.";
 const ANTWORT = "Der Termin ist um 10 Uhr.";
 
@@ -241,7 +240,7 @@ test("Verworfener spekulativer Schritt spricht keine Ansage", async () => {
 
 for (const textmodus of [false, true]) {
   for (const weg of ["Tor", "Orchestrator", "Frist", "Leer"]) {
-    test(`${textmodus ? "Textchat" : "Anruf"}: ${weg} ohne Antwort behält den Hinweis und nur im Anruf die Vorlage`, async () => {
+    test(`${textmodus ? "Textchat" : "Anruf"}: ${weg} ohne Antwort behält nur den Systemhinweis`, async () => {
       const alt = TUNING.modelFristMs;
       TUNING.modelFristMs = 30;
       try {
@@ -265,16 +264,13 @@ for (const textmodus of [false, true]) {
         } else {
           await t.start("Synthetische Frage").done;
         }
-        assert.deepEqual(t.player.enqueued, textmodus ? [] : [`wav:${FEHLER_DE}`]);
+        assert.deepEqual(t.player.enqueued, []);
         assert.deepEqual(verlauf(t), []);
-        if (textmodus) assert.deepEqual(t.log.assistant, []);
-        else assert.equal(t.log.assistant.at(-1).t, FEHLER_DE);
-        if (weg !== "Leer" || textmodus) {
-          assert.equal(hinweise.at(-1)?.code, weg === "Frist"
-            ? "voiceCall.fehler.zeitueberschreitung"
-            : weg === "Leer" ? "voiceCall.fehler.unbekannt" : "voiceCall.fehler.netz");
-          assert.ok(hinweise.at(-1).turnId);
-        }
+        assert.deepEqual(t.log.assistant, []);
+        assert.equal(hinweise.at(-1)?.code, weg === "Frist"
+          ? "voiceCall.fehler.zeitueberschreitung"
+          : weg === "Leer" ? "voiceCall.fehler.unbekannt" : "voiceCall.fehler.netz");
+        assert.ok(hinweise.at(-1).turnId);
       } finally {
         TUNING.modelFristMs = alt;
       }
@@ -326,7 +322,7 @@ for (const [textmodus, weg] of [
   });
 }
 
-test("Leere Modellantwort ergibt die feste Vorlage, nicht den Verlauf", async () => {
+test("Leere Modellantwort erzeugt keine gesprochene Ersatzantwort und keinen Verlauf", async () => {
   const t = neu({
     voice_call_chat: ({ requestId }) => {
       emit({ kind: "done", request_id: requestId });
@@ -334,40 +330,39 @@ test("Leere Modellantwort ergibt die feste Vorlage, nicht den Verlauf", async ()
     },
   });
   await t.start("Was steht im Kalender?").done;
-  assert.deepEqual(t.player.enqueued, [`wav:${FEHLER_DE}`]);
+  assert.deepEqual(t.player.enqueued, []);
   assert.deepEqual(verlauf(t), []);
-  assert.equal(t.log.assistant.at(-1).final, true);
-  assert.equal(t.log.assistant.at(-1).t, FEHLER_DE);
+  assert.deepEqual(t.log.assistant, []);
 });
 
-test("Abgelehntes Modell (Tor in Rust, Netzfehler) ergibt dieselbe Vorlage", async () => {
+test("Abgelehntes Modell: selbst ein alter FEHLER-Text wird nicht gesprochen", async () => {
   const t = neu({
     voice_call_chat: () => Promise.reject(FEHLER_DE),
   });
   await t.start("Uhrzeit").done;
-  assert.deepEqual(t.player.enqueued, [`wav:${FEHLER_DE}`]);
+  assert.deepEqual(t.player.enqueued, []);
   assert.deepEqual(verlauf(t), []);
 });
 
-test("Vorlage der fehlenden Antwort auf Englisch, wenn die App englisch ist", async () => {
+test("Auch auf Englisch bleibt eine fehlende Antwort ohne gesprochene Ersatzantwort", async () => {
   globalThis.__lang = "en";
   try {
     const t = neu({ voice_call_chat: () => Promise.reject("x") });
     await t.start("What is on my calendar?").done;
-    assert.deepEqual(t.player.enqueued, [`wav:${FEHLER_EN}`]);
+    assert.deepEqual(t.player.enqueued, []);
   } finally {
     globalThis.__lang = "de";
   }
 });
 
-test("Kein erster Inhalt innerhalb der Frist: Anfrage abbrechen, Vorlage sprechen", async () => {
+test("Kein erster Inhalt innerhalb der Frist: Anfrage abbrechen, keine Ersatzantwort", async () => {
   const alt = TUNING.modelFristMs;
   TUNING.modelFristMs = 30;
   try {
     const t = neu({ voice_call_chat: () => new Promise(() => undefined) });
     const { turn, done } = t.start("Was steht im Kalender?");
     await done;
-    assert.deepEqual(t.player.enqueued, [`wav:${FEHLER_DE}`]);
+    assert.deepEqual(t.player.enqueued, []);
     assert.deepEqual(verlauf(t), []);
     assert.equal(
       t.aufrufe("voice_call_cancel").some((c) => c.args.requestId === turn.id),
@@ -378,13 +373,13 @@ test("Kein erster Inhalt innerhalb der Frist: Anfrage abbrechen, Vorlage spreche
   }
 });
 
-test("Fehlende Antwort nach einer Ansage: nur die Vorlage", async () => {
+test("Fehlende Antwort nach einer Ansage: keine Ersatzantwort", async () => {
   const t = neu({
     assistent_einstufen: () => ansageE("Ich schaue in den Kalender."),
     voice_call_chat: () => Promise.reject("x"),
   });
   await t.start("Was steht im Kalender?").done;
-  assert.deepEqual(t.player.enqueued, [`wav:${FEHLER_DE}`]);
+  assert.deepEqual(t.player.enqueued, []);
   assert.deepEqual(verlauf(t), []);
 });
 
@@ -465,7 +460,7 @@ test("Überbrückung verlängert die Frist: Inhalt nach der ersten Frist wird no
   }
 });
 
-test("Nach einer Überbrückung ohne Inhalt endet die verlängerte Frist trotzdem: Vorlage, Abbruch", async () => {
+test("Nach einer Überbrückung ohne Inhalt: verlängerte Frist, stummer Abbruch", async () => {
   const alt = { ...TUNING };
   TUNING.modelFristMs = 30;
   TUNING.denkerFristMs = 120;
@@ -484,7 +479,7 @@ test("Nach einer Überbrückung ohne Inhalt endet die verlängerte Frist trotzde
     const start = Date.now();
     await t.start("Was steht im Kalender?").done;
     assert.ok(Date.now() - start >= 100, "die längere Frist gilt");
-    assert.deepEqual(t.player.enqueued, [`wav:${FEHLER_DE}`]);
+    assert.deepEqual(t.player.enqueued, []);
     assert.equal(abgebrochen, 1);
     assert.deepEqual(verlauf(t), []);
   } finally {
@@ -576,7 +571,77 @@ test("Abbruch des Schritts meldet das Ende der Denk-Anzeige", async () => {
 
 // -- MUSS 1: Einstufung gescheitert, S0 ----------------------------------------
 
-test("Einstufung gescheitert: feste Meldung, das Modell wird nicht gefragt", async () => {
+// Die frühere S0-Vorlage war ein Modell-Kurzschluss. Beide Modi müssen jetzt warten,
+// bis der Modellaufruf tatsächlich liefert, und ausschließlich dessen Antwort ausgeben.
+for (const textmodus of [false, true]) {
+  for (const [text, absicht] of [
+    ["hi", "gruss"],
+    ["hallo", "gruss"],
+    ["okay", "bestaetigung"],
+  ]) {
+    test(`${textmodus ? "Textchat" : "Sprachchat"}: ${text} ruft das Modell auf, keine S0-Vorlage`, async () => {
+      const modell = deferred();
+      let request;
+      const t = neu({
+        assistent_einstufen: () => s0E(absicht, "Hallo, ich bin da."),
+        voice_call_chat: (args) => {
+          request = args;
+          return modell.promise;
+        },
+      });
+      const belege = [];
+      t.engine.cb.onCitations = (...args) => belege.push(args);
+      if (textmodus) t.engine.state = "idle";
+      const lauf = textmodus ? t.engine.sendText(text) : t.start(text).done;
+      await settle();
+      assert.equal(t.aufrufe("voice_call_chat").length, 1);
+      assert.deepEqual(t.player.enqueued, []);
+      assert.deepEqual(t.log.assistant, []);
+      assert.equal(request.messages.at(-1).content, text);
+      emit({
+        kind: "sentence",
+        request_id: request.requestId,
+        text: "Schön, von dir zu hören!",
+        ohne_quelle: true,
+      });
+      emit({ kind: "done", request_id: request.requestId, ohne_quelle: true });
+      modell.resolve("Schön, von dir zu hören!");
+      await lauf;
+      assert.deepEqual(
+        t.player.enqueued,
+        textmodus ? [] : ["wav:Schön, von dir zu hören!"],
+      );
+      assert.deepEqual(verlauf(t), [
+        `user:${text}`,
+        "assistant:Schön, von dir zu hören!",
+      ]);
+      assert.equal(t.log.assistant.at(-1).t, "Schön, von dir zu hören!");
+      assert.equal(
+        belege.at(-1)?.[3],
+        true,
+        "Modellantwort ist als ohne Quelle markiert",
+      );
+    });
+  }
+  test(`${textmodus ? "Textchat" : "Sprachchat"}: kompletter Tor-Verwurf ist ausschließlich Systemhinweis`, async () => {
+    const t = neu({
+      voice_call_chat: () => Promise.reject("voiceCall.fehler.tor_verworfen"),
+    });
+    const hinweise = [];
+    t.engine.cb.onProjekt = (h) => hinweise.push(h);
+    if (textmodus) {
+      t.engine.state = "idle";
+      await t.engine.sendText("Belegte Frage");
+    } else await t.start("Belegte Frage").done;
+    assert.equal(hinweise.at(-1)?.code, "voiceCall.fehler.tor_verworfen");
+    assert.deepEqual(t.player.enqueued, []);
+    assert.equal(t.aufrufe("voice_call_synthesize").length, 0);
+    assert.deepEqual(t.log.assistant, []);
+    assert.deepEqual(verlauf(t), []);
+  });
+}
+
+test("Optionale UI-Einstufung gescheitert: Modell wird weiterhin gefragt", async () => {
   const t = neu({
     assistent_einstufen: () => {
       throw "kaputt";
@@ -584,22 +649,25 @@ test("Einstufung gescheitert: feste Meldung, das Modell wird nicht gefragt", asy
     voice_call_chat: chatSagt(ANTWORT),
   });
   await t.start("Was steht im Kalender?").done;
-  assert.equal(t.aufrufe("voice_call_chat").length, 0);
-  assert.deepEqual(t.player.enqueued, [`wav:${FEHLER_DE}`]);
-  assert.deepEqual(verlauf(t), []);
+  assert.equal(t.aufrufe("voice_call_chat").length, 1);
+  assert.deepEqual(t.player.enqueued, [`wav:${ANTWORT}`]);
+  assert.deepEqual(verlauf(t), [
+    "user:Was steht im Kalender?",
+    `assistant:${ANTWORT}`,
+  ]);
 });
 
-test("S0-Vorlage: Antwort ohne Modellaufruf, sie gehört in den Verlauf", async () => {
+test("S0 Uhrzeit: Modellaufruf und echte Antwort im Verlauf", async () => {
   const t = neu({
     assistent_einstufen: () => s0E("uhrzeit", "Es ist 14:05 Uhr."),
     voice_call_chat: chatSagt(ANTWORT),
   });
   await t.start("Wie spät ist es?").done;
-  assert.equal(t.aufrufe("voice_call_chat").length, 0);
-  assert.deepEqual(t.player.enqueued, ["wav:Es ist 14:05 Uhr."]);
+  assert.equal(t.aufrufe("voice_call_chat").length, 1);
+  assert.deepEqual(t.player.enqueued, [`wav:${ANTWORT}`]);
   assert.deepEqual(verlauf(t), [
     "user:Wie spät ist es?",
-    "assistant:Es ist 14:05 Uhr.",
+    `assistant:${ANTWORT}`,
   ]);
 });
 
@@ -797,14 +865,14 @@ test("Ja nach einer Rückfrage (Rust: S1 fortsetzung) geht zum Modell", async ()
   assert.deepEqual(t.player.enqueued, [`wav:${ANTWORT}`]);
 });
 
-test("Ja ohne Rückfrage (Rust: S0 bestaetigung): Vorlage, kein Modellaufruf", async () => {
+test("Ja ohne Rückfrage (Rust: S0 bestaetigung): echte Modellantwort", async () => {
   const t = neu({
     assistent_einstufen: () => s0E("bestaetigung", "In Ordnung."),
     voice_call_chat: chatSagt(ANTWORT),
   });
   await t.start("Ja").done;
-  assert.equal(t.aufrufe("voice_call_chat").length, 0);
-  assert.deepEqual(t.player.enqueued, ["wav:In Ordnung."]);
+  assert.equal(t.aufrufe("voice_call_chat").length, 1);
+  assert.deepEqual(t.player.enqueued, [`wav:${ANTWORT}`]);
 });
 
 // -- S0 bleibt lokal: Bedienung ----------------------------------------------------
@@ -918,17 +986,18 @@ test("Unterbrochener Schritt wird nicht gemessen", async () => {
   assert.equal(t.aufrufe("assistent_messung_melden").length, 0);
 });
 
-test("S0-Vorlage wird als warm und lokal gemessen, erst nach der Wiedergabe", async () => {
+test("S0-Modellantwort wird mit tatsächlicher Modellwärme und Weg gemessen", async () => {
   const t = neu({
     assistent_einstufen: () => s0E("uhrzeit", "Es ist 14:05 Uhr."),
+    voice_call_chat: chatSagt(ANTWORT),
   });
   await t.start("Wie spät ist es?").done;
   assert.equal(t.aufrufe("assistent_messung_melden").length, 0);
   t.player.finish();
   const m = t.aufrufe("assistent_messung_melden")[0].args.messung;
   assert.equal(m.stufe, "S0");
-  assert.equal(m.warm, true);
-  assert.equal(m.weg, "lokal");
+  assert.equal(m.warm, false);
+  assert.equal(m.weg, "relay");
 });
 
 test("Neuer Anruf setzt warm zurück", async () => {

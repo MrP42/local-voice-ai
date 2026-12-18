@@ -397,7 +397,7 @@ interface Turn {
   startFrame: number;
   /** Der Schritt entstand aus gesprochener Eingabe (nur dann gilt Ergänzen, lva#485). */
   fromSpeech?: boolean;
-  /** Vorlage, S0-Antwort, Bedienung oder Wechsel: wirkt sofort, wird nie mit einer Ergänzung neu gestellt. */
+  /** Lokaler Bedienbefehl oder Wechsel: wirkt sofort, wird nie mit einer Ergänzung neu gestellt. */
   noMerge?: boolean;
   /** Der erste Inhaltssatz ist zu Ende gesprochen: ab jetzt ist ein Unterbrechen ein neuer Beitrag. */
   firstContentEnded?: boolean;
@@ -496,7 +496,7 @@ export const TUNING = {
    */
   stueckMaxMs: 10_000,
 };
-/** Was ein Häppchen ist: Inhalt (Modell, S0-Antwort), Ansage (Ab S1, Überbrückung) oder feste Vorlage. */
+/** Was ein Häppchen ist: Modellinhalt, Ansage (Ab S1, Überbrückung) oder lokale Systemmeldung. */
 /** `sofort`: Weitersprechen des Sofort-Sprechers (keine Antwort, schließt keinen ersten Satz). */
 type PieceKind = "inhalt" | "ansage" | "vorlage" | "sofort";
 
@@ -2196,7 +2196,7 @@ export class VoiceCallEngine {
   }
 
   /**
-   * Ohne Modell enden: S0-Antwort, Wiederholen, feste Meldung, Bedienung. `bereit`: die Bedienung
+   * Lokale Befehle: Wiederholen und Bedienung. `bereit`: die Bedienung
    * wirkt erst, wenn der Schritt hörbar wird (ein verworfener spekulativer Schritt ändert nichts).
    * `null`: nicht mehr nötig (abgebrochen).
    */
@@ -2204,14 +2204,10 @@ export class VoiceCallEngine {
     plan: VorlagePlan,
     sprache: Sprache,
     bereit: () => Promise<boolean>,
-  ): Promise<{ pieces: string[]; inhalt: boolean } | null> {
+  ): Promise<string[] | null> {
     switch (plan.kind) {
-      case "antwort":
-        return { pieces: [plan.text], inhalt: true };
-      case "fehler":
-        return { pieces: [plan.text], inhalt: false };
       case "wiederholen":
-        return { pieces: await this.wiederholung(sprache), inhalt: false };
+        return this.wiederholung(sprache);
       case "bedienung": {
         if (!(await bereit())) return null;
         const r = bedienen(
@@ -2222,7 +2218,7 @@ export class VoiceCallEngine {
         );
         this.stufen = r.stufen;
         if (r.geaendert) this.stufenAnwenden();
-        return { pieces: [r.text], inhalt: false };
+        return [r.text];
       }
     }
   }
@@ -2453,29 +2449,11 @@ export class VoiceCallEngine {
       const { plan, stufe, sprache } = await this.plan(text);
       if (stale()) return;
       if (istVorlage(plan)) {
-        // Vorlage, kein Modellaufruf. Nur die S0-Antwort gehört in den Verlauf.
+        // Lokaler Bedienbefehl: Systemmeldung ohne Modellantwort oder Verlauf.
         const v = await this.vorlagenstuecke(plan, sprache, async () => true);
         if (!v || stale()) return;
-        const kind: PieceKind = v.inhalt ? "inhalt" : "vorlage";
-        for (const p of v.pieces) onPiece(p, kind);
+        for (const p of v) onPiece(p, "vorlage");
         marken.fertig = performance.now();
-        // Im Projekt kennt das Antwortregister die Antwort der App nicht: sie bleibt aus dem Verlauf.
-        if (kind === "inhalt" && !this.projekt()) {
-          const tag = this.historyTag;
-          this.history.push({
-            role: "user",
-            content: shown,
-            turnId: id,
-            ...tag,
-          });
-          this.history.push({
-            role: "assistant",
-            content: speakable(run.partial),
-            ...tag,
-          });
-          if (stufe)
-            meldeMessung(baueMessung(id, marken, stufe, this.messArt(false)));
-        }
         this.cb.onAssistant(run.partial, true, false);
         return;
       }
@@ -2794,7 +2772,7 @@ export class VoiceCallEngine {
           : {}),
       });
     };
-    // `kind`: Inhalt (Modell, S0-Antwort), Ansage ab S1 oder feste Vorlage. Nur Inhalt kommt in den Verlauf.
+    // Nur Modellinhalt kommt in den Verlauf; Ansagen und lokale Meldungen bleiben draußen.
     const onPiece = (piece: string, kind: PieceKind = "inhalt") => {
       const ansage = kind === "ansage";
       if (!ansage && !firstSentenceAt) firstSentenceAt = performance.now();
@@ -2910,16 +2888,15 @@ export class VoiceCallEngine {
     const { plan, stufe, sprache } = await this.plan(text);
     if (dead()) return;
     if (istVorlage(plan)) {
-      // Vorlage, kein Modellaufruf. Nur die S0-Antwort gehört in den Verlauf.
+      // Lokaler Bedienbefehl: Systemmeldung ohne Modellantwort oder Verlauf.
       const v = await this.vorlagenstuecke(plan, sprache, async () => {
         await turn.committedP;
         return !dead();
       });
       if (!v || dead()) return;
-      const kind: PieceKind = v.inhalt ? "inhalt" : "vorlage";
-      turn.noHistory = kind === "vorlage";
+      turn.noHistory = true;
       turn.noMerge = true;
-      for (const p of v.pieces) onPiece(p, kind);
+      for (const p of v) onPiece(p, "vorlage");
       await chain;
       this.sentenceHandlers.delete(turn.id);
       if (dead()) return;
@@ -2928,23 +2905,6 @@ export class VoiceCallEngine {
       if (turn.heard === 0) {
         this.dropTurn(turn);
         return;
-      }
-      // Im Projekt kennt das Antwortregister die Antwort der App nicht: sie bleibt aus dem Verlauf.
-      if (kind === "inhalt" && !this.projekt()) {
-        const tag = this.historyTag;
-        this.history.push({
-          role: "user",
-          content: turn.userText,
-          turnId: turn.id,
-          ...tag,
-        });
-        this.history.push({
-          role: "assistant",
-          content: speakable(assistantText),
-          ...tag,
-        });
-        turn.historyPushed = true;
-        messenBeiEnde(stufe, false);
       }
       this.schliesseAntwort(turn, assistantText);
       if (!this.player?.active) this.finishTurn();
@@ -3219,21 +3179,20 @@ export class VoiceCallEngine {
       this.dropTurn(turn);
       return;
     }
-    if (!modelText && projektStopp) {
-      // Im Projekt erklärt die Hinweisleiste, warum nichts gesendet wurde: nichts sprechen, keine zweite
-      // Zeile („Das kann ich gerade nicht sicher beantworten“), kein Eintrag im Gespräch.
+    if (!modelText) {
+      // Ablehnung, Fehler und leere Ausgabe sind Systemzustände, keine Modellantworten.
+      // Auch im freien Sprachchat niemals eine Ersatzantwort synthetisieren.
+      if (
+        !projektStopp &&
+        !timedOut &&
+        !turn.denkerFehler &&
+        this.modellFehlerId !== turn.id
+      )
+        this.meldeProjekt(hinweisAusFehler("voiceCall.fehler.unbekannt"), turn.id);
       turn.noHistory = true;
       turn.done = true;
       this.dropTurn(turn);
       return;
-    }
-    if (!modelText) {
-      // Im Anruf bleibt die feste Vorlage hörbar; den Grund ergänzt die Hinweisleiste. Kein Verlauf.
-      turn.noHistory = true;
-      turn.noMerge = true;
-      onPiece(vorlage("fehler", sprache), "vorlage");
-      await chain;
-      if (dead()) return;
     }
     turn.done = true;
     this.pruefeSatzende(turn);
