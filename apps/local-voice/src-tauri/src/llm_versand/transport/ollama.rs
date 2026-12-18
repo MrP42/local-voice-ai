@@ -38,6 +38,7 @@ pub(in crate::llm_versand) async fn nativ(
         "options": options,
     });
     let client = client(ziel, None, None).await?;
+    crate::model_lifecycle::remember_ollama(url, ziel.modell());
     let response = client
         .post(url)
         .json(&body)

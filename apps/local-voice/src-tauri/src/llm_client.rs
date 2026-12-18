@@ -364,12 +364,7 @@ pub fn apply_limits(body: &mut Value, ollama: bool, limits: &StreamLimits) {
 /// OpenAI oder Groq stellt sich die Frage nicht, und vLLM kennt `/api/chat`
 /// gar nicht.
 pub fn ollama_native_url(base_url: &str) -> Option<String> {
-    let base = base_url.trim_end_matches('/');
-    if !(base.contains("localhost") || base.contains("127.0.0.1")) {
-        return None;
-    }
-    let root = base.strip_suffix("/v1").unwrap_or(base);
-    Some(format!("{root}/api/chat"))
+    crate::model_lifecycle::logic::ollama_endpoint(base_url, "chat").map(|url| url.to_string())
 }
 
 // ------------------------------------------------ Streaming (M4, P4c Chat) --

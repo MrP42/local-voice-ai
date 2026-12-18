@@ -164,6 +164,11 @@ impl<'a> Lauf<'a> {
         }
 
         let Geprueft { freigabe, r2 } = geprueft;
+        if crate::llm_client::is_ollama(self.anbieter) {
+            if let Some(base) = self.ziel.basis_url() {
+                crate::model_lifecycle::remember_ollama(base, self.ziel.modell());
+            }
+        }
         let versuch = {
             let abbruch = crate::llm_client::CLI_CANCEL.try_with(Arc::clone).ok();
             let transport = senden(freigabe);
