@@ -177,6 +177,7 @@ impl OllamaRefiner {
 
     async fn generate(&self, model: &str, transcript: &str) -> Option<String> {
         let client = self.client.as_ref()?;
+        crate::model_lifecycle::remember_ollama(&self.base_url, model);
         let request = GenerateRequest {
             model,
             system: SYSTEM_PROMPT,

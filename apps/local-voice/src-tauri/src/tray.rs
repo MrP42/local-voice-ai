@@ -275,6 +275,20 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
         None::<&str>,
     )
     .expect("failed to create unload model item");
+    // The generated strings leave newly added keys empty in other locales.
+    let unload_llm_label = if strings.unload_llm.is_empty() {
+        get_tray_translations(Some("en".to_string())).unload_llm
+    } else {
+        strings.unload_llm.clone()
+    };
+    let unload_llm_i = MenuItem::with_id(
+        app,
+        "unload_llm",
+        &unload_llm_label,
+        crate::model_lifecycle::llm_unload_enabled(app),
+        None::<&str>,
+    )
+    .expect("failed to create unload language model item");
 
     let menu = match state {
         TrayIconState::Recording | TrayIconState::Transcribing => {
@@ -306,6 +320,7 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
                 &separator(),
                 &model_submenu,
                 &unload_model_i,
+                &unload_llm_i,
                 &separator(),
                 &settings_i,
                 &check_updates_i,

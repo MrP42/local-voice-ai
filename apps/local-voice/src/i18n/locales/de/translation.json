@@ -5,6 +5,7 @@
     "checkUpdates": "Nach Updates suchen...",
     "copyLastTranscript": "Letzte Transkription kopieren",
     "unloadModel": "Modell entladen",
+    "unloadLlm": "Sprachmodell entladen",
     "model": "Modell",
     "quit": "Beenden",
     "cancel": "Abbrechen"
