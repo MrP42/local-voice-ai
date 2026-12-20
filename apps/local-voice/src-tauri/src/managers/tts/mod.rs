@@ -24,6 +24,7 @@ pub mod models;
 pub mod notes;
 pub mod phonon_clip;
 pub mod phonon_clone;
+pub mod phonon_design;
 pub mod phonon_models;
 pub mod phonon_voices;
 pub mod piper;

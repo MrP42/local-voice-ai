@@ -1468,6 +1468,199 @@
           "take": "Nach Phonon übernehmen …"
         }
       },
+      "phononDesign": {
+        "openButton": "Stimme designen",
+        "edit": "Bearbeiten",
+        "editVoice": "Stimme „{{name}}“ im Designer bearbeiten",
+        "title": "Stimme designen",
+        "description": "Eine Stimme beschreiben, bei Gradium Vorschläge erzeugen, lokal verfeinern und die beste Version als eigene Phonon-Stimme speichern.",
+        "loading": "Entwürfe werden geladen …",
+        "saved": "Entwurf „{{name}}“ gespeichert.",
+        "saveProblem": {
+          "hint": "Die Eingaben sind nicht gespeichert und bleiben im Dialog erhalten.",
+          "retry": "Erneut versuchen",
+          "asNew": "Als neuen Entwurf speichern",
+          "discard": "Verwerfen und schließen"
+        },
+        "multi": "(mehrere möglich)",
+        "count": "{{current}}/{{max}}",
+        "remove": "Entfernen",
+        "playNamed": "Anhören: {{name}}",
+        "stopNamed": "Wiedergabe stoppen: {{name}}",
+        "presets": {
+          "santa": "Weihnachtsmann",
+          "narrator": "Erzähler",
+          "bedtime": "Gutenachtstimme",
+          "grandma": "Märchenoma",
+          "robot": "Roboter"
+        },
+        "draft": {
+          "title": "Entwurf",
+          "label": "Entwurf",
+          "none": "Kein Entwurf gewählt",
+          "new": "Neuer Entwurf",
+          "newName": "Neue Stimme",
+          "fromPreset": "Aus Vorlage …",
+          "empty": "Noch kein Entwurf. Leer beginnen oder mit einer Vorlage – zum Beispiel dem Weihnachtsmann.",
+          "name": "Name des Entwurfs",
+          "language": "Sprache",
+          "save": "Entwurf speichern",
+          "unsaved": "Ungespeicherte Änderungen",
+          "isPublished": "Als Stimme gespeichert",
+          "publishedName": "{{name}} (veröffentlicht)",
+          "delete": "Entwurf löschen",
+          "deleteAsk": "Entwurf „{{name}}“ mit allen Kandidaten und Versionen löschen? Eine bereits gespeicherte Stimme bleibt erhalten."
+        },
+        "describe": {
+          "title": "1. Beschreiben",
+          "prompt": "Beschreibung für Gradium",
+          "manual": "Von Hand geändert – Merkmale ändern die Beschreibung nicht mehr.",
+          "rebuild": "Aus Merkmalen neu erzeugen",
+          "probe": "Probetext",
+          "probeHint": "Mit diesem Text werden Kandidaten und Versionen angehört."
+        },
+        "traits": {
+          "gender": {
+            "label": "Geschlecht",
+            "male": "männlich",
+            "female": "weiblich",
+            "neutral": "neutral"
+          },
+          "age": {
+            "label": "Alter",
+            "child": "Kind",
+            "young": "jung",
+            "middle": "mittel",
+            "older": "älter",
+            "old": "alt"
+          },
+          "pitch": {
+            "label": "Tonlage",
+            "veryLow": "sehr tief",
+            "low": "tief",
+            "medium": "mittel",
+            "high": "hoch",
+            "veryHigh": "sehr hoch"
+          },
+          "timbre": {
+            "label": "Stimmklang",
+            "clear": "klar",
+            "warm": "warm",
+            "rough": "rau",
+            "hoarse": "heiser",
+            "smoker": "Raucherstimme",
+            "breathy": "hauchig",
+            "nasal": "nasal"
+          },
+          "pace": {
+            "label": "Tempo",
+            "slow": "langsam",
+            "calm": "ruhig",
+            "normal": "normal",
+            "lively": "lebhaft",
+            "fast": "schnell"
+          },
+          "mood": {
+            "label": "Stimmung",
+            "friendly": "freundlich",
+            "cheerful": "fröhlich",
+            "serious": "ernst",
+            "mysterious": "geheimnisvoll",
+            "fatherly": "väterlich-gütig",
+            "strict": "streng",
+            "excited": "aufgeregt"
+          },
+          "accent": {
+            "label": "Akzent",
+            "standard": "Hochdeutsch",
+            "southern": "leicht süddeutsch",
+            "northern": "norddeutsch",
+            "austrian": "österreichisch",
+            "swiss": "schweizerisch",
+            "english": "englischer Akzent",
+            "none": "keiner"
+          },
+          "role": "Rolle",
+          "rolePlaceholder": "z. B. Weihnachtsmann, der Kindern Geschenke bringt",
+          "freeText": "Freitext",
+          "freeTextPlaceholder": "z. B. herzhaftes, tiefes Lachen"
+        },
+        "candidates": {
+          "title": "2. Kandidaten bei Gradium",
+          "netNote": "Erzeugen sendet Beschreibung und Probetext an Gradium (Credits, kein Platz).",
+          "count": "Anzahl",
+          "generate": "Kandidaten erzeugen",
+          "generating_one": "Gradium erzeugt {{count}} Kandidaten und seine Hörprobe …",
+          "generating_other": "Gradium erzeugt {{count}} Kandidaten und ihre Hörproben …",
+          "generated": "Neue Kandidaten sind da. Anhören und den besten übernehmen.",
+          "cancel": "Abbrechen",
+          "noKey": "Für Gradium fehlt der API-Schlüssel. Bitte unten unter „Gradium-Zugang“ eintragen. Versionen, Feintuning und Speichern gehen auch ohne.",
+          "empty": "Noch keine Kandidaten.",
+          "name": "Kandidat {{n}}",
+          "isAdopted": "übernommen",
+          "expired": "abgelaufen",
+          "noAudio": "keine Hörprobe",
+          "audition": "Neu anhören",
+          "auditioning": "Wird angehört …",
+          "adopt": "Übernehmen",
+          "adoptNote": "Übernehmen macht den Kandidaten bei Gradium zu einer Stimme und belegt dort einen Platz für eigene Stimmen (Free-Tarif: 3 Plätze). Danach liegt er als neue Version lokal vor.",
+          "deleteRemote": "Danach im Gradium-Konto löschen",
+          "deleteRemoteHint": "Der Platz wird laut Gradium erst zur nächsten Monatsgutschrift wieder frei. Die lokale Version bleibt erhalten.",
+          "adoptConfirm": "Jetzt übernehmen",
+          "adopting": "Wird übernommen …",
+          "adopted": "Übernommen als Version „{{label}}“."
+        },
+        "versions": {
+          "title": "3. Versionen",
+          "hint": "Lokal und ohne Netz: Jede Version lässt sich sofort mit dem lokalen Phonon und dem Probetext anhören.",
+          "empty": "Noch keine Version. Zuerst einen Kandidaten übernehmen.",
+          "published": "veröffentlicht",
+          "rename": "Umbenennen",
+          "renameSave": "Speichern",
+          "newLabel": "Neuer Name der Version",
+          "origin": {
+            "design": "aus Beschreibung",
+            "voice": "Ausgangsstimme",
+            "mix": "Feintuning"
+          }
+        },
+        "ab": {
+          "title": "Vergleichen (A/B)",
+          "a": "Version A",
+          "b": "Version B",
+          "playA": "A anhören",
+          "playB": "B anhören",
+          "playBoth": "A, dann B anhören",
+          "stop": "Stoppen"
+        },
+        "tune": {
+          "title": "4. Feintuning",
+          "hint": "Nichts wird überschrieben; jede Änderung ist eine neue Version.",
+          "a": "Basis (Version A)",
+          "b": "Mischen mit (Version B, optional)",
+          "bNone": "Nicht mischen",
+          "share": "Anteil B",
+          "shareValue": "{{value}} %",
+          "character": "Charakter",
+          "characterLow": "neutraler",
+          "characterHigh": "ausgeprägter",
+          "label": "Bezeichnung",
+          "defaultLabel": "Feinschliff {{n}}",
+          "run": "Als neue Version anlegen",
+          "running": "Wird angelegt …",
+          "created": "Version „{{label}}“ angelegt – sie wird jetzt abgespielt."
+        },
+        "publish": {
+          "title": "5. Als Stimme speichern",
+          "hint": "Die gewählte Version erscheint danach als eigene Phonon-Stimme im Vorlesen. Über „Bearbeiten“ an der Stimme geht es später hierher zurück.",
+          "version": "Version",
+          "name": "Name der Stimme",
+          "run": "Als Stimme speichern",
+          "replace": "Vorhandene Stimme ersetzen",
+          "overwrite": "Eine Stimme „{{name}}“ gibt es schon. Ersetzen?",
+          "done": "Stimme „{{name}}“ gespeichert."
+        }
+      },
       "remoteDialog": {
         "title": "Fernzugriff für {{name}} freigeben?",
         "warning": "Der Text, der vorgelesen werden soll, verlässt dann diesen Rechner und geht an einen Server unter der eingestellten Adresse.",

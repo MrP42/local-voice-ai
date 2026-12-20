@@ -893,9 +893,11 @@ fn gradium_ist_nur_ueber_die_befehle_der_oberflaeche_erreichbar() {
     let users = [
         "managers/tts/gradium.rs",
         "managers/tts/gradium/tests.rs",
+        "managers/tts/gradium/design.rs",
         "managers/tts/phonon_clone.rs",
         "managers/tts/phonon_clone/tests.rs",
         "commands/phonon_voices.rs",
+        "commands/phonon_design.rs",
     ];
     // Die Befehle selbst stehen nur in der Registrierung.
     let registration = ["lib.rs"];
@@ -904,6 +906,7 @@ fn gradium_ist_nur_ueber_die_befehle_der_oberflaeche_erreichbar() {
         "phonon_voice_clone",
         "phonon_gradium_key",
         "phonon_voice_record",
+        "phonon_design_",
     ];
     for f in &files {
         let name = rel(f);

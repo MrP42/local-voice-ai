@@ -1468,6 +1468,199 @@
           "take": "Take over to Phonon …"
         }
       },
+      "phononDesign": {
+        "openButton": "Design voice",
+        "edit": "Edit",
+        "editVoice": "Edit voice “{{name}}” in the designer",
+        "title": "Design a voice",
+        "description": "Describe a voice, let Gradium suggest candidates, refine them locally and save the best version as your own Phonon voice.",
+        "loading": "Loading drafts …",
+        "saved": "Draft “{{name}}” saved.",
+        "saveProblem": {
+          "hint": "The changes are not saved and stay in the dialog.",
+          "retry": "Try again",
+          "asNew": "Save as new draft",
+          "discard": "Discard and close"
+        },
+        "multi": "(several allowed)",
+        "count": "{{current}}/{{max}}",
+        "remove": "Remove",
+        "playNamed": "Listen: {{name}}",
+        "stopNamed": "Stop playback: {{name}}",
+        "presets": {
+          "santa": "Santa Claus",
+          "narrator": "Narrator",
+          "bedtime": "Bedtime voice",
+          "grandma": "Fairy-tale grandma",
+          "robot": "Robot"
+        },
+        "draft": {
+          "title": "Draft",
+          "label": "Draft",
+          "none": "No draft selected",
+          "new": "New draft",
+          "newName": "New voice",
+          "fromPreset": "From template …",
+          "empty": "No draft yet. Start empty or from a template – for example Santa Claus.",
+          "name": "Draft name",
+          "language": "Language",
+          "save": "Save draft",
+          "unsaved": "Unsaved changes",
+          "isPublished": "Saved as a voice",
+          "publishedName": "{{name}} (published)",
+          "delete": "Delete draft",
+          "deleteAsk": "Delete draft “{{name}}” with all candidates and versions? A voice already saved from it is kept."
+        },
+        "describe": {
+          "title": "1. Describe",
+          "prompt": "Description for Gradium",
+          "manual": "Edited by hand – traits no longer change the description.",
+          "rebuild": "Rebuild from traits",
+          "probe": "Sample text",
+          "probeHint": "Candidates and versions are played with this text."
+        },
+        "traits": {
+          "gender": {
+            "label": "Gender",
+            "male": "male",
+            "female": "female",
+            "neutral": "neutral"
+          },
+          "age": {
+            "label": "Age",
+            "child": "child",
+            "young": "young",
+            "middle": "middle-aged",
+            "older": "older",
+            "old": "old"
+          },
+          "pitch": {
+            "label": "Pitch",
+            "veryLow": "very low",
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "veryHigh": "very high"
+          },
+          "timbre": {
+            "label": "Timbre",
+            "clear": "clear",
+            "warm": "warm",
+            "rough": "rough",
+            "hoarse": "hoarse",
+            "smoker": "smoker's voice",
+            "breathy": "breathy",
+            "nasal": "nasal"
+          },
+          "pace": {
+            "label": "Pace",
+            "slow": "slow",
+            "calm": "calm",
+            "normal": "normal",
+            "lively": "lively",
+            "fast": "fast"
+          },
+          "mood": {
+            "label": "Mood",
+            "friendly": "friendly",
+            "cheerful": "cheerful",
+            "serious": "serious",
+            "mysterious": "mysterious",
+            "fatherly": "fatherly, kind",
+            "strict": "strict",
+            "excited": "excited"
+          },
+          "accent": {
+            "label": "Accent",
+            "standard": "Standard German",
+            "southern": "slightly southern German",
+            "northern": "northern German",
+            "austrian": "Austrian",
+            "swiss": "Swiss",
+            "english": "English accent",
+            "none": "none"
+          },
+          "role": "Role",
+          "rolePlaceholder": "e.g. Santa Claus bringing presents to children",
+          "freeText": "Free text",
+          "freeTextPlaceholder": "e.g. hearty, deep laugh"
+        },
+        "candidates": {
+          "title": "2. Candidates from Gradium",
+          "netNote": "Generating sends the description and sample text to Gradium (credits, no slot).",
+          "count": "Number",
+          "generate": "Generate candidates",
+          "generating_one": "Gradium is generating {{count}} candidate and its sample …",
+          "generating_other": "Gradium is generating {{count}} candidates and their samples …",
+          "generated": "New candidates are ready. Listen and adopt the best one.",
+          "cancel": "Cancel",
+          "noKey": "The Gradium API key is missing. Enter it below under “Gradium access”. Versions, fine-tuning and saving work without it.",
+          "empty": "No candidates yet.",
+          "name": "Candidate {{n}}",
+          "isAdopted": "adopted",
+          "expired": "expired",
+          "noAudio": "no sample",
+          "audition": "Listen again",
+          "auditioning": "Listening …",
+          "adopt": "Adopt",
+          "adoptNote": "Adopting turns the candidate into a voice at Gradium and uses one of your custom voice slots there (free plan: 3 slots). It is then available locally as a new version.",
+          "deleteRemote": "Delete it from the Gradium account afterwards",
+          "deleteRemoteHint": "According to Gradium, the slot only becomes free again with the next monthly credit. The local version is kept.",
+          "adoptConfirm": "Adopt now",
+          "adopting": "Adopting …",
+          "adopted": "Adopted as version “{{label}}”."
+        },
+        "versions": {
+          "title": "3. Versions",
+          "hint": "Local and offline: every version can be played right away with the local Phonon and the sample text.",
+          "empty": "No version yet. Adopt a candidate.",
+          "published": "published",
+          "rename": "Rename",
+          "renameSave": "Save",
+          "newLabel": "New version name",
+          "origin": {
+            "design": "from description",
+            "voice": "original voice",
+            "mix": "fine-tuning"
+          }
+        },
+        "ab": {
+          "title": "Compare (A/B)",
+          "a": "Version A",
+          "b": "Version B",
+          "playA": "Play A",
+          "playB": "Play B",
+          "playBoth": "Play A, then B",
+          "stop": "Stop"
+        },
+        "tune": {
+          "title": "4. Fine-tuning",
+          "hint": "Nothing is overwritten; every change becomes a new version.",
+          "a": "Base (version A)",
+          "b": "Blend with (version B, optional)",
+          "bNone": "No blending",
+          "share": "Share of B",
+          "shareValue": "{{value}} %",
+          "character": "Character",
+          "characterLow": "more neutral",
+          "characterHigh": "more pronounced",
+          "label": "Label",
+          "defaultLabel": "Refinement {{n}}",
+          "run": "Create as new version",
+          "running": "Creating …",
+          "created": "Version “{{label}}” created – playing it now."
+        },
+        "publish": {
+          "title": "5. Save as voice",
+          "hint": "The chosen version then appears as your own Phonon voice in read aloud. Use “Edit” on the voice to come back here later.",
+          "version": "Version",
+          "name": "Voice name",
+          "run": "Save as voice",
+          "replace": "Replace existing voice",
+          "overwrite": "A voice “{{name}}” already exists. Replace it?",
+          "done": "Voice “{{name}}” saved."
+        }
+      },
       "remoteDialog": {
         "title": "Allow remote access for {{name}}?",
         "warning": "The text to be read aloud will then leave this computer and go to a server at the configured address.",
