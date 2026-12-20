@@ -48,17 +48,23 @@ import {
   candidateExpired,
   clampCharacter,
   clampSamples,
-  closeSession,
-  createSession,
+  activate,
+  begin,
+  busyOf,
+  closeGuard,
+  createGuard,
   emptyTraits,
-  finishBusy,
-  openSession,
-  sessionLive,
+  end,
+  live,
+  mayShow,
+  openGuard,
   parseTraits,
+  resumeGuard,
   serializeTraits,
   weightOf,
+  type ActionKind,
+  type ActionTicket,
   type DesignPreset,
-  type DialogSession,
   type VoiceTraits,
 } from "./phononDesignModel";
 import { asPhononError } from "./phononVoicesModel";
@@ -89,6 +95,7 @@ type Busy =
   | null
   | "load"
   | "save"
+  | "switch"
   | "generate"
   | "tune"
   | "publish"
@@ -176,12 +183,16 @@ export const PhononDesigner: React.FC<Props> = ({
   const [paths, setPaths] = useState<Record<string, string>>({});
   const [playingCand, setPlayingCand] = useState<string | null>(null);
   const audio = useRef<{ el: HTMLAudioElement; url: string } | null>(null);
-  const abQueue = useRef<string | null>(null);
+  // Nach dem Ende von A startet B von selbst; die Marke ist die des A/B-Klicks.
+  const abQueue = useRef<{ version: string; ticket: ActionTicket } | null>(
+    null,
+  );
   const tryingKey = useTryingKey();
   const prevTrying = useRef<string | null>(null);
-  // Jedes Öffnen und Schließen beginnt eine neue Sitzung; späte Antworten einer alten Sitzung
-  // spielen nichts mehr ab.
-  const session = useRef<DialogSession>(createSession());
+  // Gemeinsamer Zustand aller asynchronen Aktionen (Marken, Sperre `busy`, aktiver Entwurf).
+  const guard = useRef(createGuard());
+  // Die Entwurfsliste als Ref, damit Fortsetzungen nach einem `await` den neuesten Stand sehen.
+  const draftsRef = useRef<PhononDraft[]>([]);
 
   const keyPresent = keyStatus?.present === true;
   const netBlocked = !keyPresent || keyStatus?.supported === false;
@@ -192,12 +203,66 @@ export const PhononDesigner: React.FC<Props> = ({
     setError(e.message);
   };
 
-  const remember = useCallback((d: PhononDraft) => {
-    setDraft(d);
-    setDrafts((list) =>
-      [d, ...list.filter((x) => x.id !== d.id)].sort(byUpdated),
+  // ---- Marken ----------------------------------------------------------------------------------
+  // Jede asynchrone Aktion beginnt mit `act(...)` und prüft nach JEDEM `await` mit `isLive`,
+  // BEVOR sie Zustand setzt, einen Netzauftrag (`commands.phononDesign*`) startet oder Ton
+  // abspielt. Eine Aktion mit Sperre (`busy`) gibt sie in `release` frei; das geht auch mit
+  // ungültiger Marke, damit nichts hängen bleibt, und nur für die eigene Sperre.
+
+  /** Neue Aktion (mit `busyValue`: sie sperrt die Oberfläche). `null`: es läuft schon eine. */
+  const act = (
+    kind: ActionKind,
+    busyValue: Busy = null,
+  ): ActionTicket | null => {
+    const tk = begin(guard.current, kind, busyValue);
+    if (tk && busyValue !== null) setBusy(busyValue);
+    return tk;
+  };
+
+  /** Gilt die Marke noch (Dialog offen, gleiche Sitzung, gleicher aktiver Entwurf)? */
+  const isLive = (tk: ActionTicket): boolean => live(guard.current, tk);
+
+  /** Sperre der Aktion freigeben (nur, wenn sie ihr noch gehört). */
+  const release = (tk: ActionTicket) => {
+    if (end(guard.current, tk)) setBusy(null);
+  };
+
+  /** Fehlermeldung nur zeigen, wenn die Aktion noch zur Anzeige gehört. */
+  const failFor = (tk: ActionTicket, e: PhononVoiceError) => {
+    if (isLive(tk)) fail(e);
+  };
+
+  // ---- Liste und aktiver Entwurf ---------------------------------------------------------------
+
+  const putDrafts = (next: PhononDraft[]) => {
+    draftsRef.current = next;
+    setDrafts(next);
+  };
+
+  /** Ein Ergebnis in die Liste aufnehmen (neu oder aktualisiert); ältere Stände verdrängen nichts. */
+  const upsert = (d: PhononDraft) => {
+    const cur = draftsRef.current.find((x) => x.id === d.id);
+    if (cur && cur.updated_at > d.updated_at) return;
+    putDrafts(
+      [d, ...draftsRef.current.filter((x) => x.id !== d.id)].sort(byUpdated),
     );
-  }, []);
+  };
+
+  /**
+   * Ergebnis einer Aktion: immer in die Liste, aber nur mit gültiger Marke und für den aktiven
+   * Entwurf auch in die Anzeige. Antworten von Listenabfragen laufen ebenfalls hierüber.
+   */
+  const show = (d: PhononDraft, tk: ActionTicket) => {
+    upsert(d);
+    if (!mayShow(guard.current, tk, d.id)) return;
+    setDraft(draftsRef.current.find((x) => x.id === d.id) ?? d);
+  };
+
+  /** Anderen (oder keinen) Entwurf aktiv setzen: nur eine Aktion mit gültiger Marke darf das. */
+  const go = (d: PhononDraft | null, tk: ActionTicket) => {
+    if (d) upsert(d);
+    if (activate(guard.current, tk, d?.id ?? null)) setDraft(d);
+  };
 
   // ---- Wiedergabe ------------------------------------------------------------------------------
 
@@ -221,9 +286,9 @@ export const PhononDesigner: React.FC<Props> = ({
   const playWav = async (
     bytes: number[],
     embeddingId: string,
-    token: number,
+    tk: ActionTicket,
   ) => {
-    if (!sessionLive(session.current, token)) return;
+    if (!isLive(tk)) return;
     stopAll();
     const blob = new Blob([new Uint8Array(bytes)], { type: "audio/wav" });
     const url = URL.createObjectURL(blob);
@@ -237,7 +302,7 @@ export const PhononDesigner: React.FC<Props> = ({
       await el.play();
     } catch (e) {
       stopCandidate();
-      setError(e instanceof Error ? e.message : String(e));
+      if (isLive(tk)) setError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -247,21 +312,27 @@ export const PhononDesigner: React.FC<Props> = ({
       stopCandidate();
       return;
     }
-    const token = session.current.current;
+    const tk = act("playCandidate");
+    if (!tk) return;
     const r = await run(
       commands.phononDraftCandidateAudio(draft.id, c.embedding_id),
     );
-    if (r.status === "ok") await playWav(r.data, c.embedding_id, token);
+    if (!isLive(tk)) return;
+    if (r.status === "ok") await playWav(r.data, c.embedding_id, tk);
     else fail(r.error);
   };
 
   const pathKey = (draftId: string, version: string) => `${draftId}:${version}`;
 
-  const versionPath = async (version: string): Promise<string | null> => {
+  const versionPath = async (
+    version: string,
+    tk: ActionTicket,
+  ): Promise<string | null> => {
     if (!draft) return null;
     const key = pathKey(draft.id, version);
     if (paths[key]) return paths[key];
     const r = await run(commands.phononDraftVersionPath(draft.id, version));
+    if (!isLive(tk)) return null;
     if (r.status === "error") {
       fail(r.error);
       return null;
@@ -273,12 +344,20 @@ export const PhononDesigner: React.FC<Props> = ({
   const probeText = () =>
     form?.probeText.trim() ? form.probeText.trim() : t(DEFAULT_PREVIEW_KEY);
 
-  /** Version mit dem lokalen Phonon und dem Probetext des Entwurfs anhören (zweiter Klick stoppt). */
-  const playVersion = async (version: string, keepQueue = false) => {
-    if (!keepQueue) abQueue.current = null;
+  /**
+   * Version mit dem lokalen Phonon und dem Probetext des Entwurfs anhören (zweiter Klick
+   * stoppt). Beim A/B-Vergleich kommt die Marke des Vergleichs mit.
+   */
+  const playVersion = async (
+    version: string,
+    opts: { keepQueue?: boolean; ticket?: ActionTicket } = {},
+  ) => {
+    const tk = opts.ticket ?? act("playVersion");
+    if (!tk) return;
+    if (!opts.keepQueue) abQueue.current = null;
     stopCandidate();
-    const path = await versionPath(version);
-    if (!path) return;
+    const path = await versionPath(version, tk);
+    if (!path || !isLive(tk)) return;
     await toggleTry(phononTarget(path), probeText());
   };
 
@@ -289,27 +368,37 @@ export const PhononDesigner: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    const s = session.current;
-    return () => closeSession(s);
+    const g = guard.current;
+    return () => {
+      closeGuard(g);
+      abQueue.current = null;
+    };
   }, []);
 
-  // A/B: nach dem Ende von A startet B von selbst.
+  // A/B: nach dem Ende von A startet B von selbst (nur mit noch gültiger Marke).
   useEffect(() => {
     const before = prevTrying.current;
     prevTrying.current = tryingKey;
     if (before && !tryingKey && abQueue.current) {
       const next = abQueue.current;
       abQueue.current = null;
-      void playVersion(next, true);
+      if (isLive(next.ticket)) {
+        void playVersion(next.version, {
+          keepQueue: true,
+          ticket: next.ticket,
+        });
+      }
     }
     // playVersion hängt an Zustand, der hier nur gelesen wird.
   }, [tryingKey]);
 
   const playAB = async () => {
     if (!abA || !abB) return;
+    const tk = act("ab");
+    if (!tk) return;
     stopAll();
-    await playVersion(abA, true);
-    abQueue.current = abB;
+    await playVersion(abA, { keepQueue: true, ticket: tk });
+    if (isLive(tk)) abQueue.current = { version: abB, ticket: tk };
   };
 
   // ---- Laden und Speichern ---------------------------------------------------------------------
@@ -356,45 +445,48 @@ export const PhononDesigner: React.FC<Props> = ({
     if (!ids.includes(pubVersion)) setPubVersion(last);
   }, [draft?.versions]);
 
+  // Laden: jedes Öffnen beginnt eine neue Sitzung; eine Antwort der alten gilt nicht mehr.
   useEffect(() => {
+    const g = guard.current;
     if (!open) {
-      closeSession(session.current);
+      closeGuard(g);
       stopAll();
       return;
     }
-    openSession(session.current);
-    let alive = true;
+    openGuard(g);
+    const tk = act("load", "load");
+    if (!tk) return;
     setDraft(null);
-    setDrafts([]);
+    putDrafts([]);
     setPaths({});
     setSamples(SAMPLES_DEFAULT);
     setDeleteRemote(true);
     resetSections();
-    setBusy("load");
     void (async () => {
-      const list = await run(commands.phononDraftsList());
-      const all = list.status === "ok" ? [...list.data].sort(byUpdated) : [];
-      if (list.status === "error") fail(list.error);
-      let current: PhononDraft | null = all[0] ?? null;
-      if (voiceId) {
-        const r = await run(commands.phononDraftForVoice(voiceId));
-        if (r.status === "ok") current = r.data;
-        else fail(r.error);
+      try {
+        const list = await run(commands.phononDraftsList());
+        if (!isLive(tk)) return;
+        const all = list.status === "ok" ? [...list.data].sort(byUpdated) : [];
+        if (list.status === "error") fail(list.error);
+        let current: PhononDraft | null = all[0] ?? null;
+        if (voiceId) {
+          const r = await run(commands.phononDraftForVoice(voiceId));
+          if (!isLive(tk)) return;
+          if (r.status === "ok") current = r.data;
+          else fail(r.error);
+        }
+        putDrafts(
+          current
+            ? [current, ...all.filter((d) => d.id !== current?.id)].sort(
+                byUpdated,
+              )
+            : all,
+        );
+        go(current, tk);
+      } finally {
+        release(tk);
       }
-      if (!alive) return;
-      setDrafts(
-        current
-          ? [current, ...all.filter((d) => d.id !== current?.id)].sort(
-              byUpdated,
-            )
-          : all,
-      );
-      setDraft(current);
-      setBusy(null);
     })();
-    return () => {
-      alive = false;
-    };
   }, [open, voiceId]);
 
   useEffect(() => () => stopCandidate(), [stopCandidate]);
@@ -410,11 +502,10 @@ export const PhononDesigner: React.FC<Props> = ({
     );
   }, [draft, form]);
 
-  /** Entwurf mit dem aktuellen Formular speichern; liefert den gespeicherten Stand. */
-  const persist = async (): Promise<PhononDraft | null> => {
-    if (!draft || !form) return draft;
-    if (!dirty) return draft;
-    const r = await run(
+  /** Das Formular in den Entwurf schreiben (`null`: nichts zu tun). Ohne Marke, nur für „Schließen“. */
+  const writeDraft = async (): Promise<Res<PhononDraft> | null> => {
+    if (!draft || !form || !dirty) return null;
+    return run(
       commands.phononDraftUpdate(draft.id, {
         name: form.name.trim() || draft.name,
         language: form.language,
@@ -423,75 +514,122 @@ export const PhononDesigner: React.FC<Props> = ({
         probe_text: form.probeText,
       }),
     );
+  };
+
+  type Persisted =
+    { state: "ok"; draft: PhononDraft } | { state: "failed" | "stale" };
+
+  /**
+   * Entwurf mit dem aktuellen Formular speichern. `ok`: gespeichert, die Marke gilt noch;
+   * `failed`: Fehler (schon gemeldet); `stale`: die Marke ist inzwischen ungültig. In beiden
+   * letzten Fällen bricht die Aktion ab, bevor sie etwas Weiteres startet.
+   */
+  const persist = async (tk: ActionTicket): Promise<Persisted> => {
+    if (!draft || !form || !isLive(tk)) return { state: "stale" };
+    const r = await writeDraft();
+    if (r === null) return { state: "ok", draft };
     if (r.status === "error") {
-      fail(r.error);
-      return null;
+      failFor(tk, r.error);
+      return { state: "failed" };
     }
-    remember(r.data);
-    return r.data;
+    show(r.data, tk);
+    return isLive(tk) ? { state: "ok", draft: r.data } : { state: "stale" };
   };
 
   const save = async () => {
-    setBusy("save");
-    setError(null);
-    const d = await persist();
-    setBusy(null);
-    if (d) setNotice(t(`${P}.saved`, { name: d.name }));
+    const tk = act("save", "save");
+    if (!tk) return;
+    try {
+      setError(null);
+      const p = await persist(tk);
+      if (p.state === "ok" && isLive(tk)) {
+        setNotice(t(`${P}.saved`, { name: p.draft.name }));
+      }
+    } finally {
+      release(tk);
+    }
   };
 
   const switchTo = async (id: string) => {
     if (draft?.id === id) return;
-    stopAll();
-    if ((await persist()) === null && draft) return;
-    const next = drafts.find((d) => d.id === id) ?? null;
-    setDraft(next);
+    const tk = act("switch", "switch");
+    if (!tk) return;
+    try {
+      stopAll();
+      if (draft && (await persist(tk)).state !== "ok") return;
+      if (!isLive(tk)) return;
+      go(draftsRef.current.find((d) => d.id === id) ?? null, tk);
+    } finally {
+      release(tk);
+    }
   };
 
   const createDraft = async (preset: DesignPreset | null) => {
-    stopAll();
-    if ((await persist()) === null && draft) return;
-    setBusy("save");
-    setError(null);
-    const traits = preset ? preset.traits : emptyTraits();
-    const r = await run(
-      commands.phononDraftCreate(
-        preset ? t(`${P}.presets.${preset.id}`) : t(`${P}.draft.newName`),
-        preset?.language ?? "de",
-        serializeTraits(traits, false),
-        buildPrompt(traits),
-        preset?.probeText ?? "",
-      ),
-    );
-    setBusy(null);
-    if (r.status === "ok") remember(r.data);
-    else fail(r.error);
+    const tk = act("create", "switch");
+    if (!tk) return;
+    try {
+      stopAll();
+      if (draft && (await persist(tk)).state !== "ok") return;
+      if (!isLive(tk)) return;
+      setError(null);
+      const traits = preset ? preset.traits : emptyTraits();
+      const r = await run(
+        commands.phononDraftCreate(
+          preset ? t(`${P}.presets.${preset.id}`) : t(`${P}.draft.newName`),
+          preset?.language ?? "de",
+          serializeTraits(traits, false),
+          buildPrompt(traits),
+          preset?.probeText ?? "",
+        ),
+      );
+      if (r.status === "ok") go(r.data, tk);
+      else failFor(tk, r.error);
+    } finally {
+      release(tk);
+    }
   };
 
   const deleteDraft = async () => {
     if (!draft) return;
-    stopAll();
-    setBusy("save");
-    const r = await run(commands.phononDraftDelete(draft.id));
-    setBusy(null);
-    setConfirmDelete(false);
-    if (r.status === "error") {
-      fail(r.error);
-      return;
+    const id = draft.id;
+    const tk = act("delete", "save");
+    if (!tk) return;
+    try {
+      stopAll();
+      const r = await run(commands.phononDraftDelete(id));
+      if (r.status === "ok") {
+        putDrafts(draftsRef.current.filter((d) => d.id !== id));
+      }
+      if (!isLive(tk)) return;
+      setConfirmDelete(false);
+      if (r.status === "error") {
+        fail(r.error);
+        return;
+      }
+      go(draftsRef.current[0] ?? null, tk);
+    } finally {
+      release(tk);
     }
-    const rest = drafts.filter((d) => d.id !== draft.id);
-    setDrafts(rest);
-    setDraft(rest[0] ?? null);
   };
 
   const close = () => {
-    if (busy === "generate" || busy?.startsWith("adopt:")) return;
-    closeSession(session.current);
-    if (busy?.startsWith("audition:")) void commands.phononDesignCancel();
+    const g = guard.current;
+    const holding = busyOf(g);
+    if (holding === "generate" || holding?.startsWith("adopt:")) return;
+    // Alles, was gerade läuft, verliert seine Marke und startet nichts mehr.
+    closeGuard(g);
+    if (holding?.startsWith("audition:")) void commands.phononDesignCancel();
     stopAll();
     // Schlägt das Speichern fehl, bleibt der Dialog offen und zeigt die Meldung.
     void (async () => {
-      if (!draft || (await persist()) !== null) onClose();
-      else openSession(session.current);
+      const r = await writeDraft();
+      if (r === null || r.status === "ok") {
+        if (r) upsert(r.data);
+        onClose();
+        return;
+      }
+      resumeGuard(g);
+      fail(r.error);
     })();
   };
 
@@ -520,156 +658,172 @@ export const PhononDesigner: React.FC<Props> = ({
 
   const generate = async () => {
     if (!draft) return;
-    stopAll();
-    setError(null);
-    setNotice(null);
-    setBusy("generate");
-    const saved = await persist();
-    if (!saved) {
-      setBusy(null);
-      return;
+    const tk = act("generate", "generate");
+    if (!tk) return;
+    try {
+      stopAll();
+      setError(null);
+      setNotice(null);
+      const p = await persist(tk);
+      if (p.state !== "ok") return;
+      const r = await run(
+        commands.phononDesignGenerate(p.draft.id, clampSamples(samples), null),
+      );
+      release(tk);
+      if (r.status === "ok") show(r.data, tk);
+      if (!isLive(tk)) return;
+      if (r.status === "ok") setNotice(t(`${P}.candidates.generated`));
+      else fail(r.error);
+    } finally {
+      release(tk);
     }
-    const r = await run(
-      commands.phononDesignGenerate(saved.id, clampSamples(samples), null),
-    );
-    setBusy(null);
-    if (r.status === "ok") {
-      remember(r.data);
-      setNotice(t(`${P}.candidates.generated`));
-    } else fail(r.error);
   };
 
   const audition = async (c: DraftCandidate) => {
     if (!draft) return;
-    const token = session.current.current;
-    const key: Busy = `audition:${c.embedding_id}`;
-    stopAll();
-    setError(null);
-    setBusy(key);
-    const saved = await persist();
-    if (!saved) {
-      setBusy((b) => finishBusy(b, key as string));
-      return;
+    const tk = act("audition", `audition:${c.embedding_id}`);
+    if (!tk) return;
+    try {
+      stopAll();
+      setError(null);
+      const p = await persist(tk);
+      if (p.state !== "ok") return;
+      const r = await run(
+        commands.phononDesignAudition(p.draft.id, c.embedding_id),
+      );
+      // Sperre immer abschließen, auch wenn der Dialog inzwischen zu war.
+      release(tk);
+      if (!isLive(tk)) return;
+      if (r.status === "error") {
+        fail(r.error);
+        return;
+      }
+      // Die neue Hörprobe liegt jetzt im Entwurf; Liste auffrischen.
+      const list = await run(commands.phononDraftsList());
+      if (list.status === "ok") {
+        const fresh = list.data.find((d) => d.id === p.draft.id);
+        if (fresh) show(fresh, tk);
+      }
+      await playWav(r.data, c.embedding_id, tk);
+    } finally {
+      release(tk);
     }
-    const r = await run(
-      commands.phononDesignAudition(saved.id, c.embedding_id),
-    );
-    // `busy` immer abschließen, auch wenn der Dialog inzwischen zu war.
-    setBusy((b) => finishBusy(b, key as string));
-    if (!sessionLive(session.current, token)) return;
-    if (r.status === "error") {
-      fail(r.error);
-      return;
-    }
-    // Die neue Hörprobe liegt jetzt im Entwurf; Liste auffrischen.
-    const list = await run(commands.phononDraftsList());
-    if (list.status === "ok") {
-      const fresh = list.data.find((d) => d.id === saved.id);
-      if (fresh) remember(fresh);
-    }
-    await playWav(r.data, c.embedding_id, token);
   };
 
   const adopt = async (c: DraftCandidate) => {
     if (!draft) return;
-    stopAll();
-    setError(null);
-    setNotice(null);
-    setBusy(`adopt:${c.embedding_id}`);
-    const saved = await persist();
-    if (!saved) {
-      setBusy(null);
-      return;
+    const tk = act("adopt", `adopt:${c.embedding_id}`);
+    if (!tk) return;
+    try {
+      stopAll();
+      setError(null);
+      setNotice(null);
+      const p = await persist(tk);
+      if (p.state !== "ok") return;
+      const before = new Set(p.draft.versions.map((v) => v.id));
+      const r = await run(
+        commands.phononDesignAdopt(p.draft.id, c.embedding_id, deleteRemote),
+      );
+      release(tk);
+      if (r.status === "ok") show(r.data, tk);
+      if (!isLive(tk)) return;
+      setAdoptAsk(null);
+      if (r.status === "error") {
+        fail(r.error);
+        return;
+      }
+      const added = r.data.versions.find((v) => !before.has(v.id));
+      setNotice(t(`${P}.candidates.adopted`, { label: added?.label ?? "" }));
+    } finally {
+      release(tk);
     }
-    const before = new Set(saved.versions.map((v) => v.id));
-    const r = await run(
-      commands.phononDesignAdopt(saved.id, c.embedding_id, deleteRemote),
-    );
-    setBusy(null);
-    setAdoptAsk(null);
-    if (r.status === "error") {
-      fail(r.error);
-      return;
-    }
-    remember(r.data);
-    const added = r.data.versions.find((v) => !before.has(v.id));
-    setNotice(t(`${P}.candidates.adopted`, { label: added?.label ?? "" }));
   };
 
   const removeCandidate = async (c: DraftCandidate) => {
     if (!draft) return;
+    const tk = act("removeCandidate");
+    if (!tk) return;
     if (playingCand === c.embedding_id) stopCandidate();
     const r = await run(
       commands.phononDraftRemoveCandidate(draft.id, c.embedding_id),
     );
-    if (r.status === "ok") remember(r.data);
-    else fail(r.error);
+    if (r.status === "ok") show(r.data, tk);
+    else failFor(tk, r.error);
   };
 
   // ---- Versionen (lokal) -----------------------------------------------------------------------
 
   const removeVersion = async (v: DraftVersion) => {
     if (!draft) return;
+    const tk = act("removeVersion");
+    if (!tk) return;
     stopAll();
     const r = await run(commands.phononDraftRemoveVersion(draft.id, v.id));
-    if (r.status === "ok") remember(r.data);
-    else fail(r.error);
+    if (r.status === "ok") show(r.data, tk);
+    else failFor(tk, r.error);
   };
 
   const renameVersion = async () => {
     if (!draft || !renaming) return;
     const label = renaming.label.trim();
     if (!label) return;
+    const tk = act("renameVersion");
+    if (!tk) return;
     const r = await run(
       commands.phononDraftRenameVersion(draft.id, renaming.version, label),
     );
     if (r.status === "ok") {
-      remember(r.data);
-      setRenaming(null);
-    } else fail(r.error);
+      show(r.data, tk);
+      if (isLive(tk)) setRenaming(null);
+    } else failFor(tk, r.error);
   };
 
   const tune = async () => {
     if (!draft || !tuneA) return;
-    stopAll();
-    setError(null);
-    setNotice(null);
-    setBusy("tune");
-    const saved = await persist();
-    if (!saved) {
-      setBusy(null);
-      return;
-    }
-    const before = new Set(saved.versions.map((v) => v.id));
-    const b = tuneB && tuneB !== tuneA ? tuneB : null;
-    const label =
-      tuneLabel.trim() ||
-      t(`${P}.tune.defaultLabel`, { n: saved.versions.length + 1 });
-    const r = await run(
-      commands.phononDraftTune(saved.id, {
-        a: tuneA,
-        b,
-        weight: b ? weightOf(tuneShare) : 0,
-        character: clampCharacter(character),
-        label: label.slice(0, DRAFT_NAME_MAX),
-      }),
-    );
-    setBusy(null);
-    if (r.status === "error") {
-      fail(r.error);
-      return;
-    }
-    remember(r.data);
-    setTuneLabel("");
-    const added = r.data.versions.find((v) => !before.has(v.id));
-    if (added) {
-      setNotice(t(`${P}.tune.created`, { label: added.label }));
-      // Sofort anhören: dafür den Pfad direkt holen (der Zustand ist noch alt).
-      const p = await run(commands.phononDraftVersionPath(r.data.id, added.id));
-      if (p.status === "ok") {
-        setPaths((x) => ({ ...x, [pathKey(r.data.id, added.id)]: p.data }));
-        await toggleTry(phononTarget(p.data), probeText());
+    const tk = act("tune", "tune");
+    if (!tk) return;
+    try {
+      stopAll();
+      setError(null);
+      setNotice(null);
+      const p = await persist(tk);
+      if (p.state !== "ok") return;
+      const saved = p.draft;
+      const before = new Set(saved.versions.map((v) => v.id));
+      const b = tuneB && tuneB !== tuneA ? tuneB : null;
+      const label =
+        tuneLabel.trim() ||
+        t(`${P}.tune.defaultLabel`, { n: saved.versions.length + 1 });
+      const r = await run(
+        commands.phononDraftTune(saved.id, {
+          a: tuneA,
+          b,
+          weight: b ? weightOf(tuneShare) : 0,
+          character: clampCharacter(character),
+          label: label.slice(0, DRAFT_NAME_MAX),
+        }),
+      );
+      release(tk);
+      if (r.status === "ok") show(r.data, tk);
+      if (!isLive(tk)) return;
+      if (r.status === "error") {
+        fail(r.error);
+        return;
       }
+      setTuneLabel("");
+      const added = r.data.versions.find((v) => !before.has(v.id));
+      if (added) {
+        setNotice(t(`${P}.tune.created`, { label: added.label }));
+        // Sofort anhören: dafür den Pfad direkt holen (der Zustand ist noch alt).
+        const pr = await run(
+          commands.phononDraftVersionPath(r.data.id, added.id),
+        );
+        if (!isLive(tk) || pr.status !== "ok") return;
+        setPaths((x) => ({ ...x, [pathKey(r.data.id, added.id)]: pr.data }));
+        await toggleTry(phononTarget(pr.data), probeText());
+      }
+    } finally {
+      release(tk);
     }
   };
 
@@ -677,41 +831,45 @@ export const PhononDesigner: React.FC<Props> = ({
 
   const publish = async (overwrite: boolean) => {
     if (!draft || !pubVersion || !pubName.trim()) return;
-    stopAll();
-    setError(null);
-    setNotice(null);
-    setBusy("publish");
-    const saved = await persist();
-    if (!saved) {
-      setBusy(null);
-      return;
-    }
-    const r = await run(
-      commands.phononDraftPublish(
-        saved.id,
-        pubVersion,
-        pubName.trim(),
-        overwrite,
-      ),
-    );
-    setBusy(null);
-    if (r.status === "error") {
-      if (r.error.kind === "exists") {
-        setAskOverwrite(true);
+    const tk = act("publish", "publish");
+    if (!tk) return;
+    try {
+      stopAll();
+      setError(null);
+      setNotice(null);
+      const p = await persist(tk);
+      if (p.state !== "ok") return;
+      const r = await run(
+        commands.phononDraftPublish(
+          p.draft.id,
+          pubVersion,
+          pubName.trim(),
+          overwrite,
+        ),
+      );
+      release(tk);
+      // Die Stimme gibt es jetzt: die Stimmenliste darüber informieren, wie der Dialog auch steht.
+      if (r.status === "ok") onPublished(r.data);
+      if (!isLive(tk)) return;
+      if (r.status === "error") {
+        if (r.error.kind === "exists") {
+          setAskOverwrite(true);
+          return;
+        }
+        setAskOverwrite(false);
+        fail(r.error);
         return;
       }
       setAskOverwrite(false);
-      fail(r.error);
-      return;
+      setNotice(t(`${P}.publish.done`, { name: r.data.name }));
+      const list = await run(commands.phononDraftsList());
+      if (list.status === "ok") {
+        const fresh = list.data.find((d) => d.id === p.draft.id);
+        if (fresh) show(fresh, tk);
+      }
+    } finally {
+      release(tk);
     }
-    setAskOverwrite(false);
-    setNotice(t(`${P}.publish.done`, { name: r.data.name }));
-    const list = await run(commands.phononDraftsList());
-    if (list.status === "ok") {
-      const fresh = list.data.find((d) => d.id === saved.id);
-      if (fresh) remember(fresh);
-    }
-    onPublished(r.data);
   };
 
   // ---- Anzeige ----------------------------------------------------------------------------------

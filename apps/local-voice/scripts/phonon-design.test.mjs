@@ -136,27 +136,126 @@ test("Regler: Gewicht, Charakter und Anzahl begrenzt", () => {
   assert.equal(clampSamples(Number.NaN), 3);
 });
 
-test("Dialog: schließen, öffnen, anhören – alte Antwort spielt nicht, busy wird frei", async () => {
-  const m =
-    await import("../src/components/settings/tts/providers/phononDesignModel.ts");
-  const s = m.createSession();
-  const first = m.openSession(s);
-  // „Neu anhören“ startet in Sitzung 1 …
-  let busy = "audition:vox_emb_1";
-  const token = first;
-  // … der Dialog wird geschlossen und wieder geöffnet, bevor die Antwort kommt.
-  m.closeSession(s);
-  const second = m.openSession(s);
-  // Antwort der alten Sitzung: busy schließen, aber nicht abspielen.
-  busy = m.finishBusy(busy, "audition:vox_emb_1");
-  assert.equal(busy, null);
-  assert.equal(m.sessionLive(s, token), false);
-  // Ein neues Anhören in der neuen Sitzung wirkt.
-  assert.equal(m.sessionLive(s, second), true);
-  // Eine inzwischen begonnene andere Aktion wird nicht überschrieben.
-  assert.equal(m.finishBusy("load", "audition:vox_emb_1"), "load");
-  m.closeSession(s);
-  assert.equal(m.sessionLive(s, second), false);
+const MODEL = "../src/components/settings/tts/providers/phononDesignModel.ts";
+
+/** Dialog offen, Entwurf A aktiv (so, wie die Komponente nach dem Laden dasteht). */
+const openWith = async (draftId = "A") => {
+  const m = await import(MODEL);
+  const g = m.createGuard();
+  m.openGuard(g);
+  const load = m.begin(g, "load", "load");
+  assert.ok(load);
+  assert.ok(m.activate(g, load, draftId));
+  assert.equal(m.end(g, load), true);
+  return { m, g };
+};
+
+test("Marke: gilt nur im offenen Dialog, in der Sitzung und beim aktiven Entwurf", async () => {
+  const { m, g } = await openWith("A");
+  const tk = m.begin(g, "playVersion");
+  assert.deepEqual(
+    { session: tk.session, draftId: tk.draftId, kind: tk.kind },
+    { session: g.session, draftId: "A", kind: "playVersion" },
+  );
+  assert.equal(m.live(g, tk), true);
+  // Laufende Nummern zählen hoch.
+  assert.ok(m.begin(g, "playVersion").n > tk.n);
+  // Anderer Entwurf aktiv: die Marke von A gilt nicht mehr.
+  const switching = m.begin(g, "switch", "switch");
+  assert.equal(m.activate(g, switching, "B"), true);
+  assert.equal(m.live(g, tk), false);
+  assert.equal(
+    m.live(g, switching),
+    false,
+    "die wechselnde Aktion ist danach zu Ende",
+  );
+  const onB = m.begin(g, "removeVersion");
+  assert.equal(onB.draftId, "B");
+  assert.equal(m.live(g, onB), true);
+  // Schließen und neu öffnen: alle alten Marken sind ungültig.
+  m.closeGuard(g);
+  assert.equal(m.live(g, onB), false);
+  m.openGuard(g);
+  assert.equal(m.live(g, onB), false);
+  assert.equal(g.draftId, null, "neue Sitzung beginnt ohne aktiven Entwurf");
+});
+
+test("Marke: nur eine Aktion mit gültiger Marke setzt den aktiven Entwurf", async () => {
+  const { m, g } = await openWith("A");
+  const old = m.begin(g, "create", "switch");
+  m.end(g, old);
+  const winner = m.begin(g, "switch", "switch");
+  assert.equal(m.activate(g, winner, "B"), true);
+  // Die ältere Aktion kommt zu spät: Entwurf bleibt B.
+  assert.equal(m.activate(g, old, "C"), false);
+  assert.equal(g.draftId, "B");
+  // Geschlossen: niemand setzt mehr etwas.
+  const late = m.begin(g, "switch");
+  m.closeGuard(g);
+  assert.equal(m.activate(g, late, "A"), false);
+  assert.equal(g.draftId, "B");
+});
+
+test("Ergebnis anzeigen: nur für den Entwurf der Marke", async () => {
+  const { m, g } = await openWith("A");
+  const tk = m.begin(g, "audition", "audition:e1");
+  assert.equal(m.mayShow(g, tk, "A"), true);
+  assert.equal(m.mayShow(g, tk, "B"), false);
+  const other = m.begin(g, "switch");
+  m.activate(g, other, "B");
+  assert.equal(m.mayShow(g, tk, "A"), false);
+});
+
+test("Sperre gehört einer Aktion: nur sie gibt sie frei, auch mit ungültiger Marke", async () => {
+  const { m, g } = await openWith("A");
+  const first = m.begin(g, "audition", "audition:e1");
+  assert.equal(m.busyOf(g), "audition:e1");
+  // Eine zweite sperrende Aktion startet nicht, solange die erste läuft.
+  assert.equal(m.begin(g, "generate", "generate"), null);
+  // Dialog schließen und neu öffnen: das Laden übernimmt die Sperre.
+  m.closeGuard(g);
+  m.openGuard(g);
+  const load = m.begin(g, "load", "load");
+  assert.equal(m.busyOf(g), "load");
+  // Antwort der alten Aktion: ungültig, gibt aber die fremde Sperre nicht frei.
+  assert.equal(m.live(g, first), false);
+  assert.equal(m.end(g, first), false);
+  assert.equal(m.busyOf(g), "load");
+  assert.equal(m.end(g, load), true);
+  assert.equal(m.busyOf(g), null);
+  // Eine Aktion mit ungültiger Marke gibt ihre eigene Sperre sehr wohl frei (kein Hängenbleiben).
+  const own = m.begin(g, "tune", "tune");
+  m.closeGuard(g);
+  assert.equal(m.live(g, own), false);
+  assert.equal(m.end(g, own), true);
+  assert.equal(m.busyOf(g), null);
+  // Zweites end ist wirkungslos.
+  assert.equal(m.end(g, own), false);
+});
+
+test("Aktionen ohne Sperre starten immer und berühren die Sperre nicht", async () => {
+  const { m, g } = await openWith("A");
+  const holder = m.begin(g, "publish", "publish");
+  const play = m.begin(g, "playCandidate");
+  assert.ok(play);
+  assert.equal(m.end(g, play), false);
+  assert.equal(m.busyOf(g), "publish");
+  assert.equal(m.end(g, holder), true);
+});
+
+test("Schließen gescheitert: der Dialog gilt wieder, der aktive Entwurf bleibt", async () => {
+  const { m, g } = await openWith("A");
+  const before = m.begin(g, "save");
+  m.closeGuard(g);
+  m.resumeGuard(g);
+  assert.equal(g.open, true);
+  assert.equal(g.draftId, "A");
+  assert.equal(
+    m.live(g, before),
+    false,
+    "Aktionen von vor dem Schließen bleiben tot",
+  );
+  assert.equal(m.live(g, m.begin(g, "save")), true);
 });
 
 test("Übernehmen: abgelaufen nur mit gesicherter Gradium-Kennung", async () => {

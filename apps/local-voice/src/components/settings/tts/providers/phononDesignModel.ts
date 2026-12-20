@@ -503,33 +503,129 @@ export const canAdopt = (
 ): boolean =>
   !c.adopted && (!!c.remote_uid || !candidateExpired(c.expires_at, now));
 
+// ---- Marken für asynchrone Aktionen ---------------------------------------------------------
+
+/** Art einer Aktion (nur zur Unterscheidung und für Tests; die Prüfung ist für alle gleich). */
+export type ActionKind =
+  | "load"
+  | "save"
+  | "switch"
+  | "create"
+  | "delete"
+  | "close"
+  | "generate"
+  | "audition"
+  | "playCandidate"
+  | "adopt"
+  | "removeCandidate"
+  | "playVersion"
+  | "renameVersion"
+  | "removeVersion"
+  | "tune"
+  | "publish"
+  | "ab";
+
 /**
- * Sitzung des Dialogs: jedes Öffnen und Schließen vergibt eine neue Kennung. Eine Fortsetzung
- * (Antwort aus dem Netz) wirkt nur, wenn ihre Kennung noch die aktuelle und der Dialog offen ist.
+ * Marke einer Aktion: Dialogsitzung, aktiver Entwurf und laufende Nummer beim Start. Nach jedem
+ * `await` fragt die Aktion {@link live}, BEVOR sie Zustand setzt, einen Netzauftrag startet oder
+ * Ton abspielt.
  */
-export interface DialogSession {
-  current: number;
-  open: boolean;
+export interface ActionTicket {
+  readonly session: number;
+  readonly draftId: string | null;
+  readonly n: number;
+  readonly kind: ActionKind;
 }
 
-export const createSession = (): DialogSession => ({ current: 0, open: false });
+/**
+ * Gemeinsamer Zustand aller Aktionen eines Dialogs: Sitzung (jedes Öffnen und Schließen zählt
+ * hoch), aktiver Entwurf, Aktionszähler und wer gerade `busy` hält.
+ */
+export interface ActionGuard {
+  session: number;
+  open: boolean;
+  draftId: string | null;
+  seq: number;
+  busy: { owner: number; value: string } | null;
+}
 
-export const openSession = (s: DialogSession): number => {
-  s.current += 1;
-  s.open = true;
-  return s.current;
+export const createGuard = (): ActionGuard => ({
+  session: 0,
+  open: false,
+  draftId: null,
+  seq: 0,
+  busy: null,
+});
+
+/** Dialog öffnet: neue Sitzung, noch kein aktiver Entwurf. */
+export const openGuard = (g: ActionGuard): void => {
+  g.session += 1;
+  g.open = true;
+  g.draftId = null;
 };
 
-export const closeSession = (s: DialogSession): void => {
-  s.current += 1;
-  s.open = false;
+/** Dialog schließt: alle laufenden Aktionen verlieren ihre Marke. */
+export const closeGuard = (g: ActionGuard): void => {
+  g.session += 1;
+  g.open = false;
 };
 
-export const sessionLive = (s: DialogSession, token: number): boolean =>
-  s.open && s.current === token;
+/** Schließen ist gescheitert, der Dialog bleibt offen (der aktive Entwurf bleibt). */
+export const resumeGuard = (g: ActionGuard): void => {
+  g.session += 1;
+  g.open = true;
+};
 
-/** `busy` nach einer Aktion abschließen, ohne eine inzwischen begonnene andere zu überschreiben. */
-export const finishBusy = <T extends string | null>(
-  current: T,
-  key: string,
-): T | null => (current === key ? null : current);
+/**
+ * Neue Aktion. Mit `busy` hält sie die Sperre der Oberfläche, bis sie {@link end}et; läuft
+ * schon eine andere Aktion mit Sperre, ist die Antwort `null` (nicht starten). Nur „load“ (der
+ * Dialog öffnet) übernimmt die Sperre immer.
+ */
+export const begin = (
+  g: ActionGuard,
+  kind: ActionKind,
+  busy: string | null = null,
+): ActionTicket | null => {
+  if (busy !== null && g.busy !== null && kind !== "load") return null;
+  g.seq += 1;
+  if (busy !== null) g.busy = { owner: g.seq, value: busy };
+  return { session: g.session, draftId: g.draftId, n: g.seq, kind };
+};
+
+/** Gilt die Marke noch? Nein = Dialog zu oder neu geöffnet, oder anderer Entwurf aktiv. */
+export const live = (g: ActionGuard, t: ActionTicket): boolean =>
+  g.open && g.session === t.session && g.draftId === t.draftId;
+
+/**
+ * Aktion ist fertig. Gibt die Sperre nur frei, wenn sie ihr noch gehört (auch bei ungültiger
+ * Marke, damit `busy` nie hängen bleibt); die Antwort sagt, ob freigegeben wurde.
+ */
+export const end = (g: ActionGuard, t: ActionTicket): boolean => {
+  if (g.busy?.owner !== t.n) return false;
+  g.busy = null;
+  return true;
+};
+
+/** Wert der Sperre (`null` = frei). */
+export const busyOf = (g: ActionGuard): string | null => g.busy?.value ?? null;
+
+/**
+ * Einen Entwurf (oder keinen) als aktiv setzen: nur mit gültiger Marke. Danach gilt die Marke
+ * selbst nicht mehr (der Entwurf hat gewechselt), die Aktion ist damit zu Ende.
+ */
+export const activate = (
+  g: ActionGuard,
+  t: ActionTicket,
+  draftId: string | null,
+): boolean => {
+  if (!live(g, t)) return false;
+  g.draftId = draftId;
+  return true;
+};
+
+/** Darf die Aktion das Ergebnis für diesen Entwurf in die Anzeige übernehmen? */
+export const mayShow = (
+  g: ActionGuard,
+  t: ActionTicket,
+  draftId: string,
+): boolean => live(g, t) && t.draftId === draftId;
