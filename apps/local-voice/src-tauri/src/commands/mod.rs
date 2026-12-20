@@ -38,6 +38,7 @@ pub mod models;
 pub mod pages;
 pub mod pages_package;
 pub mod people; // M5-P5d
+pub mod phonon_design;
 pub mod phonon_voices;
 pub mod presenter; // Etappe 4: Uebergabe an den WAI Presenter
 pub mod project_minutes; // G3 (#70)

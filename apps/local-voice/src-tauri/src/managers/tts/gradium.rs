@@ -199,6 +199,12 @@ enum Step {
     Create,
     Poll,
     Blob,
+    /// Kandidaten aus einer Beschreibung erzeugen.
+    Design,
+    /// Kandidat zur Stimme machen (belegt einen Platz).
+    Convert,
+    /// Kandidat probehören.
+    Audition,
 }
 
 /// `uid` nur aus unschädlichen Zeichen: sie kommt vom Server und landet in Adressen.
@@ -476,6 +482,14 @@ impl Client {
                 GradiumErrorKind::Server,
                 format!("Der Gradium-Server meldet einen Fehler (HTTP {code}). Später erneut versuchen."),
             ),
+            409 if matches!(step, Step::Convert) => self.fail(
+                GradiumErrorKind::QuotaOrRate,
+                format!("Gradium nimmt den Kandidaten nicht an (HTTP 409){detail}. Meist sind alle Plätze für eigene Stimmen belegt (Free: 3); ein Platz einer heruntergeladenen Stimme wird erst zur nächsten Monatsgutschrift frei."),
+            ),
+            400..=499 if matches!(step, Step::Design) => self.fail(
+                GradiumErrorKind::BadAudio,
+                format!("Gradium hat die Beschreibung abgelehnt (HTTP {code}){detail}. Beschreibung kürzen (höchstens 500 Zeichen) oder anders formulieren."),
+            ),
             400..=499 if matches!(step, Step::Create) => self.fail(
                 GradiumErrorKind::BadAudio,
                 format!("Gradium hat die Aufnahme abgelehnt (HTTP {code}){detail}. Eine klare Aufnahme mit nur einer sprechenden Person, ohne Musik und Rauschen, wählen."),
@@ -571,6 +585,27 @@ impl Client {
             }
         };
 
+        let safetensors = self.fetch_phonon_voice(&voice_id, cancel, on_phase).await?;
+        Ok(Cloned {
+            voice_id,
+            safetensors,
+        })
+    }
+
+    /// Auf die Phonon-Einbettung einer Gradium-Stimme warten und die Stimmdatei laden
+    /// (Schritte 2 und 3; auch für übernommene Design-Stimmen).
+    pub async fn fetch_phonon_voice(
+        &self,
+        voice_id: &str,
+        cancel: &CancelFlag,
+        on_phase: &(dyn Fn(Phase) + Send + Sync),
+    ) -> Result<Vec<u8>, GradiumError> {
+        if !valid_voice_id(voice_id) {
+            return Err(self.fail(
+                GradiumErrorKind::BadResponse,
+                "Gradium hat eine unbrauchbare Stimmenkennung geliefert.",
+            ));
+        }
         // 2. Warten, bis die Einbettung da ist.
         on_phase(Phase::Waiting);
         let poll_url = self.url(&format!("voices/embeddings/{voice_id}/{MODEL}"))?;
@@ -613,10 +648,7 @@ impl Client {
         if !status.is_success() {
             return Err(self.http_error(status, &bytes, Step::Blob));
         }
-        Ok(Cloned {
-            voice_id,
-            safetensors: bytes,
-        })
+        Ok(bytes)
     }
 }
 
@@ -635,6 +667,9 @@ fn detail_of(v: &Value) -> Option<String> {
         _ => None,
     }
 }
+
+mod design;
+pub use design::{DesignJob, MAX_AUDITION_CHARS};
 
 #[cfg(test)]
 mod tests;

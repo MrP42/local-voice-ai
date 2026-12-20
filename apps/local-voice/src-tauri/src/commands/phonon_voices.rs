@@ -66,14 +66,14 @@ pub struct RecordedInfo {
     pub seconds: f32,
 }
 
-struct Ctx {
-    root: PathBuf,
-    targets: Vec<ModelTarget>,
+pub(crate) struct Ctx {
+    pub(crate) root: PathBuf,
+    pub(crate) targets: Vec<ModelTarget>,
     models: Arc<TtsModelManager>,
 }
 
 impl Ctx {
-    fn new(app: &AppHandle) -> Self {
+    pub(crate) fn new(app: &AppHandle) -> Self {
         let models = app.state::<Arc<TtsModelManager>>().inner().clone();
         let dirs = models.phonon_dirs();
         Self {
@@ -86,7 +86,7 @@ impl Ctx {
         }
     }
 
-    fn store(&self) -> VoiceStore<'_> {
+    pub(crate) fn store(&self) -> VoiceStore<'_> {
         VoiceStore {
             root: &self.root,
             targets: &self.targets,
@@ -95,7 +95,7 @@ impl Ctx {
     }
 }
 
-fn secrets_dir(app: &AppHandle) -> Result<PathBuf, PhononVoiceError> {
+pub(crate) fn secrets_dir(app: &AppHandle) -> Result<PathBuf, PhononVoiceError> {
     secret::secrets_dir_for(app).map_err(|_| {
         PhononVoiceError::new(
             PhononVoiceErrorKind::KeyStore,
@@ -105,7 +105,7 @@ fn secrets_dir(app: &AppHandle) -> Result<PathBuf, PhononVoiceError> {
 }
 
 /// Blockierende Arbeit (Dateien) außerhalb des Oberflächen-Threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, PhononVoiceError> + Send + 'static,
 ) -> Result<T, PhononVoiceError> {
     tauri::async_runtime::spawn_blocking(work)
