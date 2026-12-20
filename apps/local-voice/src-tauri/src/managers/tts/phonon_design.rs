@@ -26,6 +26,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -64,6 +66,24 @@ pub struct DraftCandidate {
     /// Schon übernommen (Version mit dieser Herkunft vorhanden).
     #[serde(default)]
     pub adopted: bool,
+    /// Gradium-Stimme, die beim Übernehmen schon angelegt wurde (belegt einen Platz). Wird
+    /// sofort nach dem Anlegen gespeichert, damit ein späterer Fehler beim Laden keinen zweiten
+    /// Platz kostet: der nächste Versuch nimmt diese Kennung wieder auf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_uid: Option<String>,
+}
+
+/// Herkunft der eigenen Stimme, aus der ein Entwurf über „Bearbeiten“ entstand. Beim
+/// Veröffentlichen einer daraus abgeleiteten Version bleiben Herkunft, Gradium-Kennung und
+/// Einwilligungsnachweis erhalten.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct DraftSource {
+    pub voice: String,
+    pub origin: String,
+    #[serde(default)]
+    pub voice_id: String,
+    #[serde(default)]
+    pub consent_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -98,6 +118,9 @@ pub struct PhononDraft {
     /// Version, die zuletzt veröffentlicht wurde.
     #[serde(default)]
     pub published_version: Option<String>,
+    /// Eigene Stimme, aus der der Entwurf entstand („Bearbeiten“).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DraftSource>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -154,18 +177,125 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// Eine Sperre für alle schreibenden Zugriffe auf Entwürfe: Lesen, Kennung vergeben, Datei
+/// und `entwurf.json` schreiben geschehen so am Stück. Die Vorgänge sind lokal und kurz.
+static DRAFT_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock() -> MutexGuard<'static, ()> {
+    DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ist `p` ein Link oder (Windows) ein Reparse Point? Fehlt der Pfad, ist das kein Link.
+fn is_link(p: &Path) -> bool {
+    let Ok(m) = fs::symlink_metadata(p) else {
+        return false;
+    };
+    if m.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn no_link(p: &Path) -> Result<(), VoiceError> {
+    if is_link(p) {
+        return Err(VoiceError::Io(
+            "Im Entwurfsordner liegt eine Verknüpfung; sie wird nicht verwendet.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn read_plain(p: &Path) -> Result<Vec<u8>, VoiceError> {
+    no_link(p)?;
+    fs::read(p).map_err(|e| io(&e))
+}
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Schreibt über eine exklusiv neu angelegte Datei mit eindeutigem Namen und benennt sie
+/// dann um. `create_new` folgt keinem vorhandenen Link; das Umbenennen ersetzt höchstens
+/// einen Link selbst, nie dessen Ziel.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), VoiceError> {
-    let tmp = path.with_extension("partial");
+    no_link(path)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid("Ungültiger Dateiname."))?;
+    let tmp = path.with_file_name(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     {
         use std::io::Write;
-        let mut f = fs::File::create(&tmp).map_err(|e| io(&e))?;
-        f.write_all(bytes).map_err(|e| io(&e))?;
-        f.sync_all().map_err(|e| io(&e))?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| io(&e))?;
+        let res = f.write_all(bytes).and_then(|_| f.sync_all());
+        if let Err(e) = res {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(io(&e));
+        }
     }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         io(&e)
     })
+}
+
+fn valid_version_id(v: &str) -> bool {
+    v.len() <= 8
+        && v.strip_prefix('v')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Dateinamen leiten sich nur aus geprüften Kennungen ab.
+fn version_file(vid: &str) -> String {
+    format!("{vid}.safetensors")
+}
+
+fn probe_file(eid: &str) -> String {
+    format!("probe-{eid}.wav")
+}
+
+/// Ein gelesener Entwurf muss zu seinem Ordner passen und darf nur auf eigene Dateien zeigen
+/// (keine absoluten Pfade, kein `..`): sonst gilt er als beschädigt.
+fn check_loaded(id: &str, d: &PhononDraft) -> Result<(), VoiceError> {
+    let bad = || invalid("Der Entwurf ist beschädigt.");
+    if d.id != id {
+        return Err(bad());
+    }
+    for v in &d.versions {
+        if !valid_version_id(&v.id) || v.file != version_file(&v.id) {
+            return Err(bad());
+        }
+    }
+    for c in &d.candidates {
+        if !valid_id(&c.embedding_id)
+            || !(c.audio_file.is_empty() || c.audio_file == probe_file(&c.embedding_id))
+            || c.remote_uid.as_deref().is_some_and(|u| !valid_id(u))
+        {
+            return Err(bad());
+        }
+    }
+    if d.published_version
+        .as_deref()
+        .is_some_and(|v| !valid_version_id(v))
+    {
+        return Err(bad());
+    }
+    Ok(())
 }
 
 // ---- Tensor-Rechnung --------------------------------------------------------------------------------
@@ -375,7 +505,11 @@ impl DraftStore {
         if !valid_id(id) {
             return Err(invalid("Unbekannter Entwurf."));
         }
-        Ok(self.base().join(id))
+        let base = self.base();
+        no_link(&base)?;
+        let dir = base.join(id);
+        no_link(&dir)?;
+        Ok(dir)
     }
 
     fn save(&self, d: &mut PhononDraft) -> Result<(), VoiceError> {
@@ -388,9 +522,13 @@ impl DraftStore {
     }
 
     pub fn get(&self, id: &str) -> Result<PhononDraft, VoiceError> {
-        let raw = fs::read(self.dir(id)?.join(DRAFT_FILE))
-            .map_err(|_| invalid("Diesen Entwurf gibt es nicht (mehr)."))?;
-        serde_json::from_slice(&raw).map_err(|_| invalid("Der Entwurf ist beschädigt."))
+        let path = self.dir(id)?.join(DRAFT_FILE);
+        no_link(&path)?;
+        let raw = fs::read(&path).map_err(|_| invalid("Diesen Entwurf gibt es nicht (mehr)."))?;
+        let d: PhononDraft =
+            serde_json::from_slice(&raw).map_err(|_| invalid("Der Entwurf ist beschädigt."))?;
+        check_loaded(id, &d)?;
+        Ok(d)
     }
 
     /// Alle Entwürfe, zuletzt geänderte zuerst. Beschädigte werden übergangen.
@@ -415,6 +553,7 @@ impl DraftStore {
         prompt: &str,
         probe_text: &str,
     ) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         if self.list().len() >= MAX_DRAFTS {
             return Err(VoiceError::TooMany);
         }
@@ -430,6 +569,7 @@ impl DraftStore {
             versions: Vec::new(),
             published_voice: None,
             published_version: None,
+            source: None,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -451,6 +591,7 @@ impl DraftStore {
     }
 
     pub fn update(&self, id: &str, patch: DraftPatch) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         let mut d = self.get(id)?;
         apply_patch(&mut d, patch)?;
         self.save(&mut d)?;
@@ -458,6 +599,7 @@ impl DraftStore {
     }
 
     pub fn delete(&self, id: &str) -> Result<(), VoiceError> {
+        let _g = lock();
         let dir = self.dir(id)?;
         if !dir.join(DRAFT_FILE).is_file() {
             return Ok(());
@@ -471,6 +613,7 @@ impl DraftStore {
         prompt: &str,
         cands: &[(String, String)],
     ) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         let mut d = self.get(id)?;
         let now = now_iso();
         for (eid, expires) in cands {
@@ -484,13 +627,14 @@ impl DraftStore {
                 expires_at: clip(expires, 40),
                 created_at: now.clone(),
                 adopted: false,
+                remote_uid: None,
             });
         }
         // Älteste zuerst verwerfen (samt Hörprobe), wenn es zu viele werden.
         while d.candidates.len() > MAX_CANDIDATES {
             let old = d.candidates.remove(0);
             if !old.audio_file.is_empty() {
-                let _ = fs::remove_file(self.dir(id)?.join(&old.audio_file));
+                let _ = fs::remove_file(self.dir(id)?.join(probe_file(&old.embedding_id)));
             }
         }
         self.save(&mut d)?;
@@ -502,6 +646,7 @@ impl DraftStore {
         id: &str,
         embedding_id: &str,
     ) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         let mut d = self.get(id)?;
         if let Some(pos) = d
             .candidates
@@ -510,7 +655,7 @@ impl DraftStore {
         {
             let old = d.candidates.remove(pos);
             if !old.audio_file.is_empty() {
-                let _ = fs::remove_file(self.dir(id)?.join(&old.audio_file));
+                let _ = fs::remove_file(self.dir(id)?.join(probe_file(&old.embedding_id)));
             }
         }
         self.save(&mut d)?;
@@ -527,6 +672,7 @@ impl DraftStore {
         if wav.len() > MAX_AUDIO_BYTES {
             return Err(VoiceError::InvalidFile("Die Hörprobe ist zu groß.".into()));
         }
+        let _g = lock();
         let mut d = self.get(id)?;
         let dir = self.dir(id)?;
         let c = d
@@ -534,7 +680,7 @@ impl DraftStore {
             .iter_mut()
             .find(|c| c.embedding_id == embedding_id)
             .ok_or_else(|| invalid("Unbekannter Kandidat."))?;
-        let file = format!("probe-{embedding_id}.wav");
+        let file = probe_file(&c.embedding_id);
         write_atomic(&dir.join(&file), wav)?;
         c.audio_file = file.clone();
         self.save(&mut d)?;
@@ -543,6 +689,18 @@ impl DraftStore {
 
     /// Eine Stimmdatei als neue Version ablegen.
     pub fn add_version(
+        &self,
+        id: &str,
+        bytes: &[u8],
+        origin: &str,
+        label: &str,
+        note: &str,
+    ) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
+        self.add_version_locked(id, bytes, origin, label, note)
+    }
+
+    fn add_version_locked(
         &self,
         id: &str,
         bytes: &[u8],
@@ -563,7 +721,7 @@ impl DraftStore {
             .unwrap_or(0)
             + 1;
         let vid = format!("v{n}");
-        let file = format!("{vid}.safetensors");
+        let file = version_file(&vid);
         write_atomic(&self.dir(id)?.join(&file), bytes)?;
         let label = clip(label, MAX_NAME_CHARS);
         d.versions.push(DraftVersion {
@@ -579,6 +737,7 @@ impl DraftStore {
     }
 
     pub fn mark_adopted(&self, id: &str, embedding_id: &str) -> Result<(), VoiceError> {
+        let _g = lock();
         let mut d = self.get(id)?;
         if let Some(c) = d
             .candidates
@@ -586,15 +745,47 @@ impl DraftStore {
             .find(|c| c.embedding_id == embedding_id)
         {
             c.adopted = true;
+            c.remote_uid = None;
         }
         self.save(&mut d)
     }
 
+    /// Gradium-Kennung eines Kandidaten festhalten, sobald die Stimme dort angelegt ist.
+    pub fn set_candidate_uid(
+        &self,
+        id: &str,
+        embedding_id: &str,
+        uid: &str,
+    ) -> Result<(), VoiceError> {
+        if !valid_id(uid) {
+            return Err(invalid("Ungültige Gradium-Kennung."));
+        }
+        let _g = lock();
+        let mut d = self.get(id)?;
+        let c = d
+            .candidates
+            .iter_mut()
+            .find(|c| c.embedding_id == embedding_id)
+            .ok_or_else(|| invalid("Unbekannter Kandidat."))?;
+        c.remote_uid = Some(uid.to_string());
+        self.save(&mut d)
+    }
+
+    /// Herkunft der Ausgangsstimme festhalten („Bearbeiten“).
+    pub fn set_source(&self, id: &str, source: DraftSource) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
+        let mut d = self.get(id)?;
+        d.source = Some(source);
+        self.save(&mut d)?;
+        Ok(d)
+    }
+
     pub fn remove_version(&self, id: &str, version: &str) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         let mut d = self.get(id)?;
         if let Some(pos) = d.versions.iter().position(|v| v.id == version) {
             let v = d.versions.remove(pos);
-            let _ = fs::remove_file(self.dir(id)?.join(v.file));
+            let _ = fs::remove_file(self.dir(id)?.join(version_file(&v.id)));
         }
         self.save(&mut d)?;
         Ok(d)
@@ -606,6 +797,7 @@ impl DraftStore {
         version: &str,
         label: &str,
     ) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         let mut d = self.get(id)?;
         let label = clip(label, MAX_NAME_CHARS);
         if let Some(v) = d.versions.iter_mut().find(|v| v.id == version) {
@@ -617,6 +809,23 @@ impl DraftStore {
         Ok(d)
     }
 
+    /// Gespeicherte Hörprobe eines Kandidaten (`None`, solange keine angehört wurde).
+    pub fn candidate_audio(
+        &self,
+        id: &str,
+        embedding_id: &str,
+    ) -> Result<Option<Vec<u8>>, VoiceError> {
+        let d = self.get(id)?;
+        let Some(c) = d
+            .candidates
+            .iter()
+            .find(|c| c.embedding_id == embedding_id && !c.audio_file.is_empty())
+        else {
+            return Ok(None);
+        };
+        read_plain(&self.dir(id)?.join(probe_file(&c.embedding_id))).map(Some)
+    }
+
     /// Absoluter Pfad einer Version (für das Probehören und das Veröffentlichen).
     pub fn version_path(&self, id: &str, version: &str) -> Result<PathBuf, VoiceError> {
         let d = self.get(id)?;
@@ -625,12 +834,12 @@ impl DraftStore {
             .iter()
             .find(|v| v.id == version)
             .ok_or_else(|| invalid("Unbekannte Version."))?;
-        Ok(self.dir(id)?.join(&v.file))
+        Ok(self.dir(id)?.join(version_file(&v.id)))
     }
 
     pub fn version_bytes(&self, id: &str, version: &str) -> Result<Vec<u8>, VoiceError> {
         let p = self.version_path(id, version)?;
-        let b = fs::read(&p).map_err(|e| io(&e))?;
+        let b = read_plain(&p)?;
         validate_voice_bytes(&b)?;
         Ok(b)
     }
@@ -642,6 +851,7 @@ impl DraftStore {
         req: &TuneRequest,
         mean: Option<(&[f32], usize)>,
     ) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         let a = read_speaker(&self.version_bytes(id, &req.a)?)?;
         let b = match &req.b {
             Some(b) if b != &req.a => Some(read_speaker(&self.version_bytes(id, b)?)?),
@@ -676,7 +886,7 @@ impl DraftStore {
         if mean.is_some() && (req.character - 1.0).abs() > 1e-4 {
             note = format!("{note}, Charakter {:.2}", req.character);
         }
-        self.add_version(id, &write_speaker(&vals, frames), "mix", &req.label, &note)
+        self.add_version_locked(id, &write_speaker(&vals, frames), "mix", &req.label, &note)
     }
 
     pub fn set_published(
@@ -685,6 +895,7 @@ impl DraftStore {
         voice: &str,
         version: &str,
     ) -> Result<PhononDraft, VoiceError> {
+        let _g = lock();
         let mut d = self.get(id)?;
         d.published_voice = Some(voice.to_string());
         d.published_version = Some(version.to_string());

@@ -163,3 +163,126 @@ fn ungueltige_eingaben_werden_abgelehnt() {
         )
         .is_err());
 }
+
+// ---- Codex-Fixrunde PR 1236 -------------------------------------------------------------------
+
+fn edit_json(s: &DraftStore, id: &str, f: impl FnOnce(&mut serde_json::Value)) {
+    let p = s.dir(id).unwrap().join(DRAFT_FILE);
+    let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    f(&mut v);
+    fs::write(&p, serde_json::to_vec(&v).unwrap()).unwrap();
+}
+
+#[test]
+fn entwurf_mit_fremden_pfaden_gilt_als_beschaedigt_und_loescht_nichts_ausserhalb() {
+    let (tmp, s) = store();
+    let outside = tmp.path().join("aussen.safetensors");
+    fs::write(&outside, b"fremd").unwrap();
+    let d = s.create("Pfad", "de", "", "", "").unwrap();
+    s.add_version(&d.id, &voice(4, |_, _| 0.1), "voice", "a", "")
+        .unwrap();
+    edit_json(&s, &d.id, |v| {
+        v["versions"][0]["file"] = "../../aussen.safetensors".into();
+    });
+    assert!(s.get(&d.id).is_err(), "relativer Ausbruch muss auffallen");
+    assert!(s.remove_version(&d.id, "v1").is_err());
+    assert!(
+        outside.exists(),
+        "Datei außerhalb des Entwurfs wurde gelöscht"
+    );
+
+    edit_json(&s, &d.id, |v| {
+        v["versions"][0]["file"] = outside.to_string_lossy().into_owned().into();
+    });
+    assert!(s.get(&d.id).is_err(), "absoluter Pfad muss auffallen");
+    assert!(s.version_bytes(&d.id, "v1").is_err());
+
+    edit_json(&s, &d.id, |v| {
+        v["versions"][0]["file"] = "v1.safetensors".into();
+        v["candidates"] = serde_json::json!([{
+            "embedding_id": "vox_emb_1", "prompt": "", "audio_file": "../../aussen.safetensors",
+            "expires_at": "", "created_at": "", "adopted": false
+        }]);
+    });
+    assert!(
+        s.get(&d.id).is_err(),
+        "Hörprobe mit fremdem Pfad muss auffallen"
+    );
+    assert!(s.remove_candidate(&d.id, "vox_emb_1").is_err());
+    assert!(outside.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn schreiben_folgt_keinen_verknuepfungen() {
+    let (tmp, s) = store();
+    let target = tmp.path().join("ziel.txt");
+    fs::write(&target, b"geheim").unwrap();
+    let d = s.create("Link", "de", "", "", "").unwrap();
+    let dir = s.dir(&d.id).unwrap();
+    // Verknüpfung auf einen naheliegenden Hilfsnamen: darf nicht geleert werden.
+    std::os::unix::fs::symlink(&target, dir.join("entwurf.partial")).unwrap();
+    s.update(
+        &d.id,
+        DraftPatch {
+            name: Some("Neu".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"geheim");
+
+    // Eine Version, die eine Verknüpfung ist, wird weder gelesen noch überschrieben.
+    s.add_version(&d.id, &voice(4, |_, _| 0.1), "voice", "a", "")
+        .unwrap();
+    fs::remove_file(dir.join("v1.safetensors")).unwrap();
+    std::os::unix::fs::symlink(&target, dir.join("v1.safetensors")).unwrap();
+    assert!(s.version_bytes(&d.id, "v1").is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"geheim");
+
+    // Ein Entwurfsordner, der eine Verknüpfung ist, wird abgewiesen.
+    let elsewhere = tmp.path().join("anderswo");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, s.root.join(DRAFTS_DIR).join("eLink")).unwrap();
+    assert!(s.dir("eLink").is_err());
+}
+
+#[test]
+fn gleichzeitige_versionen_ueberschreiben_sich_nicht() {
+    let (_tmp, s) = store();
+    let d = s.create("Parallel", "de", "", "", "").unwrap();
+    let root = s.root.clone();
+    let n = 12;
+    let handles: Vec<_> = (0..n)
+        .map(|i| {
+            let root = root.clone();
+            let id = d.id.clone();
+            std::thread::spawn(move || {
+                let s = DraftStore { root };
+                s.add_version(&id, &voice(4, |_, _| i as f32), "mix", "", "")
+                    .unwrap();
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let d = s.get(&d.id).unwrap();
+    assert_eq!(d.versions.len(), n, "Versionen gingen verloren");
+    let mut ids: Vec<_> = d.versions.iter().map(|v| v.id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "doppelte Versionskennung");
+    // Jede Version hat ihren eigenen Inhalt behalten.
+    let mut firsts: Vec<i32> = d
+        .versions
+        .iter()
+        .map(|v| {
+            read_speaker(&s.version_bytes(&d.id, &v.id).unwrap())
+                .unwrap()
+                .0[0] as i32
+        })
+        .collect();
+    firsts.sort();
+    assert_eq!(firsts, (0..n as i32).collect::<Vec<_>>());
+}

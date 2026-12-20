@@ -172,6 +172,8 @@ export const PhononDesigner: React.FC<Props> = ({
   const abQueue = useRef<string | null>(null);
   const tryingKey = useTryingKey();
   const prevTrying = useRef<string | null>(null);
+  // Nach dem Schließen darf keine späte Antwort mehr etwas abspielen.
+  const closed = useRef(false);
 
   const keyPresent = keyStatus?.present === true;
   const netBlocked = !keyPresent || keyStatus?.supported === false;
@@ -209,6 +211,7 @@ export const PhononDesigner: React.FC<Props> = ({
   }, [stopCandidate]);
 
   const playWav = async (bytes: number[], embeddingId: string) => {
+    if (closed.current) return;
     stopAll();
     const blob = new Blob([new Uint8Array(bytes)], { type: "audio/wav" });
     const url = URL.createObjectURL(blob);
@@ -271,6 +274,13 @@ export const PhononDesigner: React.FC<Props> = ({
     const path = paths[pathKey(draft.id, version)];
     return !!path && tryingKey === tryKey(phononTarget(path));
   };
+
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
 
   // A/B: nach dem Ende von A startet B von selbst.
   useEffect(() => {
@@ -462,10 +472,13 @@ export const PhononDesigner: React.FC<Props> = ({
 
   const close = () => {
     if (busy === "generate" || busy?.startsWith("adopt:")) return;
+    closed.current = true;
+    if (busy?.startsWith("audition:")) void commands.phononDesignCancel();
     stopAll();
     // Schlägt das Speichern fehl, bleibt der Dialog offen und zeigt die Meldung.
     void (async () => {
       if (!draft || (await persist()) !== null) onClose();
+      else closed.current = false;
     })();
   };
 
@@ -526,6 +539,7 @@ export const PhononDesigner: React.FC<Props> = ({
     const r = await run(
       commands.phononDesignAudition(saved.id, c.embedding_id),
     );
+    if (closed.current) return;
     setBusy(null);
     if (r.status === "error") {
       fail(r.error);

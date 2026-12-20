@@ -21,9 +21,11 @@ use crate::managers::tts::phonon_clone::{
     self, JobGuard, JobSlot, PhononVoiceError, PhononVoiceErrorKind as K,
 };
 use crate::managers::tts::phonon_design::{
-    bundled_voices, mean_of, DraftPatch, DraftStore, PhononDraft, TuneRequest,
+    bundled_voices, mean_of, DraftPatch, DraftSource, DraftStore, PhononDraft, TuneRequest,
 };
-use crate::managers::tts::phonon_voices::{NewVoice, OwnVoice, ORIGIN_GRADIUM, STORE_DIR};
+use crate::managers::tts::phonon_voices::{
+    NewVoice, OwnVoice, ORIGIN_GRADIUM, ORIGIN_IMPORT, STORE_DIR,
+};
 use crate::managers::tts::providers::samples;
 
 /// Ein Gradium-Auftrag dieser Seite zur Zeit (Doppelklick, zwei Fenster).
@@ -140,19 +142,12 @@ pub async fn phonon_draft_candidate_audio(
 ) -> Result<Vec<u8>, PhononVoiceError> {
     blocking(move || {
         let store = drafts(&Ctx::new(&app));
-        let d = store.get(&id)?;
-        let c = d
-            .candidates
-            .iter()
-            .find(|c| c.embedding_id == embedding_id && !c.audio_file.is_empty())
-            .ok_or_else(|| {
-                PhononVoiceError::new(
-                    K::BadSource,
-                    "Für diesen Kandidaten gibt es noch keine Hörprobe.",
-                )
-            })?;
-        std::fs::read(store.dir(&id)?.join(&c.audio_file))
-            .map_err(|_| PhononVoiceError::new(K::Io, "Die Hörprobe ist nicht lesbar."))
+        store.candidate_audio(&id, &embedding_id)?.ok_or_else(|| {
+            PhononVoiceError::new(
+                K::BadSource,
+                "Für diesen Kandidaten gibt es noch keine Hörprobe.",
+            )
+        })
     })
     .await
 }
@@ -223,14 +218,15 @@ pub async fn phonon_draft_publish(
             .chars()
             .take(200)
             .collect();
+        let (origin, voice_id, consent_at) = published_provenance(&d, &v.origin);
         let voice = ctx.store().add(
             NewVoice {
                 name,
                 bytes,
-                origin: ORIGIN_GRADIUM,
-                voice_id: String::new(),
+                origin,
+                voice_id,
                 language: d.language.clone(),
-                consent_at: None,
+                consent_at,
                 source_note: Some(note),
             },
             overwrite,
@@ -244,6 +240,28 @@ pub async fn phonon_draft_publish(
     Ok(voice)
 }
 
+/// Herkunft einer veröffentlichten Version. Stammt sie (auch gemischt) von der eigenen Stimme,
+/// aus der der Entwurf entstand, bleiben deren Herkunft, Gradium-Kennung und
+/// Einwilligungsnachweis erhalten. Ein reiner Design-Kandidat ist eine Gradium-Stimme ohne
+/// Aufnahme einer Person und braucht keinen Einwilligungsnachweis.
+pub(crate) fn published_provenance(
+    d: &PhononDraft,
+    version_origin: &str,
+) -> (&'static str, String, Option<String>) {
+    match &d.source {
+        Some(src) if version_origin != "design" => (
+            if src.origin == ORIGIN_IMPORT {
+                ORIGIN_IMPORT
+            } else {
+                ORIGIN_GRADIUM
+            },
+            src.voice_id.clone(),
+            src.consent_at.clone(),
+        ),
+        _ => (ORIGIN_GRADIUM, String::new(), None),
+    }
+}
+
 /// „Bearbeiten“ einer eigenen Stimme: ihr Entwurf, oder ein neuer mit der Stimme als Version 1.
 #[tauri::command]
 #[specta::specta]
@@ -254,9 +272,6 @@ pub async fn phonon_draft_for_voice(
     blocking(move || {
         let ctx = Ctx::new(&app);
         let store = drafts(&ctx);
-        if let Some(d) = store.for_voice(&voice_id) {
-            return Ok(d);
-        }
         let voice = ctx
             .store()
             .list()
@@ -265,6 +280,20 @@ pub async fn phonon_draft_for_voice(
             .ok_or_else(|| {
                 PhononVoiceError::new(K::NotOwn, "Nur eigene Stimmen lassen sich bearbeiten.")
             })?;
+        let source = DraftSource {
+            voice: voice.id.clone(),
+            origin: voice.origin.clone(),
+            voice_id: voice.voice_id.clone(),
+            consent_at: voice.consent_at.clone(),
+        };
+        if let Some(d) = store.for_voice(&voice_id) {
+            // Ältere Entwürfe kennen ihre Ausgangsstimme noch nicht; nur aus „Bearbeiten“
+            // entstandene (mit Version „voice“) bekommen sie nachgetragen.
+            if d.source.is_none() && d.versions.iter().any(|v| v.origin == "voice") {
+                return Ok(store.set_source(&d.id, source)?);
+            }
+            return Ok(d);
+        }
         // `voice.id` stammt aus dem eigenen Index und ist schon auf [A-Za-z0-9_-] gefaltet.
         let master = ctx
             .root
@@ -278,6 +307,7 @@ pub async fn phonon_draft_for_voice(
             "de".into()
         };
         let d = store.create(&voice.name, &lang, "", "", "")?;
+        store.set_source(&d.id, source)?;
         store.add_version(&d.id, &bytes, "voice", "Ausgangsstimme", &voice.name)?;
         Ok(store.set_published(&d.id, &voice.id, "v1")?)
     })
@@ -396,9 +426,19 @@ pub async fn phonon_design_adopt(
     } else {
         d.name.clone()
     };
-    let uid = client
-        .convert_candidate(&embedding_id, &name, &cand.prompt, &job.cancel)
-        .await?;
+    // Eine schon angelegte Gradium-Stimme (früherer Versuch, Laden scheiterte) wird
+    // wiederverwendet, statt einen weiteren Platz zu belegen. Gradium lehnt das Anlegen bei
+    // vollem Kontingent selbst ab (409, ohne Platz zu verbrauchen).
+    let uid = match cand.remote_uid.clone() {
+        Some(uid) => uid,
+        None => {
+            let uid = client
+                .convert_candidate(&embedding_id, &name, &cand.prompt, &job.cancel)
+                .await?;
+            store.set_candidate_uid(&id, &embedding_id, &uid)?;
+            uid
+        }
+    };
     let noop = |_: Phase| {};
     let bytes = client.fetch_phonon_voice(&uid, &job.cancel, &noop).await?;
     let n = d.versions.len() + 1;
@@ -424,4 +464,55 @@ pub async fn phonon_design_adopt(
 #[specta::specta]
 pub fn phonon_design_cancel() {
     DESIGN_JOB.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(source: Option<DraftSource>) -> PhononDraft {
+        PhononDraft {
+            id: "e1".into(),
+            name: "x".into(),
+            language: "de".into(),
+            traits: String::new(),
+            prompt: String::new(),
+            probe_text: String::new(),
+            candidates: Vec::new(),
+            versions: Vec::new(),
+            published_voice: None,
+            published_version: None,
+            source,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn bearbeitete_stimmen_behalten_herkunft_und_einwilligung() {
+        let cloned = draft(Some(DraftSource {
+            voice: "nele".into(),
+            origin: ORIGIN_GRADIUM.into(),
+            voice_id: "abc123".into(),
+            consent_at: Some("2026-12-01T10:00:00Z".into()),
+        }));
+        for o in ["voice", "mix"] {
+            let (origin, uid, consent) = published_provenance(&cloned, o);
+            assert_eq!(origin, ORIGIN_GRADIUM);
+            assert_eq!(uid, "abc123");
+            assert_eq!(consent.as_deref(), Some("2026-12-01T10:00:00Z"));
+        }
+        // Ein neuer Design-Kandidat ist keine Aufnahme dieser Person.
+        let (_, uid, consent) = published_provenance(&cloned, "design");
+        assert!(uid.is_empty() && consent.is_none());
+
+        let imported = draft(Some(DraftSource {
+            voice: "imp".into(),
+            origin: ORIGIN_IMPORT.into(),
+            voice_id: String::new(),
+            consent_at: None,
+        }));
+        assert_eq!(published_provenance(&imported, "mix").0, ORIGIN_IMPORT);
+        assert_eq!(published_provenance(&draft(None), "mix").0, ORIGIN_GRADIUM);
+    }
 }

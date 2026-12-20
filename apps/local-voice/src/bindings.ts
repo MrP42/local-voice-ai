@@ -12953,11 +12953,23 @@ audio_file?: string; expires_at?: string; created_at: string;
 /**
  * Schon übernommen (Version mit dieser Herkunft vorhanden).
  */
-adopted?: boolean }
+adopted?: boolean;
+/**
+ * Gradium-Stimme, die beim Übernehmen schon angelegt wurde (belegt einen Platz). Wird
+ * sofort nach dem Anlegen gespeichert, damit ein späterer Fehler beim Laden keinen zweiten
+ * Platz kostet: der nächste Versuch nimmt diese Kennung wieder auf.
+ */
+remote_uid?: string | null }
 /**
  * Änderbare Felder eines Entwurfs (`None` = unverändert).
  */
 export type DraftPatch = { name: string | null; language: string | null; traits: string | null; prompt: string | null; probe_text: string | null }
+/**
+ * Herkunft der eigenen Stimme, aus der ein Entwurf über „Bearbeiten“ entstand. Beim
+ * Veröffentlichen einer daraus abgeleiteten Version bleiben Herkunft, Gradium-Kennung und
+ * Einwilligungsnachweis erhalten.
+ */
+export type DraftSource = { voice: string; origin: string; voice_id?: string; consent_at?: string | null }
 export type DraftVersion = {
 /**
  * `v1`, `v2`, …
@@ -15484,7 +15496,11 @@ published_voice?: string | null;
 /**
  * Version, die zuletzt veröffentlicht wurde.
  */
-published_version?: string | null; created_at: string; updated_at: string }
+published_version?: string | null;
+/**
+ * Eigene Stimme, aus der der Entwurf entstand („Bearbeiten“).
+ */
+source?: DraftSource | null; created_at: string; updated_at: string }
 /**
  * Fehler der Stimmenverwaltung für die Oberfläche: `kind` steuert die Anzeige, `message` ist
  * deutsch, ohne Schlüssel und ohne Adresse.
