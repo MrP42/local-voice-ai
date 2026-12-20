@@ -1,0 +1,489 @@
+/**
+ * Reine Logik des Phonon-Stimmen-Designers (lva#1235): Merkmale einer Stimme,
+ * daraus die Beschreibung für Gradium Voice Design, Speichern der Merkmale im
+ * Entwurf (JSON) und die Vorlagen (zuerst der Weihnachtsmann).
+ *
+ * Die Beschreibung ist bewusst deutsch und kurz (fünf Sätze: Wer, Rolle,
+ * Akzent, Stimmung, Klang; dann der Freitext) und nie länger als
+ * {@link PROMPT_MAX} Zeichen, wie Gradium es verlangt.
+ */
+
+/** Längste Beschreibung, die Gradium Voice Design annimmt. */
+export const PROMPT_MAX = 500;
+/** Längster Probetext einer Hörprobe bei Gradium. */
+export const PROBE_MAX = 300;
+/** Längste Rolle und längster Freitext in den Merkmalen. */
+export const ROLE_MAX = 120;
+export const FREE_TEXT_MAX = 300;
+/** Längster Name eines Entwurfs, einer Version und einer Stimme (wie im Backend). */
+export const DRAFT_NAME_MAX = 40;
+/** Kandidaten je Erzeugen (Gradium: 1 bis 5). */
+export const SAMPLES_MIN = 1;
+export const SAMPLES_MAX = 5;
+export const SAMPLES_DEFAULT = 3;
+/** Regler „Charakter“ (1 = unverändert). */
+export const CHARACTER_MIN = 0.5;
+export const CHARACTER_MAX = 1.6;
+/** Sprachen, die Gradium Voice Design annimmt; Deutsch zuerst. */
+export const DESIGN_LANGUAGES = [
+  "de",
+  "en",
+  "fr",
+  "es",
+  "pt",
+  "it",
+  "nl",
+  "pl",
+  "sv",
+  "no",
+  "fi",
+  "ar",
+  "hi",
+  "ja",
+  "ko",
+] as const;
+
+export const GENDERS = ["male", "female", "neutral"] as const;
+export const AGES = ["child", "young", "middle", "older", "old"] as const;
+export const PITCHES = [
+  "veryLow",
+  "low",
+  "medium",
+  "high",
+  "veryHigh",
+] as const;
+export const TIMBRES = [
+  "clear",
+  "warm",
+  "rough",
+  "hoarse",
+  "smoker",
+  "breathy",
+  "nasal",
+] as const;
+export const PACES = ["slow", "calm", "normal", "lively", "fast"] as const;
+export const MOODS = [
+  "friendly",
+  "cheerful",
+  "serious",
+  "mysterious",
+  "fatherly",
+  "strict",
+  "excited",
+] as const;
+export const ACCENTS = [
+  "standard",
+  "southern",
+  "northern",
+  "austrian",
+  "swiss",
+  "english",
+  "none",
+] as const;
+
+export type Gender = (typeof GENDERS)[number];
+export type Age = (typeof AGES)[number];
+export type Pitch = (typeof PITCHES)[number];
+export type Timbre = (typeof TIMBRES)[number];
+export type Pace = (typeof PACES)[number];
+export type Mood = (typeof MOODS)[number];
+export type Accent = (typeof ACCENTS)[number];
+
+/** Merkmale einer Stimme, wie die Oberfläche sie zeigt. `null` = keine Angabe. */
+export interface VoiceTraits {
+  gender: Gender | null;
+  age: Age | null;
+  pitch: Pitch | null;
+  timbre: Timbre[];
+  pace: Pace | null;
+  moods: Mood[];
+  accent: Accent | null;
+  role: string;
+  freeText: string;
+}
+
+/** Was im Feld `traits` des Entwurfs steht: Merkmale und ob die Beschreibung von Hand geändert ist. */
+export interface TraitsDoc {
+  traits: VoiceTraits;
+  /** Beschreibung von Hand geändert: Merkmale überschreiben sie nicht mehr von selbst. */
+  manualPrompt: boolean;
+}
+
+export const emptyTraits = (): VoiceTraits => ({
+  gender: null,
+  age: null,
+  pitch: null,
+  timbre: [],
+  pace: null,
+  moods: [],
+  accent: null,
+  role: "",
+  freeText: "",
+});
+
+// ---- Beschreibung ------------------------------------------------------------------------------
+
+const SUBJECT: Record<Gender | "any", Record<Age | "any", string>> = {
+  male: {
+    child: "Ein Junge",
+    young: "Ein junger Mann",
+    middle: "Ein Mann mittleren Alters",
+    older: "Ein älterer Mann",
+    old: "Ein alter Mann",
+    any: "Ein Mann",
+  },
+  female: {
+    child: "Ein Mädchen",
+    young: "Eine junge Frau",
+    middle: "Eine Frau mittleren Alters",
+    older: "Eine ältere Frau",
+    old: "Eine alte Frau",
+    any: "Eine Frau",
+  },
+  neutral: {
+    child: "Ein Kind",
+    young: "Eine junge Person",
+    middle: "Eine Person mittleren Alters",
+    older: "Eine ältere Person",
+    old: "Eine alte Person",
+    any: "Eine Person",
+  },
+  any: {
+    child: "Ein Kind",
+    young: "Eine junge Person",
+    middle: "Eine Person mittleren Alters",
+    older: "Eine ältere Person",
+    old: "Eine alte Person",
+    any: "",
+  },
+};
+
+const PITCH_TEXT: Record<Pitch, string> = {
+  veryLow: "sehr tiefer Stimme",
+  low: "tiefer Stimme",
+  medium: "mittlerer Stimmlage",
+  high: "hoher Stimme",
+  veryHigh: "sehr hoher Stimme",
+};
+
+const ACCENT_TEXT: Record<Accent, string> = {
+  standard: "Spricht klares Hochdeutsch ohne Akzent.",
+  southern: "Spricht mit leicht süddeutschem Akzent.",
+  northern: "Spricht mit norddeutscher Färbung.",
+  austrian: "Spricht mit österreichischem Akzent.",
+  swiss: "Spricht mit schweizerischem Akzent.",
+  english: "Spricht Deutsch mit englischem Akzent.",
+  none: "",
+};
+
+const MOOD_TEXT: Record<Mood, string> = {
+  friendly: "freundlich",
+  cheerful: "fröhlich",
+  serious: "ernst",
+  mysterious: "geheimnisvoll",
+  fatherly: "väterlich-gütig",
+  strict: "streng",
+  excited: "aufgeregt",
+};
+
+const PACE_TEXT: Record<Pace, string> = {
+  slow: "spricht langsam",
+  calm: "spricht ruhig und gemütlich",
+  normal: "spricht in normalem Tempo",
+  lively: "spricht lebhaft",
+  fast: "spricht schnell",
+};
+
+const TIMBRE_TEXT: Record<Timbre, string> = {
+  clear: "klar",
+  warm: "warm",
+  rough: "rau",
+  hoarse: "heiser",
+  smoker: "rauchig wie eine Raucherstimme",
+  breathy: "hauchig",
+  nasal: "nasal",
+};
+
+/** „a“, „a und b“, „a, b und c“. */
+const joinList = (items: string[]): string => {
+  if (items.length <= 1) return items[0] ?? "";
+  return `${items.slice(0, -1).join(", ")} und ${items[items.length - 1]}`;
+};
+
+const capitalize = (s: string): string =>
+  s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
+
+/** Satzende ergänzen, wenn keins da ist. */
+const sentence = (s: string): string => {
+  const text = s.trim().replace(/\s+/g, " ");
+  if (!text) return "";
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+};
+
+/**
+ * Text auf höchstens `max` Zeichen kürzen, möglichst an einer Wortgrenze, mit „…“.
+ * Gezählt wird in UTF-16-Einheiten; das ist nie weniger als die Zeichenzahl, die
+ * das Backend prüft, die Grenze hält also in jedem Fall.
+ */
+export const clipText = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  if (max <= 1) return text.slice(0, Math.max(0, max));
+  let cut = text.slice(0, max - 1);
+  // Kein halbes Ersatzzeichenpaar (Emoji) stehen lassen.
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  const space = cut.lastIndexOf(" ");
+  if (space > max * 0.6) cut = cut.slice(0, space);
+  return `${cut.trimEnd()}…`;
+};
+
+/** Die fünf Sätze der Beschreibung (leere fallen weg). */
+export const promptSentences = (traits: VoiceTraits): string[] => {
+  const subject = SUBJECT[traits.gender ?? "any"][traits.age ?? "any"];
+  const pitch = traits.pitch ? PITCH_TEXT[traits.pitch] : "";
+  const who = subject
+    ? sentence(pitch ? `${subject} mit ${pitch}` : subject)
+    : pitch
+      ? sentence(`Eine Stimme mit ${pitch}`)
+      : "";
+
+  const role = traits.role.trim()
+    ? sentence(`Rolle: ${clipText(traits.role.trim(), ROLE_MAX)}`)
+    : "";
+
+  const accent = traits.accent ? ACCENT_TEXT[traits.accent] : "";
+
+  const moods = traits.moods.map((m) => MOOD_TEXT[m]).filter(Boolean);
+  const pace = traits.pace ? PACE_TEXT[traits.pace] : "";
+  const mood =
+    moods.length > 0
+      ? sentence(`Wirkt ${joinList(moods)}${pace ? `, ${pace}` : ""}`)
+      : pace
+        ? sentence(capitalize(pace))
+        : "";
+
+  const timbre = traits.timbre.map((x) => TIMBRE_TEXT[x]).filter(Boolean);
+  const sound =
+    timbre.length > 0 ? sentence(`Die Stimme klingt ${joinList(timbre)}`) : "";
+
+  return [who, role, accent, mood, sound].filter((s) => s !== "");
+};
+
+/**
+ * Beschreibung für Gradium aus den Merkmalen: fünf kurze Sätze (Wer, Rolle,
+ * Akzent, Stimmung, Klang) und danach der Freitext. Nie länger als
+ * {@link PROMPT_MAX} Zeichen: zuerst wird der Freitext gekürzt, dann das Ganze.
+ */
+export const buildPrompt = (traits: VoiceTraits): string => {
+  const core = promptSentences(traits).join(" ");
+  const free = sentence(traits.freeText);
+  if (!free) return clipText(core, PROMPT_MAX);
+  const room = PROMPT_MAX - core.length - (core ? 1 : 0);
+  if (room < 20) return clipText(core, PROMPT_MAX);
+  const text = core ? `${core} ${clipText(free, room)}` : clipText(free, room);
+  return clipText(text, PROMPT_MAX);
+};
+
+// ---- Speichern -------------------------------------------------------------------------------
+
+const oneOf = <T extends string>(
+  list: readonly T[],
+  value: unknown,
+): T | null =>
+  typeof value === "string" && (list as readonly string[]).includes(value)
+    ? (value as T)
+    : null;
+
+const manyOf = <T extends string>(list: readonly T[], value: unknown): T[] => {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const v of value) {
+    const item = oneOf(list, v);
+    if (item !== null && !out.includes(item)) out.push(item);
+  }
+  // In der Reihenfolge der Liste, damit die Beschreibung stabil bleibt.
+  return list.filter((x) => out.includes(x));
+};
+
+const textOf = (value: unknown, max: number): string =>
+  typeof value === "string" ? value.slice(0, max) : "";
+
+/** Merkmale als JSON für das Feld `traits` des Entwurfs. */
+export const serializeTraits = (
+  traits: VoiceTraits,
+  manualPrompt = false,
+): string =>
+  JSON.stringify({
+    v: 1,
+    gender: traits.gender,
+    age: traits.age,
+    pitch: traits.pitch,
+    timbre: manyOf(TIMBRES, traits.timbre),
+    pace: traits.pace,
+    moods: manyOf(MOODS, traits.moods),
+    accent: traits.accent,
+    role: textOf(traits.role, ROLE_MAX),
+    freeText: textOf(traits.freeText, FREE_TEXT_MAX),
+    manualPrompt,
+  });
+
+/**
+ * Merkmale aus dem Feld `traits` eines Entwurfs. Robust gegen leeren Text,
+ * kaputtes JSON und unbekannte Werte: was nicht passt, gilt als „keine Angabe“.
+ */
+export const parseTraits = (raw: string | null | undefined): TraitsDoc => {
+  let data: unknown = null;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch {
+    data = null;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { traits: emptyTraits(), manualPrompt: false };
+  }
+  const o = data as Record<string, unknown>;
+  return {
+    traits: {
+      gender: oneOf(GENDERS, o.gender),
+      age: oneOf(AGES, o.age),
+      pitch: oneOf(PITCHES, o.pitch),
+      timbre: manyOf(TIMBRES, o.timbre),
+      pace: oneOf(PACES, o.pace),
+      moods: manyOf(MOODS, o.moods),
+      accent: oneOf(ACCENTS, o.accent),
+      role: textOf(o.role, ROLE_MAX),
+      freeText: textOf(o.freeText, FREE_TEXT_MAX),
+    },
+    manualPrompt: o.manualPrompt === true,
+  };
+};
+
+// ---- Vorlagen --------------------------------------------------------------------------------
+
+export interface DesignPreset {
+  /** Schlüssel der Vorlage; der angezeigte Name kommt aus i18n (`presets.<id>`). */
+  id: "santa" | "narrator" | "bedtime" | "grandma" | "robot";
+  language: string;
+  traits: VoiceTraits;
+  probeText: string;
+}
+
+export const PHONON_DESIGN_PRESETS: readonly DesignPreset[] = [
+  {
+    id: "santa",
+    language: "de",
+    traits: {
+      gender: "male",
+      age: "old",
+      pitch: "low",
+      timbre: ["warm", "rough"],
+      pace: "calm",
+      moods: ["cheerful", "fatherly"],
+      accent: "standard",
+      role: "Weihnachtsmann, der Kindern am Heiligabend Geschenke bringt",
+      freeText: "Leicht rau, mit einem herzhaften, tiefen Lachen",
+    },
+    probeText:
+      "Ho, ho, ho! Na, wen haben wir denn da? Ich habe gehört, ihr wart das ganze Jahr über sehr brav. Dann schauen wir doch mal, was in meinem großen Sack steckt!",
+  },
+  {
+    id: "narrator",
+    language: "de",
+    traits: {
+      gender: "male",
+      age: "middle",
+      pitch: "low",
+      timbre: ["clear", "warm"],
+      pace: "calm",
+      moods: ["serious"],
+      accent: "standard",
+      role: "Erzähler eines Hörbuchs",
+      freeText: "Deutliche Aussprache, gleichmäßige Betonung",
+    },
+    probeText:
+      "Es war einmal, in einer Zeit, die längst vergessen ist, ein kleines Dorf am Rande eines großen Waldes. Dort begann unsere Geschichte.",
+  },
+  {
+    id: "bedtime",
+    language: "de",
+    traits: {
+      gender: "female",
+      age: "young",
+      pitch: "medium",
+      timbre: ["warm", "breathy"],
+      pace: "slow",
+      moods: ["friendly"],
+      accent: "standard",
+      role: "Gutenachtstimme, die Kindern leise eine Geschichte vorliest",
+      freeText: "Sanft und leise, beruhigend",
+    },
+    probeText:
+      "Mach es dir gemütlich und kuschel dich in deine Decke. Draußen leuchten schon die Sterne, und der Mond schaut neugierig durchs Fenster.",
+  },
+  {
+    id: "grandma",
+    language: "de",
+    traits: {
+      gender: "female",
+      age: "old",
+      pitch: "medium",
+      timbre: ["warm", "hoarse"],
+      pace: "calm",
+      moods: ["friendly", "cheerful"],
+      accent: "southern",
+      role: "Märchenoma, die ihren Enkeln Märchen erzählt",
+      freeText: "",
+    },
+    probeText:
+      "Kommt her, ihr Lieben, setzt euch zu mir. Heute erzähle ich euch das Märchen vom tapferen Schneiderlein.",
+  },
+  {
+    id: "robot",
+    language: "de",
+    traits: {
+      gender: "neutral",
+      age: null,
+      pitch: "medium",
+      timbre: ["clear", "nasal"],
+      pace: "normal",
+      moods: ["serious"],
+      accent: "none",
+      role: "Freundlicher Roboter aus einem Kinderfilm",
+      freeText: "Leicht metallisch und gleichförmig, abgehackte Silben",
+    },
+    probeText:
+      "Guten Tag. Ich bin Robo drei. Meine Batterie ist voll geladen. Wollen wir gemeinsam ein Rätsel lösen?",
+  },
+];
+
+// ---- Feintuning und Anzeige -----------------------------------------------------------------
+
+/** „Anteil B“ in Prozent (0 bis 100) als Gewicht 0 bis 1. */
+export const weightOf = (percent: number): number =>
+  Math.min(1, Math.max(0, Math.round(percent) / 100));
+
+/** Regler „Charakter“ auf den erlaubten Bereich (0,5 bis 1,6) begrenzt. */
+export const clampCharacter = (value: number): number =>
+  Math.min(
+    CHARACTER_MAX,
+    Math.max(CHARACTER_MIN, Number.isFinite(value) ? value : 1),
+  );
+
+/** Anzahl der Kandidaten auf 1 bis 5 begrenzt. */
+export const clampSamples = (value: number): number =>
+  Math.min(
+    SAMPLES_MAX,
+    Math.max(
+      SAMPLES_MIN,
+      Number.isFinite(value) ? Math.round(value) : SAMPLES_DEFAULT,
+    ),
+  );
+
+/** Darf ein Kandidat (noch) bei Gradium angehört oder übernommen werden? */
+export const candidateExpired = (
+  expiresAt: string | null | undefined,
+  now = Date.now(),
+): boolean => {
+  if (!expiresAt) return false;
+  const t = Date.parse(expiresAt);
+  return Number.isFinite(t) && t <= now;
+};

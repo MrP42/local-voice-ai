@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { Input } from "@/components/ui/Input";
 import { PhononCloneDialog } from "./PhononCloneDialog";
+import { PhononDesigner } from "./PhononDesigner";
 import { PhononImportDialog } from "./PhononImportDialog";
 import { asPhononError, isCloned, modelLabel } from "./phononVoicesModel";
 import { SamplePlayButton } from "./SamplePlayButton";
@@ -38,6 +39,8 @@ export const PhononOwnVoices: React.FC = () => {
   const [importPath, setImportPath] = useState<string | null>(null);
   const [clone, setClone] = useState<{ fishId: string | null } | null>(null);
   const [removing, setRemoving] = useState<OwnVoice | null>(null);
+  /** Stimmen-Designer offen; `voiceId` = „Bearbeiten“ einer eigenen Stimme. */
+  const [design, setDesign] = useState<{ voiceId: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -200,6 +203,18 @@ export const PhononOwnVoices: React.FC = () => {
                 )}
                 <Button
                   type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid={`phonon-own-edit-${voice.id}`}
+                  aria-label={t("tts.providers.phononDesign.editVoice", {
+                    name: voice.name,
+                  })}
+                  onClick={() => setDesign({ voiceId: voice.id })}
+                >
+                  {t("tts.providers.phononDesign.edit")}
+                </Button>
+                <Button
+                  type="button"
                   variant="danger-ghost"
                   size="sm"
                   data-testid={`phonon-own-remove-${voice.id}`}
@@ -232,6 +247,15 @@ export const PhononOwnVoices: React.FC = () => {
             onClick={() => setClone({ fishId: null })}
           >
             {t("tts.providers.phononVoices.createButton")}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            data-testid="phonon-design-button"
+            onClick={() => setDesign({ voiceId: null })}
+          >
+            {t("tts.providers.phononDesign.openButton")}
           </Button>
         </div>
         {cloneBlocked && (
@@ -326,6 +350,19 @@ export const PhononOwnVoices: React.FC = () => {
           onDone={(voice) =>
             changed(
               t("tts.providers.phononVoices.created", { name: voice.name }),
+            )
+          }
+        />
+        <PhononDesigner
+          open={design !== null}
+          voiceId={design?.voiceId ?? null}
+          keyStatus={keyStatus}
+          onClose={() => setDesign(null)}
+          onPublished={(voice) =>
+            changed(
+              t("tts.providers.phononDesign.publish.done", {
+                name: voice.name,
+              }),
             )
           }
         />

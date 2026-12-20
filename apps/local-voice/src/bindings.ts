@@ -1500,7 +1500,7 @@ async ablageVerknuepftAbtasten(id: string | null) : Promise<Result<boolean, stri
 }
 },
 /**
- * Stuft eine Aeusserung lokal ein (ADR-0028 E4.1) fuer Ansagen und S0-Vorlagen. `None`, wenn
+ * Stuft eine Aeusserung lokal ein (ADR-0028 E4.1) fuer Denk-Anzeige und lokale Bedienung. `None`, wenn
  * diese abgeschaltet sind (`assistent_einstufung_aktiv`); das Tor vor dem Modell bleibt davon
  * unberuehrt. Der Text wird nicht protokolliert.
  */
@@ -1538,7 +1538,7 @@ async assistentAusgabeVergessen(conversationId: string | null) : Promise<void> {
     await TAURI_INVOKE("assistent_ausgabe_vergessen", { conversationId });
 },
 /**
- * Ansagen und S0-Vorlagen der Oberflaeche ein- oder ausschalten (Standard an); das Tor bleibt aktiv.
+ * Denk-Anzeige und lokale Bedienung ein- oder ausschalten (Standard an); das Tor bleibt aktiv.
  */
 async changeAssistentEinstufungAktivSetting(enabled: boolean) : Promise<Result<null, string>> {
     try {
@@ -9979,6 +9979,160 @@ async ttsProviderCancel(requestId: string) : Promise<Result<boolean, TtsError>> 
     else return { status: "error", error: e  as any };
 }
 },
+async phononDraftsList() : Promise<Result<PhononDraft[], PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_drafts_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async phononDraftCreate(name: string, language: string, traits: string, prompt: string, probeText: string) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_create", { name, language, traits, prompt, probeText }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async phononDraftUpdate(id: string, patch: DraftPatch) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_update", { id, patch }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async phononDraftDelete(id: string) : Promise<Result<null, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_delete", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async phononDraftRemoveCandidate(id: string, embeddingId: string) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_remove_candidate", { id, embeddingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async phononDraftRemoveVersion(id: string, version: string) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_remove_version", { id, version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async phononDraftRenameVersion(id: string, version: string, label: string) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_rename_version", { id, version, label }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Gespeicherte Hörprobe eines Kandidaten (WAV); kein Netz.
+ */
+async phononDraftCandidateAudio(id: string, embeddingId: string) : Promise<Result<number[], PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_candidate_audio", { id, embeddingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Pfad einer Version, damit die Oberfläche sie über `tts_provider_preview("phonon", …)` mit dem
+ * lokalen Phonon probehören kann.
+ */
+async phononDraftVersionPath(id: string, version: string) : Promise<Result<string, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_version_path", { id, version }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lokales Feintuning: Mischen und Charakter, Ergebnis als neue Version. Kein Netz.
+ */
+async phononDraftTune(id: string, request: TuneRequest) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_tune", { id, request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Eine Version als eigene Stimme ablegen (oder die bisherige ersetzen).
+ */
+async phononDraftPublish(id: string, version: string, name: string, overwrite: boolean) : Promise<Result<OwnVoice, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_publish", { id, version, name, overwrite }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * „Bearbeiten“ einer eigenen Stimme: ihr Entwurf, oder ein neuer mit der Stimme als Version 1.
+ */
+async phononDraftForVoice(voiceId: string) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_draft_for_voice", { voiceId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kandidaten aus der Beschreibung des Entwurfs erzeugen und jeden einmal mit dem Probetext
+ * anhören (Credits, kein Platz). Die Hörproben werden im Entwurf abgelegt.
+ */
+async phononDesignGenerate(id: string, samples: number, cfgScale: number | null) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_design_generate", { id, samples, cfgScale }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Einen Kandidaten mit dem aktuellen Probetext neu anhören (Credits). Liefert die WAV.
+ */
+async phononDesignAudition(id: string, embeddingId: string) : Promise<Result<number[], PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_design_audition", { id, embeddingId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Kandidaten übernehmen: bei Gradium zur Stimme machen (ein Platz), die Phonon-Datei laden
+ * und als Version ablegen. Mit `delete_remote` wird die Stimme danach im Gradium-Konto
+ * gelöscht (der Platz wird laut Gradium zur nächsten Monatsgutschrift frei).
+ */
+async phononDesignAdopt(id: string, embeddingId: string, deleteRemote: boolean) : Promise<Result<PhononDraft, PhononVoiceError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("phonon_design_adopt", { id, embeddingId, deleteRemote }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Laufenden Gradium-Auftrag dieser Seite abbrechen.
+ */
+async phononDesignCancel() : Promise<void> {
+    await TAURI_INVOKE("phonon_design_cancel");
+},
 /**
  * Eigene Stimmen anzeigen. Gleicht vorher den eigenen Speicher mit den installierten Modellen ab
  * (fehlende Dateien und Zeilen werden ergänzt, z. B. nach einem neu installierten Modell).
@@ -12783,6 +12937,48 @@ klasse: string; nurGeraet: boolean;
  * Mitgliedschaft scheiterte: Der Entwurf liegt dann in der Ablage.
  */
 imProjekt: boolean }
+export type DraftCandidate = {
+/**
+ * Kennung des Kandidaten bei Gradium (`vox_emb_…`).
+ */
+embedding_id: string;
+/**
+ * Beschreibung, aus der er entstand.
+ */
+prompt: string;
+/**
+ * Hörprobe im Entwurfsordner (leer, solange noch nicht angehört).
+ */
+audio_file?: string; expires_at?: string; created_at: string;
+/**
+ * Schon übernommen (Version mit dieser Herkunft vorhanden).
+ */
+adopted?: boolean }
+/**
+ * Änderbare Felder eines Entwurfs (`None` = unverändert).
+ */
+export type DraftPatch = { name: string | null; language: string | null; traits: string | null; prompt: string | null; probe_text: string | null }
+export type DraftVersion = {
+/**
+ * `v1`, `v2`, …
+ */
+id: string;
+/**
+ * Frei wählbare Bezeichnung („wärmer“, „Mischung 70/30“).
+ */
+label: string;
+/**
+ * Dateiname im Entwurfsordner.
+ */
+file: string;
+/**
+ * `design`, `voice` (aus eigener Stimme), `mix`.
+ */
+origin: string;
+/**
+ * Woraus genau (Kandidat, Stimme, Mischformel).
+ */
+note: string; created_at: string }
 /**
  * Eine Sprachfassung: Text und/oder Hörbuch in einer Sprache.
  */
@@ -15276,6 +15472,19 @@ hf_home: string | null;
  * Downloads vom Hugging Face erlauben (Standard: nein).
  */
 allow_network: boolean }
+export type PhononDraft = { id: string; name: string; language: string;
+/**
+ * Zustand des Beschreibungs-Baukastens (JSON der Oberfläche).
+ */
+traits: string; prompt: string; probe_text: string; candidates: DraftCandidate[]; versions: DraftVersion[];
+/**
+ * Kennung der eigenen Stimme, als die zuletzt veröffentlicht wurde.
+ */
+published_voice?: string | null;
+/**
+ * Version, die zuletzt veröffentlicht wurde.
+ */
+published_version?: string | null; created_at: string; updated_at: string }
 /**
  * Fehler der Stimmenverwaltung für die Oberfläche: `kind` steuert die Anzeige, `message` ist
  * deutsch, ohne Schlüssel und ohne Adresse.
@@ -17127,6 +17336,10 @@ export type TtsStatus = { phase: TtsPhase; owns_server: boolean; message: string
  * die Fussleiste darf "Server laeuft" nicht aus "Bereit" ablesen.
  */
 server_up: boolean }
+/**
+ * Lokales Feintuning: `b` (Version) mit Anteil `weight` zu `a` mischen, dann Charakter.
+ */
+export type TuneRequest = { a: string; b: string | null; weight: number; character: number; label: string }
 export type TypingTool = "auto" | "wtype" | "kwtype" | "dotool" | "ydotool" | "xdotool"
 export type Uebernahme = { text: string | null; aufbereitung: Aufbereitung; warnung: string | null }
 export type UpdateGateFehler = { code: "belegt"; grund: Grund } | { code: "update_laeuft" } | { code: "nicht_verfuegbar" }
