@@ -487,3 +487,49 @@ export const candidateExpired = (
   const t = Date.parse(expiresAt);
   return Number.isFinite(t) && t <= now;
 };
+
+/**
+ * Übernehmen geht, solange der Kandidat bei Gradium noch gilt, oder wenn die Gradium-Stimme
+ * schon angelegt und ihre Kennung gesichert ist (ein früherer Versuch scheiterte erst beim
+ * Laden): dann braucht es den Kandidaten nicht mehr.
+ */
+export const canAdopt = (
+  c: {
+    expires_at?: string | null;
+    adopted?: boolean;
+    remote_uid?: string | null;
+  },
+  now = Date.now(),
+): boolean =>
+  !c.adopted && (!!c.remote_uid || !candidateExpired(c.expires_at, now));
+
+/**
+ * Sitzung des Dialogs: jedes Öffnen und Schließen vergibt eine neue Kennung. Eine Fortsetzung
+ * (Antwort aus dem Netz) wirkt nur, wenn ihre Kennung noch die aktuelle und der Dialog offen ist.
+ */
+export interface DialogSession {
+  current: number;
+  open: boolean;
+}
+
+export const createSession = (): DialogSession => ({ current: 0, open: false });
+
+export const openSession = (s: DialogSession): number => {
+  s.current += 1;
+  s.open = true;
+  return s.current;
+};
+
+export const closeSession = (s: DialogSession): void => {
+  s.current += 1;
+  s.open = false;
+};
+
+export const sessionLive = (s: DialogSession, token: number): boolean =>
+  s.open && s.current === token;
+
+/** `busy` nach einer Aktion abschließen, ohne eine inzwischen begonnene andere zu überschreiben. */
+export const finishBusy = <T extends string | null>(
+  current: T,
+  key: string,
+): T | null => (current === key ? null : current);

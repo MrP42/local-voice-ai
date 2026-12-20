@@ -238,6 +238,8 @@ fn schreiben_folgt_keinen_verknuepfungen() {
     fs::remove_file(dir.join("v1.safetensors")).unwrap();
     std::os::unix::fs::symlink(&target, dir.join("v1.safetensors")).unwrap();
     assert!(s.version_bytes(&d.id, "v1").is_err());
+    // Auch der Pfad für das Probehören wird nicht herausgegeben.
+    assert!(s.version_path(&d.id, "v1").is_err());
     assert_eq!(fs::read(&target).unwrap(), b"geheim");
 
     // Ein Entwurfsordner, der eine Verknüpfung ist, wird abgewiesen.

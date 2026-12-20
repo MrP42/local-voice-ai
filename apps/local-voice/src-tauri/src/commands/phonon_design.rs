@@ -22,6 +22,7 @@ use crate::managers::tts::phonon_clone::{
 };
 use crate::managers::tts::phonon_design::{
     bundled_voices, mean_of, DraftPatch, DraftSource, DraftStore, PhononDraft, TuneRequest,
+    MAX_VERSIONS,
 };
 use crate::managers::tts::phonon_voices::{
     NewVoice, OwnVoice, ORIGIN_GRADIUM, ORIGIN_IMPORT, STORE_DIR,
@@ -419,6 +420,14 @@ pub async fn phonon_design_adopt(
         .find(|c| c.embedding_id == embedding_id)
         .cloned()
         .ok_or_else(|| PhononVoiceError::new(K::BadSource, "Unbekannter Kandidat."))?;
+    // Die lokale Grenze vor dem Anlegen bei Gradium prüfen: sonst wäre ein Platz belegt und die
+    // Stimme ließe sich hier nicht ablegen.
+    if d.versions.len() >= MAX_VERSIONS {
+        return Err(PhononVoiceError::new(
+            K::TooMany,
+            "Dieser Entwurf hat die Höchstzahl an Versionen. Bitte zuerst eine Version entfernen.",
+        ));
+    }
     let job = claim()?;
     let client = client(&app).await?;
     let name = if d.name.trim().is_empty() {

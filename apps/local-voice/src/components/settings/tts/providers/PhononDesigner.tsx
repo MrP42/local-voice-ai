@@ -44,14 +44,21 @@ import {
   SAMPLES_MIN,
   TIMBRES,
   buildPrompt,
+  canAdopt,
   candidateExpired,
   clampCharacter,
   clampSamples,
+  closeSession,
+  createSession,
   emptyTraits,
+  finishBusy,
+  openSession,
+  sessionLive,
   parseTraits,
   serializeTraits,
   weightOf,
   type DesignPreset,
+  type DialogSession,
   type VoiceTraits,
 } from "./phononDesignModel";
 import { asPhononError } from "./phononVoicesModel";
@@ -172,8 +179,9 @@ export const PhononDesigner: React.FC<Props> = ({
   const abQueue = useRef<string | null>(null);
   const tryingKey = useTryingKey();
   const prevTrying = useRef<string | null>(null);
-  // Nach dem Schließen darf keine späte Antwort mehr etwas abspielen.
-  const closed = useRef(false);
+  // Jedes Öffnen und Schließen beginnt eine neue Sitzung; späte Antworten einer alten Sitzung
+  // spielen nichts mehr ab.
+  const session = useRef<DialogSession>(createSession());
 
   const keyPresent = keyStatus?.present === true;
   const netBlocked = !keyPresent || keyStatus?.supported === false;
@@ -210,8 +218,12 @@ export const PhononDesigner: React.FC<Props> = ({
     stopSample();
   }, [stopCandidate]);
 
-  const playWav = async (bytes: number[], embeddingId: string) => {
-    if (closed.current) return;
+  const playWav = async (
+    bytes: number[],
+    embeddingId: string,
+    token: number,
+  ) => {
+    if (!sessionLive(session.current, token)) return;
     stopAll();
     const blob = new Blob([new Uint8Array(bytes)], { type: "audio/wav" });
     const url = URL.createObjectURL(blob);
@@ -235,10 +247,11 @@ export const PhononDesigner: React.FC<Props> = ({
       stopCandidate();
       return;
     }
+    const token = session.current.current;
     const r = await run(
       commands.phononDraftCandidateAudio(draft.id, c.embedding_id),
     );
-    if (r.status === "ok") await playWav(r.data, c.embedding_id);
+    if (r.status === "ok") await playWav(r.data, c.embedding_id, token);
     else fail(r.error);
   };
 
@@ -276,10 +289,8 @@ export const PhononDesigner: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    closed.current = false;
-    return () => {
-      closed.current = true;
-    };
+    const s = session.current;
+    return () => closeSession(s);
   }, []);
 
   // A/B: nach dem Ende von A startet B von selbst.
@@ -347,9 +358,11 @@ export const PhononDesigner: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open) {
+      closeSession(session.current);
       stopAll();
       return;
     }
+    openSession(session.current);
     let alive = true;
     setDraft(null);
     setDrafts([]);
@@ -472,13 +485,13 @@ export const PhononDesigner: React.FC<Props> = ({
 
   const close = () => {
     if (busy === "generate" || busy?.startsWith("adopt:")) return;
-    closed.current = true;
+    closeSession(session.current);
     if (busy?.startsWith("audition:")) void commands.phononDesignCancel();
     stopAll();
     // Schlägt das Speichern fehl, bleibt der Dialog offen und zeigt die Meldung.
     void (async () => {
       if (!draft || (await persist()) !== null) onClose();
-      else closed.current = false;
+      else openSession(session.current);
     })();
   };
 
@@ -528,19 +541,22 @@ export const PhononDesigner: React.FC<Props> = ({
 
   const audition = async (c: DraftCandidate) => {
     if (!draft) return;
+    const token = session.current.current;
+    const key: Busy = `audition:${c.embedding_id}`;
     stopAll();
     setError(null);
-    setBusy(`audition:${c.embedding_id}`);
+    setBusy(key);
     const saved = await persist();
     if (!saved) {
-      setBusy(null);
+      setBusy((b) => finishBusy(b, key as string));
       return;
     }
     const r = await run(
       commands.phononDesignAudition(saved.id, c.embedding_id),
     );
-    if (closed.current) return;
-    setBusy(null);
+    // `busy` immer abschließen, auch wenn der Dialog inzwischen zu war.
+    setBusy((b) => finishBusy(b, key as string));
+    if (!sessionLive(session.current, token)) return;
     if (r.status === "error") {
       fail(r.error);
       return;
@@ -551,7 +567,7 @@ export const PhononDesigner: React.FC<Props> = ({
       const fresh = list.data.find((d) => d.id === saved.id);
       if (fresh) remember(fresh);
     }
-    await playWav(r.data, c.embedding_id);
+    await playWav(r.data, c.embedding_id, token);
   };
 
   const adopt = async (c: DraftCandidate) => {
@@ -1335,9 +1351,7 @@ export const PhononDesigner: React.FC<Props> = ({
                             variant="secondary"
                             size="sm"
                             className={TOUCH}
-                            disabled={
-                              working || netBlocked || expired || c.adopted
-                            }
+                            disabled={working || netBlocked || !canAdopt(c)}
                             data-testid={`phonon-design-adopt-${n}`}
                             onClick={() => setAdoptAsk(c.embedding_id)}
                           >

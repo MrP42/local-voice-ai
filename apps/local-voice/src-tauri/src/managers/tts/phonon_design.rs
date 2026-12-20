@@ -185,23 +185,13 @@ fn lock() -> MutexGuard<'static, ()> {
     DRAFT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Ist `p` ein Link oder (Windows) ein Reparse Point? Fehlt der Pfad, ist das kein Link.
+/// Leitet `p` um (Link)? Fehlt der Pfad, ist das kein Link.
+///
+/// Unter Windows meldet `FileType::is_symlink` genau die umleitenden Reparse Points
+/// (Tags mit Name-Surrogate-Bit: Symlink und Mount Point/Junction). Andere Reparse Points wie
+/// OneDrive-Platzhalter (`IO_REPARSE_TAG_CLOUD_*`) leiten nicht um und bleiben erlaubt.
 fn is_link(p: &Path) -> bool {
-    let Ok(m) = fs::symlink_metadata(p) else {
-        return false;
-    };
-    if m.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
+    fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 fn no_link(p: &Path) -> Result<(), VoiceError> {
@@ -834,7 +824,9 @@ impl DraftStore {
             .iter()
             .find(|v| v.id == version)
             .ok_or_else(|| invalid("Unbekannte Version."))?;
-        Ok(self.dir(id)?.join(version_file(&v.id)))
+        let path = self.dir(id)?.join(version_file(&v.id));
+        no_link(&path)?;
+        Ok(path)
     }
 
     pub fn version_bytes(&self, id: &str, version: &str) -> Result<Vec<u8>, VoiceError> {

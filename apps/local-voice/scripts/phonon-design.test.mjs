@@ -135,3 +135,42 @@ test("Regler: Gewicht, Charakter und Anzahl begrenzt", () => {
   assert.equal(clampSamples(9), 5);
   assert.equal(clampSamples(Number.NaN), 3);
 });
+
+test("Dialog: schließen, öffnen, anhören – alte Antwort spielt nicht, busy wird frei", async () => {
+  const m =
+    await import("../src/components/settings/tts/providers/phononDesignModel.ts");
+  const s = m.createSession();
+  const first = m.openSession(s);
+  // „Neu anhören“ startet in Sitzung 1 …
+  let busy = "audition:vox_emb_1";
+  const token = first;
+  // … der Dialog wird geschlossen und wieder geöffnet, bevor die Antwort kommt.
+  m.closeSession(s);
+  const second = m.openSession(s);
+  // Antwort der alten Sitzung: busy schließen, aber nicht abspielen.
+  busy = m.finishBusy(busy, "audition:vox_emb_1");
+  assert.equal(busy, null);
+  assert.equal(m.sessionLive(s, token), false);
+  // Ein neues Anhören in der neuen Sitzung wirkt.
+  assert.equal(m.sessionLive(s, second), true);
+  // Eine inzwischen begonnene andere Aktion wird nicht überschrieben.
+  assert.equal(m.finishBusy("load", "audition:vox_emb_1"), "load");
+  m.closeSession(s);
+  assert.equal(m.sessionLive(s, second), false);
+});
+
+test("Übernehmen: abgelaufen nur mit gesicherter Gradium-Kennung", async () => {
+  const m =
+    await import("../src/components/settings/tts/providers/phononDesignModel.ts");
+  const past = "2020-01-01T00:00:00Z";
+  assert.equal(m.canAdopt({ expires_at: past, adopted: false }), false);
+  assert.equal(
+    m.canAdopt({ expires_at: past, adopted: false, remote_uid: "abc" }),
+    true,
+  );
+  assert.equal(m.canAdopt({ expires_at: null, adopted: false }), true);
+  assert.equal(
+    m.canAdopt({ expires_at: null, adopted: true, remote_uid: "abc" }),
+    false,
+  );
+});
