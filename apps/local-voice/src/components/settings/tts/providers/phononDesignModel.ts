@@ -526,35 +526,50 @@ export type ActionKind =
   | "ab";
 
 /**
- * Marke einer Aktion: Dialogsitzung, aktiver Entwurf und laufende Nummer beim Start. Nach jedem
- * `await` fragt die Aktion {@link live}, BEVOR sie Zustand setzt, einen Netzauftrag startet oder
- * Ton abspielt.
+ * Marke einer Aktion: Dialogsitzung, aktiver Entwurf, Auswahl-Generation und laufende Nummer
+ * beim Start. Nach jedem `await` fragt die Aktion {@link live}, BEVOR sie Zustand setzt, und
+ * vor jedem Gradium-Auftrag {@link startNet}.
  */
 export interface ActionTicket {
   readonly session: number;
   readonly draftId: string | null;
+  /** Auswahl-Generation beim Start: zählt bei jedem Wechsel des aktiven Entwurfs hoch. */
+  readonly selection: number;
   readonly n: number;
   readonly kind: ActionKind;
 }
 
+/** Sperre der Oberfläche: wer sie hält, was sie anzeigt und ob der Nutzer „Abbrechen“ klickte. */
+export interface GuardBusy {
+  owner: number;
+  value: string;
+  cancelled: boolean;
+}
+
 /**
  * Gemeinsamer Zustand aller Aktionen eines Dialogs: Sitzung (jedes Öffnen und Schließen zählt
- * hoch), aktiver Entwurf, Aktionszähler und wer gerade `busy` hält.
+ * hoch), aktiver Entwurf samt Auswahl-Generation, Aktionszähler, wer gerade `busy` hält und die
+ * Nummer der laufenden Schließen-Aktion (`closing`).
  */
 export interface ActionGuard {
   session: number;
   open: boolean;
   draftId: string | null;
+  /** Zählt bei jedem Wechsel des aktiven Entwurfs hoch (A, B, A sind drei Auswahlen). */
+  selection: number;
   seq: number;
-  busy: { owner: number; value: string } | null;
+  busy: GuardBusy | null;
+  closing: number | null;
 }
 
 export const createGuard = (): ActionGuard => ({
   session: 0,
   open: false,
   draftId: null,
+  selection: 0,
   seq: 0,
   busy: null,
+  closing: null,
 });
 
 /** Dialog öffnet: neue Sitzung, noch kein aktiver Entwurf. */
@@ -562,6 +577,8 @@ export const openGuard = (g: ActionGuard): void => {
   g.session += 1;
   g.open = true;
   g.draftId = null;
+  g.selection += 1;
+  g.closing = null;
 };
 
 /** Dialog schließt: alle laufenden Aktionen verlieren ihre Marke. */
@@ -576,6 +593,14 @@ export const resumeGuard = (g: ActionGuard): void => {
   g.open = true;
 };
 
+const ticketOf = (g: ActionGuard, kind: ActionKind): ActionTicket => ({
+  session: g.session,
+  draftId: g.draftId,
+  selection: g.selection,
+  n: g.seq,
+  kind,
+});
+
 /**
  * Neue Aktion. Mit `busy` hält sie die Sperre der Oberfläche, bis sie {@link end}et; läuft
  * schon eine andere Aktion mit Sperre, ist die Antwort `null` (nicht starten). Nur „load“ (der
@@ -588,13 +613,19 @@ export const begin = (
 ): ActionTicket | null => {
   if (busy !== null && g.busy !== null && kind !== "load") return null;
   g.seq += 1;
-  if (busy !== null) g.busy = { owner: g.seq, value: busy };
-  return { session: g.session, draftId: g.draftId, n: g.seq, kind };
+  if (busy !== null) g.busy = { owner: g.seq, value: busy, cancelled: false };
+  return ticketOf(g, kind);
 };
 
-/** Gilt die Marke noch? Nein = Dialog zu oder neu geöffnet, oder anderer Entwurf aktiv. */
+/**
+ * Gilt die Marke noch? Nein = Dialog zu oder neu geöffnet, oder eine andere Auswahl aktiv (auch
+ * dann, wenn inzwischen wieder derselbe Entwurf gewählt ist: A, B, A).
+ */
 export const live = (g: ActionGuard, t: ActionTicket): boolean =>
-  g.open && g.session === t.session && g.draftId === t.draftId;
+  g.open &&
+  g.session === t.session &&
+  g.draftId === t.draftId &&
+  g.selection === t.selection;
 
 /**
  * Aktion ist fertig. Gibt die Sperre nur frei, wenn sie ihr noch gehört (auch bei ungültiger
@@ -610,8 +641,9 @@ export const end = (g: ActionGuard, t: ActionTicket): boolean => {
 export const busyOf = (g: ActionGuard): string | null => g.busy?.value ?? null;
 
 /**
- * Einen Entwurf (oder keinen) als aktiv setzen: nur mit gültiger Marke. Danach gilt die Marke
- * selbst nicht mehr (der Entwurf hat gewechselt), die Aktion ist damit zu Ende.
+ * Einen Entwurf (oder keinen) als aktiv setzen: nur mit gültiger Marke. Wechselt der Entwurf,
+ * zählt die Auswahl-Generation hoch; die Marke selbst gilt danach nicht mehr, die Aktion ist
+ * damit zu Ende.
  */
 export const activate = (
   g: ActionGuard,
@@ -619,6 +651,7 @@ export const activate = (
   draftId: string | null,
 ): boolean => {
   if (!live(g, t)) return false;
+  if (g.draftId !== draftId) g.selection += 1;
   g.draftId = draftId;
   return true;
 };
@@ -629,3 +662,62 @@ export const mayShow = (
   t: ActionTicket,
   draftId: string,
 ): boolean => live(g, t) && t.draftId === draftId;
+
+// ---- Abbrechen und Schließen ----------------------------------------------------------------
+
+/**
+ * „Abbrechen“ geklickt: die laufende Aktion mit Sperre vermerkt es an ihrer Marke. Antwort:
+ * gab es eine solche Aktion? (Der Auftrag bei Gradium wird zusätzlich über den Befehl
+ * abgebrochen; hier geht es um das, was die Aktion noch NICHT gestartet hat.)
+ */
+export const cancelBusy = (g: ActionGuard): boolean => {
+  if (!g.busy) return false;
+  g.busy.cancelled = true;
+  return true;
+};
+
+/** Hat der Nutzer die Aktion dieser Marke abgebrochen (solange sie die Sperre hält)? */
+export const cancelled = (g: ActionGuard, t: ActionTicket): boolean =>
+  g.busy?.owner === t.n && g.busy.cancelled;
+
+/**
+ * Darf die Aktion jetzt einen Netzauftrag (`commands.phononDesign*`, kostet Gradium-Guthaben)
+ * starten? Nur mit gültiger Marke UND ohne „Abbrechen“. Wird unmittelbar vor jedem solchen
+ * Aufruf gefragt, nie früher.
+ */
+export const startNet = (g: ActionGuard, t: ActionTicket): boolean =>
+  live(g, t) && !cancelled(g, t);
+
+/**
+ * „Schließen“ beginnt: eigene Marke, der Dialog gilt als zu (alle anderen Marken sterben) und
+ * die Sperre gehört dem Schließen. `null`, wenn der Dialog nicht offen ist oder schon ein
+ * Schließen läuft: es läuft nie mehr als eines.
+ */
+export const beginClose = (g: ActionGuard): ActionTicket | null => {
+  if (!g.open || g.closing !== null) return null;
+  closeGuard(g);
+  g.seq += 1;
+  g.closing = g.seq;
+  g.busy = { owner: g.seq, value: "close", cancelled: false };
+  return ticketOf(g, "close");
+};
+
+/** Ist das noch DAS Schließen (nicht inzwischen neu geöffnet, geschlossen oder abgelöst)? */
+export const closeCurrent = (g: ActionGuard, t: ActionTicket): boolean =>
+  t.kind === "close" && g.closing === t.n && g.session === t.session && !g.open;
+
+/**
+ * Schließen ist fertig. `saved`: der Dialog darf zugehen; sonst bleibt er offen (wieder
+ * aufgenommen, der aktive Entwurf bleibt). Antwort: war es noch das aktuelle Schließen? Nur
+ * dann darf die Komponente `onClose()` rufen bzw. die Fehlermeldung zeigen.
+ */
+export const finishClose = (
+  g: ActionGuard,
+  t: ActionTicket,
+  saved: boolean,
+): boolean => {
+  if (!closeCurrent(g, t)) return false;
+  g.closing = null;
+  if (!saved) resumeGuard(g);
+  return true;
+};

@@ -47,13 +47,28 @@ async function setup(page: Page) {
       );
 
     // Angehaltene Befehle: `__hold(cmd)` hält ab jetzt jeden Aufruf an, `__release(cmd)` gibt alle
-    // frei (die Antwort wird erst dann berechnet) und hebt das Anhalten auf.
+    // frei (die Antwort wird erst dann berechnet) und hebt das Anhalten auf. `__releaseAt(cmd, n)`
+    // gibt nur den n-ten angehaltenen Aufruf frei (gezählt ab 1, in der Reihenfolge des
+    // Eintreffens) und lässt das Anhalten bestehen; `__unhold(cmd)` hebt es auf, ohne etwas
+    // freizugeben. `__failNext(cmd)` lässt den nächsten Aufruf mit einem Fehler antworten.
     const held = new Set<string>();
-    const pending: Record<string, Array<() => void>> = {};
+    const pending: Record<string, Map<number, () => void>> = {};
+    const arrivals: Record<string, number> = {};
+    const failing = new Set<string>();
     w.__hold = (cmd: string) => held.add(cmd);
+    w.__unhold = (cmd: string) => held.delete(cmd);
+    w.__failNext = (cmd: string) => failing.add(cmd);
     w.__release = (cmd: string) => {
       held.delete(cmd);
-      (pending[cmd] ?? []).splice(0).forEach((resolveCall) => resolveCall());
+      const open = pending[cmd] ?? new Map<number, () => void>();
+      const all = [...open.values()];
+      open.clear();
+      all.forEach((resolveCall) => resolveCall());
+    };
+    w.__releaseAt = (cmd: string, n: number) => {
+      const resolveCall = pending[cmd]?.get(n);
+      pending[cmd]?.delete(n);
+      resolveCall?.();
     };
 
     const entries = (JSON.parse(JSON.stringify(real)) as any[]).map((e) => {
@@ -206,10 +221,13 @@ async function setup(page: Page) {
         invoke: async (cmd: string, args?: Record<string, any>) => {
           (w.__calls as unknown[]).push([cmd, args]);
           if (held.has(cmd)) {
+            const n = (arrivals[cmd] = (arrivals[cmd] ?? 0) + 1);
             await new Promise<void>((resolveCall) =>
-              (pending[cmd] ??= []).push(resolveCall),
+              (pending[cmd] ??= new Map()).set(n, resolveCall),
             );
           }
+          if (failing.delete(cmd))
+            throw { kind: "io", message: "Speichern fehlgeschlagen." };
           const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x));
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return copy(settings);
@@ -261,11 +279,17 @@ async function setup(page: Page) {
           if (cmd === "phonon_draft_create") {
             const d = draft(`dN${w.__drafts.length}`, String(args?.name), {});
             d.prompt = String(args?.prompt);
+            d.language = String(args?.language);
+            d.traits = String(args?.traits);
+            d.probe_text = String(args?.probeText);
             w.__drafts.push(d);
             return copy(d);
           }
           if (cmd === "phonon_draft_update") {
             const d = find(String(args?.id));
+            // Wie das Original: ein Entwurf, den es nicht (mehr) gibt, ist ein Fehler.
+            if (!d)
+              throw err("invalid_name", "Diesen Entwurf gibt es nicht (mehr).");
             const patch = (args?.patch ?? {}) as Record<string, string | null>;
             for (const k of Object.keys(patch))
               if (patch[k] !== null) d[k] = patch[k];
@@ -405,6 +429,31 @@ const hold = (page: Page, cmd: string) =>
     (c) => (window as unknown as { __hold: (c: string) => void }).__hold(c),
     cmd,
   );
+const releaseAt = (page: Page, cmd: string, n: number) =>
+  page.evaluate(
+    ([c, i]) =>
+      (
+        window as unknown as { __releaseAt: (c: string, n: number) => void }
+      ).__releaseAt(c as string, i as number),
+    [cmd, n] as const,
+  );
+const unhold = (page: Page, cmd: string) =>
+  page.evaluate(
+    (c) => (window as unknown as { __unhold: (c: string) => void }).__unhold(c),
+    cmd,
+  );
+const failNext = (page: Page, cmd: string) =>
+  page.evaluate(
+    (c) =>
+      (window as unknown as { __failNext: (c: string) => void }).__failNext(c),
+    cmd,
+  );
+/** Ein Entwurf verschwindet im Hintergrund (gelöscht in einem anderen Fenster). */
+const dropDraft = (page: Page, id: string) =>
+  page.evaluate((i) => {
+    const w = window as unknown as { __drafts: Array<{ id: string }> };
+    w.__drafts = w.__drafts.filter((d) => d.id !== i);
+  }, id);
 const release = (page: Page, cmd: string) =>
   page.evaluate(
     (c) =>
@@ -920,4 +969,243 @@ test("Laden: Schließen und Öffnen vor der Antwort, die alte Antwort wählt nic
   await release(page, "phonon_drafts_list");
   await expect(page.getByTestId("phonon-design-name")).toHaveValue("Entwurf A");
   await expectDraftLocked(page, false);
+});
+
+// ---- Zweite Runde: Schließen, Löschen, Abbrechen, Auswahl ------------------------------------
+
+const switchToA = async (page: Page) => {
+  await draftSelect(page).click();
+  await page.getByRole("option", { name: "Entwurf A" }).click();
+  await expect(page.getByTestId("phonon-design-name")).toHaveValue("Entwurf A");
+};
+
+/** Zweiter Schließen-Versuch, ohne auf die Bedienbarkeit des Knopfs zu warten. */
+const closeAgain = (page: Page) =>
+  closeButton(page).evaluate((el: HTMLElement) => el.click());
+
+test("Schließen: zweimal versucht läuft nur einmal; eine späte Antwort schließt den neuen Dialog nicht", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await typeName(page, "A geändert");
+  await hold(page, "phonon_draft_update");
+  await closeButton(page).click();
+  await arrived(page, "phonon_draft_update");
+  // Zweiter Versuch (Knopf, Esc): angenommen wird er nicht.
+  await closeAgain(page);
+  await page.keyboard.press("Escape");
+  await settle(page);
+  expect(await count(page, "phonon_draft_update")).toBe(1);
+
+  // Die erste Antwort schließt den Dialog; nach dem Öffnen und Tippen kommt nichts mehr nach.
+  await releaseAt(page, "phonon_draft_update", 1);
+  await expect(page.getByTestId("phonon-design-dialog")).toHaveCount(0);
+  await page.getByTestId("phonon-design-button").click();
+  await expect(page.getByTestId("phonon-design-dialog")).toBeVisible();
+  await expect(page.getByTestId("phonon-design-name")).toHaveValue(
+    "A geändert",
+  );
+  await typeName(page, "Neu getippt");
+  await releaseAt(page, "phonon_draft_update", 2);
+  await settle(page);
+  await expect(page.getByTestId("phonon-design-dialog")).toBeVisible();
+  await expect(page.getByTestId("phonon-design-name")).toHaveValue(
+    "Neu getippt",
+  );
+  expect(await count(page, "phonon_draft_update")).toBe(1);
+});
+
+test("Schließen gescheitert: Dialog bleibt offen mit Meldung, ein neuer Versuch geht", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await typeName(page, "A geändert");
+  await failNext(page, "phonon_draft_update");
+  await closeButton(page).click();
+  await expect(page.getByTestId("phonon-design-error")).toContainText(
+    "Speichern fehlgeschlagen.",
+  );
+  await expect(page.getByTestId("phonon-design-dialog")).toBeVisible();
+  await expect(page.getByTestId("phonon-design-name")).toBeEnabled();
+  await closeDialog(page);
+});
+
+test("Löschen läuft, Dialog zu und wieder auf: gelöschter Entwurf erscheint nicht, nichts blockiert", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await hold(page, "phonon_draft_delete");
+  await page.getByTestId("phonon-design-delete").click();
+  await page.getByTestId("phonon-design-delete-confirm").click();
+  await arrived(page, "phonon_draft_delete");
+  await closeDialog(page);
+
+  // Die Löschung ist noch nicht durch: die Liste kennt A noch, der Dialog blendet ihn aus.
+  await page.getByTestId("phonon-design-button").click();
+  await expect(page.getByTestId("phonon-design-name")).toHaveValue("Entwurf B");
+  await release(page, "phonon_draft_delete");
+  await settle(page);
+  await expect(page.getByTestId("phonon-design-name")).toHaveValue("Entwurf B");
+  await draftSelect(page).click();
+  await expect(page.getByRole("option", { name: "Entwurf A" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // Speichern, Anlegen und Schließen gehen; nie wurde A gespeichert.
+  await typeName(page, "B getippt");
+  await page.getByTestId("phonon-design-save").click();
+  await expect(page.getByTestId("phonon-design-notice")).toBeVisible();
+  await page.getByTestId("phonon-design-new").click();
+  await expect(page.getByTestId("phonon-design-name")).toHaveValue(
+    "Neue Stimme",
+  );
+  await closeDialog(page);
+  const updated = (await calls(page, "phonon_draft_update")).map(
+    ([, a]) => a?.id,
+  );
+  expect(updated).not.toContain("dA");
+});
+
+const rescued = (page: Page) => calls(page, "phonon_draft_create");
+
+test("Entwurf verschwunden (Schließen): Eingaben werden ein neuer Entwurf, der Dialog schließt", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await typeName(page, "A geändert");
+  await dropDraft(page, "dA");
+  await closeButton(page).click();
+  await expect(page.getByTestId("phonon-design-dialog")).toHaveCount(0);
+
+  const made = await rescued(page);
+  expect(made).toHaveLength(1);
+  expect(made[0][1]).toMatchObject({
+    name: "A geändert",
+    language: "de",
+    prompt: "Beschreibung von Entwurf A.",
+    probeText: "Probetext von Entwurf A.",
+  });
+  expect(String(made[0][1]?.traits)).toContain('"v":1');
+});
+
+test("Entwurf verschwunden (Wechseln): Eingaben gerettet, Wechsel gelingt", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await typeName(page, "A geändert");
+  await dropDraft(page, "dA");
+  await switchToB(page);
+  expect(await rescued(page)).toHaveLength(1);
+  await expect(page.getByTestId("phonon-design-notice")).toContainText(
+    "Entwurf „A geändert“ gespeichert.",
+  );
+  await draftSelect(page).click();
+  await expect(page.getByRole("option", { name: "A geändert" })).toBeVisible();
+  await expect(page.getByRole("option", { name: "Entwurf A" })).toHaveCount(0);
+});
+
+test("Entwurf verschwunden (Erzeugen): Eingaben gerettet, der Auftrag startet nicht von selbst", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await typeName(page, "A geändert");
+  await dropDraft(page, "dA");
+  await page.getByTestId("phonon-design-generate").click();
+  await expect(page.getByTestId("phonon-design-name")).toHaveValue(
+    "A geändert",
+  );
+  await expect(page.getByTestId("phonon-design-notice")).toContainText(
+    "Entwurf „A geändert“ gespeichert.",
+  );
+  await settle(page);
+  expect(await rescued(page)).toHaveLength(1);
+  expect(await callsStarting(page, "phonon_design_")).toEqual([]);
+  await expect(page.getByTestId("phonon-design-generate")).toBeEnabled();
+  await expectDraftLocked(page, false);
+});
+
+test("Abbrechen beim Speichern (Erzeugen): kein Gradium-Auftrag, Sperre frei", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await typeName(page, "A geändert");
+  await hold(page, "phonon_draft_update");
+  await page.getByTestId("phonon-design-generate").click();
+  await arrived(page, "phonon_draft_update");
+  await page.getByTestId("phonon-design-cancel").click();
+  await release(page, "phonon_draft_update");
+  await settle(page);
+
+  expect(
+    (await callsStarting(page, "phonon_design_")).map(([name]) => name),
+  ).toEqual(["phonon_design_cancel"]);
+  await expect(page.getByTestId("phonon-design-generate")).toBeEnabled();
+  await expectDraftLocked(page, false);
+  await expect(page.getByTestId("phonon-design-error")).toHaveCount(0);
+});
+
+test("Abbrechen beim Speichern (Übernehmen): kein Gradium-Auftrag, Sperre frei", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await typeName(page, "A geändert");
+  await page.getByTestId("phonon-design-adopt-1").click();
+  await hold(page, "phonon_draft_update");
+  await page.getByTestId("phonon-design-adopt-confirm").click();
+  await arrived(page, "phonon_draft_update");
+  await page
+    .getByTestId("phonon-design-adopt-ask")
+    .getByRole("button", { name: "Abbrechen" })
+    .click();
+  await release(page, "phonon_draft_update");
+  await settle(page);
+
+  expect(
+    (await callsStarting(page, "phonon_design_")).map(([name]) => name),
+  ).toEqual(["phonon_design_cancel"]);
+  await expectDraftLocked(page, false);
+  await expect(page.getByTestId("phonon-design-adopt-1")).toBeEnabled();
+});
+
+test("Auswahl A, B, A: eine alte Wiedergabe von A spielt nach der Rückkehr nicht", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await hold(page, "phonon_draft_version_path");
+  await page.getByRole("button", { name: "Anhören: Version 1" }).click();
+  await arrived(page, "phonon_draft_version_path");
+
+  await switchToB(page);
+  await switchToA(page);
+  await release(page, "phonon_draft_version_path");
+  await settle(page);
+
+  expect(await count(page, "tts_provider_preview")).toBe(0);
+  // Und es geht wieder: ein neuer Klick spielt.
+  await page.getByRole("button", { name: "Anhören: Version 1" }).click();
+  await expect.poll(() => count(page, "tts_provider_preview")).toBe(1);
+});
+
+test("Auswahl A, B, A: eine alte Kandidaten-Wiedergabe von A spielt nach der Rückkehr nicht", async ({
+  page,
+}) => {
+  await setup(page);
+  await openDesigner(page);
+  await hold(page, "phonon_draft_candidate_audio");
+  await page.getByRole("button", { name: "Anhören: Kandidat 1" }).click();
+  await arrived(page, "phonon_draft_candidate_audio");
+
+  await switchToB(page);
+  await switchToA(page);
+  await release(page, "phonon_draft_candidate_audio");
+  await settle(page);
+  expect(await plays(page)).toEqual([]);
 });

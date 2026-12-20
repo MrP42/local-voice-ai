@@ -50,17 +50,20 @@ import {
   clampSamples,
   activate,
   begin,
+  beginClose,
   busyOf,
+  cancelBusy,
   closeGuard,
   createGuard,
   emptyTraits,
   end,
+  finishClose,
   live,
   mayShow,
   openGuard,
   parseTraits,
-  resumeGuard,
   serializeTraits,
+  startNet,
   weightOf,
   type ActionKind,
   type ActionTicket,
@@ -94,6 +97,7 @@ type Res<T> =
 type Busy =
   | null
   | "load"
+  | "close"
   | "save"
   | "switch"
   | "generate"
@@ -193,6 +197,13 @@ export const PhononDesigner: React.FC<Props> = ({
   const guard = useRef(createGuard());
   // Die Entwurfsliste als Ref, damit Fortsetzungen nach einem `await` den neuesten Stand sehen.
   const draftsRef = useRef<PhononDraft[]>([]);
+  // Gelöschte und gerade zu löschende Entwürfe: überlebt das Schließen des Dialogs, damit ein
+  // neu geöffneter Dialog sie nicht mehr anzeigt (die Antwort einer Listenabfrage kann älter
+  // sein als die Löschung).
+  const gone = useRef(new Set<string>());
+  // Meldung für den Entwurf, der nach dem Retten von Eingaben aktiv wird (der Wechsel setzt
+  // alle Meldungen zurück, deshalb kommt sie erst danach).
+  const rescueNotice = useRef<string | null>(null);
 
   const keyPresent = keyStatus?.present === true;
   const netBlocked = !keyPresent || keyStatus?.supported === false;
@@ -241,6 +252,7 @@ export const PhononDesigner: React.FC<Props> = ({
 
   /** Ein Ergebnis in die Liste aufnehmen (neu oder aktualisiert); ältere Stände verdrängen nichts. */
   const upsert = (d: PhononDraft) => {
+    if (gone.current.has(d.id)) return;
     const cur = draftsRef.current.find((x) => x.id === d.id);
     if (cur && cur.updated_at > d.updated_at) return;
     putDrafts(
@@ -253,6 +265,7 @@ export const PhononDesigner: React.FC<Props> = ({
    * Entwurf auch in die Anzeige. Antworten von Listenabfragen laufen ebenfalls hierüber.
    */
   const show = (d: PhononDraft, tk: ActionTicket) => {
+    if (gone.current.has(d.id)) return;
     upsert(d);
     if (!mayShow(guard.current, tk, d.id)) return;
     setDraft(draftsRef.current.find((x) => x.id === d.id) ?? d);
@@ -431,6 +444,10 @@ export const PhononDesigner: React.FC<Props> = ({
     setPubVersion(draft.published_version ?? last);
     setPubName(draft.name);
     resetSections();
+    if (rescueNotice.current) {
+      setNotice(rescueNotice.current);
+      rescueNotice.current = null;
+    }
   }, [draft?.id]);
 
   // Auswahl gültig halten, wenn Versionen dazukommen oder verschwinden.
@@ -462,18 +479,23 @@ export const PhononDesigner: React.FC<Props> = ({
     setSamples(SAMPLES_DEFAULT);
     setDeleteRemote(true);
     resetSections();
+    rescueNotice.current = null;
     void (async () => {
       try {
         const list = await run(commands.phononDraftsList());
         if (!isLive(tk)) return;
-        const all = list.status === "ok" ? [...list.data].sort(byUpdated) : [];
+        const all =
+          list.status === "ok"
+            ? list.data.filter((d) => !gone.current.has(d.id)).sort(byUpdated)
+            : [];
         if (list.status === "error") fail(list.error);
         let current: PhononDraft | null = all[0] ?? null;
         if (voiceId) {
           const r = await run(commands.phononDraftForVoice(voiceId));
           if (!isLive(tk)) return;
-          if (r.status === "ok") current = r.data;
-          else fail(r.error);
+          if (r.status === "ok") {
+            if (!gone.current.has(r.data.id)) current = r.data;
+          } else fail(r.error);
         }
         putDrafts(
           current
@@ -502,18 +524,55 @@ export const PhononDesigner: React.FC<Props> = ({
     );
   }, [draft, form]);
 
-  /** Das Formular in den Entwurf schreiben (`null`: nichts zu tun). Ohne Marke, nur für „Schließen“. */
-  const writeDraft = async (): Promise<Res<PhononDraft> | null> => {
+  /** Ergebnis von {@link writeDraft}: das Ergebnis und ob es ein neuer Entwurf ist (gerettet). */
+  interface Written {
+    res: Res<PhononDraft>;
+    rescued: boolean;
+  }
+
+  /**
+   * Das Formular in den Entwurf schreiben (`null`: nichts zu tun). Ohne Marke; die Aufrufer
+   * prüfen danach selbst. Scheitert das Speichern und den Entwurf gibt es nicht mehr (gelöscht,
+   * etwa in einem anderen Fenster oder von einer Löschung, die den Dialog überlebt hat),
+   * landen die Eingaben in einem neuen Entwurf, statt den Dialog zu blockieren.
+   */
+  const writeDraft = async (): Promise<Written | null> => {
     if (!draft || !form || !dirty) return null;
-    return run(
+    const traits = serializeTraits(form.traits, form.manualPrompt);
+    const name = form.name.trim() || draft.name;
+    const r = await run(
       commands.phononDraftUpdate(draft.id, {
-        name: form.name.trim() || draft.name,
+        name,
         language: form.language,
-        traits: serializeTraits(form.traits, form.manualPrompt),
+        traits,
         prompt: form.prompt,
         probe_text: form.probeText,
       }),
     );
+    if (r.status === "ok") return { res: r, rescued: false };
+    const list = await run(commands.phononDraftsList());
+    if (list.status !== "ok" || list.data.some((d) => d.id === draft.id)) {
+      return { res: r, rescued: false };
+    }
+    const created = await run(
+      commands.phononDraftCreate(
+        name,
+        form.language,
+        traits,
+        form.prompt,
+        form.probeText,
+      ),
+    );
+    return created.status === "ok"
+      ? { res: created, rescued: true }
+      : { res: r, rescued: false };
+  };
+
+  /** Ein gerettetes Ergebnis in die Liste: der verschwundene Entwurf geht, der neue kommt. */
+  const keepRescued = (old: PhononDraft, fresh: PhononDraft) => {
+    gone.current.add(old.id);
+    putDrafts(draftsRef.current.filter((d) => d.id !== old.id));
+    upsert(fresh);
   };
 
   type Persisted =
@@ -522,18 +581,33 @@ export const PhononDesigner: React.FC<Props> = ({
   /**
    * Entwurf mit dem aktuellen Formular speichern. `ok`: gespeichert, die Marke gilt noch;
    * `failed`: Fehler (schon gemeldet); `stale`: die Marke ist inzwischen ungültig. In beiden
-   * letzten Fällen bricht die Aktion ab, bevor sie etwas Weiteres startet.
+   * letzten Fällen bricht die Aktion ab, bevor sie etwas Weiteres startet. Wurde der Entwurf
+   * gerettet (neuer Entwurf), geht die Anzeige dorthin: eine Aktion, die den Entwurf verlässt
+   * (`leaving`), macht danach mit dem neuen weiter, jede andere endet (`stale`), damit sie nicht
+   * unbemerkt auf einem anderen Entwurf weiterläuft.
    */
-  const persist = async (tk: ActionTicket): Promise<Persisted> => {
+  const persist = async (
+    tk: ActionTicket,
+    leaving = false,
+  ): Promise<Persisted> => {
     if (!draft || !form || !isLive(tk)) return { state: "stale" };
-    const r = await writeDraft();
-    if (r === null) return { state: "ok", draft };
-    if (r.status === "error") {
-      failFor(tk, r.error);
+    const w = await writeDraft();
+    if (w === null) return { state: "ok", draft };
+    if (w.res.status === "error") {
+      failFor(tk, w.res.error);
       return { state: "failed" };
     }
-    show(r.data, tk);
-    return isLive(tk) ? { state: "ok", draft: r.data } : { state: "stale" };
+    const saved = w.res.data;
+    if (!w.rescued) {
+      show(saved, tk);
+      return isLive(tk) ? { state: "ok", draft: saved } : { state: "stale" };
+    }
+    keepRescued(draft, saved);
+    if (!isLive(tk)) return { state: "stale" };
+    rescueNotice.current = t(`${P}.saved`, { name: saved.name });
+    if (leaving) return { state: "ok", draft: saved };
+    go(saved, tk);
+    return { state: "stale" };
   };
 
   const save = async () => {
@@ -556,7 +630,7 @@ export const PhononDesigner: React.FC<Props> = ({
     if (!tk) return;
     try {
       stopAll();
-      if (draft && (await persist(tk)).state !== "ok") return;
+      if (draft && (await persist(tk, true)).state !== "ok") return;
       if (!isLive(tk)) return;
       go(draftsRef.current.find((d) => d.id === id) ?? null, tk);
     } finally {
@@ -569,7 +643,7 @@ export const PhononDesigner: React.FC<Props> = ({
     if (!tk) return;
     try {
       stopAll();
-      if (draft && (await persist(tk)).state !== "ok") return;
+      if (draft && (await persist(tk, true)).state !== "ok") return;
       if (!isLive(tk)) return;
       setError(null);
       const traits = preset ? preset.traits : emptyTraits();
@@ -591,14 +665,20 @@ export const PhononDesigner: React.FC<Props> = ({
 
   const deleteDraft = async () => {
     if (!draft) return;
-    const id = draft.id;
+    const doomed = draft;
+    const id = doomed.id;
     const tk = act("delete", "save");
     if (!tk) return;
+    // Ab jetzt gilt der Entwurf als weg, auch für einen Dialog, der währenddessen neu öffnet.
+    gone.current.add(id);
     try {
       stopAll();
       const r = await run(commands.phononDraftDelete(id));
       if (r.status === "ok") {
         putDrafts(draftsRef.current.filter((d) => d.id !== id));
+      } else {
+        gone.current.delete(id);
+        upsert(doomed);
       }
       if (!isLive(tk)) return;
       setConfirmDelete(false);
@@ -616,20 +696,29 @@ export const PhononDesigner: React.FC<Props> = ({
     const g = guard.current;
     const holding = busyOf(g);
     if (holding === "generate" || holding?.startsWith("adopt:")) return;
-    // Alles, was gerade läuft, verliert seine Marke und startet nichts mehr.
-    closeGuard(g);
+    // Eigene Marke: alles, was gerade läuft, verliert seine Marke und startet nichts mehr; ein
+    // zweites Schließen, solange eines läuft, wird nicht angenommen.
+    const tk = beginClose(g);
+    if (!tk) return;
+    setBusy("close");
     if (holding?.startsWith("audition:")) void commands.phononDesignCancel();
     stopAll();
-    // Schlägt das Speichern fehl, bleibt der Dialog offen und zeigt die Meldung.
     void (async () => {
-      const r = await writeDraft();
-      if (r === null || r.status === "ok") {
-        if (r) upsert(r.data);
-        onClose();
-        return;
+      try {
+        const w = await writeDraft();
+        if (w?.res.status === "ok") {
+          if (w.rescued && draft) keepRescued(draft, w.res.data);
+          else upsert(w.res.data);
+        }
+        const failed = w?.res.status === "error" ? w.res.error : null;
+        // Nur das aktuelle Schließen darf den Dialog schließen oder wieder aufnehmen.
+        if (!finishClose(g, tk, failed === null)) return;
+        // Schlägt das Speichern fehl, bleibt der Dialog offen und zeigt die Meldung.
+        if (failed) fail(failed);
+        else onClose();
+      } finally {
+        release(tk);
       }
-      resumeGuard(g);
-      fail(r.error);
     })();
   };
 
@@ -656,6 +745,15 @@ export const PhononDesigner: React.FC<Props> = ({
 
   // ---- Gradium (Netz) ------------------------------------------------------------------------
 
+  /**
+   * „Abbrechen“: vermerkt es an der laufenden Aktion (sie startet dann keinen Auftrag mehr, auch
+   * wenn sie noch speichert) und bricht einen schon laufenden Auftrag bei Gradium ab.
+   */
+  const cancelRun = () => {
+    cancelBusy(guard.current);
+    void commands.phononDesignCancel();
+  };
+
   const generate = async () => {
     if (!draft) return;
     const tk = act("generate", "generate");
@@ -665,7 +763,7 @@ export const PhononDesigner: React.FC<Props> = ({
       setError(null);
       setNotice(null);
       const p = await persist(tk);
-      if (p.state !== "ok") return;
+      if (p.state !== "ok" || !startNet(guard.current, tk)) return;
       const r = await run(
         commands.phononDesignGenerate(p.draft.id, clampSamples(samples), null),
       );
@@ -687,7 +785,7 @@ export const PhononDesigner: React.FC<Props> = ({
       stopAll();
       setError(null);
       const p = await persist(tk);
-      if (p.state !== "ok") return;
+      if (p.state !== "ok" || !startNet(guard.current, tk)) return;
       const r = await run(
         commands.phononDesignAudition(p.draft.id, c.embedding_id),
       );
@@ -719,7 +817,7 @@ export const PhononDesigner: React.FC<Props> = ({
       setError(null);
       setNotice(null);
       const p = await persist(tk);
-      if (p.state !== "ok") return;
+      if (p.state !== "ok" || !startNet(guard.current, tk)) return;
       const before = new Set(p.draft.versions.map((v) => v.id));
       const r = await run(
         commands.phononDesignAdopt(p.draft.id, c.embedding_id, deleteRemote),
@@ -1389,7 +1487,7 @@ export const PhononDesigner: React.FC<Props> = ({
                     size="sm"
                     className={TOUCH}
                     data-testid="phonon-design-cancel"
-                    onClick={() => void commands.phononDesignCancel()}
+                    onClick={cancelRun}
                   >
                     {t(`${P}.candidates.cancel`)}
                   </Button>
@@ -1567,9 +1665,7 @@ export const PhononDesigner: React.FC<Props> = ({
                                   variant="secondary"
                                   size="sm"
                                   className={TOUCH}
-                                  onClick={() =>
-                                    void commands.phononDesignCancel()
-                                  }
+                                  onClick={cancelRun}
                                 >
                                   {t(`${P}.candidates.cancel`)}
                                 </Button>

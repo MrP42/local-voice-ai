@@ -258,6 +258,123 @@ test("Schließen gescheitert: der Dialog gilt wieder, der aktive Entwurf bleibt"
   assert.equal(m.live(g, m.begin(g, "save")), true);
 });
 
+test("Auswahl A, B, A: die alte Marke von A gilt nach der Rückkehr nicht wieder", async () => {
+  const { m, g } = await openWith("A");
+  const old = m.begin(g, "playVersion");
+  assert.equal(m.live(g, old), true);
+  const toB = m.begin(g, "switch", "switch");
+  assert.equal(m.activate(g, toB, "B"), true);
+  m.end(g, toB);
+  const back = m.begin(g, "switch", "switch");
+  assert.equal(m.activate(g, back, "A"), true);
+  m.end(g, back);
+  assert.equal(g.draftId, "A");
+  assert.equal(m.live(g, old), false, "dieselbe Kennung, aber andere Auswahl");
+  assert.equal(m.mayShow(g, old, "A"), false);
+  // Eine neue Marke gilt, und dieselbe Auswahl erneut zu setzen verbraucht keine Generation.
+  const fresh = m.begin(g, "playVersion");
+  assert.equal(m.live(g, fresh), true);
+  const again = m.begin(g, "switch");
+  assert.equal(m.activate(g, again, "A"), true);
+  assert.equal(m.live(g, fresh), true);
+});
+
+test("Abbrechen: vermerkt an der Marke der laufenden Aktion, vor jedem Netzstart geprüft", async () => {
+  const { m, g } = await openWith("A");
+  const run = m.begin(g, "generate", "generate");
+  assert.equal(m.startNet(g, run), true);
+  assert.equal(m.cancelBusy(g), true);
+  assert.equal(m.cancelled(g, run), true);
+  assert.equal(m.startNet(g, run), false, "abgebrochen: kein Netzauftrag");
+  // Die Sperre bleibt bis end() bei der Aktion; danach ist alles frei und nichts mehr vermerkt.
+  assert.equal(m.busyOf(g), "generate");
+  assert.equal(m.end(g, run), true);
+  assert.equal(m.cancelBusy(g), false, "nichts läuft: nichts zu vermerken");
+  const next = m.begin(g, "generate", "generate");
+  assert.equal(
+    m.startNet(g, next),
+    true,
+    "der Vermerk gilt nur für die eine Aktion",
+  );
+  // Ungültige Marke: auch ohne Abbrechen kein Netzstart.
+  m.closeGuard(g);
+  assert.equal(m.startNet(g, next), false);
+});
+
+test("Abbrechen trifft nur den Halter der Sperre, nicht eine Aktion ohne Sperre", async () => {
+  const { m, g } = await openWith("A");
+  const holder = m.begin(g, "adopt", "adopt:e1");
+  const play = m.begin(g, "playCandidate");
+  m.cancelBusy(g);
+  assert.equal(m.cancelled(g, holder), true);
+  assert.equal(m.cancelled(g, play), false);
+});
+
+test("Schließen: eigene Marke, nur eines zur Zeit, nur das aktuelle schließt oder setzt fort", async () => {
+  const { m, g } = await openWith("A");
+  const first = m.beginClose(g);
+  assert.ok(first);
+  assert.equal(first.kind, "close");
+  assert.equal(g.open, false, "alle anderen Marken sind ab jetzt tot");
+  assert.equal(m.busyOf(g), "close");
+  assert.equal(m.closeCurrent(g, first), true);
+  // Ein zweites Schließen, solange eines läuft: nicht angenommen.
+  assert.equal(m.beginClose(g), null);
+  // Erfolgreich: Dialog darf zugehen; ein zweites Beenden derselben Marke zählt nicht.
+  assert.equal(m.finishClose(g, first, true), true);
+  assert.equal(m.finishClose(g, first, true), false);
+  assert.equal(m.end(g, first), true);
+});
+
+test("Schließen: nach Öffnen oder Abschluss der Sitzung ruft die alte Marke nichts mehr", async () => {
+  const { m, g } = await openWith("A");
+  const old = m.beginClose(g);
+  // Dialog schließt von außen, wird neu geöffnet, der Nutzer tippt: die späte Antwort der alten
+  // Schließen-Aktion darf weder den Dialog schließen noch fortsetzen.
+  m.closeGuard(g);
+  m.openGuard(g);
+  const load = m.begin(g, "load", "load");
+  m.activate(g, load, "A");
+  m.end(g, load);
+  assert.equal(m.closeCurrent(g, old), false);
+  assert.equal(m.finishClose(g, old, true), false);
+  assert.equal(m.finishClose(g, old, false), false);
+  assert.equal(g.open, true, "ein falsches Fortsetzen hätte nichts verändert");
+  // Auch ohne Neuöffnen: nach dem Schließen von außen ist die Marke abgelöst.
+  const { m: m2, g: g2 } = await openWith("A");
+  const t2 = m2.beginClose(g2);
+  m2.closeGuard(g2);
+  assert.equal(m2.finishClose(g2, t2, true), false);
+});
+
+test("Schließen gescheitert: der Dialog gilt wieder, ein neuer Versuch ist möglich", async () => {
+  const { m, g } = await openWith("A");
+  const old = m.beginClose(g);
+  assert.equal(m.finishClose(g, old, false), true);
+  assert.equal(g.open, true);
+  assert.equal(g.draftId, "A");
+  m.end(g, old);
+  assert.equal(m.busyOf(g), null);
+  assert.equal(m.live(g, old), false);
+  const second = m.beginClose(g);
+  assert.ok(second, "neuer Versuch nach dem gescheiterten");
+  assert.equal(m.finishClose(g, second, true), true);
+});
+
+test("Schließen nimmt die Sperre einer laufenden Aktion; deren Ende gibt sie nicht frei", async () => {
+  const { m, g } = await openWith("A");
+  const audition = m.begin(g, "audition", "audition:e1");
+  const close = m.beginClose(g);
+  assert.equal(m.busyOf(g), "close");
+  assert.equal(m.end(g, audition), false);
+  assert.equal(m.busyOf(g), "close");
+  assert.equal(m.end(g, close), true);
+  assert.equal(m.busyOf(g), null);
+  // Geschlossener Dialog: nichts zu schließen.
+  m.closeGuard(g);
+  assert.equal(m.beginClose(g), null);
+});
+
 test("Übernehmen: abgelaufen nur mit gesicherter Gradium-Kennung", async () => {
   const m =
     await import("../src/components/settings/tts/providers/phononDesignModel.ts");
