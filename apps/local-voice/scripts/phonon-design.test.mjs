@@ -390,3 +390,57 @@ test("Übernehmen: abgelaufen nur mit gesicherter Gradium-Kennung", async () => 
     false,
   );
 });
+
+test("Löschen: „wird gelöscht“ ab der Bestätigung, „gelöscht“ nur nach erfolgreichem Befehl", async () => {
+  const m = await import(MODEL);
+  const l = m.createLedger();
+  assert.equal(m.mayWrite(l, "A"), true);
+  assert.equal(m.isHidden(l, "A"), false);
+  // Bestätigt: nie mehr schreiben, nicht anzeigen, aber noch nicht „gelöscht“.
+  m.beginDelete(l, "A");
+  assert.equal(m.mayWrite(l, "A"), false);
+  assert.equal(m.isHidden(l, "A"), true);
+  assert.equal(l.gone.has("A"), false);
+  // Andere Entwürfe bleiben unberührt.
+  assert.equal(m.mayWrite(l, "B"), true);
+  assert.equal(m.isHidden(l, "B"), false);
+  // Erfolg: endgültig weg.
+  m.deleteSucceeded(l, "A");
+  assert.equal(l.deleting.has("A"), false);
+  assert.equal(l.gone.has("A"), true);
+  assert.equal(m.mayWrite(l, "A"), false);
+  assert.equal(m.isHidden(l, "A"), true);
+});
+
+test("Löschen gescheitert: der Entwurf ist wieder normal speicherbar und sichtbar", async () => {
+  const m = await import(MODEL);
+  const l = m.createLedger();
+  m.beginDelete(l, "A");
+  m.deleteFailed(l, "A");
+  assert.equal(l.gone.has("A"), false, "gelöscht wird nur nach Erfolg");
+  assert.equal(m.mayWrite(l, "A"), true);
+  assert.equal(m.isHidden(l, "A"), false);
+  // Ein späterer Löschversuch geht wieder.
+  m.beginDelete(l, "A");
+  assert.equal(m.mayWrite(l, "A"), false);
+});
+
+test("Als neuen Entwurf speichern: gesperrt gegen Doppelklick, danach wechselt nur die Kennung", async () => {
+  const { m, g } = await openWith("A");
+  const first = m.begin(g, "saveAsNew", "save");
+  assert.ok(first);
+  assert.equal(
+    m.begin(g, "saveAsNew", "save"),
+    null,
+    "zweiter Klick: kein zweiter Versuch",
+  );
+  const sel = g.selection;
+  assert.equal(m.activate(g, first, "N"), true);
+  assert.equal(g.draftId, "N");
+  assert.equal(g.selection, sel + 1);
+  assert.equal(m.end(g, first), true);
+  assert.equal(m.busyOf(g), null);
+  // Alte Marken von A sind tot, eine neue gilt für N.
+  assert.equal(m.live(g, first), false);
+  assert.equal(m.live(g, m.begin(g, "playVersion")), true);
+});

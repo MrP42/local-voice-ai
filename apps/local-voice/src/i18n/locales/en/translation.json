@@ -1476,6 +1476,12 @@
         "description": "Describe a voice, let Gradium suggest candidates, refine them locally and save the best version as your own Phonon voice.",
         "loading": "Loading drafts …",
         "saved": "Draft “{{name}}” saved.",
+        "saveProblem": {
+          "hint": "The changes are not saved and stay in the dialog.",
+          "retry": "Try again",
+          "asNew": "Save as new draft",
+          "discard": "Discard and close"
+        },
         "multi": "(several allowed)",
         "count": "{{current}}/{{max}}",
         "remove": "Remove",

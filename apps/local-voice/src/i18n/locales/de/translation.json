@@ -1476,6 +1476,12 @@
         "description": "Eine Stimme beschreiben, bei Gradium Vorschläge erzeugen, lokal verfeinern und die beste Version als eigene Phonon-Stimme speichern.",
         "loading": "Entwürfe werden geladen …",
         "saved": "Entwurf „{{name}}“ gespeichert.",
+        "saveProblem": {
+          "hint": "Die Eingaben sind nicht gespeichert und bleiben im Dialog erhalten.",
+          "retry": "Erneut versuchen",
+          "asNew": "Als neuen Entwurf speichern",
+          "discard": "Verwerfen und schließen"
+        },
         "multi": "(mehrere möglich)",
         "count": "{{current}}/{{max}}",
         "remove": "Entfernen",

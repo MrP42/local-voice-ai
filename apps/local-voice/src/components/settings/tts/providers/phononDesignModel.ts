@@ -509,6 +509,7 @@ export const canAdopt = (
 export type ActionKind =
   | "load"
   | "save"
+  | "saveAsNew"
   | "switch"
   | "create"
   | "delete"
@@ -721,3 +722,50 @@ export const finishClose = (
   if (!saved) resumeGuard(g);
   return true;
 };
+
+// ---- Löschen: wird gelöscht und gelöscht ----------------------------------------------------
+
+/**
+ * Buch über Entwürfe, die der Nutzer löschen lässt. Es überlebt das Schließen des Dialogs.
+ *
+ * - „wird gelöscht“ (`deleting`): ab der Bestätigung im Löschdialog bis zur Antwort des
+ *   Löschbefehls. Solange darf dieser Entwurf nie mehr geschrieben werden (auch nicht beim
+ *   Schließen) und wird nicht angezeigt.
+ * - „gelöscht“ (`gone`): nur nach einem ERFOLGREICHEN Löschbefehl. Nie wegen einer fehlenden
+ *   Listenzeile: eine vorübergehend unlesbare Liste löscht nichts.
+ *
+ * Scheitert das Löschen, ist der Entwurf wieder normal les- und schreibbar.
+ */
+export interface DeleteLedger {
+  readonly deleting: Set<string>;
+  readonly gone: Set<string>;
+}
+
+export const createLedger = (): DeleteLedger => ({
+  deleting: new Set(),
+  gone: new Set(),
+});
+
+/** Löschbefehl wird abgeschickt. */
+export const beginDelete = (l: DeleteLedger, id: string): void => {
+  l.deleting.add(id);
+};
+
+/** Löschbefehl war erfolgreich: der Entwurf gilt endgültig als weg. */
+export const deleteSucceeded = (l: DeleteLedger, id: string): void => {
+  l.deleting.delete(id);
+  l.gone.add(id);
+};
+
+/** Löschbefehl ist gescheitert: der Entwurf ist wieder ein ganz normaler. */
+export const deleteFailed = (l: DeleteLedger, id: string): void => {
+  l.deleting.delete(id);
+};
+
+/** Darf der Entwurf noch geschrieben (gespeichert) werden? */
+export const mayWrite = (l: DeleteLedger, id: string): boolean =>
+  !l.deleting.has(id) && !l.gone.has(id);
+
+/** Soll der Entwurf aus Liste und Anzeige verschwinden? */
+export const isHidden = (l: DeleteLedger, id: string): boolean =>
+  l.deleting.has(id) || l.gone.has(id);

@@ -51,15 +51,21 @@ import {
   activate,
   begin,
   beginClose,
+  beginDelete,
   busyOf,
   cancelBusy,
   closeGuard,
   createGuard,
+  createLedger,
+  deleteFailed,
+  deleteSucceeded,
   emptyTraits,
   end,
   finishClose,
+  isHidden,
   live,
   mayShow,
+  mayWrite,
   openGuard,
   parseTraits,
   serializeTraits,
@@ -88,6 +94,12 @@ interface Props {
   onClose: () => void;
   /** Eine Version wurde als eigene Stimme gespeichert. */
   onPublished: (voice: OwnVoice) => void;
+}
+
+/** Ein gescheiterter Speicherversuch, der dem Nutzer die Wahl lässt (nichts geschieht von selbst). */
+interface SaveProblem {
+  message: string;
+  fromClose: boolean;
 }
 
 type Res<T> =
@@ -163,8 +175,14 @@ export const PhononDesigner: React.FC<Props> = ({
   const [drafts, setDrafts] = useState<PhononDraft[]>([]);
   const [draft, setDraft] = useState<PhononDraft | null>(null);
   const [form, setForm] = useState<Form | null>(null);
+  // Zählt bei jedem Laden hoch: das Formular folgt dem Entwurf auch dann neu, wenn derselbe
+  // Entwurf nach dem Öffnen wieder aktiv wird (verworfene Eingaben kommen nicht wieder).
+  const [formEpoch, setFormEpoch] = useState(0);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
+  // Speichern gescheitert: Meldung und ob es beim Schließen war (dann schließt „Erneut versuchen“
+  // nach dem Speichern). Solange es besteht, bleiben Dialog und Eingaben stehen.
+  const [saveProblem, setSaveProblem] = useState<SaveProblem | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [samples, setSamples] = useState(SAMPLES_DEFAULT);
   const [adoptAsk, setAdoptAsk] = useState<string | null>(null);
@@ -197,17 +215,24 @@ export const PhononDesigner: React.FC<Props> = ({
   const guard = useRef(createGuard());
   // Die Entwurfsliste als Ref, damit Fortsetzungen nach einem `await` den neuesten Stand sehen.
   const draftsRef = useRef<PhononDraft[]>([]);
-  // Gelöschte und gerade zu löschende Entwürfe: überlebt das Schließen des Dialogs, damit ein
-  // neu geöffneter Dialog sie nicht mehr anzeigt (die Antwort einer Listenabfrage kann älter
-  // sein als die Löschung).
-  const gone = useRef(new Set<string>());
-  // Meldung für den Entwurf, der nach dem Retten von Eingaben aktiv wird (der Wechsel setzt
-  // alle Meldungen zurück, deshalb kommt sie erst danach).
-  const rescueNotice = useRef<string | null>(null);
+  // Gelöschte und gerade zu löschende Entwürfe: überlebt das Schließen des Dialogs. „Wird
+  // gelöscht“ gilt ab der Bestätigung (nie mehr schreiben, nicht anzeigen), „gelöscht“ erst nach
+  // einem erfolgreichen Löschbefehl (die Antwort einer Listenabfrage kann älter sein als die
+  // Löschung).
+  const ledger = useRef(createLedger());
+  // Entwurf, nach dessen Aktivierung das Formular NICHT neu aus dem Entwurf geladen wird
+  // („Als neuen Entwurf speichern“: das Formular bleibt, samt allem, was inzwischen getippt ist).
+  const keepForm = useRef<string | null>(null);
+  // Meldung für den Entwurf, der als Nächstes aktiv wird (der Wechsel setzt alle Meldungen
+  // zurück, deshalb kommt sie erst danach).
+  const noticeNext = useRef<string | null>(null);
 
   const keyPresent = keyStatus?.present === true;
   const netBlocked = !keyPresent || keyStatus?.supported === false;
   const working = busy !== null;
+  // Solange gespeichert, gewechselt oder geschlossen wird, sind die Felder gesperrt: was dabei
+  // getippt würde, ginge mit dem Wechsel oder Schließen verloren.
+  const locked = busy === "save" || busy === "switch" || busy === "close";
 
   const fail = (e: PhononVoiceError) => {
     if (e.kind === "cancelled") return;
@@ -252,7 +277,7 @@ export const PhononDesigner: React.FC<Props> = ({
 
   /** Ein Ergebnis in die Liste aufnehmen (neu oder aktualisiert); ältere Stände verdrängen nichts. */
   const upsert = (d: PhononDraft) => {
-    if (gone.current.has(d.id)) return;
+    if (isHidden(ledger.current, d.id)) return;
     const cur = draftsRef.current.find((x) => x.id === d.id);
     if (cur && cur.updated_at > d.updated_at) return;
     putDrafts(
@@ -265,7 +290,7 @@ export const PhononDesigner: React.FC<Props> = ({
    * Entwurf auch in die Anzeige. Antworten von Listenabfragen laufen ebenfalls hierüber.
    */
   const show = (d: PhononDraft, tk: ActionTicket) => {
-    if (gone.current.has(d.id)) return;
+    if (isHidden(ledger.current, d.id)) return;
     upsert(d);
     if (!mayShow(guard.current, tk, d.id)) return;
     setDraft(draftsRef.current.find((x) => x.id === d.id) ?? d);
@@ -423,6 +448,7 @@ export const PhononDesigner: React.FC<Props> = ({
     setAskOverwrite(false);
     setNotice(null);
     setError(null);
+    setSaveProblem(null);
   }, []);
 
   // Formular folgt dem gewählten Entwurf (nicht jeder neuen Antwort desselben Entwurfs).
@@ -431,7 +457,8 @@ export const PhononDesigner: React.FC<Props> = ({
       setForm(null);
       return;
     }
-    setForm(formOf(draft));
+    if (keepForm.current === draft.id) keepForm.current = null;
+    else setForm(formOf(draft));
     const versions = draft.versions;
     const last = versions[versions.length - 1]?.id ?? "";
     setTuneA(draft.published_version ?? last);
@@ -444,11 +471,11 @@ export const PhononDesigner: React.FC<Props> = ({
     setPubVersion(draft.published_version ?? last);
     setPubName(draft.name);
     resetSections();
-    if (rescueNotice.current) {
-      setNotice(rescueNotice.current);
-      rescueNotice.current = null;
+    if (noticeNext.current) {
+      setNotice(noticeNext.current);
+      noticeNext.current = null;
     }
-  }, [draft?.id]);
+  }, [draft?.id, formEpoch]);
 
   // Auswahl gültig halten, wenn Versionen dazukommen oder verschwinden.
   useEffect(() => {
@@ -479,14 +506,17 @@ export const PhononDesigner: React.FC<Props> = ({
     setSamples(SAMPLES_DEFAULT);
     setDeleteRemote(true);
     resetSections();
-    rescueNotice.current = null;
+    keepForm.current = null;
+    noticeNext.current = null;
     void (async () => {
       try {
         const list = await run(commands.phononDraftsList());
         if (!isLive(tk)) return;
         const all =
           list.status === "ok"
-            ? list.data.filter((d) => !gone.current.has(d.id)).sort(byUpdated)
+            ? list.data
+                .filter((d) => !isHidden(ledger.current, d.id))
+                .sort(byUpdated)
             : [];
         if (list.status === "error") fail(list.error);
         let current: PhononDraft | null = all[0] ?? null;
@@ -494,7 +524,7 @@ export const PhononDesigner: React.FC<Props> = ({
           const r = await run(commands.phononDraftForVoice(voiceId));
           if (!isLive(tk)) return;
           if (r.status === "ok") {
-            if (!gone.current.has(r.data.id)) current = r.data;
+            if (!isHidden(ledger.current, r.data.id)) current = r.data;
           } else fail(r.error);
         }
         putDrafts(
@@ -504,6 +534,7 @@ export const PhononDesigner: React.FC<Props> = ({
               )
             : all,
         );
+        setFormEpoch((n) => n + 1);
         go(current, tk);
       } finally {
         release(tk);
@@ -524,90 +555,54 @@ export const PhononDesigner: React.FC<Props> = ({
     );
   }, [draft, form]);
 
-  /** Ergebnis von {@link writeDraft}: das Ergebnis und ob es ein neuer Entwurf ist (gerettet). */
-  interface Written {
-    res: Res<PhononDraft>;
-    rescued: boolean;
-  }
+  // Nichts mehr zu speichern (Eingaben zurückgenommen): dann gibt es auch kein Problem mehr.
+  useEffect(() => {
+    if (!dirty) setSaveProblem(null);
+  }, [dirty]);
+
+  const raiseProblem = (e: PhononVoiceError, fromClose: boolean) =>
+    setSaveProblem({ message: e.message, fromClose });
 
   /**
-   * Das Formular in den Entwurf schreiben (`null`: nichts zu tun). Ohne Marke; die Aufrufer
-   * prüfen danach selbst. Scheitert das Speichern und den Entwurf gibt es nicht mehr (gelöscht,
-   * etwa in einem anderen Fenster oder von einer Löschung, die den Dialog überlebt hat),
-   * landen die Eingaben in einem neuen Entwurf, statt den Dialog zu blockieren.
+   * Das Formular in den Entwurf schreiben (`null`: nichts zu tun, auch wenn der Entwurf gerade
+   * gelöscht wird). Ohne Marke; die Aufrufer prüfen danach selbst. Scheitert das Speichern, wird
+   * NICHTS angelegt: der Aufrufer meldet das Problem, der Nutzer entscheidet.
    */
-  const writeDraft = async (): Promise<Written | null> => {
-    if (!draft || !form || !dirty) return null;
-    const traits = serializeTraits(form.traits, form.manualPrompt);
-    const name = form.name.trim() || draft.name;
-    const r = await run(
+  const writeDraft = async (): Promise<Res<PhononDraft> | null> => {
+    if (!draft || !form || !dirty || !mayWrite(ledger.current, draft.id))
+      return null;
+    return run(
       commands.phononDraftUpdate(draft.id, {
-        name,
+        name: form.name.trim() || draft.name,
         language: form.language,
-        traits,
+        traits: serializeTraits(form.traits, form.manualPrompt),
         prompt: form.prompt,
         probe_text: form.probeText,
       }),
     );
-    if (r.status === "ok") return { res: r, rescued: false };
-    const list = await run(commands.phononDraftsList());
-    if (list.status !== "ok" || list.data.some((d) => d.id === draft.id)) {
-      return { res: r, rescued: false };
-    }
-    const created = await run(
-      commands.phononDraftCreate(
-        name,
-        form.language,
-        traits,
-        form.prompt,
-        form.probeText,
-      ),
-    );
-    return created.status === "ok"
-      ? { res: created, rescued: true }
-      : { res: r, rescued: false };
-  };
-
-  /** Ein gerettetes Ergebnis in die Liste: der verschwundene Entwurf geht, der neue kommt. */
-  const keepRescued = (old: PhononDraft, fresh: PhononDraft) => {
-    gone.current.add(old.id);
-    putDrafts(draftsRef.current.filter((d) => d.id !== old.id));
-    upsert(fresh);
   };
 
   type Persisted =
     { state: "ok"; draft: PhononDraft } | { state: "failed" | "stale" };
 
   /**
-   * Entwurf mit dem aktuellen Formular speichern. `ok`: gespeichert, die Marke gilt noch;
-   * `failed`: Fehler (schon gemeldet); `stale`: die Marke ist inzwischen ungültig. In beiden
-   * letzten Fällen bricht die Aktion ab, bevor sie etwas Weiteres startet. Wurde der Entwurf
-   * gerettet (neuer Entwurf), geht die Anzeige dorthin: eine Aktion, die den Entwurf verlässt
-   * (`leaving`), macht danach mit dem neuen weiter, jede andere endet (`stale`), damit sie nicht
-   * unbemerkt auf einem anderen Entwurf weiterläuft.
+   * Entwurf mit dem aktuellen Formular speichern. `ok`: gespeichert (oder nichts zu speichern),
+   * die Marke gilt noch; `failed`: Fehler, das Problem ist gemeldet; `stale`: die Marke ist
+   * inzwischen ungültig. In beiden letzten Fällen bricht die Aktion ab, bevor sie etwas Weiteres
+   * startet. Die Antwort setzt nie das Formular, nur Liste und Anzeige des Entwurfs.
    */
-  const persist = async (
-    tk: ActionTicket,
-    leaving = false,
-  ): Promise<Persisted> => {
+  const persist = async (tk: ActionTicket): Promise<Persisted> => {
     if (!draft || !form || !isLive(tk)) return { state: "stale" };
     const w = await writeDraft();
     if (w === null) return { state: "ok", draft };
-    if (w.res.status === "error") {
-      failFor(tk, w.res.error);
-      return { state: "failed" };
+    if (w.status === "error") {
+      if (isLive(tk)) raiseProblem(w.error, false);
+      return isLive(tk) ? { state: "failed" } : { state: "stale" };
     }
-    const saved = w.res.data;
-    if (!w.rescued) {
-      show(saved, tk);
-      return isLive(tk) ? { state: "ok", draft: saved } : { state: "stale" };
-    }
-    keepRescued(draft, saved);
+    show(w.data, tk);
     if (!isLive(tk)) return { state: "stale" };
-    rescueNotice.current = t(`${P}.saved`, { name: saved.name });
-    if (leaving) return { state: "ok", draft: saved };
-    go(saved, tk);
-    return { state: "stale" };
+    setSaveProblem(null);
+    return { state: "ok", draft: w.data };
   };
 
   const save = async () => {
@@ -624,13 +619,58 @@ export const PhononDesigner: React.FC<Props> = ({
     }
   };
 
+  /**
+   * „Als neuen Entwurf speichern“ (nur auf Klick): das Formular als neuer Entwurf. Danach ist nur
+   * die aktive Kennung der neue Entwurf; das Formular wird nicht neu geladen, was inzwischen
+   * getippt wurde, bleibt stehen und ist ungespeichert. Gesperrt, solange etwas läuft: kein
+   * zweiter Entwurf durch Doppelklick.
+   */
+  const saveAsNew = async () => {
+    if (!draft || !form) return;
+    const tk = act("saveAsNew", "save");
+    if (!tk) return;
+    try {
+      const r = await run(
+        commands.phononDraftCreate(
+          form.name.trim() || draft.name,
+          form.language,
+          serializeTraits(form.traits, form.manualPrompt),
+          form.prompt,
+          form.probeText,
+        ),
+      );
+      if (r.status === "error") {
+        if (isLive(tk)) {
+          setSaveProblem((p) => ({
+            message: r.error.message,
+            fromClose: p?.fromClose ?? false,
+          }));
+        }
+        return;
+      }
+      upsert(r.data);
+      if (!isLive(tk)) return;
+      keepForm.current = r.data.id;
+      noticeNext.current = t(`${P}.saved`, { name: r.data.name });
+      go(r.data, tk);
+    } finally {
+      release(tk);
+    }
+  };
+
+  /** „Erneut versuchen“: nochmals speichern; kam der Fehler beim Schließen, danach schließen. */
+  const retrySave = () => {
+    if (saveProblem?.fromClose) requestClose(false);
+    else void save();
+  };
+
   const switchTo = async (id: string) => {
     if (draft?.id === id) return;
     const tk = act("switch", "switch");
     if (!tk) return;
     try {
       stopAll();
-      if (draft && (await persist(tk, true)).state !== "ok") return;
+      if (draft && (await persist(tk)).state !== "ok") return;
       if (!isLive(tk)) return;
       go(draftsRef.current.find((d) => d.id === id) ?? null, tk);
     } finally {
@@ -643,7 +683,7 @@ export const PhononDesigner: React.FC<Props> = ({
     if (!tk) return;
     try {
       stopAll();
-      if (draft && (await persist(tk, true)).state !== "ok") return;
+      if (draft && (await persist(tk)).state !== "ok") return;
       if (!isLive(tk)) return;
       setError(null);
       const traits = preset ? preset.traits : emptyTraits();
@@ -669,15 +709,18 @@ export const PhononDesigner: React.FC<Props> = ({
     const id = doomed.id;
     const tk = act("delete", "save");
     if (!tk) return;
-    // Ab jetzt gilt der Entwurf als weg, auch für einen Dialog, der währenddessen neu öffnet.
-    gone.current.add(id);
+    // Ab jetzt wird der Entwurf nie mehr gespeichert (auch nicht beim Schließen) und nicht mehr
+    // angezeigt, auch von einem Dialog, der währenddessen neu öffnet. „Gelöscht“ ist er erst,
+    // wenn der Befehl gelang.
+    beginDelete(ledger.current, id);
     try {
       stopAll();
       const r = await run(commands.phononDraftDelete(id));
       if (r.status === "ok") {
+        deleteSucceeded(ledger.current, id);
         putDrafts(draftsRef.current.filter((d) => d.id !== id));
       } else {
-        gone.current.delete(id);
+        deleteFailed(ledger.current, id);
         upsert(doomed);
       }
       if (!isLive(tk)) return;
@@ -692,7 +735,11 @@ export const PhononDesigner: React.FC<Props> = ({
     }
   };
 
-  const close = () => {
+  /**
+   * Schließen: erst speichern; scheitert das, bleibt der Dialog offen und fragt (`SaveProblem`).
+   * `discard`: ohne Speichern schließen („Verwerfen und schließen“).
+   */
+  const requestClose = (discard: boolean) => {
     const g = guard.current;
     const holding = busyOf(g);
     if (holding === "generate" || holding?.startsWith("adopt:")) return;
@@ -705,22 +752,21 @@ export const PhononDesigner: React.FC<Props> = ({
     stopAll();
     void (async () => {
       try {
-        const w = await writeDraft();
-        if (w?.res.status === "ok") {
-          if (w.rescued && draft) keepRescued(draft, w.res.data);
-          else upsert(w.res.data);
-        }
-        const failed = w?.res.status === "error" ? w.res.error : null;
+        const w = discard ? null : await writeDraft();
+        if (w?.status === "ok") upsert(w.data);
+        const failed = w?.status === "error" ? w.error : null;
         // Nur das aktuelle Schließen darf den Dialog schließen oder wieder aufnehmen.
         if (!finishClose(g, tk, failed === null)) return;
-        // Schlägt das Speichern fehl, bleibt der Dialog offen und zeigt die Meldung.
-        if (failed) fail(failed);
+        // Schlägt das Speichern fehl, bleibt der Dialog offen und fragt, was geschehen soll.
+        if (failed) raiseProblem(failed, true);
         else onClose();
       } finally {
         release(tk);
       }
     })();
   };
+
+  const close = () => requestClose(false);
 
   // ---- Formular --------------------------------------------------------------------------------
 
@@ -1141,6 +1187,7 @@ export const PhononDesigner: React.FC<Props> = ({
                   maxLength={DRAFT_NAME_MAX}
                   autoComplete="off"
                   className="w-full"
+                  disabled={locked}
                   data-testid="phonon-design-name"
                   onChange={(e) => patchForm({ name: e.target.value })}
                 />
@@ -1154,6 +1201,7 @@ export const PhononDesigner: React.FC<Props> = ({
                   options={languageOptions}
                   isClearable={false}
                   menuPortal
+                  disabled={locked}
                   ariaLabel={t(`${P}.draft.language`)}
                   onChange={(v) => patchForm({ language: v ?? "de" })}
                 />
@@ -1226,6 +1274,7 @@ export const PhononDesigner: React.FC<Props> = ({
             >
               <ChipGroup
                 legend={t(`${P}.traits.gender.label`)}
+                disabled={locked}
                 group="gender"
                 values={GENDERS}
                 selected={form.traits.gender ? [form.traits.gender] : []}
@@ -1238,6 +1287,7 @@ export const PhononDesigner: React.FC<Props> = ({
               />
               <ChipGroup
                 legend={t(`${P}.traits.age.label`)}
+                disabled={locked}
                 group="age"
                 values={AGES}
                 selected={form.traits.age ? [form.traits.age] : []}
@@ -1250,6 +1300,7 @@ export const PhononDesigner: React.FC<Props> = ({
               />
               <ChipGroup
                 legend={t(`${P}.traits.pitch.label`)}
+                disabled={locked}
                 group="pitch"
                 values={PITCHES}
                 selected={form.traits.pitch ? [form.traits.pitch] : []}
@@ -1263,6 +1314,7 @@ export const PhononDesigner: React.FC<Props> = ({
               <ChipGroup
                 legend={t(`${P}.traits.timbre.label`)}
                 hint={t(`${P}.multi`)}
+                disabled={locked}
                 group="timbre"
                 values={TIMBRES}
                 selected={form.traits.timbre}
@@ -1279,6 +1331,7 @@ export const PhononDesigner: React.FC<Props> = ({
               />
               <ChipGroup
                 legend={t(`${P}.traits.pace.label`)}
+                disabled={locked}
                 group="pace"
                 values={PACES}
                 selected={form.traits.pace ? [form.traits.pace] : []}
@@ -1292,6 +1345,7 @@ export const PhononDesigner: React.FC<Props> = ({
               <ChipGroup
                 legend={t(`${P}.traits.mood.label`)}
                 hint={t(`${P}.multi`)}
+                disabled={locked}
                 group="mood"
                 values={MOODS}
                 selected={form.traits.moods}
@@ -1308,6 +1362,7 @@ export const PhononDesigner: React.FC<Props> = ({
               />
               <ChipGroup
                 legend={t(`${P}.traits.accent.label`)}
+                disabled={locked}
                 group="accent"
                 values={ACCENTS}
                 selected={form.traits.accent ? [form.traits.accent] : []}
@@ -1333,6 +1388,7 @@ export const PhononDesigner: React.FC<Props> = ({
                     maxLength={ROLE_MAX}
                     placeholder={t(`${P}.traits.rolePlaceholder`)}
                     className="w-full"
+                    disabled={locked}
                     data-testid="phonon-design-role"
                     onChange={(e) =>
                       setTraits({ ...form.traits, role: e.target.value })
@@ -1353,6 +1409,7 @@ export const PhononDesigner: React.FC<Props> = ({
                     maxLength={FREE_TEXT_MAX}
                     placeholder={t(`${P}.traits.freeTextPlaceholder`)}
                     className="w-full"
+                    disabled={locked}
                     data-testid="phonon-design-free"
                     onChange={(e) =>
                       setTraits({ ...form.traits, freeText: e.target.value })
@@ -1389,6 +1446,7 @@ export const PhononDesigner: React.FC<Props> = ({
                   value={form.prompt}
                   maxLength={PROMPT_MAX}
                   className="w-full"
+                  disabled={locked}
                   data-testid="phonon-design-prompt"
                   onChange={(e) =>
                     patchForm({ prompt: e.target.value, manualPrompt: true })
@@ -1405,6 +1463,7 @@ export const PhononDesigner: React.FC<Props> = ({
                     variant="ghost"
                     size="sm"
                     className={TOUCH}
+                    disabled={locked}
                     data-testid="phonon-design-rebuild"
                     onClick={rebuildPrompt}
                   >
@@ -1437,6 +1496,7 @@ export const PhononDesigner: React.FC<Props> = ({
                   value={form.probeText}
                   maxLength={PROBE_MAX}
                   className="w-full"
+                  disabled={locked}
                   data-testid="phonon-design-probe"
                   onChange={(e) => patchForm({ probeText: e.target.value })}
                 />
@@ -2062,7 +2122,57 @@ export const PhononDesigner: React.FC<Props> = ({
             {notice}
           </p>
         )}
-        {error && (
+        {saveProblem && (
+          <div
+            role="alert"
+            className="space-y-2 rounded-md border border-red-500/40 bg-red-500/10 p-2"
+            data-testid="phonon-design-save-problem"
+          >
+            <p
+              className="text-xs text-red-600 dark:text-red-400"
+              data-testid="phonon-design-error"
+            >
+              {saveProblem.message}
+            </p>
+            <p className="text-xs text-text/80">{t(`${P}.saveProblem.hint`)}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className={TOUCH}
+                disabled={working}
+                data-testid="phonon-design-save-retry"
+                onClick={retrySave}
+              >
+                {t(`${P}.saveProblem.retry`)}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className={TOUCH}
+                disabled={working}
+                data-testid="phonon-design-save-as-new"
+                onClick={() => void saveAsNew()}
+              >
+                {t(`${P}.saveProblem.asNew`)}
+              </Button>
+              <Button
+                type="button"
+                variant="danger-ghost"
+                size="sm"
+                className={TOUCH}
+                disabled={working}
+                data-testid="phonon-design-save-discard"
+                onClick={() => requestClose(true)}
+              >
+                {t(`${P}.saveProblem.discard`)}
+              </Button>
+            </div>
+          </div>
+        )}
+        {error && !saveProblem && (
           <p
             role="alert"
             className="text-xs text-red-600 dark:text-red-400"
@@ -2100,11 +2210,13 @@ function ChipGroup<T extends string>({
   group,
   values,
   selected,
+  disabled = false,
   onToggle,
 }: {
   legend: string;
   hint?: string;
   group: string;
+  disabled?: boolean;
   values: readonly T[];
   selected: readonly T[];
   onToggle: (value: T) => void;
@@ -2124,8 +2236,9 @@ function ChipGroup<T extends string>({
               key={v}
               type="button"
               aria-pressed={on}
+              disabled={disabled}
               data-testid={`phonon-design-trait-${group}-${v}`}
-              className={`rounded-full border px-3 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary ${TOUCH} ${
+              className={`rounded-full border px-3 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary disabled:cursor-default disabled:opacity-60 ${TOUCH} ${
                 on
                   ? "border-logo-primary bg-logo-primary/20 font-medium text-text"
                   : "border-mid-gray/40 text-text/80 hover:bg-mid-gray/15 hover:text-text"
