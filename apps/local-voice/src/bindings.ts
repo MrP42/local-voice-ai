@@ -12854,23 +12854,23 @@ klasse: string; nurGeraet: boolean;
  * Mitgliedschaft scheiterte: Der Entwurf liegt dann in der Ablage.
  */
 imProjekt: boolean }
-export type DraftCandidate = {
+export type DraftCandidate = { 
 /**
  * Kennung des Kandidaten bei Gradium (`vox_emb_…`).
  */
-embedding_id: string;
+embedding_id: string; 
 /**
  * Beschreibung, aus der er entstand.
  */
-prompt: string;
+prompt: string; 
 /**
  * Hörprobe im Entwurfsordner (leer, solange noch nicht angehört).
  */
-audio_file?: string; expires_at?: string; created_at: string;
+audio_file?: string; expires_at?: string; created_at: string; 
 /**
  * Schon übernommen (Version mit dieser Herkunft vorhanden).
  */
-adopted?: boolean;
+adopted?: boolean; 
 /**
  * Gradium-Stimme, die beim Übernehmen schon angelegt wurde (belegt einen Platz). Wird
  * sofort nach dem Anlegen gespeichert, damit ein späterer Fehler beim Laden keinen zweiten
@@ -12887,23 +12887,23 @@ export type DraftPatch = { name: string | null; language: string | null; traits:
  * Einwilligungsnachweis erhalten.
  */
 export type DraftSource = { voice: string; origin: string; voice_id?: string; consent_at?: string | null }
-export type DraftVersion = {
+export type DraftVersion = { 
 /**
  * `v1`, `v2`, …
  */
-id: string;
+id: string; 
 /**
  * Frei wählbare Bezeichnung („wärmer“, „Mischung 70/30“).
  */
-label: string;
+label: string; 
 /**
  * Dateiname im Entwurfsordner.
  */
-file: string;
+file: string; 
 /**
  * `design`, `voice` (aus eigener Stimme), `mix`.
  */
-origin: string;
+origin: string; 
 /**
  * Woraus genau (Kandidat, Stimme, Mischformel).
  */
@@ -15380,19 +15380,19 @@ hf_home: string | null;
  * Downloads vom Hugging Face erlauben (Standard: nein).
  */
 allow_network: boolean }
-export type PhononDraft = { id: string; name: string; language: string;
+export type PhononDraft = { id: string; name: string; language: string; 
 /**
  * Zustand des Beschreibungs-Baukastens (JSON der Oberfläche).
  */
-traits: string; prompt: string; probe_text: string; candidates: DraftCandidate[]; versions: DraftVersion[];
+traits: string; prompt: string; probe_text: string; candidates: DraftCandidate[]; versions: DraftVersion[]; 
 /**
  * Kennung der eigenen Stimme, als die zuletzt veröffentlicht wurde.
  */
-published_voice?: string | null;
+published_voice?: string | null; 
 /**
  * Version, die zuletzt veröffentlicht wurde.
  */
-published_version?: string | null;
+published_version?: string | null; 
 /**
  * Eigene Stimme, aus der der Entwurf entstand („Bearbeiten“).
  */
