@@ -3326,6 +3326,85 @@ mod tests {
         }
     }
 
+    fn progress_contract_fixture() -> Value {
+        serde_json::from_str(include_str!("../../../scripts/fixtures/progress-sync-contract.json")).unwrap()
+    }
+
+    fn matches_progress_contract(out: &Value, case: &Value) -> bool {
+        let fields_match = |record: &Value, fields: &Value| {
+            fields.as_object().unwrap().iter().all(|(key, value)| record.get(key).unwrap_or(&Value::Null) == value)
+        };
+        if !fields_match(out, &case["expected"]) { return false; }
+        if let Some(history) = case.get("history") {
+            let coordinate = history["coordinate"].as_str().unwrap();
+            let mut fields = history.clone();
+            fields.as_object_mut().unwrap().remove("coordinate");
+            if !fields_match(&out["coordinate_history"][coordinate], &fields) { return false; }
+        }
+        true
+    }
+
+    #[test]
+    fn shared_progress_contract() {
+        let fixture = progress_contract_fixture();
+        assert_eq!(fixture["schema"], json!(1));
+        // Rust konsumiert die Schlüssel; die Erzeuger liegen in TypeScript/Swift.
+        for case in fixture["keys"].as_array().unwrap() {
+            let key = case["key"].as_str().unwrap();
+            let id = if case["collection"] == "bookmark" { bookmark_object_id(key) } else { progress_object_id(key) };
+            assert_eq!(json!(id), case["object_id"], "{}", case["id"]);
+            let prefixed = format!("progress.{key}");
+            let wrong = if case["collection"] == "bookmark" { bookmark_object_id(&prefixed) } else { progress_object_id(&prefixed) };
+            assert_ne!(json!(wrong), case["object_id"], "Gegenprobe: lokaler Präfix");
+        }
+        for case in fixture["merges"].as_array().unwrap().iter().filter(|c| c.get("pending").is_none()) {
+            let (a, b) = (&case["a"], &case["b"]);
+            let merged = merge_record(a, b).unwrap();
+            assert!(matches_progress_contract(&merged, case), "{}", case["id"]);
+            assert!(matches_progress_contract(&merge_record(b, a).unwrap(), case), "{}", case["id"]);
+            assert!(matches_progress_contract(&merge_record(&merged, a).unwrap(), case), "{}", case["id"]);
+            assert!(!(matches_progress_contract(a, case) && matches_progress_contract(b, case)), "Gegenprobe: Ersatzschreiben");
+        }
+        let c = &fixture["coordinates"];
+        let h = &fixture["history"];
+        let case = fixture["merges"].as_array().unwrap().iter().find(|c| c["id"] == h["merge_case"]).unwrap();
+        let key = h["key"].as_str().unwrap();
+        let book = h["book"].as_str().unwrap();
+        for (a, b) in [(&case["a"], &case["b"]), (&case["b"], &case["a"])] {
+            let mut map = BTreeMap::from([(format!("progress.{key}"), a.to_string())]);
+            let payload = json!({"book": book, "records": {(key): b}});
+            apply_history_map(&mut map, book, &payload).unwrap();
+            let owners = BTreeMap::from([(key.to_string(), book.to_string())]);
+            let history = history_objects(&map, &owners).pop().unwrap();
+            assert_eq!(history.collection, h["collection"].as_str().unwrap());
+            assert_eq!(json!(history.id), h["object_id"]);
+            assert!(matches_progress_contract(&history.value["records"][key], case));
+            assert!(!matches_progress_contract(b, case), "Gegenprobe: Ersatzhistorie");
+        }
+        assert_eq!(c["raw"].as_str().unwrap().encode_utf16().count(), c["raw_utf16"].as_u64().unwrap() as usize);
+        assert_eq!(c["normalized"].as_str().unwrap().encode_utf16().count(), c["normalized_utf16"].as_u64().unwrap() as usize);
+        assert_ne!(c["raw"].as_str().unwrap().len(), c["raw_utf16"].as_u64().unwrap() as usize, "Gegenprobe: UTF-8-Bytes");
+        assert_ne!(c["raw_utf16"], c["normalized_utf16"]);
+    }
+
+    #[test]
+    #[ignore = "B2f: deterministischer Gleichstand und Herkunft des Positionsgewinners"]
+    fn shared_progress_contract_b2f() {
+        for case in progress_contract_fixture()["merges"].as_array().unwrap().iter().filter(|c| c.get("pending").is_some()) {
+            for (a, b) in [(&case["a"], &case["b"]), (&case["b"], &case["a"])] {
+                assert!(matches_progress_contract(&merge_record(a, b).unwrap(), case), "{}", case["id"]);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "B2d/B2e: dokumentarische Schlüsselproben beim Scharfschalten an produktive Aufrufe anbinden"]
+    fn shared_progress_contract_pending_keys() {
+        for case in progress_contract_fixture()["pending_keys"].as_array().unwrap() {
+            assert_eq!(case["current"], case["expected"], "{}", case["id"]);
+        }
+    }
+
     #[test]
     fn coordinate_changes_archive_and_restore_progress() {
         let a = json!({"offset":800,"updated":1,"source_hash":"de","frontier":800,
