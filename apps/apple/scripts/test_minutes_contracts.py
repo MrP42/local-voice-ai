@@ -110,7 +110,32 @@ class MinutesContracts(unittest.TestCase):
                       'LocalMinutesResources.canLoadQwen3', 'throw ModelFailure.unavailable'):
             self.assertIn(token, guard)
         self.assertIn('LocalMinutesResources.chatFailure(code: code)', full)
-        self.assertIn('MinutesRecovery.canAdvance(after: error)', read('iPhone/MeetingLibrary.swift'))
+        # Seit #1238 liegt die Entscheidung in MinutesRecovery.run. App-Anbindung
+        # und Ablauf gemeinsam sichern: kein Modellwechsel/Fallback bei Sperre.
+        app = read('iPhone/MeetingLibrary.swift').split('private func createLocalMinutes(', 1)[1].split('private func minutesResumed(', 1)[0]
+        entry = 'try await MinutesRecovery.run(candidates: candidates, automatic: key == nil, attempt: { choice in'
+        self.assertIn(entry, app)
+        run = app.split(entry, 1)[1]
+        attempt, callbacks = run.split('}, onAdvance: { choice, error in', 1)
+        self.assertIn('}, fallback: {', callbacks)
+        fallback = callbacks.split('}, fallback: {', 1)[1]
+        self.assertIn('try await pipeline.run(', attempt)
+        self.assertIn('MinutesFallback.build(segments: source)', fallback)
+        recovery = read('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift').split('public enum MinutesRecovery {', 1)[1].split('/// Drei Drosseln', 1)[0]
+        self.assertIn('if error is CancellationError || error as? ModelFailure == ModelFailure.cancelled { return false }', recovery)
+        self.assertIn('if error as? ModelFailure == .provider(.rateLimited) { return false }', recovery)
+        self.assertIn('return true', recovery.split('public static func canAdvance(after error: Error) -> Bool {', 1)[1].split('public static func run(', 1)[0])
+        self.assertIn('''        for choice in candidates {
+            try Task.checkCancellation()
+            do { try await attempt(choice); return }
+            catch {
+                try Task.checkCancellation()
+                guard automatic, choice.route.isLocal, canAdvance(after: error) else { throw error }
+                onAdvance(choice, error)
+            }
+        }
+        try Task.checkCancellation()
+        try await fallback()''', recovery.split('public static func run(', 1)[1])
         load = full.split('guard let handle = lv_llama_load_cpu', 1)[1].split('defer', 1)[0]
         self.assertIn('throw ModelFailure.unavailable', load)
         core = read('VoiceCore/Sources/VoiceCore/Models/ModelProvider.swift')
@@ -175,6 +200,20 @@ class Counterprobes(unittest.TestCase):
             ('iPhone/Models/LocalModelProvider.swift', 'LocalMinutesResources.canLoadQwen3', 'removed', 'test_process_budget_and_resource_fallback'),
             ('iPhone/Models/LocalModelProvider.swift', 'LocalMinutesResources.chatFailure(code: code)', 'nil', 'test_process_budget_and_resource_fallback'),
             ('iPhone/Models/LocalModelProvider.swift', 'throw ModelFailure.unavailable', 'throw ModelFailure.provider(.invalidResponse)', 'test_process_budget_and_resource_fallback'),
+            ('iPhone/MeetingLibrary.swift', 'MinutesRecovery.run(candidates: candidates, automatic: key == nil', 'MinutesRecovery.run(candidates: candidates, automatic: true', 'test_process_budget_and_resource_fallback'),
+            ('iPhone/MeetingLibrary.swift', 'try await MinutesRecovery.run(', 'try await UncheckedRecovery.run(', 'test_process_budget_and_resource_fallback'),
+            ('iPhone/MeetingLibrary.swift', 'try await pipeline.run(', 'try await uncheckedPipeline.run(', 'test_process_budget_and_resource_fallback'),
+            ('iPhone/MeetingLibrary.swift', '}, fallback: {', '}); do {', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'guard automatic, choice.route.isLocal, canAdvance(after: error)', 'guard choice.route.isLocal, canAdvance(after: error)', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'guard automatic, choice.route.isLocal, canAdvance(after: error)', 'guard automatic, canAdvance(after: error)', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'canAdvance(after: error) else { throw error }', 'true else { throw error }', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'canAdvance(after: error) else { throw error }', 'canAdvance(after: error) else { break }', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'do { try await attempt(choice); return }', 'do { try await attempt(choice) }', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'onAdvance(choice, error)', 'try await fallback()', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'try Task.checkCancellation()\n        try await fallback()', 'try await fallback()', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'if error is CancellationError || error as? ModelFailure == ModelFailure.cancelled { return false }', 'if false { return false }', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'if error as? ModelFailure == .provider(.rateLimited) { return false }', 'if false { return false }', 'test_process_budget_and_resource_fallback'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'return true', 'return false', 'test_process_budget_and_resource_fallback'),
             ('scripts/generate_project.py', "entitlements = {'com.apple.security.application-groups':['group.de.localvoice.prototype']}", "entitlements = {'com.apple.security.application-groups':['group.de.localvoice.prototype'], 'com.apple.developer.kernel.increased-memory-limit': True}", 'test_generator_entitlements_output'),
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'MeetingMinutes.containsQuote(quote, in: segment.text)', 'true', 'test_review_quote_attribution_and_consent_guards'),
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'MeetingMinutes.containsAttribution($0, in: quote)', 'true', 'test_review_quote_attribution_and_consent_guards'),
