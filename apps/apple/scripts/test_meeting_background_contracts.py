@@ -1,6 +1,7 @@
 """Offline wiring checks; behavioral XCTest and SDK build belong to the Mac gate."""
 import pathlib
 import plistlib
+import re
 import unittest
 from unittest.mock import patch
 
@@ -131,7 +132,13 @@ class MeetingBackgroundContracts(unittest.TestCase):
         self.assertIn('lv_llama_load_cpu', provider)
         library = (ROOT / 'iPhone/MeetingLibrary.swift').read_text(encoding='utf-8')
         self.assertIn('background.allowed', library)
-        self.assertIn('try Task.checkCancellation()\n                        try await archive.saveMinutesCheckpoint', library)
+        minutes = library.split('private func createLocalMinutes(', 1)[1].split('\n    private func ', 1)[0]
+        # The recovery attempt moved this callback; cancellation must still guard
+        # the save inside onCheckpoint, regardless of its indentation.
+        self.assertEqual(minutes.count('archive.saveMinutesCheckpoint('), 1)
+        self.assertRegex(minutes, r'onCheckpoint: \{ checkpoint in\s+'
+                         r'try Task\.checkCancellation\(\)\s+'
+                         r'try await archive\.saveMinutesCheckpoint\(id, checkpoint: checkpoint\)\s+\}')
         native = (ROOT / 'iPhone/Engines/LlamaBridge.mm').read_text(encoding='utf-8')
         self.assertIn('cp.offload_kqv = value->gpu', native)
         self.assertIn('cp.op_offload = value->gpu', native)
@@ -143,6 +150,8 @@ class MeetingBackgroundContracts(unittest.TestCase):
         archive = (ROOT / 'VoiceCore/Sources/VoiceCore/Meetings.swift').read_text(encoding='utf-8')
         for method in ['appendChunk', 'saveMinutesCheckpoint']:
             body = archive.split('public func ' + method, 1)[1].split('\n    }', 1)[0]
+            self.assertIn('try Task.checkCancellation()', body)
+            self.assertIn('var doc = try load(id)', body)
             self.assertLess(body.index('try Task.checkCancellation()'), body.index('var doc = try load(id)'))
 
     def test_request_and_expiry_contract(self):
@@ -197,6 +206,51 @@ class MeetingBackgroundContracts(unittest.TestCase):
 
 
 class Counterprobes(unittest.TestCase):
+    def test_checkpoint_cancellation_regressions_are_detected_in_memory(self):
+        method = 'test_cpu_minutes_and_checkpoint_cancellation'
+        baseline = unittest.TestResult()
+        MeetingBackgroundContracts(method).run(baseline)
+        self.assertTrue(baseline.wasSuccessful(), 'Counterprobes require a green baseline')
+        library = ROOT / 'iPhone/MeetingLibrary.swift'
+        archive = ROOT / 'VoiceCore/Sources/VoiceCore/Meetings.swift'
+        original = pathlib.Path.read_text
+        callback = re.search(r'onCheckpoint: \{ checkpoint in\s+'
+                             r'try Task\.checkCancellation\(\)\s+'
+                             r'try await archive\.saveMinutesCheckpoint\(id, checkpoint: checkpoint\)\s+\}',
+                             original(library, encoding='utf-8'))
+        self.assertIsNotNone(callback)
+        callback = callback.group()
+        check = 'try Task.checkCancellation()'
+        save = 'try await archive.saveMinutesCheckpoint(id, checkpoint: checkpoint)'
+        cases = [
+            (library, callback, callback.replace(check, '')),
+            (library, callback, callback.replace(check, 'try? Task.checkCancellation()')),
+            (library, callback, callback.replace(check, '').replace(save, save + '\n                    ' + check)),
+            # A check outside the callback cannot guard a later checkpoint save.
+            (library, callback, check + '\n                ' + callback.replace(check, '')),
+            (library, callback, callback.replace(save, 'try? await archive.saveMinutesCheckpoint(id, checkpoint: checkpoint)')),
+        ]
+        archive_source = original(archive, encoding='utf-8')
+        for name in ['appendChunk', 'saveMinutesCheckpoint']:
+            body = archive_source.split('public func ' + name, 1)[1].split('\n    }', 1)[0]
+            self.assertIn(check, body)
+            for replacement in ['', 'try? Task.checkCancellation()']:
+                cases.append((archive, body, body.replace(check, replacement)))
+            cases.append((archive, body, body.replace(check, '').replace(
+                'var doc = try load(id)', 'var doc = try load(id)\n        ' + check)))
+        for target, before, after in cases:
+            source = original(target, encoding='utf-8')
+            self.assertEqual(source.count(before), 1)
+            self.assertNotEqual(before, after)
+            mutated_source = source.replace(before, after, 1)
+            def mutated(file, *args, **kwargs):
+                return mutated_source if file == target else original(file, *args, **kwargs)
+            with self.subTest(path=target.name, mutation=after), patch.object(pathlib.Path, 'read_text', mutated):
+                result = unittest.TestResult()
+                MeetingBackgroundContracts(method).run(result)
+                self.assertFalse(result.errors, 'Counterprobe must fail by assertion')
+                self.assertTrue(result.failures, 'Counterprobe did not detect regression')
+
     def test_scheduler_api_regressions_are_detected_in_memory(self):
         target = ROOT / 'iPhone/MeetingProcessingRuntime.swift'
         original = pathlib.Path.read_text

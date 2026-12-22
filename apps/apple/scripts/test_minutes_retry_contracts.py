@@ -90,16 +90,18 @@ def h1_guard(pipeline, meetings, library, detail):
     assert "return concatenated()" in pipeline
     assert "enum MinutesFallback" in pipeline
     assert "generatedWithoutAI" in meetings
-    assert "if doc.minutesCheckpoint?.recoveredRoute != route { doc.minutesCheckpoint = nil }" in meetings
+    assert 'localMinutesCheckpoints?[key] = checkpoint' in meetings
     assert "guard skippedSections.count < maps.count" in pipeline
     candidates = section(meetings, "public func minutesCandidates(", "/// Abschluss-Transkript")
     assert "return matches" not in candidates
     assert "if let key = minutesRouteKey" in candidates
     assert "automatic: key == nil" in library
-    assert "if forceLocal { try await archive.selectAutomaticLocalMinutes(id) }" in library
+    assert "let discarded = try await archive.selectAutomaticLocalMinutes(id)" in library
+    assert 'if discarded { PhoneDiagnostics.note("teilstand verworfen grund=ausdrücklich-lokal") }' in library
     local = section(meetings, "public func selectAutomaticLocalMinutes(", "/// Vor dem ersten Modellaufruf")
     assert "doc.minutesRouteKey = nil" in local
-    assert "doc.minutesCheckpoint = nil" in local
+    assert "if discarded { doc.minutesCheckpoint = nil }" in local
+    assert "doc.localMinutesCheckpoints = nil" not in local
     assert "try save(doc)" in local
     assert "MinutesFallback.build(segments:" in library
     # Der Knopf sitzt seit I2 (lva#1137) im Gesprächsblatt.
@@ -113,9 +115,9 @@ def test_h1_fallback_and_recovery_contracts():
     sources = [read(path) for path in paths]
     h1_guard(*sources)
     for index, token in [(0, "return concatenated()"), (0, "enum MinutesFallback"),
-                         (1, "generatedWithoutAI"), (1, "if doc.minutesCheckpoint?.recoveredRoute != route { doc.minutesCheckpoint = nil }"),
+                         (1, "generatedWithoutAI"), (1, 'localMinutesCheckpoints?[key] = checkpoint'),
                          (0, "guard skippedSections.count < maps.count"), (2, "automatic: key == nil"),
-                         (2, "if forceLocal { try await archive.selectAutomaticLocalMinutes(id) }"),
+                         (2, "let discarded = try await archive.selectAutomaticLocalMinutes(id)"),
                          (1, "doc.minutesRouteKey = nil"),
                          (2, "MinutesFallback.build(segments:"), (3, "Mit KI neu erstellen")]:
         changed = sources.copy()
@@ -128,7 +130,7 @@ def test_h1_fallback_and_recovery_contracts():
             raise AssertionError(f"counterprobe did not fail: {token}")
 
 
-def apple_gate_guard(provider, live, book, local, assistant, library):
+def apple_gate_guard(provider, live, book, local, assistant, library, pipeline):
     assert "if (live || liveWaiters == 0), lv_inference_try_acquire() != 0" in provider
     assert "throttles.nextDelay()" in provider
     assert "if throttles.isExhausted { return false }" in provider
@@ -140,20 +142,24 @@ def apple_gate_guard(provider, live, book, local, assistant, library):
     assert "AppleInferenceGate.shared.acquire()" in assistant
     assert "defer { lv_inference_release() }" in assistant
     assert "if !Self.isThrottled(error) { retryAttempts[id] = attempt + 1 }" in library
-    assert "guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)" in library
+    recovery = section(pipeline, 'public enum MinutesRecovery', '/// Drei Drosseln')
+    assert 'guard automatic, choice.route.isLocal, canAdvance(after: error)' in recovery
+    assert 'if error as? ModelFailure == .provider(.rateLimited) { return false }' in recovery
 
 
 def test_shared_apple_gate_live_priority_and_throttling():
     paths = ["iPhone/Models/LocalModelProvider.swift", "iPhone/LiveMeeting/LiveSummarizer.swift",
              "iPhone/BookTalk/BookTalkModels.swift", "iPhone/LocalProviders.swift",
-             "iPhone/Assistant/AssistantEngine.swift", "iPhone/MeetingLibrary.swift"]
+             "iPhone/Assistant/AssistantEngine.swift", "iPhone/MeetingLibrary.swift",
+             "VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift"]
     sources = [read(path) for path in paths]
     apple_gate_guard(*sources)
     cases = [(0, "live || liveWaiters == 0"), (0, "throttles.nextDelay()"), (0, "if throttles.isExhausted { return false }"),
              (1, "AppleInferenceGate.shared.acquire(live: true)"), (2, "AppleInferenceGate.shared.acquire()"),
              (3, "defer { lv_inference_release() }"), (4, "AppleInferenceGate.shared.acquire()"),
              (5, "if !Self.isThrottled(error) { retryAttempts[id] = attempt + 1 }"),
-             (5, "guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)")]
+             (6, 'guard automatic, choice.route.isLocal, canAdvance(after: error)'),
+             (6, 'if error as? ModelFailure == .provider(.rateLimited) { return false }')]
     for index, token in cases:
         changed = sources.copy()
         changed[index] = changed[index].replace(token, "REMOVED")
@@ -187,7 +193,11 @@ def completion_guard(pipeline, provider, assistant, library):
     assert 'guard !isExhausted else { return nil }' in throttle
     maps = section(pipeline, 'let key = "map:', 'guard skippedSections.count < maps.count')
     assert 'saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }' in maps
-    assert maps.index('saved.parts = saved.parts.filter') < maps.index('part = try await call(')
+    # Nur eine geänderte Map-Aussage invalidiert Reduce, zusammen mit dem neuen Teil.
+    assert 'if saved.parts[key]?.items != part.items {' in maps
+    assert maps.index('part = try await call(') < maps.index('if saved.parts[key]?.items != part.items {')
+    assert maps.index('if saved.parts[key]?.items != part.items {') < maps.index('saved.parts = saved.parts.filter')
+    assert maps.index('saved.parts = saved.parts.filter') < maps.index('saved.parts[key] = part') < maps.index('try await onCheckpoint(saved)')
 
 
 def test_h1_preserves_reduction_and_uses_shared_prewarm_gate():
@@ -206,6 +216,7 @@ def test_h1_preserves_reduction_and_uses_shared_prewarm_gate():
                          (0, 'guard result.rejected == 0 || !result.items.isEmpty'),
                          (0, '[2, 10, 30][count]'), (0, 'count == 3'),
                          (0, 'guard !isExhausted else { return nil }'),
+                         (0, 'if saved.parts[key]?.items != part.items {'),
                          (0, 'saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }')]:
         changed = sources.copy()
         changed[index] = changed[index].replace(token, 'REMOVED')
@@ -239,7 +250,8 @@ def authorization_retry_guard(provider, consent, pipeline, library):
     assert 'error is CancellationError' in recovery
     assert 'ModelFailure.cancelled' in recovery
     assert 'return true' in recovery
-    assert 'guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)' in library
+    assert 'guard automatic, choice.route.isLocal, canAdvance(after: error)' in recovery
+    assert 'MinutesRecovery.run(candidates: candidates, automatic: key == nil' in library
     assert 'if !foreground && Self.isThrottled(error) { throw error }' not in library
 
 
@@ -263,8 +275,10 @@ def test_apple_retry_reissues_authorization_and_keeps_fallback_chain():
         (2, 'return true', 'return false'),
         (2, 'error is CancellationError', 'false'),
         (2, 'ModelFailure.cancelled', 'ModelFailure.timeout'),
-        (3, 'guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error)',
-         'guard key == nil, choice.route.isLocal, false'),
+        (2, 'guard automatic, choice.route.isLocal, canAdvance(after: error)',
+         'guard automatic, choice.route.isLocal, false'),
+        (3, 'MinutesRecovery.run(candidates: candidates, automatic: key == nil',
+         'MinutesRecovery.run(candidates: candidates, automatic: true'),
     ]:
         changed = sources.copy()
         assert old in changed[index]

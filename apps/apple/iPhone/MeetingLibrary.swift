@@ -3,6 +3,14 @@ import AVFoundation
 import UniformTypeIdentifiers
 import UserNotifications
 
+/// Laufbezogene Diagnose bleibt auch über die MainActor-Closures hinweg isoliert.
+@MainActor
+private final class MinutesRecoveryTrace {
+    var previousRoute: String?
+    var previousFailure = "unavailable"
+    init(previousRoute: String?) { self.previousRoute = previousRoute }
+}
+
 @MainActor
 final class MeetingLibrary: ObservableObject {
     static let shared = MeetingLibrary()
@@ -806,76 +814,88 @@ final class MeetingLibrary: ObservableObject {
         let candidates = try doc.minutesCandidates(choices: choices, forceLocal: forceLocal)
         try await loadModelConsents(doc.id)
         let id = doc.id
-        if forceLocal { try await archive.selectAutomaticLocalMinutes(id) }
-        var checkpoint = forceLocal ? nil : doc.minutesCheckpoint
-        var previousRoute = checkpoint?.recoveredLocalRouteKey
-        var previousFailure = "unavailable"
-        for choice in candidates {
+        if forceLocal {
+            let discarded = try await archive.selectAutomaticLocalMinutes(id)
+            if discarded { PhoneDiagnostics.note("teilstand verworfen grund=ausdrücklich-lokal") }
+        }
+        let recovery = MinutesRecoveryTrace(previousRoute: forceLocal ? nil : doc.minutesCheckpoint?.recoveredLocalRouteKey)
+        try await MinutesRecovery.run(candidates: candidates, automatic: key == nil, attempt: { choice in
             try Task.checkCancellation()
             status = "Auswerten · \(choice.label)"
             minutesLocal = choice.route.isLocal
             PhoneDiagnostics.note("auswertung beginnt \(PhoneDiagnostics.short(id)) route=\(choice.route.isLocal ? "lokal" : "api")")
             background.update(phase: "Auswerten", subtitle: MeetingListing.title(doc), document: doc.id, units: 800)
             let startTime = ContinuousClock.now
-            do {
-                if let previousRoute, previousRoute != choice.route.key {
-                    checkpoint = nil
-                    PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→\(choice.route.key) grund=\(previousFailure)")
-                }
-                try await archive.selectMinutesRoute(id, route: choice.route, explicitLocal: forceLocal, automatic: key == nil)
-                let provider = try modelCatalog.provider(for: choice)
-                localMinutesRequested.remove(id)
-                let session = try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: id.uuidString,
-                    dataCategories: Self.minutesDataCategories, state: modelAccessState)
-                let pipeline = MinutesPipeline(session: session, contextTokens: choice.contextTokens)
-                let result = try await pipeline.run(segments: doc.minutesSegments(), consent: consent,
-                    checkpoint: checkpoint,
-                    onProgress: { [weak self] progress in
-                        await self?.minutesProgress(progress, model: choice.label)
-                    }, onCheckpoint: { checkpoint in
-                        try Task.checkCancellation()
-                        try await archive.saveMinutesCheckpoint(id, checkpoint: checkpoint)
-                    })
-                try Task.checkCancellation()
-                if result.items.isEmpty { throw ModelFailure.provider(.invalidResponse) }
-                try await archive.savePipelineMinutes(id, result: result, event: ProcessingEvent(
-                    operation: "Auswertung · \(choice.route.isLocal ? "lokal" : "API") · Map-Reduce", model: choice.label,
-                    completedAt: Date(), durationMS: elapsed(startTime), isAI: true, route: provider.route.key))
-                PhoneDiagnostics.note("auswertung ergebnis \(PhoneDiagnostics.short(id)) weg=\(choice.route.key) abschnitte=\((result.totalSections ?? 0) - (result.skippedSections?.count ?? 0))/\(result.totalSections ?? 0) übersprungen=\(result.skippedSections?.count ?? 0)")
-                try await archive.recordTiming(id, phase: "minutes", milliseconds: elapsed(startTime))
-                localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
-                return
-            } catch {
-                try Task.checkCancellation()
-                guard key == nil, choice.route.isLocal, MinutesRecovery.canAdvance(after: error) else { throw error }
-                checkpoint = nil
-                previousRoute = choice.route.key
-                previousFailure = Self.failureKind(error)
+            if let previousRoute = recovery.previousRoute, previousRoute != choice.route.key {
+                PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→\(choice.route.key) grund=\(recovery.previousFailure)")
             }
+            try await archive.selectMinutesRoute(id, route: choice.route, automatic: key == nil)
+            // Vor jedem Weg frisch laden: auch Teile eines zuvor in diesem Lauf
+            // gescheiterten Modells bleiben dauerhaft im Archiv liegen.
+            let current = try await archive.load(id)
+            let checkpoint = current.minutesCheckpoint(for: choice.route)
+            let provider = try modelCatalog.provider(for: choice)
+            localMinutesRequested.remove(id)
+            let session = try await ModelGate.open(provider, purpose: .meetingMinutes, subjectId: id.uuidString,
+                dataCategories: Self.minutesDataCategories, state: modelAccessState)
+            let pipeline = MinutesPipeline(session: session, contextTokens: choice.contextTokens)
+            let result = try await pipeline.run(segments: doc.minutesSegments(), consent: consent,
+                checkpoint: checkpoint,
+                onProgress: { [weak self] progress in
+                    await self?.minutesProgress(progress, model: choice.label)
+                }, onResume: { [weak self] completed, total in
+                    await self?.minutesResumed(id, model: choice.label, route: choice.route.key,
+                                               completed: completed, total: total)
+                }, onCheckpointIgnored: { reason in
+                    PhoneDiagnostics.note("teilstand verworfen grund=\(reason)")
+                }, onCheckpoint: { checkpoint in
+                    try Task.checkCancellation()
+                    try await archive.saveMinutesCheckpoint(id, checkpoint: checkpoint)
+                })
+            try Task.checkCancellation()
+            if result.items.isEmpty { throw ModelFailure.provider(.invalidResponse) }
+            try await archive.savePipelineMinutes(id, result: result, event: ProcessingEvent(
+                operation: "Auswertung · \(choice.route.isLocal ? "lokal" : "API") · Map-Reduce", model: choice.label,
+                completedAt: Date(), durationMS: elapsed(startTime), isAI: true, route: provider.route.key))
+            PhoneDiagnostics.note("auswertung ergebnis \(PhoneDiagnostics.short(id)) weg=\(choice.route.key) abschnitte=\((result.totalSections ?? 0) - (result.skippedSections?.count ?? 0))/\(result.totalSections ?? 0) übersprungen=\(result.skippedSections?.count ?? 0)")
+            try await archive.recordTiming(id, phase: "minutes", milliseconds: elapsed(startTime))
+            localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
+        }, onAdvance: { choice, error in
+            recovery.previousRoute = choice.route.key
+            recovery.previousFailure = Self.failureKind(error)
+        }, fallback: {
+            if let previousRoute = recovery.previousRoute {
+                PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→regelbasiert grund=\(recovery.previousFailure)")
+            }
+            let source = doc.minutesSegments().filter {
+                consent.allows(.aiAnalysis, from: $0.start, to: $0.end)
+            }
+            let result = MinutesFallback.build(segments: source)
+            let reason = candidates.isEmpty
+                ? LocalModelProvider.minutesUnavailableReason
+                : "Die verfügbaren lokalen Modelle konnten das Protokoll nicht auswerten."
+            try await archive.savePipelineMinutes(id, result: result, event: ProcessingEvent(
+                operation: "Auswertung · ohne KI erstellt", model: "Transkriptregeln", completedAt: Date(), durationMS: 0, isAI: false),
+                fallbackReason: reason)
+            PhoneDiagnostics.note("auswertung ergebnis \(PhoneDiagnostics.short(id)) weg=regelbasiert abschnitte=\(result.totalSections ?? 0)/\(result.totalSections ?? 0) übersprungen=0")
+            localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
+        })
+    }
+
+    private func minutesResumed(_ id: UUID, model: String, route: String, completed: Int, total: Int) {
+        PhoneDiagnostics.note("auswertung fortgesetzt \(PhoneDiagnostics.short(id)) weg=\(route) fertig=\(completed)/\(total)")
+        status = "\(model) · Auswertung fortsetzen · \(completed) von \(total) Abschnitten fertig"
+        if let doc = documents.first(where: { $0.id == id }) {
+            background.update(phase: "Auswertung fortsetzen", subtitle: MeetingListing.title(doc), document: id,
+                              units: MeetingProcessing.minutes(section: completed + 1, total: total))
         }
-        try Task.checkCancellation()
-        if let previousRoute {
-            PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→regelbasiert grund=\(previousFailure)")
-        }
-        let source = doc.minutesSegments().filter {
-            consent.allows(.aiAnalysis, from: $0.start, to: $0.end)
-        }
-        let result = MinutesFallback.build(segments: source)
-        let reason = candidates.isEmpty
-            ? LocalModelProvider.minutesUnavailableReason
-            : "Die verfügbaren lokalen Modelle konnten das Protokoll nicht auswerten."
-        try await archive.savePipelineMinutes(id, result: result, event: ProcessingEvent(
-            operation: "Auswertung · ohne KI erstellt", model: "Transkriptregeln", completedAt: Date(), durationMS: 0, isAI: false),
-            fallbackReason: reason)
-        PhoneDiagnostics.note("auswertung ergebnis \(PhoneDiagnostics.short(id)) weg=regelbasiert abschnitte=\(result.totalSections ?? 0)/\(result.totalSections ?? 0) übersprungen=0")
-        localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
     }
 
     private func minutesProgress(_ progress: MinutesProgress, model: String) {
         status = "\(model) · \(progress.phase) · Abschnitt \(progress.section) von \(progress.total)"
         if let doc = documents.first(where: { $0.id == running }) {
             background.update(phase: progress.phase, subtitle: MeetingListing.title(doc),
-                              document: doc.id, units: MeetingProcessing.minutes(section: progress.section, total: progress.total))
+                              document: doc.id, units: MeetingProcessing.minutes(section: progress.completed + 1, total: progress.total))
         }
     }
     /// Zerlegt Text an Wortgrenzen in Teile von höchstens `max` Zeichen, ohne etwas auszulassen.

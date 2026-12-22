@@ -11,6 +11,8 @@ private actor MinutesProbe {
     var garbageAt: Set<Int> = []
     var reduceFailure: ModelFailure?
     var reduceEmpty = false
+    var rateLimitAt: Int?
+    var progress: [MinutesProgress] = []
     var unsupportedAt: Set<Int> = []
     func save(_ value: MinutesCheckpoint) {
         checkpoint = value
@@ -19,6 +21,7 @@ private actor MinutesProbe {
     func resetFirstCheckpoint() { firstCheckpoint = nil }
     func record(_ request: ModelRequest) throws -> String {
         calls.append(request)
+        if calls.count == rateLimitAt { throw ModelFailure.provider(.rateLimited) }
         if calls.count == failAt { throw ModelFailure.unavailable }
         if calls.count == cancelAt { throw CancellationError() }
         if garbageAt.contains(calls.count) { return "Leider kann ich das nicht als JSON liefern." }
@@ -40,6 +43,12 @@ private actor MinutesProbe {
     func stop(at value: Int?) { failAt = value }
     func cancel(at value: Int) { cancelAt = value }
     func garbage(at values: Set<Int>) { garbageAt = values }
+    func throttle(at value: Int) { rateLimitAt = value }
+    func recordProgress(_ value: MinutesProgress) { progress.append(value) }
+    func saveAndInterruptReduce(_ value: MinutesCheckpoint) throws {
+        save(value)
+        if value.parts["reduce:1:0"] != nil { throw CancellationError() }
+    }
 }
 
 private struct MinutesFake: ModelProvider {
@@ -63,7 +72,307 @@ private struct MinutesFake: ModelProvider {
     }
 }
 
+@MainActor
+private final class MinutesRecoveryProbe {
+    var attempted: [ModelChoice] = []
+    var advanced: [ModelChoice] = []
+    var fallback = false
+}
+
 final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
+    func testLegacyCheckpointResumesAfterArchiveRestartWithAnotherModelFirst() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.wav")
+        try Data([1, 2, 3]).write(to: source)
+        let folder = root.appendingPathComponent("archive")
+        let archive = try MeetingArchive(root: folder, quota: 100)
+        var input = segment(String(repeating: "Test ", count: 1400)); input.refined = true
+        let doc = try await archive.importMedia(source, duration: 1,
+            live: .init(consent: consent, live: nil, segments: [input], notes: nil))
+        try await archive.appendChunk(doc.id, offset: 0, nextOffset: 1, segments: [])
+        let loaded = try await archive.load(doc.id)
+        let probe = MinutesProbe()
+        await probe.stop(at: 3)
+        do {
+            _ = try await pipeline(probe).run(segments: loaded.minutesSegments(), consent: consent,
+                onCheckpoint: { try await archive.saveMinutesCheckpoint(doc.id, checkpoint: $0) })
+            XCTFail("Unterbrechung nach zwei Map-Teilen erwartet")
+        } catch { XCTAssertEqual(error as? ModelFailure, .unavailable) }
+        let partial = try await archive.load(doc.id)
+        let saved = try XCTUnwrap(partial.minutesCheckpoint)
+        XCTAssertEqual(saved.parts.count, 2)
+        // Echtes Altformat auf der Platte: nur das bisherige Einzelfeld.
+        let path = folder.appendingPathComponent(doc.id.uuidString).appendingPathComponent("meeting.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+        json.removeValue(forKey: "localMinutesCheckpoints")
+        try JSONSerialization.data(withJSONObject: json).write(to: path, options: .atomic)
+        let reopened = try MeetingArchive(root: folder, quota: 100)
+        let resumed = try await reopened.load(doc.id)
+        let a = ModelChoice(route: .local(modelId: "another"), label: "A", contextTokens: 4096)
+        let b = ModelChoice(route: .local(modelId: "fake"), label: "B", contextTokens: 4096)
+        let beforeSelection = try Data(contentsOf: path)
+        XCTAssertEqual(try resumed.minutesCandidates(choices: [a, b]), [b, a])
+        XCTAssertEqual(try Data(contentsOf: path), beforeSelection)
+        try await reopened.selectMinutesRoute(doc.id, route: a.route, automatic: true)
+        // A schreibt das bisherige Einzelfeld um. B darf danach nur noch aus dem
+        // migrierten Dictionary kommen, auch nach erneutem Archivstart.
+        let encodedA = String(decoding: try JSONEncoder().encode(a.route), as: UTF8.self)
+        let aCheckpoint = MinutesCheckpoint(binding: "[]{}" + encodedA + "minutes", parts: ["map:0": MinutesResult()])
+        try await reopened.saveMinutesCheckpoint(doc.id, checkpoint: aCheckpoint)
+        let restarted = try MeetingArchive(root: folder, quota: 100)
+        let selected = try await restarted.load(doc.id)
+        XCTAssertEqual(selected.minutesCheckpoint, aCheckpoint)
+        XCTAssertEqual(selected.minutesCheckpoint(for: b.route), saved)
+        XCTAssertEqual(selected.localMinutesCheckpoints?[b.id], saved)
+        let rest = MinutesProbe()
+        let result = try await pipeline(rest).run(segments: selected.minutesSegments(), consent: consent,
+            checkpoint: selected.minutesCheckpoint(for: b.route),
+            onProgress: { await rest.recordProgress($0) },
+            onCheckpoint: { try await restarted.saveMinutesCheckpoint(doc.id, checkpoint: $0) })
+        let calls = await rest.calls
+        let maps = calls.filter { $0.messages.last?.text.hasPrefix("[{\"evidence\":") != true }
+        XCTAssertEqual(maps.count, try XCTUnwrap(result.totalSections) - 2)
+        let progress = await rest.progress
+        XCTAssertEqual(progress.first?.section, 3)
+        XCTAssertEqual(progress.first?.completed, 2)
+        let original = try await reopened.originalURL(doc.id)
+        XCTAssertEqual(try Data(contentsOf: original), Data([1, 2, 3]))
+        XCTAssertEqual(selected.liveSegments, loaded.liveSegments)
+    }
+
+    func testAllSkippedMapsResetAfterSecondFailureAndNextArchiveRunCreatesMinutes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.wav")
+        try Data([1, 2, 3]).write(to: source)
+        let folder = root.appendingPathComponent("archive")
+        let archive = try MeetingArchive(root: folder, quota: 100)
+        var input = segment(String(repeating: "Test ", count: 1400)); input.refined = true
+        let doc = try await archive.importMedia(source, duration: 1,
+            live: .init(consent: consent, live: nil, segments: [input], notes: nil))
+        try await archive.appendChunk(doc.id, offset: 0, nextOffset: 1, segments: [])
+        for attempt in 1...2 {
+            let reopened = try MeetingArchive(root: folder, quota: 100)
+            let loaded = try await reopened.load(doc.id)
+            let probe = MinutesProbe()
+            await probe.garbage(at: Set(1...100))
+            do {
+                _ = try await pipeline(probe).run(segments: loaded.minutesSegments(), consent: consent,
+                    checkpoint: loaded.minutesCheckpoint,
+                    onCheckpoint: { try await reopened.saveMinutesCheckpoint(doc.id, checkpoint: $0) })
+                XCTFail("Alle Abschnitte sind unlesbar")
+            } catch { XCTAssertEqual(error as? ModelFailure, .provider(.invalidResponse)) }
+            let failed = try await reopened.load(doc.id)
+            let checkpoint = try XCTUnwrap(failed.minutesCheckpoint)
+            let calls = await probe.calls
+            XCTAssertFalse(calls.isEmpty, "Auch der zweite Durchlauf muss das Modell fragen")
+            if attempt == 1 {
+                XCTAssertGreaterThan(checkpoint.parts.count, 1)
+                XCTAssertTrue(checkpoint.parts.values.allSatisfy { $0.skippedSections?.count == 1 })
+                XCTAssertEqual(checkpoint.skippedMapAttempts?.count, checkpoint.parts.count)
+                XCTAssertTrue(checkpoint.skippedMapAttempts?.values.allSatisfy { $0 == 1 } == true)
+            } else {
+                XCTAssertTrue(checkpoint.parts.isEmpty, "Ausgeschöpfte Übersprung-Teile dürfen den Folgelauf nicht sperren")
+                XCTAssertTrue(checkpoint.skippedMapAttempts?.isEmpty != false)
+            }
+        }
+        let restarted = try MeetingArchive(root: folder, quota: 100)
+        let retry = try await restarted.load(doc.id)
+        let good = MinutesProbe()
+        let result = try await pipeline(good).run(segments: retry.minutesSegments(), consent: consent,
+            checkpoint: retry.minutesCheckpoint,
+            onCheckpoint: { try await restarted.saveMinutesCheckpoint(doc.id, checkpoint: $0) })
+        let calls = await good.calls
+        XCTAssertFalse(calls.isEmpty)
+        XCTAssertFalse(result.items.isEmpty)
+        XCTAssertTrue(result.skippedSections?.isEmpty != false)
+        try await restarted.savePipelineMinutes(doc.id, result: result,
+            event: .init(operation: "Test", model: "fake", completedAt: Date(), durationMS: 0, isAI: true))
+        let finished = try await restarted.load(doc.id)
+        XCTAssertFalse(try XCTUnwrap(finished.minutes).summary.isEmpty)
+        XCTAssertEqual(finished.liveSegments, [input])
+        let original = try await restarted.originalURL(doc.id)
+        XCTAssertEqual(try Data(contentsOf: original), Data([1, 2, 3]))
+    }
+
+    @MainActor
+    func testThrottlingKeepsCheckpointWithoutSecondModelOrFallback() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.wav")
+        try Data([1, 2, 3]).write(to: source)
+        let folder = root.appendingPathComponent("archive")
+        let archive = try MeetingArchive(root: folder, quota: 100)
+        var input = segment(String(repeating: "Test ", count: 1400)); input.refined = true
+        let doc = try await archive.importMedia(source, duration: 1,
+            live: .init(consent: consent, live: nil, segments: [input], notes: nil))
+        try await archive.appendChunk(doc.id, offset: 0, nextOffset: 1, segments: [])
+        let probe = MinutesProbe()
+        await probe.throttle(at: 2)
+        let first = ModelChoice(route: .local(modelId: "fake"), label: "A", contextTokens: 4096)
+        let second = ModelChoice(route: .local(modelId: "second"), label: "B", contextTokens: 4096)
+        let recovery = MinutesRecoveryProbe()
+        do {
+            try await MinutesRecovery.run(candidates: [first, second], automatic: true, attempt: { choice in
+                recovery.attempted.append(choice)
+                try await archive.selectMinutesRoute(doc.id, route: choice.route, automatic: true)
+                _ = try await self.pipeline(probe).run(segments: [input], consent: self.consent,
+                    onCheckpoint: { try await archive.saveMinutesCheckpoint(doc.id, checkpoint: $0) })
+            }, fallback: { recovery.fallback = true })
+            XCTFail("Drossel muss den Lauf pausieren")
+        } catch { XCTAssertEqual(error as? ModelFailure, .provider(.rateLimited)) }
+        XCTAssertEqual(recovery.attempted, [first])
+        XCTAssertFalse(recovery.fallback)
+        let reopened = try MeetingArchive(root: folder, quota: 100)
+        let kept = try await reopened.load(doc.id)
+        XCTAssertEqual(kept.minutesCheckpoint(for: first.route)?.parts.count, 1)
+        XCTAssertNil(kept.minutes)
+        XCTAssertEqual(kept.liveSegments, [input])
+    }
+
+    func testAlreadyExhaustedSkippedCheckpointIsSavedBeforeErrorAndCanRetry() async throws {
+        let input = [segment()]
+        let first = MinutesProbe()
+        await first.garbage(at: [1, 2])
+        do {
+            _ = try await pipeline(first).run(segments: input, consent: consent,
+                onCheckpoint: { await first.save($0) })
+            XCTFail("Unlesbarer Abschnitt erwartet")
+        } catch { XCTAssertEqual(error as? ModelFailure, .provider(.invalidResponse)) }
+        let firstSaved = await first.checkpoint
+        var exhausted = try XCTUnwrap(firstSaved)
+        // Altstand aus der fehlerhaften Version: der zweite Fehlversuch ist schon gespeichert.
+        exhausted.skippedMapAttempts = ["map:0": 2]
+        exhausted.parts["reduce:1:0"] = MinutesResult()
+        let retry = MinutesProbe()
+        do {
+            _ = try await pipeline(retry).run(segments: input, consent: consent, checkpoint: exhausted,
+                onCheckpoint: { await retry.save($0) })
+            XCTFail("Auch ohne weitere Modellanfrage muss die Bereinigung gespeichert werden")
+        } catch { XCTAssertEqual(error as? ModelFailure, .provider(.invalidResponse)) }
+        let calls = await retry.calls
+        XCTAssertTrue(calls.isEmpty)
+        let retrySaved = await retry.checkpoint
+        let reset = try XCTUnwrap(retrySaved)
+        XCTAssertTrue(reset.parts.isEmpty)
+        XCTAssertTrue(reset.skippedMapAttempts?.isEmpty != false)
+        let good = MinutesProbe()
+        let result = try await pipeline(good).run(segments: input, consent: consent, checkpoint: reset)
+        XCTAssertEqual(result.items.first?.text, "Test")
+        let goodCalls = await good.calls
+        XCTAssertEqual(goodCalls.count, 1)
+    }
+
+    func testPersistedSkippedSectionRetriesOnceAndReusesReduceAfterInterruptions() async throws {
+        let input = [segment(String(repeating: "Test ", count: 20000))]
+        let first = MinutesProbe()
+        await first.garbage(at: [1, 2])
+        do {
+            _ = try await pipeline(first).run(segments: input, consent: consent,
+                onCheckpoint: { try await first.saveAndInterruptReduce($0) })
+            XCTFail("Abbruch nach erstem Reduce erwartet")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        let firstSaved = await first.checkpoint
+        let saved = try XCTUnwrap(firstSaved)
+        XCTAssertEqual(saved.parts["map:0"]?.skippedSections?.count, 1)
+        XCTAssertEqual(saved.skippedMapAttempts?["map:0"], 1)
+        XCTAssertNotNil(saved.parts["reduce:1:0"])
+        let second = MinutesProbe()
+        await second.garbage(at: [1, 2])
+        do {
+            _ = try await pipeline(second).run(segments: input, consent: consent, checkpoint: saved,
+                onCheckpoint: { try await second.saveAndInterruptReduce($0) })
+            XCTFail("Abbruch nach gespeichertem Wiederholungsversuch erwartet")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        let secondSaved = await second.checkpoint
+        let retried = try XCTUnwrap(secondSaved)
+        XCTAssertEqual(retried.skippedMapAttempts?["map:0"], 2)
+        XCTAssertEqual(retried.parts["reduce:1:0"], saved.parts["reduce:1:0"])
+        // Der Zähler und die ausgelassenen Teile überleben auch Codable/Neustart.
+        let persisted = try JSONDecoder().decode(MinutesCheckpoint.self, from: JSONEncoder().encode(retried))
+        let third = MinutesProbe()
+        let result = try await pipeline(third).run(segments: input, consent: consent, checkpoint: persisted)
+        let calls = await third.calls
+        XCTAssertTrue(calls.allSatisfy { $0.messages.last?.text.hasPrefix("[{\"evidence\":") == true })
+        // Gegenprobe: ohne genau diesen Reduce-Teil ist genau ein Modellaufruf mehr nötig.
+        // Die synthetischen Gruppen dürfen denselben Text haben, daher Aufrufe zählen.
+        var missingReduce = persisted
+        missingReduce.parts.removeValue(forKey: "reduce:1:0")
+        let control = MinutesProbe()
+        _ = try await pipeline(control).run(segments: input, consent: consent, checkpoint: missingReduce)
+        let controlCalls = await control.calls
+        XCTAssertEqual(controlCalls.count, calls.count + 1)
+        XCTAssertEqual(result.skippedSections?.count, 1)
+        XCTAssertFalse(result.items.isEmpty)
+    }
+
+    @MainActor
+    func testUnavailableCheckpointModelCanAdvanceWithoutLosingItsParts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.wav")
+        try Data([1, 2, 3]).write(to: source)
+        let folder = root.appendingPathComponent("archive")
+        let archive = try MeetingArchive(root: folder, quota: 100)
+        let doc = try await archive.importMedia(source, duration: 1)
+        try await archive.appendChunk(doc.id, offset: 0, nextOffset: 1,
+            segments: [.init(index: 0, start: 0, end: 1, text: "Test")])
+        let b = ModelChoice(route: .local(modelId: "saved"), label: "B", contextTokens: 4096)
+        let a = ModelChoice(route: .local(modelId: "fake"), label: "A", contextTokens: 4096)
+        let encodedRoute = String(decoding: try JSONEncoder().encode(b.route), as: UTF8.self)
+        let checkpoint = MinutesCheckpoint(binding: "[]{}" + encodedRoute + "minutes", parts: ["map:0": MinutesResult()])
+        try await archive.saveMinutesCheckpoint(doc.id, checkpoint: checkpoint)
+        let probe = MinutesProbe()
+        await probe.throttle(at: 2)
+        let recovery = MinutesRecoveryProbe()
+        do {
+            try await MinutesRecovery.run(candidates: [b, a], automatic: true, attempt: { choice in
+                recovery.attempted.append(choice)
+                try await archive.selectMinutesRoute(doc.id, route: choice.route, automatic: true)
+                if choice == b { throw ModelFailure.unavailable }
+                _ = try await self.pipeline(probe).run(
+                    segments: [self.segment(String(repeating: "Test ", count: 1400))], consent: self.consent,
+                    onCheckpoint: { try await archive.saveMinutesCheckpoint(doc.id, checkpoint: $0) })
+            }, fallback: { recovery.fallback = true })
+            XCTFail("Zweites Modell soll nach einem Teil pausieren")
+        } catch { XCTAssertEqual(error as? ModelFailure, .provider(.rateLimited)) }
+        XCTAssertEqual(recovery.attempted, [b, a])
+        XCTAssertFalse(recovery.fallback)
+        let reopened = try MeetingArchive(root: folder, quota: 100)
+        let kept = try await reopened.load(doc.id)
+        XCTAssertEqual(kept.minutesCheckpoint(for: b.route), checkpoint)
+        XCTAssertEqual(kept.minutesCheckpoint(for: a.route)?.parts.count, 1)
+        XCTAssertEqual(kept.segments.first?.text, "Test")
+        let original = try await reopened.originalURL(doc.id)
+        XCTAssertEqual(try Data(contentsOf: original), Data([1, 2, 3]))
+    }
+
+    @MainActor
+    func testRecoverySharesActorStateAcrossAttemptsAdvanceAndFallback() async throws {
+        let a = ModelChoice(route: .local(modelId: "a"), label: "A", contextTokens: 4096)
+        let b = ModelChoice(route: .local(modelId: "b"), label: "B", contextTokens: 4096)
+        let recovery = MinutesRecoveryProbe()
+        try await MinutesRecovery.run(candidates: [a, b], automatic: true, attempt: { choice in
+            XCTAssertEqual(recovery.attempted, recovery.advanced)
+            recovery.attempted.append(choice)
+            throw ModelFailure.unavailable
+        }, onAdvance: { choice, error in
+            XCTAssertEqual(error as? ModelFailure, .unavailable)
+            recovery.advanced.append(choice)
+        }, fallback: {
+            XCTAssertEqual(recovery.advanced, [a, b])
+            recovery.fallback = true
+        })
+        XCTAssertEqual(recovery.attempted, [a, b])
+        XCTAssertEqual(recovery.advanced, [a, b])
+        XCTAssertTrue(recovery.fallback)
+    }
+
     func testThrottleWaitsTwoTenThirtySecondsThenExhausts() {
         var throttle = MinutesThrottle()
         XCTAssertFalse(throttle.isExhausted)
@@ -178,8 +487,8 @@ final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
         return MinutesPipeline(session: session, contextTokens: context, outputTokens: 256)
     }
 
-    func testRecoveryAdvancesForEveryFailureExceptCancellation() {
-        for failure in [ModelFailure.unavailable, .provider(.rateLimited), .provider(.invalidResponse), .contextExceeded] {
+    func testRecoveryAdvancesForRealFailuresButNeverForThrottlingOrCancellation() {
+        for failure in [ModelFailure.unavailable, .provider(.invalidResponse), .contextExceeded] {
             XCTAssertTrue(MinutesRecovery.canAdvance(after: failure), "\(failure)")
         }
         for failure in [ModelFailure.consentMissing, .blockedByPolicy, .localOnly, .insecureDestination, .stateChanged,
@@ -189,6 +498,7 @@ final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(MinutesRecovery.canAdvance(after: NSError(domain: "test", code: 1)))
         XCTAssertFalse(MinutesRecovery.canAdvance(after: ModelFailure.cancelled))
         XCTAssertFalse(MinutesRecovery.canAdvance(after: CancellationError()))
+        XCTAssertFalse(MinutesRecovery.canAdvance(after: ModelFailure.provider(.rateLimited)))
     }
 
     func testUnreadableSectionIsSkippedWithTimeAndSurvivesReduction() async throws {

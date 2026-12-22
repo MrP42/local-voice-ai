@@ -203,7 +203,23 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
             }
             guard minutesCheckpoint?.requiresRouteDecision != true else { throw ModelFailure.unavailable }
         }
-        return choices.filter { $0.route.isLocal }
+        let candidates = choices.filter { $0.route.isLocal }
+        // Reine Reihenfolgeentscheidung: der letzte lokale Teilstand hat Vorrang,
+        // weitere gespeicherte Wege bleiben auch ohne installiertes Modell erhalten.
+        let preferred = minutesCheckpoint.flatMap { checkpoint in
+            checkpoint.parts.isEmpty ? nil : checkpoint.recoveredLocalRouteKey
+        }
+        let first = candidates.first { $0.id == preferred }
+            ?? candidates.first { !(minutesCheckpoint(for: $0.route)?.parts.isEmpty ?? true) }
+        guard let first else { return candidates }
+        return [first] + candidates.filter { $0.id != first.id }
+    }
+
+    /// Keine Teile zwischen Modellwegen mischen. Das alte Einzelfeld bleibt lesbar.
+    public func minutesCheckpoint(for route: ModelRoute) -> MinutesCheckpoint? {
+        if minutesCheckpoint?.recoveredRoute == route { return minutesCheckpoint }
+        guard route.isLocal else { return nil }
+        return localMinutesCheckpoints?[route.key]
     }
 
     /// Abschluss-Transkript mit verfeinerten Live-Abschnitten; Einwilligung prüft die Pipeline erneut.
@@ -259,6 +275,8 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     /// Im Live-Lauf ausgelassene Bereiche; der Abschluss-Pass liest weiterhin das ganze Original.
     public var deferredRefinement: [LiveRefinementRange]?
     public var minutesCheckpoint: MinutesCheckpoint?
+    /// Additiv: höchstens ein Teilstand je lokalem Weg, neben dem alten Einzelfeld.
+    public var localMinutesCheckpoints: [String: MinutesCheckpoint]?
     public var minutesRouteKey: String?
     /// Titel (lva#837): bei Live-Aufnahmen der Sitzungstitel, nach Umbenennen der eigene; `nil` = automatisch.
     public var title: String?
@@ -310,6 +328,12 @@ extension MeetingDocument {
         suggestedSpeakerNames = try values.decodeIfPresent([String: String].self, forKey: .suggestedSpeakerNames)
         deferredRefinement = try values.decodeIfPresent([LiveRefinementRange].self, forKey: .deferredRefinement)
         minutesCheckpoint = try values.decodeIfPresent(MinutesCheckpoint.self, forKey: .minutesCheckpoint)
+        localMinutesCheckpoints = try values.decodeIfPresent([String: MinutesCheckpoint].self, forKey: .localMinutesCheckpoints)
+        if let checkpoint = minutesCheckpoint, let key = checkpoint.recoveredLocalRouteKey {
+            // Altarchive werden beim nächsten regulären Schreiben verlustfrei übernommen.
+            localMinutesCheckpoints = localMinutesCheckpoints ?? [:]
+            localMinutesCheckpoints?[key] = checkpoint
+        }
         minutesRouteKey = try values.decodeIfPresent(String.self, forKey: .minutesRouteKey)
         title = try values.decodeIfPresent(String.self, forKey: .title)
         titleIsUser = try values.decodeIfPresent(Bool.self, forKey: .titleIsUser)
@@ -645,28 +669,35 @@ public actor MeetingArchive {
         try Task.checkCancellation()
         var doc = try load(id)
         guard doc.nextOffset == doc.duration else { throw VoiceError.conflict }
+        if let key = checkpoint.recoveredLocalRouteKey {
+            doc.localMinutesCheckpoints = doc.localMinutesCheckpoints ?? [:]
+            doc.localMinutesCheckpoints?[key] = checkpoint
+        }
         doc.minutesCheckpoint = checkpoint
         try save(doc)
     }
 
     /// Ausdrückliche lokale Aktion: auch ohne geladenes Modell den bisherigen externen Weg verlassen.
-    public func selectAutomaticLocalMinutes(_ id: UUID) throws {
+    /// Liefert nur bei einem verworfenen externen oder nicht lesbaren Teilstand `true`.
+    @discardableResult
+    public func selectAutomaticLocalMinutes(_ id: UUID) throws -> Bool {
         var doc = try load(id)
         doc.minutesRouteKey = nil
-        doc.minutesCheckpoint = nil
+        let discarded = doc.minutesCheckpoint != nil && doc.minutesCheckpoint?.recoveredLocalRouteKey == nil
+        if discarded { doc.minutesCheckpoint = nil }
         try save(doc)
+        return discarded
     }
 
-    /// Vor dem ersten Modellaufruf sichern. Automatische lokale Wegwechsel verwerfen fremde Teilstände.
+    /// Vor dem ersten Modellaufruf sichern. Bloße automatische Wahl löscht keine Teile.
     public func selectMinutesRoute(_ id: UUID, route: ModelRoute, explicitLocal: Bool = false, automatic: Bool = false) throws {
         var doc = try load(id)
         if automatic {
             guard route.isLocal, doc.minutesRouteKey == nil || explicitLocal,
                   doc.minutesCheckpoint?.requiresRouteDecision != true || explicitLocal else { throw ModelFailure.unavailable }
-            if doc.minutesCheckpoint?.recoveredRoute != route { doc.minutesCheckpoint = nil }
         } else if explicitLocal {
             guard route.isLocal else { throw ModelFailure.unavailable }
-            doc.minutesCheckpoint = nil
+            if doc.minutesCheckpoint?.recoveredLocalRouteKey == nil { doc.minutesCheckpoint = nil }
         } else {
             if let checkpoint = doc.minutesCheckpoint, !checkpoint.parts.isEmpty,
                checkpoint.recoveredRoute != route { throw ModelFailure.unavailable }
@@ -732,6 +763,7 @@ public actor MeetingArchive {
         minutes.quotes = quotes
         doc.minutes = minutes; doc.summaryParts = [minutes]; doc.summarizedSegments = doc.segments.count
         doc.minutesCheckpoint = nil
+        doc.localMinutesCheckpoints = nil
         doc.processingEvents = (doc.processingEvents ?? []) + [event]
         try save(doc)
     }

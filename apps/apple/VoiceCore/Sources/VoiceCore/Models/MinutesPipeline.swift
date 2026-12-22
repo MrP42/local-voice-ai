@@ -56,12 +56,32 @@ public struct MinutesStatement: Codable, Equatable, Sendable {
     }
 }
 
-/// Jeder fehlgeschlagene automatische lokale Weg erlaubt den nächsten Versuch.
+/// Echte Fehler erlauben den nächsten automatischen lokalen Weg; Drosseln warten.
 /// Jede Anfrage bleibt am ModelGate geprüft; am Ende stehen die Transkriptregeln.
 public enum MinutesRecovery {
     public static func canAdvance(after error: Error) -> Bool {
         if error is CancellationError || error as? ModelFailure == ModelFailure.cancelled { return false }
+        if error as? ModelFailure == .provider(.rateLimited) { return false }
         return true
+    }
+
+    /// Gemeinsame Ablaufentscheidung für App und synthetische Regressionstests.
+    @MainActor
+    public static func run(candidates: [ModelChoice], automatic: Bool,
+                           attempt: @MainActor (ModelChoice) async throws -> Void,
+                           onAdvance: @MainActor (ModelChoice, Error) -> Void = { _, _ in },
+                           fallback: @MainActor () async throws -> Void) async throws {
+        for choice in candidates {
+            try Task.checkCancellation()
+            do { try await attempt(choice); return }
+            catch {
+                try Task.checkCancellation()
+                guard automatic, choice.route.isLocal, canAdvance(after: error) else { throw error }
+                onAdvance(choice, error)
+            }
+        }
+        try Task.checkCancellation()
+        try await fallback()
     }
 }
 
@@ -222,6 +242,9 @@ public struct MinutesResult: Codable, Equatable, Sendable {
 public struct MinutesCheckpoint: Codable, Equatable, Sendable {
     public let binding: String
     public var parts: [String: MinutesResult]
+    /// Fehlgeschlagene Map-Durchläufe; Altstände ohne Zähler zählen als erster Versuch.
+    /// `call` repariert dabei wie bisher einmal eine unlesbare Antwort im selben Durchlauf.
+    public var skippedMapAttempts: [String: Int]? = nil
 
     /// Die Bindung beginnt mit Segmenten, Einwilligung und Route als getrennten JSON-Werten.
     /// Klammern und vermeintliche Routen in zitiertem Text dürfen keine Route vortäuschen.
@@ -271,6 +294,7 @@ public struct MinutesProgress: Sendable {
     public let phase: String
     public let section: Int
     public let total: Int
+    public var completed: Int = 0
 }
 
 public struct MinutesPipeline: Sendable {
@@ -336,6 +360,8 @@ public struct MinutesPipeline: Sendable {
     public func run(segments: [LiveSegment], consent: ConsentLog, template: MinutesTemplate = .minutes,
                     checkpoint: MinutesCheckpoint? = nil,
                     onProgress: @Sendable (MinutesProgress) async -> Void = { _ in },
+                    onResume: @Sendable (_ completed: Int, _ total: Int) async -> Void = { _, _ in },
+                    onCheckpointIgnored: @Sendable (_ reason: String) async -> Void = { _ in },
                     onCheckpoint: @Sendable (MinutesCheckpoint) async throws -> Void = { _ in }) async throws -> MinutesResult {
         do {
             try Task.checkCancellation()
@@ -348,19 +374,34 @@ public struct MinutesPipeline: Sendable {
             let binding = try encode(source) + encode(consent) + encode(session.provider.route)
                 + template.rawValue + MinutesTemplate.schema + ":v2:\(contextTokens):\(outputTokens):\(session.subjectId):\(session.purpose.rawValue)"
             var saved = checkpoint?.binding == binding ? checkpoint! : MinutesCheckpoint(binding: binding, parts: [:])
+            if let checkpoint, checkpoint.binding != binding {
+                await onCheckpointIgnored("bindung-geändert")
+            }
             let maps = try await chunks(source, template: template)
+            // Nur tatsächlich wiederverwendbare Teile zählen; einmal übersprungene
+            // Abschnitte bekommen nach der Fortsetzung noch genau einen Durchlauf.
+            var cachedMaps: [Int: MinutesResult] = [:]
+            for (i, group) in maps.enumerated() {
+                let key = "map:\(i)"
+                if let cached = saved.parts[key]?.validated(segments: group),
+                   !cached.items.isEmpty || cached.rejected == 0,
+                   cached.skippedSections?.isEmpty != false || (saved.skippedMapAttempts?[key] ?? 1) >= 2 {
+                    cachedMaps[i] = cached
+                }
+            }
+            var completed = cachedMaps.count
+            if checkpoint?.binding == binding, !saved.parts.isEmpty {
+                await onResume(completed, maps.count)
+            }
             var parts: [MinutesResult] = []
             var skippedSections: [MinutesSection] = []
             for (i, group) in maps.enumerated() {
                 try Task.checkCancellation()
-                await onProgress(MinutesProgress(phase: "Auswertung", section: i + 1, total: maps.count))
                 let key = "map:\(i)"
                 let part: MinutesResult
-                if let cached = saved.parts[key]?.validated(segments: group), !cached.items.isEmpty || cached.rejected == 0 { part = cached }
+                if let cached = cachedMaps[i] { part = cached }
                 else {
-                    // Ein neu ausgewerteter (zuvor etwa übersprungener) Abschnitt ändert Reduce-Eingaben.
-                    // Vor dem Speichern des Map-Teils löschen, damit auch ein weiterer Abbruch sicher bleibt.
-                    saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }
+                    await onProgress(MinutesProgress(phase: "Auswertung", section: i + 1, total: maps.count, completed: completed))
                     do {
                         part = try await call(encode(group), evidence: group, template: template)
                     } catch ModelFailure.provider(.invalidResponse) {
@@ -369,12 +410,34 @@ public struct MinutesPipeline: Sendable {
                             start: group.map(\.start).min() ?? 0, end: group.map(\.end).max() ?? 0)]
                         part = skipped
                     }
-                    if part.skippedSections == nil { saved.parts[key] = part; try await onCheckpoint(saved) }
+                    // Ein erfolgloser Wiederholungsversuch ändert Reduce-Eingaben nicht.
+                    // Ergebnis und abhängige Invalidierung werden zusammen gespeichert.
+                    if saved.parts[key]?.items != part.items {
+                        saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }
+                    }
+                    if part.skippedSections?.isEmpty == false {
+                        let attempts = saved.skippedMapAttempts?[key] ?? (saved.parts[key] == nil ? 0 : 1)
+                        saved.skippedMapAttempts = saved.skippedMapAttempts ?? [:]
+                        saved.skippedMapAttempts?[key] = min(2, attempts + 1)
+                    } else { saved.skippedMapAttempts?[key] = nil }
+                    saved.parts[key] = part
+                    try await onCheckpoint(saved)
+                    completed += 1
                 }
                 skippedSections += part.skippedSections ?? []
                 parts.append(part)
             }
-            guard skippedSections.count < maps.count else { throw ModelFailure.provider(.invalidResponse) }
+            guard skippedSections.count < maps.count else {
+                // Sind alle Abschnitte auch im zweiten Durchlauf unlesbar, darf
+                // „Erneut versuchen“ nicht für immer nur leere Cache-Teile lesen.
+                if maps.indices.allSatisfy({ (saved.skippedMapAttempts?["map:\($0)"] ?? 1) >= 2 }) {
+                    for i in maps.indices { saved.parts["map:\(i)"] = nil }
+                    saved.skippedMapAttempts = nil
+                    saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }
+                    try await onCheckpoint(saved)
+                }
+                throw ModelFailure.provider(.invalidResponse)
+            }
             var rejected = parts.reduce(0) { $0 + $1.rejected }
             // Zusammenhängen erhält alle belegten Aussagen, wenn weitere Verdichtung nicht möglich ist.
             func concatenated() -> MinutesResult {
@@ -404,11 +467,11 @@ public struct MinutesPipeline: Sendable {
                 var reduced: [MinutesResult] = []
                 for (i, group) in groups.enumerated() {
                     try Task.checkCancellation()
-                    await onProgress(MinutesProgress(phase: "Zusammenführen", section: i + 1, total: groups.count))
                     let key = "reduce:\(level):\(i)"
                     let part: MinutesResult
                     if let cached = saved.parts[key] { part = cached.validated(segments: source, originalQuotes: group) }
                     else {
+                        await onProgress(MinutesProgress(phase: "Zusammenführen", section: i + 1, total: groups.count, completed: i))
                         let ids = Set(group.flatMap { $0.evidence.map(\.segmentId) })
                         do {
                             part = try await call(encode(group), evidence: source.filter { ids.contains($0.id) }, template: template,

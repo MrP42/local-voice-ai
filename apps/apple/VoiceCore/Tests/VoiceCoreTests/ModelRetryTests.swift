@@ -93,7 +93,7 @@ final class ModelRetryTests: XCTestCase {
         XCTAssertEqual(calls, 1)
     }
 
-    func testEveryRetryFailureAllowsEmergencyMinutes() async throws {
+    func testRetryFailuresAllowEmergencyMinutesExceptThrottling() async throws {
         for failure in [ModelFailure.consentMissing, .blockedByPolicy, .localOnly, .insecureDestination,
                         .stateChanged, .provider(.unauthorized), .provider(.rateLimited)] {
             let probe = RetryProbe(retryFailure: failure)
@@ -105,7 +105,8 @@ final class ModelRetryTests: XCTestCase {
                 XCTFail("Fehler erwartet")
             } catch {
                 XCTAssertEqual(error as? ModelFailure, failure)
-                XCTAssertTrue(MinutesRecovery.canAdvance(after: error))
+                XCTAssertEqual(MinutesRecovery.canAdvance(after: error), failure != .provider(.rateLimited))
+                guard MinutesRecovery.canAdvance(after: error) else { continue }
                 let result = MinutesFallback.build(segments: [LiveSegment(id: "a", start: 0, end: 1,
                     text: "Das Budget ist offen.")])
                 XCTAssertEqual(result.generatedWithoutAI, true)
