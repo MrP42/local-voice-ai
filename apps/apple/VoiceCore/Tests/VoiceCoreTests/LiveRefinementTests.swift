@@ -2,6 +2,30 @@ import XCTest
 @testable import VoiceCore
 
 final class LiveRefinementTests: XCTestCase {
+    func testOneLiveLineFullyCoversSeveralFinalLinesWithoutBeingConsumed() {
+        let first = LiveSegment(id: "final:0", start: 4, end: 9,
+            text: "Wir haben den Auftrag verstanden.")
+        let second = LiveSegment(id: "final:1", start: 9, end: 14,
+            text: "Morgen beginnen wir mit der Arbeit.")
+        let live = LiveSegment(id: "w0", start: 4, end: 14,
+            text: first.text + " " + second.text, refined: true)
+        for archived in [[first, second, live], [live, second, first]] {
+            XCTAssertEqual(LiveRefinement.preferredSegments(archived), [live])
+            XCTAssertEqual(LiveRefinement.displayTarget(for: first.id, in: archived), live.id)
+            XCTAssertEqual(LiveRefinement.displayTarget(for: second.id, in: archived), live.id)
+            XCTAssertEqual(Set(archived.map(\.id)), Set([first.id, second.id, live.id]),
+                "Projection must preserve all archived transcript lines")
+        }
+        // Auch eine vorherige Paarzuordnung darf die echte Vollabdeckung nicht sperren.
+        let paired = LiveSegment(id: "final:paired", start: 4, end: 14, text: live.text)
+        XCTAssertEqual(LiveRefinement.preferredSegments([paired, second, live]), [live])
+        // Umgekehrt darf Vollabdeckung keine nachfolgende Paarzuordnung verbrauchen.
+        let drifting = LiveSegment(id: "final:drifting", start: 4.2, end: 14.2, text: live.text)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, drifting, live]), [live])
+        let partial = LiveSegment(id: "w:partial", start: 4, end: 13.9, text: live.text, refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, second, partial]), [partial, second])
+    }
+
     func testFinalAndRefinedDuplicateWithTimestampDriftIsShownOnce() {
         let final = LiveSegment(id: "final:0", start: 4, end: 9, text: "Wir haben den Auftrag verstanden.")
         let refined = LiveSegment(id: "w0", start: 4.2, end: 9.2,

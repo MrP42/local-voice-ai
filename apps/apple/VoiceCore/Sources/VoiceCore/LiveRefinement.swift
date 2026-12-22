@@ -171,14 +171,15 @@ public enum LiveRefinement {
                     return false
                 }
                 // Die bestehende vollständige Zeitabdeckung bleibt zusätzlich zur
-                // Paarprüfung erhalten, auch wenn Live den Satz auf mehrere Zeilen verteilt.
+                // Paarprüfung erhalten, auch wenn Live den Satz auf mehrere Zeilen verteilt
+                // oder eine Live-Zeile mehrere Endlaufzeilen vollständig abdeckt.
+                // Nur unscharfe Paarungen sind exklusiv; Zeitabdeckung verbraucht keine Zeile.
                 let covering = refined.filter {
-                    !paired.contains($0.id) && $0.start < s.end && $0.end > s.start
+                    $0.start < s.end && $0.end > s.start
                         && compatibleSpeakers(s, $0)
                 }.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
                 if preservesMeaning(s.text, covering.map(\.text).joined(separator: " ")),
                    fullyCovered(start: s.start, end: s.end, by: covering) {
-                    paired.formUnion(covering.map(\.id))
                     replacements[s.id] = covering.max {
                         min($0.end, s.end) - max($0.start, s.start) < min($1.end, s.end) - max($1.start, s.start)
                     }?.id

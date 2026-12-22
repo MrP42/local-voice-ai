@@ -32,10 +32,28 @@ class MinutesContracts(unittest.TestCase):
                       'MeetingMinutes.containsQuote(text, in: quote)',
                       'MeetingMinutes.containsAttribution($0, in: quote)',
                       'originalQuotes.contains(where:', 'item.isSupported(by: byID)',
-                      'originalQuotes: group', ':v2:',
+                      'originalQuotes: group',
                       'saved.parts[key]?.validated(segments: group)',
                       'cached.validated(segments: source, originalQuotes: group)'):
             self.assertIn(token, core)
+        # v3 ersetzt v2: alle alten Identitätsfelder bleiben gebunden; der persistierte
+        # Plan ergänzt die Tokenzählweise, statt Fortsetzungen neu zu zerlegen.
+        binding = core.split('let inputBinding = ', 1)[-1].split('var cachedMaps:', 1)[0]
+        for token in ('encode(source) + encode(consent) + encode(session.provider.route)',
+                      '+ template.rawValue + MinutesTemplate.schema',
+                      r'":v3:\(contextTokens):\(outputTokens):\(session.subjectId):\(session.purpose.rawValue)"',
+                      '+ ":projection-v2"', 'let inputIdentity = digest(inputBinding)',
+                      'plan.inputBinding == inputIdentity',
+                      '!plan.maps.isEmpty, plan.maps.allSatisfy({ !$0.isEmpty })',
+                      'saved = checkpoint', 'let binding = inputBinding + ":tokens:',
+                      r'\(session.provider.tokenCountingVersion):\(counted ? "counted" : "utf8-v1")',
+                      r'":chunks:\(digest(try encode(maps)))"',
+                      'saved = MinutesCheckpoint(binding: binding, parts: [:])',
+                      'saved.plan = .init(inputBinding: inputIdentity, counted: counted,',
+                      'tokenCountingVersion: session.provider.tokenCountingVersion, maps: maps)',
+                      'let counted = plan.counted, maps = plan.maps',
+                      'checkpoint.binding != binding', 'await onCheckpointIgnored("bindung-geändert")'):
+            self.assertIn(token, binding)
         for token in ('item.isSupported(by: byID)', 'assignee: item.assignee, due: item.due',
                       'guard doc.consent != nil', 'public var requiresMinutesConsent: Bool',
                       'quotes[key] = item.quote', 'minutes.quotes = quotes',
@@ -83,10 +101,29 @@ class MinutesContracts(unittest.TestCase):
 
     def test_budget_and_gate(self):
         core = read('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift')
-        for token in ('provider.boundedTokens', 'session.complete', 'Task.checkCancellation()',
+        for token in ('session.complete', 'Task.checkCancellation()',
                       'contextTokens - outputTokens - 128', 'consent.allows(.aiAnalysis',
                       'onCheckpoint', 'LiveRefinement.preferredSegments', 'Antworte immer auf Deutsch'):
             self.assertIn(token, core)
+        # boundedTokens konnte bei jeder Anfrage still auf Bytes wechseln. Die neue
+        # Zählweise ist pro Plan fest und scheitert bei einem späteren Zählerausfall.
+        counter = core.split('private func tokens(', 1)[-1].split('private func fits(', 1)[0]
+        for token in ('try Task.checkCancellation()', 'guard counted else { return text.utf8.count }',
+                      'guard let value = await session.provider.countTokens(text), value >= 0 else { throw ModelFailure.unavailable }',
+                      'return value'):
+            self.assertIn(token, counter)
+        fits = core.split('private func fits(', 1)[-1].split('private func chunks(', 1)[0]
+        for token in ('try await tokens(template.instructions, counted: counted)',
+                      'try await tokens(input, counted: counted)',
+                      'return instructions + body <= contextTokens - outputTokens - 128'):
+            self.assertIn(token, fits)
+        plan = core.split('let inputBinding = ', 1)[-1].split('var cachedMaps:', 1)[0]
+        for token in ('let measured = await session.provider.countTokens(template.instructions)',
+                      'let counted = measured.map { $0 >= 0 } ?? false',
+                      'try await chunks(source, template: template, counted: counted)',
+                      'let counted = plan.counted, maps = plan.maps'):
+            self.assertIn(token, plan)
+        self.assertNotIn('boundedTokens(', core)
 
     def test_local_adapter(self):
         source = read('iPhone/Models/LocalModelProvider.swift')
@@ -195,6 +232,19 @@ class MinutesContracts(unittest.TestCase):
 class Counterprobes(unittest.TestCase):
     def test_removed_guards_fail_without_changing_files(self):
         mutations = [
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'guard counted else { return text.utf8.count }', 'guard counted else { return text.count }', 'test_budget_and_gate'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'value >= 0 else { throw ModelFailure.unavailable }', 'value >= 0 else { return text.utf8.count }', 'test_budget_and_gate'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'try await tokens(template.instructions, counted: counted)', '0', 'test_budget_and_gate'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'try await tokens(input, counted: counted)', '0', 'test_budget_and_gate'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'let counted = measured.map { $0 >= 0 } ?? false', 'let counted = false', 'test_budget_and_gate'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'let counted = plan.counted, maps = plan.maps', 'let counted = false, maps = plan.maps', 'test_budget_and_gate'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', '":v3:', '":v2:', 'test_review_quote_attribution_and_consent_guards'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'encode(source) + encode(consent) + encode(session.provider.route)', 'encode(source)', 'test_review_quote_attribution_and_consent_guards'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', '+ template.rawValue + MinutesTemplate.schema', '+ template.rawValue', 'test_review_quote_attribution_and_consent_guards'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', r':\(contextTokens):\(outputTokens):\(session.subjectId):\(session.purpose.rawValue)', r':\(contextTokens)', 'test_review_quote_attribution_and_consent_guards'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'plan.inputBinding == inputIdentity', 'true', 'test_review_quote_attribution_and_consent_guards'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', r'":chunks:\(digest(try encode(maps)))"', '":chunks:unchecked"', 'test_review_quote_attribution_and_consent_guards'),
+            ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', r'\(session.provider.tokenCountingVersion):\(counted ? "counted" : "utf8-v1")', 'unchecked', 'test_review_quote_attribution_and_consent_guards'),
             ('VoiceCore/Sources/VoiceCore/Models/ModelProvider.swift', 'return availableBytes >= modelBytes + reserve', 'return true', 'test_process_budget_and_resource_fallback'),
             ('VoiceCore/Sources/VoiceCore/Models/ModelProvider.swift', 'case 3: return .unavailable', 'case 3: return .provider(.invalidResponse)', 'test_process_budget_and_resource_fallback'),
             ('iPhone/Models/LocalModelProvider.swift', 'LocalMinutesResources.canLoadQwen3', 'removed', 'test_process_budget_and_resource_fallback'),

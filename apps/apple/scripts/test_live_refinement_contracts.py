@@ -17,6 +17,30 @@ def read(path):
 
 
 class LiveRefinementContracts(unittest.TestCase):
+    def test_full_coverage_can_reuse_a_live_line_for_several_final_lines(self):
+        core = read('VoiceCore/Sources/VoiceCore/LiveRefinement.swift')
+        projection = core.split('private static func projection(', 1)[1].split('private static func compatibleSpeakers(', 1)[0]
+        pair, coverage = projection.split('let covering = refined.filter {', 1)
+        # Paarungen mit Zeitdrift bleiben eins zu eins; echte Vollabdeckung ist wiederverwendbar.
+        self.assertIn('!paired.contains($0.id) && sameUtterance(s, $0)', pair)
+        self.assertIn('paired.insert(match.id)', pair)
+        self.assertNotIn('paired', coverage)
+        self.assertIn('$0.start < s.end && $0.end > s.start', coverage)
+        self.assertIn('compatibleSpeakers(s, $0)', coverage)
+        self.assertIn('preservesMeaning(s.text, covering.map(\\.text).joined(separator: " "))', coverage)
+        self.assertIn('fullyCovered(start: s.start, end: s.end, by: covering)', coverage)
+        self.assertIn('replacements[s.id] = covering.max', coverage)
+        tests = read('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift')
+        body = tests.split('func testOneLiveLineFullyCoversSeveralFinalLinesWithoutBeingConsumed()', 1)[1].split('\n    func ', 1)[0]
+        for token in ('start: 4, end: 9', 'start: 9, end: 14', 'start: 4, end: 14',
+                      '[[first, second, live], [live, second, first]]',
+                      'preferredSegments(archived), [live]',
+                      'displayTarget(for: second.id, in: archived), live.id',
+                      'preferredSegments([paired, second, live]), [live]',
+                      'preferredSegments([first, drifting, live]), [live]',
+                      'preferredSegments([first, second, partial]), [partial, second]'):
+            self.assertIn(token, body)
+
     def test_terminal_duplicates_are_frozen_before_projection_merge(self):
         core = read('VoiceCore/Sources/VoiceCore/LiveMeeting.swift')
         duplicate = core.split('if let i = items.firstIndex(where:', 1)[1].split('guard items.count', 1)[0]
@@ -356,6 +380,11 @@ class Counterprobes(unittest.TestCase):
         model = 'iPhone/LiveMeeting/LiveMeetingModel.swift'
         core = 'VoiceCore/Sources/VoiceCore/LiveRefinement.swift'
         mutations = [
+            (core, 'let covering = refined.filter {', 'let covering = refined.filter { !paired.contains($0.id) &&', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'replacements[s.id] = covering.max', 'paired.formUnion(covering.map(\\.id))\n                    replacements[s.id] = covering.max', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'paired.insert(match.id)', '// removed pair consumption', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'fullyCovered(start: s.start, end: s.end, by: covering)', 'true', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'preservesMeaning(s.text, covering.map(\\.text).joined(separator: " "))', 'true', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
             ('VoiceCore/Sources/VoiceCore/LiveMeeting.swift', 'guard items[i].status != .done else { continue }', '// terminal guard removed', 'test_terminal_duplicates_are_frozen_before_projection_merge'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', 'return true', 'test_terminal_dedup_requires_original_audio_overlap'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'start < current.end && current.start < end', 'true', 'test_terminal_dedup_requires_original_audio_overlap'),

@@ -76,6 +76,8 @@ final class MeetingTests: XCTestCase {
             let selected = try await reopened.load(doc.id)
             XCTAssertNil(selected.minutesRouteKey)
             XCTAssertEqual(selected.minutesCheckpoint, shouldDiscard ? nil : latest)
+            XCTAssertEqual(selected.previousMinutesCheckpoints, shouldDiscard ? [latest] : nil,
+                "Explicit local choice must retain external and unreadable unfinished parts")
             XCTAssertEqual(selected.localMinutesCheckpoints, [a.key: aCheckpoint, b.key: bCheckpoint])
             XCTAssertEqual(selected.minutesCheckpoint(for: a), aCheckpoint)
             XCTAssertEqual(selected.minutesCheckpoint(for: b), bCheckpoint)
@@ -84,6 +86,8 @@ final class MeetingTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: original), Data([1, 2, 3]))
             let repeatedDiscard = try await reopened.selectAutomaticLocalMinutes(doc.id)
             XCTAssertFalse(repeatedDiscard, "Ohne verworfenen Teilstand keine Verwerfungsdiagnose")
+            let repeated = try await reopened.load(doc.id)
+            XCTAssertEqual(repeated.previousMinutesCheckpoints, selected.previousMinutesCheckpoints)
         }
     }
 
