@@ -48,10 +48,23 @@ class EndpointContracts(unittest.TestCase):
         self.assertIn('JSONDecoder().decode(ModelRoute.self', pipeline)
         self.assertNotIn('binding.contains(', pipeline)
         core = read('VoiceCore/Sources/VoiceCore/Meetings.swift')
-        candidates = core.split('func minutesCandidates(', 1)[1].split('func minutesSegments()', 1)[0]
+        candidates = core.split('func minutesCandidates(', 1)[1].split('public func minutesCheckpoint(', 1)[0]
         for token in ('minutesCheckpoint?.requiresRouteDecision != true', 'if let key = minutesRouteKey',
-                      'return [choice]', 'return choices.filter { $0.route.isLocal }'):
+                      'return [choice]', 'let candidates = choices.filter { $0.route.isLocal }'):
             self.assertIn(token, candidates)
+        self.assertRegex(candidates, r'if !forceLocal \{\s+if let key = minutesRouteKey \{\s+'
+                         r'guard let choice = choices\.first\(where: \{ \$0\.id == key \}\) '
+                         r'else \{ throw ModelFailure\.unavailable \}\s+return \[choice\]\s+\}\s+'
+                         r'guard minutesCheckpoint\?\.requiresRouteDecision != true '
+                         r'else \{ throw ModelFailure\.unavailable \}\s+\}\s+'
+                         r'let candidates = choices\.filter \{ \$0\.route\.isLocal \}')
+        # Automatic recovery may reorder candidates, but every returned choice
+        # (including the preferred checkpoint route) must come from the local list.
+        self.assertRegex(candidates, r'let first = candidates\.first \{ \$0\.id == preferred \}\s+'
+                         r'\?\? candidates\.first \{ !\(minutesCheckpoint\(for: \$0\.route\)\?\.parts\.isEmpty \?\? true\) \}')
+        self.assertRegex(candidates, r'guard let first else \{ return candidates \}\s+'
+                         r'return \[first\] \+ candidates\.filter \{ \$0\.id != first\.id \}')
+        self.assertEqual(len(re.findall(r'\breturn\b', candidates)), 3, 'Unexpected candidate return bypass')
         selection = core.split('func selectMinutesRoute(', 1)[1].split('func savePipelineMinutes(', 1)[0]
         self.assertIn('doc.minutesCandidates(choices:', selection)
         self.assertIn('doc.minutesRouteKey = automatic ? nil : route.key', selection)
@@ -167,6 +180,38 @@ class EndpointContracts(unittest.TestCase):
 
 
 class Counterprobes(unittest.TestCase):
+    def test_legacy_candidate_regressions_are_detected_in_memory(self):
+        method = 'test_legacy_minutes_exact_model'
+        baseline = unittest.TestResult()
+        EndpointContracts(method).run(baseline)
+        self.assertTrue(baseline.wasSuccessful(), 'Counterprobes require a green baseline')
+        path = 'VoiceCore/Sources/VoiceCore/Meetings.swift'
+        original = read
+        source = original(path)
+        cases = [
+            ('let candidates = choices.filter { $0.route.isLocal }', 'let candidates = choices'),
+            ('let candidates = choices.filter { $0.route.isLocal }', 'let candidates = choices.filter { !$0.route.isLocal }'),
+            ('let first = candidates.first { $0.id == preferred }', 'let first = choices.first { $0.id == preferred }'),
+            ('?? candidates.first {', '?? choices.first {'),
+            ('guard let first else { return candidates }', 'guard let first else { return choices }'),
+            ('return [first] + candidates.filter', 'return [first] + choices.filter'),
+            ('return [first] + candidates.filter { $0.id != first.id }', 'return choices'),
+            ('if let key = minutesRouteKey {', 'if false, let key = minutesRouteKey {'),
+            ('choices.first(where: { $0.id == key })', 'choices.first(where: { $0.id != key })'),
+            ('return [choice]', 'return choices'),
+            ('guard minutesCheckpoint?.requiresRouteDecision != true else { throw ModelFailure.unavailable }', ''),
+            ('let candidates = choices.filter { $0.route.isLocal }',
+             'return choices\n        let candidates = choices.filter { $0.route.isLocal }'),
+        ]
+        for before, after in cases:
+            with self.subTest(mutation=after):
+                self.assertEqual(source.count(before), 1, 'Counterprobe must change exactly one site')
+                with patch.object(sys.modules[__name__], 'read', side_effect=lambda p: source.replace(before, after, 1) if p == path else original(p)):
+                    result = unittest.TestResult()
+                    EndpointContracts(method).run(result)
+                self.assertFalse(result.errors, 'Counterprobe must fail by assertion')
+                self.assertTrue(result.failures, 'Counterprobe did not detect regression')
+
     def test_missing_fix_is_red(self):
         cases = [
             ('VoiceCore/Sources/VoiceCore/Models/MinutesPipeline.swift', 'JSONDecoder().decode(ModelRoute.self', 'JSONDecoder().decode(String.self', 'test_legacy_minutes_exact_model'),
