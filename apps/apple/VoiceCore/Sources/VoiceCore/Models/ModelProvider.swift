@@ -108,11 +108,14 @@ public protocol ModelProvider: Sendable {
     func retry(after error: Error, attempt: Int) async throws -> Bool
     /// `nil`: Aufrufer rechnet konservativ (UTF-8-Bytes als Obergrenze).
     func countTokens(_ text: String) async -> Int?
+    /// Bei Änderungen an Tokenizer oder Zählrahmen erhöhen: Teilstände binden Abschnittsgrenzen daran.
+    var tokenCountingVersion: String { get }
 }
 
 public extension ModelProvider {
     func retry(after error: Error, attempt: Int) async throws -> Bool { false }
     func countTokens(_ text: String) async -> Int? { nil }
+    var tokenCountingVersion: String { "provider-v1" }
     /// Tokenzahl oder sichere Obergrenze.
     func boundedTokens(_ text: String) async -> Int { await countTokens(text) ?? text.utf8.count }
 }

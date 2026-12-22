@@ -9,6 +9,13 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Der externe/unklare Teilstand wird vor dem Leeren des aktiven Felds erhalten.
+# Nicht auf die alte Einzeiler-Löschung zurückfallen: unfertige Teile sind Nutzerdaten.
+RETAIN_AND_CLEAR = '''if discarded, let checkpoint = doc.minutesCheckpoint {
+            try doc.retainMinutesCheckpoint(checkpoint)
+            doc.minutesCheckpoint = nil
+        }'''
+
 
 def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
@@ -23,8 +30,11 @@ def local_choice_guard(meetings, library):
     local = section(meetings, "public func selectAutomaticLocalMinutes(", "/// Vor dem ersten Modellaufruf")
     assert "doc.minutesRouteKey = nil" in local
     assert "let discarded = doc.minutesCheckpoint != nil && doc.minutesCheckpoint?.recoveredLocalRouteKey == nil" in local
-    assert "if discarded { doc.minutesCheckpoint = nil }" in local
+    assert RETAIN_AND_CLEAR in local
+    assert local.count("doc.minutesCheckpoint = nil") == 1
     assert "localMinutesCheckpoints = nil" not in local
+    assert "previousMinutesCheckpoints = nil" not in local
+    assert local.index(RETAIN_AND_CLEAR) < local.index("try save(doc)")
     assert local.index("try save(doc)") < local.index("return discarded")
     create = section(library, "private func createLocalMinutes(", "private func minutesResumed(")
     assert "let discarded = try await archive.selectAutomaticLocalMinutes(id)" in create
@@ -32,10 +42,22 @@ def local_choice_guard(meetings, library):
 
 
 def legacy_migration_guard(meetings):
+    # Die Migration liegt jetzt nach dem Decodieren der Historie. Die frühere
+    # Abschnittsgrenze minutesRouteKey schnitt sie vollständig ab.
     migration = section(meetings, "minutesCheckpoint = try values.decodeIfPresent",
-                        "minutesRouteKey = try values.decodeIfPresent")
+                        "// Unbestätigte Namen aus Altarchiven")
     assert "if let checkpoint = minutesCheckpoint, let key = checkpoint.recoveredLocalRouteKey {" in migration
-    assert "localMinutesCheckpoints?[key] = checkpoint" in migration
+    steps = ["previousMinutesCheckpoints = try values.decodeIfPresent",
+             "if let previous = localMinutesCheckpoints?[key], previous.binding != checkpoint.binding {",
+             "try retainMinutesCheckpoint(previous)",
+             "localMinutesCheckpoints = localMinutesCheckpoints ?? [:]",
+             "localMinutesCheckpoints?[key] = checkpoint"]
+    positions = [migration.index(step) for step in steps]
+    assert positions == sorted(positions)
+    history = section(meetings, "mutating func retainMinutesCheckpoint(", "/// Separate from short Watch captures")
+    assert "guard !(previousMinutesCheckpoints ?? []).contains(checkpoint) else { return }" in history
+    assert "guard !(previousMinutesCheckpoints ?? []).contains(where: { $0.recoveredRoute?.key == route }) else {\n            throw VoiceError.conflict\n        }" in history
+    assert "previousMinutesCheckpoints = (previousMinutesCheckpoints ?? []) + [checkpoint]" in history
 
 
 def exhausted_maps_guard(pipeline):
@@ -90,10 +112,21 @@ def test_resume_contracts():
 
 
 @pytest.mark.parametrize("index,old,new", [
-    (0, "if discarded { doc.minutesCheckpoint = nil }", "doc.minutesCheckpoint = nil; doc.localMinutesCheckpoints = nil"),
+    (0, RETAIN_AND_CLEAR, "doc.minutesCheckpoint = nil; doc.localMinutesCheckpoints = nil"),
+    (0, RETAIN_AND_CLEAR, "if discarded { doc.minutesCheckpoint = nil }"),
+    (0, "try doc.retainMinutesCheckpoint(checkpoint)\n            doc.minutesCheckpoint = nil",
+     "doc.minutesCheckpoint = nil\n            try doc.retainMinutesCheckpoint(checkpoint)"),
+    (0, "try doc.retainMinutesCheckpoint(checkpoint)\n            doc.minutesCheckpoint = nil",
+     "try? doc.retainMinutesCheckpoint(checkpoint)\n            doc.minutesCheckpoint = nil"),
     (0, "doc.minutesCheckpoint?.recoveredLocalRouteKey == nil", "true"),
     (0, "return discarded", "return true"),
     (0, "            localMinutesCheckpoints?[key] = checkpoint\n", ""),
+    (0, "try retainMinutesCheckpoint(previous)", ""),
+    (0, "previous.binding != checkpoint.binding", "false"),
+    (0, "previousMinutesCheckpoints = try values.decodeIfPresent", "previousMinutesCheckpoints = nil //"),
+    (0, "previousMinutesCheckpoints = (previousMinutesCheckpoints ?? []) + [checkpoint]",
+     "previousMinutesCheckpoints = [checkpoint]"),
+    (0, "throw VoiceError.conflict", "return"),
     (1, 'if discarded { PhoneDiagnostics.note("teilstand verworfen grund=ausdrücklich-lokal") }',
      'PhoneDiagnostics.note("teilstand verworfen grund=ausdrücklich-lokal")'),
     (2, 'for i in maps.indices { saved.parts["map:\\(i)"] = nil }', ""),

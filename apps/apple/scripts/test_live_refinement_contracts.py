@@ -17,6 +17,95 @@ def read(path):
 
 
 class LiveRefinementContracts(unittest.TestCase):
+    def test_full_coverage_can_reuse_a_live_line_for_several_final_lines(self):
+        core = read('VoiceCore/Sources/VoiceCore/LiveRefinement.swift')
+        projection = core.split('private static func projection(', 1)[1].split('private static func compatibleSpeakers(', 1)[0]
+        pair, coverage = projection.split('let covering = refined.filter {', 1)
+        # Paarungen mit Zeitdrift bleiben eins zu eins; echte Vollabdeckung ist wiederverwendbar.
+        self.assertIn('!paired.contains($0.id) && sameUtterance(s, $0)', pair)
+        self.assertIn('paired.insert(match.id)', pair)
+        self.assertNotIn('paired', coverage)
+        self.assertIn('$0.start < s.end && $0.end > s.start', coverage)
+        self.assertIn('compatibleSpeakers(s, $0)', coverage)
+        self.assertIn('preservesMeaning(s.text, covering.map(\\.text).joined(separator: " "), allowingAdditional: extendsBeyond)', coverage)
+        self.assertIn('fullyCovered(start: s.start, end: s.end, by: covering)', coverage)
+        self.assertIn('replacements[s.id] = covering.max', coverage)
+        tests = read('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift')
+        body = tests.split('func testOneLiveLineFullyCoversSeveralFinalLinesWithoutBeingConsumed()', 1)[1].split('\n    func ', 1)[0]
+        for token in ('start: 4, end: 9', 'start: 9, end: 14', 'start: 4, end: 14',
+                      '[[first, second, live], [live, second, first]]',
+                      'preferredSegments(archived), [live]',
+                      'displayTarget(for: second.id, in: archived), live.id',
+                      'preferredSegments([paired, second, live]), [live]',
+                      'preferredSegments([first, drifting, live]), [live]',
+                      'preferredSegments([first, second, partial]), [partial, second]'):
+            self.assertIn(token, body)
+
+    def test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges(self):
+        core = read('VoiceCore/Sources/VoiceCore/LiveRefinement.swift')
+        self.assertIn('let extendsBeyond = covering.contains { $0.start < s.start - 0.75 || $0.end > s.end + 0.75 }', core)
+        self.assertIn('allowingAdditional: Bool = false', core)
+        self.assertIn('compatibleSpeakers(a, b), preservesMeaning(a.text, b.text)', core)
+        meaning = core.split('private static func preservesMeaning(', 1)[-1].split('private static func similarWords(', 1)[0]
+        for token in (
+            'let wordTokens = try! NSRegularExpression(pattern: #"[^\\s.,;:!?]\\S*"#)',
+            'for match in numbers.matches(in: text, range: extent)',
+            'found.append((match.range.location, "number:" + String(text[range])))',
+            'for match in wordTokens.matches(in: text, range: extent)',
+            'word.contains(where: { $0.isNumber })',
+            'numberWord.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)) != nil',
+            'found.append((match.range.location, "number-word:" + word))',
+            'let negative = word.replacingOccurrences(of: "’", with: "\'")',
+            'negations.contains(negative) || negative.hasSuffix("n\'t")',
+            'found.append((match.range.location, "negation:" + negative))',
+            'for (offset, unit) in text.utf16.enumerated() where unit == 63',
+            'found.append((offset, "question"))',
+            '$0.offset == $1.offset ? $0.key < $1.key : $0.offset < $1.offset',
+            'let required = markers(a), actual = markers(b)',
+            'if !allowingAdditional { return required == actual }',
+            'var index = 0',
+            'for marker in actual where index < required.count',
+            'if marker == required[index] { index += 1 }',
+            'return index == required.count',
+        ):
+            self.assertIn(token, meaning)
+        tests = read('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift')
+        for token in (
+            'func testExtendedCoverageAllowsMeaningMarkersInTheOtherPart()',
+            '("Wir haben den Auftrag verstanden.", "Morgen beginnen wir nicht.")',
+            '("Wir haben den Auftrag verstanden.", "Morgen zahlen wir 20 Euro.")',
+            '("Wir haben den Auftrag verstanden.", "Beginnen wir morgen?")',
+            '("Wir zahlen heute 10 Euro.", "Morgen zahlen wir 20 Euro.")',
+            'preferredSegments([final, head, tail]), [head, tail]',
+            'func testExtendedCoverageRetainsMissingRepeatedAndReorderedMeaningMarkers()',
+            '("Wir beginnen nicht.", "Wir beginnen. Morgen geht es weiter.")',
+            '("Wir zahlen zehn Euro.", "Wir zahlen elf Euro. Morgen geht es weiter.")',
+            '("Wir zahlen nicht 10 Euro?", "Wir zahlen 10 Euro nicht? Morgen geht es weiter.")',
+            '("Zahlen wir 10 Euro?", "Zahlen wir? 10 Euro zahlen wir morgen.")',
+            '("Nicht?", "?Nicht. Morgen geht es weiter.")',
+            '("Wir zahlen 10 und 10 Euro.", "Wir zahlen 10 Euro. Morgen geht es weiter.")',
+            '("Beginnen wir? Wirklich?", "Beginnen wir? Morgen geht es weiter.")',
+            'preferredSegments(archived), archived, original',
+            'displayTarget(for: final.id, in: archived), final.id',
+            'func testSimilarCoverageRangesKeepStrictMeaningEquality()',
+            'for extensionSeconds in [0.0, 0.5, 0.75]',
+            'for (start, end) in [(3.0, 9.0), (4.0, 10.0)]',
+        ):
+            self.assertIn(token, tests)
+        positive = tests.split('func testExtendedCoverageAllowsMeaningMarkersInTheOtherPart()', 1)[-1].split('\n    func ', 1)[0]
+        for token in ('preferredSegments(archived), [live], live.text',
+                      'displayTarget(for: first.id, in: archived), live.id',
+                      'displayTarget(for: second.id, in: archived), live.id',
+                      'XCTAssertEqual(archived, original,',
+                      'preferredSegments([final, head, tail]), [head, tail]'):
+            self.assertIn(token, positive)
+        negative = tests.split('func testExtendedCoverageRetainsMissingRepeatedAndReorderedMeaningMarkers()', 1)[-1].split('\n    func ', 1)[0]
+        self.assertIn('preferredSegments(archived), archived, original', negative)
+        self.assertIn('displayTarget(for: final.id, in: archived), final.id', negative)
+        near = tests.split('func testSimilarCoverageRangesKeepStrictMeaningEquality()', 1)[-1].split('\n    func ', 1)[0]
+        self.assertIn('preferredSegments([final, live]).count, 2, extra', near)
+        self.assertIn('preferredSegments([final, live]), [live]', near)
+
     def test_terminal_duplicates_are_frozen_before_projection_merge(self):
         core = read('VoiceCore/Sources/VoiceCore/LiveMeeting.swift')
         duplicate = core.split('if let i = items.firstIndex(where:', 1)[1].split('guard items.count', 1)[0]
@@ -356,6 +445,41 @@ class Counterprobes(unittest.TestCase):
         model = 'iPhone/LiveMeeting/LiveMeetingModel.swift'
         core = 'VoiceCore/Sources/VoiceCore/LiveRefinement.swift'
         mutations = [
+            (core, '$0.start < s.start - 0.75 || $0.end > s.end + 0.75', 'true', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, '$0.start < s.start - 0.75 || $0.end > s.end + 0.75', 'false', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, '$0.start < s.start - 0.75', '$0.start < s.start', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, '$0.end > s.end + 0.75', '$0.end > s.end', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'allowingAdditional: Bool = false', 'allowingAdditional: Bool = true', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'compatibleSpeakers(a, b), preservesMeaning(a.text, b.text)', 'compatibleSpeakers(a, b)', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, r'[^\s.,;:!?]\S*', r'\S+', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'found.append((match.range.location, "number:" + String(text[range])))', '// lost digit values', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'word.contains(where: { $0.isNumber })', 'false', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'numberWord.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)) != nil', 'false', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'found.append((match.range.location, "number-word:" + word))', '// lost number words', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'let negative = word.replacingOccurrences(of: "’", with: "\'")', 'let negative = word', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'negations.contains(negative) || negative.hasSuffix("n\'t")', 'false', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'found.append((match.range.location, "negation:" + negative))', '// lost negations', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'for (offset, unit) in text.utf16.enumerated() where unit == 63', 'for (offset, unit) in text.utf16.enumerated() where unit == 0', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'found.append((offset, "question"))', '// lost questions', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, '$0.offset == $1.offset ? $0.key < $1.key : $0.offset < $1.offset', '$0.key < $1.key', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'if !allowingAdditional { return required == actual }', 'if !allowingAdditional { return true }', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'var index = 0', 'var index = 1', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'for marker in actual where index < required.count', 'for marker in actual.reversed() where index < required.count', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'if marker == required[index] { index += 1 }', 'if required.contains(marker) { index += 1 }', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'return index == required.count', 'return true', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', '("Wir haben den Auftrag verstanden.", "Morgen beginnen wir nicht.")', '', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', '("Wir haben den Auftrag verstanden.", "Morgen zahlen wir 20 Euro.")', '', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', '("Wir haben den Auftrag verstanden.", "Beginnen wir morgen?")', '', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', '("Wir beginnen nicht.", "Wir beginnen. Morgen geht es weiter.")', '', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', 'preferredSegments(archived), [live], live.text', 'preferredSegments(archived), archived, live.text', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', 'preferredSegments(archived), archived, original', 'preferredSegments(archived), [live], original', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', 'preferredSegments([final, live]).count, 2, extra', 'preferredSegments([final, live]).count, 1, extra', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            ('VoiceCore/Tests/VoiceCoreTests/LiveRefinementTests.swift', 'preferredSegments([final, live]), [live]', 'preferredSegments([final, live]), [final, live]', 'test_extended_coverage_preserves_ordered_meaning_and_strict_near_ranges'),
+            (core, 'let covering = refined.filter {', 'let covering = refined.filter { !paired.contains($0.id) &&', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'replacements[s.id] = covering.max', 'paired.formUnion(covering.map(\\.id))\n                    replacements[s.id] = covering.max', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'paired.insert(match.id)', '// removed pair consumption', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'fullyCovered(start: s.start, end: s.end, by: covering)', 'true', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
+            (core, 'preservesMeaning(s.text, covering.map(\\.text).joined(separator: " "), allowingAdditional: extendsBeyond)', 'true', 'test_full_coverage_can_reuse_a_live_line_for_several_final_lines'),
             ('VoiceCore/Sources/VoiceCore/LiveMeeting.swift', 'guard items[i].status != .done else { continue }', '// terminal guard removed', 'test_terminal_duplicates_are_frozen_before_projection_merge'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'return item.evidence.contains { previous in overlaps(previous.start, previous.end) }', 'return true', 'test_terminal_dedup_requires_original_audio_overlap'),
             ('VoiceCore/Sources/VoiceCore/LiveStandRuntime.swift', 'start < current.end && current.start < end', 'true', 'test_terminal_dedup_requires_original_audio_overlap'),

@@ -277,6 +277,8 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var minutesCheckpoint: MinutesCheckpoint?
     /// Additiv: höchstens ein Teilstand je lokalem Weg, neben dem alten Einzelfeld.
     public var localMinutesCheckpoints: [String: MinutesCheckpoint]?
+    /// Übergangsweise ein alter Teilstand je Weg, bis das fertige Protokoll gesichert ist.
+    public var previousMinutesCheckpoints: [MinutesCheckpoint]?
     public var minutesRouteKey: String?
     /// Titel (lva#837): bei Live-Aufnahmen der Sitzungstitel, nach Umbenennen der eigene; `nil` = automatisch.
     public var title: String?
@@ -329,17 +331,21 @@ extension MeetingDocument {
         deferredRefinement = try values.decodeIfPresent([LiveRefinementRange].self, forKey: .deferredRefinement)
         minutesCheckpoint = try values.decodeIfPresent(MinutesCheckpoint.self, forKey: .minutesCheckpoint)
         localMinutesCheckpoints = try values.decodeIfPresent([String: MinutesCheckpoint].self, forKey: .localMinutesCheckpoints)
-        if let checkpoint = minutesCheckpoint, let key = checkpoint.recoveredLocalRouteKey {
-            // Altarchive werden beim nächsten regulären Schreiben verlustfrei übernommen.
-            localMinutesCheckpoints = localMinutesCheckpoints ?? [:]
-            localMinutesCheckpoints?[key] = checkpoint
-        }
+        previousMinutesCheckpoints = try values.decodeIfPresent([MinutesCheckpoint].self, forKey: .previousMinutesCheckpoints)
         minutesRouteKey = try values.decodeIfPresent(String.self, forKey: .minutesRouteKey)
         title = try values.decodeIfPresent(String.self, forKey: .title)
         titleIsUser = try values.decodeIfPresent(Bool.self, forKey: .titleIsUser)
         participantNames = try values.decodeIfPresent([String].self, forKey: .participantNames)
         calendarDerivedFieldsRemoved = try values.decodeIfPresent(Bool.self, forKey: .calendarDerivedFieldsRemoved)
         recordedAt = try values.decodeIfPresent(Date.self, forKey: .recordedAt)
+        if let checkpoint = minutesCheckpoint, let key = checkpoint.recoveredLocalRouteKey {
+            // Altarchive werden beim nächsten regulären Schreiben verlustfrei übernommen.
+            if let previous = localMinutesCheckpoints?[key], previous.binding != checkpoint.binding {
+                try retainMinutesCheckpoint(previous)
+            }
+            localMinutesCheckpoints = localMinutesCheckpoints ?? [:]
+            localMinutesCheckpoints?[key] = checkpoint
+        }
         // Unbestätigte Namen aus Altarchiven werden ausschließlich als Vorschläge behandelt.
         var suggestions = suggestedSpeakerNames ?? [:]
         for (speaker, name) in speakerNames ?? [:] where speakerNameAssignments?[speaker] != name {
@@ -347,6 +353,18 @@ extension MeetingDocument {
             speakerNames?[speaker] = nil
         }
         suggestedSpeakerNames = suggestions.isEmpty ? nil : suggestions
+    }
+
+    mutating func retainMinutesCheckpoint(_ checkpoint: MinutesCheckpoint) throws {
+        guard !(previousMinutesCheckpoints ?? []).contains(checkpoint) else { return }
+        // Nie einen weiteren vollständigen Transkript-Snapshot anhängen oder einen
+        // fremden Zwischenstand überschreiben. Bei erneutem Bindungswechsel bleibt
+        // die Datei unverändert; erst ein fertiges Protokoll erlaubt die Bereinigung.
+        let route = checkpoint.recoveredRoute?.key
+        guard !(previousMinutesCheckpoints ?? []).contains(where: { $0.recoveredRoute?.key == route }) else {
+            throw VoiceError.conflict
+        }
+        previousMinutesCheckpoints = (previousMinutesCheckpoints ?? []) + [checkpoint]
     }
 }
 
@@ -670,9 +688,14 @@ public actor MeetingArchive {
         var doc = try load(id)
         guard doc.nextOffset == doc.duration else { throw VoiceError.conflict }
         if let key = checkpoint.recoveredLocalRouteKey {
+            if let previous = doc.localMinutesCheckpoints?[key], previous.binding != checkpoint.binding {
+                try doc.retainMinutesCheckpoint(previous)
+            }
             doc.localMinutesCheckpoints = doc.localMinutesCheckpoints ?? [:]
             doc.localMinutesCheckpoints?[key] = checkpoint
         }
+        if let previous = doc.minutesCheckpoint, previous.binding != checkpoint.binding,
+           previous.recoveredLocalRouteKey == nil { try doc.retainMinutesCheckpoint(previous) }
         doc.minutesCheckpoint = checkpoint
         try save(doc)
     }
@@ -684,7 +707,10 @@ public actor MeetingArchive {
         var doc = try load(id)
         doc.minutesRouteKey = nil
         let discarded = doc.minutesCheckpoint != nil && doc.minutesCheckpoint?.recoveredLocalRouteKey == nil
-        if discarded { doc.minutesCheckpoint = nil }
+        if discarded, let checkpoint = doc.minutesCheckpoint {
+            try doc.retainMinutesCheckpoint(checkpoint)
+            doc.minutesCheckpoint = nil
+        }
         try save(doc)
         return discarded
     }
@@ -697,7 +723,12 @@ public actor MeetingArchive {
                   doc.minutesCheckpoint?.requiresRouteDecision != true || explicitLocal else { throw ModelFailure.unavailable }
         } else if explicitLocal {
             guard route.isLocal else { throw ModelFailure.unavailable }
-            if doc.minutesCheckpoint?.recoveredLocalRouteKey == nil { doc.minutesCheckpoint = nil }
+            if let checkpoint = doc.minutesCheckpoint, checkpoint.recoveredLocalRouteKey == nil {
+                try doc.retainMinutesCheckpoint(checkpoint)
+            }
+            // Das Kompatibilitätsfeld muss zur ausdrücklichen Wahl passen. Die
+            // anderen lokalen Wege sind bereits beim Laden verlustfrei übernommen.
+            doc.minutesCheckpoint = doc.minutesCheckpoint(for: route)
         } else {
             if let checkpoint = doc.minutesCheckpoint, !checkpoint.parts.isEmpty,
                checkpoint.recoveredRoute != route { throw ModelFailure.unavailable }
@@ -764,6 +795,7 @@ public actor MeetingArchive {
         doc.minutes = minutes; doc.summaryParts = [minutes]; doc.summarizedSegments = doc.segments.count
         doc.minutesCheckpoint = nil
         doc.localMinutesCheckpoints = nil
+        doc.previousMinutesCheckpoints = nil
         doc.processingEvents = (doc.processingEvents ?? []) + [event]
         try save(doc)
     }

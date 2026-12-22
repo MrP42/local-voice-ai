@@ -100,9 +100,17 @@ def h1_guard(pipeline, meetings, library, detail):
     assert 'if discarded { PhoneDiagnostics.note("teilstand verworfen grund=ausdrücklich-lokal") }' in library
     local = section(meetings, "public func selectAutomaticLocalMinutes(", "/// Vor dem ersten Modellaufruf")
     assert "doc.minutesRouteKey = nil" in local
-    assert "if discarded { doc.minutesCheckpoint = nil }" in local
+    # Der bisherige Einzeiler wurde durch Erhalten + Leeren im selben Zweig ersetzt.
+    retained_clear = '''if discarded, let checkpoint = doc.minutesCheckpoint {
+            try doc.retainMinutesCheckpoint(checkpoint)
+            doc.minutesCheckpoint = nil
+        }'''
+    assert retained_clear in local
+    assert local.count("doc.minutesCheckpoint = nil") == 1
     assert "doc.localMinutesCheckpoints = nil" not in local
+    assert "doc.previousMinutesCheckpoints = nil" not in local
     assert "try save(doc)" in local
+    assert local.index(retained_clear) < local.index("try save(doc)") < local.index("return discarded")
     assert "MinutesFallback.build(segments:" in library
     # Der Knopf sitzt seit I2 (lva#1137) im Gesprächsblatt.
     assert "Mit KI neu erstellen" in detail
@@ -119,8 +127,13 @@ def test_h1_fallback_and_recovery_contracts():
                          (0, "guard skippedSections.count < maps.count"), (2, "automatic: key == nil"),
                          (2, "let discarded = try await archive.selectAutomaticLocalMinutes(id)"),
                          (1, "doc.minutesRouteKey = nil"),
+                         (1, "if discarded, let checkpoint = doc.minutesCheckpoint {"),
+                         (1, "try doc.retainMinutesCheckpoint(checkpoint)"),
+                         (1, "doc.minutesCheckpoint = nil"),
+                         (1, "try save(doc)"),
                          (2, "MinutesFallback.build(segments:"), (3, "Mit KI neu erstellen")]:
         changed = sources.copy()
+        assert token in changed[index], "Counterprobe must actually change its input"
         changed[index] = changed[index].replace(token, "REMOVED")
         try:
             h1_guard(*changed)

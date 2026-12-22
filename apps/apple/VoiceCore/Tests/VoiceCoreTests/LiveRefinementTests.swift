@@ -2,6 +2,195 @@ import XCTest
 @testable import VoiceCore
 
 final class LiveRefinementTests: XCTestCase {
+    func testExtendedCoverageAllowsMeaningMarkersInTheOtherPart() {
+        for (firstText, secondText) in [
+            ("Wir haben den Auftrag verstanden.", "Morgen beginnen wir nicht."),
+            ("Wir haben den Auftrag verstanden.", "Morgen zahlen wir 20 Euro."),
+            ("Wir haben den Auftrag verstanden.", "Beginnen wir morgen?"),
+            ("Wir zahlen heute 10 Euro.", "Morgen zahlen wir 20 Euro."),
+            ("Wir beginnen heute nicht.", "Morgen beginnen wir nie."),
+            ("Beginnen wir heute?", "Und beginnen wir morgen?"),
+            ("Wir zahlen nicht 10 Euro?", "Morgen zahlen wir 20 Euro.")
+        ] {
+            let first = LiveSegment(id: "final:0", start: 4, end: 9, text: firstText)
+            let second = LiveSegment(id: "final:1", start: 9, end: 14, text: secondText)
+            let live = LiveSegment(id: "w0", start: 4, end: 14,
+                text: firstText + " " + secondText, refined: true)
+            for archived in [[first, second, live], [live, second, first]] {
+                let original = archived
+                XCTAssertEqual(LiveRefinement.preferredSegments(archived), [live], live.text)
+                XCTAssertEqual(LiveRefinement.displayTarget(for: first.id, in: archived), live.id)
+                XCTAssertEqual(LiveRefinement.displayTarget(for: second.id, in: archived), live.id)
+                XCTAssertEqual(archived, original, "Projection must preserve archived transcripts")
+            }
+        }
+        // Vollabdeckung kann auch mehrere Live-Zeilen umfassen, ohne Merkmale zu verbrauchen.
+        let final = LiveSegment(id: "final:0", start: 4, end: 9, text: "Wir zahlen nicht 10 Euro?")
+        let head = LiveSegment(id: "w0", start: 4, end: 7, text: "Wir zahlen nicht", refined: true)
+        let tail = LiveSegment(id: "w1", start: 7, end: 14,
+            text: "10 Euro? Morgen zahlen wir 20 Euro.", refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([final, head, tail]), [head, tail])
+    }
+
+    func testExtendedCoverageRetainsMissingRepeatedAndReorderedMeaningMarkers() {
+        for (original, changed) in [
+            ("Wir beginnen nicht.", "Wir beginnen. Morgen geht es weiter."),
+            ("Wir zahlen 10 Euro.", "Wir zahlen 20 Euro. Morgen geht es weiter."),
+            ("Wir zahlen zehn Euro.", "Wir zahlen elf Euro. Morgen geht es weiter."),
+            ("Beginnen wir heute?", "Wir beginnen heute. Morgen geht es weiter."),
+            ("Wir zahlen 10 und 20 Euro.", "Wir zahlen 20 und 10 Euro. Morgen geht es weiter."),
+            ("Wir beginnen nicht ohne Auftrag.", "Wir beginnen ohne Auftrag nicht. Morgen geht es weiter."),
+            ("Wir zahlen nicht 10 Euro?", "Wir zahlen 10 Euro nicht? Morgen geht es weiter."),
+            ("Zahlen wir 10 Euro?", "Zahlen wir? 10 Euro zahlen wir morgen."),
+            ("Nicht?", "?Nicht. Morgen geht es weiter."),
+            ("Wir zahlen 10 und 10 Euro.", "Wir zahlen 10 Euro. Morgen geht es weiter."),
+            ("Wir beginnen nicht, wirklich nicht.", "Wir beginnen nicht. Morgen geht es weiter."),
+            ("Beginnen wir? Wirklich?", "Beginnen wir? Morgen geht es weiter.")
+        ] {
+            let final = LiveSegment(id: "final:0", start: 4, end: 9, text: original)
+            let live = LiveSegment(id: "w0", start: 4, end: 14, text: changed, refined: true)
+            let archived = [final, live]
+            XCTAssertEqual(LiveRefinement.preferredSegments(archived), archived, original)
+            XCTAssertEqual(LiveRefinement.displayTarget(for: final.id, in: archived), final.id)
+        }
+    }
+
+    func testSimilarCoverageRangesKeepStrictMeaningEquality() {
+        for extra in [" Morgen beginnen wir nicht.", " Morgen zahlen wir 20 Euro.", " Beginnen wir morgen?"] {
+            let final = LiveSegment(id: "final:0", start: 4, end: 9,
+                text: "Wir haben den Auftrag verstanden.")
+            for extensionSeconds in [0.0, 0.5, 0.75] {
+                let live = LiveSegment(id: "w0", start: 4 - extensionSeconds, end: 9 + extensionSeconds,
+                    text: final.text + extra, refined: true)
+                XCTAssertEqual(LiveRefinement.preferredSegments([final, live]).count, 2, extra)
+            }
+            for (start, end) in [(3.0, 9.0), (4.0, 10.0)] {
+                let live = LiveSegment(id: "w0", start: start, end: end,
+                    text: final.text + extra, refined: true)
+                XCTAssertEqual(LiveRefinement.preferredSegments([final, live]), [live])
+            }
+        }
+    }
+
+    func testOneLiveLineFullyCoversSeveralFinalLinesWithoutBeingConsumed() {
+        let first = LiveSegment(id: "final:0", start: 4, end: 9,
+            text: "Wir haben den Auftrag verstanden.")
+        let second = LiveSegment(id: "final:1", start: 9, end: 14,
+            text: "Morgen beginnen wir mit der Arbeit.")
+        let live = LiveSegment(id: "w0", start: 4, end: 14,
+            text: first.text + " " + second.text, refined: true)
+        for archived in [[first, second, live], [live, second, first]] {
+            XCTAssertEqual(LiveRefinement.preferredSegments(archived), [live])
+            XCTAssertEqual(LiveRefinement.displayTarget(for: first.id, in: archived), live.id)
+            XCTAssertEqual(LiveRefinement.displayTarget(for: second.id, in: archived), live.id)
+            XCTAssertEqual(Set(archived.map(\.id)), Set([first.id, second.id, live.id]),
+                "Projection must preserve all archived transcript lines")
+        }
+        // Auch eine vorherige Paarzuordnung darf die echte Vollabdeckung nicht sperren.
+        let paired = LiveSegment(id: "final:paired", start: 4, end: 14, text: live.text)
+        XCTAssertEqual(LiveRefinement.preferredSegments([paired, second, live]), [live])
+        // Umgekehrt darf Vollabdeckung keine nachfolgende Paarzuordnung verbrauchen.
+        let drifting = LiveSegment(id: "final:drifting", start: 4.2, end: 14.2, text: live.text)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, drifting, live]), [live])
+        let partial = LiveSegment(id: "w:partial", start: 4, end: 13.9, text: live.text, refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, second, partial]), [partial, second])
+    }
+
+    func testFinalAndRefinedDuplicateWithTimestampDriftIsShownOnce() {
+        let final = LiveSegment(id: "final:0", start: 4, end: 9, text: "Wir haben den Auftrag verstanden.")
+        let refined = LiveSegment(id: "w0", start: 4.2, end: 9.2,
+            text: "WIR haben, den Auftrag verstanden", refined: true)
+        let archived = [final, refined]
+        XCTAssertFalse(LiveRefinement.fullyCovered(start: final.start, end: final.end, by: [refined]))
+        XCTAssertEqual(LiveRefinement.preferredSegments(archived), [refined])
+        XCTAssertEqual(LiveRefinement.displayTarget(for: final.id, in: archived), refined.id)
+        XCTAssertEqual(archived, [final, refined], "Projection must not change stored evidence")
+    }
+
+    func testLongNearDuplicateAndFullCoveragePreferLiveLines() {
+        let final = LiveSegment(id: "final:0", start: 4, end: 9,
+            text: "Wir haben den Auftrag heute gemeinsam richtig verstanden und beginnen morgen.")
+        let live = LiveSegment(id: "w1", start: 4.2, end: 9.2,
+            text: "Wir haben den Auftrag heute gemeinsam rechtlich verstanden und beginnen morgen.", refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([final, live]), [live])
+        let first = LiveSegment(id: "w0", start: 4, end: 7,
+            text: "Wir haben heute den Auftrag verstanden.", refined: true)
+        let second = LiveSegment(id: "w1", start: 7, end: 9,
+            text: "Morgen geht es dann los.", refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([final, first, second]), [first, second])
+    }
+
+    func testNearDuplicateWordToleranceHasAnEightWordBoundary() {
+        for (original, corrected, expected) in [
+            ("Wir haben den Auftrag heute gemeinsam richtig verstanden", "Wir haben den Auftrag heute gemeinsam rechtlich verstanden", 1),
+            ("Wir haben den Auftrag heute richtig verstanden", "Wir haben den Auftrag heute rechtlich verstanden", 2),
+            ("Wir haben den Auftrag heute gemeinsam richtig verstanden", "Wir haben den Antrag heute gemeinsam rechtlich verstanden", 2),
+            ("Wir haben den Auftrag heute gemeinsam richtig verstanden", "Wir haben den Auftrag heute nun gemeinsam richtig verstanden", 1)
+        ] {
+            let final = LiveSegment(id: "final:0", start: 4, end: 9, text: original)
+            let live = LiveSegment(id: "w1", start: 4.2, end: 9.2, text: corrected, refined: true)
+            XCTAssertEqual(LiveRefinement.preferredSegments([final, live]).count, expected, corrected)
+        }
+    }
+
+    func testHistoricalProofTargetsActualPairDespiteEarlierOverlap() {
+        let final = LiveSegment(id: "final:0", start: 4, end: 9, text: "Wir haben den Auftrag verstanden.")
+        let unrelated = LiveSegment(id: "w0", start: 3, end: 4.1, text: "Anderes Thema", refined: true)
+        let pair = LiveSegment(id: "w1", start: 4.2, end: 9.2, text: final.text, refined: true)
+        for segments in [[final, unrelated, pair], [pair, final, unrelated]] {
+            XCTAssertEqual(LiveRefinement.displayTarget(for: final.id, in: segments), pair.id)
+            XCTAssertEqual(LiveRefinement.preferredSegments(segments), [unrelated, pair])
+        }
+    }
+
+    func testFinalRefinementKeepsNumbersNegationsQuestionsShortInterjectionsAndSpeakers() {
+        let texts = [
+            ("Wir werden den Auftrag übernehmen.", "Wir werden den Auftrag nicht übernehmen."),
+            ("Wir zahlen dafür 10.5 Euro.", "Wir zahlen dafür 10,5 Euro."),
+            ("Wir zahlen dafür 10 Euro.", "Wir zahlen dafür 100 Euro."),
+            ("Ja", "Nein"),
+            ("Wir haben noch eine Frage?", "Wir haben noch eine Frage.")
+        ]
+        for (a, b) in texts {
+            let final = LiveSegment(id: "final:0", start: 4, end: 9, text: a)
+            let refined = LiveSegment(id: "w0", start: 4, end: 9, text: b, refined: true)
+            XCTAssertEqual(LiveRefinement.preferredSegments([final, refined]).count, 2, "\(a) / \(b)")
+        }
+        let final = LiveSegment(id: "final:0", start: 4, end: 9, text: "Wir haben den Auftrag verstanden.", speaker: "s1")
+        let otherSpeaker = LiveSegment(id: "w0", start: 4, end: 9, text: final.text, speaker: "s2", refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([final, otherSpeaker]).count, 2)
+        let short = LiveSegment(id: "final:short", start: 4, end: 9, text: "Ja")
+        let coveredShort = LiveSegment(id: "w:short", start: 4, end: 9, text: "Ja", refined: true)
+        let driftingShort = LiveSegment(id: "w:drift", start: 4.2, end: 9.2, text: "Ja", refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([short, coveredShort]), [coveredShort])
+        XCTAssertEqual(LiveRefinement.preferredSegments([short, driftingShort]).count, 2)
+        // Auch die unscharfe Paarprüfung ab acht Wörtern darf diese Unterschiede nie verschlucken.
+        for (a, b) in [
+            ("Wir werden den Auftrag heute ganz sicher gemeinsam übernehmen.", "Wir werden den Auftrag heute nicht sicher gemeinsam übernehmen."),
+            ("Wir zahlen für den Auftrag heute genau 10 Euro.", "Wir zahlen für den Auftrag heute genau 100 Euro."),
+            ("Wir zahlen für den Auftrag heute genau zehn Euro.", "Wir zahlen für den Auftrag heute genau elf Euro."),
+            ("Wir haben den Auftrag heute alle gemeinsam richtig verstanden?", "Wir haben den Auftrag heute alle gemeinsam richtig verstanden.")
+        ] {
+            let a = LiveSegment(id: "final:0", start: 4, end: 9, text: a)
+            let b = LiveSegment(id: "w0", start: 4.2, end: 9.2, text: b, refined: true)
+            XCTAssertEqual(LiveRefinement.preferredSegments([a, b]).count, 2)
+        }
+    }
+
+    func testFinalRefinementNeverCollapsesRepeatedOrOnlyPartiallyOverlappingSpeech() {
+        let text = "Wir haben den Auftrag verstanden."
+        let first = LiveSegment(id: "final:0", start: 4, end: 9, text: text)
+        let repeated = LiveSegment(id: "final:1", start: 9, end: 14, text: text)
+        let refined = LiveSegment(id: "w0", start: 4.2, end: 9.2, text: text, refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, repeated, refined]), [refined, repeated])
+        let overlappingRepeat = LiveSegment(id: "final:2", start: 4.4, end: 9.4, text: text)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, overlappingRepeat, refined]).count, 2,
+            "One live recognition may hide only one final recognition")
+        let partial = LiveSegment(id: "w1", start: 8, end: 13, text: text, refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, partial]).count, 2)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, repeated]).count, 2)
+    }
+
     func testPromptLabelPreservesSpeech() {
         let text = "Projekt Atlas: Der Start ist Montag"
         for clearMs in [0, 299, 300, 1000] {
