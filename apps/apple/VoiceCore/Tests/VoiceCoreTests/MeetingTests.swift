@@ -2,6 +2,50 @@ import XCTest
 @testable import VoiceCore
 
 final class MeetingTests: XCTestCase {
+    func testExplicitLocalChoiceKeepsAllLocalPartsAndReportsOnlyDiscardedCheckpoint() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.wav")
+        try Data([1, 2, 3]).write(to: source)
+        let folder = root.appendingPathComponent("archive")
+        let archive = try MeetingArchive(root: folder, quota: 100)
+        let a = ModelRoute.local(modelId: "a")
+        let b = ModelRoute.local(modelId: "b")
+        let external = ModelRoute.endpoint(id: UUID())
+        func checkpoint(_ route: ModelRoute, key: String) throws -> MinutesCheckpoint {
+            let encoded = String(decoding: try JSONEncoder().encode(route), as: UTF8.self)
+            return MinutesCheckpoint(binding: "[]{}" + encoded + "minutes", parts: [key: MinutesResult()])
+        }
+        let aCheckpoint = try checkpoint(a, key: "map:0")
+        let bCheckpoint = try checkpoint(b, key: "map:1")
+        let externalCheckpoint = try checkpoint(external, key: "map:2")
+        let unreadable = MinutesCheckpoint(binding: "unknown", parts: ["map:3": MinutesResult()])
+        let cases: [(MinutesCheckpoint, Bool)] = [(aCheckpoint, false), (externalCheckpoint, true), (unreadable, true)]
+        for (latest, shouldDiscard) in cases {
+            let doc = try await archive.importMedia(source, duration: 1, minutesRouteKey: external.key)
+            try await archive.appendChunk(doc.id, offset: 0, nextOffset: 1,
+                segments: [.init(index: 0, start: 0, end: 1, text: "Das Transkript bleibt.")])
+            try await archive.saveMinutesCheckpoint(doc.id, checkpoint: aCheckpoint)
+            try await archive.saveMinutesCheckpoint(doc.id, checkpoint: bCheckpoint)
+            try await archive.saveMinutesCheckpoint(doc.id, checkpoint: latest)
+            let discarded = try await archive.selectAutomaticLocalMinutes(doc.id)
+            XCTAssertEqual(discarded, shouldDiscard)
+            let reopened = try MeetingArchive(root: folder, quota: 100)
+            let selected = try await reopened.load(doc.id)
+            XCTAssertNil(selected.minutesRouteKey)
+            XCTAssertEqual(selected.minutesCheckpoint, shouldDiscard ? nil : latest)
+            XCTAssertEqual(selected.localMinutesCheckpoints, [a.key: aCheckpoint, b.key: bCheckpoint])
+            XCTAssertEqual(selected.minutesCheckpoint(for: a), aCheckpoint)
+            XCTAssertEqual(selected.minutesCheckpoint(for: b), bCheckpoint)
+            XCTAssertEqual(selected.segments.first?.text, "Das Transkript bleibt.")
+            let original = try await reopened.originalURL(doc.id)
+            XCTAssertEqual(try Data(contentsOf: original), Data([1, 2, 3]))
+            let repeatedDiscard = try await reopened.selectAutomaticLocalMinutes(doc.id)
+            XCTAssertFalse(repeatedDiscard, "Ohne verworfenen Teilstand keine Verwerfungsdiagnose")
+        }
+    }
+
     func testExplicitLocalFallbackWithoutModelsClearsExternalChoiceForLaterRecreation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -143,8 +187,9 @@ final class MeetingTests: XCTestCase {
         try await reopened.selectMinutesRoute(imported.id, route: qwen3.route, explicitLocal: true)
         let switched = try await reopened.load(imported.id)
         XCTAssertEqual(switched.minutesRouteKey, qwen3.id)
-        XCTAssertNil(switched.minutesCheckpoint)
-        XCTAssertNil(switched.localMinutesCheckpoints)
+        XCTAssertEqual(switched.minutesCheckpoint, checkpoint)
+        XCTAssertEqual(switched.minutesCheckpoint(for: qwen25.route), checkpoint)
+        XCTAssertEqual(switched.minutesCheckpoint(for: qwen3.route), otherCheckpoint)
     }
 
     func testMinutesRouteSurvivesRestartAndNeedsExplicitLocalSwitch() async throws {

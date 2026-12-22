@@ -427,7 +427,17 @@ public struct MinutesPipeline: Sendable {
                 skippedSections += part.skippedSections ?? []
                 parts.append(part)
             }
-            guard skippedSections.count < maps.count else { throw ModelFailure.provider(.invalidResponse) }
+            guard skippedSections.count < maps.count else {
+                // Sind alle Abschnitte auch im zweiten Durchlauf unlesbar, darf
+                // „Erneut versuchen“ nicht für immer nur leere Cache-Teile lesen.
+                if maps.indices.allSatisfy({ (saved.skippedMapAttempts?["map:\($0)"] ?? 1) >= 2 }) {
+                    for i in maps.indices { saved.parts["map:\(i)"] = nil }
+                    saved.skippedMapAttempts = nil
+                    saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }
+                    try await onCheckpoint(saved)
+                }
+                throw ModelFailure.provider(.invalidResponse)
+            }
             var rejected = parts.reduce(0) { $0 + $1.rejected }
             // Zusammenhängen erhält alle belegten Aussagen, wenn weitere Verdichtung nicht möglich ist.
             func concatenated() -> MinutesResult {

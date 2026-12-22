@@ -678,12 +678,15 @@ public actor MeetingArchive {
     }
 
     /// Ausdrückliche lokale Aktion: auch ohne geladenes Modell den bisherigen externen Weg verlassen.
-    public func selectAutomaticLocalMinutes(_ id: UUID) throws {
+    /// Liefert nur bei einem verworfenen externen oder nicht lesbaren Teilstand `true`.
+    @discardableResult
+    public func selectAutomaticLocalMinutes(_ id: UUID) throws -> Bool {
         var doc = try load(id)
         doc.minutesRouteKey = nil
-        doc.minutesCheckpoint = nil
-        doc.localMinutesCheckpoints = nil
+        let discarded = doc.minutesCheckpoint != nil && doc.minutesCheckpoint?.recoveredLocalRouteKey == nil
+        if discarded { doc.minutesCheckpoint = nil }
         try save(doc)
+        return discarded
     }
 
     /// Vor dem ersten Modellaufruf sichern. Bloße automatische Wahl löscht keine Teile.
@@ -694,8 +697,7 @@ public actor MeetingArchive {
                   doc.minutesCheckpoint?.requiresRouteDecision != true || explicitLocal else { throw ModelFailure.unavailable }
         } else if explicitLocal {
             guard route.isLocal else { throw ModelFailure.unavailable }
-            doc.minutesCheckpoint = nil
-            doc.localMinutesCheckpoints = nil
+            if doc.minutesCheckpoint?.recoveredLocalRouteKey == nil { doc.minutesCheckpoint = nil }
         } else {
             if let checkpoint = doc.minutesCheckpoint, !checkpoint.parts.isEmpty,
                checkpoint.recoveredRoute != route { throw ModelFailure.unavailable }

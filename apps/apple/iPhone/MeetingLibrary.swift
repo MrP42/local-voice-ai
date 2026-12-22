@@ -3,6 +3,14 @@ import AVFoundation
 import UniformTypeIdentifiers
 import UserNotifications
 
+/// Laufbezogene Diagnose bleibt auch über die MainActor-Closures hinweg isoliert.
+@MainActor
+private final class MinutesRecoveryTrace {
+    var previousRoute: String?
+    var previousFailure = "unavailable"
+    init(previousRoute: String?) { self.previousRoute = previousRoute }
+}
+
 @MainActor
 final class MeetingLibrary: ObservableObject {
     static let shared = MeetingLibrary()
@@ -807,11 +815,10 @@ final class MeetingLibrary: ObservableObject {
         try await loadModelConsents(doc.id)
         let id = doc.id
         if forceLocal {
-            try await archive.selectAutomaticLocalMinutes(id)
-            PhoneDiagnostics.note("teilstand verworfen grund=ausdrücklich-lokal")
+            let discarded = try await archive.selectAutomaticLocalMinutes(id)
+            if discarded { PhoneDiagnostics.note("teilstand verworfen grund=ausdrücklich-lokal") }
         }
-        var previousRoute = forceLocal ? nil : doc.minutesCheckpoint?.recoveredLocalRouteKey
-        var previousFailure = "unavailable"
+        let recovery = MinutesRecoveryTrace(previousRoute: forceLocal ? nil : doc.minutesCheckpoint?.recoveredLocalRouteKey)
         try await MinutesRecovery.run(candidates: candidates, automatic: key == nil, attempt: { choice in
             try Task.checkCancellation()
             status = "Auswerten · \(choice.label)"
@@ -819,8 +826,8 @@ final class MeetingLibrary: ObservableObject {
             PhoneDiagnostics.note("auswertung beginnt \(PhoneDiagnostics.short(id)) route=\(choice.route.isLocal ? "lokal" : "api")")
             background.update(phase: "Auswerten", subtitle: MeetingListing.title(doc), document: doc.id, units: 800)
             let startTime = ContinuousClock.now
-            if let previousRoute, previousRoute != choice.route.key {
-                PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→\(choice.route.key) grund=\(previousFailure)")
+            if let previousRoute = recovery.previousRoute, previousRoute != choice.route.key {
+                PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→\(choice.route.key) grund=\(recovery.previousFailure)")
             }
             try await archive.selectMinutesRoute(id, route: choice.route, automatic: key == nil)
             // Vor jedem Weg frisch laden: auch Teile eines zuvor in diesem Lauf
@@ -854,11 +861,11 @@ final class MeetingLibrary: ObservableObject {
             try await archive.recordTiming(id, phase: "minutes", milliseconds: elapsed(startTime))
             localMinutesAvailable.remove(id); localMinutesRequested.remove(id)
         }, onAdvance: { choice, error in
-            previousRoute = choice.route.key
-            previousFailure = Self.failureKind(error)
+            recovery.previousRoute = choice.route.key
+            recovery.previousFailure = Self.failureKind(error)
         }, fallback: {
-            if let previousRoute {
-                PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→regelbasiert grund=\(previousFailure)")
+            if let previousRoute = recovery.previousRoute {
+                PhoneDiagnostics.note("auswertung weg gewechselt \(previousRoute)→regelbasiert grund=\(recovery.previousFailure)")
             }
             let source = doc.minutesSegments().filter {
                 consent.allows(.aiAnalysis, from: $0.start, to: $0.end)
