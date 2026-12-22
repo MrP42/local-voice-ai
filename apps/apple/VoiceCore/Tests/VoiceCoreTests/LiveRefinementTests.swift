@@ -2,6 +2,50 @@ import XCTest
 @testable import VoiceCore
 
 final class LiveRefinementTests: XCTestCase {
+    func testFinalAndRefinedDuplicateWithTimestampDriftIsShownOnce() {
+        let final = LiveSegment(id: "final:0", start: 4, end: 9, text: "Wir haben den Auftrag verstanden.")
+        let refined = LiveSegment(id: "w0", start: 4.2, end: 9.2,
+            text: "WIR haben, den Auftrag verstanden", refined: true)
+        let archived = [final, refined]
+        XCTAssertFalse(LiveRefinement.fullyCovered(start: final.start, end: final.end, by: [refined]))
+        XCTAssertEqual(LiveRefinement.preferredSegments(archived), [refined])
+        XCTAssertEqual(LiveRefinement.displayTarget(for: final.id, in: archived), refined.id)
+        XCTAssertEqual(archived, [final, refined], "Projection must not change stored evidence")
+    }
+
+    func testFinalRefinementKeepsDifferentWordsNumbersShortInterjectionsAndSpeakers() {
+        let texts = [
+            ("Wir haben das richtig verstanden.", "Wir haben das rechtlich verstanden."),
+            ("Wir werden den Auftrag übernehmen.", "Wir werden den Auftrag nicht übernehmen."),
+            ("Wir zahlen dafür 10.5 Euro.", "Wir zahlen dafür 10,5 Euro."),
+            ("Wir zahlen dafür 10 Euro.", "Wir zahlen dafür 100 Euro."),
+            ("Ja", "Nein"), ("Ja", "Ja"),
+            ("Wir haben noch eine Frage?", "Wir haben noch eine Frage.")
+        ]
+        for (a, b) in texts {
+            let final = LiveSegment(id: "final:0", start: 4, end: 9, text: a)
+            let refined = LiveSegment(id: "w0", start: 4, end: 9, text: b, refined: true)
+            XCTAssertEqual(LiveRefinement.preferredSegments([final, refined]).count, 2, "\(a) / \(b)")
+        }
+        let final = LiveSegment(id: "final:0", start: 4, end: 9, text: "Wir haben den Auftrag verstanden.", speaker: "s1")
+        let otherSpeaker = LiveSegment(id: "w0", start: 4, end: 9, text: final.text, speaker: "s2", refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([final, otherSpeaker]).count, 2)
+    }
+
+    func testFinalRefinementNeverCollapsesRepeatedOrOnlyPartiallyOverlappingSpeech() {
+        let text = "Wir haben den Auftrag verstanden."
+        let first = LiveSegment(id: "final:0", start: 4, end: 9, text: text)
+        let repeated = LiveSegment(id: "final:1", start: 9, end: 14, text: text)
+        let refined = LiveSegment(id: "w0", start: 4.2, end: 9.2, text: text, refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, repeated, refined]), [refined, repeated])
+        let overlappingRepeat = LiveSegment(id: "final:2", start: 4.4, end: 9.4, text: text)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, overlappingRepeat, refined]).count, 2,
+            "One live recognition may hide only one final recognition")
+        let partial = LiveSegment(id: "w1", start: 8, end: 13, text: text, refined: true)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, partial]).count, 2)
+        XCTAssertEqual(LiveRefinement.preferredSegments([first, repeated]).count, 2)
+    }
+
     func testPromptLabelPreservesSpeech() {
         let text = "Projekt Atlas: Der Start ist Montag"
         for clearMs in [0, 299, 300, 1000] {

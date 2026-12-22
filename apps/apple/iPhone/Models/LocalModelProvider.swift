@@ -61,12 +61,29 @@ struct LocalModelProvider: ModelProvider {
         return apple + " Kein geeignetes lokales Modell geladen. Lade unter Modelle ein Modell."
     }
 
+    var tokenCountingVersion: String {
+        route == .local(modelId: "apple.foundation") ? "apple-prompt-v1" : "llama-chat-frame32-v1"
+    }
+
     func countTokens(_ text: String) async -> Int? {
-        guard case .local(let id) = route, id != "apple.foundation" else { return nil }
+        guard case .local(let id) = route else { return nil }
+        if id == "apple.foundation" { return await Self.appleTokenCount(text) }
         let cancellation = InferenceCancellation()
         return await withTaskCancellationHandler {
             await runtime.count(text, model: id, cancellation: cancellation)
         } onCancel: { cancellation.cancel() }
+    }
+
+    /// Die Projektgenerierung setzt das Flag nur nach erfolgreicher Typprüfung gegen das lokale SDK.
+    /// Alte SDKs kennen das Symbol auch hinter `#available` nicht.
+    @MainActor
+    private static func appleTokenCount(_ text: String) async -> Int? {
+        #if FOUNDATION_MODELS_TOKEN_API
+        if #available(iOS 26.4, *) {
+            return try? await SystemLanguageModel.default.tokenCount(for: Prompt(text))
+        }
+        #endif
+        return nil
     }
 
     func stream(_ request: ModelRequest, authorization: ModelAuthorization) -> AsyncThrowingStream<ModelEvent, Error> {

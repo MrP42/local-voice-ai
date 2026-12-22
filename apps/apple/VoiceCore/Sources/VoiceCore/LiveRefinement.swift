@@ -147,9 +147,46 @@ public enum LiveRefinement {
 
     public static func preferredSegments(_ segments: [LiveSegment]) -> [LiveSegment] {
         let refined = segments.filter { $0.isFinal && $0.refined }
+        // Endlauf und Live sind zwei Erkennungen derselben Aufnahme. Nur eindeutige
+        // Paare ausblenden; weder Zeitabdeckung allein noch unscharfer Wortersatz
+        // (z. B. „richtig“/„rechtlich“) beweisen Inhaltsgleichheit.
+        var paired = Set<String>()
         return segments.filter { s in
-            s.isFinal && (s.refined || !fullyCovered(start: s.start, end: s.end, by: refined))
+            guard s.isFinal else { return false }
+            if s.refined { return true }
+            if s.id.hasPrefix("final:") {
+                let match = refined.filter { !paired.contains($0.id) && sameUtterance(s, $0) }
+                    .min { a, b in
+                        let da = abs(a.start - s.start) + abs(a.end - s.end)
+                        let db = abs(b.start - s.start) + abs(b.end - s.end)
+                        return da == db ? a.id < b.id : da < db
+                    }
+                guard let match else { return true }
+                paired.insert(match.id)
+                return false
+            }
+            return !fullyCovered(start: s.start, end: s.end, by: refined)
         }.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+    }
+
+    private static func sameUtterance(_ a: LiveSegment, _ b: LiveSegment) -> Bool {
+        guard a.start.isFinite, a.end.isFinite, b.start.isFinite, b.end.isFinite,
+              a.end > a.start, b.end > b.start,
+              abs(a.start - b.start) <= 0.75, abs(a.end - b.end) <= 0.75,
+              min(a.end, b.end) - max(a.start, b.start) >= 0.8 * max(a.end - a.start, b.end - b.start),
+              a.speaker == nil || b.speaker == nil || a.speaker == b.speaker,
+              a.language == nil || b.language == nil || a.language == b.language else { return false }
+        func words(_ text: String) -> [String] {
+            text.precomposedStringWithCanonicalMapping.lowercased().split(whereSeparator: { $0.isWhitespace }).map {
+                let word = String($0)
+                // Zahlen, Vorzeichen und Symbole nicht weg-normalisieren; auch Fragezeichen bleiben erhalten.
+                return word.rangeOfCharacter(from: .decimalDigits) == nil
+                    ? word.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:")) : word
+            }.filter { !$0.isEmpty }
+        }
+        let left = words(a.text), right = words(b.text)
+        // Kurze Einwürfe sind zu mehrdeutig, selbst wenn sie gleich lauten.
+        return left.count >= 4 && left.joined(separator: " ").count >= 20 && left == right
     }
 
     /// Resolve a historical proof to a visible line without changing the proof.

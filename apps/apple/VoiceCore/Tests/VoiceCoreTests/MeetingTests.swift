@@ -187,9 +187,49 @@ final class MeetingTests: XCTestCase {
         try await reopened.selectMinutesRoute(imported.id, route: qwen3.route, explicitLocal: true)
         let switched = try await reopened.load(imported.id)
         XCTAssertEqual(switched.minutesRouteKey, qwen3.id)
-        XCTAssertEqual(switched.minutesCheckpoint, checkpoint)
+        XCTAssertEqual(switched.minutesCheckpoint, otherCheckpoint)
         XCTAssertEqual(switched.minutesCheckpoint(for: qwen25.route), checkpoint)
         XCTAssertEqual(switched.minutesCheckpoint(for: qwen3.route), otherCheckpoint)
+    }
+
+    func testExplicitLocalRouteSelectsMatchingCompatibilityCheckpointAfterRestart() async throws {
+        for hasA in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let source = root.appendingPathComponent("source.wav")
+            try Data([1, 2, 3]).write(to: source)
+            let folder = root.appendingPathComponent("archive")
+            let archive = try MeetingArchive(root: folder, quota: 100)
+            let doc = try await archive.importMedia(source, duration: 1)
+            try await archive.appendChunk(doc.id, offset: 0, nextOffset: 1, segments: [])
+            let a = ModelRoute.local(modelId: "A"), b = ModelRoute.local(modelId: "B")
+            func checkpoint(_ route: ModelRoute, key: String) throws -> MinutesCheckpoint {
+                let encoded = String(decoding: try JSONEncoder().encode(route), as: UTF8.self)
+                return .init(binding: "[]{}" + encoded + "minutes", parts: [key: MinutesResult()])
+            }
+            let partA = try checkpoint(a, key: "map:1"), partB = try checkpoint(b, key: "map:2")
+            if hasA { try await archive.saveMinutesCheckpoint(doc.id, checkpoint: partA) }
+            try await archive.saveMinutesCheckpoint(doc.id, checkpoint: partB)
+            if !hasA {
+                // Altarchiv: B existiert ausschließlich im Einzelfeld.
+                let path = folder.appendingPathComponent(doc.id.uuidString).appendingPathComponent("meeting.json")
+                var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [String: Any])
+                json.removeValue(forKey: "localMinutesCheckpoints")
+                try JSONSerialization.data(withJSONObject: json).write(to: path, options: .atomic)
+            }
+            try await archive.selectMinutesRoute(doc.id, route: a, explicitLocal: true)
+            let reopened = try MeetingArchive(root: folder, quota: 100)
+            let selected = try await reopened.load(doc.id)
+            XCTAssertEqual(selected.minutesRouteKey, a.key)
+            XCTAssertEqual(selected.minutesCheckpoint, hasA ? partA : nil)
+            // Der zweite Aufruf hat absichtlich weder explicitLocal noch automatic.
+            try await reopened.selectMinutesRoute(doc.id, route: a)
+            let resumed = try await reopened.load(doc.id)
+            XCTAssertEqual(resumed.minutesCheckpoint(for: a), hasA ? partA : nil)
+            XCTAssertEqual(resumed.minutesCheckpoint(for: b), partB)
+            XCTAssertEqual(resumed.localMinutesCheckpoints?[b.key], partB)
+        }
     }
 
     func testMinutesRouteSurvivesRestartAndNeedsExplicitLocalSwitch() async throws {

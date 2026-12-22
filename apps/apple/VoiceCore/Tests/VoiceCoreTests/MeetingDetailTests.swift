@@ -44,6 +44,29 @@ private struct QuestionModel: ModelProvider {
 }
 
 final class MeetingDetailTests: XCTestCase, @unchecked Sendable {
+    func testDuplicateProjectionKeepsLegacyTranscriptAndProofResolvable() throws {
+        var doc = document()
+        let oldSegments = doc.segments
+        let rawReply = try reply(doc, texts: ["Anna übernimmt die Aufgabe."], quotes: ["Anna übernimmt die Aufgabe."])
+        let answer = try MeetingQuestions.validate(rawReply, document: doc)
+        let refined = LiveSegment(id: "w7", start: 10.2, end: 20.2,
+            text: "Anna übernimmt die Aufgabe.", speaker: "s1", refined: true)
+        doc.liveSegments = [refined]
+        let restored = try JSONDecoder().decode(MeetingDocument.self, from: JSONEncoder().encode(doc))
+        XCTAssertEqual(restored.segments, oldSegments)
+        XCTAssertEqual(restored.liveSegments, [refined])
+        XCTAssertEqual(restored.minutesSegments().map(\.id), ["final:7", "w7"])
+        XCTAssertEqual(restored.questionSegments(), [refined])
+        XCTAssertEqual(LiveRefinement.displayTarget(for: "final:7", in: restored.minutesSegments()), "w7")
+        let jump = try answer.resolveEvidence(0, in: restored)
+        XCTAssertEqual(jump.second, 10)
+        XCTAssertEqual(jump.segmentIds, ["w7"])
+        XCTAssertTrue(jump.transcriptChanged)
+        // Alte Protokoll-Belege bleiben gegen die unveränderten Originalsegmente prüfbar.
+        let raw = #"{"items":[{"kind":"summary","text":"Anna übernimmt die Aufgabe.","quote":"Anna übernimmt die Aufgabe.","evidence":["final:7"]}]}"#
+        XCTAssertEqual(try MinutesResult.decode(raw, segments: restored.minutesSegments()).items.count, 1)
+    }
+
     private func document() -> MeetingDocument {
         var doc = MeetingDocument(id: UUID(), createdAt: Date(), originalName: "Test",
             originalExtension: "wav", digest: "test", bytes: 1, duration: 60)

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate a dependency-free Xcode project; stable IDs keep changes reviewable."""
 import hashlib, pathlib, plistlib, json
+import functools, subprocess, sys, tempfile
 root = pathlib.Path(__file__).resolve().parents[1]
 # iPhone-Schicht des Gesprächsmodus: alle Swift-Dateien direkt in iPhone/Assistant (ohne Unterordner wie Tests), sortiert für stabile Diffs.
 ASSISTANT_IPHONE = sorted(path.stem for path in (root/'iPhone'/'Assistant').glob('*.swift'))
@@ -16,6 +17,42 @@ def put(path, data):
 def uid(name): return hashlib.sha1(name.encode()).hexdigest()[:24].upper()
 def obj(key, **values):
     ident = uid(key); objects[ident] = values; return ident
+
+@functools.lru_cache(maxsize=2)
+def foundation_models_token_api(sdk):
+    """Probe only the installed SDK, offline. Old SDKs must never see the new symbols."""
+    if sys.platform != 'darwin': return False
+    target = 'arm64-apple-ios26.4' + ('-simulator' if sdk == 'iphonesimulator' else '')
+    probe = '''import FoundationModels
+@available(iOS 26.4, *)
+@MainActor func check(_ text: String) async throws -> Int {
+    let model = SystemLanguageModel.default
+    let _: Int = model.contextSize
+    return try await model.tokenCount(for: Prompt(text))
+}
+'''
+    try:
+        sdk_path = subprocess.run(['xcrun', '--sdk', sdk, '--show-sdk-path'],
+                                  capture_output=True, text=True, timeout=20, check=True).stdout.strip()
+        if not sdk_path: return False
+        with tempfile.TemporaryDirectory(prefix='lva-token-api-') as cache:
+            checked = subprocess.run(['xcrun', '--sdk', sdk, 'swiftc', '-typecheck',
+                                      '-swift-version', '6', '-strict-concurrency=complete',
+                                      '-sdk', sdk_path, '-target', target, '-module-cache-path', cache, '-'],
+                                     input=probe, capture_output=True, text=True, timeout=30)
+        return checked.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+def token_api_settings(name, settings):
+    settings = dict(settings)
+    if name == 'VoicePhone':
+        for sdk in ('iphoneos', 'iphonesimulator'):
+            if foundation_models_token_api(sdk):
+                key = f'SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk={sdk}*]'
+                settings[key] = settings.get(key, '$(inherited)') + ' FOUNDATION_MODELS_TOKEN_API'
+    return settings
+
 def configs(name, settings):
     debug = {
         'SWIFT_OPTIMIZATION_LEVEL': '-Onone',
@@ -26,9 +63,9 @@ def configs(name, settings):
         ),
     }
     ids = [obj(name + mode, isa='XCBuildConfiguration', name=mode,
-               buildSettings=dict(settings, **(
+               buildSettings=token_api_settings(name, dict(settings, **(
                    debug if mode == 'Debug' else {'SWIFT_OPTIMIZATION_LEVEL': '-O'}
-               ))) for mode in ('Debug', 'Release')]
+               )))) for mode in ('Debug', 'Release')]
     return obj(name+'configs', isa='XCConfigurationList', buildConfigurations=ids, defaultConfigurationIsVisible=0, defaultConfigurationName='Debug')
 products=[]; files=[]; targets=[]
 for name, platform, bundle in [('VoicePhone','iphoneos','de.localvoice.prototype'),('VoiceWatch','watchos','de.localvoice.prototype.watchkitapp')]:
