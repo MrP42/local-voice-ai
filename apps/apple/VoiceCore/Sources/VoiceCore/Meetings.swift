@@ -277,7 +277,7 @@ public struct MeetingDocument: Codable, Identifiable, Sendable {
     public var minutesCheckpoint: MinutesCheckpoint?
     /// Additiv: höchstens ein Teilstand je lokalem Weg, neben dem alten Einzelfeld.
     public var localMinutesCheckpoints: [String: MinutesCheckpoint]?
-    /// Nicht mehr aktive Bindungen bleiben verlustfrei lesbar, auch nach erfolgreichem Abschluss.
+    /// Übergangsweise ein alter Teilstand je Weg, bis das fertige Protokoll gesichert ist.
     public var previousMinutesCheckpoints: [MinutesCheckpoint]?
     public var minutesRouteKey: String?
     /// Titel (lva#837): bei Live-Aufnahmen der Sitzungstitel, nach Umbenennen der eigene; `nil` = automatisch.
@@ -341,7 +341,7 @@ extension MeetingDocument {
         if let checkpoint = minutesCheckpoint, let key = checkpoint.recoveredLocalRouteKey {
             // Altarchive werden beim nächsten regulären Schreiben verlustfrei übernommen.
             if let previous = localMinutesCheckpoints?[key], previous.binding != checkpoint.binding {
-                retainMinutesCheckpoint(previous)
+                try retainMinutesCheckpoint(previous)
             }
             localMinutesCheckpoints = localMinutesCheckpoints ?? [:]
             localMinutesCheckpoints?[key] = checkpoint
@@ -355,8 +355,15 @@ extension MeetingDocument {
         suggestedSpeakerNames = suggestions.isEmpty ? nil : suggestions
     }
 
-    mutating func retainMinutesCheckpoint(_ checkpoint: MinutesCheckpoint) {
+    mutating func retainMinutesCheckpoint(_ checkpoint: MinutesCheckpoint) throws {
         guard !(previousMinutesCheckpoints ?? []).contains(checkpoint) else { return }
+        // Nie einen weiteren vollständigen Transkript-Snapshot anhängen oder einen
+        // fremden Zwischenstand überschreiben. Bei erneutem Bindungswechsel bleibt
+        // die Datei unverändert; erst ein fertiges Protokoll erlaubt die Bereinigung.
+        let route = checkpoint.recoveredRoute?.key
+        guard !(previousMinutesCheckpoints ?? []).contains(where: { $0.recoveredRoute?.key == route }) else {
+            throw VoiceError.conflict
+        }
         previousMinutesCheckpoints = (previousMinutesCheckpoints ?? []) + [checkpoint]
     }
 }
@@ -682,13 +689,13 @@ public actor MeetingArchive {
         guard doc.nextOffset == doc.duration else { throw VoiceError.conflict }
         if let key = checkpoint.recoveredLocalRouteKey {
             if let previous = doc.localMinutesCheckpoints?[key], previous.binding != checkpoint.binding {
-                doc.retainMinutesCheckpoint(previous)
+                try doc.retainMinutesCheckpoint(previous)
             }
             doc.localMinutesCheckpoints = doc.localMinutesCheckpoints ?? [:]
             doc.localMinutesCheckpoints?[key] = checkpoint
         }
         if let previous = doc.minutesCheckpoint, previous.binding != checkpoint.binding,
-           previous.recoveredLocalRouteKey == nil { doc.retainMinutesCheckpoint(previous) }
+           previous.recoveredLocalRouteKey == nil { try doc.retainMinutesCheckpoint(previous) }
         doc.minutesCheckpoint = checkpoint
         try save(doc)
     }
@@ -701,7 +708,7 @@ public actor MeetingArchive {
         doc.minutesRouteKey = nil
         let discarded = doc.minutesCheckpoint != nil && doc.minutesCheckpoint?.recoveredLocalRouteKey == nil
         if discarded, let checkpoint = doc.minutesCheckpoint {
-            doc.retainMinutesCheckpoint(checkpoint)
+            try doc.retainMinutesCheckpoint(checkpoint)
             doc.minutesCheckpoint = nil
         }
         try save(doc)
@@ -717,7 +724,7 @@ public actor MeetingArchive {
         } else if explicitLocal {
             guard route.isLocal else { throw ModelFailure.unavailable }
             if let checkpoint = doc.minutesCheckpoint, checkpoint.recoveredLocalRouteKey == nil {
-                doc.retainMinutesCheckpoint(checkpoint)
+                try doc.retainMinutesCheckpoint(checkpoint)
             }
             // Das Kompatibilitätsfeld muss zur ausdrücklichen Wahl passen. Die
             // anderen lokalen Wege sind bereits beim Laden verlustfrei übernommen.
@@ -786,12 +793,9 @@ public actor MeetingArchive {
         minutes.evidence = evidence
         minutes.quotes = quotes
         doc.minutes = minutes; doc.summaryParts = [minutes]; doc.summarizedSegments = doc.segments.count
-        for checkpoint in (doc.localMinutesCheckpoints ?? [:]).values {
-            doc.retainMinutesCheckpoint(checkpoint)
-        }
-        if let checkpoint = doc.minutesCheckpoint { doc.retainMinutesCheckpoint(checkpoint) }
         doc.minutesCheckpoint = nil
         doc.localMinutesCheckpoints = nil
+        doc.previousMinutesCheckpoints = nil
         doc.processingEvents = (doc.processingEvents ?? []) + [event]
         try save(doc)
     }

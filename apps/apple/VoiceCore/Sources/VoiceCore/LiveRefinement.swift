@@ -146,12 +146,16 @@ public enum LiveRefinement {
     }
 
     public static func preferredSegments(_ segments: [LiveSegment]) -> [LiveSegment] {
+        projection(segments).shown
+    }
+
+    /// Anzeige und Belegsprung müssen dieselbe, einmalig bestimmte Paarung verwenden.
+    private static func projection(_ segments: [LiveSegment]) -> (shown: [LiveSegment], replacements: [String: String]) {
         let refined = segments.filter { $0.isFinal && $0.refined }
-        // Endlauf und Live sind zwei Erkennungen derselben Aufnahme. Nur eindeutige
-        // Paare ausblenden; weder Zeitabdeckung allein noch unscharfer Wortersatz
-        // (z. B. „richtig“/„rechtlich“) beweisen Inhaltsgleichheit.
         var paired = Set<String>()
-        return segments.filter { s in
+        var replacements: [String: String] = [:]
+        // Stabile Reihenfolge: dieselbe Aufnahme wird unabhängig von der Eingabereihenfolge gepaart.
+        let shown = segments.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }.filter { s in
             guard s.isFinal else { return false }
             if s.refined { return true }
             if s.id.hasPrefix("final:") {
@@ -161,12 +165,90 @@ public enum LiveRefinement {
                         let db = abs(b.start - s.start) + abs(b.end - s.end)
                         return da == db ? a.id < b.id : da < db
                     }
-                guard let match else { return true }
-                paired.insert(match.id)
-                return false
+                if let match {
+                    paired.insert(match.id)
+                    replacements[s.id] = match.id
+                    return false
+                }
+                // Die bestehende vollständige Zeitabdeckung bleibt zusätzlich zur
+                // Paarprüfung erhalten, auch wenn Live den Satz auf mehrere Zeilen verteilt.
+                let covering = refined.filter {
+                    !paired.contains($0.id) && $0.start < s.end && $0.end > s.start
+                        && compatibleSpeakers(s, $0)
+                }.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+                if preservesMeaning(s.text, covering.map(\.text).joined(separator: " ")),
+                   fullyCovered(start: s.start, end: s.end, by: covering) {
+                    paired.formUnion(covering.map(\.id))
+                    replacements[s.id] = covering.max {
+                        min($0.end, s.end) - max($0.start, s.start) < min($1.end, s.end) - max($1.start, s.start)
+                    }?.id
+                    return false
+                }
+                return true
             }
             return !fullyCovered(start: s.start, end: s.end, by: refined)
-        }.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
+        }
+        return (shown, replacements)
+    }
+
+    private static func compatibleSpeakers(_ a: LiveSegment, _ b: LiveSegment) -> Bool {
+        (a.speaker == nil || b.speaker == nil || a.speaker == b.speaker)
+            && (a.language == nil || b.language == nil || a.language == b.language)
+    }
+
+    private static func words(_ text: String) -> [String] {
+        text.precomposedStringWithCanonicalMapping.lowercased().split(whereSeparator: { $0.isWhitespace }).map {
+            String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?"))
+        }.filter { !$0.isEmpty }
+    }
+
+    private static func preservesMeaning(_ a: String, _ b: String) -> Bool {
+        guard a.contains("?") == b.contains("?") else { return false }
+        let numbers = try! NSRegularExpression(pattern: #"[+-]?\d+(?:[.,:/-]\d+)*%?"#)
+        func values(_ text: String) -> [String] {
+            numbers.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+                Range($0.range, in: text).map { String(text[$0]) }
+            }
+        }
+        let negations: Set<String> = ["nicht", "nichts", "nie", "niemals", "nein", "kein", "keine", "keinen",
+            "keinem", "keiner", "keines", "keinerlei", "keineswegs", "keinesfalls", "niemand", "niemanden", "niemandem",
+            "nirgends", "nirgendwo", "weder", "ohne", "no", "not", "never", "nothing", "none", "nobody", "nowhere",
+            "neither", "nor", "without", "cannot"]
+        func negatives(_ text: String) -> [String] {
+            words(text.replacingOccurrences(of: "’", with: "'")).filter { negations.contains($0) || $0.hasSuffix("n't") }
+        }
+        let numberWord = try! NSRegularExpression(pattern:
+            #"^(?:(?:null|eins?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend|millionen?|milliarden?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|millions?|billions?)(?:und|-)?)+$"#)
+        func numericWords(_ text: String) -> [String] {
+            words(text).filter { word in
+                word.contains(where: { $0.isNumber })
+                    || numberWord.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)) != nil
+            }
+        }
+        return values(a) == values(b) && numericWords(a) == numericWords(b) && negatives(a) == negatives(b)
+    }
+
+    /// Begrenzte Wort-Editierdistanz: ab acht Wörtern höchstens ein Unterschied je acht.
+    private static func similarWords(_ left: [String], _ right: [String]) -> Bool {
+        guard min(left.count, right.count) >= 4, left.joined(separator: " ").count >= 20 else { return false }
+        if left == right { return true }
+        let limit = min(left.count, right.count) / 8
+        guard limit > 0, abs(left.count - right.count) <= limit else { return false }
+        let overflow = limit + 1
+        var previous = Dictionary(uniqueKeysWithValues: (0...min(right.count, limit)).map { ($0, $0) })
+        for i in 1...left.count {
+            var current: [Int: Int] = [:]
+            if i <= limit { current[0] = i }
+            let lower = max(1, i - limit), upper = min(right.count, i + limit)
+            guard lower <= upper else { return false }
+            for j in lower...upper {
+                current[j] = min((previous[j] ?? overflow) + 1, (current[j - 1] ?? overflow) + 1,
+                    (previous[j - 1] ?? overflow) + (left[i - 1] == right[j - 1] ? 0 : 1))
+            }
+            guard (current.values.min() ?? overflow) <= limit else { return false }
+            previous = current
+        }
+        return (previous[right.count] ?? overflow) <= limit
     }
 
     private static func sameUtterance(_ a: LiveSegment, _ b: LiveSegment) -> Bool {
@@ -174,26 +256,19 @@ public enum LiveRefinement {
               a.end > a.start, b.end > b.start,
               abs(a.start - b.start) <= 0.75, abs(a.end - b.end) <= 0.75,
               min(a.end, b.end) - max(a.start, b.start) >= 0.8 * max(a.end - a.start, b.end - b.start),
-              a.speaker == nil || b.speaker == nil || a.speaker == b.speaker,
-              a.language == nil || b.language == nil || a.language == b.language else { return false }
-        func words(_ text: String) -> [String] {
-            text.precomposedStringWithCanonicalMapping.lowercased().split(whereSeparator: { $0.isWhitespace }).map {
-                let word = String($0)
-                // Zahlen, Vorzeichen und Symbole nicht weg-normalisieren; auch Fragezeichen bleiben erhalten.
-                return word.rangeOfCharacter(from: .decimalDigits) == nil
-                    ? word.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:")) : word
-            }.filter { !$0.isEmpty }
-        }
+              compatibleSpeakers(a, b), preservesMeaning(a.text, b.text) else { return false }
         let left = words(a.text), right = words(b.text)
         // Kurze Einwürfe sind zu mehrdeutig, selbst wenn sie gleich lauten.
-        return left.count >= 4 && left.joined(separator: " ").count >= 20 && left == right
+        return similarWords(left, right)
     }
 
     /// Resolve a historical proof to a visible line without changing the proof.
     public static func displayTarget(for segmentId: String, in segments: [LiveSegment]) -> String? {
         let id = LiveSegment.baseId(segmentId)
-        let shown = preferredSegments(segments)
+        let view = projection(segments)
+        let shown = view.shown
         if let exact = shown.first(where: { $0.id == segmentId || $0.id == id }) { return exact.id }
+        if let paired = view.replacements[segmentId] ?? view.replacements[id] { return paired }
         guard let base = segments.first(where: { $0.id == segmentId || $0.id == id }) else { return nil }
         let source = LivePromptBuilder.pieces(base).first(where: { $0.id == segmentId }) ?? base
         return shown.first { $0.start < source.end && $0.end > source.start }?.id

@@ -246,6 +246,16 @@ public struct MinutesCheckpoint: Codable, Equatable, Sendable {
     /// Fehlgeschlagene Map-Durchläufe; Altstände ohne Zähler zählen als erster Versuch.
     /// `call` repariert dabei wie bisher einmal eine unlesbare Antwort im selben Durchlauf.
     public var skippedMapAttempts: [String: Int]? = nil
+    /// Geprüfte Map-Grenzen gehören zum Teilstand, nicht zum gerade verfügbaren Tokenizer.
+    public struct Plan: Codable, Equatable, Sendable {
+        public let inputBinding: String
+        public let counted: Bool
+        public let tokenCountingVersion: String
+        public let maps: [[LiveSegment]]
+    }
+    public var plan: Plan? = nil
+    /// Ein Reduce-Schlüssel allein sagt nichts über die aktuelle Gruppierung aus.
+    public var reduceBindings: [String: String]? = nil
 
     /// Die Bindung beginnt mit Segmenten, Einwilligung und Route als getrennten JSON-Werten.
     /// Klammern und vermeintliche Routen in zitiertem Text dürfen keine Route vortäuschen.
@@ -312,6 +322,10 @@ public struct MinutesPipeline: Sendable {
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
+    private func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// Ein Lauf bleibt bei einer Zählweise. Ein ausgefallener Tokenizer darf keine Grenzen verschieben.
     private func tokens(_ text: String, counted: Bool) async throws -> Int {
         try Task.checkCancellation()
@@ -345,9 +359,10 @@ public struct MinutesPipeline: Sendable {
         return groups
     }
 
-    private func call(_ input: String, evidence: [LiveSegment], template: MinutesTemplate, counted: Bool,
+    /// Nur bereits budgetgeprüfte Map- oder Reduce-Gruppen anfordern. Eine erneute
+    /// Tokenzählung würde gespeicherte Map-Grenzen vom aktuellen Tokenizer abhängig machen.
+    private func call(_ input: String, evidence: [LiveSegment], template: MinutesTemplate,
                       originalQuotes: [MinutesStatement]? = nil) async throws -> MinutesResult {
-        guard try await fits(input, template: template, counted: counted) else { throw ModelFailure.contextExceeded }
         let request = ModelRequest(purpose: session.purpose,
             messages: [.init(role: .system, text: template.instructions), .init(role: .user, text: input)],
             maxTokens: outputTokens, jsonSchema: MinutesTemplate.schema)
@@ -380,18 +395,28 @@ public struct MinutesPipeline: Sendable {
                     && consent.allows(.aiAnalysis, from: $0.start, to: $0.end)
             })
             guard !source.isEmpty else { return MinutesResult() }
-            let measured = await session.provider.countTokens(template.instructions)
-            let counted = measured.map { $0 >= 0 } ?? false
-            let maps = try await chunks(source, template: template, counted: counted)
-            // Auch bei einem aktualisierten Modell mit derselben Zähl-API dürfen
-            // gespeicherte map:k-Teile nie anderen Abschnittsgrenzen zugeordnet werden.
-            let plan = try encode(maps)
-            let boundaries = SHA256.hash(data: Data(plan.utf8)).map { String(format: "%02x", $0) }.joined()
-            let binding = try encode(source) + encode(consent) + encode(session.provider.route)
+            let inputBinding = try encode(source) + encode(consent) + encode(session.provider.route)
                 + template.rawValue + MinutesTemplate.schema + ":v3:\(contextTokens):\(outputTokens):\(session.subjectId):\(session.purpose.rawValue)"
-                + ":tokens:\(session.provider.tokenCountingVersion):\(counted ? "counted" : "utf8-v1"):projection-v2"
-                + ":chunks:\(boundaries)"
-            var saved = checkpoint?.binding == binding ? checkpoint! : MinutesCheckpoint(binding: binding, parts: [:])
+                + ":projection-v2"
+            let inputIdentity = digest(inputBinding)
+            var saved: MinutesCheckpoint
+            if let checkpoint, let plan = checkpoint.plan, plan.inputBinding == inputIdentity,
+               !plan.maps.isEmpty, plan.maps.allSatisfy({ !$0.isEmpty }) {
+                saved = checkpoint
+            } else {
+                let measured = await session.provider.countTokens(template.instructions)
+                let counted = measured.map { $0 >= 0 } ?? false
+                let maps = try await chunks(source, template: template, counted: counted)
+                let binding = inputBinding + ":tokens:\(session.provider.tokenCountingVersion):\(counted ? "counted" : "utf8-v1")"
+                    + ":chunks:\(digest(try encode(maps)))"
+                saved = MinutesCheckpoint(binding: binding, parts: [:])
+                saved.plan = .init(inputBinding: inputIdentity, counted: counted,
+                    tokenCountingVersion: session.provider.tokenCountingVersion, maps: maps)
+            }
+            // Ein Altstand ohne Plan bleibt im Archiv, bis das neue Protokoll gesichert ist.
+            guard let plan = saved.plan else { throw ModelFailure.unavailable }
+            let counted = plan.counted, maps = plan.maps
+            let binding = saved.binding
             if let checkpoint, checkpoint.binding != binding {
                 await onCheckpointIgnored("bindung-geändert")
             }
@@ -420,7 +445,7 @@ public struct MinutesPipeline: Sendable {
                 else {
                     await onProgress(MinutesProgress(phase: "Auswertung", section: i + 1, total: maps.count, completed: completed))
                     do {
-                        part = try await call(encode(group), evidence: group, template: template, counted: counted)
+                        part = try await call(encode(group), evidence: group, template: template)
                     } catch ModelFailure.provider(.invalidResponse) {
                         var skipped = MinutesResult()
                         skipped.skippedSections = [MinutesSection(section: i + 1, total: maps.count,
@@ -431,6 +456,7 @@ public struct MinutesPipeline: Sendable {
                     // Ergebnis und abhängige Invalidierung werden zusammen gespeichert.
                     if saved.parts[key]?.items != part.items {
                         saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }
+                        saved.reduceBindings = nil
                     }
                     if part.skippedSections?.isEmpty == false {
                         let attempts = saved.skippedMapAttempts?[key] ?? (saved.parts[key] == nil ? 0 : 1)
@@ -451,6 +477,7 @@ public struct MinutesPipeline: Sendable {
                     for i in maps.indices { saved.parts["map:\(i)"] = nil }
                     saved.skippedMapAttempts = nil
                     saved.parts = saved.parts.filter { !$0.key.hasPrefix("reduce:") }
+                    saved.reduceBindings = nil
                     try await onCheckpoint(saved)
                 }
                 throw ModelFailure.provider(.invalidResponse)
@@ -471,33 +498,41 @@ public struct MinutesPipeline: Sendable {
                 level += 1
                 guard level <= 16 else { return concatenated() }
                 var groups: [[MinutesStatement]] = [], current: [MinutesStatement] = []
-                for item in parts.flatMap(\.items) {
-                    if try await fits(encode(current + [item]), template: template, counted: counted) { current.append(item) }
-                    else {
-                        guard !current.isEmpty else { return concatenated() }
-                        groups.append(current); current = [item]
-                        guard try await fits(encode(current), template: template, counted: counted) else { return concatenated() }
+                do {
+                    for item in parts.flatMap(\.items) {
+                        if try await fits(encode(current + [item]), template: template, counted: counted) { current.append(item) }
+                        else {
+                            guard !current.isEmpty else { return concatenated() }
+                            groups.append(current); current = [item]
+                            guard try await fits(encode(current), template: template, counted: counted) else { return concatenated() }
+                        }
                     }
-                }
+                } catch ModelFailure.unavailable { return concatenated() }
                 if !current.isEmpty { groups.append(current) }
                 if groups.isEmpty { return concatenated() }
                 var reduced: [MinutesResult] = []
                 for (i, group) in groups.enumerated() {
                     try Task.checkCancellation()
                     let key = "reduce:\(level):\(i)"
+                    let groupBinding = digest(try encode(group))
                     let part: MinutesResult
-                    if let cached = saved.parts[key] { part = cached.validated(segments: source, originalQuotes: group) }
+                    if let cached = saved.parts[key], saved.reduceBindings?[key] == groupBinding {
+                        part = cached.validated(segments: source, originalQuotes: group)
+                    }
                     else {
                         await onProgress(MinutesProgress(phase: "Zusammenführen", section: i + 1, total: groups.count, completed: i))
                         let ids = Set(group.flatMap { $0.evidence.map(\.segmentId) })
                         do {
-                            part = try await call(encode(group), evidence: source.filter { ids.contains($0.id) }, template: template, counted: counted,
+                            part = try await call(encode(group), evidence: source.filter { ids.contains($0.id) }, template: template,
                                                   originalQuotes: group)
                         } catch ModelFailure.contextExceeded { return concatenated() }
                         catch ModelFailure.provider(.contextTooLong) { return concatenated() }
                         catch ModelFailure.provider(.invalidResponse) { return concatenated() }
                         guard !part.items.isEmpty else { return concatenated() }
-                        saved.parts[key] = part; try await onCheckpoint(saved)
+                        saved.parts[key] = part
+                        saved.reduceBindings = saved.reduceBindings ?? [:]
+                        saved.reduceBindings?[key] = groupBinding
+                        try await onCheckpoint(saved)
                     }
                     // Eine leere oder vollständig verworfene Verdichtung darf belegte Map-Ergebnisse nicht löschen.
                     guard !part.items.isEmpty else { return concatenated() }
@@ -505,9 +540,11 @@ public struct MinutesPipeline: Sendable {
                     rejected += part.rejected
                 }
                 if reduced.count >= parts.count {
-                    let before = try await tokens(encode(parts), counted: counted)
-                    let after = try await tokens(encode(reduced), counted: counted)
-                    guard after < before else { return concatenated() }
+                    do {
+                        let before = try await tokens(encode(parts), counted: counted)
+                        let after = try await tokens(encode(reduced), counted: counted)
+                        guard after < before else { return concatenated() }
+                    } catch ModelFailure.unavailable { return concatenated() }
                 }
                 parts = reduced
             }

@@ -89,7 +89,7 @@ private final class MinutesRecoveryProbe {
 }
 
 final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
-    func testCountingModeAndTokenizerVersionInvalidateSameSizedCheckpoint() async throws {
+    func testCountingModeAndTokenizerVersionKeepCompletedCheckpoint() async throws {
         let input = [segment()]
         let original = MinutesProbe()
         _ = try await pipeline(original, divisor: 4).run(segments: input, consent: consent,
@@ -101,9 +101,7 @@ final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
             _ = try await pipeline(changed, divisor: divisor, version: version).run(segments: input, consent: consent,
                 checkpoint: checkpoint, onCheckpoint: { await changed.save($0) })
             let calls = await changed.calls.count
-            let replacement = await changed.checkpoint
-            XCTAssertEqual(calls, 1, "Even equal-sized chunks must not reuse a differently counted checkpoint")
-            XCTAssertNotEqual(replacement?.binding, checkpoint?.binding)
+            XCTAssertEqual(calls, 0, "A completed plan survives a missing or updated tokenizer")
         }
     }
 
@@ -131,23 +129,34 @@ final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(fallbackCheckpoint?.binding.contains(":utf8-v1:") == true)
     }
 
-    func testChangedChunkBoundariesCannotReusePartsWithSameCountingAPI() async throws {
-        let input = [segment(String(repeating: "Test ", count: 5000))]
+    func testPersistedPlanResumesExactlyMissingMapsWithUnavailableOrChangedCounter() async throws {
+        let input = [segment(String(repeating: "Test ", count: 20000))]
         let before = MinutesProbe()
-        _ = try await pipeline(before, divisor: 4).run(segments: input, consent: consent,
-            onCheckpoint: { await before.save($0) })
+        await before.stop(at: 3)
+        do {
+            _ = try await pipeline(before, divisor: 4).run(segments: input, consent: consent,
+                onCheckpoint: { await before.save($0) })
+            XCTFail("Interrupted after two maps")
+        } catch { XCTAssertEqual(error as? ModelFailure, .unavailable) }
         let original = await before.checkpoint
-        let checkpoint = try XCTUnwrap(original)
+        let checkpoint = try JSONDecoder().decode(MinutesCheckpoint.self,
+            from: JSONEncoder().encode(try XCTUnwrap(original)))
         XCTAssertNotNil(checkpoint.parts["map:1"])
-        let after = MinutesProbe()
-        _ = try await pipeline(after, divisor: 8).run(segments: input, consent: consent, checkpoint: checkpoint,
-            onCheckpoint: { await after.save($0) })
-        let calls = await after.calls.count
-        let changed = await after.checkpoint
-        let replacement = try XCTUnwrap(changed)
-        XCTAssertEqual(calls, 1)
-        XCTAssertNil(replacement.parts["map:1"])
-        XCTAssertNotEqual(replacement.binding, checkpoint.binding)
+        for divisor in [nil, 8, 2] as [Int?] {
+            let after = MinutesProbe()
+            // Einmal nil beim Start muss ebenfalls ohne Neuplanung funktionieren.
+            if divisor == 8 { await after.failCounting(at: [1]) }
+            let result = try await pipeline(after, divisor: divisor, version: "updated-tokenizer").run(
+                segments: input, consent: consent, checkpoint: checkpoint,
+                onCheckpoint: { await after.save($0) })
+            let calls = await after.calls
+            let maps = calls.filter { $0.messages.last?.text.hasPrefix("[{\"evidence\":") != true }
+            XCTAssertGreaterThan(try XCTUnwrap(result.totalSections), 2)
+            XCTAssertEqual(maps.count, try XCTUnwrap(result.totalSections) - 2)
+            let replacement = await after.checkpoint
+            XCTAssertEqual(replacement?.binding, checkpoint.binding)
+            XCTAssertEqual(replacement?.parts["map:0"], checkpoint.parts["map:0"])
+        }
     }
 
     func testLegacyCountingBindingRestartsOnceAndRetainsOldPartsOnDisk() async throws {
@@ -186,29 +195,68 @@ final class MinutesPipelineTests: XCTestCase, @unchecked Sendable {
         _ = try await pipeline(resumed).run(segments: [input], consent: consent, checkpoint: migrated.minutesCheckpoint)
         let resumedCalls = await resumed.calls.count
         XCTAssertEqual(resumedCalls, 0, "The new binding must resume rather than restart again")
+        let otherRoute = String(decoding: try JSONEncoder().encode(ModelRoute.local(modelId: "other")), as: UTF8.self)
+        try await reopened.saveMinutesCheckpoint(doc.id, checkpoint:
+            .init(binding: "[]{}" + otherRoute + "minutes", parts: current.parts))
+        let withBothRoutes = try await reopened.load(doc.id)
+        XCTAssertEqual(withBothRoutes.localMinutesCheckpoints?.count, 2)
+        // Ein fehlgeschlagenes finales Speichern darf die Teilstände nicht vorab bereinigen.
+        do {
+            try await reopened.savePipelineMinutes(doc.id, result: result,
+                event: .init(operation: "summary", model: "test", completedAt: Date(), durationMS: .nan, isAI: true))
+            XCTFail("Non-finite event must fail JSON encoding")
+        } catch { XCTAssertTrue(error is EncodingError) }
+        let afterFailure = try await reopened.load(doc.id)
+        XCTAssertEqual(afterFailure.minutesCheckpoint, withBothRoutes.minutesCheckpoint)
+        XCTAssertEqual(afterFailure.localMinutesCheckpoints, withBothRoutes.localMinutesCheckpoints)
+        XCTAssertEqual(afterFailure.previousMinutesCheckpoints, withBothRoutes.previousMinutesCheckpoints)
         try await reopened.savePipelineMinutes(doc.id, result: result,
             event: .init(operation: "summary", model: "test", completedAt: Date(), durationMS: 1, isAI: true))
         let completed = try await reopened.load(doc.id)
-        XCTAssertTrue(completed.previousMinutesCheckpoints?.contains(legacy) == true)
-        XCTAssertTrue(completed.previousMinutesCheckpoints?.contains(current) == true)
+        XCTAssertNil(completed.minutesCheckpoint)
+        XCTAssertNil(completed.localMinutesCheckpoints)
+        XCTAssertNil(completed.previousMinutesCheckpoints)
         let original = try await reopened.originalURL(doc.id)
         XCTAssertEqual(try Data(contentsOf: original), audio)
         XCTAssertEqual(completed.liveSegments, [input])
     }
 
+    func testReduceCheckpointIsNotReusedAfterActualRegrouping() async throws {
+        let input = [segment(String(repeating: "Test ", count: 80000))]
+        let before = MinutesProbe()
+        _ = try await pipeline(before, divisor: 4).run(segments: input, consent: consent,
+            onCheckpoint: { await before.save($0) })
+        let original = await before.checkpoint
+        let checkpoint = try XCTUnwrap(original)
+        XCTAssertNotNil(checkpoint.parts["reduce:1:0"])
+        let after = MinutesProbe()
+        _ = try await pipeline(after, divisor: 1).run(segments: input, consent: consent, checkpoint: checkpoint)
+        let calls = await after.calls
+        XCTAssertGreaterThan(calls.count, 1, "The changed counter must create several reduce groups")
+        XCTAssertTrue(calls.allSatisfy { $0.messages.last?.text.hasPrefix("[{\"evidence\":") == true })
+        var withoutCachedReduce = checkpoint
+        withoutCachedReduce.parts = checkpoint.parts.filter { !$0.key.hasPrefix("reduce:") }
+        let control = MinutesProbe()
+        _ = try await pipeline(control, divisor: 1).run(segments: input, consent: consent, checkpoint: withoutCachedReduce)
+        let controlCalls = await control.calls
+        XCTAssertEqual(calls.count, controlCalls.count, "A differently grouped reduce must perform the same work as no cache")
+    }
+
     func testFinalLiveDuplicateIsAnalyzedOnceWithoutRewritingInput() async throws {
-        let text = "Test wir haben den Auftrag verstanden."
+        let text = "Test wir haben den Auftrag heute gemeinsam richtig verstanden."
         let final = LiveSegment(id: "final:0", start: 0, end: 5, text: text)
-        let refined = LiveSegment(id: "a", start: 0.2, end: 5.2, text: text, refined: true)
-        let input = [final, refined]
-        let probe = MinutesProbe()
-        _ = try await pipeline(probe).run(segments: input, consent: consent)
-        let calls = await probe.calls
-        let sent = try XCTUnwrap(calls.first?.messages.last?.text)
-        let analyzed = try JSONDecoder().decode([LiveSegment].self, from: Data(sent.utf8))
-        XCTAssertEqual(analyzed, [refined])
-        XCTAssertEqual(MinutesFallback.build(segments: input).items.count, 1)
-        XCTAssertEqual(input, [final, refined])
+        for liveText in [text, text.replacingOccurrences(of: "richtig", with: "rechtlich")] {
+            let refined = LiveSegment(id: "a", start: 0.2, end: 5.2, text: liveText, refined: true)
+            let input = [final, refined]
+            let probe = MinutesProbe()
+            _ = try await pipeline(probe).run(segments: input, consent: consent)
+            let calls = await probe.calls
+            let sent = try XCTUnwrap(calls.first?.messages.last?.text)
+            let analyzed = try JSONDecoder().decode([LiveSegment].self, from: Data(sent.utf8))
+            XCTAssertEqual(analyzed, [refined])
+            XCTAssertEqual(MinutesFallback.build(segments: input).items.count, 1)
+            XCTAssertEqual(input, [final, refined])
+        }
     }
 
     func testLegacyCheckpointResumesAfterArchiveRestartWithAnotherModelFirst() async throws {
