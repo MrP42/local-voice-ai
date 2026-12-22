@@ -178,7 +178,10 @@ public enum LiveRefinement {
                     $0.start < s.end && $0.end > s.start
                         && compatibleSpeakers(s, $0)
                 }.sorted { $0.start == $1.start ? $0.id < $1.id : $0.start < $1.start }
-                if preservesMeaning(s.text, covering.map(\.text).joined(separator: " ")),
+                // Innerhalb der üblichen Zeitdrift bleibt der Bedeutungsvergleich strikt.
+                // Zusätzliche Rede außerhalb darf eigene Zahlen, Verneinungen und Fragen haben.
+                let extendsBeyond = covering.contains { $0.start < s.start - 0.75 || $0.end > s.end + 0.75 }
+                if preservesMeaning(s.text, covering.map(\.text).joined(separator: " "), allowingAdditional: extendsBeyond),
                    fullyCovered(start: s.start, end: s.end, by: covering) {
                     replacements[s.id] = covering.max {
                         min($0.end, s.end) - max($0.start, s.start) < min($1.end, s.end) - max($1.start, s.start)
@@ -203,30 +206,50 @@ public enum LiveRefinement {
         }.filter { !$0.isEmpty }
     }
 
-    private static func preservesMeaning(_ a: String, _ b: String) -> Bool {
-        guard a.contains("?") == b.contains("?") else { return false }
+    private static func preservesMeaning(_ a: String, _ b: String, allowingAdditional: Bool = false) -> Bool {
         let numbers = try! NSRegularExpression(pattern: #"[+-]?\d+(?:[.,:/-]\d+)*%?"#)
-        func values(_ text: String) -> [String] {
-            numbers.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
-                Range($0.range, in: text).map { String(text[$0]) }
-            }
-        }
         let negations: Set<String> = ["nicht", "nichts", "nie", "niemals", "nein", "kein", "keine", "keinen",
             "keinem", "keiner", "keines", "keinerlei", "keineswegs", "keinesfalls", "niemand", "niemanden", "niemandem",
             "nirgends", "nirgendwo", "weder", "ohne", "no", "not", "never", "nothing", "none", "nobody", "nowhere",
             "neither", "nor", "without", "cannot"]
-        func negatives(_ text: String) -> [String] {
-            words(text.replacingOccurrences(of: "’", with: "'")).filter { negations.contains($0) || $0.hasSuffix("n't") }
-        }
         let numberWord = try! NSRegularExpression(pattern:
             #"^(?:(?:null|eins?|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf|dreizehn|vierzehn|fünfzehn|sechzehn|siebzehn|achtzehn|neunzehn|zwanzig|dreißig|vierzig|fünfzig|sechzig|siebzig|achtzig|neunzig|hundert|tausend|millionen?|milliarden?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|millions?|billions?)(?:und|-)?)+$"#)
-        func numericWords(_ text: String) -> [String] {
-            words(text).filter { word in
-                word.contains(where: { $0.isNumber })
-                    || numberWord.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)) != nil
+        // Führende Satzzeichen gehören nicht zur Position eines Wortmerkmals.
+        let wordTokens = try! NSRegularExpression(pattern: #"[^\s.,;:!?]\S*"#)
+        func markers(_ text: String) -> [String] {
+            let text = text.precomposedStringWithCanonicalMapping.lowercased()
+            let extent = NSRange(text.startIndex..., in: text)
+            var found: [(offset: Int, key: String)] = []
+            for match in numbers.matches(in: text, range: extent) {
+                if let range = Range(match.range, in: text) {
+                    found.append((match.range.location, "number:" + String(text[range])))
+                }
             }
+            for match in wordTokens.matches(in: text, range: extent) {
+                guard let range = Range(match.range, in: text) else { continue }
+                let word = String(text[range]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?"))
+                if word.contains(where: { $0.isNumber })
+                    || numberWord.firstMatch(in: word, range: NSRange(word.startIndex..., in: word)) != nil {
+                    found.append((match.range.location, "number-word:" + word))
+                }
+                let negative = word.replacingOccurrences(of: "’", with: "'")
+                if negations.contains(negative) || negative.hasSuffix("n't") {
+                    found.append((match.range.location, "negation:" + negative))
+                }
+            }
+            for (offset, unit) in text.utf16.enumerated() where unit == 63 {
+                found.append((offset, "question"))
+            }
+            // Alle Merkmalarten gemeinsam ordnen; auch Anzahl und Reihenfolge erhalten.
+            return found.sorted { $0.offset == $1.offset ? $0.key < $1.key : $0.offset < $1.offset }.map { $0.key }
         }
-        return values(a) == values(b) && numericWords(a) == numericWords(b) && negatives(a) == negatives(b)
+        let required = markers(a), actual = markers(b)
+        if !allowingAdditional { return required == actual }
+        var index = 0
+        for marker in actual where index < required.count {
+            if marker == required[index] { index += 1 }
+        }
+        return index == required.count
     }
 
     /// Begrenzte Wort-Editierdistanz: ab acht Wörtern höchstens ein Unterschied je acht.
