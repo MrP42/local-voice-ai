@@ -1250,6 +1250,6 @@ private struct ReadingTabTitle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .navigationTitle("Vorlesen")
-            .toolbarTitleDisplayMode(.inlineLarge)
+            .tabTitleMode()
     }
 }

@@ -20,6 +20,10 @@ Patrick 10.12.2026 (Gerät): „Die drei Punkte oben rechts haben immer noch kei
 noch unter dem Plus aufgeführt“. Jede Kopfzeile trägt deshalb ganz rechts das Menü „Mehr“ (`MoreMenu`, „…“) mit den
 Einstellungen; das Plus fügt nur hinzu. In „Gespräche“ steht dort auch „Ablage öffnen“, in „Bibliothek“ „Konto und Sync“.
 Drei Symbole, alle rechts; links nichts (ein Symbol links verdrängt iOS in ein „…“ ohne Funktion).
+
+lva#1194 (Mac-Bilder zu #1206): Bei Bedienungshilfen-Schriftgrößen wird der große Titel neben drei Symbolen gekürzt
+(„Gespr…“). Alle Seiten setzen den Titelmodus deshalb über `.tabTitleMode()` (`TabTitleMode`): `.inlineLarge` wie bisher,
+bei `dynamicTypeSize.isAccessibilitySize` `.large` (Titel in eigener Zeile unter den Knöpfen).
 """
 import pathlib
 import re
@@ -58,27 +62,48 @@ TAB_ROOTS = {
 # Seiten mit der gemeinsamen Kopfzeile: die drei Reiter und die Ablage (Unterseite, über den Knopf oben).
 TABS = {
     "Gespräche": ("iPhone/MeetingLibrary.swift",
-                  '.navigationTitle("Gespräche").toolbarTitleDisplayMode(.inlineLarge)',
+                  '.navigationTitle("Gespräche").tabTitleMode()',
                   '.searchable(text: $query, prompt: "Titel, Person oder Inhalt")'),
     "Vorlesen": ("iPhone/Library/ReadingPagesViews.swift",
-                 '.navigationTitle("Vorlesen")\n            .toolbarTitleDisplayMode(.inlineLarge)',
+                 '.navigationTitle("Vorlesen")\n            .tabTitleMode()',
                  '.searchable(text: $query, prompt: "Titel oder Text")'),
     "Bibliothek": ("iPhone/Library/LibraryViews.swift",
                    '.navigationTitle("Bibliothek")\n'
                    '        // Kopfzeile und Suche wie in allen Reitern (Patrick 05.12.2026): großer Titel oben in der Leiste,\n'
                    '        // Suche in Standardplatzierung (rund, erscheint beim Herunterziehen) statt eines eigenen Suchfelds im Inhalt.\n'
-                   '        .toolbarTitleDisplayMode(.inlineLarge)',
+                   '        .tabTitleMode()',
                    '.searchable(text: $query, prompt: "Titel oder Autor suchen")'),
     "Ablage": ("iPhone/Ablage/AblageViews.swift",
                '.navigationTitle("Ablage")\n'
                '        // Kopfzeile und Suche wie in allen Reitern: großer Titel oben in der Leiste, Suche beim Herunterziehen.\n'
-               '        .toolbarTitleDisplayMode(.inlineLarge)',
+               '        .tabTitleMode()',
                '.searchable(text: $frage, prompt: "Dateien und Inhalte suchen")'),
 }
 
 
 def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
+
+
+TITLE_MODE = ("struct TabTitleMode: ViewModifier {\n"
+              "    @Environment(\\.dynamicTypeSize) private var size\n"
+              "    func body(content: Content) -> some View {\n"
+              "        content.toolbarTitleDisplayMode(size.isAccessibilitySize ? .large : .inlineLarge)\n"
+              "    }\n"
+              "}\n")
+TITLE_MODE_CALL = "    func tabTitleMode() -> some View { modifier(TabTitleMode()) }\n"
+
+
+def title_mode_guard(sources):
+    """Ein Titelmodus für alle Seiten: `.inlineLarge`, bei Bedienungshilfen-Größen `.large`; kein fester `.inlineLarge` daneben
+    (Detailseiten in denselben Dateien behalten ihren eigenen Modus)."""
+    button = sources[BUTTON]
+    assert button.count(TITLE_MODE) == 1 and button.count(TITLE_MODE_CALL) == 1
+    assert button.count("struct TabTitleMode") == 1 and button.count("func tabTitleMode(") == 1
+    for name, (path, _, _) in TABS.items():
+        source = sources[path]
+        assert ".tabTitleMode()" in source, name
+        assert "toolbarTitleDisplayMode(.inlineLarge)" not in source, name
 
 
 def header_guard(sources):
@@ -217,7 +242,7 @@ def reading_title_guard(source):
     Gruppe darum trägt nur Hintergrund und Leiste."""
     assert source.count('.navigationTitle("Vorlesen")') == 1
     title = source.split("private struct ReadingTabTitle: ViewModifier {", 1)[1]
-    assert '            .navigationTitle("Vorlesen")\n            .toolbarTitleDisplayMode(.inlineLarge)\n' in title
+    assert '            .navigationTitle("Vorlesen")\n            .tabTitleMode()\n' in title
     tab = source.split(TAB_ROOTS["Vorlesen"], 1)[1]
     tab = tab[:re.search(r"\n}\n", tab).start()]
     assert tab.count(".modifier(ReadingTabTitle())") == 3
@@ -325,7 +350,7 @@ class TabHeaderTests(unittest.TestCase):
             "Liste ohne Titel": source.replace('prompt: "Titel oder Text")\n        .modifier(ReadingTabTitle())', 'prompt: "Titel oder Text")', 1),
             "Titel zusätzlich an der Gruppe": source.replace("            .background(VoicePalette.background)\n            .toolbar {",
                                                              "            .background(VoicePalette.background)\n            .navigationTitle(\"Vorlesen\")\n            .toolbar {", 1),
-            "Titelmodus fehlt": source.replace('            .navigationTitle("Vorlesen")\n            .toolbarTitleDisplayMode(.inlineLarge)\n',
+            "Titelmodus fehlt": source.replace('            .navigationTitle("Vorlesen")\n            .tabTitleMode()\n',
                                                '            .navigationTitle("Vorlesen")\n', 1),
         }
         for what, changed in probes.items():
@@ -425,16 +450,16 @@ class TabHeaderTests(unittest.TestCase):
         probes = [
             ("iPhone/MeetingLibrary.swift", '.searchable(text: $query, prompt: "Titel, Person oder Inhalt")',
              '.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Titel, Person oder Inhalt")'),
-            ("iPhone/MeetingLibrary.swift", ".toolbarTitleDisplayMode(.inlineLarge)", ".navigationBarTitleDisplayMode(.inline)"),
+            ("iPhone/MeetingLibrary.swift", ".tabTitleMode()", ".navigationBarTitleDisplayMode(.inline)"),
             ("iPhone/Library/ReadingPagesViews.swift", '.searchable(text: $query, prompt: "Titel oder Text")',
              '.searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Titel oder Text")'),
             ("iPhone/Library/LibraryViews.swift", '        .searchable(text: $query, prompt: "Titel oder Autor suchen")\n', ""),
             ("iPhone/Library/LibraryViews.swift", "            VStack(alignment: .leading, spacing: 16) {\n                ScrollView(.horizontal",
              '            VStack(alignment: .leading, spacing: 16) {\n                TextField("Titel oder Autor suchen", text: $query)\n                ScrollView(.horizontal'),
-            ("iPhone/Library/LibraryViews.swift", "        .toolbarTitleDisplayMode(.inlineLarge)\n        .searchable", "        .searchable"),
+            ("iPhone/Library/LibraryViews.swift", "        .tabTitleMode()\n        .searchable", "        .searchable"),
             ("iPhone/Ablage/AblageViews.swift", '.searchable(text: $frage, prompt: "Dateien und Inhalte suchen")',
              '.searchable(text: $frage, placement: .navigationBarDrawer(displayMode: .always), prompt: "Dateien und Inhalte suchen")'),
-            ("iPhone/Ablage/AblageViews.swift", ".toolbarTitleDisplayMode(.inlineLarge)", ".navigationBarTitleDisplayMode(.large)"),
+            ("iPhone/Ablage/AblageViews.swift", ".tabTitleMode()", ".navigationBarTitleDisplayMode(.large)"),
         ]
         for path, old, new in probes:
             changed = dict(sources)
@@ -442,6 +467,27 @@ class TabHeaderTests(unittest.TestCase):
             self.assertNotEqual(changed[path], sources[path], old)
             with self.subTest(counterprobe=(path, old)), self.assertRaises(AssertionError):
                 header_guard(changed)
+
+    def test_titles_get_their_own_line_at_accessibility_sizes(self):
+        paths = {BUTTON} | {path for path, _, _ in TABS.values()}
+        sources = {path: read(path) for path in paths}
+        title_mode_guard(sources)
+        probes = [
+            (BUTTON, "size.isAccessibilitySize ? .large : .inlineLarge", ".inlineLarge"),
+            (BUTTON, "size.isAccessibilitySize ? .large : .inlineLarge", "size.isAccessibilitySize ? .inline : .inlineLarge"),
+            (BUTTON, "size.isAccessibilitySize ? .large", "size >= .xxxLarge ? .large"),
+            (BUTTON, TITLE_MODE_CALL, "    func tabTitleMode() -> some View { self }\n"),
+            ("iPhone/MeetingLibrary.swift", ".tabTitleMode()", ".toolbarTitleDisplayMode(.inlineLarge)"),
+            ("iPhone/Library/LibraryViews.swift", ".tabTitleMode()", ".tabTitleMode().toolbarTitleDisplayMode(.inlineLarge)"),
+            ("iPhone/Library/ReadingPagesViews.swift", ".tabTitleMode()", ".toolbarTitleDisplayMode(.inlineLarge)"),
+            ("iPhone/Ablage/AblageViews.swift", ".tabTitleMode()", ".navigationBarTitleDisplayMode(.large)"),
+        ]
+        for path, old, new in probes:
+            changed = dict(sources)
+            changed[path] = sources[path].replace(old, new, 1)
+            self.assertNotEqual(changed[path], sources[path], old)
+            with self.subTest(counterprobe=(path, old, new)), self.assertRaises(AssertionError):
+                title_mode_guard(changed)
 
 
 if __name__ == "__main__":
