@@ -11914,7 +11914,20 @@
     "gespraeche": "Conversations",
     "quellen": "Sources",
     "fehlerStart": "The project conversation could not be started.",
-    "weg": "This project no longer exists."
+    "weg": "This project no longer exists.",
+    "einstellungen": {
+      "oeffnen": "Project settings",
+      "titel": "Project settings",
+      "schliessen": "Close settings",
+      "name": "Name",
+      "anweisungen": "Instructions for the AI",
+      "anweisungenHinweis": "Tone, form and focus of the answers in this project. Instructions do not unlock sources, tools or permissions.",
+      "platzhalter": "For example: answer briefly, in plain language, and cite the source for every statement.",
+      "zeichen": "{{anzahl}} of {{max}} characters",
+      "klasse": "Protection class: {{klasse}}",
+      "speichern": "Save",
+      "abbrechen": "Cancel"
+    }
   },
   "firmenrichtlinie": {
     "gesperrt": {

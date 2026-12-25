@@ -45,6 +45,8 @@ use wai_security::Principal;
 
 /// Hoechstlaenge von Titeln in Eintraegen (Vertrag `project-entry.title`).
 const MAX_TITEL: usize = 300;
+/// Hoechstlaenge der Raum-Anweisungen in Zeichen (lva#1242 X1).
+pub const MAX_ANWEISUNGEN: usize = 4000;
 /// Freischaltung der KI im Projekt (lva#365 P4c-4, Codex-Auflage 3). Alle Wege (Chat, Sprache,
 /// Recherche, KI-Dokument, Stapel) laufen über das Versandtor (`tor.rs`); erst damit ist die Sperre
 /// aufgehoben.
@@ -151,6 +153,8 @@ pub struct SuiteProjekt {
     pub id: String,
     pub title: String,
     pub goal: Option<String>,
+    /// Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor hängt sie abgegrenzt ans System an.
+    pub instructions: Option<String>,
     pub data_class: String,
     pub special_category: bool,
     pub archived: bool,
@@ -241,6 +245,7 @@ pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
         id: p.id.clone(),
         title: p.title.clone(),
         goal: p.goal.clone(),
+        instructions: p.instructions.clone(),
         data_class: klasse_text(p.data_class).into(),
         special_category: p.special_category,
         archived: p.archived,
@@ -431,6 +436,44 @@ impl ProjektDienst {
         neu.special_category = besondere_kategorie;
         let p = self.verz.projekt_anlegen(&self.principal, neu).await?;
         Ok(proj_aus(&p, 0))
+    }
+
+    /// Raum-Einstellungen (lva#1242 X1/X2): Titel und Anweisungen. `revision` ist der Stand, den die
+    /// Oberfläche gesehen hat; weicht er ab, scheitert die Änderung. Leere Anweisungen entfernen sie.
+    /// Laufende Läufe des Projekts werden widerrufen, damit keiner mit alten Anweisungen endet.
+    pub async fn einstellungen(
+        &self,
+        id: &str,
+        titel: &str,
+        anweisungen: &str,
+        revision: &str,
+    ) -> Res<SuiteProjekt> {
+        let titel = titel.trim();
+        if titel.is_empty() {
+            return Err(Fehler::ungueltig("Der Titel darf nicht leer sein."));
+        }
+        let anweisungen = anweisungen.trim();
+        if anweisungen.chars().count() > MAX_ANWEISUNGEN {
+            return Err(Fehler::ungueltig("Die Anweisungen sind zu lang."));
+        }
+        let revision: i64 = revision.parse().map_err(|_| stand_veraltet())?;
+        let p = self
+            .verz
+            .projekt_aendern(
+                &self.principal,
+                id,
+                revision,
+                Aenderung {
+                    title: Some(clip(titel, 200)),
+                    instructions: Some((!anweisungen.is_empty()).then(|| anweisungen.to_string())),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        self.widerrufen(id);
+        self.protokoll("einstellungen", id, "ok", "konfiguration_geaendert");
+        let h = self.herkunft().await?;
+        Ok(proj_aus(&p, self.anzahl(id, &h).await))
     }
 
     /// Web-Freigabe je Projekt (Opt-in, ADR-0026 Abschnitt 4); jede Aenderung wird protokolliert.

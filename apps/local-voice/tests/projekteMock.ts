@@ -633,13 +633,14 @@ export const installProjekteKontextMock = async (page: Page) => {
       id: p.id,
       title: p.title,
       goal: null,
+      instructions: p.instructions ?? null,
       dataClass: "PERSONAL",
       specialCategory: false,
       archived: false,
-      webResearchEnabled: false,
+      webResearchEnabled: p.web ?? false,
       // Absichtlich NICHT die Laenge der Eintraege: die Oberflaeche darf diesen Zaehler nicht nehmen.
       entryCount: 99,
-      revision: "1",
+      revision: String(p.rev ?? 1),
     });
     const entfernen = (pid: string, link: string) => {
       const vorher = K.entries[pid].length;
@@ -675,6 +676,26 @@ export const installProjekteKontextMock = async (page: Page) => {
           break;
         case "projekte_liste":
           return K.projekte.map(projektSicht);
+        // lva#1242 X2: wie der Kern – Stand prüfen, Titel kürzen, leere Anweisungen entfernen.
+        case "projekt_einstellungen": {
+          w.__calls?.push({ cmd, args });
+          const p = K.projekte.find((x: any) => x.id === args.id);
+          if (String(p.rev ?? 1) !== args.revision)
+            throw new Error(
+              "projekte.conflict: Das Projekt wurde zwischenzeitlich geändert. Bitte neu laden.",
+            );
+          p.title = args.titel.trim();
+          p.instructions = args.anweisungen.trim() || null;
+          p.rev = (p.rev ?? 1) + 1;
+          return projektSicht(p);
+        }
+        case "projekt_web_freigabe": {
+          w.__calls?.push({ cmd, args });
+          const p = K.projekte.find((x: any) => x.id === args.id);
+          p.web = args.an;
+          p.rev = (p.rev ?? 1) + 1;
+          return projektSicht(p);
+        }
         case "projekt_eintraege":
           return (K.entries[args.suiteId] ?? []).map((e: any) =>
             sicht(args.suiteId, e),

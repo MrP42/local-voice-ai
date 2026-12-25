@@ -2156,6 +2156,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             projekte::befehle::projekte_liste,
             projekte::befehle::projekt_anlegen,
             projekte::befehle::projekt_web_freigabe,
+            projekte::befehle::projekt_einstellungen,
             projekte::befehle::projekt_loeschen,
             projekte::befehle::projekt_eintraege,
             projekte::befehle::projekt_ordner_verknuepfen,
