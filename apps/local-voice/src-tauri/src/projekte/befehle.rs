@@ -27,7 +27,13 @@ const MODELL: &str = "app";
 #[tauri::command]
 #[specta::specta]
 pub async fn projekte_liste(z: State<'_, ProjekteZustand>) -> Antwort<Vec<SuiteProjekt>> {
-    Ok(z.dienste().await?.projekte.projekte().await?)
+    let d = z.dienste().await?;
+    // Eine Liste für Gespräche, Vorlesen und Start (lva#1211): ein gescheiterter Angleich
+    // verhindert die Anzeige nicht, der nächste Aufruf versucht es erneut.
+    if let Err(e) = d.projekte.gemeinsam_angleichen().await {
+        log::warn!("Projekte angleichen gescheitert: {}", e.code);
+    }
+    Ok(d.projekte.projekte().await?)
 }
 
 #[tauri::command]
