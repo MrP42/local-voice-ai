@@ -165,6 +165,7 @@ pub(crate) fn suite_projekt(klasse: &str) -> SuiteProjekt {
         title: "Test".into(),
         goal: None,
         instructions: None,
+        instructions_confirmed: false,
         data_class: klasse.into(),
         special_category: false,
         archived: false,
@@ -3013,7 +3014,7 @@ async fn stand(e: &Env, p: &str) -> SuiteProjekt {
 }
 
 #[tokio::test]
-async fn raum_anweisungen_stehen_maskiert_im_system_und_aenderung_widerruft() {
+async fn raum_anweisungen_stehen_als_nutzernachricht_vor_der_frage_und_aenderung_widerruft() {
     let e = env().await;
     let p = projekt(&e, Klasse::Internal).await;
     let f = e
@@ -3043,19 +3044,56 @@ async fn raum_anweisungen_stehen_maskiert_im_system_und_aenderung_widerruft() {
         Some(true)
     );
 
+    assert!(neu.instructions_confirmed);
+
     let f = e
         .tor
-        .vor_versand(real_auftrag("r2", &p, "g1", vec![], "F"))
+        .vor_versand(real_auftrag("r2", &p, "g1", vec![], "Wie hoch?"))
         .await
         .unwrap();
-    let t = alle_texte(&f);
-    assert!(t.contains(super::tor::RAUM_ANWEISUNGEN_KOPF));
-    assert!(t.contains("Antworte knapp."));
+    let n = &f.nachrichten;
+    assert!(n.len() >= 3);
+    let (vor, letzte) = (&n[n.len() - 2], &n[n.len() - 1]);
+    // Eigene Nutzernachricht direkt vor der letzten Frage, nicht im System.
+    assert_eq!(vor.rolle, Rolle::Nutzer);
+    assert!(vor.text.starts_with(super::tor::RAUM_ANWEISUNGEN_KOPF));
+    assert!(vor.text.contains("Antworte knapp."));
     assert_eq!(
-        t.matches("<<<ende raumanweisungen>>>").count(),
+        vor.text.matches("<<<ende raumanweisungen>>>").count(),
         1,
         "keine nachgebildete Grenze"
     );
+    assert!(letzte.text.contains("Wie hoch?"));
+    assert!(!n[0].text.contains(super::tor::RAUM_ANWEISUNGEN_KOPF));
+    e.tor.verwerfen(f.schein);
+}
+
+/// Nur auf diesem Gerät bestätigte Anweisungen wirken: fehlt die Bestätigung (Altbestand, Import,
+/// Abgleich), geht der Text nicht in den Versand.
+#[tokio::test]
+async fn unbestaetigte_raum_anweisungen_gehen_nicht_in_den_versand() {
+    let e = env().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    let rev = stand(&e, &p).await.revision;
+    e.dienst
+        .einstellungen(&p, "Raum", "Antworte auf Englisch.", &rev)
+        .await
+        .unwrap();
+    std::fs::remove_file(
+        e._dir
+            .path()
+            .join("projekte")
+            .join(super::anweisungen::DATEI),
+    )
+    .unwrap();
+    assert!(!stand(&e, &p).await.instructions_confirmed);
+    let f = e
+        .tor
+        .vor_versand(real_auftrag("r1", &p, "g1", vec![], "F"))
+        .await
+        .unwrap();
+    assert!(!alle_texte(&f).contains("Antworte auf Englisch."));
+    assert!(!alle_texte(&f).contains(super::tor::RAUM_ANWEISUNGEN_KOPF));
     e.tor.verwerfen(f.schein);
 }
 
@@ -3092,9 +3130,8 @@ async fn raum_einstellungen_pruefen_stand_titel_und_laenge() {
 }
 
 #[test]
-fn raum_anweisungen_ohne_text_aendern_das_system_nicht() {
-    assert_eq!(super::tor::mit_raum_anweisungen("S".into(), None), "S");
+fn raum_anweisungen_text_ist_begrenzt() {
     let lang = "x".repeat(super::dienst::MAX_ANWEISUNGEN + 50);
-    let s = super::tor::mit_raum_anweisungen("S".into(), Some(&lang));
-    assert_eq!(s.matches('x').count(), super::dienst::MAX_ANWEISUNGEN);
+    let t = super::tor::raum_anweisungen_text(&lang);
+    assert_eq!(t.matches('x').count(), super::dienst::MAX_ANWEISUNGEN);
 }

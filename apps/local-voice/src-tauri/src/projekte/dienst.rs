@@ -31,7 +31,7 @@ use super::herkunft::{
 use super::kontext::{self, Form, Kontext, KontextForm, Mitglied, Schalter, Sorte};
 use super::quellen::LvaQuellen;
 use super::recherche::RechercheStore;
-use super::{Fehler, Res};
+use super::{anweisungen, Fehler, Res};
 use serde::Serialize;
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -155,6 +155,8 @@ pub struct SuiteProjekt {
     pub goal: Option<String>,
     /// Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor hängt sie abgegrenzt ans System an.
     pub instructions: Option<String>,
+    /// Die Anweisungen sind auf diesem Gerät bestätigt und wirken im Versand (lva#1242 X1).
+    pub instructions_confirmed: bool,
     pub data_class: String,
     pub special_category: bool,
     pub archived: bool,
@@ -246,6 +248,7 @@ pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
         title: p.title.clone(),
         goal: p.goal.clone(),
         instructions: p.instructions.clone(),
+        instructions_confirmed: false,
         data_class: klasse_text(p.data_class).into(),
         special_category: p.special_category,
         archived: p.archived,
@@ -413,7 +416,7 @@ impl ProjektDienst {
         let alle = self.verz.projekte_auflisten(&self.principal, true).await?;
         let mut out = Vec::with_capacity(alle.len());
         for p in &alle {
-            out.push(proj_aus(p, self.anzahl(&p.id, &h).await));
+            out.push(self.mit_bestaetigung(proj_aus(p, self.anzahl(&p.id, &h).await)));
         }
         Ok(out)
     }
@@ -436,6 +439,17 @@ impl ProjektDienst {
         neu.special_category = besondere_kategorie;
         let p = self.verz.projekt_anlegen(&self.principal, neu).await?;
         Ok(proj_aus(&p, 0))
+    }
+
+    /// Setzt `instructions_confirmed` nach der gerätelokalen Bestätigung (siehe [`super::anweisungen`]).
+    /// Ohne Projektordner der App ist nichts bestätigt.
+    pub(super) fn mit_bestaetigung(&self, mut sp: SuiteProjekt) -> SuiteProjekt {
+        sp.instructions_confirmed = match (&self.ablage, sp.instructions.as_deref()) {
+            (Some(o), Some(a)) => anweisungen::Bestaetigungen::lesen(&o.join(anweisungen::DATEI))
+                .bestaetigt(&sp.id, a),
+            _ => false,
+        };
+        sp
     }
 
     /// Raum-Einstellungen (lva#1242 X1/X2): Titel und Anweisungen. `revision` ist der Stand, den die
@@ -471,9 +485,16 @@ impl ProjektDienst {
             )
             .await?;
         self.widerrufen(id);
+        // Speichern in den Einstellungen ist die ausdrückliche Bestätigung auf diesem Gerät.
+        if let Some(o) = &self.ablage {
+            let pfad = o.join(super::anweisungen::DATEI);
+            let mut b = super::anweisungen::Bestaetigungen::lesen(&pfad);
+            b.setzen(id, anweisungen);
+            b.schreiben(&pfad).map_err(quelle)?;
+        }
         self.protokoll("einstellungen", id, "ok", "konfiguration_geaendert");
         let h = self.herkunft().await?;
-        Ok(proj_aus(&p, self.anzahl(id, &h).await))
+        Ok(self.mit_bestaetigung(proj_aus(&p, self.anzahl(id, &h).await)))
     }
 
     /// Web-Freigabe je Projekt (Opt-in, ADR-0026 Abschnitt 4); jede Aenderung wird protokolliert.

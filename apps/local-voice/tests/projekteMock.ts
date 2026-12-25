@@ -634,6 +634,7 @@ export const installProjekteKontextMock = async (page: Page) => {
       title: p.title,
       goal: null,
       instructions: p.instructions ?? null,
+      instructionsConfirmed: p.bestaetigt ?? false,
       dataClass: "PERSONAL",
       specialCategory: false,
       archived: false,
@@ -686,6 +687,7 @@ export const installProjekteKontextMock = async (page: Page) => {
             );
           p.title = args.titel.trim();
           p.instructions = args.anweisungen.trim() || null;
+          p.bestaetigt = p.instructions !== null;
           p.rev = (p.rev ?? 1) + 1;
           return projektSicht(p);
         }

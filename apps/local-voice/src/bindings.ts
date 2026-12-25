@@ -16730,7 +16730,11 @@ export type SuiteProjekt = { id: string; title: string; goal: string | null;
 /**
  * Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor hängt sie abgegrenzt ans System an.
  */
-instructions: string | null; dataClass: string; specialCategory: boolean; archived: boolean;
+instructions: string | null; 
+/**
+ * Die Anweisungen sind auf diesem Gerät bestätigt und wirken im Versand (lva#1242 X1).
+ */
+instructionsConfirmed: boolean; dataClass: string; specialCategory: boolean; archived: boolean;
 /**
  * Web ist fuer dieses Projekt freigegeben (Opt-in, protokolliert).
  */

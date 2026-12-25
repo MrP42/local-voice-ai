@@ -123,6 +123,14 @@ export const RaumEinstellungen: React.FC<{
             aria-invalid={zuLang || undefined}
             data-testid="raum-einstellungen-anweisungen"
           />
+          {projekt.instructions && !projekt.instructionsConfirmed && (
+            <span
+              className="block text-sm text-text-muted"
+              data-testid="raum-einstellungen-unbestaetigt"
+            >
+              {t("projektRaum.einstellungen.unbestaetigt")}
+            </span>
+          )}
           <span
             className={`block text-right text-xs ${zuLang ? "text-red-600 dark:text-red-400" : "text-text-muted"}`}
             aria-live="polite"

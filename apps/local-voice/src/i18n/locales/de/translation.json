@@ -11926,7 +11926,8 @@
       "zeichen": "{{anzahl}} von {{max}} Zeichen",
       "klasse": "Schutzklasse: {{klasse}}",
       "speichern": "Speichern",
-      "abbrechen": "Abbrechen"
+      "abbrechen": "Abbrechen",
+      "unbestaetigt": "Diese Anweisungen wirken noch nicht. Sie gelten erst, wenn du sie hier speicherst."
     }
   },
   "firmenrichtlinie": {

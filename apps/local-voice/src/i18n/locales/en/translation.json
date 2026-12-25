@@ -11926,7 +11926,8 @@
       "zeichen": "{{anzahl}} of {{max}} characters",
       "klasse": "Protection class: {{klasse}}",
       "speichern": "Save",
-      "abbrechen": "Cancel"
+      "abbrechen": "Cancel",
+      "unbestaetigt": "These instructions are not active yet. They apply once you save them here."
     }
   },
   "firmenrichtlinie": {

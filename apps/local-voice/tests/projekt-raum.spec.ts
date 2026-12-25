@@ -442,6 +442,30 @@ test.describe("Projekte als Räume im Chat", () => {
     await expect(feld).toHaveValue("Antworte knapp und nenne die Quelle.");
   });
 
+  test("Raum-Einstellungen: unbestätigte Anweisungen werden als nicht wirksam gezeigt", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(() => {
+      const p = (window as any).__kontext.projekte.find(
+        (x: any) => x.id === "p-fin",
+      );
+      p.instructions = "Aus einem Import.";
+      p.bestaetigt = false;
+    });
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await expect(
+      page.getByTestId("raum-einstellungen-unbestaetigt"),
+    ).toBeVisible();
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await expect(
+      page.getByTestId("raum-einstellungen-unbestaetigt"),
+    ).toHaveCount(0);
+  });
+
   test("Raum-Einstellungen: geänderter Stand wird gemeldet, nichts überschrieben", async ({
     page,
   }) => {
