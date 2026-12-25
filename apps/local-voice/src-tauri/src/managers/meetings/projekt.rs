@@ -32,6 +32,8 @@ pub struct OrdnerVerweis {
     pub id: String,
     pub name: String,
     pub projekt_id: Option<String>,
+    /// Übergeordneter Ordner; `None` auf oberster Ebene.
+    pub parent_id: Option<String>,
 }
 
 fn projekt_id_gueltig(id: &str) -> bool {
@@ -47,7 +49,7 @@ impl MeetingStore {
     pub fn ordner_verweise(&self) -> Result<Vec<OrdnerVerweis>> {
         let conn = self.get_connection()?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, projekt_id FROM meeting_folders WHERE deleted_at IS NULL
+            "SELECT id, name, projekt_id, parent_id FROM meeting_folders WHERE deleted_at IS NULL
              ORDER BY sort, name COLLATE NOCASE, id",
         )?;
         let rows = stmt
@@ -56,6 +58,7 @@ impl MeetingStore {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     projekt_id: row.get(2)?,
+                    parent_id: row.get(3)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;

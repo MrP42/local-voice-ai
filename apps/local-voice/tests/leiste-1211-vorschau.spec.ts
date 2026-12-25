@@ -20,10 +20,30 @@ const morePages = (page: Page) =>
     const w = window as any;
     const now = Date.now();
     const pages = [
-      { id: "s1", title: "KI-Verordnung Art. 4 Kompetenz", preview: "Art. 4 verlangt KI-Kompetenz …", modified_ms: now - 60_000 },
-      { id: "s9", title: "Rundschreiben Posteingang", preview: "Neue Regeln für die Poststelle …", modified_ms: now - 3_600_000 },
-      { id: "s2", title: "Die drei Feen und die Wolke", preview: "Mara: Aber Wünsche sind doch schön.", modified_ms: now - 86_400_000 },
-      { id: "s3", title: "Case Podcast", preview: "Willkommen zu „Von Piloten …“", modified_ms: now - 3 * 86_400_000 },
+      {
+        id: "s1",
+        title: "KI-Verordnung Art. 4 Kompetenz",
+        preview: "Art. 4 verlangt KI-Kompetenz …",
+        modified_ms: now - 60_000,
+      },
+      {
+        id: "s9",
+        title: "Rundschreiben Posteingang",
+        preview: "Neue Regeln für die Poststelle …",
+        modified_ms: now - 3_600_000,
+      },
+      {
+        id: "s2",
+        title: "Die drei Feen und die Wolke",
+        preview: "Mara: Aber Wünsche sind doch schön.",
+        modified_ms: now - 86_400_000,
+      },
+      {
+        id: "s3",
+        title: "Case Podcast",
+        preview: "Willkommen zu „Von Piloten …“",
+        modified_ms: now - 3 * 86_400_000,
+      },
     ];
     const wrap = () => {
       const inner = w.__TAURI_INTERNALS__?.invoke;
@@ -42,32 +62,41 @@ test.describe("Vorschau lva#1211", () => {
   test.skip(!dir, "Nur mit LV_1211_SHOTS");
 
   for (const [theme, name] of themes) {
-    test(`Vorlesen-Leiste ${name}`, async ({ page }) => {
-      mkdirSync(dir, { recursive: true });
-      await installLiveMock(page);
-      await installProjekteKontextMock(page);
-      await morePages(page);
-      await page.addInitScript((t) => {
-        (window as any).__settings.theme = t;
-        localStorage.setItem("lva.ui.tts.folder", "projekt:p-fin");
-        localStorage.setItem("lva.ui.tts.activePage", "s1");
-      }, theme);
-      await page.setViewportSize({ width: 1440, height: 900 });
-      await page.goto("/");
-      await page
-        .getByRole("navigation")
-        .getByRole("button", { name: "Vorlesen", exact: true })
-        .click();
-      const leiste = page.getByTestId("reader-folders");
-      await expect(leiste.locator('[data-folder^="projekt:"]')).toHaveCount(4);
-      await page.waitForTimeout(400);
-      await page.screenshot({ path: join(dir, `vorlesen-leiste-1440-${name}.png`) });
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
-      ).toBe(true);
-    });
+    for (const breite of [1440, 900])
+      test(`Vorlesen-Leiste ${breite} ${name}`, async ({ page }) => {
+        mkdirSync(dir, { recursive: true });
+        await installLiveMock(page);
+        await installProjekteKontextMock(page);
+        await morePages(page);
+        await page.addInitScript((t) => {
+          (window as any).__settings.theme = t;
+          localStorage.setItem("lva.ui.tts.folder", "projekt:p-fin");
+          localStorage.setItem("lva.ui.tts.activePage", "s1");
+        }, theme);
+        await page.setViewportSize({ width: breite, height: 900 });
+        await page.goto("/");
+        await page
+          .getByRole("navigation")
+          .getByRole("button", { name: "Vorlesen", exact: true })
+          .click();
+        const leiste = page.getByTestId("reader-folders");
+        await expect(leiste.locator('[data-folder^="projekt:"]')).toHaveCount(
+          4,
+        );
+        await page.waitForTimeout(400);
+        await page.screenshot({
+          path: join(dir, `vorlesen-leiste-${breite}-${name}.png`),
+        });
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        ).toBe(true);
+      });
 
-    test(`Gespräche: Projekt mit offener Besprechung ${name}`, async ({ page }) => {
+    test(`Gespräche: Projekt mit offener Besprechung ${name}`, async ({
+      page,
+    }) => {
       mkdirSync(dir, { recursive: true });
       await installRecMock(page);
       await page.addInitScript((t) => {
@@ -90,11 +119,17 @@ test.describe("Vorschau lva#1211", () => {
       await openRecordings(page, 1440, 900);
       const rail = page.getByTestId("rec-sessions-scroll");
       await rail.locator('[data-project-id="f2"]').click();
-      await expect(rail.getByTestId("project-meeting-row").first()).toBeVisible();
+      await expect(
+        rail.getByTestId("project-meeting-row").first(),
+      ).toBeVisible();
       await pickMeeting(page, "m2");
-      await expect(rail.getByTestId("project-meeting-row").first()).toBeVisible();
+      await expect(
+        rail.getByTestId("project-meeting-row").first(),
+      ).toBeVisible();
       await page.waitForTimeout(400);
-      await page.screenshot({ path: join(dir, `gespraeche-projekt-1440-${name}.png`) });
+      await page.screenshot({
+        path: join(dir, `gespraeche-projekt-1440-${name}.png`),
+      });
     });
   }
 });

@@ -21,6 +21,8 @@ pub struct OrdnerKurz {
     pub id: String,
     pub name: String,
     pub projekt_id: Option<String>,
+    /// Unterordner (`Some`) werden im Angleich nie über den Namen verknüpft (lva#1211).
+    pub parent_id: Option<String>,
 }
 
 /// Vorlesen-Seite im Bestand (lva#365 P4).
@@ -49,6 +51,11 @@ pub trait LvaQuellen: Send + Sync {
     ) -> Result<(), String>;
     /// Loest den Verweis aller Ordner auf dieses Suite-Projekt; liefert deren Zahl.
     fn ordner_projekt_loesen_alle(&self, projekt_id: &str) -> Result<u32, String>;
+    /// Legt einen leeren Besprechungsordner an und liefert seine Kennung (lva#1211). Ohne
+    /// Bestand (Tests ohne Ordnerspeicher) entsteht nichts.
+    fn ordner_anlegen(&self, _name: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     /// Suite-Projekte, auf die die Ordner einer Besprechung zeigen.
     fn projekte_der_besprechung(&self, meeting_id: &str) -> Result<Vec<String>, String>;
     /// Alle Vorlesen-Seiten. `None`: Bestand nicht verfügbar; Seitenverweise bleiben dann
@@ -132,6 +139,7 @@ impl LvaQuellen for ProdQuellen {
                 id: o.id,
                 name: o.name,
                 projekt_id: o.projekt_id,
+                parent_id: o.parent_id,
             })
             .collect())
     }
@@ -156,6 +164,15 @@ impl LvaQuellen for ProdQuellen {
         self.meetings
             .ordner_projekt_loesen_alle(projekt_id)
             .map_err(text)
+    }
+
+    fn ordner_anlegen(&self, name: &str) -> Result<Option<String>, String> {
+        match self.meetings.folder_save(None, name, None) {
+            Ok(f) => Ok(Some(f.id)),
+            // Gleichnamiger Ordner: ihn verknüpft der nächste Lauf über den Namen.
+            Err(e) if e.to_string() == "folder_name_taken" => Ok(None),
+            Err(e) => Err(text(e)),
+        }
     }
 
     fn projekte_der_besprechung(&self, meeting_id: &str) -> Result<Vec<String>, String> {
