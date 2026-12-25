@@ -76,6 +76,7 @@ fn seite(e: &Env, id: &str, text: &str) {
         id: id.into(),
         titel: format!("Text {id}"),
         lesbar: true,
+        klasse: Some(wai_projekte::Klasse::Internal),
     });
     e.texte
         .lock()

@@ -242,7 +242,7 @@ impl ProviderEngine {
         let Some(desc) = &self.descriptor else {
             return Err(self.unknown());
         };
-        self.approvals.check(desc, &self.subject)
+        self.approvals.check_text(desc, &self.subject)
     }
 
     /// Wartet, bis die Nutzung gesperrt ist (Widerruf mitten im Satz), und

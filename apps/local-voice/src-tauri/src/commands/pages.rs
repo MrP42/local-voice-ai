@@ -174,6 +174,12 @@ pub struct PageInfo {
     /// Indizes; dann findet `page_path` die Seite über die Fundortkarte.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buch: Option<String>,
+    /// Schutzklasse der Seite in der Schreibweise des Vertrags (`INTERNAL`, `PERSONAL`, …,
+    /// lva#1242 „Klasse an der Seite“). `None`: nicht eingestuft. Das zählt für Cloud-Stimme und
+    /// Cloud-Modell als gesperrt; lokal vorlesen und lokale Modelle bleiben frei. Ältere Indizes
+    /// kennen das Feld nicht, ihre Seiten sind damit nicht eingestuft.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub klasse: Option<String>,
 }
 
 /// Wie viele Zeichen der Vorschau die Seitenliste höchstens zeigt.
@@ -500,10 +506,12 @@ pub fn pages_list(app: AppHandle) -> Result<Vec<PageInfo>, String> {
     Ok(sichtbar)
 }
 
-/// Bestand aller Seiten für die Projekte (lva#365 P4): `(id, titel, lesbar, lose)`. Seiten,
+/// Bestand aller Seiten für die Projekte (lva#365 P4): `(id, titel, lesbar, lose, klasse)`. Seiten,
 /// deren Buch im Papierkorb liegt, bestehen weiter, sind aber nicht lesbar; `lose` = ohne Buch
-/// („Texte“).
-pub(crate) fn seiten_bestand(app: &AppHandle) -> Result<Vec<(String, String, bool, bool)>, String> {
+/// („Texte“); `klasse` = Schutzklasse der Seite, `None` = nicht eingestuft.
+pub(crate) type SeiteImBestand = (String, String, bool, bool, Option<wai_projekte::Klasse>);
+
+pub(crate) fn seiten_bestand(app: &AppHandle) -> Result<Vec<SeiteImBestand>, String> {
     let _guard = lock_lesend()?;
     let index = load_index(app)?;
     let data = data_root(app)?;
@@ -515,7 +523,11 @@ pub(crate) fn seiten_bestand(app: &AppHandle) -> Result<Vec<(String, String, boo
                 .buch
                 .as_deref()
                 .is_some_and(|b| library_layout::buch_im_papierkorb(&data, b));
-            (p.id, p.title, !im_korb, p.buch.is_none())
+            let klasse = p
+                .klasse
+                .as_deref()
+                .and_then(crate::projekte::dienst::klasse_aus_text);
+            (p.id, p.title, !im_korb, p.buch.is_none(), klasse)
         })
         .collect())
 }
@@ -538,6 +550,60 @@ fn ohne_papierkorb(app: &AppHandle, pages: &mut Vec<PageInfo>) {
 #[specta::specta]
 pub fn pages_create(app: AppHandle, title: String) -> Result<PageInfo, String> {
     let _guard = lock();
+    seite_anlegen(&app, &title, None)
+}
+
+/// Neue Seite aus dem Inhalt einer anderen (z. B. Skript-Werkstatt): sie erbt deren
+/// Schutzklasse. Ist die Quelle nicht eingestuft oder unbekannt, ist es die neue auch.
+#[tauri::command]
+#[specta::specta]
+pub fn pages_create_from(app: AppHandle, title: String, from: String) -> Result<PageInfo, String> {
+    let _guard = lock();
+    checked_id(&from)?;
+    let klasse = load_index(&app)?
+        .pages
+        .into_iter()
+        .find(|p| p.id == from)
+        .and_then(|p| p.klasse);
+    seite_anlegen(&app, &title, klasse)
+}
+
+/// Schutzklasse einer Seite setzen (`None` = nicht eingestuft). Nur Werte des Vertrags.
+#[tauri::command]
+#[specta::specta]
+pub fn page_set_klasse(app: AppHandle, id: String, klasse: Option<String>) -> Result<(), String> {
+    let _guard = lock();
+    checked_id(&id)?;
+    if let Some(k) = klasse.as_deref() {
+        crate::projekte::dienst::klasse_aus_text(k).ok_or("Unbekannte Schutzklasse")?;
+    }
+    let mut index = load_index(&app)?;
+    let page = index
+        .pages
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or("Unbekannte Seite")?;
+    page.klasse = klasse;
+    store_index(&app, &index)?;
+    log::info!("Schutzklasse der Seite {id} geändert");
+    Ok(())
+}
+
+/// Schutzklasse einer Seite für Versandprüfungen (Cloud-Stimme, Cloud-Modell). `None`: nicht
+/// eingestuft, unbekannt oder gerade nicht lesbar – jeder Aufrufer behandelt das als gesperrt.
+pub(crate) fn seiten_klasse(app: &AppHandle, id: &str) -> Option<wai_projekte::Klasse> {
+    let _guard = lock_lesend().ok()?;
+    load_index(app)
+        .ok()?
+        .pages
+        .into_iter()
+        .find(|p| p.id == id)?
+        .klasse
+        .as_deref()
+        .and_then(crate::projekte::dienst::klasse_aus_text)
+}
+
+fn seite_anlegen(app: &AppHandle, title: &str, klasse: Option<String>) -> Result<PageInfo, String> {
     let title = title.trim();
     let page = PageInfo {
         id: fresh_id(),
@@ -546,13 +612,14 @@ pub fn pages_create(app: AppHandle, title: String) -> Result<PageInfo, String> {
         } else {
             title.to_string()
         },
+        klasse,
         ..Default::default()
     };
-    std::fs::create_dir_all(page_path_or_new(&app, &page.id)?)
+    std::fs::create_dir_all(page_path_or_new(app, &page.id)?)
         .map_err(|e| format!("could not create page dir: {e}"))?;
-    let mut index = load_index(&app)?;
+    let mut index = load_index(app)?;
     index.pages.push(page.clone());
-    store_index(&app, &index)?;
+    store_index(app, &index)?;
     Ok(page)
 }
 

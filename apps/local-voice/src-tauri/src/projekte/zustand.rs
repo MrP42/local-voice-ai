@@ -85,7 +85,12 @@ impl ProjekteZustand {
             .mit_seiten(move || {
                 crate::commands::pages::seiten_bestand(&app_seiten).map(|alle| {
                     alle.into_iter()
-                        .map(|(id, titel, lesbar, _lose)| SeiteKurz { id, titel, lesbar })
+                        .map(|(id, titel, lesbar, _lose, klasse)| SeiteKurz {
+                            id,
+                            titel,
+                            lesbar,
+                            klasse,
+                        })
                         .collect()
                 })
             })

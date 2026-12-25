@@ -7981,6 +7981,29 @@ async pagesCreate(title: string) : Promise<Result<PageInfo, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Neue Seite aus dem Inhalt einer anderen (z. B. Skript-Werkstatt): sie erbt deren
+ * Schutzklasse. Ist die Quelle nicht eingestuft oder unbekannt, ist es die neue auch.
+ */
+async pagesCreateFrom(title: string, from: string) : Promise<Result<PageInfo, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("pages_create_from", { title, from }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Schutzklasse einer Seite setzen (`None` = nicht eingestuft). Nur Werte des Vertrags.
+ */
+async pageSetKlasse(id: string, klasse: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("page_set_klasse", { id, klasse }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async pagesRename(id: string, title: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("pages_rename", { id, title }) };
@@ -15282,7 +15305,14 @@ source?: string;
  * lva#365). Leer: die Seite liegt unter `projects/<id>`. Fehlt in älteren
  * Indizes; dann findet `page_path` die Seite über die Fundortkarte.
  */
-buch?: string | null }
+buch?: string | null;
+/**
+ * Schutzklasse der Seite in der Schreibweise des Vertrags (`INTERNAL`, `PERSONAL`, …,
+ * lva#1242 „Klasse an der Seite“). `None`: nicht eingestuft. Das zählt für Cloud-Stimme und
+ * Cloud-Modell als gesperrt; lokal vorlesen und lokale Modelle bleiben frei. Ältere Indizes
+ * kennen das Feld nicht, ihre Seiten sind damit nicht eingestuft.
+ */
+klasse?: string | null }
 export type PaginatedHistory = { entries: HistoryEntry[]; has_more: boolean }
 export type PairStage =
 /**

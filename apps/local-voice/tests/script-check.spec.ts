@@ -162,13 +162,18 @@ test.beforeEach(async ({ page }) => {
                 welt: "",
               },
             };
-          if (cmd === "pages_create")
+          if (cmd === "pages_create" || cmd === "pages_create_from") {
+            (window as unknown as { __created?: unknown[] }).__created = [
+              ...((window as unknown as { __created?: unknown[] }).__created ?? []),
+              { cmd, from: args?.from ?? null },
+            ];
             return {
               id: "p2",
               title: args?.title,
               modified_ms: 0,
               preview: "",
             };
+          }
           if (cmd === "page_state_save") return null;
           if (
             cmd === "books_add_page" ||
@@ -732,6 +737,10 @@ test("the script workshop generates a part and creates a page from it", async ({
   await expect(dialog).toContainText("Der Drache fiel ins Wasser.");
   await page.getByTestId("workshop-apply").click();
   await expect(dialog).toHaveCount(0);
+  // Die neue Seite entsteht aus der aktiven und erbt deren Schutzklasse (lva#1242).
+  expect(
+    await page.evaluate(() => (window as unknown as { __created?: unknown[] }).__created),
+  ).toEqual([{ cmd: "pages_create_from", from: "p1" }]);
 });
 
 test("a speaker spelled without umlaut is the same voice and gets a spelling hint", async ({

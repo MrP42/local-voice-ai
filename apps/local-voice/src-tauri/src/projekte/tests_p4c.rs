@@ -598,6 +598,7 @@ pub(crate) fn seite(e: &Env, id: &str, text: &str) {
         id: id.into(),
         titel: format!("Text {id}"),
         lesbar: true,
+        klasse: Some(wai_projekte::Klasse::Internal),
     });
     e.texte
         .lock()
@@ -1310,6 +1311,54 @@ async fn personal_text_geht_nur_an_ein_lokales_ziel() {
         f.ziel.pinned_local.as_deref(),
         Some("http://127.0.0.1:1/v1")
     );
+}
+
+/// lva#1242 „Klasse an der Seite“: die Seite trägt ihre Schutzklasse selbst, wirksam beim Versand.
+#[tokio::test]
+async fn nicht_eingestufte_seite_geht_nur_an_ein_lokales_ziel() {
+    let e = env().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    seite(&e, "s1", GEHEIM);
+    e.dienst.seite_zuordnen(&p, "s1").await.unwrap();
+    let klasse_setzen = |k: Option<Klasse>| {
+        for s in e.seiten.lock().unwrap().iter_mut() {
+            s.klasse = k;
+        }
+    };
+    // Nicht eingestuft: Cloud abgewiesen, ohne Inhalt im Fehler.
+    klasse_setzen(None);
+    let a = e
+        .tor
+        .vor_versand(real_auftrag("r1", &p, "g1", vec![], "Frage"))
+        .await
+        .unwrap_err();
+    assert_eq!(a, Abbruch::Klasse { code: CODE_KLASSE });
+    assert!(!format!("{a:?}{a}").contains(GEHEIM));
+    // Höher als intern eingestuft: ebenso.
+    klasse_setzen(Some(Klasse::Personal));
+    let a = e
+        .tor
+        .vor_versand(real_auftrag("r2", &p, "g1", vec![], "Frage"))
+        .await
+        .unwrap_err();
+    assert_eq!(a, Abbruch::Klasse { code: CODE_KLASSE });
+    // Intern eingestuft: die Cloud bekommt den Text wie bisher.
+    klasse_setzen(Some(Klasse::Internal));
+    let f = e
+        .tor
+        .vor_versand(real_auftrag("r3", &p, "g1", vec![], "Frage"))
+        .await
+        .unwrap();
+    assert!(alle_texte(&f).contains(GEHEIM));
+    // Lokales Ziel: auch ohne Einstufung.
+    klasse_setzen(None);
+    e.ziele.setzen(ziel(true));
+    let f = e
+        .tor
+        .vor_versand(real_auftrag("r4", &p, "g1", vec![], "Frage"))
+        .await
+        .unwrap();
+    assert!(alle_texte(&f).contains(GEHEIM));
 }
 
 #[tokio::test]

@@ -56,6 +56,7 @@ use super::contract::{is_valid_provider_id, ProviderDescriptor, TtsError, TtsErr
 use super::ollama_speech::{OllamaSpeechConfig, OLLAMA_ID};
 use super::openai_speech::{is_loopback_url, OpenAiSpeechConfig, DEFAULT_ID as OPENAI_DEFAULT_ID};
 use super::phonon::{PhononConfig, PhononModelRef, PHONON_ID};
+use wai_projekte::Klasse;
 
 pub const FISH_ID: &str = "fish";
 pub const PIPER_ID: &str = "piper";
@@ -595,26 +596,107 @@ pub use super::contract::UseSubject;
 /// Allokation außer dem `Arc`-Zähler); der Audio-Echtzeitpfad ruft das nicht.
 /// `Default` = nichts freigegeben (sicherer Anfangszustand).
 #[derive(Clone, Default)]
-pub struct LiveApprovals(Arc<RwLock<Arc<TtsProvidersSettings>>>);
+pub struct LiveApprovals {
+    stand: Arc<RwLock<Arc<TtsProvidersSettings>>>,
+    /// Woher der gerade vorgelesene Text stammt (lva#1242 „Klasse an der Seite“), mit der
+    /// Nummer der Sitzung, die ihn gesetzt hat.
+    text: Arc<RwLock<(u64, TextHerkunft)>>,
+}
+
+/// Herkunft des Texts, den die laufende Vorlese-Sitzung spricht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextHerkunft {
+    /// Kein Text einer Vorlesen-Seite (Assistent, Zwischenablage, Probestimme, …).
+    #[default]
+    Frei,
+    /// Text einer Vorlesen-Seite mit ihrer Schutzklasse; `None` = nicht eingestuft.
+    Seite(Option<Klasse>),
+}
+
+/// Darf der Text dieser Herkunft an diesen Anbieter? Eine Stimme auf diesem Rechner immer; eine
+/// Stimme außerhalb (Cloud) nur für Seiten mit Klasse höchstens `Internal`. Nicht eingestuft
+/// zählt als gesperrt (lva#1242). Texte, die nicht von einer Seite stammen, bleiben wie bisher.
+pub fn text_zulaessig(
+    desc: &ProviderDescriptor,
+    subject: &UseSubject,
+    text: TextHerkunft,
+) -> Result<(), TtsError> {
+    let TextHerkunft::Seite(klasse) = text else {
+        return Ok(());
+    };
+    if !is_remote(subject)? || klasse.is_some_and(|k| k <= Klasse::Internal) {
+        return Ok(());
+    }
+    Err(TtsError::new(
+        TtsErrorKind::PrivacyBlocked,
+        format!(
+            "{} spricht über eine Adresse außerhalb dieses Rechners. Diese Seite ist {} — dafür \
+             zuerst ihre Schutzklasse festlegen oder eine lokale Stimme wählen.",
+            desc.label,
+            if klasse.is_none() {
+                "nicht eingestuft"
+            } else {
+                "höher als intern eingestuft"
+            }
+        ),
+    ))
+}
 
 impl LiveApprovals {
     pub fn new(settings: TtsProvidersSettings) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(settings))))
+        Self {
+            stand: Arc::new(RwLock::new(Arc::new(settings))),
+            text: Arc::default(),
+        }
     }
 
     /// Der aktuelle Stand.
     pub fn get(&self) -> Arc<TtsProvidersSettings> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.stand.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Neuen Stand setzen (nach dem Speichern der Einstellungen).
     pub fn set(&self, settings: TtsProvidersSettings) {
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(settings);
+        *self.stand.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(settings);
+    }
+
+    /// Herkunft des Texts der neuen Vorlese-Sitzung setzen (beim Start jeder Sitzung). Liefert die
+    /// Nummer, mit der die Sitzung sie am Ende wieder freigibt.
+    pub fn text_setzen(&self, text: TextHerkunft) -> u64 {
+        let mut t = self.text.write().unwrap_or_else(|e| e.into_inner());
+        t.0 = t.0.wrapping_add(1);
+        t.1 = text;
+        t.0
+    }
+
+    /// Am Ende einer Sitzung: zurück auf [`TextHerkunft::Frei`], aber nur, wenn seitdem keine
+    /// andere Sitzung ihre Herkunft gesetzt hat.
+    pub fn text_freigeben(&self, nummer: u64) {
+        let mut t = self.text.write().unwrap_or_else(|e| e.into_inner());
+        if t.0 == nummer {
+            t.1 = TextHerkunft::Frei;
+        }
+    }
+
+    /// Herkunft des gerade vorgelesenen Texts.
+    pub fn text(&self) -> TextHerkunft {
+        self.text.read().unwrap_or_else(|e| e.into_inner()).1
     }
 
     /// [`check_use`] gegen den AKTUELLEN Stand.
     pub fn check(&self, desc: &ProviderDescriptor, subject: &UseSubject) -> Result<(), TtsError> {
         check_use(desc, subject, &self.get())
+    }
+
+    /// [`check_use`] und zusätzlich [`text_zulaessig`] für den Text der laufenden Sitzung. Nur
+    /// die Vorlese-Engine fragt das; die Probestimme spricht keinen Seitentext.
+    pub fn check_text(
+        &self,
+        desc: &ProviderDescriptor,
+        subject: &UseSubject,
+    ) -> Result<(), TtsError> {
+        self.check(desc, subject)?;
+        text_zulaessig(desc, subject, self.text())
     }
 
     /// Dieselbe Prüfung als weitergebbare Funktion (für Anbieter mit
@@ -1421,6 +1503,53 @@ mod tests {
     }
 
     // ---- Guardrails ---------------------------------------------------------------
+
+    #[test]
+    fn cloud_stimme_nur_fuer_eingestufte_seiten() {
+        let d = MockProvider::new().with_id("zzz").descriptor();
+        let fern = UseSubject {
+            model: "m".into(),
+            base_url: Some("https://tts.example.org/v1".into()),
+        };
+        let lokal = UseSubject {
+            model: "m".into(),
+            base_url: Some("http://127.0.0.1:8880/v1".into()),
+        };
+        use TextHerkunft::{Frei, Seite};
+        // Nicht von einer Seite: wie bisher.
+        assert!(text_zulaessig(&d, &fern, Frei).is_ok());
+        // Nicht eingestuft oder höher als intern: gesperrt, mit Grund.
+        let e = text_zulaessig(&d, &fern, Seite(None)).unwrap_err();
+        assert_eq!(e.kind, TtsErrorKind::PrivacyBlocked);
+        assert!(e.message.contains("nicht eingestuft"), "{}", e.message);
+        let e = text_zulaessig(&d, &fern, Seite(Some(Klasse::Personal))).unwrap_err();
+        assert!(e.message.contains("höher als intern"), "{}", e.message);
+        // Öffentlich oder intern: erlaubt.
+        assert!(text_zulaessig(&d, &fern, Seite(Some(Klasse::Internal))).is_ok());
+        assert!(text_zulaessig(&d, &fern, Seite(Some(Klasse::Public))).is_ok());
+        // Lokale Stimme: jede Seite, auch ohne Einstufung.
+        assert!(text_zulaessig(&d, &lokal, Seite(None)).is_ok());
+        assert!(
+            text_zulaessig(&d, &UseSubject::default(), Seite(Some(Klasse::Restricted))).is_ok()
+        );
+    }
+
+    #[test]
+    fn herkunft_gilt_je_sitzung_und_eine_alte_sitzung_gibt_keine_neue_frei() {
+        let live = LiveApprovals::default();
+        assert_eq!(live.text(), TextHerkunft::Frei);
+        let alt = live.text_setzen(TextHerkunft::Seite(Some(Klasse::Internal)));
+        let neu = live.text_setzen(TextHerkunft::Seite(None));
+        // Die alte Sitzung endet nach dem Start der neuen: die Sperre der neuen bleibt.
+        live.text_freigeben(alt);
+        assert_eq!(live.text(), TextHerkunft::Seite(None));
+        live.text_freigeben(neu);
+        assert_eq!(live.text(), TextHerkunft::Frei);
+        // Klone teilen den Stand (Engine und Manager halten Klone).
+        let klon = live.clone();
+        klon.text_setzen(TextHerkunft::Seite(None));
+        assert_eq!(live.text(), TextHerkunft::Seite(None));
+    }
 
     #[test]
     fn opt_in_anbieter_ohne_freischaltung_ist_gesperrt() {

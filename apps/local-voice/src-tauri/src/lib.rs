@@ -2800,6 +2800,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pages_package::pages_package_inspect,
             commands::pages_package::pages_import,
             commands::pages::pages_create,
+            commands::pages::pages_create_from,
+            commands::pages::page_set_klasse,
             commands::pages::pages_rename,
             commands::pages::pages_delete,
             commands::pages::pages_reorder,

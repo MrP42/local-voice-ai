@@ -32,6 +32,9 @@ pub struct SeiteKurz {
     pub titel: String,
     /// Nicht lesbar, solange ihr Buch im Papierkorb liegt.
     pub lesbar: bool,
+    /// Schutzklasse der Seite (lva#1242). `None`: nicht eingestuft; der Versand zählt das als
+    /// höchste Klasse.
+    pub klasse: Option<wai_projekte::Klasse>,
 }
 
 pub trait LvaQuellen: Send + Sync {

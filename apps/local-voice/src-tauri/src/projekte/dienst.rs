@@ -24,9 +24,9 @@ use super::dateien;
 use super::gemeinsam;
 use super::herkunft::{
     ablage_id, ablage_klasse, ablage_link, besprechung_id, besprechung_link, buch_id, buch_link,
-    id_gueltig, projektdatei_id, projektdatei_link, recherche_id, recherche_link, seite_link,
-    suite_id_gueltig, LvaHerkunft, KLASSE_BESPRECHUNG, KLASSE_BUCH, KLASSE_DATEI, KLASSE_SEITE,
-    LINK_APP,
+    id_gueltig, projektdatei_id, projektdatei_link, recherche_id, recherche_link, seite_id,
+    seite_link, suite_id_gueltig, LvaHerkunft, KLASSE_BESPRECHUNG, KLASSE_BUCH, KLASSE_DATEI,
+    KLASSE_SEITE, LINK_APP,
 };
 use super::kontext::{self, Form, Kontext, KontextForm, Mitglied, Schalter, Sorte};
 use super::quellen::LvaQuellen;
@@ -1428,7 +1428,27 @@ impl ProjektDienst {
     }
 
     /// Mitgliedschaften eines Projekts in der Sicht des Kontexts.
-    fn mitglieder(liste: &[EintragSicht]) -> Vec<Mitglied> {
+    ///
+    /// Eine Vorlesen-Seite trägt ihre Schutzklasse selbst (lva#1242): wirksam ist das Maximum aus
+    /// Eintrag und aktueller Seitenklasse. Nicht eingestuft oder nicht im Bestand zählt als
+    /// höchste Klasse, damit geht die Seite an kein Cloud-Modell; lokale Ziele bleiben frei.
+    fn mitglieder(&self, liste: &[EintragSicht]) -> Vec<Mitglied> {
+        let seiten: HashMap<String, Option<Klasse>> = self
+            .quellen
+            .seiten()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| (s.id, s.klasse))
+            .collect();
+        Self::mitglieder_mit(liste, &seiten)
+    }
+
+    fn mitglieder_mit(
+        liste: &[EintragSicht],
+        seiten: &HashMap<String, Option<Klasse>>,
+    ) -> Vec<Mitglied> {
         liste
             .iter()
             .map(|e| {
@@ -1449,11 +1469,23 @@ impl ProjektDienst {
                     titel: e.title.clone().unwrap_or_default(),
                     lesbar: e.available && !link.is_empty(),
                     // Fail-closed: eine fehlende oder unlesbare Klasse zählt als höchste.
-                    klasse: e
-                        .data_class
-                        .as_deref()
-                        .and_then(klasse_aus_text)
-                        .unwrap_or(Klasse::Restricted),
+                    klasse: {
+                        let eintrag = e
+                            .data_class
+                            .as_deref()
+                            .and_then(klasse_aus_text)
+                            .unwrap_or(Klasse::Restricted);
+                        match seite_id(&link) {
+                            Some(sid) => eintrag.max(
+                                seiten
+                                    .get(sid)
+                                    .copied()
+                                    .flatten()
+                                    .unwrap_or(Klasse::Restricted),
+                            ),
+                            None => eintrag,
+                        }
+                    },
                     link,
                 }
             })
@@ -1470,7 +1502,7 @@ impl ProjektDienst {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let liste = self.eintraege(suite_id).await?;
-        let mitglieder = Self::mitglieder(&liste);
+        let mitglieder = self.mitglieder(&liste);
         // Nur der Schalterbestand, nie die Kontextübersicht: sie liest jede lesbare Quelle (Tokens,
         // Hinweise). Der Quellenraum liest allein ausgewählte Quellen (Leitplanke N1).
         let schalter = Schalter::laden(&ablage);
@@ -1565,7 +1597,7 @@ impl ProjektDienst {
         Self::projekt_pruefen(suite_id)?;
         let ablage = self.ablage()?.to_path_buf();
         let liste = self.eintraege(suite_id).await?;
-        let mitglieder = Self::mitglieder(&liste);
+        let mitglieder = self.mitglieder(&liste);
         let schalter = Schalter::laden(&ablage);
         let mut recherchen = HashMap::new();
         for m in mitglieder.iter().filter(|m| m.lesbar) {
@@ -1646,7 +1678,8 @@ impl ProjektDienst {
             }
         }
         let liste = self.eintraege(suite_id).await?;
-        let m = Self::mitglieder(&liste)
+        let m = self
+            .mitglieder(&liste)
             .into_iter()
             .find(|m| m.id == eintrag_id)
             .ok_or_else(|| Fehler::neu("projekte.not_found", "Nicht gefunden"))?;

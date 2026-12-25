@@ -1909,6 +1909,8 @@ struct TimelineGap {
 struct SpeakSession {
     /// Buch und Seite beim Start, auch nach Pause oder Seitenwechsel.
     book_page: Option<(String, String)>,
+    /// Herkunft des Texts (Vorlesen-Seite samt Schutzklasse oder frei, lva#1242).
+    herkunft: providers::policy::TextHerkunft,
     timing: timing::BookTiming,
     /// Satz samt Stimme — sonst spraeche ein "Fortsetzen" den Rest eines
     /// Dialogs mit der falschen Stimme weiter.
@@ -3095,6 +3097,7 @@ impl TtsManager {
         let paragraphs = utterance_paragraph_ends(&prepared.text, &sentences);
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
             book_page: self.book_page(),
+            herkunft: self.text_herkunft(),
             timing: timing::BookTiming::default(),
             sentences: sentences.clone(),
             paragraph_ends: paragraphs.clone(),
@@ -3138,6 +3141,7 @@ impl TtsManager {
         };
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
             book_page: if only_one { None } else { self.book_page() },
+            herkunft: self.text_herkunft(),
             timing: timing::BookTiming::default(),
             sentences: session_sentences.clone(),
             paragraph_ends: session_paragraphs.clone(),
@@ -3424,6 +3428,23 @@ impl TtsManager {
         }
     }
 
+    /// Herkunft des Texts, den `speak_text*` gleich spricht: die Seite des Vorlese-Kontexts mit
+    /// ihrer aktuellen Schutzklasse, sonst frei. Die Oberfläche setzt den Kontext vor dem
+    /// Vorlesen einer Seite (`lexikon_kontext`).
+    fn text_herkunft(&self) -> providers::policy::TextHerkunft {
+        let seite = self
+            .lexikon_kontext
+            .lock()
+            .ok()
+            .and_then(|k| k.seite_id.clone());
+        match seite {
+            Some(id) => providers::policy::TextHerkunft::Seite(
+                crate::commands::pages::seiten_klasse(&self.app, &id),
+            ),
+            None => providers::policy::TextHerkunft::Frei,
+        }
+    }
+
     fn book_page(&self) -> Option<(String, String)> {
         let context = self.lexikon_kontext.lock().ok()?;
         Some((context.buch_id.clone()?, context.seite_id.clone()?))
@@ -3470,6 +3491,18 @@ impl TtsManager {
         // Das Vorlesen gewinnt: eine laufende Probestimme eines Anbieters
         // verstummt, statt sich mit ihm zu überlagern.
         self.provider_preview.cancel_active();
+        // Die Herkunft des Texts gilt, solange diese Sitzung läuft (Cloud-Stimme nur für
+        // eingestufte Seiten); danach wieder frei, außer eine neuere Sitzung hat sie gesetzt.
+        let herkunft = self
+            .speak_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.herkunft)
+            .unwrap_or_default();
+        let approvals = self.provider_host.approvals().clone();
+        let nummer = approvals.text_setzen(herkunft);
+        let _herkunft_frei = HerkunftFrei(approvals, nummer);
         let book_page = self
             .speak_session
             .lock()
@@ -6371,6 +6404,16 @@ fn kill_pid(_tts: &TtsManager, pid: u32, _port: u16) -> Result<(), String> {
 
 /// Winzige WAV-Erzeugung fuer Tests — echte Audiodateien im Repo waeren fuer
 /// diese Pruefungen unnoetiger Ballast.
+/// Gibt die Text-Herkunft einer Vorlese-Sitzung frei, wenn die Sitzung endet (auch bei Fehler oder
+/// Abbruch des Futures).
+struct HerkunftFrei(providers::policy::LiveApprovals, u64);
+
+impl Drop for HerkunftFrei {
+    fn drop(&mut self) {
+        self.0.text_freigeben(self.1);
+    }
+}
+
 #[cfg(test)]
 mod test_support {
     /// Mono, 16 Bit, `rate` Hz, `samples` Werte einer Sinusschwingung.
@@ -9112,3 +9155,4 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         );
     }
 }
+
