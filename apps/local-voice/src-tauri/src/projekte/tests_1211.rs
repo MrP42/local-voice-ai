@@ -174,3 +174,172 @@ async fn ohne_merkzettel_entsteht_kein_doppel() {
     assert_eq!((b.projekte_angelegt, b.projekte_verknuepft), (0, 1));
     assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
 }
+
+fn ohne_zettel(e: &Env) {
+    let _ = std::fs::remove_file(e.dir.path().join(DATEI));
+}
+
+/// Ein vorhandener Verweis wird nie überschrieben: weder auf ein archiviertes noch auf ein Projekt
+/// anderen Namens, auch ohne Merkzettel nicht.
+#[tokio::test]
+async fn vorhandene_verweise_bleiben_auch_archivierte() {
+    let e = env().await;
+    let alt = e
+        .projekte
+        .anlegen("Altprojekt", Klasse::Personal, false)
+        .await
+        .unwrap();
+    let anders = e
+        .projekte
+        .anlegen("Anderer Name", Klasse::Personal, false)
+        .await
+        .unwrap();
+    let o1 = e.store.folder_save(None, "Archivordner", None).unwrap().id;
+    let o2 = e.store.folder_save(None, "Fremdordner", None).unwrap().id;
+    e.store.ordner_projekt_setzen(&o1, Some(&alt.id)).unwrap();
+    e.store
+        .ordner_projekt_setzen(&o2, Some(&anders.id))
+        .unwrap();
+    e.projekte.archivieren_fuer_test(&alt.id).await.unwrap();
+    ohne_zettel(&e);
+
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!(
+        (
+            b.projekte_angelegt,
+            b.projekte_verknuepft,
+            b.ordner_angelegt
+        ),
+        (0, 0, 0),
+        "{b:?}"
+    );
+    assert_eq!(
+        verweise(&e),
+        [
+            ("Archivordner".to_string(), Some(alt.id.clone())),
+            ("Fremdordner".to_string(), Some(anders.id.clone())),
+        ]
+    );
+}
+
+/// Projekte schwächerer Klasse als die Besprechungen werden weder verknüpft noch bekommen sie einen
+/// Ordner; mehrdeutige Namen bleiben offen statt zu raten.
+#[tokio::test]
+async fn schwaechere_klasse_und_mehrdeutige_namen_bleiben_offen() {
+    let e = env().await;
+    let schwach = e
+        .projekte
+        .anlegen("Kunde Beta", Klasse::Internal, false)
+        .await
+        .unwrap();
+    e.projekte
+        .anlegen("Nur intern", Klasse::Internal, false)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        e.projekte
+            .anlegen("Doppelt", Klasse::Personal, false)
+            .await
+            .unwrap();
+    }
+    e.store.folder_save(None, "Kunde Beta", None).unwrap();
+    e.store.folder_save(None, "Doppelt", None).unwrap();
+
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!(
+        (
+            b.projekte_angelegt,
+            b.projekte_verknuepft,
+            b.ordner_angelegt
+        ),
+        (0, 0, 0),
+        "{b:?}"
+    );
+    assert!(b.offen >= 3, "{b:?}");
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 4);
+    assert_eq!(
+        verweise(&e),
+        [
+            ("Doppelt".to_string(), None),
+            ("Kunde Beta".to_string(), None)
+        ]
+    );
+    assert!(e.projekte.eintraege(&schwach.id).await.unwrap().is_empty());
+    // Offenes wird nicht als erledigt gemerkt: ein zweiter Lauf ändert ebenfalls nichts.
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert!(!b.geaendert(), "{b:?}");
+}
+
+/// Abbruch nach dem Setzen des Verweises, vor der Zuordnung und vor dem Merkzettel: der nächste Lauf
+/// ordnet die Besprechung zu und hängt nichts um.
+#[tokio::test]
+async fn abbruch_nach_dem_verweis_ordnet_beim_naechsten_lauf_zu() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Seminar Alpha", Klasse::Personal, false)
+        .await
+        .unwrap();
+    let o = e.store.folder_save(None, "Seminar Alpha", None).unwrap().id;
+    let m = ready_meeting(&e.store, "Auftakt", 1_750_000_000).id;
+    e.store
+        .set_meeting_folders(&m, std::slice::from_ref(&o))
+        .unwrap();
+    e.store.ordner_projekt_setzen(&o, Some(&p.id)).unwrap();
+    assert!(e.projekte.eintraege(&p.id).await.unwrap().is_empty());
+
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!(e.projekte.eintraege(&p.id).await.unwrap().len(), 1);
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
+    assert_eq!(verweise(&e), [("Seminar Alpha".to_string(), Some(p.id))]);
+    let zettel = Merkzettel::lesen(&e.dir.path().join(DATEI)).unwrap();
+    assert!(zettel.ordner.contains(&o));
+}
+
+/// Abbruch nach dem Anlegen des Ordners für ein Projekt, vor dem Verweis: der nächste Lauf verknüpft
+/// genau diesen Ordner, es entsteht kein zweiter Ordner und kein zweites Projekt.
+#[tokio::test]
+async fn abbruch_nach_ordneranlage_verknuepft_ohne_doppel() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Lesekreis", Klasse::Personal, false)
+        .await
+        .unwrap();
+    e.store.folder_save(None, "Lesekreis", None).unwrap();
+    for _ in 0..2 {
+        e.projekte.gemeinsam_angleichen().await.unwrap();
+    }
+    assert_eq!(verweise(&e), [("Lesekreis".to_string(), Some(p.id))]);
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
+}
+
+/// Projekttitel, die nicht unverkürzt als Ordnername passen, bekommen keinen Ordner (sonst fände ein
+/// Wiederanlauf ihn nicht und legte ein Doppel an).
+#[tokio::test]
+async fn zu_langer_titel_bekommt_keinen_ordner() {
+    let e = env().await;
+    e.projekte
+        .anlegen(&"L".repeat(61), Klasse::Personal, false)
+        .await
+        .unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.ordner_angelegt, b.offen), (0, 1));
+    assert!(verweise(&e).is_empty());
+}
+
+/// Der automatische Lauf ordnet nur zu; die allgemeine Bereinigung verwaister Einträge läuft dort nicht.
+#[test]
+fn angleich_bereinigt_nicht_allgemein() {
+    let q = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/projekte/dienst.rs"),
+    )
+    .unwrap()
+    .replace("\r\n", "\n");
+    let start = q.find("pub async fn gemeinsam_angleichen(").unwrap();
+    let rest = &q[start..];
+    let rumpf = &rest[..rest.find("\n    }\n").unwrap()];
+    assert!(!rumpf.contains("abgleich_ohne_sperre"));
+    assert!(!rumpf.contains("sync_ohne_sperre(&id, true)"));
+    assert!(rumpf.contains("sync_ohne_sperre(&id, false)"));
+}

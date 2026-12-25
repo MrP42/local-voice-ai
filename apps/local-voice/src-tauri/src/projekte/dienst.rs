@@ -460,6 +460,17 @@ impl ProjektDienst {
 
     /// Gleicht Besprechungsordner und Suite-Projekte an (siehe [`super::gemeinsam`]). Ohne
     /// Projektordner der App (`with_ablage`) gibt es keinen Merkzettel und damit keinen Lauf.
+    ///
+    /// Vorsichtig, weil der Lauf auf echte Daten geht (Codex zu #1241):
+    /// * Ein vorhandener Verweis wird nie überschrieben, auch nicht auf ein archiviertes Projekt. Nur ein
+    ///   Verweis auf ein Projekt, das es nicht mehr gibt, gilt als leer (wie `ordner_verknuepfen`).
+    /// * Mehrdeutige Namen (zwei Ordner oder zwei freie Projekte mit derselben Vergleichsform), zu lange
+    ///   Namen und Projekte schwächerer Klasse als die Besprechungen bleiben offen (`offen`); sie werden
+    ///   weder verknüpft noch angelegt.
+    /// * Eine Seite gilt erst als erledigt, wenn ihre Besprechungen zugeordnet sind; der Zettel wird
+    ///   nach jeder erledigten Seite geschrieben. Ein Abbruch dazwischen wird im nächsten Lauf über den
+    ///   Verweis bzw. den eindeutigen Namen fortgesetzt, ohne Doppel.
+    /// * Die allgemeine Bereinigung verwaister Einträge läuft hier nicht.
     pub async fn gemeinsam_angleichen(&self) -> Res<gemeinsam::Angleich> {
         let Some(ordner_app) = &self.ablage else {
             return Ok(gemeinsam::Angleich::default());
@@ -467,97 +478,140 @@ impl ProjektDienst {
         let pfad = ordner_app.join(gemeinsam::DATEI);
         let _g = self.sperre.lock().await;
         let mut zettel = gemeinsam::Merkzettel::lesen(&pfad).map_err(quelle)?;
-        let vorher = zettel.clone();
         let mut b = gemeinsam::Angleich::default();
-        let mut abgleichen: Vec<String> = Vec::new();
 
-        let mut projekte: Vec<Projekt> = self
-            .verz
-            .projekte_auflisten(&self.principal, false)
-            .await?
-            .into_iter()
-            .filter(|p| !p.archived)
-            .collect();
+        // Alle Projekte des Mandanten, auch archivierte: ein Verweis darauf ist kein leerer Verweis.
+        let alle: Vec<Projekt> = self.verz.projekte_auflisten(&self.principal, true).await?;
+        let bekannt: HashSet<String> = alle.iter().map(|p| p.id.clone()).collect();
+        let mut lebend: Vec<Projekt> = alle.into_iter().filter(|p| !p.archived).collect();
         let mut ordner = self.quellen.ordner().map_err(quelle)?;
-        let lebend: HashSet<String> = projekte.iter().map(|p| p.id.clone()).collect();
-        let verweis =
-            |o: &super::quellen::OrdnerKurz| o.projekt_id.clone().filter(|id| lebend.contains(id));
-        let mut belegt: HashSet<String> = ordner.iter().filter_map(verweis).collect();
+        let gilt =
+            |o: &super::quellen::OrdnerKurz| o.projekt_id.clone().filter(|id| bekannt.contains(id));
+        let mut belegt: HashSet<String> = ordner.iter().filter_map(gilt).collect();
+        let mut ordner_je_name: HashMap<String, u32> = HashMap::new();
+        for o in &ordner {
+            *ordner_je_name
+                .entry(gemeinsam::name_schluessel(&o.name))
+                .or_default() += 1;
+        }
+        let stark_genug = |p: &Projekt| p.data_class >= KLASSE_BESPRECHUNG;
 
-        // 1. Ordner ohne lebendes Projekt: gleichnamiges freies Projekt verknüpfen, sonst anlegen.
+        // 1. Ordner: Verweis behalten; ohne Verweis eindeutiges freies Projekt verknüpfen oder anlegen.
         for o in &mut ordner {
             if zettel.ordner.contains(&o.id) {
                 continue;
             }
-            if let Some(id) = verweis(o) {
-                zettel.ordner.insert(o.id.clone());
-                zettel.projekte.insert(id);
-                continue;
-            }
-            let schluessel = gemeinsam::name_schluessel(&o.name);
-            let frei = projekte.iter().find(|p| {
-                !belegt.contains(&p.id) && gemeinsam::name_schluessel(&p.title) == schluessel
-            });
-            let id = match frei {
-                Some(p) => {
-                    b.projekte_verknuepft += 1;
-                    p.id.clone()
+            let id = match gilt(&*o) {
+                Some(id) => {
+                    // Verweis besteht (auch nach Abbruch vor dem Zettel): nur bei lebendem Projekt
+                    // die Besprechungen zuordnen, nichts umhängen.
+                    if lebend.iter().any(|p| p.id == id) {
+                        self.sync_ohne_sperre(&id, false).await?;
+                    }
+                    zettel.ordner.insert(o.id.clone());
+                    zettel.projekte.insert(id);
+                    zettel.schreiben(&pfad).map_err(quelle)?;
+                    continue;
                 }
                 None => {
-                    let neu = NeuesProjekt::neu(&clip(o.name.trim(), 200), KLASSE_BESPRECHUNG);
-                    let p = self.verz.projekt_anlegen(&self.principal, neu).await?;
-                    b.projekte_angelegt += 1;
-                    let id = p.id.clone();
-                    projekte.push(p);
-                    id
+                    let schluessel = gemeinsam::name_schluessel(&o.name);
+                    let name = o.name.trim();
+                    if schluessel.is_empty()
+                        || name.chars().count() > 200
+                        || ordner_je_name.get(&schluessel).copied().unwrap_or(0) > 1
+                    {
+                        b.offen += 1;
+                        continue;
+                    }
+                    let treffer: Vec<(String, bool)> = lebend
+                        .iter()
+                        .filter(|p| {
+                            !belegt.contains(&p.id)
+                                && gemeinsam::name_schluessel(&p.title) == schluessel
+                        })
+                        .map(|p| (p.id.clone(), stark_genug(p)))
+                        .collect();
+                    match treffer.as_slice() {
+                        [] => {
+                            let neu = NeuesProjekt::neu(name, KLASSE_BESPRECHUNG);
+                            let p = self.verz.projekt_anlegen(&self.principal, neu).await?;
+                            b.projekte_angelegt += 1;
+                            let id = p.id.clone();
+                            lebend.push(p);
+                            id
+                        }
+                        [(id, true)] => {
+                            b.projekte_verknuepft += 1;
+                            id.clone()
+                        }
+                        _ => {
+                            b.offen += 1;
+                            continue;
+                        }
+                    }
                 }
             };
+            // Nur ein leerer oder hängender Verweis wird gesetzt (siehe oben).
             self.quellen
                 .ordner_projekt_setzen(&o.id, Some(&id))
                 .map_err(quelle)?;
             o.projekt_id = Some(id.clone());
             belegt.insert(id.clone());
+            self.sync_ohne_sperre(&id, false).await?;
             zettel.ordner.insert(o.id.clone());
-            zettel.projekte.insert(id.clone());
-            abgleichen.push(id);
+            zettel.projekte.insert(id);
+            zettel.schreiben(&pfad).map_err(quelle)?;
         }
 
-        // 2. Projekte ohne Ordner (aus Vorlesen oder Start): Ordner gleichen Namens anlegen.
-        for p in &projekte {
-            if zettel.projekte.contains(&p.id) || belegt.contains(&p.id) {
+        // 2. Projekte ohne Ordner (aus Vorlesen oder Start): Ordner gleichen Namens anlegen. Nur wenn
+        // der Titel unverkürzt als Ordnername passt, damit ein Wiederanlauf ihn über den Namen findet.
+        for p in &lebend {
+            if zettel.projekte.contains(&p.id) {
+                continue;
+            }
+            if belegt.contains(&p.id) {
                 zettel.projekte.insert(p.id.clone());
+                zettel.schreiben(&pfad).map_err(quelle)?;
                 continue;
             }
             let name = gemeinsam::ordnername(&p.title);
-            if name.is_empty() {
-                zettel.projekte.insert(p.id.clone());
+            if name.is_empty()
+                || name != p.title.trim()
+                || !stark_genug(p)
+                || ordner_je_name.contains_key(&gemeinsam::name_schluessel(&name))
+            {
+                b.offen += 1;
                 continue;
             }
-            // `None`: ein Ordner dieses Namens besteht schon. Ist er noch nicht angeglichen,
-            // verknüpft ihn Schritt 1 im nächsten Lauf über den Namen; hat jemand ihn bewusst
-            // gelöst, bleibt es dabei.
+            // `None`: Name inzwischen vergeben; bleibt offen, nichts wird als erledigt gemerkt.
             let Some(oid) = self.quellen.ordner_anlegen(&name).map_err(quelle)? else {
-                zettel.projekte.insert(p.id.clone());
+                b.offen += 1;
                 continue;
             };
+            ordner_je_name.insert(gemeinsam::name_schluessel(&name), 1);
             self.quellen
                 .ordner_projekt_setzen(&oid, Some(&p.id))
                 .map_err(quelle)?;
             b.ordner_angelegt += 1;
             zettel.ordner.insert(oid);
             zettel.projekte.insert(p.id.clone());
-        }
-
-        if zettel != vorher {
             zettel.schreiben(&pfad).map_err(quelle)?;
         }
-        for id in &abgleichen {
-            self.sync_ohne_sperre(id).await?;
-        }
+
         if b.geaendert() {
             self.protokoll("gemeinsam_angeglichen", "-", "ok", "angeglichen");
         }
         Ok(b)
+    }
+
+    /// Archiviert ein Projekt (nur Tests; die Oberfläche hat dafür keinen Befehl).
+    #[cfg(test)]
+    pub(crate) async fn archivieren_fuer_test(&self, id: &str) -> Res<()> {
+        let p = self.verz.projekt_lesen(&self.principal, id).await?;
+        self.verz
+            .archivieren(&self.principal, id, p.revision, true)
+            .await?;
+        Ok(())
     }
 
     // ---- Besprechungsordner <-> Suite-Projekt
@@ -604,17 +658,19 @@ impl ProjektDienst {
             }
         }
         self.protokoll("ordner_verknuepft", suite_id, "ok", "verknuepft");
-        self.sync_ohne_sperre(suite_id).await
+        self.sync_ohne_sperre(suite_id, true).await
     }
 
     /// Gleicht die Besprechungen aller Ordner eines Suite-Projekts mit dessen Projektordner ab.
     pub async fn projekt_abgleichen(&self, suite_id: &str) -> Res<SyncBericht> {
         let _g = self.sperre.lock().await;
         self.verz.projekt_lesen(&self.principal, suite_id).await?;
-        self.sync_ohne_sperre(suite_id).await
+        self.sync_ohne_sperre(suite_id, true).await
     }
 
-    async fn sync_ohne_sperre(&self, suite_id: &str) -> Res<SyncBericht> {
+    /// `bereinigen`: zusätzlich verwaiste Einträge des Mandanten entfernen (nicht im automatischen
+    /// Angleich, lva#1211).
+    async fn sync_ohne_sperre(&self, suite_id: &str, bereinigen: bool) -> Res<SyncBericht> {
         let h = self.herkunft().await?;
         let titel: HashMap<String, String> = self
             .quellen
@@ -694,7 +750,9 @@ impl ProjektDienst {
                 b.entfernt += 1;
             }
         }
-        b.entfernt += self.abgleich_ohne_sperre(&h).await? as u32;
+        if bereinigen {
+            b.entfernt += self.abgleich_ohne_sperre(&h).await? as u32;
+        }
         Ok(b)
     }
 
@@ -727,7 +785,7 @@ impl ProjektDienst {
         {
             return Ok(0);
         }
-        let entfernt = self.sync_ohne_sperre(&suite).await?.entfernt;
+        let entfernt = self.sync_ohne_sperre(&suite, true).await?.entfernt;
         self.ausgang_bestaetigen().await?;
         Ok(entfernt)
     }

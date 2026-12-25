@@ -4,15 +4,26 @@
 //! (`projekte.db`). Der Angleich verknüpft beide Seiten über den vorhandenen Verweis
 //! `meeting_folders.projekt_id` (ADR-0026), ohne Schemaänderung:
 //!
-//! * Ein Ordner ohne (lebenden) Verweis bekommt ein Suite-Projekt gleichen Namens. Gibt es schon ein
-//!   lebendes Projekt dieses Namens, auf das kein Ordner zeigt, wird es verknüpft statt verdoppelt.
+//! * Ein Ordner ohne Verweis (oder mit Verweis auf ein Projekt, das es nicht mehr gibt) bekommt ein
+//!   Suite-Projekt gleichen Namens. Gibt es genau ein lebendes Projekt dieses Namens, auf das kein
+//!   Ordner zeigt und dessen Klasse mindestens `PERSONAL` ist, wird es verknüpft statt verdoppelt.
 //!   Neue Projekte starten mit `PERSONAL`, der Klasse der Besprechungen: der Schutz bleibt gleich.
-//! * Ein Suite-Projekt, auf das kein Ordner zeigt, bekommt einen Besprechungsordner gleichen Namens.
+//! * Ein vorhandener Verweis wird nie überschrieben, auch nicht auf ein archiviertes Projekt.
+//! * Ein Suite-Projekt (mindestens `PERSONAL`), auf das kein Ordner zeigt, bekommt einen
+//!   Besprechungsordner gleichen Namens, wenn der Titel unverkürzt als Ordnername passt.
+//! * Mehrdeutiges (gleiche Vergleichsform bei zwei Ordnern oder zwei freien Projekten), zu lange
+//!   Namen und schwächere Klassen bleiben offen und werden nicht als erledigt gemerkt.
 //! * Besprechungen werden weder verschoben noch gelöscht; der Abgleich ordnet sie nur als Verweis zu.
+//!   Die allgemeine Bereinigung verwaister Einträge läuft im automatischen Lauf nicht.
 //!
-//! Wiederholbar: Jede Seite wird je Kennung genau einmal angeglichen. Die erledigten Kennungen stehen
-//! in einer kleinen Datei neben `projekte.db`. Löst jemand danach eine Verknüpfung oder löscht eine
-//! Seite, legt der nächste Lauf sie nicht wieder an.
+//! Wiederholbar: Jede Seite wird je Kennung genau einmal angeglichen, und zwar erst, wenn ihre
+//! Besprechungen zugeordnet sind. Die erledigten Kennungen stehen in einer kleinen Datei neben
+//! `projekte.db`, die nach jeder erledigten Seite geschrieben wird. Löst jemand danach eine
+//! Verknüpfung oder löscht eine Seite, legt der nächste Lauf sie nicht wieder an.
+//!
+//! Grenze: Der Zettel kennt keinen Mandanten und wird nicht abgeglichen. Die App arbeitet mit einem
+//! festen lokalen Konto und genau einem Dienst je Datenordner (Einzelinstanz; OPDS, Agentenbrücke
+//! und Oberfläche teilen denselben Dienst und seine Sperre). Mandanten und zweites Gerät: Folge-Issue.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -72,6 +83,8 @@ pub struct Angleich {
     pub projekte_angelegt: u32,
     pub projekte_verknuepft: u32,
     pub ordner_angelegt: u32,
+    /// Seiten, die bewusst offen bleiben (mehrdeutig, zu lang, schwächere Klasse, Name vergeben).
+    pub offen: u32,
 }
 
 impl Angleich {
