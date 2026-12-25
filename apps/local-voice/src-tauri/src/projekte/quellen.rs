@@ -21,6 +21,8 @@ pub struct OrdnerKurz {
     pub id: String,
     pub name: String,
     pub projekt_id: Option<String>,
+    /// Unterordner (`Some`) werden im Angleich nie über den Namen verknüpft (lva#1211).
+    pub parent_id: Option<String>,
 }
 
 /// Vorlesen-Seite im Bestand (lva#365 P4).
@@ -137,6 +139,7 @@ impl LvaQuellen for ProdQuellen {
                 id: o.id,
                 name: o.name,
                 projekt_id: o.projekt_id,
+                parent_id: o.parent_id,
             })
             .collect())
     }

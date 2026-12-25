@@ -199,6 +199,10 @@ pub struct SyncBericht {
     pub uebersprungen: u32,
     /// Eintraege, die den Ordner verlassen haben oder deren Herkunft nicht mehr existiert.
     pub entfernt: u32,
+    /// Nicht zugeordnet, weil das Herkunftsrecht fehlt (lva#1211: Ordner bleibt im Angleich offen).
+    #[serde(skip)]
+    #[specta(skip)]
+    pub ohne_recht: u32,
 }
 
 /// Was beim Loeschen eines Suite-Projekts mitging.
@@ -480,14 +484,14 @@ impl ProjektDienst {
         let mut zettel = gemeinsam::Merkzettel::lesen(&pfad).map_err(quelle)?;
         let mut b = gemeinsam::Angleich::default();
 
-        // Alle Projekte des Mandanten, auch archivierte: ein Verweis darauf ist kein leerer Verweis.
+        // Alle Projekte des Mandanten, auch archivierte (für die Zählung freier Namen).
         let alle: Vec<Projekt> = self.verz.projekte_auflisten(&self.principal, true).await?;
-        let bekannt: HashSet<String> = alle.iter().map(|p| p.id.clone()).collect();
         let mut lebend: Vec<Projekt> = alle.into_iter().filter(|p| !p.archived).collect();
         let mut ordner = self.quellen.ordner().map_err(quelle)?;
-        let gilt =
-            |o: &super::quellen::OrdnerKurz| o.projekt_id.clone().filter(|id| bekannt.contains(id));
-        let mut belegt: HashSet<String> = ordner.iter().filter_map(gilt).collect();
+        // Jeder gesetzte Verweis zählt, auch auf ein unbekanntes Projekt (abgebrochenes Löschen):
+        // geschrieben wird nur in einen leeren Verweis.
+        let mut belegt: HashSet<String> =
+            ordner.iter().filter_map(|o| o.projekt_id.clone()).collect();
         let mut ordner_je_name: HashMap<String, u32> = HashMap::new();
         for o in &ordner {
             *ordner_je_name
@@ -495,18 +499,30 @@ impl ProjektDienst {
                 .or_default() += 1;
         }
         let stark_genug = |p: &Projekt| p.data_class >= KLASSE_BESPRECHUNG;
+        let ohne_steuerzeichen = |t: &str| !t.chars().any(char::is_control);
+        // Eine Seite ist erst erledigt, wenn alle ihre Besprechungen zugeordnet sind.
+        let vollstaendig = |s: &SyncBericht| s.uebersprungen == 0 && s.ohne_recht == 0;
 
-        // 1. Ordner: Verweis behalten; ohne Verweis eindeutiges freies Projekt verknüpfen oder anlegen.
+        // 1. Ordner: vorhandenen Verweis behalten; nur ohne Verweis eindeutiges freies Projekt
+        // verknüpfen oder anlegen. Unterordner nie über den Namen.
         for o in &mut ordner {
             if zettel.ordner.contains(&o.id) {
                 continue;
             }
-            let id = match gilt(&*o) {
+            let id = match o.projekt_id.clone() {
                 Some(id) => {
                     // Verweis besteht (auch nach Abbruch vor dem Zettel): nur bei lebendem Projekt
-                    // die Besprechungen zuordnen, nichts umhängen.
+                    // die Besprechungen zuordnen, nichts umhängen. Unbekannt oder archiviert: offen
+                    // bzw. unverändert lassen.
                     if lebend.iter().any(|p| p.id == id) {
-                        self.sync_ohne_sperre(&id, false).await?;
+                        let s = self.sync_ohne_sperre(&id, false).await?;
+                        if !vollstaendig(&s) {
+                            b.offen += 1;
+                            continue;
+                        }
+                    } else {
+                        b.offen += 1;
+                        continue;
                     }
                     zettel.ordner.insert(o.id.clone());
                     zettel.projekte.insert(id);
@@ -517,6 +533,8 @@ impl ProjektDienst {
                     let schluessel = gemeinsam::name_schluessel(&o.name);
                     let name = o.name.trim();
                     if schluessel.is_empty()
+                        || o.parent_id.is_some()
+                        || !ohne_steuerzeichen(name)
                         || name.chars().count() > 200
                         || ordner_je_name.get(&schluessel).copied().unwrap_or(0) > 1
                     {
@@ -551,20 +569,31 @@ impl ProjektDienst {
                     }
                 }
             };
-            // Nur ein leerer oder hängender Verweis wird gesetzt (siehe oben).
+            // Nur ein leerer Verweis wird gesetzt (siehe oben).
             self.quellen
                 .ordner_projekt_setzen(&o.id, Some(&id))
                 .map_err(quelle)?;
             o.projekt_id = Some(id.clone());
             belegt.insert(id.clone());
-            self.sync_ohne_sperre(&id, false).await?;
+            let s = self.sync_ohne_sperre(&id, false).await?;
+            if !vollstaendig(&s) {
+                b.offen += 1;
+                continue;
+            }
             zettel.ordner.insert(o.id.clone());
             zettel.projekte.insert(id);
             zettel.schreiben(&pfad).map_err(quelle)?;
         }
 
         // 2. Projekte ohne Ordner (aus Vorlesen oder Start): Ordner gleichen Namens anlegen. Nur wenn
-        // der Titel unverkürzt als Ordnername passt, damit ein Wiederanlauf ihn über den Namen findet.
+        // der Titel unverkürzt als Ordnername passt und kein zweites freies Projekt gleich heißt, damit
+        // ein Wiederanlauf ihn eindeutig über den Namen findet.
+        let mut frei_je_name: HashMap<String, u32> = HashMap::new();
+        for p in lebend.iter().filter(|p| !belegt.contains(&p.id)) {
+            *frei_je_name
+                .entry(gemeinsam::name_schluessel(&p.title))
+                .or_default() += 1;
+        }
         for p in &lebend {
             if zettel.projekte.contains(&p.id) {
                 continue;
@@ -575,10 +604,13 @@ impl ProjektDienst {
                 continue;
             }
             let name = gemeinsam::ordnername(&p.title);
+            let schluessel = gemeinsam::name_schluessel(&name);
             if name.is_empty()
                 || name != p.title.trim()
+                || !ohne_steuerzeichen(&name)
                 || !stark_genug(p)
-                || ordner_je_name.contains_key(&gemeinsam::name_schluessel(&name))
+                || frei_je_name.get(&schluessel).copied().unwrap_or(0) > 1
+                || ordner_je_name.contains_key(&schluessel)
             {
                 b.offen += 1;
                 continue;
@@ -588,7 +620,7 @@ impl ProjektDienst {
                 b.offen += 1;
                 continue;
             };
-            ordner_je_name.insert(gemeinsam::name_schluessel(&name), 1);
+            ordner_je_name.insert(schluessel, 1);
             self.quellen
                 .ordner_projekt_setzen(&oid, Some(&p.id))
                 .map_err(quelle)?;
@@ -736,7 +768,7 @@ impl ProjektDienst {
                 Ok(_) => b.zugeordnet += 1,
                 Err(ProjektFehler::KlasseUeberProjekt) => b.uebersprungen += 1,
                 Err(ProjektFehler::Doppelt) => b.bereits += 1,
-                Err(ProjektFehler::KeinHerkunftsrecht) => {}
+                Err(ProjektFehler::KeinHerkunftsrecht) => b.ohne_recht += 1,
                 Err(e) => return Err(e.into()),
             }
         }
