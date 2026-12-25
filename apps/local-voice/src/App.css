@@ -1081,6 +1081,32 @@ body.lv-resizing * {
   }
 }
 
+/* lva#1211 (Patrick 25.12.): Wie in „Gespräche“ bleibt die Projektleiste
+   bis 821 px links neben dem Text; nur die rechte Spalte rückt darunter.
+   Erst darunter wird sie zum Regal mit Auswahl. */
+@media (min-width: 821px) and (max-width: 1100px) {
+  .tts-workspace > .min-w-0 {
+    flex: 1 1 0;
+    flex-basis: 0;
+    order: 1;
+  }
+  .tts-workspace .tts-workspace__pages.tts-workspace__pages {
+    width: var(--tts-w, 208px);
+    max-height: calc(100vh - 8rem);
+    position: sticky;
+    top: 0;
+    align-self: flex-start;
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .reader-folders__compact {
+    display: none !important;
+  }
+  .reader-folders__full {
+    display: block !important;
+  }
+}
+
 .workspace-status > div > div:first-child button {
   min-height: 36px;
 }

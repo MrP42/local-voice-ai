@@ -829,10 +829,29 @@ test("Ansichten der Seite stehen waagerecht oben im Reader, nicht in der Liste (
   await expect(original).toHaveAttribute("aria-selected", "true");
 });
 
+test("Bis 821 px steht die Projektleiste links neben dem Text wie in Gespräche (lva#1211)", async ({
+  page,
+}) => {
+  for (const width of [1100, 900, 840]) {
+    await openReadAloud(page, width);
+    const nav = page.getByTestId("reader-folders");
+    await expect(nav, `${width}`).toBeVisible();
+    await expect(page.getByTestId("reader-folders-compact")).toBeHidden();
+    await expect(page.getByTestId("reader-folders-library")).toBeVisible();
+    const col = (await pagesCol(page).boundingBox())!;
+    const editor = (await page.locator(".tts-editor").boundingBox())!;
+    expect(col.x + col.width, `${width}`).toBeLessThanOrEqual(editor.x);
+    const over = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    expect(over, `${width}`).toBeLessThanOrEqual(0);
+  }
+});
+
 test("Umbruch-Layout: Ordner als Auswahl, Ansichten im Kopf", async ({
   page,
 }) => {
-  await openReadAloud(page, 900);
+  await openReadAloud(page, 800);
   await expect(page.getByTestId("reader-folders")).toBeHidden();
   const select = page
     .getByTestId("reader-folders-compact")
@@ -857,8 +876,8 @@ test("Umbruch-Layout: Ordner als Auswahl, Ansichten im Kopf", async ({
 test("Umbruch-Layout: Weg zur Bibliothek auch neben der Auswahl (lva#784)", async ({
   page,
 }) => {
-  await openReadAloud(page, 1100);
-  for (const width of [1100, 900, 700]) {
+  await openReadAloud(page, 800);
+  for (const width of [800, 700]) {
     await page.setViewportSize({ width, height: 1050 });
     const lib = page.getByTestId("reader-folders-compact-library");
     await expect(lib, `${width}`).toBeVisible();
@@ -1239,6 +1258,9 @@ test("Über 620 px bleibt es bei Leiste und Auswahl, ohne Zurück-Knöpfe", asyn
   await expect(page.getByTestId("mback-list")).toBeHidden();
   await expect(page.getByTestId("reader-folders")).toBeVisible();
   await page.setViewportSize({ width: 900, height: 900 });
+  await expect(page.getByTestId("reader-folders")).toBeVisible();
+  await expect(page.getByTestId("reader-folders-compact")).toBeHidden();
+  await page.setViewportSize({ width: 760, height: 900 });
   await expect(page.getByTestId("reader-folders-compact")).toBeVisible();
   await expect(page.getByTestId("mback-reader")).toBeHidden();
   await expect(page.locator(".tts-editor")).toBeVisible();

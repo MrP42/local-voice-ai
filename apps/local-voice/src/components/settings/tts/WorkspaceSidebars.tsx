@@ -123,7 +123,7 @@ export const ColumnStrip = ({
   </div>
 );
 
-const WIDE = "not all and (max-width: 1100px)";
+const WIDE = "not all and (max-width: 820px)";
 
 export const PagesSidebar: React.FC<{
   pages: PageInfo[];
@@ -196,7 +196,7 @@ export const PagesSidebar: React.FC<{
   const [exportTarget, setExportTarget] = useState<PageInfo | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const rowMenu = useContextMenu(t("tts.pages.title"));
-  // Breite Spalte (> 1100 px): die Seiten stehen eingerückt unter der
+  // Breite Spalte (> 820 px): die Seiten stehen eingerückt unter der
   // gewählten Ordnerzeile; darunter ist die Leiste eine Auswahl (App.css).
   const [wide, setWide] = useState(
     () => typeof window === "undefined" || window.matchMedia(WIDE).matches,

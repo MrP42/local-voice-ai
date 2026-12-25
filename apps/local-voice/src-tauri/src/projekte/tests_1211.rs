@@ -1,0 +1,464 @@
+//! lva#1211: eine Projektliste für Gespräche, Vorlesen und Start. Echter `MeetingStore` und echtes
+//! Projektverzeichnis in Tempordnern, nur synthetische Namen.
+
+use super::dienst::ProjektDienst;
+use super::gemeinsam::{Merkzettel, DATEI};
+use super::lokaler_principal;
+use super::quellen::{Inhalt, ProdQuellen};
+use super::recherche::RechercheStore;
+use crate::managers::meetings::search::index::tests::{ready_meeting, tmp_store};
+use crate::managers::meetings::store::MeetingStore;
+use std::sync::Arc;
+use wai_projekte::Klasse;
+
+struct Env {
+    dir: tempfile::TempDir,
+    _meetings_dir: tempfile::TempDir,
+    store: Arc<MeetingStore>,
+    projekte: ProjektDienst,
+}
+
+async fn env() -> Env {
+    super::tls_anbieter();
+    let dir = tempfile::tempdir().unwrap();
+    let (meetings_dir, store) = tmp_store();
+    let store = Arc::new(store);
+    let quellen = Arc::new(ProdQuellen::neu(store.clone(), || Ok(Vec::<Inhalt>::new())));
+    let rstore = RechercheStore::open(dir.path().join("recherche.db"))
+        .await
+        .unwrap();
+    let projekte = ProjektDienst::open(
+        dir.path().join("projekte.db"),
+        quellen,
+        rstore,
+        lokaler_principal(),
+    )
+    .await
+    .unwrap()
+    .with_ablage(dir.path());
+    Env {
+        dir,
+        _meetings_dir: meetings_dir,
+        store,
+        projekte,
+    }
+}
+
+fn verweise(e: &Env) -> Vec<(String, Option<String>)> {
+    let mut v: Vec<_> = e
+        .store
+        .ordner_verweise()
+        .unwrap()
+        .into_iter()
+        .map(|o| (o.name, o.projekt_id))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Patricks Fall: drei Besprechungsordner, kein Projekt.
+#[tokio::test]
+async fn drei_ordner_ohne_projekt_bekommen_je_ein_projekt_und_ein_zweiter_lauf_aendert_nichts() {
+    let e = env().await;
+    let m = ready_meeting(&e.store, "Auftakt", 1_750_000_000).id;
+    let mut ordner = Vec::new();
+    for name in ["Seminar Alpha", "Kunde Beta", "Intern Gamma"] {
+        ordner.push(e.store.folder_save(None, name, None).unwrap().id);
+    }
+    e.store
+        .set_meeting_folders(&m, std::slice::from_ref(&ordner[0]))
+        .unwrap();
+    assert!(e.projekte.projekte().await.unwrap().is_empty());
+
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.projekte_angelegt, b.ordner_angelegt), (3, 0));
+    let liste = e.projekte.projekte().await.unwrap();
+    assert_eq!(liste.len(), 3);
+    // Strengste Klasse der Besprechungen: der Schutz wird nicht gelockert.
+    assert!(liste.iter().all(|p| p.data_class == "PERSONAL"));
+    let mut titel: Vec<_> = liste.iter().map(|p| p.title.clone()).collect();
+    titel.sort();
+    assert_eq!(titel, ["Intern Gamma", "Kunde Beta", "Seminar Alpha"]);
+    // Jeder Ordner zeigt auf das Projekt seines Namens.
+    for (name, id) in verweise(&e) {
+        let p = liste.iter().find(|p| Some(&p.id) == id.as_ref()).unwrap();
+        assert_eq!(p.title, name);
+    }
+    // Die Besprechung ist dem Projekt als Verweis zugeordnet, nichts wurde verschoben.
+    let alpha = liste.iter().find(|p| p.title == "Seminar Alpha").unwrap();
+    let eintraege = e.projekte.eintraege(&alpha.id).await.unwrap();
+    assert_eq!(eintraege.len(), 1);
+    assert_eq!(e.store.besprechungen_kurz().unwrap().len(), 1);
+    assert_eq!(e.store.besprechungen_im_ordner(&ordner[0]).unwrap(), [m]);
+
+    // Wiederholbar: kein Doppel, keine neuen Ordner.
+    let vorher = verweise(&e);
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert!(!b.geaendert(), "{b:?}");
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 3);
+    assert_eq!(verweise(&e), vorher);
+    let zettel = Merkzettel::lesen(&e.dir.path().join(DATEI)).unwrap();
+    assert_eq!((zettel.ordner.len(), zettel.projekte.len()), (3, 3));
+}
+
+#[tokio::test]
+async fn projekt_aus_vorlesen_bekommt_einen_ordner_und_geloeschtes_kommt_nicht_wieder() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Lesekreis", Klasse::Personal, false)
+        .await
+        .unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.projekte_angelegt, b.ordner_angelegt), (0, 1));
+    assert_eq!(
+        verweise(&e),
+        [("Lesekreis".to_string(), Some(p.id.clone()))]
+    );
+
+    // Ordner in „Gespräche“ gelöscht: der nächste Lauf legt ihn nicht wieder an.
+    let oid = e.store.ordner_verweise().unwrap()[0].id.clone();
+    e.store.folder_delete(&oid).unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert!(!b.geaendert(), "{b:?}");
+    assert!(verweise(&e).is_empty());
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn geloeschtes_projekt_kommt_nicht_wieder_und_der_ordner_bleibt() {
+    let e = env().await;
+    e.store.folder_save(None, "Kunde Beta", None).unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    let id = e.projekte.projekte().await.unwrap()[0].id.clone();
+    e.projekte.loeschen(&id).await.unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert!(!b.geaendert(), "{b:?}");
+    assert!(e.projekte.projekte().await.unwrap().is_empty());
+    assert_eq!(verweise(&e), [("Kunde Beta".to_string(), None)]);
+}
+
+#[tokio::test]
+async fn gleichnamiges_freies_projekt_wird_verknuepft_statt_verdoppelt() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("kunde beta", Klasse::Personal, false)
+        .await
+        .unwrap();
+    e.store.folder_save(None, "Kunde Beta", None).unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!(
+        (
+            b.projekte_angelegt,
+            b.projekte_verknuepft,
+            b.ordner_angelegt
+        ),
+        (0, 1, 0)
+    );
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
+    assert_eq!(verweise(&e), [("Kunde Beta".to_string(), Some(p.id))]);
+}
+
+/// Bricht ein Lauf nach dem Anlegen ab (Merkzettel fehlt), findet der nächste das Projekt über den
+/// Namen und legt kein zweites an.
+#[tokio::test]
+async fn ohne_merkzettel_entsteht_kein_doppel() {
+    let e = env().await;
+    e.store.folder_save(None, "Seminar Alpha", None).unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    ohne_zettel(&e);
+    let oid = e.store.ordner_verweise().unwrap()[0].id.clone();
+    e.store.ordner_projekt_setzen(&oid, None).unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.projekte_angelegt, b.projekte_verknuepft), (0, 1));
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
+}
+
+/// Zettel samt Sicherungskopie weg: so steht es nach einem Abbruch vor dem ersten Schreiben.
+fn ohne_zettel(e: &Env) {
+    let pfad = e.dir.path().join(DATEI);
+    let _ = std::fs::remove_file(&pfad);
+    let _ = std::fs::remove_file(super::gemeinsam::sicherung(&pfad));
+}
+
+/// Ein vorhandener Verweis wird nie überschrieben: weder auf ein archiviertes noch auf ein Projekt
+/// anderen Namens, auch ohne Merkzettel nicht.
+#[tokio::test]
+async fn vorhandene_verweise_bleiben_auch_archivierte() {
+    let e = env().await;
+    let alt = e
+        .projekte
+        .anlegen("Altprojekt", Klasse::Personal, false)
+        .await
+        .unwrap();
+    let anders = e
+        .projekte
+        .anlegen("Anderer Name", Klasse::Personal, false)
+        .await
+        .unwrap();
+    let o1 = e.store.folder_save(None, "Archivordner", None).unwrap().id;
+    let o2 = e.store.folder_save(None, "Fremdordner", None).unwrap().id;
+    e.store.ordner_projekt_setzen(&o1, Some(&alt.id)).unwrap();
+    e.store
+        .ordner_projekt_setzen(&o2, Some(&anders.id))
+        .unwrap();
+    e.projekte.archivieren_fuer_test(&alt.id).await.unwrap();
+    ohne_zettel(&e);
+
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!(
+        (
+            b.projekte_angelegt,
+            b.projekte_verknuepft,
+            b.ordner_angelegt
+        ),
+        (0, 0, 0),
+        "{b:?}"
+    );
+    assert_eq!(
+        verweise(&e),
+        [
+            ("Archivordner".to_string(), Some(alt.id.clone())),
+            ("Fremdordner".to_string(), Some(anders.id.clone())),
+        ]
+    );
+}
+
+/// Projekte schwächerer Klasse als die Besprechungen werden weder verknüpft noch bekommen sie einen
+/// Ordner; mehrdeutige Namen bleiben offen statt zu raten.
+#[tokio::test]
+async fn schwaechere_klasse_und_mehrdeutige_namen_bleiben_offen() {
+    let e = env().await;
+    let schwach = e
+        .projekte
+        .anlegen("Kunde Beta", Klasse::Internal, false)
+        .await
+        .unwrap();
+    e.projekte
+        .anlegen("Nur intern", Klasse::Internal, false)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        e.projekte
+            .anlegen("Doppelt", Klasse::Personal, false)
+            .await
+            .unwrap();
+    }
+    e.store.folder_save(None, "Kunde Beta", None).unwrap();
+    e.store.folder_save(None, "Doppelt", None).unwrap();
+
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!(
+        (
+            b.projekte_angelegt,
+            b.projekte_verknuepft,
+            b.ordner_angelegt
+        ),
+        (0, 0, 0),
+        "{b:?}"
+    );
+    assert!(b.offen >= 3, "{b:?}");
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 4);
+    assert_eq!(
+        verweise(&e),
+        [
+            ("Doppelt".to_string(), None),
+            ("Kunde Beta".to_string(), None)
+        ]
+    );
+    assert!(e.projekte.eintraege(&schwach.id).await.unwrap().is_empty());
+    // Offenes wird nicht als erledigt gemerkt: ein zweiter Lauf ändert ebenfalls nichts.
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert!(!b.geaendert(), "{b:?}");
+}
+
+/// Abbruch nach dem Setzen des Verweises, vor der Zuordnung und vor dem Merkzettel: der nächste Lauf
+/// ordnet die Besprechung zu und hängt nichts um.
+#[tokio::test]
+async fn abbruch_nach_dem_verweis_ordnet_beim_naechsten_lauf_zu() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Seminar Alpha", Klasse::Personal, false)
+        .await
+        .unwrap();
+    let o = e.store.folder_save(None, "Seminar Alpha", None).unwrap().id;
+    let m = ready_meeting(&e.store, "Auftakt", 1_750_000_000).id;
+    e.store
+        .set_meeting_folders(&m, std::slice::from_ref(&o))
+        .unwrap();
+    e.store.ordner_projekt_setzen(&o, Some(&p.id)).unwrap();
+    assert!(e.projekte.eintraege(&p.id).await.unwrap().is_empty());
+
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!(e.projekte.eintraege(&p.id).await.unwrap().len(), 1);
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
+    assert_eq!(verweise(&e), [("Seminar Alpha".to_string(), Some(p.id))]);
+    let zettel = Merkzettel::lesen(&e.dir.path().join(DATEI)).unwrap();
+    assert!(zettel.ordner.contains(&o));
+}
+
+/// Abbruch nach dem Anlegen des Ordners für ein Projekt, vor dem Verweis: der nächste Lauf verknüpft
+/// genau diesen Ordner, es entsteht kein zweiter Ordner und kein zweites Projekt.
+#[tokio::test]
+async fn abbruch_nach_ordneranlage_verknuepft_ohne_doppel() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Lesekreis", Klasse::Personal, false)
+        .await
+        .unwrap();
+    e.store.folder_save(None, "Lesekreis", None).unwrap();
+    for _ in 0..2 {
+        e.projekte.gemeinsam_angleichen().await.unwrap();
+    }
+    assert_eq!(verweise(&e), [("Lesekreis".to_string(), Some(p.id))]);
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 1);
+}
+
+/// Projekttitel, die nicht unverkürzt als Ordnername passen, bekommen keinen Ordner (sonst fände ein
+/// Wiederanlauf ihn nicht und legte ein Doppel an).
+#[tokio::test]
+async fn zu_langer_titel_bekommt_keinen_ordner() {
+    let e = env().await;
+    e.projekte
+        .anlegen(&"L".repeat(61), Klasse::Personal, false)
+        .await
+        .unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.ordner_angelegt, b.offen), (0, 1));
+    assert!(verweise(&e).is_empty());
+}
+
+/// Der automatische Lauf ordnet nur zu; die allgemeine Bereinigung verwaister Einträge läuft dort nicht.
+#[test]
+fn angleich_bereinigt_nicht_allgemein() {
+    let q = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/projekte/dienst.rs"),
+    )
+    .unwrap()
+    .replace("\r\n", "\n");
+    let start = q.find("pub async fn gemeinsam_angleichen(").unwrap();
+    let rest = &q[start..];
+    let rumpf = &rest[..rest.find("\n    }\n").unwrap()];
+    assert!(!rumpf.contains("abgleich_ohne_sperre"));
+    assert!(!rumpf.contains("sync_ohne_sperre(&id, true)"));
+    assert!(rumpf.contains("sync_ohne_sperre(&id, false)"));
+}
+
+/// Ein Verweis auf ein unbekanntes Projekt (etwa nach abgebrochenem Löschen) bleibt offen: nichts wird
+/// überschrieben oder neu angelegt.
+#[tokio::test]
+async fn verweis_auf_unbekanntes_projekt_bleibt_offen() {
+    let e = env().await;
+    let o = e.store.folder_save(None, "Kunde Beta", None).unwrap().id;
+    let fremd = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+    e.store.ordner_projekt_setzen(&o, Some(fremd)).unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.projekte_angelegt, b.offen), (0, 1), "{b:?}");
+    assert!(e.projekte.projekte().await.unwrap().is_empty());
+    assert_eq!(
+        verweise(&e),
+        [("Kunde Beta".to_string(), Some(fremd.to_string()))]
+    );
+}
+
+/// Unterordner werden nicht über den Namen verknüpft oder angelegt.
+#[tokio::test]
+async fn unterordner_bleiben_offen() {
+    let e = env().await;
+    let oben = e.store.folder_save(None, "Oben", None).unwrap().id;
+    let unten = e.store.folder_save(None, "Unten", None).unwrap().id;
+    e.store
+        .get_connection()
+        .unwrap()
+        .execute(
+            "UPDATE meeting_folders SET parent_id = ?1 WHERE id = ?2",
+            [&oben, &unten],
+        )
+        .unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.projekte_angelegt, b.offen), (1, 1), "{b:?}");
+    let titel: Vec<_> = e
+        .projekte
+        .projekte()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|p| p.title)
+        .collect();
+    assert_eq!(titel, ["Oben"]);
+}
+
+/// Werden Besprechungen übersprungen (Klasse über dem Projekt), gilt der Ordner nicht als erledigt.
+#[tokio::test]
+async fn teilzuordnung_laesst_den_ordner_offen() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Intern", Klasse::Internal, false)
+        .await
+        .unwrap();
+    let o = e.store.folder_save(None, "Teamrunde", None).unwrap().id;
+    let m = ready_meeting(&e.store, "Runde", 1_750_000_000).id;
+    e.store
+        .set_meeting_folders(&m, std::slice::from_ref(&o))
+        .unwrap();
+    e.store.ordner_projekt_setzen(&o, Some(&p.id)).unwrap();
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert!(b.offen >= 1, "{b:?}");
+    let zettel = Merkzettel::lesen(&e.dir.path().join(DATEI)).unwrap();
+    assert!(!zettel.ordner.contains(&o));
+    assert_eq!(verweise(&e), [("Teamrunde".to_string(), Some(p.id))]);
+    assert_eq!(e.store.besprechungen_im_ordner(&o).unwrap(), [m]);
+}
+
+/// Zwei gleichnamige Projekte ohne Ordner: keins bekommt automatisch einen Ordner.
+#[tokio::test]
+async fn zwei_gleichnamige_projekte_ohne_ordner_bleiben_offen() {
+    let e = env().await;
+    for _ in 0..2 {
+        e.projekte
+            .anlegen("Lesekreis", Klasse::Personal, false)
+            .await
+            .unwrap();
+    }
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert_eq!((b.ordner_angelegt, b.offen), (0, 2), "{b:?}");
+    assert!(verweise(&e).is_empty());
+}
+
+/// Fehlt der Zettel, gilt die Sicherungskopie: ein gelöschter Ordner kommt nicht wieder, und keine
+/// Besprechung geht verloren.
+#[tokio::test]
+async fn fehlender_zettel_nimmt_die_sicherung_und_verliert_nichts() {
+    let e = env().await;
+    let m = ready_meeting(&e.store, "Auftakt", 1_750_000_000).id;
+    let o = e.store.folder_save(None, "Seminar Alpha", None).unwrap().id;
+    e.store
+        .set_meeting_folders(&m, std::slice::from_ref(&o))
+        .unwrap();
+    e.projekte
+        .anlegen("Lesekreis", Klasse::Personal, false)
+        .await
+        .unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    let lese = e
+        .store
+        .ordner_verweise()
+        .unwrap()
+        .into_iter()
+        .find(|x| x.name == "Lesekreis")
+        .unwrap()
+        .id;
+    e.store.folder_delete(&lese).unwrap();
+    std::fs::remove_file(e.dir.path().join(DATEI)).unwrap();
+
+    let b = e.projekte.gemeinsam_angleichen().await.unwrap();
+    assert!(!b.geaendert(), "{b:?}");
+    assert_eq!(verweise(&e).len(), 1);
+    assert_eq!(e.projekte.projekte().await.unwrap().len(), 2);
+    assert_eq!(e.store.besprechungen_kurz().unwrap().len(), 1);
+    assert_eq!(e.store.besprechungen_im_ordner(&o).unwrap(), [m]);
+}
