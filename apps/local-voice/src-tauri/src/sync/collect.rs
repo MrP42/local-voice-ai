@@ -349,11 +349,17 @@ pub fn apply_page(
         .to_string();
     let dir = pages::page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Seitenordner: {e}"))?;
-    let conflict = apply_state_to_dir(&dir, local_title.as_deref(), value, synced_hash, &mut |t, bytes| {
-        let copy = conflict_copy(app, t, bytes.as_deref(), device_name)?;
-        log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
-        Ok(copy)
-    })?;
+    let conflict = apply_state_to_dir(
+        &dir,
+        local_title.as_deref(),
+        value,
+        synced_hash,
+        &mut |t, bytes| {
+            let copy = conflict_copy(app, t, bytes.as_deref(), device_name)?;
+            log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
+            Ok(copy)
+        },
+    )?;
     let fern_klasse = value.get("klasse").and_then(Value::as_str);
     let mut index = pages::load_index(app)?;
     match index.pages.iter_mut().find(|p| p.id == id) {
@@ -713,7 +719,12 @@ mod tests {
         // Gültiger, abweichender, ungesicherter Stand; remote state:null -> Kopie, Datei weg.
         let d = tempfile::tempdir().unwrap();
         std::fs::write(datei(&d), lokal.to_string()).unwrap();
-        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": null}), None);
+        let (r, kopien) = anwenden(
+            d.path(),
+            Some("T"),
+            &json!({"title": "T", "state": null}),
+            None,
+        );
         assert!(r.unwrap());
         assert_eq!(kopien.len(), 1);
         let kopie: Value = serde_json::from_slice(kopien[0].1.as_ref().unwrap()).unwrap();
@@ -750,17 +761,37 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(datei(&d), lokal.to_string()).unwrap();
         let h = hash(&json!({"title": "T", "state": lokal}));
-        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": null}), Some(&h));
+        let (r, kopien) = anwenden(
+            d.path(),
+            Some("T"),
+            &json!({"title": "T", "state": null}),
+            Some(&h),
+        );
         assert!(!r.unwrap() && kopien.is_empty() && !datei(&d).exists());
         let d = tempfile::tempdir().unwrap();
         std::fs::write(datei(&d), lokal.to_string()).unwrap();
-        let (r, kopien) = anwenden(d.path(), None, &json!({"title": "T", "state": {"text": "n"}}), None);
+        let (r, kopien) = anwenden(
+            d.path(),
+            None,
+            &json!({"title": "T", "state": {"text": "n"}}),
+            None,
+        );
         assert!(!r.unwrap() && kopien.is_empty());
         let d = tempfile::tempdir().unwrap();
-        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": {"text": "n"}}), None);
+        let (r, kopien) = anwenden(
+            d.path(),
+            Some("T"),
+            &json!({"title": "T", "state": {"text": "n"}}),
+            None,
+        );
         assert!(!r.unwrap() && kopien.is_empty() && datei(&d).exists());
         std::fs::write(datei(&d), "  \n").unwrap();
-        let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": null}), None);
+        let (r, kopien) = anwenden(
+            d.path(),
+            Some("T"),
+            &json!({"title": "T", "state": null}),
+            None,
+        );
         assert!(!r.unwrap() && kopien.is_empty() && !datei(&d).exists());
     }
 
