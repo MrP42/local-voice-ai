@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { commands, type Folder, type Meeting } from "@/bindings";
 import { notifyMeetingsChanged, useMeetingsChanged } from "@/lib/meetingsBus";
+import { meldeProjekte, useProjekteMeldung } from "@/lib/projekteBus";
 import { folderErrorText } from "../search/FolderChips";
 import {
   NO_PROJECT,
@@ -35,6 +36,14 @@ export function useProjects() {
   foldersRef.current = folders;
 
   const reload = useCallback(async () => {
+    // Eine Projektliste für Gespräche, Vorlesen und Start (lva#1211): das Laden
+    // der Suite-Projekte gleicht vorher Ordner und Projekte an (legt etwa den
+    // Ordner zu einem in Vorlesen angelegten Projekt an).
+    try {
+      await commands.projekteListe();
+    } catch {
+      // Ohne Projektdienst bleibt es bei den Ordnern.
+    }
     const [list, count] = await Promise.all([
       commands.meetingFoldersList(),
       commands.meetingFoldersCounts(),
@@ -56,6 +65,8 @@ export function useProjects() {
   // Loeschen, Verschieben oder Import an anderer Stelle (Detailkopf, Bedien-
   // spalte): Zaehler und Ordner neu laden.
   useMeetingsChanged(() => void reload());
+  // Projekte aus Vorlesen oder Start: ihre Ordner erscheinen auch hier.
+  useProjekteMeldung("projekte", () => void reload());
 
   // Eine geloeschte Auswahl faellt auf "Alle Aufnahmen" zurueck; vor dem
   // ersten Laden gilt der gemerkte Wert unveraendert.
@@ -79,6 +90,7 @@ export function useProjects() {
       if (result.status !== "ok" || !result.data) return errorText(result);
       await reload();
       setSelection(result.data.id);
+      meldeProjekte("projekte");
       return null;
     },
     [reload, setSelection, errorText],

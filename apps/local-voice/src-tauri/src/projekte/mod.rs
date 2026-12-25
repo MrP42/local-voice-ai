@@ -11,6 +11,7 @@
 //!   (ein Wert in `dienst.rs`, zugleich der Rückbau).
 //! * [`dokument`]: KI-Dokument im Projekt (lva#365 P4c-3): Einzellauf über das Tor, Entwurf in der Ablage
 //!   mit der Mindestklasse des Tors, Mitgliedschaft als Automation (aus).
+//! * [`gemeinsam`]: eine Projektliste für Gespräche, Vorlesen und Start (lva#1211).
 //! * [`befehle`]: die Tauri-Befehle.
 //!
 //! Das Projektverzeichnis (`projekte.db`) und die Recherche-Dokumente (`recherche.db`) liegen im
@@ -34,6 +35,7 @@ pub mod befehle;
 pub mod dateien;
 pub mod dienst;
 pub mod dokument;
+pub mod gemeinsam;
 pub mod herkunft;
 pub mod kontext;
 pub mod quellen;
@@ -47,6 +49,8 @@ pub mod zustand;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_1211;
 #[cfg(test)]
 mod tests_n1;
 #[cfg(test)]
