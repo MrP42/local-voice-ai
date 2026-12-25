@@ -89,9 +89,12 @@ pub fn hash(value: &Value) -> String {
 pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), String> {
     let _guard = pages::lock();
     let index = pages::load_index(app)?;
-    let (mut out, held) = collect_pages(&index.pages, |page| {
+    let (mut out, mut held) = collect_pages(&index.pages, |page| {
         pages::page_lookup_in(app, &page.id, Some(page.buch.as_deref()))
     });
+    if SEITEN_SPERRE_IM_ABGLEICH {
+        zurueckhalten(&mut out, &mut held, &index.pages, im_abgleich_gesperrt);
+    }
     if !held.is_empty() {
         log::warn!(
             "Sync: {} Seite(n) ohne eindeutigen Ordner oder lesbaren Zustand, in diesem Lauf zurückgehalten",
@@ -106,6 +109,44 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
         ),
     });
     Ok((out, held))
+}
+
+/// Vorschlag zu lva#1242, AUS bis Codex entscheidet: Seiten ohne Schutzklasse oder über
+/// „intern“ nicht an andere Geräte geben. Weglassen ginge nicht: eine Seite, die im Ledger steht
+/// und in `collect` fehlt, wertet `engine.rs` als lokal gelöscht und schickt einen Grabstein
+/// (Filter `gone`: nicht in `by_key` und nicht in `present`); die anderen Geräte löschten sie.
+/// Zurückgehaltene Seiten (`held`) zählen dort dagegen als vorhanden (`present`) und bleiben
+/// überall erhalten, nur ihre Änderungen reisen nicht mehr.
+const SEITEN_SPERRE_IM_ABGLEICH: bool = false;
+
+/// Sperrregel des Vorschlags: nicht eingestuft oder höher als „intern“.
+fn im_abgleich_gesperrt(page: &pages::PageInfo) -> bool {
+    !page
+        .klasse
+        .as_deref()
+        .and_then(crate::projekte::dienst::klasse_aus_text)
+        .is_some_and(|k| k <= wai_projekte::Klasse::Internal)
+}
+
+/// Gesperrte Seiten aus den hochzuladenden Objekten nehmen und als zurückgehalten melden.
+fn zurueckhalten(
+    out: &mut Vec<LocalObject>,
+    held: &mut Vec<String>,
+    index: &[pages::PageInfo],
+    gesperrt: impl Fn(&pages::PageInfo) -> bool,
+) {
+    let ids: std::collections::HashSet<&str> = index
+        .iter()
+        .filter(|p| gesperrt(p))
+        .map(|p| p.id.as_str())
+        .collect();
+    out.retain(|o| {
+        let weg = o.collection == COLLECTION_PAGE && ids.contains(o.id.as_str());
+        if weg {
+            held.push(o.id.clone());
+        }
+        !weg
+    });
 }
 
 fn collect_pages(
@@ -421,6 +462,40 @@ pub fn pages_differ(a: &Value, b: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gesperrte_seiten_werden_zurueckgehalten_nicht_weggelassen() {
+        let seite = |id: &str, k: Option<&str>| pages::PageInfo {
+            id: id.into(),
+            title: id.into(),
+            klasse: k.map(Into::into),
+            ..Default::default()
+        };
+        let index = [
+            seite("frei", Some("INTERNAL")),
+            seite("offen", None),
+            seite("privat", Some("PERSONAL")),
+        ];
+        let mut out: Vec<LocalObject> = index
+            .iter()
+            .map(|p| LocalObject {
+                collection: COLLECTION_PAGE,
+                id: p.id.clone(),
+                value: json!({ "title": p.title }),
+            })
+            .collect();
+        let mut held = vec!["schon".to_string()];
+        zurueckhalten(&mut out, &mut held, &index, im_abgleich_gesperrt);
+        // Hochgeladen wird nur die intern eingestufte Seite.
+        assert_eq!(
+            out.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ["frei"]
+        );
+        // Die gesperrten stehen in `held`: die Engine zählt sie als vorhanden, kein Grabstein.
+        assert_eq!(held, ["schon", "offen", "privat"]);
+        // Solange der Vorschlag aus ist, ändert sich am Abgleich nichts.
+        assert!(!SEITEN_SPERRE_IM_ABGLEICH);
+    }
 
     #[test]
     fn schutzklasse_reist_mit_und_sinkt_nie() {
