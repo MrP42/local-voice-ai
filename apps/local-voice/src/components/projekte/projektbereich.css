@@ -863,6 +863,21 @@
 .pr-hinweis {
   margin: -8px 0 0 4px;
 }
+/* lva#1242: Seiten des Raums ohne Schutzklasse. */
+.pr-klasse {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, #f59e0b 8%, transparent);
+  font-size: 13px;
+}
+.pr-klasse > span {
+  flex: 1 1 240px;
+}
 .pr-karte {
   border: 1px solid color-mix(in srgb, var(--color-mid-gray) 35%, transparent);
   border-radius: 8px;

@@ -15273,7 +15273,12 @@ busy: boolean }
 /**
  * Vorschau vor Export und Import — dieselbe Form für beide Richtungen.
  */
-export type PackagePreview = { title: string; files: string[]; voices: PackageVoice[]; rights_confirmed: boolean }
+export type PackagePreview = { title: string; files: string[]; voices: PackageVoice[]; rights_confirmed: boolean;
+/**
+ * Schutzklasse der Seite bzw. des Pakets (`INTERNAL`, …); `None` = nicht eingestuft. Eine
+ * nicht eingestufte Seite lässt sich nicht als Paket weitergeben (lva#1242).
+ */
+klasse: string | null }
 export type PackageVoice = { id: string; display_name: string;
 /**
  * Beim Export: ob die Stimme vollständig vorliegt (sonst nicht wählbar).

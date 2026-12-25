@@ -228,6 +228,12 @@ test.beforeEach(async ({ page }) => {
                 { id: "halb", display_name: "Halb", present: false },
               ],
               rights_confirmed: false,
+              klasse:
+                (window as unknown as { __exportKlasse?: string | null })
+                  .__exportKlasse === undefined
+                  ? "INTERNAL"
+                  : (window as unknown as { __exportKlasse?: string | null })
+                      .__exportKlasse,
             };
           if (cmd === "page_files")
             return [

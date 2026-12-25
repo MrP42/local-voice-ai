@@ -20,6 +20,8 @@ import { useHelpDockSlot } from "../../shell/PageHeaderSlot";
 import { splitFileNameTail } from "@/lib/utils/exportName";
 import { HelpPanel } from "../../help/HelpPanel";
 import { PageExportDialog, PageImportDialog } from "./pages/PagePackageDialogs";
+import { SeitenKlasseDialog } from "./pages/SeitenKlasse";
+import { toast } from "sonner";
 import { GROUP_HEAD } from "./BookFolder";
 import {
   ArrowLeft,
@@ -40,6 +42,7 @@ import {
   Replace,
   RefreshCw,
   Rows2,
+  ShieldCheck,
   Square,
   Trash2,
   X,
@@ -194,6 +197,7 @@ export const PagesSidebar: React.FC<{
   const [editTitle, setEditTitle] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<PageInfo | null>(null);
   const [exportTarget, setExportTarget] = useState<PageInfo | null>(null);
+  const [klasseTarget, setKlasseTarget] = useState<PageInfo[] | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const rowMenu = useContextMenu(t("tts.pages.title"));
   // Breite Spalte (> 820 px): die Seiten stehen eingerückt unter der
@@ -304,6 +308,15 @@ export const PagesSidebar: React.FC<{
                   setEditingId(page.id);
                   setEditTitle(page.title);
                 },
+              },
+              {
+                id: "klasse",
+                label: page.klasse
+                  ? `${t("tts.pages.klasse.festlegen")} (${t(`projekte.klassen.${page.klasse}`)})`
+                  : `${t("tts.pages.klasse.festlegen")} (${t("tts.pages.klasse.nichtEingestuft")})`,
+                icon: ShieldCheck,
+                testId: "page-menu-klasse",
+                onSelect: () => setKlasseTarget([page]),
               },
               {
                 id: "up",
@@ -561,6 +574,15 @@ export const PagesSidebar: React.FC<{
       <PageExportDialog
         page={exportTarget}
         onClose={() => setExportTarget(null)}
+      />
+      <SeitenKlasseDialog
+        pages={klasseTarget}
+        onClose={() => setKlasseTarget(null)}
+        onDone={() => {
+          setKlasseTarget(null);
+          toast.success(t("tts.pages.klasse.festgelegt"));
+          onChanged();
+        }}
       />
       <PageImportDialog
         open={importOpen}

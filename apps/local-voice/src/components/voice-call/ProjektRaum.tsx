@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowUp, FolderOpen, MessageSquare, Settings, X } from "lucide-react";
-import { commands } from "@/bindings";
+import { commands, type PageInfo } from "@/bindings";
+import { SeitenKlasseDialog } from "../settings/tts/pages/SeitenKlasse";
 import { auspacken, fehlerText } from "@/lib/projekte";
 import { useProjektRaum } from "@/lib/projektRaum";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
@@ -16,6 +17,8 @@ import { RaumEinstellungen } from "./RaumEinstellungen";
  * Gespräche des Projekts und seine Quellen mit dem Schalter „Als Kontext“ (die bisherige Projektseite,
  * eingebettet). Unter den Quellen ist Platz für das Wissen des Projekts (lva#827).
  */
+const SEITE = "wai://lva/seite/";
+
 export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
   const { t, i18n } = useTranslation();
   const stand = useProjekteStand();
@@ -26,6 +29,25 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
   const [fehler, setFehler] = useState<string | null>(null);
   const [einstellen, setEinstellen] = useState(false);
   const projekt = stand.projekte.find((p) => p.id === projektId);
+  // Vorlesen-Seiten des Raums ohne Schutzklasse (lva#1242): sie gehen an kein Cloud-Modell, bis
+  // die Person sie einstuft. Einmal hier fragen statt bei jeder Nachricht.
+  const [seiten, setSeiten] = useState<PageInfo[]>([]);
+  const [einstufen, setEinstufen] = useState<PageInfo[] | null>(null);
+  const seitenLaden = useCallback(() => {
+    void commands.pagesList().then((r) => {
+      if (r.status === "ok") setSeiten(r.data);
+    });
+  }, []);
+  useEffect(seitenLaden, [seitenLaden]);
+  const offen = useMemo(() => {
+    const ids = new Set(
+      (stand.eintraege[projektId] ?? [])
+        .map((e) => e.link ?? "")
+        .filter((l) => l.startsWith(SEITE))
+        .map((l) => l.slice(SEITE.length)),
+    );
+    return seiten.filter((p) => ids.has(p.id) && !p.klasse);
+  }, [seiten, stand.eintraege, projektId]);
   const eigene = useMemo(
     () => gespraeche.filter((g) => g.project_id === projektId),
     [gespraeche, projektId],
@@ -149,6 +171,32 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
             onOpenChange={setEinstellen}
           />
         )}
+
+        {offen.length > 0 && (
+          <div
+            className="pr-klasse"
+            role="status"
+            data-testid="projekt-raum-klasse"
+          >
+            <span>{t("projektRaum.klasseOffen", { count: offen.length })}</span>
+            <button
+              type="button"
+              className="pb-btn"
+              data-testid="projekt-raum-klasse-festlegen"
+              onClick={() => setEinstufen(offen)}
+            >
+              {t("tts.pages.klasse.festlegen")}
+            </button>
+          </div>
+        )}
+        <SeitenKlasseDialog
+          pages={einstufen}
+          onClose={() => setEinstufen(null)}
+          onDone={() => {
+            setEinstufen(null);
+            seitenLaden();
+          }}
+        />
 
         <form
           className="pr-frage"

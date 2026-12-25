@@ -153,6 +153,41 @@ test.describe("Projekte als Räume im Chat", () => {
       .toBe(true);
   });
 
+  test("Seite ohne Schutzklasse: der Raum fragt einmal, ohne Vorauswahl (lva#1242)", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as any).__seitenKlasse = { s1: null };
+    });
+    await setup(page);
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    const hinweis = page.getByTestId("projekt-raum-klasse");
+    await expect(hinweis).toContainText("noch nicht eingestuft");
+    if (process.env.LV_1242_SHOTS)
+      await aufnehmen(page, "5-raum-klasse-hinweis");
+    await page.getByTestId("projekt-raum-klasse-festlegen").click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("KI-Verordnung Art. 4 Kompetenz");
+    for (const k of ["PUBLIC", "INTERNAL", "PERSONAL", "SPECIAL", "RESTRICTED"])
+      await expect(page.getByTestId(`seiten-klasse-${k}`)).not.toBeChecked();
+    await expect(page.getByTestId("seiten-klasse-run")).toBeDisabled();
+    await page.getByTestId("seiten-klasse-INTERNAL").check();
+    if (process.env.LV_1242_SHOTS)
+      await aufnehmen(page, "6-raum-klasse-dialog");
+    await page.getByTestId("seiten-klasse-run").click();
+    await expect(dialog).toHaveCount(0);
+    await expect(hinweis).toHaveCount(0);
+    const calls = await page.evaluate(() =>
+      ((window as any).__calls ?? []).filter(
+        (c: { cmd: string }) => c.cmd === "page_set_klasse",
+      ),
+    );
+    expect(calls.map((c: { args: unknown }) => c.args)).toEqual([
+      { id: "s1", klasse: "INTERNAL" },
+    ]);
+  });
+
   test("Chip im Projektgespräch öffnet den Raum, Schließen kehrt zum Chat zurück", async ({
     page,
   }) => {

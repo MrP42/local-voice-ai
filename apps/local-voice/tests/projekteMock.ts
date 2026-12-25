@@ -894,11 +894,32 @@ export const installProjekteKontextMock = async (page: Page) => {
               ],
             },
           ];
-        case "pages_list":
+        case "pages_list": {
+          // Schutzklasse je Seite (lva#1242); ohne Vorgabe intern eingestuft.
+          const kl =
+            (w as unknown as { __seitenKlasse?: Record<string, string | null> })
+              .__seitenKlasse ?? {};
+          const k = (id: string) => (id in kl ? kl[id] : "INTERNAL");
           return [
-            { id: "s1", title: "KI-Verordnung Art. 4 Kompetenz" },
-            { id: "s9", title: "Rundschreiben Posteingang" },
+            {
+              id: "s1",
+              title: "KI-Verordnung Art. 4 Kompetenz",
+              klasse: k("s1"),
+            },
+            { id: "s9", title: "Rundschreiben Posteingang", klasse: k("s9") },
           ];
+        }
+        case "page_set_klasse": {
+          w.__calls?.push({ cmd, args });
+          const ww = w as unknown as {
+            __seitenKlasse?: Record<string, string | null>;
+          };
+          ww.__seitenKlasse = {
+            ...(ww.__seitenKlasse ?? {}),
+            [args.id]: args.klasse,
+          };
+          return null;
+        }
         case "recherche_loeschen":
           w.__calls?.push({ cmd, args });
           for (const pid of Object.keys(K.entries))

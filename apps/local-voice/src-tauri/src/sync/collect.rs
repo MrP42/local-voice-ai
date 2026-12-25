@@ -123,7 +123,7 @@ fn collect_pages(
             Ok(state) => out.push(LocalObject {
                 collection: COLLECTION_PAGE,
                 id: page.id.clone(),
-                value: json!({ "title": page.title, "state": state }),
+                value: seiten_wert(page, state),
             }),
             Err(_) => held.push(page.id.clone()),
         }
@@ -255,7 +255,31 @@ pub fn read_page(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
     };
     let dir = pages::page_lookup(app, id)?.ok_or_else(|| "Seitenordner fehlt".to_string())?;
     let state = read_state_file(&dir)?;
-    Ok(Some(json!({ "title": page.title, "state": state })))
+    Ok(Some(seiten_wert(page, state)))
+}
+
+/// Wert einer Seite im Abgleich. Die Schutzklasse reist mit (lva#1242), aber nur, wenn sie
+/// gesetzt ist: so ändert sich der Hash nicht eingestufter Seiten nicht, und ältere Geräte sehen
+/// denselben Wert wie bisher.
+fn seiten_wert(page: &pages::PageInfo, state: Value) -> Value {
+    match &page.klasse {
+        Some(k) => json!({ "title": page.title, "state": state, "klasse": k }),
+        None => json!({ "title": page.title, "state": state }),
+    }
+}
+
+/// Schutzklasse nach dem Abgleich: nie niedriger als lokal (die höhere gewinnt); eine fremde
+/// Angabe zählt nur mit einem Wert des Vertrags.
+fn klasse_nach_abgleich(lokal: Option<&str>, fern: Option<&str>) -> Option<String> {
+    use crate::projekte::dienst::klasse_aus_text;
+    let l = lokal.and_then(klasse_aus_text);
+    let f = fern.and_then(klasse_aus_text);
+    match (l, f) {
+        (Some(a), Some(b)) => Some(crate::projekte::dienst::klasse_text(a.max(b)).to_string()),
+        (Some(a), None) => Some(crate::projekte::dienst::klasse_text(a).to_string()),
+        (None, Some(b)) => Some(crate::projekte::dienst::klasse_text(b).to_string()),
+        (None, None) => None,
+    }
 }
 
 /// Eine empfangene Seite anwenden: fehlt sie, entsteht sie am Ende der Liste;
@@ -289,12 +313,17 @@ pub fn apply_page(
         log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
         Ok(copy)
     })?;
+    let fern_klasse = value.get("klasse").and_then(Value::as_str);
     let mut index = pages::load_index(app)?;
     match index.pages.iter_mut().find(|p| p.id == id) {
-        Some(p) => p.title = title,
+        Some(p) => {
+            p.title = title;
+            p.klasse = klasse_nach_abgleich(p.klasse.as_deref(), fern_klasse);
+        }
         None => index.pages.push(pages::PageInfo {
             id: id.to_string(),
             title,
+            klasse: klasse_nach_abgleich(None, fern_klasse),
             ..Default::default()
         }),
     }
@@ -392,6 +421,36 @@ pub fn pages_differ(a: &Value, b: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schutzklasse_reist_mit_und_sinkt_nie() {
+        let mut p = pages::PageInfo {
+            id: "s1".into(),
+            title: "T".into(),
+            ..Default::default()
+        };
+        // Nicht eingestuft: derselbe Wert wie bisher (kein neuer Hash für alte Seiten).
+        assert_eq!(
+            seiten_wert(&p, json!({"text": "x"})),
+            json!({"title": "T", "state": {"text": "x"}})
+        );
+        p.klasse = Some("PERSONAL".into());
+        assert_eq!(seiten_wert(&p, json!({}))["klasse"], json!("PERSONAL"));
+        let k = |l: Option<&str>, f: Option<&str>| klasse_nach_abgleich(l, f);
+        assert_eq!(
+            k(Some("PERSONAL"), Some("INTERNAL")).as_deref(),
+            Some("PERSONAL")
+        );
+        assert_eq!(
+            k(Some("INTERNAL"), Some("SPECIAL")).as_deref(),
+            Some("SPECIAL")
+        );
+        assert_eq!(k(Some("INTERNAL"), None).as_deref(), Some("INTERNAL"));
+        assert_eq!(k(None, Some("PUBLIC")).as_deref(), Some("PUBLIC"));
+        // Unbekannte Werte zählen nicht.
+        assert_eq!(k(None, Some("geheim")), None);
+        assert_eq!(k(None, None), None);
+    }
 
     #[test]
     fn kanonisch_ist_reihenfolgeunabhaengig() {

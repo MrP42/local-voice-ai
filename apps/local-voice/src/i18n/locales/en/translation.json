@@ -2461,6 +2461,21 @@
         "importVoices_one": "Also import {{count}} new voice",
         "importVoices_other": "Also import {{count}} new voices",
         "rightsMissing": "This package carries no rights confirmation for its voices. Please check with the source whether you may use them."
+      },
+      "klasse": {
+        "titel": "Protection class of the page",
+        "frage": "This page has no protection class yet. How sensitive is its content?",
+        "hinweis": "Public and internal may go to cloud voices and cloud models. Personal and higher classes stay on this computer. Reading aloud locally always works.",
+        "pflicht": "Please choose a class.",
+        "festlegen": "Set protection class…",
+        "festgelegt": "Protection class set",
+        "nichtEingestuft": "not classified",
+        "weiter": "Set and continue",
+        "speichern": "Set",
+        "abbrechen": "Cancel",
+        "auswahlFrage": "These pages have no protection class yet. Select the pages you have checked and set their class together.",
+        "auswahlLeer": "Please select at least one checked page.",
+        "wavHinweis": "The audio file leaves the app. Mind whom you share it with."
       }
     },
     "files": {
@@ -11897,6 +11912,8 @@
     }
   },
   "projektRaum": {
+    "klasseOffen_one": "One page in this room has no protection class yet. Cloud models get it only once you set its class; local models use it already.",
+    "klasseOffen_other": "{{count}} pages in this room have no protection class yet. Cloud models get them only once you set their class; local models use them already.",
     "titel": "Projects",
     "neu": "New project",
     "neuText": "A project groups conversations, books, texts, recordings and files around one topic. Inside a project the AI answers only from the sources you switch on.",

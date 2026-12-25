@@ -6,6 +6,7 @@ import { commands, type PackagePreview, type PageInfo } from "@/bindings";
 import { Button } from "@/components/ui/Button";
 import { Dialog } from "@/components/ui/Dialog";
 import { exportFileName } from "@/lib/utils/exportName";
+import { KlasseWahl } from "./SeitenKlasse";
 
 export const PAGE_PACKAGE_EXT = "lvpage";
 
@@ -25,6 +26,8 @@ export const PageExportDialog: React.FC<{
   const [rights, setRights] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Nicht eingestufte Seite: hier einmal die Klasse wählen (lva#1242), keine Vorauswahl.
+  const [klasse, setKlasse] = useState<string | null>(null);
 
   useEffect(() => {
     if (!page) return;
@@ -32,6 +35,7 @@ export const PageExportDialog: React.FC<{
     setSelected(new Set());
     setRights(false);
     setError(null);
+    setKlasse(null);
     void commands.pagesExportPreview(page.id).then((r) => {
       if (r.status === "ok") {
         setPreview(r.data);
@@ -72,6 +76,14 @@ export const PageExportDialog: React.FC<{
     }
     if (typeof target !== "string") return;
     setBusy(true);
+    if (preview && !preview.klasse && klasse) {
+      const gesetzt = await commands.pageSetKlasse(page.id, klasse);
+      if (gesetzt.status === "error") {
+        setBusy(false);
+        setError(gesetzt.error);
+        return;
+      }
+    }
     const result = await commands.pagesExport(
       page.id,
       target,
@@ -88,6 +100,7 @@ export const PageExportDialog: React.FC<{
   };
 
   const needsRights = selected.size > 0;
+  const needsKlasse = preview !== null && !preview.klasse;
   return (
     <Dialog
       open={page !== null}
@@ -104,7 +117,12 @@ export const PageExportDialog: React.FC<{
           </Button>
           <Button
             onClick={() => void run()}
-            disabled={busy || !preview || (needsRights && !rights)}
+            disabled={
+              busy ||
+              !preview ||
+              (needsRights && !rights) ||
+              (needsKlasse && !klasse)
+            }
             data-testid="page-export-run"
           >
             {busy
@@ -179,6 +197,19 @@ export const PageExportDialog: React.FC<{
             <p className="text-xs text-text/60">
               {t("tts.pages.package.noVoices")}
             </p>
+          )}
+          {needsKlasse && (
+            <div
+              className="space-y-1 rounded-md border border-amber-500/40 bg-amber-500/5 px-2 py-2"
+              data-testid="page-export-klasse"
+            >
+              <span className="font-medium">{t("tts.pages.klasse.frage")}</span>
+              <KlasseWahl
+                value={klasse}
+                onChange={setKlasse}
+                name="page-export-klasse"
+              />
+            </div>
           )}
           {error && <p className="text-red-400 break-words">{error}</p>}
         </div>

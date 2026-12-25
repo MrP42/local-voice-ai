@@ -47,6 +47,9 @@ pub struct PackagePreview {
     pub files: Vec<String>,
     pub voices: Vec<PackageVoice>,
     pub rights_confirmed: bool,
+    /// Schutzklasse der Seite bzw. des Pakets (`INTERNAL`, …); `None` = nicht eingestuft. Eine
+    /// nicht eingestufte Seite lässt sich nicht als Paket weitergeben (lva#1242).
+    pub klasse: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +59,17 @@ struct Manifest {
     exported_at_ms: u64,
     voices: Vec<PackageVoice>,
     rights_confirmed: bool,
+    /// Schutzklasse der Seite; ältere Pakete kennen sie nicht (dann nicht eingestuft).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    klasse: Option<String>,
+}
+
+/// Fehlercode für die Oberfläche: Seite vor der Weitergabe erst einstufen.
+pub const NICHT_EINGESTUFT: &str = "seite.nicht_eingestuft";
+
+/// Nur Werte des Vertrags übernehmen; alles andere zählt als nicht eingestuft.
+fn klasse_gueltig(k: Option<String>) -> Option<String> {
+    k.filter(|k| crate::projekte::dienst::klasse_aus_text(k).is_some())
 }
 
 fn now_ms() -> u64 {
@@ -114,18 +128,16 @@ fn page_files_list(dir: &Path) -> Vec<String> {
 pub fn pages_export_preview(app: AppHandle, id: String) -> Result<PackagePreview, String> {
     let dir = page_path(&app, &id)?;
     let index = load_index(&app)?;
-    let title = index
-        .pages
-        .iter()
-        .find(|p| p.id == id)
-        .map(|p| p.title.clone())
-        .unwrap_or_else(|| id.clone());
+    let seite = index.pages.iter().find(|p| p.id == id);
+    let title = seite.map(|p| p.title.clone()).unwrap_or_else(|| id.clone());
+    let klasse = klasse_gueltig(seite.and_then(|p| p.klasse.clone()));
     let state = std::fs::read_to_string(dir.join(STATE)).unwrap_or_default();
     Ok(PackagePreview {
         title,
         files: page_files_list(&dir),
         voices: voices_used(&app, &state),
         rights_confirmed: false,
+        klasse,
     })
 }
 
@@ -146,6 +158,10 @@ pub fn pages_export(
         );
     }
     let preview = pages_export_preview(app.clone(), id.clone())?;
+    // Ein Paket verlässt die App: nur eingestufte Seiten, die Klasse reist mit (lva#1242).
+    if preview.klasse.is_none() {
+        return Err(NICHT_EINGESTUFT.into());
+    }
     let dir = page_path(&app, &id)?;
     let tts = app.state::<Arc<TtsManager>>();
     let fish_dir = tts.fish_dir_public();
@@ -209,6 +225,7 @@ pub fn pages_export(
         exported_at_ms: now_ms(),
         voices: packed_voices,
         rights_confirmed,
+        klasse: preview.klasse.clone(),
     };
     let manifest_json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     put(&mut zip, MANIFEST, &manifest_json, deflated)?;
@@ -295,6 +312,7 @@ pub fn pages_package_inspect(app: AppHandle, path: String) -> Result<PackagePrev
         files,
         voices,
         rights_confirmed: manifest.rights_confirmed,
+        klasse: klasse_gueltig(manifest.klasse),
     })
 }
 
@@ -325,6 +343,8 @@ pub fn pages_import(app: AppHandle, path: String, import_voices: bool) -> Result
         let page = PageInfo {
             id: fresh_id(),
             title,
+            // Die Klasse aus dem Paket gilt weiter; ohne Angabe nicht eingestuft.
+            klasse: klasse_gueltig(manifest.klasse.clone()),
             ..Default::default()
         };
         let dir = page_path_or_new(&app, &page.id)?;

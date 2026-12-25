@@ -2461,6 +2461,21 @@
         "importVoices_one": "{{count}} neue Stimme mit einspielen",
         "importVoices_other": "{{count}} neue Stimmen mit einspielen",
         "rightsMissing": "Der Export dieses Pakets enthält keine Rechtebestätigung für die Stimmen. Bitte kläre mit der Quelle, ob du sie verwenden darfst."
+      },
+      "klasse": {
+        "titel": "Schutzklasse der Seite",
+        "frage": "Diese Seite ist noch nicht eingestuft. Wie schutzbedürftig ist ihr Inhalt?",
+        "hinweis": "Öffentlich und intern dürfen an Cloud-Stimmen und Cloud-Modelle. Personenbezogene und höhere Klassen bleiben auf diesem Rechner. Lokal vorlesen geht immer.",
+        "pflicht": "Bitte eine Klasse wählen.",
+        "festlegen": "Schutzklasse festlegen…",
+        "festgelegt": "Schutzklasse festgelegt",
+        "nichtEingestuft": "nicht eingestuft",
+        "weiter": "Festlegen und fortfahren",
+        "speichern": "Festlegen",
+        "abbrechen": "Abbrechen",
+        "auswahlFrage": "Diese Seiten sind noch nicht eingestuft. Wähle die Seiten aus, die du geprüft hast, und lege ihre Klasse gemeinsam fest.",
+        "auswahlLeer": "Bitte mindestens eine geprüfte Seite auswählen.",
+        "wavHinweis": "Die Audiodatei verlässt die App. Achte darauf, wem du sie weitergibst."
       }
     },
     "files": {
@@ -11897,6 +11912,8 @@
     }
   },
   "projektRaum": {
+    "klasseOffen_one": "Eine Seite in diesem Raum ist noch nicht eingestuft. Cloud-Modelle bekommen sie erst, wenn du ihre Schutzklasse festlegst; lokale Modelle nutzen sie schon jetzt.",
+    "klasseOffen_other": "{{count}} Seiten in diesem Raum sind noch nicht eingestuft. Cloud-Modelle bekommen sie erst, wenn du ihre Schutzklasse festlegst; lokale Modelle nutzen sie schon jetzt.",
     "titel": "Projekte",
     "neu": "Neues Projekt",
     "neuText": "Ein Projekt bündelt Gespräche, Bücher, Texte, Aufnahmen und Dateien zu einem Thema. Im Projekt antwortet die KI nur aus den Quellen, die du einschaltest.",

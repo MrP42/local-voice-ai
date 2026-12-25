@@ -164,7 +164,8 @@ test.beforeEach(async ({ page }) => {
             };
           if (cmd === "pages_create" || cmd === "pages_create_from") {
             (window as unknown as { __created?: unknown[] }).__created = [
-              ...((window as unknown as { __created?: unknown[] }).__created ?? []),
+              ...((window as unknown as { __created?: unknown[] }).__created ??
+                []),
               { cmd, from: args?.from ?? null },
             ];
             return {
@@ -203,6 +204,12 @@ test.beforeEach(async ({ page }) => {
                 { id: "halb", display_name: "Halb", present: false },
               ],
               rights_confirmed: false,
+              klasse:
+                (window as unknown as { __exportKlasse?: string | null })
+                  .__exportKlasse === undefined
+                  ? "INTERNAL"
+                  : (window as unknown as { __exportKlasse?: string | null })
+                      .__exportKlasse,
             };
           if (cmd === "page_files")
             return [
@@ -713,6 +720,39 @@ test("exporting a page asks for the voice rights before it packs voices", async 
   await expect(page.getByTestId("page-export-rights")).toBeDisabled();
   await expect(page.getByTestId("page-export-run")).toBeEnabled();
 });
+
+test("an unclassified page asks for its class before it can be packed", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __exportKlasse: null }).__exportKlasse = null;
+  });
+  await page.goto("/");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Vorlesen", exact: true })
+    .click();
+  // Die Aktion erscheint erst beim Überfahren der Zeile; die Kopfzeile deckt
+  // den Titel ab (dasselbe Rot hat der Rechte-Test oben auf main).
+  await page.getByTestId("page-export-open").first().dispatchEvent("click");
+  const wahl = page.getByTestId("page-export-klasse");
+  await expect(wahl).toContainText("noch nicht eingestuft");
+  // Keine Vorauswahl: ohne gewählte Klasse kein Export.
+  for (const k of ["PUBLIC", "INTERNAL", "PERSONAL", "SPECIAL", "RESTRICTED"])
+    await expect(page.getByTestId(`seiten-klasse-${k}`)).not.toBeChecked();
+  await dialogVoiceOff(page);
+  await expect(page.getByTestId("page-export-run")).toBeDisabled();
+  await page.getByTestId("seiten-klasse-PERSONAL").check();
+  await expect(page.getByTestId("page-export-run")).toBeEnabled();
+  if (process.env.LV_1242_SHOTS)
+    await page.screenshot({
+      path: `${process.env.LV_1242_SHOTS}/4-seitenpaket-klasse.png`,
+    });
+});
+
+async function dialogVoiceOff(page: import("@playwright/test").Page) {
+  await page.getByRole("dialog").getByText("Erzählerin").click();
+}
 
 test("the script workshop generates a part and creates a page from it", async ({
   page,
