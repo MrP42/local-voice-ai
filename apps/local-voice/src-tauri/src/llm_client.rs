@@ -416,6 +416,17 @@ pub fn stream_request_body(
     stream: bool,
     local: bool,
 ) -> Value {
+    // Lokale Chat-Vorlagen (llama-server, GGUF/Jinja) verlangen oft strenge Abwechslung der Rollen
+    // und brechen bei zwei Nutzernachrichten hintereinander ab (etwa die Raum-Anweisungen direkt vor
+    // der Frage, lva#1242 X1). Nur hier, im Adapter, werden aufeinanderfolgende Nachrichten derselben
+    // Rolle zu einer zusammengefasst; die Blöcke bleiben durch Leerzeilen und ihre Grenzen getrennt.
+    let zusammen;
+    let messages = if local {
+        zusammen = gleiche_rollen_zusammenfassen(messages);
+        zusammen.as_slice()
+    } else {
+        messages
+    };
     let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
@@ -427,6 +438,21 @@ pub fn stream_request_body(
         body["seed"] = serde_json::json!(CHAT_SEED);
     }
     body
+}
+
+/// Fasst aufeinanderfolgende Nachrichten derselben Rolle zu einer zusammen (Leerzeile dazwischen).
+pub(crate) fn gleiche_rollen_zusammenfassen(messages: &[StreamMessage]) -> Vec<StreamMessage> {
+    let mut aus: Vec<StreamMessage> = Vec::with_capacity(messages.len());
+    for m in messages {
+        match aus.last_mut() {
+            Some(l) if l.role == m.role => {
+                l.content.push_str("\n\n");
+                l.content.push_str(&m.content);
+            }
+            _ => aus.push(m.clone()),
+        }
+    }
+    aus
 }
 
 /// Ein Ereignis aus dem SSE-Strom eines OpenAI-kompatiblen Servers.
@@ -601,6 +627,28 @@ pub struct ImageReply {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+
+    #[test]
+    fn lokal_werden_zwei_nutzernachrichten_zu_einer_remote_nicht() {
+        let m = vec![
+            StreamMessage::new("system", "S"),
+            StreamMessage::new("assistant", "A"),
+            StreamMessage::new(
+                "user",
+                "<<<raumanweisungen>>>\nKnapp.\n<<<ende raumanweisungen>>>",
+            ),
+            StreamMessage::new("user", "Frage"),
+        ];
+        let lokal = stream_request_body("m", &m, true, true);
+        let n = lokal["messages"].as_array().unwrap();
+        assert_eq!(n.len(), 3);
+        assert_eq!(n[2]["role"], "user");
+        let c = n[2]["content"].as_str().unwrap();
+        assert!(c.starts_with("<<<raumanweisungen>>>"));
+        assert!(c.ends_with("<<<ende raumanweisungen>>>\n\nFrage"));
+        let remote = stream_request_body("m", &m, true, false);
+        assert_eq!(remote["messages"].as_array().unwrap().len(), 4);
+    }
 
     #[test]
     fn sse_decoder_keeps_split_lines_and_split_utf8_intact() {
