@@ -207,6 +207,8 @@ export const FollowPane: React.FC<{
   const timer = useRef<number | null>(null);
   const lastActive = useRef(-1);
   const lastSentence = useRef(-1);
+  /** Läuft gerade ein weiches Mitscrollen der App? */
+  const gliding = useRef(false);
 
   /** Einschübe je Absatz (gleiche leere Liste, wenn keiner: memo greift). */
   const insertsOf = useMemo(() => {
@@ -248,6 +250,7 @@ export const FollowPane: React.FC<{
       const c = container.getBoundingClientRect();
       top = container.scrollTop + (r.top - c.top) - container.clientHeight / 3;
     }
+    gliding.current = smooth;
     container.scrollTo({
       top: Math.max(0, top),
       behavior: smooth ? "smooth" : "auto",
@@ -297,6 +300,16 @@ export const FollowPane: React.FC<{
     scrollToActive(true);
   }, [active, sentenceStart, away, scrollToActive]);
 
+  useEffect(() => {
+    const container = box.current;
+    if (!container) return;
+    const ended = () => {
+      gliding.current = false;
+    };
+    container.addEventListener("scrollend", ended);
+    return () => container.removeEventListener("scrollend", ended);
+  }, []);
+
   // Beim Öffnen sofort an die Stelle, ohne Fahrt durch den ganzen Text.
   useEffect(() => {
     scrollToActive(false);
@@ -311,6 +324,13 @@ export const FollowPane: React.FC<{
 
   const userScrolled = () => {
     pausedUntil.current = Date.now() + FOLLOW_PAUSE_MS;
+    // Eine laufende Fahrt der App sofort anhalten, sonst zieht sie die
+    // Fläche gegen den Nutzer weiter bis zur alten Stelle.
+    const container = box.current;
+    if (gliding.current && container) {
+      gliding.current = false;
+      container.scrollTo({ top: container.scrollTop, behavior: "auto" });
+    }
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       timer.current = null;
