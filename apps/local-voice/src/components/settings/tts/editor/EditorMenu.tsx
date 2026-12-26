@@ -78,6 +78,12 @@ interface EditorMenuProps {
   /** Bearbeiten gesperrt (Übersetzung läuft gerade). */
   readOnly?: boolean;
   dokument?: Dokument;
+  /**
+   * Wem der Text gehört (Seite und Reiter, lva#1242). Wechselt er, während
+   * eine KI-Hilfe läuft, wird ihr Ergebnis nicht übernommen, und Rückgängig
+   * greift nur, solange derselbe Inhalt offen ist; auch bei gleichem Text.
+   */
+  inhalt?: string | null;
   apiRef: React.RefObject<ChipEditorInsertApi | null>;
   spellCheck: boolean;
   onSpellCheck(on: boolean): void;
@@ -151,6 +157,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
   onChange,
   readOnly = false,
   dokument,
+  inhalt = null,
   apiRef,
   spellCheck,
   onSpellCheck,
@@ -193,6 +200,8 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
   // Aktueller Text für Rückläufer aus der KI: wer währenddessen getippt hat,
   // verliert nichts (Ergebnis wird dann verworfen).
   const latest = useRef(value);
+  const inhaltJetzt = useRef(inhalt);
+  inhaltJetzt.current = inhalt;
   latest.current = value;
 
   const selection = () =>
@@ -256,12 +265,13 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
     const input = buildAssistInput(value, sel.start, sel.end);
     if (input.sent.length === 0) return;
     const before = value;
+    const fuer = inhaltJetzt.current;
     setBusy(task);
     setProgress(null);
     const result = await commands.ttsTextAssist(task, input.prompt);
     setBusy(null);
     setProgress(null);
-    if (latest.current !== before) {
+    if (latest.current !== before || inhaltJetzt.current !== fuer) {
       toast(t("tts.editorMenu.changedMeanwhile"));
       return;
     }
@@ -296,8 +306,10 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
         action: {
           label: t("tts.tidyUndo"),
           onClick: () => {
-            // Nur zurück, solange niemand weitergeschrieben hat.
-            if (latest.current === applied.text) onChange(before);
+            // Nur zurück, solange niemand weitergeschrieben hat und derselbe
+            // Inhalt offen ist.
+            if (latest.current === applied.text && inhaltJetzt.current === fuer)
+              onChange(before);
             else toast(t("tts.editorMenu.changedMeanwhile"));
           },
         },
