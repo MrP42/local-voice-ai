@@ -186,9 +186,17 @@ pub fn schreibe_atomar(pfad: &Path, bytes: &[u8]) -> Result<(), String> {
         .parent()
         .ok_or_else(|| format!("Pfad ohne Ordner: {}", pfad.display()))?;
     fs::create_dir_all(dir).map_err(|e| format!("Ordner {} nicht anlegbar: {e}", dir.display()))?;
-    let tmp = pfad.with_extension(format!("tmp-{}", std::process::id()));
+    // Je Aufruf eine eigene Zwischendatei, exklusiv angelegt (lva#1252): Zwei Schreiber
+    // desselben Prozesses teilten sich sonst eine Datei, und einer benennte den Inhalt
+    // des anderen um.
+    static ZAEHLER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nr = ZAEHLER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = pfad.with_extension(format!("tmp-{}-{nr}", std::process::id()));
     let geschrieben = (|| -> std::io::Result<()> {
-        let mut datei = fs::File::create(&tmp)?;
+        let mut datei = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         datei.write_all(bytes)?;
         datei.sync_all()
     })();
@@ -7474,6 +7482,34 @@ mod tests {
         let bestand = seiten_bestand(&data);
         assert!(bestand.contains(&("page_1".into(), Some("book_1".into()))));
         assert!(bestand.contains(&("page_9".into(), None)));
+    }
+
+    #[test]
+    fn atomar_gleichzeitig_ohne_gemischte_inhalte() {
+        // lva#1252, Codex Runde 2: je Aufruf eine eigene Zwischendatei; parallele
+        // Schreiber scheitern nicht und hinterlassen nur einen ganzen Inhalt.
+        let data = datenordner("atomar-parallel");
+        let pfad = data.join(BIBLIOTHEK).join(JOURNAL);
+        let a = vec![b'a'; 64 * 1024];
+        let b = vec![b'b'; 64 * 1024];
+        std::thread::scope(|s| {
+            for inhalt in [&a, &b] {
+                let pfad = &pfad;
+                s.spawn(move || {
+                    for _ in 0..50 {
+                        schreibe_atomar(pfad, inhalt).unwrap();
+                    }
+                });
+            }
+        });
+        let jetzt = fs::read(&pfad).unwrap();
+        assert!(jetzt == a || jetzt == b);
+        let reste = fs::read_dir(data.join(BIBLIOTHEK))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("tmp-"))
+            .count();
+        assert_eq!(reste, 0);
     }
 
     #[test]
