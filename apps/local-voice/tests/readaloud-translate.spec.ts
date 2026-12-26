@@ -171,7 +171,17 @@ test.beforeEach(async ({ page }) => {
               warnings: [],
             };
           }
-          if (cmd === "tts_cached_translation") return (w.__cached as string | undefined) ?? null;
+          if (cmd === "tts_cached_translation") {
+            // window.__cachedHold: das Nachschlagen dieser Seite wartet auf
+            // __finish("cached:<Seite>", …) (lva#1249).
+            const seite = String((args as { pageId?: unknown } | undefined)?.pageId ?? "");
+            const hold = (w.__cachedHold as Record<string, boolean> | undefined) ?? {};
+            if (hold[seite])
+              return new Promise((resolve, reject) => {
+                pending[`cached:${seite}`] = { resolve, reject };
+              });
+            return (w.__cached as string | undefined) ?? null;
+          }
           // Seitenwechsel während laufender Aufträge (lva#1250).
           if (cmd === "tts_text_assist" || cmd === "tts_dictate_stop" || cmd === "tts_extract_url")
             return new Promise((resolve, reject) => {
@@ -592,6 +602,49 @@ test("Rückgängig nach dem Seitenwechsel ändert Seite B nicht (lva#1250)", asy
   expect(await gespeichertFuerB(page, "Roher Text.")).toHaveLength(0);
 });
 
+test("ein verspätetes Nachschlagen für Seite A landet nicht auf Seite B mit gleichem Original (lva#1249)", async ({ page }) => {
+  await page.addInitScript((original) => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: original, tab: "translation" }),
+      pb: JSON.stringify({ text: original, tab: "translation" }),
+    };
+    w.__cachedHold = { pa: true };
+  }, ORIGINAL);
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await expect
+    .poll(async () =>
+      (await calls(page)).some(
+        ([c, a]) => c === "tts_cached_translation" && (a as { pageId?: string }).pageId === "pa",
+      ),
+    )
+    .toBe(true);
+  await page.locator(".tts-pages__list").getByText("Seite B", { exact: true }).first().click();
+  await expect
+    .poll(async () =>
+      (await calls(page)).some(
+        ([c, a]) => c === "tts_cached_translation" && (a as { pageId?: string }).pageId === "pb",
+      ),
+    )
+    .toBe(true);
+  await finish(page, "cached:pa", "<Erzählerin> Nur die Korrektur von A.");
+  await page.waitForTimeout(900);
+  await expect(page.getByText("Nur die Korrektur von A.")).toHaveCount(0);
+  await expect(page.locator("textarea").first()).not.toHaveValue(/Korrektur von A/);
+  const fuerB = (await calls(page)).filter(
+    ([c, a]) =>
+      (c === "tts_store_translation" || c === "page_state_save") &&
+      ((a as { pageId?: string; id?: string }).pageId ?? (a as { id?: string }).id) === "pb" &&
+      JSON.stringify(a).includes("Korrektur von A"),
+  );
+  expect(fuerB).toHaveLength(0);
+});
+
 test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht überschrieben", async ({ page }) => {
   await open(page);
   await page.getByRole("tab", { name: "Übersetzung" }).click();
@@ -606,10 +659,18 @@ test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht übers
     .toBeGreaterThan(0);
   const stored = (await calls(page)).filter(([c]) => c === "tts_store_translation").at(-1)!;
   expect(stored[1]).toMatchObject({
+    // Die Korrektur gehört der Seite (lva#1242): eine andere Seite mit gleichem
+    // Original sieht sie nicht.
+    pageId: expect.stringMatching(/\S/),
     text: ORIGINAL,
     targetLang: "English",
     translation: "<Erzählerin> Good morning, everyone.",
   });
+  // Auch das Nachschlagen fragt mit der Seite.
+  const lookups = (await calls(page)).filter(([c]) => c === "tts_cached_translation");
+  expect(lookups.length).toBeGreaterThan(0);
+  const seite = (stored[1] as { pageId?: unknown }).pageId;
+  for (const [, args] of lookups) expect((args as { pageId?: unknown }).pageId).toBe(seite);
 });
 
 test("eine unveränderte maschinelle Übersetzung wird nicht noch einmal abgelegt", async ({ page }) => {

@@ -872,6 +872,13 @@ export const TtsSettings = () => {
   ladestandRef.current = ladestand;
   const giltNochRef = useRef(giltNoch);
   giltNochRef.current = giltNoch;
+  /** Übersetzung aus der Zeit vor seitenbezogenen Korrekturen, nur angeboten. */
+  const [fruehere, setFruehere] = useState<{
+    stand: Ladestand;
+    text: string;
+    lang: string;
+    translation: string;
+  } | null>(null);
   const textRef = useRef("");
   const targetLangRef = useRef("");
   const translatingRef = useRef(false);
@@ -953,12 +960,14 @@ export const TtsSettings = () => {
       const stand = streamStand.current;
       if (ok) {
         if (!stand || !giltNochRef.current(stand)) return;
+        const seite = stand.seite;
         void commands
-          .ttsCachedTranslation(forText, forLang)
+          .ttsCachedTranslation(seite, forText, forLang)
           .then(async (hit) => {
             const final =
               hit ??
               (await commands.ttsCachedTranslation(
+                seite,
                 stripPageMarks(forText),
                 forLang,
               ));
@@ -1216,17 +1225,20 @@ export const TtsSettings = () => {
       return;
     }
     setTranslatePartial(null);
+    setFruehere(null);
     // Erst nach dem Laden nachschlagen, und nach jedem Laden neu (lva#1249).
     if (!pageLoaded.current) return;
     const stand = ladestand();
     const lookup = async () => {
       // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
       // liegen unter dem gestrippten Text im Zwischenspeicher.
-      const hit = await commands.ttsCachedTranslation(text, targetLang);
+      // Mit der Seite: deren Korrektur geht vor (lva#1242).
+      const seite = stand.seite;
+      const hit = await commands.ttsCachedTranslation(seite, text, targetLang);
       if (hit) return hit;
       const stripped = stripPageMarks(text);
       return stripped !== text
-        ? await commands.ttsCachedTranslation(stripped, targetLang)
+        ? await commands.ttsCachedTranslation(seite, stripped, targetLang)
         : hit;
     };
     void lookup().then((hit) => {
@@ -1258,6 +1270,12 @@ export const TtsSettings = () => {
       );
       if (hit) addTranslatedLang(targetLang);
       setTranslation(hit);
+      // Keine Übersetzung für diese Seite: eine frühere ohne Seite nur anbieten.
+      if (!hit && stand.seite)
+        void commands.ttsEarlierTranslation(text, targetLang).then((alt) => {
+          if (abandoned || !alt || !giltNoch(stand)) return;
+          setFruehere({ stand, text, lang: targetLang, translation: alt });
+        });
     });
     return () => {
       abandoned = true;
@@ -4100,7 +4118,14 @@ export const TtsSettings = () => {
       return;
     }
     if (streamKey.current === key) streamKey.current = "";
-    const fertig = result.data;
+    // Die Korrektur dieser Seite geht der maschinellen Übersetzung vor (lva#1249).
+    const korrektur = stand.seite
+      ? await commands
+          .ttsCachedTranslation(stand.seite, forText, forLang)
+          .catch(() => null)
+      : null;
+    if (!giltNoch(stand) || textRef.current !== forText) return;
+    const fertig = korrektur ?? result.data;
     translationFor.current = key;
     savedTranslation.current = fertig;
     addTranslatedLang(forLang);
@@ -4150,16 +4175,23 @@ export const TtsSettings = () => {
     const forText = text;
     const forLang = targetLang;
     const value = translation;
-    // Nur auf dem geladenen Stand, auf dem die Korrektur entstand (lva#1249).
+    // Die Korrektur gehört dem geladenen Stand, auf dem sie entstand (lva#1242).
     const stand = ladestand();
     if (!giltNoch(stand) || stand.seite !== activePage) return;
+    const seite = stand.seite;
     let erledigt = false;
     const ablegen = () => {
       if (erledigt) return;
       erledigt = true;
-      void commands.ttsStoreTranslation(forText, forLang, value).then(() => {
-        if (giltNoch(stand)) savedTranslation.current = value;
-      });
+      void commands
+        .ttsStoreTranslation(seite, forText, forLang, value)
+        .then((r) => {
+          if (r.status === "error") {
+            toast.error(r.error);
+            return;
+          }
+          if (giltNoch(stand)) savedTranslation.current = value;
+        });
     };
     const timer = window.setTimeout(ablegen, 600);
     // Seitenwechsel innerhalb der 600 ms: die Korrektur noch für die alte Seite
@@ -4170,6 +4202,37 @@ export const TtsSettings = () => {
       if (!giltNoch(stand)) ablegen();
     };
   }, [translation, text, targetLang, translatePartial, activePage]);
+
+  /** Frühere Übersetzung übernehmen: erst der Seite zuordnen, dann zeigen (lva#1249). */
+  const fruehereUebernehmen = async () => {
+    const f = fruehere;
+    if (!f || !f.stand.seite) return;
+    if (!giltNoch(f.stand) || textRef.current !== f.text) {
+      setFruehere(null);
+      toast(t("tts.pageChangedMeanwhile"));
+      return;
+    }
+    const r = await commands.ttsStoreTranslation(
+      f.stand.seite,
+      f.text,
+      f.lang,
+      f.translation,
+    );
+    if (r.status === "error") {
+      toast.error(r.error);
+      return;
+    }
+    setFruehere(null);
+    if (!giltNoch(f.stand) || textRef.current !== f.text) return;
+    translationFor.current = translationKey(f.text, f.lang);
+    savedTranslation.current = f.translation;
+    historyRef.current?.syncPresent(
+      translationHistoryKey(activePageRef.current, f.lang),
+      f.translation,
+    );
+    addTranslatedLang(f.lang);
+    setTranslation(f.translation);
+  };
 
   const swapKey = `lva.ui.speakerSwap.${activePage ?? ""}.${targetLang}`;
   /** Fenster "Sprecher tauschen" mit Vorbelegung (gemerkt je Seite und Sprache). */
@@ -5720,6 +5783,36 @@ export const TtsSettings = () => {
                 </div>
               ) : (
               <>
+              {tab === "translation" &&
+                fruehere !== null &&
+                fruehere.lang === targetLang &&
+                fruehere.text === text && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-mid-gray/30 bg-mid-gray/5 px-3 py-2 text-sm"
+                    data-testid="earlier-translation"
+                  >
+                    <span className="min-w-0 flex-1">
+                      {t("tts.earlierTranslation")}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      data-testid="earlier-translation-take"
+                      onClick={() => void fruehereUebernehmen()}
+                    >
+                      {t("tts.earlierTranslationTake")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="earlier-translation-dismiss"
+                      onClick={() => setFruehere(null)}
+                    >
+                      {t("tts.earlierTranslationDismiss")}
+                    </Button>
+                  </div>
+                )}
               {/* Editor-Menü (Suchen/Ersetzen, Rechtschreibung, Format,
                   Bereinigen, KI) über dem Textfeld. */}
               <EditorMenu

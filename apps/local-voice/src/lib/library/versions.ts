@@ -113,7 +113,7 @@ export async function listVersions(book: LibraryBook): Promise<BookVersion[]> {
     const translations = await Promise.all(
       page.translatedLangs.map(async (target) => {
         const hit = page.text.trim()
-          ? await commands.ttsCachedTranslation(page.text, target)
+          ? await commands.ttsCachedTranslation(pageId, page.text, target)
           : null;
         return hit ? target : null;
       }),
@@ -182,7 +182,9 @@ export async function versionText(
   if (v.kind === "original") return (await loadPageState(pageId)).text || null;
   if (v.kind === "translation" && v.target) {
     const page = await loadPageState(pageId);
-    return (await commands.ttsCachedTranslation(page.text, v.target)) ?? null;
+    return (
+      (await commands.ttsCachedTranslation(pageId, page.text, v.target)) ?? null
+    );
   }
   if ((v.kind === "kurzbuch" || v.kind === "kidoc") && v.doc) {
     const r = await commands.bookAiDocumentText(pageId, v.doc.id);
