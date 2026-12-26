@@ -688,8 +688,12 @@ const nav = (page: Page) =>
 /** Schmal ist die Navigation ein Drawer hinter dem Menueknopf. */
 async function goTo(page: Page, name: string) {
   const menu = page.getByRole("button", { name: "Menü öffnen", exact: true });
+  const target = nav(page).getByRole("button", { name, exact: true });
+  // Erst warten, bis die Leiste steht: unter Last ist der Menüknopf beim
+  // ersten Blick noch nicht da, dann bliebe der Drawer zu.
+  await expect(menu.or(target).first()).toBeVisible();
   if (await menu.isVisible()) await menu.click();
-  await nav(page).getByRole("button", { name, exact: true }).click();
+  await target.click();
 }
 
 async function openPage(page: Page) {
