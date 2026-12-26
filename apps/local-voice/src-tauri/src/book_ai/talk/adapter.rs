@@ -201,6 +201,7 @@ impl TalkModel for CliModel {
                         preview: None,
                         preview_switch: None,
                         stdout_zeile: None,
+                        vorstart: None,
                     },
                 )
             })

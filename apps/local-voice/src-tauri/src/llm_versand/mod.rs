@@ -138,6 +138,7 @@ pub mod fehler;
 pub mod pruefer;
 pub mod quellen;
 pub mod uebergang;
+pub mod vorpruefung;
 pub mod ziel;
 
 // Compile-Zeit-Proben: nur unter `--cfg lva_sonde`, siehe `sonden/mod.rs` (Teilpaket 4).

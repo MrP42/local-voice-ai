@@ -617,7 +617,11 @@ async fn durchlauf_kern(
     };
 
     let (ausgang, erfasst) = usage::with_capture(async {
-        let call = weg.senden(&ziel, strom_nachrichten, &on_delta);
+        // Vor jedem Transportversuch prüft das Tor frisch (lva#1242 X1).
+        let call = crate::llm_versand::vorpruefung::mit(
+            tor.vorpruefung(&schein),
+            weg.senden(&ziel, strom_nachrichten, &on_delta),
+        );
         tokio::pin!(call);
         // Abbruch zuerst: Ein schon vorliegender Widerruf verhindert den Versand, statt mit ihm zu
         // wetteifern.

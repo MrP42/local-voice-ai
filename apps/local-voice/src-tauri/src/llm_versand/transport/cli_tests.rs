@@ -1015,3 +1015,42 @@ fn ein_cli_fehler_der_fassade_traegt_keinen_stderr_text_und_das_log_auch_nicht()
         "Fremdtext im Log: {zeilen:?}"
     );
 }
+
+/// lva#1242 X1 (Codex HOCH): Die Vorstartprüfung steht unmittelbar vor dem Prozessstart; sagt sie
+/// nein, startet keine CLI und nichts geht hinaus.
+#[cfg(unix)]
+#[test]
+fn eine_vorstartpruefung_mit_nein_startet_keine_cli() {
+    use crate::managers::llm::cli::{Vorstart, VORSTART_ABGELEHNT};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let f = claude_fake(
+        r#"{"type":"result","is_error":false,"result":"A","usage":{"input_tokens":5,"output_tokens":3}}"#,
+    );
+    for frei in [false, true] {
+        let gefragt = std::sync::Arc::new(AtomicUsize::new(0));
+        let g = gefragt.clone();
+        let ergebnis = call_with_options(
+            Cli::Claude,
+            &f.bin,
+            "sonnet",
+            Some("S"),
+            "u",
+            Duration::from_secs(30),
+            &CallOptions {
+                vorstart: Some(Vorstart(std::sync::Arc::new(move || {
+                    g.fetch_add(1, Ordering::SeqCst);
+                    frei
+                }))),
+                ..CallOptions::default()
+            },
+        );
+        assert_eq!(gefragt.load(Ordering::SeqCst), 1);
+        if frei {
+            assert!(ergebnis.is_ok());
+            assert!(f.started());
+        } else {
+            assert_eq!(ergebnis.unwrap_err(), VORSTART_ABGELEHNT);
+            assert!(!f.started(), "kein Prozess gestartet");
+        }
+    }
+}

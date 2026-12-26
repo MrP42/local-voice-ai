@@ -1733,3 +1733,58 @@ fn das_future_von_versenden_ist_klein_weil_die_arbeit_auf_dem_haufen_liegt() {
     assert!(strom <= 8192, "Strom: {strom} Byte");
     assert!(chat <= 8192, "Chat: {chat} Byte");
 }
+
+/// lva#1242 X1 (Codex HOCH): Sagt die Vorprüfung des Aufrufers nach dem ersten Versuch nein, geht
+/// kein weiterer hinaus, auch nicht die Wiederholung ohne Streaming.
+#[tokio::test]
+async fn vorpruefung_sperrt_jeden_weiteren_versuch() {
+    use crate::llm_versand::vorpruefung::{self, Vorpruefung};
+    use std::sync::atomic::AtomicBool;
+    let _wache = testhaken::wache();
+    regelwerk(None);
+    let (ziel, anbieter) = cloud();
+    let quelle = quelle_mit_m1();
+    let quellen = besprechung();
+    let frei = Arc::new(AtomicBool::new(true));
+    let gesendet = Arc::new(AtomicUsize::new(0));
+    let f = frei.clone();
+    let pruefung: Vorpruefung = Arc::new(move || {
+        let f = f.clone();
+        Box::pin(async move { f.load(Ordering::SeqCst) })
+    });
+    let mut lauf = Lauf::neu(
+        Pruefung::Voll(&quelle),
+        &ziel,
+        &quellen,
+        &anbieter,
+        Purpose::Minutes,
+    );
+    vorpruefung::mit(pruefung, async {
+        let (g, f) = (gesendet.clone(), frei.clone());
+        let erste = lauf
+            .versuch(|_| async move {
+                g.fetch_add(1, Ordering::SeqCst);
+                // Während des ersten Versuchs fällt die Bestätigung weg.
+                f.store(false, Ordering::SeqCst);
+                Err::<((), TokenUsage), _>(Fehlschlag::OhneStromNeu)
+            })
+            .await;
+        assert!(matches!(erste, Ok(Err(Fehlschlag::OhneStromNeu))));
+        let g = gesendet.clone();
+        let zweite = lauf
+            .versuch(|_| async move {
+                g.fetch_add(1, Ordering::SeqCst);
+                Ok(((), TokenUsage::default()))
+            })
+            .await;
+        assert!(matches!(
+            zweite,
+            Err(VersandFehler::Gesperrt {
+                grund: crate::llm_versand::fehler::grund::PROJEKT_GEAENDERT,
+                ..
+            })
+        ));
+    })
+    .await;
+    assert_eq!(gesendet.load(Ordering::SeqCst), 1, "null weitere Sendungen");
+}

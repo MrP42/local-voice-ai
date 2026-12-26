@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowUp, FolderOpen, MessageSquare, X } from "lucide-react";
+import { ArrowUp, FolderOpen, MessageSquare, Settings, X } from "lucide-react";
 import { commands } from "@/bindings";
 import { auspacken, fehlerText } from "@/lib/projekte";
 import { useProjektRaum } from "@/lib/projektRaum";
@@ -8,6 +8,7 @@ import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { ProjektePage } from "../projekte/ProjektePage";
 import { anzahlVon, useProjekteStand } from "../projekte/useProjekte";
 import "../projekte/projektbereich.css";
+import { RaumEinstellungen } from "./RaumEinstellungen";
 
 /**
  * Projektraum im Chat (lva#826, Muster „Räume“): Startansicht eines Projekts an der Stelle des
@@ -23,6 +24,7 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
+  const [einstellen, setEinstellen] = useState(false);
   const projekt = stand.projekte.find((p) => p.id === projektId);
   const eigene = useMemo(
     () => gespraeche.filter((g) => g.project_id === projektId),
@@ -117,6 +119,18 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
               count: anzahlVon(stand, projektId),
             })}
           </span>
+          {projekt && (
+            <button
+              type="button"
+              className="pb-ib"
+              aria-label={t("projektRaum.einstellungen.oeffnen")}
+              title={t("projektRaum.einstellungen.oeffnen")}
+              data-testid="projekt-raum-einstellungen"
+              onClick={() => setEinstellen(true)}
+            >
+              <Settings width={18} height={18} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className="pb-ib pr-kopf__zu"
@@ -128,6 +142,13 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
             <X width={18} height={18} aria-hidden="true" />
           </button>
         </header>
+        {projekt && (
+          <RaumEinstellungen
+            projekt={projekt}
+            open={einstellen}
+            onOpenChange={setEinstellen}
+          />
+        )}
 
         <form
           className="pr-frage"

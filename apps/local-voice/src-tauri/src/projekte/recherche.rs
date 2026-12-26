@@ -44,6 +44,7 @@ use super::tor::{
 use super::{Fehler, Res};
 use crate::ablage::zusammenfuehren::Klasse as AblageKlasse;
 use crate::llm_client::StreamMessage;
+use crate::llm_versand::vorpruefung::{self, Vorpruefung};
 use crate::voice_call::projekt::Modellweg;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -1024,8 +1025,11 @@ impl RechercheDienst {
                     freigabe_immer: true,
                     ..SchnellOptionen::default()
                 };
+                let raum = schein.raum_anweisungen().map(str::to_string);
+                let pruefung = ki.tor.vorpruefung(&schein);
                 (
-                    Arc::new(weg_modell(ki.weg.clone(), freigegeben)) as Arc<dyn Modell>,
+                    Arc::new(weg_modell(ki.weg.clone(), freigegeben, raum, pruefung))
+                        as Arc<dyn Modell>,
                     stuecke,
                     optionen,
                     Some((schein, budget, notify)),
@@ -1675,8 +1679,11 @@ impl RechercheDienst {
                     Ok(b) => b,
                     Err(a) => return Ok(self.abgelehnt(id, &a)),
                 };
+                let raum = schein.raum_anweisungen().map(str::to_string);
+                let pruefung = ki.tor.vorpruefung(&schein);
                 (
-                    Arc::new(weg_modell(ki.weg.clone(), freigegeben)) as Arc<dyn Modell>,
+                    Arc::new(weg_modell(ki.weg.clone(), freigegeben, raum, pruefung))
+                        as Arc<dyn Modell>,
                     Some((schein, budget)),
                     Some(abbruch),
                 )
@@ -1881,18 +1888,29 @@ fn antwort_text(d: &Recherchedokument) -> String {
 /// (`RueckrufModell` macht daraus `ModellFehler`); die Klassenregel von `modell_erlaubt` gilt zusaetzlich.
 /// Das Ziel kommt als [`FreigegebenesZiel`]: Es entsteht nur aus einer Freigabe oder Fortsetzung des Tors,
 /// ein Versand ohne Tor ist also eine Typfrage und kein Reihenfolge-Test.
-fn weg_modell(weg: Arc<dyn Modellweg>, ziel: FreigegebenesZiel) -> RueckrufModell {
+///
+/// `raum` ist die vom Tor freigegebene Nachricht mit den Anweisungen des Raums (lva#1242 X1,
+/// [`super::tor::Versandschein::raum_anweisungen`]); sie steht in jedem Aufruf als eigene Nutzernachricht
+/// direkt vor der Eingabe, wie im Chat. `pruefung` ist die Kurzprüfung des Tors
+/// ([`ProjektTor::vorpruefung`]); jeder der mehreren Aufrufe einer Recherche fragt sie vor jedem
+/// Transportversuch.
+fn weg_modell(
+    weg: Arc<dyn Modellweg>,
+    ziel: FreigegebenesZiel,
+    raum: Option<String>,
+    pruefung: Vorpruefung,
+) -> RueckrufModell {
     let ziel = ziel.ziel().clone();
     let (name, lokal) = (ziel.modell.clone(), ziel.anbieter.lokal);
     let ziel = Arc::new(ziel);
     RueckrufModell::neu(&name, lokal, move |anweisung, eingabe| {
-        let (weg, ziel) = (weg.clone(), ziel.clone());
+        let (weg, ziel, raum, pruefung) =
+            (weg.clone(), ziel.clone(), raum.clone(), pruefung.clone());
         Box::pin(async move {
-            let nachrichten = vec![
-                StreamMessage::new("system", anweisung),
-                StreamMessage::new("user", eingabe),
-            ];
-            weg.senden(&ziel, nachrichten, &|_: &str| {}).await
+            let mut nachrichten = vec![StreamMessage::new("system", anweisung)];
+            nachrichten.extend(raum.map(|r| StreamMessage::new("user", r)));
+            nachrichten.push(StreamMessage::new("user", eingabe));
+            vorpruefung::mit(pruefung, weg.senden(&ziel, nachrichten, &|_: &str| {})).await
         })
     })
 }

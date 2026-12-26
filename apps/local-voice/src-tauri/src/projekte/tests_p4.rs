@@ -637,10 +637,27 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
     // hier falsch-grün (`weg_modell` steht ohnehin hinter dem Halt); geprüft wird darum die Form.
     let rech = code_von(&dateien, "projekte/recherche.rs");
     assert!(!rech.contains("send_chat_completion"));
+    // Dazu die Anweisungen des Raums aus dem Schein (lva#1242 X1), nie ein freier Text.
+    let flach: String = rech.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        rech.contains("fn weg_modell(weg: Arc<dyn Modellweg>, ziel: FreigegebenesZiel)"),
+        flach.contains(
+            "fn weg_modell( weg: Arc<dyn Modellweg>, ziel: FreigegebenesZiel, raum: Option<String>, pruefung: Vorpruefung, )"
+        ),
         "weg_modell nimmt nur ein vom Tor freigegebenes Ziel"
     );
+    assert_eq!(
+        rech.matches("let raum = schein.raum_anweisungen().map(str::to_string);")
+            .count(),
+        2,
+        "beide Aufrufer nehmen die Anweisungen aus dem Schein"
+    );
+    assert_eq!(
+        rech.matches("let pruefung = ki.tor.vorpruefung(&schein);")
+            .count(),
+        2,
+        "beide Aufrufer prüfen vor jedem Versuch"
+    );
+    assert!(rumpf(rech, "weg_modell").contains("vorpruefung::mit(pruefung, weg.senden("));
     assert_eq!(rech.matches("weg.senden(").count(), 1, "ein Sendeweg");
     assert!(rumpf(rech, "weg_modell").contains("weg.senden("));
     assert!(
@@ -663,7 +680,9 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
     );
     for (var, _) in &belege {
         assert!(
-            rech.contains(&format!("weg_modell(ki.weg.clone(), {var})")),
+            rech.contains(&format!(
+                "weg_modell(ki.weg.clone(), {var}, raum, pruefung)"
+            )),
             "weg_modell bekommt das Ziel aus dem Tor ({var})"
         );
     }

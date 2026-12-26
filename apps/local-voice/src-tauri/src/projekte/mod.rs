@@ -30,6 +30,7 @@
 //!   Suite-Projekt loeschen entfernt auch seine Recherche-Dokumente; `retention_days` des Projekts
 //!   gilt fuer seine Recherche-Dokumente.
 
+pub mod anweisungen;
 pub mod audit;
 pub mod befehle;
 pub mod dateien;

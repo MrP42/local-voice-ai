@@ -68,6 +68,8 @@ pub(in crate::llm_versand) async fn client(
             weg = Weg::Ueber(proxy.to_string());
         }
     }
+    // Nach der Verbindungsvorbereitung (Proxyermittlung kann dauern) noch einmal (lva#1242).
+    crate::llm_versand::vorpruefung::pruefen().await?;
     client_mit_weg(ziel, headers, timeout, &weg)
 }
 

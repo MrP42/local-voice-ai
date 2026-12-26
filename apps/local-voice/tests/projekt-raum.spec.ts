@@ -388,6 +388,132 @@ test.describe("Projekte als Räume im Chat", () => {
     );
   });
 
+  test("Raum-Einstellungen: Name und Anweisungen speichern, zu lange Anweisungen sperren (lva#1242)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    const dlg = page.getByTestId("raum-einstellungen");
+    await expect(dlg).toBeVisible();
+    await expect(page.getByTestId("raum-einstellungen-name")).toHaveValue(
+      "Finanzwissen",
+    );
+    await expect(page.getByTestId("raum-einstellungen-klasse")).toContainText(
+      "Schutzklasse",
+    );
+    const feld = page.getByTestId("raum-einstellungen-anweisungen");
+    await feld.fill("x".repeat(4001));
+    await expect(page.getByTestId("raum-einstellungen-zeichen")).toHaveText(
+      "4001 von 4000 Zeichen",
+    );
+    await expect(
+      page.getByTestId("raum-einstellungen-speichern"),
+    ).toBeDisabled();
+    await feld.fill("Antworte knapp und nenne die Quelle.");
+    await page.getByTestId("raum-einstellungen-name").fill("Finanzwissen 2027");
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    await expect(dlg).toHaveCount(0);
+    await expect(page.getByTestId("projekt-raum-titel")).toHaveText(
+      "Finanzwissen 2027",
+    );
+    const aufruf = await page.evaluate(() =>
+      (window as any).__calls.find(
+        (c: any) => c.cmd === "projekt_einstellungen",
+      ),
+    );
+    expect(aufruf.args).toMatchObject({
+      id: "p-fin",
+      titel: "Finanzwissen 2027",
+      anweisungen: "Antworte knapp und nenne die Quelle.",
+      web: false,
+      revision: "1",
+    });
+    // Die Web-Freigabe reist im selben Schreibvorgang mit, nie als zweiter Aufruf.
+    expect(
+      await page.evaluate(() =>
+        (window as any).__calls.some(
+          (c: any) => c.cmd === "projekt_web_freigabe",
+        ),
+      ),
+    ).toBe(false);
+    // Erneut geöffnet zeigt der Dialog den gespeicherten Stand.
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await expect(feld).toHaveValue("Antworte knapp und nenne die Quelle.");
+  });
+
+  test("Raum-Einstellungen: unbestätigte Anweisungen werden als nicht wirksam gezeigt", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(() => {
+      const p = (window as any).__kontext.projekte.find(
+        (x: any) => x.id === "p-fin",
+      );
+      p.instructions = "Aus einem Import.";
+      p.bestaetigt = false;
+    });
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await expect(
+      page.getByTestId("raum-einstellungen-unbestaetigt"),
+    ).toBeVisible();
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await expect(
+      page.getByTestId("raum-einstellungen-unbestaetigt"),
+    ).toHaveCount(0);
+  });
+
+  test("Raum-Einstellungen: Teilerfolg bleibt sichtbar und erneutes Speichern bestätigt (lva#1242)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(() => ((window as any).__bestaetigungScheitert = 1));
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await page
+      .getByTestId("raum-einstellungen-anweisungen")
+      .fill("Antworte knapp.");
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    const dlg = page.getByTestId("raum-einstellungen");
+    await expect(page.getByRole("alert")).toContainText(
+      "Bestätigung auf diesem Gerät aber nicht",
+    );
+    await expect(dlg).toBeVisible();
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    await expect(dlg).toHaveCount(0);
+    const staende = await page.evaluate(() =>
+      (window as any).__calls
+        .filter((c: any) => c.cmd === "projekt_einstellungen")
+        .map((c: any) => c.args.revision),
+    );
+    expect(staende).toEqual(["1", "2"]);
+  });
+
+  test("Raum-Einstellungen: geänderter Stand wird gemeldet, nichts überschrieben", async ({
+    page,
+  }) => {
+    await setup(page);
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    // Inzwischen ändert jemand das Projekt.
+    await page.evaluate(() => {
+      const p = (window as any).__kontext.projekte.find(
+        (x: any) => x.id === "p-fin",
+      );
+      p.rev = 5;
+    });
+    await page.getByTestId("raum-einstellungen-name").fill("Anders");
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    await expect(page.getByRole("alert")).toContainText("zwischenzeitlich");
+    await expect(page.getByTestId("raum-einstellungen")).toBeVisible();
+  });
+
   for (const [w, h] of [
     [1440, 900],
     [390, 844],
@@ -404,5 +530,10 @@ test.describe("Projekte als Räume im Chat", () => {
         await page.getByTestId("projekt-zeile").first().click();
         await expect(raum(page)).toBeVisible();
         await aufnehmen(page, `2-raum-${w}-${art}`);
+        await page.getByTestId("projekt-raum-einstellungen").click();
+        await page
+          .getByTestId("raum-einstellungen-anweisungen")
+          .fill("Antworte knapp, in einfacher Sprache, und nenne die Quelle.");
+        await aufnehmen(page, `3-einstellungen-${w}-${art}`);
       });
 });

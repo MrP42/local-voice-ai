@@ -64,6 +64,23 @@ pub async fn projekt_web_freigabe(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn projekt_einstellungen(
+    z: State<'_, ProjekteZustand>,
+    id: String,
+    titel: String,
+    anweisungen: String,
+    web: bool,
+    revision: String,
+) -> Antwort<SuiteProjekt> {
+    Ok(z.dienste()
+        .await?
+        .projekte
+        .einstellungen(&id, &titel, &anweisungen, web, &revision)
+        .await?)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn projekt_loeschen(
     z: State<'_, ProjekteZustand>,
     id: String,

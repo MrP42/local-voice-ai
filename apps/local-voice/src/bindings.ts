@@ -1572,6 +1572,14 @@ async projektWebFreigabe(id: string, an: boolean) : Promise<Result<SuiteProjekt,
     else return { status: "error", error: e  as any };
 }
 },
+async projektEinstellungen(id: string, titel: string, anweisungen: string, web: boolean, revision: string) : Promise<Result<SuiteProjekt, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_einstellungen", { id, titel, anweisungen, web, revision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async projektLoeschen(id: string) : Promise<Result<LoeschErgebnis, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("projekt_loeschen", { id }) };
@@ -16718,7 +16726,15 @@ recommended: boolean }
 /**
  * Suite-Projekt in der Sicht der Oberflaeche.
  */
-export type SuiteProjekt = { id: string; title: string; goal: string | null; dataClass: string; specialCategory: boolean; archived: boolean;
+export type SuiteProjekt = { id: string; title: string; goal: string | null;
+/**
+ * Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor setzt sie als eigene Nutzernachricht direkt vor die letzte Frage.
+ */
+instructions: string | null;
+/**
+ * Die Anweisungen sind auf diesem Gerät bestätigt und wirken im Versand (lva#1242 X1).
+ */
+instructionsConfirmed: boolean; dataClass: string; specialCategory: boolean; archived: boolean;
 /**
  * Web ist fuer dieses Projekt freigegeben (Opt-in, protokolliert).
  */

@@ -11914,7 +11914,22 @@
     "gespraeche": "Gespräche",
     "quellen": "Quellen",
     "fehlerStart": "Das Gespräch im Projekt ließ sich nicht beginnen.",
-    "weg": "Dieses Projekt gibt es nicht mehr."
+    "weg": "Dieses Projekt gibt es nicht mehr.",
+    "einstellungen": {
+      "oeffnen": "Projekt-Einstellungen",
+      "titel": "Einstellungen des Projekts",
+      "schliessen": "Einstellungen schließen",
+      "name": "Name",
+      "anweisungen": "Anweisungen für die KI",
+      "anweisungenHinweis": "Ton, Form und Schwerpunkt der Antworten in diesem Projekt. Die Anweisungen schalten keine Quellen, Werkzeuge oder Freigaben frei.",
+      "platzhalter": "Zum Beispiel: Antworte knapp, in einfacher Sprache, und nenne zu jeder Aussage die Quelle.",
+      "zeichen": "{{anzahl}} von {{max}} Zeichen",
+      "klasse": "Schutzklasse: {{klasse}}",
+      "speichern": "Speichern",
+      "abbrechen": "Abbrechen",
+      "unbestaetigt": "Diese Anweisungen wirken noch nicht. Sie gelten erst, wenn du sie hier speicherst.",
+      "teilweise": "Name und Anweisungen sind gespeichert, die Bestätigung auf diesem Gerät aber nicht. Die Anweisungen wirken deshalb noch nicht. Bitte speichere noch einmal."
+    }
   },
   "firmenrichtlinie": {
     "gesperrt": {

@@ -328,6 +328,8 @@ async fn strom_kern(
     limits: &StreamLimits,
     pinned_local: Option<&str>,
 ) -> Result<String, String> {
+    // Raum-Anweisungen nur mit gesetzter Prüfung des Tors (lva#1242 X1).
+    super::vorpruefung::pflicht(&messages).map_err(|e| e.to_string())?;
     vorpruefung(provider, model)?;
     let ziel = match pinned_local {
         Some(adresse) => {

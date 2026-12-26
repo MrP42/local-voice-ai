@@ -169,6 +169,8 @@ impl<'a> Lauf<'a> {
                 crate::model_lifecycle::remember_ollama(base, self.ziel.modell());
             }
         }
+        // Vor jedem Transportversuch, auch einer Wiederholung (lva#1242).
+        super::vorpruefung::pruefen().await?;
         let versuch = {
             let abbruch = crate::llm_client::CLI_CANCEL.try_with(Arc::clone).ok();
             let transport = senden(freigabe);

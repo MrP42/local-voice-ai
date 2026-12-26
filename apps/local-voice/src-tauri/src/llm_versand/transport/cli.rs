@@ -321,6 +321,12 @@ fn call_inner(
             return Err(r.error());
         }
     }
+    // Unmittelbar vor dem Start, nach der Proxyeinrichtung (lva#1242 X1).
+    if let Some(v) = &opts.vorstart {
+        if !(v.0)() {
+            return Err(crate::managers::llm::cli::VORSTART_ABGELEHNT.into());
+        }
+    }
     let child = cmd.spawn().map_err(|e| format!("cli_missing: {e}"))?;
     let Some(check) = &opts.preview else {
         let output = run_mit_abgriff(

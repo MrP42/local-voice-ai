@@ -31,7 +31,7 @@ use super::herkunft::{
 use super::kontext::{self, Form, Kontext, KontextForm, Mitglied, Schalter, Sorte};
 use super::quellen::LvaQuellen;
 use super::recherche::RechercheStore;
-use super::{Fehler, Res};
+use super::{anweisungen, Fehler, Res};
 use serde::Serialize;
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -45,6 +45,13 @@ use wai_security::Principal;
 
 /// Hoechstlaenge von Titeln in Eintraegen (Vertrag `project-entry.title`).
 const MAX_TITEL: usize = 300;
+/// Hoechstlaenge der Raum-Anweisungen in Zeichen (lva#1242 X1).
+pub const MAX_ANWEISUNGEN: usize = 4000;
+/// Hoechstlaenge des Raumtitels in Zeichen (lva#1242 X2); längere Titel werden abgelehnt, nicht gekürzt.
+pub const MAX_RAUMTITEL: usize = 200;
+/// Raum-Einstellungen und Web-Freigabe laufen nacheinander, vom Lesen des Stands bis zum Schreiben der
+/// Bestätigung (lva#1242 X1): Eine zweite Änderung dazwischen könnte die Bestätigung sonst verfehlen.
+static RAUM_AENDERUNG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Freischaltung der KI im Projekt (lva#365 P4c-4, Codex-Auflage 3). Alle Wege (Chat, Sprache,
 /// Recherche, KI-Dokument, Stapel) laufen über das Versandtor (`tor.rs`); erst damit ist die Sperre
 /// aufgehoben.
@@ -151,6 +158,10 @@ pub struct SuiteProjekt {
     pub id: String,
     pub title: String,
     pub goal: Option<String>,
+    /// Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor setzt sie als eigene Nutzernachricht direkt vor die letzte Frage.
+    pub instructions: Option<String>,
+    /// Die Anweisungen sind auf diesem Gerät bestätigt und wirken im Versand (lva#1242 X1).
+    pub instructions_confirmed: bool,
     pub data_class: String,
     pub special_category: bool,
     pub archived: bool,
@@ -241,6 +252,8 @@ pub(super) fn proj_aus(p: &Projekt, anzahl: u32) -> SuiteProjekt {
         id: p.id.clone(),
         title: p.title.clone(),
         goal: p.goal.clone(),
+        instructions: p.instructions.clone(),
+        instructions_confirmed: false,
         data_class: klasse_text(p.data_class).into(),
         special_category: p.special_category,
         archived: p.archived,
@@ -408,7 +421,7 @@ impl ProjektDienst {
         let alle = self.verz.projekte_auflisten(&self.principal, true).await?;
         let mut out = Vec::with_capacity(alle.len());
         for p in &alle {
-            out.push(proj_aus(p, self.anzahl(&p.id, &h).await));
+            out.push(self.mit_bestaetigung(proj_aus(p, self.anzahl(&p.id, &h).await)));
         }
         Ok(out)
     }
@@ -433,8 +446,95 @@ impl ProjektDienst {
         Ok(proj_aus(&p, 0))
     }
 
+    /// Setzt `instructions_confirmed` nach der gerätelokalen Bestätigung (siehe [`super::anweisungen`]):
+    /// genau dieser Text zu genau dieser Revision. Ohne Projektordner der App ist nichts bestätigt.
+    pub(super) fn mit_bestaetigung(&self, mut sp: SuiteProjekt) -> SuiteProjekt {
+        sp.instructions_confirmed = match (&self.ablage, sp.instructions.as_deref()) {
+            (Some(o), Some(a)) => sp.revision.parse::<i64>().is_ok_and(|rev| {
+                anweisungen::Bestaetigungen::lesen(&o.join(anweisungen::DATEI))
+                    .bestaetigt(&sp.id, a, rev)
+            }),
+            _ => false,
+        };
+        sp
+    }
+
+    /// Ändert die gerätelokalen Bestätigungen. Ein Schreibfehler hebt nichts auf, was vorher nicht
+    /// galt: Ohne neue Bestätigung ist der Raum danach unbestätigt (fail-closed), und die Antwort sagt
+    /// es über `instructions_confirmed`.
+    fn bestaetigungen_aendern(&self, id: &str, f: impl FnOnce(&mut anweisungen::Bestaetigungen)) {
+        let Some(o) = &self.ablage else { return };
+        if anweisungen::Bestaetigungen::aendern(&o.join(anweisungen::DATEI), f).is_err() {
+            self.protokoll(
+                "einstellungen",
+                id,
+                "fehler",
+                "bestaetigung_nicht_gespeichert",
+            );
+        }
+    }
+
+    /// Raum-Einstellungen (lva#1242 X1/X2): Titel, Anweisungen und Web-Freigabe in einem Schreibvorgang.
+    /// `revision` ist der Stand, den die Oberfläche gesehen hat; weicht er ab, scheitert die Änderung und
+    /// nichts wird überschrieben. Leere Anweisungen entfernen sie. Laufende Läufe des Projekts werden
+    /// widerrufen, damit keiner mit alten Anweisungen endet.
+    pub async fn einstellungen(
+        &self,
+        id: &str,
+        titel: &str,
+        anweisungen: &str,
+        web: bool,
+        revision: &str,
+    ) -> Res<SuiteProjekt> {
+        let titel = titel.trim();
+        if titel.is_empty() {
+            return Err(Fehler::ungueltig("Der Titel darf nicht leer sein."));
+        }
+        if titel.chars().count() > MAX_RAUMTITEL {
+            return Err(Fehler::ungueltig("Der Titel ist zu lang."));
+        }
+        let anweisungen = anweisungen.trim();
+        if anweisungen.chars().count() > MAX_ANWEISUNGEN {
+            return Err(Fehler::ungueltig("Die Anweisungen sind zu lang."));
+        }
+        let revision: i64 = revision.parse().map_err(|_| stand_veraltet())?;
+        let _reihe = RAUM_AENDERUNG.lock().await;
+        let alt = self.verz.projekt_lesen(&self.principal, id).await?;
+        let web_alt = alt.web_research_enabled == Some(true);
+        let p = self
+            .verz
+            .projekt_aendern(
+                &self.principal,
+                id,
+                revision,
+                Aenderung {
+                    title: Some(titel.to_string()),
+                    instructions: Some((!anweisungen.is_empty()).then(|| anweisungen.to_string())),
+                    web_research_enabled: (web != web_alt).then_some(Some(web)),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        self.widerrufen(id);
+        // Speichern in den Einstellungen ist die ausdrückliche Bestätigung auf diesem Gerät, gebunden an
+        // die neue Revision.
+        self.bestaetigungen_aendern(id, |b| b.setzen(id, anweisungen, p.revision));
+        self.protokoll("einstellungen", id, "ok", "konfiguration_geaendert");
+        if web != web_alt {
+            self.protokoll(
+                "web_freigabe",
+                id,
+                if web { "an" } else { "aus" },
+                "konfiguration_geaendert",
+            );
+        }
+        let h = self.herkunft().await?;
+        Ok(self.mit_bestaetigung(proj_aus(&p, self.anzahl(id, &h).await)))
+    }
+
     /// Web-Freigabe je Projekt (Opt-in, ADR-0026 Abschnitt 4); jede Aenderung wird protokolliert.
     pub async fn web_freigabe(&self, id: &str, an: bool) -> Res<SuiteProjekt> {
+        let reihe = RAUM_AENDERUNG.lock().await;
         let alt = self.verz.projekt_lesen(&self.principal, id).await?;
         let p = self
             .verz
@@ -450,6 +550,9 @@ impl ProjektDienst {
             .await?;
         // Die Projektregeln haben sich geändert: laufende Läufe prüfen frisch.
         self.widerrufen(id);
+        // Die Anweisungen sind unberührt: eine gültige Bestätigung gilt für die neue Revision weiter.
+        self.bestaetigungen_aendern(id, |b| b.mitnehmen(id, alt.revision, p.revision));
+        drop(reihe);
         self.protokoll(
             "web_freigabe",
             id,
@@ -457,7 +560,7 @@ impl ProjektDienst {
             "konfiguration_geaendert",
         );
         let h = self.herkunft().await?;
-        Ok(proj_aus(&p, self.anzahl(id, &h).await))
+        Ok(self.mit_bestaetigung(proj_aus(&p, self.anzahl(id, &h).await)))
     }
 
     // ---- Eine Projektliste für Gespräche, Vorlesen und Start (lva#1211)
