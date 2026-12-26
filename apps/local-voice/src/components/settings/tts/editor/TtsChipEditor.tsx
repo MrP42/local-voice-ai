@@ -155,6 +155,8 @@ interface TtsChipEditorProps {
   onIssues?: (issues: ChipEditorIssue[]) => void;
   rows?: number;
   placeholder?: string;
+  /** Gesperrt, etwa solange die Seite lädt oder nicht gelesen werden konnte. */
+  readOnly?: boolean;
   lang?: string;
   className?: string;
   insertApiRef?: React.Ref<ChipEditorInsertApi>;
@@ -400,6 +402,7 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
   onIssues,
   rows,
   placeholder,
+  readOnly = false,
   lang,
   className = "",
   insertApiRef,
@@ -1448,6 +1451,7 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
         onPaste={handlePaste}
         onBlur={() => setAc(null)}
         placeholder={placeholder}
+        readOnly={readOnly}
         rows={rows}
         lang={lang}
         spellCheck={spellCheck}

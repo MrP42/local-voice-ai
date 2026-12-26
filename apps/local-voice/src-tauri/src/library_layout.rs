@@ -152,9 +152,26 @@ fn unterordner(dir: &Path) -> Vec<String> {
     namen
 }
 
-/// Gibt es an diesem Pfad etwas (Ordner, Datei, auch eine Verknüpfung)?
+/// Gibt es an diesem Pfad etwas (Ordner, Datei, auch eine Verknüpfung)? Nur ein
+/// wirklich fehlender Pfad zählt als „fehlt“ (lva#1250): Ein anderer Fehler beim
+/// Nachsehen (gesperrt, keine Rechte) gilt als vorhanden, damit nie ein leerer
+/// Stand über einen gerade nicht lesbaren geschrieben wird.
 fn vorhanden(pfad: &Path) -> bool {
-    fs::symlink_metadata(pfad).is_ok()
+    match fs::symlink_metadata(pfad) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Ist der Name frei? Nur „nicht gefunden“ ist frei; jeder andere Fehler bricht ab
+/// (lva#1250), sonst suchten die Schleifen nach einem freien Namen bei einem
+/// dauerhaften Fehler (gesperrter Ordner) endlos weiter.
+fn frei(pfad: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(pfad) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(format!("{} nicht prüfbar: {e}", pfad.display())),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -538,7 +555,7 @@ fn journal_archivieren(data: &Path) -> Result<(), String> {
         let ziel = data
             .join(BIBLIOTHEK)
             .join(format!(".migration-buch-ordner-{ms}.json"));
-        if !vorhanden(&ziel) {
+        if frei(&ziel)? {
             return fs::rename(&pfad, &ziel)
                 .map_err(|e| format!("Altes Journal nicht archivierbar: {e}"));
         }
@@ -1241,7 +1258,7 @@ pub fn sicherung_loeschen(data: &Path, name: &str) -> Result<(), String> {
     // Erst in einen privaten Ordner mit nicht erratbarem Namen umbenennen (das Umbenennen
     // nimmt eine Verknüpfung selbst mit, nie ihr Ziel), dann am neuen Ort prüfen, eine
     // Löschmarke schreiben und erst danach löschen.
-    let privat = privater_loeschort(data);
+    let privat = privater_loeschort(data)?;
     gleich(&dir, selbst)?;
     #[cfg(test)]
     VOR_UMBENENNEN.with(|h| h.take().map(|f| f(data)));
@@ -1353,7 +1370,7 @@ thread_local! {
 
 /// Freier Name `sicherungen/.loeschen-<32 Hex>` mit zufälligem Teil (nicht angelegt: das
 /// Umbenennen legt ihn an). Der Zufall stammt aus der zufällig geseedeten `RandomState`.
-fn privater_loeschort(data: &Path) -> PathBuf {
+fn privater_loeschort(data: &Path) -> Result<PathBuf, String> {
     use std::hash::{BuildHasher, Hasher};
     let zufall = |runde: u64| {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -1369,8 +1386,8 @@ fn privater_loeschort(data: &Path) -> PathBuf {
             zufall(runde),
             zufall(runde + 1)
         ));
-        if !vorhanden(&ort) {
-            return ort;
+        if frei(&ort)? {
+            return Ok(ort);
         }
         runde += 2;
     }
@@ -2349,10 +2366,16 @@ fn alte_fassung_einsetzen(data: &Path, kopie: &Path, ort: &Path, alt: &str) -> R
         .into_owned();
     // Eine eigene, eindeutige Temp-Datei (`create_new`); eine vorhandene gleichen Namens
     // wird nie angefasst. Entfernt wird nur, was dieser Aufruf selbst angelegt hat.
-    let tmp = (0..)
-        .map(|n| ort.with_file_name(format!(".{name}.zurueck-{}-{n}", std::process::id())))
-        .find(|p| !vorhanden(p))
-        .ok_or("kein freier Name für die Temp-Datei")?;
+    let mut n = 0u32;
+    let tmp = loop {
+        let p = ort.with_file_name(format!(".{name}.zurueck-{}-{n}", std::process::id()));
+        if frei(&p)? {
+            break p;
+        }
+        n = n
+            .checked_add(1)
+            .ok_or("kein freier Name für die Temp-Datei")?;
+    };
     let (_, sha) = kopieren_mit_pruefsumme(kopie, &tmp)?;
     let eingesetzt = if sha == alt {
         umbenennen(data, &tmp, ort)
@@ -4902,6 +4925,35 @@ pub fn sicherung_exportieren(data: &Path, name: &str, ziel: &Path) -> Result<Exp
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn nur_ein_wirklich_fehlender_pfad_fehlt() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!vorhanden(&dir.path().join("gibt-es-nicht")));
+        std::fs::write(dir.path().join("datei"), b"x").unwrap();
+        assert!(vorhanden(&dir.path().join("datei")));
+        // Unter Unix scheitert das Nachsehen hier nicht mit „fehlt“ (ENOTDIR): dann
+        // zählt der Pfad als vorhanden, nie als leere Seite (lva#1250).
+        #[cfg(unix)]
+        assert!(vorhanden(&dir.path().join("datei").join("kind")));
+    }
+
+    /// lva#1250: Die Suche nach einem freien Namen bricht bei einem dauerhaften
+    /// Fehler ab, statt endlos weiterzuzählen.
+    #[test]
+    fn freie_namen_suche_bricht_bei_dauerhaftem_fehler_ab() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(frei(&dir.path().join("frei")), Ok(true));
+        std::fs::write(dir.path().join("datei"), b"x").unwrap();
+        assert_eq!(frei(&dir.path().join("datei")), Ok(false));
+        #[cfg(unix)]
+        {
+            assert!(frei(&dir.path().join("datei").join("kind")).is_err());
+            // Die Bibliothek ist eine Datei: jedes Ziel darunter scheitert dauerhaft.
+            std::fs::write(dir.path().join(BIBLIOTHEK), b"x").unwrap();
+            assert!(journal_archivieren(dir.path()).is_err());
+        }
+    }
 
     static ZAEHLER: AtomicU32 = AtomicU32::new(0);
 

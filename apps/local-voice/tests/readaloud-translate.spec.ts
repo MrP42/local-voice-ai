@@ -90,7 +90,8 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "tts_server_status") return { phase: "stopped", message: null };
           if (cmd === "tts_list_voice_infos") return JSON.parse(JSON.stringify(voices));
           if (cmd === "tts_list_voices") return voices.map((v) => v.id);
-          if (cmd === "pages_list") return [{ id: "p1", title: "Podcast" }];
+          if (cmd === "pages_list")
+            return (w.__pages as unknown[] | undefined) ?? [{ id: "p1", title: "Podcast" }];
           if (cmd === "page_dir") return "C:\\projects\\p1";
           // KI-Dokumente (lva#183): zwei Vorlagen, Liste aus window.__kidocs.
           if (cmd === "book_ai_templates" && w.__templates) return w.__templates;
@@ -111,7 +112,28 @@ test.beforeEach(async ({ page }) => {
                 model: "qwen3-8b",
               }
             );
-          if (cmd === "page_state_load") return (w.__pageState as string | undefined) ?? null;
+          if (cmd === "page_state_save" && w.__keepSaves) {
+            // Geschriebenes bleibt, damit ein erneutes Laden es zeigt (lva#1250).
+            const a = args as { id: string; state: string };
+            (w.__pageStates as Record<string, string>)[a.id] = a.state;
+            return null;
+          }
+          if (cmd === "page_state_load") {
+            // window.__loadFails: so viele Ladeversuche scheitern zuerst (lva#1250).
+            const fails = (w.__loadFails as number | undefined) ?? 0;
+            const id = (args as { id?: string } | undefined)?.id ?? "";
+            const failsFor = (w.__loadFailsFor as Record<string, number> | undefined) ?? {};
+            if (fails > 0 || (failsFor[id] ?? 0) > 0) {
+              if (fails > 0) w.__loadFails = fails - 1;
+              else failsFor[id] -= 1;
+              throw "Seitenzustand nicht lesbar";
+            }
+            const delay = (w.__loadDelayFor as Record<string, number> | undefined)?.[id];
+            if (delay) await new Promise((r) => setTimeout(r, delay));
+            const states = w.__pageStates as Record<string, string> | undefined;
+            if (states && id in states) return states[id];
+            return (w.__pageState as string | undefined) ?? null;
+          }
           if (cmd === "book_ai_document_text") return (w.__docText as string | undefined) ?? "Kurz gesagt: alles gut.";
           // Begriffe (lva#185): Liste und Fundstellen aus window.__terms / __hits.
           if (cmd === "book_ai_terms") return (w.__terms as unknown[] | undefined) ?? [];
@@ -124,7 +146,46 @@ test.beforeEach(async ({ page }) => {
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          if (cmd === "tts_translate_job" && w.__jobs) {
+            // Laufende Übersetzung im Kern; die zweite Abfrage für den Text
+            // mit `__holdJobFor` wartet, bis der Test sie auflöst (lva#1250).
+            const a = args as { text: string };
+            const hold = w.__holdJobFor as string | undefined;
+            if (hold && a.text.includes(hold)) {
+              w.__jobSeen = ((w.__jobSeen as number | undefined) ?? 0) + 1;
+              if ((w.__jobSeen as number) > 1)
+                return new Promise((resolve, reject) => {
+                  pending[cmd] = { resolve, reject };
+                });
+            }
+            return {
+              lang: "en",
+              textKey: "k",
+              done: 1,
+              total: 4,
+              chapters: 1,
+              workers: [],
+              partial: "",
+              error: null,
+              running: true,
+              warnings: [],
+            };
+          }
           if (cmd === "tts_cached_translation") return (w.__cached as string | undefined) ?? null;
+          // Seitenwechsel während laufender Aufträge (lva#1250).
+          if (cmd === "tts_text_assist" || cmd === "tts_dictate_stop" || cmd === "tts_extract_url")
+            return new Promise((resolve, reject) => {
+              pending[cmd] = { resolve, reject };
+            });
+          if (cmd === "pages_create") {
+            const neu = { id: "pn", title: String((args as { title?: string })?.title ?? "Neu") };
+            w.__pages = [...((w.__pages as unknown[] | undefined) ?? []), neu];
+            return neu;
+          }
+          if (cmd === "tts_prep_target") return { local: true, label: "Lokal", key: "lokal" };
+          if (cmd === "tts_prep_begin") return 7;
+          if (cmd === "tts_prep_tidy") return "Sauberer Text.";
+          if (cmd === "tts_prep_spelling") return (w.__assist as string | undefined) ?? "";
           if (cmd === "tts_list_downloads") return [];
           if (cmd === "llm_ps" || cmd === "tts_reading_list" || cmd === "page_files" || cmd.includes("history") || cmd.includes("models") || cmd.includes("devices") || cmd === "meetings_list") return [];
           if (cmd === "get_custom_sounds") return { start: false, stop: false };
@@ -254,6 +315,281 @@ test("im Reiter KI-Dokumente gibt es das Menü, den Erstellen-Dialog und den For
   const card = page.getByTestId(`kidocs-card-${doc.id}`);
   await expect(card).toContainText("noch nicht gehört");
   await expect(card).toContainText("Überblick · Ganzes Buch");
+});
+
+test("ein Lesefehler zeigt die Seite nicht leer und speichert nichts, bis sie wieder geladen ist (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__loadFails = 1;
+    w.__pageState = JSON.stringify({ text: "Gespeicherter Text der Seite.", tab: "original" });
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  const fehler = page.getByTestId("page-load-error");
+  await expect(fehler).toContainText("nicht gelesen");
+  // Weder Editor noch Leseansicht, solange die Seite nicht geladen ist.
+  // Editor und Leseansicht bleiben eingehängt, aber verborgen und gesperrt.
+  await expect(page.getByTestId("page-content")).toBeHidden();
+  await expect(page.locator("textarea:visible")).toHaveCount(0);
+  await page.waitForTimeout(900);
+  expect((await calls(page)).filter(([c]) => c === "page_state_save")).toHaveLength(0);
+  await page.getByTestId("page-load-retry").click();
+  // Wieder geladen: der gespeicherte Text erscheint (eine Seite mit Text öffnet zum Lesen).
+  await expect(page.getByText("Gespeicherter Text der Seite.").first()).toBeVisible();
+  await expect(fehler).toHaveCount(0);
+});
+
+test("Wechsel zu einer Seite mit Lesefehler: kein Text der vorigen Seite, nichts für sie gespeichert (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "Nur auf Seite A.", tab: "original" }),
+      pb: JSON.stringify({ text: "Text von B.", tab: "original" }),
+    };
+    w.__loadFailsFor = { pb: 100 };
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await expect(page.getByText("Nur auf Seite A.").first()).toBeVisible();
+  await page.locator(".tts-pages__list").getByText("Seite B", { exact: true }).first().click();
+  await expect(page.getByTestId("page-load-error")).toBeVisible();
+  await expect(page.getByText("Nur auf Seite A.").filter({ visible: true })).toHaveCount(0);
+  // Editor und Leseansicht bleiben eingehängt, aber verborgen und gesperrt.
+  await expect(page.getByTestId("page-content")).toBeHidden();
+  await expect(page.locator("textarea:visible")).toHaveCount(0);
+  await page.waitForTimeout(900);
+  const saves = (await calls(page)).filter(
+    ([c, a]) => c === "page_state_save" && (a as { id?: string }).id === "pb",
+  );
+  expect(saves).toHaveLength(0);
+  // Auch „Zusammenfassen“ und Übersetzen sind gesperrt.
+  await page.getByRole("tab", { name: "KI-Dokumente" }).click().catch(() => undefined);
+  await page.waitForTimeout(300);
+  expect(
+    (await calls(page)).filter(
+      ([c, a]) => c === "page_state_save" && (a as { id?: string }).id === "pb",
+    ),
+  ).toHaveLength(0);
+});
+
+// lva#1250 (Codex zu #1251): Ein Auftrag, der auf Seite A beginnt, ändert Seite B
+// nicht, auch wenn deren Text gleich ist. A ist anfangs leer, damit der Editor
+// offen ist; B wird mit `textB` geladen.
+const zweiSeiten = async (page: Page, textB: string) => {
+  await page.addInitScript((b) => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "", tab: "original" }),
+      pb: JSON.stringify({ text: b, tab: "original" }),
+    };
+  }, textB);
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  return page.locator("textarea").first();
+};
+const zuB = async (page: Page) => {
+  await page.locator(".tts-pages__list").getByText("Seite B", { exact: true }).first().click();
+  await expect
+    .poll(async () =>
+      (await calls(page)).some(
+        ([c, a]) => c === "page_state_load" && (a as { id?: string }).id === "pb",
+      ),
+    )
+    .toBe(true);
+  await page.waitForTimeout(300);
+};
+const gespeichertFuerB = async (page: Page, teil: string) =>
+  (await calls(page)).filter(
+    ([c, a]) =>
+      c === "page_state_save" &&
+      (a as { id?: string }).id === "pb" &&
+      JSON.stringify(a).includes(teil),
+  );
+
+test("eine verspätete Fortschrittsabfrage der Übersetzung von Seite A ändert Seite B nicht (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jobs = true;
+    w.__holdJobFor = "Seite A";
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "Text auf Seite A.", tab: "original" }),
+      pb: JSON.stringify({ text: "Text auf Seite B.", tab: "original" }),
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await expect
+    .poll(async () => (await calls(page)).filter(([c]) => c === "tts_translate_job").length)
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  await emit(page, "tts-transform-progress", { kind: "translation", done: 1, total: 4 });
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __jobSeen?: number }).__jobSeen ?? 0))
+    .toBeGreaterThan(1);
+  await zuB(page);
+  await finish(page, "tts_translate_job", {
+    lang: "en",
+    textKey: "k",
+    done: 2,
+    total: 4,
+    chapters: 1,
+    workers: [],
+    partial: "Teilübersetzung von A",
+    error: null,
+    running: true,
+    warnings: [],
+  });
+  await page.waitForTimeout(900);
+  const reiter = page.getByRole("tab", { name: "Übersetzung" });
+  if (await reiter.count()) await reiter.first().click();
+  await page.waitForTimeout(300);
+  await expect(page.getByText("Teilübersetzung von A")).toHaveCount(0);
+  await expect(page.locator("textarea:visible")).not.toHaveValue(/Teilübersetzung von A/);
+  expect(await gespeichertFuerB(page, "Teilübersetzung von A")).toHaveLength(0);
+});
+
+test("eine verspätete Grammatikantwort von Seite A ändert Seite B nicht (lva#1250)", async ({ page }) => {
+  const editor = await zweiSeiten(page, "Das sind ein Fehler.");
+  await editor.fill("Das sind ein Fehler.");
+  await page.getByTestId("editor-menu-ai").click();
+  await page.getByTestId("editor-ai-grammar").click();
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "tts_text_assist")).toBe(true);
+  await zuB(page);
+  await finish(page, "tts_text_assist", "1|Das ist ein Fehler.");
+  await page.waitForTimeout(900);
+  await expect(page.getByText("Das ist ein Fehler.")).toHaveCount(0);
+  expect(await gespeichertFuerB(page, "Das ist ein Fehler.")).toHaveLength(0);
+});
+
+test("ein verspätetes Diktat landet nicht auf Seite B, sondern auf einer neuen Seite (lva#1250)", async ({ page }) => {
+  await zweiSeiten(page, "Text von B.");
+  await page.getByTestId("tts-action-dictate").click();
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "tts_dictate_start")).toBe(true);
+  await zuB(page);
+  await page.getByTestId("tts-action-dictate").click();
+  await finish(page, "tts_dictate_stop", "Diktierter Satz.");
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "pages_create")).toBe(true);
+  await page.waitForTimeout(900);
+  expect(await gespeichertFuerB(page, "Diktierter Satz.")).toHaveLength(0);
+  const neu = (await calls(page)).filter(
+    ([c, a]) => c === "page_state_save" && (a as { id?: string }).id === "pn",
+  );
+  expect(JSON.stringify(neu)).toContain("Diktierter Satz.");
+});
+
+test("ein Diktat, das endet, während Seite B noch lädt, landet auf einer neuen Seite (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __loadDelayFor: Record<string, number> }).__loadDelayFor = { pb: 2500 };
+  });
+  await zweiSeiten(page, "Text von B.");
+  await page.getByTestId("tts-action-dictate").click();
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "tts_dictate_start")).toBe(true);
+  await page.locator(".tts-pages__list").getByText("Seite B", { exact: true }).first().click();
+  await page.getByTestId("tts-action-dictate").click();
+  await finish(page, "tts_dictate_stop", "Diktierter Satz.");
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "pages_create")).toBe(true);
+  await page.waitForTimeout(3000);
+  expect(await gespeichertFuerB(page, "Diktierter Satz.")).toHaveLength(0);
+});
+
+test("Rückgängig nach A, B, A setzt nicht den Text von B in A (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__keepSaves = true;
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "Erster Absatz der Seite A, etwas länger.", tab: "original" }),
+      pb: JSON.stringify({ text: "Ganz anderer Inhalt auf Seite B.", tab: "original" }),
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  const liste = page.locator(".tts-pages__list");
+  await expect(page.getByText("Erster Absatz der Seite A").first()).toBeVisible();
+  await page.getByTestId("reader-mode-edit").click();
+  await liste.getByText("Seite B", { exact: true }).first().click();
+  await expect(page.getByText("Ganz anderer Inhalt auf Seite B.").first()).toBeVisible();
+  await liste.getByText("Seite A", { exact: true }).first().click();
+  await expect(page.getByText("Erster Absatz der Seite A").first()).toBeVisible();
+  if (!(await page.locator("textarea:visible").count()))
+    await page.getByTestId("reader-mode-edit").click();
+  const editor = page.locator("textarea:visible").first();
+  await editor.focus();
+  await editor.press("Control+z");
+  await page.waitForTimeout(900);
+  await expect(editor).not.toHaveValue(/Seite B/);
+  // Neu laden: A enthält weiterhin den eigenen Text.
+  await page.reload();
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  const gespeichert = await page.evaluate(
+    () => (window as unknown as { __pageStates: Record<string, string> }).__pageStates.pa,
+  );
+  expect(gespeichert).not.toContain("Seite B");
+});
+
+test("Grammatik auf A, Wechsel zur Leseansicht und zu B: B bleibt unverändert (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __keepSaves: boolean }).__keepSaves = true;
+  });
+  const editor = await zweiSeiten(page, "Das sind ein Fehler.");
+  await editor.fill("Das sind ein Fehler.");
+  await page.getByTestId("editor-menu-ai").click();
+  await page.getByTestId("editor-ai-grammar").click();
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "tts_text_assist")).toBe(true);
+  await page.getByTestId("reader-mode-read").click();
+  await zuB(page);
+  await finish(page, "tts_text_assist", "1|Das ist ein Fehler.");
+  await page.waitForTimeout(900);
+  const b = await page.evaluate(
+    () => (window as unknown as { __pageStates: Record<string, string> }).__pageStates.pb,
+  );
+  expect(b).not.toContain("Das ist ein Fehler.");
+  expect(await gespeichertFuerB(page, "Das ist ein Fehler.")).toHaveLength(0);
+});
+
+test("ein verspäteter Webimport landet nicht auf Seite B, sondern auf einer neuen Seite (lva#1250)", async ({ page }) => {
+  await zweiSeiten(page, "Text von B.");
+  await page.getByTestId("tts-action-add").click();
+  await page.getByRole("menuitem", { name: /Webseite laden/ }).click();
+  await page.getByPlaceholder("https://beispiel.de/artikel").fill("https://example.org/artikel");
+  await page.getByPlaceholder("https://beispiel.de/artikel").press("Enter");
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "tts_extract_url")).toBe(true);
+  await zuB(page);
+  await finish(page, "tts_extract_url", "# Artikel\n\nInhalt aus dem Netz.");
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "pages_create")).toBe(true);
+  await page.waitForTimeout(900);
+  expect(await gespeichertFuerB(page, "Inhalt aus dem Netz.")).toHaveLength(0);
+});
+
+test("Rückgängig nach dem Seitenwechsel ändert Seite B nicht (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __assist: string }).__assist = "1|Sauberer Text!";
+  });
+  const editor = await zweiSeiten(page, "Sauberer Text!");
+  await editor.fill("Roher Text.");
+  await page.getByTestId("tts-action-tidy").click();
+  await page.getByTestId("tts-prep-run").click();
+  await expect(editor).toHaveValue("Sauberer Text!");
+  await zuB(page);
+  await page.getByRole("button", { name: "Rückgängig" }).last().click();
+  await expect(page.getByText("Inzwischen ist eine andere Seite offen").first()).toBeVisible();
+  await page.waitForTimeout(900);
+  expect(await gespeichertFuerB(page, "Roher Text.")).toHaveLength(0);
 });
 
 test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht überschrieben", async ({ page }) => {
