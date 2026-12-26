@@ -927,6 +927,7 @@ export const MeetingsSettings: React.FC = () => {
             overviewEl={overview.el}
             onOverviewPrepSlot={setOverviewPrepSlot}
             onOverview={showOverview}
+            schmal={layout.mode === "narrow"}
             onAskAll={() => {
               askAll();
               layout.drawer.setOpen(false);
