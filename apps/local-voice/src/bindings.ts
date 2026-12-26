@@ -8419,7 +8419,8 @@ async ttsVoiceChanged() : Promise<void> {
 },
 /**
  * Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
- * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
+ * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen, aber nur
+ * fuer diese Seite (lva#1242).
  */
 async ttsStoreTranslation(pageId: string, text: string, targetLang: string, translation: string) : Promise<Result<null, string>> {
     try {
