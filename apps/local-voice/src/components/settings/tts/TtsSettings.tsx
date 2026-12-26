@@ -2249,7 +2249,7 @@ export const TtsSettings = () => {
     // Während des Wartens gestoppt oder neu gestartet: dieser Start entfällt.
     if (speakToken.current !== token) return;
     // Inzwischen anderes Feld, andere Freigabe oder anderer Text (lva#1256).
-    if (!bindungGilt(bindung)) {
+    if (kontextOk && !bindungGilt(bindung)) {
       endPartSession(session);
       return;
     }
@@ -2308,7 +2308,7 @@ export const TtsSettings = () => {
     setPrewarm({ done: 0, total: 0 });
     // Lexikon-Kontext (Buch/Seite) muss stehen, bevor synthetisiert wird (lva#943).
     const kontextOk = await lexikonKontextAbwarten();
-    if (!bindungGilt(bindung)) {
+    if (kontextOk && !bindungGilt(bindung)) {
       setPrewarm(null);
       return;
     }
@@ -2361,7 +2361,7 @@ export const TtsSettings = () => {
     const kontextOk = await lexikonKontextAbwarten();
     // Während des Wartens gestoppt oder neu gestartet: dieser Start entfällt.
     if (speakToken.current !== token) return;
-    if (!bindungGilt(bindung)) {
+    if (kontextOk && !bindungGilt(bindung)) {
       endPartSession(session);
       return;
     }
@@ -2533,7 +2533,7 @@ export const TtsSettings = () => {
     // Returns at once; the run reports itself through tts-export-progress.
     // Lexikon-Kontext (Buch/Seite) muss stehen, bevor synthetisiert wird (lva#943).
     const kontextOk = await lexikonKontextAbwarten();
-    if (!bindungGilt(bindung)) {
+    if (kontextOk && !bindungGilt(bindung)) {
       setSaving(false);
       setExportProgress(null);
       exportTick.current = null;
