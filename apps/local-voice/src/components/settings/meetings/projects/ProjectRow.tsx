@@ -220,13 +220,13 @@ export const ProjectRow: React.FC<ProjectRowProps> = ({
     >
       {expandable ? (
         <Chevron
-          width={14}
-          height={14}
+          width={16}
+          height={16}
           aria-hidden="true"
           className="shrink-0 text-text/40"
         />
       ) : (
-        <span className="w-[14px] shrink-0" aria-hidden="true" />
+        <span className="w-4 shrink-0" aria-hidden="true" />
       )}
       {icon ?? (
         <Icon

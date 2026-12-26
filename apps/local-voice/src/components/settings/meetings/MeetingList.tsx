@@ -161,8 +161,11 @@ interface MeetingListProps {
   /** lva#1029: Knopf „Suche und Befehle“ neben dem Suchfeld. */
   commandSearch?: React.ReactNode;
   overviewEl: HTMLElement;
-  onOverview: () => void;
+  /** Übersicht zeigen; `leisteOffen` lässt die Projektleiste offen (Auswählen). */
+  onOverview: (optionen?: { leisteOffen?: boolean }) => void;
   onAskAll: () => void;
+  /** Schmales Fenster: die Leiste ist ein Fach über der Übersicht. */
+  schmal?: boolean;
   onOverviewPrepSlot: (el: HTMLDivElement | null) => void;
 }
 
@@ -195,6 +198,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   overviewEl,
   onOverview,
   onAskAll,
+  schmal = false,
   onOverviewPrepSlot,
 }) => {
   const { t, i18n } = useTranslation();
@@ -776,6 +780,37 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     );
   };
 
+  // Personenfilter: der Chip steht in der Übersicht, wo die gefilterte Liste
+  // steht (Codex zu lva#1259).
+  const personChip = personFilter && (
+    <div
+      className="flex shrink-0 flex-wrap items-center gap-1.5"
+      role="group"
+      aria-label={t("meetings.people.filter.group")}
+    >
+      <span
+        className="inline-flex items-center gap-1 rounded-full border border-logo-primary bg-logo-primary/20 px-2.5 py-0.5 text-xs text-text"
+        data-testid="person-filter-chip"
+      >
+        {t("meetings.people.filter.chip", { name: personFilter.name })}
+        <button
+          type="button"
+          onClick={() => onPersonFilterChange?.(null)}
+          aria-label={t("meetings.people.filter.remove", {
+            name: personFilter.name,
+          })}
+          title={t("meetings.people.filter.remove", {
+            name: personFilter.name,
+          })}
+          className="rounded-full p-0.5 text-text/60 hover:bg-mid-gray/20 hover:text-text cursor-pointer"
+          data-testid="person-filter-remove"
+        >
+          <X width={10} height={10} aria-hidden="true" />
+        </button>
+      </span>
+    </div>
+  );
+
   const meetingsBlock = (nested: boolean) => {
     if (loading) {
       return (
@@ -927,7 +962,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               setPmMode(false);
               setSelecting((on) => !on);
               setSelectedIds([]);
-              onOverview();
+              onOverview({ leisteOffen: !schmal });
             },
           },
           ...(onStartProjectMinutes
@@ -946,7 +981,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                     setSelecting(false);
                     setPmIds([]);
                     setPmMode((on) => !on);
-                    onOverview();
+                    onOverview({ leisteOffen: !schmal });
                   },
                 },
               ]
@@ -956,34 +991,10 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     </>
   );
 
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-2 rounded-md">
-      {actionsEl && createPortal(actions, actionsEl)}
-
-      {commandSearch}
-
-      {createPortal(
-        <div data-testid="meeting-overview" className="mx-auto w-full max-w-[820px] space-y-3 px-4 py-5">
-          <h2 className="text-2xl font-semibold">{selectionName}</h2>
-          <NextUp onPrepare={onPrepare} overview prepSlotRef={onOverviewPrepSlot} />
-          <div className="flex items-center gap-2">
-            <SearchBar
-              onSearch={setQuery}
-              placeholder={t("meetings.projects.searchIn", { name: selectionName })}
-            />
-            <ProjectFilter value={filter} onChange={setFilter} />
-          </div>
-          {listError && <Alert variant="error">{listError}</Alert>}
-          {searching && (
-            <p data-testid="search-scope" className="text-xs text-text/60">
-              {t("meetings.projects.hitsIn", { count: total ?? items.length, name: selectionName })}
-            </p>
-          )}
-          {meetingsBlock(false)}
-          <div ref={sentinelRef} className="h-1" />
-        </div>, overviewEl,
-      )}
-
+  // Auswahl- und Protokollleiste: breit in der Leiste, schmal unten in der
+  // Übersicht bei den auswählbaren Zeilen (Codex zu lva#1259).
+  const auswahlLeisten = (
+    <>
       {pmMode && (
         <div
           role="group"
@@ -1093,6 +1104,47 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           </span>
         </div>
       )}
+    </>
+  );
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-2 rounded-md">
+      {actionsEl && createPortal(actions, actionsEl)}
+
+      {commandSearch}
+
+      {createPortal(
+        <div data-testid="meeting-overview" className="mx-auto w-full max-w-[820px] space-y-3 px-4 py-5">
+          <h2 className="text-2xl font-semibold">{selectionName}</h2>
+          <NextUp onPrepare={onPrepare} overview prepSlotRef={onOverviewPrepSlot} />
+          <div className="flex items-center gap-2">
+            <SearchBar
+              onSearch={setQuery}
+              placeholder={t("meetings.projects.searchIn", { name: selectionName })}
+            />
+            <ProjectFilter value={filter} onChange={setFilter} />
+          </div>
+          {personChip}
+          {listError && <Alert variant="error">{listError}</Alert>}
+          {searching && (
+            <p data-testid="search-scope" className="text-xs text-text/60">
+              {t("meetings.projects.hitsIn", { count: total ?? items.length, name: selectionName })}
+            </p>
+          )}
+          {meetingsBlock(false)}
+          <div ref={sentinelRef} className="h-1" />
+          {schmal && (selecting || pmMode) && (
+            <div
+              className="sticky bottom-0 z-10 space-y-2 bg-background pb-2 pt-1"
+              data-testid="auswahl-leisten-schmal"
+            >
+              {auswahlLeisten}
+            </div>
+          )}
+        </div>, overviewEl,
+      )}
+
+      {!schmal && auswahlLeisten}
       <MergeDialog
         meetings={mergeMeetings}
         onClose={() => setMergeMeetings(null)}
@@ -1104,34 +1156,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           void loadPage(0);
         }}
       />
-      {personFilter && (
-        <div
-          className="flex shrink-0 flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label={t("meetings.people.filter.group")}
-        >
-          <span
-            className="inline-flex items-center gap-1 rounded-full border border-logo-primary bg-logo-primary/20 px-2.5 py-0.5 text-xs text-text"
-            data-testid="person-filter-chip"
-          >
-            {t("meetings.people.filter.chip", { name: personFilter.name })}
-            <button
-              type="button"
-              onClick={() => onPersonFilterChange?.(null)}
-              aria-label={t("meetings.people.filter.remove", {
-                name: personFilter.name,
-              })}
-              title={t("meetings.people.filter.remove", {
-                name: personFilter.name,
-              })}
-              className="rounded-full p-0.5 text-text/60 hover:bg-mid-gray/20 hover:text-text cursor-pointer"
-              data-testid="person-filter-remove"
-            >
-              <X width={10} height={10} aria-hidden="true" />
-            </button>
-          </span>
-        </div>
-      )}
       {listError && <Alert variant="error">{listError}</Alert>}
       {deleteError && <Alert variant="error">{deleteError}</Alert>}
 

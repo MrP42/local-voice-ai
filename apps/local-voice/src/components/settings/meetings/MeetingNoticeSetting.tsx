@@ -187,7 +187,7 @@ const TemplateEditor: React.FC<{
           <Button
             type="button"
             size="sm"
-            variant="primary"
+            variant="secondary"
             disabled={disabled || draft.trim() === "" || draft === stored}
             onClick={() => save(withTemplate(cfg, app, lang, draft))}
             data-testid="notice-template-save"

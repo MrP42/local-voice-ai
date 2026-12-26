@@ -2698,25 +2698,49 @@ fn translation_base(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
 /// das Original, zeigt er woandershin, und die alte Übersetzung wird nie
 /// fälschlich ausgeliefert.
 fn translation_key(text: &str, target_lang: &str) -> String {
+    key_mit_fassung(text, target_lang, "v3-nur-maschinell")
+}
+
+/// Schlüssel der Fassung v2 (bis lva#1249). In diese Dateien schrieb die App auch
+/// Korrekturen des Nutzers, ohne Seite. Sie bleiben erhalten, werden aber nicht mehr
+/// automatisch gezeigt: [`TtsManager::earlier_translation`] bietet sie nur auf Nachfrage an.
+fn earlier_key(text: &str, target_lang: &str) -> String {
+    key_mit_fassung(text, target_lang, "v2-geschuetzte-marken")
+}
+
+fn key_mit_fassung(text: &str, target_lang: &str, fassung: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     target_lang.hash(&mut hasher);
-    // Fassung der Uebersetzung: seit v2 bleiben Sprechermarken und Tags
-    // stehen. Aeltere Eintraege (mit uebersetzten Marken) gelten nicht mehr.
-    "v2-geschuetzte-marken".hash(&mut hasher);
+    // Fassung der Uebersetzung: seit v2 bleiben Sprechermarken und Tags stehen,
+    // seit v3 liegen hier nur noch maschinelle Übersetzungen.
+    fassung.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+/// Schlüssel einer vom Nutzer korrigierten Übersetzung: an die Seite gebunden (lva#1242).
+/// Zwei Seiten mit gleichem Original teilen die maschinelle Übersetzung, nie eine Korrektur.
+fn correction_key(page_id: &str, text: &str, target_lang: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "korrektur-v1".hash(&mut hasher);
+    page_id.hash(&mut hasher);
+    format!(
+        "k{:016x}-{}",
+        hasher.finish(),
+        translation_key(text, target_lang)
+    )
 }
 
 /// Ganztext-Übersetzung ablegen (am Buch hinterlegt; `tts_cached_translation`
 /// findet sie).
-fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) {
-    let Some(base) = translation_base(app) else {
-        return;
-    };
-    if let Err(e) = translation_ablegen(&base.join("translations"), key, translation) {
+fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) -> Result<(), String> {
+    let base = translation_base(app).ok_or("Ablage für Übersetzungen nicht verfügbar")?;
+    translation_ablegen(&base.join("translations"), key, translation).map_err(|e| {
         log::warn!("could not cache translation: {e}");
-    }
+        "Übersetzung konnte nicht gespeichert werden".to_string()
+    })
 }
 
 /// Eine Übersetzung unter `dir/<key>.txt` ablegen. Liegt dort schon eine Datei, die sich
@@ -2736,6 +2760,68 @@ fn translation_ablegen(dir: &std::path::Path, key: &str, translation: &str) -> R
         }
     }
     crate::library_layout::schreibe_atomar(&pfad, translation.as_bytes())
+}
+
+/// Eine abgelegte Übersetzung lesen (lva#1249): fehlt die Datei oder ist sie leer,
+/// `Ok(None)`; jeder andere Lesefehler ist ein Fehler, nie „nicht vorhanden“.
+fn lies_uebersetzung(pfad: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(pfad) {
+        Ok(s) if s.is_empty() => Ok(None),
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            log::warn!("translation unreadable: {e}");
+            Err(format!("Übersetzung nicht lesbar: {e}"))
+        }
+    }
+}
+
+/// Übersetzung in `dir` für diese Seite: zuerst deren Korrektur, sonst die maschinelle.
+/// Ist eine der Dateien da, aber nicht lesbar, ist das ein Fehler (lva#1249).
+fn uebersetzung_nachschlagen(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if let Some(p) = page_id.filter(|p| !p.trim().is_empty()) {
+        let pfad = dir.join(format!("{}.txt", correction_key(p, text, target_lang)));
+        if let Some(korrektur) = lies_uebersetzung(&pfad)? {
+            return Ok(Some(korrektur));
+        }
+    }
+    lies_uebersetzung(&dir.join(format!("{}.txt", translation_key(text, target_lang))))
+}
+
+/// Frühere Übersetzung (Fassung v2) zum Anbieten (lva#1249). Hat die Seite schon eine
+/// eigene Korrektur, gibt es kein Angebot; eine maschinelle Fassung (v3) verdeckt es nicht,
+/// sonst bliebe die alte Korrektur einer Seite unauffindbar, sobald irgendeine Seite
+/// dasselbe Original neu übersetzt.
+fn fruehere_angebot(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Option<String> {
+    let mut texte = vec![text, text.trim()];
+    texte.dedup();
+    let lies = |name: String| {
+        std::fs::read_to_string(dir.join(format!("{name}.txt")))
+            .ok()
+            .filter(|s| !s.is_empty())
+    };
+    let eigene = page_id.filter(|p| !p.trim().is_empty()).is_some_and(|p| {
+        texte
+            .iter()
+            .any(|t| lies(correction_key(p, t, target_lang)).is_some())
+    });
+    if eigene {
+        return None;
+    }
+    texte
+        .into_iter()
+        .find_map(|t| lies(earlier_key(t, target_lang)))
 }
 
 /// Der Auftrag selbst — eigene Aufgabe, unabhängig vom aufrufenden Command.
@@ -2771,7 +2857,7 @@ async fn run_translate_job(
     .await;
     tracker.finish(&outcome);
     if let Ok(done) = &outcome {
-        write_translation(&app, &key, &done.text);
+        let _ = write_translation(&app, &key, &done.text);
     }
     let _ = app.emit(
         "llm-activity",
@@ -4155,20 +4241,64 @@ impl TtsManager {
         std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
     }
 
+    /// Übersetzung für diese Seite: zuerst die Korrektur dieser Seite, sonst die maschinelle.
+    ///
+    /// `Ok(None)` heißt bestätigt nicht vorhanden. Eine Datei, die da ist, sich aber
+    /// nicht lesen lässt, ist ein Fehler (lva#1249): Die Oberfläche darf dann weder die
+    /// maschinelle Fassung zeigen noch das Feld zum Überschreiben freigeben.
+    pub fn cached_translation_for(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+    ) -> Result<Option<String>, String> {
+        match translation_base(&self.app) {
+            Some(base) => {
+                uebersetzung_nachschlagen(&base.join("translations"), page_id, text, target_lang)
+            }
+            None => Ok(None),
+        }
+    }
+
     /// Eine vom Nutzer korrigierte Uebersetzung ablegen -- an derselben Stelle wie
     /// die maschinelle. Sonst holt die Oberflaeche beim naechsten Sprach- oder
     /// Seitenwechsel die urspruengliche Fassung zurueck und ueberschreibt die
     /// Korrektur (gemeldet 13.10.2026).
-    pub fn save_corrected_translation(&self, text: &str, target_lang: &str, translation: &str) {
+    ///
+    /// Die Korrektur gehört der Seite (lva#1242): Eine andere Seite mit gleichem Original sieht
+    /// sie nicht. Ohne Seite wird nichts abgelegt.
+    pub fn save_corrected_translation(
+        &self,
+        page_id: &str,
+        text: &str,
+        target_lang: &str,
+        translation: &str,
+    ) -> Result<(), String> {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
+        if page_id.trim().is_empty() {
+            return Err("Korrektur ohne Seite wird nicht gespeichert".to_string());
         }
-        self.store_translation(trimmed, target_lang, translation);
+        if trimmed.is_empty() {
+            return Err("Korrektur ohne Original wird nicht gespeichert".to_string());
+        }
+        write_translation(
+            &self.app,
+            &correction_key(page_id, trimmed, target_lang),
+            translation,
+        )
     }
 
-    fn store_translation(&self, text: &str, target_lang: &str, translation: &str) {
-        write_translation(&self.app, &translation_key(text, target_lang), translation);
+    /// Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (Fassung v2), falls es
+    /// eine gibt. Sie kann eine Korrektur oder eine maschinelle Übersetzung sein; die
+    /// Oberfläche bietet sie nur an und ordnet sie erst nach Zustimmung der Seite zu.
+    pub fn earlier_translation(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+    ) -> Option<String> {
+        let dir = translation_base(&self.app)?.join("translations");
+        fruehere_angebot(&dir, page_id, text, target_lang)
     }
 
     /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
@@ -6479,6 +6609,24 @@ pub(crate) mod attrappe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn korrekturen_gehoeren_der_seite_nicht_dem_gleichen_original() {
+        let a = correction_key("seite_a", "Gleicher Text.", "en");
+        assert_eq!(a, correction_key("seite_a", "Gleicher Text.", "en"));
+        assert_ne!(a, correction_key("seite_b", "Gleicher Text.", "en"));
+        assert_ne!(a, correction_key("seite_a", "Gleicher Text.", "fr"));
+        assert_ne!(a, translation_key("Gleicher Text.", "en"));
+    }
+
+    #[test]
+    fn fruehere_uebersetzungen_liegen_nicht_unter_dem_maschinellen_schluessel() {
+        // Fassung v2 enthielt auch Korrekturen ohne Seite: nie automatisch ausliefern.
+        let alt = earlier_key("Gleicher Text.", "en");
+        assert_ne!(alt, translation_key("Gleicher Text.", "en"));
+        assert_eq!(alt, earlier_key("Gleicher Text.", "en"));
+        assert_ne!(alt, earlier_key("Gleicher Text.", "fr"));
+    }
 
     fn absatzenden(text: &str) -> Vec<bool> {
         let sentences = protocol::split_sentences(text);
@@ -9142,6 +9290,81 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         std::fs::create_dir_all(dir.join("kaputt.txt").join("innen")).unwrap();
         assert!(translation_ablegen(&dir, "kaputt", "Hello").is_err());
         assert!(dir.join("kaputt.txt").join("innen").is_dir());
+    }
+
+    #[test]
+    fn fruehere_korrektur_wird_trotz_maschineller_fassung_angeboten() {
+        // lva#1249, Codex Runde 1: Seite B übersetzt dasselbe Original neu (v3). Das
+        // Angebot der alten Korrektur (v2) für Seite A bleibt, bis A eine eigene hat.
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        std::fs::write(
+            dir.join(format!("{}.txt", earlier_key(text, "English"))),
+            "Hi there.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(
+            fruehere_angebot(dir, Some("page_a"), text, "English").as_deref(),
+            Some("Hi there.")
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", correction_key("page_b", text, "English"))),
+            "Hello.",
+        )
+        .unwrap();
+        assert_eq!(
+            fruehere_angebot(dir, Some("page_a"), text, "English").as_deref(),
+            Some("Hi there."),
+            "Korrektur einer anderen Seite verdeckt das Angebot nicht"
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", correction_key("page_a", text, "English"))),
+            "Hi there.",
+        )
+        .unwrap();
+        assert_eq!(fruehere_angebot(dir, Some("page_a"), text, "English"), None);
+    }
+
+    #[test]
+    fn unlesbare_korrektur_ist_ein_fehler_nicht_die_maschinelle_fassung() {
+        // lva#1249, Codex Runde 6: Eine Korrekturdatei, die da ist, sich aber nicht
+        // lesen lässt, darf nicht als „nicht vorhanden“ gelten.
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").unwrap(),
+            Some("Good day.".to_string()),
+            "ohne Korrektur: die maschinelle Fassung"
+        );
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), "Fehlt.", "English").unwrap(),
+            None,
+            "nichts da: bestätigt nicht vorhanden"
+        );
+        let korrektur = dir.join(format!("{}.txt", correction_key("page_a", text, "English")));
+        std::fs::write(&korrektur, [0x4bu8, 0xff, 0xfe]).unwrap();
+        assert!(uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").is_err());
+        // Rand des Originals wie beim Ablegen: dieselbe Datei.
+        assert!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), " Guten Tag.\n", "English").is_err()
+        );
+        std::fs::write(&korrektur, "Hello.").unwrap();
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").unwrap(),
+            Some("Hello.".to_string())
+        );
     }
 
     #[test]

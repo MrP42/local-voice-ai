@@ -17,6 +17,7 @@
     "test:ablage": "node --test scripts/ablage-logik.test.mjs",
     "test:catalog": "python scripts/test_gen_catalog.py",
     "test:paste": "node --test scripts/paste-cleanup.test.mjs",
+    "test:korrektur": "node --test scripts/korrektur-ablage.test.mjs",
     "test:lexikon": "node --test scripts/lexikon-ui.test.mjs",
     "test:buch-aufbereiten": "node --test scripts/buch-aufbereiten.test.mjs",
     "test:installer": "node --test scripts/installer-vorinstalliert.test.mjs",

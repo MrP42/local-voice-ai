@@ -229,7 +229,10 @@ async function install(
               return null;
             }
             case "voice_call_start":
-              return w.__startHang ? new Promise(() => {}) : null;
+              // Wie der Kern: ein bereiter Anruf mit Modell (seit #1079 liest die Engine `llm_local`).
+              return w.__startHang
+                ? new Promise(() => {})
+                : { llm: "test", llm_local: true, warnings: [], warmup_ms: 0 };
             case "voice_assistants_list": {
               if (w.__assistentListeFehler) throw w.__assistentListeFehler;
               const antwort = () => {
@@ -685,8 +688,12 @@ const nav = (page: Page) =>
 /** Schmal ist die Navigation ein Drawer hinter dem Menueknopf. */
 async function goTo(page: Page, name: string) {
   const menu = page.getByRole("button", { name: "Menü öffnen", exact: true });
+  const target = nav(page).getByRole("button", { name, exact: true });
+  // Erst warten, bis die Leiste steht: unter Last ist der Menüknopf beim
+  // ersten Blick noch nicht da, dann bliebe der Drawer zu.
+  await expect(menu.or(target).first()).toBeVisible();
   if (await menu.isVisible()) await menu.click();
-  await nav(page).getByRole("button", { name, exact: true }).click();
+  await target.click();
 }
 
 async function openPage(page: Page) {

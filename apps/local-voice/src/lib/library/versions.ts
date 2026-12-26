@@ -112,10 +112,14 @@ export async function listVersions(book: LibraryBook): Promise<BookVersion[]> {
     // Übersetzungen: was die Seite kennt, nur wenn der Zwischenspeicher sie hat.
     const translations = await Promise.all(
       page.translatedLangs.map(async (target) => {
-        const hit = page.text.trim()
-          ? await commands.ttsCachedTranslation(page.text, target)
-          : null;
-        return hit ? target : null;
+        if (!page.text.trim()) return null;
+        const hit = await commands.ttsCachedTranslation(
+          pageId,
+          page.text,
+          target,
+        );
+        // Nicht lesbar zählt hier als nicht angeboten; Exportpfade: lva#1257.
+        return hit.status === "ok" && hit.data ? target : null;
       }),
     );
     for (const target of translations) {
@@ -182,7 +186,13 @@ export async function versionText(
   if (v.kind === "original") return (await loadPageState(pageId)).text || null;
   if (v.kind === "translation" && v.target) {
     const page = await loadPageState(pageId);
-    return (await commands.ttsCachedTranslation(page.text, v.target)) ?? null;
+    const r = await commands.ttsCachedTranslation(
+      pageId,
+      page.text,
+      v.target,
+    );
+    if (r.status === "error") throw new Error(r.error);
+    return r.data ?? null;
   }
   if ((v.kind === "kurzbuch" || v.kind === "kidoc") && v.doc) {
     const r = await commands.bookAiDocumentText(pageId, v.doc.id);

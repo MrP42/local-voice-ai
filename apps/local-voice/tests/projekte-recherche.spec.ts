@@ -67,15 +67,20 @@ const setup = async (
 
 const oeffneSuite = async (page: Page, folderId: string) => {
   const row = page.locator(`[data-project-id="${folderId}"]`);
-  if (!(await row.isVisible())) {
+  const leisteZeigen = async () => {
+    if (await row.isVisible()) return;
     // Mittel: Leiste mit Knopf; schmal: Knopf im Seitenkopf.
     const rail = page.getByTestId("sessions-expand");
     await (
       (await rail.count()) > 0 ? rail : page.getByTestId("sessions-open")
     ).click();
-  }
+  };
+  await leisteZeigen();
   // Erst den Ordner wählen: der markierte Ordner ist der, dessen Suite-Projekt die Seite zeigt.
   await row.click();
+  // Schmal schließt die Wahl das Fach, damit die Übersicht des Projekts zu
+  // sehen ist (Y6, lva#1028): für das Kontextmenü wieder öffnen.
+  await leisteZeigen();
   await row.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Suite-Projekt …" }).click();
   await expect(page.getByTestId("suite-projekt")).toBeVisible();

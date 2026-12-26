@@ -696,8 +696,13 @@
     "pageSaveFailed": "Die Seite konnte nicht gespeichert werden. Die Aktion wurde nicht ausgeführt.",
     "pageSaveFailedLeft": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr Text liegt vorerst nur im Speicher; beim nächsten Öffnen der Seite wird das Speichern erneut versucht.",
     "pageSaveFailedLost": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr letzter Text ist nicht gesichert.",
+    "translationLookupFailed": "Die Übersetzung ließ sich nicht laden ({{error}}). Das Feld bleibt gesperrt, damit nichts überschrieben wird.",
+    "translationLookupTimeout": "Zeitüberschreitung",
     "pageChangedMeanwhile": "Inzwischen ist eine andere Seite offen – nichts geändert.",
     "pageLoading": "Seite wird geladen …",
+    "earlierTranslation": "Frühere Korrektur gefunden, übernehmen? Sie stammt aus der Zeit, bevor Korrekturen einer Seite gehörten, und kann auch eine maschinelle Übersetzung sein.",
+    "earlierTranslationTake": "Übernehmen",
+    "earlierTranslationDismiss": "Nicht übernehmen",
     "pageLoadError": "Diese Seite konnte gerade nicht gelesen werden. Sie wird nicht gespeichert, bis sie wieder geladen ist; der gespeicherte Text bleibt erhalten.",
     "pageLoadRetry": "Erneut laden",
     "pageRestoredUnsaved": "Der Text der Seite „{{title}}“ war noch nicht gespeichert. Er wurde wiederhergestellt und wird jetzt gespeichert.",
@@ -1688,7 +1693,6 @@
     },
     "transform": {
       "translateStarting": "Übersetze …",
-      "translateBlock": "Übersetze … Block {{done}} von {{total}}",
       "summaryStarting": "Fasse zusammen …",
       "summaryBlock": "Fasse zusammen … Abschnitt {{done}} von {{total}}",
       "summaryCombine": "Führe die Abschnitte zusammen …",
@@ -6342,7 +6346,8 @@
       "filter": {
         "group": "Personenfilter",
         "chip": "Person: {{name}}",
-        "remove": "Personenfilter „{{name}}“ entfernen"
+        "remove": "Personenfilter „{{name}}“ entfernen",
+        "saveFailed": "Die KI-Notizen ließen sich nicht speichern. Die Besprechung bleibt offen, damit die Änderung nicht verloren geht."
       },
       "dialog": {
         "title": "Personen verwalten",

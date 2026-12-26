@@ -49,6 +49,9 @@ async function setup(page: Page) {
           if (cmd === "plugin:event|listen") return ++callback;
           if (cmd === "get_selected_model") return "";
           if (cmd === "meetings_is_recording") return false;
+          // Der Kern liefert immer einen Stand bzw. eine Liste, nie null (lva#1259).
+          if (cmd === "tts_list_voices") return [];
+          if (cmd === "tts_server_status") return { phase: "stopped", message: null };
           if (cmd === "get_custom_sounds") return { start: false, stop: false };
           if (cmd.includes("history") || cmd.includes("models") || cmd.includes("devices") || cmd === "meetings_list") return [];
           return null;

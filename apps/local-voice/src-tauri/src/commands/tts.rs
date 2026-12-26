@@ -337,23 +337,56 @@ pub fn tts_translate_job(
 /// kann, was da ist, ohne eine Uebersetzung anzustossen.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_cached_translation(app: AppHandle, text: String, target_lang: String) -> Option<String> {
-    app.state::<Arc<TtsManager>>()
-        .cached_translation(text.trim(), &target_lang)
+pub fn tts_cached_translation(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+) -> Result<Option<String>, String> {
+    // Mit Seite zuerst deren Korrektur (lva#1242), sonst die maschinelle Übersetzung.
+    // Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“ (lva#1249).
+    app.state::<Arc<TtsManager>>().cached_translation_for(
+        page_id.as_deref(),
+        text.trim(),
+        &target_lang,
+    )
 }
 
 /// Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
-/// ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
+/// ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen, aber nur
+/// fuer diese Seite (lva#1242).
 #[tauri::command]
 #[specta::specta]
 pub fn tts_store_translation(
     app: AppHandle,
+    page_id: String,
     text: String,
     target_lang: String,
     translation: String,
-) {
+) -> Result<(), String> {
+    app.state::<Arc<TtsManager>>().save_corrected_translation(
+        &page_id,
+        &text,
+        &target_lang,
+        &translation,
+    )
+}
+
+/// Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (lva#1249). Die Oberfläche
+/// bietet sie auf Nachfrage an; übernommen wird sie mit `tts_store_translation` der Seite.
+#[tauri::command]
+#[specta::specta]
+///
+/// Mit Seite: kein Angebot, sobald diese Seite eine eigene Korrektur hat; eine maschinelle
+/// Fassung verdeckt es nicht.
+pub fn tts_earlier_translation(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+) -> Option<String> {
     app.state::<Arc<TtsManager>>()
-        .save_corrected_translation(&text, &target_lang, &translation);
+        .earlier_translation(page_id.as_deref(), &text, &target_lang)
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.

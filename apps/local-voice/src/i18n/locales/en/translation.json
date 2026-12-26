@@ -696,8 +696,13 @@
     "pageSaveFailed": "The page could not be saved. The action was not carried out.",
     "pageSaveFailedLeft": "The page “{{title}}” could not be saved. Its text only exists in memory for now; saving will be tried again the next time the page is opened.",
     "pageSaveFailedLost": "The page “{{title}}” could not be saved. Its latest text is not secured.",
+    "translationLookupFailed": "The translation could not be loaded ({{error}}). The field stays locked so nothing is overwritten.",
+    "translationLookupTimeout": "timed out",
     "pageChangedMeanwhile": "Another page is open now – nothing changed.",
     "pageLoading": "Loading page …",
+    "earlierTranslation": "Earlier correction found. Use it? It dates from before corrections belonged to a page and may also be a machine translation.",
+    "earlierTranslationTake": "Use it",
+    "earlierTranslationDismiss": "Don't use",
     "pageLoadError": "This page could not be read just now. It will not be saved until it loads again; the saved text is kept.",
     "pageLoadRetry": "Load again",
     "pageRestoredUnsaved": "The text of the page “{{title}}” had not been saved yet. It was restored and is being saved now.",
@@ -1688,7 +1693,6 @@
     },
     "transform": {
       "translateStarting": "Translating …",
-      "translateBlock": "Translating … block {{done}} of {{total}}",
       "summaryStarting": "Summarizing …",
       "summaryBlock": "Summarizing … part {{done}} of {{total}}",
       "summaryCombine": "Combining the parts …",
@@ -6342,7 +6346,8 @@
       "filter": {
         "group": "Person filter",
         "chip": "Person: {{name}}",
-        "remove": "Remove person filter “{{name}}”"
+        "remove": "Remove person filter “{{name}}”",
+        "saveFailed": "The AI notes could not be saved. The meeting stays open so the change is not lost."
       },
       "dialog": {
         "title": "Manage people",
