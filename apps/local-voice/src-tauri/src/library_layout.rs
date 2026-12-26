@@ -152,9 +152,15 @@ fn unterordner(dir: &Path) -> Vec<String> {
     namen
 }
 
-/// Gibt es an diesem Pfad etwas (Ordner, Datei, auch eine Verknüpfung)?
+/// Gibt es an diesem Pfad etwas (Ordner, Datei, auch eine Verknüpfung)? Nur ein
+/// wirklich fehlender Pfad zählt als „fehlt“ (lva#1250): Ein anderer Fehler beim
+/// Nachsehen (gesperrt, keine Rechte) gilt als vorhanden, damit nie ein leerer
+/// Stand über einen gerade nicht lesbaren geschrieben wird.
 fn vorhanden(pfad: &Path) -> bool {
-    fs::symlink_metadata(pfad).is_ok()
+    match fs::symlink_metadata(pfad) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -4902,6 +4908,18 @@ pub fn sicherung_exportieren(data: &Path, name: &str, ziel: &Path) -> Result<Exp
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn nur_ein_wirklich_fehlender_pfad_fehlt() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!vorhanden(&dir.path().join("gibt-es-nicht")));
+        std::fs::write(dir.path().join("datei"), b"x").unwrap();
+        assert!(vorhanden(&dir.path().join("datei")));
+        // Unter Unix scheitert das Nachsehen hier nicht mit „fehlt“ (ENOTDIR): dann
+        // zählt der Pfad als vorhanden, nie als leere Seite (lva#1250).
+        #[cfg(unix)]
+        assert!(vorhanden(&dir.path().join("datei").join("kind")));
+    }
 
     static ZAEHLER: AtomicU32 = AtomicU32::new(0);
 

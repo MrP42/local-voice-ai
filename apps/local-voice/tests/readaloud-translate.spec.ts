@@ -90,7 +90,8 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "tts_server_status") return { phase: "stopped", message: null };
           if (cmd === "tts_list_voice_infos") return JSON.parse(JSON.stringify(voices));
           if (cmd === "tts_list_voices") return voices.map((v) => v.id);
-          if (cmd === "pages_list") return [{ id: "p1", title: "Podcast" }];
+          if (cmd === "pages_list")
+            return (w.__pages as unknown[] | undefined) ?? [{ id: "p1", title: "Podcast" }];
           if (cmd === "page_dir") return "C:\\projects\\p1";
           // KI-Dokumente (lva#183): zwei Vorlagen, Liste aus window.__kidocs.
           if (cmd === "book_ai_templates" && w.__templates) return w.__templates;
@@ -114,10 +115,15 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "page_state_load") {
             // window.__loadFails: so viele Ladeversuche scheitern zuerst (lva#1250).
             const fails = (w.__loadFails as number | undefined) ?? 0;
-            if (fails > 0) {
-              w.__loadFails = fails - 1;
+            const id = (args as { id?: string } | undefined)?.id ?? "";
+            const failsFor = (w.__loadFailsFor as Record<string, number> | undefined) ?? {};
+            if (fails > 0 || (failsFor[id] ?? 0) > 0) {
+              if (fails > 0) w.__loadFails = fails - 1;
+              else failsFor[id] -= 1;
               throw "Seitenzustand nicht lesbar";
             }
+            const states = w.__pageStates as Record<string, string> | undefined;
+            if (states && id in states) return states[id];
             return (w.__pageState as string | undefined) ?? null;
           }
           if (cmd === "book_ai_document_text") return (w.__docText as string | undefined) ?? "Kurz gesagt: alles gut.";
@@ -274,15 +280,49 @@ test("ein Lesefehler zeigt die Seite nicht leer und speichert nichts, bis sie wi
   await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
   const fehler = page.getByTestId("page-load-error");
   await expect(fehler).toContainText("nicht gelesen");
-  const editor = page.locator("textarea").first();
-  await expect(editor).toHaveAttribute("readonly", "");
-  await expect(editor).toHaveValue("");
+  // Weder Editor noch Leseansicht, solange die Seite nicht geladen ist.
+  await expect(page.locator("textarea")).toHaveCount(0);
   await page.waitForTimeout(900);
   expect((await calls(page)).filter(([c]) => c === "page_state_save")).toHaveLength(0);
   await page.getByTestId("page-load-retry").click();
   // Wieder geladen: der gespeicherte Text erscheint (eine Seite mit Text öffnet zum Lesen).
   await expect(page.getByText("Gespeicherter Text der Seite.").first()).toBeVisible();
   await expect(fehler).toHaveCount(0);
+});
+
+test("Wechsel zu einer Seite mit Lesefehler: kein Text der vorigen Seite, nichts für sie gespeichert (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "Nur auf Seite A.", tab: "original" }),
+      pb: JSON.stringify({ text: "Text von B.", tab: "original" }),
+    };
+    w.__loadFailsFor = { pb: 100 };
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await expect(page.getByText("Nur auf Seite A.").first()).toBeVisible();
+  await page.locator(".tts-pages__list").getByText("Seite B", { exact: true }).first().click();
+  await expect(page.getByTestId("page-load-error")).toBeVisible();
+  await expect(page.getByText("Nur auf Seite A.")).toHaveCount(0);
+  await expect(page.locator("textarea")).toHaveCount(0);
+  await page.waitForTimeout(900);
+  const saves = (await calls(page)).filter(
+    ([c, a]) => c === "page_state_save" && (a as { id?: string }).id === "pb",
+  );
+  expect(saves).toHaveLength(0);
+  // Auch „Zusammenfassen“ und Übersetzen sind gesperrt.
+  await page.getByRole("tab", { name: "KI-Dokumente" }).click().catch(() => undefined);
+  await page.waitForTimeout(300);
+  expect(
+    (await calls(page)).filter(
+      ([c, a]) => c === "page_state_save" && (a as { id?: string }).id === "pb",
+    ),
+  ).toHaveLength(0);
 });
 
 test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht überschrieben", async ({ page }) => {

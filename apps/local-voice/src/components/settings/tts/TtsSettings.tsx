@@ -517,6 +517,17 @@ export const TtsSettings = () => {
   /** „Erneut laden“ zählt hoch und startet das Laden neu. */
   const [ladeVersuch, setLadeVersuch] = useState(0);
   const seiteGesperrt = !!activePage && geladeneSeite !== activePage;
+  /** Die zuletzt erfolgreich geladene Seite; ihr gehört der angezeigte Zustand,
+   *  auch noch während eine andere lädt (Sichern beim Wechsel). */
+  const geladenRef = useRef<string | null>(null);
+  /** „Lädt …“ erst nach kurzer Zeit zeigen, damit schnelles Laden nicht flackert. */
+  const [ladeHinweis, setLadeHinweis] = useState(false);
+  useEffect(() => {
+    setLadeHinweis(false);
+    if (!seiteGesperrt || ladeFehler === activePage) return;
+    const timer = window.setTimeout(() => setLadeHinweis(true), 300);
+    return () => window.clearTimeout(timer);
+  }, [seiteGesperrt, ladeFehler, activePage]);
   /** Zählt fertig geladene Seiten (Buchteile: Weiterlesen nach dem Laden). */
   const [pageLoadTick, setPageLoadTick] = useState(0);
   /** Zählt Rettungsstände, die beim Laden noch nicht in der Datei standen:
@@ -1409,6 +1420,7 @@ export const TtsSettings = () => {
       }
       setTranslation(null);
       pageLoaded.current = true;
+      geladenRef.current = activePage;
       setGeladeneSeite(activePage);
       setPageLoadTick((n) => n + 1);
       // Ein Rettungsstand steht noch nicht in der Datei: Lade-Autosave jetzt
@@ -1469,9 +1481,14 @@ export const TtsSettings = () => {
     change: (log: PasteLogEntry[]) => PasteLogEntry[],
   ): Promise<boolean> => store.commitLog(page, change);
 
-  /** Seitenstand sichern; Fehler gehen an den Aufrufer (abhängige Aktionen brechen ab). */
+  /** Seitenstand sichern; Fehler gehen an den Aufrufer (abhängige Aktionen brechen ab).
+   *  Die eine Stelle für alle Aufrufer (lva#1250): Gesichert wird nur die Seite,
+   *  deren Stand erfolgreich geladen ist und angezeigt wird. Lädt eine Seite noch
+   *  oder ist sie nicht lesbar, gehört der angezeigte Zustand ihr nicht. */
   const savePageState = (page: string, json: string): Promise<void> =>
-    store.save(page, json);
+    page !== geladenRef.current
+      ? Promise.reject(new Error(t("tts.pageLoadError")))
+      : store.save(page, json);
 
   /**
    * Rohfassung einer Einfügung in state.json sichern, bevor der Editor den Text
@@ -1613,6 +1630,8 @@ export const TtsSettings = () => {
   const starting = phase === "starting";
 
   const speak = async () => {
+    // Seite lädt noch oder ist nicht lesbar: nichts vorlesen (lva#1250).
+    if (seiteGesperrt) return;
     // Fortgesetzt wird nur die Sitzung DESSELBEN Reiters. Ohne diese
     // Pruefung galt nach einer Pause im Original "Fortsetzen moeglich" —
     // und Play auf dem Uebersetzungs-Reiter setzte die alte Sitzung fort,
@@ -1634,6 +1653,8 @@ export const TtsSettings = () => {
 
   /** Ab dem Satz an der Rechtsklick-Stelle vorlesen -- oder nur diesen. */
   const speakFrom = async (charOffset: number, onlyOne: boolean) => {
+    // Seite lädt noch oder ist nicht lesbar: nichts vorlesen (lva#1250).
+    if (seiteGesperrt) return;
     // Jede neue Lesestelle verwirft den Absatz-Merker; ein Absatzsprung setzt
     // ihn direkt nach diesem Aufruf wieder (lva#781, Codex-Review #793).
     paragraphPendingRef.current = null;
@@ -1776,6 +1797,8 @@ export const TtsSettings = () => {
   };
 
   const speakNow = async () => {
+    // Seite lädt noch oder ist nicht lesbar: nichts vorlesen (lva#1250).
+    if (seiteGesperrt) return;
     // Weiterlesen ab der gemerkten Stelle dieser Seite (lva#148).
     const fallback = startNow();
     const resumeOffset =
@@ -3904,7 +3927,7 @@ export const TtsSettings = () => {
    * ersten Mal nichts mehr, auch nach einem Neustart nicht.
    */
   const translateText = async () => {
-    if (!text.trim()) return;
+    if (!text.trim() || seiteGesperrt) return;
     setLastError(null);
     if (translatingRef.current) return;
     setTranslatePartial(null);
@@ -4414,7 +4437,7 @@ export const TtsSettings = () => {
    * kann man beides.
    */
   const summarize = () => {
-    if (!text.trim()) return;
+    if (!text.trim() || seiteGesperrt) return;
     // Markierung im Original als Quelle anbieten, wenn sie sich eindeutig
     // im Text wiederfindet (Reader zeigt den Text ohne Auszeichnungen).
     const picked = window.getSelection()?.toString().trim() ?? "";
@@ -4843,8 +4866,8 @@ export const TtsSettings = () => {
       <ReadAloudActions
         compact={compact}
         tab={tab}
-        hasText={text.trim().length > 0}
-        hasSpokenText={spokenText.trim().length > 0}
+        hasText={!seiteGesperrt && text.trim().length > 0}
+        hasSpokenText={!seiteGesperrt && spokenText.trim().length > 0}
         onLoadDocument={() => void loadDocument()}
         onLoadUrl={() => setUrlDialogOpen(true)}
         onAddProjectFile={() => void addFileToProject()}
@@ -5372,6 +5395,45 @@ export const TtsSettings = () => {
                   ) : null
                 }
               />
+              {seiteGesperrt ? (
+                // Seite lädt noch oder ist nicht lesbar (lva#1250): weder Editor
+                // noch Leseansicht, damit kein Text einer anderen Seite unter
+                // diesem Titel steht.
+                ladeFehler === activePage ? (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-orange-500/40 bg-orange-500/5 px-3 py-2 text-sm"
+                    data-testid="page-load-error"
+                  >
+                    <TriangleAlert
+                      width={16}
+                      height={16}
+                      className="shrink-0 text-orange-500"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1">
+                      {t("tts.pageLoadError")}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="page-load-retry"
+                      onClick={() => setLadeVersuch((n) => n + 1)}
+                    >
+                      {t("tts.pageLoadRetry")}
+                    </Button>
+                  </div>
+                ) : (
+                  <p
+                    role="status"
+                    className="px-3 py-2 text-sm text-text/70"
+                    data-testid="page-loading"
+                  >
+                    {ladeHinweis ? t("tts.pageLoading") : null}
+                  </p>
+                )
+              ) : (
+              <>
               {tab === "summary" && activePage && openDoc && (
                 <KiDocumentHeader
                   pageId={activePage}
@@ -5456,31 +5518,6 @@ export const TtsSettings = () => {
                 </div>
               ) : (
               <>
-              {ladeFehler !== null && ladeFehler === activePage && (
-                <div
-                  role="alert"
-                  className="flex flex-wrap items-center gap-2 rounded-md border border-orange-500/40 bg-orange-500/5 px-3 py-2 text-sm"
-                  data-testid="page-load-error"
-                >
-                  <TriangleAlert
-                    width={16}
-                    height={16}
-                    className="shrink-0 text-orange-500"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1">
-                    {t("tts.pageLoadError")}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    data-testid="page-load-retry"
-                    onClick={() => setLadeVersuch((n) => n + 1)}
-                  >
-                    {t("tts.pageLoadRetry")}
-                  </Button>
-                </div>
-              )}
               {/* Editor-Menü (Suchen/Ersetzen, Rechtschreibung, Format,
                   Bereinigen, KI) über dem Textfeld. */}
               <EditorMenu
@@ -5610,6 +5647,8 @@ export const TtsSettings = () => {
               </div>
               </>
               )}
+              </>
+              )}
               {liveOn && liveLang && (
                 <ReaderLiveCaption
                   target={liveLang}
@@ -5631,7 +5670,7 @@ export const TtsSettings = () => {
               )}
               <ReaderPlayerBar
                 speaking={speaking}
-                canPlay={spokenText.trim().length > 0}
+                canPlay={!seiteGesperrt && spokenText.trim().length > 0}
                 canSeek={canResume || speaking}
                 onPlayPause={speaking ? pauseSpeaking : () => void speak()}
                 onSeek={(delta) => {
