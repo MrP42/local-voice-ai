@@ -111,7 +111,15 @@ test.beforeEach(async ({ page }) => {
                 model: "qwen3-8b",
               }
             );
-          if (cmd === "page_state_load") return (w.__pageState as string | undefined) ?? null;
+          if (cmd === "page_state_load") {
+            // window.__loadFails: so viele Ladeversuche scheitern zuerst (lva#1250).
+            const fails = (w.__loadFails as number | undefined) ?? 0;
+            if (fails > 0) {
+              w.__loadFails = fails - 1;
+              throw "Seitenzustand nicht lesbar";
+            }
+            return (w.__pageState as string | undefined) ?? null;
+          }
           if (cmd === "book_ai_document_text") return (w.__docText as string | undefined) ?? "Kurz gesagt: alles gut.";
           // Begriffe (lva#185): Liste und Fundstellen aus window.__terms / __hits.
           if (cmd === "book_ai_terms") return (w.__terms as unknown[] | undefined) ?? [];
@@ -254,6 +262,27 @@ test("im Reiter KI-Dokumente gibt es das Menü, den Erstellen-Dialog und den For
   const card = page.getByTestId(`kidocs-card-${doc.id}`);
   await expect(card).toContainText("noch nicht gehört");
   await expect(card).toContainText("Überblick · Ganzes Buch");
+});
+
+test("ein Lesefehler zeigt die Seite nicht leer und speichert nichts, bis sie wieder geladen ist (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__loadFails = 1;
+    w.__pageState = JSON.stringify({ text: "Gespeicherter Text der Seite.", tab: "original" });
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  const fehler = page.getByTestId("page-load-error");
+  await expect(fehler).toContainText("nicht gelesen");
+  const editor = page.locator("textarea").first();
+  await expect(editor).toHaveAttribute("readonly", "");
+  await expect(editor).toHaveValue("");
+  await page.waitForTimeout(900);
+  expect((await calls(page)).filter(([c]) => c === "page_state_save")).toHaveLength(0);
+  await page.getByTestId("page-load-retry").click();
+  // Wieder geladen: der gespeicherte Text erscheint (eine Seite mit Text öffnet zum Lesen).
+  await expect(page.getByText("Gespeicherter Text der Seite.").first()).toBeVisible();
+  await expect(fehler).toHaveCount(0);
 });
 
 test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht überschrieben", async ({ page }) => {

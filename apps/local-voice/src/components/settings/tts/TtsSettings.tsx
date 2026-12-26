@@ -509,6 +509,14 @@ export const TtsSettings = () => {
   /** Erst nach dem Laden einer Seite darf gespeichert werden — sonst
    *  ueberschriebe der leere Anfangszustand den echten. */
   const pageLoaded = useRef(false);
+  /** Die Seite, deren Stand angezeigt wird (lva#1250). Solange sie nicht die
+   *  aktive Seite ist (lädt noch oder Laden gescheitert), ist der Editor gesperrt. */
+  const [geladeneSeite, setGeladeneSeite] = useState<string | null>(null);
+  /** Seite, deren Stand nicht gelesen werden konnte; sie wird nicht gespeichert. */
+  const [ladeFehler, setLadeFehler] = useState<string | null>(null);
+  /** „Erneut laden“ zählt hoch und startet das Laden neu. */
+  const [ladeVersuch, setLadeVersuch] = useState(0);
+  const seiteGesperrt = !!activePage && geladeneSeite !== activePage;
   /** Zählt fertig geladene Seiten (Buchteile: Weiterlesen nach dem Laden). */
   const [pageLoadTick, setPageLoadTick] = useState(0);
   /** Zählt Rettungsstände, die beim Laden noch nicht in der Datei standen:
@@ -1280,6 +1288,8 @@ export const TtsSettings = () => {
   useEffect(() => {
     if (!activePage) return;
     pageLoaded.current = false;
+    setGeladeneSeite(null);
+    setLadeFehler(null);
     setLangCheckedFor(null);
     // Das Laden läuft über die Kette der Seitenzustände: es wartet auf alle
     // bereits eingereihten Schreibvorgänge dieser Seite (Rohfassung, Autosave der
@@ -1289,7 +1299,12 @@ export const TtsSettings = () => {
     // Ein überholter Ladevorgang (Seitenwechsel) setzt nichts mehr.
     let stale = false;
     void store.read(activePage).then((read) => {
-      if (stale || read === null) return;
+      if (stale) return;
+      // Lesefehler: nichts anzeigen, nichts speichern, sichtbar melden (lva#1250).
+      if (read === null) {
+        setLadeFehler(activePage);
+        return;
+      }
       const showFileLog = (entries: PasteLogEntry[]) => {
         if (!store.changedSince(activePage, read.mark)) publishLog(entries);
       };
@@ -1394,6 +1409,7 @@ export const TtsSettings = () => {
       }
       setTranslation(null);
       pageLoaded.current = true;
+      setGeladeneSeite(activePage);
       setPageLoadTick((n) => n + 1);
       // Ein Rettungsstand steht noch nicht in der Datei: Lade-Autosave jetzt
       // auslösen (auch wenn sich kein Wert gegenüber der vorigen Seite ändert),
@@ -1413,7 +1429,7 @@ export const TtsSettings = () => {
     return () => {
       stale = true;
     };
-  }, [activePage]);
+  }, [activePage, ladeVersuch]);
 
   // Ein anderes Geraet hat Seiten geschickt: Liste neu laden.
   useEffect(() => {
@@ -5440,6 +5456,31 @@ export const TtsSettings = () => {
                 </div>
               ) : (
               <>
+              {ladeFehler !== null && ladeFehler === activePage && (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-orange-500/40 bg-orange-500/5 px-3 py-2 text-sm"
+                  data-testid="page-load-error"
+                >
+                  <TriangleAlert
+                    width={16}
+                    height={16}
+                    className="shrink-0 text-orange-500"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1">
+                    {t("tts.pageLoadError")}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="page-load-retry"
+                    onClick={() => setLadeVersuch((n) => n + 1)}
+                  >
+                    {t("tts.pageLoadRetry")}
+                  </Button>
+                </div>
+              )}
               {/* Editor-Menü (Suchen/Ersetzen, Rechtschreibung, Format,
                   Bereinigen, KI) über dem Textfeld. */}
               <EditorMenu
@@ -5456,7 +5497,9 @@ export const TtsSettings = () => {
                     if (!streaming) setTranslation(v);
                   } else setSummary(v);
                 }}
-                readOnly={tab === "translation" && streaming}
+                readOnly={
+                  (tab === "translation" && streaming) || seiteGesperrt
+                }
                 apiRef={editorApiRef}
                 dokument={
                   activePage && tab === "original"
@@ -5502,6 +5545,7 @@ export const TtsSettings = () => {
                     onOpenPasteLog={() => setPasteLogRequest((n) => n + 1)}
                     docKey={activePage}
                     placeholder={t("tts.inputPlaceholder")}
+                    readOnly={seiteGesperrt}
                     className="w-full"
                     suggestions={tagSuggestions}
                     onResolveSuggestion={resolveTagSuggestion}
@@ -5527,6 +5571,7 @@ export const TtsSettings = () => {
                     engineLabel={engineCaps.providerLabel ?? undefined}
                     spellCheck={spellStored === "1"}
                     placeholder={t("tts.translationPlaceholder")}
+                    readOnly={seiteGesperrt}
                     className="w-full"
                     lang={targetLangCode(targetLang)}
                     findings={editorFindings}
@@ -5549,6 +5594,7 @@ export const TtsSettings = () => {
                     engineLabel={engineCaps.providerLabel ?? undefined}
                     spellCheck={spellStored === "1"}
                     placeholder={t("tts.summaryPlaceholder")}
+                    readOnly={seiteGesperrt}
                     className="w-full"
                     findings={editorFindings}
                     onUndo={history.undo}

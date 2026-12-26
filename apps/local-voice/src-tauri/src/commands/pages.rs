@@ -228,7 +228,7 @@ fn write_state_merged(dir: &Path, incoming: &str) -> Result<(), String> {
         Ok(raw) if raw.trim().is_empty() => "{}".to_string(),
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
-        Err(_) => return Err("Seitenzustand nicht lesbar".to_string()),
+        Err(_) => return Err(STATE_NICHT_LESBAR.to_string()),
     };
     let state = merge_state(&previous, incoming)?;
     write_atomic(&dir.join("state.json"), state.as_bytes())
@@ -614,8 +614,22 @@ pub fn page_state_load(app: AppHandle, id: String) -> Result<String, String> {
     let Some(dir) = page_lookup(&app, &id)? else {
         return Ok(String::new());
     };
-    Ok(std::fs::read_to_string(dir.join("state.json")).unwrap_or_default())
+    state_lesen(&dir)
 }
+
+/// Arbeitsstand einer Seite lesen (lva#1250). Nur eine fehlende Datei ist eine
+/// leere Seite; jeder andere Lesefehler geht an die Oberfläche, damit sie nicht
+/// einen leeren Stand über den echten Text speichert.
+fn state_lesen(dir: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(dir.join("state.json")) {
+        Ok(raw) => Ok(raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(_) => Err(STATE_NICHT_LESBAR.to_string()),
+    }
+}
+
+/// Fehlertext, wenn der Arbeitsstand einer Seite gerade nicht lesbar ist.
+const STATE_NICHT_LESBAR: &str = "Seitenzustand nicht lesbar";
 
 #[tauri::command]
 #[specta::specta]
@@ -763,6 +777,21 @@ pub fn page_file_open(app: AppHandle, id: String, name: String) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nur_eine_fehlende_datei_ist_eine_leere_seite() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(state_lesen(dir.path()), Ok(String::new()));
+        std::fs::write(dir.path().join("state.json"), r#"{"text":"Hallo"}"#).unwrap();
+        assert_eq!(state_lesen(dir.path()).unwrap(), r#"{"text":"Hallo"}"#);
+        // Unlesbar (hier: ein Ordner statt der Datei): kein leerer Stand.
+        let kaputt = tempfile::tempdir().unwrap();
+        std::fs::create_dir(kaputt.path().join("state.json")).unwrap();
+        assert_eq!(
+            state_lesen(kaputt.path()),
+            Err(STATE_NICHT_LESBAR.to_string())
+        );
+    }
 
     #[test]
     fn iphone_source_is_exact_and_optional() {
