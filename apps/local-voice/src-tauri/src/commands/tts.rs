@@ -342,8 +342,9 @@ pub fn tts_cached_translation(
     page_id: Option<String>,
     text: String,
     target_lang: String,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     // Mit Seite zuerst deren Korrektur (lva#1242), sonst die maschinelle Übersetzung.
+    // Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“ (lva#1249).
     app.state::<Arc<TtsManager>>().cached_translation_for(
         page_id.as_deref(),
         text.trim(),

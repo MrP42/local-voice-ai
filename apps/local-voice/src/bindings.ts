@@ -7280,8 +7280,13 @@ async ttsTranslateJob(text: string, targetLang: string) : Promise<TranslateJob |
  * Damit die Oberflaeche beim Umschalten zwischen Sprachen sofort zeigen
  * kann, was da ist, ohne eine Uebersetzung anzustossen.
  */
-async ttsCachedTranslation(pageId: string | null, text: string, targetLang: string) : Promise<string | null> {
-    return await TAURI_INVOKE("tts_cached_translation", { pageId, text, targetLang });
+async ttsCachedTranslation(pageId: string | null, text: string, targetLang: string) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_cached_translation", { pageId, text, targetLang }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Bestellt nur die aktuelle Stelle plus Vorlauf. Vor invoke auf das Satzereignis hören.

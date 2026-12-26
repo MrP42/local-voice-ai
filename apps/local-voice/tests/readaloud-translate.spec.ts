@@ -942,7 +942,9 @@ test("Original ändern und rückgängig machen: Schritte zum alten Original blei
   await expect(editor).toHaveValue("Good day.");
 });
 
-test("abgelehntes Nachschlagen gibt das Feld frei und zeigt den Fehler (lva#1249)", async ({ page }) => {
+test("nicht lesbare Übersetzung: Feld bleibt gesperrt, nimmt nichts an, „Erneut laden“ lädt (lva#1249)", async ({
+  page,
+}) => {
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, unknown>;
     w.__langStore = { English: "Good day.", French: "Bonjour." };
@@ -954,9 +956,72 @@ test("abgelehntes Nachschlagen gibt das Feld frei und zeigt den Fehler (lva#1249
   const editor = page.locator("textarea:visible").first();
   await expect(editor).toHaveValue("Good day.");
   await page.getByTestId("lang-tab-French").click();
-  await expect(page.getByText("Die Übersetzung ließ sich nicht laden")).toBeVisible();
+  await expect(page.getByTestId("translation-load-error")).toContainText(
+    "Die Übersetzung ließ sich nicht laden",
+  );
+  await expect(editor).toHaveAttribute("readonly", "");
+  await editor.focus();
+  await page.keyboard.type(" Weg.");
+  await page.waitForTimeout(1200);
+  expect(await editor.inputValue()).not.toContain("Weg.");
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__failLang = null;
+  });
+  await page.getByTestId("translation-load-retry").click();
+  await expect(editor).toHaveValue("Bonjour.");
   await expect(editor).not.toHaveAttribute("readonly", "");
-  await expect(editor).toHaveValue("");
+  await expect(page.getByTestId("translation-load-error")).toHaveCount(0);
+  expect(await langStore(page)).toEqual({ English: "Good day.", French: "Bonjour." });
+});
+
+test("neu übersetzen mit Start und Abschnitt vor dem Ende legt nichts ab (lva#1249)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+  await emit(page, "tts-translate-chunk", {
+    index: 0,
+    total: 2,
+    chapter: 0,
+    chapters: 1,
+    chapterTitle: "",
+    text: "<Erzählerin> Hello.",
+    cached: false,
+  });
+  // Während des Streamens steht der Text als Ansicht, nicht als Feld.
+  await expect(page.getByText("Hello.", { exact: true })).toBeVisible();
+  await page.waitForTimeout(1200);
+  await finish(page, "tts_translate", "<Erzählerin> Hello.\n<Erzähler> Hi all.");
+  // Die abgelegte Korrektur der Seite geht der neuen Fassung vor.
+  await expect(editor).toHaveValue("Good day.");
+  await page.waitForTimeout(1200);
+  // Nur der Kern legt die maschinelle Fassung ab; die Oberfläche nie.
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+  expect((await langStore(page)).English).toBe("Good day.");
+});
+
+test("Verlauf je Original: „Af“ und „FA“ teilen keine Schritte (lva#1249)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.locator("textarea:visible").first().fill("Af");
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.fill("Good day. Eins.");
+  await editor.fill("Good day. Zwei.");
+  await page.getByRole("tab", { name: "Original" }).click();
+  await page.locator("textarea:visible").first().fill("FA");
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  const geladen = await editor.inputValue();
+  await editor.focus();
+  await editor.press("Control+z");
+  await page.waitForTimeout(300);
+  await expect(editor).toHaveValue(geladen);
 });
 
 const kiDoc = (n: number, tpl: string) => ({

@@ -2762,6 +2762,38 @@ fn translation_ablegen(dir: &std::path::Path, key: &str, translation: &str) -> R
     crate::library_layout::schreibe_atomar(&pfad, translation.as_bytes())
 }
 
+/// Eine abgelegte Übersetzung lesen (lva#1249): fehlt die Datei oder ist sie leer,
+/// `Ok(None)`; jeder andere Lesefehler ist ein Fehler, nie „nicht vorhanden“.
+fn lies_uebersetzung(pfad: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(pfad) {
+        Ok(s) if s.is_empty() => Ok(None),
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            log::warn!("translation unreadable: {e}");
+            Err(format!("Übersetzung nicht lesbar: {e}"))
+        }
+    }
+}
+
+/// Übersetzung in `dir` für diese Seite: zuerst deren Korrektur, sonst die maschinelle.
+/// Ist eine der Dateien da, aber nicht lesbar, ist das ein Fehler (lva#1249).
+fn uebersetzung_nachschlagen(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if let Some(p) = page_id.filter(|p| !p.trim().is_empty()) {
+        let pfad = dir.join(format!("{}.txt", correction_key(p, text, target_lang)));
+        if let Some(korrektur) = lies_uebersetzung(&pfad)? {
+            return Ok(Some(korrektur));
+        }
+    }
+    lies_uebersetzung(&dir.join(format!("{}.txt", translation_key(text, target_lang))))
+}
+
 /// Frühere Übersetzung (Fassung v2) zum Anbieten (lva#1249). Hat die Seite schon eine
 /// eigene Korrektur, gibt es kein Angebot; eine maschinelle Fassung (v3) verdeckt es nicht,
 /// sonst bliebe die alte Korrektur einer Seite unauffindbar, sobald irgendeine Seite
@@ -4210,19 +4242,22 @@ impl TtsManager {
     }
 
     /// Übersetzung für diese Seite: zuerst die Korrektur dieser Seite, sonst die maschinelle.
+    ///
+    /// `Ok(None)` heißt bestätigt nicht vorhanden. Eine Datei, die da ist, sich aber
+    /// nicht lesen lässt, ist ein Fehler (lva#1249): Die Oberfläche darf dann weder die
+    /// maschinelle Fassung zeigen noch das Feld zum Überschreiben freigeben.
     pub fn cached_translation_for(
         &self,
         page_id: Option<&str>,
         text: &str,
         target_lang: &str,
-    ) -> Option<String> {
-        let korrektur = page_id.filter(|p| !p.is_empty()).and_then(|p| {
-            let path = translation_base(&self.app)?
-                .join("translations")
-                .join(format!("{}.txt", correction_key(p, text, target_lang)));
-            std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
-        });
-        korrektur.or_else(|| self.cached_translation(text, target_lang))
+    ) -> Result<Option<String>, String> {
+        match translation_base(&self.app) {
+            Some(base) => {
+                uebersetzung_nachschlagen(&base.join("translations"), page_id, text, target_lang)
+            }
+            None => Ok(None),
+        }
     }
 
     /// Eine vom Nutzer korrigierte Uebersetzung ablegen -- an derselben Stelle wie
@@ -9294,6 +9329,42 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         )
         .unwrap();
         assert_eq!(fruehere_angebot(dir, Some("page_a"), text, "English"), None);
+    }
+
+    #[test]
+    fn unlesbare_korrektur_ist_ein_fehler_nicht_die_maschinelle_fassung() {
+        // lva#1249, Codex Runde 6: Eine Korrekturdatei, die da ist, sich aber nicht
+        // lesen lässt, darf nicht als „nicht vorhanden“ gelten.
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").unwrap(),
+            Some("Good day.".to_string()),
+            "ohne Korrektur: die maschinelle Fassung"
+        );
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), "Fehlt.", "English").unwrap(),
+            None,
+            "nichts da: bestätigt nicht vorhanden"
+        );
+        let korrektur = dir.join(format!("{}.txt", correction_key("page_a", text, "English")));
+        std::fs::write(&korrektur, [0x4bu8, 0xff, 0xfe]).unwrap();
+        assert!(uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").is_err());
+        // Rand des Originals wie beim Ablegen: dieselbe Datei.
+        assert!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), " Guten Tag.\n", "English").is_err()
+        );
+        std::fs::write(&korrektur, "Hello.").unwrap();
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some("page_a"), text, "English").unwrap(),
+            Some("Hello.".to_string())
+        );
     }
 
     #[test]
