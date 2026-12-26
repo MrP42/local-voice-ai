@@ -2722,9 +2722,11 @@ fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) {
 /// Eine Übersetzung unter `dir/<key>.txt` ablegen. Liegt dort schon eine Datei, die sich
 /// nicht lesen lässt, bleibt sie stehen (lva#1252): Sie kann eine Korrektur des Nutzers
 /// sein, und die Oberfläche hat nach dem Lesefehler nur neu übersetzt, weil sie nichts sah.
+/// Geprüft wird so streng wie beim Nachschlagen (`read_to_string`): kein gültiger Text
+/// zählt als unlesbar. Geschrieben wird über eine Zwischendatei, nie gekürzt.
 fn translation_ablegen(dir: &std::path::Path, key: &str, translation: &str) -> Result<(), String> {
     let pfad = dir.join(format!("{key}.txt"));
-    match std::fs::read(&pfad) {
+    match std::fs::read_to_string(&pfad) {
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
@@ -2733,8 +2735,7 @@ fn translation_ablegen(dir: &std::path::Path, key: &str, translation: &str) -> R
             ))
         }
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("translation cache unavailable: {e}"))?;
-    std::fs::write(&pfad, translation).map_err(|e| e.to_string())
+    crate::library_layout::schreibe_atomar(&pfad, translation.as_bytes())
 }
 
 /// Der Auftrag selbst — eigene Aufgabe, unabhängig vom aufrufenden Command.
@@ -9141,5 +9142,20 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         std::fs::create_dir_all(dir.join("kaputt.txt").join("innen")).unwrap();
         assert!(translation_ablegen(&dir, "kaputt", "Hello").is_err());
         assert!(dir.join("kaputt.txt").join("innen").is_dir());
+    }
+
+    #[test]
+    fn uebersetzung_ohne_gueltigen_text_wird_nicht_ersetzt() {
+        // Beim Nachschlagen ist ungültiges UTF-8 ein Fehltreffer; die Neuübersetzung
+        // darf die Datei trotzdem nicht ersetzen (lva#1252, Codex Runde 1).
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("translations");
+        std::fs::create_dir_all(&dir).unwrap();
+        let alt = [0x4bu8, 0xff, 0xfe, 0x6f];
+        std::fs::write(dir.join("k.txt"), alt).unwrap();
+        assert!(translation_ablegen(&dir, "k", "Neu").is_err());
+        assert_eq!(std::fs::read(dir.join("k.txt")).unwrap(), alt);
+        let reste: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(reste.len(), 1);
     }
 }

@@ -1291,6 +1291,11 @@ fn apply_book_on(
         prewarm(&dir, &book, cache, &mut u64::MAX);
     }
     let _guard = library::sync_lock();
+    // Unter der Sperre und vor dem Hash streng lesen (lva#1252): Ein unlesbares Buch
+    // gälte sonst als sauber, und ein Grabstein schöbe es in den Papierkorb.
+    if dir.is_dir() {
+        library::sync_read_book_strict(&dir)?;
+    }
     let local_hash_now = if dir.is_dir() {
         book_hash_locked(host, key, &dir, cache)?
     } else {
@@ -2776,6 +2781,28 @@ mod tests {
             library::sync_read_book(&dir).map(|b| b.title),
             Some("Fremder Stand".to_string())
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1252 (Codex Runde 1): Eine Löschmeldung schiebt ein Buch mit unlesbaren
+    /// Buchdaten nicht in den Papierkorb, es bleibt unverändert liegen.
+    #[test]
+    fn unlesbares_buch_geht_bei_loeschmeldung_nicht_in_den_papierkorb() {
+        let key = [7u8; KEY_LEN];
+        let root = cover_tmp();
+        let dir = root.join("book_1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kaputt = br#"{"id":"book_1","title":"Der We"#;
+        std::fs::write(dir.join("buch.json"), kaputt).unwrap();
+        let host = MemPages(BTreeMap::new(), root.clone());
+        let mut cache = BTreeMap::new();
+        let applied = apply_book_on(&host, &key, "book_1", None, None, &mut cache);
+        assert!(
+            matches!(&applied, Err(ApplyError::Retry(m)) if m == library::BUCH_UNLESBAR),
+            "{applied:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), kaputt);
+        assert!(!root.join(TRASH).join("book_1").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
