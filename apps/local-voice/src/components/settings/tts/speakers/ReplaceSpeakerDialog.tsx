@@ -26,6 +26,13 @@ interface Props {
   /** Der offene Stand der aktiven Seite (noch nicht unbedingt gespeichert). */
   active: SpeakerFields;
   onApplyActive: (next: SpeakerFields) => void;
+  /**
+   * Übernahme für die aktive Seite (lva#1250): beim Start aufgerufen; die
+   * zurückgegebene Funktion setzt am Ende nur, wenn dieselbe Seite noch offen
+   * ist, sonst `false`. Dann geht die Ersetzung über denselben Speicherweg
+   * wie bei den übrigen Seiten an die Startseite.
+   */
+  aktivAuftrag?: () => (next: SpeakerFields) => boolean;
   /** Nach dem Speichern anderer Seiten (Seitenliste neu laden). */
   onSaved?: () => void;
   /** Vorbelegung "Ersetze": ein Marker-Name oder eine Sprecher-id. */
@@ -56,6 +63,7 @@ export const ReplaceSpeakerDialog: React.FC<Props> = ({
   activePageId,
   active,
   onApplyActive,
+  aktivAuftrag,
   onSaved,
   initialFrom,
 }) => {
@@ -202,38 +210,45 @@ export const ReplaceSpeakerDialog: React.FC<Props> = ({
     let markers = 0;
     let pagesChanged = 0;
     let failed = 0;
+    // Startseite und ihre Übernahme jetzt merken: die Schleife unten dauert,
+    // inzwischen kann eine andere Seite offen sein.
+    const startSeite = activePageId;
+    const setzeAktiv = aktivAuftrag?.();
+    // Eine Seite über den einen Schreibpfad (Kette, frisch gelesen):
+    // Rohfassungen (`einfuegungen`) bleiben erhalten.
+    const inDatei = async (pageId: string) => {
+      let found: number | null = null;
+      const saved = await getPageStateStore()
+        .mutate(pageId, (state) => {
+          const r = replaceSpeakerInFields(
+            fieldsOfStateObject(state),
+            from,
+            to,
+            speakers,
+            fromValue,
+            toValue,
+          );
+          if (r.markers + r.voices === 0) return false;
+          found = r.markers;
+          state.text = r.fields.text;
+          state.summary = r.fields.summary;
+          state.voices = r.fields.voices;
+          return true;
+        })
+        .catch(() => false);
+      if (saved) {
+        markers += found ?? 0;
+        pagesChanged += 1;
+      } else if (found !== null) {
+        failed += 1;
+      }
+    };
     try {
       // Jede Seite direkt vor dem Schreiben frisch laden: der Stand der Vorschau
-      // kann inzwischen veraltet sein (Autosave, Sync).
-      for (const page of pages.filter((p) => p.id !== activePageId)) {
-        // Wie bisher in die Datei, nur über den einen Schreibpfad (Kette,
-        // frisch gelesen): Rohfassungen (`einfuegungen`) bleiben erhalten. Die
-        // aktive Seite ist ausgenommen (sie geht über die Oberfläche, unten).
-        let found: number | null = null;
-        const saved = await getPageStateStore()
-          .mutate(page.id, (state) => {
-            const r = replaceSpeakerInFields(
-              fieldsOfStateObject(state),
-              from,
-              to,
-              speakers,
-              fromValue,
-              toValue,
-            );
-            if (r.markers + r.voices === 0) return false;
-            found = r.markers;
-            state.text = r.fields.text;
-            state.summary = r.fields.summary;
-            state.voices = r.fields.voices;
-            return true;
-          })
-          .catch(() => false);
-        if (saved) {
-          markers += found ?? 0;
-          pagesChanged += 1;
-        } else if (found !== null) {
-          failed += 1;
-        }
+      // kann inzwischen veraltet sein (Autosave, Sync). Die aktive Seite ist
+      // ausgenommen (sie geht über die Oberfläche, unten).
+      for (const page of pages.filter((p) => p.id !== startSeite)) {
+        await inDatei(page.id);
       }
       const current = replaceSpeakerInFields(
         active,
@@ -244,9 +259,18 @@ export const ReplaceSpeakerDialog: React.FC<Props> = ({
         toValue,
       );
       if (current.markers + current.voices > 0) {
-        onApplyActive(current.fields);
-        markers += current.markers;
-        pagesChanged += 1;
+        if (!setzeAktiv) {
+          onApplyActive(current.fields);
+          markers += current.markers;
+          pagesChanged += 1;
+        } else if (setzeAktiv(current.fields)) {
+          markers += current.markers;
+          pagesChanged += 1;
+        } else if (startSeite) {
+          // Inzwischen ist eine andere Seite offen: nicht dort setzen, sondern
+          // die Startseite in ihrer Datei ändern.
+          await inDatei(startSeite);
+        }
       }
       if (pagesChanged > 0) {
         void commands.syncTouch();

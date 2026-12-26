@@ -1769,6 +1769,92 @@ test("a failed state write aborts creating a KI document: nothing is started, a 
 });
 
 /**
+ * „Sprecher ersetzen“ auf Seite A, Dialog zu und Seite B öffnen, während die
+ * übrigen Seiten noch gespeichert werden (lva#1250): Der Text von A darf nicht
+ * auf B landen; die Ersetzung auf A geht über den Speicherweg in A.
+ */
+test("replace speaker started on page A and finished while page B is open writes A, not B (lva#1250)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pagesList = [
+      { id: "p1", title: "Seite A" },
+      { id: "p2", title: "Seite B" },
+      { id: "p3", title: "Seite C" },
+    ];
+    const voice = (id: string, name: string) => ({
+      id,
+      meta: { display_name: name, color: "teal", language: "de-DE", tags: [] },
+      origin: "recorded",
+      avatar_path: null,
+    });
+    w.__voiceInfos = [voice("erzaehlerin", "Erzählerin"), voice("leo", "Leo")];
+    w.__voices = ["erzaehlerin", "leo"];
+    if (!sessionStorage.getItem("__ps_p1")) {
+      sessionStorage.setItem(
+        "__ps_p1",
+        JSON.stringify({ text: "<Erzählerin> Hallo von A. ", tab: "original" }),
+      );
+      sessionStorage.setItem(
+        "__ps_p2",
+        JSON.stringify({ text: "Nur Text auf B. ", tab: "original" }),
+      );
+      sessionStorage.setItem(
+        "__ps_p3",
+        JSON.stringify({ text: "<Erzählerin> Hallo von C. ", tab: "original" }),
+      );
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Vorlesen", exact: true })
+    .click();
+  await expect(page.getByText("Hallo von A.").first()).toBeVisible();
+  await page.getByTestId("reader-mode-edit").click();
+  await expect(page.locator("textarea:visible").first()).toHaveValue(
+    "<Erzählerin> Hallo von A. ",
+  );
+  await page.evaluate(() => {
+    (window as unknown as { __saveDelay: number }).__saveDelay = 3000;
+  });
+  await page.getByTestId("voice-select").click({ button: "right" });
+  await page.getByTestId("voice-menu-replace").click();
+  await page
+    .getByTestId("replace-speaker-from")
+    .selectOption({ label: "Erzählerin" });
+  await page.getByTestId("replace-speaker-to").selectOption({ label: "Leo" });
+  await expect(page.getByTestId("replace-speaker-preview")).toContainText(
+    "2 Marker",
+  );
+  await page.getByTestId("replace-speaker-apply").click();
+  // Seite C wird noch gespeichert (3 s): Dialog zu, Seite B öffnen.
+  await page.keyboard.press("Escape");
+  await page.getByText("Seite B", { exact: true }).first().click();
+  await expect(page.locator("textarea:visible").first()).toHaveValue(
+    "Nur Text auf B. ",
+  );
+  const stand = (id: string) =>
+    page.evaluate(
+      (key) =>
+        JSON.parse(sessionStorage.getItem(key) ?? "{}") as { text?: string },
+      `__ps_${id}`,
+    );
+  await expect
+    .poll(async () => (await stand("p3")).text, { timeout: 20_000 })
+    .toBe("<Leo> Hallo von C. ");
+  await expect
+    .poll(async () => (await stand("p1")).text, { timeout: 20_000 })
+    .toBe("<Leo> Hallo von A. ");
+  await page.waitForTimeout(4000);
+  expect((await stand("p2")).text).toBe("Nur Text auf B. ");
+  await expect(page.locator("textarea:visible").first()).toHaveValue(
+    "Nur Text auf B. ",
+  );
+});
+
+/**
  * Fremder Schreiber auf einer verlassenen Seite (lva#530 I1, Codex Runde 5):
  * „Sprecher ersetzen“ schreibt die Seite, während das Sichern einer Rohfassung
  * dort noch aussteht. Beides muss bestehen bleiben: der ersetzte Sprecher UND

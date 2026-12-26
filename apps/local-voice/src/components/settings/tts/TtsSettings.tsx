@@ -6247,6 +6247,16 @@ export const TtsSettings = () => {
               setSummary(next.summary);
               setTabVoices(next.voices);
             }}
+            aktivAuftrag={() => {
+              const stand = ladestand();
+              return (next) => {
+                if (!giltNoch(stand)) return false;
+                setText(next.text);
+                setSummary(next.summary);
+                setTabVoices(next.voices);
+                return true;
+              };
+            }}
             onSaved={() => void reloadPages()}
             initialFrom={replaceSpeaker?.from}
           />
