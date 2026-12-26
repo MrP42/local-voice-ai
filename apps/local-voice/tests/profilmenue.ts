@@ -29,10 +29,20 @@ export async function geheZu(page: Page, ziel: ShellZiel): Promise<void> {
 
 /**
  * Modellwahl (Diktat- und Sprachmodell): steht seit Patrick 02.11. wieder
- * links unten in der Fußleiste, je Modul. Der Helfer prüft nur, dass sie da ist.
+ * links unten in der Fußleiste, je Modul. Der Helfer stellt das allgemeine
+ * Sprachmodell sicher.
  */
 export async function oeffneModellwahl(page: Page): Promise<void> {
   await expect(page.getByTestId("fuss-modelle")).toBeVisible();
+  // Start und Gespräch zeigen kein Sprachmodell in der Fußleiste (es steht im
+  // Eingabefeld, F2); Vorlesen und Aufnahmen ihr Funktionsmodell (#241). Das
+  // allgemeine Sprachmodell steht in den übrigen Modulen, etwa im Verlauf.
+  if ((await page.locator("[data-llm-selector]").count()) === 0)
+    await page
+      .getByRole("navigation", { name: "Hauptnavigation" })
+      .getByRole("button", { name: "Verlauf", exact: true })
+      .click();
+  await expect(page.locator("[data-llm-selector]")).toBeVisible();
 }
 
 export const DIAGNOSE_AN = "lva.ui.statusbar.diagnose";
