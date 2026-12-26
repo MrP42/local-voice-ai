@@ -132,12 +132,16 @@ const liveStub = (id: string, title: string): Meeting => {
 
 /** Wartezeiten vor den Versuchen, die laufende Besprechung in der Liste zu finden. */
 const FIND_RECORDING_WAITS_MS = [0, 250, 700];
+/** So lange darf das Sichern vor einem Wechsel aus der Besprechung dauern. */
+const LEAVE_SAVE_TIMEOUT_MS = 8000;
 
 export const MeetingsSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const [selected, setSelected] = useState<Meeting | null>(null);
   const selectedRef = useRef<Meeting | null>(null);
   selectedRef.current = selected;
+  /** Besprechung, für die gerade ein Wechsel per Personenfilter läuft. */
+  const leavingRef = useRef<string | null>(null);
   // G1: ein eben angelegter Eintrag: sein Titel ist gleich umbenennbar.
   const [autoRenameId, setAutoRenameId] = useState<string | null>(null);
   // Die gewaehlte Besprechung bleibt ueber Neuladen, Seitenwechsel und
@@ -1031,8 +1035,21 @@ export const MeetingsSettings: React.FC = () => {
           onPersonFilter={async (person) => {
             // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht
             // (Codex zu lva#1259; Merken/Sperre bei Aufnahme: lva#1261).
-            // Vorher sichern; scheitert das, bleibt die Besprechung offen.
-            if (!(await saveBeforeLeave())) {
+            // Vorher sichern; scheitert das oder dauert es zu lange, bleibt die
+            // Besprechung offen. Ein Wechsel zugleich; ist inzwischen eine
+            // andere Besprechung offen, bleibt sie es.
+            const from = selected.id;
+            if (leavingRef.current === from) return;
+            leavingRef.current = from;
+            const saved = await Promise.race([
+              saveBeforeLeave(),
+              new Promise<false>((resolve) =>
+                setTimeout(() => resolve(false), LEAVE_SAVE_TIMEOUT_MS),
+              ),
+            ]);
+            if (leavingRef.current === from) leavingRef.current = null;
+            if (selectedRef.current?.id !== from) return;
+            if (!saved) {
               toast.error(t("meetings.people.filter.saveFailed"));
               return;
             }

@@ -173,6 +173,8 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [addingIn, setAddingIn] = useState<string | null>(null);
   const [addText, setAddText] = useState("");
+  const addTextRef = useRef(addText);
+  addTextRef.current = addText;
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{
     step: number;
@@ -197,7 +199,8 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   const stampRef = useRef(0);
   const serverIdsRef = useRef<string[]>([]);
   const dirtyRef = useRef(false);
-  const failedRef = useRef(false);
+  /** Versionskonflikt seit Beginn des letzten Verlassen-Wächters. */
+  const conflictRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inflightRef = useRef<Promise<void> | null>(null);
@@ -366,7 +369,6 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     );
     if (docIdRef.current !== docId) return; // Version wurde gewechselt
     if (result.status === "ok") {
-      failedRef.current = false;
       stampRef.current = result.data;
       const structural =
         entryIds(snapshot).join("|") !== serverIdsRef.current.join("|");
@@ -385,12 +387,12 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     }
     if (enhanceErrorCode(result.error) === "stale_document") {
       // Zweites Fenster oder neuer Lauf war schneller: Serverstand laden, Hinweis zeigen.
+      conflictRef.current = true;
       safe(() => setReloaded(true));
       await loadDocs(true);
       void loadItems();
       return;
     }
-    failedRef.current = true;
     safe(() => {
       setStatus("error");
       setError(result.error);
@@ -424,9 +426,17 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
 
   // Vor einem Wechsel aus der Besprechung (z. B. Personenfilter) sichern;
   // scheitert das, bleibt die Besprechung offen (Codex zu lva#1259).
+  // Frei nur, wenn danach nichts mehr offen ist (auch kein angefangener neuer
+  // Eintrag) und währenddessen kein Versionskonflikt kam: sonst verdeckte der
+  // Wechsel den Konflikthinweis.
   const leaveGuard = useCallback(async (): Promise<boolean> => {
+    conflictRef.current = false;
     await flush();
-    return !(dirtyRef.current && failedRef.current);
+    return (
+      !dirtyRef.current &&
+      !conflictRef.current &&
+      addTextRef.current.trim() === ""
+    );
   }, [flush]);
   useLeaveGuard(leaveGuard);
 
