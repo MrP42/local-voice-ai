@@ -53,7 +53,7 @@ import {
   type ProjektBudget,
   type ProjektHinweis,
 } from "./projekt";
-import type { StufeDto } from "@/bindings";
+import type { StufeDto, TextHerkunft } from "@/bindings";
 import type { ChatSide } from "@/vendor/wai-voice/backend.ts";
 import {
   aktuelleSprache,
@@ -652,6 +652,8 @@ export class VoiceCallEngine {
    * Sprechen, Turn-Taking, Barge-in und Verlauf bleiben die der Engine.
    */
   private sideOverride: ChatSide | null = null;
+  /** Kennung der Quelle hinter der eigenen Seite (z. B. das Buch), lva#1242. */
+  private sideQuelle: string | null = null;
   /** Im Buch-Gespräch auf „allgemein“ gewechselt: die Buch-Seite ruht. */
   private generalMode = false;
   /**
@@ -759,9 +761,14 @@ export class VoiceCallEngine {
     };
   }
 
-  /** Denken aus einer eigenen Seite (z. B. „Buch“); `null` = wieder der Orchestrator. */
-  setSideOverride(side: ChatSide | null): void {
+  /**
+   * Denken aus einer eigenen Seite (z. B. „Buch“); `null` = wieder der Orchestrator.
+   * `quelle`: Kennung des Inhalts hinter der Seite (das Buch). Solange eine Seite gesetzt ist,
+   * trägt jedes gesprochene Stück diese Herkunft; fehlt sie, sperrt das Backend Cloud-Stimmen.
+   */
+  setSideOverride(side: ChatSide | null, quelle?: string): void {
     this.sideOverride = side;
+    this.sideQuelle = side ? (quelle ?? null) : null;
     this.generalMode = false;
     // Seitenwechsel: vorbereiteter Kontext gilt nicht mehr (Plan M5).
     this.globalContext.clear();
@@ -919,6 +926,12 @@ export class VoiceCallEngine {
   /** Die Buch-Seite antwortet (gesetzt und nicht auf „allgemein“ gewechselt). */
   private get bookSide(): ChatSide | null {
     return this.generalMode ? null : this.sideOverride;
+  }
+
+  /** Herkunft für `voice_call_synthesize`: mit eigener Seite deren Quelle, sonst eigener Text. */
+  private sprechHerkunft(): TextHerkunft | undefined {
+    if (!this.sideOverride) return undefined;
+    return { art: "seite", id: this.sideQuelle ?? "" };
   }
 
   /** Markierung für Verlaufseinträge, die „allgemein“ im Buch entstehen. */
@@ -2775,6 +2788,7 @@ export class VoiceCallEngine {
     // Nur Modellinhalt kommt in den Verlauf; Ansagen und lokale Meldungen bleiben draußen.
     const onPiece = (piece: string, kind: PieceKind = "inhalt") => {
       const ansage = kind === "ansage";
+      const herkunft = this.sprechHerkunft();
       if (!ansage && !firstSentenceAt) firstSentenceAt = performance.now();
       if (kind === "inhalt") modelText += (modelText ? " " : "") + piece;
       if (kind === "sofort") {
@@ -2795,6 +2809,7 @@ export class VoiceCallEngine {
             text: spoken,
             requestId: turn.id,
             ...(teile ? { teile } : {}),
+            ...(herkunft ? { herkunft } : {}),
           });
         } catch (err) {
           if (!dead()) this.cb.onError(String(err));
@@ -3558,6 +3573,7 @@ export class VoiceCallEngine {
     let text = "";
     let kette: Promise<void> = Promise.resolve();
     turn.synthOffen = a.saetze.length;
+    const herkunft = this.sprechHerkunft();
     for (const piece of a.saetze) {
       const schritt = async () => {
         if (dead()) return;
@@ -3569,6 +3585,7 @@ export class VoiceCallEngine {
             text: spoken,
             requestId: turn.id,
             ...(teile ? { teile } : {}),
+            ...(herkunft ? { herkunft } : {}),
           });
         } catch (err) {
           if (!dead()) this.cb.onError(String(err));

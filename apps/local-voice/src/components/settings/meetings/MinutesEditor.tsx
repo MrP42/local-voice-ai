@@ -240,6 +240,7 @@ export const MinutesEditor: React.FC<MinutesEditorProps> = ({
           value={text}
           onChange={setText}
           readOnly={saving}
+          herkunft={{ art: "frei" }}
           apiRef={apiRef}
           spellCheck={spellCheck}
           onSpellCheck={changeSpell}

@@ -1231,7 +1231,8 @@ impl ShortcutAction for SpeakClipboardAction {
                 }
             };
             // speak_text sichert selbst: Cache-Offline-Pfad oder Serverstart.
-            if let Err(e) = tts.speak_text(&text).await {
+            // Zwischenablage: kein Seitentext.
+            if let Err(e) = tts.speak_text(&text, None).await {
                 // Kein Text im Log — nur der Fehlergrund.
                 warn!("speak_clipboard: {e}");
             }

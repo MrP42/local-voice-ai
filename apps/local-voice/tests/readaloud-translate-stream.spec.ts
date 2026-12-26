@@ -415,7 +415,9 @@ for (const theme of ["light", "dark"]) {
           .map(([, a]) => a),
       );
       // Seitenmarken gehen unverändert ans Backend.
-      expect(String(args[0]?.text)).toContain("{{S. 12}}");
+      expect(String((args[0]?.text as { text?: string })?.text)).toContain(
+        "{{S. 12}}",
+      );
 
       await page.evaluate(() =>
         (

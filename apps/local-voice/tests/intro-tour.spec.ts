@@ -253,7 +253,7 @@ test("Loslegen startet die Führung im Chat", async ({ page }) => {
     .poll(async () =>
       (await commands(page))
         .filter((c) => c.cmd === "tts_speak_text")
-        .map((c) => (c.args as { text: string }).text)
+        .map((c) => (c.args as { text: { text: string } }).text.text)
         .some((t) => t.includes("wie am Telefon")),
     )
     .toBe(true);

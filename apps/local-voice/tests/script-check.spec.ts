@@ -332,7 +332,8 @@ test.beforeEach(async ({ page }) => {
             (window as unknown as { spokenTexts?: unknown[] }).spokenTexts = [
               ...((window as unknown as { spokenTexts?: unknown[] })
                 .spokenTexts ?? []),
-              args?.text,
+              // Seitentext reist mit der Kennung seiner Seite (lva#1242).
+              (args?.text as { text?: string } | undefined)?.text,
             ];
             return null;
           }
@@ -640,7 +641,10 @@ test("the context menu reads from here or only this sentence", async ({
     )
     .toEqual([
       {
-        text: "Erster Satz hier. Zweiter Satz da. Dritter Satz dort.",
+        text: {
+          text: "Erster Satz hier. Zweiter Satz da. Dritter Satz dort.",
+          herkunft: { art: "seite", id: "p1" },
+        },
         charOffset: "Erster Satz hier. Zweiter Satz da.".indexOf("Zweiter") + 3,
         onlyOne: true,
       },

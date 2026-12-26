@@ -229,7 +229,7 @@ export function useBookVoice(opts: {
       },
       DEFAULT_CALL_CONFIG,
     );
-    engine.setSideOverride(side);
+    engine.setSideOverride(side, bookId);
     engineRef.current = engine;
     try {
       await engine.start();

@@ -152,7 +152,14 @@ impl Host for AppHost {
         let target = free_target(&dir, file_name, &|p| tts.export_target_path(p))?;
         let target_text = target.to_string_lossy().into_owned();
         // Das Format bestimmt die Einstellung der App; der Lauf kehrt mit dem echten Pfad zurueck.
-        let (_, landed) = tauri::async_runtime::block_on(tts.speak_to_file(text, &target_text))?;
+        // Gebunden an die übergebene Seite, nicht an die gerade offene (lva#1242): jeder Versuch
+        // einer Cloud-Stimme prüft deren aktuelle Klasse.
+        let seite = crate::seitenschutz::TextHerkunft::Seite {
+            id: page_id.to_string(),
+        }
+        .pruefung(&self.app);
+        let (_, landed) =
+            tauri::async_runtime::block_on(tts.speak_to_file(text, &target_text, seite))?;
         let meta = std::fs::metadata(&landed).map_err(|e| format!("Datei nicht gefunden: {e}"))?;
         let path = PathBuf::from(&landed);
         let format = path

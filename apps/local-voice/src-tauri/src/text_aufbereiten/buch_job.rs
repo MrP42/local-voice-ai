@@ -212,8 +212,11 @@ fn beenden(root: &Path, lauf: &Lauf, fehler: Option<String>, melde: &Meldung<'_>
     melde(&snapshot, None);
 }
 
+/// `seite`: die Vorlesen-Seite, deren Text aufbereitet wird (lva#1242). Jeder Modellversuch des
+/// Laufs an ein Ziel außerhalb dieses Rechners prüft ihre aktuelle Klasse, auch nach Fortsetzen.
 pub fn starten(app: tauri::AppHandle, dokument: String, text: String, ziel_key: String,
-    ki_freigegeben: bool, fortsetzen: bool) -> Result<BuchJobStatus, String> {
+    ki_freigegeben: bool, fortsetzen: bool,
+    seite: Option<crate::seitenschutz::Seitenpruefung>) -> Result<BuchJobStatus, String> {
     let versand = Sprachversand::aus_app(&app).map_err(|e| e.code().to_string())?;
     let wahl = versand.vorschau().map_err(|e| e.code().to_string())?;
     let umfang = pruefe_start(&text, &wahl, &ziel_key, ki_freigegeben)?;
@@ -260,13 +263,13 @@ pub fn starten(app: tauri::AppHandle, dokument: String, text: String, ziel_key: 
         s.status.clone()
     };
     let _ = app.emit("aufbereitung-buch-fortschritt", &snapshot);
-    tauri::async_runtime::spawn(ausfuehren(root, lauf, versand, wahl, move |status, kapitel| {
+    tauri::async_runtime::spawn(crate::seitenschutz::mit(seite, ausfuehren(root, lauf, versand, wahl, move |status, kapitel| {
         if let Some((nummer, aenderungen)) = kapitel {
             let _ = app.emit("aufbereitung-buch-kapitel", BuchKapitelVorschlaege {
                 id: status.id.clone(), kapitel: nummer, aenderungen });
         }
         let _ = app.emit("aufbereitung-buch-fortschritt", status);
-    }));
+    })));
     Ok(snapshot)
 }
 

@@ -793,7 +793,11 @@ test("Übersetzen aus der Bibliothek: läuft im Hintergrund und trägt die Sprac
   await page.getByTestId("ki-create-start").click();
   await expect(page.getByTestId("library-kijob-row")).toBeVisible();
   const [call] = await calls(page, "tts_translate");
-  expect(call.text).toContain("In Front des Herrenhauses");
+  // Seitentext mit der Kennung der Seite (lva#1242).
+  expect(call.text).toEqual({
+    text: expect.stringContaining("In Front des Herrenhauses"),
+    herkunft: { art: "seite", id: expect.stringMatching(/\S/) },
+  });
   expect(call.targetLang).not.toBe("English");
   // Seite verlassen und zurück: der Auftrag bleibt sichtbar.
   await page.getByTestId("library-more-book_1").click();

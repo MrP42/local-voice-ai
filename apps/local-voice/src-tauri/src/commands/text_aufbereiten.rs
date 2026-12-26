@@ -48,16 +48,22 @@ pub fn aufbereitung_buch_umfang(app: tauri::AppHandle, text: String)
 
 #[tauri::command]
 #[specta::specta]
-pub fn aufbereitung_buch_start(app: tauri::AppHandle, dokument: crate::aufbereitung::Dokument, text: String,
-    ziel: String, ki_freigegeben: bool) -> Result<crate::text_aufbereiten::buch_job::BuchJobStatus, String> {
-    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text, ziel, ki_freigegeben, false)
+pub fn aufbereitung_buch_start(app: tauri::AppHandle, dokument: crate::aufbereitung::Dokument,
+    text: crate::seitenschutz::SeitenText, ziel: String, ki_freigegeben: bool)
+    -> Result<crate::text_aufbereiten::buch_job::BuchJobStatus, String> {
+    // Der Text kommt von einer Vorlesen-Seite: ihre Klasse gilt für jeden Versuch (lva#1242).
+    let seite = text.herkunft.pruefung(&app);
+    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text.text, ziel, ki_freigegeben, false, seite)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn aufbereitung_buch_fortsetzen(app: tauri::AppHandle, dokument: crate::aufbereitung::Dokument, text: String,
-    ziel: String, ki_freigegeben: bool) -> Result<crate::text_aufbereiten::buch_job::BuchJobStatus, String> {
-    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text, ziel, ki_freigegeben, true)
+pub fn aufbereitung_buch_fortsetzen(app: tauri::AppHandle, dokument: crate::aufbereitung::Dokument,
+    text: crate::seitenschutz::SeitenText, ziel: String, ki_freigegeben: bool)
+    -> Result<crate::text_aufbereiten::buch_job::BuchJobStatus, String> {
+    // Der Text kommt von einer Vorlesen-Seite: ihre Klasse gilt für jeden Versuch (lva#1242).
+    let seite = text.herkunft.pruefung(&app);
+    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text.text, ziel, ki_freigegeben, true, seite)
 }
 
 #[tauri::command]

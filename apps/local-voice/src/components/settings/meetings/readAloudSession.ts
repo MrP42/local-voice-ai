@@ -4,6 +4,7 @@ import i18n from "@/i18n";
 import { commands } from "@/bindings";
 import { sentenceAfterProgress } from "../tts/sentenceCounter";
 import { endReaderSession } from "../tts/readerSession";
+import { freierText } from "@/lib/reader/seitenText";
 
 /**
  * Die Vorlese-Sitzung der Aufnahmen.
@@ -233,8 +234,8 @@ export const startReading = (
   });
   void run(token, () =>
     position > 0
-      ? commands.ttsSpeakTextAt(text, position)
-      : commands.ttsSpeakText(text),
+      ? commands.ttsSpeakTextAt(freierText(text), position)
+      : commands.ttsSpeakText(freierText(text)),
   );
 };
 
@@ -300,7 +301,7 @@ export const startExport = async (
   ensureListeners();
   setExport({ key, position: 0, total: 0, path: target });
   try {
-    const result = await commands.ttsSpeakToFile(text, target);
+    const result = await commands.ttsSpeakToFile(freierText(text), target);
     if (result.status === "error") {
       setExport(null);
       toast.error(

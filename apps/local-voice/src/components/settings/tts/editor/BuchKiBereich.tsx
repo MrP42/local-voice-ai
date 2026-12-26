@@ -6,11 +6,14 @@ import { commands } from "@/bindings";
 import type { BuchJobStatus, BuchUmfang, Dokument } from "@/bindings";
 import { Button } from "../../../ui/Button";
 import { buchFehler, buchRestzeit, buchSchritte } from "@/lib/reader/buchAufbereiten";
+import { seitenText } from "@/lib/reader/seitenText";
 
 interface BuchKiBereichProps {
   dokument: Dokument;
   /** Text, auf dem der Job läuft; derselbe Text, den der Entwurf als Basis hat. */
   text: string;
+  /** Vorlesen-Seite mit diesem Text (lva#1242); `null` sperrt Ziele außerhalb dieses Rechners. */
+  seiteId: string | null;
   /** Prüfung, Speichern oder Übernehmen läuft gerade im Dialog. */
   gesperrt: boolean;
   /** Vorschläge des Jobs als Entwurf zur Prüfung laden. */
@@ -26,6 +29,7 @@ interface BuchKiBereichProps {
 export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
   dokument,
   text,
+  seiteId,
   gesperrt,
   onPruefen,
 }) => {
@@ -132,8 +136,18 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
     void ausfuehren(
       () =>
         fortsetzen
-          ? commands.aufbereitungBuchFortsetzen(dokument, text, umfang.ziel, freigegeben)
-          : commands.aufbereitungBuchStart(dokument, text, umfang.ziel, freigegeben),
+          ? commands.aufbereitungBuchFortsetzen(
+              dokument,
+              seitenText(text, seiteId),
+              umfang.ziel,
+              freigegeben,
+            )
+          : commands.aufbereitungBuchStart(
+              dokument,
+              seitenText(text, seiteId),
+              umfang.ziel,
+              freigegeben,
+            ),
       true,
     );
   };

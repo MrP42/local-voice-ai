@@ -16,14 +16,52 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use wai_projekte::Klasse;
+
+/// Woher ein Text kommt, festgelegt dort, wo der Text entsteht (Oberfläche, Agent), und mit ihm
+/// zusammen übergeben (Codex an #1247): nie aus einem globalen Kontext nachgelesen, der sich
+/// zwischen Start und Versand ändern kann.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(tag = "art", rename_all = "snake_case")]
+pub enum TextHerkunft {
+    /// Text einer Vorlesen-Seite. Eine leere Kennung sperrt jedes Ziel außerhalb dieses Rechners.
+    Seite { id: String },
+    /// Kein Seitentext (Zwischenablage, Besprechung, Bibliothek, Hilfetexte).
+    Frei,
+}
+
+/// Seitentext samt Herkunft: so nehmen die Vorlesebefehle Text an (lva#1242).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SeitenText {
+    pub text: String,
+    pub herkunft: TextHerkunft,
+}
+
+impl TextHerkunft {
+    /// Die Prüfung für diese Herkunft; `None` nur für freien Text.
+    pub fn pruefung(&self, app: &tauri::AppHandle) -> Option<Seitenpruefung> {
+        match self {
+            TextHerkunft::Frei => None,
+            TextHerkunft::Seite { id } if id.trim().is_empty() => Some(Seitenpruefung::gesperrt()),
+            TextHerkunft::Seite { id } => Seitenpruefung::fuer_app(app, [id.clone()]),
+        }
+    }
+}
 
 /// Liest die aktuelle Klasse einer Seite; `None` = nicht eingestuft, unbekannt oder nicht lesbar.
 pub type KlasseLesen = Arc<dyn Fn(&str) -> Option<Klasse> + Send + Sync>;
 
-/// Die Seiten eines Auftrags samt Lesezugriff auf ihre aktuelle Klasse.
+/// Die Seiten eines Auftrags samt Lesezugriff auf ihre aktuelle Klasse. Mehrere Quellen (etwa
+/// eine Seite im Gespräch über ein Buch) bleiben je mit ihrem eigenen Lesezugriff nebeneinander.
 #[derive(Clone)]
 pub struct Seitenpruefung {
+    teile: Arc<Vec<Teil>>,
+}
+
+#[derive(Clone)]
+struct Teil {
     ids: Arc<[String]>,
     klasse: KlasseLesen,
 }
@@ -39,9 +77,21 @@ impl Seitenpruefung {
         ids.sort();
         ids.dedup();
         (!ids.is_empty()).then(|| Self {
-            ids: ids.into(),
-            klasse,
+            teile: Arc::new(vec![Teil {
+                ids: ids.into(),
+                klasse,
+            }]),
         })
+    }
+
+    /// Seitentext ohne bekannte Seite: sperrt jedes Ziel außerhalb dieses Rechners.
+    pub fn gesperrt() -> Self {
+        Self {
+            teile: Arc::new(vec![Teil {
+                ids: Arc::from(vec![String::new()]),
+                klasse: Arc::new(|_| None),
+            }]),
+        }
     }
 
     /// Mit der Klasse aus dem Seitenbestand der App.
@@ -53,19 +103,28 @@ impl Seitenpruefung {
         )
     }
 
-    /// Die beteiligten Seiten.
-    pub fn ids(&self) -> &[String] {
-        &self.ids
+    /// Die beteiligten Seiten (eine leere Kennung steht für Seitentext ohne bekannte Seite).
+    pub fn ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .teile
+            .iter()
+            .flat_map(|t| t.ids.iter().cloned())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// Darf der Text jetzt an ein Ziel außerhalb dieses Rechners? Liest jede Klasse frisch.
     /// `Err` nennt die erste gesperrte Seite und ob sie nicht eingestuft ist.
     pub fn cloud_erlaubt(&self) -> Result<(), Gesperrt> {
-        for id in self.ids.iter() {
-            match (self.klasse)(id) {
-                Some(k) if k <= Klasse::Internal => {}
-                Some(_) => return Err(Gesperrt { eingestuft: true }),
-                None => return Err(Gesperrt { eingestuft: false }),
+        for teil in self.teile.iter() {
+            for id in teil.ids.iter() {
+                match (teil.klasse)(id) {
+                    Some(k) if k <= Klasse::Internal => {}
+                    Some(_) => return Err(Gesperrt { eingestuft: true }),
+                    None => return Err(Gesperrt { eingestuft: false }),
+                }
             }
         }
         Ok(())
@@ -75,8 +134,10 @@ impl Seitenpruefung {
         match andere {
             None => self,
             Some(a) => {
-                let ids: Vec<String> = a.ids.iter().chain(self.ids.iter()).cloned().collect();
-                Self::neu(ids, self.klasse).expect("nicht leer")
+                let teile: Vec<Teil> = a.teile.iter().chain(self.teile.iter()).cloned().collect();
+                Self {
+                    teile: Arc::new(teile),
+                }
             }
         }
     }
@@ -181,5 +242,58 @@ mod tests {
         })
         .await;
         assert!(aktuell().is_none());
+    }
+
+    #[test]
+    fn seitentext_ohne_kennung_sperrt() {
+        let p = Seitenpruefung::gesperrt();
+        assert_eq!(p.cloud_erlaubt(), Err(Gesperrt { eingestuft: false }));
+        assert_eq!(p.ids(), vec![String::new()]);
+        let (_, lesen) = bestand(&[("a", Some(Klasse::Public))]);
+        let mit_seite = Seitenpruefung::neu(["a".into()], lesen).unwrap();
+        assert_eq!(
+            mit_seite
+                .vereinigt(Some(Seitenpruefung::gesperrt()))
+                .cloud_erlaubt(),
+            Err(Gesperrt { eingestuft: false }),
+            "die Sperre bleibt in der Vereinigung"
+        );
+    }
+
+    #[tokio::test]
+    async fn vereinigung_behaelt_jeden_lesezugriff() {
+        // Eine Seite im Gespräch über ein Buch: beide Quellen mit eigenem Bestand.
+        let (_, buecher) = bestand(&[("buch", Some(Klasse::Internal))]);
+        let (seiten_m, seiten) = bestand(&[("seite", Some(Klasse::Internal))]);
+        let buch = Seitenpruefung::neu(["buch".into()], buecher);
+        let seite = Seitenpruefung::neu(["seite".into()], seiten);
+        mit(buch, async {
+            mit(seite, async {
+                let p = aktuell().unwrap();
+                assert_eq!(p.ids(), vec!["buch".to_string(), "seite".to_string()]);
+                assert!(cloud_pruefen().is_ok());
+                seiten_m
+                    .lock()
+                    .unwrap()
+                    .insert("seite".into(), Some(Klasse::Special));
+                assert_eq!(cloud_pruefen(), Err(Gesperrt { eingestuft: true }));
+            })
+            .await
+        })
+        .await;
+    }
+
+    #[test]
+    fn herkunft_hat_die_form_der_oberflaeche() {
+        let seite: SeitenText =
+            serde_json::from_str(r#"{"text":"x","herkunft":{"art":"seite","id":"p1"}}"#).unwrap();
+        assert_eq!(seite.herkunft, TextHerkunft::Seite { id: "p1".into() });
+        let frei: SeitenText =
+            serde_json::from_str(r#"{"text":"x","herkunft":{"art":"frei"}}"#).unwrap();
+        assert_eq!(frei.herkunft, TextHerkunft::Frei);
+        assert!(
+            serde_json::from_str::<SeitenText>(r#"{"text":"x"}"#).is_err(),
+            "Herkunft ist Pflicht"
+        );
     }
 }

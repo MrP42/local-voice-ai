@@ -1909,9 +1909,10 @@ struct TimelineGap {
 struct SpeakSession {
     /// Buch und Seite beim Start, auch nach Pause oder Seitenwechsel.
     book_page: Option<(String, String)>,
-    /// Vorlesen-Seite, deren Text die Sitzung spricht (lva#1242). Ihre Klasse wird vor jedem
-    /// Versuch einer Cloud-Stimme frisch gelesen, auch nach Pause, Sprung oder Fortsetzen.
-    seite: Option<String>,
+    /// Herkunft des Texts, mit ihm beim Start übergeben (lva#1242). Die Klasse der Seite wird vor
+    /// jedem Versuch einer Cloud-Stimme frisch gelesen, auch nach Pause, Sprung oder Fortsetzen;
+    /// diese kopieren sie unter derselben Sperre wie die Sätze.
+    seite: Option<crate::seitenschutz::Seitenpruefung>,
     timing: timing::BookTiming,
     /// Satz samt Stimme — sonst spraeche ein "Fortsetzen" den Rest eines
     /// Dialogs mit der falschen Stimme weiter.
@@ -3057,8 +3058,13 @@ impl TtsManager {
 
     /// Freitext sprechen: legt eine Pause/Weiter-fähige Session an und meldet
     /// den Satzfortschritt als `tts-speak-progress`-Event.
-    pub async fn speak_text(self: &Arc<Self>, raw: &str) -> Result<usize, String> {
-        self.speak_text_at(raw, 0).await
+    /// `seite`: die Prüfung der Seite, von der der Text stammt (`None` für freien Text).
+    pub async fn speak_text(
+        self: &Arc<Self>,
+        raw: &str,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
+    ) -> Result<usize, String> {
+        self.speak_text_at(raw, 0, seite).await
     }
 
     /// Wie [`Self::speak_text`], beginnt aber beim Satz `sentence_index`
@@ -3070,6 +3076,7 @@ impl TtsManager {
         self: &Arc<Self>,
         raw: &str,
         sentence_index: usize,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
     ) -> Result<usize, String> {
         let _update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         use tauri::Emitter;
@@ -3098,13 +3105,14 @@ impl TtsManager {
         let paragraphs = utterance_paragraph_ends(&prepared.text, &sentences);
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
             book_page: self.book_page(),
-            seite: self.kontext_seite(),
+            seite: seite.clone(),
             timing: timing::BookTiming::default(),
             sentences: sentences.clone(),
             paragraph_ends: paragraphs.clone(),
             position: start,
         });
-        self.run_speak_session(sentences, paragraphs, start).await
+        self.run_speak_session(sentences, paragraphs, start, seite)
+            .await
     }
 
     /// Ab einem Satz vorlesen -- oder nur diesen einen. `char_offset` ist
@@ -3116,6 +3124,7 @@ impl TtsManager {
         raw: &str,
         char_offset: usize,
         only_one: bool,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
     ) -> Result<usize, String> {
         let _update_start = crate::update_gate::pruefe_start(&self.app, crate::update_gate::Grund::Vorlesen)?;
         // Ganzer Text wie in `speak_text_at`: die Grenze gilt je Satz, sonst
@@ -3142,13 +3151,13 @@ impl TtsManager {
         };
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
             book_page: if only_one { None } else { self.book_page() },
-            seite: self.kontext_seite(),
+            seite: seite.clone(),
             timing: timing::BookTiming::default(),
             sentences: session_sentences.clone(),
             paragraph_ends: session_paragraphs.clone(),
             position: start,
         });
-        self.run_speak_session(session_sentences, session_paragraphs, start)
+        self.run_speak_session(session_sentences, session_paragraphs, start, seite)
             .await
     }
 
@@ -3157,9 +3166,13 @@ impl TtsManager {
     /// Text aus dem Cache, auch wenn der Server laengst beendet ist. Laeuft
     /// auch waehrend des Vorlesens (ein Aufruf zur Zeit; ein neuer Lauf
     /// storniert den vorigen). Meldet Fortschritt ueber `tts-prewarm-progress`.
-    pub async fn prewarm(self: &Arc<Self>, raw: &str) -> Result<u32, String> {
+    pub async fn prewarm(
+        self: &Arc<Self>,
+        raw: &str,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
+    ) -> Result<u32, String> {
         // Vorberechnen mit einer Cloud-Stimme schickt Seitentext hinaus (lva#1242).
-        crate::seitenschutz::mit(self.seitenpruefung(), self.prewarm_seite(raw)).await
+        crate::seitenschutz::mit(seite, self.prewarm_seite(raw)).await
     }
 
     async fn prewarm_seite(self: &Arc<Self>, raw: &str) -> Result<u32, String> {
@@ -3390,7 +3403,7 @@ impl TtsManager {
     /// Pausiertes Freitext-Vorlesen ab dem letzten vollständig gehörten Satz
     /// fortsetzen.
     pub async fn speak_resume(self: &Arc<Self>) -> Result<usize, String> {
-        let (sentences, paragraphs, position) = {
+        let (sentences, paragraphs, position, seite) = {
             let guard = self.speak_session.lock().unwrap();
             let session = guard.as_ref().ok_or("nichts zum Fortsetzen")?;
             if session.position >= session.sentences.len() {
@@ -3400,9 +3413,10 @@ impl TtsManager {
                 session.sentences.clone(),
                 session.paragraph_ends.clone(),
                 session.position,
+                session.seite.clone(),
             )
         };
-        self.run_speak_session(sentences, paragraphs, position)
+        self.run_speak_session(sentences, paragraphs, position, seite)
             .await
     }
 
@@ -3432,22 +3446,6 @@ impl TtsManager {
             #[cfg(test)]
             EngineImpl::Mock(mock) => mock.ensure_ready().await,
         }
-    }
-
-    /// Die Seite des Vorlese-Kontexts: deren Text sprechen, exportieren, vorberechnen, übersetzen
-    /// und zusammenfassen die Aufträge, die die Oberfläche gerade startet (sie setzt den Kontext vor
-    /// dem Vorlesen einer Seite, `lexikon_kontext`).
-    fn kontext_seite(&self) -> Option<String> {
-        self.lexikon_kontext
-            .lock()
-            .ok()
-            .and_then(|k| k.seite_id.clone())
-    }
-
-    /// Prüfung der Seite des Vorlese-Kontexts für einen Auftrag mit ihrem Text (lva#1242). Jeder
-    /// Versuch einer Cloud-Stimme oder eines Cloud-Modells darin liest ihre Klasse frisch.
-    pub(crate) fn seitenpruefung(&self) -> Option<crate::seitenschutz::Seitenpruefung> {
-        crate::seitenschutz::Seitenpruefung::fuer_app(&self.app, self.kontext_seite())
     }
 
     fn book_page(&self) -> Option<(String, String)> {
@@ -3484,15 +3482,10 @@ impl TtsManager {
         sentences: Vec<Utterance>,
         paragraphs: Vec<bool>,
         start: usize,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
     ) -> Result<usize, String> {
-        let seite = self
-            .speak_session
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|s| s.seite.clone());
         crate::seitenschutz::mit(
-            crate::seitenschutz::Seitenpruefung::fuer_app(&self.app, seite),
+            seite,
             self.run_speak_session_seite(sentences, paragraphs, start),
         )
         .await
@@ -4049,15 +4042,16 @@ impl TtsManager {
         self: &Arc<Self>,
         text: &str,
         target_lang: &str,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
     ) -> Result<String, String> {
         let settings =
             crate::settings::get_settings(&self.app).for_function(crate::settings::FN_READ_ALOUD);
         let translation = crate::seitenschutz::mit(
-            self.seitenpruefung(),
+            seite.clone(),
             crate::translator::translate(&settings, text, target_lang),
         )
         .await?;
-        self.speak_in_background(translation.clone());
+        self.speak_in_background(translation.clone(), seite);
         Ok(translation)
     }
 
@@ -4083,7 +4077,12 @@ impl TtsManager {
     /// Läuft der Fish-Server, weicht die Übersetzung auf die CPU aus: er hält
     /// rund 17 GB Grafikspeicher, und ein zweites Modell daneben bringt beide
     /// zum Straucheln.
-    pub async fn translate_text(&self, text: &str, target_lang: &str) -> Result<String, String> {
+    pub async fn translate_text(
+        &self,
+        text: &str,
+        target_lang: &str,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
+    ) -> Result<String, String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err("kein Text zum Übersetzen".to_string());
@@ -4138,7 +4137,7 @@ impl TtsManager {
                     });
                     // Die Seite reist in den Auftrag mit (lva#1242).
                     let job = tauri::async_runtime::spawn(crate::seitenschutz::mit(
-                        self.seitenpruefung(),
+                        seite,
                         run_translate_job(
                             self.app.clone(),
                             settings,
@@ -4304,7 +4303,10 @@ impl TtsManager {
         if transcript.trim().is_empty() {
             return Err("Es wurde keine Sprache erkannt".into());
         }
-        let translation = self.translate_and_speak(&transcript, target_lang).await?;
+        // Diktierter Text, keine Seite.
+        let translation = self
+            .translate_and_speak(&transcript, target_lang, None)
+            .await?;
         Ok((transcript, translation))
     }
 
@@ -4346,7 +4348,7 @@ impl TtsManager {
         if transcript.trim().is_empty() {
             return Err("Es wurde keine Sprache erkannt".into());
         }
-        self.speak_in_background(transcript.clone());
+        self.speak_in_background(transcript.clone(), None);
         Ok(transcript)
     }
 
@@ -4368,15 +4370,19 @@ impl TtsManager {
         if transcript.trim().is_empty() {
             return Err("In der Datei wurde keine Sprache erkannt".into());
         }
-        self.speak_in_background(transcript.clone());
+        self.speak_in_background(transcript.clone(), None);
         Ok(transcript)
     }
 
-    fn speak_in_background(self: &Arc<Self>, text: String) {
+    fn speak_in_background(
+        self: &Arc<Self>,
+        text: String,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
+    ) {
         let manager = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             // speak_text sichert Server (bzw. Cache-Offline-Pfad) selbst.
-            if let Err(e) = manager.speak_text(&text).await {
+            if let Err(e) = manager.speak_text(&text, seite).await {
                 log::warn!("respeak: speaking failed: {e}");
             }
         });
@@ -4934,13 +4940,10 @@ impl TtsManager {
         self: &Arc<Self>,
         raw: &str,
         out_path: &str,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
     ) -> Result<(usize, String), String> {
         // Der Audioexport mit einer Cloud-Stimme schickt Seitentext hinaus (lva#1242).
-        crate::seitenschutz::mit(
-            self.seitenpruefung(),
-            self.speak_to_file_seite(raw, out_path),
-        )
-        .await
+        crate::seitenschutz::mit(seite, self.speak_to_file_seite(raw, out_path)).await
     }
 
     async fn speak_to_file_seite(
@@ -5187,7 +5190,7 @@ impl TtsManager {
     /// ein Sprung um 15 Sekunden gaebe es hier gar nicht. Der Satz ist die
     /// Einheit, in der man sich in vorgelesenem Text bewegt.
     pub async fn speak_seek(self: &Arc<Self>, delta: i32) -> Result<usize, String> {
-        let (sentences, paragraphs, target) = {
+        let (sentences, paragraphs, target, seite) = {
             let mut guard = self.speak_session.lock().unwrap();
             let session = guard.as_mut().ok_or("nichts zum Springen")?;
             let len = session.sentences.len() as i32;
@@ -5197,6 +5200,7 @@ impl TtsManager {
                 session.sentences.clone(),
                 session.paragraph_ends.clone(),
                 next as usize,
+                session.seite.clone(),
             )
         };
         // Die neue Position meldet `run_speak_session` gleich zu Beginn (jeder Lauf
@@ -5205,7 +5209,8 @@ impl TtsManager {
         // wenn ein Satz VOLLSTÄNDIG gespielt wurde. Wer sprang und dann pausierte,
         // bekam beim nächsten Druck auf Play einen Neustart von vorn statt der
         // Fortsetzung an der Sprungmarke.
-        self.run_speak_session(sentences, paragraphs, target).await
+        self.run_speak_session(sentences, paragraphs, target, seite)
+            .await
     }
 
     /// Tempo und Lautstaerke der laufenden Wiedergabe. Oeffentlich, damit

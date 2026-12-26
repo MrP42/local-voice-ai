@@ -556,9 +556,13 @@ test("Sprechfassung ersetzt den Text, Rückgängig holt das Original", async ({
   );
   const sent = (await calls(page, "tts_speech_text")) as [
     string,
-    { text: string },
+    { text: { text: string; herkunft: unknown } },
   ][];
-  expect(sent.at(-1)?.[1].text).toBe("Die Strecke ist 12,5 km lang.");
+  expect(sent.at(-1)?.[1].text.text).toBe("Die Strecke ist 12,5 km lang.");
+  expect(sent.at(-1)?.[1].text.herkunft).toEqual({
+    art: "seite",
+    id: expect.stringMatching(/\S/),
+  });
   await page.locator("button[data-action]", { hasText: "Rückgängig" }).click();
   await expect(editor).toHaveValue("Die Strecke ist 12,5 km lang.");
 });

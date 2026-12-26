@@ -255,6 +255,7 @@ import { InfoPopover } from "./reader/InfoPopover";
 import { useKeepAwake } from "./reader/useKeepAwake";
 import { parseReaderDoc } from "@/lib/reader/readerDoc";
 import { stripPageMarks, toSpokenScript } from "@/lib/reader/spokenScript";
+import { seitenText } from "@/lib/reader/seitenText";
 import {
   prepareText,
   type PrepResult,
@@ -1672,7 +1673,7 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakTextFrom(
-      canon.text,
+      seitenText(canon.text, activePage),
       canon.offset,
       onlyOne,
     );
@@ -1741,8 +1742,15 @@ export const TtsSettings = () => {
         setPrewarm({ done, total });
       },
     );
+    // Abbruch mit Fehler, etwa wegen der Klasse der Seite (lva#1242): sonst bliebe der
+    // Fortschritt stehen.
+    const unError = listen<{ message: string }>("tts-prewarm-error", (e) => {
+      setPrewarm(null);
+      setLastError(e.payload.message);
+    });
     return () => {
       un.then((f) => f());
+      unError.then((f) => f());
     };
   }, [t]);
   const startPrewarm = async () => {
@@ -1753,7 +1761,7 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsPrewarm(
-      canonicalizeTags(toSpokenScript(spokenText)),
+      seitenText(canonicalizeTags(toSpokenScript(spokenText)), activePage),
     );
     if (result.status === "error") {
       setPrewarm(null);
@@ -1800,7 +1808,7 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
-      canonicalizeTags(toSpokenScript(spokenText)),
+      seitenText(canonicalizeTags(toSpokenScript(spokenText)), activePage),
     );
     if (result.status === "error") {
       endPartSession(session);
@@ -1952,7 +1960,7 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakToFile(
-      canonicalizeTags(toSpokenScript(spokenText)),
+      seitenText(canonicalizeTags(toSpokenScript(spokenText)), activePage),
       target,
     );
     if (result.status === "error") {
@@ -3782,7 +3790,7 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
-      canonicalizeTags(toSpokenScript(script)),
+      seitenText(canonicalizeTags(toSpokenScript(script)), activePage),
     );
     if (result.status === "error") setLastError(result.error);
   };
@@ -3905,7 +3913,10 @@ export const TtsSettings = () => {
     streamRef.current = emptyStream();
     resyncJob.current = false;
     // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
-    const result = await commands.ttsTranslate(forText, forLang);
+    const result = await commands.ttsTranslate(
+      seitenText(forText, activePage),
+      forLang,
+    );
     setTranslating(false);
     translatingRef.current = false;
     resyncJob.current = false;
@@ -4321,9 +4332,22 @@ export const TtsSettings = () => {
           if (prepRun.current === run) setPrepStep(step);
         },
         tidy: async (input) =>
-          unwrap(await commands.ttsPrepTidy(input, key, backendRun, quelle)),
+          unwrap(
+            await commands.ttsPrepTidy(
+              seitenText(input, activePage),
+              key,
+              backendRun,
+              quelle,
+            ),
+          ),
         grammar: async (prompt) =>
-          unwrap(await commands.ttsPrepSpelling(prompt, key, backendRun)),
+          unwrap(
+            await commands.ttsPrepSpelling(
+              seitenText(prompt, activePage),
+              key,
+              backendRun,
+            ),
+          ),
       });
     } catch (e) {
       if (prepRun.current !== run) return;
@@ -4368,7 +4392,9 @@ export const TtsSettings = () => {
     const previousText = text;
     let result: Awaited<ReturnType<typeof commands.ttsSpeechText>>;
     try {
-      result = await commands.ttsSpeechText(stripPageMarks(text));
+      result = await commands.ttsSpeechText(
+        seitenText(stripPageMarks(text), activePage),
+      );
     } catch (e) {
       setLastError(String(e));
       return;
@@ -5460,6 +5486,7 @@ export const TtsSettings = () => {
                 }}
                 readOnly={tab === "translation" && streaming}
                 apiRef={editorApiRef}
+                herkunft={{ art: "seite", id: activePage ?? "" }}
                 dokument={
                   activePage && tab === "original"
                     ? lexikonBuch

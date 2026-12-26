@@ -219,6 +219,17 @@ const calls = (page: Page, cmd: string) =>
     cmd,
   );
 
+/**
+ * Text eines Vorlesebefehls (lva#1242): Seitentext reist mit der Kennung seiner Seite.
+ * Prüft die Herkunft und gibt den Text zurück.
+ */
+const seitenText = (wert: unknown): string => {
+  const t = wert as { text: string; herkunft: { art: string; id?: string } };
+  expect(t.herkunft.art).toBe("seite");
+  expect(t.herkunft.id ?? "").not.toBe("");
+  return t.text;
+};
+
 test("eine Seite mit Text öffnet in der Leseansicht: Sprecher am Rand, keine Tags im Text", async ({
   page,
 }) => {
@@ -347,7 +358,7 @@ test("Klick in den Text liest ab dieser Stelle, ohne Markdown an die Engine", as
     .click();
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [args] = await calls(page, "tts_speak_text_from");
-  const text = String(args.text);
+  const text = seitenText(args.text);
   expect(text).not.toContain("**");
   expect(text).not.toContain("# Kapitel");
   expect(text.startsWith("Kapitel 1.")).toBe(true);
@@ -383,7 +394,7 @@ test("Klick auf eine Überschrift liest ab der Überschrift, als eigener Absatz"
   await heading.click();
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [args] = await calls(page, "tts_speak_text_from");
-  const text = String(args.text);
+  const text = seitenText(args.text);
   const start = text.indexOf("Eine Lektion von Robert Frost.");
   expect(start).toBeGreaterThan(0);
   // Leerzeile davor und danach: die Satztrennung im Kern trennt dort immer.
@@ -534,7 +545,7 @@ test("Weiterlesen: Play setzt an der gemerkten Stelle fort, „Von vorn“ verwi
   await playFromBar(page, "Weiterlesen");
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [args] = await calls(page, "tts_speak_text_from");
-  const text = String(args.text);
+  const text = seitenText(args.text);
   expect(text.slice(Number(args.charOffset)).startsWith("Absatz 20:")).toBe(true);
   expect(await calls(page, "tts_speak_text")).toHaveLength(0);
 
@@ -632,7 +643,7 @@ test("Lesezeichen: setzen, nach Neustart aufschlagen, ab dort weiterlesen, entfe
   await playFromBar(page, "Weiterlesen");
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [args] = await calls(page, "tts_speak_text_from");
-  expect(String(args.text).slice(Number(args.charOffset)).startsWith("Absatz 30:")).toBe(true);
+  expect(seitenText(args.text).slice(Number(args.charOffset)).startsWith("Absatz 30:")).toBe(true);
 
   // Entfernen; Klick daneben schließt das Menü.
   await bookmarksBtn.click();
@@ -722,7 +733,7 @@ test("Lesezeichen am Anfang: Play beginnt danach vorn", async ({ page }) => {
       if (whole.length) return "vorn";
       if (!from.length) return "nichts";
       const a = from[from.length - 1];
-      return String(a.text).slice(Number(a.charOffset)).startsWith("Absatz 1:") ? "vorn" : "falsch";
+      return seitenText(a.text).slice(Number(a.charOffset)).startsWith("Absatz 1:") ? "vorn" : "falsch";
     })
     .toBe("vorn");
 });
@@ -1114,7 +1125,7 @@ test("Seitenmarken aus dem PDF: klein im Text, nicht vorgelesen", async ({ page 
   await flow.getByText("Dann war sie oben", { exact: false }).click();
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [args] = await calls(page, "tts_speak_text_from");
-  const spoken = String(args.text);
+  const spoken = seitenText(args.text);
   expect(spoken).not.toContain("{{");
   expect(spoken).toContain("Noch zwölf Stufen bis zur Laterne.");
   expect(spoken.startsWith("Der Leuchtturm")).toBe(true);
@@ -1323,7 +1334,7 @@ test("Buchteile: am Ende liest das Vorlesen im nächsten Teil weiter, vorberechn
   await expect(page.getByTestId("reader-flow")).toContainText("Teil zwei");
   await expect.poll(async () => (await calls(page, "tts_speak_text")).length).toBe(2);
   const [, second] = await calls(page, "tts_speak_text");
-  expect(String(second.text)).toContain("Oben brannte das Licht.");
+  expect(seitenText(second.text)).toContain("Oben brannte das Licht.");
   await expect(page.getByText("Weiter mit „Teil 2“")).toBeVisible();
 });
 
@@ -2114,7 +2125,7 @@ test("Bereichswechsel beim Vorlesen: Hervorhebung bleibt, Pause/Play setzt an de
   await playFromBar(page, "Weiterlesen");
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [args] = await calls(page, "tts_speak_text_from");
-  expect(String(args.text).slice(Number(args.charOffset)).startsWith("Absatz 22:")).toBe(true);
+  expect(seitenText(args.text).slice(Number(args.charOffset)).startsWith("Absatz 22:")).toBe(true);
 });
 
 const TRANSLATED = [
@@ -2386,7 +2397,7 @@ test("Buch mit Vorspann: Play beginnt beim Vorwort, ohne Vorwort beim ersten Kap
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [withPreface] = await calls(page, "tts_speak_text_from");
   expect(
-    String(withPreface.text)
+    seitenText(withPreface.text)
       .slice(Number(withPreface.charOffset))
       .startsWith("Vorwort"),
   ).toBe(true);
@@ -2405,7 +2416,7 @@ test("Buch mit Vorspann: Play beginnt beim Vorwort, ohne Vorwort beim ersten Kap
   await expect.poll(async () => (await calls(page, "tts_speak_text_from")).length).toBe(1);
   const [withoutPreface] = await calls(page, "tts_speak_text_from");
   expect(
-    String(withoutPreface.text)
+    seitenText(withoutPreface.text)
       .slice(Number(withoutPreface.charOffset))
       .startsWith("Kapitel 1"),
   ).toBe(true);
@@ -2486,7 +2497,7 @@ test("Absatzsprünge: Ziel, schnelle Doppelklicks, rückwärts und am Anfang", a
   const last = async () => {
     const all = await calls(page, "tts_speak_text_from");
     const a = all[all.length - 1];
-    return String(a.text).slice(
+    return seitenText(a.text).slice(
       Number(a.charOffset),
       Number(a.charOffset) + 40,
     );
@@ -2565,7 +2576,7 @@ test("Absatzsprung nach Klick in den Text zählt ab der geklickten Stelle", asyn
   const last = async () => {
     const all = await calls(page, "tts_speak_text_from");
     const a = all[all.length - 1];
-    return String(a.text).slice(Number(a.charOffset), Number(a.charOffset) + 40);
+    return seitenText(a.text).slice(Number(a.charOffset), Number(a.charOffset) + 40);
   };
   const count = async () => (await calls(page, "tts_speak_text_from")).length;
   await bar.getByTestId("reader-paragraph-next").click();

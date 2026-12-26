@@ -5032,9 +5032,9 @@ async voiceCallInterfaceUtterance(conversationId: string, answerId: string, mode
  * Mit `teile` gelten Grenzen (höchstens 4096 Stücke, höchstens 64 KiB Text); eine Überschreitung ist ein Fehler
  * ohne Textinhalt, noch vor Anmeldung und Synthese.
  */
-async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null) : Promise<Result<string, string>> {
+async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null, herkunft: TextHerkunft | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile }) };
+    return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile, herkunft }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7153,7 +7153,7 @@ async changeMeetingPrepPrefetchSetting(enabled: boolean) : Promise<Result<null, 
     else return { status: "error", error: e  as any };
 }
 },
-async ttsSpeakText(text: string) : Promise<Result<null, string>> {
+async ttsSpeakText(text: SeitenText) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_speak_text", { text }) };
 } catch (e) {
@@ -7259,7 +7259,7 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
  */
-async ttsTranslate(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslate(text: SeitenText, targetLang: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang }) };
 } catch (e) {
@@ -8154,7 +8154,7 @@ async ttsServerStop() : Promise<Result<null, string>> {
  * Ab einem Satz vorlesen (`only_one`: nur diesen). `char_offset` ist der
  * UTF-16-freie Zeichen-Offset im Text -- das Frontend rechnet ihn um.
  */
-async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean) : Promise<Result<null, string>> {
+async ttsSpeakTextFrom(text: SeitenText, charOffset: number, onlyOne: boolean) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_from", { text, charOffset, onlyOne }) };
 } catch (e) {
@@ -8168,7 +8168,7 @@ async ttsSpeakTextFrom(text: string, charOffset: number, onlyOne: boolean) : Pro
  * setzen damit "ab Satz n fortsetzen" um, wenn eine andere Wiedergabe die
  * globale Sitzung ersetzt hat.
  */
-async ttsSpeakTextAt(text: string, sentenceIndex: number) : Promise<Result<null, string>> {
+async ttsSpeakTextAt(text: SeitenText, sentenceIndex: number) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_speak_text_at", { text, sentenceIndex }) };
 } catch (e) {
@@ -8180,7 +8180,7 @@ async ttsSpeakTextAt(text: string, sentenceIndex: number) : Promise<Result<null,
  * Geaenderte Saetze vorab erzeugen (Cache fuellen), ohne Wiedergabe.
  * Kehrt sofort zurueck; Fortschritt kommt ueber `tts-prewarm-progress`.
  */
-async ttsPrewarm(text: string) : Promise<Result<null, string>> {
+async ttsPrewarm(text: SeitenText) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_prewarm", { text }) };
 } catch (e) {
@@ -8310,7 +8310,7 @@ async ttsDeleteVoice(id: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async ttsTranslateSpeak(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslateSpeak(text: SeitenText, targetLang: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_translate_speak", { text, targetLang }) };
 } catch (e) {
@@ -8406,7 +8406,7 @@ async ttsExportFormat() : Promise<Result<string, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async ttsSummarizeText(text: string, options: SummaryOptions) : Promise<Result<string, string>> {
+async ttsSummarizeText(text: SeitenText, options: SummaryOptions) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_summarize_text", { text, options }) };
 } catch (e) {
@@ -8449,7 +8449,7 @@ async ttsPiperVoiceForText(text: string) : Promise<string | null> {
  * Zusammenfassen. Bücher (Seitenmarken) weist die Buchsperre ab wie bei
  * [`tts_prep_tidy`]: ein Ganztext-Umschreiben ist dort nicht erlaubt.
  */
-async ttsTidyText(text: string) : Promise<Result<string, string>> {
+async ttsTidyText(text: SeitenText) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_tidy_text", { text }) };
 } catch (e) {
@@ -8463,7 +8463,7 @@ async ttsTidyText(text: string) : Promise<Result<string, string>> {
  * Zeilenformat (siehe `lib/reader/textAssist.ts`). Fortschritt ueber
  * `tts-transform-progress` mit `kind: "assist"`.
  */
-async ttsTextAssist(task: string, lines: string) : Promise<Result<string, string>> {
+async ttsTextAssist(task: string, lines: SeitenText) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_text_assist", { task, lines }) };
 } catch (e) {
@@ -8493,7 +8493,7 @@ async ttsPrepCancel() : Promise<void> {
  * `key` ist der zugestimmte Schlüssel aus [`tts_prep_target`], `run` die
  * Laufnummer aus [`tts_prep_begin`]; weicht eins ab, geht nichts hinaus.
  */
-async ttsPrepSpelling(lines: string, key: string, run: number) : Promise<Result<string, string>> {
+async ttsPrepSpelling(lines: SeitenText, key: string, run: number) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_prep_spelling", { lines, key, run }) };
 } catch (e) {
@@ -8505,7 +8505,7 @@ async ttsPrepSpelling(lines: string, key: string, run: number) : Promise<Result<
  * Wie [`tts_tidy_text`], mit derselben Prüfung wie [`tts_prep_spelling`];
  * vor jedem Block wird die Laufnummer erneut verglichen.
  */
-async ttsPrepTidy(text: string, key: string, run: number, quelle: AufbereitungQuelle | null) : Promise<Result<string, string>> {
+async ttsPrepTidy(text: SeitenText, key: string, run: number, quelle: AufbereitungQuelle | null) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_prep_tidy", { text, key, run, quelle }) };
 } catch (e) {
@@ -8551,7 +8551,7 @@ async aufbereitungBuchUmfang(text: string) : Promise<Result<BuchUmfang, string>>
     else return { status: "error", error: e  as any };
 }
 },
-async aufbereitungBuchStart(dokument: Dokument, text: string, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
+async aufbereitungBuchStart(dokument: Dokument, text: SeitenText, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_start", { dokument, text, ziel, kiFreigegeben }) };
 } catch (e) {
@@ -8559,7 +8559,7 @@ async aufbereitungBuchStart(dokument: Dokument, text: string, ziel: string, kiFr
     else return { status: "error", error: e  as any };
 }
 },
-async aufbereitungBuchFortsetzen(dokument: Dokument, text: string, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
+async aufbereitungBuchFortsetzen(dokument: Dokument, text: SeitenText, ziel: string, kiFreigegeben: boolean) : Promise<Result<BuchJobStatus, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("aufbereitung_buch_fortsetzen", { dokument, text, ziel, kiFreigegeben }) };
 } catch (e) {
@@ -8669,7 +8669,7 @@ async aufbereitungUtf16Bereiche(id: string, dokument: Dokument) : Promise<Result
  * Satzteilung, Zahlen ausschreiben. Nichts kürzen; die Prüfung
  * `summarizer::check_speech_version` lehnt Inhaltsänderungen ab.
  */
-async ttsSpeechText(text: string) : Promise<Result<string, string>> {
+async ttsSpeechText(text: SeitenText) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_speech_text", { text }) };
 } catch (e) {
@@ -9388,7 +9388,7 @@ async ttsVoicechangeFile(wavPath: string) : Promise<Result<string, string>> {
  * Rueckgabe: der Pfad, der TATSAECHLICH entsteht. Das Format bestimmt die
  * Einstellung `tts_export_format`, nicht die Endung des Zielpfads.
  */
-async ttsSpeakToFile(text: string, outPath: string) : Promise<Result<string, string>> {
+async ttsSpeakToFile(text: SeitenText, outPath: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_speak_to_file", { text, outPath }) };
 } catch (e) {
@@ -16341,6 +16341,10 @@ export type Security =
  */
 "plain"
 export type SeiteOhneKlasse = { id: string; title: string }
+/**
+ * Seitentext samt Herkunft: so nehmen die Vorlesebefehle Text an (lva#1242).
+ */
+export type SeitenText = { text: string; herkunft: TextHerkunft }
 export type ServiceField = { key: string; required: boolean }
 export type ServiceId = "slack" | "teams" | "discord" | "notion" | "confluence" | "asana" | "clickup" | "jira" | "trello" | "todoist" | "monday" | "linear" | "github" | "hubspot" | "pipedrive" | "airtable" |
 /**
@@ -16982,6 +16986,20 @@ code: string;
  * Klartext zum Fehler (geschwaerzt), soweit der Code allein nicht reicht.
  */
 detail: string | null }
+/**
+ * Woher ein Text kommt, festgelegt dort, wo der Text entsteht (Oberfläche, Agent), und mit ihm
+ * zusammen übergeben (Codex an #1247): nie aus einem globalen Kontext nachgelesen, der sich
+ * zwischen Start und Versand ändern kann.
+ */
+export type TextHerkunft = 
+/**
+ * Text einer Vorlesen-Seite. Eine leere Kennung sperrt jedes Ziel außerhalb dieses Rechners.
+ */
+{ art: "seite"; id: string } | 
+/**
+ * Kein Seitentext (Zwischenablage, Besprechung, Bibliothek, Hilfetexte).
+ */
+{ art: "frei" }
 export type TextVersion = {
 /**
  * Vorlesen-Seite mit dem Text. Sie bleibt die Quelle, damit Leseposition,

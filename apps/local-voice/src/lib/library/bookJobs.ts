@@ -13,6 +13,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
 import { markTranslated } from "./versions";
+import { seitenText } from "@/lib/reader/seitenText";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
 
@@ -135,7 +136,10 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const r = await whenFree(job, async () => {
         ownTranslation = job.id;
         try {
-          return await commands.ttsTranslate(text, job.target!);
+          return await commands.ttsTranslate(
+            seitenText(text, job.pageId),
+            job.target!,
+          );
         } finally {
           ownTranslation = null;
         }

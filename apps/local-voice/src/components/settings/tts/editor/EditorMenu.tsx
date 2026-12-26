@@ -42,7 +42,7 @@ import {
 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { commands } from "@/bindings";
-import type { Dokument } from "@/bindings";
+import type { Dokument, TextHerkunft } from "@/bindings";
 import { IconAction } from "../../../ui/IconAction";
 import { ActionMenu } from "../../../ui/ActionMenu";
 import { Button } from "../../../ui/Button";
@@ -78,6 +78,11 @@ interface EditorMenuProps {
   /** Bearbeiten gesperrt (Übersetzung läuft gerade). */
   readOnly?: boolean;
   dokument?: Dokument;
+  /**
+   * Woher der Text stammt (lva#1242): Vorlesen-Seiten tragen ihre Kennung, damit jede KI-Hilfe
+   * die Klasse genau dieser Seite prüft; ohne Kennung sperrt der Kern Ziele außerhalb.
+   */
+  herkunft: TextHerkunft;
   apiRef: React.RefObject<ChipEditorInsertApi | null>;
   spellCheck: boolean;
   onSpellCheck(on: boolean): void;
@@ -151,6 +156,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
   onChange,
   readOnly = false,
   dokument,
+  herkunft,
   apiRef,
   spellCheck,
   onSpellCheck,
@@ -258,7 +264,10 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
     const before = value;
     setBusy(task);
     setProgress(null);
-    const result = await commands.ttsTextAssist(task, input.prompt);
+    const result = await commands.ttsTextAssist(task, {
+      text: input.prompt,
+      herkunft,
+    });
     setBusy(null);
     setProgress(null);
     if (latest.current !== before) {
@@ -586,6 +595,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
           open={aufbereitenOpen}
           onOpenChange={setAufbereitenOpen}
           dokument={dokument}
+          seiteId={herkunft.art === "seite" ? herkunft.id : null}
           text={value}
           onApply={onChange}
           readOnly={readOnly}

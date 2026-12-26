@@ -168,7 +168,7 @@ impl AppServices for AppServicesImpl {
                 ServiceError::NotAvailable("Die Sprachausgabe ist nicht bereit.".to_string())
             })?;
         let out_text = out.to_string_lossy().to_string();
-        let result = run_cancellable(cancel, tts.speak_to_file(text, &out_text));
+        let result = run_cancellable(cancel, tts.speak_to_file(text, &out_text, None));
         if result.is_none() {
             // Das Future ist gefallen; der Sprachserver soll auch aufhoeren.
             tts.cancel_export();

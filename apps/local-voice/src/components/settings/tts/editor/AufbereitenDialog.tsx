@@ -22,6 +22,8 @@ interface AufbereitenDialogProps {
   open: boolean;
   onOpenChange(open: boolean): void;
   dokument: Dokument;
+  /** Vorlesen-Seite, deren Text aufbereitet wird; `null` sperrt die KI-Korrektur außerhalb. */
+  seiteId: string | null;
   text: string;
   onApply(neuerText: string): void;
   readOnly?: boolean;
@@ -129,6 +131,7 @@ const AufbereitenSitzung: React.FC<
   open,
   onOpenChange,
   dokument,
+  seiteId,
   text,
   onApply,
   readOnly = false,
@@ -531,6 +534,7 @@ const AufbereitenSitzung: React.FC<
         {buch && !readOnly && (
           <BuchKiBereich
             dokument={dokument}
+            seiteId={seiteId}
             text={text}
             gesperrt={busy}
             onPruefen={() => {

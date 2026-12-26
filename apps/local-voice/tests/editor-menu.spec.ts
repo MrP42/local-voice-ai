@@ -233,7 +233,11 @@ test("AI grammar sends numbered lines without timestamps and applies only change
   );
   expect(args).toEqual({
     task: "grammar",
-    lines: "1|Das sind ein Fehler.\n2|Alles gut.",
+    // Mit der Seite, deren Text es ist (lva#1242).
+    lines: {
+      text: "1|Das sind ein Fehler.\n2|Alles gut.",
+      herkunft: { art: "seite", id: expect.stringMatching(/\S/) },
+    },
   });
 });
 
