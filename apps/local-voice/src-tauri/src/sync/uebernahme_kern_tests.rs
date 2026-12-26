@@ -628,6 +628,25 @@ fn beschaedigter_index_wird_nicht_ersetzt() {
 }
 
 #[test]
+fn index_mit_unerwarteter_form_wird_nicht_ersetzt() {
+    // Gültiges JSON, aber `pages` ist keine Liste (lva#1252, Codex Runde 1): weder
+    // kopieren noch Index ersetzen.
+    let t = beispiel();
+    let d = t.path();
+    let quelle = d.join("projects/page_1");
+    let eintrag = json!({ "id": "page_1", "title": "A" });
+    for form in [
+        br#"{"pages":{"page_1":{"id":"page_1"}}}"#.as_slice(),
+        br#"[{"id":"page_1"}]"#.as_slice(),
+    ] {
+        schreibe(d, "projects/index.json", form);
+        assert!(seite_kopieren(d, &quelle, &eintrag, "(Kopie)", Some("page_79")).is_err());
+        assert_eq!(fs::read(d.join("projects/index.json")).unwrap(), form);
+        assert!(!d.join("projects/page_79").exists());
+    }
+}
+
+#[test]
 fn lies_json_streng_unterscheidet_fehlend_und_beschaedigt() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path().join("x.json");

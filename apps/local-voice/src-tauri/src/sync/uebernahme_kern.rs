@@ -729,8 +729,24 @@ pub fn loeschen(data: &Path, name: &str) -> Result<(), String> {
 // Seitenindex (rohes JSON, Schema gehört `commands::pages`; unbekannte Felder bleiben)
 // ---------------------------------------------------------------------------
 
+/// Seitenindex laden. Fehlt er, beginnt er leer. Hat er eine unerwartete Form (kein
+/// Objekt, oder `pages` ist keine Liste), bricht das ab (lva#1252): Sonst ersetzte
+/// [`index_seiten`] die Seiten durch eine leere Liste, und der nächste Schreibvorgang
+/// verlöre alle Einträge.
 fn index_laden(pfad: &Path) -> Result<Value, String> {
-    Ok(lies_json_streng(pfad)?.unwrap_or_else(|| serde_json::json!({ "pages": [] })))
+    let Some(index) = lies_json_streng::<Value>(pfad)? else {
+        return Ok(serde_json::json!({ "pages": [] }));
+    };
+    let form_ok = index
+        .as_object()
+        .is_some_and(|m| m.get("pages").is_none_or(Value::is_array));
+    if !form_ok {
+        return Err(format!(
+            "Seitenindex hat eine unerwartete Form, bleibt unverändert: {}",
+            pfad.display()
+        ));
+    }
+    Ok(index)
 }
 
 fn index_seiten(index: &mut Value) -> &mut Vec<Value> {
