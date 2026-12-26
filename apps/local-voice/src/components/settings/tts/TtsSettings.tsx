@@ -2440,18 +2440,20 @@ export const TtsSettings = () => {
       tabVoices[voiceKey] ??
       (tab === "translation" ? tabVoices.translation : undefined);
     if (!wanted) return;
+    const marker = `${activePage ?? ""}|${voiceKey}|${wanted}|${fishReady}`;
+    // Schon aktiv (z. B. gerade im Dropdown gewaehlt): als erledigt merken, damit
+    // ein spaeteres Zurueckschalten auf diese Wahl nicht an einer alten Marke haengt.
+    // Vor der Fish-Sperre: sonst bliebe bei unbekanntem Fish-Stand die Marke des
+    // vorigen Reiters stehen, und der Rückweg dorthin griffe nicht (lva#1259).
+    if (wanted === voiceValue) {
+      appliedFor.current = marker;
+      return;
+    }
     // Erst mit bekanntem Fish-Stand; ändert er sich, darf die Wahl neu greifen
     // (eine gemerkte Fish-Stimme kommt zurück, sobald Fish lauffähig ist).
     const isFishValue =
       !wanted.startsWith("piper:") && !wanted.startsWith("provider:");
     if (isFishValue && !fishKnown) return;
-    const marker = `${activePage ?? ""}|${voiceKey}|${wanted}|${fishReady}`;
-    // Schon aktiv (z. B. gerade im Dropdown gewaehlt): als erledigt merken, damit
-    // ein spaeteres Zurueckschalten auf diese Wahl nicht an einer alten Marke haengt.
-    if (wanted === voiceValue) {
-      appliedFor.current = marker;
-      return;
-    }
     if (appliedFor.current === marker) return;
     appliedFor.current = marker;
     pendingApply.current = {
