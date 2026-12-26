@@ -769,7 +769,27 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     expect(
       await name.evaluate((el) => parseFloat(getComputedStyle(el).fontSize)),
     ).toBeLessThanOrEqual(12.5);
-    expect((await voice.boundingBox())!.width).toBeLessThan(220);
+    // Der Stimmblock darf mitwachsen (#1023, Codex zu lva#1259); es zählt, dass
+    // der Pfeil erreichbar bleibt, ein langer Name gekürzt wird und nichts
+    // überläuft, breit wie schmal.
+    expect(
+      await name.evaluate((el) => getComputedStyle(el).textOverflow),
+    ).toBe("ellipsis");
+    const bar = page.getByTestId("minutes-readaloud-bar");
+    const ohneUeberlauf = async () => {
+      expect(
+        await bar.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await expect(menuButton).toBeInViewport();
+      const v = (await voice.boundingBox())!;
+      const n = await name.boundingBox();
+      if (n) expect(n.x + n.width).toBeLessThanOrEqual(v.x + v.width + 0.5);
+    };
+    await ohneUeberlauf();
+    const breit = page.viewportSize()!;
+    await page.setViewportSize({ width: 480, height: breit.height });
+    await ohneUeberlauf();
+    await page.setViewportSize(breit);
 
     await menuButton.click();
     await page.getByRole("menuitem", { name: /^anna\b/ }).click();
