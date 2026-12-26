@@ -767,12 +767,14 @@ test("Beenden sichert nur den eigenen von zwei echten Notiz-Entwürfen mit Debou
   await page.evaluate(async () => {
     // Dieselbe React-Instanz wie die App: Vite hängt an vorgebündelte
     // Pakete eine Fassung (?v=…); ohne sie lädt der Test nach einem
-    // Neubündeln eine zweite Kopie („Invalid hook call“).
+    // Neubündeln eine zweite Kopie („Invalid hook call“). Die Fassung steht
+    // im umgeschriebenen Einstieg der App, die Ladeliste des Browsers ist
+    // dafür zu kurz.
+    const einstieg = await (await fetch("/src/main.tsx")).text();
     const wieDieApp = (pfad: string) =>
-      performance
-        .getEntriesByType("resource")
-        .map((e) => new URL(e.name).pathname + new URL(e.name).search)
-        .find((n) => n.startsWith(pfad + "?")) ?? pfad;
+      einstieg.match(
+        new RegExp(pfad.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\?v=[\\w]+"),
+      )?.[0] ?? pfad;
     const reactPath = wieDieApp("/node_modules/.vite/deps/react.js");
     const domPath = wieDieApp("/node_modules/.vite/deps/react-dom_client.js");
     const notesPath =
