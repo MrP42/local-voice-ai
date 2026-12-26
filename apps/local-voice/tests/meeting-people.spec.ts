@@ -317,6 +317,16 @@ test.beforeEach(async ({ page }) => {
               case "meetings_segment_epoch":
                 return 1;
               case "meetings_get_documents":
+                return w.__documents ?? [];
+              case "meeting_notes_update_enhanced": {
+                if (w.__failUpdate) throw "io_error";
+                const doc = w.__documents.find(
+                  (d: any) => d.id === args.documentId,
+                );
+                doc.body = JSON.stringify(args.notes);
+                doc.updated_at += 1;
+                return doc.updated_at;
+              }
               case "action_items_list":
               case "meeting_speakers_list":
               case "meeting_speaker_notices":
@@ -630,23 +640,28 @@ test.describe("Personen", () => {
     await openDetail(page);
     await openPeople(page);
     await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
-    // Die Liste links zeigt den Chip "Person: Bernd Alt"; die Detailansicht
-    // bleibt daneben offen.
-    const list = page.getByTestId("rec-sessions");
-    await expect(page.getByTestId("person-filter-chip")).toContainText(
+    // Der Filter wechselt in die Übersicht; dort steht der Chip
+    // „Person: Bernd Alt“ (Codex zu lva#1259).
+    const overview = page.getByTestId("meeting-overview");
+    const inOverview = (title: string) =>
+      overview
+        .getByTestId("meeting-row")
+        .filter({ has: page.getByText(title, { exact: true }) });
+    await expect(overview.getByTestId("person-filter-chip")).toContainText(
       "Person: Bernd Alt",
     );
-    // Gefiltert wird die Liste; „Zuletzt“ in der Leiste bleibt (lva#1028).
-    await expect(meetingRows(page, "Kundentermin Meyer")).toBeVisible();
-    await expect(meetingRows(page, "Teamrunde")).toHaveCount(0);
+    await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
+    await expect(inOverview("Teamrunde")).toHaveCount(0);
     const search = await calls(page, "meetings_search");
     expect(search[search.length - 1].args.filter).toMatchObject({
       person_id: "h2",
     });
-    // Chip entfernen: alle Besprechungen wieder.
-    await page.getByTestId("person-filter-remove").click();
+    // Chip entfernen: alle Besprechungen wieder, genau in der Übersicht
+    // (nicht nur unter „Zuletzt“ in der Leiste).
+    await overview.getByTestId("person-filter-remove").click();
     await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
-    await expect(list.getByText("Teamrunde", { exact: true })).toBeVisible();
+    await expect(inOverview("Teamrunde")).toHaveCount(1);
+    await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
   });
 
   // Codex zu lva#1259: der Wechsel in die Übersicht verliert keine Notizen
@@ -670,9 +685,105 @@ test.describe("Personen", () => {
       })
       .toBe("Angebot bis Freitag");
     expect(
-      ((await calls(page, "meeting_notes_save")).at(-1)!.args as any)
-        .meetingId,
+      ((await calls(page, "meeting_notes_save")).at(-1)!.args as any).meetingId,
     ).toBe("m1");
+  });
+
+  test("„Besprechungen mit …“ bleibt in der Besprechung, wenn die KI-Notizen nicht gespeichert werden", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const flags = { needs_review: false, edited: false, unsourced: false };
+      const notes = {
+        format: "enhanced@1",
+        template_id: "builtin:vertrieb",
+        template_title: "Kundengespräch / Vertrieb",
+        segment_epoch: 1,
+        sections: [
+          {
+            id: "kernpunkte",
+            title: "Kernpunkte",
+            kind: "text",
+            entries: [
+              {
+                id: "E1",
+                origin: "ai",
+                text: "Preis zu hoch",
+                note_id: null,
+                source_segment_ids: [],
+                assignee: null,
+                due: null,
+                flags,
+              },
+            ],
+          },
+        ],
+        stats: {
+          user_notes_total: 0,
+          user_notes_by_model: 0,
+          user_notes_by_fallback: 0,
+          ai_entries: 1,
+          ai_entries_sourced: 0,
+          dropped_source_ids: 0,
+          chunks_total: 1,
+          chunks_failed: [],
+          single_pass: true,
+        },
+      };
+      const w = window as any;
+      w.__failUpdate = true;
+      w.__documents = [
+        {
+          id: "d1",
+          meeting_id: "m1",
+          kind: "enhanced_notes",
+          body_format: "enhanced@1",
+          body: JSON.stringify(notes),
+          version: 1,
+          created_at: 1790000700,
+          template_id: "builtin:vertrieb",
+          updated_at: 100,
+        },
+      ];
+    });
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    const entry = page.locator(
+      '[data-testid=enhanced-entry][data-entry-id="E1"]',
+    );
+    await entry.getByTestId("entry-text").click();
+    await expect(entry.getByTestId("entry-editor")).toBeFocused();
+    // Tippen ohne das Feld zu verlassen: die Änderung ist noch ungesichert.
+    await page.keyboard.type(" (geprüft)");
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    // Speichern scheitert: Meldung, die Besprechung bleibt offen, kein Filter.
+    await expect(
+      page.getByText("Die KI-Notizen ließen sich nicht speichern", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(page.getByTestId("enhanced-status")).toHaveAttribute(
+      "data-status",
+      "error",
+    );
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+    // Wiederholen klappt: gespeichert, dann erst in die Übersicht.
+    await page.evaluate(() => ((window as any).__failUpdate = false));
+    await page.keyboard.press("Escape");
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(
+      page.getByTestId("meeting-overview").getByTestId("person-filter-chip"),
+    ).toBeVisible();
+    const saved = await page.evaluate(
+      () =>
+        JSON.parse((window as any).__documents[0].body).sections[0].entries[0],
+    );
+    expect(saved.text).toBe("Preis zu hoch (geprüft)");
   });
 
   test("„Besprechungen mit …“ lässt eine laufende Aufnahme weiterlaufen", async ({
