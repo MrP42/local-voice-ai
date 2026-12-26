@@ -27,12 +27,16 @@ interface Props {
   active: SpeakerFields;
   onApplyActive: (next: SpeakerFields) => void;
   /**
-   * Übernahme für die aktive Seite (lva#1250): beim Start aufgerufen; die
-   * zurückgegebene Funktion setzt am Ende nur, wenn dieselbe Seite noch offen
-   * ist, sonst `false`. Dann geht die Ersetzung über denselben Speicherweg
-   * wie bei den übrigen Seiten an die Startseite.
+   * Übernahme für die aktive Seite (lva#1250): beim Start aufgerufen. Die
+   * zurückgegebene Funktion wendet `ersetze` am Ende auf den dann aktuellen
+   * Stand der Oberfläche an (so bleibt inzwischen Getipptes erhalten), aber
+   * nur, wenn dieselbe Seite noch offen ist; sonst `false`. Dann geht die
+   * Ersetzung über denselben Speicherweg wie bei den übrigen Seiten an die
+   * Startseite.
    */
-  aktivAuftrag?: () => (next: SpeakerFields) => boolean;
+  aktivAuftrag?: () => (
+    ersetze: (aktuell: SpeakerFields) => SpeakerFields | null,
+  ) => boolean;
   /** Nach dem Speichern anderer Seiten (Seitenliste neu laden). */
   onSaved?: () => void;
   /** Vorbelegung "Ersetze": ein Marker-Name oder eine Sprecher-id. */
@@ -263,9 +267,23 @@ export const ReplaceSpeakerDialog: React.FC<Props> = ({
           onApplyActive(current.fields);
           markers += current.markers;
           pagesChanged += 1;
-        } else if (setzeAktiv(current.fields)) {
-          markers += current.markers;
-          pagesChanged += 1;
+        } else if (
+          setzeAktiv((aktuell) => {
+            const r = replaceSpeakerInFields(
+              aktuell,
+              from,
+              to,
+              speakers,
+              fromValue,
+              toValue,
+            );
+            if (r.markers + r.voices === 0) return null;
+            markers += r.markers;
+            pagesChanged += 1;
+            return r.fields;
+          })
+        ) {
+          // Auf den aktuellen Stand der offenen Seite angewendet.
         } else if (startSeite) {
           // Inzwischen ist eine andere Seite offen: nicht dort setzen, sondern
           // die Startseite in ihrer Datei ändern.

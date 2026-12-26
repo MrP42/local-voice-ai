@@ -146,6 +146,31 @@ test.beforeEach(async ({ page }) => {
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          if (cmd === "tts_translate_job" && w.__jobs) {
+            // Laufende Übersetzung im Kern; die zweite Abfrage für den Text
+            // mit `__holdJobFor` wartet, bis der Test sie auflöst (lva#1250).
+            const a = args as { text: string };
+            const hold = w.__holdJobFor as string | undefined;
+            if (hold && a.text.includes(hold)) {
+              w.__jobSeen = ((w.__jobSeen as number | undefined) ?? 0) + 1;
+              if ((w.__jobSeen as number) > 1)
+                return new Promise((resolve, reject) => {
+                  pending[cmd] = { resolve, reject };
+                });
+            }
+            return {
+              lang: "en",
+              textKey: "k",
+              done: 1,
+              total: 4,
+              chapters: 1,
+              workers: [],
+              partial: "",
+              error: null,
+              running: true,
+              warnings: [],
+            };
+          }
           if (cmd === "tts_cached_translation") return (w.__cached as string | undefined) ?? null;
           // Seitenwechsel während laufender Aufträge (lva#1250).
           if (cmd === "tts_text_assist" || cmd === "tts_dictate_stop" || cmd === "tts_extract_url")
@@ -388,6 +413,52 @@ const gespeichertFuerB = async (page: Page, teil: string) =>
       (a as { id?: string }).id === "pb" &&
       JSON.stringify(a).includes(teil),
   );
+
+test("eine verspätete Fortschrittsabfrage der Übersetzung von Seite A ändert Seite B nicht (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jobs = true;
+    w.__holdJobFor = "Seite A";
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "Text auf Seite A.", tab: "original" }),
+      pb: JSON.stringify({ text: "Text auf Seite B.", tab: "original" }),
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await expect
+    .poll(async () => (await calls(page)).filter(([c]) => c === "tts_translate_job").length)
+    .toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  await emit(page, "tts-transform-progress", { kind: "translation", done: 1, total: 4 });
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __jobSeen?: number }).__jobSeen ?? 0))
+    .toBeGreaterThan(1);
+  await zuB(page);
+  await finish(page, "tts_translate_job", {
+    lang: "en",
+    textKey: "k",
+    done: 2,
+    total: 4,
+    chapters: 1,
+    workers: [],
+    partial: "Teilübersetzung von A",
+    error: null,
+    running: true,
+    warnings: [],
+  });
+  await page.waitForTimeout(900);
+  const reiter = page.getByRole("tab", { name: "Übersetzung" });
+  if (await reiter.count()) await reiter.first().click();
+  await page.waitForTimeout(300);
+  await expect(page.getByText("Teilübersetzung von A")).toHaveCount(0);
+  await expect(page.locator("textarea:visible")).not.toHaveValue(/Teilübersetzung von A/);
+  expect(await gespeichertFuerB(page, "Teilübersetzung von A")).toHaveLength(0);
+});
 
 test("eine verspätete Grammatikantwort von Seite A ändert Seite B nicht (lva#1250)", async ({ page }) => {
   const editor = await zweiSeiten(page, "Das sind ein Fehler.");

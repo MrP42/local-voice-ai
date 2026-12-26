@@ -716,6 +716,8 @@ export const TtsSettings = () => {
   // 28.10.2026). Werte wie im Dropdown: "@default", "<fish-id>", "piper:<id>",
   // "provider:<id>:<stimme>". Fehlt ein Eintrag, bleibt die aktuelle Stimme.
   const [tabVoices, setTabVoices] = useState<Record<string, string>>({});
+  const tabVoicesRef = useRef(tabVoices);
+  tabVoicesRef.current = tabVoices;
   /** Reiter, deren Stimme von Hand gewählt wurde: dort stellt die
       Buchsprache nichts mehr um. */
   const [voicesChosen, setVoicesChosen] = useState<Record<string, true>>({});
@@ -839,9 +841,19 @@ export const TtsSettings = () => {
       setTransformProgress(e.payload);
       if (!resyncJob.current || Date.now() - last < 1000) return;
       last = Date.now();
+      // Seite und Schlüssel beim Senden merken: kommt die Antwort nach einem
+      // Seitenwechsel, gehört der Teiltext nicht zur neuen Seite (lva#1250).
+      const stand = ladestandRef.current();
+      const schluessel = translationKey(textRef.current, targetLangRef.current);
       void fetchTranslateJob(textRef.current, targetLangRef.current).then(
         (job) => {
           if (!resyncJob.current || !job?.partial) return;
+          if (
+            !giltNochRef.current(stand) ||
+            translationKey(textRef.current, targetLangRef.current) !==
+              schluessel
+          )
+            return;
           savedTranslation.current = job.partial;
           setTranslation(job.partial);
         },
@@ -856,6 +868,8 @@ export const TtsSettings = () => {
   /** Geladener Stand, für den die laufende Übersetzung gestartet wurde (lva#1249). */
   const streamStand = useRef<Ladestand | null>(null);
   /** Ereignis-Listener werden einmal angelegt: sie prüfen über diese Ref. */
+  const ladestandRef = useRef(ladestand);
+  ladestandRef.current = ladestand;
   const giltNochRef = useRef(giltNoch);
   giltNochRef.current = giltNoch;
   const textRef = useRef("");
@@ -6249,11 +6263,23 @@ export const TtsSettings = () => {
             }}
             aktivAuftrag={() => {
               const stand = ladestand();
-              return (next) => {
+              const dokument = openDocIdRef.current;
+              return (ersetze) => {
                 if (!giltNoch(stand)) return false;
-                setText(next.text);
-                setSummary(next.summary);
-                setTabVoices(next.voices);
+                // Auf den jetzigen Stand anwenden: inzwischen Getipptes bleibt.
+                // Ist inzwischen ein anderes KI-Dokument offen, bleibt es
+                // unberührt.
+                const gleichesDokument = openDocIdRef.current === dokument;
+                const next = ersetze({
+                  text: textRef.current,
+                  summary: gleichesDokument ? summaryRef.current : "",
+                  voices: tabVoicesRef.current,
+                });
+                if (next) {
+                  setText(next.text);
+                  if (gleichesDokument) setSummary(next.summary);
+                  setTabVoices(next.voices);
+                }
                 return true;
               };
             }}
