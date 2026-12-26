@@ -367,8 +367,34 @@ const fetchTranslateJob = async (
 
 /** Verlauf der Uebersetzung: je Seite UND Sprache (Englisch und Franzoesisch
  *  haben jeweils ihre eigenen Schritte). */
-const translationHistoryKey = (page: string | null | undefined, lang: string) =>
-  `${page ?? "-"}:translation:${lang}`;
+/** Verlauf der Übersetzung je Seite, Original und Sprache (lva#1249): Schritte zu
+ *  einem anderen Original dürfen nie unter dem neuen gespeichert werden. */
+const translationHistoryKey = (
+  page: string | null | undefined,
+  original: string,
+  lang: string,
+) => {
+  let h = 5381;
+  const o = original.trim();
+  for (let i = 0; i < o.length; i++) h = ((h * 33) ^ o.charCodeAt(i)) >>> 0;
+  return `${page ?? "-"}:translation:${h.toString(36)}:${o.length}:${lang}`;
+};
+
+/** Läuft eine Anfrage nicht in `ms` ab, gilt sie als gescheitert (lva#1249). */
+const mitFrist = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const zeit = setTimeout(() => reject(new Error("Zeitüberschreitung")), ms);
+    p.then(
+      (v) => {
+        clearTimeout(zeit);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(zeit);
+        reject(e);
+      },
+    );
+  });
 
 // Die Sitzung überdauert das Aushängen der Seite (readerSession.ts).
 const SESSION_TAB = sessionRef("tab");
@@ -875,6 +901,40 @@ export const TtsSettings = () => {
       },
     );
   const ablage = ablageRef.current;
+  /** Einzige Lesefunktion für eine Übersetzung (lva#1249): zuerst die eigene
+   *  Warteschlange, dann der Kern (mit Frist), am Ende noch einmal die
+   *  Warteschlange, weil während des Wartens getippt worden sein kann. */
+  const leseUebersetzung = async (
+    seite: string | null,
+    original: string,
+    lang: string,
+  ): Promise<
+    { ok: true; wert: string | null } | { ok: false; fehler: string }
+  > => {
+    const offen = () =>
+      seite ? ablage.offen({ seite, text: original, lang }) : null;
+    const vorher = offen();
+    if (vorher !== null) return { ok: true, wert: vorher };
+    try {
+      // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
+      // liegen unter dem gestrippten Text. Mit der Seite: deren Korrektur geht vor.
+      let hit = await mitFrist(
+        commands.ttsCachedTranslation(seite, original, lang),
+        15000,
+      );
+      const stripped = stripPageMarks(original);
+      if (!hit && stripped !== original)
+        hit = await mitFrist(
+          commands.ttsCachedTranslation(seite, stripped, lang),
+          15000,
+        );
+      return { ok: true, wert: offen() ?? hit };
+    } catch (e) {
+      return { ok: false, fehler: e instanceof Error ? e.message : String(e) };
+    }
+  };
+  const leseUebersetzungRef = useRef(leseUebersetzung);
+  leseUebersetzungRef.current = leseUebersetzung;
   const [translating, setTranslating] = useState(false);
   const [dictating, setDictating] = useState(false);
   const [startingSeconds, setStartingSeconds] = useState(0);
@@ -1012,19 +1072,14 @@ export const TtsSettings = () => {
       if (ok) {
         if (!stand || !giltNochRef.current(stand)) return;
         const seite = stand.seite;
-        void commands
-          .ttsCachedTranslation(seite, forText, forLang)
-          .then(async (hit) => {
-            const final =
-              hit ??
-              (await commands.ttsCachedTranslation(
-                seite,
-                stripPageMarks(forText),
-                forLang,
-              ));
+        void leseUebersetzungRef.current(seite, forText, forLang)
+          .then((gelesen) => {
+            const final = gelesen.ok ? gelesen.wert : null;
+            // Vollständiger Schlüssel: Seite (Ladestand), Original und Sprache.
             if (
               !final ||
               textRef.current !== forText ||
+              targetLangRef.current !== forLang ||
               !giltNochRef.current(stand)
             )
               return;
@@ -1280,38 +1335,38 @@ export const TtsSettings = () => {
     // Erst nach dem Laden nachschlagen, und nach jedem Laden neu (lva#1249).
     if (!pageLoaded.current) return;
     const stand = ladestand();
-    const lookup = async () => {
-      // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
-      // liegen unter dem gestrippten Text im Zwischenspeicher.
-      // Mit der Seite: deren Korrektur geht vor (lva#1242).
-      const seite = stand.seite;
-      const hit = await commands.ttsCachedTranslation(seite, text, targetLang);
-      if (hit) return hit;
-      const stripped = stripPageMarks(text);
-      return stripped !== text
-        ? await commands.ttsCachedTranslation(seite, stripped, targetLang)
-        : hit;
-    };
     // Eine frühere Übersetzung ohne Seite nur anbieten. Auch neben einer
     // maschinellen Fassung; eine eigene Korrektur der Seite schließt sie aus
-    // (prüft der Kern). Gefragt wird vorab, damit Treffer und Angebot in einem
-    // Zug gesetzt werden.
+    // (prüft der Kern). Mit Frist, damit ein hängendes Angebot nichts sperrt.
     const fruehereFrage = async () =>
       stand.seite
-        ? await commands
-            .ttsEarlierTranslation(stand.seite, text, targetLang)
-            .catch(() => null)
+        ? await mitFrist(
+            commands.ttsEarlierTranslation(stand.seite, text, targetLang),
+            5000,
+          ).catch(() => null)
         : null;
-    // Zuerst die eigene Warteschlange: ein noch nicht abgelegter Text dieses
-    // Schlüssels geht vor, ohne auf das Schreiben zu warten (lva#1249).
-    const offen = stand.seite
-      ? ablage.offen({ seite: stand.seite, text, lang: targetLang })
-      : null;
-    const abfrage: Promise<[string | null, string | null]> =
-      offen !== null
-        ? Promise.resolve([offen, null])
-        : Promise.all([lookup(), fruehereFrage()]);
-    void abfrage.then(([hit, alt]) => {
+    const abfrage = Promise.all([
+      leseUebersetzung(stand.seite, text, targetLang),
+      fruehereFrage(),
+    ]);
+    void abfrage.then(([gelesen, altAngebot]) => {
+      if (abandoned || !giltNoch(stand)) return;
+      if (!gelesen.ok) {
+        // Kein Treffer lesbar: Feld freigeben (leer) und den Fehler zeigen.
+        // Der bisherige Feldinhalt liegt unter seinem eigenen Schlüssel.
+        feldFuer(translationKey(text, targetLang));
+        savedTranslation.current = null;
+        setTranslation(null);
+        toast.error(t("tts.translationLookupFailed", { error: gelesen.fehler }));
+        return;
+      }
+      const hit = gelesen.wert;
+      // Ein noch offener Text der Warteschlange ist kein Anlass für ein Angebot.
+      const alt =
+        stand.seite &&
+        ablage.offen({ seite: stand.seite, text, lang: targetLang }) !== null
+          ? null
+          : altAngebot;
       if (abandoned || !giltNoch(stand)) return;
       if (
         translatingRef.current &&
@@ -1335,7 +1390,7 @@ export const TtsSettings = () => {
       savedTranslation.current = hit;
       // Geladen, nicht bearbeitet: "Rueckgaengig" darf das nicht leeren.
       historyRef.current?.syncPresent(
-        translationHistoryKey(activePageRef.current, targetLang),
+        translationHistoryKey(activePageRef.current, text, targetLang),
         hit ?? "",
       );
       if (hit) addTranslatedLang(targetLang);
@@ -3812,15 +3867,22 @@ export const TtsSettings = () => {
   // Bearbeitungshistorie je Seite und Reiter (Uebersetzung: je Sprache): Rueckgaengig/Wiederherstellen
   // ueber Knoepfe und Strg+Z/Strg+Y -- auch fuer programmatische
   // Aenderungen (Auto-Tagging, Aufbereiten, Ersetzen, Skript-Pruefung).
+  /** Gehört der Feldinhalt zur gewählten Seite, Sprache und zum Original? Bis
+   *  der Treffer dazu da ist, nimmt das Feld keine Eingaben an (lva#1249). */
+  const feldPasst =
+    translationFor.current === translationKey(text, targetLang) &&
+    feldSeite.current === activePage;
+
   const history = useTextHistory(
     tab === "translation"
-      ? translationHistoryKey(activePage, targetLang)
+      ? translationHistoryKey(activePage, text, targetLang)
       : tab === "summary"
         ? `${activePage ?? "-"}:summary:${openDocId ?? "-"}`
         : `${activePage ?? "-"}:${tab}`,
     spokenText,
     setSpokenText,
-    seiteGesperrt,
+    // Gehört das Feld (noch) nicht zur Auswahl, ruht auch der Verlauf (lva#1249).
+    seiteGesperrt || (tab === "translation" && !feldPasst),
   );
 
   historyRef.current = history;
@@ -4191,12 +4253,15 @@ export const TtsSettings = () => {
     }
     if (streamKey.current === key) streamKey.current = "";
     // Die Korrektur dieser Seite geht der maschinellen Übersetzung vor (lva#1249).
-    const korrektur = stand.seite
-      ? await commands
-          .ttsCachedTranslation(stand.seite, forText, forLang)
-          .catch(() => null)
-      : null;
-    if (!giltNoch(stand) || textRef.current !== forText) return;
+    // Offene Texte der Warteschlange gehen vor (lva#1249).
+    const gelesen = await leseUebersetzung(stand.seite, forText, forLang);
+    const korrektur = gelesen.ok ? gelesen.wert : null;
+    if (
+      !giltNoch(stand) ||
+      textRef.current !== forText ||
+      targetLangRef.current !== forLang
+    )
+      return;
     const fertig = korrektur ?? result.data;
     feldFuer(key);
     savedTranslation.current = fertig;
@@ -4239,13 +4304,17 @@ export const TtsSettings = () => {
   // Seite, Sprache oder Original brauchen deshalb keine Sonderbehandlung.
   useEffect(() => {
     if (translation === null) return;
-    if (translation === savedTranslation.current) return;
     // Ein Teilergebnis (Fehler/Abbruch) darf nie als fertige Übersetzung
     // abgelegt werden — auch nicht nach einer Korrektur daran.
     if (translatePartial) return;
     if (!pageLoaded.current) return;
     const k = feldSchluessel();
-    if (k) ablage.vormerken(k, translation);
+    if (!k) return;
+    // Gleich dem Gespeicherten genügt nur, wenn nichts Neueres offen ist: sonst
+    // würde ein Zwischenstand (A → B → A) geschrieben (lva#1249).
+    if (translation === savedTranslation.current && ablage.offen(k) === null)
+      return;
+    ablage.vormerken(k, translation);
   }, [translation, translatePartial]);
   // Ansicht verlassen: Vorgemerktes sofort schreiben.
   useEffect(() => () => ablage.jetzt(), []);
@@ -4275,12 +4344,6 @@ export const TtsSettings = () => {
     addTranslatedLang(f.lang);
     setTranslation(f.translation);
   };
-
-  /** Gehört der Feldinhalt zur gewählten Seite, Sprache und zum Original? Bis
-   *  der Treffer dazu da ist, nimmt das Feld keine Eingaben an (lva#1249). */
-  const feldPasst =
-    translationFor.current === translationKey(text, targetLang) &&
-    feldSeite.current === activePage;
 
   const swapKey = `lva.ui.speakerSwap.${activePage ?? ""}.${targetLang}`;
   /** Fenster "Sprecher tauschen" mit Vorbelegung (gemerkt je Seite und Sprache). */

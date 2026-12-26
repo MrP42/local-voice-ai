@@ -48,8 +48,10 @@ type Eintrag = {
   fehlversuche: number;
 };
 
+/** Die eine Stelle, die den Schlüssel bildet: der Rand des Originals zählt nicht,
+ *  wie im Kern (`store_translation` schneidet ihn ab). */
 export const korrekturSchluesselText = (k: KorrekturSchluessel) =>
-  JSON.stringify([k.seite, k.text, k.lang]);
+  JSON.stringify([k.seite, k.text.trim(), k.lang]);
 
 export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen = {}) {
   const ruhe = optionen.ruhe ?? 600;

@@ -200,3 +200,18 @@ test("gespeichert wird je gelungenem Schreiben gemeldet", async () => {
   await ruhig();
   assert.deepEqual(gemeldet, [["English", "A"]]);
 });
+
+test("Rand des Originals zählt nicht: eine Warteschlange wie im Kern", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  a.vormerken({ ...EN, text: "Guten Tag. " }, "A");
+  await u.vor(600);
+  a.vormerken(EN, "B");
+  assert.equal(a.offen({ ...EN, text: " Guten Tag." }), "B");
+  await u.vor(600);
+  assert.equal(c.auftraege.length, 1, "B wartet hinter A, statt parallel zu schreiben");
+  c.auftraege[0].ok();
+  await ruhig();
+  assert.equal(c.auftraege[1].wert, "B");
+});
