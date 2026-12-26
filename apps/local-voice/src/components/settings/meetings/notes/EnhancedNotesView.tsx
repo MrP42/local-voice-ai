@@ -53,6 +53,7 @@ import { InstructionBar } from "./InstructionBar";
 import { ReadAloudButton } from "../ReadAloudButton";
 import { SourceChips } from "./SourceChips";
 import { TaskChecklist } from "./TaskChecklist";
+import { useLeaveGuard } from "./leaveGuard";
 
 interface EnhancedNotesViewProps {
   meeting: Meeting;
@@ -196,6 +197,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   const stampRef = useRef(0);
   const serverIdsRef = useRef<string[]>([]);
   const dirtyRef = useRef(false);
+  const failedRef = useRef(false);
   const selectedIdRef = useRef<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inflightRef = useRef<Promise<void> | null>(null);
@@ -364,6 +366,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     );
     if (docIdRef.current !== docId) return; // Version wurde gewechselt
     if (result.status === "ok") {
+      failedRef.current = false;
       stampRef.current = result.data;
       const structural =
         entryIds(snapshot).join("|") !== serverIdsRef.current.join("|");
@@ -387,6 +390,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       void loadItems();
       return;
     }
+    failedRef.current = true;
     safe(() => {
       setStatus("error");
       setError(result.error);
@@ -417,6 +421,14 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       void flush();
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flush]);
+
+  // Vor einem Wechsel aus der Besprechung (z. B. Personenfilter) sichern;
+  // scheitert das, bleibt die Besprechung offen (Codex zu lva#1259).
+  const leaveGuard = useCallback(async (): Promise<boolean> => {
+    await flush();
+    return !(dirtyRef.current && failedRef.current);
+  }, [flush]);
+  useLeaveGuard(leaveGuard);
 
   // Ausblenden (anderer Tab, Ansicht, Besprechung): Ungespeichertes wegschreiben.
   useEffect(

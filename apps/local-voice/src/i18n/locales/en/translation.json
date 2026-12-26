@@ -6342,7 +6342,8 @@
       "filter": {
         "group": "Person filter",
         "chip": "Person: {{name}}",
-        "remove": "Remove person filter “{{name}}”"
+        "remove": "Remove person filter “{{name}}”",
+        "saveFailed": "The AI notes could not be saved. The meeting stays open so the change is not lost."
       },
       "dialog": {
         "title": "Manage people",

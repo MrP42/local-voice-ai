@@ -29,6 +29,7 @@ import {
 import { RecorderCard } from "./RecorderCard";
 import { MeetingList } from "./MeetingList";
 import { MeetingDetail } from "./MeetingDetail";
+import { saveBeforeLeave } from "./notes/leaveGuard";
 import { YoutubeLinkHost } from "./youtube/YoutubeLinkHost";
 import { RecWorkspace } from "./RecWorkspace";
 import {
@@ -1027,9 +1028,14 @@ export const MeetingsSettings: React.FC = () => {
           onDeleted={() => select(null)}
           jumpRequest={jump}
           findRequest={findRequest}
-          onPersonFilter={(person) => {
+          onPersonFilter={async (person) => {
             // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht
             // (Codex zu lva#1259; Merken/Sperre bei Aufnahme: lva#1261).
+            // Vorher sichern; scheitert das, bleibt die Besprechung offen.
+            if (!(await saveBeforeLeave())) {
+              toast.error(t("meetings.people.filter.saveFailed"));
+              return;
+            }
             setPersonFilter(person);
             showOverview();
           }}
