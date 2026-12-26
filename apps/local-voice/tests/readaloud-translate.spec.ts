@@ -112,6 +112,12 @@ test.beforeEach(async ({ page }) => {
                 model: "qwen3-8b",
               }
             );
+          if (cmd === "page_state_save" && w.__keepSaves) {
+            // Geschriebenes bleibt, damit ein erneutes Laden es zeigt (lva#1250).
+            const a = args as { id: string; state: string };
+            (w.__pageStates as Record<string, string>)[a.id] = a.state;
+            return null;
+          }
           if (cmd === "page_state_load") {
             // window.__loadFails: so viele Ladeversuche scheitern zuerst (lva#1250).
             const fails = (w.__loadFails as number | undefined) ?? 0;
@@ -425,6 +431,64 @@ test("ein Diktat, das endet, während Seite B noch lädt, landet auf einer neuen
   await expect.poll(async () => (await calls(page)).some(([c]) => c === "pages_create")).toBe(true);
   await page.waitForTimeout(3000);
   expect(await gespeichertFuerB(page, "Diktierter Satz.")).toHaveLength(0);
+});
+
+test("Rückgängig nach A, B, A setzt nicht den Text von B in A (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__keepSaves = true;
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: "Erster Absatz der Seite A, etwas länger.", tab: "original" }),
+      pb: JSON.stringify({ text: "Ganz anderer Inhalt auf Seite B.", tab: "original" }),
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  const liste = page.locator(".tts-pages__list");
+  await expect(page.getByText("Erster Absatz der Seite A").first()).toBeVisible();
+  await page.getByTestId("reader-mode-edit").click();
+  await liste.getByText("Seite B", { exact: true }).first().click();
+  await expect(page.getByText("Ganz anderer Inhalt auf Seite B.").first()).toBeVisible();
+  await liste.getByText("Seite A", { exact: true }).first().click();
+  await expect(page.getByText("Erster Absatz der Seite A").first()).toBeVisible();
+  if (!(await page.locator("textarea:visible").count()))
+    await page.getByTestId("reader-mode-edit").click();
+  const editor = page.locator("textarea:visible").first();
+  await editor.focus();
+  await editor.press("Control+z");
+  await page.waitForTimeout(900);
+  await expect(editor).not.toHaveValue(/Seite B/);
+  // Neu laden: A enthält weiterhin den eigenen Text.
+  await page.reload();
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  const gespeichert = await page.evaluate(
+    () => (window as unknown as { __pageStates: Record<string, string> }).__pageStates.pa,
+  );
+  expect(gespeichert).not.toContain("Seite B");
+});
+
+test("Grammatik auf A, Wechsel zur Leseansicht und zu B: B bleibt unverändert (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __keepSaves: boolean }).__keepSaves = true;
+  });
+  const editor = await zweiSeiten(page, "Das sind ein Fehler.");
+  await editor.fill("Das sind ein Fehler.");
+  await page.getByTestId("editor-menu-ai").click();
+  await page.getByTestId("editor-ai-grammar").click();
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "tts_text_assist")).toBe(true);
+  await page.getByTestId("reader-mode-read").click();
+  await zuB(page);
+  await finish(page, "tts_text_assist", "1|Das ist ein Fehler.");
+  await page.waitForTimeout(900);
+  const b = await page.evaluate(
+    () => (window as unknown as { __pageStates: Record<string, string> }).__pageStates.pb,
+  );
+  expect(b).not.toContain("Das ist ein Fehler.");
+  expect(await gespeichertFuerB(page, "Das ist ein Fehler.")).toHaveLength(0);
 });
 
 test("ein verspäteter Webimport landet nicht auf Seite B, sondern auf einer neuen Seite (lva#1250)", async ({ page }) => {

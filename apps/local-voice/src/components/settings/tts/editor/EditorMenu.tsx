@@ -84,6 +84,14 @@ interface EditorMenuProps {
    * greift nur, solange derselbe Inhalt offen ist; auch bei gleichem Text.
    */
   inhalt?: string | null;
+  /**
+   * Übernahme für Ergebnisse, die später zurückkommen (KI-Hilfe, Rückgängig;
+   * lva#1250). Der Elternteil merkt sich beim Aufruf seinen geladenen Stand und
+   * prüft ihn beim Setzen selbst: `false` heißt, es wurde nichts gesetzt. So
+   * landet nichts auf einer anderen Seite, auch wenn das Menü inzwischen
+   * ausgehängt ist.
+   */
+  auftrag?: () => (next: string, erwartet: string) => boolean;
   apiRef: React.RefObject<ChipEditorInsertApi | null>;
   spellCheck: boolean;
   onSpellCheck(on: boolean): void;
@@ -158,6 +166,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
   readOnly = false,
   dokument,
   inhalt = null,
+  auftrag,
   apiRef,
   spellCheck,
   onSpellCheck,
@@ -266,6 +275,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
     if (input.sent.length === 0) return;
     const before = value;
     const fuer = inhaltJetzt.current;
+    const setzen = auftrag?.();
     setBusy(task);
     setProgress(null);
     const result = await commands.ttsTextAssist(task, input.prompt);
@@ -291,7 +301,9 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
       );
       return;
     }
-    onChange(applied.text);
+    if (setzen) {
+      if (!setzen(applied.text, before)) return;
+    } else onChange(applied.text);
     toast(
       t(
         task === "grammar"
@@ -308,7 +320,11 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
           onClick: () => {
             // Nur zurück, solange niemand weitergeschrieben hat und derselbe
             // Inhalt offen ist.
-            if (latest.current === applied.text && inhaltJetzt.current === fuer)
+            if (setzen) setzen(before, applied.text);
+            else if (
+              latest.current === applied.text &&
+              inhaltJetzt.current === fuer
+            )
               onChange(before);
             else toast(t("tts.editorMenu.changedMeanwhile"));
           },

@@ -566,6 +566,34 @@ export const TtsSettings = () => {
       else toast(t("tts.pageChangedMeanwhile"));
     };
   };
+  /** Übernahme für das Editor-Menü (lva#1250): Stand und Reiter beim Start
+   *  merken; gesetzt wird nur, wenn beide noch gelten und der Text unverändert
+   *  ist. Prüft hier, nicht im Menü: das kann inzwischen ausgehängt sein. */
+  const editorAuftrag = () => {
+    const stand = ladestand();
+    const reiter = tabRef.current;
+    return (next: string, erwartet: string) => {
+      const jetzt =
+        reiter === "original"
+          ? textRef.current
+          : reiter === "translation"
+            ? translationRef.current
+            : summaryRef.current;
+      if (
+        !giltNoch(stand) ||
+        tabRef.current !== reiter ||
+        jetzt !== erwartet ||
+        (reiter === "translation" && translatingRef.current)
+      ) {
+        toast(t("tts.pageChangedMeanwhile"));
+        return false;
+      }
+      if (reiter === "original") setText(next);
+      else if (reiter === "translation") setTranslation(next);
+      else setSummary(next);
+      return true;
+    };
+  };
   /** Zählt fertig geladene Seiten (Buchteile: Weiterlesen nach dem Laden). */
   const [pageLoadTick, setPageLoadTick] = useState(0);
   /** Zählt Rettungsstände, die beim Laden noch nicht in der Datei standen:
@@ -834,6 +862,7 @@ export const TtsSettings = () => {
   const targetLangRef = useRef("");
   const translatingRef = useRef(false);
   const translationRef = useRef("");
+  const summaryRef = useRef("");
   /** Übersetzung gestoppt (Fehler/Abbruch), Teilergebnis steht: „Fortsetzen“ bietet sich an. */
   const [translatePartial, setTranslatePartial] = useState<{
     kind: "error" | "cancelled";
@@ -2696,6 +2725,7 @@ export const TtsSettings = () => {
   textRef.current = text;
   targetLangRef.current = targetLang;
   translationRef.current = translation ?? "";
+  summaryRef.current = summary;
   /** Übersetzung läuft und wird im Reiter gezeigt: der Text ist schreibgeschützt. */
   const streaming = translating && tab === "translation";
   const setSpokenText = useCallback(
@@ -3686,6 +3716,7 @@ export const TtsSettings = () => {
         : `${activePage ?? "-"}:${tab}`,
     spokenText,
     setSpokenText,
+    seiteGesperrt,
   );
 
   historyRef.current = history;
@@ -5695,6 +5726,7 @@ export const TtsSettings = () => {
                   (tab === "translation" && streaming) || seiteGesperrt
                 }
                 apiRef={editorApiRef}
+                auftrag={editorAuftrag}
                 inhalt={`${activePage ?? ""}|${textSeite.current ?? ""}#${ladeNr.current}|${tab}`}
                 dokument={
                   activePage && tab === "original"
@@ -5902,10 +5934,14 @@ export const TtsSettings = () => {
                 onSleep={pauseSpeaking}
                 resumable={resumeAt !== null && !canResume && !speaking}
                 resumePage={resumePage}
-                chapter={contents[chapterIndex]?.title ?? null}
-                chapters={playerChapters}
+                // Lädt die Seite, gehören die Kapitel noch der vorigen (lva#1250).
+                chapter={
+                  seiteGesperrt ? null : (contents[chapterIndex]?.title ?? null)
+                }
+                chapters={seiteGesperrt ? [] : playerChapters}
                 chapterIndex={chapterIndex}
                 onChapter={(i) => {
+                  if (seiteGesperrt) return;
                   const entry = contents[i];
                   if (entry) goToChapter(entry);
                 }}
