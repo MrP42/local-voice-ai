@@ -96,7 +96,12 @@ fn call_cli(
     let standard = CallOptions::default();
     let (timeout, opts) = match limit {
         Some(t) => (t, opts),
-        None if opts.cancel.is_some() || opts.max_tokens.is_some() || opts.preview.is_some() => {
+        // Eine Vorstartprüfung (lva#1242 X1) geht nie mit den Standardoptionen verloren.
+        None if opts.cancel.is_some()
+            || opts.max_tokens.is_some()
+            || opts.preview.is_some()
+            || opts.vorstart.is_some() =>
+        {
             (cli::CALL_TIMEOUT, opts)
         }
         None => (cli::CALL_TIMEOUT, &standard),
@@ -140,6 +145,8 @@ pub(in crate::llm_versand) async fn einmal(
     };
     let limit = CLI_TIMEOUT.try_with(|t| *t).ok();
     let opts = CallOptions {
+        // Die Vorprüfung des Aufrufers (lva#1242 X1) reist ausdrücklich in den Blocking-Thread.
+        vorstart: crate::llm_versand::vorpruefung::fuer_blockierend(),
         cancel: CLI_CANCEL.try_with(|c| c.clone()).ok(),
         max_tokens: CLI_MAX_TOKENS.try_with(|n| *n).ok(),
         require_usage: CLI_REQUIRE_USAGE.try_with(|b| *b).unwrap_or(false),
@@ -190,6 +197,11 @@ pub(in crate::llm_versand) async fn einmal(
     };
     let reply = match ergebnis {
         Ok(reply) => reply,
+        Err(e) if e == crate::managers::llm::cli::VORSTART_ABGELEHNT => {
+            return Err(Fehlschlag::Fehler(VersandFehler::gesperrt(
+                crate::llm_versand::fehler::grund::PROJEKT_GEAENDERT,
+            )))
+        }
         Err(e) => {
             // Nach einem Abbruch weder merken noch aktualisieren noch wiederholen.
             let aborted = cli::is_cancelled(&e)

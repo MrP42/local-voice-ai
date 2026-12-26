@@ -3246,3 +3246,54 @@ async fn raum_einstellungen_speichern_web_in_einem_zug_und_web_freigabe_behaelt_
     assert!(alle_texte(&f).contains("Knapp."));
     e.tor.verwerfen(f.schein);
 }
+
+/// lva#1242 X1 (Codex HOCH): Mit der echten Bestätigungsdatei. Nach ihrer Löschung sagt die Prüfung
+/// des Tors auf beiden Versandwegen nein: im Task (HTTP, jeder Versuch und jede Wiederholung) und im
+/// Blocking-Thread der CLI unmittelbar vor dem Prozessstart. Ohne gesetzte Prüfung sperrt der Versand
+/// eine Nachricht mit Raum-Anweisungen.
+#[tokio::test]
+async fn nach_verlust_der_bestaetigung_sperren_http_und_cli_den_versand() {
+    use crate::llm_versand::vorpruefung;
+    let e = env().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    let rev = stand(&e, &p).await.revision;
+    e.dienst
+        .einstellungen(&p, "Raum", "Antworte knapp.", false, &rev)
+        .await
+        .unwrap();
+    let f = e
+        .tor
+        .vor_versand(real_auftrag("r1", &p, "g1", vec![], "F"))
+        .await
+        .unwrap();
+    let nachrichten: Vec<crate::llm_client::StreamMessage> = f
+        .nachrichten
+        .iter()
+        .map(|n| crate::llm_client::StreamMessage::new("user", n.text.clone()))
+        .collect();
+    assert!(
+        vorpruefung::pflicht(&nachrichten).is_err(),
+        "ohne Prüfung gesperrt"
+    );
+    let datei = bestaetigungsdatei(&e);
+    vorpruefung::mit(e.tor.vorpruefung(&f.schein), async {
+        assert!(vorpruefung::pflicht(&nachrichten).is_ok());
+        assert!(vorpruefung::pruefen().await.is_ok());
+        let cli = vorpruefung::fuer_blockierend().expect("CLI bekommt die Prüfung");
+        let c = cli.clone();
+        assert!(tokio::task::spawn_blocking(move || (c.0)()).await.unwrap());
+        std::fs::remove_file(&datei).unwrap();
+        assert!(
+            vorpruefung::pruefen().await.is_err(),
+            "HTTP: kein weiterer Versuch"
+        );
+        assert!(
+            !tokio::task::spawn_blocking(move || (cli.0)())
+                .await
+                .unwrap(),
+            "CLI: kein Prozessstart"
+        );
+    })
+    .await;
+    e.tor.verwerfen(f.schein);
+}

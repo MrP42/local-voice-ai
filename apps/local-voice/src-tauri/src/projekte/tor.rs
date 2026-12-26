@@ -782,7 +782,8 @@ pub(crate) fn raum_anweisungen_text(anweisungen: &str) -> String {
         .take(super::dienst::MAX_ANWEISUNGEN)
         .collect();
     format!(
-        "{RAUM_ANWEISUNGEN_KOPF}\n<<<raumanweisungen>>>\n{}\n<<<ende raumanweisungen>>>",
+        "{RAUM_ANWEISUNGEN_KOPF}\n{}\n{}\n<<<ende raumanweisungen>>>",
+        vorpruefung::RAUM_MARKE,
         maskieren(&a)
     )
 }

@@ -1305,6 +1305,22 @@ pub struct CallOptions {
     /// Gesetzt: jede vollstaendige stdout-Zeile geht schon waehrend des Laufs hierhin (Denkschritte
     /// der Codex-CLI fuer die Denk-Anzeige, lva#485). Nur ohne Vorschau; das Ergebnis aendert sich nicht.
     pub stdout_zeile: Option<Zeilenabgriff>,
+    /// Gesetzt: unmittelbar vor dem Prozessstart (nach der Proxyeinrichtung) gefragt; `false` startet
+    /// nichts und endet mit [`VORSTART_ABGELEHNT`] (lva#1242 X1: Raum-Anweisungen, Widerruf).
+    pub vorstart: Option<Vorstart>,
+}
+
+/// Antwort von `call_with_options`, wenn die Vorstartprüfung nein sagt. Es lief kein Prozess.
+pub const VORSTART_ABGELEHNT: &str = "cli_vorstart_abgelehnt";
+
+/// Prüfung unmittelbar vor dem Prozessstart, im Blocking-Thread des Aufrufs (synchron).
+#[derive(Clone)]
+pub struct Vorstart(pub std::sync::Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl std::fmt::Debug for Vorstart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Vorstart")
+    }
 }
 
 /// Empfaenger fuer stdout-Zeilen eines laufenden CLI-Aufrufs.
