@@ -2628,6 +2628,28 @@ const DICTATE_BINDING: &str = "dictate_input";
 struct TranslateEmitter {
     app: tauri::AppHandle,
     tracker: Arc<crate::translator::JobTracker>,
+    /// Herkunft jedes Ereignisses (lva#1256): [`strom_kennung`] von Original und
+    /// Sprache. Die Oberfläche nimmt nur Ereignisse ihres eigenen Auftrags an,
+    /// auch bei Cachetreffern und neben einer Bibliotheksübersetzung.
+    kennung: String,
+}
+
+/// Kennung eines Übersetzungsstroms: FNV-1a (64 Bit, hex) über das getrimmte
+/// Original, ein Nullzeichen und die Sprache. Dieselbe Rechnung steht in
+/// `src/lib/reader/stromKennung.ts`; der Vertragstest prüft beide gegeneinander.
+pub(crate) fn strom_kennung(text: &str, target_lang: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text
+        .trim()
+        .as_bytes()
+        .iter()
+        .chain(std::iter::once(&0u8))
+        .chain(target_lang.as_bytes())
+    {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 impl crate::translator::TranslateObserver for TranslateEmitter {
@@ -2637,6 +2659,7 @@ impl crate::translator::TranslateObserver for TranslateEmitter {
         let _ = self.app.emit(
             "tts-translate-start",
             serde_json::json!({
+                "kennung": self.kennung,
                 "total": info.total,
                 "chapters": info.chapters,
                 "totalChars": info.total_chars,
@@ -2650,6 +2673,7 @@ impl crate::translator::TranslateObserver for TranslateEmitter {
         let _ = self.app.emit(
             "tts-translate-chunk",
             serde_json::json!({
+                "kennung": self.kennung,
                 "index": info.index,
                 "total": info.total,
                 "chapter": info.chapter,
@@ -2787,8 +2811,15 @@ fn uebersetzung_nachschlagen(
     let text = text.trim();
     if let Some(p) = page_id.filter(|p| !p.trim().is_empty()) {
         let pfad = dir.join(format!("{}.txt", correction_key(p, text, target_lang)));
-        if let Some(korrektur) = lies_uebersetzung(&pfad)? {
-            return Ok(Some(korrektur));
+        // Eine leere Korrektur ist eine Korrektur (lva#1256): der Nutzer hat das Feld
+        // geleert. Sie darf beim Nachladen nicht zur maschinellen Fassung zurückfallen.
+        match std::fs::read_to_string(&pfad) {
+            Ok(korrektur) => return Ok(Some(korrektur)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                log::warn!("translation unreadable: {e}");
+                return Err(format!("Übersetzung nicht lesbar: {e}"));
+            }
         }
     }
     lies_uebersetzung(&dir.join(format!("{}.txt", translation_key(text, target_lang))))
@@ -2814,7 +2845,11 @@ fn fruehere_angebot(
     let eigene = page_id.filter(|p| !p.trim().is_empty()).is_some_and(|p| {
         texte
             .iter()
-            .any(|t| lies(correction_key(p, t, target_lang)).is_some())
+            // Auch eine leere eigene Korrektur schließt das Angebot aus (lva#1256).
+            .any(|t| {
+                dir.join(format!("{}.txt", correction_key(p, t, target_lang)))
+                    .exists()
+            })
     });
     if eigene {
         return None;
@@ -2841,6 +2876,7 @@ async fn run_translate_job(
     let observer = TranslateEmitter {
         app: app.clone(),
         tracker: tracker.clone(),
+        kennung: strom_kennung(&text, &target_lang),
     };
     // Fertige Abschnitte liegen auf Platte: nach einem Fehler oder Abbruch
     // setzt der nächste Aufruf dort fort.
@@ -2867,6 +2903,7 @@ async fn run_translate_job(
     let _ = app.emit(
         "tts-translate-done",
         serde_json::json!({
+            "kennung": strom_kennung(&text, &target_lang),
             "textKey": key,
             "lang": target_lang,
             "ok": outcome.is_ok(),
@@ -4144,6 +4181,7 @@ impl TtsManager {
             let observer = TranslateEmitter {
                 app: self.app.clone(),
                 tracker: Arc::new(crate::translator::JobTracker::new(target_lang, "")),
+                kennung: strom_kennung(trimmed, target_lang),
             };
             observer.started(&crate::translator::StartInfo {
                 total: 1,
@@ -4252,11 +4290,14 @@ impl TtsManager {
         text: &str,
         target_lang: &str,
     ) -> Result<Option<String>, String> {
+        // Ohne Datenordner ist nichts bestätigt abwesend (Codex zu lva#1256): sonst
+        // gäbe die Oberfläche das Feld frei und eine lesbare Korrektur würde beim
+        // nächsten Schreiben ersetzt.
         match translation_base(&self.app) {
             Some(base) => {
                 uebersetzung_nachschlagen(&base.join("translations"), page_id, text, target_lang)
             }
-            None => Ok(None),
+            None => Err("Datenordner für Übersetzungen nicht ermittelbar".to_string()),
         }
     }
 
@@ -9380,5 +9421,46 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         assert_eq!(std::fs::read(dir.join("k.txt")).unwrap(), alt);
         let reste: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(reste.len(), 1);
+    }
+
+    /// Vertrag mit `src/lib/reader/stromKennung.ts` (lva#1256): gleiche Werte.
+    #[test]
+    fn strom_kennung_wie_in_der_oberflaeche() {
+        assert_eq!(
+            super::strom_kennung("Ein Satz. Über Ärger.", "English"),
+            "a4739a18e4edaefc"
+        );
+        assert_eq!(super::strom_kennung("  x ", "French"), "bb1e59ed90e79785");
+    }
+
+    /// Leere Korrektur der Seite verdeckt die maschinelle Fassung (lva#1256).
+    #[test]
+    fn leere_korrektur_faellt_nicht_auf_die_maschine_zurueck() {
+        let dir = std::env::temp_dir().join(format!(
+            "lva-1256-leer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "Ein Satz.";
+        let maschine = dir.join(format!("{}.txt", super::translation_key(text, "English")));
+        std::fs::write(&maschine, "One sentence.").unwrap();
+        let korrektur = dir.join(format!(
+            "{}.txt",
+            super::correction_key("p1", text, "English")
+        ));
+        std::fs::write(&korrektur, "").unwrap();
+        assert_eq!(
+            super::uebersetzung_nachschlagen(&dir, Some("p1"), text, "English").unwrap(),
+            Some(String::new())
+        );
+        assert_eq!(
+            super::uebersetzung_nachschlagen(&dir, Some("p2"), text, "English").unwrap(),
+            Some("One sentence.".to_string())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

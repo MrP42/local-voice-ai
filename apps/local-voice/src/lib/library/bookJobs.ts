@@ -12,6 +12,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
+import { stromKennung } from "@/lib/reader/stromKennung";
 import { markTranslated } from "./versions";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
@@ -49,6 +50,8 @@ let counter = 0;
 const cancelled = new Set<string>();
 /** Nur während des eigenen Aufrufs zählen Übersetzungsschritte (Vorlesen meldet dieselben Events). */
 let ownTranslation: string | null = null;
+/** Kennung des eigenen Übersetzungsstroms (Text + Zielsprache, wie im Kern). */
+let ownKennung: string | null = null;
 let ownKi: string | null = null;
 const BUSY_RETRY_MS = 4000;
 
@@ -100,14 +103,19 @@ function bindEvents() {
       if (run) update(run.id, { done: e.payload.done, total: e.payload.total });
     },
   );
-  void listen<{ index: number; total: number }>("tts-translate-chunk", (e) => {
-    const run = jobs.find((j) => j.id === ownTranslation);
-    if (run)
-      update(run.id, {
-        done: Math.min(run.done + 1, e.payload.total),
-        total: e.payload.total,
-      });
-  });
+  void listen<{ index: number; total: number; kennung?: string }>(
+    "tts-translate-chunk",
+    (e) => {
+      // Nur Abschnitte des eigenen Auftrags zählen (lva#1256).
+      if (e.payload.kennung !== ownKennung) return;
+      const run = jobs.find((j) => j.id === ownTranslation);
+      if (run)
+        update(run.id, {
+          done: Math.min(run.done + 1, e.payload.total),
+          total: e.payload.total,
+        });
+    },
+  );
 }
 
 /** Nächsten wartenden Auftrag einer Spur starten. */
@@ -134,10 +142,12 @@ async function run(job: BookJob): Promise<BookJobResult> {
         return { job, ok: false, error: "book_ai:page_without_text" };
       const r = await whenFree(job, async () => {
         ownTranslation = job.id;
+        ownKennung = stromKennung(text, job.target!);
         try {
           return await commands.ttsTranslate(text, job.target!);
         } finally {
           ownTranslation = null;
+          ownKennung = null;
         }
       });
       if (r.status === "error") return { job, ok: false, error: r.error };

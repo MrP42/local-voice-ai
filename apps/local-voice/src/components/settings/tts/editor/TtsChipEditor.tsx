@@ -427,6 +427,10 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
   const mirrorRef = useRef<HTMLDivElement>(null);
 
   const valueRef = useRef(value);
+  /** Schreibschutz auch für den Ersatzweg und programmatisches Einfügen
+   *  (lva#1256): `readOnly` der textarea hält nur Tastatur und Maus auf. */
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   useEffect(() => {
     valueRef.current = value;
   }, [value]);
@@ -528,6 +532,7 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
    */
   const execInsert = useCallback(
     (ta: HTMLTextAreaElement, start: number, end: number, insert: string) => {
+      if (readOnlyRef.current) return;
       if (insert === "" && start === end) return;
       ta.focus();
       ta.setSelectionRange(start, end);
@@ -782,6 +787,10 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (readOnlyRef.current) {
+      event.preventDefault();
+      return;
+    }
     const ta = event.currentTarget;
     const raw = event.clipboardData.getData("text/plain");
     if (takePaste(ta, ta.selectionStart, ta.selectionEnd, raw))

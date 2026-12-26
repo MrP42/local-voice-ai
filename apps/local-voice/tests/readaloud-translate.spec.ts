@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { titleId } from "../src/lib/kurzbuch/kurzbuch";
+import { stromKennung } from "../src/lib/reader/stromKennung";
 
 // Vorlesen: Übersetzung und Zusammenfassung zeigen Fortschritt und lassen sich
 // abbrechen, haben ein Menü (Skript prüfen …), und die Sprecher der Übersetzung
@@ -254,11 +255,35 @@ const open = async (page: Page) => {
   await page.locator("textarea").first().fill(ORIGINAL);
 };
 
-const emit = (page: Page, name: string, payload: unknown) =>
-  page.evaluate(
-    ([name, payload]) => (window as unknown as { __emit: (n: string, p: unknown) => void }).__emit(name as string, payload),
-    [name, payload] as const,
+/** Ereignisse eines Übersetzungsauftrags tragen wie im Kern dessen Kennung
+ *  (lva#1256): ohne Angabe die des letzten `tts_translate`-Aufrufs. */
+const mitKennung = async (page: Page, name: string, payload: unknown) => {
+  if (!name.startsWith("tts-translate-")) return payload;
+  const p = payload as Record<string, unknown>;
+  if ("kennung" in p) return payload;
+  const letzte = await page.evaluate(() =>
+    (
+      (window as unknown as { __calls: [string, Record<string, unknown>][] })
+        .__calls ?? []
+    )
+      .filter(([c]) => c === "tts_translate")
+      .at(-1),
   );
+  if (!letzte) return payload;
+  const args = letzte[1] as { text: string; targetLang: string };
+  return { ...p, kennung: stromKennung(args.text, args.targetLang) };
+};
+const emit = async (page: Page, name: string, payload: unknown) => {
+  const mit = await mitKennung(page, name, payload);
+  return page.evaluate(
+    ([name, payload]) =>
+      (window as unknown as { __emit: (n: string, p: unknown) => void }).__emit(
+        name as string,
+        payload,
+      ),
+    [name, mit] as const,
+  );
+};
 const finish = (page: Page, cmd: string, value: unknown, error?: string) =>
   page.evaluate(
     ([cmd, value, error]) =>
@@ -859,12 +884,13 @@ test("nach dem Sprachwechsel nimmt das Feld bis zum Treffer keine Eingaben an (l
   await editor.press("Control+End");
   await page.keyboard.type(" Plus.");
   await page.getByTestId("lang-tab-French").click();
-  // Noch der englische Text, aber gesperrt: Eingaben gehen nicht verloren,
+  // Gesperrt und ohne fremden Text (lva#1256, Codex issuecomment-8095829959
+  // Auflage 1: „fremden Text ausblenden“): Eingaben gehen nicht verloren,
   // weil keine angenommen werden.
   await expect(editor).toHaveAttribute("readonly", "");
   await editor.focus();
   await page.keyboard.type(" Weg.");
-  await expect(editor).toHaveValue("Good day. Plus.");
+  await expect(editor).toHaveValue("");
   await page.evaluate(() =>
     (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish("lang:French", null),
   );
@@ -1022,6 +1048,139 @@ test("Verlauf je Original: „Af“ und „FA“ teilen keine Schritte (lva#1249
   await editor.press("Control+z");
   await page.waitForTimeout(300);
   await expect(editor).toHaveValue(geladen);
+});
+
+const abschnitt = (text: string, extra: Record<string, unknown> = {}) => ({
+  index: 0,
+  total: 2,
+  chapter: 0,
+  chapters: 1,
+  chapterTitle: "",
+  text,
+  cached: false,
+  ...extra,
+});
+const einfuegen = (page: Page, text: string) =>
+  page.evaluate((text) => {
+    const ta = [...document.querySelectorAll("textarea")].find(
+      (t) => t.offsetParent !== null,
+    )!;
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, text);
+
+test("Treffer mit Korrektur: Start, Abschnitt, Ende und Strg+Z behalten die Korrektur (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Hello.", { cached: true }));
+  await finish(page, "tts_translate", "<Erzählerin> Hello.\n<Erzähler> Hi all.");
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await editor.focus();
+  await editor.press("Control+z");
+  await page.waitForTimeout(1200);
+  await expect(editor).toHaveValue("Good day.");
+  expect((await langStore(page)).English).toBe("Good day.");
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+});
+
+test("beide Lesungen gehalten: Tippen und Einfügen gesperrt, danach kommt die Korrektur (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__holdLang = "English";
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveAttribute("readonly", "");
+  await expect(editor).toHaveValue("");
+  await editor.focus();
+  await page.keyboard.type("Weg.");
+  await einfuegen(page, "Eingefügt.");
+  await expect(editor).toHaveValue("");
+  await page.evaluate(() =>
+    (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish("lang:English", null),
+  );
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+
+  // Zweite Lesung nach dem Auftragsende hält ebenfalls.
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__holdLang = "English";
+  });
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+  await finish(page, "tts_translate", "<Erzählerin> Hello.");
+  await expect(editor).toHaveAttribute("readonly", "");
+  await editor.focus();
+  await page.keyboard.type("Weg.");
+  await einfuegen(page, "Eingefügt.");
+  await page.evaluate(() =>
+    (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish("lang:English", null),
+  );
+  await expect(editor).toHaveValue("Good day.");
+  await page.waitForTimeout(1200);
+  expect(await editor.inputValue()).not.toContain("Weg.");
+  expect(await editor.inputValue()).not.toContain("Eingefügt.");
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+});
+
+test("Sprachwechsel mit Lesefehler: Abspielen und Speichern gesperrt, keine Kernaufrufe (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__failLang = "French";
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(page.getByTestId("translation-load-error")).toBeVisible();
+  const vorher = (await calls(page)).length;
+  await expect(page.getByTestId("reader-play")).toBeDisabled();
+  await page.getByTestId("reader-play").click({ force: true });
+  await page.getByTestId("tts-action-save").click({ force: true });
+  await page.waitForTimeout(800);
+  const danach = (await calls(page)).slice(vorher).map(([c]) => c);
+  expect(
+    danach.filter((c) => /^tts_(speak|save|translate$|store_translation)/.test(c)),
+  ).toEqual([]);
+});
+
+test("fremde Übersetzungsereignisse erreichen das Feld nicht (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  const fremd = stromKennung("Ein ganz anderer Text.", "English");
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40, kennung: fremd });
+  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Fremd.", { kennung: fremd }));
+  await emit(page, "tts-translate-done", { kennung: fremd, text: "<Erzählerin> Fremd." });
+  await page.waitForTimeout(500);
+  await expect(page.getByText("Fremd.", { exact: true })).toHaveCount(0);
+  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Eigen."));
+  await expect(page.getByText("Eigen.", { exact: true })).toBeVisible();
+  await finish(page, "tts_translate", "<Erzählerin> Eigen.");
+  await expect(editor).toHaveValue("Good day.");
+  expect(await editor.inputValue()).not.toContain("Fremd.");
 });
 
 const kiDoc = (n: number, tpl: string) => ({
