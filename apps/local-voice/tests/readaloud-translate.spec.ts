@@ -122,6 +122,8 @@ test.beforeEach(async ({ page }) => {
               else failsFor[id] -= 1;
               throw "Seitenzustand nicht lesbar";
             }
+            const delay = (w.__loadDelayFor as Record<string, number> | undefined)?.[id];
+            if (delay) await new Promise((r) => setTimeout(r, delay));
             const states = w.__pageStates as Record<string, string> | undefined;
             if (states && id in states) return states[id];
             return (w.__pageState as string | undefined) ?? null;
@@ -408,6 +410,21 @@ test("ein verspätetes Diktat landet nicht auf Seite B, sondern auf einer neuen 
     ([c, a]) => c === "page_state_save" && (a as { id?: string }).id === "pn",
   );
   expect(JSON.stringify(neu)).toContain("Diktierter Satz.");
+});
+
+test("ein Diktat, das endet, während Seite B noch lädt, landet auf einer neuen Seite (lva#1250)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { __loadDelayFor: Record<string, number> }).__loadDelayFor = { pb: 2500 };
+  });
+  await zweiSeiten(page, "Text von B.");
+  await page.getByTestId("tts-action-dictate").click();
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "tts_dictate_start")).toBe(true);
+  await page.locator(".tts-pages__list").getByText("Seite B", { exact: true }).first().click();
+  await page.getByTestId("tts-action-dictate").click();
+  await finish(page, "tts_dictate_stop", "Diktierter Satz.");
+  await expect.poll(async () => (await calls(page)).some(([c]) => c === "pages_create")).toBe(true);
+  await page.waitForTimeout(3000);
+  expect(await gespeichertFuerB(page, "Diktierter Satz.")).toHaveLength(0);
 });
 
 test("ein verspäteter Webimport landet nicht auf Seite B, sondern auf einer neuen Seite (lva#1250)", async ({ page }) => {

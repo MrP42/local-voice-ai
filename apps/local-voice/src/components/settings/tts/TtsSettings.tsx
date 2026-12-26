@@ -553,7 +553,9 @@ export const TtsSettings = () => {
     pageLoaded.current &&
     stand.seite !== null &&
     ladeNr.current === stand.nr &&
-    textSeite.current === stand.seite;
+    textSeite.current === stand.seite &&
+    // Lädt schon eine andere Seite, gilt der alte Stand nicht mehr (lva#1250).
+    activePageRef.current === stand.seite;
   /** Rückgängig nur auf dem geladenen Stand, auf dem die Änderung geschah, und
    *  nur, solange der Text noch das Ergebnis der Änderung ist. */
   const rueckgaengig = (previousText: string, nachText: string) => {
@@ -5144,7 +5146,8 @@ export const TtsSettings = () => {
         // Rueckgaengig / Wiederherstellen nur im Modus „Bearbeiten“, wo es
         // etwas rueckgaengig zu machen gibt (ADR-0027 E6). Die Hilfe kommt
         // ueber Profilmenue ▸ Hilfe oder F1 (E4), kein eigener Knopf.
-        viewMode === "edit" ? (
+        // Lädt die Seite, ist auch die Historie gesperrt (lva#1250).
+        viewMode === "edit" && !seiteGesperrt ? (
           <HistoryButtons
             past={history.past}
             future={history.future}
