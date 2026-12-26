@@ -59,12 +59,15 @@ const chatSetup = async (page: Page, breite: number, hoehe: number) => {
   await openRecordings(page, breite, hoehe);
   // m2 liegt in zwei Ordnern mit je einem Suite-Projekt: die Person wählt das Projekt.
   await pickMeeting(page, "m2");
-  await page
-    .getByRole(breite < 620 ? "tab" : "button", {
-      name: "Fragen",
-      exact: true,
-    })
-    .click();
+  // Seit lva#1024/#1025 fragt man die geöffnete Besprechung im schwebenden
+  // Feld (Statuszeile, schmal Menü „Mehr“); „Fragen“ in der Modulleiste (Y6,
+  // lva#1028) fragt alle Besprechungen.
+  if (breite < 620) {
+    await page.getByTestId("meeting-menu").click();
+    await page.getByTestId("menu-chat").click();
+  } else {
+    await page.getByTestId("status-ask").click();
+  }
   return page.getByTestId("chat-panel");
 };
 
