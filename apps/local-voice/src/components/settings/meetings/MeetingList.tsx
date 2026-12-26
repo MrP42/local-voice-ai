@@ -161,7 +161,8 @@ interface MeetingListProps {
   /** lva#1029: Knopf „Suche und Befehle“ neben dem Suchfeld. */
   commandSearch?: React.ReactNode;
   overviewEl: HTMLElement;
-  onOverview: () => void;
+  /** Übersicht zeigen; `leisteOffen` lässt die Projektleiste offen (Auswählen). */
+  onOverview: (optionen?: { leisteOffen?: boolean }) => void;
   onAskAll: () => void;
   onOverviewPrepSlot: (el: HTMLDivElement | null) => void;
 }
@@ -927,7 +928,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
               setPmMode(false);
               setSelecting((on) => !on);
               setSelectedIds([]);
-              onOverview();
+              onOverview({ leisteOffen: true });
             },
           },
           ...(onStartProjectMinutes
@@ -946,7 +947,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                     setSelecting(false);
                     setPmIds([]);
                     setPmMode((on) => !on);
-                    onOverview();
+                    onOverview({ leisteOffen: true });
                   },
                 },
               ]
