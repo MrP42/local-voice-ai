@@ -52,7 +52,7 @@ export const RaumEinstellungen: React.FC<{
     setLaeuft(true);
     setFehler("");
     try {
-      auspacken(
+      const neu = auspacken(
         await commands.projektEinstellungen(
           projekt.id,
           name,
@@ -62,6 +62,13 @@ export const RaumEinstellungen: React.FC<{
         ),
       );
       meldeProjekte("projekte");
+      // Teilerfolg: gespeichert, aber auf diesem Gerät nicht bestätigt. Der Dialog bleibt offen und
+      // ein erneutes Speichern (mit dem neuen Stand) holt die Bestätigung nach.
+      if (neu.instructions && !neu.instructionsConfirmed) {
+        setStand(neu.revision);
+        setFehler(t("projektRaum.einstellungen.teilweise"));
+        return;
+      }
       onOpenChange(false);
     } catch (e) {
       setFehler(fehlerText(e, t));

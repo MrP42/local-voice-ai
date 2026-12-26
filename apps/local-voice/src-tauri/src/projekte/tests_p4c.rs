@@ -3181,7 +3181,12 @@ async fn raum_anweisungen_binden_den_schein_und_eine_alte_bestaetigung_gilt_nich
         .unwrap();
     assert!(alle_texte(&f).contains("Antworte knapp."));
     assert!(f.schein.raum_anweisungen().is_some());
+    // Die Kurzprüfung vor jedem Transportversuch (llm_versand::vorpruefung) sagt bis jetzt ja ...
+    let vorab = e.tor.vorpruefung(&f.schein);
+    assert!(vorab().await);
     std::fs::remove_file(bestaetigungsdatei(&e)).unwrap();
+    // ... und ohne Bestätigung nein: kein weiterer Versuch geht hinaus.
+    assert!(!vorab().await);
     assert!(
         !f.ist_widerrufen(),
         "ohne Speichern kein Widerruf, die Bindung muss greifen"

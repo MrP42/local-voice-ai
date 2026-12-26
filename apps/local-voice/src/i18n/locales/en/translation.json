@@ -11927,7 +11927,8 @@
       "klasse": "Protection class: {{klasse}}",
       "speichern": "Save",
       "abbrechen": "Cancel",
-      "unbestaetigt": "These instructions are not active yet. They apply once you save them here."
+      "unbestaetigt": "These instructions are not active yet. They apply once you save them here.",
+      "teilweise": "The name and instructions were saved, but their confirmation on this device was not. The instructions are therefore not active yet. Please save again."
     }
   },
   "firmenrichtlinie": {

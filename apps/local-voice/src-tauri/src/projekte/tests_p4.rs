@@ -641,7 +641,7 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
     let flach: String = rech.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         flach.contains(
-            "fn weg_modell( weg: Arc<dyn Modellweg>, ziel: FreigegebenesZiel, raum: Option<String>, )"
+            "fn weg_modell( weg: Arc<dyn Modellweg>, ziel: FreigegebenesZiel, raum: Option<String>, pruefung: Vorpruefung, )"
         ),
         "weg_modell nimmt nur ein vom Tor freigegebenes Ziel"
     );
@@ -651,6 +651,13 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
         2,
         "beide Aufrufer nehmen die Anweisungen aus dem Schein"
     );
+    assert_eq!(
+        rech.matches("let pruefung = ki.tor.vorpruefung(&schein);")
+            .count(),
+        2,
+        "beide Aufrufer prüfen vor jedem Versuch"
+    );
+    assert!(rumpf(rech, "weg_modell").contains("vorpruefung::mit(pruefung, weg.senden("));
     assert_eq!(rech.matches("weg.senden(").count(), 1, "ein Sendeweg");
     assert!(rumpf(rech, "weg_modell").contains("weg.senden("));
     assert!(
@@ -673,7 +680,9 @@ fn projektzweig_vor_versand_steht_vor_jedem_modellaufruf() {
     );
     for (var, _) in &belege {
         assert!(
-            rech.contains(&format!("weg_modell(ki.weg.clone(), {var}, raum)")),
+            rech.contains(&format!(
+                "weg_modell(ki.weg.clone(), {var}, raum, pruefung)"
+            )),
             "weg_modell bekommt das Ziel aus dem Tor ({var})"
         );
     }

@@ -11927,7 +11927,8 @@
       "klasse": "Schutzklasse: {{klasse}}",
       "speichern": "Speichern",
       "abbrechen": "Abbrechen",
-      "unbestaetigt": "Diese Anweisungen wirken noch nicht. Sie gelten erst, wenn du sie hier speicherst."
+      "unbestaetigt": "Diese Anweisungen wirken noch nicht. Sie gelten erst, wenn du sie hier speicherst.",
+      "teilweise": "Name und Anweisungen sind gespeichert, die Bestätigung auf diesem Gerät aber nicht. Die Anweisungen wirken deshalb noch nicht. Bitte speichere noch einmal."
     }
   },
   "firmenrichtlinie": {

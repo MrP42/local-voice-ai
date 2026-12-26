@@ -467,6 +467,33 @@ test.describe("Projekte als Räume im Chat", () => {
     ).toHaveCount(0);
   });
 
+  test("Raum-Einstellungen: Teilerfolg bleibt sichtbar und erneutes Speichern bestätigt (lva#1242)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(() => ((window as any).__bestaetigungScheitert = 1));
+    await seitenleiste(page);
+    await page.getByTestId("projekt-zeile").first().click();
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await page
+      .getByTestId("raum-einstellungen-anweisungen")
+      .fill("Antworte knapp.");
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    const dlg = page.getByTestId("raum-einstellungen");
+    await expect(page.getByRole("alert")).toContainText(
+      "Bestätigung auf diesem Gerät aber nicht",
+    );
+    await expect(dlg).toBeVisible();
+    await page.getByTestId("raum-einstellungen-speichern").click();
+    await expect(dlg).toHaveCount(0);
+    const staende = await page.evaluate(() =>
+      (window as any).__calls
+        .filter((c: any) => c.cmd === "projekt_einstellungen")
+        .map((c: any) => c.args.revision),
+    );
+    expect(staende).toEqual(["1", "2"]);
+  });
+
   test("Raum-Einstellungen: geänderter Stand wird gemeldet, nichts überschrieben", async ({
     page,
   }) => {

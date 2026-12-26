@@ -39,6 +39,7 @@ use super::{Fehler, Res};
 use crate::ablage::ki::{self, AuszugAntwort, HerkunftPruefung, KiBereich, Urteil, ZielAnbieter};
 use crate::ablage::speicher::Ablage;
 use crate::ablage::zusammenfuehren::Klasse as AblageKlasse;
+use crate::llm_versand::vorpruefung;
 use crate::settings::PostProcessProvider;
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -1360,6 +1361,44 @@ impl ProjektTor {
             .map_err(|_| Abbruch::RegisterDefekt)
     }
 
+    /// Die Kurzprüfung vor jedem Transportversuch (lva#1242 X1, Codex): Der Lauf ist nicht widerrufen,
+    /// das Projekt ist nicht archiviert, Klasse und Art.-9-Kennzeichen sind unverändert, und die frisch
+    /// wirksame Anweisungsnachricht (samt Bestätigung) ist genau die freigegebene. Wer sendet, legt sie
+    /// mit [`vorpruefung::mit`] um den Versand; jeder Versuch, auch eine Wiederholung, fragt sie. Die
+    /// ganze Menge des Scheins (Inhalte, Ablage) prüft weiterhin [`Self::schein_pruefen`] beim
+    /// Abschluss und bei der Fortsetzung.
+    pub fn vorpruefung(&self, s: &Versandschein) -> vorpruefung::Vorpruefung {
+        let kontext = self.kontext.clone();
+        let laeufe = s.wache.laeufe.clone();
+        let (request_id, nr) = (s.wache.request_id.clone(), s.wache.nr);
+        let (projekt, klasse, art9) = (s.projekt.clone(), s.projekt_klasse, s.projekt_art9);
+        let anweisungen = s.anweisungen.clone();
+        Arc::new(move || {
+            let (kontext, laeufe, request_id) =
+                (kontext.clone(), laeufe.clone(), request_id.clone());
+            let (projekt, anweisungen) = (projekt.clone(), anweisungen.clone());
+            Box::pin(async move {
+                let lebt = || {
+                    laeufe
+                        .sperren()
+                        .get(&request_id)
+                        .is_some_and(|l| l.nr == nr && !l.veraltet)
+                };
+                if !lebt() {
+                    return false;
+                }
+                let Ok(p) = kontext.projekt(&projekt).await else {
+                    return false;
+                };
+                !p.archived
+                    && klasse_aus_text(&p.data_class) == Some(klasse)
+                    && p.special_category == art9
+                    && wirksame_anweisungen(&p) == anweisungen
+                    && lebt()
+            })
+        })
+    }
+
     /// Prüft einen Schein gegen den frischen Zustand: Widerruf, Projekt (archiviert, Klasse, Art. 9),
     /// `stand`, alle Inhaltsmarken und alle Ablage-Marken. Jede Abweichung ist `Verspaetet` (der Widerruf
     /// selbst ebenfalls). Gemeinsam für [`Self::abschliessen`] und [`Self::fortsetzen`].
@@ -1748,7 +1787,10 @@ impl ProjektTor {
             ..
         } = self.vor_versand(a).await?;
         let roh = {
-            let call = versand.senden(&ziel, &nachrichten);
+            let call = vorpruefung::mit(
+                self.vorpruefung(&schein),
+                versand.senden(&ziel, &nachrichten),
+            );
             // Abbruch zuerst: Ein schon vorliegender Widerruf verhindert den Versand, statt mit ihm zu
             // wetteifern.
             tokio::select! {

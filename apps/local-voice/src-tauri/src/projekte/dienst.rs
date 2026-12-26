@@ -49,6 +49,9 @@ const MAX_TITEL: usize = 300;
 pub const MAX_ANWEISUNGEN: usize = 4000;
 /// Hoechstlaenge des Raumtitels in Zeichen (lva#1242 X2); längere Titel werden abgelehnt, nicht gekürzt.
 pub const MAX_RAUMTITEL: usize = 200;
+/// Raum-Einstellungen und Web-Freigabe laufen nacheinander, vom Lesen des Stands bis zum Schreiben der
+/// Bestätigung (lva#1242 X1): Eine zweite Änderung dazwischen könnte die Bestätigung sonst verfehlen.
+static RAUM_AENDERUNG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Freischaltung der KI im Projekt (lva#365 P4c-4, Codex-Auflage 3). Alle Wege (Chat, Sprache,
 /// Recherche, KI-Dokument, Stapel) laufen über das Versandtor (`tor.rs`); erst damit ist die Sperre
 /// aufgehoben.
@@ -495,6 +498,7 @@ impl ProjektDienst {
             return Err(Fehler::ungueltig("Die Anweisungen sind zu lang."));
         }
         let revision: i64 = revision.parse().map_err(|_| stand_veraltet())?;
+        let _reihe = RAUM_AENDERUNG.lock().await;
         let alt = self.verz.projekt_lesen(&self.principal, id).await?;
         let web_alt = alt.web_research_enabled == Some(true);
         let p = self
@@ -530,6 +534,7 @@ impl ProjektDienst {
 
     /// Web-Freigabe je Projekt (Opt-in, ADR-0026 Abschnitt 4); jede Aenderung wird protokolliert.
     pub async fn web_freigabe(&self, id: &str, an: bool) -> Res<SuiteProjekt> {
+        let reihe = RAUM_AENDERUNG.lock().await;
         let alt = self.verz.projekt_lesen(&self.principal, id).await?;
         let p = self
             .verz
@@ -547,6 +552,7 @@ impl ProjektDienst {
         self.widerrufen(id);
         // Die Anweisungen sind unberührt: eine gültige Bestätigung gilt für die neue Revision weiter.
         self.bestaetigungen_aendern(id, |b| b.mitnehmen(id, alt.revision, p.revision));
+        drop(reihe);
         self.protokoll(
             "web_freigabe",
             id,

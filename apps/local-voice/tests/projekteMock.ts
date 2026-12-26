@@ -691,7 +691,10 @@ export const installProjekteKontextMock = async (page: Page) => {
           p.title = args.titel.trim();
           p.instructions = args.anweisungen.trim() || null;
           p.web = args.web;
-          p.bestaetigt = p.instructions !== null;
+          // `__bestaetigungScheitert`: so oft schlägt das Schreiben der Bestätigung fehl (Teilerfolg).
+          const scheitert = (w.__bestaetigungScheitert ?? 0) > 0;
+          if (scheitert) w.__bestaetigungScheitert -= 1;
+          p.bestaetigt = p.instructions !== null && !scheitert;
           p.rev = (p.rev ?? 1) + 1;
           return projektSicht(p);
         }

@@ -44,6 +44,7 @@ pub fn sperrgrund_aus_text(text: &str) -> Option<&'static str> {
         grund::WIDERRUF_NACH_START,
         grund::ZIEL_GEWECHSELT,
         grund::QUELLEN_GEWECHSELT,
+        grund::PROJEKT_GEAENDERT,
     ]
     .into_iter()
     .find(|code| *code == wert)
@@ -75,6 +76,9 @@ pub mod grund {
     pub const ZIEL_GEWECHSELT: &str = "ziel_gewechselt";
     /// Die Freigabe war für andere Quellen ausgestellt als die, die gesendet werden.
     pub const QUELLEN_GEWECHSELT: &str = "quellen_gewechselt";
+    /// Die Vorprüfung des Aufrufers (Projekt: Anweisungen, Klasse, Widerruf) sagt nein
+    /// ([`super::vorpruefung`], lva#1242).
+    pub const PROJEKT_GEAENDERT: &str = "projekt_geaendert";
 }
 
 /// Feste Codes der CLI-Fehler ([`VersandFehler::Cli`]). Das sind die Präfixe, an denen
@@ -409,6 +413,7 @@ mod tests {
             grund::WIDERRUF_NACH_START,
             grund::ZIEL_GEWECHSELT,
             grund::QUELLEN_GEWECHSELT,
+            grund::PROJEKT_GEAENDERT,
         ] {
             let VersandFehler::Gesperrt { code, grund } = VersandFehler::gesperrt(g) else {
                 panic!("gesperrt() muss Gesperrt liefern");

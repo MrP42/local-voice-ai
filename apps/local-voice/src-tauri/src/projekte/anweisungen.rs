@@ -55,10 +55,16 @@ impl Bestaetigungen {
     }
 
     /// Liest, ändert und ersetzt die Datei unter der Schreibsperre, über eine eindeutige Zwischendatei
-    /// (ein Abbruch hinterlässt nie eine halbe Datei).
+    /// (ein Abbruch hinterlässt nie eine halbe Datei). Leer begonnen wird nur, wenn die Datei fehlt:
+    /// Ist sie da, aber (auch nur kurz) unlesbar, bricht das Schreiben ab, statt alle anderen
+    /// Bestätigungen zu überschreiben.
     pub fn aendern(pfad: &Path, f: impl FnOnce(&mut Self)) -> Result<(), String> {
         let _sperre = SCHREIBEN.lock().unwrap_or_else(|e| e.into_inner());
-        let mut b = Self::lesen(pfad);
+        let mut b: Self = match std::fs::read(pfad) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => return Err(e.to_string()),
+        };
         f(&mut b);
         let nr = ZWISCHEN.fetch_add(1, Ordering::Relaxed);
         let tmp: PathBuf = pfad.with_extension(format!("json.{}.{nr}.tmp", std::process::id()));
@@ -126,6 +132,10 @@ mod tests {
         assert!(!Bestaetigungen::lesen(&pfad).bestaetigt("p", "Knapp.", 5));
         std::fs::write(&pfad, b"kein json").unwrap();
         assert!(!Bestaetigungen::lesen(&pfad).bestaetigt("p", "Knapp.", 2));
+        // Eine unlesbare Datei wird nicht überschrieben (die anderen Bestätigungen bleiben, wenn sie
+        // wieder lesbar ist).
+        assert!(Bestaetigungen::aendern(&pfad, |b| b.setzen("q", "Neu.", 1)).is_err());
+        assert_eq!(std::fs::read(&pfad).unwrap(), b"kein json");
     }
 
     #[test]
