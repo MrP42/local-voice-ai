@@ -604,3 +604,58 @@ fn fehler_vor_dem_journal_widerruft_das_neue_token_trotzdem() {
     assert_eq!(plan.widerrufe, vec![wr("neu")]);
     assert!(!plan.wartend_weg);
 }
+
+/// lva#1252: Ein beschädigter Seitenindex wird beim Kopieren einer Seite nicht durch einen
+/// leeren ersetzt; nur ein fehlender beginnt leer.
+#[test]
+fn beschaedigter_index_wird_nicht_ersetzt() {
+    let t = beispiel();
+    let d = t.path();
+    let kaputt = br#"{"pages":[{"id":"page_1","ti"#;
+    schreibe(d, "projects/index.json", kaputt);
+    let quelle = d.join("projects/page_1");
+    let eintrag = json!({ "id": "page_1", "title": "A" });
+    assert!(seite_kopieren(d, &quelle, &eintrag, "(Kopie)", Some("page_77")).is_err());
+    assert_eq!(fs::read(d.join("projects/index.json")).unwrap(), kaputt);
+    // Fehlt der Index, beginnt er leer und erhält den neuen Eintrag.
+    fs::remove_file(d.join("projects/index.json")).unwrap();
+    assert_eq!(
+        seite_kopieren(d, &quelle, &eintrag, "(Kopie)", Some("page_78")).unwrap(),
+        "page_78"
+    );
+    let index: Value = lies_json(&d.join("projects/index.json")).unwrap();
+    assert_eq!(index["pages"][0]["id"], "page_78");
+}
+
+#[test]
+fn index_mit_unerwarteter_form_wird_nicht_ersetzt() {
+    // Gültiges JSON, aber `pages` ist keine Liste (lva#1252, Codex Runde 1): weder
+    // kopieren noch Index ersetzen.
+    let t = beispiel();
+    let d = t.path();
+    let quelle = d.join("projects/page_1");
+    let eintrag = json!({ "id": "page_1", "title": "A" });
+    for form in [
+        br#"{"pages":{"page_1":{"id":"page_1"}}}"#.as_slice(),
+        br#"[{"id":"page_1"}]"#.as_slice(),
+    ] {
+        schreibe(d, "projects/index.json", form);
+        assert!(seite_kopieren(d, &quelle, &eintrag, "(Kopie)", Some("page_79")).is_err());
+        assert_eq!(fs::read(d.join("projects/index.json")).unwrap(), form);
+        assert!(!d.join("projects/page_79").exists());
+    }
+}
+
+#[test]
+fn lies_json_streng_unterscheidet_fehlend_und_beschaedigt() {
+    let t = tempfile::tempdir().unwrap();
+    let p = t.path().join("x.json");
+    assert_eq!(lies_json_streng::<Value>(&p), Ok(None));
+    fs::write(&p, b"{ kaputt").unwrap();
+    assert!(lies_json_streng::<Value>(&p).is_err());
+    fs::write(&p, br#"{"a":1}"#).unwrap();
+    assert_eq!(
+        lies_json_streng::<Value>(&p).unwrap(),
+        Some(json!({"a": 1}))
+    );
+}

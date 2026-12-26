@@ -68,13 +68,29 @@ fn save(page_dir: &Path, turns: &[StoredTurn]) -> Result<(), String> {
 /// Wechsel anhängen; die ältesten über `MAX_TURNS` fallen weg.
 pub fn append(page_dir: &Path, turn: StoredTurn) -> Result<(), String> {
     let _guard = lock();
-    let mut turns = load(page_dir).unwrap_or_default();
+    // Nur ein fehlender Verlauf beginnt leer (lva#1252). Unlesbar: abbrechen, nichts
+    // schreiben. Beschädigt: die Datei bleibt als Kopie erhalten, dann neu beginnen.
+    let mut turns = match load(page_dir) {
+        Ok(turns) => turns,
+        Err(e) if e == "book_talk:history_broken" => {
+            beschaedigt_sichern(page_dir)?;
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
     turns.push(turn);
     if turns.len() > MAX_TURNS {
         let drop = turns.len() - MAX_TURNS;
         turns.drain(..drop);
     }
     save(page_dir, &turns)
+}
+
+/// Einen beschädigten Verlauf unter neuem Namen behalten (`gespraech.beschaedigt-<Zeit>.json`).
+fn beschaedigt_sichern(page_dir: &Path) -> Result<(), String> {
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
+    let kopie = ki_dir(page_dir).join(format!("gespraech.beschaedigt-{stamp}.json"));
+    std::fs::rename(path(page_dir), kopie).map_err(|_| "book_talk:history_unwritable".to_string())
 }
 
 pub fn clear(page_dir: &Path) -> Result<(), String> {
@@ -158,6 +174,42 @@ pub(crate) mod tests {
         assert_eq!(
             q(history_for_prompt(&turns, Book, 0)),
             ["buch", "spaeter-bis-900"]
+        );
+    }
+
+    #[test]
+    fn ein_unlesbarer_verlauf_wird_nicht_ersetzt() {
+        let dir = tempfile::tempdir().unwrap();
+        // Unlesbar (hier: ein Ordner an Stelle der Datei): Fehler, nichts geschrieben.
+        std::fs::create_dir_all(path(dir.path())).unwrap();
+        let t = turn("frage", "antwort", BookTalkScope::Book, 0);
+        assert_eq!(
+            append(dir.path(), t.clone()),
+            Err("book_talk:history_unreadable".to_string())
+        );
+        assert!(path(dir.path()).is_dir());
+    }
+
+    #[test]
+    fn ein_beschaedigter_verlauf_bleibt_als_kopie_erhalten() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ki_dir(dir.path())).unwrap();
+        std::fs::write(path(dir.path()), b"[{\"question\": abgeschnitten").unwrap();
+        append(dir.path(), turn("frage", "antwort", BookTalkScope::Book, 0)).unwrap();
+        assert_eq!(load(dir.path()).unwrap().len(), 1);
+        let kopien: Vec<_> = std::fs::read_dir(ki_dir(dir.path()))
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("gespraech.beschaedigt-")
+            })
+            .collect();
+        assert_eq!(kopien.len(), 1);
+        assert_eq!(
+            std::fs::read(kopien[0].path()).unwrap(),
+            b"[{\"question\": abgeschnitten"
         );
     }
 

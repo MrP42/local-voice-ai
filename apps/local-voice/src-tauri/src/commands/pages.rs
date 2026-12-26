@@ -230,8 +230,23 @@ fn write_state_merged(dir: &Path, incoming: &str) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{}".to_string(),
         Err(_) => return Err(STATE_NICHT_LESBAR.to_string()),
     };
+    if serde_json::from_str::<StateMap>(&previous).is_err() {
+        alten_stand_sichern(dir, &previous)?;
+    }
     let state = merge_state(&previous, incoming)?;
     write_atomic(&dir.join("state.json"), state.as_bytes())
+}
+
+/// Ist der vorhandene Stand kein gültiger Arbeitsstand (alter reiner Text oder
+/// beschädigtes JSON), bleibt er vor dem ersten Überschreiben als Kopie neben der
+/// Seite liegen (lva#1252). Danach ist `state.json` gültig, die Kopie entsteht einmal.
+fn alten_stand_sichern(dir: &Path, previous: &str) -> Result<(), String> {
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
+    write_atomic(
+        &dir.join(format!("state.vorher-{stamp}.txt")),
+        previous.as_bytes(),
+    )
+    .map_err(|_| "Alter Seitenzustand nicht gesichert, nichts überschrieben".to_string())
 }
 
 /// Vorschau aus dem Arbeitsstand: Whitespace zusammenziehen, hart kappen.
@@ -791,6 +806,29 @@ mod tests {
             state_lesen(kaputt.path()),
             Err(STATE_NICHT_LESBAR.to_string())
         );
+    }
+
+    /// lva#1252: Ein beschädigter Stand wird vor dem Überschreiben gesichert; ein
+    /// gültiger erzeugt keine Kopie.
+    #[test]
+    fn beschaedigter_stand_bleibt_als_kopie_erhalten() {
+        let dir = tempfile::tempdir().unwrap();
+        let kopien = |d: &Path| {
+            std::fs::read_dir(d)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("state.vorher-"))
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        std::fs::write(dir.path().join("state.json"), r#"{"text":"Hal"#).unwrap();
+        write_state_merged(dir.path(), r#"{"text":"Neu"}"#).unwrap();
+        assert_eq!(kopien(dir.path()), vec![r#"{"text":"Hal"#.to_string()]);
+        write_state_merged(dir.path(), r#"{"text":"Neuer"}"#).unwrap();
+        assert_eq!(kopien(dir.path()).len(), 1);
+        let leer = tempfile::tempdir().unwrap();
+        write_state_merged(leer.path(), r#"{"text":"Neu"}"#).unwrap();
+        assert!(kopien(leer.path()).is_empty());
     }
 
     #[test]

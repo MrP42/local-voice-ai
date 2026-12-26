@@ -120,6 +120,20 @@ fn lies_json<T: for<'de> Deserialize<'de>>(pfad: &Path) -> Option<T> {
     serde_json::from_slice(&roh).ok()
 }
 
+/// Wie [`lies_json`], aber nur eine fehlende Datei ist `None` (lva#1252). Ist sie da und
+/// nicht lesbar oder kein gültiges JSON, ein Fehler: Wer danach schreibt, ersetzte sonst
+/// den echten Bestand durch einen leeren.
+fn lies_json_streng<T: for<'de> Deserialize<'de>>(pfad: &Path) -> Result<Option<T>, String> {
+    let roh = match fs::read(pfad) {
+        Ok(roh) => roh,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} nicht lesbar: {e}", pfad.display())),
+    };
+    serde_json::from_slice(&roh)
+        .map(Some)
+        .map_err(|e| format!("{} beschädigt: {e}", pfad.display()))
+}
+
 fn entferne_datei(pfad: &Path) -> Result<(), String> {
     match fs::remove_file(pfad) {
         Ok(()) => Ok(()),
@@ -715,8 +729,24 @@ pub fn loeschen(data: &Path, name: &str) -> Result<(), String> {
 // Seitenindex (rohes JSON, Schema gehört `commands::pages`; unbekannte Felder bleiben)
 // ---------------------------------------------------------------------------
 
-fn index_laden(pfad: &Path) -> Value {
-    lies_json(pfad).unwrap_or_else(|| serde_json::json!({ "pages": [] }))
+/// Seitenindex laden. Fehlt er, beginnt er leer. Hat er eine unerwartete Form (kein
+/// Objekt, oder `pages` ist keine Liste), bricht das ab (lva#1252): Sonst ersetzte
+/// [`index_seiten`] die Seiten durch eine leere Liste, und der nächste Schreibvorgang
+/// verlöre alle Einträge.
+fn index_laden(pfad: &Path) -> Result<Value, String> {
+    let Some(index) = lies_json_streng::<Value>(pfad)? else {
+        return Ok(serde_json::json!({ "pages": [] }));
+    };
+    let form_ok = index
+        .as_object()
+        .is_some_and(|m| m.get("pages").is_none_or(Value::is_array));
+    if !form_ok {
+        return Err(format!(
+            "Seitenindex hat eine unerwartete Form, bleibt unverändert: {}",
+            pfad.display()
+        ));
+    }
+    Ok(index)
 }
 
 fn index_seiten(index: &mut Value) -> &mut Vec<Value> {
@@ -752,7 +782,7 @@ pub fn seite_kopieren(
     neue_id: Option<&str>,
 ) -> Result<String, String> {
     let pfad = data.join(PROJEKTE).join(INDEX);
-    let mut index = index_laden(&pfad);
+    let mut index = index_laden(&pfad)?;
     let id = match neue_id {
         Some(id) if gueltige_seite(id) => id.to_string(),
         Some(id) => return Err(format!("Ungültige Seiten-Kennung: {id}")),
@@ -816,7 +846,7 @@ fn index_entferne(
     if !pfad.is_file() {
         return Ok(());
     }
-    let mut index = index_laden(&pfad);
+    let mut index = index_laden(&pfad)?;
     let liste = index_seiten(&mut index);
     let vorher = liste.len();
     liste.retain(|e| {
@@ -1090,7 +1120,7 @@ pub fn umsetzen(data: &Path, sicherung: &str, plan: &Plan) -> Result<Umsetzung, 
 
     // 1. Kopien (aus dem Original, sonst aus der Sicherung).
     let index_sicherung: Value = lies_json(&dir.join(PROJEKTE).join(INDEX)).unwrap_or(Value::Null);
-    let index_jetzt = index_laden(&data.join(PROJEKTE).join(INDEX));
+    let index_jetzt = index_laden(&data.join(PROJEKTE).join(INDEX))?;
     for (alt, neu) in &plan.kopien {
         if data.join(PROJEKTE).join(neu).is_dir() {
             // Ordner da; Index-Eintrag ggf. nachtragen (seite_kopieren prüft beides).
@@ -1150,7 +1180,7 @@ pub fn umsetzen(data: &Path, sicherung: &str, plan: &Plan) -> Result<Umsetzung, 
         faellig.push(ordner);
     }
     let fortschritt_pfad = data.join(BIBLIOTHEK).join(FORTSCHRITT);
-    let fortschritt: Option<BTreeMap<String, String>> = lies_json(&fortschritt_pfad);
+    let fortschritt: Option<BTreeMap<String, String>> = lies_json_streng(&fortschritt_pfad)?;
     let gesicherter_fortschritt: BTreeMap<String, String> =
         lies_json(&dir.join(BIBLIOTHEK).join(FORTSCHRITT)).unwrap_or_default();
     // Nur Werte entfernen, die so gesichert sind; geprüft, bevor irgendetwas weggeht.
@@ -1271,7 +1301,7 @@ pub fn wiederherstellen_plan(data: &Path, name: &str) -> Result<Plan, String> {
     let dir = sicherungs_ordner(data, name)?;
     let manifest = pruefen(&dir)?;
     let mut plan = Plan::default();
-    let mut probe = index_laden(&data.join(PROJEKTE).join(INDEX));
+    let mut probe = index_laden(&data.join(PROJEKTE).join(INDEX))?;
     for (wurzel, gueltig) in [
         (PROJEKTE, gueltige_seite as fn(&str) -> bool),
         (BIBLIOTHEK, gueltiges_buch as fn(&str) -> bool),
@@ -1373,7 +1403,8 @@ pub fn wiederherstellen(data: &Path, name: &str, plan: &Plan) -> Result<Wiederhe
     let alt: BTreeMap<String, String> =
         lies_json(&dir.join(BIBLIOTHEK).join(FORTSCHRITT)).unwrap_or_default();
     let pfad = data.join(BIBLIOTHEK).join(FORTSCHRITT);
-    let mut jetzt: BTreeMap<String, String> = lies_json(&pfad).unwrap_or_default();
+    // Der aktuelle Fortschritt wird ergänzt, nie bei einem Lesefehler ersetzt (lva#1252).
+    let mut jetzt: BTreeMap<String, String> = lies_json_streng(&pfad)?.unwrap_or_default();
     let mut geaendert = false;
     for (k, v) in alt {
         match jetzt.get(&k) {
@@ -1404,7 +1435,7 @@ fn index_nachtragen(
     einheit: &str,
 ) -> Result<(), String> {
     let pfad = data.join(PROJEKTE).join(INDEX);
-    let mut index = index_laden(&pfad);
+    let mut index = index_laden(&pfad)?;
     let neu: Vec<Value> = if wurzel == PROJEKTE {
         vec![index_eintrag(index_sicherung, einheit)
             .unwrap_or_else(|| serde_json::json!({ "id": einheit, "title": "Seite" }))]
