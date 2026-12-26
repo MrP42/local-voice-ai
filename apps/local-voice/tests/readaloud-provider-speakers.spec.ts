@@ -976,7 +976,9 @@ test("Die Stimme gehört zur Seite: ein Seitenwechsel holt die Stimme der neuen 
   await expect.poll(async () => (await selects()).length).toBe(1);
 
   // Seite 2 hat Anton gespeichert: mit der Seite wechselt die Stimme.
+  // Nur die Seite in der Leiste: „Hörbuch“ heißt auch eine Tempo-Vorgabe.
   await page
+    .getByTestId("reader-nested")
     .getByText("Hörbuch", { exact: true })
     .click({ position: { x: 4, y: 4 } });
   // Eine Seite mit Text öffnet in der Leseansicht (lva#148).
@@ -990,7 +992,9 @@ test("Rechtsklick auf eine Seite öffnet ein Fluent-Menü statt des Browsermenü
 }) => {
   await setup(page, { engine: "provider:phonon", twoPages: true });
   await gotoReadAloud(page);
+  // Nur die Seite in der Leiste: „Hörbuch“ heißt auch eine Tempo-Vorgabe.
   await page
+    .getByTestId("reader-nested")
     .getByText("Hörbuch", { exact: true })
     .click({ button: "right", position: { x: 4, y: 4 } });
   const menu = page.getByRole("menu", { name: "Seiten" });
