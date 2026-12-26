@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { markdownToSpeech } from "../src/lib/speechText";
 import { withoutSpeakerSection } from "../src/lib/meetingSpeakerShares";
+import { meetingRow } from "./meetingRow";
 
 // Aufnahmen: "Vorlesen" fuer erzeugte Inhalte (Protokoll, Dokumente) ueber den vorhandenen
 // Befehl `tts_speak_text`, und der Status "Fertig" erscheint nirgends mehr (nur Laufendes
@@ -337,7 +338,12 @@ const withSecondMeeting = (page: Page) =>
 
 const openMinutes = async (page: Page) => {
   await openRecordings(page);
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  // Die Zeile der Übersicht: der Titel steht seit lva#1211 auch in der Leiste.
+  await page
+    .getByTestId("meeting-row")
+    .filter({ hasText: "Kundentermin Meyer" })
+    .first()
+    .click();
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
 };
 
@@ -564,7 +570,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     const toggle = page.getByTestId("minutes-readaloud-bar-toggle");
     const position = page.getByTestId("minutes-readaloud-bar-position");
     const openRecording = async (title: string) => {
-      await page.getByText(title, { exact: true }).click();
+      await meetingRow(page, title).click();
       await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
     };
 
@@ -763,7 +769,27 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     expect(
       await name.evaluate((el) => parseFloat(getComputedStyle(el).fontSize)),
     ).toBeLessThanOrEqual(12.5);
-    expect((await voice.boundingBox())!.width).toBeLessThan(220);
+    // Der Stimmblock darf mitwachsen (#1023, Codex zu lva#1259); es zählt, dass
+    // der Pfeil erreichbar bleibt, ein langer Name gekürzt wird und nichts
+    // überläuft, breit wie schmal.
+    expect(
+      await name.evaluate((el) => getComputedStyle(el).textOverflow),
+    ).toBe("ellipsis");
+    const bar = page.getByTestId("minutes-readaloud-bar");
+    const ohneUeberlauf = async () => {
+      expect(
+        await bar.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      ).toBe(true);
+      await expect(menuButton).toBeInViewport();
+      const v = (await voice.boundingBox())!;
+      const n = await name.boundingBox();
+      if (n) expect(n.x + n.width).toBeLessThanOrEqual(v.x + v.width + 0.5);
+    };
+    await ohneUeberlauf();
+    const breit = page.viewportSize()!;
+    await page.setViewportSize({ width: 480, height: breit.height });
+    await ohneUeberlauf();
+    await page.setViewportSize(breit);
 
     await menuButton.click();
     await page.getByRole("menuitem", { name: /^anna\b/ }).click();
@@ -1364,7 +1390,7 @@ test.describe("Status nur bei Laufendem und Fehlern", () => {
   test("Kopf der Detailansicht: fertig ohne Chip, Fehler und Verarbeitung mit Chip", async ({
     page,
   }) => {
-    await page.getByText("Kundentermin Meyer", { exact: true }).click();
+    await meetingRow(page, "Kundentermin Meyer").click();
     await expect(page.getByTestId("rec-detail-head")).toBeVisible();
     await expect(page.getByTestId("status-chip")).toHaveCount(0);
     await expect(page.getByTestId("rec-detail-head")).not.toContainText(
@@ -1374,12 +1400,12 @@ test.describe("Status nur bei Laufendem und Fehlern", () => {
     await expect(page.getByTestId("date-chip")).toBeVisible();
     await expect(page.getByTestId("duration-chip")).toBeVisible();
 
-    await page.getByText("Fehlerhafte Aufnahme", { exact: true }).click();
+    await meetingRow(page, "Fehlerhafte Aufnahme").click();
     const chip = page.getByTestId("status-chip");
     await expect(chip).toHaveText("Fehlgeschlagen");
     await expect(chip).toHaveClass(/text-red-500/);
 
-    await page.getByText("Laufende Aufnahme", { exact: true }).click();
+    await meetingRow(page, "Laufende Aufnahme").click();
     await expect(page.getByTestId("status-chip")).toHaveText(
       "Wird verarbeitet",
     );

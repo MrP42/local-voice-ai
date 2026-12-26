@@ -780,8 +780,18 @@ test("Touchziele bei 390 px: Menüzeilen und Leistenknöpfe sind mindestens 44 p
     return small;
   };
 
-  await editor.click({ button: "right", position: { x: 60, y: 200 } });
-  await page.getByRole("menuitem", { name: "Tag einfügen" }).click();
+  await expect(editor).toHaveValue("Ein Satz. Noch ein Satz.");
+  // Unter Last kann der erste Rechtsklick vor dem Umbau auf 390 px landen:
+  // wiederholen, bis das Kontextmenü steht.
+  const insertTag = page.getByRole("menuitem", { name: "Tag einfügen" });
+  await expect(async () => {
+    if (!(await insertTag.isVisible())) {
+      await page.keyboard.press("Escape");
+      await editor.click({ button: "right", position: { x: 60, y: 200 } });
+    }
+    await expect(insertTag).toBeVisible({ timeout: 2000 });
+  }).toPass();
+  await insertTag.click();
   await expect(
     page.getByRole("menuitem", { name: /Langsamer/ }).first(),
   ).toBeVisible();
@@ -976,7 +986,9 @@ test("Die Stimme gehört zur Seite: ein Seitenwechsel holt die Stimme der neuen 
   await expect.poll(async () => (await selects()).length).toBe(1);
 
   // Seite 2 hat Anton gespeichert: mit der Seite wechselt die Stimme.
+  // Nur die Seite in der Leiste: „Hörbuch“ heißt auch eine Tempo-Vorgabe.
   await page
+    .getByTestId("reader-nested")
     .getByText("Hörbuch", { exact: true })
     .click({ position: { x: 4, y: 4 } });
   // Eine Seite mit Text öffnet in der Leseansicht (lva#148).
@@ -990,7 +1002,9 @@ test("Rechtsklick auf eine Seite öffnet ein Fluent-Menü statt des Browsermenü
 }) => {
   await setup(page, { engine: "provider:phonon", twoPages: true });
   await gotoReadAloud(page);
+  // Nur die Seite in der Leiste: „Hörbuch“ heißt auch eine Tempo-Vorgabe.
   await page
+    .getByTestId("reader-nested")
     .getByText("Hörbuch", { exact: true })
     .click({ button: "right", position: { x: 4, y: 4 } });
   const menu = page.getByRole("menu", { name: "Seiten" });

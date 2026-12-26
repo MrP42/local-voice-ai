@@ -690,7 +690,11 @@ test("exporting a page asks for the voice rights before it packs voices", async 
     .getByRole("navigation")
     .getByRole("button", { name: "Vorlesen", exact: true })
     .click();
-  const row = page.getByText("Der Sturm", { exact: true }).first();
+  // Die Zeile in der Seitenliste, nicht der gleichnamige Titel in der Kopfzeile.
+  const row = page
+    .getByTestId("tts-pages")
+    .getByText("Der Sturm", { exact: true })
+    .first();
   // Am linken Rand des Titels: die Aktionen schweben rechts über der Zeile und
   // decken deren Mitte ab, sobald sie eingeblendet sind.
   await row.hover({ position: { x: 4, y: 4 } });

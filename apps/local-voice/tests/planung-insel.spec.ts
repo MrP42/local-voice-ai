@@ -765,8 +765,16 @@ test("Beenden sichert nur den eigenen von zwei echten Notiz-Entwürfen mit Debou
   // Nur die IPC-Grenze ist ersetzt: Entwürfe, Debounce, Register und Unmount
   // laufen über zwei echte Instanzen von useNotesAutosave.
   await page.evaluate(async () => {
-    const reactPath = "/node_modules/.vite/deps/react.js";
-    const domPath = "/node_modules/.vite/deps/react-dom_client.js";
+    // Dieselbe React-Instanz wie die App: Vite hängt an vorgebündelte
+    // Pakete eine Fassung (?v=…); ohne sie lädt der Test nach einem
+    // Neubündeln eine zweite Kopie („Invalid hook call“).
+    const wieDieApp = (pfad: string) =>
+      performance
+        .getEntriesByType("resource")
+        .map((e) => new URL(e.name).pathname + new URL(e.name).search)
+        .find((n) => n.startsWith(pfad + "?")) ?? pfad;
+    const reactPath = wieDieApp("/node_modules/.vite/deps/react.js");
+    const domPath = wieDieApp("/node_modules/.vite/deps/react-dom_client.js");
     const notesPath =
       "/src/components/settings/meetings/notes/useNotesAutosave.ts";
     const { default: React } = (await import(/* @vite-ignore */ reactPath)) as {

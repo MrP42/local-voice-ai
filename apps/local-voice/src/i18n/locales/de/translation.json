@@ -6342,7 +6342,8 @@
       "filter": {
         "group": "Personenfilter",
         "chip": "Person: {{name}}",
-        "remove": "Personenfilter „{{name}}“ entfernen"
+        "remove": "Personenfilter „{{name}}“ entfernen",
+        "saveFailed": "Die KI-Notizen ließen sich nicht speichern. Die Besprechung bleibt offen, damit die Änderung nicht verloren geht."
       },
       "dialog": {
         "title": "Personen verwalten",

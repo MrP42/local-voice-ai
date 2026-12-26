@@ -311,6 +311,10 @@ export const FollowPane: React.FC<{
 
   const userScrolled = () => {
     pausedUntil.current = Date.now() + FOLLOW_PAUSE_MS;
+    // Eine laufende Fahrt der App sofort anhalten, sonst zieht sie die
+    // Fläche gegen den Nutzer weiter bis zur alten Stelle.
+    const container = box.current;
+    container?.scrollTo({ top: container.scrollTop, behavior: "auto" });
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       timer.current = null;

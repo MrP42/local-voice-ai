@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { meetingRows } from "./meetingRow";
 
 // M4-P4d: Suche, Filter und Ordner in der Besprechungsliste gegen die
 // Tauri-Attrappe. Die Attrappe merkt sich jeden Aufruf in `window.__calls`.
@@ -199,7 +200,7 @@ const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await expect(page.getByText("Kundentermin Meyer")).toBeVisible();
+  await expect(meetingRows(page, "Kundentermin Meyer")).toBeVisible();
 };
 
 const searchbox = (page: Page) =>
@@ -221,7 +222,7 @@ const openFilter = async (page: Page) => {
 test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
   test("ohne Suchtext bleibt die bisherige Liste", async ({ page }) => {
     await openRecordings(page);
-    await expect(page.getByText("Teamrunde")).toBeVisible();
+    await expect(meetingRows(page, "Teamrunde")).toBeVisible();
     const list = await calls(page, "meetings_list");
     expect(list.length).toBeGreaterThan(0);
     expect(list[0].args).toEqual({ offset: 0, limit: 25 });
@@ -244,7 +245,7 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
       "waehrend des Tippens kein Aufruf",
     ).toHaveLength(0);
     await page.clock.runFor(1_000);
-    await expect(page.getByTestId("meeting-search-snippet")).toBeVisible();
+    await expect(page.getByTestId("meeting-row").getByTestId("meeting-search-snippet")).toBeVisible();
     let search = await calls(page, "meetings_search");
     expect(search).toHaveLength(1);
     expect(search[0].args.query).toBe("Budget");
@@ -286,7 +287,7 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
     // Leeren kehrt zur bisherigen Liste zurueck (meetings_list).
     const before = (await calls(page, "meetings_list")).length;
     await page.getByRole("button", { name: "Suche leeren" }).click();
-    await expect(page.getByText("Teamrunde")).toBeVisible();
+    await expect(meetingRows(page, "Teamrunde")).toBeVisible();
     expect((await calls(page, "meetings_list")).length).toBeGreaterThan(before);
   });
 
@@ -295,14 +296,14 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
   }) => {
     await openRecordings(page);
     await searchbox(page).fill("budget");
-    const snippet = page.getByTestId("meeting-search-snippet");
+    const snippet = page.getByTestId("meeting-row").getByTestId("meeting-search-snippet");
     await expect(snippet).toBeVisible();
     await expect(snippet.locator("mark")).toHaveText("Budget");
     // Maskiertes HTML bleibt Text, es entsteht kein <b>-Element.
     await expect(snippet).toContainText("Das <b> Budget für 2027 steht");
     await expect(snippet.locator("b")).toHaveCount(0);
     await expect(page.getByText("Treffer in: Transkript")).toBeVisible();
-    await expect(page.getByText("Teamrunde")).toHaveCount(0);
+    await expect(meetingRows(page, "Teamrunde")).toHaveCount(0);
   });
 
   test("Projektzeile setzt folder_id, „Alle Aufnahmen“ hebt es auf", async ({
@@ -310,7 +311,7 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
   }) => {
     await openRecordings(page);
     await projectRow(page, "Vertrieb").click();
-    await expect(page.getByText("Teamrunde")).toHaveCount(0);
+    await expect(meetingRows(page, "Teamrunde")).toHaveCount(0);
     const search = await calls(page, "meetings_search");
     expect(search.at(-1)!.args.filter.folder_id).toBe("f1");
     expect(search.at(-1)!.args.query).toBe("");
@@ -320,12 +321,12 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
     );
 
     await projectRow(page, "Alle Aufnahmen").click();
-    await expect(page.getByText("Teamrunde")).toBeVisible();
+    await expect(meetingRows(page, "Teamrunde")).toBeVisible();
 
     // Projekt und Suche zusammen.
     await projectRow(page, "Vertrieb").click();
     await searchbox(page).fill("Budget");
-    await expect(page.getByTestId("meeting-search-snippet")).toBeVisible();
+    await expect(page.getByTestId("meeting-row").getByTestId("meeting-search-snippet")).toBeVisible();
     const last = (await calls(page, "meetings_search")).at(-1)!;
     expect(last.args.query).toBe("Budget");
     expect(last.args.filter.folder_id).toBe("f1");
@@ -340,7 +341,7 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
     await popover.getByRole("button", { name: "7 Tage" }).click();
     await popover.getByRole("button", { name: "Import", exact: true }).click();
     await popover.getByRole("button", { name: "Mit Notizen" }).click();
-    await expect(page.getByText("Kundentermin Meyer")).toHaveCount(0);
+    await expect(meetingRows(page, "Kundentermin Meyer")).toHaveCount(0);
     const last = (await calls(page, "meetings_search")).at(-1)!;
     expect(last.args.filter.source).toBe("import");
     expect(last.args.filter.has_notes).toBe(true);
@@ -456,8 +457,8 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
       "aria-current",
       "true",
     );
-    await expect(page.getByText("Kundentermin Meyer")).toBeVisible();
-    await expect(page.getByText("Teamrunde")).toBeVisible();
+    await expect(meetingRows(page, "Kundentermin Meyer")).toBeVisible();
+    await expect(meetingRows(page, "Teamrunde")).toBeVisible();
   });
 
   test("Backend ohne Ordner-Antwort (null): Liste bleibt bedienbar", async ({
@@ -469,6 +470,6 @@ test.describe("Besprechungsliste: Suche, Filter, Ordner", () => {
     await openRecordings(page);
     await expect(projectRow(page, "Alle Aufnahmen")).toBeVisible();
     await expect(projectRow(page, /Vertrieb/)).toHaveCount(0);
-    await expect(page.getByText("Teamrunde")).toBeVisible();
+    await expect(meetingRows(page, "Teamrunde")).toBeVisible();
   });
 });

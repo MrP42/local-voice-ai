@@ -214,7 +214,7 @@ export const ReaderFolders: React.FC<{
               }}
               placeholder={t("tts.folders.search")}
               aria-label={t("tts.folders.search")}
-              data-testid="reader-search"
+              data-testid="reader-folders-search"
               className="h-9 w-full rounded-lg border border-mid-gray/30 bg-background ps-8 pe-8 text-sm text-text placeholder:text-text/60 focus-visible:border-logo-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-logo-primary/60 [&::-webkit-search-cancel-button]:hidden"
             />
             {query && (

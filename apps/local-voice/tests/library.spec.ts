@@ -2435,8 +2435,9 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   // Der Nutzer scrollt nach oben: das Hören läuft an eine andere Stelle,
   // die Fläche folgt nicht.
   const text = page.getByTestId("library-follow-text");
-  await text.evaluate((el) => (el.scrollTop = 0));
+  // Erst das Rad (hält eine noch laufende Fahrt an), dann nach oben.
   await text.dispatchEvent("wheel", { deltaY: -200 });
+  await text.evaluate((el) => (el.scrollTop = 0));
   await seekTo(page, 5);
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   await page.waitForTimeout(600);
@@ -2450,6 +2451,55 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   await page.getByTestId("library-follow-now").dispatchEvent("click");
   await expect(page.locator(".library-follow__p--now")).toBeInViewport({ ratio: 0.9 });
   await expect(page.getByTestId("library-follow-now")).toHaveCount(0);
+});
+
+test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", async ({
+  page,
+}) => {
+  await mitlesenSetup(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await openFollow(page);
+  const text = page.getByTestId("library-follow-text");
+  const top = () => text.evaluate((el) => el.scrollTop);
+  await expect.poll(top).toBe(0);
+  // Weite Fahrt nach unten anstoßen und mittendrin am Rad drehen.
+  await seekTo(page, 27);
+  await expect.poll(top).toBeGreaterThan(50);
+  const box = await text.boundingBox();
+  await page.mouse.move(box!.x + 50, box!.y + 50);
+  // Höchste Stelle ab dem Rad: fährt die App weiter und das Rad erst danach
+  // zurück, fiele das an der Endstelle allein nicht auf.
+  await text.evaluate((el) => {
+    const w = window as any;
+    el.addEventListener("wheel", () => (w.__hoechste = el.scrollTop), {
+      once: true,
+      capture: true,
+    });
+    el.addEventListener("scroll", () => {
+      if (w.__hoechste !== undefined)
+        w.__hoechste = Math.max(w.__hoechste, el.scrollTop);
+    });
+  });
+  const ruhe = text.evaluate(
+    (el) =>
+      new Promise<void>((resolve) => {
+        el.addEventListener("scrollend", () => resolve(), { once: true });
+        setTimeout(resolve, 2000);
+      }),
+  );
+  await page.mouse.wheel(0, -100);
+  // Erst wenn auch die eigene Radbewegung steht, zählt die Stelle.
+  await ruhe;
+  const held = await top();
+  const end = await text.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(held).toBeLessThan(end - 50);
+  // Die Fahrt zieht nicht weiter.
+  await page.waitForTimeout(600);
+  expect(await top()).toBe(held);
+  expect(
+    await page.evaluate(() => (window as any).__hoechste),
+  ).toBeLessThan(end - 50);
 });
 
 test("Mitlesen ohne Zeitachse (EPUB-Text + Hörbuch): anteilig und als „ungefähr“ gekennzeichnet", async ({

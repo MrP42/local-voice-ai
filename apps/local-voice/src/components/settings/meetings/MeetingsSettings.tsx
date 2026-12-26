@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   FileUp,
@@ -29,6 +35,7 @@ import {
 import { RecorderCard } from "./RecorderCard";
 import { MeetingList } from "./MeetingList";
 import { MeetingDetail } from "./MeetingDetail";
+import { saveBeforeLeave } from "./notes/leaveGuard";
 import { YoutubeLinkHost } from "./youtube/YoutubeLinkHost";
 import { RecWorkspace } from "./RecWorkspace";
 import {
@@ -131,12 +138,20 @@ const liveStub = (id: string, title: string): Meeting => {
 
 /** Wartezeiten vor den Versuchen, die laufende Besprechung in der Liste zu finden. */
 const FIND_RECORDING_WAITS_MS = [0, 250, 700];
+/** So lange darf das Sichern vor einem Wechsel aus der Besprechung dauern. */
+const LEAVE_SAVE_TIMEOUT_MS = 8000;
 
 export const MeetingsSettings: React.FC = () => {
   const { t, i18n } = useTranslation();
   const [selected, setSelected] = useState<Meeting | null>(null);
   const selectedRef = useRef<Meeting | null>(null);
   selectedRef.current = selected;
+  /** Laufender Wechsel per Personenfilter; jede neue Auswahl macht ihn ungültig. */
+  const leavingRef = useRef<object | null>(null);
+  const openId = selected?.id;
+  useLayoutEffect(() => {
+    leavingRef.current = null;
+  }, [openId]);
   // G1: ein eben angelegter Eintrag: sein Titel ist gleich umbenennbar.
   const [autoRenameId, setAutoRenameId] = useState<string | null>(null);
   // Die gewaehlte Besprechung bleibt ueber Neuladen, Seitenwechsel und
@@ -807,12 +822,14 @@ export const MeetingsSettings: React.FC = () => {
     projects.select(id);
     showOverview();
   };
-  const showOverview = () => {
+  /** Übersicht zeigen. `leisteOffen`: die Projektleiste (schmal ein Fach) bleibt
+   *  offen, weil dort weitergearbeitet wird, etwa beim Auswählen (lva#1259). */
+  const showOverview = (optionen?: { leisteOffen?: boolean }) => {
     select(null);
     setOpenPm(null);
     setOpenSuite(null);
     setRightTab(notesTabRef.current);
-    layout.drawer.setOpen(false);
+    if (!optionen?.leisteOffen) layout.drawer.setOpen(false);
   };
 
   const hint = (text: string) => (
@@ -925,6 +942,7 @@ export const MeetingsSettings: React.FC = () => {
             overviewEl={overview.el}
             onOverviewPrepSlot={setOverviewPrepSlot}
             onOverview={showOverview}
+            schmal={layout.mode === "narrow"}
             onAskAll={() => {
               askAll();
               layout.drawer.setOpen(false);
@@ -1024,7 +1042,30 @@ export const MeetingsSettings: React.FC = () => {
           onDeleted={() => select(null)}
           jumpRequest={jump}
           findRequest={findRequest}
-          onPersonFilter={setPersonFilter}
+          onPersonFilter={async (person) => {
+            // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht
+            // (Codex zu lva#1259; Merken/Sperre bei Aufnahme: lva#1261).
+            // Vorher sichern; scheitert das oder dauert es zu lange, bleibt die
+            // Besprechung offen. Ein Wechsel zugleich; wurde inzwischen etwas
+            // anderes gewählt (auch A → B → A), gilt er nicht mehr.
+            if (leavingRef.current) return;
+            const attempt = {};
+            leavingRef.current = attempt;
+            const saved = await Promise.race([
+              saveBeforeLeave(),
+              new Promise<false>((resolve) =>
+                setTimeout(() => resolve(false), LEAVE_SAVE_TIMEOUT_MS),
+              ),
+            ]);
+            if (leavingRef.current !== attempt) return;
+            leavingRef.current = null;
+            if (!saved) {
+              toast.error(t("meetings.people.filter.saveFailed"));
+              return;
+            }
+            setPersonFilter(person);
+            showOverview();
+          }}
           onPersonAsk={(person) =>
             openGlobal({ ...EMPTY_SCOPE, person_id: person.id })
           }

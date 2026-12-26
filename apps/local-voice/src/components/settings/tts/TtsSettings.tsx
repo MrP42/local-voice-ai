@@ -2440,18 +2440,20 @@ export const TtsSettings = () => {
       tabVoices[voiceKey] ??
       (tab === "translation" ? tabVoices.translation : undefined);
     if (!wanted) return;
+    const marker = `${activePage ?? ""}|${voiceKey}|${wanted}|${fishReady}`;
+    // Schon aktiv (z. B. gerade im Dropdown gewaehlt): als erledigt merken, damit
+    // ein spaeteres Zurueckschalten auf diese Wahl nicht an einer alten Marke haengt.
+    // Vor der Fish-Sperre: sonst bliebe bei unbekanntem Fish-Stand die Marke des
+    // vorigen Reiters stehen, und der Rückweg dorthin griffe nicht (lva#1259).
+    if (wanted === voiceValue) {
+      appliedFor.current = marker;
+      return;
+    }
     // Erst mit bekanntem Fish-Stand; ändert er sich, darf die Wahl neu greifen
     // (eine gemerkte Fish-Stimme kommt zurück, sobald Fish lauffähig ist).
     const isFishValue =
       !wanted.startsWith("piper:") && !wanted.startsWith("provider:");
     if (isFishValue && !fishKnown) return;
-    const marker = `${activePage ?? ""}|${voiceKey}|${wanted}|${fishReady}`;
-    // Schon aktiv (z. B. gerade im Dropdown gewaehlt): als erledigt merken, damit
-    // ein spaeteres Zurueckschalten auf diese Wahl nicht an einer alten Marke haengt.
-    if (wanted === voiceValue) {
-      appliedFor.current = marker;
-      return;
-    }
     if (appliedFor.current === marker) return;
     appliedFor.current = marker;
     pendingApply.current = {
@@ -4938,15 +4940,18 @@ export const TtsSettings = () => {
   );
   // Die Stimme gehört zu den Modellen des Moduls und steht deshalb immer an
   // derselben Stelle: links unten in der Fußleiste (Patrick 02.11.).
+  // Nur solange Vorlesen offen ist: die Seite bleibt hinter anderen Modulen
+  // eingehängt (KeepAlive) und hängte die Stimme sonst in deren Fußleiste.
   const fussPlatz = useFussleisteStore((st) => st.modulPlatz);
-  const voiceInFooter = fussPlatz
-    ? createPortal(
-        <span className="lv-fuss-stimme" data-testid="fuss-stimme">
-          {voicePickerOf(true)}
-        </span>,
-        fussPlatz,
-      )
-    : null;
+  const voiceInFooter =
+    fussPlatz && sectionActive
+      ? createPortal(
+          <span className="lv-fuss-stimme" data-testid="fuss-stimme">
+            {voicePickerOf(true)}
+          </span>,
+          fussPlatz,
+        )
+      : null;
   // Fenster „Sprache“ der Wiedergabeleiste (lva#781): Original und fertige
   // Übersetzungen wählen, Buchfassung wechseln, neu übersetzen.
   const languageName = (lang: string) =>

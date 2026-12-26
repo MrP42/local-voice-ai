@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { emlFileName, parseAddresses } from "../src/lib/meetingFollowup";
+import { meetingRow } from "./meetingRow";
 
 // M6-P6c (AK10 Teil 3): Follow-up-Mail gegen die Tauri-Attrappe. Jeder Aufruf
 // landet in `window.__calls`; `meeting_followup_draft` bleibt offen, bis der
@@ -247,8 +248,15 @@ const openDetail = async (page: Page, remote = false) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
-  await expect(page.getByTestId("followup-open")).toBeEnabled();
+  await meetingRow(page, "Kundentermin Meyer").click();
+  await expect(page.getByTestId("meeting-copy-menu")).toBeVisible();
+};
+
+/** Seit #1024 entfällt die Bedienspalte: die Follow-up-Mail steht im Menü
+ *  „Kopieren“ (`copy-menu-email`). */
+const openFollowup = async (page: Page) => {
+  await page.getByTestId("meeting-copy-menu").click();
+  await page.getByTestId("copy-menu-email").click();
 };
 
 const dialog = (page: Page) => page.getByTestId("followup-dialog");
@@ -256,7 +264,7 @@ const dialog = (page: Page) => page.getByTestId("followup-dialog");
 /** Dialog öffnen (lokaler Anbieter) und den Entwurf liefern lassen. */
 const openReady = async (page: Page, value: unknown = draft()) => {
   await openDetail(page);
-  await page.getByTestId("followup-open").click();
+  await openFollowup(page);
   await resolveDraft(page, value);
   await expect(page.getByLabel("Betreff", { exact: true })).toBeVisible();
 };
@@ -294,7 +302,7 @@ test.describe("Follow-up-Mail", () => {
     page,
   }) => {
     await openDetail(page);
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await expect(page.getByTestId("followup-loading")).toHaveText(
       "Entwurf wird geschrieben …",
     );
@@ -424,7 +432,7 @@ test.describe("Follow-up-Mail", () => {
     page,
   }) => {
     await openDetail(page, true);
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await expect(page.getByTestId("followup-remote-bar")).toContainText(
       "OpenAI",
     );
@@ -446,7 +454,7 @@ test.describe("Follow-up-Mail", () => {
     page,
   }) => {
     await openDetail(page);
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await rejectDraft(page, "llm_failed: timeout");
     await expect(page.getByTestId("followup-error")).toHaveText(
       "Das Sprachmodell hat nicht geantwortet. Bitte erneut versuchen.",
@@ -463,7 +471,7 @@ test.describe("Follow-up-Mail", () => {
     page,
   }) => {
     await openDetail(page);
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await rejectDraft(page, "followup_empty");
     await expect(page.getByTestId("followup-error")).toContainText(
       "keinen Text geliefert",
@@ -479,7 +487,7 @@ test.describe("Follow-up-Mail", () => {
     page,
   }) => {
     await openDetail(page);
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await rejectDraft(page, "followup_no_content");
     await expect(page.getByTestId("followup-error")).toHaveText(
       "Kein Inhalt für eine Nachbereitung gefunden – die Aufnahme enthält keine Besprechungspunkte.",
@@ -492,7 +500,7 @@ test.describe("Follow-up-Mail", () => {
     expect(await calls(page, "meeting_followup_draft")).toHaveLength(1);
     // Schließen und wieder öffnen fragt neu (die Aufnahme könnte sich geändert haben).
     await page.getByRole("button", { name: "Schließen" }).last().click();
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await resolveDraft(page, draft());
     await expect(page.getByLabel("Betreff", { exact: true })).toBeVisible();
     expect(await calls(page, "meeting_followup_draft")).toHaveLength(2);
@@ -502,7 +510,7 @@ test.describe("Follow-up-Mail", () => {
     page,
   }) => {
     await openDetail(page);
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await rejectDraft(page, "memory_low");
     await expect(page.getByTestId("followup-error")).toHaveText(
       "Zu wenig freier Arbeitsspeicher für das lokale Modell. Bitte andere Programme schließen.",
@@ -534,11 +542,11 @@ test.describe("Follow-up-Mail", () => {
     // Schließen, während ein Entwurf entsteht: die späte Antwort landet nirgends.
     await page.getByRole("button", { name: "Schließen" }).last().click();
     await expect(page.getByTestId("followup-dialog")).toHaveCount(0);
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await waitPending(page);
     await page.getByRole("button", { name: "Schließen" }).last().click();
     await resolveDraft(page, draft({ subject: "Zu spät" }));
-    await page.getByTestId("followup-open").click();
+    await openFollowup(page);
     await resolveDraft(page, draft({ subject: "Frisch" }));
     await expect(page.getByLabel("Betreff", { exact: true })).toHaveValue(
       "Frisch",
