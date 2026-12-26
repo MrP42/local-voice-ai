@@ -255,7 +255,7 @@ import { InfoPopover } from "./reader/InfoPopover";
 import { useKeepAwake } from "./reader/useKeepAwake";
 import { parseReaderDoc } from "@/lib/reader/readerDoc";
 import { stripPageMarks, toSpokenScript } from "@/lib/reader/spokenScript";
-import { seitenText } from "@/lib/reader/seitenText";
+import { belegHolen, seitenText, textDerSeite } from "@/lib/reader/seitenText";
 import {
   prepareText,
   type PrepResult,
@@ -510,6 +510,17 @@ export const TtsSettings = () => {
   /** Erst nach dem Laden einer Seite darf gespeichert werden — sonst
    *  ueberschriebe der leere Anfangszustand den echten. */
   const pageLoaded = useRef(false);
+  // Die Seite, deren Text gerade im Feld steht (lva#1242). Sie wechselt erst,
+  // wenn der Text der neuen Seite geladen ist: Text und Beleg bleiben so
+  // beisammen, auch während eines Seitenwechsels oder wenn das Laden scheitert.
+  const textSeite = useRef<string | null>(null);
+  // Rückgängig gilt nur auf der Seite, auf der die Änderung geschah.
+  const rueckgaengig = (previousText: string) => {
+    const seite = textSeite.current;
+    return () => {
+      if (textSeite.current === seite) setText(previousText);
+    };
+  };
   /** Zählt fertig geladene Seiten (Buchteile: Weiterlesen nach dem Laden). */
   const [pageLoadTick, setPageLoadTick] = useState(0);
   /** Zählt Rettungsstände, die beim Laden noch nicht in der Datei standen:
@@ -845,15 +856,22 @@ export const TtsSettings = () => {
       setTranslateWarnings((warnings ?? []).map(warningText));
       if (!wasStreaming) return;
       if (ok) {
-        void commands.ttsCachedTranslation(forText, forLang).then(async (hit) => {
-          const final =
-            hit ?? (await commands.ttsCachedTranslation(stripPageMarks(forText), forLang));
-          if (!final || textRef.current !== forText) return;
-          translationFor.current = translationKey(forText, forLang);
-          savedTranslation.current = final;
-          addTranslatedLang(forLang);
-          setTranslation(final);
-        });
+        const seite = textSeite.current;
+        void commands
+          .ttsCachedTranslation(textDerSeite(forText, seite), forLang)
+          .then(async (hit) => {
+            const final =
+              hit ??
+              (await commands.ttsCachedTranslation(
+                textDerSeite(stripPageMarks(forText), seite),
+                forLang,
+              ));
+            if (!final || textRef.current !== forText) return;
+            translationFor.current = translationKey(forText, forLang);
+            savedTranslation.current = final;
+            addTranslatedLang(forLang);
+            setTranslation(final);
+          });
       } else if (streamRef.current.contiguous > 0 || translationRef.current) {
         // Nur wenn ein Teilergebnis steht, bietet sich „Fortsetzen“ an.
         if (error && error !== TRANSFORM_CANCELLED) {
@@ -1093,11 +1111,18 @@ export const TtsSettings = () => {
     const lookup = async () => {
       // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
       // liegen unter dem gestrippten Text im Zwischenspeicher.
-      const hit = await commands.ttsCachedTranslation(text, targetLang);
+      const seite = textSeite.current;
+      const hit = await commands.ttsCachedTranslation(
+        textDerSeite(text, seite),
+        targetLang,
+      );
       if (hit) return hit;
       const stripped = stripPageMarks(text);
       return stripped !== text
-        ? await commands.ttsCachedTranslation(stripped, targetLang)
+        ? await commands.ttsCachedTranslation(
+            textDerSeite(stripped, seite),
+            targetLang,
+          )
         : hit;
     };
     void lookup().then((hit) => {
@@ -1396,6 +1421,7 @@ export const TtsSettings = () => {
         setTab("original");
       }
       setTranslation(null);
+      textSeite.current = activePage;
       pageLoaded.current = true;
       setPageLoadTick((n) => n + 1);
       // Ein Rettungsstand steht noch nicht in der Datei: Lade-Autosave jetzt
@@ -1673,10 +1699,10 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakTextFrom(
-      seitenText(canon.text, activePage),
-      canon.offset,
-      onlyOne,
-    );
+          textDerSeite(canon.text, textSeite.current),
+          canon.offset,
+          onlyOne,
+        );
     if (result.status === "error") {
       endPartSession(session);
       setLastError(result.error);
@@ -1761,8 +1787,11 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsPrewarm(
-      seitenText(canonicalizeTags(toSpokenScript(spokenText)), activePage),
-    );
+          textDerSeite(
+            canonicalizeTags(toSpokenScript(spokenText)),
+            textSeite.current,
+          ),
+        );
     if (result.status === "error") {
       setPrewarm(null);
       setLastError(result.error);
@@ -1808,8 +1837,11 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
-      seitenText(canonicalizeTags(toSpokenScript(spokenText)), activePage),
-    );
+          textDerSeite(
+            canonicalizeTags(toSpokenScript(spokenText)),
+            textSeite.current,
+          ),
+        );
     if (result.status === "error") {
       endPartSession(session);
       setLastError(result.error);
@@ -1960,9 +1992,12 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakToFile(
-      seitenText(canonicalizeTags(toSpokenScript(spokenText)), activePage),
-      target,
-    );
+          textDerSeite(
+            canonicalizeTags(toSpokenScript(spokenText)),
+            textSeite.current,
+          ),
+          target,
+        );
     if (result.status === "error") {
       setSaving(false);
       setExportProgress(null);
@@ -3190,10 +3225,13 @@ export const TtsSettings = () => {
     session.prefetched = true;
     commands
       .pageStateLoad(nextPart.id)
-      .then((r) => {
+      .then(async (r) => {
         // Inzwischen gestoppt oder neu gestartet: nichts mehr vorrechnen.
         if (partSession.current !== session) return;
         if (r.status !== "ok" || !r.data) return;
+        // Der nächste Teil reist mit seinem eigenen Beleg (lva#1242): Rust
+        // prüft bei jedem Abruf einer Netzstimme dessen Klasse.
+        const beleg = await belegHolen(nextPart.id);
         let nextText = r.data;
         try {
           nextText = (JSON.parse(r.data) as { text?: string }).text ?? "";
@@ -3202,7 +3240,7 @@ export const TtsSettings = () => {
         }
         if (!nextText.trim()) return;
         void commands.ttsPrefetchHead(
-          canonicalizeTags(toSpokenScript(nextText)),
+          seitenText(canonicalizeTags(toSpokenScript(nextText)), beleg),
         );
       })
       .catch(() => {
@@ -3790,8 +3828,11 @@ export const TtsSettings = () => {
     const result = !kontextOk
       ? lexikonKontextFehler()
       : await commands.ttsSpeakText(
-      seitenText(canonicalizeTags(toSpokenScript(script)), activePage),
-    );
+          textDerSeite(
+            canonicalizeTags(toSpokenScript(script)),
+            textSeite.current,
+          ),
+        );
     if (result.status === "error") setLastError(result.error);
   };
   const openTerm = async (mark: TermMark) => {
@@ -3914,7 +3955,7 @@ export const TtsSettings = () => {
     resyncJob.current = false;
     // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
     const result = await commands.ttsTranslate(
-      seitenText(forText, activePage),
+      textDerSeite(forText, textSeite.current),
       forLang,
     );
     setTranslating(false);
@@ -4080,7 +4121,7 @@ export const TtsSettings = () => {
     toast(t("tts.autotag.appliedToast", { count }), {
       action: {
         label: t("tts.autotag.undo"),
-        onClick: () => setText(previousText),
+        onClick: rueckgaengig(previousText),
       },
     });
   };
@@ -4303,6 +4344,7 @@ export const TtsSettings = () => {
     setTidying(true);
     const run = ++prepRun.current;
     const previousText = text;
+    const laufSeite = textSeite.current;
     const unwrap = (r: { status: "ok"; data: string } | { status: "error"; error: string }) => {
       if (r.status === "error") throw new Error(r.error);
       return r.data ?? "";
@@ -4334,7 +4376,7 @@ export const TtsSettings = () => {
         tidy: async (input) =>
           unwrap(
             await commands.ttsPrepTidy(
-              seitenText(input, activePage),
+              textDerSeite(input, textSeite.current),
               key,
               backendRun,
               quelle,
@@ -4343,7 +4385,7 @@ export const TtsSettings = () => {
         grammar: async (prompt) =>
           unwrap(
             await commands.ttsPrepSpelling(
-              seitenText(prompt, activePage),
+              textDerSeite(prompt, textSeite.current),
               key,
               backendRun,
             ),
@@ -4361,8 +4403,9 @@ export const TtsSettings = () => {
     setPrepStep(null);
     setTidying(false);
     setPrepOpen(false);
-    // Während des Laufs weitergeschrieben: nichts überschreiben.
-    if (textRef.current !== previousText) {
+    // Während des Laufs weitergeschrieben oder die Seite gewechselt: nichts
+    // überschreiben.
+    if (textRef.current !== previousText || textSeite.current !== laufSeite) {
       setLastError(t("tts.speechStale"));
       return;
     }
@@ -4375,7 +4418,7 @@ export const TtsSettings = () => {
     toast(t("tts.tidyDone"), {
       action: {
         label: t("tts.tidyUndo"),
-        onClick: () => setText(previousText),
+        onClick: rueckgaengig(previousText),
       },
     });
   };
@@ -4390,10 +4433,11 @@ export const TtsSettings = () => {
     setLastError(null);
     setSpeeching(true);
     const previousText = text;
+    const laufSeite = textSeite.current;
     let result: Awaited<ReturnType<typeof commands.ttsSpeechText>>;
     try {
       result = await commands.ttsSpeechText(
-        seitenText(stripPageMarks(text), activePage),
+        textDerSeite(stripPageMarks(text), textSeite.current),
       );
     } catch (e) {
       setLastError(String(e));
@@ -4405,8 +4449,9 @@ export const TtsSettings = () => {
       setLastError(result.error);
       return;
     }
-    // Während des Laufs weitergeschrieben: nichts überschreiben.
-    if (textRef.current !== previousText) {
+    // Während des Laufs weitergeschrieben oder die Seite gewechselt: nichts
+    // überschreiben.
+    if (textRef.current !== previousText || textSeite.current !== laufSeite) {
       setLastError(t("tts.speechStale"));
       return;
     }
@@ -4415,7 +4460,7 @@ export const TtsSettings = () => {
     toast(t("tts.speechDone"), {
       action: {
         label: t("tts.tidyUndo"),
-        onClick: () => setText(previousText),
+        onClick: rueckgaengig(previousText),
       },
     });
   };
@@ -5486,7 +5531,8 @@ export const TtsSettings = () => {
                 }}
                 readOnly={tab === "translation" && streaming}
                 apiRef={editorApiRef}
-                herkunft={{ art: "seite", id: activePage ?? "" }}
+                zuText={(text) => textDerSeite(text, textSeite.current)}
+                seiteId={textSeite.current}
                 dokument={
                   activePage && tab === "original"
                     ? lexikonBuch

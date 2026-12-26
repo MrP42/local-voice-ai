@@ -6,6 +6,7 @@ import { useTextHistory } from "@/hooks/useTextHistory";
 import { saveErrorCode } from "@/lib/minutesEdit";
 import { Alert } from "../../ui/Alert";
 import { Button } from "../../ui/Button";
+import { eigenerText } from "@/lib/reader/seitenText";
 import { EditorMenu } from "../tts/editor/EditorMenu";
 import { HistoryButtons } from "../tts/editor/HistoryButtons";
 import {
@@ -240,7 +241,8 @@ export const MinutesEditor: React.FC<MinutesEditorProps> = ({
           value={text}
           onChange={setText}
           readOnly={saving}
-          herkunft={{ art: "frei" }}
+          zuText={(text) => eigenerText(text, "besprechung")}
+          seiteId={null}
           apiRef={apiRef}
           spellCheck={spellCheck}
           onSpellCheck={changeSpell}

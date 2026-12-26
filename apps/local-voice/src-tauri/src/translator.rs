@@ -1125,6 +1125,8 @@ pub struct TranslateJob {
 /// Hält den [`TranslateJob`] aktuell; als Beobachter an die Übersetzung gehängt.
 pub struct JobTracker {
     inner: std::sync::Mutex<TranslateJob>,
+    /// Bytes von `partial`, die schon als abgeleiteter Seitentext gemerkt sind (lva#1242).
+    abgeleitet: std::sync::atomic::AtomicUsize,
 }
 
 impl JobTracker {
@@ -1136,7 +1138,23 @@ impl JobTracker {
                 running: true,
                 ..TranslateJob::default()
             }),
+            abgeleitet: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Der seit dem letzten Aufruf hinzugekommene Teil des zusammenhängend fertigen Texts samt
+    /// Schlüssel des Auftrags; für die Herkunft der Teile (lva#1242).
+    pub fn neuer_teil(&self) -> Option<(String, String)> {
+        let job = self.inner.lock().unwrap();
+        let ab = self
+            .abgeleitet
+            .swap(job.partial.len(), std::sync::atomic::Ordering::AcqRel);
+        (job.partial.len() > ab && job.partial.is_char_boundary(ab)).then(|| {
+            (
+                format!("übersetzung:{}:{}", job.text_key, job.lang),
+                job.partial[ab..].to_string(),
+            )
+        })
     }
 
     pub fn snapshot(&self) -> TranslateJob {

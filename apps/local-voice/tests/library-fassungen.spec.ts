@@ -160,6 +160,8 @@ test.beforeEach(async ({ page }) => {
           const list = w.__books as Record<string, unknown>[];
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return JSON.parse(JSON.stringify(settings));
+          // Beleg des gespeicherten Seitenstands (lva#1242).
+          if (cmd === "seite_beleg") return `beleg-${String(args?.id ?? "")}`;
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.23.0";
           if (cmd.includes("permission")) return true;
@@ -796,7 +798,7 @@ test("Übersetzen aus der Bibliothek: läuft im Hintergrund und trägt die Sprac
   // Seitentext mit der Kennung der Seite (lva#1242).
   expect(call.text).toEqual({
     text: expect.stringContaining("In Front des Herrenhauses"),
-    herkunft: { art: "seite", id: expect.stringMatching(/\S/) },
+    herkunft: { art: "beleg", beleg: expect.stringMatching(/^beleg-\S/) },
   });
   expect(call.targetLang).not.toBe("English");
   // Seite verlassen und zurück: der Auftrag bleibt sichtbar.

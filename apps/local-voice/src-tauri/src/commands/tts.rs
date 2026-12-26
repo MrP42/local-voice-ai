@@ -29,7 +29,7 @@ pub async fn tts_speak_text(
     app: AppHandle,
     text: crate::seitenschutz::SeitenText,
 ) -> Result<(), String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     // speak_text sichert selbst: Cache-Offline-Pfad oder Serverstart.
     tts.speak_text(&text, seite).await.map(|_| ())
@@ -46,7 +46,7 @@ pub async fn tts_speak_text_at(
     text: crate::seitenschutz::SeitenText,
     sentence_index: u32,
 ) -> Result<(), String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tts.speak_text_at(&text, sentence_index as usize, seite)
         .await
@@ -63,7 +63,7 @@ pub async fn tts_speak_text_from(
     char_offset: u32,
     only_one: bool,
 ) -> Result<(), String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tts.speak_text_from(&text, char_offset as usize, only_one, seite)
         .await
@@ -107,7 +107,7 @@ pub async fn tts_prewarm(
     app: AppHandle,
     text: crate::seitenschutz::SeitenText,
 ) -> Result<(), String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = tts.prewarm(&text, seite).await {
@@ -135,10 +135,14 @@ pub fn tts_prewarm_cancel(app: AppHandle) -> Result<(), String> {
 /// vorberechnen. Kehrt sofort zurueck.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_prefetch_head(app: AppHandle, text: String) -> Result<(), String> {
+pub fn tts_prefetch_head(
+    app: AppHandle,
+    text: crate::seitenschutz::SeitenText,
+) -> Result<(), String> {
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = tts.prefetch_head(&text).await {
+        if let Err(e) = tts.prefetch_head(&text, seite).await {
             log::warn!("prefetch: {e}");
         }
     });
@@ -152,7 +156,10 @@ pub async fn tts_speak_clipboard(app: AppHandle) -> Result<(), String> {
         .clipboard()
         .read_text()
         .map_err(|e| format!("clipboard read failed: {e}"))?;
-    tts_speak_text(app, text).await
+    // Rust liest die Zwischenablage selbst, auf ausdrücklichen Aufruf: eigener Text, keine Seite
+    // (Codex zum Entwurf Runde 4). Die Oberfläche kann diesen Weg nicht für Seitentext nutzen.
+    let tts = app.state::<Arc<TtsManager>>().inner().clone();
+    tts.speak_text(&text, None).await.map(|_| ())
 }
 
 #[tauri::command]
@@ -318,9 +325,12 @@ pub async fn tts_translate_speak(
     text: crate::seitenschutz::SeitenText,
     target_lang: String,
 ) -> Result<String, String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let belegt = text.belegte_seite();
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_and_speak(&text, &target_lang, seite).await
+    let aus = tts.translate_and_speak(&text, &target_lang, seite).await;
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &aus, false);
+    aus
 }
 
 /// Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
@@ -332,9 +342,12 @@ pub async fn tts_translate(
     text: crate::seitenschutz::SeitenText,
     target_lang: String,
 ) -> Result<String, String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let belegt = text.belegte_seite();
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_text(&text, &target_lang, seite).await
+    let aus = tts.translate_text(&text, &target_lang, seite).await;
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &aus, false);
+    aus
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
@@ -356,9 +369,19 @@ pub fn tts_translate_job(
 /// kann, was da ist, ohne eine Uebersetzung anzustossen.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_cached_translation(app: AppHandle, text: String, target_lang: String) -> Option<String> {
-    app.state::<Arc<TtsManager>>()
-        .cached_translation(text.trim(), &target_lang)
+pub fn tts_cached_translation(
+    app: AppHandle,
+    text: crate::seitenschutz::SeitenText,
+    target_lang: String,
+) -> Option<String> {
+    let aus = app
+        .state::<Arc<TtsManager>>()
+        .cached_translation(text.text.trim(), &target_lang);
+    // Die Übersetzung belegten Seitentexts trägt die Herkunft der Seite (lva#1242).
+    if let Some(aus) = &aus {
+        text.ableiten("", aus);
+    }
+    aus
 }
 
 /// Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
@@ -588,7 +611,8 @@ pub async fn tts_summarize_text(
     options: crate::summarizer::SummaryOptions,
 ) -> Result<String, String> {
     use tauri::Emitter;
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let belegt = text.belegte_seite();
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
 
     // Modell der Funktion „Vorlesen“ (Fusszeile), sonst das aktive.
     let settings = crate::settings::get_settings(&app).for_function(crate::settings::FN_READ_ALOUD);
@@ -599,11 +623,13 @@ pub async fn tts_summarize_text(
             serde_json::json!({ "kind": "summary", "done": done, "total": total }),
         );
     };
-    crate::seitenschutz::mit(
+    let aus = crate::seitenschutz::mit(
         seite,
         crate::summarizer::summarize_with_progress(&settings, &text, &options, &progress),
     )
-    .await
+    .await;
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &aus, false);
+    aus
 }
 
 /// Stimme oder Engine wurden umgestellt: sofort gelten lassen, auch mitten im
@@ -651,10 +677,13 @@ pub async fn tts_tidy_text(
     app: AppHandle,
     text: crate::seitenschutz::SeitenText,
 ) -> Result<String, String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let belegt = text.belegte_seite();
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     crate::text_aufbereiten::buch::pruefe_tidy(&text, None)?;
     let settings = crate::settings::get_settings(&app).for_function(crate::settings::FN_READ_ALOUD);
-    crate::seitenschutz::mit(seite, crate::summarizer::tidy(&settings, &text)).await
+    let aus = crate::seitenschutz::mit(seite, crate::summarizer::tidy(&settings, &text)).await;
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &aus, false);
+    aus
 }
 
 /// Wohin „Text aufbereiten“ (lva#783) den Text schickt: das Vorlese-Modell,
@@ -775,7 +804,8 @@ pub async fn tts_prep_spelling(
     key: String,
     run: u32,
 ) -> Result<String, String> {
-    let (lines, seite) = (lines.text.clone(), lines.herkunft.pruefung(&app));
+    let belegt = lines.belegte_seite_zeilen();
+    let (lines, seite) = (lines.text.clone(), lines.pruefung_zeilen(&app));
     use std::sync::atomic::Ordering;
     let settings = prep_check(&app, &key, run)?;
     let emitter = app.clone();
@@ -788,7 +818,7 @@ pub async fn tts_prep_spelling(
     // Laufgebunden, ohne den geteilten Schalter der Editor-Textarbeit:
     // vor jedem Block und am Ende wird die Laufnummer verglichen.
     let alive = move || PREP_RUN.load(Ordering::SeqCst) == run;
-    crate::seitenschutz::mit(
+    let aus = crate::seitenschutz::mit(
         seite,
         crate::summarizer::assist_while(&settings, "grammar", &lines, &progress, &alive),
     )
@@ -799,7 +829,9 @@ pub async fn tts_prep_spelling(
         } else {
             "Aufbereitung abgebrochen".into()
         }
-    })
+    });
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &aus, true);
+    aus
 }
 
 /// Wie [`tts_tidy_text`], mit derselben Prüfung wie [`tts_prep_spelling`];
@@ -813,15 +845,18 @@ pub async fn tts_prep_tidy(
     run: u32,
     quelle: Option<crate::text_aufbereiten::buch::Quelle>,
 ) -> Result<String, String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let belegt = text.belegte_seite();
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     crate::text_aufbereiten::buch::pruefe_tidy(&text, quelle)?;
     let settings = prep_check(&app, &key, run)?;
     let alive = move || PREP_RUN.load(std::sync::atomic::Ordering::SeqCst) == run;
-    crate::seitenschutz::mit(
+    let aus = crate::seitenschutz::mit(
         seite,
         crate::summarizer::tidy_while(&settings, &text, &alive),
     )
-    .await
+    .await;
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &aus, false);
+    aus
 }
 
 /// Textarbeit im Editor-Menue: `task` = `grammar` | `structure`, `lines` =
@@ -835,7 +870,8 @@ pub async fn tts_text_assist(
     task: String,
     lines: crate::seitenschutz::SeitenText,
 ) -> Result<String, String> {
-    let (lines, seite) = (lines.text.clone(), lines.herkunft.pruefung(&app));
+    let belegt = lines.belegte_seite_zeilen();
+    let (lines, seite) = (lines.text.clone(), lines.pruefung_zeilen(&app));
     use tauri::Emitter;
     let settings = crate::settings::get_settings(&app);
     let emitter = app.clone();
@@ -845,11 +881,13 @@ pub async fn tts_text_assist(
             serde_json::json!({ "kind": "assist", "done": done, "total": total }),
         );
     };
-    crate::seitenschutz::mit(
+    let aus = crate::seitenschutz::mit(
         seite,
         crate::summarizer::assist(&settings, &task, &lines, &progress),
     )
-    .await
+    .await;
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &aus, true);
+    aus
 }
 
 /// Sprechfassung: den Text so umsetzen, dass eine Vorlesestimme ohne
@@ -862,7 +900,8 @@ pub async fn tts_speech_text(
     app: AppHandle,
     text: crate::seitenschutz::SeitenText,
 ) -> Result<String, String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let belegt = text.belegte_seite();
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let settings = crate::settings::get_settings(&app).for_function(crate::settings::FN_READ_ALOUD);
     let _ = app.emit("llm-activity", serde_json::json!({ "busy": true }));
     let outcome =
@@ -871,6 +910,7 @@ pub async fn tts_speech_text(
         "llm-activity",
         serde_json::json!({ "busy": false, "error": outcome.as_ref().err().cloned() }),
     );
+    crate::seitenschutz::ergebnis_ableiten(belegt.as_deref(), "", &outcome, false);
     outcome
 }
 
@@ -943,7 +983,7 @@ pub fn tts_speak_to_file(
     text: crate::seitenschutz::SeitenText,
     out_path: String,
 ) -> Result<String, String> {
-    let (text, seite) = (text.text.clone(), text.herkunft.pruefung(&app));
+    let (text, seite) = (text.text.clone(), text.pruefung(&app));
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
     // Denselben Pfad, den `speak_to_file` gleich selbst berechnet — hier
     // vorweg, weil der Lauf erst im Hintergrund faellt und die Oberflaeche

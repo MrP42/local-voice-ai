@@ -6,7 +6,7 @@ import { commands } from "@/bindings";
 import type { BuchJobStatus, BuchUmfang, Dokument } from "@/bindings";
 import { Button } from "../../../ui/Button";
 import { buchFehler, buchRestzeit, buchSchritte } from "@/lib/reader/buchAufbereiten";
-import { seitenText } from "@/lib/reader/seitenText";
+import { textDerSeite } from "@/lib/reader/seitenText";
 
 interface BuchKiBereichProps {
   dokument: Dokument;
@@ -138,13 +138,13 @@ export const BuchKiBereich: React.FC<BuchKiBereichProps> = ({
         fortsetzen
           ? commands.aufbereitungBuchFortsetzen(
               dokument,
-              seitenText(text, seiteId),
+              textDerSeite(text, seiteId),
               umfang.ziel,
               freigegeben,
             )
           : commands.aufbereitungBuchStart(
               dokument,
-              seitenText(text, seiteId),
+              textDerSeite(text, seiteId),
               umfang.ziel,
               freigegeben,
             ),

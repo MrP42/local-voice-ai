@@ -50,6 +50,21 @@ struct Stand {
     text: String,
     ziel: String,
     status: BuchJobStatus,
+    /// Die Vorlesen-Seite, aus der der Text stammt (lva#1242). Ein Fortsetzen muss dieselbe Seite
+    /// belegen; ältere Aufträge ohne Angabe übernehmen die erste belegte Seite.
+    #[serde(default)]
+    seite: Option<String>,
+}
+
+/// Bindet den Auftrag an die belegte Seite; eine andere Seite beim Fortsetzen wird abgewiesen.
+fn seite_binden(stand: &mut Stand, seite: &str) -> Result<(), String> {
+    match stand.seite.as_deref() {
+        Some(alt) if alt != seite => Err("seite_gewechselt".into()),
+        _ => {
+            stand.seite = Some(seite.to_string());
+            Ok(())
+        }
+    }
 }
 
 struct Lauf {
@@ -215,7 +230,7 @@ fn beenden(root: &Path, lauf: &Lauf, fehler: Option<String>, melde: &Meldung<'_>
 /// `seite`: die Vorlesen-Seite, deren Text aufbereitet wird (lva#1242). Jeder Modellversuch des
 /// Laufs an ein Ziel außerhalb dieses Rechners prüft ihre aktuelle Klasse, auch nach Fortsetzen.
 pub fn starten(app: tauri::AppHandle, dokument: String, text: String, ziel_key: String,
-    ki_freigegeben: bool, fortsetzen: bool,
+    ki_freigegeben: bool, fortsetzen: bool, seite_id: String,
     seite: Option<crate::seitenschutz::Seitenpruefung>) -> Result<BuchJobStatus, String> {
     let versand = Sprachversand::aus_app(&app).map_err(|e| e.code().to_string())?;
     let wahl = versand.vorschau().map_err(|e| e.code().to_string())?;
@@ -241,7 +256,8 @@ pub fn starten(app: tauri::AppHandle, dokument: String, text: String, ziel_key: 
         let status = BuchJobStatus { id: key.clone(), phase: BuchJobPhase::Pausiert,
             kapitel_fertig: 0, kapitel_gesamt: umfang.kapitel, prozent: 0.0,
             rest_sekunden: None, aenderungen: Vec::new(), fehler: None };
-        let stand = Stand { version: 1, dokument_id: dokument, text: text.clone(), ziel: ziel_key.clone(), status };
+        let stand = Stand { version: 1, dokument_id: dokument, text: text.clone(), ziel: ziel_key.clone(), status,
+            seite: Some(seite_id.clone()) };
         speichern(&root, &stand)?;
         let lauf = Arc::new(Lauf { stand: Mutex::new(stand), steuerung: AtomicU8::new(0) });
         jobs.insert(key, lauf.clone());
@@ -252,6 +268,7 @@ pub fn starten(app: tauri::AppHandle, dokument: String, text: String, ziel_key: 
         if s.status.phase == BuchJobPhase::Laeuft { return Err("job_running".into()); }
         if s.text != text { return Err("basis_geaendert".into()); }
         if s.ziel != ziel_key { return Err("ziel_gewechselt".into()); }
+        seite_binden(&mut s, &seite_id)?;
         lauf.steuerung.store(0, Ordering::Release);
         s.status.phase = BuchJobPhase::Laeuft;
         s.status.fehler = None;
@@ -317,7 +334,21 @@ mod tests {
             status: BuchJobStatus { id: id(dokument), phase: BuchJobPhase::Laeuft,
                 kapitel_fertig: 0, kapitel_gesamt: kapitel(text).len(), prozent: 0.0,
                 rest_sekunden: None, aenderungen: Vec::new(), fehler: None },
+            seite: None,
         }) })
+    }
+
+    #[test]
+    fn fortsetzen_verlangt_dieselbe_seite() {
+        let l = lauf("Text", "buch");
+        let mut s = l.stand.lock().unwrap();
+        assert!(seite_binden(&mut s, "p1").is_ok(), "alter Auftrag übernimmt die Seite");
+        assert!(seite_binden(&mut s, "p1").is_ok());
+        assert_eq!(seite_binden(&mut s, "p2"), Err("seite_gewechselt".to_string()));
+        assert_eq!(s.seite.as_deref(), Some("p1"));
+        let alt: Stand = serde_json::from_value(serde_json::json!({"version":1,"dokument_id":"d",
+            "text":"t","ziel":"z","status":serde_json::to_value(&s.status).unwrap()})).unwrap();
+        assert_eq!(alt.seite, None, "gespeicherte Aufträge ohne Seite bleiben lesbar");
     }
 
     fn antwort(auftrag: &super::super::sprache::modell::Auftrag) -> ModellAntwort {

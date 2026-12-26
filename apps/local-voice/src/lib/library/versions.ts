@@ -11,6 +11,7 @@ import { commands, type KiDocument, type LibraryBook } from "@/bindings";
 import { TTS_TARGET_LANGS } from "@/lib/constants/languages";
 import { KURZBUCH_TEMPLATE_ID } from "@/lib/kurzbuch/kurzbuch";
 import { getPageStateStore } from "@/lib/reader/pageStore";
+import { belegHolen, seitenText } from "@/lib/reader/seitenText";
 import { tracksOf } from "./names";
 
 export type VersionKind =
@@ -110,10 +111,14 @@ export async function listVersions(book: LibraryBook): Promise<BookVersion[]> {
         lang: bookLangCode(book, page),
       });
     // Übersetzungen: was die Seite kennt, nur wenn der Zwischenspeicher sie hat.
+    const beleg = page.translatedLangs.length ? await belegHolen(pageId) : null;
     const translations = await Promise.all(
       page.translatedLangs.map(async (target) => {
         const hit = page.text.trim()
-          ? await commands.ttsCachedTranslation(page.text, target)
+          ? await commands.ttsCachedTranslation(
+              seitenText(page.text, beleg),
+              target,
+            )
           : null;
         return hit ? target : null;
       }),
@@ -182,7 +187,13 @@ export async function versionText(
   if (v.kind === "original") return (await loadPageState(pageId)).text || null;
   if (v.kind === "translation" && v.target) {
     const page = await loadPageState(pageId);
-    return (await commands.ttsCachedTranslation(page.text, v.target)) ?? null;
+    const beleg = await belegHolen(pageId);
+    return (
+      (await commands.ttsCachedTranslation(
+        seitenText(page.text, beleg),
+        v.target,
+      )) ?? null
+    );
   }
   if ((v.kind === "kurzbuch" || v.kind === "kidoc") && v.doc) {
     const r = await commands.bookAiDocumentText(pageId, v.doc.id);

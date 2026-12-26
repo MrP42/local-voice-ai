@@ -26,7 +26,7 @@ pub struct OrdnerKurz {
 }
 
 /// Vorlesen-Seite im Bestand (lva#365 P4).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SeiteKurz {
     pub id: String,
     pub titel: String,
@@ -35,6 +35,8 @@ pub struct SeiteKurz {
     /// Schutzklasse der Seite (lva#1242). `None`: nicht eingestuft; der Versand zählt das als
     /// höchste Klasse.
     pub klasse: Option<wai_projekte::Klasse>,
+    /// Das Buch der Seite (Text- oder Fassungsseite), `None` für lose Seiten (lva#1242).
+    pub buch: Option<String>,
 }
 
 pub trait LvaQuellen: Send + Sync {

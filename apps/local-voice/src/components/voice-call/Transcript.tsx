@@ -13,7 +13,7 @@ import type {
 import { Denkanzeige, wartetAufFokus } from "./Denkanzeige";
 import { sourceTarget } from "./globalContext";
 import { openInReader } from "@/lib/library/books";
-import { freierText } from "@/lib/reader/seitenText";
+import { eigenerText } from "@/lib/reader/seitenText";
 
 /** Beleg öffnen: Seite im Vorlesen oder den Bereich der Quelle. */
 function openSource(src: VoiceSource): void {
@@ -181,7 +181,9 @@ export const Transcript: React.FC<{
     }
     heardSpeaking.current = false;
     setReading(id);
-    const r = await commands.ttsSpeakText(freierText(text)).catch(() => null);
+    const r = await commands
+      .ttsSpeakText(eigenerText(text, "gespraech"))
+      .catch(() => null);
     if (!r || r.status === "error")
       setReading((cur) => (cur === id ? null : cur));
   };

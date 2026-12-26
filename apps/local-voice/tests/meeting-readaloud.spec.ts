@@ -429,7 +429,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .poll(async () => (await calls(page, "tts_speak_text")).length)
       .toBe(1);
     expect((await calls(page, "tts_speak_text"))[0].args).toEqual({
-      text: { text: SPOKEN, herkunft: { art: "frei" } },
+      text: { text: SPOKEN, herkunft: { art: "eigen", zweck: "besprechung" } },
     });
     await page.getByTestId("minutes-readaloud-bar-stop").click();
     await saveAudio(page);
@@ -437,7 +437,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .poll(async () => (await calls(page, "tts_speak_to_file")).length)
       .toBe(1);
     expect((await calls(page, "tts_speak_to_file"))[0].args).toEqual({
-      text: { text: SPOKEN, herkunft: { art: "frei" } },
+      text: { text: SPOKEN, herkunft: { art: "eigen", zweck: "besprechung" } },
       outPath: "C:\\Audio\\protokoll.wav",
     });
   });
@@ -459,7 +459,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .poll(async () => (await calls(page, "tts_speak_text")).length)
       .toBe(1);
     expect((await calls(page, "tts_speak_text"))[0].args).toEqual({
-      text: { text: SPOKEN, herkunft: { art: "frei" } },
+      text: { text: SPOKEN, herkunft: { art: "eigen", zweck: "besprechung" } },
     });
 
     // Die Steuerung steht IN der Werkzeugzeile (keine zweite Zeile darunter):
@@ -618,7 +618,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
       .poll(async () => (await calls(page, "tts_speak_text_at")).length)
       .toBe(1);
     expect((await calls(page, "tts_speak_text_at"))[0].args).toEqual({
-      text: { text: SPOKEN, herkunft: { art: "frei" } },
+      text: { text: SPOKEN, herkunft: { art: "eigen", zweck: "besprechung" } },
       sentenceIndex: 2,
     });
     expect((await calls(page, "tts_speak_resume")).length).toBe(resumes);
@@ -996,7 +996,7 @@ test.describe("Vorlesen in den Aufnahmen", () => {
     );
     expect(dialog.options.filters[0].extensions).toEqual(["wav"]);
     expect((await calls(page, "tts_speak_to_file"))[0].args).toEqual({
-      text: { text: SPOKEN, herkunft: { art: "frei" } },
+      text: { text: SPOKEN, herkunft: { art: "eigen", zweck: "besprechung" } },
       outPath: "C:\\Audio\\protokoll.wav",
     });
     // Lesen ist dafuer nicht noetig: keine Wiedergabe gestartet.

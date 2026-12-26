@@ -967,9 +967,9 @@ fn schutz_fuer(text: &str, teile: Option<&[AusspracheTeil]>) -> Result<Schutz, S
 /// Mit `teile` gelten Grenzen (höchstens 4096 Stücke, höchstens 64 KiB Text); eine Überschreitung ist ein Fehler
 /// ohne Textinhalt, noch vor Anmeldung und Synthese.
 ///
-/// `herkunft`: woher der Text stammt (lva#1242). Antworten der Buch-Seite tragen das Buch
-/// (`Seite { id: Buch }`), weil sie Zitate enthalten; dann prüft jeder Versuch einer Cloud-Stimme
-/// die aktuelle Klasse, eine leere Kennung sperrt. Fehlt sie, ist es eigener Text des Gesprächs.
+/// `herkunft`: woher der Text stammt (lva#1242), Pflicht. Antworten der Buch-Seite sind `unbelegt`,
+/// weil sie Zitate enthalten: Sie gehen nur an eine Stimme auf diesem Rechner. Eigener Text des
+/// Gesprächs und die Hörprobe nennen ihren Zweck.
 #[tauri::command]
 #[specta::specta]
 pub async fn voice_call_synthesize(
@@ -977,7 +977,7 @@ pub async fn voice_call_synthesize(
     text: String,
     request_id: Option<String>,
     teile: Option<Vec<AusspracheTeil>>,
-    herkunft: Option<crate::seitenschutz::TextHerkunft>,
+    herkunft: crate::seitenschutz::TextHerkunft,
 ) -> Result<String, String> {
     // Vor der Anmeldung: ein widersprüchliches `teile` meldet sich als Fehler, ohne dass eine
     // Anmeldung oder Synthese entsteht.
@@ -992,7 +992,11 @@ pub async fn voice_call_synthesize(
             return Err("abgebrochen".into());
         }
     }
-    let seite = herkunft.and_then(|h| h.pruefung(&app));
+    let seite = crate::seitenschutz::SeitenText {
+        text: text.clone(),
+        herkunft,
+    }
+    .pruefung(&app);
     let wav =
         crate::seitenschutz::mit(seite, tts.synthesize_wav(&text, &schutz, Some(&cancel))).await;
     if let Some(id) = &request_id {

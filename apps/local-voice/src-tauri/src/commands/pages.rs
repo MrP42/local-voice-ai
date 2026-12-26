@@ -509,12 +509,27 @@ pub fn pages_list(app: AppHandle) -> Result<Vec<PageInfo>, String> {
 /// Bestand aller Seiten für die Projekte (lva#365 P4): `(id, titel, lesbar, lose, klasse)`. Seiten,
 /// deren Buch im Papierkorb liegt, bestehen weiter, sind aber nicht lesbar; `lose` = ohne Buch
 /// („Texte“); `klasse` = Schutzklasse der Seite, `None` = nicht eingestuft.
-pub(crate) type SeiteImBestand = (String, String, bool, bool, Option<wai_projekte::Klasse>);
+pub(crate) type SeiteImBestand = (
+    String,
+    String,
+    bool,
+    bool,
+    Option<wai_projekte::Klasse>,
+    Option<String>,
+);
 
 pub(crate) fn seiten_bestand(app: &AppHandle) -> Result<Vec<SeiteImBestand>, String> {
     let _guard = lock_lesend()?;
     let index = load_index(app)?;
     let data = data_root(app)?;
+    // Das Buch jeder Seite laut `buch.json` (Textseite und Fassungen): Die Textseite eines Buchs
+    // liegt oft unter `projects/`, ihr Indexfeld `buch` ist dann leer (lva#1242).
+    let mut im_buch: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for buch in library_layout::buecher(&data) {
+        for seite in library_layout::buch_seiten(&data, &buch) {
+            im_buch.entry(seite).or_insert_with(|| buch.clone());
+        }
+    }
     Ok(index
         .pages
         .into_iter()
@@ -527,7 +542,9 @@ pub(crate) fn seiten_bestand(app: &AppHandle) -> Result<Vec<SeiteImBestand>, Str
                 .klasse
                 .as_deref()
                 .and_then(crate::projekte::dienst::klasse_aus_text);
-            (p.id, p.title, !im_korb, p.buch.is_none(), klasse)
+            let lose = p.buch.is_none();
+            let buch = p.buch.or_else(|| im_buch.get(&p.id).cloned());
+            (p.id, p.title, !im_korb, lose, klasse, buch)
         })
         .collect())
 }
@@ -677,6 +694,38 @@ pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), 
     let dir = page_path_or_new(&app, &id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
     write_state_merged(&dir, &state)
+}
+
+/// Beleg für den gespeicherten Stand einer Seite (lva#1242, Codex zum Entwurf Runde 4). Rust liest
+/// den Stand selbst: alle Textfelder von `state.json` und die zwischengespeicherten Übersetzungen
+/// des Seitentexts. Die Oberfläche holt ihn nach jedem Laden und Speichern und gibt ihn mit dem
+/// Seitentext an die Versandbefehle; Rust prüft dort, dass der Text aus diesem Stand stammt.
+#[tauri::command]
+#[specta::specta]
+pub fn seite_beleg(app: AppHandle, id: String) -> Result<String, String> {
+    let roh = page_state_load(app.clone(), id.clone())?;
+    let zustand: serde_json::Value = serde_json::from_str(&roh).unwrap_or(serde_json::Value::Null);
+    let mut felder = Vec::new();
+    crate::seitenbeleg::textfelder(&zustand, &mut felder);
+    let text = zustand
+        .get("text")
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .trim();
+    let sprachen = zustand
+        .get("translatedLangs")
+        .and_then(|l| l.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str());
+    if let Some(tts) =
+        tauri::Manager::try_state::<std::sync::Arc<crate::managers::tts::TtsManager>>(&app)
+    {
+        if !text.is_empty() {
+            felder.extend(sprachen.filter_map(|l| tts.cached_translation(text, l)));
+        }
+    }
+    Ok(crate::seitenbeleg::ausstellen(&id, felder))
 }
 
 #[tauri::command]

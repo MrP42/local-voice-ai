@@ -26,6 +26,7 @@ import {
   type BookVersion,
 } from "@/lib/library/versions";
 import { toSpokenScript } from "@/lib/reader/spokenScript";
+import { belegHolen, seitenText } from "@/lib/reader/seitenText";
 import { startExport as startNarration } from "../settings/meetings/readAloudSession";
 import { toast } from "sonner";
 import { useBookJobs, type BookJob } from "@/lib/library/bookJobs";
@@ -236,6 +237,7 @@ export const ExportDialog: React.FC<{
           `library-export:${v.key}`,
           toSpokenScript(text),
           target,
+          seitenText(text, await belegHolen(book.text?.page_id ?? "")).herkunft,
         );
         return ok
           ? { phase: "done", paths: [target], background: true }

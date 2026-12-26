@@ -251,6 +251,14 @@ fn library_root(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// Gehört die Seite zum Buch (lva#1242)? Ohne Datenverzeichnis: nein.
+pub(crate) fn seite_im_buch(app: &AppHandle, buch: &str, seite: &str) -> bool {
+    library_root(app)
+        .ok()
+        .and_then(|root| root.parent().map(|d| d.to_path_buf()))
+        .is_some_and(|data| crate::library_layout::seite_im_buch(&data, buch, seite))
+}
+
 /// Kennungen entstehen nur hier; alles andere ist ein manipulierter Aufruf.
 fn checked_id(id: &str) -> Result<&str, String> {
     let valid = id.strip_prefix("book_").is_some_and(|rest| {

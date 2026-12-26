@@ -76,6 +76,8 @@ test.beforeEach(async ({ page }) => {
           }
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return settings;
+          // Beleg des gespeicherten Seitenstands (lva#1242).
+          if (cmd === "seite_beleg") return `beleg-${String(args?.id ?? "")}`;
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.16.0";
           if (cmd.includes("permission")) return true;
@@ -236,7 +238,7 @@ test("AI grammar sends numbered lines without timestamps and applies only change
     // Mit der Seite, deren Text es ist (lva#1242).
     lines: {
       text: "1|Das sind ein Fehler.\n2|Alles gut.",
-      herkunft: { art: "seite", id: expect.stringMatching(/\S/) },
+      herkunft: { art: "beleg", beleg: expect.stringMatching(/^beleg-\S/) },
     },
   });
 });

@@ -5032,7 +5032,7 @@ async voiceCallInterfaceUtterance(conversationId: string, answerId: string, mode
  * Mit `teile` gelten Grenzen (höchstens 4096 Stücke, höchstens 64 KiB Text); eine Überschreitung ist ein Fehler
  * ohne Textinhalt, noch vor Anmeldung und Synthese.
  */
-async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null, herkunft: TextHerkunft | null) : Promise<Result<string, string>> {
+async voiceCallSynthesize(text: string, requestId: string | null, teile: AusspracheTeil[] | null, herkunft: TextHerkunft) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("voice_call_synthesize", { text, requestId, teile, herkunft }) };
 } catch (e) {
@@ -7280,7 +7280,7 @@ async ttsTranslateJob(text: string, targetLang: string) : Promise<TranslateJob |
  * Damit die Oberflaeche beim Umschalten zwischen Sprachen sofort zeigen
  * kann, was da ist, ohne eine Uebersetzung anzustossen.
  */
-async ttsCachedTranslation(text: string, targetLang: string) : Promise<string | null> {
+async ttsCachedTranslation(text: SeitenText, targetLang: string) : Promise<string | null> {
     return await TAURI_INVOKE("tts_cached_translation", { text, targetLang });
 },
 /**
@@ -8041,6 +8041,20 @@ async pageStateSave(id: string, state: string) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Beleg für den gespeicherten Stand einer Seite (lva#1242, Codex zum Entwurf Runde 4). Rust liest
+ * den Stand selbst: alle Textfelder von `state.json` und die zwischengespeicherten Übersetzungen
+ * des Seitentexts. Die Oberfläche holt ihn nach jedem Laden und Speichern und gibt ihn mit dem
+ * Seitentext an die Versandbefehle; Rust prüft dort, dass der Text aus diesem Stand stammt.
+ */
+async seiteBeleg(id: string) : Promise<Result<string, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("seite_beleg", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async pageDir(id: string) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("page_dir", { id }) };
@@ -8200,7 +8214,7 @@ async ttsPrewarmCancel() : Promise<Result<null, string>> {
  * Anlauf fuer den naechsten Buchteil (lva#150): die ersten Saetze still
  * vorberechnen. Kehrt sofort zurueck.
  */
-async ttsPrefetchHead(text: string) : Promise<Result<null, string>> {
+async ttsPrefetchHead(text: SeitenText) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("tts_prefetch_head", { text }) };
 } catch (e) {
@@ -13058,6 +13072,31 @@ export type EditionTombstone = { id: string; removed_ms: number }
 /**
  * Ergebnis von [`eigene_domaenen_bereinigen`].
  */
+/**
+ * Die Bedienwege mit eigenem Text. Seitenansichten verwenden keinen davon
+ * (Vertragstest `src/lib/reader/seitenText.test.ts`).
+ */
+export type EigenerZweck = 
+/**
+ * Vorlesen einer Besprechung oder ihres Protokolls.
+ */
+"besprechung" | 
+/**
+ * Eine Zeile des Gesprächstranskripts.
+ */
+"gespraech" | 
+/**
+ * Hilfe- und Führungstexte der App.
+ */
+"hilfe" | 
+/**
+ * Hörprobe mit selbst eingegebenem Text (Codex zum Entwurf Runde 4: Netz erlaubt).
+ */
+"hoerprobe" | 
+/**
+ * Antwort im Sprachgespräch (Verlaufsschutz folgt mit PR B).
+ */
+"antwort"
 export type EigeneDomaenenBereinigt = {
 /**
  * Wirksame Einträge, normalisiert (`example.org`, `*.example.org`), sortiert, ohne Doppelte.
@@ -16987,19 +17026,25 @@ code: string;
  */
 detail: string | null }
 /**
- * Woher ein Text kommt, festgelegt dort, wo der Text entsteht (Oberfläche, Agent), und mit ihm
- * zusammen übergeben (Codex an #1247): nie aus einem globalen Kontext nachgelesen, der sich
- * zwischen Start und Versand ändern kann.
+ * Woher ein Text kommt (lva#1242, Codex zum Entwurf Runde 4). Die Angabe des Aufrufers kann einen
+ * Versand nur einschränken, nie erlauben: Seitentext gilt nur mit einem Beleg, den Rust selbst
+ * ausgestellt hat und gegen den Rust den Text prüft ([`crate::seitenbeleg`]). Ohne Beleg, mit
+ * unbekanntem Beleg oder bei nicht bestandener Prüfung geht der Text nur an Ziele auf diesem Rechner.
  */
 export type TextHerkunft = 
 /**
- * Text einer Vorlesen-Seite. Eine leere Kennung sperrt jedes Ziel außerhalb dieses Rechners.
+ * Text einer Vorlesen-Seite mit dem Beleg aus `seite_beleg`.
  */
-{ art: "seite"; id: string } | 
+{ art: "beleg"; beleg: string } | 
 /**
- * Kein Seitentext (Zwischenablage, Besprechung, Bibliothek, Hilfetexte).
+ * Eigener Text außerhalb der Vorlesen-Seiten, je Bedienweg benannt. Er enthält keinen Seitentext
+ * und ist deshalb nicht durch die Seitenklasse begrenzt.
  */
-{ art: "frei" }
+{ art: "eigen"; zweck: EigenerZweck } | 
+/**
+ * Herkunft nicht belegt (etwa eine Seite ohne Beleg): nur Ziele auf diesem Rechner.
+ */
+{ art: "unbelegt" }
 export type TextVersion = {
 /**
  * Vorlesen-Seite mit dem Text. Sie bleibt die Quelle, damit Leseposition,

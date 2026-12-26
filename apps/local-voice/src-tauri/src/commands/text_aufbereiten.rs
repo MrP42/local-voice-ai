@@ -46,14 +46,28 @@ pub fn aufbereitung_buch_umfang(app: tauri::AppHandle, text: String)
     crate::text_aufbereiten::buch_job::umfang(&text, &wahl)
 }
 
+/// Die Vorlesen-Seite eines Buchauftrags (lva#1242, Codex Runde 3): Rust verlangt einen Beleg,
+/// prüft, dass der Text aus der belegten Seite stammt und die Seite zu diesem Buch gehört. Ihre
+/// Klasse gilt dann für jeden Versuch.
+fn buch_seite(app: &tauri::AppHandle, dokument: &crate::aufbereitung::Dokument,
+    text: &crate::seitenschutz::SeitenText)
+    -> Result<(String, Option<crate::seitenschutz::Seitenpruefung>), String> {
+    let seite = text.belegte_seite().ok_or("seite_unbelegt")?;
+    if !crate::library::seite_im_buch(app, &dokument.id, &seite) {
+        return Err("seite_fremd".into());
+    }
+    let pruefung = crate::seitenschutz::Seitenpruefung::fuer_app(app, [seite.clone()]);
+    Ok((seite, pruefung))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn aufbereitung_buch_start(app: tauri::AppHandle, dokument: crate::aufbereitung::Dokument,
     text: crate::seitenschutz::SeitenText, ziel: String, ki_freigegeben: bool)
     -> Result<crate::text_aufbereiten::buch_job::BuchJobStatus, String> {
-    // Der Text kommt von einer Vorlesen-Seite: ihre Klasse gilt für jeden Versuch (lva#1242).
-    let seite = text.herkunft.pruefung(&app);
-    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text.text, ziel, ki_freigegeben, false, seite)
+    let (seite_id, seite) = buch_seite(&app, &dokument, &text)?;
+    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text.text, ziel, ki_freigegeben, false,
+        seite_id, seite)
 }
 
 #[tauri::command]
@@ -61,9 +75,9 @@ pub fn aufbereitung_buch_start(app: tauri::AppHandle, dokument: crate::aufbereit
 pub fn aufbereitung_buch_fortsetzen(app: tauri::AppHandle, dokument: crate::aufbereitung::Dokument,
     text: crate::seitenschutz::SeitenText, ziel: String, ki_freigegeben: bool)
     -> Result<crate::text_aufbereiten::buch_job::BuchJobStatus, String> {
-    // Der Text kommt von einer Vorlesen-Seite: ihre Klasse gilt für jeden Versuch (lva#1242).
-    let seite = text.herkunft.pruefung(&app);
-    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text.text, ziel, ki_freigegeben, true, seite)
+    let (seite_id, seite) = buch_seite(&app, &dokument, &text)?;
+    crate::text_aufbereiten::buch_job::starten(app, buch_id(&dokument)?, text.text, ziel, ki_freigegeben, true,
+        seite_id, seite)
 }
 
 #[tauri::command]

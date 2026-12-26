@@ -1432,22 +1432,40 @@ impl ProjektDienst {
     /// Eine Vorlesen-Seite trägt ihre Schutzklasse selbst (lva#1242): wirksam ist das Maximum aus
     /// Eintrag und aktueller Seitenklasse. Nicht eingestuft oder nicht im Bestand zählt als
     /// höchste Klasse, damit geht die Seite an kein Cloud-Modell; lokale Ziele bleiben frei.
+    ///
+    /// Ein Buch trägt die strengste Klasse seiner Seiten (Text und jede Fassung), mindestens die des
+    /// Eintrags (Codex zum Entwurf Runde 4): Der Projektkontext liest den Text einer konkreten
+    /// Fassung, und keine davon darf strenger sein als das, was das Tor erlaubt. Ein Buch ohne
+    /// bekannte Seite zählt als höchste Klasse.
     fn mitglieder(&self, liste: &[EintragSicht]) -> Vec<Mitglied> {
-        let seiten: HashMap<String, Option<Klasse>> = self
-            .quellen
-            .seiten()
-            .ok()
-            .flatten()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| (s.id, s.klasse))
-            .collect();
-        Self::mitglieder_mit(liste, &seiten)
+        let bestand = self.quellen.seiten().ok().flatten().unwrap_or_default();
+        let mut buecher: HashMap<String, Vec<Option<Klasse>>> = HashMap::new();
+        for s in &bestand {
+            if let Some(b) = &s.buch {
+                buecher.entry(b.clone()).or_default().push(s.klasse);
+            }
+        }
+        let seiten: HashMap<String, Option<Klasse>> =
+            bestand.into_iter().map(|s| (s.id, s.klasse)).collect();
+        Self::mitglieder_mit(liste, &seiten, &buecher)
+    }
+
+    /// Strengste Klasse der Seiten eines Buchs; nicht eingestuft oder ohne Seite = höchste.
+    fn buch_klasse(seiten: Option<&Vec<Option<Klasse>>>) -> Klasse {
+        match seiten {
+            Some(s) if !s.is_empty() => s
+                .iter()
+                .map(|k| k.unwrap_or(Klasse::Restricted))
+                .max()
+                .unwrap_or(Klasse::Restricted),
+            _ => Klasse::Restricted,
+        }
     }
 
     fn mitglieder_mit(
         liste: &[EintragSicht],
         seiten: &HashMap<String, Option<Klasse>>,
+        buecher: &HashMap<String, Vec<Option<Klasse>>>,
     ) -> Vec<Mitglied> {
         liste
             .iter()
@@ -1475,15 +1493,16 @@ impl ProjektDienst {
                             .as_deref()
                             .and_then(klasse_aus_text)
                             .unwrap_or(Klasse::Restricted);
-                        match seite_id(&link) {
-                            Some(sid) => eintrag.max(
+                        match (seite_id(&link), buch_id(&link)) {
+                            (Some(sid), _) => eintrag.max(
                                 seiten
                                     .get(sid)
                                     .copied()
                                     .flatten()
                                     .unwrap_or(Klasse::Restricted),
                             ),
-                            None => eintrag,
+                            (None, Some(bid)) => eintrag.max(Self::buch_klasse(buecher.get(bid))),
+                            (None, None) => eintrag,
                         }
                     },
                     link,
@@ -1925,5 +1944,60 @@ fn untertitel(kind: Art, ref_: &str) -> Option<String> {
         Art::Meeting => Some("Besprechung".into()),
         Art::Book => Some("Buch".into()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod klasse_tests {
+    use super::*;
+
+    fn eintrag(link: &str, klasse: &str) -> EintragSicht {
+        EintragSicht {
+            id: "e".into(),
+            kind: "book".into(),
+            title: None,
+            subtitle: None,
+            origin_app: None,
+            data_class: Some(klasse.into()),
+            available: true,
+            assigned_at: None,
+            assigned_by: None,
+            link: Some(link.into()),
+        }
+    }
+
+    #[test]
+    fn ein_buch_traegt_die_strengste_klasse_seiner_seiten() {
+        let seiten = HashMap::new();
+        let mut buecher = HashMap::new();
+        buecher.insert(
+            "book_a".to_string(),
+            vec![Some(Klasse::Public), Some(Klasse::Personal)],
+        );
+        buecher.insert("book_b".to_string(), vec![Some(Klasse::Public), None]);
+        buecher.insert("book_c".to_string(), vec![Some(Klasse::Public)]);
+        let klasse = |link: &str| {
+            ProjektDienst::mitglieder_mit(&[eintrag(link, "INTERNAL")], &seiten, &buecher)[0].klasse
+        };
+        assert_eq!(
+            klasse("wai://lva/buch/book_a"),
+            Klasse::Personal,
+            "strengste Fassung"
+        );
+        assert_eq!(
+            klasse("wai://lva/buch/book_b"),
+            Klasse::Restricted,
+            "nicht eingestuft sperrt"
+        );
+        assert_eq!(
+            klasse("wai://lva/buch/book_c"),
+            Klasse::Internal,
+            "Eintrag strenger"
+        );
+        assert_eq!(
+            klasse("wai://lva/buch/book_x"),
+            Klasse::Restricted,
+            "ohne Seite"
+        );
     }
 }

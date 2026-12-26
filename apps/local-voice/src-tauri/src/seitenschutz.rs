@@ -20,16 +20,37 @@ use serde::{Deserialize, Serialize};
 
 use wai_projekte::Klasse;
 
-/// Woher ein Text kommt, festgelegt dort, wo der Text entsteht (Oberfläche, Agent), und mit ihm
-/// zusammen übergeben (Codex an #1247): nie aus einem globalen Kontext nachgelesen, der sich
-/// zwischen Start und Versand ändern kann.
+/// Woher ein Text kommt (lva#1242, Codex zum Entwurf Runde 4). Die Angabe des Aufrufers kann einen
+/// Versand nur einschränken, nie erlauben: Seitentext gilt nur mit einem Beleg, den Rust selbst
+/// ausgestellt hat und gegen den Rust den Text prüft ([`crate::seitenbeleg`]). Ohne Beleg, mit
+/// unbekanntem Beleg oder bei nicht bestandener Prüfung geht der Text nur an Ziele auf diesem Rechner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "art", rename_all = "snake_case")]
 pub enum TextHerkunft {
-    /// Text einer Vorlesen-Seite. Eine leere Kennung sperrt jedes Ziel außerhalb dieses Rechners.
-    Seite { id: String },
-    /// Kein Seitentext (Zwischenablage, Besprechung, Bibliothek, Hilfetexte).
-    Frei,
+    /// Text einer Vorlesen-Seite mit dem Beleg aus `seite_beleg`.
+    Beleg { beleg: String },
+    /// Eigener Text außerhalb der Vorlesen-Seiten, je Bedienweg benannt. Er enthält keinen Seitentext
+    /// und ist deshalb nicht durch die Seitenklasse begrenzt.
+    Eigen { zweck: EigenerZweck },
+    /// Herkunft nicht belegt (etwa eine Seite ohne Beleg): nur Ziele auf diesem Rechner.
+    Unbelegt,
+}
+
+/// Die Bedienwege mit eigenem Text. Seitenansichten verwenden keinen davon
+/// (Vertragstest `src/lib/reader/seitenText.test.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum EigenerZweck {
+    /// Vorlesen einer Besprechung oder ihres Protokolls.
+    Besprechung,
+    /// Eine Zeile des Gesprächstranskripts.
+    Gespraech,
+    /// Hilfe- und Führungstexte der App.
+    Hilfe,
+    /// Hörprobe mit selbst eingegebenem Text (Codex zum Entwurf Runde 4: Netz erlaubt).
+    Hoerprobe,
+    /// Antwort im Sprachgespräch (Verlaufsschutz folgt mit PR B).
+    Antwort,
 }
 
 /// Seitentext samt Herkunft: so nehmen die Vorlesebefehle Text an (lva#1242).
@@ -39,13 +60,65 @@ pub struct SeitenText {
     pub herkunft: TextHerkunft,
 }
 
-impl TextHerkunft {
-    /// Die Prüfung für diese Herkunft; `None` nur für freien Text.
+impl SeitenText {
+    /// Die Seite, zu der der Text nach Rusts Prüfung gehört.
+    pub fn belegte_seite(&self) -> Option<String> {
+        match &self.herkunft {
+            TextHerkunft::Beleg { beleg } => crate::seitenbeleg::pruefen(beleg, &self.text),
+            _ => None,
+        }
+    }
+
+    /// Wie [`Self::belegte_seite`] für das Zeilenformat der Editor-Hilfe (`N|Zeile`, siehe
+    /// `lib/reader/textAssist.ts`): Jede Zeile muss die Form haben und für sich aus dem belegten
+    /// Stand derselben Seite stammen. Die Zeilennummern sind die einzige zulässige Zutat.
+    pub fn belegte_seite_zeilen(&self) -> Option<String> {
+        let TextHerkunft::Beleg { beleg } = &self.herkunft else {
+            return None;
+        };
+        let mut seite: Option<String> = None;
+        for zeile in self.text.lines().filter(|z| !z.trim().is_empty()) {
+            let (nummer, rest) = zeile.trim_start().split_once('|')?;
+            if nummer.is_empty() || nummer.len() > 6 || !nummer.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let diese = crate::seitenbeleg::pruefen(beleg, rest)?;
+            if seite.get_or_insert_with(|| diese.clone()) != &diese {
+                return None;
+            }
+        }
+        seite.or_else(|| self.belegte_seite())
+    }
+
+    fn pruefung_fuer(
+        &self,
+        app: &tauri::AppHandle,
+        seite: Option<String>,
+    ) -> Option<Seitenpruefung> {
+        if let TextHerkunft::Eigen { .. } = self.herkunft {
+            return None;
+        }
+        match seite {
+            Some(seite) => Seitenpruefung::fuer_app(app, [seite]),
+            None => Some(Seitenpruefung::gesperrt()),
+        }
+    }
+
+    /// Die Prüfung für diesen Text; `None` nur für eigenen Text außerhalb der Seiten.
     pub fn pruefung(&self, app: &tauri::AppHandle) -> Option<Seitenpruefung> {
-        match self {
-            TextHerkunft::Frei => None,
-            TextHerkunft::Seite { id } if id.trim().is_empty() => Some(Seitenpruefung::gesperrt()),
-            TextHerkunft::Seite { id } => Seitenpruefung::fuer_app(app, [id.clone()]),
+        self.pruefung_fuer(app, self.belegte_seite())
+    }
+
+    /// Die Prüfung für Text im Zeilenformat der Editor-Hilfe.
+    pub fn pruefung_zeilen(&self, app: &tauri::AppHandle) -> Option<Seitenpruefung> {
+        self.pruefung_fuer(app, self.belegte_seite_zeilen())
+    }
+
+    /// Merkt `ausgabe` als aus diesem Text erzeugt (nur, wenn der Text belegt ist).
+    pub fn ableiten(&self, auftrag: &str, ausgabe: &str) {
+        if let Some(seite) = self.belegte_seite() {
+            crate::seitenbeleg::ableiten(&seite, auftrag, ausgabe);
         }
     }
 }
@@ -174,6 +247,39 @@ pub fn aktuell() -> Option<Seitenpruefung> {
     SEITEN.try_with(Clone::clone).ok()
 }
 
+/// Merkt `text` als aus der Seite des Tasks erzeugt, wenn genau eine bekannte Seite gesetzt ist
+/// (etwa die Teile einer Übersetzung im Strom). Sonst bleibt der Text unbelegt.
+pub fn ableiten_im_task(auftrag: &str, text: &str) {
+    let Some(p) = aktuell() else { return };
+    if let [seite] = p.ids().as_slice() {
+        if !seite.is_empty() {
+            crate::seitenbeleg::ableiten(seite, auftrag, text);
+        }
+    }
+}
+
+/// Merkt das Ergebnis eines Auftrags als aus `seite` erzeugt (Codex zum Entwurf Runde 4:
+/// abgeleitete Ergebnisse erhalten die Herkunft des Auftrags). `zeilen`: Antwort im Zeilenformat
+/// `N|Wert`, jede Zeile wird für sich gemerkt.
+pub fn ergebnis_ableiten(
+    seite: Option<&str>,
+    auftrag: &str,
+    ergebnis: &Result<String, String>,
+    zeilen: bool,
+) {
+    let (Some(seite), Ok(aus)) = (seite, ergebnis) else {
+        return;
+    };
+    if !zeilen {
+        crate::seitenbeleg::ableiten(seite, auftrag, aus);
+        return;
+    }
+    for zeile in aus.lines() {
+        let wert = zeile.split_once('|').map_or(zeile, |(_, w)| w);
+        crate::seitenbeleg::ableiten(seite, "", wert);
+    }
+}
+
 /// Prüft die Seiten des Tasks für ein Ziel außerhalb dieses Rechners; ohne Seiten frei.
 pub fn cloud_pruefen() -> Result<(), Gesperrt> {
     aktuell().map_or(Ok(()), |p| p.cloud_erlaubt())
@@ -286,14 +392,87 @@ mod tests {
     #[test]
     fn herkunft_hat_die_form_der_oberflaeche() {
         let seite: SeitenText =
-            serde_json::from_str(r#"{"text":"x","herkunft":{"art":"seite","id":"p1"}}"#).unwrap();
-        assert_eq!(seite.herkunft, TextHerkunft::Seite { id: "p1".into() });
-        let frei: SeitenText =
-            serde_json::from_str(r#"{"text":"x","herkunft":{"art":"frei"}}"#).unwrap();
-        assert_eq!(frei.herkunft, TextHerkunft::Frei);
+            serde_json::from_str(r#"{"text":"x","herkunft":{"art":"beleg","beleg":"b1"}}"#)
+                .unwrap();
+        assert_eq!(seite.herkunft, TextHerkunft::Beleg { beleg: "b1".into() });
+        let eigen: SeitenText = serde_json::from_str(
+            r#"{"text":"x","herkunft":{"art":"eigen","zweck":"besprechung"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            eigen.herkunft,
+            TextHerkunft::Eigen {
+                zweck: EigenerZweck::Besprechung
+            }
+        );
+        assert!(
+            serde_json::from_str::<SeitenText>(r#"{"text":"x","herkunft":{"art":"frei"}}"#)
+                .is_err(),
+            "frei gibt es nicht mehr"
+        );
         assert!(
             serde_json::from_str::<SeitenText>(r#"{"text":"x"}"#).is_err(),
             "Herkunft ist Pflicht"
         );
+    }
+
+    #[test]
+    fn zeilenformat_prueft_jede_zeile_gegen_dieselbe_seite() {
+        let beleg = crate::seitenbeleg::ausstellen(
+            "seite-zeilen",
+            ["<Anna> Erste Zeile.\n\nZweite Zeile.".into()],
+        );
+        crate::seitenbeleg::ausstellen("seite-fremd", ["Fremde Zeile.".into()]);
+        let zeilen = |t: &str| SeitenText {
+            text: t.into(),
+            herkunft: TextHerkunft::Beleg {
+                beleg: beleg.clone(),
+            },
+        };
+        assert_eq!(
+            zeilen("1|Erste Zeile.\n3|Zweite Zeile.")
+                .belegte_seite_zeilen()
+                .as_deref(),
+            Some("seite-zeilen")
+        );
+        assert_eq!(
+            zeilen("1|Erste Zeile.\n2|Fremde Zeile.").belegte_seite_zeilen(),
+            None
+        );
+        assert_eq!(
+            zeilen("Erste Zeile.\nohne Nummer").belegte_seite_zeilen(),
+            None
+        );
+        assert_eq!(zeilen("x1|Erste Zeile.").belegte_seite_zeilen(), None);
+    }
+
+    #[test]
+    fn nur_belegter_seitentext_traegt_seine_seite() {
+        let beleg = crate::seitenbeleg::ausstellen("seite-belegt", ["Ein Satz der Seite.".into()]);
+        let text = |t: &str, herkunft: TextHerkunft| SeitenText {
+            text: t.into(),
+            herkunft,
+        };
+        let belegt = text(
+            "ein satz",
+            TextHerkunft::Beleg {
+                beleg: beleg.clone(),
+            },
+        );
+        assert_eq!(belegt.belegte_seite().as_deref(), Some("seite-belegt"));
+        assert_eq!(
+            text("Fremder Satz", TextHerkunft::Beleg { beleg }).belegte_seite(),
+            None
+        );
+        assert_eq!(
+            text("Ein Satz", TextHerkunft::Unbelegt).belegte_seite(),
+            None
+        );
+        // Abgeleitet wird nur aus belegtem Text.
+        text("Ein Satz", TextHerkunft::Unbelegt).ableiten("a", "Geheim");
+        belegt.ableiten("a", "A sentence");
+        let neu = crate::seitenbeleg::ausstellen("seite-belegt", Vec::<String>::new());
+        assert!(crate::seitenbeleg::pruefen(&neu, "a sentence").is_some());
+        assert!(crate::seitenbeleg::pruefen(&neu, "Geheim").is_none());
     }
 }

@@ -377,7 +377,13 @@ async function bruecke(page: Page, theme: Theme = "light") {
                 const antwort = structuredClone(job);
                 emit("aufbereitung-buch-fortschritt", structuredClone(job));
                 if (buchZustand.schnell) {
-                  basisText = String(args?.text);
+                  // Seitentext mit Beleg (lva#1242): der Text steckt in `text.text`.
+                  const gesendet = args?.text as
+                    | { text?: unknown; herkunft?: { art?: unknown } }
+                    | undefined;
+                  if (gesendet?.herkunft?.art !== "beleg")
+                    throw "seite_unbelegt";
+                  basisText = String(gesendet.text ?? "");
                   job = {
                     ...job,
                     phase: "fertig",
@@ -419,6 +425,8 @@ async function bruecke(page: Page, theme: Theme = "light") {
               case "get_app_settings":
               case "get_default_settings":
                 return settings;
+              case "seite_beleg":
+                return `beleg-${String(args?.id ?? "")}`;
               case "plugin:os|locale":
                 return "de-DE";
               case "plugin:app|version":

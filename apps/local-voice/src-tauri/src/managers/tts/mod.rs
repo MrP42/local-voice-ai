@@ -2651,6 +2651,11 @@ impl crate::translator::TranslateObserver for TranslateEmitter {
     fn chunk(&self, info: &crate::translator::ChunkInfo) {
         use tauri::Emitter;
         self.tracker.chunk(info);
+        // Fertige Teile tragen die Herkunft des Auftrags und dürfen so schon zur Netzstimme
+        // (lva#1242, Codex zum Entwurf Runde 4).
+        if let Some((auftrag, teil)) = self.tracker.neuer_teil() {
+            crate::seitenschutz::ableiten_im_task(&auftrag, &teil);
+        }
         let _ = self.app.emit(
             "tts-translate-chunk",
             serde_json::json!({
@@ -3219,8 +3224,9 @@ impl TtsManager {
         let mut done = 0u32;
         for (text, voice) in jobs {
             if cancel.load(Ordering::Acquire) {
+                // Ein Abbruch ist ein eigener Ausgang, kein Fehler (Codex Runde 3).
                 emit(done, true);
-                return Err("abgebrochen".to_string());
+                return Ok(done);
             }
             self.core
                 .fetch_wav(port, seed, &text, voice.as_deref())
@@ -3245,7 +3251,17 @@ impl TtsManager {
     /// Laeuft nur, wenn die Engine schon bereit ist (kein Serverstart dafuer)
     /// und nicht fuer Netz-Anbieter (wie der Vorpuffer; lokale wie Phonon schon). Gibt die Zahl der
     /// angefragten Stuecke zurueck.
-    pub async fn prefetch_head(self: &Arc<Self>, raw: &str) -> Result<u32, String> {
+    pub async fn prefetch_head(
+        self: &Arc<Self>,
+        raw: &str,
+        seite: Option<crate::seitenschutz::Seitenpruefung>,
+    ) -> Result<u32, String> {
+        // Die Seite gilt bei jedem tatsächlichen Abruf: Wechselt die Stimme inzwischen zu einem
+        // Netzanbieter, prüft dieser die Klasse vor jedem Satz (lva#1242, Codex Runde 3).
+        crate::seitenschutz::mit(seite, self.prefetch_head_seite(raw)).await
+    }
+
+    async fn prefetch_head_seite(self: &Arc<Self>, raw: &str) -> Result<u32, String> {
         if matches!(self.core.engine_snapshot(), EngineImpl::Provider(ref p) if !p.is_local()) {
             return Ok(0);
         }

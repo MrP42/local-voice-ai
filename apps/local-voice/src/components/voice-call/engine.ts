@@ -764,7 +764,7 @@ export class VoiceCallEngine {
   /**
    * Denken aus einer eigenen Seite (z. B. „Buch“); `null` = wieder der Orchestrator.
    * `quelle`: Kennung des Inhalts hinter der Seite (das Buch). Solange eine Seite gesetzt ist,
-   * trägt jedes gesprochene Stück diese Herkunft; fehlt sie, sperrt das Backend Cloud-Stimmen.
+   * sind gesprochene Stücke unbelegt: das Backend spricht sie nur mit Stimmen auf diesem Rechner.
    */
   setSideOverride(side: ChatSide | null, quelle?: string): void {
     this.sideOverride = side;
@@ -928,10 +928,13 @@ export class VoiceCallEngine {
     return this.generalMode ? null : this.sideOverride;
   }
 
-  /** Herkunft für `voice_call_synthesize`: mit eigener Seite deren Quelle, sonst eigener Text. */
-  private sprechHerkunft(): TextHerkunft | undefined {
-    if (!this.sideOverride) return undefined;
-    return { art: "seite", id: this.sideQuelle ?? "" };
+  /**
+   * Herkunft für `voice_call_synthesize` (lva#1242): Antworten einer eigenen Seite (Buch) tragen
+   * keinen Beleg und gehen nur an Stimmen auf diesem Rechner; sonst eine eigene Gesprächsantwort.
+   */
+  private sprechHerkunft(): TextHerkunft {
+    if (this.sideOverride) return { art: "unbelegt" };
+    return { art: "eigen", zweck: "antwort" };
   }
 
   /** Markierung für Verlaufseinträge, die „allgemein“ im Buch entstehen. */
@@ -2809,7 +2812,7 @@ export class VoiceCallEngine {
             text: spoken,
             requestId: turn.id,
             ...(teile ? { teile } : {}),
-            ...(herkunft ? { herkunft } : {}),
+            herkunft,
           });
         } catch (err) {
           if (!dead()) this.cb.onError(String(err));
@@ -3585,7 +3588,7 @@ export class VoiceCallEngine {
             text: spoken,
             requestId: turn.id,
             ...(teile ? { teile } : {}),
-            ...(herkunft ? { herkunft } : {}),
+            herkunft,
           });
         } catch (err) {
           if (!dead()) this.cb.onError(String(err));

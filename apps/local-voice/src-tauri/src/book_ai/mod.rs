@@ -430,7 +430,11 @@ pub fn book_ai_document_text(
     page_id: String,
     id: String,
 ) -> Result<String, String> {
-    store::read_text(&page_path(&app, &page_id)?, &id)
+    let text = store::read_text(&page_path(&app, &page_id)?, &id)?;
+    // Ein KI-Dokument der Seite gehört zu ihr: Rust hat es selbst aus ihrem Ordner gelesen
+    // (lva#1242, Belege).
+    crate::seitenbeleg::ableiten(&page_id, "", &text);
+    Ok(text)
 }
 
 #[tauri::command]

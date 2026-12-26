@@ -9,6 +9,7 @@
  * Vorlesen ein (`bindPageStateLive`). Ohne Vorlesen ist keine Seite offen.
  * Die Logik selbst steht in `pageState.ts` (ohne Tauri, per Node getestet).
  */
+import { belegHolen } from "./seitenText";
 import { commands } from "@/bindings";
 import i18n from "@/i18n";
 import {
@@ -36,15 +37,22 @@ let store: PageStateStore | null = null;
 export function getPageStateStore(): PageStateStore {
   store ??= createPageStateStore({
     io: {
+      // Nach jedem Laden und Speichern holt die Oberfläche den Beleg des
+      // gespeicherten Stands (lva#1242): Mit ihm darf Seitentext an Ziele
+      // außerhalb dieses Rechners, wenn Rust ihn im Stand wiederfindet.
       load: async (page) => {
         const loaded = await commands.pageStateLoad(page).catch(() => null);
-        return loaded && loaded.status === "ok" ? (loaded.data ?? "") : null;
+        if (!loaded || loaded.status !== "ok") return null;
+        await belegHolen(page);
+        return loaded.data ?? "";
       },
       save: async (page, json) => {
         const saved = await commands
           .pageStateSave(page, json)
           .catch(() => null);
-        return saved !== null && saved.status === "ok";
+        if (saved === null || saved.status !== "ok") return false;
+        await belegHolen(page);
+        return true;
       },
       // Ein verdrängter, nicht gespeicherter Stand wird eine eigene Fassung
       // (KI-Dokument der Seite, wie die übernommene alte Zusammenfassung); die

@@ -82,6 +82,8 @@ test.beforeEach(async ({ page }) => {
           (w.__calls as unknown[]).push([cmd, args]);
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return JSON.parse(JSON.stringify(settings));
+          // Beleg des gespeicherten Seitenstands (lva#1242).
+          if (cmd === "seite_beleg") return `beleg-${String(args?.id ?? "")}`;
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.21.21";
           if (cmd.includes("permission")) return true;
@@ -220,13 +222,13 @@ const calls = (page: Page, cmd: string) =>
   );
 
 /**
- * Text eines Vorlesebefehls (lva#1242): Seitentext reist mit der Kennung seiner Seite.
+ * Text eines Vorlesebefehls (lva#1242): Seitentext reist mit dem Beleg seines gespeicherten Stands.
  * Prüft die Herkunft und gibt den Text zurück.
  */
 const seitenText = (wert: unknown): string => {
-  const t = wert as { text: string; herkunft: { art: string; id?: string } };
-  expect(t.herkunft.art).toBe("seite");
-  expect(t.herkunft.id ?? "").not.toBe("");
+  const t = wert as { text: string; herkunft: { art: string; beleg?: string } };
+  expect(t.herkunft.art).toBe("beleg");
+  expect(t.herkunft.beleg ?? "").toMatch(/^beleg-\S/);
   return t.text;
 };
 
@@ -1324,8 +1326,9 @@ test("Buchteile: am Ende liest das Vorlesen im nächsten Teil weiter, vorberechn
     .poll(async () => (await calls(page, "tts_prefetch_head")).length)
     .toBe(1);
   const [prefetch] = await calls(page, "tts_prefetch_head");
-  expect(String(prefetch.text)).toContain("Oben brannte das Licht.");
-  expect(String(prefetch.text)).not.toContain("Der Wind");
+  const kopf = seitenText(prefetch.text);
+  expect(kopf).toContain("Oben brannte das Licht.");
+  expect(kopf).not.toContain("Der Wind");
 
   await emit(page, "tts-speak-progress", { position: 3, total: 3 });
   await page.evaluate(() =>

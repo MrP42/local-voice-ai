@@ -154,10 +154,9 @@ impl Host for AppHost {
         // Das Format bestimmt die Einstellung der App; der Lauf kehrt mit dem echten Pfad zurueck.
         // Gebunden an die übergebene Seite, nicht an die gerade offene (lva#1242): jeder Versuch
         // einer Cloud-Stimme prüft deren aktuelle Klasse.
-        let seite = crate::seitenschutz::TextHerkunft::Seite {
-            id: page_id.to_string(),
-        }
-        .pruefung(&self.app);
+        // Rust hat den Text selbst aus dieser Seite geladen; die Kennung ist deshalb belegt.
+        let seite = crate::seitenschutz::Seitenpruefung::fuer_app(&self.app, [page_id.to_string()])
+            .or_else(|| Some(crate::seitenschutz::Seitenpruefung::gesperrt()));
         let (_, landed) =
             tauri::async_runtime::block_on(tts.speak_to_file(text, &target_text, seite))?;
         let meta = std::fs::metadata(&landed).map_err(|e| format!("Datei nicht gefunden: {e}"))?;

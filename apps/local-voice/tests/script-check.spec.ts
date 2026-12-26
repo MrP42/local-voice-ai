@@ -100,6 +100,8 @@ test.beforeEach(async ({ page }) => {
                 window as unknown as { __lvScriptCheckOff?: boolean }
               ).__lvScriptCheckOff,
             };
+          // Beleg des gespeicherten Seitenstands (lva#1242).
+          if (cmd === "seite_beleg") return `beleg-${String(args?.id ?? "")}`;
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.16.0";
           if (cmd.includes("permission")) return true;
@@ -643,7 +645,7 @@ test("the context menu reads from here or only this sentence", async ({
       {
         text: {
           text: "Erster Satz hier. Zweiter Satz da. Dritter Satz dort.",
-          herkunft: { art: "seite", id: "p1" },
+          herkunft: { art: "beleg", beleg: "beleg-p1" },
         },
         charOffset: "Erster Satz hier. Zweiter Satz da.".indexOf("Zweiter") + 3,
         onlyOne: true,

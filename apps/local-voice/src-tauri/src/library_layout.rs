@@ -277,6 +277,18 @@ pub fn buch_seiten(data: &Path, buch: &str) -> Vec<String> {
     seiten_laut_buch_json(&data.join(BIBLIOTHEK).join(buch).join(BUCH_JSON))
 }
 
+/// Gehört die Seite zu diesem Buch: Textseite, Fassung laut `buch.json` oder Fassungsordner
+/// (lva#1242, Buchaufträge)?
+pub fn seite_im_buch(data: &Path, buch: &str, seite: &str) -> bool {
+    if !gueltiges_buch(buch) || seite.is_empty() {
+        return false;
+    }
+    buch_seiten(data, buch).iter().any(|s| s == seite)
+        || unterordner(&data.join(BIBLIOTHEK).join(buch).join(FASSUNGEN))
+            .iter()
+            .any(|s| s == seite)
+}
+
 /// Seiten laut einer `buch.json` (auch im Papierkorb); unlesbar → keine.
 fn seiten_laut_buch_json(pfad: &Path) -> Vec<String> {
     let Ok(roh) = fs::read_to_string(pfad) else {

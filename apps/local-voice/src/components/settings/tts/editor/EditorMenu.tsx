@@ -42,7 +42,7 @@ import {
 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { commands } from "@/bindings";
-import type { Dokument, TextHerkunft } from "@/bindings";
+import type { Dokument, SeitenText } from "@/bindings";
 import { IconAction } from "../../../ui/IconAction";
 import { ActionMenu } from "../../../ui/ActionMenu";
 import { Button } from "../../../ui/Button";
@@ -79,10 +79,12 @@ interface EditorMenuProps {
   readOnly?: boolean;
   dokument?: Dokument;
   /**
-   * Woher der Text stammt (lva#1242): Vorlesen-Seiten tragen ihre Kennung, damit jede KI-Hilfe
-   * die Klasse genau dieser Seite prüft; ohne Kennung sperrt der Kern Ziele außerhalb.
+   * Herkunft für den Versand (lva#1242): die Vorlesen-Seite gibt ihren Text mit dem Beleg
+   * ihres gespeicherten Stands weiter, eine Besprechung als eigenen Text. Rust prüft den Beleg.
    */
-  herkunft: TextHerkunft;
+  zuText: (text: string) => SeitenText;
+  /** Die Vorlesen-Seite des Texts; `null` außerhalb der Seiten. */
+  seiteId: string | null;
   apiRef: React.RefObject<ChipEditorInsertApi | null>;
   spellCheck: boolean;
   onSpellCheck(on: boolean): void;
@@ -156,7 +158,8 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
   onChange,
   readOnly = false,
   dokument,
-  herkunft,
+  zuText,
+  seiteId,
   apiRef,
   spellCheck,
   onSpellCheck,
@@ -264,10 +267,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
     const before = value;
     setBusy(task);
     setProgress(null);
-    const result = await commands.ttsTextAssist(task, {
-      text: input.prompt,
-      herkunft,
-    });
+    const result = await commands.ttsTextAssist(task, zuText(input.prompt));
     setBusy(null);
     setProgress(null);
     if (latest.current !== before) {
@@ -595,7 +595,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
           open={aufbereitenOpen}
           onOpenChange={setAufbereitenOpen}
           dokument={dokument}
-          seiteId={herkunft.art === "seite" ? herkunft.id : null}
+          seiteId={seiteId}
           text={value}
           onApply={onChange}
           readOnly={readOnly}

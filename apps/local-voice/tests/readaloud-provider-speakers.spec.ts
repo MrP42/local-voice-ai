@@ -197,6 +197,8 @@ async function setup(page: Page, cfg: Cfg) {
           (w.__calls as unknown[]).push([cmd, args]);
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return JSON.parse(JSON.stringify(settings));
+          // Beleg des gespeicherten Seitenstands (lva#1242).
+          if (cmd === "seite_beleg") return `beleg-${String(args?.id ?? "")}`;
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.21.22";
           if (cmd.includes("permission")) return true;
@@ -560,8 +562,8 @@ test("Sprechfassung ersetzt den Text, Rückgängig holt das Original", async ({
   ][];
   expect(sent.at(-1)?.[1].text.text).toBe("Die Strecke ist 12,5 km lang.");
   expect(sent.at(-1)?.[1].text.herkunft).toEqual({
-    art: "seite",
-    id: expect.stringMatching(/\S/),
+    art: "beleg",
+    beleg: expect.stringMatching(/^beleg-\S/),
   });
   await page.locator("button[data-action]", { hasText: "Rückgängig" }).click();
   await expect(editor).toHaveValue("Die Strecke ist 12,5 km lang.");

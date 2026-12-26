@@ -20,12 +20,10 @@ const abhaengig: HoerprobeAbhaengig = {
   gespraechLaeuft: () => useVoiceCallStore.getState().state !== "idle",
   async synthese(text, anfrage) {
     // Ohne `teile`: die Hörprobe spricht den Text, wie er im Editor steht, ohne die Ausspracheregeln des Profils.
-    const antwort = await commands.voiceCallSynthesize(
-      text,
-      anfrage,
-      null,
-      null,
-    );
+    const antwort = await commands.voiceCallSynthesize(text, anfrage, null, {
+      art: "eigen",
+      zweck: "hoerprobe",
+    });
     if (antwort.status === "error") throw new Error(antwort.error);
     return antwort.data;
   },

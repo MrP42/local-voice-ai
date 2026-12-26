@@ -16,7 +16,7 @@ import {
 import { commands } from "@/bindings";
 import { GUIDE_STEPS, storyPrompt } from "./steps";
 import { loadSpeakers } from "./useSpeakers";
-import { freierText } from "@/lib/reader/seitenText";
+import { eigenerText } from "@/lib/reader/seitenText";
 import "./chatGuide.css";
 
 /** Systemeinstellung „Bewegung reduzieren“, auch wenn sie sich ändert. */
@@ -128,7 +128,7 @@ export const ChatGuide: React.FC<ChatGuideProps> = ({
       return;
     }
     spoke.current = true;
-    enqueue(() => commands.ttsSpeakText(freierText(caption)));
+    enqueue(() => commands.ttsSpeakText(eigenerText(caption, "hilfe")));
   }, [open, voice, caption, stopOwnSpeech]);
 
   useEffect(() => {
