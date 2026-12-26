@@ -295,7 +295,9 @@ fn klasse_nach_abgleich(
     inhalt_neu: bool,
 ) -> Option<String> {
     use crate::projekte::dienst::{klasse_aus_text, klasse_text};
-    let unbekannt = |k: Option<&str>| k.filter(|k| klasse_aus_text(k).is_none());
+    fn unbekannt(k: Option<&str>) -> Option<&str> {
+        k.filter(|k| klasse_aus_text(k).is_none())
+    }
     if let Some(u) = unbekannt(lokal).or(unbekannt(fern)) {
         return Some(u.to_string());
     }
