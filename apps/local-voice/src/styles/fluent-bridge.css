@@ -1009,6 +1009,8 @@ html:root[data-fluent][data-scheme="dark"] .lv-btn--danger-ghost.lv-btn--danger-
   }
   .lv-statusbar .workspace-status button,
   .lv-statusbar .workspace-status button.lv-status-btn,
+  /* Gleich spezifisch wie die 22-px-Regel oben, sonst gewinnt sie (lva#1259). */
+  .lv-statusbar .workspace-status button:not(.lv-status-btn),
   .lv-statusbar .workspace-status > div > div:first-child button,
   .lv-statusbar .lv-fuss-modulplatz .app-select__control {
     min-height: 44px;
