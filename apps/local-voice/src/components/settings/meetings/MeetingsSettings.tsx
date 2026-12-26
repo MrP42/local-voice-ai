@@ -807,12 +807,14 @@ export const MeetingsSettings: React.FC = () => {
     projects.select(id);
     showOverview();
   };
-  const showOverview = () => {
+  /** Übersicht zeigen. `leisteOffen`: die Projektleiste (schmal ein Fach) bleibt
+   *  offen, weil dort weitergearbeitet wird, etwa beim Auswählen (lva#1259). */
+  const showOverview = (optionen?: { leisteOffen?: boolean }) => {
     select(null);
     setOpenPm(null);
     setOpenSuite(null);
     setRightTab(notesTabRef.current);
-    layout.drawer.setOpen(false);
+    if (!optionen?.leisteOffen) layout.drawer.setOpen(false);
   };
 
   const hint = (text: string) => (
