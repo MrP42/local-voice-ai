@@ -883,6 +883,10 @@ export const TtsSettings = () => {
   } | null>(null);
   const textRef = useRef("");
   const targetLangRef = useRef("");
+  /** Laufendes Ablegen einer Korrektur; Nachschlagen wartet darauf (lva#1249). */
+  const ablageLaeuft = useRef<Promise<unknown>>(Promise.resolve());
+  /** Wird beim Verlassen der Ansicht gesetzt. */
+  const ausgeblendet = useRef(false);
   const translatingRef = useRef(false);
   const translationRef = useRef("");
   const summaryRef = useRef("");
@@ -1253,7 +1257,9 @@ export const TtsSettings = () => {
             .ttsEarlierTranslation(stand.seite, text, targetLang)
             .catch(() => null)
         : null;
-    void Promise.all([lookup(), fruehereFrage()]).then(([hit, alt]) => {
+    void ablageLaeuft.current
+      .then(() => Promise.all([lookup(), fruehereFrage()]))
+      .then(([hit, alt]) => {
       if (abandoned || !giltNoch(stand)) return;
       if (
         translatingRef.current &&
@@ -4174,6 +4180,15 @@ export const TtsSettings = () => {
     ? piperVoices.find((v) => v.id === piperReader)
     : undefined;
 
+  // Wird die Ansicht verlassen, legt das automatische Speichern noch ab. Diese
+  // Aufräumfunktion läuft vor der des Speicherns (Reihenfolge der Effekte).
+  useEffect(() => {
+    ausgeblendet.current = false;
+    return () => {
+      ausgeblendet.current = true;
+    };
+  }, []);
+
   // Korrekturen an der Uebersetzung bleiben: nach kurzer Ruhe in den
   // Zwischenspeicher schreiben, aus dem sie beim Wechsel von Sprache oder
   // Seite wieder geladen wird. Nur, wenn der Text zu GENAU diesem Original und
@@ -4197,23 +4212,38 @@ export const TtsSettings = () => {
     const ablegen = () => {
       if (erledigt) return;
       erledigt = true;
-      void commands
+      const laeuft = commands
         .ttsStoreTranslation(seite, forText, forLang, value)
         .then((r) => {
           if (r.status === "error") {
             toast.error(r.error);
             return;
           }
-          if (giltNoch(stand)) savedTranslation.current = value;
-        });
+          // Als gespeichert gilt der Text nur, solange er noch zu genau diesem
+          // Original und dieser Sprache angezeigt wird.
+          if (
+            giltNoch(stand) &&
+            translationFor.current === translationKey(forText, forLang)
+          )
+            savedTranslation.current = value;
+        })
+        .catch(() => undefined);
+      // Nachschlagen nach einem Wechsel wartet auf dieses Ablegen.
+      ablageLaeuft.current = ablageLaeuft.current.then(() => laeuft);
     };
     const timer = window.setTimeout(ablegen, 600);
-    // Seitenwechsel innerhalb der 600 ms: die Korrektur noch für die alte Seite
-    // sichern (lva#1249). Bei weiterem Tippen auf derselben Seite ersetzt der
-    // nächste Lauf sie.
+    // Wechsel innerhalb der 600 ms (Seite, Sprache, Original, Ansicht): die
+    // Korrektur noch unter dem alten Schlüssel sichern (lva#1249). Bei weiterem
+    // Tippen auf demselben Schlüssel ersetzt der nächste Lauf sie.
     return () => {
       window.clearTimeout(timer);
-      if (!giltNoch(stand)) ablegen();
+      if (
+        ausgeblendet.current ||
+        !giltNoch(stand) ||
+        targetLangRef.current !== forLang ||
+        textRef.current !== forText
+      )
+        ablegen();
     };
   }, [translation, text, targetLang, translatePartial, activePage]);
 

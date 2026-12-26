@@ -188,6 +188,19 @@ test.beforeEach(async ({ page }) => {
               warnings: [],
             };
           }
+          // window.__langStore: Ablage je Sprache; Ablegen hält __storeDelay ms
+          // (lva#1249, Sprachwechsel innerhalb der 600 ms).
+          if (cmd === "tts_store_translation" && w.__langStore) {
+            const a = args as { targetLang: string; translation: string };
+            const d = (w.__storeDelay as number | undefined) ?? 0;
+            if (d) await new Promise((res) => setTimeout(res, d));
+            (w.__langStore as Record<string, string>)[a.targetLang] = a.translation;
+            return null;
+          }
+          if (cmd === "tts_cached_translation" && w.__langStore) {
+            const lang = (args as { targetLang: string }).targetLang;
+            return (w.__langStore as Record<string, string>)[lang] ?? null;
+          }
           if (cmd === "tts_cached_translation") {
             // window.__cachedHold: das Nachschlagen dieser Seite wartet auf
             // __finish("cached:<Seite>", …) (lva#1249).
@@ -784,6 +797,32 @@ test("frühere Korrektur übernehmen und sofort weitertippen: die neue Bearbeitu
   const stored = await page.evaluate(() => (window as unknown as { __stored?: string }).__stored);
   expect(stored).toContain("Plus.");
   expect(stored).toBe(await editor.inputValue());
+});
+
+test("tippen und binnen 600 ms Sprache wechseln und zurück: die Bearbeitung bleibt (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__storeDelay = 400;
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(editor).toHaveValue("Bonjour.");
+  await page.getByTestId("lang-tab-English").click();
+  await expect(editor).toHaveValue("Good day. Plus.");
+  const store = await page.evaluate(
+    () => (window as unknown as { __langStore: Record<string, string> }).__langStore,
+  );
+  expect(store).toEqual({ English: "Good day. Plus.", French: "Bonjour." });
 });
 
 const kiDoc = (n: number, tpl: string) => ({
