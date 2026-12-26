@@ -43,9 +43,16 @@ export function useTextHistory(
   key: string,
   value: string,
   setValue: (next: string) => void,
+  /** Lädt die Seite noch (lva#1250): Die Historie ruht. Danach übernimmt sie
+   *  den geladenen Text als aktuellen Stand, ohne eigenen Schritt. Sonst
+   *  landete beim Wechsel A → B → A der Text von B in der Historie von A. */
+  gesperrt = false,
 ) {
   const entries = useRef(new Map<string, HistoryEntry>());
   const skipNext = useRef(false);
+  const warGesperrt = useRef(gesperrt);
+  const gesperrtRef = useRef(gesperrt);
+  gesperrtRef.current = gesperrt;
   const [, bump] = useState(0);
 
   const entryFor = (k: string): HistoryEntry => {
@@ -64,7 +71,20 @@ export function useTextHistory(
   };
 
   useEffect(() => {
+    if (gesperrt) {
+      warGesperrt.current = true;
+      return;
+    }
     const e = entryFor(key);
+    if (warGesperrt.current) {
+      warGesperrt.current = false;
+      skipNext.current = false;
+      e.present = value;
+      e.initializing = false;
+      e.lastAt = 0;
+      bump((n) => n + 1);
+      return;
+    }
     if (value === e.present) return;
     if (skipNext.current) {
       skipNext.current = false;
@@ -90,9 +110,10 @@ export function useTextHistory(
     e.future = [];
     e.lastAt = now;
     bump((n) => n + 1);
-  }, [key, value]);
+  }, [key, value, gesperrt]);
 
   useEffect(() => {
+    if (gesperrtRef.current) return;
     // Neuer Schluessel: das naechste Setzen ist das Laden, kein Schritt.
     const e = entryFor(key);
     e.initializing = value !== e.present;
@@ -107,6 +128,7 @@ export function useTextHistory(
   }, []);
 
   const undo = useCallback(() => {
+    if (gesperrtRef.current) return;
     const e = entryFor(key);
     const prev = e.past.pop();
     if (prev === undefined) return;
@@ -117,6 +139,7 @@ export function useTextHistory(
   }, [key, setValue]);
 
   const redo = useCallback(() => {
+    if (gesperrtRef.current) return;
     const e = entryFor(key);
     const next = e.future.pop();
     if (next === undefined) return;
@@ -130,6 +153,7 @@ export function useTextHistory(
    *  setValue, damit der Editor nicht n-mal neu rendert. */
   const jump = useCallback(
     (n: number) => {
+      if (gesperrtRef.current) return;
       const e = entryFor(key);
       let current = e.present;
       if (n > 0) {

@@ -234,6 +234,16 @@ const CLEAN = [
   "Ab Montag stehen alle Nebenstellen im Haus zur Verfügung, die Umstellung dauert etwa eine Stunde.",
 ].join("\n");
 
+/** Seite in der Seitenliste öffnen. Geklickt wird an den Anfang des Titels:
+ *  beim Überfahren liegt die Leiste „Nach oben“ über seiner Mitte. */
+function gotoPage(page: Page, title: string) {
+  return page
+    .locator(".tts-pages__list")
+    .getByText(title, { exact: true })
+    .first()
+    .click({ position: { x: 5, y: 5 } });
+}
+
 async function openEditor(page: Page, text = "Vorher. ") {
   await page.goto("/");
   await page
@@ -729,7 +739,7 @@ test("a page switch while the raw text is being saved: the raw text stays in the
   expect(await paste(editor, DIRTY)).toBe(true);
   // Der Rohtext steht sofort im Dokument, ungereinigt.
   await expect(editor).toHaveValue(`Vorher. ${DIRTY}`);
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await expect(toast(page).last()).toContainText(
     "Bereinigung wurde ausgelassen",
     {
@@ -777,7 +787,7 @@ test("a page switch while saving the raw text fails: the raw text still stays in
   });
   expect(await paste(editor, DIRTY)).toBe(true);
   await expect(editor).toHaveValue(`Vorher. ${DIRTY}`);
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await expect(toast(page).last()).toContainText("ließ sich nicht sichern", {
     timeout: 15_000,
   });
@@ -1142,7 +1152,7 @@ test("a delayed clipboard read does not paste into another page after a page swi
   await page
     .getByRole("menuitem", { name: "Einfügen", exact: true })
     .evaluate((el: HTMLElement) => el.click());
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await page.evaluate(() =>
     (window as unknown as { __releaseClip: () => void }).__releaseClip(),
   );
@@ -1232,7 +1242,7 @@ test("a slow load of the page left meanwhile sets neither text nor raw log", asy
     .getByRole("navigation")
     .getByRole("button", { name: "Vorlesen", exact: true })
     .click();
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await page.waitForTimeout(3500);
   await page.getByRole("button", { name: "Bearbeiten", exact: true }).click();
   const editor = page.locator("textarea").first();
@@ -1304,7 +1314,7 @@ test("an autosave queued behind a raw-text write never overwrites it, even after
   await editor.press("X");
   await page.waitForTimeout(800);
   // 3. ... und die Seite wird gewechselt, bevor beides durch ist.
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await expect
     .poll(
       async () => {
@@ -1483,12 +1493,12 @@ async function leaveAndReopen(page: Page, loadDelay: number) {
   await page.waitForTimeout(700);
   expect(await paste(editor, DIRTY)).toBe(true);
   await page.waitForTimeout(100);
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await page.waitForTimeout(1400);
   await page.evaluate((delay) => {
     (window as unknown as { __loadDelay: unknown }).__loadDelay = { p1: delay };
   }, loadDelay);
-  await page.getByText("Der Sturm", { exact: true }).click();
+  await gotoPage(page, "Der Sturm");
 }
 
 /** Nach dem Wiedereröffnen im Editor tippen: das löst den Autosave der offenen Seite aus. */
@@ -1588,7 +1598,7 @@ test("the legacy summary migration of a left page goes through the same chain as
   await page.waitForTimeout(700);
   expect(await paste(editor, DIRTY)).toBe(true);
   await page.waitForTimeout(100);
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await expect
     .poll(
       async () => {
@@ -1769,6 +1779,174 @@ test("a failed state write aborts creating a KI document: nothing is started, a 
 });
 
 /**
+ * „Sprecher ersetzen“ auf Seite A, Dialog zu und Seite B öffnen, während die
+ * übrigen Seiten noch gespeichert werden (lva#1250): Der Text von A darf nicht
+ * auf B landen; die Ersetzung auf A geht über den Speicherweg in A.
+ */
+test("replace speaker started on page A and finished while page B is open writes A, not B (lva#1250)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pagesList = [
+      { id: "p1", title: "Seite A" },
+      { id: "p2", title: "Seite B" },
+      { id: "p3", title: "Seite C" },
+    ];
+    const voice = (id: string, name: string) => ({
+      id,
+      meta: { display_name: name, color: "teal", language: "de-DE", tags: [] },
+      origin: "recorded",
+      avatar_path: null,
+    });
+    w.__voiceInfos = [voice("erzaehlerin", "Erzählerin"), voice("leo", "Leo")];
+    w.__voices = ["erzaehlerin", "leo"];
+    if (!sessionStorage.getItem("__ps_p1")) {
+      sessionStorage.setItem(
+        "__ps_p1",
+        JSON.stringify({ text: "<Erzählerin> Hallo von A. ", tab: "original" }),
+      );
+      sessionStorage.setItem(
+        "__ps_p2",
+        JSON.stringify({ text: "Nur Text auf B. ", tab: "original" }),
+      );
+      sessionStorage.setItem(
+        "__ps_p3",
+        JSON.stringify({ text: "<Erzählerin> Hallo von C. ", tab: "original" }),
+      );
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Vorlesen", exact: true })
+    .click();
+  await expect(page.getByText("Hallo von A.").first()).toBeVisible();
+  await page.getByTestId("reader-mode-edit").click();
+  await expect(page.locator("textarea:visible").first()).toHaveValue(
+    "<Erzählerin> Hallo von A. ",
+  );
+  await page.evaluate(() => {
+    (window as unknown as { __saveDelay: number }).__saveDelay = 3000;
+  });
+  await page.getByTestId("voice-select").click({ button: "right" });
+  await page.getByTestId("voice-menu-replace").click();
+  await page
+    .getByTestId("replace-speaker-from")
+    .selectOption({ label: "Erzählerin" });
+  await page.getByTestId("replace-speaker-to").selectOption({ label: "Leo" });
+  await expect(page.getByTestId("replace-speaker-preview")).toContainText(
+    "2 Marker",
+  );
+  await page.getByTestId("replace-speaker-apply").click();
+  // Seite C wird noch gespeichert (3 s): Dialog zu, Seite B öffnen.
+  await page.keyboard.press("Escape");
+  await gotoPage(page, "Seite B");
+  await expect(page.locator("textarea:visible").first()).toHaveValue(
+    "Nur Text auf B. ",
+  );
+  const stand = (id: string) =>
+    page.evaluate(
+      (key) =>
+        JSON.parse(sessionStorage.getItem(key) ?? "{}") as { text?: string },
+      `__ps_${id}`,
+    );
+  await expect
+    .poll(async () => (await stand("p3")).text, { timeout: 20_000 })
+    .toBe("<Leo> Hallo von C. ");
+  await expect
+    .poll(async () => (await stand("p1")).text, { timeout: 20_000 })
+    .toBe("<Leo> Hallo von A. ");
+  await page.waitForTimeout(4000);
+  expect((await stand("p2")).text).toBe("Nur Text auf B. ");
+  await expect(page.locator("textarea:visible").first()).toHaveValue(
+    "Nur Text auf B. ",
+  );
+});
+
+/** Weitertippen auf A, während „Sprecher ersetzen“ die übrigen Seiten
+ *  schreibt (lva#1250): Nach dem Autosave stehen das Getippte und die
+ *  Ersetzung in A. */
+test("replace speaker on page A while typing goes on there keeps both the typed text and the replacement (lva#1250)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pagesList = [
+      { id: "p1", title: "Seite A" },
+      { id: "p2", title: "Seite B" },
+      { id: "p3", title: "Seite C" },
+    ];
+    const voice = (id: string, name: string) => ({
+      id,
+      meta: { display_name: name, color: "teal", language: "de-DE", tags: [] },
+      origin: "recorded",
+      avatar_path: null,
+    });
+    w.__voiceInfos = [voice("erzaehlerin", "Erzählerin"), voice("leo", "Leo")];
+    w.__voices = ["erzaehlerin", "leo"];
+    if (!sessionStorage.getItem("__ps_p1")) {
+      sessionStorage.setItem(
+        "__ps_p1",
+        JSON.stringify({ text: "<Erzählerin> Hallo von A. ", tab: "original" }),
+      );
+      sessionStorage.setItem(
+        "__ps_p2",
+        JSON.stringify({ text: "Nur Text auf B. ", tab: "original" }),
+      );
+      sessionStorage.setItem(
+        "__ps_p3",
+        JSON.stringify({ text: "<Erzählerin> Hallo von C. ", tab: "original" }),
+      );
+    }
+  });
+  await page.goto("/");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Vorlesen", exact: true })
+    .click();
+  await expect(page.getByText("Hallo von A.").first()).toBeVisible();
+  await page.getByTestId("reader-mode-edit").click();
+  await expect(page.locator("textarea:visible").first()).toHaveValue(
+    "<Erzählerin> Hallo von A. ",
+  );
+  await page.evaluate(() => {
+    (window as unknown as { __saveDelay: number }).__saveDelay = 3000;
+  });
+  await page.getByTestId("voice-select").click({ button: "right" });
+  await page.getByTestId("voice-menu-replace").click();
+  await page
+    .getByTestId("replace-speaker-from")
+    .selectOption({ label: "Erzählerin" });
+  await page.getByTestId("replace-speaker-to").selectOption({ label: "Leo" });
+  await expect(page.getByTestId("replace-speaker-preview")).toContainText(
+    "2 Marker",
+  );
+  await page.getByTestId("replace-speaker-apply").click();
+  // Seite C wird noch gespeichert (3 s): Dialog zu, auf A weitertippen.
+  await page.keyboard.press("Escape");
+  const editor = page.locator("textarea:visible").first();
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type("Neu getippt.");
+  const stand = (id: string) =>
+    page.evaluate(
+      (key) =>
+        JSON.parse(sessionStorage.getItem(key) ?? "{}") as { text?: string },
+      `__ps_${id}`,
+    );
+  await expect
+    .poll(async () => (await stand("p3")).text, { timeout: 20_000 })
+    .toBe("<Leo> Hallo von C. ");
+  await expect(editor).toHaveValue("<Leo> Hallo von A. Neu getippt.", {
+    timeout: 20_000,
+  });
+  await expect
+    .poll(async () => (await stand("p1")).text, { timeout: 20_000 })
+    .toBe("<Leo> Hallo von A. Neu getippt.");
+});
+
+/**
  * Fremder Schreiber auf einer verlassenen Seite (lva#530 I1, Codex Runde 5):
  * „Sprecher ersetzen“ schreibt die Seite, während das Sichern einer Rohfassung
  * dort noch aussteht. Beides muss bestehen bleiben: der ersetzte Sprecher UND
@@ -1804,7 +1982,7 @@ test("replace speaker on a left page while its raw-text write is still pending k
   });
   expect(await paste(editor, DIRTY)).toBe(true);
   // Seite verlassen: das Sichern der Rohfassung hängt noch (4 s).
-  await page.getByText("Das Wintermärchen", { exact: true }).click();
+  await gotoPage(page, "Das Wintermärchen");
   await page.getByTestId("voice-select").click({ button: "right" });
   await page.getByTestId("voice-menu-replace").click();
   await page
@@ -2167,9 +2345,6 @@ async function openTwoPages(page: Page, text: string, entries: number) {
   await expect(editor).toHaveValue(text);
   return { editor, many };
 }
-
-const gotoPage = (page: Page, title: string) =>
-  page.getByText(title, { exact: true }).click();
 
 test("paste at 20 entries, file query hangs, leave and reopen the page, release: the full document text stays (UI and file)", async ({
   page,
