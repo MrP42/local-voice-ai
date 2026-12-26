@@ -270,10 +270,18 @@ test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht übers
     .toBeGreaterThan(0);
   const stored = (await calls(page)).filter(([c]) => c === "tts_store_translation").at(-1)!;
   expect(stored[1]).toMatchObject({
+    // Die Korrektur gehört der Seite (lva#1242): eine andere Seite mit gleichem
+    // Original sieht sie nicht.
+    pageId: expect.stringMatching(/\S/),
     text: ORIGINAL,
     targetLang: "English",
     translation: "<Erzählerin> Good morning, everyone.",
   });
+  // Auch das Nachschlagen fragt mit der Seite.
+  const lookups = (await calls(page)).filter(([c]) => c === "tts_cached_translation");
+  expect(lookups.length).toBeGreaterThan(0);
+  const seite = (stored[1] as { pageId?: unknown }).pageId;
+  for (const [, args] of lookups) expect((args as { pageId?: unknown }).pageId).toBe(seite);
 });
 
 test("eine unveränderte maschinelle Übersetzung wird nicht noch einmal abgelegt", async ({ page }) => {

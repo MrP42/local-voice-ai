@@ -509,6 +509,20 @@ export const TtsSettings = () => {
   /** Erst nach dem Laden einer Seite darf gespeichert werden — sonst
    *  ueberschriebe der leere Anfangszustand den echten. */
   const pageLoaded = useRef(false);
+  // Die Seite, deren Text gerade im Feld steht (lva#1242). Sie wechselt erst,
+  // wenn der Text der neuen Seite geladen ist. Ergebnisse und Rückgängig, die
+  // für eine andere Seite begonnen wurden, setzen nichts mehr: bei gleichem
+  // Text landete sonst Text der alten Seite per Autosave auf der neuen.
+  const textSeite = useRef<string | null>(null);
+  /** Rückgängig nur auf der Seite, auf der die Änderung geschah. */
+  const rueckgaengig = (previousText: string) => {
+    const seite = textSeite.current;
+    return () => {
+      if (pageLoaded.current && textSeite.current === seite)
+        setText(previousText);
+      else toast(t("tts.pageChangedMeanwhile"));
+    };
+  };
   /** Zählt fertig geladene Seiten (Buchteile: Weiterlesen nach dem Laden). */
   const [pageLoadTick, setPageLoadTick] = useState(0);
   /** Zählt Rettungsstände, die beim Laden noch nicht in der Datei standen:
@@ -844,15 +858,23 @@ export const TtsSettings = () => {
       setTranslateWarnings((warnings ?? []).map(warningText));
       if (!wasStreaming) return;
       if (ok) {
-        void commands.ttsCachedTranslation(forText, forLang).then(async (hit) => {
-          const final =
-            hit ?? (await commands.ttsCachedTranslation(stripPageMarks(forText), forLang));
-          if (!final || textRef.current !== forText) return;
-          translationFor.current = translationKey(forText, forLang);
-          savedTranslation.current = final;
-          addTranslatedLang(forLang);
-          setTranslation(final);
-        });
+        const seite = textSeite.current;
+        void commands
+          .ttsCachedTranslation(seite, forText, forLang)
+          .then(async (hit) => {
+            const final =
+              hit ??
+              (await commands.ttsCachedTranslation(
+                seite,
+                stripPageMarks(forText),
+                forLang,
+              ));
+            if (!final || textRef.current !== forText) return;
+            translationFor.current = translationKey(forText, forLang);
+            savedTranslation.current = final;
+            addTranslatedLang(forLang);
+            setTranslation(final);
+          });
       } else if (streamRef.current.contiguous > 0 || translationRef.current) {
         // Nur wenn ein Teilergebnis steht, bietet sich „Fortsetzen“ an.
         if (error && error !== TRANSFORM_CANCELLED) {
@@ -1092,11 +1114,13 @@ export const TtsSettings = () => {
     const lookup = async () => {
       // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
       // liegen unter dem gestrippten Text im Zwischenspeicher.
-      const hit = await commands.ttsCachedTranslation(text, targetLang);
+      // Mit der Seite: deren Korrektur geht vor (lva#1242).
+      const seite = textSeite.current;
+      const hit = await commands.ttsCachedTranslation(seite, text, targetLang);
       if (hit) return hit;
       const stripped = stripPageMarks(text);
       return stripped !== text
-        ? await commands.ttsCachedTranslation(stripped, targetLang)
+        ? await commands.ttsCachedTranslation(seite, stripped, targetLang)
         : hit;
     };
     void lookup().then((hit) => {
@@ -1393,6 +1417,7 @@ export const TtsSettings = () => {
         setTab("original");
       }
       setTranslation(null);
+      textSeite.current = activePage;
       pageLoaded.current = true;
       setPageLoadTick((n) => n + 1);
       // Ein Rettungsstand steht noch nicht in der Datei: Lade-Autosave jetzt
@@ -3985,13 +4010,19 @@ export const TtsSettings = () => {
     const forText = text;
     const forLang = targetLang;
     const value = translation;
+    // Die Korrektur gehört der Seite, auf der sie entstand (lva#1242).
+    const seite = textSeite.current;
+    if (!seite || !pageLoaded.current || seite !== activePage) return;
     const timer = window.setTimeout(() => {
-      void commands.ttsStoreTranslation(forText, forLang, value).then(() => {
-        savedTranslation.current = value;
-      });
+      if (textSeite.current !== seite) return;
+      void commands
+        .ttsStoreTranslation(seite, forText, forLang, value)
+        .then(() => {
+          savedTranslation.current = value;
+        });
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [translation, text, targetLang, translatePartial]);
+  }, [translation, text, targetLang, translatePartial, activePage]);
 
   const swapKey = `lva.ui.speakerSwap.${activePage ?? ""}.${targetLang}`;
   /** Fenster "Sprecher tauschen" mit Vorbelegung (gemerkt je Seite und Sprache). */
@@ -4067,7 +4098,7 @@ export const TtsSettings = () => {
     toast(t("tts.autotag.appliedToast", { count }), {
       action: {
         label: t("tts.autotag.undo"),
-        onClick: () => setText(previousText),
+        onClick: rueckgaengig(previousText),
       },
     });
   };
@@ -4290,6 +4321,7 @@ export const TtsSettings = () => {
     setTidying(true);
     const run = ++prepRun.current;
     const previousText = text;
+    const laufSeite = textSeite.current;
     const unwrap = (r: { status: "ok"; data: string } | { status: "error"; error: string }) => {
       if (r.status === "error") throw new Error(r.error);
       return r.data ?? "";
@@ -4335,8 +4367,13 @@ export const TtsSettings = () => {
     setPrepStep(null);
     setTidying(false);
     setPrepOpen(false);
-    // Während des Laufs weitergeschrieben: nichts überschreiben.
-    if (textRef.current !== previousText) {
+    // Während des Laufs weitergeschrieben oder die Seite gewechselt: nichts
+    // überschreiben.
+    if (
+      textRef.current !== previousText ||
+      !pageLoaded.current ||
+      textSeite.current !== laufSeite
+    ) {
       setLastError(t("tts.speechStale"));
       return;
     }
@@ -4349,7 +4386,7 @@ export const TtsSettings = () => {
     toast(t("tts.tidyDone"), {
       action: {
         label: t("tts.tidyUndo"),
-        onClick: () => setText(previousText),
+        onClick: rueckgaengig(previousText),
       },
     });
   };
@@ -4364,6 +4401,7 @@ export const TtsSettings = () => {
     setLastError(null);
     setSpeeching(true);
     const previousText = text;
+    const laufSeite = textSeite.current;
     let result: Awaited<ReturnType<typeof commands.ttsSpeechText>>;
     try {
       result = await commands.ttsSpeechText(stripPageMarks(text));
@@ -4377,8 +4415,13 @@ export const TtsSettings = () => {
       setLastError(result.error);
       return;
     }
-    // Während des Laufs weitergeschrieben: nichts überschreiben.
-    if (textRef.current !== previousText) {
+    // Während des Laufs weitergeschrieben oder die Seite gewechselt: nichts
+    // überschreiben.
+    if (
+      textRef.current !== previousText ||
+      !pageLoaded.current ||
+      textSeite.current !== laufSeite
+    ) {
       setLastError(t("tts.speechStale"));
       return;
     }
@@ -4387,7 +4430,7 @@ export const TtsSettings = () => {
     toast(t("tts.speechDone"), {
       action: {
         label: t("tts.tidyUndo"),
-        onClick: () => setText(previousText),
+        onClick: rueckgaengig(previousText),
       },
     });
   };
@@ -5458,6 +5501,7 @@ export const TtsSettings = () => {
                 }}
                 readOnly={tab === "translation" && streaming}
                 apiRef={editorApiRef}
+                inhalt={`${activePage ?? ""}|${textSeite.current ?? ""}|${tab}`}
                 dokument={
                   activePage && tab === "original"
                     ? lexikonBuch

@@ -337,23 +337,38 @@ pub fn tts_translate_job(
 /// kann, was da ist, ohne eine Uebersetzung anzustossen.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_cached_translation(app: AppHandle, text: String, target_lang: String) -> Option<String> {
-    app.state::<Arc<TtsManager>>()
-        .cached_translation(text.trim(), &target_lang)
+pub fn tts_cached_translation(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+) -> Option<String> {
+    // Mit Seite zuerst deren Korrektur (lva#1242), sonst die maschinelle Übersetzung.
+    app.state::<Arc<TtsManager>>().cached_translation_for(
+        page_id.as_deref(),
+        text.trim(),
+        &target_lang,
+    )
 }
 
 /// Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
-/// ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
+/// ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen, aber nur
+/// fuer diese Seite (lva#1242).
 #[tauri::command]
 #[specta::specta]
 pub fn tts_store_translation(
     app: AppHandle,
+    page_id: String,
     text: String,
     target_lang: String,
     translation: String,
 ) {
-    app.state::<Arc<TtsManager>>()
-        .save_corrected_translation(&text, &target_lang, &translation);
+    app.state::<Arc<TtsManager>>().save_corrected_translation(
+        &page_id,
+        &text,
+        &target_lang,
+        &translation,
+    );
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.

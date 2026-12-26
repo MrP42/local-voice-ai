@@ -2822,6 +2822,7 @@
     "speechHint": "The AI sharpens punctuation, splits long sentences and writes out numbers so the voice stresses the right words – nothing is cut",
     "speeching": "Creating speaking version …",
     "speechDone": "Speaking version applied.",
+    "pageChangedMeanwhile": "Another page is open now – nothing changed.",
     "speechStale": "The text changed while the speaking version was being made – result not applied. Please start again.",
     "speechConfirm": {
       "title": "Create speaking version",

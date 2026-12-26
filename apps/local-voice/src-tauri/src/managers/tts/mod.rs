@@ -2708,6 +2708,20 @@ fn translation_key(text: &str, target_lang: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
+/// Schlüssel einer vom Nutzer korrigierten Übersetzung: an die Seite gebunden (lva#1242).
+/// Zwei Seiten mit gleichem Original teilen die maschinelle Übersetzung, nie eine Korrektur.
+fn correction_key(page_id: &str, text: &str, target_lang: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "korrektur-v1".hash(&mut hasher);
+    page_id.hash(&mut hasher);
+    format!(
+        "k{:016x}-{}",
+        hasher.finish(),
+        translation_key(text, target_lang)
+    )
+}
+
 /// Ganztext-Übersetzung ablegen (am Buch hinterlegt; `tts_cached_translation`
 /// findet sie).
 fn write_translation(app: &tauri::AppHandle, key: &str, translation: &str) {
@@ -4141,20 +4155,41 @@ impl TtsManager {
         std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
     }
 
+    /// Übersetzung für diese Seite: zuerst die Korrektur dieser Seite, sonst die maschinelle.
+    pub fn cached_translation_for(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+    ) -> Option<String> {
+        let korrektur = page_id.filter(|p| !p.is_empty()).and_then(|p| {
+            let path = translation_base(&self.app)?
+                .join("translations")
+                .join(format!("{}.txt", correction_key(p, text, target_lang)));
+            std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
+        });
+        korrektur.or_else(|| self.cached_translation(text, target_lang))
+    }
+
     /// Eine vom Nutzer korrigierte Uebersetzung ablegen -- an derselben Stelle wie
     /// die maschinelle. Sonst holt die Oberflaeche beim naechsten Sprach- oder
     /// Seitenwechsel die urspruengliche Fassung zurueck und ueberschreibt die
     /// Korrektur (gemeldet 13.10.2026).
-    pub fn save_corrected_translation(&self, text: &str, target_lang: &str, translation: &str) {
+    ///
+    /// Die Korrektur gehört der Seite (lva#1242): Eine andere Seite mit gleichem Original sieht
+    /// sie nicht. Ohne Seite wird nichts abgelegt.
+    pub fn save_corrected_translation(
+        &self,
+        page_id: &str,
+        text: &str,
+        target_lang: &str,
+        translation: &str,
+    ) {
         let trimmed = text.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || page_id.is_empty() {
             return;
         }
-        self.store_translation(trimmed, target_lang, translation);
-    }
-
-    fn store_translation(&self, text: &str, target_lang: &str, translation: &str) {
-        write_translation(&self.app, &translation_key(text, target_lang), translation);
+        write_translation(&self.app, &correction_key(page_id, trimmed, target_lang), translation);
     }
 
     /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
@@ -6465,6 +6500,15 @@ pub(crate) mod attrappe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn korrekturen_gehoeren_der_seite_nicht_dem_gleichen_original() {
+        let a = correction_key("seite_a", "Gleicher Text.", "en");
+        assert_eq!(a, correction_key("seite_a", "Gleicher Text.", "en"));
+        assert_ne!(a, correction_key("seite_b", "Gleicher Text.", "en"));
+        assert_ne!(a, correction_key("seite_a", "Gleicher Text.", "fr"));
+        assert_ne!(a, translation_key("Gleicher Text.", "en"));
+    }
 
     fn absatzenden(text: &str) -> Vec<bool> {
         let sentences = protocol::split_sentences(text);

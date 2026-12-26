@@ -2822,6 +2822,7 @@
     "speechHint": "Die KI setzt Satzzeichen, teilt lange Sätze und schreibt Zahlen aus, damit die Stimme richtig betont – nichts wird gekürzt",
     "speeching": "Erstelle Sprechfassung …",
     "speechDone": "Sprechfassung übernommen.",
+    "pageChangedMeanwhile": "Inzwischen ist eine andere Seite offen – nichts geändert.",
     "speechStale": "Der Text wurde während der Sprechfassung geändert – Ergebnis nicht übernommen. Bitte erneut starten.",
     "speechConfirm": {
       "title": "Sprechfassung erstellen",

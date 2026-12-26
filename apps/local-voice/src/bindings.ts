@@ -7280,8 +7280,8 @@ async ttsTranslateJob(text: string, targetLang: string) : Promise<TranslateJob |
  * Damit die Oberflaeche beim Umschalten zwischen Sprachen sofort zeigen
  * kann, was da ist, ohne eine Uebersetzung anzustossen.
  */
-async ttsCachedTranslation(text: string, targetLang: string) : Promise<string | null> {
-    return await TAURI_INVOKE("tts_cached_translation", { text, targetLang });
+async ttsCachedTranslation(pageId: string | null, text: string, targetLang: string) : Promise<string | null> {
+    return await TAURI_INVOKE("tts_cached_translation", { pageId, text, targetLang });
 },
 /**
  * Bestellt nur die aktuelle Stelle plus Vorlauf. Vor invoke auf das Satzereignis hören.
@@ -8421,8 +8421,8 @@ async ttsVoiceChanged() : Promise<void> {
  * Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
  * ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
  */
-async ttsStoreTranslation(text: string, targetLang: string, translation: string) : Promise<void> {
-    await TAURI_INVOKE("tts_store_translation", { text, targetLang, translation });
+async ttsStoreTranslation(pageId: string, text: string, targetLang: string, translation: string) : Promise<void> {
+    await TAURI_INVOKE("tts_store_translation", { pageId, text, targetLang, translation });
 },
 /**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische
