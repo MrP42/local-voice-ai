@@ -4940,15 +4940,18 @@ export const TtsSettings = () => {
   );
   // Die Stimme gehört zu den Modellen des Moduls und steht deshalb immer an
   // derselben Stelle: links unten in der Fußleiste (Patrick 02.11.).
+  // Nur solange Vorlesen offen ist: die Seite bleibt hinter anderen Modulen
+  // eingehängt (KeepAlive) und hängte die Stimme sonst in deren Fußleiste.
   const fussPlatz = useFussleisteStore((st) => st.modulPlatz);
-  const voiceInFooter = fussPlatz
-    ? createPortal(
-        <span className="lv-fuss-stimme" data-testid="fuss-stimme">
-          {voicePickerOf(true)}
-        </span>,
-        fussPlatz,
-      )
-    : null;
+  const voiceInFooter =
+    fussPlatz && sectionActive
+      ? createPortal(
+          <span className="lv-fuss-stimme" data-testid="fuss-stimme">
+            {voicePickerOf(true)}
+          </span>,
+          fussPlatz,
+        )
+      : null;
   // Fenster „Sprache“ der Wiedergabeleiste (lva#781): Original und fertige
   // Übersetzungen wählen, Buchfassung wechseln, neu übersetzen.
   const languageName = (lang: string) =>
