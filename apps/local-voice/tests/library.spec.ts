@@ -2468,6 +2468,19 @@ test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", as
   await expect.poll(top).toBeGreaterThan(50);
   const box = await text.boundingBox();
   await page.mouse.move(box!.x + 50, box!.y + 50);
+  // Höchste Stelle ab dem Rad: fährt die App weiter und das Rad erst danach
+  // zurück, fiele das an der Endstelle allein nicht auf.
+  await text.evaluate((el) => {
+    const w = window as any;
+    el.addEventListener("wheel", () => (w.__hoechste = el.scrollTop), {
+      once: true,
+      capture: true,
+    });
+    el.addEventListener("scroll", () => {
+      if (w.__hoechste !== undefined)
+        w.__hoechste = Math.max(w.__hoechste, el.scrollTop);
+    });
+  });
   const ruhe = text.evaluate(
     (el) =>
       new Promise<void>((resolve) => {
@@ -2484,6 +2497,9 @@ test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", as
   // Die Fahrt zieht nicht weiter.
   await page.waitForTimeout(600);
   expect(await top()).toBe(held);
+  expect(
+    await page.evaluate(() => (window as any).__hoechste),
+  ).toBeLessThan(end - 50);
 });
 
 test("Mitlesen ohne Zeitachse (EPUB-Text + Hörbuch): anteilig und als „ungefähr“ gekennzeichnet", async ({

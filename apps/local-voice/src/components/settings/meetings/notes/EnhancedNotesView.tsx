@@ -430,7 +430,8 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   // Eintrag) und währenddessen kein Versionskonflikt kam: sonst verdeckte der
   // Wechsel den Konflikthinweis.
   const leaveGuard = useCallback(async (): Promise<boolean> => {
-    conflictRef.current = false;
+    // Läuft noch ein Speichern (samt Nachladen), zählt auch dessen Konflikt.
+    if (!inflightRef.current) conflictRef.current = false;
     await flush();
     return (
       !dirtyRef.current &&

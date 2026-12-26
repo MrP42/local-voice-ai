@@ -317,6 +317,8 @@ test.beforeEach(async ({ page }) => {
               case "meetings_segment_epoch":
                 return 1;
               case "meetings_get_documents":
+                if (w.__docsHold)
+                  await new Promise((r) => (w.__releaseDocs = r));
                 if (w.__failDocs) throw "io_error";
                 return w.__documents ?? [];
               case "meeting_notes_update_enhanced": {
@@ -868,6 +870,64 @@ test.describe("Personen", () => {
     await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
     await expect(page.getByTestId("participants-chip")).toBeVisible();
     await expect(page.getByTestId("meeting-overview")).toHaveCount(0);
+  });
+
+  test("„Besprechungen mit …“: nach A → B → A gilt der alte Wechsel nicht mehr", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    await tippeInE1(page);
+    await filtereBernd(page);
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseUpdate))
+      .toBe("function");
+    await page.keyboard.press("Escape");
+    await meetingRow(page, "Teamrunde").click();
+    await expect(page.getByTestId("participants-chip")).toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await meetingRow(page, "Kundentermin Meyer").click();
+    await expect(page.getByTestId("participants-chip")).not.toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await page.waitForTimeout(800);
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    // Ein neuer Klick in der wieder geöffneten Besprechung wechselt.
+    await filtereBernd(page);
+    await expect(
+      page.getByTestId("meeting-overview").getByTestId("person-filter-chip"),
+    ).toBeVisible();
+  });
+
+  test("„Besprechungen mit …“: Konflikt noch vor dem Klick, Nachladen läuft: Besprechung bleibt offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateMode = "stale"));
+    await tippeInE1(page);
+    await page.evaluate(() => ((window as any).__docsHold = true));
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseDocs))
+      .toBe("function");
+    await filtereBernd(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__docsHold = false;
+      w.__releaseDocs();
+    });
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(
+      page.getByText("zwischenzeitlich geändert", { exact: false }),
+    ).toBeVisible();
   });
 
   test("„Besprechungen mit …“: hängt das Sichern, bleibt die Besprechung nach der Frist offen", async ({
