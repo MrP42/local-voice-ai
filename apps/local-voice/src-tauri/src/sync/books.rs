@@ -1345,7 +1345,8 @@ fn apply_book_on(
         }
     }
 
-    let existing = library::sync_read_book(&dir);
+    // Unlesbare Buchdaten nie wie fehlende behandeln (lva#1252): nichts schreiben.
+    let existing = library::sync_read_book_strict(&dir)?;
     let mut side = read_sidecar_for(&dir, existing.as_ref());
     // Die flachen Dateiverweise (`files.text/audio/cover`) gehören zur
     // Hauptfassung des Senders, nicht zwingend zur Hauptfassung nach dem Merge.
@@ -2741,6 +2742,40 @@ mod tests {
             b"DE"
         );
         assert!(read_sidecar(&dir).pending.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1252: Beschädigte lokale Buchdaten gelten nicht als fehlend; ein
+    /// empfangenes Buch ersetzt sie nicht, die Datei bleibt unverändert.
+    #[test]
+    fn unlesbare_buchdaten_werden_beim_abgleich_nicht_ersetzt() {
+        let key = [7u8; KEY_LEN];
+        let root = cover_tmp();
+        let dir = root.join("book_1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let kaputt = br#"{"id":"book_1","title":"Der We"#;
+        std::fs::write(dir.join("buch.json"), kaputt).unwrap();
+        let host = MemPages(BTreeMap::new(), root.clone());
+        let fremd = json!({
+            "id": "book_1", "title": "Fremder Stand", "authors": [], "language": "de",
+            "cover_source": "generated", "added_ms": 1, "finished": false,
+            "updated": f64::MAX / 2.0,
+        });
+        let mut cache = BTreeMap::new();
+        let applied = apply_book_on(&host, &key, "book_1", Some(&fremd), None, &mut cache);
+        assert!(
+            matches!(&applied, Err(ApplyError::Retry(m)) if m == library::BUCH_UNLESBAR),
+            "{applied:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), kaputt);
+        // Gegenprobe: fehlt buch.json, übernimmt der Abgleich den Stand wie bisher.
+        std::fs::remove_file(dir.join("buch.json")).unwrap();
+        apply_book_on(&host, &key, "book_1", Some(&fremd), None, &mut cache)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(
+            library::sync_read_book(&dir).map(|b| b.title),
+            Some("Fremder Stand".to_string())
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

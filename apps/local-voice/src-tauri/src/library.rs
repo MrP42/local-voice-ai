@@ -2334,6 +2334,26 @@ pub(crate) fn sync_read_book(dir: &Path) -> Option<LibraryBook> {
     read_book(dir)
 }
 
+/// Fehlt `buch.json`, ist das `None`; ist sie da, aber nicht lesbar oder kein gültiges
+/// Buch, ein Fehler (lva#1252). Der Abgleich darf ein unlesbares Buch nie wie ein
+/// fehlendes behandeln und durch den Stand des anderen Geräts ersetzen.
+pub(crate) fn sync_read_book_strict(dir: &Path) -> Result<Option<LibraryBook>, String> {
+    match std::fs::read_to_string(dir.join("buch.json")) {
+        Ok(raw) if serde_json::from_str::<LibraryBook>(&raw).is_err() => {
+            Err(BUCH_UNLESBAR.to_string())
+        }
+        Ok(_) => read_book(dir)
+            .map(Some)
+            .ok_or_else(|| BUCH_UNLESBAR.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(BUCH_UNLESBAR.to_string()),
+    }
+}
+
+/// Fehlertext: die Metadaten eines Buchs sind da, aber nicht lesbar.
+pub(crate) const BUCH_UNLESBAR: &str =
+    "Die Buchdaten sind gerade nicht lesbar; dieses Buch wird beim Abgleich nicht verändert.";
+
 pub(crate) fn sync_write_book(dir: &Path, book: &LibraryBook) -> Result<(), String> {
     validate_book(book)?;
     write_book(dir, book)
