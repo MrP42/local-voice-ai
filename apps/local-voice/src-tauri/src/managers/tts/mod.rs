@@ -2762,6 +2762,36 @@ fn translation_ablegen(dir: &std::path::Path, key: &str, translation: &str) -> R
     crate::library_layout::schreibe_atomar(&pfad, translation.as_bytes())
 }
 
+/// Frühere Übersetzung (Fassung v2) zum Anbieten (lva#1249). Hat die Seite schon eine
+/// eigene Korrektur, gibt es kein Angebot; eine maschinelle Fassung (v3) verdeckt es nicht,
+/// sonst bliebe die alte Korrektur einer Seite unauffindbar, sobald irgendeine Seite
+/// dasselbe Original neu übersetzt.
+fn fruehere_angebot(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Option<String> {
+    let mut texte = vec![text, text.trim()];
+    texte.dedup();
+    let lies = |name: String| {
+        std::fs::read_to_string(dir.join(format!("{name}.txt")))
+            .ok()
+            .filter(|s| !s.is_empty())
+    };
+    let eigene = page_id.filter(|p| !p.trim().is_empty()).is_some_and(|p| {
+        texte
+            .iter()
+            .any(|t| lies(correction_key(p, t, target_lang)).is_some())
+    });
+    if eigene {
+        return None;
+    }
+    texte
+        .into_iter()
+        .find_map(|t| lies(earlier_key(t, target_lang)))
+}
+
 /// Der Auftrag selbst — eigene Aufgabe, unabhängig vom aufrufenden Command.
 #[allow(clippy::too_many_arguments)]
 async fn run_translate_job(
@@ -4226,15 +4256,14 @@ impl TtsManager {
     /// Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (Fassung v2), falls es
     /// eine gibt. Sie kann eine Korrektur oder eine maschinelle Übersetzung sein; die
     /// Oberfläche bietet sie nur an und ordnet sie erst nach Zustimmung der Seite zu.
-    pub fn earlier_translation(&self, text: &str, target_lang: &str) -> Option<String> {
+    pub fn earlier_translation(
+        &self,
+        page_id: Option<&str>,
+        text: &str,
+        target_lang: &str,
+    ) -> Option<String> {
         let dir = translation_base(&self.app)?.join("translations");
-        let mut texte = vec![text, text.trim()];
-        texte.dedup();
-        texte.into_iter().find_map(|t| {
-            std::fs::read_to_string(dir.join(format!("{}.txt", earlier_key(t, target_lang))))
-                .ok()
-                .filter(|s| !s.is_empty())
-        })
+        fruehere_angebot(&dir, page_id, text, target_lang)
     }
 
     /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
@@ -9226,6 +9255,45 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         std::fs::create_dir_all(dir.join("kaputt.txt").join("innen")).unwrap();
         assert!(translation_ablegen(&dir, "kaputt", "Hello").is_err());
         assert!(dir.join("kaputt.txt").join("innen").is_dir());
+    }
+
+    #[test]
+    fn fruehere_korrektur_wird_trotz_maschineller_fassung_angeboten() {
+        // lva#1249, Codex Runde 1: Seite B übersetzt dasselbe Original neu (v3). Das
+        // Angebot der alten Korrektur (v2) für Seite A bleibt, bis A eine eigene hat.
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        std::fs::write(
+            dir.join(format!("{}.txt", earlier_key(text, "English"))),
+            "Hi there.",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(
+            fruehere_angebot(dir, Some("page_a"), text, "English").as_deref(),
+            Some("Hi there.")
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", correction_key("page_b", text, "English"))),
+            "Hello.",
+        )
+        .unwrap();
+        assert_eq!(
+            fruehere_angebot(dir, Some("page_a"), text, "English").as_deref(),
+            Some("Hi there."),
+            "Korrektur einer anderen Seite verdeckt das Angebot nicht"
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", correction_key("page_a", text, "English"))),
+            "Hi there.",
+        )
+        .unwrap();
+        assert_eq!(fruehere_angebot(dir, Some("page_a"), text, "English"), None);
     }
 
     #[test]

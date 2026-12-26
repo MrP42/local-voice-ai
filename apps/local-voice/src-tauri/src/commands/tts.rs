@@ -375,13 +375,17 @@ pub fn tts_store_translation(
 /// bietet sie auf Nachfrage an; übernommen wird sie mit `tts_store_translation` der Seite.
 #[tauri::command]
 #[specta::specta]
+///
+/// Mit Seite: kein Angebot, sobald diese Seite eine eigene Korrektur hat; eine maschinelle
+/// Fassung verdeckt es nicht.
 pub fn tts_earlier_translation(
     app: AppHandle,
+    page_id: Option<String>,
     text: String,
     target_lang: String,
 ) -> Option<String> {
     app.state::<Arc<TtsManager>>()
-        .earlier_translation(&text, &target_lang)
+        .earlier_translation(page_id.as_deref(), &text, &target_lang)
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.

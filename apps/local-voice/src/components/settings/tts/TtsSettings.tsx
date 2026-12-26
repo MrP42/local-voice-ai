@@ -878,6 +878,8 @@ export const TtsSettings = () => {
     text: string;
     lang: string;
     translation: string;
+    /** Übersetzung beim Anbieten: wird sie danach bearbeitet, entfällt das Angebot. */
+    vorher: string;
   } | null>(null);
   const textRef = useRef("");
   const targetLangRef = useRef("");
@@ -1270,12 +1272,23 @@ export const TtsSettings = () => {
       );
       if (hit) addTranslatedLang(targetLang);
       setTranslation(hit);
-      // Keine Übersetzung für diese Seite: eine frühere ohne Seite nur anbieten.
-      if (!hit && stand.seite)
-        void commands.ttsEarlierTranslation(text, targetLang).then((alt) => {
-          if (abandoned || !alt || !giltNoch(stand)) return;
-          setFruehere({ stand, text, lang: targetLang, translation: alt });
-        });
+      // Eine frühere Übersetzung ohne Seite nur anbieten. Auch neben einer
+      // maschinellen Fassung; eine eigene Korrektur der Seite schließt sie aus
+      // (prüft der Kern).
+      if (stand.seite)
+        void commands
+          .ttsEarlierTranslation(stand.seite, text, targetLang)
+          .then((alt) => {
+            if (abandoned || !alt || alt === hit || !giltNoch(stand)) return;
+            if (translationRef.current !== (hit ?? "")) return;
+            setFruehere({
+              stand,
+              text,
+              lang: targetLang,
+              translation: alt,
+              vorher: hit ?? "",
+            });
+          });
     });
     return () => {
       abandoned = true;
@@ -4203,11 +4216,21 @@ export const TtsSettings = () => {
     };
   }, [translation, text, targetLang, translatePartial, activePage]);
 
+  // Wird die Übersetzung nach dem Anbieten bearbeitet, entfällt das Angebot: ein
+  // späterer Klick überschriebe sonst die neue Korrektur.
+  useEffect(() => {
+    if (fruehere && (translation ?? "") !== fruehere.vorher) setFruehere(null);
+  }, [translation, fruehere]);
+
   /** Frühere Übersetzung übernehmen: erst der Seite zuordnen, dann zeigen (lva#1249). */
   const fruehereUebernehmen = async () => {
     const f = fruehere;
     if (!f || !f.stand.seite) return;
-    if (!giltNoch(f.stand) || textRef.current !== f.text) {
+    if (
+      !giltNoch(f.stand) ||
+      textRef.current !== f.text ||
+      translationRef.current !== f.vorher
+    ) {
       setFruehere(null);
       toast(t("tts.pageChangedMeanwhile"));
       return;
@@ -4223,7 +4246,12 @@ export const TtsSettings = () => {
       return;
     }
     setFruehere(null);
-    if (!giltNoch(f.stand) || textRef.current !== f.text) return;
+    if (
+      !giltNoch(f.stand) ||
+      textRef.current !== f.text ||
+      translationRef.current !== f.vorher
+    )
+      return;
     translationFor.current = translationKey(f.text, f.lang);
     savedTranslation.current = f.translation;
     historyRef.current?.syncPresent(

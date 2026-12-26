@@ -8432,9 +8432,12 @@ async ttsStoreTranslation(pageId: string, text: string, targetLang: string, tran
 /**
  * Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (lva#1249). Die Oberfläche
  * bietet sie auf Nachfrage an; übernommen wird sie mit `tts_store_translation` der Seite.
+ *
+ * Mit Seite: kein Angebot, sobald diese Seite eine eigene Korrektur hat; eine maschinelle
+ * Fassung verdeckt es nicht.
  */
-async ttsEarlierTranslation(text: string, targetLang: string) : Promise<string | null> {
-    return await TAURI_INVOKE("tts_earlier_translation", { text, targetLang });
+async ttsEarlierTranslation(pageId: string | null, text: string, targetLang: string) : Promise<string | null> {
+    return await TAURI_INVOKE("tts_earlier_translation", { pageId, text, targetLang });
 },
 /**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische

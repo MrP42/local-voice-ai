@@ -444,12 +444,13 @@ async fn translate(
     let list = units(&request.text)?;
     let range = window(&list, request.source_offset, request.rate)?;
     let (generation, rx) = state.begin(request)?;
-    let existing = app.state::<Arc<TtsManager>>()
-        .cached_translation_for(
-            Some(&request.page_id),
-            request.text.trim(),
-            &request.target_lang,
-        );
+    let existing = app.state::<Arc<TtsManager>>().cached_translation_for(
+        Some(&request.page_id),
+        request.text.trim(),
+        // Abgelegt wird unter dem Namen der Zielsprache ("English"), Live
+        // schickt den Code ("en"): sonst verfehlte Live die Seitenkorrektur.
+        &crate::managers::meetings::language::name_en(&request.target_lang),
+    );
     let result = prefer_existing(existing, || {
         translate_local(app, state, request, &list, range, generation, rx)
     })

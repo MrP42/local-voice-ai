@@ -146,6 +146,7 @@ test.beforeEach(async ({ page }) => {
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          if (cmd === "tts_earlier_translation") return (w.__earlier as string | undefined) ?? null;
           if (cmd === "tts_translate_job" && w.__jobs) {
             // Laufende Übersetzung im Kern; die zweite Abfrage für den Text
             // mit `__holdJobFor` wartet, bis der Test sie auflöst (lva#1250).
@@ -721,6 +722,27 @@ test("eine aus dem Speicher geladene Übersetzung lässt sich nicht wegundo-n", 
   await expect(editor).toHaveValue("Hello there.");
   await editor.press("Control+z");
   await expect(editor).toHaveValue("Hello there.");
+});
+
+test("eine frühere Korrektur wird auch neben einer maschinellen Übersetzung angeboten und entfällt nach Bearbeitung (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__cached = "Good day.";
+    w.__earlier = "Hi there, my corrected text.";
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await expect(page.getByTestId("earlier-translation")).toBeVisible();
+  const frage = (await calls(page)).filter(([c]) => c === "tts_earlier_translation");
+  expect((frage[0]?.[1] as { pageId?: string | null })?.pageId).toBeTruthy();
+  // Neue Bearbeitung: das Angebot entfällt, ein späterer Klick kann nichts überschreiben.
+  await editor.fill("Good day, edited.");
+  await expect(page.getByTestId("earlier-translation")).toHaveCount(0);
+  await expect(editor).toHaveValue("Good day, edited.");
 });
 
 const kiDoc = (n: number, tpl: string) => ({
