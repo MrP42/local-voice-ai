@@ -342,6 +342,9 @@ test("account & devices: sign in from the account tab, then sign out", async ({ 
   await expect(state).toContainText("2 Seiten");
   await expect(page.getByText("p@wai.test")).toBeVisible();
   await page.getByRole("button", { name: "Abmelden" }).click();
+  // Abmelden fragt seit dem Abmelden-Dialog, ob die Daten bleiben
+  // (anmeldung-lokale-daten.spec: „behalten“ ist vorausgewählt).
+  await page.getByTestId("abmelden-bestaetigen").click();
   await expect(page.getByTestId("sync-login")).toBeVisible();
 });
 
