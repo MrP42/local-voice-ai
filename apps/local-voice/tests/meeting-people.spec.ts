@@ -271,9 +271,15 @@ test.beforeEach(async ({ page }) => {
                 return null;
               }
               case "meetings_is_recording":
-                return false;
+                return w.__recording ?? false;
+              case "meetings_recording_id":
+                return w.__recording ? "m1" : null;
               case "meetings_recording_position":
-                return null;
+                return w.__recording
+                  ? { meeting_id: "m1", position_ms: 195_000 }
+                  : null;
+              case "meeting_notes_save":
+                return { revision: 1, updated_at: 1 };
               case "meetings_list":
                 return w.__meetings;
               case "meetings_search": {
@@ -641,6 +647,55 @@ test.describe("Personen", () => {
     await page.getByTestId("person-filter-remove").click();
     await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
     await expect(list.getByText("Teamrunde", { exact: true })).toBeVisible();
+  });
+
+  // Codex zu lva#1259: der Wechsel in die Übersicht verliert keine Notizen
+  // und hält keine laufende Aufnahme an (Sperre/Merken: lva#1261).
+  test("„Besprechungen mit …“ sichert ungesicherte Notizen", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    await page.getByTestId("note-starter").click();
+    await page.keyboard.type("Angebot bis Freitag", { delay: 10 });
+    expect(await calls(page, "meeting_notes_save")).toHaveLength(0);
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(page.getByTestId("person-filter-chip")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const saves = await calls(page, "meeting_notes_save");
+        const last = saves[saves.length - 1]?.args as any;
+        return last?.blocks?.[0]?.text ?? null;
+      })
+      .toBe("Angebot bis Freitag");
+    expect(
+      ((await calls(page, "meeting_notes_save")).at(-1)!.args as any)
+        .meetingId,
+    ).toBe("m1");
+  });
+
+  test("„Besprechungen mit …“ lässt eine laufende Aufnahme weiterlaufen", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as any).__recording = true;
+    });
+    await openDetail(page);
+    await expect(page.getByTestId("rec-live")).toHaveAttribute(
+      "data-state",
+      "recording",
+    );
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(page.getByTestId("person-filter-chip")).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("rec-live")).toHaveAttribute(
+      "data-state",
+      "recording",
+    );
+    expect(await calls(page, "meetings_stop")).toHaveLength(0);
+    expect(await calls(page, "meetings_pause")).toHaveLength(0);
   });
 
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({

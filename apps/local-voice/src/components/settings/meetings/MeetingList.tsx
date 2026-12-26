@@ -777,6 +777,37 @@ export const MeetingList: React.FC<MeetingListProps> = ({
     );
   };
 
+  // Personenfilter: der Chip steht in der Übersicht, wo die gefilterte Liste
+  // steht (Codex zu lva#1259).
+  const personChip = personFilter && (
+    <div
+      className="flex shrink-0 flex-wrap items-center gap-1.5"
+      role="group"
+      aria-label={t("meetings.people.filter.group")}
+    >
+      <span
+        className="inline-flex items-center gap-1 rounded-full border border-logo-primary bg-logo-primary/20 px-2.5 py-0.5 text-xs text-text"
+        data-testid="person-filter-chip"
+      >
+        {t("meetings.people.filter.chip", { name: personFilter.name })}
+        <button
+          type="button"
+          onClick={() => onPersonFilterChange?.(null)}
+          aria-label={t("meetings.people.filter.remove", {
+            name: personFilter.name,
+          })}
+          title={t("meetings.people.filter.remove", {
+            name: personFilter.name,
+          })}
+          className="rounded-full p-0.5 text-text/60 hover:bg-mid-gray/20 hover:text-text cursor-pointer"
+          data-testid="person-filter-remove"
+        >
+          <X width={10} height={10} aria-hidden="true" />
+        </button>
+      </span>
+    </div>
+  );
+
   const meetingsBlock = (nested: boolean) => {
     if (loading) {
       return (
@@ -974,6 +1005,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             />
             <ProjectFilter value={filter} onChange={setFilter} />
           </div>
+          {personChip}
           {listError && <Alert variant="error">{listError}</Alert>}
           {searching && (
             <p data-testid="search-scope" className="text-xs text-text/60">
@@ -1105,34 +1137,6 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           void loadPage(0);
         }}
       />
-      {personFilter && (
-        <div
-          className="flex shrink-0 flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label={t("meetings.people.filter.group")}
-        >
-          <span
-            className="inline-flex items-center gap-1 rounded-full border border-logo-primary bg-logo-primary/20 px-2.5 py-0.5 text-xs text-text"
-            data-testid="person-filter-chip"
-          >
-            {t("meetings.people.filter.chip", { name: personFilter.name })}
-            <button
-              type="button"
-              onClick={() => onPersonFilterChange?.(null)}
-              aria-label={t("meetings.people.filter.remove", {
-                name: personFilter.name,
-              })}
-              title={t("meetings.people.filter.remove", {
-                name: personFilter.name,
-              })}
-              className="rounded-full p-0.5 text-text/60 hover:bg-mid-gray/20 hover:text-text cursor-pointer"
-              data-testid="person-filter-remove"
-            >
-              <X width={10} height={10} aria-hidden="true" />
-            </button>
-          </span>
-        </div>
-      )}
       {listError && <Alert variant="error">{listError}</Alert>}
       {deleteError && <Alert variant="error">{deleteError}</Alert>}
 

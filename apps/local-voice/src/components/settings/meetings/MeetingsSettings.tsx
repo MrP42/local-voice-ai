@@ -1026,7 +1026,12 @@ export const MeetingsSettings: React.FC = () => {
           onDeleted={() => select(null)}
           jumpRequest={jump}
           findRequest={findRequest}
-          onPersonFilter={setPersonFilter}
+          onPersonFilter={(person) => {
+            // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht
+            // (Codex zu lva#1259; Merken/Sperre bei Aufnahme: lva#1261).
+            setPersonFilter(person);
+            showOverview();
+          }}
           onPersonAsk={(person) =>
             openGlobal({ ...EMPTY_SCOPE, person_id: person.id })
           }
