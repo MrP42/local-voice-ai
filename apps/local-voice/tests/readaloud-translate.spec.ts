@@ -146,6 +146,22 @@ test.beforeEach(async ({ page }) => {
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          if (cmd === "tts_store_translation" && w.__holdStore) {
+            // Das erste Ablegen hängt, bis der Test es freigibt; `__stored` ist
+            // der zuletzt fertig abgelegte Text (lva#1249).
+            const a = args as { translation: string };
+            if (!w.__storeHeld) {
+              w.__storeHeld = true;
+              return new Promise((resolve) => {
+                w.__releaseStore = () => {
+                  w.__stored = a.translation;
+                  resolve(null);
+                };
+              });
+            }
+            w.__stored = a.translation;
+            return null;
+          }
           if (cmd === "tts_earlier_translation") return (w.__earlier as string | undefined) ?? null;
           if (cmd === "tts_translate_job" && w.__jobs) {
             // Laufende Übersetzung im Kern; die zweite Abfrage für den Text
@@ -743,6 +759,31 @@ test("eine frühere Korrektur wird auch neben einer maschinellen Übersetzung an
   await editor.fill("Good day, edited.");
   await expect(page.getByTestId("earlier-translation")).toHaveCount(0);
   await expect(editor).toHaveValue("Good day, edited.");
+});
+
+test("frühere Korrektur übernehmen und sofort weitertippen: die neue Bearbeitung bleibt (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__cached = "Good day.";
+    w.__earlier = "Hi there, my corrected text.";
+    w.__holdStore = true;
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(page.getByTestId("earlier-translation")).toBeVisible();
+  await page.getByTestId("earlier-translation-take").click();
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => (window as unknown as { __releaseStore?: () => void }).__releaseStore?.());
+  await page.waitForTimeout(1200);
+  const stored = await page.evaluate(() => (window as unknown as { __stored?: string }).__stored);
+  expect(stored).toContain("Plus.");
+  expect(stored).toBe(await editor.inputValue());
 });
 
 const kiDoc = (n: number, tpl: string) => ({
