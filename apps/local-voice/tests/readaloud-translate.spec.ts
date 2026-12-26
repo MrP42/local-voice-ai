@@ -199,6 +199,14 @@ test.beforeEach(async ({ page }) => {
           }
           if (cmd === "tts_cached_translation" && w.__langStore) {
             const lang = (args as { targetLang: string }).targetLang;
+            // window.__holdLang: Nachschlagen dieser Sprache wartet auf
+            // __finish("lang:<Sprache>").
+            if (w.__holdLang === lang) {
+              w.__holdLang = null;
+              await new Promise((resolve, reject) => {
+                pending[`lang:${lang}`] = { resolve, reject };
+              });
+            }
             return (w.__langStore as Record<string, string>)[lang] ?? null;
           }
           if (cmd === "tts_cached_translation") {
@@ -819,10 +827,46 @@ test("tippen und binnen 600 ms Sprache wechseln und zurück: die Bearbeitung ble
   await expect(editor).toHaveValue("Bonjour.");
   await page.getByTestId("lang-tab-English").click();
   await expect(editor).toHaveValue("Good day. Plus.");
-  const store = await page.evaluate(
-    () => (window as unknown as { __langStore: Record<string, string> }).__langStore,
+  // Abgelegt wird nach der Ruhezeit unter der Sprache, in der getippt wurde.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __langStore: Record<string, string> }).__langStore,
+      ),
+    )
+    .toEqual({ English: "Good day. Plus.", French: "Bonjour." });
+});
+
+test("nach dem Sprachwechsel nimmt das Feld bis zum Treffer keine Eingaben an (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__holdLang = "French";
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await page.getByTestId("lang-tab-French").click();
+  // Noch der englische Text, aber gesperrt: Eingaben gehen nicht verloren,
+  // weil keine angenommen werden.
+  await expect(editor).toHaveAttribute("readonly", "");
+  await editor.focus();
+  await page.keyboard.type(" Weg.");
+  await expect(editor).toHaveValue("Good day. Plus.");
+  await page.evaluate(() =>
+    (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish("lang:French", null),
   );
-  expect(store).toEqual({ English: "Good day. Plus.", French: "Bonjour." });
+  await expect(editor).toHaveValue("Bonjour.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await page.getByTestId("lang-tab-English").click();
+  await expect(editor).toHaveValue("Good day. Plus.");
 });
 
 const kiDoc = (n: number, tpl: string) => ({
