@@ -16726,11 +16726,11 @@ recommended: boolean }
 /**
  * Suite-Projekt in der Sicht der Oberflaeche.
  */
-export type SuiteProjekt = { id: string; title: string; goal: string | null; 
+export type SuiteProjekt = { id: string; title: string; goal: string | null;
 /**
- * Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor hängt sie abgegrenzt ans System an.
+ * Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor setzt sie als eigene Nutzernachricht direkt vor die letzte Frage.
  */
-instructions: string | null; 
+instructions: string | null;
 /**
  * Die Anweisungen sind auf diesem Gerät bestätigt und wirken im Versand (lva#1242 X1).
  */

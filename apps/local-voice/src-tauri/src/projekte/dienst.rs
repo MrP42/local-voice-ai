@@ -158,7 +158,7 @@ pub struct SuiteProjekt {
     pub id: String,
     pub title: String,
     pub goal: Option<String>,
-    /// Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor hängt sie abgegrenzt ans System an.
+    /// Anweisungen der Person für den Raum (lva#1242 X1); das Versandtor setzt sie als eigene Nutzernachricht direkt vor die letzte Frage.
     pub instructions: Option<String>,
     /// Die Anweisungen sind auf diesem Gerät bestätigt und wirken im Versand (lva#1242 X1).
     pub instructions_confirmed: bool,
