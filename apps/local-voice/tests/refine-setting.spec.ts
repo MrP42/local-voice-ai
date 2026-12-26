@@ -57,6 +57,9 @@ async function setup(page: Page, streamInjection: boolean, refine = false) {
               settings.refine_enabled = args?.enabled;
               return null;
             }
+            // Der Kern liefert immer einen Stand bzw. eine Liste, nie null (lva#1259).
+            if (cmd === "tts_list_voices") return [];
+            if (cmd === "tts_server_status") return { phase: "stopped", message: null };
             if (cmd === "get_custom_sounds") return { start: false, stop: false };
             if (cmd.includes("history") || cmd.includes("models") || cmd.includes("devices") || cmd === "meetings_list") return [];
             return null;
