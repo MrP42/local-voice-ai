@@ -57,11 +57,10 @@ export const RaumEinstellungen: React.FC<{
           projekt.id,
           name,
           anweisungen,
+          web,
           stand,
         ),
       );
-      if (web !== projekt.webResearchEnabled)
-        auspacken(await commands.projektWebFreigabe(projekt.id, web));
       meldeProjekte("projekte");
       onOpenChange(false);
     } catch (e) {

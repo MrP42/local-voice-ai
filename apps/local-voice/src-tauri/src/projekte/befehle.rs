@@ -69,12 +69,13 @@ pub async fn projekt_einstellungen(
     id: String,
     titel: String,
     anweisungen: String,
+    web: bool,
     revision: String,
 ) -> Antwort<SuiteProjekt> {
     Ok(z.dienste()
         .await?
         .projekte
-        .einstellungen(&id, &titel, &anweisungen, &revision)
+        .einstellungen(&id, &titel, &anweisungen, web, &revision)
         .await?)
 }
 

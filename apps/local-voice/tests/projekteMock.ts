@@ -677,7 +677,8 @@ export const installProjekteKontextMock = async (page: Page) => {
           break;
         case "projekte_liste":
           return K.projekte.map(projektSicht);
-        // lva#1242 X2: wie der Kern – Stand prüfen, Titel kürzen, leere Anweisungen entfernen.
+        // lva#1242 X2: wie der Kern – Stand prüfen, zu lange Titel ablehnen, leere Anweisungen
+        // entfernen, Web-Freigabe im selben Schreibvorgang.
         case "projekt_einstellungen": {
           w.__calls?.push({ cmd, args });
           const p = K.projekte.find((x: any) => x.id === args.id);
@@ -685,8 +686,11 @@ export const installProjekteKontextMock = async (page: Page) => {
             throw new Error(
               "projekte.conflict: Das Projekt wurde zwischenzeitlich geändert. Bitte neu laden.",
             );
+          if ([...args.titel.trim()].length > 200)
+            throw new Error("projekte.invalid: Der Titel ist zu lang.");
           p.title = args.titel.trim();
           p.instructions = args.anweisungen.trim() || null;
+          p.web = args.web;
           p.bestaetigt = p.instructions !== null;
           p.rev = (p.rev ?? 1) + 1;
           return projektSicht(p);

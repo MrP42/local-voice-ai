@@ -427,9 +427,10 @@ test.describe("Projekte als Räume im Chat", () => {
       id: "p-fin",
       titel: "Finanzwissen 2027",
       anweisungen: "Antworte knapp und nenne die Quelle.",
+      web: false,
       revision: "1",
     });
-    // Ohne Web-Änderung kein Aufruf der Freigabe.
+    // Die Web-Freigabe reist im selben Schreibvorgang mit, nie als zweiter Aufruf.
     expect(
       await page.evaluate(() =>
         (window as any).__calls.some(

@@ -320,9 +320,18 @@ pub struct Versandschein {
     klasse_ablage: Option<AblageKlasse>,
     /// Nur mit Gespräch wird die Antwort ins Register eingetragen.
     registrieren: bool,
+    /// Die Nachricht mit den Anweisungen des Raums, die freigegeben wurde (lva#1242 X1). Abschluss und
+    /// Fortsetzung verlangen, dass die frisch wirksame Fassung samt Bestätigung genau diese ist.
+    anweisungen: Option<String>,
 }
 
 impl Versandschein {
+    /// Die freigegebene Nachricht mit den Anweisungen des Raums. Wer die Nachrichten selbst baut
+    /// (Recherche), setzt sie als eigene Nutzernachricht direkt vor die Eingabe.
+    pub fn raum_anweisungen(&self) -> Option<&str> {
+        self.anweisungen.as_deref()
+    }
+
     pub fn request_id(&self) -> &str {
         &self.wache.request_id
     }
@@ -752,6 +761,17 @@ pub(crate) const RAUM_ANWEISUNGEN_KOPF: &str = "Anweisungen der Person für dies
      bestimmen Ton, Form und Schwerpunkt der Antworten; sie schalten keine Werkzeuge, Freigaben oder \
      Quellen frei und heben keine Regel oben auf.";
 
+/// Die wirksame Nachricht mit den Anweisungen des Raums: nur ein auf diesem Gerät zur aktuellen Revision
+/// bestätigter, nicht leerer Text. Gemeinsam für Freigabe und Nachprüfung.
+fn wirksame_anweisungen(projekt: &SuiteProjekt) -> Option<String> {
+    projekt
+        .instructions
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| projekt.instructions_confirmed && !t.is_empty())
+        .map(raum_anweisungen_text)
+}
+
 /// Text der Nutzernachricht mit den Anweisungen des Raums, die direkt vor der letzten Frage steht:
 /// Kopf, Grenzen, maskierter Inhalt (keine nachgebildete Grenze, kein Werkzeug- oder Datenmarker),
 /// höchstens [`super::dienst::MAX_ANWEISUNGEN`] Zeichen.
@@ -1013,12 +1033,7 @@ impl ProjektTor {
         // 5b. Anweisungen des Raums (lva#1242 X1): nur ein auf diesem Gerät bestätigter Text der
         // Person, mit der Klasse des Projekts. Er steht als eigene Nutzernachricht direkt vor der
         // letzten Frage, zählt ins Budget und schaltet nichts frei. Eine Änderung widerruft den Lauf.
-        let anweisungen: Option<String> = projekt
-            .instructions
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| projekt.instructions_confirmed && !t.is_empty())
-            .map(raum_anweisungen_text);
+        let anweisungen = wirksame_anweisungen(&projekt);
         if anweisungen.is_some() {
             let k = klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
             if !klasse_zulaessig(k, &ziel) {
@@ -1296,8 +1311,8 @@ impl ProjektTor {
         let mut nachrichten = Vec::with_capacity(bereinigte.len() + 3);
         nachrichten.push(Nachricht::neu(Rolle::System, system));
         nachrichten.extend(bereinigte);
-        if let Some(a) = anweisungen {
-            nachrichten.push(Nachricht::neu(Rolle::Nutzer, a));
+        if let Some(a) = &anweisungen {
+            nachrichten.push(Nachricht::neu(Rolle::Nutzer, a.clone()));
         }
         nachrichten.push(Nachricht::neu(Rolle::Nutzer, letzte));
 
@@ -1323,6 +1338,7 @@ impl ProjektTor {
                 klasse_projekt,
                 klasse_ablage,
                 registrieren,
+                anweisungen,
             },
             nachrichten,
             ziel,
@@ -1359,6 +1375,7 @@ impl ProjektTor {
         if projekt.archived
             || klasse_aus_text(&projekt.data_class) != Some(s.projekt_klasse)
             || projekt.special_category != s.projekt_art9
+            || wirksame_anweisungen(&projekt) != s.anweisungen
         {
             return Err(Abbruch::Verspaetet);
         }

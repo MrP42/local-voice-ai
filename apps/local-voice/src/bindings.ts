@@ -1572,9 +1572,9 @@ async projektWebFreigabe(id: string, an: boolean) : Promise<Result<SuiteProjekt,
     else return { status: "error", error: e  as any };
 }
 },
-async projektEinstellungen(id: string, titel: string, anweisungen: string, revision: string) : Promise<Result<SuiteProjekt, string>> {
+async projektEinstellungen(id: string, titel: string, anweisungen: string, web: boolean, revision: string) : Promise<Result<SuiteProjekt, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("projekt_einstellungen", { id, titel, anweisungen, revision }) };
+    return { status: "ok", data: await TAURI_INVOKE("projekt_einstellungen", { id, titel, anweisungen, web, revision }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
