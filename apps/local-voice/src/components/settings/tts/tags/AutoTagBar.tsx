@@ -158,6 +158,9 @@ export interface AutoTagBarProps {
   /** Der Text des AKTIVEN Reiters (nur der Original-Reiter montiert diese
    *  Leiste — siehe TtsSettings.tsx). */
   text: string;
+  /** Kennung des geladenen Stands (Seite und Ladenummer, lva#1249). Ändert sie
+   *  sich während eines Laufs, gehören seine Vorschläge nicht mehr hierher. */
+  inhalt?: string | null;
   /** Offene Vorschläge, UTF-16-Offsets — dieselbe Liste, die der Editor als
    *  `suggestions`-Prop bekommt. */
   suggestions: ChipEditorSuggestion[];
@@ -196,6 +199,7 @@ export const DEFAULT_TAG_PROVIDER_UI_VALUE = DEFAULT_PROVIDER_UI_VALUE;
 export const AutoTagBar: React.FC<AutoTagBarProps> = ({
   showSettings = true,
   text,
+  inhalt = null,
   suggestions,
   sourceText,
   onSuggestionsChange,
@@ -234,6 +238,8 @@ export const AutoTagBar: React.FC<AutoTagBarProps> = ({
   useEffect(() => {
     textRef.current = text;
   }, [text]);
+  const inhaltRef = useRef(inhalt);
+  inhaltRef.current = inhalt;
 
   const providerValue = getSetting("tts_tag_provider") ?? "";
   const activeProviderId = getSetting("post_process_provider_id") ?? "";
@@ -279,6 +285,8 @@ export const AutoTagBar: React.FC<AutoTagBarProps> = ({
     setLoading(true);
     setProgress(null);
     const textAtStart = text;
+    const inhaltAtStart = inhaltRef.current;
+    const anderer = () => inhaltRef.current !== inhaltAtStart;
     // Ohne Stil-Tags (Phonon) nur, was wirkt: Pausen und bei `pace_tags` Tempo.
     // Das Backend schreibt dann den Vortrags-Prompt für Satzbetonung statt Emotionen.
     const allowedTags = (
@@ -302,7 +310,7 @@ export const AutoTagBar: React.FC<AutoTagBarProps> = ({
       setProgress({ done: e.payload.done, total: e.payload.total });
       // Race (Review-Befund 2): tippt der Nutzer waehrenddessen, sind die
       // Offsets gegen den FALSCHEN Text berechnet — Events dann ignorieren.
-      if (textRef.current !== textAtStart) return;
+      if (textRef.current !== textAtStart || anderer()) return;
       if (e.payload.insertions.length > 0) {
         accumulated.push(
           ...insertionsToSuggestions(textAtStart, e.payload.insertions),
@@ -324,6 +332,8 @@ export const AutoTagBar: React.FC<AutoTagBarProps> = ({
       setError(result.error);
       return;
     }
+    // Inzwischen ein anderer geladener Stand: dessen Vorschläge nicht anfassen.
+    if (anderer()) return;
     // Dieselbe Race-Pruefung fuers Endergebnis: weicht der Text inzwischen
     // ab, werden die Vorschlaege verworfen statt falsch positioniert gezeigt.
     if (textRef.current !== textAtStart) {
