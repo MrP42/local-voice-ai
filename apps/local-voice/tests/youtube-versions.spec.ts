@@ -234,6 +234,8 @@ test.describe("Herkunft per Rechtsklick", () => {
     page,
   }) => {
     await setup(page);
+    // Seit #1024 sind die KI-Notizen ein Unterreiter von „Protokoll“.
+    await tab(page, "Protokoll").click();
     await tab(page, "KI-Notizen").click();
     const dialog = await openOrigin(page, "prov-area-ai");
     await expect(dialog.getByTestId("prov-model")).toContainText("Gemma 4 E4B");
@@ -448,6 +450,8 @@ test.describe("axe", () => {
 
   test("der Herkunft-Dialog ohne schwere Befunde", async ({ page }) => {
     await setup(page);
+    // Seit #1024 sind die KI-Notizen ein Unterreiter von „Protokoll“.
+    await tab(page, "Protokoll").click();
     await tab(page, "KI-Notizen").click();
     await openOrigin(page, "prov-area-ai");
     expect(await axeSevere(page), "Herkunft").toEqual([]);
