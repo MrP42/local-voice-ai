@@ -4,6 +4,7 @@ import {
   orderParticipants,
   peopleErrorKey,
 } from "../src/lib/meetingPeople";
+import { meetingRow, meetingRows } from "./meetingRow";
 
 // M5-P5d/P5e: Personen (Chips, Popover, "Personen verwalten", Personenfilter der
 // Liste, Fragen zu einer Person) und der Pre-Meeting-Brief ("Vorbereiten" an
@@ -499,7 +500,7 @@ const openRecordings = async (page: Page) => {
 
 const openDetail = async (page: Page) => {
   await openRecordings(page);
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await expect(page.getByTestId("participants-chip")).toBeVisible();
 };
 
@@ -570,7 +571,7 @@ test.describe("Personen", () => {
     page,
   }) => {
     await openRecordings(page);
-    await page.getByText("Teamrunde", { exact: true }).click();
+    await meetingRow(page, "Teamrunde").click();
     await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
     const chip = page.getByTestId("participants-chip");
     await expect(chip).toHaveText("Teilnehmende hinzufügen");
@@ -629,10 +630,9 @@ test.describe("Personen", () => {
     await expect(page.getByTestId("person-filter-chip")).toContainText(
       "Person: Bernd Alt",
     );
-    await expect(
-      list.getByText("Kundentermin Meyer", { exact: true }),
-    ).toBeVisible();
-    await expect(list.getByText("Teamrunde", { exact: true })).toHaveCount(0);
+    // Gefiltert wird die Liste; „Zuletzt“ in der Leiste bleibt (lva#1028).
+    await expect(meetingRows(page, "Kundentermin Meyer")).toBeVisible();
+    await expect(meetingRows(page, "Teamrunde")).toHaveCount(0);
     const search = await calls(page, "meetings_search");
     expect(search[search.length - 1].args.filter).toMatchObject({
       person_id: "h2",

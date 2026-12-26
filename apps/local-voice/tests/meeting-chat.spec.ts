@@ -11,6 +11,7 @@ import {
   chatErrorCode,
   chatErrorKey,
 } from "../src/lib/meetingChat";
+import { meetingRow, meetingRows } from "./meetingRow";
 
 // M4-P4e: Chat-Oberflaeche (Seitenleiste im Detail, Live-Zeile, "Alle
 // Besprechungen fragen") gegen die Tauri-Attrappe. Jeder Aufruf landet in
@@ -446,12 +447,12 @@ const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await expect(page.getByText("Kundentermin Meyer")).toBeVisible();
+  await expect(meetingRows(page, "Kundentermin Meyer")).toBeVisible();
 };
 
 const openDetail = async (page: Page) => {
   await openRecordings(page);
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await expect(
     page.getByTestId("status-ask"),
   ).toBeVisible();
@@ -1172,7 +1173,7 @@ test.describe("Chat über viele Besprechungen", () => {
       .getByTestId("project-row")
       .filter({ hasText: "Vertrieb" })
       .click();
-    await expect(page.getByText("Teamrunde")).toHaveCount(0);
+    await expect(meetingRows(page, "Teamrunde")).toHaveCount(0);
     await page
       .getByRole("button", { name: "Alle Besprechungen fragen" })
       .click();

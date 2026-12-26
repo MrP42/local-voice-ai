@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { exportFileName } from "../src/lib/meetingExport";
+import { meetingRow } from "./meetingRow";
 
 // M6-P6d (AK10 Teil 4): Export-Oberfläche gegen die Tauri-Attrappe. Jeder
 // Aufruf landet in `window.__calls`; der Speichern-Dialog liefert einen Pfad
@@ -233,8 +234,10 @@ const openExport = async (page: Page) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
-  await page.getByText("Kundentermin: Meyer/Nord", { exact: true }).click();
-  await page.getByTestId("export-open").click();
+  await meetingRow(page, "Kundentermin: Meyer/Nord").click();
+  // Seit #1024 steht der Export im Menü „Kopieren“.
+  await page.getByTestId("meeting-copy-menu").click();
+  await page.getByTestId("copy-menu-export").click();
   await expect(page.getByTestId("export-dialog")).toBeVisible();
 };
 
@@ -495,7 +498,9 @@ test("Ablegen in: Ordner und Vault erscheinen, ausgeschaltete und lesende nicht"
     target("f3", "folder", "Nur lesen", { direction: "read" }),
     target("y1", "youtube", "YouTube"),
   ]);
-  await page.getByTestId("export-open").click();
+  // Seit #1024 steht der Export im Menü „Kopieren“.
+  await page.getByTestId("meeting-copy-menu").click();
+  await page.getByTestId("copy-menu-export").click();
   const rows = page.getByTestId("export-place-target");
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("Ordner „Ablage Berichte“");
