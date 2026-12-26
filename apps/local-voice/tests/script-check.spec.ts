@@ -702,7 +702,12 @@ test("exporting a page asks for the voice rights before it packs voices", async 
     .getByRole("navigation")
     .getByRole("button", { name: "Vorlesen", exact: true })
     .click();
-  const row = page.getByText("Der Sturm", { exact: true }).first();
+  // In der Seitenliste suchen: der Name steht auch in der Kopfzeile („Geöffnetes
+  // Buch“), und dieser Treffer liegt unter der Ziehfläche der Titelleiste.
+  const row = page
+    .locator(".tts-pages__list")
+    .getByText("Der Sturm", { exact: true })
+    .first();
   // Am linken Rand des Titels: die Aktionen schweben rechts über der Zeile und
   // decken deren Mitte ab, sobald sie eingeblendet sind.
   await row.hover({ position: { x: 4, y: 4 } });
@@ -732,9 +737,13 @@ test("an unclassified page asks for its class before it can be packed", async ({
     .getByRole("navigation")
     .getByRole("button", { name: "Vorlesen", exact: true })
     .click();
-  // Die Aktion erscheint erst beim Überfahren der Zeile; die Kopfzeile deckt
-  // den Titel ab (dasselbe Rot hat der Rechte-Test oben auf main).
-  await page.getByTestId("page-export-open").first().dispatchEvent("click");
+  // Die Aktion erscheint erst beim Überfahren der Zeile (wie im Rechte-Test oben).
+  await page
+    .locator(".tts-pages__list")
+    .getByText("Der Sturm", { exact: true })
+    .first()
+    .hover({ position: { x: 4, y: 4 } });
+  await page.getByTestId("page-export-open").click();
   const wahl = page.getByTestId("page-export-klasse");
   await expect(wahl).toContainText("noch nicht eingestuft");
   // Keine Vorauswahl: ohne gewählte Klasse kein Export.
