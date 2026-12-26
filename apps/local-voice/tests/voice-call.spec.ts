@@ -229,7 +229,10 @@ async function install(
               return null;
             }
             case "voice_call_start":
-              return w.__startHang ? new Promise(() => {}) : null;
+              // Wie der Kern: ein bereiter Anruf mit Modell (seit #1079 liest die Engine `llm_local`).
+              return w.__startHang
+                ? new Promise(() => {})
+                : { llm: "test", llm_local: true, warnings: [], warmup_ms: 0 };
             case "voice_assistants_list": {
               if (w.__assistentListeFehler) throw w.__assistentListeFehler;
               const antwort = () => {
