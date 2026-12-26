@@ -186,6 +186,8 @@ impl TalkModel for CliModel {
             let (cli, binary, model) = (self.cli, self.binary.clone(), self.model.clone());
             let system = system.to_string();
             let dialog = format!("user: {user}");
+            // Seiten des Gesprächs (lva#1242): geprüft unmittelbar vor dem Prozessstart.
+            let vorstart = crate::llm_versand::vorpruefung::fuer_blockierend();
             let reply = tokio::task::spawn_blocking(move || {
                 crate::llm_versand::uebergang::cli_mit_optionen(
                     cli,
@@ -201,7 +203,7 @@ impl TalkModel for CliModel {
                         preview: None,
                         preview_switch: None,
                         stdout_zeile: None,
-                        vorstart: None,
+                        vorstart,
                     },
                 )
             })

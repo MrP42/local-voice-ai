@@ -12,8 +12,13 @@
 //! ([`fuer_blockierend`]) und wird unmittelbar vor dem Prozessstart gefragt.
 //!
 //! Ohne gesetzte Prüfung und ohne Raum-Anweisung (alle anderen Zwecke) ändert sich nichts.
+//!
+//! An denselben Stellen fragt der Versand die Seiten des Tasks ([`crate::seitenschutz`]): Text einer
+//! Vorlesen-Seite geht nur an ein Ziel außerhalb dieses Rechners, wenn die Seite jetzt höchstens
+//! „intern“ ist (`Gesperrt` mit [`grund::SEITE_NICHT_FREIGEGEBEN`]).
 
 use super::fehler::{grund, VersandFehler};
+use super::ziel::ZielArt;
 use crate::llm_client::StreamMessage;
 use crate::managers::llm::cli::Vorstart;
 use std::future::Future;
@@ -44,17 +49,30 @@ pub(crate) fn pflicht(nachrichten: &[StreamMessage]) -> Result<(), VersandFehler
 /// Die Prüfung des Tasks als synchroner Aufruf für einen Blocking-Thread (CLI-Prozessstart). Die
 /// Prüfung selbst läuft in einer Aufgabe der Laufzeit; der Thread wartet auf ihre Antwort. Muss im
 /// Task des Versands (innerhalb von [`mit`]) und in einer Tokio-Laufzeit gerufen werden.
+///
+/// Eine CLI zählt als Ziel außerhalb dieses Rechners: die Seiten des Tasks werden mitgeprüft.
 pub(crate) fn fuer_blockierend() -> Option<Vorstart> {
-    let p = VORPRUEFUNG.try_with(Arc::clone).ok()?;
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<bool>>(1);
-    tokio::spawn(async move {
-        while let Some(antwort) = rx.recv().await {
-            let _ = antwort.send(p().await);
-        }
+    let seiten = crate::seitenschutz::aktuell();
+    let projekt = VORPRUEFUNG.try_with(Arc::clone).ok().map(|p| {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<bool>>(1);
+        tokio::spawn(async move {
+            while let Some(antwort) = rx.recv().await {
+                let _ = antwort.send(p().await);
+            }
+        });
+        tx
     });
+    if seiten.is_none() && projekt.is_none() {
+        return None;
+    }
     Some(Vorstart(Arc::new(move || {
-        let (antwort, ergebnis) = tokio::sync::oneshot::channel();
-        tx.blocking_send(antwort).is_ok() && ergebnis.blocking_recv().unwrap_or(false)
+        if seiten.as_ref().is_some_and(|s| s.cloud_erlaubt().is_err()) {
+            return false;
+        }
+        projekt.as_ref().map_or(true, |tx| {
+            let (antwort, ergebnis) = tokio::sync::oneshot::channel();
+            tx.blocking_send(antwort).is_ok() && ergebnis.blocking_recv().unwrap_or(false)
+        })
     })))
 }
 
@@ -63,8 +81,12 @@ pub async fn mit<F: Future>(p: Vorpruefung, f: F) -> F::Output {
     VORPRUEFUNG.scope(p, f).await
 }
 
-/// Fragt die Prüfung des Tasks, falls eine gesetzt ist.
-pub(crate) async fn pruefen() -> Result<(), VersandFehler> {
+/// Fragt die Prüfung des Tasks, falls eine gesetzt ist, und für ein Ziel außerhalb dieses Rechners
+/// die Seiten des Tasks.
+pub(crate) async fn pruefen(art: ZielArt) -> Result<(), VersandFehler> {
+    if art != ZielArt::Lokal && crate::seitenschutz::cloud_pruefen().is_err() {
+        return Err(VersandFehler::gesperrt(grund::SEITE_NICHT_FREIGEGEBEN));
+    }
     let Ok(p) = VORPRUEFUNG.try_with(Arc::clone) else {
         return Ok(());
     };
@@ -82,7 +104,7 @@ mod tests {
 
     #[tokio::test]
     async fn ohne_pruefung_frei_mit_pruefung_je_aufruf_frisch() {
-        assert!(pruefen().await.is_ok());
+        assert!(pruefen(ZielArt::Cloud).await.is_ok());
         let frei = Arc::new(AtomicBool::new(true));
         let gefragt = Arc::new(AtomicU32::new(0));
         let (f, g) = (frei.clone(), gefragt.clone());
@@ -94,10 +116,10 @@ mod tests {
             })
         });
         mit(p, async {
-            assert!(pruefen().await.is_ok());
+            assert!(pruefen(ZielArt::Cloud).await.is_ok());
             frei.store(false, Ordering::SeqCst);
             assert!(matches!(
-                pruefen().await,
+                pruefen(ZielArt::Cloud).await,
                 Err(VersandFehler::Gesperrt {
                     grund: grund::PROJEKT_GEAENDERT,
                     ..
@@ -106,7 +128,10 @@ mod tests {
         })
         .await;
         assert_eq!(gefragt.load(Ordering::SeqCst), 2);
-        assert!(pruefen().await.is_ok(), "nur im Task des Versands");
+        assert!(
+            pruefen(ZielArt::Cloud).await.is_ok(),
+            "nur im Task des Versands"
+        );
     }
 
     #[tokio::test]
@@ -126,6 +151,41 @@ mod tests {
         ));
         let p: Vorpruefung = Arc::new(|| Box::pin(async { true }));
         mit(p, async { assert!(pflicht(&mit_raum).is_ok()) }).await;
+    }
+
+    /// lva#1242: Seitentext geht nur an ein Cloud-Ziel, solange die Seite jetzt höchstens
+    /// „intern“ ist; lokale Ziele bleiben frei; die CLI prüft vor dem Prozessstart frisch.
+    #[tokio::test]
+    async fn seiten_des_tasks_sperren_cloud_ziele_je_versuch_frisch() {
+        use crate::seitenschutz::Seitenpruefung;
+        use wai_projekte::Klasse;
+        let klasse = Arc::new(std::sync::Mutex::new(Some(Klasse::Internal)));
+        let k = klasse.clone();
+        let seite = Seitenpruefung::neu(["s1".into()], Arc::new(move |_| *k.lock().unwrap()));
+        crate::seitenschutz::mit(seite, async {
+            assert!(pruefen(ZielArt::Cloud).await.is_ok());
+            let vorstart = fuer_blockierend().expect("Seiten gesetzt");
+            let v = vorstart.clone();
+            assert!(tokio::task::spawn_blocking(move || (v.0)()).await.unwrap());
+            *klasse.lock().unwrap() = Some(Klasse::Special);
+            assert!(matches!(
+                pruefen(ZielArt::Cloud).await,
+                Err(VersandFehler::Gesperrt {
+                    grund: grund::SEITE_NICHT_FREIGEGEBEN,
+                    ..
+                })
+            ));
+            assert!(pruefen(ZielArt::Lokal).await.is_ok(), "lokal bleibt frei");
+            assert!(!tokio::task::spawn_blocking(move || (vorstart.0)())
+                .await
+                .unwrap());
+            *klasse.lock().unwrap() = None;
+            assert!(
+                pruefen(ZielArt::Cloud).await.is_err(),
+                "nicht eingestuft sperrt"
+            );
+        })
+        .await;
     }
 
     #[tokio::test]

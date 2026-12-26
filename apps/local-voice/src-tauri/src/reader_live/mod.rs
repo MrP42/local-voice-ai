@@ -418,7 +418,9 @@ pub async fn reader_live_translate(
     state: State<'_, Arc<LiveState>>,
     request: LiveRequest,
 ) -> Result<LiveResult, String> {
-    translate(&app, state.inner(), &request)
+    // Die Seite reist mit (lva#1242): jeder Übersetzungsversuch prüft ihre aktuelle Klasse.
+    let seite = crate::seitenschutz::Seitenpruefung::fuer_app(&app, [request.page_id.clone()]);
+    crate::seitenschutz::mit(seite, translate(&app, state.inner(), &request))
         .await
         .map_err(str::to_string)
 }

@@ -93,6 +93,12 @@ pub fn tts_live_cancel(app: AppHandle, session_id: String, session_generation: u
     app.state::<Arc<TtsManager>>().live_speech_cancel(&session_id, session_generation, epoch)
 }
 
+/// Die Seite des Vorlese-Kontexts (lva#1242): die Textarbeit unten bearbeitet ihren Text, jeder
+/// Modellversuch an ein Ziel außerhalb dieses Rechners prüft ihre aktuelle Klasse.
+fn seite_des_kontexts(app: &AppHandle) -> Option<crate::seitenschutz::Seitenpruefung> {
+    app.state::<Arc<TtsManager>>().seitenpruefung()
+}
+
 /// Geaenderte Saetze vorab erzeugen (Cache fuellen), ohne Wiedergabe.
 /// Kehrt sofort zurueck; Fortschritt kommt ueber `tts-prewarm-progress`.
 #[tauri::command]
@@ -578,7 +584,11 @@ pub async fn tts_summarize_text(
             serde_json::json!({ "kind": "summary", "done": done, "total": total }),
         );
     };
-    crate::summarizer::summarize_with_progress(&settings, &text, &options, &progress).await
+    crate::seitenschutz::mit(
+        seite_des_kontexts(&app),
+        crate::summarizer::summarize_with_progress(&settings, &text, &options, &progress),
+    )
+    .await
 }
 
 /// Stimme oder Engine wurden umgestellt: sofort gelten lassen, auch mitten im
@@ -625,7 +635,11 @@ pub fn tts_transform_cancel(kind: String) {
 pub async fn tts_tidy_text(app: AppHandle, text: String) -> Result<String, String> {
     crate::text_aufbereiten::buch::pruefe_tidy(&text, None)?;
     let settings = crate::settings::get_settings(&app).for_function(crate::settings::FN_READ_ALOUD);
-    crate::summarizer::tidy(&settings, &text).await
+    crate::seitenschutz::mit(
+        seite_des_kontexts(&app),
+        crate::summarizer::tidy(&settings, &text),
+    )
+    .await
 }
 
 /// Wohin „Text aufbereiten“ (lva#783) den Text schickt: das Vorlese-Modell,
@@ -758,15 +772,18 @@ pub async fn tts_prep_spelling(
     // Laufgebunden, ohne den geteilten Schalter der Editor-Textarbeit:
     // vor jedem Block und am Ende wird die Laufnummer verglichen.
     let alive = move || PREP_RUN.load(Ordering::SeqCst) == run;
-    crate::summarizer::assist_while(&settings, "grammar", &lines, &progress, &alive)
-        .await
-        .map_err(|e| {
-            if alive() {
-                e
-            } else {
-                "Aufbereitung abgebrochen".into()
-            }
-        })
+    crate::seitenschutz::mit(
+        seite_des_kontexts(&app),
+        crate::summarizer::assist_while(&settings, "grammar", &lines, &progress, &alive),
+    )
+    .await
+    .map_err(|e| {
+        if alive() {
+            e
+        } else {
+            "Aufbereitung abgebrochen".into()
+        }
+    })
 }
 
 /// Wie [`tts_tidy_text`], mit derselben Prüfung wie [`tts_prep_spelling`];
@@ -783,7 +800,11 @@ pub async fn tts_prep_tidy(
     crate::text_aufbereiten::buch::pruefe_tidy(&text, quelle)?;
     let settings = prep_check(&app, &key, run)?;
     let alive = move || PREP_RUN.load(std::sync::atomic::Ordering::SeqCst) == run;
-    crate::summarizer::tidy_while(&settings, &text, &alive).await
+    crate::seitenschutz::mit(
+        seite_des_kontexts(&app),
+        crate::summarizer::tidy_while(&settings, &text, &alive),
+    )
+    .await
 }
 
 /// Textarbeit im Editor-Menue: `task` = `grammar` | `structure`, `lines` =
@@ -806,7 +827,11 @@ pub async fn tts_text_assist(
             serde_json::json!({ "kind": "assist", "done": done, "total": total }),
         );
     };
-    crate::summarizer::assist(&settings, &task, &lines, &progress).await
+    crate::seitenschutz::mit(
+        seite_des_kontexts(&app),
+        crate::summarizer::assist(&settings, &task, &lines, &progress),
+    )
+    .await
 }
 
 /// Sprechfassung: den Text so umsetzen, dass eine Vorlesestimme ohne
@@ -818,7 +843,11 @@ pub async fn tts_text_assist(
 pub async fn tts_speech_text(app: AppHandle, text: String) -> Result<String, String> {
     let settings = crate::settings::get_settings(&app).for_function(crate::settings::FN_READ_ALOUD);
     let _ = app.emit("llm-activity", serde_json::json!({ "busy": true }));
-    let outcome = crate::summarizer::speech_version(&settings, &text).await;
+    let outcome = crate::seitenschutz::mit(
+        seite_des_kontexts(&app),
+        crate::summarizer::speech_version(&settings, &text),
+    )
+    .await;
     let _ = app.emit(
         "llm-activity",
         serde_json::json!({ "busy": false, "error": outcome.as_ref().err().cloned() }),

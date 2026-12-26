@@ -628,6 +628,24 @@ pub struct BookPreview {
     pub pages: u32,
     pub voices: Vec<crate::commands::pages_package::PackageVoice>,
     pub rights_confirmed: bool,
+    /// Seiten ohne gültige Schutzklasse; solange welche da sind, entsteht kein Buchpaket
+    /// (lva#1242). Die Oberfläche bietet für genau diese Seiten das Einstufen an.
+    pub unklassifiziert: Vec<SeiteOhneKlasse>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct SeiteOhneKlasse {
+    pub id: String,
+    pub title: String,
+}
+
+/// Lesbare Meldung, wenn ein Buch Seiten ohne Schutzklasse enthält.
+fn nicht_eingestuft_text(seiten: &[SeiteOhneKlasse]) -> String {
+    let namen: Vec<&str> = seiten.iter().map(|s| s.title.as_str()).collect();
+    format!(
+        "Das Buch enthält Seiten ohne Schutzklasse: {}. Bitte diese Seiten zuerst einstufen.",
+        namen.join(", ")
+    )
 }
 
 /// Stimmen aller Seiten des Buchs (Vereinigung der Seiten-Vorschauen).
@@ -636,10 +654,17 @@ pub struct BookPreview {
 pub fn books_export_preview(app: AppHandle, id: String) -> Result<BookPreview, String> {
     let book = read_book(&book_dir(&app, &id)?).ok_or("Unbekanntes Buch")?;
     let mut voices: Vec<crate::commands::pages_package::PackageVoice> = Vec::new();
+    let mut unklassifiziert = Vec::new();
     for page_id in &book.page_ids {
         if let Ok(preview) =
             crate::commands::pages_package::pages_export_preview(app.clone(), page_id.clone())
         {
+            if preview.klasse.is_none() {
+                unklassifiziert.push(SeiteOhneKlasse {
+                    id: page_id.clone(),
+                    title: preview.title.clone(),
+                });
+            }
             for v in preview.voices {
                 if !voices.iter().any(|x| x.id == v.id) {
                     voices.push(v);
@@ -652,6 +677,7 @@ pub fn books_export_preview(app: AppHandle, id: String) -> Result<BookPreview, S
         pages: book.page_ids.len() as u32,
         voices,
         rights_confirmed: false,
+        unklassifiziert,
     })
 }
 
@@ -672,6 +698,10 @@ pub fn books_export(
     let dir = book_dir(&app, &id)?;
     let book = read_book(&dir).ok_or("Unbekanntes Buch")?;
     let preview = books_export_preview(app.clone(), id.clone())?;
+    // Vor dem ersten geschriebenen Byte prüfen, nicht mitten im Archiv abbrechen (lva#1242).
+    if !preview.unklassifiziert.is_empty() {
+        return Err(nicht_eingestuft_text(&preview.unklassifiziert));
+    }
     let mut out = PathBuf::from(&out_path);
     if out.extension().and_then(|e| e.to_str()) != Some(BOOK_EXTENSION) {
         out.set_extension(BOOK_EXTENSION);
@@ -820,6 +850,7 @@ pub fn books_inspect(app: AppHandle, path: String) -> Result<BookPreview, String
             })
             .collect(),
         rights_confirmed: manifest.rights_confirmed,
+        unklassifiziert: Vec::new(),
     })
 }
 

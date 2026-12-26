@@ -550,22 +550,7 @@ fn ohne_papierkorb(app: &AppHandle, pages: &mut Vec<PageInfo>) {
 #[specta::specta]
 pub fn pages_create(app: AppHandle, title: String) -> Result<PageInfo, String> {
     let _guard = lock();
-    seite_anlegen(&app, &title, None)
-}
-
-/// Neue Seite aus dem Inhalt einer anderen (z. B. Skript-Werkstatt): sie erbt deren
-/// Schutzklasse. Ist die Quelle nicht eingestuft oder unbekannt, ist es die neue auch.
-#[tauri::command]
-#[specta::specta]
-pub fn pages_create_from(app: AppHandle, title: String, from: String) -> Result<PageInfo, String> {
-    let _guard = lock();
-    checked_id(&from)?;
-    let klasse = load_index(&app)?
-        .pages
-        .into_iter()
-        .find(|p| p.id == from)
-        .and_then(|p| p.klasse);
-    seite_anlegen(&app, &title, klasse)
+    seite_anlegen(&app, &title)
 }
 
 /// Schutzklasse einer Seite setzen (`None` = nicht eingestuft). Nur Werte des Vertrags.
@@ -603,7 +588,9 @@ pub(crate) fn seiten_klasse(app: &AppHandle, id: &str) -> Option<wai_projekte::K
         .and_then(crate::projekte::dienst::klasse_aus_text)
 }
 
-fn seite_anlegen(app: &AppHandle, title: &str, klasse: Option<String>) -> Result<PageInfo, String> {
+/// Neue Seiten sind nicht eingestuft (lva#1242): die Klasse legt der Mensch fest, nie eine
+/// Ableitung aus der gerade offenen Seite.
+fn seite_anlegen(app: &AppHandle, title: &str) -> Result<PageInfo, String> {
     let title = title.trim();
     let page = PageInfo {
         id: fresh_id(),
@@ -612,7 +599,6 @@ fn seite_anlegen(app: &AppHandle, title: &str, klasse: Option<String>) -> Result
         } else {
             title.to_string()
         },
-        klasse,
         ..Default::default()
     };
     std::fs::create_dir_all(page_path_or_new(app, &page.id)?)

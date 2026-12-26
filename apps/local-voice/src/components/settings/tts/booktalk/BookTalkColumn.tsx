@@ -23,6 +23,7 @@ const KNOWN_REASONS = new Set([
   "timeout",
   "llm_failed",
   "consent_required",
+  "page_class",
 ]);
 
 export interface BookTalkColumnProps {

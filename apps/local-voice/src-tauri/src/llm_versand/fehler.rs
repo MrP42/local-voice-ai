@@ -45,6 +45,7 @@ pub fn sperrgrund_aus_text(text: &str) -> Option<&'static str> {
         grund::ZIEL_GEWECHSELT,
         grund::QUELLEN_GEWECHSELT,
         grund::PROJEKT_GEAENDERT,
+        grund::SEITE_NICHT_FREIGEGEBEN,
     ]
     .into_iter()
     .find(|code| *code == wert)
@@ -79,6 +80,9 @@ pub mod grund {
     /// Die Vorprüfung des Aufrufers (Projekt: Anweisungen, Klasse, Widerruf) sagt nein
     /// ([`super::vorpruefung`], lva#1242).
     pub const PROJEKT_GEAENDERT: &str = "projekt_geaendert";
+    /// Text einer Vorlesen-Seite, die nicht eingestuft oder höher als „intern“ ist, an ein Ziel
+    /// außerhalb dieses Rechners ([`crate::seitenschutz`], lva#1242).
+    pub const SEITE_NICHT_FREIGEGEBEN: &str = "seite_nicht_freigegeben";
 }
 
 /// Feste Codes der CLI-Fehler ([`VersandFehler::Cli`]). Das sind die Präfixe, an denen
@@ -414,6 +418,7 @@ mod tests {
             grund::ZIEL_GEWECHSELT,
             grund::QUELLEN_GEWECHSELT,
             grund::PROJEKT_GEAENDERT,
+            grund::SEITE_NICHT_FREIGEGEBEN,
         ] {
             let VersandFehler::Gesperrt { code, grund } = VersandFehler::gesperrt(g) else {
                 panic!("gesperrt() muss Gesperrt liefern");

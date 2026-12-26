@@ -89,12 +89,9 @@ pub fn hash(value: &Value) -> String {
 pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), String> {
     let _guard = pages::lock();
     let index = pages::load_index(app)?;
-    let (mut out, mut held) = collect_pages(&index.pages, |page| {
+    let (mut out, held) = collect_pages(&index.pages, |page| {
         pages::page_lookup_in(app, &page.id, Some(page.buch.as_deref()))
     });
-    if SEITEN_SPERRE_IM_ABGLEICH {
-        zurueckhalten(&mut out, &mut held, &index.pages, im_abgleich_gesperrt);
-    }
     if !held.is_empty() {
         log::warn!(
             "Sync: {} Seite(n) ohne eindeutigen Ordner oder lesbaren Zustand, in diesem Lauf zurückgehalten",
@@ -109,44 +106,6 @@ pub fn collect(app: &AppHandle) -> Result<(Vec<LocalObject>, Vec<String>), Strin
         ),
     });
     Ok((out, held))
-}
-
-/// Vorschlag zu lva#1242, AUS bis Codex entscheidet: Seiten ohne Schutzklasse oder über
-/// „intern“ nicht an andere Geräte geben. Weglassen ginge nicht: eine Seite, die im Ledger steht
-/// und in `collect` fehlt, wertet `engine.rs` als lokal gelöscht und schickt einen Grabstein
-/// (Filter `gone`: nicht in `by_key` und nicht in `present`); die anderen Geräte löschten sie.
-/// Zurückgehaltene Seiten (`held`) zählen dort dagegen als vorhanden (`present`) und bleiben
-/// überall erhalten, nur ihre Änderungen reisen nicht mehr.
-const SEITEN_SPERRE_IM_ABGLEICH: bool = false;
-
-/// Sperrregel des Vorschlags: nicht eingestuft oder höher als „intern“.
-fn im_abgleich_gesperrt(page: &pages::PageInfo) -> bool {
-    !page
-        .klasse
-        .as_deref()
-        .and_then(crate::projekte::dienst::klasse_aus_text)
-        .is_some_and(|k| k <= wai_projekte::Klasse::Internal)
-}
-
-/// Gesperrte Seiten aus den hochzuladenden Objekten nehmen und als zurückgehalten melden.
-fn zurueckhalten(
-    out: &mut Vec<LocalObject>,
-    held: &mut Vec<String>,
-    index: &[pages::PageInfo],
-    gesperrt: impl Fn(&pages::PageInfo) -> bool,
-) {
-    let ids: std::collections::HashSet<&str> = index
-        .iter()
-        .filter(|p| gesperrt(p))
-        .map(|p| p.id.as_str())
-        .collect();
-    out.retain(|o| {
-        let weg = o.collection == COLLECTION_PAGE && ids.contains(o.id.as_str());
-        if weg {
-            held.push(o.id.clone());
-        }
-        !weg
-    });
 }
 
 fn collect_pages(
@@ -229,26 +188,35 @@ fn read_local_state(dir: &std::path::Path) -> Result<LocalState, String> {
 /// Ein lokaler Stand, der nicht gelesen oder nicht als JSON verstanden wird,
 /// wird als Rohbytes gesichert, bevor er überschrieben oder entfernt wird; ein
 /// Lesefehler bricht ab, ohne etwas zu ändern. `true`, wenn eine Kopie entstand.
+///
+/// `local_klasse` ist die Schutzklasse im lokalen Index: sie gehört zum lokalen Wert wie beim
+/// Hochladen (`seiten_wert`), sonst wiche der Hash eingestufter Seiten immer vom bestätigten ab
+/// und jeder Empfang sähe wie ein Konflikt aus (lva#1242). Zweiter Rückgabewert: ob der
+/// empfangene Inhalt vom lokalen abweicht (dann gilt die lokale Klasse nicht für ihn).
 fn apply_state_to_dir(
     dir: &std::path::Path,
     local_title: Option<&str>,
+    local_klasse: Option<&str>,
     value: &Value,
     synced_hash: Option<&str>,
     save_copy: &mut dyn FnMut(&str, Option<Vec<u8>>) -> Result<String, String>,
-) -> Result<bool, String> {
+) -> Result<(bool, bool), String> {
     let mut conflict = false;
+    let mut inhalt_neu = true;
     if let Some(title) = local_title {
         let rescue: Option<Option<Vec<u8>>> = match read_local_state(dir)? {
             LocalState::Absent => {
-                let fresh = json!({ "title": title, "state": null });
+                let fresh = wert(title, Value::Null, local_klasse);
                 let unsynced = synced_hash.is_none_or(|h| h != hash(&fresh));
+                inhalt_neu = pages_differ(&fresh, value);
                 (unsynced && fresh.get("title") != value.get("title")).then_some(None)
             }
             LocalState::Broken(raw) => Some(Some(raw)),
             LocalState::Valid(state) => {
-                let fresh = json!({ "title": title, "state": state });
+                let fresh = wert(title, state.clone(), local_klasse);
                 let unsynced = synced_hash.is_none_or(|h| h != hash(&fresh));
-                (unsynced && pages_differ(&fresh, value)).then(|| {
+                inhalt_neu = pages_differ(&fresh, value);
+                (unsynced && inhalt_neu).then(|| {
                     (!state.is_null())
                         .then(|| serde_json::to_vec(&state).ok())
                         .flatten()
@@ -264,7 +232,7 @@ fn apply_state_to_dir(
     // Gerät gelöscht hat, bleibt gelöscht und kommt nicht wieder hoch (#907).
     // Erhalten bleiben fremde Felder nur beim Autosave (`pages::merge_state_maps`).
     write_received_state(dir, value.get("state").unwrap_or(&Value::Null))?;
-    Ok(conflict)
+    Ok((conflict, inhalt_neu))
 }
 
 /// Empfangenen Arbeitsstand schreiben. `null` heißt „die Seite hat keinen Stand“:
@@ -303,22 +271,40 @@ pub fn read_page(app: &AppHandle, id: &str) -> Result<Option<Value>, String> {
 /// gesetzt ist: so ändert sich der Hash nicht eingestufter Seiten nicht, und ältere Geräte sehen
 /// denselben Wert wie bisher.
 fn seiten_wert(page: &pages::PageInfo, state: Value) -> Value {
-    match &page.klasse {
-        Some(k) => json!({ "title": page.title, "state": state, "klasse": k }),
-        None => json!({ "title": page.title, "state": state }),
+    wert(&page.title, state, page.klasse.as_deref())
+}
+
+fn wert(title: &str, state: Value, klasse: Option<&str>) -> Value {
+    match klasse {
+        Some(k) => json!({ "title": title, "state": state, "klasse": k }),
+        None => json!({ "title": title, "state": state }),
     }
 }
 
-/// Schutzklasse nach dem Abgleich: nie niedriger als lokal (die höhere gewinnt); eine fremde
-/// Angabe zählt nur mit einem Wert des Vertrags.
-fn klasse_nach_abgleich(lokal: Option<&str>, fern: Option<&str>) -> Option<String> {
-    use crate::projekte::dienst::klasse_aus_text;
+/// Schutzklasse nach dem Abgleich (lva#1242). Sie beschreibt den Inhalt, der danach auf der
+/// Seite steht, und sinkt nie unbemerkt:
+/// - Ein unbekannter Wert (lokal oder fern) bleibt stehen und sperrt, statt als „nicht da“ zu
+///   gelten und einer bekannten, niedrigeren Klasse Platz zu machen.
+/// - Beide bekannt: die höhere gewinnt.
+/// - Fremder Inhalt ohne Klasse: die Freigabe ruht (nicht eingestuft); nur bei unverändertem
+///   Inhalt bleibt die lokale Klasse.
+/// - Lokal nicht eingestuft, fern eingestuft: die ferne Klasse gilt für den fernen Inhalt.
+fn klasse_nach_abgleich(
+    lokal: Option<&str>,
+    fern: Option<&str>,
+    inhalt_neu: bool,
+) -> Option<String> {
+    use crate::projekte::dienst::{klasse_aus_text, klasse_text};
+    let unbekannt = |k: Option<&str>| k.filter(|k| klasse_aus_text(k).is_none());
+    if let Some(u) = unbekannt(lokal).or(unbekannt(fern)) {
+        return Some(u.to_string());
+    }
     let l = lokal.and_then(klasse_aus_text);
     let f = fern.and_then(klasse_aus_text);
     match (l, f) {
-        (Some(a), Some(b)) => Some(crate::projekte::dienst::klasse_text(a.max(b)).to_string()),
-        (Some(a), None) => Some(crate::projekte::dienst::klasse_text(a).to_string()),
-        (None, Some(b)) => Some(crate::projekte::dienst::klasse_text(b).to_string()),
+        (Some(a), Some(b)) => Some(klasse_text(a.max(b)).to_string()),
+        (Some(a), None) => (!inhalt_neu).then(|| klasse_text(a).to_string()),
+        (None, Some(b)) => Some(klasse_text(b).to_string()),
         (None, None) => None,
     }
 }
@@ -337,11 +323,12 @@ pub fn apply_page(
     device_name: &str,
 ) -> Result<bool, String> {
     let _guard = pages::lock();
-    let local_title = pages::load_index(app)?
+    let (local_title, local_klasse) = pages::load_index(app)?
         .pages
         .iter()
         .find(|p| p.id == id)
-        .map(|p| p.title.clone());
+        .map(|p| (Some(p.title.clone()), p.klasse.clone()))
+        .unwrap_or_default();
     let title = value
         .get("title")
         .and_then(Value::as_str)
@@ -349,13 +336,15 @@ pub fn apply_page(
         .to_string();
     let dir = pages::page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Seitenordner: {e}"))?;
-    let conflict = apply_state_to_dir(
+    let (conflict, inhalt_neu) = apply_state_to_dir(
         &dir,
         local_title.as_deref(),
+        local_klasse.as_deref(),
         value,
         synced_hash,
         &mut |t, bytes| {
-            let copy = conflict_copy(app, t, bytes.as_deref(), device_name)?;
+            // Die Kopie trägt den lokalen Inhalt und damit die lokale Klasse (lva#1242).
+            let copy = conflict_copy(app, t, bytes.as_deref(), device_name, local_klasse.clone())?;
             log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
             Ok(copy)
         },
@@ -365,12 +354,12 @@ pub fn apply_page(
     match index.pages.iter_mut().find(|p| p.id == id) {
         Some(p) => {
             p.title = title;
-            p.klasse = klasse_nach_abgleich(p.klasse.as_deref(), fern_klasse);
+            p.klasse = klasse_nach_abgleich(p.klasse.as_deref(), fern_klasse, inhalt_neu);
         }
         None => index.pages.push(pages::PageInfo {
             id: id.to_string(),
             title,
-            klasse: klasse_nach_abgleich(None, fern_klasse),
+            klasse: klasse_nach_abgleich(None, fern_klasse, true),
             ..Default::default()
         }),
     }
@@ -413,10 +402,12 @@ pub fn conflict_copy(
     title: &str,
     state: Option<&[u8]>,
     device_name: &str,
+    klasse: Option<String>,
 ) -> Result<String, String> {
     let page = pages::PageInfo {
         id: pages::fresh_id(),
         title: format!("{title} (Konflikt von {device_name})"),
+        klasse,
         ..Default::default()
     };
     let dir = pages::page_path_or_new(app, &page.id)?;
@@ -470,40 +461,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gesperrte_seiten_werden_zurueckgehalten_nicht_weggelassen() {
-        let seite = |id: &str, k: Option<&str>| pages::PageInfo {
-            id: id.into(),
-            title: id.into(),
-            klasse: k.map(Into::into),
-            ..Default::default()
-        };
-        let index = [
-            seite("frei", Some("INTERNAL")),
-            seite("offen", None),
-            seite("privat", Some("PERSONAL")),
-        ];
-        let mut out: Vec<LocalObject> = index
-            .iter()
-            .map(|p| LocalObject {
-                collection: COLLECTION_PAGE,
-                id: p.id.clone(),
-                value: json!({ "title": p.title }),
-            })
-            .collect();
-        let mut held = vec!["schon".to_string()];
-        zurueckhalten(&mut out, &mut held, &index, im_abgleich_gesperrt);
-        // Hochgeladen wird nur die intern eingestufte Seite.
-        assert_eq!(
-            out.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
-            ["frei"]
-        );
-        // Die gesperrten stehen in `held`: die Engine zählt sie als vorhanden, kein Grabstein.
-        assert_eq!(held, ["schon", "offen", "privat"]);
-        // Solange der Vorschlag aus ist, ändert sich am Abgleich nichts.
-        assert!(!SEITEN_SPERRE_IM_ABGLEICH);
-    }
-
-    #[test]
     fn schutzklasse_reist_mit_und_sinkt_nie() {
         let mut p = pages::PageInfo {
             id: "s1".into(),
@@ -517,19 +474,27 @@ mod tests {
         );
         p.klasse = Some("PERSONAL".into());
         assert_eq!(seiten_wert(&p, json!({}))["klasse"], json!("PERSONAL"));
-        let k = |l: Option<&str>, f: Option<&str>| klasse_nach_abgleich(l, f);
+        let k = |l: Option<&str>, f: Option<&str>| klasse_nach_abgleich(l, f, false);
+        let neu = |l: Option<&str>, f: Option<&str>| klasse_nach_abgleich(l, f, true);
         assert_eq!(
             k(Some("PERSONAL"), Some("INTERNAL")).as_deref(),
             Some("PERSONAL")
         );
         assert_eq!(
-            k(Some("INTERNAL"), Some("SPECIAL")).as_deref(),
+            neu(Some("INTERNAL"), Some("SPECIAL")).as_deref(),
             Some("SPECIAL")
         );
+        // Ohne ferne Klasse bleibt die lokale nur für unveränderten Inhalt.
         assert_eq!(k(Some("INTERNAL"), None).as_deref(), Some("INTERNAL"));
-        assert_eq!(k(None, Some("PUBLIC")).as_deref(), Some("PUBLIC"));
-        // Unbekannte Werte zählen nicht.
-        assert_eq!(k(None, Some("geheim")), None);
+        assert_eq!(neu(Some("INTERNAL"), None), None);
+        assert_eq!(neu(None, Some("PUBLIC")).as_deref(), Some("PUBLIC"));
+        // Unbekannte Werte bleiben stehen und sperren, statt einer bekannten Klasse zu weichen.
+        assert_eq!(neu(None, Some("geheim")).as_deref(), Some("geheim"));
+        assert_eq!(k(Some("geheim"), Some("PUBLIC")).as_deref(), Some("geheim"));
+        assert_eq!(
+            neu(Some("INTERNAL"), Some("geheim")).as_deref(),
+            Some("geheim")
+        );
         assert_eq!(k(None, None), None);
     }
 
@@ -701,12 +666,22 @@ mod tests {
         fern: &Value,
         synced: Option<&str>,
     ) -> (Result<bool, String>, Kopien) {
+        anwenden_mit(dir, titel, None, fern, synced)
+    }
+
+    fn anwenden_mit(
+        dir: &std::path::Path,
+        titel: Option<&str>,
+        klasse: Option<&str>,
+        fern: &Value,
+        synced: Option<&str>,
+    ) -> (Result<bool, String>, Kopien) {
         let mut kopien: Kopien = Vec::new();
-        let r = apply_state_to_dir(dir, titel, fern, synced, &mut |t, b| {
+        let r = apply_state_to_dir(dir, titel, klasse, fern, synced, &mut |t, b| {
             kopien.push((t.to_string(), b));
             Ok("kopie".to_string())
         });
-        (r, kopien)
+        (r.map(|(konflikt, _)| konflikt), kopien)
     }
 
     /// #907, Review Runde 3: Konfliktkopie und Entfernen/Schreiben laufen zusammen
@@ -793,6 +768,31 @@ mod tests {
             None,
         );
         assert!(!r.unwrap() && kopien.is_empty() && !datei(&d).exists());
+    }
+
+    /// lva#1242: Eine eingestufte, unverändert bestätigte Seite empfängt einen neuen Stand ohne
+    /// Scheinkonflikt; die Klasse gehört zum lokalen Wert wie beim Hochladen.
+    #[test]
+    fn eingestufte_seite_ohne_aenderung_ergibt_keinen_scheinkonflikt() {
+        let lokal = json!({"text": "lokal"});
+        let bestaetigt = hash(&wert("T", lokal.clone(), Some("INTERNAL")));
+        let fern = json!({"title": "T", "state": {"text": "fern"}, "klasse": "INTERNAL"});
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("state.json"), lokal.to_string()).unwrap();
+        let (r, kopien) = anwenden_mit(
+            d.path(),
+            Some("T"),
+            Some("INTERNAL"),
+            &fern,
+            Some(&bestaetigt),
+        );
+        assert!(!r.unwrap() && kopien.is_empty());
+        assert_eq!(read_state_file(d.path()).unwrap(), fern["state"]);
+        // Ohne die Klasse im lokalen Wert wäre derselbe Empfang ein (Schein-)Konflikt gewesen.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("state.json"), lokal.to_string()).unwrap();
+        let (r, kopien) = anwenden_mit(d.path(), Some("T"), None, &fern, Some(&bestaetigt));
+        assert!(r.unwrap() && kopien.len() == 1);
     }
 
     fn karte(v: &Value) -> Map<String, Value> {

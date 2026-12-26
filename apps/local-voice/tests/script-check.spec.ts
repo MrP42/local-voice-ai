@@ -162,7 +162,7 @@ test.beforeEach(async ({ page }) => {
                 welt: "",
               },
             };
-          if (cmd === "pages_create" || cmd === "pages_create_from") {
+          if (cmd === "pages_create") {
             (window as unknown as { __created?: unknown[] }).__created = [
               ...((window as unknown as { __created?: unknown[] }).__created ??
                 []),
@@ -777,10 +777,11 @@ test("the script workshop generates a part and creates a page from it", async ({
   await expect(dialog).toContainText("Der Drache fiel ins Wasser.");
   await page.getByTestId("workshop-apply").click();
   await expect(dialog).toHaveCount(0);
-  // Die neue Seite entsteht aus der aktiven und erbt deren Schutzklasse (lva#1242).
+  // Das Skript entsteht aus dem gewählten Buch, nicht aus der aktiven Seite: die neue Seite erbt
+  // keine Schutzklasse und bleibt nicht eingestuft (lva#1242, Codex HOCH).
   expect(
     await page.evaluate(() => (window as unknown as { __created?: unknown[] }).__created),
-  ).toEqual([{ cmd: "pages_create_from", from: "p1" }]);
+  ).toEqual([{ cmd: "pages_create", from: null }]);
 });
 
 test("a speaker spelled without umlaut is the same voice and gets a spelling hint", async ({

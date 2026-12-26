@@ -1909,8 +1909,9 @@ struct TimelineGap {
 struct SpeakSession {
     /// Buch und Seite beim Start, auch nach Pause oder Seitenwechsel.
     book_page: Option<(String, String)>,
-    /// Herkunft des Texts (Vorlesen-Seite samt Schutzklasse oder frei, lva#1242).
-    herkunft: providers::policy::TextHerkunft,
+    /// Vorlesen-Seite, deren Text die Sitzung spricht (lva#1242). Ihre Klasse wird vor jedem
+    /// Versuch einer Cloud-Stimme frisch gelesen, auch nach Pause, Sprung oder Fortsetzen.
+    seite: Option<String>,
     timing: timing::BookTiming,
     /// Satz samt Stimme — sonst spraeche ein "Fortsetzen" den Rest eines
     /// Dialogs mit der falschen Stimme weiter.
@@ -3097,7 +3098,7 @@ impl TtsManager {
         let paragraphs = utterance_paragraph_ends(&prepared.text, &sentences);
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
             book_page: self.book_page(),
-            herkunft: self.text_herkunft(),
+            seite: self.kontext_seite(),
             timing: timing::BookTiming::default(),
             sentences: sentences.clone(),
             paragraph_ends: paragraphs.clone(),
@@ -3141,7 +3142,7 @@ impl TtsManager {
         };
         *self.speak_session.lock().unwrap() = Some(SpeakSession {
             book_page: if only_one { None } else { self.book_page() },
-            herkunft: self.text_herkunft(),
+            seite: self.kontext_seite(),
             timing: timing::BookTiming::default(),
             sentences: session_sentences.clone(),
             paragraph_ends: session_paragraphs.clone(),
@@ -3157,6 +3158,11 @@ impl TtsManager {
     /// auch waehrend des Vorlesens (ein Aufruf zur Zeit; ein neuer Lauf
     /// storniert den vorigen). Meldet Fortschritt ueber `tts-prewarm-progress`.
     pub async fn prewarm(self: &Arc<Self>, raw: &str) -> Result<u32, String> {
+        // Vorberechnen mit einer Cloud-Stimme schickt Seitentext hinaus (lva#1242).
+        crate::seitenschutz::mit(self.seitenpruefung(), self.prewarm_seite(raw)).await
+    }
+
+    async fn prewarm_seite(self: &Arc<Self>, raw: &str) -> Result<u32, String> {
         use tauri::Emitter;
         let max_chars = *self.core.max_chars.lock().unwrap();
         let utterances = self.utterances(raw.trim()).await;
@@ -3428,21 +3434,20 @@ impl TtsManager {
         }
     }
 
-    /// Herkunft des Texts, den `speak_text*` gleich spricht: die Seite des Vorlese-Kontexts mit
-    /// ihrer aktuellen Schutzklasse, sonst frei. Die Oberfläche setzt den Kontext vor dem
-    /// Vorlesen einer Seite (`lexikon_kontext`).
-    fn text_herkunft(&self) -> providers::policy::TextHerkunft {
-        let seite = self
-            .lexikon_kontext
+    /// Die Seite des Vorlese-Kontexts: deren Text sprechen, exportieren, vorberechnen, übersetzen
+    /// und zusammenfassen die Aufträge, die die Oberfläche gerade startet (sie setzt den Kontext vor
+    /// dem Vorlesen einer Seite, `lexikon_kontext`).
+    fn kontext_seite(&self) -> Option<String> {
+        self.lexikon_kontext
             .lock()
             .ok()
-            .and_then(|k| k.seite_id.clone());
-        match seite {
-            Some(id) => providers::policy::TextHerkunft::Seite(
-                crate::commands::pages::seiten_klasse(&self.app, &id),
-            ),
-            None => providers::policy::TextHerkunft::Frei,
-        }
+            .and_then(|k| k.seite_id.clone())
+    }
+
+    /// Prüfung der Seite des Vorlese-Kontexts für einen Auftrag mit ihrem Text (lva#1242). Jeder
+    /// Versuch einer Cloud-Stimme oder eines Cloud-Modells darin liest ihre Klasse frisch.
+    pub(crate) fn seitenpruefung(&self) -> Option<crate::seitenschutz::Seitenpruefung> {
+        crate::seitenschutz::Seitenpruefung::fuer_app(&self.app, self.kontext_seite())
     }
 
     fn book_page(&self) -> Option<(String, String)> {
@@ -3472,7 +3477,28 @@ impl TtsManager {
         Some((spoken, session.timing.times_us.clone()))
     }
 
+    /// Die Sitzung läuft mit ihrer Seite im Task (lva#1242): jede Synthese einer Cloud-Stimme
+    /// darin prüft deren aktuelle Klasse. Gilt ebenso für Fortsetzen und Sprünge.
     async fn run_speak_session(
+        self: &Arc<Self>,
+        sentences: Vec<Utterance>,
+        paragraphs: Vec<bool>,
+        start: usize,
+    ) -> Result<usize, String> {
+        let seite = self
+            .speak_session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|s| s.seite.clone());
+        crate::seitenschutz::mit(
+            crate::seitenschutz::Seitenpruefung::fuer_app(&self.app, seite),
+            self.run_speak_session_seite(sentences, paragraphs, start),
+        )
+        .await
+    }
+
+    async fn run_speak_session_seite(
         self: &Arc<Self>,
         sentences: Vec<Utterance>,
         paragraphs: Vec<bool>,
@@ -3491,18 +3517,6 @@ impl TtsManager {
         // Das Vorlesen gewinnt: eine laufende Probestimme eines Anbieters
         // verstummt, statt sich mit ihm zu überlagern.
         self.provider_preview.cancel_active();
-        // Die Herkunft des Texts gilt, solange diese Sitzung läuft (Cloud-Stimme nur für
-        // eingestufte Seiten); danach wieder frei, außer eine neuere Sitzung hat sie gesetzt.
-        let herkunft = self
-            .speak_session
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|s| s.herkunft)
-            .unwrap_or_default();
-        let approvals = self.provider_host.approvals().clone();
-        let nummer = approvals.text_setzen(herkunft);
-        let _herkunft_frei = HerkunftFrei(approvals, nummer);
         let book_page = self
             .speak_session
             .lock()
@@ -4038,7 +4052,11 @@ impl TtsManager {
     ) -> Result<String, String> {
         let settings =
             crate::settings::get_settings(&self.app).for_function(crate::settings::FN_READ_ALOUD);
-        let translation = crate::translator::translate(&settings, text, target_lang).await?;
+        let translation = crate::seitenschutz::mit(
+            self.seitenpruefung(),
+            crate::translator::translate(&settings, text, target_lang),
+        )
+        .await?;
         self.speak_in_background(translation.clone());
         Ok(translation)
     }
@@ -4118,15 +4136,19 @@ impl TtsManager {
                         tracker: tracker.clone(),
                         done: rx.clone(),
                     });
-                    let job = tauri::async_runtime::spawn(run_translate_job(
-                        self.app.clone(),
-                        settings,
-                        trimmed.to_string(),
-                        target_lang.to_string(),
-                        gpu_busy,
-                        key,
-                        tracker.clone(),
-                        tx,
+                    // Die Seite reist in den Auftrag mit (lva#1242).
+                    let job = tauri::async_runtime::spawn(crate::seitenschutz::mit(
+                        self.seitenpruefung(),
+                        run_translate_job(
+                            self.app.clone(),
+                            settings,
+                            trimmed.to_string(),
+                            target_lang.to_string(),
+                            gpu_busy,
+                            key,
+                            tracker.clone(),
+                            tx,
+                        ),
                     ));
                     // Stirbt der Auftrag durch eine Panik, bliebe er sonst für
                     // immer „laufend“ und blockierte jede weitere Übersetzung.
@@ -4909,6 +4931,19 @@ impl TtsManager {
     }
 
     pub async fn speak_to_file(
+        self: &Arc<Self>,
+        raw: &str,
+        out_path: &str,
+    ) -> Result<(usize, String), String> {
+        // Der Audioexport mit einer Cloud-Stimme schickt Seitentext hinaus (lva#1242).
+        crate::seitenschutz::mit(
+            self.seitenpruefung(),
+            self.speak_to_file_seite(raw, out_path),
+        )
+        .await
+    }
+
+    async fn speak_to_file_seite(
         self: &Arc<Self>,
         raw: &str,
         out_path: &str,
@@ -6404,16 +6439,6 @@ fn kill_pid(_tts: &TtsManager, pid: u32, _port: u16) -> Result<(), String> {
 
 /// Winzige WAV-Erzeugung fuer Tests — echte Audiodateien im Repo waeren fuer
 /// diese Pruefungen unnoetiger Ballast.
-/// Gibt die Text-Herkunft einer Vorlese-Sitzung frei, wenn die Sitzung endet (auch bei Fehler oder
-/// Abbruch des Futures).
-struct HerkunftFrei(providers::policy::LiveApprovals, u64);
-
-impl Drop for HerkunftFrei {
-    fn drop(&mut self) {
-        self.0.text_freigeben(self.1);
-    }
-}
-
 #[cfg(test)]
 mod test_support {
     /// Mono, 16 Bit, `rate` Hz, `samples` Werte einer Sinusschwingung.

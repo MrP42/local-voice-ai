@@ -67,6 +67,10 @@ struct Manifest {
 /// Fehlercode für die Oberfläche: Seite vor der Weitergabe erst einstufen.
 pub const NICHT_EINGESTUFT: &str = "seite.nicht_eingestuft";
 
+/// Die Schutzklasse hat sich während des Exports geändert; es entsteht kein Paket.
+const KLASSE_GEAENDERT: &str =
+    "Die Schutzklasse der Seite hat sich während des Exports geändert. Bitte erneut exportieren.";
+
 /// Nur Werte des Vertrags übernehmen; alles andere zählt als nicht eingestuft.
 fn klasse_gueltig(k: Option<String>) -> Option<String> {
     k.filter(|k| crate::projekte::dienst::klasse_aus_text(k).is_some())
@@ -241,6 +245,20 @@ pub fn pages_export(
             deflated
         };
         put(&mut zip, &format!("files/{name}"), &bytes, opts)?;
+    }
+    // Klasse und Inhalt gehören zusammen (lva#1242): wurde die Seite eingestuft oder umgestuft,
+    // während der Inhalt gelesen wurde, entsteht kein Paket mit einer veralteten Klasse.
+    let klasse_jetzt = klasse_gueltig(
+        load_index(&app)?
+            .pages
+            .into_iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.klasse),
+    );
+    if klasse_jetzt != preview.klasse {
+        drop(zip);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(KLASSE_GEAENDERT.into());
     }
     zip.finish()
         .map_err(|e| format!("could not finish package: {e}"))?;

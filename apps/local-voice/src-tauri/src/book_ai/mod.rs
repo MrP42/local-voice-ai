@@ -341,9 +341,14 @@ pub async fn book_ai_summarize(
         dir: Some(store::cache_dir(&dir)),
         read_only: false,
     };
+    // Die Seite reist mit jedem Abschnittsaufruf (lva#1242): Klasse frisch vor jedem Versuch.
+    let seite = crate::seitenschutz::Seitenpruefung::fuer_app(&app, [page_id.clone()]);
     let ask = |prompt| {
         let settings = settings.clone();
-        async move { crate::summarizer::ask_llm(&settings, prompt).await }
+        let seite = seite.clone();
+        async move {
+            crate::seitenschutz::mit(seite, crate::summarizer::ask_llm(&settings, prompt)).await
+        }
     };
     // Das Kurzbuch (lva#205) hat einen eigenen Ablauf mit Gliederung und
     // Schritten je Kernaussage. Der Lauf steht in einem Erfassungsbereich:
@@ -527,9 +532,12 @@ pub async fn book_ai_terms_extract(app: AppHandle, page_id: String) -> Result<Te
         for chunk in
             crate::summarizer::chunk_text(&section.text, limit.saturating_sub(2_000).max(4_000))
         {
-            let answer = crate::summarizer::ask_llm(
-                &settings,
-                terms::extract_prompt(&label, &chunk, &language, &known),
+            let answer = crate::seitenschutz::mit(
+                crate::seitenschutz::Seitenpruefung::fuer_app(&app, [page_id.clone()]),
+                crate::summarizer::ask_llm(
+                    &settings,
+                    terms::extract_prompt(&label, &chunk, &language, &known),
+                ),
             )
             .await?;
             if CANCEL.load(Ordering::SeqCst) {

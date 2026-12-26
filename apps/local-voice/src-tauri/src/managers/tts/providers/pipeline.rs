@@ -242,15 +242,28 @@ impl ProviderEngine {
         let Some(desc) = &self.descriptor else {
             return Err(self.unknown());
         };
-        self.approvals.check_text(desc, &self.subject)
+        self.approvals.check(desc, &self.subject)
     }
 
-    /// Wartet, bis die Nutzung gesperrt ist (Widerruf mitten im Satz), und
-    /// liefert den Sperrgrund. Endet nie, solange die Nutzung erlaubt bleibt.
-    async fn wait_revoked(&self) -> TtsError {
+    /// Wie [`Self::guard`] und für die Seiten des Auftrags (lva#1242): Text einer Seite, die
+    /// jetzt nicht eingestuft oder höher als „intern“ ist, geht an keine Stimme außerhalb dieses
+    /// Rechners. Die Klasse wird bei jedem Aufruf frisch gelesen.
+    fn guard_seiten(
+        &self,
+        seiten: Option<&crate::seitenschutz::Seitenpruefung>,
+    ) -> Result<(), TtsError> {
+        let Some(desc) = &self.descriptor else {
+            return Err(self.unknown());
+        };
+        self.approvals.check_seiten(desc, &self.subject, seiten)
+    }
+
+    /// Wartet, bis die Nutzung gesperrt ist (Widerruf oder Hochstufung der Seite mitten im Satz),
+    /// und liefert den Sperrgrund. Endet nie, solange die Nutzung erlaubt bleibt.
+    async fn wait_revoked(&self, seiten: Option<&crate::seitenschutz::Seitenpruefung>) -> TtsError {
         loop {
             tokio::time::sleep(REVOKE_POLL).await;
-            if let Err(e) = self.guard() {
+            if let Err(e) = self.guard_seiten(seiten) {
                 return e;
             }
         }
@@ -311,7 +324,9 @@ impl ProviderEngine {
         voice: Option<&str>,
         cancel: Option<&Arc<AtomicBool>>,
     ) -> Result<Vec<u8>, String> {
-        self.guard().map_err(|e| e.message)?;
+        // Die Seiten des Auftrags (lva#1242) gelten für diesen Satz samt jeder Wiederholung.
+        let seiten = crate::seitenschutz::aktuell();
+        self.guard_seiten(seiten.as_ref()).map_err(|e| e.message)?;
         let provider = self
             .provider
             .clone()
@@ -332,12 +347,18 @@ impl ProviderEngine {
         let tracker = DeliveryTracker::default();
         let policy = RetryPolicy::default();
         let work = with_retry(&policy, &token, &tracker, |_attempt| {
-            guarded(
+            // Vor jedem Versuch, auch einer Wiederholung, frisch geprüft.
+            let frei = self.guard_seiten(seiten.as_ref());
+            let versuch = guarded(
                 &token,
                 safety_net,
                 &self.id,
                 provider.synthesize(text, &opts, &token),
-            )
+            );
+            async move {
+                frei?;
+                versuch.await
+            }
         });
         let result = match cancel {
             Some(flag) => {
@@ -349,7 +370,7 @@ impl ProviderEngine {
                         token.cancel();
                         return Err(CANCELLED_MESSAGE.to_string());
                     }
-                    blocked = self.wait_revoked() => {
+                    blocked = self.wait_revoked(seiten.as_ref()) => {
                         // Widerruf mitten im Satz: nichts mehr ausliefern.
                         token.cancel();
                         return Err(blocked.message);
@@ -360,7 +381,7 @@ impl ProviderEngine {
             None => {
                 tokio::select! {
                     biased;
-                    blocked = self.wait_revoked() => {
+                    blocked = self.wait_revoked(seiten.as_ref()) => {
                         token.cancel();
                         return Err(blocked.message);
                     }
@@ -1259,6 +1280,62 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("außerhalb dieses Rechners"), "{err}");
         assert_eq!(mock.attempts(), 1, "nach dem Entzug nichts mehr gesendet");
+    }
+
+    /// lva#1242: Die Seite reist mit dem Auftrag. Wird sie während des Vorlesens höher als
+    /// „intern“ eingestuft, geht schon der nächste Satz nicht mehr an die Stimme im Netz; die
+    /// Klasse wird vor jedem Versuch frisch gelesen.
+    #[tokio::test]
+    async fn eine_hochgestufte_seite_stoppt_die_netzstimme_ab_dem_naechsten_satz() {
+        use crate::seitenschutz::{mit, Seitenpruefung};
+        use wai_projekte::Klasse;
+        let mock = Arc::new(
+            MockProvider::new()
+                .with_id("zzz")
+                .with_subject("m", Some("http://192.168.1.20:8880/v1")),
+        );
+        let reg = registry_with(mock.clone());
+        let mut allowed = TtsProvidersSettings::default();
+        allowed.set_enabled("zzz", true);
+        allowed.set_remote_allowed("zzz", true);
+        let core = core_with(ProviderEngine::new(
+            reg,
+            "zzz",
+            None,
+            LiveApprovals::new(allowed),
+        ));
+        let klasse = Arc::new(std::sync::Mutex::new(Some(Klasse::Internal)));
+        let k = klasse.clone();
+        let seite = Seitenpruefung::neu(["s1".into()], Arc::new(move |_| *k.lock().unwrap()));
+        mit(seite, async {
+            core.fetch_wav(1, 42, "Der erste Satz ist intern.", None)
+                .await
+                .expect("intern darf an die Netzstimme");
+            assert_eq!(mock.attempts(), 1);
+            *klasse.lock().unwrap() = Some(Klasse::Personal);
+            let err = core
+                .fetch_wav(1, 42, "Der zweite Satz ist persönlich.", None)
+                .await
+                .unwrap_err();
+            assert!(err.contains("höher als intern"), "{err}");
+            *klasse.lock().unwrap() = None;
+            let err = core
+                .fetch_wav(1, 42, "Der dritte Satz ist offen.", None)
+                .await
+                .unwrap_err();
+            assert!(err.contains("nicht eingestuft"), "{err}");
+            assert_eq!(
+                mock.attempts(),
+                1,
+                "nach der Hochstufung nichts mehr gesendet"
+            );
+        })
+        .await;
+        // Ohne Seite im Auftrag (anderer Text) bleibt die Stimme frei.
+        core.fetch_wav(1, 42, "Ein freier Satz.", None)
+            .await
+            .unwrap();
+        assert_eq!(mock.attempts(), 2);
     }
 
     /// Auch ein GERADE LAUFENDER Satz endet beim Widerruf (nicht erst der nächste).

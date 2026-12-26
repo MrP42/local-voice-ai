@@ -3327,13 +3327,17 @@ async fn nach_verlust_der_bestaetigung_sperren_http_und_cli_den_versand() {
     let datei = bestaetigungsdatei(&e);
     vorpruefung::mit(e.tor.vorpruefung(&f.schein), async {
         assert!(vorpruefung::pflicht(&nachrichten).is_ok());
-        assert!(vorpruefung::pruefen().await.is_ok());
+        assert!(vorpruefung::pruefen(crate::llm_versand::ZielArt::Cloud)
+            .await
+            .is_ok());
         let cli = vorpruefung::fuer_blockierend().expect("CLI bekommt die Prüfung");
         let c = cli.clone();
         assert!(tokio::task::spawn_blocking(move || (c.0)()).await.unwrap());
         std::fs::remove_file(&datei).unwrap();
         assert!(
-            vorpruefung::pruefen().await.is_err(),
+            vorpruefung::pruefen(crate::llm_versand::ZielArt::Cloud)
+                .await
+                .is_err(),
             "HTTP: kein weiterer Versuch"
         );
         assert!(

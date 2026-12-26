@@ -79,6 +79,7 @@ pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil
 mod refinement;
 mod reader_live; // lva#782 A1: satzweise Live-Übersetzung beim Lesen
 pub mod segmenter;
+mod seitenschutz; // lva#1242: Schutzklasse der Vorlesen-Seiten beim Versand
 pub mod selftest;
 mod settings;
 mod shortcut;
@@ -2800,7 +2801,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::pages_package::pages_package_inspect,
             commands::pages_package::pages_import,
             commands::pages::pages_create,
-            commands::pages::pages_create_from,
             commands::pages::page_set_klasse,
             commands::pages::pages_rename,
             commands::pages::pages_delete,

@@ -198,9 +198,14 @@ pub(in crate::llm_versand) async fn einmal(
     let reply = match ergebnis {
         Ok(reply) => reply,
         Err(e) if e == crate::managers::llm::cli::VORSTART_ABGELEHNT => {
+            use crate::llm_versand::fehler::grund;
             return Err(Fehlschlag::Fehler(VersandFehler::gesperrt(
-                crate::llm_versand::fehler::grund::PROJEKT_GEAENDERT,
-            )))
+                if crate::seitenschutz::cloud_pruefen().is_err() {
+                    grund::SEITE_NICHT_FREIGEGEBEN
+                } else {
+                    grund::PROJEKT_GEAENDERT
+                },
+            )));
         }
         Err(e) => {
             // Nach einem Abbruch weder merken noch aktualisieren noch wiederholen.

@@ -30,6 +30,7 @@ import { Select } from "@/components/ui/Select";
 import { Textarea } from "@/components/ui/Textarea";
 import { TAG_REGISTRY } from "@/lib/tags/registry";
 import { exportFileName } from "@/lib/utils/exportName";
+import { SeitenKlasseDialog } from "../pages/SeitenKlasse";
 import { sortVoicesByLabel } from "@/lib/voices/sortVoices";
 
 type Step = "book" | "characters" | "memory" | "template" | "generate";
@@ -98,6 +99,8 @@ export const ScriptWorkshopDialog: React.FC<ScriptWorkshopDialogProps> = ({
   const [result, setResult] = useState<GeneratedScript | null>(null);
   const [exportPreview, setExportPreview] = useState<BookPreview | null>(null);
   const [exportRights, setExportRights] = useState(false);
+  // Seiten ohne Schutzklasse blockieren das Buchpaket; hier werden sie eingestuft (lva#1242).
+  const [klasseTarget, setKlasseTarget] = useState<PageInfo[] | null>(null);
 
   const book = useMemo(
     () => books.find((b) => b.id === bookId) ?? null,
@@ -604,6 +607,32 @@ export const ScriptWorkshopDialog: React.FC<ScriptWorkshopDialogProps> = ({
                       pages: exportPreview.pages,
                     })}
                   </p>
+                  {exportPreview.unklassifiziert.length > 0 && (
+                    <div
+                      className="space-y-1 text-xs"
+                      data-testid="book-export-unklassifiziert"
+                    >
+                      <p>
+                        {t("tts.workshop.exportUnklassifiziert", {
+                          titles: exportPreview.unklassifiziert
+                            .map((p) => p.title)
+                            .join(", "),
+                        })}
+                      </p>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          const ids = new Set(
+                            exportPreview.unklassifiziert.map((p) => p.id),
+                          );
+                          setKlasseTarget(pages.filter((p) => ids.has(p.id)));
+                        }}
+                      >
+                        {t("tts.pages.klasse.festlegen")}
+                      </Button>
+                    </div>
+                  )}
                   {exportPreview.voices.map((v) => (
                     <label
                       key={v.id}
@@ -640,7 +669,9 @@ export const ScriptWorkshopDialog: React.FC<ScriptWorkshopDialogProps> = ({
                       size="sm"
                       onClick={() => void runExport()}
                       disabled={
-                        busy || (exportVoiceIds.size > 0 && !exportRights)
+                        busy ||
+                        exportPreview.unklassifiziert.length > 0 ||
+                        (exportVoiceIds.size > 0 && !exportRights)
                       }
                     >
                       {t("tts.pages.package.exportRun")}
@@ -1066,6 +1097,15 @@ export const ScriptWorkshopDialog: React.FC<ScriptWorkshopDialogProps> = ({
           )}
         </div>
       </div>
+      <SeitenKlasseDialog
+        pages={klasseTarget}
+        onClose={() => setKlasseTarget(null)}
+        onDone={() => {
+          setKlasseTarget(null);
+          onPagesChanged();
+          void loadExportPreview();
+        }}
+      />
     </Dialog>
   );
 };

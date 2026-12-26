@@ -1254,13 +1254,12 @@ export const TtsSettings = () => {
     kiDocs.docs.map((d) => d.id).join("\n"),
   );
 
-  /** Neue Seite mit Text anlegen und aktiv machen (Skript-Werkstatt). Sie
-   * entsteht aus der aktiven Seite und erbt deren Schutzklasse (lva#1242). */
+  /** Neue Seite mit Text anlegen und aktiv machen (Skript-Werkstatt, Dateiimport).
+   * Sie bleibt nicht eingestuft: ihr Text stammt aus einem Buch oder einer Datei,
+   * nicht aus der aktiven Seite, und erbt deshalb keine Schutzklasse (lva#1242). */
   const createPageWithText = useCallback(
     async (title: string, text: string): Promise<string | null> => {
-      const created = activePage
-        ? await commands.pagesCreateFrom(title, activePage)
-        : await commands.pagesCreate(title);
+      const created = await commands.pagesCreate(title);
       if (created.status !== "ok") return null;
       try {
         await store.save(
@@ -1274,7 +1273,7 @@ export const TtsSettings = () => {
       setActivePage(created.data.id);
       return created.data.id;
     },
-    [activePage, reloadPages, setActivePage],
+    [reloadPages, setActivePage],
   );
 
   // Arbeitsstand der aktiven Seite laden. Die erste Seite uebernimmt

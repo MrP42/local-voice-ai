@@ -7982,18 +7982,6 @@ async pagesCreate(title: string) : Promise<Result<PageInfo, string>> {
 }
 },
 /**
- * Neue Seite aus dem Inhalt einer anderen (z. B. Skript-Werkstatt): sie erbt deren
- * Schutzklasse. Ist die Quelle nicht eingestuft oder unbekannt, ist es die neue auch.
- */
-async pagesCreateFrom(title: string, from: string) : Promise<Result<PageInfo, string>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("pages_create_from", { title, from }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
  * Schutzklasse einer Seite setzen (`None` = nicht eingestuft). Nur Werte des Vertrags.
  */
 async pageSetKlasse(id: string, klasse: string | null) : Promise<Result<null, string>> {
@@ -12037,7 +12025,12 @@ missing: boolean;
  * Datei zusammen (Groß-/Kleinschreibung, Unicode-Form).
  */
 held: boolean }
-export type BookPreview = { title: string; pages: number; voices: PackageVoice[]; rights_confirmed: boolean }
+export type BookPreview = { title: string; pages: number; voices: PackageVoice[]; rights_confirmed: boolean; 
+/**
+ * Seiten ohne gültige Schutzklasse; solange welche da sind, entsteht kein Buchpaket
+ * (lva#1242). Die Oberfläche bietet für genau diese Seiten das Einstufen an.
+ */
+unklassifiziert: SeiteOhneKlasse[] }
 /**
  * Die Antwort in zwei Formen (D5; Form wie `BookTalkAnswer` im Vertrag).
  */
@@ -16347,6 +16340,7 @@ export type Security =
  * Klartext: nur gegen Loopback (lokaler Testserver).
  */
 "plain"
+export type SeiteOhneKlasse = { id: string; title: string }
 export type ServiceField = { key: string; required: boolean }
 export type ServiceId = "slack" | "teams" | "discord" | "notion" | "confluence" | "asana" | "clickup" | "jira" | "trello" | "todoist" | "monday" | "linear" | "github" | "hubspot" | "pipedrive" | "airtable" |
 /**

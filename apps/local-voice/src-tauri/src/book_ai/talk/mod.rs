@@ -89,6 +89,8 @@ pub const CODE_CANCELLED: &str = "cancelled";
 pub const CODE_TIMEOUT: &str = "timeout";
 pub const CODE_LLM_FAILED: &str = "llm_failed";
 pub const CODE_NO_FRONTIER: &str = "no_frontier";
+/// Die Seite ist nicht eingestuft oder höher als „intern“: kein Cloud-Modell (lva#1242).
+pub const CODE_PAGE_CLASS: &str = "page_class";
 /// Zusätzlich zum Vertrag: `reason` ohne Treffer.
 pub const REASON_NO_HITS: &str = "no_hits";
 /// Zwischen Modell und Anbieter: Speicher knapp (wird zu `no_model`).
@@ -788,6 +790,11 @@ pub fn map_error_code(err: &str) -> &'static str {
         Some(_) => return CODE_LLM_FAILED,
         None => {}
     }
+    if err.contains(crate::llm_versand::fehler::grund::SEITE_NICHT_FREIGEGEBEN)
+        || err.contains(crate::managers::llm::cli::VORSTART_ABGELEHNT)
+    {
+        return CODE_PAGE_CLASS;
+    }
     if err.contains("Monatsbudget") {
         return CODE_BUDGET;
     }
@@ -1151,10 +1158,15 @@ pub async fn book_talk_ask(
             )
         })
         .unwrap_or(EvalStatus::Unchecked);
+    // Vorab, damit die Antwort sagt, warum es nur Fundstellen gibt; geprüft wird zusätzlich vor
+    // jedem Modellversuch (die Klasse kann sich während der Antwort ändern).
+    let seite = crate::seitenschutz::Seitenpruefung::fuer_app(&app, [req.book_id.clone()]);
+    let seite_gesperrt = seite.as_ref().is_some_and(|s| s.cloud_erlaubt().is_err());
     let missing: Option<&'static str> = match &resolved {
         _ if !answer_allowed(enabled, eval) => Some(CODE_NO_MODEL),
         Err(_) => Some(CODE_NO_MODEL),
         Ok(_) if !local && !has_consent(&settings) => Some(CODE_CONSENT_REQUIRED),
+        Ok(_) if !local && seite_gesperrt => Some(CODE_PAGE_CLASS),
         Ok(_) if local && recorder.is_recording() && backend_cpu => Some(CODE_NO_MODEL),
         Ok(_) if crate::commands::meeting_chat::enhance_running() => Some(CODE_LLM_FAILED),
         Ok(_) => None,
@@ -1182,7 +1194,8 @@ pub async fn book_talk_ask(
     let emit = move |event: BookTalkEvent| {
         let _ = event.emit(&emit_app);
     };
-    let answer = run(&index, &params, model, &cancel, &emit)
+    // Die Seite reist mit (lva#1242): jeder Modellversuch prüft ihre aktuelle Klasse.
+    let answer = crate::seitenschutz::mit(seite, run(&index, &params, model, &cancel, &emit))
         .await
         .map_err(|e| fail(e.code))?;
 
