@@ -2468,8 +2468,16 @@ test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", as
   await expect.poll(top).toBeGreaterThan(50);
   const box = await text.boundingBox();
   await page.mouse.move(box!.x + 50, box!.y + 50);
+  const ruhe = text.evaluate(
+    (el) =>
+      new Promise<void>((resolve) => {
+        el.addEventListener("scrollend", () => resolve(), { once: true });
+        setTimeout(resolve, 2000);
+      }),
+  );
   await page.mouse.wheel(0, -100);
-  await page.waitForTimeout(100);
+  // Erst wenn auch die eigene Radbewegung steht, zählt die Stelle.
+  await ruhe;
   const held = await top();
   const end = await text.evaluate((el) => el.scrollHeight - el.clientHeight);
   expect(held).toBeLessThan(end - 50);

@@ -317,8 +317,14 @@ test.beforeEach(async ({ page }) => {
               case "meetings_segment_epoch":
                 return 1;
               case "meetings_get_documents":
+                if (w.__failDocs) throw "io_error";
                 return w.__documents ?? [];
               case "meeting_notes_update_enhanced": {
+                // __updateHold: Antwort wartet auf __releaseUpdate(); danach
+                // gilt __updateMode ("stale" = zweites Fenster war schneller).
+                if (w.__updateHold)
+                  await new Promise((r) => (w.__releaseUpdate = r));
+                if (w.__updateMode === "stale") throw "stale_document";
                 if (w.__failUpdate) throw "io_error";
                 const doc = w.__documents.find(
                   (d: any) => d.id === args.documentId,
@@ -514,6 +520,61 @@ const openRecordings = async (page: Page) => {
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
 };
 
+/** Eine Besprechung mit KI-Notiz „Preis zu hoch“ (Eintrag E1). */
+const kiNotiz = () => {
+  const flags = { needs_review: false, edited: false, unsourced: false };
+  const notes = {
+    format: "enhanced@1",
+    template_id: "builtin:vertrieb",
+    template_title: "Kundengespräch / Vertrieb",
+    segment_epoch: 1,
+    sections: [
+      {
+        id: "kernpunkte",
+        title: "Kernpunkte",
+        kind: "text",
+        entries: [
+          {
+            id: "E1",
+            origin: "ai",
+            text: "Preis zu hoch",
+            note_id: null,
+            source_segment_ids: [],
+            assignee: null,
+            due: null,
+            flags,
+          },
+        ],
+      },
+    ],
+    stats: {
+      user_notes_total: 0,
+      user_notes_by_model: 0,
+      user_notes_by_fallback: 0,
+      ai_entries: 1,
+      ai_entries_sourced: 0,
+      dropped_source_ids: 0,
+      chunks_total: 1,
+      chunks_failed: [],
+      single_pass: true,
+    },
+  };
+  const w = window as any;
+  w.__documents = [
+    {
+      id: "d1",
+      meeting_id: "m1",
+      kind: "enhanced_notes",
+      body_format: "enhanced@1",
+      body: JSON.stringify(notes),
+      version: 1,
+      created_at: 1790000700,
+      template_id: "builtin:vertrieb",
+      updated_at: 100,
+    },
+  ];
+};
+
 const openDetail = async (page: Page) => {
   await openRecordings(page);
   await meetingRow(page, "Kundentermin Meyer").click();
@@ -692,60 +753,8 @@ test.describe("Personen", () => {
   test("„Besprechungen mit …“ bleibt in der Besprechung, wenn die KI-Notizen nicht gespeichert werden", async ({
     page,
   }) => {
-    await page.addInitScript(() => {
-      const flags = { needs_review: false, edited: false, unsourced: false };
-      const notes = {
-        format: "enhanced@1",
-        template_id: "builtin:vertrieb",
-        template_title: "Kundengespräch / Vertrieb",
-        segment_epoch: 1,
-        sections: [
-          {
-            id: "kernpunkte",
-            title: "Kernpunkte",
-            kind: "text",
-            entries: [
-              {
-                id: "E1",
-                origin: "ai",
-                text: "Preis zu hoch",
-                note_id: null,
-                source_segment_ids: [],
-                assignee: null,
-                due: null,
-                flags,
-              },
-            ],
-          },
-        ],
-        stats: {
-          user_notes_total: 0,
-          user_notes_by_model: 0,
-          user_notes_by_fallback: 0,
-          ai_entries: 1,
-          ai_entries_sourced: 0,
-          dropped_source_ids: 0,
-          chunks_total: 1,
-          chunks_failed: [],
-          single_pass: true,
-        },
-      };
-      const w = window as any;
-      w.__failUpdate = true;
-      w.__documents = [
-        {
-          id: "d1",
-          meeting_id: "m1",
-          kind: "enhanced_notes",
-          body_format: "enhanced@1",
-          body: JSON.stringify(notes),
-          version: 1,
-          created_at: 1790000700,
-          template_id: "builtin:vertrieb",
-          updated_at: 100,
-        },
-      ];
-    });
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
     await openDetail(page);
     await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
     await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
@@ -784,6 +793,97 @@ test.describe("Personen", () => {
         JSON.parse((window as any).__documents[0].body).sections[0].entries[0],
     );
     expect(saved.text).toBe("Preis zu hoch (geprüft)");
+  });
+
+  const tippeInE1 = async (page: Page) => {
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    const entry = page.locator(
+      '[data-testid=enhanced-entry][data-entry-id="E1"]',
+    );
+    await entry.getByTestId("entry-text").click();
+    await expect(entry.getByTestId("entry-editor")).toBeFocused();
+    await page.keyboard.type(" (geprüft)");
+    return entry;
+  };
+  const filtereBernd = async (page: Page) => {
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+  };
+
+  for (const ladenScheitert of [false, true]) {
+    test(`„Besprechungen mit …“: Versionskonflikt beim Sichern hält die Besprechung offen${ladenScheitert ? " (Nachladen scheitert)" : ""}`, async ({
+      page,
+    }) => {
+      await page.addInitScript(kiNotiz);
+      await page.addInitScript((scheitert) => {
+        const w = window as any;
+        w.__updateHold = true;
+        w.__updateMode = "stale";
+        w.__failDocsLater = scheitert;
+      }, ladenScheitert);
+      await tippeInE1(page);
+      await filtereBernd(page);
+      // Erst jetzt antwortet der Kern: ein zweites Fenster war schneller.
+      await expect
+        .poll(() => page.evaluate(() => typeof (window as any).__releaseUpdate))
+        .toBe("function");
+      await page.evaluate(() => {
+        const w = window as any;
+        if (w.__failDocsLater) w.__failDocs = true;
+        w.__updateHold = false;
+        w.__releaseUpdate();
+      });
+      await page.waitForTimeout(500);
+      await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+      await expect(page.getByTestId("participants-chip")).toBeVisible();
+      if (!ladenScheitert)
+        await expect(
+          page.getByText("zwischenzeitlich geändert", { exact: false }),
+        ).toBeVisible();
+    });
+  }
+
+  test("„Besprechungen mit …“: langsames Sichern schließt eine inzwischen geöffnete Besprechung nicht", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    await tippeInE1(page);
+    await filtereBernd(page);
+    // Zweiter Klick: höchstens ein Wechsel läuft.
+    if (!(await page.getByTestId("participants-popover").isVisible()))
+      await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await page.keyboard.press("Escape");
+    await meetingRow(page, "Teamrunde").click();
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate?.();
+    });
+    await page.waitForTimeout(800);
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    await expect(page.getByTestId("meeting-overview")).toHaveCount(0);
+  });
+
+  test("„Besprechungen mit …“: hängt das Sichern, bleibt die Besprechung nach der Frist offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    const entry = await tippeInE1(page);
+    await filtereBernd(page);
+    await expect(
+      page.getByText("Die KI-Notizen ließen sich nicht speichern", {
+        exact: false,
+      }),
+    ).toBeVisible({ timeout: 12_000 });
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
   });
 
   test("„Besprechungen mit …“ lässt eine laufende Aufnahme weiterlaufen", async ({
