@@ -1,4 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   FileUp,
@@ -140,8 +146,12 @@ export const MeetingsSettings: React.FC = () => {
   const [selected, setSelected] = useState<Meeting | null>(null);
   const selectedRef = useRef<Meeting | null>(null);
   selectedRef.current = selected;
-  /** Besprechung, für die gerade ein Wechsel per Personenfilter läuft. */
-  const leavingRef = useRef<string | null>(null);
+  /** Laufender Wechsel per Personenfilter; jede neue Auswahl macht ihn ungültig. */
+  const leavingRef = useRef<object | null>(null);
+  const openId = selected?.id;
+  useLayoutEffect(() => {
+    leavingRef.current = null;
+  }, [openId]);
   // G1: ein eben angelegter Eintrag: sein Titel ist gleich umbenennbar.
   const [autoRenameId, setAutoRenameId] = useState<string | null>(null);
   // Die gewaehlte Besprechung bleibt ueber Neuladen, Seitenwechsel und
@@ -1036,19 +1046,19 @@ export const MeetingsSettings: React.FC = () => {
             // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht
             // (Codex zu lva#1259; Merken/Sperre bei Aufnahme: lva#1261).
             // Vorher sichern; scheitert das oder dauert es zu lange, bleibt die
-            // Besprechung offen. Ein Wechsel zugleich; ist inzwischen eine
-            // andere Besprechung offen, bleibt sie es.
-            const from = selected.id;
-            if (leavingRef.current === from) return;
-            leavingRef.current = from;
+            // Besprechung offen. Ein Wechsel zugleich; wurde inzwischen etwas
+            // anderes gewählt (auch A → B → A), gilt er nicht mehr.
+            if (leavingRef.current) return;
+            const attempt = {};
+            leavingRef.current = attempt;
             const saved = await Promise.race([
               saveBeforeLeave(),
               new Promise<false>((resolve) =>
                 setTimeout(() => resolve(false), LEAVE_SAVE_TIMEOUT_MS),
               ),
             ]);
-            if (leavingRef.current === from) leavingRef.current = null;
-            if (selectedRef.current?.id !== from) return;
+            if (leavingRef.current !== attempt) return;
+            leavingRef.current = null;
             if (!saved) {
               toast.error(t("meetings.people.filter.saveFailed"));
               return;
