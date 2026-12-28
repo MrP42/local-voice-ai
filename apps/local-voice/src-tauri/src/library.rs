@@ -821,6 +821,17 @@ fn import_start_number(audio_dir: &Path, reserved: &[String], leaving: &[String]
         + 1
 }
 
+/// Test: Import wie im Befehl mit angehaltenem Abgleich.
+#[cfg(test)]
+fn import_tracks_core(
+    root: &Path,
+    id: &str,
+    sources: &[PathBuf],
+    append: bool,
+) -> Result<LibraryBook, String> {
+    import_tracks_with(root, id, sources, append, true)
+}
+
 /// Importiert Dateien als Teile eines Buchs (Kern von
 /// `library_audio_import_tracks`): Buchsperre über die ganze Dateiphase,
 /// Nummern erst unter der Sperre, alte Dateien erst nach erfolgreichem
@@ -4396,15 +4407,6 @@ mod tests {
     fn pending_after_first_read(dir: &Path) {
         write_pending(dir, &[], &["TEIL_003.mp3"]);
         std::fs::copy(dir.join("sync.json"), dir.parent().unwrap().join("sync-erwartet.json")).unwrap();
-    }
-
-    fn import_tracks_core(
-        root: &Path,
-        id: &str,
-        sources: &[PathBuf],
-        append: bool,
-    ) -> Result<LibraryBook, String> {
-        import_tracks_with(root, id, sources, append, true)
     }
 
     /// lva#1284, Codex Runde 15: Der Abgleich ergänzt das eben noch neue Buch, bevor
