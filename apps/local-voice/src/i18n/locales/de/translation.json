@@ -10307,6 +10307,7 @@
       "retryBusy": "Für dieses Buch läuft schon ein Neustart.",
       "retrySuperseded": "Das Buch wurde inzwischen anders gestartet oder übernommen. Nichts geändert.",
       "retryRunning": "Die Transkription läuft bereits.",
+      "retryUnreadable": "Der Stand einiger Teile ließ sich nicht lesen. Es wurde nichts neu gestartet, bitte später erneut versuchen.",
       "retryAdopt": "Übernahme des Transkripts wird erneut versucht",
       "refreshFailed": "Neu gestartet, aber die Anzeige ließ sich nicht aktualisieren: {{reason}}",
       "statusRegion": "Stand der Fassungen"

@@ -171,7 +171,15 @@ test.beforeEach(async ({ page }) => {
             return { id: "page_new", title: String(args?.title ?? ""), modified_ms: 0, preview: "" };
           if (cmd === "tts_extract_document")
             return (w as { __extracted?: string }).__extracted ?? "# Ein Buch\n\nText.";
-          if (cmd === "library_list") return list;
+          if (cmd === "library_list") {
+            // Einmaliger Lesefehler der Bibliothek (Codex #1266).
+            const fail = (w as { __listErrorOnce?: string }).__listErrorOnce;
+            if (fail) {
+              (w as { __listErrorOnce?: string }).__listErrorOnce = undefined;
+              throw fail;
+            }
+            return list;
+          }
           if (cmd.startsWith("library_transcription_"))
             return (w as any).__libraryTranscriptionMock(cmd, args);
           // Kurzbuch (lva#205): Dokumente und Text aus window.__kidocs / __docText.
@@ -269,8 +277,23 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "meetings_import_audiobook_part") {
             const fail = (w as { __importAudiobookError?: string }).__importAudiobookError;
             if (fail) throw fail;
-            const delay = (w as { __importDelay?: number }).__importDelay;
-            if (delay) await new Promise((r) => setTimeout(r, delay));
+            // Kontrollierte Freigabe: der erste Import wartet, bis der Test ihn
+            // freigibt (Wettlauf reproduzierbar statt per Zeitfenster).
+            if ((w as { __holdImport?: boolean }).__holdImport) {
+              (w as { __holdImport?: boolean }).__holdImport = false;
+              await new Promise((r) => ((w as { __releaseImport?: unknown }).__releaseImport = r));
+            }
+            // Nach dem Auftragsstart scheitert das Lesen der Bibliothek im Kern.
+            const after = (w as { __listErrorAfterImport?: string }).__listErrorAfterImport;
+            if (after) (w as { __linkError?: string }).__linkError = after;
+            // Ein anderes Fenster belegt das Buch inzwischen anders.
+            const other = (w as { __otherWindowJob?: string }).__otherWindowJob;
+            if (other)
+              w.__books = (w.__books as Record<string, any>[]).map((b) =>
+                b.audio?.tracks?.length
+                  ? { ...b, audio: { ...b.audio, tracks: b.audio.tracks.map((t: any, i: number) => (i === 0 ? { ...t, transcript_job: other, transcript_jobs: [] } : t)) } }
+                  : b,
+              );
             const id = `m${++jobCounter}`;
             (w.__jobs as string[]).push(id);
             return id;
@@ -3426,6 +3449,107 @@ test("Status unter dem Autor: gescheiterte Transkription per Klick oder Tastatur
   await expect(page.getByRole("status").filter({ hasText: "Transkription neu gestartet" })).toHaveCount(1);
 });
 
+test("Status unter dem Autor: Lesefehler nach dem Auftragsstart löscht nichts", async ({
+  page,
+}) => {
+  const id = "book_l";
+  await addBooks(page, [
+    baseBook(id, "Amerika", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "ml1" } as ReturnType<typeof track>,
+        { ...track(2, "Teil 2", 60_000, null), transcript_job: "ml2" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("ml1", "ml2");
+    w.__jobStatus["ml1"] = "ready";
+    w.__jobStatus["ml2"] = "failed";
+    // Fortsetzen geht nicht: ein neuer Auftrag wird angelegt, danach scheitert
+    // das Lesen der Bibliothek im Kern.
+    w.__continueError = "nicht fortsetzbar";
+    w.__listErrorAfterImport = "Bibliothek nicht lesbar";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Amerika“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Bibliothek nicht lesbar/).first()).toBeVisible();
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
+  // Weder der neue noch ein alter Auftrag wird gelöscht.
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+});
+
+test("Status unter dem Autor: anders belegt zwischen Lesen und Speichern, nur der eigene neue Auftrag geht", async ({
+  page,
+}) => {
+  const id = "book_w";
+  await addBooks(page, [
+    baseBook(id, "Das Urteil", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "mw1" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mw1");
+    w.__jobStatus["mw1"] = "failed";
+    w.__continueError = "nicht fortsetzbar";
+    w.__otherWindowJob = "fremd";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Das Urteil“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText("Das Buch wurde inzwischen anders gestartet").first()).toBeVisible();
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
+  // Gelöscht wird nur der eigene, nie verknüpfte neue Auftrag; das Original
+  // und der Auftrag des anderen Fensters bleiben, gespeichert wird nichts.
+  const deleted = (await calls(page, "meetings_delete")).map((a) => a.meetingId);
+  expect(deleted).toHaveLength(1);
+  expect(deleted).not.toContain("mw1");
+  expect(deleted).not.toContain("fremd");
+  expect(await calls(page, "library_save")).toHaveLength(0);
+  const saved = await page.evaluate(
+    (id) => (window as any).__books.find((b: any) => b.id === id).audio.tracks[0].transcript_job,
+    id,
+  );
+  expect(saved).toBe("fremd");
+});
+
+test("Status unter dem Autor: stoppt der alte Lauf noch, bleibt das Original", async ({ page }) => {
+  const id = "book_x";
+  await addBooks(page, [
+    baseBook(id, "Der Bau", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "mx1" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mx1");
+    w.__jobStatus["mx1"] = "cancelled";
+    w.__continueError = "job_stopping";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Bau“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Neustart fehlgeschlagen: .+/).first()).toBeVisible();
+  expect(await calls(page, "meetings_continue")).toEqual([{ meetingId: "mx1" }]);
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+});
+
 test("Status unter dem Autor: Rückfrage nennt gescheiterte und fehlende Teile getrennt", async ({
   page,
 }) => {
@@ -3479,9 +3603,9 @@ test("Status unter dem Autor: Neustart und automatischer Nachstart starten einen
     const w = window as unknown as Record<string, any>;
     w.__jobs.push("mk1");
     w.__jobStatus["mk1"] = "ready";
-    // Der automatische Nachstart des fehlenden Teils dauert: währenddessen
-    // bestätigt der Nutzer den Neustart.
-    w.__importDelay = 1500;
+    // Der automatische Nachstart des fehlenden Teils hängt im Import, bis
+    // der Test ihn freigibt: währenddessen bestätigt der Nutzer den Neustart.
+    w.__holdImport = true;
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
@@ -3489,7 +3613,9 @@ test("Status unter dem Autor: Neustart und automatischer Nachstart starten einen
   await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(1);
   await page.getByTestId("library-fmt-retry").click();
   await page.getByTestId("library-retry-confirm").click();
-  await expect(page.getByText("Die Transkription läuft bereits.").first()).toBeVisible({ timeout: 8000 });
+  await expect(page.getByTestId("library-fmt-retry")).toBeDisabled();
+  await page.evaluate(() => (window as any).__releaseImport());
+  await expect(page.getByText("Die Transkription läuft bereits.").first()).toBeVisible();
   expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
   expect(await calls(page, "meetings_delete")).toHaveLength(0);
   const saved = await page.evaluate(

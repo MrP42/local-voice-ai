@@ -3425,6 +3425,14 @@ async libraryTranscriptionFinish(book: LibraryBook, token: string, segments: Tim
     else return { status: "error", error: e  as any };
 }
 },
+async libraryTranscriptionLink(bookId: string, expected: string[], expectedPage: string | null, tracks: AudioTrack[]) : Promise<Result<LibraryBook, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_link", { bookId, expected, expectedPage, tracks }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async libraryTranscriptionClaim(bookId: string, generations: ([string, number])[]) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_transcription_claim", { bookId, generations }) };

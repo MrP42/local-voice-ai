@@ -6,7 +6,7 @@ import test from "node:test";
 import { mergeSections } from "../src/lib/library/sections.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const imports = read("src/lib/library/importFile.ts");
+const imports = read("src/lib/library/importFile.ts").replaceAll("\r\n", "\n");
 
 function functionSource(source, name) {
   const start = source.indexOf(name);
@@ -22,10 +22,19 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
   const warnings = [];
   const context = {
     freshBook: async () => book,
+    readBook: async () => ({ ok: true, book }),
+    emptyResult: (b) => ({ book: b, started: 0, continued: 0, warnings: [], superseded: false, busy: false, running: 0, gone: !b?.audio, unreadable: 0 }),
+    // Vergleich und Speichern im Kern (lva#1266); hier immer unveraendert.
+    linkJobs: async (_read, tracks) => {
+      calls.push(["save", tracks[0]]);
+      return { status: "ok", book: { ...book, audio: { tracks } } };
+    },
     pendingJobs: () => [part.job],
     statusOfJob: async () => status,
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
-    tracksOf: () => [track],
+    // Die echte Regel aus importFile.ts, nicht nachgebaut.
+    keepsOriginal: runInNewContext(`(${stripTypeScriptTypes(imports.match(/const keepsOriginal = ([\s\S]*?);\n/)[1])})`),
+    tracksOf: (audio) => audio.tracks,
     pathsOf: () => book.audio_paths,
     jobsOfTrack: () => [part],
     isSectioned: () => sectioned,
@@ -40,6 +49,7 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
       meetingsContinue: async (id) => {
         calls.push(["resume", id]);
         if (resumeError === "throw") throw new Error("synthetic");
+        if (resumeError === "job_stopping") return { status: "error", error: "job_stopping" };
         return resumeError ? { status: "error", error: "synthetic" } : { status: "ok" };
       },
       meetingsImportAudiobookPart: async () => {
@@ -54,8 +64,9 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
     },
   };
   runInNewContext(stripTypeScriptTypes(source), context);
-  const result = await context.resumeLocked(book.id, (message) => warnings.push(message));
-  return { calls, result, book, warnings };
+  const outcome = await context.resumeLocked(book.id);
+  warnings.push(...outcome.warnings);
+  return { calls, result: outcome.book, outcome, book, warnings };
 }
 
 const resumeSource = functionSource(imports, "async function resumeLocked");
@@ -92,8 +103,10 @@ for (const sectioned of [false, true]) {
       assert.equal(sectioned ? track.transcript_jobs[0].job : track.transcript_job, "replacement-job");
       assert.deepEqual(actual.warnings, []);
       // Ohne Rueckfall wird nach dem abgelehnten Fortsetzen abgebrochen.
-      const withoutFallback = resumeSource.replace('if (resumed.status === "ok") statuses.set(id, "queued");', 'if (resumed.status === "ok") statuses.set(id, "queued"); else return book;')
-        .replace('// Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.', 'return book;');
+      const fallback = '          result.continued += 1;\n        }';
+      assert.ok(resumeSource.includes(fallback));
+      const withoutFallback = resumeSource.replace(fallback, fallback + " else return result;")
+        .replace('// Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.', 'return result;');
       assert.equal((await retry(withoutFallback, "failed", sectioned, failure, true)).calls.length, 1);
     });
   }
@@ -102,6 +115,18 @@ for (const sectioned of [false, true]) {
     assert.equal(actual.calls[0], "replacement");
     assert.equal(actual.calls[1][0], "save");
     assert.deepEqual(actual.calls[2], ["delete", "synthetic-job"]);
+  });
+}
+
+for (const sectioned of [false, true]) {
+  test(`a still stopping ${sectioned ? "section" : "track"} keeps its original, with counterprobe`, async () => {
+    const actual = await retry(resumeSource, "cancelled", sectioned, "job_stopping", true);
+    assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
+    assert.deepEqual(actual.warnings, ["job_stopping"]);
+    const guard = 'if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {';
+    assert.ok(resumeSource.includes(guard));
+    const counter = await retry(resumeSource.replace(guard, "if (false) {"), "cancelled", sectioned, "job_stopping", true);
+    assert.ok(counter.calls.some((c) => Array.isArray(c) && c[0] === "delete"), "without the guard the original is deleted");
   });
 }
 
@@ -144,7 +169,7 @@ const finish = hook.slice(
   hook.indexOf("\n    [reload, giveUp]", hook.indexOf("const finishTranscript")),
 ).trim().replace(/,$/, "");
 const retryAdoption = hook.slice(
-  hook.indexOf("async (bookId: string) =>", hook.indexOf("const retryTranscript")),
+  hook.indexOf("async (bookId: string, report?", hook.indexOf("const retryTranscript")),
   hook.indexOf("\n    [reload]", hook.indexOf("const retryTranscript")),
 ).trim().replace(/,$/, "");
 
@@ -178,6 +203,8 @@ async function finishDuringDiscard(source, { document = false, append = false, e
     restarted: { current: new Set() },
     setGaveUp: (update) => { context.gaveUpRef.current = update(context.gaveUpRef.current); },
     resumeTranscription: async () => {},
+    resumeTranscriptionResult: async () => ({ warnings: [] }),
+    toast: { error: () => {} },
     i18n: { t: (key) => key },
     giveUp: (id, message) => {
       context.gaveUpRef.current.add(id);

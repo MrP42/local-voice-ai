@@ -21,18 +21,83 @@ fn job_ids(app: &AppHandle, book_id: &str) -> Result<Vec<String>, String> {
         .find(|b| b.id == book_id)
         .ok_or("book_not_found")?;
     let audio = book.audio.ok_or("audio_missing")?;
+    Ok(ids_of(&audio))
+}
+
+/// Alle Hilfsauftraege eines Hoerbuchs, sortiert und ohne Doppelte.
+fn ids_of(audio: &crate::library::AudioVersion) -> Vec<String> {
     let mut ids = Vec::new();
-    for track in crate::library::tracks_of(&audio) {
+    for track in crate::library::tracks_of(audio) {
         if track.transcript_jobs.is_empty() {
             ids.extend(track.transcript_job);
         } else {
             ids.extend(track.transcript_jobs.into_iter().map(|part| part.job));
         }
     }
+    // Wie `jobsOfTrack` in der Oberflaeche: eine leere Kennung ist kein Auftrag.
+    ids.retain(|id| !id.is_empty());
     ids.sort();
     ids.dedup();
-    Ok(ids)
+    ids
 }
+
+/// Seite des Transkripts, falls das Buch schon eines hat.
+fn transcript_page(book: &crate::library::LibraryBook) -> Option<String> {
+    book.audio
+        .as_ref()
+        .and_then(|a| a.transcript_page_id.clone())
+        .or_else(|| {
+            book.text
+                .as_ref()
+                .filter(|t| t.origin == "transcript")
+                .map(|t| t.page_id.clone())
+        })
+}
+
+/// Neue Auftraege nur dann an die Teile haengen, wenn das gespeicherte Buch
+/// noch genau den gelesenen Stand hat (lva#1266): dieselben Auftraege, dieselbe
+/// Transkriptseite, dieselben Teile in derselben Reihenfolge. Sonst
+/// `stale_audiobook_jobs`, und am Buch aendert sich nichts.
+pub(crate) fn link_jobs(
+    book: &mut crate::library::LibraryBook,
+    expected: &[String],
+    expected_page: Option<&str>,
+    tracks: Vec<crate::library::AudioTrack>,
+) -> Result<(), String> {
+    let page = transcript_page(book);
+    let audio = book.audio.as_mut().ok_or("audio_missing")?;
+    let mut want = expected.to_vec();
+    want.sort();
+    want.dedup();
+    let files = |t: &[crate::library::AudioTrack]| t.iter().map(|t| t.file.clone()).collect::<Vec<_>>();
+    if ids_of(audio) != want
+        || page.as_deref() != expected_page
+        || files(&crate::library::tracks_of(audio)) != files(&tracks)
+    {
+        return Err(STALE_JOBS.into());
+    }
+    if !audio.tracks.is_empty() {
+        for (current, next) in audio.tracks.iter_mut().zip(tracks) {
+            current.transcript_job = next.transcript_job;
+            current.transcript_jobs = next.transcript_jobs;
+        }
+        return Ok(());
+    }
+    // Altbestand mit einer Datei: Abschnitte machen daraus einen Teil, sonst
+    // bleibt der Auftrag am Hoerbuch.
+    let Some(only) = tracks.into_iter().next() else {
+        return Ok(());
+    };
+    if only.transcript_jobs.is_empty() {
+        audio.transcript_job = only.transcript_job;
+    } else {
+        audio.transcript_job = None;
+        audio.tracks = vec![only];
+    }
+    Ok(())
+}
+
+const STALE_JOBS: &str = "stale_audiobook_jobs";
 
 #[tauri::command]
 #[specta::specta]
@@ -105,6 +170,28 @@ pub fn library_transcription_finish(
         log::warn!("library: adoption claim release failed");
     }
     Ok(saved)
+}
+
+/// Vergleich und Speichern in einem Schritt unter der Bibliothekssperre
+/// (lva#1266). Fehler: `book_not_found` (das Buch ist weg),
+/// `stale_audiobook_jobs` (inzwischen anders belegt; nichts gespeichert),
+/// sonst ein Lese- oder Schreibfehler.
+#[tauri::command]
+#[specta::specta]
+pub fn library_transcription_link(
+    app: AppHandle,
+    book_id: String,
+    expected: Vec<String>,
+    expected_page: Option<String>,
+    tracks: Vec<crate::library::AudioTrack>,
+) -> Result<crate::library::LibraryBook, String> {
+    let _book = crate::library::lock();
+    let mut book = crate::library::library_list(app.clone())?
+        .into_iter()
+        .find(|b| b.id == book_id)
+        .ok_or("book_not_found")?;
+    link_jobs(&mut book, &expected, expected_page.as_deref(), tracks)?;
+    crate::library::save_locked(app, book)
 }
 
 #[tauri::command]
@@ -184,4 +271,112 @@ pub fn change_audiobook_tempo_setting(app: AppHandle, value: AudiobookTempo) -> 
         queue.notify();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+    use crate::library::{AudioTrack, AudioVersion, LibraryBook, TextVersion, TranscriptPart};
+
+    fn track(file: &str, job: Option<&str>) -> AudioTrack {
+        AudioTrack {
+            file: file.into(),
+            transcript_job: job.map(Into::into),
+            ..AudioTrack::default()
+        }
+    }
+
+    fn book(tracks: Vec<AudioTrack>) -> LibraryBook {
+        LibraryBook {
+            id: "b1".into(),
+            title: "Buch".into(),
+            audio: Some(AudioVersion {
+                file: tracks.first().map(|t| t.file.clone()).unwrap_or_default(),
+                tracks,
+                ..AudioVersion::default()
+            }),
+            ..LibraryBook::default()
+        }
+    }
+
+    #[test]
+    fn links_new_jobs_when_unchanged() {
+        let mut b = book(vec![track("t1.mp3", Some("m1")), track("t2.mp3", None)]);
+        let next = vec![track("t1.mp3", Some("m1")), track("t2.mp3", Some("m2"))];
+        link_jobs(&mut b, &["m1".into()], None, next).unwrap();
+        let audio = b.audio.unwrap();
+        assert_eq!(audio.tracks[1].transcript_job.as_deref(), Some("m2"));
+    }
+
+    #[test]
+    fn refuses_when_jobs_changed_meanwhile() {
+        let mut b = book(vec![track("t1.mp3", Some("m1")), track("t2.mp3", Some("other"))]);
+        let before = b.clone();
+        let next = vec![track("t1.mp3", Some("m1")), track("t2.mp3", Some("m2"))];
+        assert_eq!(
+            link_jobs(&mut b, &["m1".into()], None, next).unwrap_err(),
+            STALE_JOBS
+        );
+        assert_eq!(b, before);
+    }
+
+    #[test]
+    fn refuses_when_transcript_was_adopted() {
+        let mut b = book(vec![track("t1.mp3", None)]);
+        b.text = Some(TextVersion {
+            page_id: "p1".into(),
+            origin: "transcript".into(),
+            source_name: None,
+        });
+        let next = vec![track("t1.mp3", Some("m2"))];
+        assert_eq!(link_jobs(&mut b, &[], None, next).unwrap_err(), STALE_JOBS);
+    }
+
+    #[test]
+    fn refuses_when_parts_differ() {
+        let mut b = book(vec![track("t1.mp3", None), track("t2.mp3", None)]);
+        let next = vec![track("t2.mp3", Some("m2")), track("t1.mp3", None)];
+        assert_eq!(link_jobs(&mut b, &[], None, next).unwrap_err(), STALE_JOBS);
+    }
+
+    #[test]
+    fn expected_order_and_duplicates_do_not_matter() {
+        let mut b = book(vec![track("t1.mp3", Some("m1")), track("t2.mp3", Some("m2"))]);
+        let next = vec![track("t1.mp3", Some("m1")), track("t2.mp3", Some("m3"))];
+        link_jobs(&mut b, &["m2".into(), "m1".into(), "m2".into()], None, next).unwrap();
+        assert_eq!(b.audio.unwrap().tracks[1].transcript_job.as_deref(), Some("m3"));
+    }
+
+    #[test]
+    fn missing_audio_is_reported() {
+        let mut b = book(Vec::new());
+        b.audio = None;
+        assert_eq!(link_jobs(&mut b, &[], None, Vec::new()).unwrap_err(), "audio_missing");
+    }
+
+    #[test]
+    fn legacy_single_file_keeps_job_on_the_audiobook() {
+        let mut b = book(Vec::new());
+        b.audio.as_mut().unwrap().file = "a.mp3".into();
+        link_jobs(&mut b, &[], None, vec![track("a.mp3", Some("m9"))]).unwrap();
+        let audio = b.audio.unwrap();
+        assert!(audio.tracks.is_empty());
+        assert_eq!(audio.transcript_job.as_deref(), Some("m9"));
+    }
+
+    #[test]
+    fn legacy_single_file_with_sections_becomes_one_track() {
+        let mut b = book(Vec::new());
+        b.audio.as_mut().unwrap().file = "a.mp3".into();
+        let mut only = track("a.mp3", None);
+        only.transcript_jobs = vec![TranscriptPart {
+            job: "s1".into(),
+            ..TranscriptPart::default()
+        }];
+        link_jobs(&mut b, &[], None, vec![only]).unwrap();
+        let audio = b.audio.unwrap();
+        assert_eq!(audio.tracks.len(), 1);
+        assert_eq!(audio.tracks[0].transcript_jobs[0].job, "s1");
+        assert!(audio.transcript_job.is_none());
+    }
 }

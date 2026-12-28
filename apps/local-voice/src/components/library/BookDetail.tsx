@@ -163,6 +163,9 @@ export const BookDetail: React.FC<Props> = ({
   const [retryNote, setRetryNote] = useState("");
   /** Der Status bleibt da und bekommt nach der Rückfrage den Fokus. */
   const statusRef = useRef<HTMLDivElement>(null);
+  /** Angezeigtes Buch: ein Ergebnis für ein anderes Buch wird hier nicht angesagt. */
+  const shownRef = useRef(book.id);
+  shownRef.current = book.id;
   useEffect(() => {
     setRetryAsk(null);
     setRetryNote("");
@@ -253,7 +256,8 @@ export const BookDetail: React.FC<Props> = ({
    * Rückrufe, Warnungen gebündelt, ein gescheitertes Nachladen getrennt.
    */
   const retry = async (bookId: string) => {
-    if (bookId !== book.id || retryingId !== null) return;
+    // Ein laufender Neustart sperrt nur sein eigenes Buch.
+    if (bookId !== book.id || retryingId === bookId) return;
     setRetryingId(bookId);
     setRetryNote(t("library.job.retrying"));
     const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -273,11 +277,11 @@ export const BookDetail: React.FC<Props> = ({
         ? { error: true, text: t("library.job.refreshFailed", { reason: reasonOf(e) }) }
         : { error: true, text: t("library.job.retryFailed", { reason: reasonOf(e) }) };
     } finally {
-      setRetryingId(null);
+      setRetryingId((cur) => (cur === bookId ? null : cur));
     }
     const outcome = describeRetry(result, message);
     if (outcome) {
-      setRetryNote(outcome.text);
+      if (shownRef.current === bookId) setRetryNote(outcome.text);
       if (outcome.error) toast.error(outcome.text);
       else toast(outcome.text);
     }
@@ -301,6 +305,7 @@ export const BookDetail: React.FC<Props> = ({
     if (refresh) return refresh;
     if (kicked) return { error: false, text: t("library.job.retryStarted") };
     if (r.running) return { error: false, text: t("library.job.retryRunning") };
+    if (r.unreadable) return { error: true, text: t("library.job.retryUnreadable") };
     return { error: false, text: t("library.job.retryAdopt") };
   };
 

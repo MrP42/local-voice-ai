@@ -97,6 +97,18 @@ export async function freshBook(id: string): Promise<LibraryBook | null> {
   return r.status === "ok" ? ((r.data ?? []).find((b) => b.id === id) ?? null) : null;
 }
 
+/**
+ * Wie {@link freshBook}, aber ein Lesefehler ist kein „Buch weg“ (Codex #1266):
+ * Bei einem Fehler darf niemand Aufträge löschen.
+ */
+export async function readBook(
+  id: string,
+): Promise<{ ok: true; book: LibraryBook | null } | { ok: false; error: string }> {
+  const r = await commands.libraryList();
+  if (r.status !== "ok") return { ok: false, error: r.error };
+  return { ok: true, book: (r.data ?? []).find((b) => b.id === id) ?? null };
+}
+
 /** Vorhandenes Werk zu Titel/Autor/ISBN, sonst `null`. */
 export async function findWork(
   title: string,
@@ -354,17 +366,30 @@ async function withStartLock<T>(bookId: string, task: () => Promise<T>): Promise
   }
 }
 
+type Linked =
+  | { status: "ok"; book: LibraryBook }
+  | { status: "gone" }
+  | { status: "stale" }
+  | { status: "error"; error: string };
+
 /**
- * Belegung der Teile mit Aufträgen und die Transkript-Seite: Ändert sie sich
- * zwischen Lesen und Speichern (Übernahme, anderer Start), wird nicht
- * gespeichert; sonst schriebe ein Start alte Verweise zurück.
+ * Neue Aufträge an die Teile hängen, Vergleich und Speichern in einem Schritt
+ * im Kern (lva#1266): Hat sich das Buch seit `read` geändert (Übernahme,
+ * anderer Start, anderes Fenster, getauschte Teile), wird nichts gespeichert.
  */
-const jobsFingerprint = (book: LibraryBook | null): string =>
-  JSON.stringify([
-    book?.audio?.transcript_page_id ?? null,
-    book?.text?.origin === "transcript" ? book.text.page_id : null,
-    book?.audio ? tracksOf(book.audio).map((t) => jobsOfTrack(t).map((j) => j.job)) : null,
-  ]);
+async function linkJobs(read: LibraryBook, tracks: AudioTrack[]): Promise<Linked> {
+  const audio = read.audio;
+  if (!audio) return { status: "stale" };
+  const expected = tracksOf(audio).flatMap((t) => jobsOfTrack(t).map((j) => j.job));
+  const page =
+    audio.transcript_page_id ??
+    (read.text?.origin === "transcript" ? read.text.page_id : null);
+  const r = await commands.libraryTranscriptionLink(read.id, expected, page, tracks);
+  if (r.status === "ok") return { status: "ok", book: r.data };
+  if (r.error === "book_not_found" || r.error === "audio_missing") return { status: "gone" };
+  if (r.error === "stale_audiobook_jobs") return { status: "stale" };
+  return { status: "error", error: r.error };
+}
 
 /**
  * Transkription für jeden Teil ohne Auftrag und ohne Text starten, ein
@@ -386,7 +411,12 @@ async function transcribeTracksLocked(
   onWarning: ((message: string) => void) | undefined,
   from: number | undefined,
 ): Promise<LibraryBook | null> {
-  const book = await freshBook(bookId);
+  const read = await readBook(bookId);
+  if (!read.ok) {
+    onWarning?.(read.error);
+    return null;
+  }
+  const book = read.book;
   if (!book?.audio) return book;
   // Ein fremder Text (EPUB …) bleibt; ein Transkript wächst nur um neue Teile.
   if ((book.audio.transcript_page_id || book.text?.origin === "transcript") && from === undefined)
@@ -406,20 +436,19 @@ async function transcribeTracksLocked(
     jobs.set(i, r);
   }
   if (!jobs.size) return book;
-  const fresh = await freshBook(bookId);
-  if (!fresh || jobsFingerprint(fresh) !== jobsFingerprint(book)) {
-    // Inzwischen gelöscht, übernommen oder anders belegt: nichts überschreiben.
-    for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
-    return fresh;
+  const withJobs = applyJobs(book, jobs);
+  const linked = await linkJobs(book, withJobs.audio ? tracksOf(withJobs.audio) : []);
+  if (linked.status === "ok") return linked.book;
+  if (linked.status === "error") {
+    // Unklar, ob der Kern gespeichert hat: nichts löschen, lieber ein
+    // verwaister Auftrag als verlorene Arbeit.
+    onWarning?.(linked.error);
+    return book;
   }
-  const latest = fresh;
-  const withJobs = applyJobs(latest, jobs);
-  const saved = await commands.librarySave(withJobs);
-  if (saved.status === "ok") return saved.data;
-  // Ohne Verweis am Buch fände niemand die Aufträge wieder.
+  // Buch weg oder inzwischen anders belegt: die eigenen, nie verknüpften
+  // Aufträge wieder entfernen, nichts überschreiben.
   for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
-  onWarning?.(saved.error);
-  return latest;
+  return (await freshBook(bookId)) ?? null;
 }
 
 /** Aufträge (Teilindex → gestartete Aufträge) in die Teile eintragen. */
@@ -475,6 +504,14 @@ async function statusOfJob(job: string): Promise<string | null | undefined> {
   return r.status === "ok" ? r.data : undefined;
 }
 
+/**
+ * Vorübergehende Gründe, aus denen ein Fortsetzen scheitert: Der Auftrag
+ * stoppt noch oder ist belegt. Dann bleibt das Original; ersetzt wird nur, was
+ * sich nachweislich nicht fortsetzen lässt.
+ */
+const keepsOriginal = (error: string) =>
+  error === "job_stopping" || error === "job_busy" || /\b(locked|busy)\b/i.test(error);
+
 /** Bücher, für die gerade ein Fortsetzen läuft (kein zweites parallel). */
 const resuming = new Set<string>();
 
@@ -494,6 +531,8 @@ export interface ResumeResult {
   running: number;
   /** Das Buch gibt es nicht mehr oder es hat kein Hörbuch. */
   gone: boolean;
+  /** Aufträge oder Teile, deren Stand sich nicht lesen ließ (nichts neu gestartet). */
+  unreadable: number;
 }
 
 /**
@@ -513,8 +552,12 @@ export async function resumeTranscription(
 
 /** Wie {@link resumeTranscription}, mit Ergebnis statt Rückruf. */
 export async function resumeTranscriptionResult(bookId: string): Promise<ResumeResult> {
-  if (resuming.has(bookId))
-    return { ...emptyResult(await freshBook(bookId)), busy: true };
+  if (resuming.has(bookId)) {
+    const read = await readBook(bookId);
+    return read.ok
+      ? { ...emptyResult(read.book), busy: true }
+      : { ...emptyResult(null), busy: true, gone: false, warnings: [read.error] };
+  }
   resuming.add(bookId);
   try {
     return await withStartLock(bookId, () => resumeLocked(bookId));
@@ -532,10 +575,13 @@ const emptyResult = (book: LibraryBook | null): ResumeResult => ({
   busy: false,
   running: 0,
   gone: !book?.audio,
+  unreadable: 0,
 });
 
 async function resumeLocked(bookId: string): Promise<ResumeResult> {
-  const book = await freshBook(bookId);
+  const read = await readBook(bookId);
+  if (!read.ok) return { ...emptyResult(null), gone: false, warnings: [read.error] };
+  const book = read.book;
   const result = emptyResult(book);
   if (!book?.audio) return result;
   // Jeder Auftrag einzeln: nur fehlgeschlagen, abgebrochen oder wirklich nicht
@@ -547,6 +593,7 @@ async function resumeLocked(bookId: string): Promise<ResumeResult> {
   result.running = [...statuses.values()].filter(
     (st) => typeof st === "string" && !RESTART_STATUSES.has(st) && st !== "ready" && st !== "done",
   ).length;
+  result.unreadable = [...statuses.values()].filter((st) => st === undefined).length;
   const needsRestart = (job: string) => {
     const status = statuses.get(job);
     return status === null || (typeof status === "string" && RESTART_STATUSES.has(status));
@@ -561,6 +608,12 @@ async function resumeLocked(bookId: string): Promise<ResumeResult> {
         if (resumed.status === "ok") {
           statuses.set(id, "queued");
           result.continued += 1;
+        }
+        if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {
+          // Der alte Lauf stoppt noch (Codex #1269): das Original samt
+          // Teiltranskript und Cursor bleibt, kein Ersatz, nichts gelöscht.
+          statuses.set(id, "stopping");
+          result.warnings.push(resumed.error);
         }
       } catch {
         // Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.
@@ -577,6 +630,7 @@ async function resumeLocked(bookId: string): Promise<ResumeResult> {
     const track = tracks[i];
     const jobs = jobsOfTrack(track);
     const path = paths[i];
+    if (!path) result.unreadable += 1;
     if (failed || !path) {
       next.push(track);
       continue;
@@ -642,23 +696,23 @@ async function resumeLocked(bookId: string): Promise<ResumeResult> {
   }
   if (failed) result.warnings.push(failed);
   if (!created.length) return result;
-  const fresh = await freshBook(bookId);
-  if (!fresh || jobsFingerprint(fresh) !== jobsFingerprint(book)) {
-    // Inzwischen gelöscht, übernommen oder anders belegt: keine alten
-    // Verweise zurückschreiben, die eigenen neuen Aufträge wieder weg.
-    for (const id of created) await commands.meetingsDelete(id);
-    return { ...result, book: fresh, superseded: !!fresh, gone: !fresh };
+  const target = withTracks(book, next);
+  const linked = await linkJobs(book, target.audio ? tracksOf(target.audio) : []);
+  if (linked.status === "error") {
+    // Unklar, ob der Kern gespeichert hat: nichts löschen (Codex #1266).
+    result.warnings.push(linked.error);
+    return { ...result, started: created.length };
   }
-  const saved = await commands.librarySave(withTracks(fresh, next));
-  if (saved.status !== "ok") {
-    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder.
+  if (linked.status !== "ok") {
+    // Buch weg oder inzwischen anders belegt: keine alten Verweise
+    // zurückschreiben, die eigenen, nie verknüpften Aufträge wieder weg.
     for (const id of created) await commands.meetingsDelete(id);
-    result.warnings.push(saved.error);
-    return { ...result, book: fresh };
+    const gone = linked.status === "gone";
+    return { ...result, book: gone ? null : await freshBook(bookId), superseded: !gone, gone };
   }
   // Erst jetzt, wo das Buch auf die neuen Aufträge zeigt, die alten weg.
   for (const id of replaced) await commands.meetingsDelete(id);
-  return { ...result, book: saved.data, started: created.length };
+  return { ...result, book: linked.book, started: created.length };
 }
 
 /**

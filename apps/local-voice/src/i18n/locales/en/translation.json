@@ -10307,6 +10307,7 @@
       "retryBusy": "A restart for this book is already running.",
       "retrySuperseded": "The book was started or updated in the meantime. Nothing changed.",
       "retryRunning": "The transcription is already running.",
+      "retryUnreadable": "The state of some parts could not be read. Nothing was restarted; please try again later.",
       "retryAdopt": "Adding the transcript is being tried again",
       "refreshFailed": "Restarted, but the view could not be refreshed: {{reason}}",
       "statusRegion": "Status of the versions"
