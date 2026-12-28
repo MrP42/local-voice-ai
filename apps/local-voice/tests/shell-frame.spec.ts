@@ -128,6 +128,9 @@ async function setup(page: Page, theme: "light" | "dark") {
             ] };
           if (["tts_list_voices", "tts_list_voice_infos", "llm_ps", "tts_reading_list", "pages_list", "page_files", "tts_list_downloads", "llm_local_list"].includes(cmd)) return [];
           if (cmd.includes("history") || cmd.includes("models") || cmd.includes("devices") || cmd === "meetings_list") return [];
+          // Listen liefert der Kern immer als Liste, nie null (lva#1259).
+          if (cmd === "tts_list_voices" || cmd === "library_trash_list" || cmd === "library_backup_list")
+            return [];
           if (cmd === "get_custom_sounds") return { start: false, stop: false };
           return null;
         },
