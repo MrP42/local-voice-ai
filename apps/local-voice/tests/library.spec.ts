@@ -155,6 +155,9 @@ test.beforeEach(async ({ page }) => {
           const list = w.__books as Record<string, unknown>[];
           if (cmd === "get_app_settings" || cmd === "get_default_settings")
             return JSON.parse(JSON.stringify(settings));
+          if (cmd === "change_audiobook_model_setting") { Object.assign(settings, { audiobook_model: args?.model }); return null; }
+          if (cmd === "change_audiobook_language_setting") { Object.assign(settings, { audiobook_language: args?.language }); return null; }
+          if (cmd === "change_audiobook_tempo_setting") { Object.assign(settings, { audiobook_tempo: args?.value }); return null; }
           if (cmd === "plugin:os|locale") return "de-DE";
           if (cmd === "plugin:app|version") return "0.23.0";
           if (cmd.includes("permission")) return true;
@@ -266,6 +269,12 @@ test.beforeEach(async ({ page }) => {
             w.__books = [...list.filter((x) => x.id !== b.id), withAudio];
             return withAudio;
           }
+          if (cmd === "meetings_begin_audiobook_run") return {
+            id: "synthetic_run", book_id: args?.bookId, effective_model_id: "synthetic_model",
+            requested_model_id: null, language_mode: "auto",
+            language: "en", language_source: "metadata", language_state: "resolved", model_fallback_reason: null,
+          };
+          if (cmd === "meetings_get_audiobook_run_job_info") return [];
           if (cmd === "meetings_import_audiobook_part") {
             const id = `m${++jobCounter}`;
             (w.__jobs as string[]).push(id);
@@ -3236,8 +3245,36 @@ test("In Arbeit: Stand „12 von 36“ nennt, wie viele parallel laufen", async 
   await expect(card).toContainText("Transkription 12 von 36 · 4 parallel");
 });
 
+test("Fortsetzen: stoppt der alte Lauf noch, bleibt das Original samt Teiltranskript", async ({ page }) => {
+  const parts = [
+    sectionPart("m61", 0, 62_000, 0, 60_000),
+    sectionPart("m62", 58_000, 122_000, 60_000, null),
+  ];
+  await addBooks(page, [sectioned("book_s", "Der Bau", parts, 120_000)]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("m61", "m62");
+    w.__jobStatus["m61"] = "ready";
+    w.__jobStatus["m62"] = "cancelled";
+    // Gerade abgebrochen: der alte Thread ist noch belegt (Codex #1269).
+    w.__continueError = "job_stopping";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Bau“: Details öffnen" }).click();
+  const detail = page.getByTestId("library-detail");
+  await detail.getByRole("tab", { name: "Fassungen" }).click();
+  await detail.getByRole("button", { name: "Fehlende Teile transkribieren" }).click();
+  await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m62" }]);
+  await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+  // Kein Ersatzimport, nichts gelöscht, keine Verweise umgeschrieben.
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  expect(await calls(page, "library_save")).toHaveLength(0);
+});
+
 for (const restart of [false, true]) {
-  test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung neu gestartet" : "am Cursor fortgesetzt"}`, async ({ page }) => {
+  test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung behalten" : "am Cursor fortgesetzt"}`, async ({ page }) => {
     const parts = [
       sectionPart("m51", 0, 62_000, 0, 60_000),
       sectionPart("m52", 58_000, 122_000, 60_000, 120_000),
@@ -3268,32 +3305,17 @@ for (const restart of [false, true]) {
       expect(await calls(page, "library_save")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(1);
-    const [restarted] = await calls(page, "meetings_import_audiobook_part");
-    expect(restarted).toEqual({
-      path: "C:/lib/book_r/audio/teil_001.wav",
-      startMs: 58_000,
-      endMs: 122_000,
-    });
-    await expect
-      .poll(async () => {
-        const saves = await calls(page, "library_save");
-        const last = saves[saves.length - 1]?.book as {
-          audio: { tracks: { transcript_jobs: { job: string }[] }[] };
-        };
-        return last?.audio.tracks[0].transcript_jobs.map((p) => p.job);
-      })
-      .toEqual(["m51", "m2", "m53", "m54"]);
-    await expect
-      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId))
-      .toEqual(["m52"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 
   // Patrick 07.11.: gescheiterte Transkription auf der Übersicht wiederholen,
   // Fortschritt der Transkription sichtbar.
-  test(`Transkription unterbrochen: „Fortsetzen“ ${restart ? "startet bei Ablehnung nur Fehlendes neu" : "setzt vorhandene Aufträge fort"}`, async ({
+  test(`Transkription unterbrochen: „Fortsetzen“ ${restart ? "behält bei Ablehnung die Aufträge" : "setzt vorhandene Aufträge fort"}`, async ({
     page,
   }) => {
     const parts = [
@@ -3325,15 +3347,15 @@ for (const restart of [false, true]) {
       expect(await calls(page, "meetings_delete")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(2);
-    await expect
-      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort())
-      .toEqual(["m52", "m53"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 
-  test(`Transkription komplett fehlgeschlagen: „Erneut versuchen“ ${restart ? "startet bei Ablehnung neu" : "setzt vorhandene Aufträge fort"}`, async ({
+  test(`Transkription komplett fehlgeschlagen: „Erneut versuchen“ ${restart ? "behält bei Ablehnung die Aufträge" : "setzt vorhandene Aufträge fort"}`, async ({
     page,
   }) => {
     const parts = [
@@ -3357,8 +3379,10 @@ for (const restart of [false, true]) {
     await page.setViewportSize({ width: 390, height: 844 });
     const box = (await retry.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(44);
-    await retry.dblclick();
-    // Doppelklick setzt jeden Auftrag nur einmal fort.
+    // Doppelklick setzt jeden Auftrag nur einmal fort. Abgelehnt ist der Lauf
+    // sofort vorbei, ein zweiter Klick ist dann ein neuer Versuch.
+    if (restart) await retry.click();
+    else await retry.dblclick();
     await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m61" }, { meetingId: "m62" }]);
     if (!restart) {
       await page.waitForTimeout(500);
@@ -3367,12 +3391,12 @@ for (const restart of [false, true]) {
       expect(await calls(page, "meetings_delete")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(2);
-    await page.waitForTimeout(500);
-    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(2);
-    await expect.poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort()).toEqual(["m61", "m62"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 }
 
