@@ -2087,7 +2087,7 @@ static IMPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// Bei einem Fehler bleibt die angelegte Datei liegen: Unter ihrem Namen kann
 /// inzwischen eine fremde liegen (Abgleich). Nur wer einen eindeutigen eigenen
 /// Namen gewählt hat (Zwischendatei), räumt selbst auf.
-fn copy_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
