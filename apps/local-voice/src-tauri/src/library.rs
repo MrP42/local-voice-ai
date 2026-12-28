@@ -2049,11 +2049,14 @@ pub async fn library_audio_import(
     .map_err(|e| e.to_string())??;
     let _guard = lock();
     let Some(mut book) = read_book(&dir) else {
-        // Während des Kopierens gelöscht: keinen verwaisten Ordner zurücklassen.
-        if !dir.join("buch.json").exists() {
-            let _ = std::fs::remove_dir_all(&dir);
+        // Nur wenn das Buch während des Kopierens bestätigt gelöscht wurde, die
+        // eigene neue Datei wieder entfernen. Ein unlesbares oder gerade nicht
+        // zugängliches Buch bleibt unangetastet (Codex #1269).
+        if book_gone(&dir, |p| p.try_exists()) {
+            remove_orphan_import(&dir, &dir.join("audio").join(&file));
+            return Err("Buch nicht gefunden.".into());
         }
-        return Err("Buch nicht gefunden.".into());
+        return Err(BUCH_UNLESBAR.into());
     };
     let previous = book.audio.take().unwrap_or_default();
     // Ein Text aus dem alten Hörbuch passt nicht zum neuen.
@@ -2068,6 +2071,22 @@ pub async fn library_audio_import(
     });
     write_book(&dir, &book)?;
     read_book(&dir).ok_or_else(|| "Buch unlesbar.".into())
+}
+
+/// Ist das Buch bestätigt weg? Nur „Datei fehlt“ zählt; ein Zugriffsfehler
+/// (fehlende Rechte, gesperrter Datenträger) heißt „unbekannt“, nie „weg“.
+fn book_gone(dir: &Path, probe: impl Fn(&Path) -> std::io::Result<bool>) -> bool {
+    matches!(probe(&dir.join("buch.json")), Ok(false))
+}
+
+/// Die eigene, gerade importierte Datei eines gelöschten Buchs entfernen, dazu
+/// nur leer gewordene Ordner. Nie den Buchordner samt Inhalt: dort kann noch
+/// fremde Arbeit liegen (Notizen, Fassungen, ein zweiter Import).
+fn remove_orphan_import(dir: &Path, imported: &Path) {
+    let _ = std::fs::remove_file(imported);
+    // `remove_dir` löscht nur leere Ordner.
+    let _ = std::fs::remove_dir(dir.join("audio"));
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// Mehrere Dateien als Teile **einer** Audiofassung importieren, in der
@@ -2386,6 +2405,39 @@ pub(crate) const SYNC_MAX_PROGRESS_VALUE: usize = MAX_PROGRESS_VALUE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_import_never_treats_an_access_error_as_a_deleted_book() {
+        let dir = Path::new("unbenutzt");
+        let denied = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!book_gone(dir, denied));
+        assert!(!book_gone(dir, |_: &Path| Ok(true)));
+        assert!(book_gone(dir, |_: &Path| Ok(false)));
+        // Gegenprobe: das alte `exists()` meldet bei einem Zugriffsfehler „fehlt“.
+        assert!(!denied(dir).unwrap_or(false));
+    }
+
+    #[test]
+    fn orphan_import_removes_only_its_own_file() {
+        let root = std::env::temp_dir().join(format!("lv-orphan-{}", std::process::id()));
+        let dir = root.join("book_1");
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        let imported = dir.join("audio").join("hoerbuch.mp3");
+        std::fs::write(&imported, b"neu").unwrap();
+        std::fs::write(dir.join("notizen.md"), b"fremde Arbeit").unwrap();
+        std::fs::write(dir.join("audio").join("teil_001.mp3"), b"alt").unwrap();
+        remove_orphan_import(&dir, &imported);
+        assert!(!imported.exists());
+        assert!(dir.join("notizen.md").is_file(), "fremde Dateien bleiben");
+        assert!(dir.join("audio").join("teil_001.mp3").is_file());
+        // Ist sonst nichts da, verschwinden auch die leeren Ordner.
+        std::fs::remove_file(dir.join("notizen.md")).unwrap();
+        std::fs::remove_file(dir.join("audio").join("teil_001.mp3")).unwrap();
+        std::fs::write(&imported, b"neu").unwrap();
+        remove_orphan_import(&dir, &imported);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn book(title: &str, authors: &[&str], isbn: Option<&str>) -> LibraryBook {
         LibraryBook {
