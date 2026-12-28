@@ -74,7 +74,7 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
 
 const resumeSource = functionSource(imports, "async function resumeLocked");
 const withoutResume = resumeSource.replace(
-  /  \/\/ Bestehende Hoerbuchimporte[\s\S]*?  const tracks = tracksOf/,
+  /  \/\/ Bestehende Hörbuchimporte[\s\S]*?  const tracks = tracksOf/,
   "  const tracks = tracksOf",
 );
 
