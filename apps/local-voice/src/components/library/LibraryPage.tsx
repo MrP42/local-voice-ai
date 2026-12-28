@@ -571,8 +571,9 @@ export const LibraryPage: React.FC = () => {
   const restoreFromTrash = async (list: LibraryBook[]) => {
     setTrashBusy(true);
     try {
-      // Nur melden, was wirklich zurückkam: ein übersprungenes Buch bleibt im
-      // Papierkorb und liefe dort sonst unbemerkt ab.
+      // Nur melden, was wirklich zurückkam. Ein ohne Fehler übersprungenes Buch liegt
+      // nicht mehr im Papierkorb (endgültig gelöscht, schon zurück oder ohne lesbare
+      // buch.json); die Meldung sagt das, statt dorthin zu verweisen (lva#1313).
       const back = new Set(await restoreBooks(list));
       const done = list.filter((b) => back.has(b.id));
       const missed = list.filter((b) => !back.has(b.id));

@@ -313,11 +313,11 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "library_restore") {
             const ids = new Set(args?.ids as string[]);
             const trash = ((w as { __trash?: unknown[] }).__trash ?? []) as Record<string, unknown>[];
-            // `__restoreSkip`: das Backend überspringt diese Bücher (sie bleiben im Papierkorb).
+            // `__restoreSkip`: das Backend überspringt diese Bücher ohne Fehler; wie in
+            // `restore_in` liegen sie danach nicht mehr im Papierkorb.
             const skip = new Set(((w as { __restoreSkip?: string[] }).__restoreSkip ?? []) as string[]);
             const back = trash.filter((x) => ids.has(String(x.id)) && !skip.has(String(x.id)));
-            const taken = new Set(back.map((x) => String(x.id)));
-            (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !taken.has(String(x.id)));
+            (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !ids.has(String(x.id)));
             w.__books = [...list, ...back];
             return back;
           }
@@ -3563,9 +3563,11 @@ test("Rückgängig: ein übersprungenes Buch wird nicht als wiederhergestellt ge
   expect(await calls(page, "library_restore")).toEqual([{ ids: ["book_1", "book_2"] }]);
   const shown = page.locator("[data-sonner-toast]").filter({ hasText: "nicht wiederhergestellt" });
   await expect(shown).toContainText("„Effi Briest“ wiederhergestellt.");
-  await expect(shown).toContainText("„Der Schimmelreiter“ wurde nicht wiederhergestellt.");
+  await expect(shown).toContainText(
+    "„Der Schimmelreiter“ konnte nicht wiederhergestellt werden und liegt nicht mehr im Papierkorb.",
+  );
+  await expect(shown).not.toContainText("im Papierkorb nachsehen");
   await expect(page.getByText("2 Einträge wiederhergestellt.")).toHaveCount(0);
-  await expect(page.getByTestId("library-trash-open")).toContainText("Papierkorb (1)");
 });
 
 test("Mehrfachauswahl: drei Einträge entfernen, Leiste zeigt die Zahl", async ({ page }) => {
