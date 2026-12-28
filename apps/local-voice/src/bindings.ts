@@ -7259,9 +7259,9 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
  */
-async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null, jobId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId, jobId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -7271,9 +7271,11 @@ async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Pr
  * Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
  * beendet): Fortschritt, Arbeiter, bisher fertiger Text, Fehler, Warnungen.
  * Die Oberflaeche holt sich damit den Stand zurueck, wenn sie neu geladen hat.
+ * Mit `job_id` (lva#1256): Auskunft zu genau diesem Start; `null` heisst noch
+ * nicht angekommen, nie „beendet“.
  */
-async ttsTranslateJob(text: string, targetLang: string) : Promise<TranslateJob | null> {
-    return await TAURI_INVOKE("tts_translate_job", { text, targetLang });
+async ttsTranslateJob(text: string, targetLang: string, jobId: string | null) : Promise<TranslateJob | null> {
+    return await TAURI_INVOKE("tts_translate_job", { text, targetLang, jobId });
 },
 /**
  * Liegt fuer diesen Text in dieser Sprache schon eine Uebersetzung bereit?

@@ -145,6 +145,9 @@ test.beforeEach(async ({ page }) => {
             });
           // lva#1256: die Auftragsabfrage scheitert.
           if (cmd === "tts_translate_job" && w.__failJob) throw new Error("Abfrage gestört");
+          // lva#1256: Startkennungen wie im Kern (`window.__starts`). Unbekannte
+          // Kennung: `null`; `__startSpaet`: der Aufruf ist noch nicht angekommen.
+          const starts = (w.__starts ??= {}) as Record<string, { running: boolean; error: string | null }>;
           // lva#1256: der Aufruf selbst scheitert mit `Error` (bindings werfen weiter).
           if (cmd === "tts_translate" && w.__throwTranslate) throw new Error("Brücke gestört");
           if (cmd === "tts_store_translation" && w.__failStore) throw "Datenträger voll";
@@ -159,6 +162,18 @@ test.beforeEach(async ({ page }) => {
             ablage[key] ??= String(w.__v2);
             return ablage[key];
           }
+          // lva#1256: Wie der Kern gehört Abgelegtes zum Original: ist unter
+          // einem Schlüssel abgelegt worden, liefert ein anderes Original nichts.
+          const jeOriginal = (w.__jeOriginal ??= {}) as Record<string, string>;
+          const lege = (schluessel: string, wert: string) => {
+            jeOriginal[`${schluessel}\u0000${(args as { text?: string }).text}`] = wert;
+          };
+          const liesOriginal = (schluessel: string, sonst: string | undefined) => {
+            const genau = `${schluessel}\u0000${(args as { text?: string }).text}`;
+            if (genau in jeOriginal) return jeOriginal[genau];
+            const anderes = Object.keys(jeOriginal).some((k) => k.startsWith(`${schluessel}\u0000`));
+            return anderes ? null : (sonst ?? null);
+          };
           // lva#1256: Ablage je Seite und Sprache (window.__ablage). `__leseFehler`
           // und `__halt` treffen eine Lesung, `__haltSpeichern` das nächste
           // Ablegen; beide warten auf __finish("ablage:<Seite>|<Sprache>" bzw.
@@ -175,6 +190,7 @@ test.beforeEach(async ({ page }) => {
                 });
               }
               ablage[key] = String(a.translation);
+              lege(key, String(a.translation));
               return null;
             }
             if (w.__leseFehler === key) throw "Zwischenspeicher nicht lesbar";
@@ -184,9 +200,16 @@ test.beforeEach(async ({ page }) => {
                 pending[`ablage:${key}`] = { resolve, reject };
               });
             }
-            return ablage[key] ?? null;
+            return liesOriginal(key, ablage[key]);
           }
           if (cmd === "pages_delete" && w.__pages) {
+            // `__haltLoeschen`: die Antwort wartet auf __finish("loeschen").
+            if (w.__haltLoeschen) {
+              w.__haltLoeschen = false;
+              await new Promise((resolve, reject) => {
+                pending.loeschen = { resolve, reject };
+              });
+            }
             const id = (args as { id: string }).id;
             w.__pages = (w.__pages as { id: string }[]).filter((x) => x.id !== id);
             return null;
@@ -196,7 +219,21 @@ test.beforeEach(async ({ page }) => {
             return new Promise((resolve) =>
               (w.__jobQueue as ((v: unknown) => void)[]).push(resolve),
             );
-          if (cmd === "tts_translate" || cmd === "tts_summarize_text" || cmd === "book_ai_summarize")
+          if (cmd === "tts_translate") {
+            const kennung = String((args as { jobId?: string }).jobId ?? "");
+            if (starts[kennung]?.error === "transform_cancelled") throw "transform_cancelled";
+            if (kennung && !w.__startSpaet) starts[kennung] = { running: true, error: null };
+            const ende = (error: string | null) => {
+              if (starts[kennung]) starts[kennung] = { running: false, error };
+            };
+            return new Promise((resolve, reject) => {
+              pending[cmd] = {
+                resolve: (v) => (ende(null), resolve(v)),
+                reject: (e) => (ende(String(e)), reject(e)),
+              };
+            });
+          }
+          if (cmd === "tts_summarize_text" || cmd === "book_ai_summarize")
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
@@ -217,6 +254,29 @@ test.beforeEach(async ({ page }) => {
             return null;
           }
           if (cmd === "tts_earlier_translation") return (w.__earlier as string | undefined) ?? null;
+          if (cmd === "tts_translate_job") {
+            // Abfrage je Kennung: nur genau dieser Start. `__jobs` überstimmt
+            // das (ältere Nachbauten mit fester Antwort).
+            const a = args as { jobId?: string | null; targetLang: string };
+            const start = a.jobId && !w.__jobs ? starts[a.jobId] : undefined;
+            const fest = (jobId: string, running: boolean, error: string | null) => ({
+              jobId,
+              pageId: "p1",
+              lang: a.targetLang,
+              textKey: "k",
+              done: running ? 1 : 4,
+              total: 4,
+              chapters: 1,
+              workers: [],
+              partial: "",
+              error,
+              running,
+              warnings: [],
+            });
+            if (start) return fest(a.jobId!, start.running, start.error);
+            // `__altAuftrag`: ein früherer, beendeter Auftrag desselben Texts.
+            if (w.__altAuftrag && !a.jobId) return fest("auftrag-alt", false, null);
+          }
           if (cmd === "tts_translate_job" && w.__jobs) {
             // Laufende Übersetzung im Kern; die zweite Abfrage für den Text
             // mit `__holdJobFor` wartet, bis der Test sie auflöst (lva#1250).
@@ -257,6 +317,7 @@ test.beforeEach(async ({ page }) => {
             const d = (w.__storeDelay as number | undefined) ?? 0;
             if (d) await new Promise((res) => setTimeout(res, d));
             (w.__langStore as Record<string, string>)[a.targetLang] = a.translation;
+            lege(`sprache:${a.targetLang}`, a.translation);
             return null;
           }
           if (cmd === "tts_cached_translation" && w.__langStore) {
@@ -271,7 +332,7 @@ test.beforeEach(async ({ page }) => {
                 pending[`lang:${lang}`] = { resolve, reject };
               });
             }
-            return (w.__langStore as Record<string, string>)[lang] ?? null;
+            return liesOriginal(`sprache:${lang}`, (w.__langStore as Record<string, string>)[lang]);
           }
           if (cmd === "tts_cached_translation") {
             // window.__cachedHold: das Nachschlagen dieser Seite wartet auf
@@ -291,6 +352,13 @@ test.beforeEach(async ({ page }) => {
             });
           if (cmd === "tts_transform_cancel" && w.__cancelError)
             throw w.__cancelError as string;
+          if (cmd === "tts_transform_cancel" && !w.__jobs) {
+            // Wie der Kern: eine noch unbekannte Kennung wird gesperrt.
+            const kennung = String((args as { jobId?: string }).jobId ?? "");
+            if (kennung && !starts[kennung])
+              starts[kennung] = { running: false, error: "transform_cancelled" };
+            return null;
+          }
           if (cmd === "pages_create") {
             const neu = { id: "pn", title: String((args as { title?: string })?.title ?? "Neu") };
             w.__pages = [...((w.__pages as unknown[] | undefined) ?? []), neu];
@@ -2233,6 +2301,19 @@ for (const width of [1440, 390]) test(`KI-Dokument zeigt vorher die Token-Progno
 });
 
 // lva#1256, Codex zu #1256 (5 HOCH, 3 MITTEL): ein Abschluss je Auftrag.
+/** Kennung des letzten Startaufrufs. */
+const kennungDesStarts = async (page: Page) =>
+  String(((await namen(page, "tts_translate")).at(-1) as { jobId?: string }).jobId ?? "");
+/** Was der Kern über den letzten Start weiß: läuft bzw. beendet. */
+const kernStart = async (page: Page, running: boolean) =>
+  page.evaluate(
+    ([kennung, running]) => {
+      const w = window as unknown as { __starts: Record<string, unknown> };
+      w.__starts[kennung as string] = { running, error: null };
+    },
+    [await kennungDesStarts(page), running] as const,
+  );
+
 const uebersetzungOeffnen = async (page: Page) => {
   await open(page);
   await page.getByRole("tab", { name: "Übersetzung" }).click();
@@ -2350,15 +2431,20 @@ test("geworfenes Error aus dem Übersetzungsaufruf: Abschluss läuft, Feld frei 
   await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
   await expect(editor).toHaveValue("Good day.");
   await expect(editor).not.toHaveAttribute("readonly", "");
+  // Frei erst, weil der Kern die Kennung als nie gestartet bestätigt hat.
+  expect(await namen(page, "tts_transform_cancel")).toEqual([
+    { kind: "translation", jobId: await kennungDesStarts(page) },
+  ]);
 });
 
-test("Übersetzungsaufruf, der nie antwortet: nach der Frist abgeschlossen und frei (lva#1256)", async ({ page }) => {
+test("Antwort des Übersetzungsaufrufs geht verloren: der Kern meldet die Kennung als beendet, abgeschlossen und frei (lva#1256)", async ({ page }) => {
   await page.clock.install();
   await page.addInitScript(zweiSprachen);
   const editor = await uebersetzungOeffnen(page);
   await expect(editor).toHaveValue("Good day.");
   await page.getByTestId("tts-action-translate").click();
   await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await kernStart(page, false);
   await page.clock.runFor(75_000);
   await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
   await zumFeld(page);
@@ -3052,48 +3138,147 @@ test("Lesung endet, während der Start auf ein hängendes Ablegen wartet: danach
   expect(await namen(page, "tts_translate")).toEqual([]);
 });
 
-// Meldet der Kern keinen Auftrag, während der eigene Aufruf hängt, ist kein Ende
-// bestätigt: der Leser fragt erneut, bevor er frei gibt.
-test("hängender Aufruf ohne Auftrag im Kern: unbestätigt, es wird neu gefragt (lva#1256)", async ({ page }) => {
+// ---------------------------------------------------------------------------
+// lva#1256: Die Startkennung entsteht vor dem Aufruf; frei wird das Feld erst,
+// wenn der Kern genau sie als beendet oder als nie gestartet bestätigt.
+
+test("Startkennung: solange der Kern sie nicht kennt, gibt kein „null“ frei; der späte Start wird verfolgt (lva#1256)", async ({ page }) => {
   await page.clock.install();
   await page.addInitScript(zweiSprachen);
   const editor = await uebersetzungOeffnen(page);
   await expect(editor).toHaveValue("Good day.");
-  await setze(page, "__jobQueue", []);
+  await setze(page, "__startSpaet", true);
   await page.getByTestId("tts-action-translate").click();
   const fortschritt = page.getByTestId("tts-translate-progress");
   await expect(fortschritt).toBeVisible();
-  // Jede Abfrage der Wache mit „kein Auftrag“ beantworten, bis sie aufgibt.
-  for (let i = 0; i < 40 && (await fortschritt.count()) > 0; i++) {
-    await page.clock.runFor(2_000);
-    await page.evaluate(() =>
-      (window as unknown as { __jobQueue: ((v: unknown) => void)[] }).__jobQueue
-        .splice(0)
-        .forEach((antworte) => antworte(null)),
-    );
-    await page.waitForTimeout(100);
-  }
-  await expect(fortschritt).toHaveCount(0);
-  // Das ist kein bestätigtes Ende: eine neue Abfrage läuft, das Feld bleibt zu.
-  await expect.poll(() => warteschlangeLaenge(page)).toBe(1);
-  await expect(offen(page)).toHaveCount(0);
-  // Der Kern hatte den Auftrag doch noch angelegt: ihm folgen.
-  await beantworte(page, 0, {
-    jobId: "auftrag-spaet",
-    pageId: "p1",
-    lang: "en",
-    textKey: "k",
-    done: 0,
-    total: 2,
-    chapters: 1,
-    workers: [],
-    partial: "",
-    error: null,
-    running: true,
-    warnings: [],
-  });
+  await page.clock.runFor(5 * 60_000);
   await expect(fortschritt).toBeVisible();
   await expect(offen(page)).toHaveCount(0);
+  await expect(statusHinweis(page)).toBeVisible();
+  const kennung = await kennungDesStarts(page);
+  expect(kennung.length).toBeGreaterThan(10);
+  expect(
+    (await namen(page, "tts_translate_job")).filter(
+      (a) => (a as { jobId?: string | null }).jobId === kennung,
+    ).length,
+  ).toBeGreaterThan(3);
+  // Jetzt kommt der Start im Kern an und läuft.
+  await kernStart(page, true);
+  await page.clock.runFor(60_000);
+  await expect(statusHinweis(page)).toHaveCount(0);
+  await expect(fortschritt).toBeVisible();
+  await setze(page, "__langStore", { English: "Neu vom Kern." });
+  await kernStart(page, false);
+  await page.clock.runFor(60_000);
+  await expect(fortschritt).toHaveCount(0);
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Neu vom Kern.");
+  await expect(offen(page)).toHaveCount(1);
+});
+
+test("Startkennung: ein früherer, beendeter Auftrag desselben Texts beendet den neuen Start nicht (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__altAuftrag = true;
+  });
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__startSpaet", true);
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await page.clock.runFor(30_000);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await expect(offen(page)).toHaveCount(0);
+});
+
+test("Startkennung: Abbruch eines unbestätigten Starts sperrt sie im Kern, erst dann frei (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__startSpaet", true);
+  await page.getByTestId("tts-action-translate").click();
+  await page.clock.runFor(60_000);
+  await expect(offen(page)).toHaveCount(0);
+  await page.getByTestId("translation-status-cancel").click();
+  expect(await namen(page, "tts_transform_cancel")).toEqual([
+    { kind: "translation", jobId: await kennungDesStarts(page) },
+  ]);
+  await page.clock.runFor(30_000);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await expect(statusHinweis(page)).toHaveCount(0);
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Good day.");
+  await expect(offen(page)).toHaveCount(1);
+});
+
+// ---------------------------------------------------------------------------
+// lva#1256: Die Bestätigung eines Schreibens darf beim Löschen nichts vergessen,
+// und das Neuladen nichts Vorgemerktes verlieren.
+
+test("Seite löschen: bestätigt sich das Schreiben vor der Löschantwort, bleibt der Text erreichbar (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  const editor = await beginn(page);
+  await setze(page, "__haltSpeichern", true);
+  await editor.fill("Gerade noch getippt.");
+  await page.clock.runFor(1_000);
+  await expect.poll(async () => (await namen(page, "tts_store_translation")).length).toBe(1);
+  await setze(page, "__haltLoeschen", true);
+  await page.locator("[data-page-row='pa']").hover();
+  await page.locator("[data-page-row='pa']").getByRole("button", { name: "Seite löschen" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Seite löschen" }).click();
+  await expect.poll(async () => (await namen(page, "pages_delete")).length).toBe(1);
+  await finish(page, "speichern", null);
+  await finish(page, "loeschen", null);
+  await expect(page.getByTestId("correction-orphan")).toContainText("Gerade noch getippt.");
+});
+
+const neuOeffnen = async (page: Page) => {
+  await page.reload();
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+};
+
+test("Neuladen, während ein Schreiben läuft: der neuere Text wird nach dem Start geschrieben (lva#1256)", async ({ page }) => {
+  const editor = await beginn(page);
+  await setze(page, "__haltSpeichern", true);
+  await editor.fill("Älterer Text.");
+  await expect.poll(async () => (await namen(page, "tts_store_translation")).length).toBe(1);
+  await editor.fill("Neuerer Text.");
+  await neuOeffnen(page);
+  await expect.poll(async () => (await ablageInhalt(page))["pa|English"]).toBe("Neuerer Text.");
+  await expect(await zumFeld(page)).toHaveValue("Neuerer Text.");
+  // Bestätigt ist bestätigt: beim nächsten Start wird nichts erneut geschrieben.
+  await neuOeffnen(page);
+  await expect(await zumFeld(page)).toHaveValue("Good morning A.");
+  expect(await namen(page, "tts_store_translation")).toEqual([]);
+});
+
+test("Neuladen, Seite inzwischen weg: der vorgemerkte Text wird angeboten statt geschrieben (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSeitenGleich);
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("ohneA"))
+      (window as unknown as Record<string, unknown>).__pages = [{ id: "pb", title: "Seite B" }];
+  });
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = await zumFeld(page);
+  await expect(editor).toHaveValue("Good morning A.");
+  await setze(page, "__failStore", true);
+  await editor.fill("Ohne Seite erhalten.");
+  await page.evaluate(() => sessionStorage.setItem("ohneA", "1"));
+  await page.reload();
+  const hinweis = page.getByTestId("correction-orphan");
+  await expect(hinweis).toContainText("Ohne Seite erhalten.");
+  expect(await namen(page, "tts_store_translation")).toEqual([]);
+  // Verwerfen gilt auch über das Neuladen hinweg.
+  await page.getByTestId("correction-orphan-discard").click();
+  await page.reload();
+  await expect(page.getByRole("navigation", { name: "Hauptnavigation" })).toBeVisible();
+  await page.waitForTimeout(800);
+  await expect(hinweis).toHaveCount(0);
 });
 
 // Übernahme der Fassung v2 (main legte Korrekturen ohne Seite ab).

@@ -2,12 +2,19 @@
 // Übersetzungskorrekturen für die ganze App. Jede Ansicht (auch eine neu
 // eingehängte) sieht dieselben offenen Texte; ein älterer Schreibauftrag einer
 // ausgehängten Ansicht kann einen neueren deshalb nicht überholen. Beim
-// Verstecken oder Schließen des Fensters wird sofort geschrieben.
+// Verstecken oder Schließen des Fensters wird sofort geschrieben, und jeder
+// unbestätigte Text steht außerdem im `localStorage` (Neuladen, Absturz).
 import { toast } from "sonner";
 
 import { commands } from "@/bindings";
+import i18n from "@/i18n";
 
-import { korrekturAblage, type KorrekturSchluessel } from "./korrekturAblage";
+import {
+  korrekturAblage,
+  speicherVormerkung,
+  unterSicherung,
+  type KorrekturSchluessel,
+} from "./korrekturAblage";
 import { stripPageMarks } from "./spokenScript";
 
 /** So lange wartet ein Übersetzungsstart auf die Bestätigung offener Korrekturen. */
@@ -29,8 +36,59 @@ export const appAblage = korrekturAblage(
     // Eine Meldung, solange die Wiederholungen scheitern.
     fehler: (_k, meldung) =>
       toast.error(meldung, { id: "tts-korrektur-ablage" }),
+    vormerkung: speicherVormerkung(() =>
+      typeof window === "undefined" ? null : window.localStorage,
+    ),
+    nichtVorgemerkt: () =>
+      toast.error(i18n.t("tts.translationStatus.correctionNotBuffered"), {
+        id: "tts-korrektur-vormerkung",
+      }),
   },
 );
+
+/** Gibt es die Seite eines offenen Textes noch? Seiten eines Buchs im
+ *  Papierkorb zählen nicht. Nicht prüfbar heißt: nein. */
+async function seiteFehlt(k: KorrekturSchluessel): Promise<boolean> {
+  const r = await commands.pagesList();
+  return r.status === "error" || !r.data.some((p) => p.id === k.seite);
+}
+
+/** Texte aus einer früheren Sitzung schreiben oder als verwaist anbieten. */
+export const nimmVormerkungWiederAuf = () =>
+  appAblage.wiederaufnehmen(seiteFehlt);
+
+/** Original der Seite, wie sie jetzt gespeichert ist (alter Stand: reiner Text). */
+async function originalDer(seite: string): Promise<string> {
+  const r = await commands.pageStateLoad(seite);
+  if (r.status === "error") throw new Error(r.error);
+  try {
+    const { text } = JSON.parse(r.data) as { text?: unknown };
+    return typeof text === "string" ? text : "";
+  } catch {
+    return r.data;
+  }
+}
+
+/**
+ * Buch löschen oder Zusammenführen (lva#1256): alle offenen Texte vorher
+ * festhalten und danach jedes Ziel prüfen, nicht nur die Seite, die die Aktion
+ * nennt (Nebenfassungen, Quellseiten). `neuesOriginal` ist die Seite, deren
+ * Original die Aktion ersetzen kann.
+ */
+export function beiBuchAenderung<T>(
+  aktion: () => Promise<T>,
+  neuesOriginal: string | null = null,
+): Promise<T> {
+  return unterSicherung(
+    appAblage,
+    () => true,
+    aktion,
+    async (k) =>
+      (await seiteFehlt(k)) ||
+      (k.seite === neuesOriginal &&
+        (await originalDer(k.seite)).trim() !== k.text.trim()),
+  );
+}
 
 /** Meldet jedes gelungene Schreiben; gibt die Abmeldung zurück. */
 export const beiGespeichert = (h: Gespeichert): (() => void) => {

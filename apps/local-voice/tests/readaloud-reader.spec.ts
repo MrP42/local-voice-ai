@@ -2645,6 +2645,43 @@ test("Live-Übersetzung: Sprache wählen zeigt die Übersetzung des Satzes an de
   await expect.poll(async () => (await calls(page, "reader_live_cancel")).length).toBeGreaterThan(0);
 });
 
+test("Live-Übersetzung: eine offene Korrektur der Seite wird vor der Bestellung gesichert (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("lva.ui.tts.view", "read");
+    window.localStorage.setItem("lva.ui.tts.rightHidden", "1");
+    // Aus der vorigen Sitzung vorgemerkt; ihr Ablegen hält bis __storeDone.
+    window.localStorage.setItem(
+      "lv.korrektur.test",
+      JSON.stringify({ schluessel: { seite: "p1", text: "Der Leuchtturm.", lang: "English" }, wert: "The lighthouse.", verwaist: false }),
+    );
+    const w = window as any;
+    const original = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      if (cmd === "tts_store_translation") {
+        w.__calls.push([cmd, args]);
+        return new Promise((resolve) => {
+          w.__storeDone = () => resolve(null);
+        });
+      }
+      if (cmd === "reader_live_translate") {
+        w.__calls.push([cmd, args]);
+        return new Promise(() => {});
+      }
+      if (cmd === "reader_live_cancel") return true;
+      return original(cmd, args);
+    };
+  });
+  await open(page);
+  await expect.poll(async () => (await calls(page, "tts_store_translation")).length).toBe(1);
+  await page.getByTestId("reader-player").getByTestId("reader-language").click();
+  await page.getByTestId("reader-language-panel").getByTestId("reader-live-en").click();
+  await expect(page.getByTestId("reader-live")).toContainText("Übersetzung des Satzes läuft");
+  await page.waitForTimeout(800);
+  expect(await calls(page, "reader_live_translate")).toEqual([]);
+  await page.evaluate(() => (window as unknown as { __storeDone: () => void }).__storeDone());
+  await expect.poll(async () => (await calls(page, "reader_live_translate")).length).toBe(1);
+});
+
 // Kontrollierte Fenster mit echten UTF-16-Satzbereichen; keine Modellantworten.
 const prepareLiveWindows = async (page: Page, delayedListener = false) => {
   await page.addInitScript((delay) => {

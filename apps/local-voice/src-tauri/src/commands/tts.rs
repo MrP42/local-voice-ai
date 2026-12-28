@@ -314,24 +314,31 @@ pub async fn tts_translate(
     text: String,
     target_lang: String,
     page_id: Option<String>,
+    job_id: Option<String>,
 ) -> Result<String, String> {
+    if let Some(kennung) = job_id.as_deref() {
+        crate::translator::startkennung_pruefen(kennung)?;
+    }
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_text(&text, &target_lang, page_id.as_deref())
+    tts.translate_text(&text, &target_lang, page_id.as_deref(), job_id.as_deref())
         .await
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
 /// beendet): Fortschritt, Arbeiter, bisher fertiger Text, Fehler, Warnungen.
 /// Die Oberflaeche holt sich damit den Stand zurueck, wenn sie neu geladen hat.
+/// Mit `job_id` (lva#1256): Auskunft zu genau diesem Start; `null` heisst noch
+/// nicht angekommen, nie „beendet“.
 #[tauri::command]
 #[specta::specta]
 pub fn tts_translate_job(
     app: AppHandle,
     text: String,
     target_lang: String,
+    job_id: Option<String>,
 ) -> Option<crate::translator::TranslateJob> {
     app.state::<Arc<TtsManager>>()
-        .translate_job_for(&text, &target_lang)
+        .translate_job_for(&text, &target_lang, job_id.as_deref())
 }
 
 /// Liegt fuer diesen Text in dieser Sprache schon eine Uebersetzung bereit?

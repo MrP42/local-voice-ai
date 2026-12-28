@@ -17,6 +17,7 @@ import {
   tracksOf,
 } from "./books";
 import type { AudioGroup } from "./audioGroups";
+import { loescheSeite } from "../reader/korrekturAblageApp";
 import { removeProgress, textProgressKey } from "./progress";
 import { primaryAudioKey } from "./editions";
 import { probeDuration } from "./probe";
@@ -659,7 +660,7 @@ export async function cleanupReplaced(before: LibraryBook): Promise<void> {
     : before.audio?.transcript_page_id;
   if (transcript && (before.text?.origin === "transcript" || before.text?.page_id !== transcript)) {
     removeProgress(textProgressKey(transcript));
-    await commands.pagesDelete(transcript);
+    await loescheSeite(transcript);
   }
 }
 

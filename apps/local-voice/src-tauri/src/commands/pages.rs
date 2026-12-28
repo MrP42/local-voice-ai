@@ -535,6 +535,35 @@ pub(crate) fn seiten_bestand(app: &AppHandle) -> Result<Vec<(String, String, boo
         .collect())
 }
 
+/// Alle Seiten des Index mit dem Ordner ihres Arbeitsstands, auch im Papierkorb der
+/// Bibliothek (lva#1256, Zuordnung der Fassung v2). `None`: Ort nicht eindeutig.
+pub(crate) fn seiten_ordner(app: &AppHandle) -> Result<Vec<(String, Option<PathBuf>)>, String> {
+    let _guard = lock_lesend()?;
+    let index = load_index(app)?;
+    let data = data_root(app)?;
+    Ok(index
+        .pages
+        .into_iter()
+        .map(|p| {
+            let buch = p.buch.as_deref();
+            let im_korb = buch.filter(|b| library_layout::buch_im_papierkorb(&data, b));
+            let ordner = match im_korb {
+                Some(b) => Some(
+                    data.join(library_layout::BIBLIOTHEK)
+                        .join(library_layout::BIBLIOTHEK_PAPIERKORB)
+                        .join(b)
+                        .join(library_layout::FASSUNGEN)
+                        .join(&p.id),
+                ),
+                None => page_lookup_in(app, &p.id, Some(buch))
+                    .ok()
+                    .map(|d| d.unwrap_or_else(|| data.join("projects").join(&p.id))),
+            };
+            (p.id, ordner)
+        })
+        .collect())
+}
+
 /// Seiten, deren Buch im Papierkorb der Bibliothek liegt, sind mit dem Buch entfernt
 /// (Löschkaskade, lva#365 P2b-2): sie bleiben im Index (Wiederherstellen bringt sie
 /// zurück), erscheinen aber nicht in der Seitenliste.

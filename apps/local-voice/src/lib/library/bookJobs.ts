@@ -104,7 +104,7 @@ async function erfrageKennung(
 ) {
   for (let warte = 500; offen(); warte = Math.min(warte * 2, 5000)) {
     const stand = await commands
-      .ttsTranslateJob(text, job.target!)
+      .ttsTranslateJob(text, job.target!, null)
       .catch(() => null);
     if (!offen()) return;
     if (stand?.running && stand.jobId && stand.pageId === job.pageId) {
@@ -166,20 +166,27 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const text = state.status === "ok" ? pageText(state.data) : "";
       if (!text.trim())
         return { job, ok: false, error: "book_ai:page_without_text" };
-      // Offene Korrekturen dieser Seite erst bestätigen (lva#1256).
       const passt = (k: { seite: string }) => k.seite === job.pageId;
-      if (!(await appAblage.schreibe(passt, KORREKTUR_FRIST_MS)))
-        return {
-          job,
-          ok: false,
-          error: i18n.t("tts.translationStatus.correctionsUnsaved"),
-        };
-      const r = await whenFree(job, async () => {
+      const r = await whenFree<string>(job, async () => {
+        // Offene Korrekturen dieser Seite vor JEDEM Versuch bestätigen
+        // (lva#1256): beim Warten auf den Kern kann getippt worden sein.
+        if (!(await appAblage.schreibe(passt, KORREKTUR_FRIST_MS)))
+          return {
+            status: "error",
+            error: i18n.t("tts.translationStatus.correctionsUnsaved"),
+          };
+        if (cancelled.has(job.id))
+          return { status: "error", error: "cancelled" };
         ownTranslation = job.id;
         ownKennung = stromKennung(text, job.target!);
         let offen = true;
         try {
-          const aufruf = commands.ttsTranslate(text, job.target!, job.pageId);
+          const aufruf = commands.ttsTranslate(
+            text,
+            job.target!,
+            job.pageId,
+            null,
+          );
           update(job.id, { imKern: true });
           void erfrageKennung(job, text, () => offen);
           return await aufruf;

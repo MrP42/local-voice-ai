@@ -1,12 +1,15 @@
 // lva#1256: Eine Korrektur, deren Seite gelöscht wurde, bevor sie gespeichert
 // war, bleibt hier sichtbar, bis sie ausdrücklich verworfen ist. Kopieren allein
 // entfernt sie nicht.
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/Button";
-import { appAblage } from "@/lib/reader/korrekturAblageApp";
+import {
+  appAblage,
+  nimmVormerkungWiederAuf,
+} from "@/lib/reader/korrekturAblageApp";
 
 export const KorrekturVerwaist = () => {
   const { t } = useTranslation();
@@ -14,6 +17,10 @@ export const KorrekturVerwaist = () => {
     appAblage.beiVerwaisten,
     appAblage.verwaiste,
   );
+  // Nur im Hauptfenster eingehängt: Vorgemerktes schreibt genau eine Stelle.
+  useEffect(() => {
+    void nimmVormerkungWiederAuf();
+  }, []);
   if (!eintraege.length) return null;
 
   const kopiere = (text: string) =>

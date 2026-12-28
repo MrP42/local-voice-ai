@@ -698,6 +698,7 @@
     "pageSaveFailedLost": "The page “{{title}}” could not be saved. Its latest text is not secured.",
     "translationLookupFailed": "The translation could not be loaded ({{error}}). The field stays locked so nothing is overwritten.",
     "translationStatus": {
+      "correctionNotBuffered": "The correction could not be buffered. Do not close the window until it is saved.",
       "jobMismatch": "This translation job is no longer running. Nothing was cancelled.",
       "otherSelection": "Nothing can be cancelled here: the running translation belongs to another page or language.",
       "cancelRequested": "Cancellation requested. The field stays locked until the end of the translation is confirmed.",
@@ -711,7 +712,7 @@
     },
     "translationLookupTimeout": "timed out",
     "correctionOrphan": {
-      "text": "The page was deleted. This correction of the translation was not saved:",
+      "text": "This page no longer exists in this form (deleted or changed). This correction of the translation was not saved:",
       "copy": "Copy",
       "discard": "Discard",
       "copied": "Copied.",
@@ -1083,6 +1084,7 @@
           "translation_failed": "Translation failed.",
           "unusable_reply": "The model returned no usable translation.",
           "source_invalid": "This text cannot be translated live.",
+          "corrections_unsaved": "The latest corrections of this page are not saved yet. Live translation was not started.",
           "failed": "Live translation failed."
         }
       },
