@@ -3025,7 +3025,7 @@ pub(crate) fn leerer_raum(klasse: &str, art9: bool, z: Ziel) -> Szene {
 async fn leerer_raum_je_klasse_cloud_gesperrt_lokal_frei() {
     for (klasse, art9, cloud, _) in RAUM_FAELLE {
         let s = leerer_raum(klasse, art9, ziel(false));
-        let r = s.tor.vor_versand(auftrag("r1", "g1", vec[], "F")).await;
+        let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
         assert_eq!(
             r.as_ref().err(),
             (!cloud).then_some(&Abbruch::Klasse { code: CODE_KLASSE }),
@@ -3036,7 +3036,7 @@ async fn leerer_raum_je_klasse_cloud_gesperrt_lokal_frei() {
         s.ziele.setzen(ziel(true));
         assert!(
             s.tor
-                .vor_versand(auftrag("r2", "g1", vec[], "F"))
+                .vor_versand(auftrag("r2", "g1", vec![], "F"))
                 .await
                 .is_ok(),
             "lokal: {klasse}, Art. 9: {art9}"
@@ -3050,7 +3050,7 @@ async fn antwort_aus_leerem_raum_traegt_die_raumklasse() {
         let s = leerer_raum(klasse, art9, ziel(true));
         let f = s
             .tor
-            .vor_versand(auftrag("r1", "g1", vec[], "F"))
+            .vor_versand(auftrag("r1", "g1", vec![], "F"))
             .await
             .unwrap();
         s.tor
@@ -3071,7 +3071,7 @@ async fn antwort_aus_leerem_personal_raum_geht_nach_herabstufung_nicht_an_die_cl
     let s = leerer_raum("PERSONAL", false, ziel(true));
     let f = s
         .tor
-        .vor_versand(auftrag("r1", "g1", vec[], "F"))
+        .vor_versand(auftrag("r1", "g1", vec![], "F"))
         .await
         .unwrap();
     s.tor.abschliessen(f.schein, ANTWORT).await.unwrap();
@@ -3082,7 +3082,7 @@ async fn antwort_aus_leerem_personal_raum_geht_nach_herabstufung_nicht_an_die_cl
         .vor_versand(auftrag(
             "r2",
             "g1",
-            vec[nutzer("F"), antwort(ANTWORT)],
+            vec![nutzer("F"), antwort(ANTWORT)],
             "weiter",
         ))
         .await
