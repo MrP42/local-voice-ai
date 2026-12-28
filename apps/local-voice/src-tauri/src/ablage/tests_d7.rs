@@ -54,7 +54,7 @@ impl Env {
     }
 
     fn lauf(&self, ocr: Option<ocr::Kennung>, test: Option<&str>) -> verknuepft::Lauf {
-        verknuepft::rueckstellungen_vergessen();
+        verknuepft::rueckstellungen_vergessen(&self.a);
         let l = verknuepft::lauf(
             &self.a,
             &kind(test),
@@ -628,7 +628,7 @@ fn eigene_ablage_wartung_und_sync_sehen_nichts() {
     // Der vollständige Textlauf der Ablage nimmt die verknüpften Ordner mit (zweite Phase).
     e.schreiben("neu.txt", b"Kiebitz im Feld");
     verknuepft::abtasten(&e.a, &id).unwrap();
-    verknuepft::rueckstellungen_vergessen();
+    verknuepft::rueckstellungen_vergessen(&e.a);
     let l = textfassung::lauf(
         &e.a,
         &kind(None),
@@ -1004,7 +1004,7 @@ fn totes_programm() -> super::textlauf::Programm {
 }
 
 fn lauf_mit(e: &Env, prog: &super::textlauf::Programm) -> verknuepft::Lauf {
-    verknuepft::rueckstellungen_vergessen();
+    verknuepft::rueckstellungen_vergessen(&e.a);
     verknuepft::lauf(
         &e.a,
         prog,
@@ -1279,7 +1279,7 @@ fn rueckstellung_einer_online_gewordenen_datei_entfaellt_bei_der_hydrierung() {
     // Wettlauf: nach dem Abtasten wird die Datei wieder online (nur das Handle sieht es). Der Lauf liest
     // nichts, stellt die Datei in diesem Prozess zurück und trägt nichts ein.
     eintrag::naht::handle_setzen(&p, NUR_ONLINE_DATEI, ONEDRIVE_TAG);
-    verknuepft::rueckstellungen_vergessen();
+    verknuepft::rueckstellungen_vergessen(&e.a);
     let nochmal = || {
         verknuepft::lauf(
             &e.a,

@@ -10464,6 +10464,7 @@
       "replaces": "„{{title}}“ hat schon ein Hörbuch ({{count}} Dateien). Es wird dabei ersetzt, seine Hörposition beginnt von vorn.",
       "orderHint": "Reihenfolge der Teile:",
       "keepHint": "Die einzelnen Einträge verschwinden, ihre Hördateien bleiben als Teile erhalten. Offene Transkriptionen laufen weiter.",
+      "disabled": "Hörbücher zusammenführen ist vorübergehend gesperrt, weil dabei Dateien verloren gehen können. Es wird mit einem der nächsten Updates wieder freigegeben. Importieren, Anhängen und Sprachfassungen funktionieren weiter.",
       "confirm": "Zusammenführen",
       "working": "Wird zusammengeführt …",
       "done": "„{{title}}“: {{count}} Einträge zusammengeführt.",
