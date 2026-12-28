@@ -140,7 +140,7 @@ fn audiobook_run_draft_database_is_adopted_once() {
     assert_eq!(cursor, 160000);
 }
 
-/// Eine heutige Datenbank im Stand 24 (bis P5) gilt nicht als Entwurf.
+/// Eine heutige Datenbank im Stand 24 (bis Terminfindung) gilt nicht als Entwurf.
 #[test]
 fn current_database_at_version_24_is_not_a_draft() {
     let mut conn = Connection::open_in_memory().unwrap();

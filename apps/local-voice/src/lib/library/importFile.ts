@@ -443,6 +443,15 @@ async function statusOfJob(job: string): Promise<string | null | undefined> {
   return r.status === "ok" ? r.data : undefined;
 }
 
+/**
+ * Nachweislich nicht fortsetzbar (Codex #1269): Aufnahme oder Quelle fehlt,
+ * oder ein Altauftrag ist gescheitert statt gestoppt. Nur dann wird ein
+ * Ersatz angelegt. Jeder andere Fehler (Auftrag stoppt noch, belegt,
+ * Datenbank- oder Aufruffehler) lässt das Original samt Teiltranskript stehen.
+ */
+const REPLACEABLE = new Set(["audio_missing", "import_source_missing", "not_cancelled"]);
+const keepsOriginal = (error: string) => !REPLACEABLE.has(error);
+
 /** Bücher, für die gerade ein Fortsetzen läuft (kein zweites parallel). */
 const resuming = new Set<string>();
 
@@ -507,8 +516,16 @@ async function resumeLocked(
       try {
         const resumed = await commands.meetingsContinue(id);
         if (resumed.status === "ok") statuses.set(id, "queued");
-      } catch {
-        // Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.
+        if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {
+          // Nicht nachweislich unfortsetzbar (Codex #1269): das Original samt
+          // Teiltranskript und Cursor bleibt, kein Ersatz, nichts geloescht.
+          statuses.set(id, "stopping");
+          onWarning?.(audiobookError(resumed.error));
+        }
+      } catch (e) {
+        // Ausgang unklar (Aufruf gescheitert, Antwort verloren): nichts ersetzen.
+        statuses.set(id, "stopping");
+        onWarning?.(audiobookError(String((e as { message?: unknown } | null)?.message ?? e)));
       }
     }
   }

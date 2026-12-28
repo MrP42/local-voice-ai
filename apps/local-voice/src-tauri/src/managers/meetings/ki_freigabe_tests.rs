@@ -915,8 +915,19 @@ fn upgrade_historischer_stand(version: usize) {
             "calendar_event_attendees",
             "meeting_calendar_links",
         ] {
+            // Nur die Spalten des historischen Stands: die heutige Quelle hat
+            // spaetere Spalten (z. B. audio_state, capture_started_at).
+            let cols: Vec<String> = conn
+                .prepare(&format!("SELECT name FROM main.pragma_table_info('{table}')"))
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(!cols.is_empty(), "{table} fehlt im historischen Stand");
+            let cols = cols.join(", ");
             conn.execute_batch(&format!(
-                "INSERT INTO {table} SELECT * FROM fixture.{table};"
+                "INSERT INTO {table} ({cols}) SELECT {cols} FROM fixture.{table};"
             ))
             .unwrap();
         }

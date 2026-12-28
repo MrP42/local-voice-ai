@@ -8,6 +8,11 @@ import { mergeSections } from "../src/lib/library/sections.ts";
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const imports = read("src/lib/library/importFile.ts");
 
+/** Die echte Liste aus importFile.ts. */
+function realReplaceable() {
+  return runInNewContext(imports.match(/const REPLACEABLE = (new Set\([^;]*\));/)[1]);
+}
+
 function functionSource(source, name) {
   const start = source.indexOf(name);
   assert.ok(start >= 0);
@@ -27,6 +32,8 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
     pendingJobs: () => [part.job],
     statusOfJob: async () => status,
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
+    // Die echte Regel aus importFile.ts, nicht nachgebaut.
+    keepsOriginal: runInNewContext(`(${stripTypeScriptTypes(imports.match(/const keepsOriginal = ([\s\S]*?);\n/)[1])})`, { REPLACEABLE: realReplaceable() }),
     audiobookError: (error) => error,
     tracksOf: () => [track],
     pathsOf: () => book.audio_paths,
@@ -52,7 +59,9 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
         flow.push("resume");
         calls.push(["resume", id]);
         if (resumeError === "throw") throw new Error("synthetic");
-        return resumeError ? { status: "error", error: "synthetic" } : { status: "ok" };
+        if (resumeError === "job_stopping") return { status: "error", error: "job_stopping" };
+        // Ein nachweislich nicht fortsetzbarer Teil (Quelle fehlt).
+        return resumeError ? { status: "error", error: "audio_missing" } : { status: "ok" };
       },
       meetingsImportAudiobookPart: async () => {
         calls.push("replacement");
@@ -94,7 +103,14 @@ for (const sectioned of [false, true]) {
     assert.deepEqual(actual.calls, [["resume", "synthetic-job"], "replacement"]);
     assert.equal(actual.result, actual.book);
   });
-  for (const failure of [true, "throw"]) {
+  test(`a thrown continue keeps the original ${sectioned ? "section" : "track"}, with counterprobe`, async () => {
+    const actual = await retry(resumeSource, "failed", sectioned, "throw", true);
+    assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
+    assert.deepEqual(actual.warnings, ["synthetic"]);
+    const counter = await retry(resumeSource.replace('statuses.set(id, "stopping");\n        onWarning?.(audiobookError(String(', 'onWarning?.(audiobookError(String('), "failed", sectioned, "throw", true);
+    assert.ok(counter.calls.includes("replacement"), "without the guard an unclear outcome is replaced");
+  });
+  for (const failure of [true]) {
     test(`rejected resume (${failure}) saves replacement before deleting old ${sectioned ? "section" : "track"}, with counterprobe`, async () => {
       const actual = await retry(resumeSource, "failed", sectioned, failure, true);
       assert.deepEqual(actual.calls.slice(0, 2), [["resume", "synthetic-job"], "replacement"]);
@@ -114,6 +130,18 @@ for (const sectioned of [false, true]) {
     assert.equal(actual.calls[0], "replacement");
     assert.equal(actual.calls[1][0], "save");
     assert.deepEqual(actual.calls[2], ["delete", "synthetic-job"]);
+  });
+}
+
+for (const sectioned of [false, true]) {
+  test(`a still stopping ${sectioned ? "section" : "track"} keeps its original, with counterprobe`, async () => {
+    const actual = await retry(resumeSource, "cancelled", sectioned, "job_stopping", true);
+    assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
+    assert.deepEqual(actual.warnings, ["job_stopping"]);
+    const guard = 'if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {';
+    assert.ok(resumeSource.includes(guard));
+    const counter = await retry(resumeSource.replace(guard, "if (false) {"), "cancelled", sectioned, "job_stopping", true);
+    assert.ok(counter.calls.some((c) => Array.isArray(c) && c[0] === "delete"), "without the guard the original is deleted");
   });
 }
 
@@ -157,6 +185,7 @@ async function mixedRetry(source, sectioned, saveFailure = false) {
     pendingJobs: () => ids,
     statusOfJob: async () => "failed",
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
+    keepsOriginal: runInNewContext(`(${stripTypeScriptTypes(imports.match(/const keepsOriginal = ([\s\S]*?);\n/)[1])})`, { REPLACEABLE: realReplaceable() }),
     audiobookError: (error) => error,
     tracksOf: (audio) => audio.tracks,
     pathsOf: () => tracks.map((t) => t.file),
@@ -172,7 +201,7 @@ async function mixedRetry(source, sectioned, saveFailure = false) {
       meetingsGetAudiobookRunJobInfo: async () => ({ status: "ok", data: ids.map((id) => ({ meeting_id: id, run_id: `run-${id}` })) }),
       meetingsContinue: async (id) => {
         calls.push(["resume", id]);
-        return { status: id === "resumed" ? "ok" : "error" };
+        return id === "resumed" ? { status: "ok" } : { status: "error", error: "not_cancelled" };
       },
       meetingsImportAudiobookPart: async (_path, start, _end, runId) => replacement(ids[start / 1000], runId),
       librarySave: async (next) => {

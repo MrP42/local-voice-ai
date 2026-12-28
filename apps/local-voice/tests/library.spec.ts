@@ -3245,6 +3245,34 @@ test("In Arbeit: Stand „12 von 36“ nennt, wie viele parallel laufen", async 
   await expect(card).toContainText("Transkription 12 von 36 · 4 parallel");
 });
 
+test("Fortsetzen: stoppt der alte Lauf noch, bleibt das Original samt Teiltranskript", async ({ page }) => {
+  const parts = [
+    sectionPart("m61", 0, 62_000, 0, 60_000),
+    sectionPart("m62", 58_000, 122_000, 60_000, null),
+  ];
+  await addBooks(page, [sectioned("book_s", "Der Bau", parts, 120_000)]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("m61", "m62");
+    w.__jobStatus["m61"] = "ready";
+    w.__jobStatus["m62"] = "cancelled";
+    // Gerade abgebrochen: der alte Thread ist noch belegt (Codex #1269).
+    w.__continueError = "job_stopping";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Bau“: Details öffnen" }).click();
+  const detail = page.getByTestId("library-detail");
+  await detail.getByRole("tab", { name: "Fassungen" }).click();
+  await detail.getByRole("button", { name: "Fehlende Teile transkribieren" }).click();
+  await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m62" }]);
+  await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+  // Kein Ersatzimport, nichts gelöscht, keine Verweise umgeschrieben.
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  expect(await calls(page, "library_save")).toHaveLength(0);
+});
+
 for (const restart of [false, true]) {
   test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung neu gestartet" : "am Cursor fortgesetzt"}`, async ({ page }) => {
     const parts = [
