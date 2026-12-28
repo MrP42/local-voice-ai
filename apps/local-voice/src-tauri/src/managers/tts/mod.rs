@@ -2891,10 +2891,12 @@ async fn run_translate_job(
         &observer,
     )
     .await;
-    tracker.finish(&outcome);
     if let Ok(done) = &outcome {
         let _ = write_translation(&app, &key, &done.text);
     }
+    // Erst ablegen, dann „fertig“: wer den Auftrag als beendet sieht, muss die
+    // Übersetzung auch lesen können (lva#1256).
+    tracker.finish(&outcome);
     let _ = app.emit(
         "llm-activity",
         serde_json::json!({ "busy": false, "error": outcome.as_ref().err().cloned() }),

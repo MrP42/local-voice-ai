@@ -251,6 +251,7 @@ import {
 } from "@/lib/reader/pasteLog";
 import type { IsbnBook, LibraryBook, TranslateJob } from "@/bindings";
 import { bindPageStateLive, getPageStateStore } from "@/lib/reader/pageStore";
+import { meldeSicherer } from "@/lib/beenden";
 import { PageSaveError } from "@/lib/reader/pageState";
 import {
   READER_FONTS,
@@ -379,6 +380,15 @@ const translationHistoryKey = (
   // Das Original selbst, kein Prüfwert: „Af“ und „FA“ trafen denselben Wert.
   return `${page ?? "-"}\u0000translation\u0000${lang}\u0000${original.trim()}`;
 };
+
+/** Wache über den laufenden Auftrag (lva#1256): Abstand der Abfragen, Frist je
+ *  Abfrage, und wie oft in Folge eine scheitern bzw. keinen laufenden Auftrag
+ *  melden darf, ehe der Abschluss ohne Rückgabe des Aufrufs läuft. */
+const WACHE_ABSTAND_MS = 2000;
+const WACHE_ABFRAGE_FRIST_MS = 10000;
+const WACHE_GESCHEITERT_MAX = 3;
+const WACHE_BEENDET_MAX = 3;
+const WACHE_OHNE_AUFTRAG_MAX = 30;
 
 /** Läuft eine Anfrage nicht in `ms` ab, gilt sie als gescheitert (lva#1249). */
 const mitFrist = <T,>(p: Promise<T>, ms: number): Promise<T> =>
@@ -1019,8 +1029,8 @@ export const TtsSettings = () => {
     // der Generation, in der er begann (lva#1256).
     if (!feldBereitJetzt(gen)) return false;
     setTranslation(next);
-    // Ein Teilergebnis (Fehler/Abbruch) wird nie als fertige Übersetzung abgelegt.
-    if (translatePartialRef.current) return true;
+    // Ein Teilergebnis bleibt gesperrt (der Abschluss gibt nie beides zugleich
+    // frei), also ist jede hier angenommene Änderung abzulegen (lva#1256).
     const k = feldSchluessel();
     if (!k) return true;
     // Gleich dem Gespeicherten genügt nur, wenn nichts Neueres offen ist: sonst
@@ -1052,24 +1062,7 @@ export const TtsSettings = () => {
       setTransformProgress(e.payload);
       if (!resyncJob.current || Date.now() - last < 1000) return;
       last = Date.now();
-      // Seite und Schlüssel beim Senden merken: kommt die Antwort nach einem
-      // Seitenwechsel, gehört der Teiltext nicht zur neuen Seite (lva#1250).
-      const stand = ladestandRef.current();
-      const schluessel = translationKey(textRef.current, targetLangRef.current);
-      void fetchTranslateJob(textRef.current, targetLangRef.current).then(
-        (job) => {
-          if (!resyncJob.current || !job?.partial) return;
-          if (
-            !gehoertZumAuftragRef.current(auftragRef.current?.kennung) ||
-            !giltNochRef.current(stand) ||
-            translationKey(textRef.current, targetLangRef.current) !==
-              schluessel
-          )
-            return;
-          savedTranslation.current = job.partial;
-          setTranslation(job.partial);
-        },
-      );
+      holeTeilstandRef.current();
     });
     return () => void un.then((off) => off());
   }, []);
@@ -1129,8 +1122,9 @@ export const TtsSettings = () => {
   /**
    * Der eine Übersetzungsauftrag dieser Ansicht (lva#1256). Ereignisse zählen
    * nur mit seiner Kennung (auch Cachetreffer, auch neben einer
-   * Bibliotheksübersetzung), sein Ende wird genau einmal behandelt, danach
-   * wird immer neu gelesen: nach Erfolg, Abbruch und Fehler.
+   * Bibliotheksübersetzung). Sein Ende läuft immer und genau einmal durch
+   * `schliesseAuftragAb`; danach liest der Leser (unten) die AKTUELLE Auswahl
+   * neu und gibt das Feld erst dann frei oder lässt es gesperrt.
    */
   type Auftrag = {
     nr: number;
@@ -1142,9 +1136,22 @@ export const TtsSettings = () => {
      *  das Ende-Ereignis (das kommt vorher und trägt keinen Text). */
     eigen: boolean;
     beendet: boolean;
+    /** Ist ein Teil der Übersetzung im Feld angekommen? */
+    hatTeil: boolean;
   };
+  type Ergebnis =
+    | { ok: true; daten?: string }
+    | { ok: false; fehler: string };
   const auftragRef = useRef<Auftrag | null>(null);
   const auftragNr = useRef(0);
+  /** Ende eines Auftrags, das der Leser noch auf seine Auswahl anwenden muss. */
+  const abschlussRef = useRef<{
+    auftrag: Auftrag;
+    ergebnis: Ergebnis;
+  } | null>(null);
+  const [abschlussNr, setAbschlussNr] = useState(0);
+  const wacheUhr = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(wacheUhr.current), []);
   const neuerAuftrag = (
     stand: Ladestand,
     original: string,
@@ -1160,100 +1167,159 @@ export const TtsSettings = () => {
       kennung: stromKennung(original, lang),
       eigen,
       beendet: false,
+      hatTeil: false,
     };
     return nr;
   };
+  /** Gehört die Auswahl gerade zum Auftrag (Seite, Original, Sprache)? */
+  const passtAuftrag = (a: Auftrag) =>
+    giltNochRef.current(a.stand) &&
+    textRef.current === a.original &&
+    targetLangRef.current === a.lang;
   const gehoertZumAuftrag = (kennung: unknown) => {
     const a = auftragRef.current;
-    return (
-      !!a &&
-      !a.beendet &&
-      kennung === a.kennung &&
-      giltNochRef.current(a.stand) &&
-      textRef.current === a.original &&
-      targetLangRef.current === a.lang
-    );
+    return !!a && !a.beendet && kennung === a.kennung && passtAuftrag(a);
   };
-  const beendeAuftrag = async (
-    nr: number,
-    ergebnis: { ok: true; daten?: string } | { ok: false; fehler: string },
-  ) => {
+  /** DER eine Abschluss: Erfolg, Abbruch, Fehler, geworfenes `Error` und Frist
+   *  laufen hierher. Er beendet den Auftragszustand, hält das Feld gesperrt und
+   *  lässt den Leser die aktuelle Auswahl neu lesen; erst der gibt frei. */
+  const schliesseAuftragAb = (nr: number, ergebnis: Ergebnis) => {
     const a = auftragRef.current;
     if (!a || a.nr !== nr || a.beendet) return;
     a.beendet = true;
+    window.clearTimeout(wacheUhr.current);
+    sperreFeld();
+    leseNr.current += 1;
     resyncJob.current = false;
+    streamKey.current = "";
+    streamStand.current = null;
     translatingRef.current = false;
     setTranslating(false);
     setTransformProgress(null);
-    const key = translationKey(a.original, a.lang);
-    const passt = () =>
-      giltNochRef.current(a.stand) &&
-      textRef.current === a.original &&
-      targetLangRef.current === a.lang;
-    if (!passt()) {
-      // Inzwischen anderes gewählt: das Ergebnis liegt im Zwischenspeicher und
-      // erscheint beim Zurückschalten, nicht im falschen Feld.
-      if (streamKey.current === key) streamKey.current = "";
-      if (ergebnis.ok) addTranslatedLang(a.lang);
-      else if (ergebnis.fehler !== TRANSFORM_CANCELLED)
-        setLastError(ergebnis.fehler);
-      return;
+    const passt = passtAuftrag(a);
+    if (!ergebnis.ok && ergebnis.fehler === TRANSFORM_CANCELLED) {
+      if (passt) toast.info(t("tts.transform.cancelled"));
+    } else if (!ergebnis.ok && !(passt && a.hatTeil)) {
+      // Mit Teilstand zeigt der Leser den Fehler dort an.
+      setLastError(ergebnis.fehler);
     }
-    const teil =
-      streamRef.current.contiguous > 0 || translationRef.current.length > 0;
-    if (!ergebnis.ok) {
-      const cancelled = ergebnis.fehler === TRANSFORM_CANCELLED;
-      if (cancelled) toast.info(t("tts.transform.cancelled"));
-      if (teil) {
-        // Das Gestreamte bleibt sichtbar; „Fortsetzen“ ruft die Übersetzung
-        // erneut auf, fertige Abschnitte kommen aus dem Backend sofort zurück.
-        setTranslatePartial({
-          kind: cancelled ? "cancelled" : "error",
-          message: cancelled ? "" : ergebnis.fehler,
-        });
-        addTranslatedLang(a.lang);
-      } else if (!cancelled) {
-        setLastError(ergebnis.fehler);
-      }
-    } else if (streamKey.current === key) {
-      streamKey.current = "";
-    }
-    // Immer neu lesen: die Korrektur der Seite und offene Texte gehen vor.
-    const lesung = ++leseNr.current;
-    const gelesen = await mitFrist(
-      leseUebersetzungRef.current(a.stand.seite, a.original, a.lang),
-      15000,
-    ).catch(
-      () => ({ ok: false, fehler: t("tts.translationLookupTimeout") }) as const,
-    );
-    if (lesung !== leseNr.current || !passt()) return;
-    if (!gelesen.ok) {
-      // Unlesbar ist nicht „nicht da“: gesperrt, „Erneut laden“ (lva#1249).
-      setLesefehler({
-        stand: a.stand,
-        text: a.original,
-        lang: a.lang,
-        fehler: gelesen.fehler,
-      });
-      return;
-    }
-    const wert = gelesen.wert ?? (ergebnis.ok ? (ergebnis.daten ?? null) : null);
-    // Abbruch ohne gespeicherte Fassung: der Teilstand bleibt nur sichtbar.
-    if (wert === null && teil) return;
-    setLesefehler(null);
-    gibFeldFrei(a.stand, a.original, a.lang, wert);
-    if (wert) addTranslatedLang(a.lang);
-    if (!ergebnis.ok) return;
-    setTab("translation");
-    // Die Sprecher des Originals stehen noch drin: Stimmen der Zielsprache
-    // vorschlagen, sobald es Sprecher gibt.
-    if (wert && speakersInTextRef.current(wert))
-      void openSpeakerSwapRef.current(wert);
+    // Die Fassung liegt im Zwischenspeicher, auch wenn gerade anderes offen ist.
+    if (
+      ergebnis.ok &&
+      (a.stand.seite === textSeite.current || textRef.current === a.original)
+    )
+      addTranslatedLang(a.lang);
+    abschlussRef.current = { auftrag: a, ergebnis };
+    setAbschlussNr((n) => n + 1);
   };
-  const beendeAuftragRef = useRef(beendeAuftrag);
-  beendeAuftragRef.current = beendeAuftrag;
+  const schliesseAuftragAbRef = useRef(schliesseAuftragAb);
+  schliesseAuftragAbRef.current = schliesseAuftragAb;
   const gehoertZumAuftragRef = useRef(gehoertZumAuftrag);
   gehoertZumAuftragRef.current = gehoertZumAuftrag;
+  /** Wache über den Auftrag: kommt weder die Rückgabe noch das Ende-Ereignis
+   *  (verloren, hängt), fragt sie beim Kern nach und schließt selbst ab. */
+  const starteWache = (nr: number) => {
+    let gescheitert = 0;
+    let ohneAuftrag = 0;
+    const weiter = () => {
+      wacheUhr.current = window.setTimeout(
+        () => void pruefe(),
+        WACHE_ABSTAND_MS,
+      );
+    };
+    const pruefe = async () => {
+      const a = auftragRef.current;
+      if (!a || a.nr !== nr || a.beendet) return;
+      let job: TranslateJob | null | undefined;
+      try {
+        job = await mitFrist(
+          commands.ttsTranslateJob(a.original, a.lang),
+          WACHE_ABFRAGE_FRIST_MS,
+        );
+      } catch {
+        job = undefined;
+      }
+      if (auftragRef.current !== a || a.beendet) return;
+      const ende = (ergebnis: Ergebnis) =>
+        schliesseAuftragAbRef.current(nr, ergebnis);
+      const frist = t("tts.translationLookupTimeout");
+      if (job === undefined) {
+        gescheitert += 1;
+        if (gescheitert >= WACHE_GESCHEITERT_MAX) {
+          ende({ ok: false, fehler: frist });
+          return;
+        }
+      } else {
+        gescheitert = 0;
+        if (job?.running) ohneAuftrag = 0;
+        else if (!a.eigen) {
+          ende(job?.error ? { ok: false, fehler: job.error } : { ok: true });
+          return;
+        } else {
+          // Der eigene Aufruf hat noch nicht geantwortet: ihm Zeit lassen.
+          ohneAuftrag += 1;
+          const max = job ? WACHE_BEENDET_MAX : WACHE_OHNE_AUFTRAG_MAX;
+          if (ohneAuftrag >= max) {
+            if (job && !job.error) ende({ ok: true });
+            else ende({ ok: false, fehler: job?.error ?? frist });
+            return;
+          }
+        }
+      }
+      weiter();
+    };
+    window.clearTimeout(wacheUhr.current);
+    weiter();
+  };
+  /** Auftragsstart (Übersetzen und Wiederaufnahme): Feld sperren, laufende
+   *  Lesungen entwerten, Wache stellen. */
+  const beginneAuftrag = (
+    stand: Ladestand,
+    original: string,
+    lang: string,
+    eigen: boolean,
+  ) => {
+    sperreFeld();
+    leseNr.current += 1;
+    abschlussRef.current = null;
+    const nr = neuerAuftrag(stand, original, lang, eigen);
+    translatingRef.current = true;
+    setTranslating(true);
+    setTranslatePartial(null);
+    streamKey.current = translationKey(original, lang);
+    streamStand.current = stand;
+    streamRef.current = emptyStream();
+    resyncJob.current = false;
+    starteWache(nr);
+    return nr;
+  };
+  /** Teilstand der laufenden Übersetzung nachführen (Wiederaufnahme, Rückkehr).
+   *  Jede Anfrage trägt beim SENDEN Auftrag und Folge; eine überholte Antwort
+   *  verfällt, ein älterer Stand springt nicht zurück (lva#1256). */
+  const teilFolge = useRef(0);
+  const teilAngewandt = useRef(0);
+  const holeTeilstand = () => {
+    const a = auftragRef.current;
+    if (!a || a.beendet) return;
+    const folge = ++teilFolge.current;
+    void fetchTranslateJob(a.original, a.lang).then((job) => {
+      if (
+        auftragRef.current !== a ||
+        folge < teilAngewandt.current ||
+        !resyncJob.current ||
+        !job?.partial ||
+        !gehoertZumAuftragRef.current(a.kennung)
+      )
+        return;
+      teilAngewandt.current = folge;
+      a.hatTeil = true;
+      feldFuer(streamKey.current);
+      savedTranslation.current = job.partial;
+      setTranslation(job.partial);
+    });
+  };
+  const holeTeilstandRef = useRef(holeTeilstand);
+  holeTeilstandRef.current = holeTeilstand;
 
   useEffect(() => {
     // Nur Ereignisse des eigenen Auftrags, erkannt an der Kennung (lva#1256).
@@ -1274,6 +1340,7 @@ export const TtsSettings = () => {
       if (!matches(e.payload) || resyncJob.current) return;
       streamRef.current = addChunk(streamRef.current, e.payload);
       const next = streamText(streamRef.current);
+      if (next && auftragRef.current) auftragRef.current.hatTeil = true;
       // Nie als „gespeichert“ zurückschreiben: Teilergebnisse gehören nicht in den Zwischenspeicher.
       savedTranslation.current = next;
       feldFuer(streamKey.current);
@@ -1301,7 +1368,7 @@ export const TtsSettings = () => {
       setTranslateWarnings((warnings ?? []).map(warningText));
       // Wartet `translateText` selbst, gilt dessen Rückgabe (einmal, mit Text).
       if (a.eigen) return;
-      void beendeAuftragRef.current(
+      schliesseAuftragAbRef.current(
         a.nr,
         ok ? { ok: true } : { ok: false, fehler: error ?? "" },
       );
@@ -1309,42 +1376,32 @@ export const TtsSettings = () => {
     return () => void un.then((off) => off());
   }, []);
   // Beim Öffnen einen laufenden Auftrag wieder aufnehmen (Rückkehr zur Seite).
+  const wiederaufnahmeNr = useRef(0);
   useEffect(() => {
     if (!text.trim() || !pageLoaded.current) return;
     let abandoned = false;
     const stand = ladestand();
+    const abfrage = ++wiederaufnahmeNr.current;
     void fetchTranslateJob(text, targetLang).then((job) => {
-      if (abandoned || !job?.running) return;
+      // Nur die neueste Abfrage, und nur für die AKTUELLE Auswahl: eine alte
+      // Antwort sperrt nichts und entwertet keine neue Lesung (lva#1256).
+      if (abandoned || abfrage !== wiederaufnahmeNr.current || !job?.running)
+        return;
       if (translatingRef.current) return;
-      if (!giltNoch(stand)) return;
-      sperreFeld();
-      leseNr.current += 1;
-      const nr = neuerAuftrag(stand, text, targetLang, false);
+      if (
+        !giltNoch(stand) ||
+        textRef.current !== text ||
+        targetLangRef.current !== targetLang
+      )
+        return;
+      beginneAuftrag(stand, text, targetLang, false);
       resyncJob.current = true;
-      translatingRef.current = true;
-      streamKey.current = translationKey(text, targetLang);
-      streamStand.current = stand;
       feldFuer(streamKey.current);
-      savedTranslation.current = job.partial ?? "";
-      setTranslating(true);
-      setTranslation(job.partial ?? "");
+      const teil = job.partial ?? "";
+      if (teil && auftragRef.current) auftragRef.current.hatTeil = true;
+      savedTranslation.current = teil;
+      setTranslation(teil);
       setTab("translation");
-      // Endete der Auftrag zwischen Abfrage und Anmeldung, kam sein Ende-Ereignis
-      // vor der Anmeldung: nachfragen, bis er fertig ist, dann neu lesen.
-      const wache = () => {
-        const a = auftragRef.current;
-        if (!a || a.nr !== nr || a.beendet) return;
-        void fetchTranslateJob(a.original, a.lang).then((j) => {
-          const jetzt = auftragRef.current;
-          if (!jetzt || jetzt.nr !== nr || jetzt.beendet) return;
-          if (j?.running) {
-            window.setTimeout(wache, 2000);
-            return;
-          }
-          void beendeAuftragRef.current(nr, { ok: true });
-        });
-      };
-      window.setTimeout(wache, 2000);
     });
     return () => {
       abandoned = true;
@@ -1549,28 +1606,50 @@ export const TtsSettings = () => {
   // Beim Wechsel der Sprache (oder des Originaltexts) zeigen, was schon da
   // ist — ohne eine neue Uebersetzung anzustossen. Genau dafuer liegt der
   // Zwischenspeicher auf Platte: hin und her schalten kostet nichts.
+  //
+  // Das ist der EINE Leser (lva#1256): auch nach dem Ende eines Auftrags liest
+  // nur er, für die dann aktuelle Auswahl, und nur er gibt das Feld frei.
+  const auswahlRef = useRef("");
   useEffect(() => {
     let abandoned = false;
     // Jeder Wechsel von Seite, Original oder Sprache sperrt das Feld, bis die
     // Abfrage für genau diese Auswahl gelungen ist (lva#1256).
     sperreFeld();
     const lesung = ++leseNr.current;
+    // Ein Teilstand gehört zur Auswahl, für die er entstand.
+    const auswahl = `${pageLoadTick}\u0000${targetLang}\u0000${text}`;
+    const neueAuswahl = auswahlRef.current !== auswahl;
+    auswahlRef.current = auswahl;
+    if (neueAuswahl) setTranslatePartial(null);
     if (!text.trim()) {
+      abschlussRef.current = null;
       setTranslation(null);
       return;
     }
-    setTranslatePartial(null);
     setFruehere(null);
     // Erst nach dem Laden nachschlagen, und nach jedem Laden neu (lva#1249).
     if (!pageLoaded.current) return;
     const stand = ladestand();
+    // Ein beendeter Auftrag für genau diese Auswahl: sein Ergebnis gilt hier.
+    // Ist inzwischen anderes gewählt, ist er erledigt (die Fassung liegt im
+    // Zwischenspeicher und erscheint beim Zurückschalten).
+    const offen = abschlussRef.current;
+    const ende =
+      offen &&
+      offen.auftrag.stand.seite === stand.seite &&
+      offen.auftrag.stand.nr === stand.nr &&
+      offen.auftrag.original === text &&
+      offen.auftrag.lang === targetLang
+        ? offen
+        : null;
+    if (offen && !ende) abschlussRef.current = null;
     const gilt = () =>
       !abandoned && lesung === leseNr.current && giltNoch(stand);
     // Eine frühere Übersetzung ohne Seite nur anbieten. Auch neben einer
     // maschinellen Fassung; eine eigene Korrektur der Seite schließt sie aus
     // (prüft der Kern). Mit Frist, damit ein hängendes Angebot nichts sperrt.
     const fruehereFrage = async () =>
-      stand.seite
+      stand.seite && !ende
         ? await mitFrist(
             commands.ttsEarlierTranslation(stand.seite, text, targetLang),
             5000,
@@ -1619,31 +1698,59 @@ export const TtsSettings = () => {
         // Zurück zur laufenden Übersetzung: zwischenzeitlich verpasste Abschnitte
         // holt der Auftragsstand nach (statt einer Lücke im Puffer).
         resyncJob.current = true;
-        void fetchTranslateJob(text, targetLang).then((job) => {
-          if (
-            abandoned ||
-            !giltNoch(stand) ||
-            !resyncJob.current ||
-            !job?.partial ||
-            !gehoertZumAuftrag(auftragRef.current?.kennung)
-          )
-            return;
-          feldFuer(streamKey.current);
-          savedTranslation.current = job.partial;
-          setTranslation(job.partial);
-        });
+        holeTeilstandRef.current();
         return;
       }
+      // Der Ganztext der Rückgabe nur, falls das Ablegen im Kern scheiterte.
+      const wert =
+        hit ?? (ende?.ergebnis.ok ? (ende.ergebnis.daten ?? null) : null);
+      const gescheitert = ende && !ende.ergebnis.ok ? ende : null;
+      if (wert === null) {
+        // Teilstand ohne gespeicherte Fassung: nur zeigen und kopieren,
+        // gesperrt; „Fortsetzen“ bietet sich an.
+        if (gescheitert?.auftrag.hatTeil) {
+          const { fehler } = gescheitert.ergebnis as { fehler: string };
+          const abgebrochen = fehler === TRANSFORM_CANCELLED;
+          abschlussRef.current = null;
+          setTranslatePartial({
+            kind: abgebrochen ? "cancelled" : "error",
+            message: abgebrochen ? "" : fehler,
+          });
+          addTranslatedLang(targetLang);
+          return;
+        }
+        if (!neueAuswahl && translatePartialRef.current) return;
+      }
+      abschlussRef.current = null;
+      // Bestätigte Fassung: ERST den Teilstatus löschen, dann freigeben. So ist
+      // jede danach angenommene Änderung eine Korrektur (lva#1256).
+      setTranslatePartial(null);
       // Geladen, nicht bearbeitet: Text, Freigabe und Verlauf in einem Schritt.
-      gibFeldFrei(stand, text, targetLang, hit);
-      if (hit) addTranslatedLang(targetLang);
-      if (alt && alt !== hit)
+      gibFeldFrei(stand, text, targetLang, wert);
+      if (wert) addTranslatedLang(targetLang);
+      if (ende) {
+        if (!ende.ergebnis.ok) {
+          if (
+            ende.auftrag.hatTeil &&
+            ende.ergebnis.fehler !== TRANSFORM_CANCELLED
+          )
+            setLastError(ende.ergebnis.fehler);
+          return;
+        }
+        setTab("translation");
+        // Die Sprecher des Originals stehen noch drin: Stimmen der Zielsprache
+        // vorschlagen, sobald es Sprecher gibt.
+        if (wert && speakersInTextRef.current(wert))
+          void openSpeakerSwapRef.current(wert);
+        return;
+      }
+      if (alt && alt !== wert)
         setFruehere({
           stand,
           text,
           lang: targetLang,
           translation: alt,
-          vorher: hit ?? "",
+          vorher: wert ?? "",
           gen: feldGen.current,
         });
     });
@@ -1651,7 +1758,7 @@ export const TtsSettings = () => {
       abandoned = true;
       window.clearTimeout(frist);
     };
-  }, [text, targetLang, pageLoadTick, leseVersuch]);
+  }, [text, targetLang, pageLoadTick, leseVersuch, abschlussNr]);
 
   // Seitenliste laden; ohne gueltige aktive Seite wird die erste offen.
   const reloadPages = useCallback(async () => {
@@ -2017,6 +2124,19 @@ export const TtsSettings = () => {
 
   /** Ein Sichern des Seitenstands steht noch aus (siehe unten). */
   const savePending = useRef(false);
+  /** Laufendes Sichern bzw. der Lauf, der zuletzt scheiterte: „Beenden“ wartet
+   *  darauf und versucht es erneut (lva#1256). */
+  const laufendesSichern = useRef<Promise<boolean> | null>(null);
+  const gescheitertesSichern = useRef<(() => void) | null>(null);
+  useEffect(
+    () =>
+      meldeSicherer(async () => {
+        if (pendingSave.current) pendingSave.current.run();
+        else if (!laufendesSichern.current) gescheitertesSichern.current?.();
+        return (await laufendesSichern.current) ?? true;
+      }),
+    [],
+  );
   // Arbeitsstand sichern — gebuendelt, eine halbe Sekunde nach der letzten
   // Aenderung. Jeder Tastendruck einzeln waere ein Schreibzugriff zu viel.
   /** Ausstehendes Sichern der zuletzt bearbeiteten Seite (innerhalb der halben Sekunde). */
@@ -2034,7 +2154,23 @@ export const TtsSettings = () => {
     savePending.current = true;
     const run = () => {
       pendingSave.current = null;
-      void savePageState(activePage, pageStateJson())
+      const lauf = savePageState(activePage, pageStateJson());
+      const bestaetigt = lauf.then(
+        () => {
+          gescheitertesSichern.current = null;
+          return true;
+        },
+        () => {
+          gescheitertesSichern.current = run;
+          return false;
+        },
+      );
+      laufendesSichern.current = bestaetigt;
+      void bestaetigt.then(() => {
+        if (laufendesSichern.current === bestaetigt)
+          laufendesSichern.current = null;
+      });
+      void lauf
         .finally(() => {
           if (activePage === activePageRef.current) savePending.current = false;
         })
@@ -4516,31 +4652,28 @@ export const TtsSettings = () => {
     if (!text.trim() || seiteGesperrt) return;
     setLastError(null);
     if (translatingRef.current) return;
-    setTranslatePartial(null);
     setTranslateWarnings([]);
-    setTranslating(true);
-    translatingRef.current = true;
     setTransformProgress(null);
     const forText = text;
     const forLang = targetLang;
-    const key = translationKey(forText, forLang);
-    const stand = ladestand();
     // Der Start sperrt das Feld und entwertet jede laufende Abfrage (lva#1256).
-    sperreFeld();
-    leseNr.current += 1;
-    const nr = neuerAuftrag(stand, forText, forLang, true);
-    streamKey.current = key;
-    streamStand.current = stand;
-    streamRef.current = emptyStream();
-    resyncJob.current = false;
-    // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
-    const result = await commands.ttsTranslate(forText, forLang);
-    await beendeAuftrag(
-      nr,
-      result.status === "ok"
-        ? { ok: true, daten: result.data }
-        : { ok: false, fehler: result.error },
-    );
+    const nr = beginneAuftrag(ladestand(), forText, forLang, true);
+    let ergebnis: Ergebnis;
+    try {
+      // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
+      const result = await commands.ttsTranslate(forText, forLang);
+      ergebnis =
+        result.status === "ok"
+          ? { ok: true, daten: result.data }
+          : { ok: false, fehler: result.error };
+    } catch (e) {
+      // Auch ein geworfenes `Error` (Aufruf gescheitert) führt in den Abschluss.
+      ergebnis = {
+        ok: false,
+        fehler: e instanceof Error ? e.message : String(e),
+      };
+    }
+    schliesseAuftragAbRef.current(nr, ergebnis);
   };
 
   const piperAutoLanguage = getSetting("tts_piper_auto_language") ?? true;
@@ -4603,10 +4736,15 @@ export const TtsSettings = () => {
 
   const swapKey = `lva.ui.speakerSwap.${activePage ?? ""}.${targetLang}`;
   /** Fenster "Sprecher tauschen" mit Vorbelegung (gemerkt je Seite und Sprache). */
-  /** Generation der Freigabe beim Öffnen des Tauschs (lva#1256). */
+  /** Generation der Freigabe, zu der das offene Fenster gehört (lva#1256). */
   const swapGen = useRef<number | null>(null);
+  /** Zählt die Stimmenabfragen: nur die neueste öffnet oder füllt das Fenster. */
+  const swapAnfrage = useRef(0);
   const openSpeakerSwap = async (source: string = translation ?? "") => {
-    swapGen.current = feldGen.current;
+    // Generation und Anfragenummer beim SENDEN merken: eine überholte Antwort
+    // bringt weder Vorschläge noch ihre Generation ein (lva#1256).
+    const gen = feldGen.current;
+    const anfrage = ++swapAnfrage.current;
     let voices: LangVoice[];
     if (engineCaps.kind === "provider") {
       // Liest ein Anbieter vor, sind die Sprecher SEINE Stimmen (mit Sprache und
@@ -4626,6 +4764,8 @@ export const TtsSettings = () => {
         language: info.meta.language ?? "",
       }));
     }
+    if (anfrage !== swapAnfrage.current || gen !== feldGen.current) return;
+    swapGen.current = gen;
     setLangVoices(voices);
     const sources = speakersInText(source, voices);
     if (sources.length === 0) {
@@ -6318,6 +6458,9 @@ export const TtsSettings = () => {
                     engineLabel={engineCaps.providerLabel ?? undefined}
                     spellCheck={spellStored === "1"}
                     placeholder={t("tts.translationPlaceholder")}
+                    // Seite, Sprache und Freigabe: ein spätes Einfügen oder
+                    // Ersetzen gilt nur, solange genau sie offen sind.
+                    docKey={`${activePage ?? ""}|${targetLang}|${freigabe?.gen ?? "-"}`}
                     readOnly={seiteGesperrt || !feldBereit}
                     className="w-full"
                     lang={targetLangCode(targetLang)}
