@@ -10291,7 +10291,17 @@
       "emptyTranscript": "The transcript is empty.",
       "pageNotWritten": "The book's page could not be written.",
       "adoptionUnclear": "Transcript adoption is unclear. Please check the text before trying to append the transcript again.",
-      "unknownDuration": "The duration of an earlier part is unknown; the text cannot be appended."
+      "unknownDuration": "The duration of an earlier part is unknown; the text cannot be appended.",
+      "retryHint": "Click to restart the transcription",
+      "retryAria": "{{status}}. Restart transcription",
+      "retrying": "Restarting …",
+      "retryTitle": "Restart transcription?",
+      "retryBody": "Transcribing this audiobook failed. Local Voice will start it again now.",
+      "retryBodyParts": "{{failed}} of {{total}} parts failed. Local Voice restarts only those, finished parts ({{done}}) are kept.",
+      "retryKeep": "Text that was already recognized is kept. You do not need to add the book again.",
+      "retryConfirm": "Restart",
+      "retryStarted": "Transcription restarted",
+      "retryFailed": "Restart failed: {{reason}}"
     },
     "back": "Back to library",
     "by": "by {{authors}}",

@@ -10291,7 +10291,17 @@
       "emptyTranscript": "Das Transkript ist leer.",
       "pageNotWritten": "Die Seite des Buchs ließ sich nicht schreiben.",
       "adoptionUnclear": "Übernahme unklar. Bitte prüfe den Text, bevor du erneut versuchst, das Transkript anzuhängen.",
-      "unknownDuration": "Die Dauer eines früheren Teils ist unbekannt; der Text lässt sich nicht anfügen."
+      "unknownDuration": "Die Dauer eines früheren Teils ist unbekannt; der Text lässt sich nicht anfügen.",
+      "retryHint": "Klicken, um die Transkription neu zu starten",
+      "retryAria": "{{status}}. Transkription neu starten",
+      "retrying": "Wird neu gestartet …",
+      "retryTitle": "Transkription neu starten?",
+      "retryBody": "Die Transkription dieses Hörbuchs ist gescheitert. Local Voice startet sie jetzt erneut.",
+      "retryBodyParts": "{{failed}} von {{total}} Teilen sind gescheitert. Local Voice startet nur diese neu, fertige Teile ({{done}}) bleiben erhalten.",
+      "retryKeep": "Bereits erkannter Text geht nicht verloren. Ein Neuanlegen des Buchs ist nicht nötig.",
+      "retryConfirm": "Neu starten",
+      "retryStarted": "Transkription neu gestartet",
+      "retryFailed": "Neustart fehlgeschlagen: {{reason}}"
     },
     "back": "Zur Bibliothek",
     "by": "von {{authors}}",

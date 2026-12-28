@@ -267,6 +267,8 @@ test.beforeEach(async ({ page }) => {
             return withAudio;
           }
           if (cmd === "meetings_import_audiobook_part") {
+            const fail = (w as { __importAudiobookError?: string }).__importAudiobookError;
+            if (fail) throw fail;
             const id = `m${++jobCounter}`;
             (w.__jobs as string[]).push(id);
             return id;
@@ -3375,6 +3377,109 @@ for (const restart of [false, true]) {
     await expect.poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort()).toEqual(["m61", "m62"]);
   });
 }
+
+// Patrick 08.11.: „Transkription fehlgeschlagen“ unter dem Autor startet per
+// Klick neu, mit Rückfrage, ohne das Buch neu anzulegen.
+test("Status unter dem Autor: gescheiterte Transkription per Klick oder Tastatur neu starten", async ({
+  page,
+}) => {
+  const parts = [
+    sectionPart("m81", 0, 62_000, 0, 60_000),
+    sectionPart("m82", 58_000, 122_000, 60_000, null),
+  ];
+  await addBooks(page, [sectioned("book_r", "Das Schloss", parts, 120_000)]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("m81", "m82");
+    w.__jobStatus["m81"] = "failed";
+    w.__jobStatus["m82"] = "failed";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
+  const status = page.getByTestId("library-fmt-retry");
+  await expect(status).toBeVisible();
+  await expect(status).toHaveAccessibleName(/Transkription neu starten$/);
+  await expect(status).toContainText("fehlgeschlagen");
+
+  // Abbrechen ändert nichts.
+  await status.click();
+  const ask = page.getByRole("alertdialog", { name: "Transkription neu starten?" });
+  await expect(ask).toBeVisible();
+  await ask.getByTestId("dialog-footer").getByRole("button", { name: "Abbrechen" }).click();
+  await expect(ask).toBeHidden();
+  expect(await calls(page, "meetings_continue")).toHaveLength(0);
+  // Fokus kehrt zum Status zurück; Enter öffnet die Rückfrage erneut.
+  await expect(status).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(ask).toBeVisible();
+  await ask.getByTestId("library-retry-confirm").click();
+  await expect
+    .poll(() => calls(page, "meetings_continue"))
+    .toEqual([{ meetingId: "m81" }, { meetingId: "m82" }]);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  await expect(page.getByText("Transkription neu gestartet")).toBeVisible();
+});
+
+for (const dark of [false, true]) {
+  for (const width of [1440, 390]) {
+    test(`Vorschau ${dark ? "dunkel" : "hell"} ${width}: Neustart unter dem Autor`, async ({ page }) => {
+      const parts = [
+        sectionPart("m85", 0, 62_000, 0, 60_000),
+        sectionPart("m86", 58_000, 122_000, 60_000, 120_000),
+        sectionPart("m87", 118_000, 182_000, 120_000, null),
+      ];
+      await addBooks(page, [sectioned("book_v", "Das Schloss", parts, 180_000)]);
+      await page.addInitScript((dark) => {
+        const w = window as unknown as Record<string, any>;
+        w.__jobs.push("m85", "m86", "m87");
+        w.__jobStatus["m85"] = "ready";
+        w.__jobStatus["m86"] = "failed";
+        w.__jobStatus["m87"] = "failed";
+        if (dark) w.__settings.theme = "dark";
+      }, dark);
+      await page.setViewportSize({ width, height: width < 500 ? 844 : 900 });
+      await page.goto("/");
+      await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
+      const status = page.getByTestId("library-fmt-retry");
+      await expect(status).toBeVisible();
+      const suffix = `${width}-${dark ? "dunkel" : "hell"}`;
+      await status.hover();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: shot(`neustart-01-status-${suffix}.png`) });
+      await status.click();
+      await expect(page.getByRole("alertdialog")).toBeVisible();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: shot(`neustart-02-rueckfrage-${suffix}.png`) });
+      await page.getByTestId("library-retry-confirm").click();
+      await expect(page.getByTestId("library-fmt-retry")).toBeHidden();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: shot(`neustart-03-laeuft-${suffix}.png`) });
+      if (width < 500) {
+        const box = (await page.locator(".library-fmt").first().boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(width);
+      }
+    });
+  }
+}
+
+test("Status unter dem Autor: Neustart scheitert mit Grund", async ({ page }) => {
+  const parts = [sectionPart("m91", 0, 62_000, 0, null)];
+  await addBooks(page, [sectioned("book_s", "Der Bau", parts, 60_000)]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("m91");
+    w.__jobStatus["m91"] = "failed";
+    w.__continueError = "not_cancelled";
+    w.__importAudiobookError = "Datei nicht gefunden";
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Bau“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Neustart fehlgeschlagen: .+/)).toBeVisible();
+});
 
 test("Fortschritt: laufender Abschnitt zählt anteilig, Karte und Produktseite zeigen Prozent und Balken", async ({
   page,

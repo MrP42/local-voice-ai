@@ -99,7 +99,7 @@ interface Props {
   /** lva#344: Kapitel zweier Sprachfassungen zuordnen. */
   onAlign?(pair: { a: string; b: string }): void;
   /** Gescheiterte Transkription erneut anstoßen (useLibrary.retryTranscript). */
-  onRetryTranscript?(): Promise<void>;
+  onRetryTranscript?(onWarning?: (message: string) => void): Promise<void>;
 }
 
 /**
@@ -150,6 +150,8 @@ export const BookDetail: React.FC<Props> = ({
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [coverOpen, setCoverOpen] = useState(false);
+  /** Rückfrage vor dem Neustart einer gescheiterten Transkription. */
+  const [retryAsk, setRetryAsk] = useState(false);
   const [titleEditing, setTitleEditing] = useState(editTitle);
   useEffect(() => setTitleEditing(editTitle), [book.id, editTitle]);
   // Editor zu: Fokus zurück auf den Stift (Tastatur, Bildschirmleser).
@@ -231,6 +233,28 @@ export const BookDetail: React.FC<Props> = ({
   const transcribing = pendingJobs(book).length > 0 || job !== undefined;
   const hasTranscript = !!book.audio?.transcript_page_id || book.text?.origin === "transcript";
   const canTranscribe = !!book.audio_path && !!book.audio && !hasTranscript && !transcribing;
+  /** Neustart aus dem Status unter dem Autor: Fehler mit Grund melden. */
+  const retry = async () => {
+    setBusy("transcribe");
+    const failed = (reason: string) =>
+      toast.error(t("library.job.retryFailed", { reason }));
+    let warned = false;
+    const onWarning = (m: string) => {
+      warned = true;
+      failed(m);
+    };
+    try {
+      if (onRetryTranscript) await onRetryTranscript(onWarning);
+      else await resumeTranscription(book.id, onWarning);
+      await onChanged();
+      if (!warned) toast(t("library.job.retryStarted"));
+    } catch (e) {
+      failed(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const missingParts =
     !hasTranscript && tracksOf(book.audio).some((x) => !jobsOfTrack(x).length);
   const canResume =
@@ -359,6 +383,8 @@ export const BookDetail: React.FC<Props> = ({
               job={job}
               otherAudio={audioLang || undefined}
               otherAudioLocal={audioLocal}
+              onRetry={canResume ? () => setRetryAsk(true) : undefined}
+              retrying={busy === "transcribe"}
             />
           </div>
           <dl className="library-kv">
@@ -801,6 +827,39 @@ export const BookDetail: React.FC<Props> = ({
           </section>
         </div>
       )}
+      <Dialog
+        open={retryAsk}
+        alert
+        onOpenChange={(o) => !o && setRetryAsk(false)}
+        title={t("library.job.retryTitle")}
+        description={
+          job && job.total > 1 && job.failed > 0
+            ? t("library.job.retryBodyParts", {
+                failed: job.failed,
+                total: job.total,
+                done: job.done,
+              })
+            : t("library.job.retryBody")
+        }
+        closeLabel={t("library.cancel")}
+        footer={
+          <>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setRetryAsk(false);
+                void retry();
+              }}
+              data-testid="library-retry-confirm"
+            >
+              {t("library.job.retryConfirm")}
+            </Button>
+            <Button onClick={() => setRetryAsk(false)}>{t("library.cancel")}</Button>
+          </>
+        }
+      >
+        <span className="library-meta">{t("library.job.retryKeep")}</span>
+      </Dialog>
       <CoverDialog
         book={coverOpen ? book : null}
         onClose={() => setCoverOpen(false)}

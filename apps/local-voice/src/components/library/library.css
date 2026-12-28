@@ -6,6 +6,7 @@
   --lib-soft: color-mix(in srgb, var(--color-logo-primary) 12%, transparent);
   --lib-ok: #107c10;
   --lib-busy: #8a5a00;
+  --lib-err: #c42b1c;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -16,6 +17,7 @@
 [data-theme="dark"] .library {
   --lib-ok: #6ccb5f;
   --lib-busy: #f2c661;
+  --lib-err: #ff99a4;
 }
 .library :focus-visible {
   outline: 2px solid var(--color-logo-primary);
@@ -582,6 +584,43 @@
 }
 .library-fmt > [data-state="none"] {
   border-style: dashed;
+}
+/* Gescheiterte Transkription: der Status selbst startet neu (lva#806-Folge). */
+.library-fmt > .library-fmt__retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  min-height: 20px;
+  padding: 0 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--lib-err);
+  border: 1px solid color-mix(in srgb, var(--lib-err) 55%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.library-fmt > .library-fmt__retry:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--lib-err) 10%, transparent);
+}
+/* Touch: Trefferfläche mindestens 44 px hoch, ohne den Chip zu vergrößern. */
+.library-fmt > .library-fmt__retry {
+  position: relative;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .library-fmt > .library-fmt__retry::after {
+    content: "";
+    position: absolute;
+    inset: -12px -4px;
+  }
+}
+.library-fmt > .library-fmt__retry:disabled {
+  cursor: progress;
+  text-decoration: none;
+  opacity: 0.8;
 }
 .library-empty {
   border: 2px dashed var(--lib-line);

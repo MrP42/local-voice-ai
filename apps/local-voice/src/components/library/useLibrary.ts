@@ -555,7 +555,7 @@ export function useLibrary() {
    * Abfrage sie erneut.
    */
   const retryTranscript = useCallback(
-    async (bookId: string) => {
+    async (bookId: string, onWarning: (message: string) => void = (m) => toast.error(m)) => {
       failures.current.delete(bookId);
       restarted.current.delete(bookId);
       for (const [guard, timer] of [...releaseTimers.current])
@@ -572,7 +572,7 @@ export function useLibrary() {
         next.delete(bookId);
         return next;
       });
-      await resumeTranscription(bookId, (m) => toast.error(m));
+      await resumeTranscription(bookId, onWarning);
       await reload();
     },
     [reload],
