@@ -87,15 +87,17 @@ fn main() {
     }
 
     if let Some(log) = get("log") {
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
-            let _ = writeln!(f, "--- pid={}", std::process::id());
-            for a in &args {
-                let _ = writeln!(f, "arg={a}");
-            }
-            for k in ["HF_HUB_OFFLINE", "HF_HOME"] {
-                let _ = writeln!(f, "env={k}={}", env_or_unset(k));
-            }
+        // Ein Aufruf = ein Schreibvorgang: Mehrere Fakes schreiben gleichzeitig, und
+        // `writeln!` auf eine Datei schreibt in Stücken, die sich sonst verschränken.
+        let mut eintrag = format!("--- pid={}\n", std::process::id());
+        for a in &args {
+            eintrag.push_str(&format!("arg={a}\n"));
         }
+        for k in ["HF_HUB_OFFLINE", "HF_HOME"] {
+            eintrag.push_str(&format!("env={k}={}\n", env_or_unset(k)));
+        }
+        std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap()
+            .write_all(eintrag.as_bytes()).unwrap();
     }
 
     if get("mode").as_deref() == Some("wait_for_kill") {
