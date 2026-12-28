@@ -297,6 +297,20 @@ fn cover_file(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Das Buch, in das ein Hörbuch übernommen wird. Ist es nicht lesbar, wird nie
+/// etwas gelöscht (Hotfix 0.31, lva#1274): Ein nur kurz gesperrtes `buch.json`
+/// galt früher als „gelöscht“, und der ganze Buchordner verschwand. Ein verwaister
+/// Ordner nach echtem Löschen ist das kleinere Übel.
+fn import_target_book(dir: &Path) -> Result<LibraryBook, String> {
+    if let Some(book) = read_book(dir) {
+        return Ok(book);
+    }
+    match dir.join("buch.json").try_exists() {
+        Ok(false) => Err("Buch nicht gefunden.".into()),
+        _ => Err("Die Buchdaten sind gerade nicht lesbar. Das Hörbuch wurde nicht übernommen; bitte später erneut versuchen.".into()),
+    }
+}
+
 fn read_book(dir: &Path) -> Option<LibraryBook> {
     let raw = std::fs::read_to_string(dir.join("buch.json")).ok()?;
     let mut book: LibraryBook = serde_json::from_str(&raw)
@@ -2048,13 +2062,7 @@ pub async fn library_audio_import(
     .await
     .map_err(|e| e.to_string())??;
     let _guard = lock();
-    let Some(mut book) = read_book(&dir) else {
-        // Während des Kopierens gelöscht: keinen verwaisten Ordner zurücklassen.
-        if !dir.join("buch.json").exists() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        return Err("Buch nicht gefunden.".into());
-    };
+    let mut book = import_target_book(&dir)?;
     let previous = book.audio.take().unwrap_or_default();
     // Ein Text aus dem alten Hörbuch passt nicht zum neuen.
     if book.text.as_ref().is_some_and(|t| t.origin == "transcript") {
@@ -2386,6 +2394,54 @@ pub(crate) const SYNC_MAX_PROGRESS_VALUE: usize = MAX_PROGRESS_VALUE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn import_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lva-hotfix-import-{tag}-{}-{}",
+            std::process::id(),
+            now_ms() as u64
+        ));
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        std::fs::write(dir.join("audio").join("hoerbuch.mp3"), b"synthetisch").unwrap();
+        dir
+    }
+
+    #[test]
+    fn import_never_deletes_a_book_whose_data_is_missing() {
+        let dir = import_dir("fehlt");
+        assert_eq!(
+            import_target_book(&dir).unwrap_err(),
+            "Buch nicht gefunden."
+        );
+        assert!(
+            dir.join("audio").join("hoerbuch.mp3").is_file(),
+            "Ordner bleibt"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_never_deletes_a_book_whose_data_is_unreadable() {
+        let dir = import_dir("kaputt");
+        std::fs::write(dir.join("buch.json"), b"{kaputt").unwrap();
+        let err = import_target_book(&dir).unwrap_err();
+        assert!(err.contains("nicht lesbar"), "{err}");
+        assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), b"{kaputt");
+        assert!(dir.join("audio").join("hoerbuch.mp3").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_never_deletes_a_book_on_an_access_error() {
+        let dir = import_dir("zugriff");
+        // Ein Link auf sich selbst: Lesen und Prüfen scheitern (ELOOP).
+        std::os::unix::fs::symlink(dir.join("buch.json"), dir.join("buch.json")).unwrap();
+        let err = import_target_book(&dir).unwrap_err();
+        assert!(err.contains("nicht lesbar"), "{err}");
+        assert!(dir.join("audio").join("hoerbuch.mp3").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn book(title: &str, authors: &[&str], isbn: Option<&str>) -> LibraryBook {
         LibraryBook {
