@@ -34,6 +34,11 @@ import { ConversationOptions } from "./ConversationOptions";
 import { ConversationSearch, type SearchAction } from "./ConversationSearch";
 import { InfoLine } from "./InfoLine";
 import { useActiveLlm } from "./useVoiceInfo";
+import {
+  useKontextProjekt,
+  useRaumModell,
+  useRaumModellLaden,
+} from "@/lib/raumModell";
 import { LevelWave } from "./LevelWave";
 import { AssistentPicker } from "./AssistentPicker";
 import { ModelPicker } from "./ModelPicker";
@@ -106,7 +111,9 @@ export const VoiceCallPage: React.FC = () => {
   const toolStatus = useVoiceCallStore((s) => s.toolStatus);
   const denkenLive = useVoiceCallStore((s) => s.denken);
   const auftrag = useVoiceCallStore((s) => s.auftrag);
-  const activeLlm = useActiveLlm();
+  const kontextProjekt = useKontextProjekt();
+  useRaumModellLaden(kontextProjekt);
+  const activeLlm = useActiveLlm(useRaumModell(kontextProjekt)?.sicht?.wirksam);
   // Denk-Anzeige nur, solange nach der letzten Äußerung noch keine Antwort steht.
   // Hat der Sofort-Sprecher weitergesprochen, steht sie unter seiner Zeile, bis der Denker liefert.
   const letzteZeile = lines[lines.length - 1];

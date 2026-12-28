@@ -31,7 +31,7 @@ use super::herkunft::{
 use super::kontext::{self, Form, Kontext, KontextForm, Mitglied, Schalter, Sorte};
 use super::quellen::LvaQuellen;
 use super::recherche::RechercheStore;
-use super::{anweisungen, Fehler, Res};
+use super::{anweisungen, raum_modell, Fehler, Res};
 use serde::Serialize;
 use specta::Type;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -530,6 +530,52 @@ impl ProjektDienst {
         }
         let h = self.herkunft().await?;
         Ok(self.mit_bestaetigung(proj_aus(&p, self.anzahl(id, &h).await)))
+    }
+
+    /// Gespeicherte Modellwahl des Raums (lva#1242 X3). Ohne Projektordner gibt es keine; ein nicht
+    /// sicher erreichbarer Ordner ist `Unlesbar` (das Tor sendet dann nichts).
+    pub fn raum_modell(&self, suite_id: &str) -> raum_modell::Gespeichert {
+        match self.ablage.as_deref() {
+            None => raum_modell::Gespeichert::Keine,
+            Some(a) => dateien::projekt_dir(a, suite_id)
+                .map_or(raum_modell::Gespeichert::Unlesbar, |d| {
+                    raum_modell::lesen(&d)
+                }),
+        }
+    }
+
+    /// Speichert die Modellwahl des Raums (`None`: Standard der App). Unter der Projektsperre, damit ein
+    /// gleichzeitiges Löschen den Projektordner nicht wieder anlegt. Laufende Antworten bleiben: Sie
+    /// sind für ihr Ziel freigegeben, die neue Wahl gilt ab dem nächsten Versand.
+    pub async fn raum_modell_setzen(
+        &self,
+        suite_id: &str,
+        wahl: Option<&raum_modell::Wahl>,
+    ) -> Res<()> {
+        let _g = self.sperre.lock().await;
+        if !suite_id_gueltig(suite_id) {
+            return Err(Fehler::ungueltig("Kennung des Suite-Projekts ungültig."));
+        }
+        self.verz.projekt_lesen(&self.principal, suite_id).await?;
+        let ordner = dateien::projekt_dir(self.ablage()?, suite_id)
+            .map_err(|e| Fehler::neu("projekte.storage", e))?;
+        raum_modell::speichern(&ordner, wahl).map_err(|_| {
+            Fehler::neu(
+                "projekte.storage",
+                "Die Modellwahl ließ sich nicht speichern. Es gilt der bisherige Stand.",
+            )
+        })?;
+        self.protokoll(
+            "projekt_modell",
+            suite_id,
+            "ok",
+            if wahl.is_some() {
+                "gesetzt"
+            } else {
+                "standard"
+            },
+        );
+        Ok(())
     }
 
     /// Web-Freigabe je Projekt (Opt-in, ADR-0026 Abschnitt 4); jede Aenderung wird protokolliert.

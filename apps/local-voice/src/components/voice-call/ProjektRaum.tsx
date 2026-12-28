@@ -9,6 +9,7 @@ import { ProjektePage } from "../projekte/ProjektePage";
 import { anzahlVon, useProjekteStand } from "../projekte/useProjekte";
 import "../projekte/projektbereich.css";
 import { RaumEinstellungen } from "./RaumEinstellungen";
+import { RaumModellHinweis } from "./RaumModellHinweis";
 
 /**
  * Projektraum im Chat (lva#826, Muster „Räume“): Startansicht eines Projekts an der Stelle des
@@ -189,6 +190,7 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
           </button>
         </form>
         <p className="pb-note pr-hinweis">{t("projektRaum.hinweis")}</p>
+        {projekt && <RaumModellHinweis projektId={projektId} />}
         {fehler && (
           <div className="pb-banner pb-banner--warn" role="alert">
             <span className="pb-banner__tx">{fehler}</span>

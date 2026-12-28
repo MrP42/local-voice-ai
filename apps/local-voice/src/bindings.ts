@@ -1580,6 +1580,29 @@ async projektEinstellungen(id: string, titel: string, anweisungen: string, web: 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Stand der Modellwahl eines Raums (lva#1242 X3).
+ */
+async projektModell(id: string) : Promise<Result<RaumModellSicht, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_modell", { id }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Speichert die Modellwahl eines Raums; `modell: None` hebt sie auf (Standard der App). Die
+ * app-weite Einstellung bleibt unberührt.
+ */
+async projektModellSetzen(id: string, modell: string | null, effort: string | null) : Promise<Result<RaumModellSicht, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_modell_setzen", { id, modell, effort }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async projektLoeschen(id: string) : Promise<Result<LoeschErgebnis, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("projekt_loeschen", { id }) };
@@ -16056,6 +16079,58 @@ blocked: WaitReason | null;
  */
 deferred: DeferInfo[] }
 export type Rang = { nr: number; punkte: number; ausgeschlossen: boolean; begruendung: string }
+/**
+ * Ein wählbares Modell und, falls der Raum es nicht annimmt, der Code der Ablehnung.
+ */
+export type RaumModellEintrag = { id: string; grund: string | null }
+/**
+ * Stand der Modellwahl eines Raums für die Oberfläche (lva#1242 X3).
+ */
+export type RaumModellSicht = { zustand: RaumModellZustand;
+/**
+ * Gespeicherte Kennung, auch wenn es das Modell nicht mehr gibt.
+ */
+gewaehlt: string | null; effort: string | null;
+/**
+ * Name des gespeicherten Modells beim Speichern (`remote_id`, `label`).
+ */
+name: string | null; label: string | null;
+/**
+ * Das Modell, an das der nächste Versand ginge.
+ */
+wirksam: string | null;
+/**
+ * Standard der App für das Gespräch.
+ */
+standard: string | null;
+/**
+ * Wirksame Schutzklasse des Raums.
+ */
+klasse: string;
+/**
+ * Darf an `wirksam` gesendet werden? Sonst nennt `grund` den Code.
+ */
+zulaessig: boolean; grund: string | null; modelle: RaumModellEintrag[] }
+/**
+ * Woher das Modell eines Raums kommt.
+ */
+export type RaumModellZustand =
+/**
+ * Keine eigene Wahl: Standard der App.
+ */
+"standard" |
+/**
+ * Die am Raum gespeicherte Wahl.
+ */
+"raum" |
+/**
+ * Das gespeicherte Modell gibt es hier nicht (mehr): Es gilt der Standard.
+ */
+"fehlt" |
+/**
+ * Die gespeicherte Wahl ist nicht lesbar: Es wird nichts gesendet.
+ */
+"unlesbar"
 /**
  * Ereignis `reader-live-sentence`: genau ein fertiger Satz, keine Token-Deltas.
  */

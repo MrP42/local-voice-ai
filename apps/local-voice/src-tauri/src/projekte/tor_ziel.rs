@@ -19,12 +19,19 @@
 //!   sonst `projekt.ziel_fenster` (`ZielUnklar`), weil jede Vorgabe zu groß sein und ein Cloud-Modell
 //!   den Prompt dann abschneiden könnte.
 
-use super::tor::{Abbruch, Ziel, AUSGABE_VORGABE, FENSTER_LOKAL_VORGABE};
+use super::raum_modell::{Gespeichert, Wahl};
+use super::tor::{
+    klasse_zulaessig, Abbruch, Ziel, AUSGABE_VORGABE, CODE_KLASSE, CODE_MODELL_UNLESBAR,
+    FENSTER_LOKAL_VORGABE,
+};
 use crate::ablage::ki::ZielAnbieter;
 use crate::ablage::zusammenfuehren::Klasse as AblageKlasse;
 use crate::managers::compliance::{self, ComplianceProfile, Verdict};
 use crate::managers::meetings::llm_call::resolve_provider;
-use crate::settings::AppSettings;
+use crate::settings::{AppSettings, FunctionModel, FN_VOICE_SPEAKER};
+use serde::Serialize;
+use specta::Type;
+use wai_projekte::Klasse;
 
 pub const CODE_KEIN_MODELL: &str = "projekt.kein_modell";
 pub const CODE_COMPLIANCE: &str = "projekt.ziel_compliance";
@@ -52,6 +59,37 @@ pub fn datenklasse_max(
     } else {
         AblageKlasse::Internal
     }
+}
+
+/// Die Einstellungen mit der Modellwahl eines Raums als Modell der Funktion (lva#1242 X3). `None`, wenn
+/// es das Modell auf diesem Gerät nicht (mehr) gibt oder seine Verbindung nicht nutzbar ist: Dann
+/// gilt der Standard, und die Oberfläche sagt es. Geprüft wird die Nutzbarkeit, weil ein nur
+/// ausgewähltes Modell ohne installierte CLI sonst still durch ein anderes ersetzt würde.
+pub fn raum_einstellungen(
+    einstellungen: &AppSettings,
+    funktion: &str,
+    wahl: &Wahl,
+) -> Option<AppSettings> {
+    if !einstellungen.llm_model_usable(&wahl.modell) {
+        return None;
+    }
+    // Ohne eigene Denktiefe bleibt die der Funktion, wenn sie dasselbe Modell meint.
+    let effort = wahl.effort.clone().or_else(|| {
+        einstellungen
+            .function_models
+            .get(funktion)
+            .filter(|f| f.model_id == wahl.modell)
+            .and_then(|f| f.effort.clone())
+    });
+    let mut s = einstellungen.clone();
+    s.function_models.insert(
+        funktion.to_string(),
+        FunctionModel {
+            model_id: wahl.modell.clone(),
+            effort,
+        },
+    );
+    Some(s)
 }
 
 /// Bestimmt das Ziel aus den Einstellungen. `heute` als `YYYY-MM-DD` (Alter der Anbieterangaben).
@@ -117,5 +155,186 @@ pub fn aus_einstellungen(
         pinned_local: None,
         fenster,
         ausgabe,
+    })
+}
+
+/// Woher das Modell eines Raums kommt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RaumModellZustand {
+    /// Keine eigene Wahl: Standard der App.
+    Standard,
+    /// Die am Raum gespeicherte Wahl.
+    Raum,
+    /// Das gespeicherte Modell gibt es hier nicht (mehr): Es gilt der Standard.
+    Fehlt,
+    /// Die gespeicherte Wahl ist nicht lesbar: Es wird nichts gesendet.
+    Unlesbar,
+}
+
+/// Ein wählbares Modell und, falls der Raum es nicht annimmt, der Code der Ablehnung.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+pub struct RaumModellEintrag {
+    pub id: String,
+    pub grund: Option<String>,
+}
+
+/// Stand der Modellwahl eines Raums für die Oberfläche (lva#1242 X3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RaumModellSicht {
+    pub zustand: RaumModellZustand,
+    /// Gespeicherte Kennung, auch wenn es das Modell nicht mehr gibt.
+    pub gewaehlt: Option<String>,
+    pub effort: Option<String>,
+    /// Name des gespeicherten Modells beim Speichern (`remote_id`, `label`).
+    pub name: Option<String>,
+    pub label: Option<String>,
+    /// Das Modell, an das der nächste Versand ginge.
+    pub wirksam: Option<String>,
+    /// Standard der App für das Gespräch.
+    pub standard: Option<String>,
+    /// Wirksame Schutzklasse des Raums.
+    pub klasse: String,
+    /// Darf an `wirksam` gesendet werden? Sonst nennt `grund` den Code.
+    pub zulaessig: bool,
+    pub grund: Option<String>,
+    pub modelle: Vec<RaumModellEintrag>,
+}
+
+/// Warum der Raum dieses Ziel nicht annimmt; `None`: zulässig. Gleiche Regeln wie im Versandtor.
+fn ablehnung(
+    einstellungen: &AppSettings,
+    modell: Option<&str>,
+    klasse: Klasse,
+    heute: &str,
+) -> Option<&'static str> {
+    match aus_einstellungen(einstellungen, FN_VOICE_SPEAKER, modell, heute, None) {
+        Ok(z) if klasse_zulaessig(klasse, &z) => None,
+        Ok(_) => Some(CODE_KLASSE),
+        Err(Abbruch::ZielUnklar { code }) => Some(code),
+        Err(_) => Some(CODE_KEIN_MODELL),
+    }
+}
+
+/// Wie [`ablehnung`] für ein bestimmtes Modell, so wie der Raum es wählen würde.
+fn ablehnung_wahl(
+    einstellungen: &AppSettings,
+    wahl: &Wahl,
+    klasse: Klasse,
+    heute: &str,
+) -> Option<&'static str> {
+    match raum_einstellungen(einstellungen, FN_VOICE_SPEAKER, wahl) {
+        Some(s) => ablehnung(&s, Some(&wahl.modell), klasse, heute),
+        None => Some(CODE_KEIN_MODELL),
+    }
+}
+
+fn nur_modell(id: &str) -> Wahl {
+    Wahl {
+        modell: id.to_string(),
+        effort: None,
+        remote_id: String::new(),
+        label: String::new(),
+    }
+}
+
+/// Stand der Modellwahl eines Raums, nach denselben Regeln wie das Versandtor (`ziel_bestimmen`).
+pub fn raum_sicht(
+    einstellungen: &AppSettings,
+    gespeichert: &Gespeichert,
+    klasse: Klasse,
+    heute: &str,
+) -> RaumModellSicht {
+    let standard = einstellungen
+        .for_function(FN_VOICE_SPEAKER)
+        .llm_active_model_id;
+    let wahl = match gespeichert {
+        Gespeichert::Wahl(w) => Some(w),
+        _ => None,
+    };
+    let (zustand, wirksam, grund) = match gespeichert {
+        Gespeichert::Unlesbar => (
+            RaumModellZustand::Unlesbar,
+            None,
+            Some(CODE_MODELL_UNLESBAR),
+        ),
+        Gespeichert::Wahl(w) if einstellungen.llm_model_usable(&w.modell) => (
+            RaumModellZustand::Raum,
+            Some(w.modell.clone()),
+            ablehnung_wahl(einstellungen, w, klasse, heute),
+        ),
+        _ => (
+            if wahl.is_some() {
+                RaumModellZustand::Fehlt
+            } else {
+                RaumModellZustand::Standard
+            },
+            standard.clone(),
+            ablehnung(einstellungen, None, klasse, heute),
+        ),
+    };
+    let modelle = einstellungen
+        .llm_models
+        .iter()
+        .filter(|m| einstellungen.llm_model_selectable(&m.id))
+        .map(|m| RaumModellEintrag {
+            id: m.id.clone(),
+            grund: ablehnung_wahl(einstellungen, &nur_modell(&m.id), klasse, heute)
+                .map(str::to_string),
+        })
+        .collect();
+    RaumModellSicht {
+        zustand,
+        gewaehlt: wahl.map(|w| w.modell.clone()),
+        effort: wahl.and_then(|w| w.effort.clone()),
+        name: wahl.map(|w| w.remote_id.clone()),
+        label: wahl.map(|w| w.label.clone()),
+        wirksam,
+        standard,
+        klasse: super::dienst::klasse_text(klasse).to_string(),
+        zulaessig: grund.is_none(),
+        grund: grund.map(str::to_string),
+        modelle,
+    }
+}
+
+/// Prüft eine neue Wahl und ergänzt den Namen. Gespeichert wird nur, was der Raum jetzt annimmt;
+/// ändert sich das später, meldet es die Oberfläche und das Tor lehnt ab.
+pub fn raum_wahl(
+    einstellungen: &AppSettings,
+    modell: &str,
+    effort: Option<String>,
+    klasse: Klasse,
+    heute: &str,
+) -> Result<Wahl, String> {
+    let effort = effort.filter(|e| !e.trim().is_empty());
+    if let Some(e) = &effort {
+        if !crate::managers::llm::cli::valid_effort(e) {
+            return Err("projekte.invalid: Unbekannte Denktiefe.".into());
+        }
+    }
+    if let Some(code) = ablehnung_wahl(einstellungen, &nur_modell(modell), klasse, heute) {
+        return Err(if code == CODE_KLASSE {
+            Abbruch::Klasse { code }.to_string()
+        } else {
+            Abbruch::ZielUnklar { code }.to_string()
+        });
+    }
+    let m = einstellungen
+        .llm_models
+        .iter()
+        .find(|m| m.id == modell)
+        .ok_or_else(|| {
+            Abbruch::ZielUnklar {
+                code: CODE_KEIN_MODELL,
+            }
+            .to_string()
+        })?;
+    Ok(Wahl {
+        modell: m.id.clone(),
+        effort,
+        remote_id: m.remote_id.clone(),
+        label: m.label.clone(),
     })
 }

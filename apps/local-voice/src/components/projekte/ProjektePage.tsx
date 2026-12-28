@@ -39,6 +39,7 @@ import { EintragZeile, type Fassung } from "./EintragZeile";
 import { HinzufuegenDialog } from "./HinzufuegenDialog";
 import { KontextInhalt, Summenleiste, zuGross } from "./KontextSpalte";
 import { anzahlVon, useModellfenster, useProjekteStand } from "./useProjekte";
+import { useRaumModell } from "@/lib/raumModell";
 import { zahl } from "@/lib/projekteKontext";
 
 /** Alles, was zu genau einem Projekt gehört: eine späte Antwort darf nie unter einem anderen landen. */
@@ -61,7 +62,7 @@ export const ProjektePage: React.FC<{
 }> = ({ raum }) => {
   const { t } = useTranslation();
   const stand = useProjekteStand();
-  const fenster = useModellfenster();
+  const fenster = useModellfenster(useRaumModell(raum)?.sicht?.wirksam);
   const [kontext, setKontext] = useState<Kontext | null>(null);
   const [buecher, setBuecher] = useState<LibraryBook[]>([]);
   const [neuAufbauen, setNeuAufbauen] = useState(false);

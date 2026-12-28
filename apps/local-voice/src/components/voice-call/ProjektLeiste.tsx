@@ -14,6 +14,7 @@ import { oeffneProjekt } from "@/lib/projekteBus";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { fehlerAktion, istInfo, wiederholungsFrage, type ProjektHinweis } from "./projekt";
 import { openSettingsTab } from "@/lib/openSettingsTab";
+import { RaumModellHinweis } from "./RaumModellHinweis";
 
 /** Namen der Projekte, einmal je Kennung geholt (der Name ändert die Bindung nicht). */
 const NAMEN = new Map<string, string>();
@@ -206,6 +207,7 @@ export const ProjektLeiste: React.FC = () => {
           {t("voiceCall.projekt.chipText")}
         </span>
       </div>
+      <RaumModellHinweis projektId={projektId} randlos />
       {hinweis && <Hinweis hinweis={hinweis} projektId={projektId} />}
     </div>
   );

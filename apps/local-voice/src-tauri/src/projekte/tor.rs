@@ -33,6 +33,7 @@
 use super::dienst::{ki_freigegeben, klasse_aus_text, proj_aus, ProjektDienst, SuiteProjekt};
 use super::herkunft::suite_id_gueltig;
 use super::kontext::{self, Kontext};
+use super::raum_modell::{Gespeichert, Wahl};
 use super::tor_herkunft::{Bestand, Eintrag, Lage, Neu, Register};
 use super::tor_ziel::{CODE_FENSTER, CODE_ZIEL_LOKAL};
 use super::{Fehler, Res};
@@ -57,6 +58,8 @@ pub const ENTZOGEN_ANTWORT_PROJEKT: &str =
 
 /// Code, wenn die Klasse eines Inhalts für das Ziel zu hoch ist.
 pub const CODE_KLASSE: &str = "projekt.klasse_ziel";
+/// Code, wenn die am Raum gespeicherte Modellwahl nicht lesbar ist (lva#1242 X3).
+pub const CODE_MODELL_UNLESBAR: &str = "projekt.modell_unlesbar";
 /// Code, wenn die Ablage nicht lesbar ist.
 pub const CODE_ABLAGE: &str = "projekt.ablage";
 /// Code, wenn das Modell oder sein Sendeweg scheitert (derselbe wie im Sprachgespräch).
@@ -466,6 +469,11 @@ impl Abbruch {
                  wurde nichts gesendet."
                     .into()
             }
+            Abbruch::ZielUnklar { code } if *code == CODE_MODELL_UNLESBAR => {
+                "Die Modellwahl dieses Raums ist nicht lesbar. Bitte für den Raum ein Modell wählen. \
+                 Es wurde nichts gesendet."
+                    .into()
+            }
             Abbruch::ZielUnklar { .. } => {
                 "Es ist kein zulässiges Modell gewählt. Bitte die Einstellungen prüfen. Es wurde nichts \
                  gesendet."
@@ -517,6 +525,12 @@ impl From<Abbruch> for String {
 #[async_trait]
 pub(super) trait ZielQuelle: Send + Sync {
     async fn ziel(&self, funktion: &str, modell: Option<&str>) -> Result<Ziel, Abbruch>;
+
+    /// Ziel für die am Raum gewählte Modellkennung (lva#1242 X3); `None`, wenn es das Modell auf diesem
+    /// Gerät nicht (mehr) gibt.
+    async fn ziel_raum(&self, funktion: &str, wahl: &Wahl) -> Result<Option<Ziel>, Abbruch> {
+        self.ziel(funktion, Some(&wahl.modell)).await.map(Some)
+    }
 }
 
 /// Quelle von Kontext und Projekt. Produktion: `ProjektDienst` (`kontext_fuer_ki`).
@@ -531,6 +545,10 @@ pub(super) trait KontextQuelle: Send + Sync {
     fn freigegeben(&self) -> bool;
     async fn kontext(&self, projekt: &str) -> Res<Kontext>;
     async fn projekt(&self, projekt: &str) -> Res<SuiteProjekt>;
+    /// Am Raum gespeicherte Modellwahl (lva#1242 X3).
+    fn raum_modell(&self, _projekt: &str) -> Gespeichert {
+        Gespeichert::Keine
+    }
 }
 
 #[async_trait]
@@ -546,6 +564,10 @@ impl KontextQuelle for ProjektDienst {
     async fn projekt(&self, projekt: &str) -> Res<SuiteProjekt> {
         let p = ProjektDienst::projekt(self, projekt).await?;
         Ok(self.mit_bestaetigung(proj_aus(&p, 0)))
+    }
+
+    fn raum_modell(&self, projekt: &str) -> Gespeichert {
+        ProjektDienst::raum_modell(self, projekt)
     }
 }
 
@@ -941,6 +963,34 @@ impl ProjektTor {
         }
     }
 
+    /// Ziel eines Versands. Für das Gespräch eines Raums (`voice_speaker`) gilt die am Projekt
+    /// gespeicherte Wahl vor der Auswahl aus der Oberfläche (lva#1242 X3). Ist das Modell nicht mehr da,
+    /// gilt der Standard (die Oberfläche zeigt das an); ist die Wahl nicht lesbar, wird nichts gesendet.
+    /// Ein vorhandenes, aber unzulässiges Modell wird nie ersetzt: Die Klassenprüfung lehnt ab.
+    async fn ziel_bestimmen(
+        &self,
+        projekt: &str,
+        funktion: &str,
+        modell: Option<&str>,
+    ) -> Result<Ziel, Abbruch> {
+        if funktion == crate::settings::FN_VOICE_SPEAKER {
+            match self.kontext.raum_modell(projekt) {
+                Gespeichert::Keine => {}
+                Gespeichert::Unlesbar => {
+                    return Err(Abbruch::ZielUnklar {
+                        code: CODE_MODELL_UNLESBAR,
+                    })
+                }
+                Gespeichert::Wahl(w) => {
+                    if let Some(ziel) = self.ziele.ziel_raum(funktion, &w).await? {
+                        return Ok(ziel);
+                    }
+                }
+            }
+        }
+        self.ziele.ziel(funktion, modell).await
+    }
+
     /// Prüft einen Auftrag und gibt ihn frei. Die Reihenfolge ist Teil des Vertrags (Plan 2.3).
     pub async fn vor_versand(&self, a: Versandauftrag<'_>) -> Result<Freigabe, Abbruch> {
         let Versandauftrag {
@@ -993,7 +1043,9 @@ impl ProjektTor {
         wache.pruefen()?;
 
         // 3. Ziel aus der Konfiguration (ein lokales Modell wird vor dem Kontextlesen gestartet).
-        let ziel = self.ziele.ziel(funktion, modell).await?;
+        let ziel = self
+            .ziel_bestimmen(&bindung.projekt, funktion, modell)
+            .await?;
         wache.pruefen()?;
         // Ein lokales Ziel ohne gebundene Adresse ließe den Sendeweg auf die `base_url` ausweichen.
         if ziel.anbieter.lokal && ziel.pinned_local.is_none() {
@@ -1013,7 +1065,13 @@ impl ProjektTor {
         }
         wache.pruefen()?;
 
-        // 5. Klassen: Je Text gilt max(Eintrags-, Projektklasse), mit Art. 9 mindestens Special.
+        // 5. Klassen: Zuerst die Klasse des Raums gegen das Modell, vor jedem Versand und auch ohne
+        // Kontext (lva#1242 X3): Die Frage selbst gehört zum Raum.
+        let klasse_raum = klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
+        if !klasse_zulaessig(klasse_raum, &ziel) {
+            return Err(Abbruch::Klasse { code: CODE_KLASSE });
+        }
+        // Je Text gilt max(Eintrags-, Projektklasse), mit Art. 9 mindestens Special.
         let mut klasse_projekt = Klasse::Public;
         for t in &kontext.texte {
             let k = klasse_wirksam(t.klasse, projekt_klasse, projekt.special_category);
@@ -1025,11 +1083,7 @@ impl ProjektTor {
         // Auch ein Projekt, das nur Ablage-Verweise einschaltet, hat seine Klasse: Sie gilt für alles,
         // was aus ihm kommt, auch für die Auszüge (die Ablage prüft zusätzlich die Klasse je Datei).
         if !kontext.ablage.is_empty() {
-            let k = klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
-            if !klasse_zulaessig(k, &ziel) {
-                return Err(Abbruch::Klasse { code: CODE_KLASSE });
-            }
-            klasse_projekt = klasse_projekt.max(k);
+            klasse_projekt = klasse_projekt.max(klasse_raum);
         }
 
         // 5b. Anweisungen des Raums (lva#1242 X1): nur ein auf diesem Gerät bestätigter Text der
@@ -1037,11 +1091,7 @@ impl ProjektTor {
         // letzten Frage, zählt ins Budget und schaltet nichts frei. Eine Änderung widerruft den Lauf.
         let anweisungen = wirksame_anweisungen(&projekt);
         if anweisungen.is_some() {
-            let k = klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
-            if !klasse_zulaessig(k, &ziel) {
-                return Err(Abbruch::Klasse { code: CODE_KLASSE });
-            }
-            klasse_projekt = klasse_projekt.max(k);
+            klasse_projekt = klasse_projekt.max(klasse_raum);
         }
 
         // 6. Ablage-Auszüge je Frage.
@@ -1739,7 +1789,7 @@ impl ProjektTor {
         }
         s.wache.pruefen()?;
         self.schein_pruefen(s).await?;
-        let ziel = self.ziele.ziel(funktion, modell).await?;
+        let ziel = self.ziel_bestimmen(&s.projekt, funktion, modell).await?;
         s.wache.pruefen()?;
         if ziel.anbieter.lokal && ziel.pinned_local.is_none() {
             return Err(Abbruch::ZielUnklar {
@@ -1749,7 +1799,8 @@ impl ProjektTor {
         let ablage_ok = s
             .klasse_ablage
             .is_none_or(|k| ki::klasse_erlaubt(k, &ziel.anbieter, true));
-        if !klasse_zulaessig(s.klasse_projekt, &ziel) || !ablage_ok {
+        let klasse_raum = klasse_wirksam(Klasse::Public, s.projekt_klasse, s.projekt_art9);
+        if !klasse_zulaessig(s.klasse_projekt.max(klasse_raum), &ziel) || !ablage_ok {
             return Err(Abbruch::Klasse { code: CODE_KLASSE });
         }
         let abbruch = self

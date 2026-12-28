@@ -9308,6 +9308,7 @@
         "ziel_compliance": "The selected model is not permitted by the organisation's rules. Nothing was sent. Choose another model.",
         "ziel_fenster": "The size of this model's context window is not known. Nothing was sent. Enter the model's context limit under Settings > AI models & providers.",
         "ziel_lokal": "The local model is not ready right now. Nothing was sent. Wait a moment and ask again, or choose another model.",
+        "modell_unlesbar": "The model choice of this room cannot be read. Nothing was sent. Choose a model for the room above.",
         "modell": "The model did not answer. No answer was kept. Ask the question again or choose another model.",
         "verspaetet": "The answer came too late: the selection in the project changed while it was being written. Nothing was kept.",
         "zeitueberschreitung": "The model took too long (more than five minutes). The answer was discarded and nothing was spoken. Ask the question again, choose a smaller project context or use a faster model.",
@@ -11057,6 +11058,7 @@
       "projekt.ziel_lokal": "The local model is not ready right now. Nothing was sent. Wait a moment and try again, or choose another model.",
       "projekt.ziel_fenster": "The size of this model’s context window is not known. Enter the model’s context limit in the settings. Nothing was sent.",
       "projekt.ziel_compliance": "The selected model is not permitted by the organisation’s rules. Nothing was sent. Choose another model.",
+      "projekt.modell_unlesbar": "The model choice of this room cannot be read. Nothing was sent. Choose a model for the room above.",
       "projekt.ungueltig": "The project is not available right now. Nothing was sent. Open the project and check that it still exists.",
       "projekt.anfrage": "The request was incomplete. Nothing was sent. Please try again.",
       "projekt.stand_veraltet": "The selection in the project changed since it was displayed. Nothing was sent. Look at the current selection and start again.",
@@ -11911,6 +11913,34 @@
     }
   },
   "projektRaum": {
+    "modell": {
+      "aria": "Model for this room: {{model}} {{effort}}",
+      "gruppe": "Model for this room",
+      "waehlen": "Choose a model",
+      "standard": "App default ({{name}})",
+      "standardOhne": "App default",
+      "nichtZulaessig": "not permitted",
+      "verwenden": "Use {{name}}",
+      "standardUebernehmen": "Use the default",
+      "einrichten": "Set up models",
+      "keinZulaessiges": "No permitted model is set up.",
+      "fehlerTitel": "Model choice currently unavailable",
+      "titel": {
+        "wahl": "Choose model and reasoning effort for this room",
+        "unzulaessig": "Model not permitted for this room",
+        "fehlt": "Model no longer available",
+        "unlesbar": "Model choice of this room cannot be read"
+      },
+      "grund": {
+        "klasse": "{{modell}} is not a local model. Content of this room (protection class {{klasse}}) only goes to a local model. Nothing is sent until then.",
+        "regel": "{{modell}} is not permitted by your organisation's rules. Nothing is sent until then.",
+        "fenster": "The context window size of {{modell}} is unknown. Nothing is sent until then.",
+        "sonst": "{{modell}} is not available. Nothing is sent until then."
+      },
+      "fehlt": "The model chosen for this room, “{{name}}”, is no longer available. The app default applies ({{standard}}). Conversations and sources stay unchanged.",
+      "fehltKurz": "The model chosen for this room, “{{name}}”, is no longer available.",
+      "unlesbar": "The stored model choice cannot be read. Nothing is sent until you choose again. The old file is kept."
+    },
     "titel": "Projects",
     "neu": "New project",
     "neuText": "A project groups conversations, books, texts, recordings and files around one topic. Inside a project the AI answers only from the sources you switch on.",

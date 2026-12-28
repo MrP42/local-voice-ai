@@ -5,7 +5,8 @@
 
 use super::dateien::JournalLage;
 use super::dienst::{
-    klasse_aus_text, EintragSicht, GefundeneDatei, LoeschErgebnis, SuiteProjekt, SyncBericht,
+    klasse_aus_text, proj_aus, EintragSicht, GefundeneDatei, LoeschErgebnis, ProjektDienst,
+    SuiteProjekt, SyncBericht,
 };
 use super::dokument::{self, DokumentAuftrag, DokumentErgebnis, WegVersand};
 use super::kontext::{KontextForm, KontextUebersicht};
@@ -14,6 +15,8 @@ use super::recherche::{
     FreigabeAktion, FreigabeInfo, LaufAntwort, RechercheDienst, RechercheKurz, RechercheSicht,
     RechercheStatus,
 };
+use super::tor::klasse_wirksam;
+use super::tor_ziel::{self, RaumModellSicht};
 use super::zustand::{modell_bereit, AppEntwurf, ProjekteZustand};
 use crate::voice_call::projekt::LlmWeg;
 use std::sync::Arc;
@@ -77,6 +80,70 @@ pub async fn projekt_einstellungen(
         .projekte
         .einstellungen(&id, &titel, &anweisungen, web, &revision)
         .await?)
+}
+
+/// Wirksame Schutzklasse des Raums, wie sie das Versandtor gegen das Modell prüft.
+async fn raum_klasse(d: &ProjektDienst, id: &str) -> Antwort<wai_projekte::Klasse> {
+    let p = proj_aus(&d.projekt(id).await?, 0);
+    let klasse =
+        klasse_aus_text(&p.data_class).ok_or("projekte.invalid: Unbekannte Datenklasse.")?;
+    Ok(klasse_wirksam(
+        wai_projekte::Klasse::Public,
+        klasse,
+        p.special_category,
+    ))
+}
+
+async fn raum_modell_sicht(
+    app: &AppHandle,
+    d: &ProjektDienst,
+    id: &str,
+) -> Antwort<RaumModellSicht> {
+    let klasse = raum_klasse(d, id).await?;
+    Ok(tor_ziel::raum_sicht(
+        &crate::settings::get_settings(app),
+        &d.raum_modell(id),
+        klasse,
+        &crate::managers::compliance::today(),
+    ))
+}
+
+/// Stand der Modellwahl eines Raums (lva#1242 X3).
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_modell(
+    app: AppHandle,
+    z: State<'_, ProjekteZustand>,
+    id: String,
+) -> Antwort<RaumModellSicht> {
+    let d = z.dienste().await?;
+    raum_modell_sicht(&app, &d.projekte, &id).await
+}
+
+/// Speichert die Modellwahl eines Raums; `modell: None` hebt sie auf (Standard der App). Die
+/// app-weite Einstellung bleibt unberührt.
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_modell_setzen(
+    app: AppHandle,
+    z: State<'_, ProjekteZustand>,
+    id: String,
+    modell: Option<String>,
+    effort: Option<String>,
+) -> Antwort<RaumModellSicht> {
+    let d = z.dienste().await?;
+    let wahl = match modell {
+        None => None,
+        Some(m) => Some(tor_ziel::raum_wahl(
+            &crate::settings::get_settings(&app),
+            &m,
+            effort,
+            raum_klasse(&d.projekte, &id).await?,
+            &crate::managers::compliance::today(),
+        )?),
+    };
+    d.projekte.raum_modell_setzen(&id, wahl.as_ref()).await?;
+    raum_modell_sicht(&app, &d.projekte, &id).await
 }
 
 #[tauri::command]

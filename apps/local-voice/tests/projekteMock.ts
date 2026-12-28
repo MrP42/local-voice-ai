@@ -575,8 +575,72 @@ export const installProjekteKontextMock = async (page: Page) => {
       // Zahl synthetischer Aufnahmen in meetings_list (0: Standard der Live-Attrappe).
       aufnahmen: 0,
       seq: 0,
+      // lva#1242 X3: Modellwahl je Raum. `raumModell[projekt]` ist das Gespeicherte; `modellKlasse`
+      // die wirksame Schutzklasse der Räume (Standard hier INTERNAL: Cloud bleibt zulässig).
+      raumModell: {} as Record<string, any>,
+      modellKlasse: "INTERNAL",
+      modellUnlesbar: false,
+      modellSchreibFehler: null as null | string,
     };
     const K = w.__kontext;
+
+    // Wie `projekt_modell` im Kern: nur lokale Modelle ab PERSONAL, nichts wird ersetzt.
+    const raumModell = (pid: string) => {
+      const S = w.__settings;
+      const conns = S.llm_connections ?? [];
+      const an = (S.llm_models ?? []).filter(
+        (m: any) =>
+          m.enabled !== false &&
+          conns.some(
+            (c: any) => c.id === m.connection_id && c.enabled !== false,
+          ),
+      );
+      const klasse = K.modellKlasse;
+      const grund = (m: any) =>
+        conns.find((c: any) => c.id === m.connection_id)?.kind !== "local" &&
+        !["PUBLIC", "INTERNAL"].includes(klasse)
+          ? "projekt.klasse_ziel"
+          : null;
+      const standard =
+        S.function_models?.voice_speaker?.model_id ??
+        S.llm_active_model_id ??
+        null;
+      const wahl = K.raumModell[pid] ?? null;
+      const da = wahl && an.some((m: any) => m.id === wahl.modell);
+      const zustand = K.modellUnlesbar
+        ? "unlesbar"
+        : !wahl
+          ? "standard"
+          : da
+            ? "raum"
+            : "fehlt";
+      const wirksam =
+        zustand === "unlesbar"
+          ? null
+          : zustand === "raum"
+            ? wahl.modell
+            : standard;
+      const m = an.find((x: any) => x.id === wirksam);
+      const g =
+        zustand === "unlesbar"
+          ? "projekt.modell_unlesbar"
+          : m
+            ? grund(m)
+            : "projekt.kein_modell";
+      return {
+        zustand,
+        gewaehlt: wahl?.modell ?? null,
+        effort: wahl?.effort ?? null,
+        name: wahl?.remote ?? null,
+        label: wahl?.label ?? null,
+        wirksam,
+        standard,
+        klasse,
+        zulaessig: !g,
+        grund: g,
+        modelle: an.map((x: any) => ({ id: x.id, grund: grund(x) })),
+      };
+    };
 
     const wahlVon = (pid: string, e: any) => {
       K.wahl[pid] ??= {};
@@ -677,6 +741,26 @@ export const installProjekteKontextMock = async (page: Page) => {
           break;
         case "projekte_liste":
           return K.projekte.map(projektSicht);
+        case "projekt_modell":
+          return raumModell(args.id);
+        case "projekt_modell_setzen": {
+          w.__calls?.push({ cmd, args });
+          if (K.modellSchreibFehler) throw K.modellSchreibFehler;
+          if (args.modell === null) delete K.raumModell[args.id];
+          else {
+            const m = w.__settings.llm_models.find(
+              (x: any) => x.id === args.modell,
+            );
+            K.raumModell[args.id] = {
+              modell: args.modell,
+              effort: args.effort,
+              remote: m.remote_id,
+              label: m.label,
+            };
+          }
+          K.modellUnlesbar = false;
+          return raumModell(args.id);
+        }
         // lva#1242 X2: wie der Kern – Stand prüfen, zu lange Titel ablehnen, leere Anweisungen
         // entfernen, Web-Freigabe im selben Schreibvorgang.
         case "projekt_einstellungen": {
