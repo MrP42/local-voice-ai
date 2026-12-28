@@ -15,7 +15,11 @@ import { listen } from "@tauri-apps/api/event";
 import i18n from "@/i18n";
 import { probeDuration } from "@/lib/library/probe";
 import { editionsOf } from "@/lib/library/editions";
-import { resumeTranscription, transcribeTracks } from "@/lib/library/importFile";
+import {
+  resumeTranscriptionResult,
+  transcribeTracks,
+  type ResumeResult,
+} from "@/lib/library/importFile";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import type { ProgressMap } from "@/lib/meetingJobs";
 import {
@@ -29,6 +33,8 @@ import {
 
 /** Nach so vielen Fehlversuchen gilt die Übernahme als fehlgeschlagen. */
 const MAX_FAILURES = 3;
+/** Fehler der Übernahme, nachdem der Kern womöglich schon gespeichert hat. */
+const ADOPTION_UNCLEAR = "adoption_unclear";
 
 /** Zwischenzeitlich geändertes Buch: die Übernahme wird still verworfen. */
 class Superseded extends Error {}
@@ -231,6 +237,7 @@ export function useLibrary() {
       let created: string | null = null;
       let restore: { pageId: string; text: unknown; written: string } | null = null;
       let claimToken: string | null = null;
+      let finishCalled = false;
       try {
         // Generationen VOR dem Lesen des Texts; der dauerhafte Backend-Claim
         // prueft sie vor der ersten Seitenaenderung gegen Pause und Abbruch.
@@ -389,6 +396,8 @@ export function useLibrary() {
           throw new Superseded();
         }
         const multi = !!latest.audio.tracks?.length;
+        // Ab hier kann der Kern gespeichert haben, auch wenn keine Antwort kommt.
+        finishCalled = true;
         const saved = await commands.libraryTranscriptionFinish({
           ...latest,
           text: latest.text ?? { page_id: pageId, origin: "transcript", source_name: latest.audio.file ?? null },
@@ -416,18 +425,30 @@ export function useLibrary() {
           end_ms: Math.round(end_ms),
           words: words ?? null,
         })));
+        // Vor dem Speichern abgelehnt: der Ausgang ist klar, Rücknahme erlaubt.
+        if (saved.status === "error" && !saved.error.startsWith(ADOPTION_UNCLEAR)) finishCalled = false;
         if (saved.status === "error" && saved.error === "stale_audiobook_completion")
           throw new Superseded();
         if (saved.status !== "ok") throw new Error(saved.error);
         created = null;
         restore = null;
         done = true;
+        // Gespeichert: ein späterer Fehler beim Aufräumen ist kein unklarer Ausgang.
+        finishCalled = false;
         // Erst jetzt, wo der Text sicher am Buch hängt, die ausgewerteten
         // Hilfsaufnahmen weg.
         for (const e of evaluated) await commands.meetingsDelete(e.job);
         failures.current.delete(bookId);
         await reload();
       } catch (e) {
+        if (finishCalled) {
+          // Ausgang der Übernahme unklar (Codex #1266): Der Text kann schon am
+          // Buch hängen. Nichts zurücknehmen und nicht von selbst wiederholen.
+          done = true;
+          giveUp(bookId, i18n.t("library.job.adoptionUnclear"));
+          await reload();
+          return;
+        }
         if (created) await commands.pagesDelete(created);
         if (restore) {
           // Nur den eigenen Text zuruecknehmen; fremde Felder bleiben erhalten.
@@ -555,7 +576,7 @@ export function useLibrary() {
    * Abfrage sie erneut.
    */
   const retryTranscript = useCallback(
-    async (bookId: string) => {
+    async (bookId: string, report?: (result: ResumeResult) => void): Promise<ResumeResult> => {
       failures.current.delete(bookId);
       restarted.current.delete(bookId);
       for (const [guard, timer] of [...releaseTimers.current])
@@ -572,8 +593,11 @@ export function useLibrary() {
         next.delete(bookId);
         return next;
       });
-      await resumeTranscription(bookId, (m) => toast.error(m));
+      const result = await resumeTranscriptionResult(bookId);
+      if (report) report(result);
+      else for (const w of result.warnings) toast.error(w);
       await reload();
+      return result;
     },
     [reload],
   );

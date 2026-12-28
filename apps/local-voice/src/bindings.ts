@@ -3425,6 +3425,36 @@ async libraryTranscriptionFinish(book: LibraryBook, token: string, segments: Tim
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Transkription eines Hörbuchs starten (lva#1266): Prüfen, Einreihen und
+ * Verknüpfen in einem Schritt unter der Bibliothekssperre. Die Oberfläche
+ * schickt die Teile mit [`NEW_JOB`]-Platzhaltern; der Kern legt die Aufträge
+ * für Datei und Bereich dieses Buchs selbst an, so läuft nichts doppelt und
+ * keine fremde Kennung landet am Buch. Weggelassen werden darf nur ein
+ * Auftrag, den es nicht mehr gibt; nichts wird gelöscht.
+ * Fehler: `book_not_found`, `book_unreadable`, `audio_missing`,
+ * `stale_audiobook_jobs`, `foreign_audiobook_job`, `import_source_missing`.
+ */
+async libraryTranscriptionStart(bookId: string, expected: string[], expectedPage: string | null, tracks: AudioTrack[]) : Promise<Result<LibraryBook, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_start", { bookId, expected, expectedPage, tracks }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Ein Buch streng gelesen: `None` nur, wenn sein Ordner fehlt; ein unlesbares
+ * Buch ist der Fehler `book_unreadable` (Codex #1266).
+ */
+async libraryTranscriptionBook(bookId: string) : Promise<Result<LibraryBook | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_book", { bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async libraryTranscriptionClaim(bookId: string, generations: ([string, number])[]) : Promise<Result<string, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_transcription_claim", { bookId, generations }) };

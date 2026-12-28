@@ -172,6 +172,16 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "tts_extract_document")
             return (w as { __extracted?: string }).__extracted ?? "# Ein Buch\n\nText.";
           if (cmd === "library_list") return list;
+          if (cmd === "library_transcription_start") {
+            // Ein anderes Fenster hat das Buch zwischen Lesen und Start anders belegt.
+            const other = (w as { __otherWindowJob?: string }).__otherWindowJob;
+            if (other)
+              w.__books = (w.__books as Record<string, any>[]).map((b) =>
+                b.audio?.tracks?.length
+                  ? { ...b, audio: { ...b.audio, tracks: b.audio.tracks.map((t: any, i: number) => (i === 0 ? { ...t, transcript_job: other, transcript_jobs: [] } : t)) } }
+                  : b,
+              );
+          }
           if (cmd.startsWith("library_transcription_"))
             return (w as any).__libraryTranscriptionMock(cmd, args);
           // Kurzbuch (lva#205): Dokumente und Text aus window.__kidocs / __docText.
@@ -267,6 +277,14 @@ test.beforeEach(async ({ page }) => {
             return withAudio;
           }
           if (cmd === "meetings_import_audiobook_part") {
+            const fail = (w as { __importAudiobookError?: string }).__importAudiobookError;
+            if (fail) throw fail;
+            // Kontrollierte Freigabe: der erste Import wartet, bis der Test ihn
+            // freigibt (Wettlauf reproduzierbar statt per Zeitfenster).
+            if ((w as { __holdImport?: boolean }).__holdImport) {
+              (w as { __holdImport?: boolean }).__holdImport = false;
+              await new Promise((r) => ((w as { __releaseImport?: unknown }).__releaseImport = r));
+            }
             const id = `m${++jobCounter}`;
             (w.__jobs as string[]).push(id);
             return id;
@@ -2845,6 +2863,36 @@ test("Transkription je Teil: sind alle fertig, entstehen Text und Zeitachse mit 
 });
 
 
+test("Übernahme mit unklarem Ausgang: nichts zurückgenommen, kein automatischer neuer Versuch", async ({
+  page,
+}) => {
+  await addBooks(page, [
+    baseBook("book_v", "Das Schloss", {
+      authors: ["Franz Kafka"],
+      ...multiAudio("book_v", [track(1, "Eins", 10_000, "mv1")]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mv1");
+    w.__jobStatus["mv1"] = "ready";
+    w.__segments["mv1"] = [
+      { segment_index: 0, text: "Eins.", start_ms: 0, end_ms: 1000, channel: 0, speaker_index: null },
+    ];
+    // Der Kern hat gespeichert, die Antwort meldet aber einen unklaren Ausgang.
+    w.__finishUnclear = "adoption_unclear: Buch nach dem Speichern unlesbar.";
+  });
+  await page.goto("/");
+  await expect(page.getByText("Übernahme unklar.", { exact: false }).first()).toBeVisible();
+  await page.waitForTimeout(6_000);
+  // Weder Seite gelöscht noch Text zurückgenommen, die Hilfsaufnahme bleibt,
+  // und es gibt keinen zweiten Versuch.
+  expect(await calls(page, "pages_delete")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  expect(await calls(page, "library_transcription_finish")).toHaveLength(1);
+  expect(await calls(page, "page_state_save")).toHaveLength(1);
+});
+
 const transcriptBook = (jobOnFirst: string | null = null): Extra =>
   baseBook("book_m", "Der Prozess", {
     authors: ["Franz Kafka"],
@@ -3237,7 +3285,7 @@ test("In Arbeit: Stand „12 von 36“ nennt, wie viele parallel laufen", async 
 });
 
 for (const restart of [false, true]) {
-  test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung neu gestartet" : "am Cursor fortgesetzt"}`, async ({ page }) => {
+  test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung behalten" : "am Cursor fortgesetzt"}`, async ({ page }) => {
     const parts = [
       sectionPart("m51", 0, 62_000, 0, 60_000),
       sectionPart("m52", 58_000, 122_000, 60_000, 120_000),
@@ -3268,32 +3316,17 @@ for (const restart of [false, true]) {
       expect(await calls(page, "library_save")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(1);
-    const [restarted] = await calls(page, "meetings_import_audiobook_part");
-    expect(restarted).toEqual({
-      path: "C:/lib/book_r/audio/teil_001.wav",
-      startMs: 58_000,
-      endMs: 122_000,
-    });
-    await expect
-      .poll(async () => {
-        const saves = await calls(page, "library_save");
-        const last = saves[saves.length - 1]?.book as {
-          audio: { tracks: { transcript_jobs: { job: string }[] }[] };
-        };
-        return last?.audio.tracks[0].transcript_jobs.map((p) => p.job);
-      })
-      .toEqual(["m51", "m2", "m53", "m54"]);
-    await expect
-      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId))
-      .toEqual(["m52"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 
   // Patrick 07.11.: gescheiterte Transkription auf der Übersicht wiederholen,
   // Fortschritt der Transkription sichtbar.
-  test(`Transkription unterbrochen: „Fortsetzen“ ${restart ? "startet bei Ablehnung nur Fehlendes neu" : "setzt vorhandene Aufträge fort"}`, async ({
+  test(`Transkription unterbrochen: „Fortsetzen“ ${restart ? "behält bei Ablehnung die Aufträge" : "setzt vorhandene Aufträge fort"}`, async ({
     page,
   }) => {
     const parts = [
@@ -3325,15 +3358,15 @@ for (const restart of [false, true]) {
       expect(await calls(page, "meetings_delete")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(2);
-    await expect
-      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort())
-      .toEqual(["m52", "m53"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 
-  test(`Transkription komplett fehlgeschlagen: „Erneut versuchen“ ${restart ? "startet bei Ablehnung neu" : "setzt vorhandene Aufträge fort"}`, async ({
+  test(`Transkription komplett fehlgeschlagen: „Erneut versuchen“ ${restart ? "behält bei Ablehnung die Aufträge" : "setzt vorhandene Aufträge fort"}`, async ({
     page,
   }) => {
     const parts = [
@@ -3357,8 +3390,10 @@ for (const restart of [false, true]) {
     await page.setViewportSize({ width: 390, height: 844 });
     const box = (await retry.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(44);
-    await retry.dblclick();
-    // Doppelklick setzt jeden Auftrag nur einmal fort.
+    // Doppelklick setzt jeden Auftrag nur einmal fort. Abgelehnt ist der Lauf
+    // sofort vorbei, ein zweiter Klick ist dann ein neuer Versuch.
+    if (restart) await retry.click();
+    else await retry.dblclick();
     await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m61" }, { meetingId: "m62" }]);
     if (!restart) {
       await page.waitForTimeout(500);
@@ -3367,14 +3402,316 @@ for (const restart of [false, true]) {
       expect(await calls(page, "meetings_delete")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(2);
-    await page.waitForTimeout(500);
-    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(2);
-    await expect.poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort()).toEqual(["m61", "m62"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 }
+
+// Patrick 08.11.: „Transkription fehlgeschlagen“ unter dem Autor startet per
+// Klick neu, mit Rückfrage, ohne das Buch neu anzulegen.
+test("Status unter dem Autor: gescheiterte Transkription per Klick oder Tastatur neu starten", async ({
+  page,
+}) => {
+  const parts = [
+    sectionPart("m81", 0, 62_000, 0, 60_000),
+    sectionPart("m82", 58_000, 122_000, 60_000, null),
+  ];
+  await addBooks(page, [sectioned("book_r", "Das Schloss", parts, 120_000)]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("m81", "m82");
+    w.__jobStatus["m81"] = "failed";
+    w.__jobStatus["m82"] = "failed";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
+  const status = page.getByTestId("library-fmt-retry");
+  await expect(status).toBeVisible();
+  await expect(status).toHaveAccessibleName(/Transkription neu starten$/);
+  await expect(status).toContainText("fehlgeschlagen");
+
+  // Abbrechen ändert nichts.
+  await status.click();
+  const ask = page.getByRole("alertdialog", { name: "Transkription neu starten?" });
+  await expect(ask).toBeVisible();
+  await ask.getByTestId("dialog-footer").getByRole("button", { name: "Abbrechen" }).click();
+  await expect(ask).toBeHidden();
+  expect(await calls(page, "meetings_continue")).toHaveLength(0);
+  // Fokus kehrt zum Status zurück; Enter öffnet die Rückfrage erneut.
+  await expect(status).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(ask).toBeVisible();
+  await ask.getByTestId("library-retry-confirm").click();
+  await expect
+    .poll(() => calls(page, "meetings_continue"))
+    .toEqual([{ meetingId: "m81" }, { meetingId: "m82" }]);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  await expect(page.getByText("Transkription neu gestartet").first()).toBeVisible();
+  // Fokus auf dem bleibenden Status, Ansage für Bildschirmleser.
+  await expect(page.getByLabel("Stand der Fassungen")).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: "Transkription neu gestartet" })).toHaveCount(1);
+});
+
+test("Status unter dem Autor: unklarer Ausgang beim Speichern im Kern löscht nichts", async ({ page }) => {
+  const id = "book_l";
+  await addBooks(page, [
+    baseBook(id, "Amerika", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "ml1" } as ReturnType<typeof track>,
+        { ...track(2, "Teil 2", 60_000, null), transcript_job: "ml2" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    // ml2 gibt es nicht mehr: er wird neu angelegt, dann scheitert das
+    // Speichern im Kern mit unklarem Ausgang.
+    w.__jobs.push("ml1");
+    w.__jobStatus["ml1"] = "ready";
+    w.__startSaveError = "Speichern unklar";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Amerika“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Speichern unklar/).first()).toBeVisible();
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
+  // Weder der neue noch ein alter Auftrag wird gelöscht.
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  // Der eigene, nie sicher verknüpfte Auftrag ist angehalten, nicht gelöscht.
+  const [made] = await page.evaluate(() => (window as any).__jobs.filter((j: string) => j !== "ml1"));
+  expect(await page.evaluate((j) => (window as any).__jobStatus[j], made)).toBe("cancelled");
+});
+
+test("Status unter dem Autor: unlesbares Buch startet und löscht nichts", async ({ page }) => {
+  const id = "book_u";
+  await addBooks(page, [
+    baseBook(id, "Der Heizer", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "mu1" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    // mu1 ist nicht zu finden, das Buch selbst gerade nicht lesbar.
+    w.__bookReadError = "book_unreadable";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Heizer“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Neustart fehlgeschlagen: .+/).first()).toBeVisible();
+  expect(await calls(page, "library_transcription_start")).toHaveLength(0);
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+});
+
+test("Status unter dem Autor: anders belegt zwischen Lesen und Start, nichts angelegt und nichts gelöscht", async ({
+  page,
+}) => {
+  const id = "book_w";
+  await addBooks(page, [
+    baseBook(id, "Das Urteil", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "mw1" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    // mw1 gibt es nicht mehr; ein anderes Fenster belegt den Teil, bevor
+    // der Kern startet.
+    w.__otherWindowJob = "fremd";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Das Urteil“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText("Das Buch wurde inzwischen anders gestartet").first()).toBeVisible();
+  // Der Kern prüft vor dem Einreihen: kein Auftrag, nichts gelöscht, nichts gespeichert.
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  expect(await calls(page, "library_save")).toHaveLength(0);
+  const saved = await page.evaluate(
+    (id) => (window as any).__books.find((b: any) => b.id === id).audio.tracks[0].transcript_job,
+    id,
+  );
+  expect(saved).toBe("fremd");
+});
+
+test("Status unter dem Autor: stoppt der alte Lauf noch, bleibt das Original", async ({ page }) => {
+  const id = "book_x";
+  await addBooks(page, [
+    baseBook(id, "Der Bau", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "mx1" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mx1");
+    w.__jobStatus["mx1"] = "cancelled";
+    w.__continueError = "job_stopping";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Bau“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Neustart fehlgeschlagen: .+/).first()).toBeVisible();
+  expect(await calls(page, "meetings_continue")).toEqual([{ meetingId: "mx1" }]);
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+});
+
+test("Status unter dem Autor: Rückfrage nennt gescheiterte und fehlende Teile getrennt", async ({
+  page,
+}) => {
+  const id = "book_c";
+  await addBooks(page, [
+    baseBook(id, "Der Verschollene", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        {
+          ...track(1, "Teil 1", 120_000, null),
+          transcript_jobs: [
+            sectionPart("mc1", 0, 62_000, 0, 60_000),
+            sectionPart("mc2", 58_000, 122_000, 60_000, null),
+          ],
+        } as ReturnType<typeof track>,
+        track(2, "Teil 2", 60_000, null),
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mc1", "mc2");
+    w.__jobStatus["mc1"] = "failed";
+    w.__jobStatus["mc2"] = "failed";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Verschollene“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  const ask = page.getByRole("alertdialog", { name: "Transkription neu starten?" });
+  await expect(ask).toContainText("Gescheitert: 2. Ohne Auftrag: 1. Fertig: 0.");
+});
+
+test("Status unter dem Autor: Neustart und automatischer Nachstart starten einen fehlenden Teil nur einmal", async ({
+  page,
+}) => {
+  const id = "book_k";
+  await addBooks(page, [
+    baseBook(id, "Der Prozess", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        {
+          ...track(1, "Teil 1", 60_000, null),
+          transcript_jobs: [sectionPart("mk1", 0, 60_000, 0, null)],
+        } as ReturnType<typeof track>,
+        track(2, "Teil 2", 60_000, null),
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mk1");
+    w.__jobStatus["mk1"] = "ready";
+    // Der automatische Nachstart des fehlenden Teils hängt im Import, bis
+    // der Test ihn freigibt: währenddessen bestätigt der Nutzer den Neustart.
+    w.__holdImport = true;
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Prozess“: Details öffnen" }).click();
+  await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(1);
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByTestId("library-fmt-retry")).toBeDisabled();
+  await page.evaluate(() => (window as any).__releaseImport());
+  await expect(page.getByText("Die Transkription läuft bereits.").first()).toBeVisible();
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  const saved = await page.evaluate(
+    (id) => (window as any).__books.find((b: any) => b.id === id).audio.tracks[1],
+    id,
+  );
+  expect((saved.transcript_jobs ?? []).length + (saved.transcript_job ? 1 : 0)).toBe(1);
+});
+
+for (const dark of [false, true]) {
+  for (const width of [1440, 390]) {
+    test(`Vorschau ${dark ? "dunkel" : "hell"} ${width}: Neustart unter dem Autor`, async ({ page }) => {
+      const parts = [
+        sectionPart("m85", 0, 62_000, 0, 60_000),
+        sectionPart("m86", 58_000, 122_000, 60_000, 120_000),
+        sectionPart("m87", 118_000, 182_000, 120_000, null),
+      ];
+      await addBooks(page, [sectioned("book_v", "Das Schloss", parts, 180_000)]);
+      await page.addInitScript((dark) => {
+        const w = window as unknown as Record<string, any>;
+        w.__jobs.push("m85", "m86", "m87");
+        w.__jobStatus["m85"] = "ready";
+        w.__jobStatus["m86"] = "failed";
+        w.__jobStatus["m87"] = "failed";
+        if (dark) w.__settings.theme = "dark";
+      }, dark);
+      await page.setViewportSize({ width, height: width < 500 ? 844 : 900 });
+      await page.goto("/");
+      await page.getByRole("button", { name: "„Das Schloss“: Details öffnen" }).click();
+      const status = page.getByTestId("library-fmt-retry");
+      await expect(status).toBeVisible();
+      const suffix = `${width}-${dark ? "dunkel" : "hell"}`;
+      await status.hover();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: shot(`neustart-01-status-${suffix}.png`) });
+      await status.click();
+      await expect(page.getByRole("alertdialog")).toBeVisible();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: shot(`neustart-02-rueckfrage-${suffix}.png`) });
+      await page.getByTestId("library-retry-confirm").click();
+      await expect(page.getByTestId("library-fmt-retry")).toBeHidden();
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: shot(`neustart-03-laeuft-${suffix}.png`) });
+      if (width < 500) {
+        const box = (await page.locator(".library-fmt").first().boundingBox())!;
+        expect(box.width).toBeLessThanOrEqual(width);
+      }
+    });
+  }
+}
+
+test("Status unter dem Autor: Neustart scheitert mit Grund", async ({ page }) => {
+  const parts = [sectionPart("m91", 0, 62_000, 0, null)];
+  await addBooks(page, [sectioned("book_s", "Der Bau", parts, 60_000)]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("m91");
+    w.__jobStatus["m91"] = "failed";
+    w.__continueError = "not_cancelled";
+    w.__importAudiobookError = "Datei nicht gefunden";
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Bau“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Neustart fehlgeschlagen: .+/).first()).toBeVisible();
+});
 
 test("Fortschritt: laufender Abschnitt zählt anteilig, Karte und Produktseite zeigen Prozent und Balken", async ({
   page,

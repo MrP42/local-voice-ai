@@ -17,6 +17,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Sparkles,
   Star,
   Trash2,
@@ -218,17 +219,42 @@ export const Formats: React.FC<{
   otherAudio?: string;
   /** Liegt dieses Hörbuch schon auf dem Gerät? */
   otherAudioLocal?: boolean;
-}> = ({ view, job, otherAudio, otherAudioLocal = true }) => {
+  /**
+   * Gescheiterte Transkription neu starten: Der Textstatus wird zur
+   * Schaltfläche (Klick, Enter, Leertaste). Nur setzen, wenn ein Neustart
+   * möglich ist.
+   */
+  onRetry?: () => void;
+  /** Neustart läuft gerade an. */
+  retrying?: boolean;
+}> = ({ view, job, otherAudio, otherAudioLocal = true, onRetry, retrying = false }) => {
   const { t } = useTranslation();
   const other = !view.audioSource && !!otherAudio;
+  const textLabel =
+    view.text === "busy" ? jobLabel(t, job) : t(`library.textShort.${view.text}`);
   return (
     <span className="library-fmt">
-      <span data-state={view.text} title={t(`library.text.${view.text}`)}>
-        <BookOpen size={12} aria-hidden="true" />
-        {view.text === "busy"
-          ? jobLabel(t, job)
-          : t(`library.textShort.${view.text}`)}
-      </span>
+      {onRetry && view.text === "busy" ? (
+        <button
+          type="button"
+          className="library-fmt__retry"
+          data-state="failed"
+          onClick={onRetry}
+          disabled={retrying}
+          aria-busy={retrying || undefined}
+          aria-label={t("library.job.retryAria", { status: textLabel })}
+          title={t("library.job.retryHint")}
+          data-testid="library-fmt-retry"
+        >
+          <RotateCcw size={12} aria-hidden="true" />
+          {retrying ? t("library.job.retrying") : textLabel}
+        </button>
+      ) : (
+        <span data-state={view.text} title={t(`library.text.${view.text}`)}>
+          <BookOpen size={12} aria-hidden="true" />
+          {textLabel}
+        </span>
+      )}
       <span
         data-state={other ? (otherAudioLocal ? "ok" : "none") : view.audio}
         title={
@@ -1085,7 +1111,7 @@ export const LibraryPage: React.FC = () => {
               onExport={() => setExportFor(open.book)}
               onAddEdition={() => setAdding(true)}
               onAlign={(pair) => setAligning({ bookId: open.book.id, pair })}
-              onRetryTranscript={() => retryTranscript(open.book.id)}
+              onRetryTranscript={(report) => retryTranscript(open.book.id, report)}
             />
           </div>
         ) : (
@@ -1319,7 +1345,9 @@ export const LibraryPage: React.FC = () => {
                                 </div>
                                 <TranscriptionControls
                                   job={job}
-                                  onRetry={() => retryTranscript(job.bookId)}
+                                  onRetry={async () => {
+                                    await retryTranscript(job.bookId);
+                                  }}
                                   onRemove={() => removeTranscript(job.bookId)}
                                 />
                               </div>
