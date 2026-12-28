@@ -443,15 +443,6 @@ async function statusOfJob(job: string): Promise<string | null | undefined> {
   return r.status === "ok" ? r.data : undefined;
 }
 
-/**
- * Nachweislich nicht fortsetzbar (Codex #1269): Aufnahme oder Quelle fehlt,
- * oder ein Altauftrag ist gescheitert statt gestoppt. Nur dann wird ein
- * Ersatz angelegt. Jeder andere Fehler (Auftrag stoppt noch, belegt,
- * Datenbank- oder Aufruffehler) lässt das Original samt Teiltranskript stehen.
- */
-const REPLACEABLE = new Set(["audio_missing", "import_source_missing", "not_cancelled"]);
-const keepsOriginal = (error: string) => !REPLACEABLE.has(error);
-
 /** Bücher, für die gerade ein Fortsetzen läuft (kein zweites parallel). */
 const resuming = new Set<string>();
 
@@ -508,17 +499,18 @@ async function resumeLocked(
     const status = statuses.get(job);
     return status === null || (typeof status === "string" && RESTART_STATUSES.has(status));
   };
-  // Bestehende Hoerbuchimporte am atomaren Cursor fortsetzen. Fehlende
-  // oder nicht fortsetzbare Hilfsauftraege werden darunter mit ihrem Bereich
-  // neu angelegt. Erst nach erfolgreichem Speichern die alten loeschen.
+  // Bestehende Hoerbuchimporte am atomaren Cursor fortsetzen. Neu angelegt
+  // werden nur Hilfsauftraege, die es wirklich nicht mehr gibt.
   for (const id of ids) {
     if (statuses.get(id) === "failed" || statuses.get(id) === "cancelled") {
       try {
         const resumed = await commands.meetingsContinue(id);
         if (resumed.status === "ok") statuses.set(id, "queued");
-        if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {
-          // Nicht nachweislich unfortsetzbar (Codex #1269): das Original samt
-          // Teiltranskript und Cursor bleibt, kein Ersatz, nichts geloescht.
+        if (resumed.status !== "ok") {
+          // Kein Fehlercode beweist, dass ein Auftrag verloren ist (Codex
+          // #1269): ein kurz gesperrter Datenträger oder ein zweites Fenster
+          // lösen sie ebenso aus. Das Original samt Teiltranskript und Cursor
+          // bleibt, der Grund wird gezeigt, nichts ersetzt oder gelöscht.
           statuses.set(id, "stopping");
           onWarning?.(audiobookError(resumed.error));
         }

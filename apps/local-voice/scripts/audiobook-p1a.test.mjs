@@ -8,11 +8,6 @@ import { mergeSections } from "../src/lib/library/sections.ts";
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const imports = read("src/lib/library/importFile.ts");
 
-/** Die echte Liste aus importFile.ts. */
-function realReplaceable() {
-  return runInNewContext(imports.match(/const REPLACEABLE = (new Set\([^;]*\));/)[1]);
-}
-
 function functionSource(source, name) {
   const start = source.indexOf(name);
   assert.ok(start >= 0);
@@ -32,8 +27,6 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
     pendingJobs: () => [part.job],
     statusOfJob: async () => status,
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
-    // Die echte Regel aus importFile.ts, nicht nachgebaut.
-    keepsOriginal: runInNewContext(`(${stripTypeScriptTypes(imports.match(/const keepsOriginal = ([\s\S]*?);\n/)[1])})`, { REPLACEABLE: realReplaceable() }),
     audiobookError: (error) => error,
     tracksOf: () => [track],
     pathsOf: () => book.audio_paths,
@@ -60,7 +53,7 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
         calls.push(["resume", id]);
         if (resumeError === "throw") throw new Error("synthetic");
         if (resumeError === "job_stopping") return { status: "error", error: "job_stopping" };
-        // Ein nachweislich nicht fortsetzbarer Teil (Quelle fehlt).
+        // Ein abgelehntes Fortsetzen (z. B. Quelle gerade nicht lesbar).
         return resumeError ? { status: "error", error: "audio_missing" } : { status: "ok" };
       },
       meetingsImportAudiobookPart: async () => {
@@ -98,10 +91,15 @@ for (const sectioned of [false, true]) {
 }
 
 for (const sectioned of [false, true]) {
-  test(`a rejected resume restarts the missing ${sectioned ? "section" : "track"}`, async () => {
-    const actual = await retry(resumeSource, "failed", sectioned, true);
-    assert.deepEqual(actual.calls, [["resume", "synthetic-job"], "replacement"]);
+  test(`a rejected resume keeps the original ${sectioned ? "section" : "track"}, with counterprobe`, async () => {
+    const actual = await retry(resumeSource, "failed", sectioned, true, true);
+    assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
+    assert.deepEqual(actual.warnings, ["audio_missing"]);
     assert.equal(actual.result, actual.book);
+    const guard = 'if (resumed.status !== "ok") {';
+    assert.ok(resumeSource.includes(guard));
+    const counter = await retry(resumeSource.replace(guard, "if (false) {"), "failed", sectioned, true, true);
+    assert.ok(counter.calls.some((c) => Array.isArray(c) && c[0] === "delete"), "without the guard the original is replaced and deleted");
   });
   test(`a thrown continue keeps the original ${sectioned ? "section" : "track"}, with counterprobe`, async () => {
     const actual = await retry(resumeSource, "failed", sectioned, "throw", true);
@@ -110,21 +108,6 @@ for (const sectioned of [false, true]) {
     const counter = await retry(resumeSource.replace('statuses.set(id, "stopping");\n        onWarning?.(audiobookError(String(', 'onWarning?.(audiobookError(String('), "failed", sectioned, "throw", true);
     assert.ok(counter.calls.includes("replacement"), "without the guard an unclear outcome is replaced");
   });
-  for (const failure of [true]) {
-    test(`rejected resume (${failure}) saves replacement before deleting old ${sectioned ? "section" : "track"}, with counterprobe`, async () => {
-      const actual = await retry(resumeSource, "failed", sectioned, failure, true);
-      assert.deepEqual(actual.calls.slice(0, 2), [["resume", "synthetic-job"], "replacement"]);
-      assert.equal(actual.calls[2][0], "save");
-      assert.deepEqual(actual.calls[3], ["delete", "synthetic-job"]);
-      const track = actual.result.audio.tracks[0];
-      assert.equal(sectioned ? track.transcript_jobs[0].job : track.transcript_job, "replacement-job");
-      assert.deepEqual(actual.warnings, []);
-      // Ohne Rueckfall wird nach dem abgelehnten Fortsetzen abgebrochen.
-      const withoutFallback = resumeSource.replace('if (resumed.status === "ok") statuses.set(id, "queued");', 'if (resumed.status === "ok") statuses.set(id, "queued"); else return book;')
-        .replace('// Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.', 'return book;');
-      assert.equal((await retry(withoutFallback, "failed", sectioned, failure, true)).calls.length, 1);
-    });
-  }
   test(`deleted helper restarts and links the ${sectioned ? "section" : "track"} without attempting continue`, async () => {
     const actual = await retry(resumeSource, null, sectioned, false, true);
     assert.equal(actual.calls[0], "replacement");
@@ -138,7 +121,7 @@ for (const sectioned of [false, true]) {
     const actual = await retry(resumeSource, "cancelled", sectioned, "job_stopping", true);
     assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
     assert.deepEqual(actual.warnings, ["job_stopping"]);
-    const guard = 'if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {';
+    const guard = 'if (resumed.status !== "ok") {';
     assert.ok(resumeSource.includes(guard));
     const counter = await retry(resumeSource.replace(guard, "if (false) {"), "cancelled", sectioned, "job_stopping", true);
     assert.ok(counter.calls.some((c) => Array.isArray(c) && c[0] === "delete"), "without the guard the original is deleted");
@@ -183,9 +166,9 @@ async function mixedRetry(source, sectioned, saveFailure = false) {
   const context = {
     freshBook: async () => book,
     pendingJobs: () => ids,
-    statusOfJob: async () => "failed",
+    // "replaced" gibt es nicht mehr, nur er wird neu angelegt.
+    statusOfJob: async (id) => (id === "replaced" ? null : "failed"),
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
-    keepsOriginal: runInNewContext(`(${stripTypeScriptTypes(imports.match(/const keepsOriginal = ([\s\S]*?);\n/)[1])})`, { REPLACEABLE: realReplaceable() }),
     audiobookError: (error) => error,
     tracksOf: (audio) => audio.tracks,
     pathsOf: () => tracks.map((t) => t.file),
@@ -217,19 +200,19 @@ async function mixedRetry(source, sectioned, saveFailure = false) {
 }
 
 for (const sectioned of [false, true]) {
-  test(`mixed ${sectioned ? "sections" : "tracks"} retain resumed and refused jobs while saving a replacement, with counterprobe`, async () => {
+  test(`mixed ${sectioned ? "sections" : "tracks"} retain resumed and refused jobs while replacing only the missing one, with counterprobe`, async () => {
     const actual = await mixedRetry(resumeSource, sectioned);
     const expected = [
-      ["resume", "resumed"], ["resume", "replaced"], ["resume", "refused"],
-      ["replacement", "replaced", "run-replaced"], ["replacement", "refused", "run-refused"],
+      ["resume", "resumed"], ["resume", "refused"],
+      ["replacement", "replaced", "run-replaced"],
       ["save"], ["delete", "replaced"],
     ];
     assert.deepEqual(actual.calls, expected);
     const linked = sectioned ? actual.result.audio.tracks[0].transcript_jobs.map((p) => p.job)
       : actual.result.audio.tracks.map((t) => t.transcript_job);
     assert.equal(JSON.stringify(linked), JSON.stringify(["resumed", "new-job", "refused"]));
-    assert.deepEqual(actual.warnings, ["synthetic-replacement-failure"]);
-    const counter = await mixedRetry(resumeSource.replace('statuses.set(id, "queued")', 'statuses.set(id, "failed")'), sectioned);
+    assert.deepEqual(actual.warnings, ["not_cancelled"]);
+    const counter = await mixedRetry(resumeSource.replace('if (resumed.status !== "ok") {', "if (false) {"), sectioned);
     assert.throws(() => assert.deepEqual(counter.calls, expected));
   });
 
@@ -237,7 +220,7 @@ for (const sectioned of [false, true]) {
     const actual = await mixedRetry(resumeSource, sectioned, true);
     assert.deepEqual(actual.calls.slice(-2), [["save"], ["delete", "new-job"]]);
     assert.equal(actual.result, actual.book);
-    assert.deepEqual(actual.warnings, ["synthetic-replacement-failure", "synthetic-save-failure"]);
+    assert.deepEqual(actual.warnings, ["not_cancelled", "synthetic-save-failure"]);
     const withoutCleanup = resumeSource.replace('for (const id of created) await commands.meetingsDelete(id);', 'for (const id of replaced) await commands.meetingsDelete(id);');
     const counter = await mixedRetry(withoutCleanup, sectioned, true);
     assert.throws(() => assert.deepEqual(counter.calls.slice(-2), [["save"], ["delete", "new-job"]]));
