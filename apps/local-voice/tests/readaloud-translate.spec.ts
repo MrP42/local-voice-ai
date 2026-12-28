@@ -143,6 +143,22 @@ test.beforeEach(async ({ page }) => {
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          // lva#1256: Beenden. Der Kern nimmt Antworten an, „Erneut versuchen“
+          // meldet eine neue Anfrage mit neuer Nummer.
+          if (cmd === "beenden_antworten") {
+            if (w.__antwortFehler) throw new Error("Brücke gestört");
+            return true;
+          }
+          if (cmd === "beenden_trotzdem") return true;
+          if (cmd === "beenden_offen") return (w.__beendenOffen as number | undefined) ?? null;
+          if (cmd === "beenden_erneut") {
+            w.__beendenNr = ((w.__beendenNr as number | undefined) ?? 1) + 1;
+            const nr = w.__beendenNr;
+            setTimeout(() => (w.__emit as (n: string, p: unknown) => void)("app-beenden-angefragt", nr), 0);
+            return null;
+          }
+          // lva#1256: die Auftragsabfrage scheitert.
+          if (cmd === "tts_translate_job" && w.__failJob) throw new Error("Abfrage gestört");
           // lva#1256: der Aufruf selbst scheitert mit `Error` (bindings werfen weiter).
           if (cmd === "tts_translate" && w.__throwTranslate) throw new Error("Brücke gestört");
           if (cmd === "tts_store_translation" && w.__failStore) throw "Datenträger voll";
@@ -2232,11 +2248,11 @@ test("Beenden wartet, bis die offene Korrektur bestätigt ist (lva#1256)", async
   await expect.poll(async () => (await namen(page, "tts_store_translation")).length).toBe(1);
   // Das erste Schreiben hängt, „B.“ ist erst vorgemerkt.
   await page.keyboard.type(" B.");
-  await emit(page, "app-beenden-angefragt", null);
+  await emit(page, "app-beenden-angefragt", 1);
   await page.waitForTimeout(1500);
   expect(await namen(page, "beenden_antworten")).toEqual([]);
   await page.evaluate(() => (window as unknown as { __releaseStore: () => void }).__releaseStore());
-  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ beenden: true }]);
+  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ nr: 1, gesichert: true }]);
   expect(await page.evaluate(() => (window as unknown as { __stored: string }).__stored)).toBe("Good day. A. B.");
 });
 
@@ -2248,12 +2264,17 @@ test("Beenden bei gescheitertem Schreiben: Hinweis mit Wiederholung, beendet ers
   await editor.focus();
   await editor.press("Control+End");
   await page.keyboard.type(" A.");
-  await emit(page, "app-beenden-angefragt", null);
+  await emit(page, "app-beenden-angefragt", 1);
   await expect(page.getByText("Noch nicht alles gespeichert")).toBeVisible();
-  expect(await namen(page, "beenden_antworten")).toEqual([{ beenden: false }]);
+  expect(await namen(page, "beenden_antworten")).toEqual([{ nr: 1, gesichert: false }]);
+  // Abgebrochen: Eingaben sind wieder frei.
+  await expect(page.locator("body")).not.toHaveAttribute("inert");
   await setze(page, "__failStore", false);
   await page.getByRole("button", { name: "Erneut versuchen" }).click();
-  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ beenden: false }, { beenden: true }]);
+  await expect
+    .poll(() => namen(page, "beenden_antworten"))
+    .toEqual([{ nr: 1, gesichert: false }, { nr: 2, gesichert: true }]);
+  expect(await namen(page, "beenden_erneut")).toHaveLength(1);
   expect((await langStore(page)).English).toBe("Good day. A.");
 });
 
@@ -2261,8 +2282,8 @@ test("Beenden sichert erst den gebündelten Seitenstand (lva#1256)", async ({ pa
   await open(page);
   await page.waitForTimeout(800);
   await page.locator("textarea").first().fill("Gerade getippt.");
-  await emit(page, "app-beenden-angefragt", null);
-  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ beenden: true }]);
+  await emit(page, "app-beenden-angefragt", 1);
+  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ nr: 1, gesichert: true }]);
   const alle = await calls(page);
   const gesichert = alle.findIndex(
     ([c, a]) => c === "page_state_save" && JSON.stringify(a).includes("Gerade getippt."),
@@ -2364,7 +2385,7 @@ test("Übersetzungsaufruf, der nie antwortet: nach der Frist abgeschlossen und f
   await expect(editor).not.toHaveAttribute("readonly", "");
 });
 
-test("hängende Auftragsabfrage nach der Wiederaufnahme: nach der Frist abgeschlossen und frei (lva#1256)", async ({ page }) => {
+test("hängende Auftragsabfrage nach der Wiederaufnahme: gesperrt, bis der Kern das Ende bestätigt (lva#1256)", async ({ page }) => {
   await page.clock.install();
   await page.addInitScript(zweiSprachen);
   await page.addInitScript(() => {
@@ -2373,12 +2394,59 @@ test("hängende Auftragsabfrage nach der Wiederaufnahme: nach der Frist abgeschl
   await open(page);
   await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
   await setze(page, "__hangJob", true);
+  await page.clock.runFor(120_000);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await setze(page, "__hangJob", false);
+  await setze(page, "__jobDone", true);
   await page.clock.runFor(60_000);
   await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
   await page.getByRole("tab", { name: "Übersetzung" }).click();
   const editor = await zumFeld(page);
   await expect(editor).toHaveValue("Good day.");
   await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+test("gescheiterte Auftragsabfragen lösen den Abschluss nicht aus und werden seltener (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__failJob = true;
+  });
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  const abfragen = async () => (await namen(page, "tts_translate_job")).length;
+  const vorher = await abfragen();
+  await page.clock.runFor(120_000);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  // Wachsender Abstand (bis 30 s), auch für Wache und Wiederaufnahme zusammen:
+  // bei festen 2 s wären es rund 60 Abfragen.
+  const inZweiMinuten = (await abfragen()) - vorher;
+  expect(inZweiMinuten).toBeGreaterThan(3);
+  expect(inZweiMinuten).toBeLessThan(20);
+  await setze(page, "__failJob", false);
+  await setze(page, "__jobs", true);
+  await setze(page, "__jobDone", true);
+  await page.clock.runFor(60_000);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+test("Wiederaufnahme: scheitert die erste Abfrage, wird erneut gefragt und dann gesperrt (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jobs = true;
+    w.__failJob = true;
+  });
+  await open(page);
+  await expect.poll(async () => (await namen(page, "tts_translate_job")).length).toBeGreaterThan(0);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await setze(page, "__failJob", false);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible({ timeout: 20_000 });
 });
 
 test("Einfügen aus dem Menü, das erst nach dem Sprachwechsel ankommt, trifft die andere Sprache nicht (lva#1256)", async ({ page }) => {
@@ -2453,4 +2521,154 @@ test("eine überholte Fortschrittsantwort setzt den Teiltext nicht zurück (lva#
   for (let nr = 1; nr < aelter; nr++) await antworte(nr, "Eins.");
   await page.waitForTimeout(500);
   await expect(seite).toHaveText("Eins. Zwei.");
+});
+
+test("Beenden: ab dem Sichern keine Eingaben mehr, nach dem Abbruch im Kern wieder frei (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__holdStore = true;
+  });
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" A.");
+  await expect.poll(async () => (await namen(page, "tts_store_translation")).length).toBe(1);
+  // Die Korrektur hängt im Schreiben; inzwischen das Original ändern wollen.
+  await page.getByRole("tab", { name: "Original" }).click();
+  const original = page.locator("textarea:visible").first();
+  await original.focus();
+  await original.press("Control+End");
+  await page.waitForTimeout(800);
+  await emit(page, "app-beenden-angefragt", 1);
+  await expect(page.locator("body")).toHaveAttribute("inert");
+  await expect(page.getByTestId("eingabe-sperre")).toHaveText("Wird gespeichert …");
+  const vorher = await original.inputValue();
+  await page.keyboard.type(" Zu spät.");
+  await original.focus();
+  await page.keyboard.type(" Zu spät.");
+  await expect(original).toHaveValue(vorher);
+  // Im nativen Dialog abgebrochen: die Sperre fällt, es wird wieder getippt.
+  await emit(page, "app-beenden-abgebrochen", 1);
+  await expect(page.locator("body")).not.toHaveAttribute("inert");
+  await expect(page.getByTestId("eingabe-sperre")).toHaveCount(0);
+  await original.focus();
+  await page.keyboard.type(" Wieder.");
+  await expect(original).toHaveValue(`${vorher} Wieder.`);
+});
+
+test("Beenden gesichert: die Eingabesperre bleibt bis zum Ende (lva#1256)", async ({ page }) => {
+  await open(page);
+  await page.waitForTimeout(800);
+  await emit(page, "app-beenden-angefragt", 1);
+  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ nr: 1, gesichert: true }]);
+  await page.waitForTimeout(300);
+  await expect(page.locator("body")).toHaveAttribute("inert");
+});
+
+test("Trotzdem beenden erst nach Verlustwarnung, nur für den aktuellen Versuch (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__failStore", true);
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" A.");
+  await emit(page, "app-beenden-angefragt", 1);
+  // Ein geschlossener Hinweis bleibt für die Ausblendung noch im Baum.
+  const hinweis = page
+    .locator('[data-sonner-toast][data-removed="false"]')
+    .filter({ hasText: "Noch nicht alles gespeichert" });
+  await hinweis.getByRole("button", { name: "Trotzdem beenden" }).click();
+  const warnung = page.getByRole("alertdialog");
+  await expect(warnung).toContainText("Nicht gespeicherte Änderungen gehen dabei verloren.");
+  expect(await namen(page, "beenden_trotzdem")).toEqual([]);
+  // Abbrechen: nichts wird beendet, der Hinweis bleibt erreichbar.
+  await page.getByTestId("beenden-verlust-nein").click();
+  await expect(warnung).toHaveCount(0);
+  await expect(hinweis).toBeVisible();
+  expect(await namen(page, "beenden_trotzdem")).toEqual([]);
+  // Eine offene Warnung gehört zum alten Versuch: ein neuer schließt sie.
+  await hinweis.getByRole("button", { name: "Trotzdem beenden" }).click();
+  await expect(warnung).toBeVisible();
+  await emit(page, "app-beenden-angefragt", 2);
+  await expect(warnung).toHaveCount(0);
+  await hinweis.getByRole("button", { name: "Trotzdem beenden" }).click();
+  await page.getByTestId("beenden-verlust-ja").click();
+  await expect.poll(() => namen(page, "beenden_trotzdem")).toEqual([{ nr: 2 }]);
+});
+
+test("Beenden: kommt die Antwort nicht an, bleibt die App mit Hinweis und ohne Sperre (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__antwortFehler = true;
+  });
+  await open(page);
+  await page.waitForTimeout(800);
+  await emit(page, "app-beenden-angefragt", 1);
+  await expect(page.getByText("Noch nicht alles gespeichert")).toBeVisible();
+  await expect(page.locator("body")).not.toHaveAttribute("inert");
+  expect(await namen(page, "beenden_trotzdem")).toEqual([]);
+});
+
+test("Beenden: eine neue Anfrage während des Sicherns wird mit ihrer Nummer beantwortet (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__holdStore = true;
+  });
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" A.");
+  await expect.poll(async () => (await namen(page, "tts_store_translation")).length).toBe(1);
+  await emit(page, "app-beenden-angefragt", 1);
+  await emit(page, "app-beenden-angefragt", 2);
+  await page.evaluate(() => (window as unknown as { __releaseStore: () => void }).__releaseStore());
+  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ nr: 2, gesichert: true }]);
+  await page.waitForTimeout(500);
+  expect(await namen(page, "beenden_antworten")).toEqual([{ nr: 2, gesichert: true }]);
+  await expect(page.locator("body")).toHaveAttribute("inert");
+});
+
+test("Beenden: eine Anfrage von vor dem Anmelden wird nachgeholt (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__beendenOffen = 4;
+  });
+  await page.goto("/");
+  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ nr: 4, gesichert: true }]);
+});
+
+test("Beenden sichert auch das gerade bearbeitete KI-Dokument (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__docText = "Kurz gesagt: alles gut.";
+    w.__kidocs = [
+      {
+        id: "01JAAAAAAAAAAAAAAAAAAAAAAA",
+        title: "Eine Seite",
+        template_id: "builtin:eine_seite",
+        template_title: "Eine Seite",
+        source: { kind: "book" },
+        source_label: "Ganzes Buch",
+        created_ms: 1,
+        modified_ms: 1,
+        words: 4,
+        model: "ollama/x",
+      },
+    ];
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "KI-Dokumente" }).click();
+  await page.getByTestId("kidocs-card-01JAAAAAAAAAAAAAAAAAAAAAAA").getByText("Eine Seite", { exact: true }).first().click();
+  await expect(page.getByText("Kurz gesagt: alles gut.").first()).toBeVisible();
+  const editor = await zumFeld(page);
+  await editor.fill("Kurz gesagt: geändert.");
+  await emit(page, "app-beenden-angefragt", 1);
+  await expect.poll(() => namen(page, "beenden_antworten")).toEqual([{ nr: 1, gesichert: true }]);
+  const alle = await calls(page);
+  const gesichert = alle.findIndex(
+    ([c, a]) => c === "book_ai_document_update" && JSON.stringify(a).includes("geändert."),
+  );
+  expect(gesichert).toBeGreaterThan(-1);
+  expect(gesichert).toBeLessThan(alle.findIndex(([c]) => c === "beenden_antworten"));
 });

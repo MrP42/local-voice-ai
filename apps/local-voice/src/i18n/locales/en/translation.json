@@ -8,7 +8,10 @@
     "unloadLlm": "Unload Language Model",
     "model": "Model",
     "quit": "Quit",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "quitUnsavedTitle": "Saving not confirmed",
+    "quitUnsavedText": "The app could not confirm that all changes are saved. Changes that are not saved are lost when you quit.",
+    "quitAnyway": "Quit anyway"
   },
   "planung": {
     "insel": {
@@ -11952,8 +11955,11 @@
   },
   "quit": {
     "unsaved": "Not everything is saved yet",
-    "unsavedDetail": "The app was not closed because a change could not be saved.",
+    "unsavedDetail": "The app was not closed because it is not confirmed that all changes are saved.",
     "retry": "Try again",
-    "anyway": "Quit anyway"
+    "anyway": "Quit anyway",
+    "saving": "Saving …",
+    "lossTitle": "Quit without saving?",
+    "lossText": "Changes that are not saved will be lost."
   }
 }

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
+import { eingabenGesperrt } from "@/lib/eingabeSperre";
+
 export interface FileDropState {
   /** Eine Datei schwebt über dem Bereich. */
   over: boolean;
@@ -58,7 +60,9 @@ export function useFileDrop(
           return;
         }
         setState(IDLE);
-        if (at && payload.paths.length) dropRef.current(payload.paths, at.targetId);
+        // Tauris Drop geht an `inert` vorbei (lva#1256).
+        if (at && payload.paths.length && !eingabenGesperrt())
+          dropRef.current(payload.paths, at.targetId);
       })
       .then((un) => {
         if (cancelled) un();

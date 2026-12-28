@@ -18,11 +18,29 @@ async systemDoppelklickzeit() : Promise<number> {
     return await TAURI_INVOKE("system_doppelklickzeit");
 },
 /**
- * Antwort auf „app-beenden-angefragt“: `true` beendet, `false` (Sichern
- * gescheitert) holt das Fenster mit dem Hinweis nach vorn.
+ * Antwort auf „app-beenden-angefragt“: gesichert beendet, sonst kommt das Fenster nach vorn.
+ * `false`: die Anfrage ist überholt (Frist abgelaufen oder neuer Versuch).
  */
-async beendenAntworten(beenden: boolean) : Promise<void> {
-    await TAURI_INVOKE("beenden_antworten", { beenden });
+async beendenAntworten(nr: number, gesichert: boolean) : Promise<boolean> {
+    return await TAURI_INVOKE("beenden_antworten", { nr, gesichert });
+},
+/**
+ * „Trotzdem beenden“ nach der Verlustwarnung, nur für den aktuellen Versuch.
+ */
+async beendenTrotzdem(nr: number) : Promise<boolean> {
+    return await TAURI_INVOKE("beenden_trotzdem", { nr });
+},
+/**
+ * „Erneut versuchen“: eine neue Anfrage mit neuer Nummer und neuer Frist.
+ */
+async beendenErneut() : Promise<void> {
+    await TAURI_INVOKE("beenden_erneut");
+},
+/**
+ * Noch offene Anfrage; die Oberfläche holt sie beim Anmelden nach.
+ */
+async beendenOffen() : Promise<number | null> {
+    return await TAURI_INVOKE("beenden_offen");
 },
 async changeBinding(id: string, binding: string) : Promise<Result<BindingResponse, string>> {
     try {

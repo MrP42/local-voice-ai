@@ -381,12 +381,13 @@ const translationHistoryKey = (
   return `${page ?? "-"}\u0000translation\u0000${lang}\u0000${original.trim()}`;
 };
 
-/** Wache über den laufenden Auftrag (lva#1256): Abstand der Abfragen, Frist je
- *  Abfrage, und wie oft in Folge eine scheitern bzw. keinen laufenden Auftrag
- *  melden darf, ehe der Abschluss ohne Rückgabe des Aufrufs läuft. */
+/** Wache über den laufenden Auftrag (lva#1256): Abstand der Abfragen (nach
+ *  Fehlschlägen wachsend bis zum Höchstabstand), Frist je Abfrage, und wie oft in
+ *  Folge der Kern keinen laufenden Auftrag bestätigen muss, ehe der Abschluss
+ *  ohne Rückgabe des Aufrufs läuft. */
 const WACHE_ABSTAND_MS = 2000;
+const WACHE_ABSTAND_MAX_MS = 30000;
 const WACHE_ABFRAGE_FRIST_MS = 10000;
-const WACHE_GESCHEITERT_MAX = 3;
 const WACHE_BEENDET_MAX = 3;
 const WACHE_OHNE_AUFTRAG_MAX = 30;
 
@@ -1138,6 +1139,8 @@ export const TtsSettings = () => {
     beendet: boolean;
     /** Ist ein Teil der Übersetzung im Feld angekommen? */
     hatTeil: boolean;
+    /** Vom Kern gemeldetes Ende, während die eigene Rückgabe noch aussteht. */
+    gemeldet?: Ergebnis;
   };
   type Ergebnis =
     | { ok: true; daten?: string }
@@ -1217,14 +1220,16 @@ export const TtsSettings = () => {
   const gehoertZumAuftragRef = useRef(gehoertZumAuftrag);
   gehoertZumAuftragRef.current = gehoertZumAuftrag;
   /** Wache über den Auftrag: kommt weder die Rückgabe noch das Ende-Ereignis
-   *  (verloren, hängt), fragt sie beim Kern nach und schließt selbst ab. */
+   *  (verloren, hängt), fragt sie beim Kern nach und schließt selbst ab. Nur
+   *  ein bestätigtes Ende schließt ab: eine gescheiterte Abfrage sagt nichts,
+   *  das Feld bleibt gesperrt und sie fragt mit wachsendem Abstand weiter. */
   const starteWache = (nr: number) => {
     let gescheitert = 0;
     let ohneAuftrag = 0;
     const weiter = () => {
       wacheUhr.current = window.setTimeout(
         () => void pruefe(),
-        WACHE_ABSTAND_MS,
+        Math.min(WACHE_ABSTAND_MS * 2 ** gescheitert, WACHE_ABSTAND_MAX_MS),
       );
     };
     const pruefe = async () => {
@@ -1244,11 +1249,12 @@ export const TtsSettings = () => {
         schliesseAuftragAbRef.current(nr, ergebnis);
       const frist = t("tts.translationLookupTimeout");
       if (job === undefined) {
-        gescheitert += 1;
-        if (gescheitert >= WACHE_GESCHEITERT_MAX) {
-          ende({ ok: false, fehler: frist });
+        // Das Ende-Ereignis hat es schon bestätigt, nur der Aufruf hängt.
+        if (a.gemeldet) {
+          ende(a.gemeldet);
           return;
         }
+        gescheitert += 1;
       } else {
         gescheitert = 0;
         if (job?.running) ohneAuftrag = 0;
@@ -1366,12 +1372,15 @@ export const TtsSettings = () => {
       const a = auftragRef.current;
       if (!a || a.beendet || kennung !== a.kennung) return;
       setTranslateWarnings((warnings ?? []).map(warningText));
+      const ergebnis: Ergebnis = ok
+        ? { ok: true }
+        : { ok: false, fehler: error ?? "" };
       // Wartet `translateText` selbst, gilt dessen Rückgabe (einmal, mit Text).
-      if (a.eigen) return;
-      schliesseAuftragAbRef.current(
-        a.nr,
-        ok ? { ok: true } : { ok: false, fehler: error ?? "" },
-      );
+      if (a.eigen) {
+        a.gemeldet = ergebnis;
+        return;
+      }
+      schliesseAuftragAbRef.current(a.nr, ergebnis);
     });
     return () => void un.then((off) => off());
   }, []);
@@ -1382,7 +1391,9 @@ export const TtsSettings = () => {
     let abandoned = false;
     const stand = ladestand();
     const abfrage = ++wiederaufnahmeNr.current;
-    void fetchTranslateJob(text, targetLang).then((job) => {
+    let fehlschlaege = 0;
+    let uhr: number | undefined;
+    const uebernimm = (job: TranslateJob | null) => {
       // Nur die neueste Abfrage, und nur für die AKTUELLE Auswahl: eine alte
       // Antwort sperrt nichts und entwertet keine neue Lesung (lva#1256).
       if (abandoned || abfrage !== wiederaufnahmeNr.current || !job?.running)
@@ -1402,9 +1413,25 @@ export const TtsSettings = () => {
       savedTranslation.current = teil;
       setTranslation(teil);
       setTab("translation");
-    });
+    };
+    // Ein unbekannter Stand wird mit wachsendem Abstand erneut abgefragt.
+    const frage = () => {
+      void mitFrist(
+        commands.ttsTranslateJob(text, targetLang),
+        WACHE_ABFRAGE_FRIST_MS,
+      ).then(uebernimm, () => {
+        if (abandoned) return;
+        fehlschlaege += 1;
+        uhr = window.setTimeout(
+          frage,
+          Math.min(WACHE_ABSTAND_MS * 2 ** fehlschlaege, WACHE_ABSTAND_MAX_MS),
+        );
+      });
+    };
+    frage();
     return () => {
       abandoned = true;
+      window.clearTimeout(uhr);
     };
   }, [text, targetLang, pageLoadTick]);
   /** Piper mit Spracherkennung: die Stimme, die den Text des Reiters WIRKLICH liest. */
@@ -2130,11 +2157,14 @@ export const TtsSettings = () => {
   const gescheitertesSichern = useRef<(() => void) | null>(null);
   useEffect(
     () =>
-      meldeSicherer(async () => {
-        if (pendingSave.current) pendingSave.current.run();
-        else if (!laufendesSichern.current) gescheitertesSichern.current?.();
-        return (await laufendesSichern.current) ?? true;
-      }),
+      meldeSicherer(
+        async () => {
+          if (pendingSave.current) pendingSave.current.run();
+          else if (!laufendesSichern.current) gescheitertesSichern.current?.();
+          return (await laufendesSichern.current) ?? true;
+        },
+        () => pendingSave.current !== null,
+      ),
     [],
   );
   // Arbeitsstand sichern — gebuendelt, eine halbe Sekunde nach der letzten
@@ -4048,9 +4078,15 @@ export const TtsSettings = () => {
     async (page: string, id: string, value: string) => {
       const r = await commands.bookAiDocumentUpdate(page, id, null, value);
       if (r.status === "error") toast.error(kiErrorText(r.error, t));
+      return r.status !== "error";
     },
     [t],
   );
+  /** Laufendes bzw. gescheitertes Sichern eines Dokuments (lva#1256). */
+  const docSichern = useRef<{
+    lauf: Promise<boolean>;
+    wieder: () => Promise<boolean>;
+  } | null>(null);
   /** Ausstehende Änderung sofort sichern – unter ihrer eigenen Seite. */
   const flushDocSave = useCallback(async () => {
     const pending = pendingDocSave.current;
@@ -4058,8 +4094,33 @@ export const TtsSettings = () => {
     pendingDocSave.current = null;
     if (pending.value === docSaved.current) return;
     docSaved.current = pending.value;
-    await saveOpenDoc(pending.page, pending.id, pending.value);
+    const sichere = () => {
+      const lauf = saveOpenDoc(pending.page, pending.id, pending.value).catch(
+        () => false,
+      );
+      docSichern.current = { lauf, wieder: sichere };
+      void lauf.then((ok) => {
+        if (ok && docSichern.current?.lauf === lauf) docSichern.current = null;
+      });
+      return lauf;
+    };
+    await sichere();
   }, [saveOpenDoc]);
+  // Beenden und Update warten auch auf das Dokument; ein Fehlschlag wird dabei
+  // einmal wiederholt.
+  useEffect(
+    () =>
+      meldeSicherer(
+        async () => {
+          void flushDocSave();
+          const offen = docSichern.current;
+          if (!offen || (await offen.lauf)) return true;
+          return offen.wieder();
+        },
+        () => pendingDocSave.current !== null,
+      ),
+    [flushDocSave],
+  );
   // Änderungen von Hand gebündelt sichern.
   useEffect(() => {
     if (!docLoaded || docLoaded.page !== activePage) return;

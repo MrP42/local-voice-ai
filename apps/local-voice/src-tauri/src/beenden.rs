@@ -1,54 +1,251 @@
-//! lva#1256: „Beenden“ aus dem Infobereich wartet, bis die Oberfläche alle
-//! offenen Texte als gesichert bestätigt (`src/lib/beenden.ts`).
+//! lva#1256: „Beenden“ wartet, bis die Oberfläche alle offenen Texte als
+//! gesichert bestätigt (`src/lib/beenden.ts`). Ohne diese Bestätigung beendet der
+//! Kern nie von selbst: Frist, fehlendes Hauptfenster, Sendefehler und eine
+//! ausbleibende Antwort gelten als „nicht gesichert“. Dann kommt das Fenster nach
+//! vorn, und die Person entscheidet.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-/// Länger als die Frist der Oberfläche (`SICHERN_FRIST_MS`): nur wenn sie gar
-/// nicht antwortet (hängt, abgestürzt), beendet der Kern von sich aus.
+use crate::tray_i18n::get_tray_translations;
+
+/// Länger als die Frist der Oberfläche (`SICHERN_FRIST_MS`): sie läuft nur ab,
+/// wenn die Oberfläche gar nicht antwortet (hängt, abgestürzt).
 const ANTWORT_FRIST: Duration = Duration::from_secs(10);
 
-/// Nummer der offenen Anfrage, 0 = keine.
-static OFFEN: AtomicU64 = AtomicU64::new(0);
-static FOLGE: AtomicU64 = AtomicU64::new(0);
+/// Die eine Anfrage: Nummer des aktuellen Versuchs und ob auf ihre Antwort
+/// gewartet wird. Antwort und Frist werden unter derselben Sperre zugeordnet.
+struct Anfrage {
+    nr: u32,
+    wartet: bool,
+}
+
+impl Anfrage {
+    const fn neu() -> Self {
+        Self {
+            nr: 0,
+            wartet: false,
+        }
+    }
+
+    /// Neuer Versuch; `None`, solange einer auf seine Antwort wartet.
+    fn beginnen(&mut self) -> Option<u32> {
+        if self.wartet {
+            return None;
+        }
+        self.nr += 1;
+        self.wartet = true;
+        Some(self.nr)
+    }
+
+    /// Antwort oder Fristablauf für `nr`, genau einmal; `false`, wenn überholt.
+    fn abschliessen(&mut self, nr: u32) -> bool {
+        if !self.wartet || self.nr != nr {
+            return false;
+        }
+        self.wartet = false;
+        true
+    }
+
+    /// Eine Entscheidung der Person gilt nur für den aktuellen Versuch.
+    fn aktuell(&self, nr: u32) -> bool {
+        nr != 0 && self.nr == nr
+    }
+
+    fn offen(&self) -> Option<u32> {
+        self.wartet.then_some(self.nr)
+    }
+}
+
+static ANFRAGE: Mutex<Anfrage> = Mutex::new(Anfrage::neu());
+static BESTAETIGT: AtomicBool = AtomicBool::new(false);
+
+fn anfrage() -> MutexGuard<'static, Anfrage> {
+    ANFRAGE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ist das Beenden bestätigt (gesichert oder ausdrücklich „Trotzdem beenden“)?
+pub fn bestaetigt() -> bool {
+    BESTAETIGT.load(Ordering::SeqCst)
+}
+
+fn beende(app: &AppHandle) {
+    BESTAETIGT.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
 
 /// Die Oberfläche um das Sichern bitten; beendet wird mit ihrer Antwort.
 pub fn anfragen(app: &AppHandle) {
-    let nr = FOLGE.fetch_add(1, Ordering::SeqCst) + 1;
+    let neu = anfrage().beginnen();
     // Eine Anfrage läuft schon: ihre Frist gilt weiter.
-    if OFFEN
-        .compare_exchange(0, nr, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let Some(nr) = neu else {
         return;
-    }
+    };
     if app.get_webview_window("main").is_none()
-        || app.emit_to("main", "app-beenden-angefragt", ()).is_err()
+        || app.emit_to("main", "app-beenden-angefragt", nr).is_err()
     {
-        app.exit(0);
+        unbestaetigt(app, nr);
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(ANTWORT_FRIST);
-        if OFFEN.load(Ordering::SeqCst) == nr {
-            log::warn!("Beenden: keine Antwort der Oberfläche, beende nach Frist");
-            app.exit(0);
-        }
+        unbestaetigt(&app, nr);
     });
 }
 
-/// Antwort auf „app-beenden-angefragt“: `true` beendet, `false` (Sichern
-/// gescheitert) holt das Fenster mit dem Hinweis nach vorn.
+/// Keine Bestätigung der Oberfläche: Fenster zeigen, die Person entscheidet.
+fn unbestaetigt(app: &AppHandle, nr: u32) {
+    if !anfrage().abschliessen(nr) {
+        return;
+    }
+    log::warn!("Beenden: keine Bestätigung der Oberfläche, frage nach");
+    crate::show_main_window(app);
+    nachfragen(app, nr);
+}
+
+/// Nativer Dialog mit Verlustwarnung: er braucht die Oberfläche nicht.
+fn nachfragen(app: &AppHandle, nr: u32) {
+    let sprache = crate::settings::get_settings(app).app_language;
+    let eigene = get_tray_translations(Some(sprache));
+    let englisch = get_tray_translations(Some("en".to_string()));
+    let oder = |eigen: String, ersatz: String| if eigen.is_empty() { ersatz } else { eigen };
+    let handle = app.clone();
+    app.dialog()
+        .message(oder(eigene.quit_unsaved_text, englisch.quit_unsaved_text))
+        .title(oder(eigene.quit_unsaved_title, englisch.quit_unsaved_title))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            oder(eigene.quit_anyway, englisch.quit_anyway),
+            oder(eigene.cancel, englisch.cancel),
+        ))
+        // Schließen ohne Wahl zählt als Abbrechen.
+        .show(move |trotzdem| {
+            if trotzdem {
+                beenden_trotzdem(handle, nr);
+            } else if anfrage().aktuell(nr) {
+                // Die Oberfläche gibt ihre Eingabesperre wieder frei.
+                let _ = handle.emit_to("main", "app-beenden-abgebrochen", nr);
+            }
+        });
+}
+
+/// Antwort auf „app-beenden-angefragt“: gesichert beendet, sonst kommt das Fenster nach vorn.
+/// `false`: die Anfrage ist überholt (Frist abgelaufen oder neuer Versuch).
 #[tauri::command]
 #[specta::specta]
-pub fn beenden_antworten(app: AppHandle, beenden: bool) {
-    OFFEN.store(0, Ordering::SeqCst);
-    if beenden {
-        app.exit(0);
+pub fn beenden_antworten(app: AppHandle, nr: u32, gesichert: bool) -> bool {
+    if !anfrage().abschliessen(nr) {
+        return false;
+    }
+    if gesichert {
+        beende(&app);
     } else {
         crate::show_main_window(&app);
+    }
+    true
+}
+
+/// „Trotzdem beenden“ nach der Verlustwarnung, nur für den aktuellen Versuch.
+#[tauri::command]
+#[specta::specta]
+pub fn beenden_trotzdem(app: AppHandle, nr: u32) -> bool {
+    let gilt = anfrage().aktuell(nr);
+    if gilt {
+        beende(&app);
+    }
+    gilt
+}
+
+/// „Erneut versuchen“: eine neue Anfrage mit neuer Nummer und neuer Frist.
+#[tauri::command]
+#[specta::specta]
+pub fn beenden_erneut(app: AppHandle) {
+    anfragen(&app);
+}
+
+/// Noch offene Anfrage; die Oberfläche holt sie beim Anmelden nach.
+#[tauri::command]
+#[specta::specta]
+pub fn beenden_offen() -> Option<u32> {
+    anfrage().offen()
+}
+
+#[cfg(target_os = "macos")]
+const MENUE_BEENDEN: &str = "app_quit";
+
+/// macOS: „Beenden“ des Standardmenüs ruft `terminate:` und endet ohne
+/// `ExitRequested`. Darum ein eigener Eintrag mit Cmd+Q über denselben Ablauf.
+#[cfg(target_os = "macos")]
+pub fn mac_menue(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menue = Menu::default(app)?;
+    let eintraege = menue.items()?;
+    if let Some(MenuItemKind::Submenu(app_menue)) = eintraege.first() {
+        for punkt in app_menue.items()? {
+            let MenuItemKind::Predefined(vorgabe) = punkt else {
+                continue;
+            };
+            if vorgabe.text()?.starts_with("Quit") {
+                app_menue.remove(&vorgabe)?;
+            }
+        }
+        app_menue.append(&MenuItem::with_id(
+            app,
+            MENUE_BEENDEN,
+            "Quit Local Voice AI",
+            true,
+            Some("Cmd+Q"),
+        )?)?;
+    }
+    Ok(menue)
+}
+
+#[cfg(target_os = "macos")]
+pub fn mac_menue_ereignis(app: &AppHandle, ereignis: tauri::menu::MenuEvent) {
+    if ereignis.id.as_ref() == MENUE_BEENDEN {
+        anfragen(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Anfrage;
+
+    #[test]
+    fn frist_und_antwort_gelten_genau_einmal() {
+        let mut a = Anfrage::neu();
+        let nr = a.beginnen().unwrap();
+        assert_eq!(a.beginnen(), None);
+        assert_eq!(a.offen(), Some(nr));
+        assert!(a.abschliessen(nr));
+        assert!(!a.abschliessen(nr));
+        assert_eq!(a.offen(), None);
+    }
+
+    #[test]
+    fn alte_antwort_trifft_die_neue_anfrage_nicht() {
+        let mut a = Anfrage::neu();
+        let alt = a.beginnen().unwrap();
+        assert!(a.abschliessen(alt));
+        let neu = a.beginnen().unwrap();
+        assert_ne!(alt, neu);
+        assert!(!a.abschliessen(alt));
+        assert!(!a.aktuell(alt));
+        assert_eq!(a.offen(), Some(neu));
+    }
+
+    #[test]
+    fn trotzdem_gilt_auch_nach_der_antwort_nur_fuer_den_aktuellen_versuch() {
+        let mut a = Anfrage::neu();
+        assert!(!a.aktuell(0));
+        let nr = a.beginnen().unwrap();
+        a.abschliessen(nr);
+        assert!(a.aktuell(nr));
+        assert!(!a.aktuell(nr + 1));
     }
 }

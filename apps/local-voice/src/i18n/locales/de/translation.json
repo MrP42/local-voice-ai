@@ -8,7 +8,10 @@
     "unloadLlm": "Sprachmodell entladen",
     "model": "Modell",
     "quit": "Beenden",
-    "cancel": "Abbrechen"
+    "cancel": "Abbrechen",
+    "quitUnsavedTitle": "Nicht bestätigt gespeichert",
+    "quitUnsavedText": "Die App konnte nicht bestätigen, dass alle Änderungen gespeichert sind. Beim Beenden gehen nicht gespeicherte Änderungen verloren.",
+    "quitAnyway": "Trotzdem beenden"
   },
   "planung": {
     "insel": {
@@ -11952,8 +11955,11 @@
   },
   "quit": {
     "unsaved": "Noch nicht alles gespeichert",
-    "unsavedDetail": "Die App wurde nicht beendet, weil sich eine Änderung nicht speichern ließ.",
+    "unsavedDetail": "Die App wurde nicht beendet, weil nicht bestätigt ist, dass alle Änderungen gespeichert sind.",
     "retry": "Erneut versuchen",
-    "anyway": "Trotzdem beenden"
+    "anyway": "Trotzdem beenden",
+    "saving": "Wird gespeichert …",
+    "lossTitle": "Ohne Speichern beenden?",
+    "lossText": "Nicht gespeicherte Änderungen gehen dabei verloren."
   }
 }

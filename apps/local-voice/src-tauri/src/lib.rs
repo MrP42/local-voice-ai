@@ -8,10 +8,10 @@ mod appdata_migration;
 mod apple_intelligence;
 mod assistent; // ADR-0028 A2: Einstufung, Ansagen, Messung (wai-assistent)
 mod audio_feedback;
-mod bindings_stabil; // lva#1217: stabile bindings.ts
 pub mod audio_toolkit;
 mod background_activity; // lva#806 P1a
 mod beenden; // lva#1256: Beenden erst nach bestätigtem Sichern
+mod bindings_stabil; // lva#1217: stabile bindings.ts
 mod book_ai; // lva#181: KI-Funktionen im Buch-Reader
 
 /// Eval-Tor des Buch-Gesprächs (lva#324); Kern des Examples `book_talk_eval`.
@@ -1999,6 +1999,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
             deep_link::deep_link_ready,
             commands::system::system_doppelklickzeit,
             beenden::beenden_antworten,
+            beenden::beenden_trotzdem,
+            beenden::beenden_erneut,
+            beenden::beenden_offen,
             shortcut::change_binding,
             shortcut::reset_binding,
             shortcut::change_ptt_setting,
@@ -3292,6 +3295,14 @@ pub fn run(cli_args: CliArgs) {
             );
     }
 
+    // lva#1256: Cmd+Q läuft über denselben Ablauf wie „Beenden“ im Infobereich.
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder
+            .menu(beenden::mac_menue)
+            .on_menu_event(beenden::mac_menue_ereignis);
+    }
+
     builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
@@ -3938,6 +3949,14 @@ pub fn run(cli_args: CliArgs) {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 show_main_window(app);
+            }
+            // lva#1256: ohne bestätigtes Sichern nicht beenden. Ein Neustart
+            // (nach einem Update) hat vorher gesichert und ist nicht aufhaltbar.
+            tauri::RunEvent::ExitRequested { code, api, .. } => {
+                if *code != Some(tauri::RESTART_EXIT_CODE) && !beenden::bestaetigt() {
+                    api.prevent_exit();
+                    beenden::anfragen(app);
+                }
             }
             // Teardown transcribe.cpp before exit
             tauri::RunEvent::Exit => {

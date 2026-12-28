@@ -53,6 +53,7 @@ import { commands } from "@/bindings";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
 import { installBeendenBruecke } from "./lib/beenden";
+import { BeendenVerlustfrage } from "./components/BeendenVerlustfrage";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -738,6 +739,7 @@ function App() {
       <TitleContextSlotContext.Provider value={kontextSlot}>
         <HelpDockSlotContext.Provider value={helpDock}>
           {toaster}
+          <BeendenVerlustfrage />
           {content}
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>
