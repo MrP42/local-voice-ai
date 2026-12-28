@@ -3127,20 +3127,24 @@ mod tests {
         settle(&r);
         assert_eq!(r.started().len(), 4, "der fuenfte und sechste warten");
         assert_eq!(r.peak.load(Ordering::SeqCst), 4);
-        assert_eq!(r.queue.snapshot().waiting, ids[4..].to_vec());
+        // Welche vier zuerst beginnen, ist nicht zugesagt: Ist die Datenbank in einem
+        // Takt belegt, kommt ein Teil erst im nächsten an die Reihe.
+        let first = r.started();
+        let rest: Vec<String> = ids.iter().filter(|id| !first.contains(id)).cloned().collect();
+        assert_eq!(r.queue.snapshot().waiting, rest);
         assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Slot));
-        assert_eq!(r.slot_of(&ids[0]), Slot::Primary);
-        for id in &ids[1..4] {
-            assert_eq!(r.slot_of(id), Slot::Extra);
-        }
-        for id in &ids[..4] {
+        let primary = first.iter().filter(|id| r.slot_of(id) == Slot::Primary).count();
+        assert_eq!(primary, 1, "genau einer nutzt den gemeinsamen Platz");
+        for id in &first {
             r.finish(id, Release::Done);
         }
         eventually(|| r.started().len() == 6, "die letzten beiden beginnen");
-        for id in &ids[4..] {
+        for id in &rest {
             r.finish(id, Release::Done);
         }
         assert!(r.queue.wait_idle(IDLE));
+        assert_eq!(r.started().len(), 6);
+        assert_eq!(started_set(&r), ids.iter().cloned().collect(), "jeder Teil genau einmal");
         assert_eq!(r.peak.load(Ordering::SeqCst), 4, "nie mehr als vier");
     }
 
@@ -3166,10 +3170,16 @@ mod tests {
         assert_eq!(r.started().len(), 3, "der dritte Teil wartet (Grenze 2)");
         assert_eq!(r.peak.load(Ordering::SeqCst), 2);
         assert_eq!(r.queue.snapshot().limit, 2, "wirksame Grenze mit Hoerbuch");
-        for id in &ids {
+        // Die Reihenfolge der Teile ist nicht zugesagt (siehe oben).
+        let first = r.started()[1..].to_vec();
+        for id in first.iter().chain(ids.iter().filter(|id| !first.contains(id))) {
             r.finish(id, Release::Done);
         }
         assert!(r.queue.wait_idle(IDLE));
+        let parts: HashSet<String> = r.started()[1..].iter().cloned().collect();
+        assert_eq!(r.started().len(), 4);
+        assert_eq!(parts, ids.iter().cloned().collect(), "jeder Teil genau einmal");
+        assert_eq!(r.peak.load(Ordering::SeqCst), 2, "nie mehr als zwei");
     }
 
     #[test]
