@@ -1422,7 +1422,14 @@ export const TtsSettings = () => {
           const max = job ? WACHE_BEENDET_MAX : WACHE_OHNE_AUFTRAG_MAX;
           if (ohneAuftrag >= max) {
             if (job && !job.error) ende({ ok: true });
-            else ende({ ok: false, fehler: job?.error ?? frist });
+            // Meldet der Kern gar keinen Auftrag, ist kein Ende bestätigt:
+            // der hängende Aufruf kann ihn noch anlegen. Der Leser fragt neu.
+            else
+              ende({
+                ok: false,
+                fehler: job?.error ?? frist,
+                unbestaetigt: !job,
+              });
             return;
           }
         }
@@ -6789,7 +6796,7 @@ export const TtsSettings = () => {
                     placeholder={t("tts.translationPlaceholder")}
                     // Seite, Sprache und Freigabe: ein spätes Einfügen oder
                     // Ersetzen gilt nur, solange genau sie offen sind.
-                    docKey={`${activePage ?? ""}|${targetLang}|${automat.feld.art === "bereit" ? automat.gen : "-"}`}
+                    docKey={`${activePage ?? ""}|${targetLang}|${automat.feld.art === "bereit" && !automat.start ? automat.gen : "-"}`}
                     readOnly={seiteGesperrt || !feldBereit}
                     className="w-full"
                     lang={targetLangCode(targetLang)}

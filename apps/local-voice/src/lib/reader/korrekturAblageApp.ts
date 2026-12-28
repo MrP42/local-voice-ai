@@ -64,12 +64,32 @@ export async function loescheSeite(seite: string) {
 export type Gelesen =
   { ok: true; wert: string | null } | { ok: false; fehler: string };
 
+/** Führt die Seite diese Sprache als übersetzt (`translatedLangs`)? Ein nicht
+ *  lesbarer Stand ist ein Fehler, ein alter reiner Text kein Beleg. */
+async function kenntSprache(seite: string, lang: string): Promise<boolean> {
+  const r = await commands.pageStateLoad(seite);
+  if (r.status === "error") throw new Error(r.error);
+  try {
+    const { translatedLangs } = JSON.parse(r.data) as {
+      translatedLangs?: unknown;
+    };
+    return Array.isArray(translatedLangs) && translatedLangs.includes(lang);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Die eine schlüsselgebundene Lesung einer Übersetzung (lva#1249, lva#1256):
  * zuerst die Warteschlange, dann der Kern, am Ende noch einmal die
  * Warteschlange (während des Wartens kann getippt worden sein). Das Feld
  * und die Fassungen der Bibliothek lesen alle hierüber. „Nicht lesbar“ ist
  * kein „nicht vorhanden“.
+ *
+ * Liefert der Kern nichts, führt die Seite die Sprache aber als übersetzt,
+ * liegt der Text noch in der Fassung v2 (ohne Seite, wie in main): der Kern
+ * übernimmt ihn als Korrektur dieser Seite. Ohne diesen Beleg bleibt es beim
+ * Angebot „Frühere Korrektur gefunden“.
  */
 export async function leseUebersetzung(
   seite: string | null,
@@ -91,6 +111,15 @@ export async function leseUebersetzung(
     let hit = await lies(original);
     const stripped = stripPageMarks(original);
     if (hit === null && stripped !== original) hit = await lies(stripped);
+    if (hit === null && seite && (await kenntSprache(seite, lang))) {
+      const r = await commands.ttsAdoptEarlierTranslation(
+        seite,
+        stripped === original ? [original] : [original, stripped],
+        lang,
+      );
+      if (r.status === "error") throw new Error(r.error);
+      hit = r.data;
+    }
     return { ok: true, wert: offen() ?? hit };
   } catch (e) {
     return { ok: false, fehler: e instanceof Error ? e.message : String(e) };

@@ -2726,8 +2726,10 @@ fn translation_key(text: &str, target_lang: &str) -> String {
 }
 
 /// Schlüssel der Fassung v2 (bis lva#1249). In diese Dateien schrieb die App auch
-/// Korrekturen des Nutzers, ohne Seite. Sie bleiben erhalten, werden aber nicht mehr
-/// automatisch gezeigt: [`TtsManager::earlier_translation`] bietet sie nur auf Nachfrage an.
+/// Korrekturen des Nutzers, ohne Seite. Sie bleiben erhalten und werden nie gelöscht.
+/// Führt eine Seite die Sprache schon als übersetzt, übernimmt sie
+/// [`fruehere_uebernehmen`] als deren Korrektur; sonst bietet sie
+/// [`TtsManager::earlier_translation`] nur auf Nachfrage an.
 fn earlier_key(text: &str, target_lang: &str) -> String {
     key_mit_fassung(text, target_lang, "v2-geschuetzte-marken")
 }
@@ -2857,6 +2859,82 @@ fn fruehere_angebot(
     texte
         .into_iter()
         .find_map(|t| lies(earlier_key(t, target_lang)))
+}
+
+/// Ablegen von Korrekturen und Übernahme der Fassung v2 nacheinander (lva#1256): die
+/// Übernahme darf nie eine eben gespeicherte Korrektur ersetzen.
+static KORREKTUR_SCHLOSS: Mutex<()> = Mutex::new(());
+
+/// Anlagezeit aus der Seitenkennung `page_<Unix-ms>` (`commands::pages::fresh_id`).
+fn seite_angelegt_ms(page_id: &str) -> Option<u128> {
+    let ziffern: String = page_id
+        .strip_prefix("page_")?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .take(13)
+        .collect();
+    if ziffern.len() < 13 {
+        return None;
+    }
+    ziffern.parse().ok()
+}
+
+/// Übernahme der Fassung v2 als Korrektur dieser Seite (lva#1256). Bis lva#1249 lagen
+/// Korrekturen dort, ohne Seite; ohne Übernahme wären sie nach dem Umstieg auf v3 nicht
+/// mehr zu sehen. `texte[0]` ist das Original, weitere sind ältere Schreibweisen.
+///
+/// Liefert v3 schon etwas, gilt das. Vorhandene Korrekturen werden nie ersetzt, v2-Dateien
+/// nie gelöscht. Unlesbar ist ein Fehler, nie „nicht vorhanden“. Scheitert das Ablegen,
+/// wird der Text trotzdem geliefert; das nächste Lesen übernimmt erneut.
+fn fruehere_uebernehmen(
+    dir: &std::path::Path,
+    page_id: &str,
+    texte: &[String],
+    target_lang: &str,
+    schreibe: impl Fn(&std::path::Path, &[u8]) -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let texte: Vec<&str> = texte
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let Some(&original) = texte.first() else {
+        return Ok(None);
+    };
+    if page_id.trim().is_empty() {
+        return Ok(None);
+    }
+    let _schloss = KORREKTUR_SCHLOSS.lock().unwrap_or_else(|e| e.into_inner());
+    for t in &texte {
+        if let Some(v3) = uebersetzung_nachschlagen(dir, Some(page_id), t, target_lang)? {
+            return Ok(Some(v3));
+        }
+    }
+    for t in &texte {
+        let pfad = dir.join(format!("{}.txt", earlier_key(t, target_lang)));
+        let Some(alt) = lies_uebersetzung(&pfad)? else {
+            continue;
+        };
+        // Eine Seite, die erst nach dem Schreiben dieser Datei angelegt wurde, kann nicht
+        // deren Besitzerin sein: ihr bleibt nur das Angebot.
+        let geschrieben = std::fs::metadata(&pfad)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|z| z.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis());
+        if matches!((seite_angelegt_ms(page_id), geschrieben), (Some(a), Some(g)) if a > g) {
+            return Ok(None);
+        }
+        let ziel = dir.join(format!(
+            "{}.txt",
+            correction_key(page_id, original, target_lang)
+        ));
+        if let Err(e) = schreibe(&ziel, alt.as_bytes()) {
+            log::warn!("earlier translation not adopted: {e}");
+        }
+        return Ok(Some(alt));
+    }
+    Ok(None)
 }
 
 /// Der Auftrag selbst — eigene Aufgabe, unabhängig vom aufrufenden Command.
@@ -4340,6 +4418,7 @@ impl TtsManager {
         if trimmed.is_empty() {
             return Err("Korrektur ohne Original wird nicht gespeichert".to_string());
         }
+        let _schloss = KORREKTUR_SCHLOSS.lock().unwrap_or_else(|e| e.into_inner());
         write_translation(
             &self.app,
             &correction_key(page_id, trimmed, target_lang),
@@ -4358,6 +4437,24 @@ impl TtsManager {
     ) -> Option<String> {
         let dir = translation_base(&self.app)?.join("translations");
         fruehere_angebot(&dir, page_id, text, target_lang)
+    }
+
+    /// Fassung v2 als Korrektur dieser Seite übernehmen, siehe [`fruehere_uebernehmen`].
+    pub fn adopt_earlier_translation(
+        &self,
+        page_id: &str,
+        texts: &[String],
+        target_lang: &str,
+    ) -> Result<Option<String>, String> {
+        let base =
+            translation_base(&self.app).ok_or("Datenordner für Übersetzungen nicht ermittelbar")?;
+        fruehere_uebernehmen(
+            &base.join("translations"),
+            page_id,
+            texts,
+            target_lang,
+            crate::library_layout::schreibe_atomar,
+        )
     }
 
     /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
@@ -9439,6 +9536,150 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         assert_eq!(std::fs::read(dir.join("k.txt")).unwrap(), alt);
         let reste: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(reste.len(), 1);
+    }
+
+    /// Bestand aus main: Korrekturen lagen unter v2, ohne Seite (lva#1256).
+    fn v2_bestand(text: &str, alt: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let t = tempfile::tempdir().unwrap();
+        let v2 = t
+            .path()
+            .join(format!("{}.txt", earlier_key(text, "English")));
+        std::fs::write(&v2, alt).unwrap();
+        (t, v2)
+    }
+
+    /// Seite aus der Zeit vor, bzw. nach dem Schreiben der v2-Datei.
+    const ALTE_SEITE: &str = "page_1000000000000";
+    const NEUE_SEITE: &str = "page_9000000000000";
+
+    fn uebernimm(
+        dir: &std::path::Path,
+        page: &str,
+        texte: &[&str],
+    ) -> Result<Option<String>, String> {
+        let texte: Vec<String> = texte.iter().map(|t| t.to_string()).collect();
+        fruehere_uebernehmen(
+            dir,
+            page,
+            &texte,
+            "English",
+            crate::library_layout::schreibe_atomar,
+        )
+    }
+
+    fn korrektur_datei(dir: &std::path::Path, page: &str, text: &str) -> std::path::PathBuf {
+        dir.join(format!("{}.txt", correction_key(page, text, "English")))
+    }
+
+    #[test]
+    fn fruehere_fassung_wird_einmal_als_korrektur_der_seite_uebernommen() {
+        let (t, v2) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        for _ in 0..2 {
+            assert_eq!(
+                uebernimm(dir, ALTE_SEITE, &["Guten Tag."])
+                    .unwrap()
+                    .as_deref(),
+                Some("Hi there.")
+            );
+        }
+        assert_eq!(
+            uebersetzung_nachschlagen(dir, Some(ALTE_SEITE), "Guten Tag.", "English").unwrap(),
+            Some("Hi there.".to_string())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&v2).unwrap(),
+            "Hi there.",
+            "v2 bleibt"
+        );
+        assert_eq!(
+            fruehere_angebot(dir, Some(ALTE_SEITE), "Guten Tag.", "English"),
+            None
+        );
+    }
+
+    #[test]
+    fn uebernahme_ersetzt_keine_korrektur_und_weicht_v3() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        std::fs::write(
+            korrektur_datei(dir, ALTE_SEITE, "Guten Tag."),
+            "Neu getippt.",
+        )
+        .unwrap();
+        assert_eq!(
+            uebernimm(dir, ALTE_SEITE, &["Guten Tag."])
+                .unwrap()
+                .as_deref(),
+            Some("Neu getippt.")
+        );
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key("Guten Tag.", "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        let andere = "page_1000000000001";
+        assert_eq!(
+            uebernimm(dir, andere, &["Guten Tag."]).unwrap().as_deref(),
+            Some("Good day.")
+        );
+        assert!(!korrektur_datei(dir, andere, "Guten Tag.").exists());
+    }
+
+    #[test]
+    fn spaeter_angelegte_seite_uebernimmt_nichts() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        assert_eq!(uebernimm(dir, NEUE_SEITE, &["Guten Tag."]).unwrap(), None);
+        assert!(!korrektur_datei(dir, NEUE_SEITE, "Guten Tag.").exists());
+        assert_eq!(
+            seite_angelegt_ms("page_17300000000001"),
+            Some(1_730_000_000_000)
+        );
+        assert_eq!(seite_angelegt_ms("page_abc"), None);
+    }
+
+    #[test]
+    fn aeltere_schreibweise_wird_unter_dem_original_abgelegt() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        let original = "[[S.1]] Guten Tag.";
+        assert_eq!(
+            uebernimm(dir, ALTE_SEITE, &[original, "Guten Tag."])
+                .unwrap()
+                .as_deref(),
+            Some("Hi there.")
+        );
+        assert!(korrektur_datei(dir, ALTE_SEITE, original).exists());
+        assert_eq!(uebernimm(dir, ALTE_SEITE, &["Fehlt."]).unwrap(), None);
+    }
+
+    #[test]
+    fn unlesbare_fruehere_fassung_ist_ein_fehler_und_bleibt() {
+        let (t, v2) = v2_bestand("Guten Tag.", "");
+        let dir = t.path();
+        std::fs::write(&v2, [0x4bu8, 0xff, 0xfe]).unwrap();
+        assert!(uebernimm(dir, ALTE_SEITE, &["Guten Tag."]).is_err());
+        assert!(!korrektur_datei(dir, ALTE_SEITE, "Guten Tag.").exists());
+        assert_eq!(std::fs::read(&v2).unwrap(), [0x4bu8, 0xff, 0xfe]);
+    }
+
+    #[test]
+    fn scheiterndes_ablegen_liefert_den_text_und_wird_wiederholt() {
+        let (t, v2) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        let voll = fruehere_uebernehmen(
+            dir,
+            ALTE_SEITE,
+            &["Guten Tag.".to_string()],
+            "English",
+            |_, _| Err("Datenträger voll".to_string()),
+        );
+        assert_eq!(voll.unwrap().as_deref(), Some("Hi there."));
+        assert!(v2.exists());
+        assert!(!korrektur_datei(dir, ALTE_SEITE, "Guten Tag.").exists());
+        uebernimm(dir, ALTE_SEITE, &["Guten Tag."]).unwrap();
+        assert!(korrektur_datei(dir, ALTE_SEITE, "Guten Tag.").exists());
     }
 
     /// Vertrag mit `src/lib/reader/stromKennung.ts` (lva#1256): gleiche Werte.

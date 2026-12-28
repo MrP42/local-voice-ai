@@ -148,6 +148,17 @@ test.beforeEach(async ({ page }) => {
           // lva#1256: der Aufruf selbst scheitert mit `Error` (bindings werfen weiter).
           if (cmd === "tts_translate" && w.__throwTranslate) throw new Error("Brücke gestört");
           if (cmd === "tts_store_translation" && w.__failStore) throw "Datenträger voll";
+          // lva#1256: Nachbau der Übernahme im Kern. `__v2` ist die Datei der
+          // Fassung v2; `__ablage` hält die Korrekturen je Seite und Sprache.
+          if (w.__v2 && (cmd === "tts_adopt_earlier_translation" || cmd === "tts_earlier_translation")) {
+            const a = args as { pageId?: string; targetLang: string };
+            const key = `${a.pageId}|${a.targetLang}`;
+            const ablage = w.__ablage as Record<string, string>;
+            if (cmd === "tts_earlier_translation") return key in ablage ? null : w.__v2;
+            if (w.__v2Fehler) throw "Übersetzung nicht lesbar: E/A";
+            ablage[key] ??= String(w.__v2);
+            return ablage[key];
+          }
           // lva#1256: Ablage je Seite und Sprache (window.__ablage). `__leseFehler`
           // und `__halt` treffen eine Lesung, `__haltSpeichern` das nächste
           // Ablegen; beide warten auf __finish("ablage:<Seite>|<Sprache>" bzw.
@@ -2988,4 +2999,163 @@ test("Seite löschen mit offener Korrektur: nicht mehr schreiben, Text mit Kopie
   await expect(hinweis).toBeVisible();
   await page.getByTestId("correction-orphan-discard").click();
   await expect(hinweis).toHaveCount(0);
+});
+
+// ---------------------------------------------------------------------------
+// lva#1256 (PR A), Prüferbefunde.
+
+// Ein verweigerter Start darf eine laufende Lesung oder Statusabfrage nicht
+// entwerten, sonst bleibt das Feld ohne Ausweg gesperrt.
+for (const offenes of ["Lesung", "Statusabfrage"] as const)
+  test(`verweigerter Start, während die ${offenes} läuft: das Feld wird wieder bearbeitbar (lva#1256)`, async ({ page }) => {
+    const editor = await beginn(page);
+    await setze(page, "__failStore", true);
+    await editor.fill("Ungespeichert.");
+    if (offenes === "Lesung") await setze(page, "__halt", "pa|French");
+    else await setze(page, "__jobQueue", []);
+    await page.getByTestId("lang-tab-French").click();
+    if (offenes === "Statusabfrage")
+      await expect.poll(() => warteschlangeLaenge(page)).toBeGreaterThan(0);
+    await expect(offen(page)).toHaveCount(0);
+    await page.getByTestId("tts-action-translate").click();
+    await expect(
+      page.getByText("Die letzten Korrekturen dieser Seite sind noch nicht gespeichert."),
+    ).toBeVisible();
+    if (offenes === "Lesung") await finish(page, "ablage:pa|French", null);
+    else {
+      await beantworte(page, (await warteschlangeLaenge(page)) - 1, null);
+      await setze(page, "__jobQueue", null);
+    }
+    await expect(page.locator("textarea:visible").first()).toHaveValue("Bonjour A.");
+    await expect(offen(page)).toHaveCount(1);
+    expect(await namen(page, "tts_translate")).toEqual([]);
+  });
+
+test("Lesung endet, während der Start auf ein hängendes Ablegen wartet: danach bearbeitbar (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  const editor = await beginn(page);
+  await setze(page, "__haltSpeichern", true);
+  await editor.fill("Nie bestätigt.");
+  await setze(page, "__halt", "pa|French");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(offen(page)).toHaveCount(0);
+  await page.getByTestId("tts-action-translate").click();
+  await finish(page, "ablage:pa|French", null);
+  // Solange der Start angefragt ist, bleibt das Feld zu.
+  await expect(offen(page)).toHaveCount(0);
+  await page.clock.runFor(11_000);
+  await expect(
+    page.getByText("Die letzten Korrekturen dieser Seite sind noch nicht gespeichert."),
+  ).toBeVisible();
+  await expect(page.locator("textarea:visible").first()).toHaveValue("Bonjour A.");
+  await expect(offen(page)).toHaveCount(1);
+  expect(await namen(page, "tts_translate")).toEqual([]);
+});
+
+// Meldet der Kern keinen Auftrag, während der eigene Aufruf hängt, ist kein Ende
+// bestätigt: der Leser fragt erneut, bevor er frei gibt.
+test("hängender Aufruf ohne Auftrag im Kern: unbestätigt, es wird neu gefragt (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__jobQueue", []);
+  await page.getByTestId("tts-action-translate").click();
+  const fortschritt = page.getByTestId("tts-translate-progress");
+  await expect(fortschritt).toBeVisible();
+  // Jede Abfrage der Wache mit „kein Auftrag“ beantworten, bis sie aufgibt.
+  for (let i = 0; i < 40 && (await fortschritt.count()) > 0; i++) {
+    await page.clock.runFor(2_000);
+    await page.evaluate(() =>
+      (window as unknown as { __jobQueue: ((v: unknown) => void)[] }).__jobQueue
+        .splice(0)
+        .forEach((antworte) => antworte(null)),
+    );
+    await page.waitForTimeout(100);
+  }
+  await expect(fortschritt).toHaveCount(0);
+  // Das ist kein bestätigtes Ende: eine neue Abfrage läuft, das Feld bleibt zu.
+  await expect.poll(() => warteschlangeLaenge(page)).toBe(1);
+  await expect(offen(page)).toHaveCount(0);
+  // Der Kern hatte den Auftrag doch noch angelegt: ihm folgen.
+  await beantworte(page, 0, {
+    jobId: "auftrag-spaet",
+    pageId: "p1",
+    lang: "en",
+    textKey: "k",
+    done: 0,
+    total: 2,
+    chapters: 1,
+    workers: [],
+    partial: "",
+    error: null,
+    running: true,
+    warnings: [],
+  });
+  await expect(fortschritt).toBeVisible();
+  await expect(offen(page)).toHaveCount(0);
+});
+
+// Übernahme der Fassung v2 (main legte Korrekturen ohne Seite ab).
+const bestand = (sprachen: string[]) => {
+  const w = window as unknown as Record<string, unknown>;
+  w.__pages = [{ id: "pa", title: "Seite A" }];
+  w.__pageStates = {
+    pa: JSON.stringify({
+      text: "Guten Morgen zusammen.",
+      tab: "translation",
+      translatedLangs: sprachen,
+    }),
+  };
+  w.__ablage = {};
+  w.__v2 = "Good morning, old correction.";
+};
+const bestandOeffnen = async (page: Page, sprachen: string[]) => {
+  await page.addInitScript(bestand, sprachen);
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  return page.locator("textarea:visible").first();
+};
+
+test("Bestand aus main: die Seite kennt die Sprache, die Fassung v2 wird als ihre Korrektur gezeigt (lva#1256)", async ({ page }) => {
+  const editor = await bestandOeffnen(page, ["English"]);
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Good morning, old correction.");
+  await expect(offen(page)).toHaveCount(1);
+  await expect(page.getByTestId("earlier-translation")).toHaveCount(0);
+  expect(await namen(page, "tts_adopt_earlier_translation")).toEqual([
+    { pageId: "pa", texts: ["Guten Morgen zusammen."], targetLang: "English" },
+  ]);
+  // Danach ist sie eine gewöhnliche Korrektur dieser Seite.
+  await editor.fill("Good morning, edited.");
+  await expect
+    .poll(async () => (await ablageInhalt(page))["pa|English"])
+    .toBe("Good morning, edited.");
+  await expect(page.getByTestId("earlier-translation")).toHaveCount(0);
+});
+
+test("ohne Beleg in der Seite wird die Fassung v2 nur angeboten, nicht übernommen (lva#1256)", async ({ page }) => {
+  const editor = await bestandOeffnen(page, []);
+  await expect(page.getByTestId("earlier-translation")).toBeVisible();
+  await expect(editor).toHaveValue("");
+  expect(await namen(page, "tts_adopt_earlier_translation")).toEqual([]);
+  expect(await ablageInhalt(page)).toEqual({});
+});
+
+test("Fassung v2 nicht lesbar: Fehler statt leerem Feld, „Erneut laden“ übernimmt sie (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__v2Fehler = true;
+  });
+  const editor = await bestandOeffnen(page, ["English"]);
+  await expect(page.getByTestId("translation-load-error")).toContainText(
+    "Übersetzung nicht lesbar",
+  );
+  await expect(offen(page)).toHaveCount(0);
+  expect(await namen(page, "tts_store_translation")).toEqual([]);
+  await setze(page, "__v2Fehler", false);
+  await page.getByTestId("translation-load-retry").click();
+  await expect(page.getByTestId("translation-load-error")).toHaveCount(0);
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Good morning, old correction.");
 });

@@ -391,6 +391,24 @@ pub fn tts_earlier_translation(
         .earlier_translation(page_id.as_deref(), &text, &target_lang)
 }
 
+/// Die Fassung v2 (bis lva#1249, ohne Seite) als Korrektur dieser Seite übernehmen
+/// (lva#1256). Aufgerufen, wenn die Seite die Sprache als übersetzt führt und
+/// `tts_cached_translation` nichts liefert. `texts[0]` ist das Original, weitere
+/// sind ältere Schreibweisen davon (ohne Seitenmarken).
+///
+/// `None`: nichts zu übernehmen. Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“.
+#[tauri::command]
+#[specta::specta]
+pub fn tts_adopt_earlier_translation(
+    app: AppHandle,
+    page_id: String,
+    texts: Vec<String>,
+    target_lang: String,
+) -> Result<Option<String>, String> {
+    app.state::<Arc<TtsManager>>()
+        .adopt_earlier_translation(&page_id, &texts, &target_lang)
+}
+
 /// Welche Modelle das lokale Ollama gerade geladen hat.
 ///
 /// Grundlage der Sprachmodell-Anzeige neben dem Serversymbol. Kein lokales

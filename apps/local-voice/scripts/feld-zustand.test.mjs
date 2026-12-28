@@ -180,10 +180,44 @@ test("Freigabe und Sperre zählen die Generation", () => {
   for (const e of [
     pruefen(W, false),
     { art: "sperren" },
-    { art: "startAngefragt" },
     { art: "auftrag", wahl: W },
   ])
     assert.ok(uebergang(a, e).gen > a.gen, e.art);
+});
+
+test("Startanfrage und Startende sperren, ohne eine Generation zu zählen", () => {
+  const a = bereit();
+  const angefragt = uebergang(a, { art: "startAngefragt" });
+  assert.equal(angefragt.gen, a.gen);
+  assert.equal(bearbeitbar(angefragt, W), false);
+  const beendet = uebergang(angefragt, { art: "startEnde" });
+  assert.equal(beendet.gen, a.gen);
+  assert.equal(bearbeitbar(beendet, W), true);
+});
+
+test("verweigerter Start entwertet keine laufende Lesung oder Statusabfrage", () => {
+  const start = { art: "startAngefragt" };
+  const ende = { art: "startEnde" };
+  // Die Lesung läuft, der Start wird verweigert, erst dann kommt ihre Antwort.
+  const lesend = lauf(pruefen(), still);
+  const verweigert = uebergang(uebergang(lesend, start), ende);
+  const danach = uebergang(verweigert, { art: "bereit", marke: lesend.gen });
+  assert.equal(bearbeitbar(danach, W), true, "Lesung nach dem Startende");
+  // Sie kommt, während der Start noch wartet: gesperrt, danach bearbeitbar.
+  const waehrend = uebergang(uebergang(lesend, start), {
+    art: "bereit",
+    marke: lesend.gen,
+  });
+  assert.equal(bearbeitbar(waehrend, W), false);
+  assert.equal(bearbeitbar(uebergang(waehrend, ende), W), true);
+  // Auch die Statusabfrage läuft noch: Stillstand und Lesung gelten danach.
+  const pruefend = lauf(pruefen());
+  const spaet = uebergang(
+    uebergang(uebergang(pruefend, start), ende),
+    still,
+  );
+  const gelesen = uebergang(spaet, { art: "bereit", marke: pruefend.gen });
+  assert.equal(bearbeitbar(gelesen, W), true, "Status kam nach dem Startende");
 });
 
 test("Zurück zum eigenen laufenden Auftrag", () => {

@@ -8453,6 +8453,22 @@ async ttsEarlierTranslation(pageId: string | null, text: string, targetLang: str
     return await TAURI_INVOKE("tts_earlier_translation", { pageId, text, targetLang });
 },
 /**
+ * Die Fassung v2 (bis lva#1249, ohne Seite) als Korrektur dieser Seite übernehmen
+ * (lva#1256). Aufgerufen, wenn die Seite die Sprache als übersetzt führt und
+ * `tts_cached_translation` nichts liefert. `texts[0]` ist das Original, weitere
+ * sind ältere Schreibweisen davon (ohne Seitenmarken).
+ * 
+ * `None`: nichts zu übernehmen. Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“.
+ */
+async ttsAdoptEarlierTranslation(pageId: string, texts: string[], targetLang: string) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_adopt_earlier_translation", { pageId, texts, targetLang }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische
  * Spracherkennung eine andere als die gewaehlte nimmt (Thorsten liest kein
  * Englisch). `None`: es liest die gewaehlte.

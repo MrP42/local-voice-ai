@@ -42,7 +42,8 @@ export type Feld =
   | { art: "bereit"; wahl: Wahl };
 
 export type Automat = {
-  /** Zählt jede Sperre und Freigabe; Rückrufe gelten nur in ihrer Generation. */
+  /** Zählt jede Sperre und Freigabe des Inhalts; Rückrufe gelten nur in ihrer
+   *  Generation. Eine Startanfrage zählt nicht: sie ändert nichts am Inhalt. */
   gen: number;
   feld: Feld;
   /** Läuft ein eigener Auftrag (auch für eine andere Wahl)? */
@@ -205,12 +206,15 @@ export function uebergang(a: Automat, e: Ereignis): Automat {
         feld: { art: "bereit", wahl: feld.wahl },
         ungeprueft: ohneMarke(a, feld.wahl),
       };
+    // Nur die Sperre `start` (siehe `bearbeitbar`), keine Generation: wird der
+    // Start verweigert, gilt eine laufende Lesung weiter; sonst bliebe das Feld
+    // ohne Ausweg gesperrt. Ein begonnener Auftrag zählt mit `auftrag`.
     case "startAngefragt":
       if (a.start || a.auftrag) return a;
-      return { ...a, gen: a.gen + 1, start: true };
+      return { ...a, start: true };
     case "startEnde":
       if (!a.start) return a;
-      return { ...a, gen: a.gen + 1, start: false };
+      return { ...a, start: false };
     case "auftrag":
       return {
         ...a,
