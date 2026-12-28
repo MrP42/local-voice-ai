@@ -10507,6 +10507,8 @@
       "undo": "Undo",
       "restored_one": "“{{title}}” restored.",
       "restored_other": "{{count}} entries restored.",
+      "notRestored_one": "“{{title}}” could not be restored and is no longer in the trash.",
+      "notRestored_other": "{{count}} entries could not be restored ({{titles}}) and are no longer in the trash.",
       "deleted_one": "“{{title}}” deleted permanently.",
       "deleted_other": "{{count}} entries deleted permanently."
     },
