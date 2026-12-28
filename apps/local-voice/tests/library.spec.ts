@@ -5073,6 +5073,7 @@ test("Zusammenführen: wechselt das Original der Zielseite, bleibt ihre offene K
     w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
     w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
   }, MERGE_TITLES);
+  await unlockMerge(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   await offeneKorrektur(page, "Offene Korrektur des ersten Teils.");
