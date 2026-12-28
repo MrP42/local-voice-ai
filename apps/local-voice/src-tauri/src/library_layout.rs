@@ -3779,7 +3779,17 @@ const LOESCHABSICHT: &str = ".loeschabsicht-";
 struct Loeschabsicht {
     buch: String,
     seiten: Vec<String>,
+    /// Kennung des Ordners, dessen Löschen die Person bestätigt hat (lva#1312). Fehlt
+    /// sie (Absicht aus 0.31.28 und älter), wird kein Ordner gelöscht, bis die Person
+    /// einen Ordner mit Kennung erneut bestätigt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ordner: Option<String>,
 }
+
+/// Vor dem Löschen wird der bestätigte Ordner exklusiv hierher umbenannt
+/// (`.papierkorb/.loeschen-<buch>`) und erst nach erneuter Prüfung seiner Kennung
+/// gelöscht: ein später unter den Buchnamen gelegter Ordner wird nie erfasst.
+const LOESCHORT: &str = ".loeschen-";
 
 /// Absicht zum Buch-Ordner `buch_dir` (im selben Elternordner).
 fn absicht_pfad(buch_dir: &Path, buch: &str) -> PathBuf {
@@ -4043,63 +4053,162 @@ pub fn offene_loeschungen(korb: &Path) -> Vec<String> {
     namen
 }
 
-/// Ein Buch endgültig löschen (aus dem Papierkorb), samt seinen Fassungen:
-/// 1. Löschabsicht mit den Seiten-Kennungen dauerhaft schreiben,
-/// 2. den Ordner entfernen (`buch.json` zuletzt),
-/// 3. die Seiten aus dem Index nehmen, die dem Buch gehören und nirgends sonst liegen,
-/// 4. die Absicht entfernen.
+/// Wie [`offene_loeschungen`], aber streng für den Abgleich (lva#1312): ein nicht
+/// lesbarer Papierkorb oder eine nicht lesbare Absicht ist ein Fehler, damit der Lauf
+/// anhält, statt das Buch für nicht ruhend zu halten. Liefert je Buch die Seiten aus
+/// der Absicht. Fehlt der Papierkorb, ruht nichts.
+pub fn ruhende_loeschungen_streng(korb: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+    let eintraege = match fs::read_dir(korb) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Papierkorb der Bibliothek nicht lesbar: {e}")),
+    };
+    let mut aus = Vec::new();
+    for e in eintraege {
+        let e = e.map_err(|e| format!("Papierkorb der Bibliothek nicht lesbar: {e}"))?;
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(buch) = name
+            .strip_prefix(LOESCHABSICHT)
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if !gueltiges_buch(buch) {
+            continue;
+        }
+        let seiten = absicht_laden(&e.path(), buch)?
+            .map(|a| a.seiten)
+            .unwrap_or_default();
+        aus.push((buch.to_string(), seiten));
+    }
+    aus.sort();
+    Ok(aus)
+}
+
+/// Ein Buch endgültig löschen (aus dem Papierkorb), samt seinen Fassungen
+/// (lva#1312, gebunden an den bestätigten Ordner):
+/// 1. Der Ordner am Buchnamen muss die Kennung `bestaetigt` tragen (und die einer
+///    offenen Absicht); ohne Kennung oder bei Abweichung wird nichts gelöscht.
+/// 2. Löschabsicht mit Seiten und Ordnerkennung dauerhaft schreiben. Eine offene
+///    Absicht behält ihre Seiten; es wird nichts hinzugefügt (keine Vereinigung).
+/// 3. Den Ordner exklusiv nach `.loeschen-<buch>` umbenennen und dort die Kennung erneut
+///    prüfen; weicht sie ab, sofort anhalten und die Orte nennen.
+/// 4. Den beiseitegelegten Ordner entfernen (`buch.json` zuletzt), die Seiten aus dem
+///    Index nehmen, die dem Buch gehören und nirgends sonst liegen, die Absicht entfernen.
 ///
 /// Scheitert ein Schritt, bleibt die Absicht; erst ein erneut bestätigtes Löschen
-/// setzt fort (nie von selbst, lva#1312). Der Aufrufer hält
-/// Bibliotheks- und Seitensperre. Liefert die Zahl der ausgetragenen Seiten.
-pub fn buch_endgueltig_loeschen(data: &Path, buch_dir: &Path) -> Result<usize, String> {
+/// setzt fort (nie von selbst). Der Aufrufer hält Bibliotheks- und Seitensperre.
+/// `kennung` liefert die Ordnerkennung ohne Linkfolge (`Ok(None)`: fehlt sicher; ein
+/// Link, ein Datenträger ohne Kennung oder ein Prüffehler ist ein Fehler).
+/// Liefert die Zahl der ausgetragenen Seiten.
+pub fn buch_endgueltig_loeschen_mit(
+    data: &Path,
+    buch_dir: &Path,
+    bestaetigt: Option<&str>,
+    kennung: &dyn Fn(&Path) -> Result<Option<String>, String>,
+) -> Result<usize, String> {
     let buch = loeschort_pruefen(data, buch_dir)?;
+    let korb = buch_dir.parent().unwrap_or(buch_dir).to_path_buf();
     let absicht_datei = absicht_pfad(buch_dir, &buch);
     let mut absicht = absicht_laden(&absicht_datei, &buch)?;
-    match fs::symlink_metadata(buch_dir) {
-        Ok(meta) => {
-            if ist_umweg(&meta) || !meta.is_dir() {
-                return Err(format!(
-                    "{} ist kein gewöhnlicher Ordner; nichts gelöscht.",
-                    buch_dir.display()
-                ));
-            }
-            // Fassungsordner und, was `buch.json` nennt (ohne Ordner, etwa schon fehlend);
-            // ausgetragen wird später ohnehin nur, was nirgends sonst liegt.
-            let mut seiten: BTreeSet<String> = fassungen_von(buch_dir).into_iter().collect();
-            seiten.extend(seiten_laut_buch_json(&buch_dir.join(BUCH_JSON)));
-            if let Some(alt) = &absicht {
-                seiten.extend(alt.seiten.iter().cloned());
-            }
-            let neu = Loeschabsicht {
-                buch: buch.clone(),
-                seiten: seiten.into_iter().collect(),
-            };
-            if absicht.as_ref() != Some(&neu) {
-                let bytes = serde_json::to_vec_pretty(&neu).map_err(|e| e.to_string())?;
-                schreibe_atomar(&absicht_datei, &bytes)?;
-            }
-            // Vor jedem ersten oder fortgesetzten Löschen: die Absicht ist dauerhaft
-            // (auch wenn sie schon da war und das Sichern beim letzten Mal scheiterte).
-            kette_sichern(data, &absicht_datei)?;
-            absicht = Some(neu);
-            buch_ordner_entfernen(buch_dir)
-                .map_err(|e| format!("Buch nicht vollständig gelöscht: {e}"))?;
+    let beiseite = korb.join(format!("{LOESCHORT}{buch}"));
+    let orte = || format!("{}, {}", buch_dir.display(), beiseite.display());
+    if let Some(jetzt) = kennung(buch_dir)? {
+        let Some(bestaetigt) = bestaetigt else {
+            return Err(format!(
+                "{} wurde nicht mit seiner Ordnerkennung bestätigt; nichts gelöscht.",
+                buch_dir.display()
+            ));
+        };
+        let alt = absicht.as_ref().and_then(|a| a.ordner.as_deref());
+        if bestaetigt != jetzt || alt.is_some_and(|o| o != jetzt) {
+            return Err(format!(
+                "{} ist nicht mehr der Ordner, dessen Löschen bestätigt wurde; nichts \
+                 gelöscht. Bitte den Papierkorb neu öffnen und erneut wählen.",
+                buch_dir.display()
+            ));
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{} nicht lesbar: {e}", buch_dir.display())),
+        if !matches!(fs::symlink_metadata(&beiseite), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(format!(
+                "Am Löschort liegt schon etwas; nichts gelöscht. Bitte nachsehen: {}.",
+                orte()
+            ));
+        }
+        let seiten: Vec<String> = match &absicht {
+            Some(a) => a.seiten.clone(),
+            None => {
+                let mut seiten: BTreeSet<String> = fassungen_von(buch_dir).into_iter().collect();
+                seiten.extend(seiten_laut_buch_json(&buch_dir.join(BUCH_JSON)));
+                seiten.into_iter().collect()
+            }
+        };
+        let neu = Loeschabsicht {
+            buch: buch.clone(),
+            seiten,
+            ordner: Some(jetzt.clone()),
+        };
+        if absicht.as_ref() != Some(&neu) {
+            let bytes = serde_json::to_vec_pretty(&neu).map_err(|e| e.to_string())?;
+            schreibe_atomar(&absicht_datei, &bytes)?;
+        }
+        // Vor jedem ersten oder fortgesetzten Löschen: die Absicht ist dauerhaft
+        // (auch wenn sie schon da war und das Sichern beim letzten Mal scheiterte).
+        kette_sichern(data, &absicht_datei)?;
+        absicht = Some(neu);
+        if kennung(buch_dir)?.as_deref() != Some(jetzt.as_str()) {
+            return Err(format!(
+                "{} hat sich während des Löschens geändert; nichts gelöscht.",
+                buch_dir.display()
+            ));
+        }
+        crate::buch_dateien::verschieben_atomar(buch_dir, &beiseite).map_err(|e| {
+            format!("Buch nicht zum Löschen beiseitegelegt ({e}); nichts gelöscht.")
+        })?;
+        if kennung(&beiseite)?.as_deref() != Some(jetzt.as_str()) {
+            return Err(format!(
+                "Nach dem Beiseitelegen ist der Ordner nicht der bestätigte; nichts \
+                 gelöscht. Bitte nachsehen: {}.",
+                orte()
+            ));
+        }
+    }
+    // Auch nach einem Abbruch: nur ein beiseitegelegter Ordner mit der Kennung der
+    // Absicht wird gelöscht.
+    if let Some(jetzt) = kennung(&beiseite)? {
+        let erwartet = absicht.as_ref().and_then(|a| a.ordner.as_deref());
+        if erwartet != Some(jetzt.as_str()) {
+            return Err(format!(
+                "{} ist nicht der Ordner, dessen Löschen bestätigt wurde; nichts gelöscht.",
+                beiseite.display()
+            ));
+        }
+        buch_ordner_entfernen(&beiseite)
+            .map_err(|e| format!("Buch nicht vollständig gelöscht: {e}"))?;
     }
     let Some(absicht) = absicht else {
         return Ok(0);
     };
-    let korb = buch_dir.parent().unwrap_or(buch_dir);
-    let ausgetragen = seiten_austragen(data, korb, &buch, &absicht.seiten)?;
+    let ausgetragen = seiten_austragen(data, &korb, &buch, &absicht.seiten)?;
     match fs::remove_file(&absicht_datei) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("Löschabsicht nicht entfernbar: {e}")),
     }
     Ok(ausgetragen)
+}
+
+/// Für Tests: löschen, als hätte die Person den Ordner, wie er gerade ist, bestätigt.
+#[cfg(test)]
+pub fn buch_endgueltig_loeschen(data: &Path, buch_dir: &Path) -> Result<usize, String> {
+    let jetzt = crate::library::folder_token(buch_dir).ok().flatten();
+    buch_endgueltig_loeschen_mit(
+        data,
+        buch_dir,
+        jetzt.as_deref(),
+        &crate::library::folder_token,
+    )
 }
 
 /// Beim Start: unterbrochene endgültige Löschungen abschließen. Liefert je Absicht das
@@ -6762,6 +6871,7 @@ mod tests {
         let absicht = Loeschabsicht {
             buch: "book_1".into(),
             seiten: vec!["page_1".into(), "page_2".into()],
+            ordner: None,
         };
         schreibe_atomar(
             &absicht_pfad(&korb.join("book_1"), "book_1"),
@@ -6789,6 +6899,7 @@ mod tests {
         let absicht = Loeschabsicht {
             buch: "book_1".into(),
             seiten: vec!["page_3".into()],
+            ordner: None,
         };
         schreibe_atomar(
             &absicht_pfad(&korb.join("book_1"), "book_1"),
@@ -6804,6 +6915,36 @@ mod tests {
         assert!(loeschabsichten_abschliessen(&data)[0].is_err());
         assert!(korb.join(".loeschabsicht-book_5.json").is_file());
         assert!(data.join("projects/page_9").is_dir());
+    }
+
+    /// Für den Abgleich ist die Liste streng: fehlt der Papierkorb, ruht nichts; eine
+    /// unlesbare Absicht hält an, statt das Buch für frei zu halten (lva#1312).
+    #[test]
+    fn ruhende_loeschungen_streng_haelt_bei_unlesbarer_absicht() {
+        let data = standardlage("ruhend-streng");
+        let korb = data.join(BIBLIOTHEK).join(BIBLIOTHEK_PAPIERKORB);
+        assert_eq!(ruhende_loeschungen_streng(&korb).unwrap(), vec![]);
+        fs::create_dir_all(&korb).unwrap();
+        fs::write(
+            korb.join(".loeschabsicht-book_1.json"),
+            br#"{"buch":"book_1","seiten":["page_1"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ruhende_loeschungen_streng(&korb).unwrap(),
+            vec![("book_1".to_string(), vec!["page_1".to_string()])]
+        );
+        fs::write(korb.join(".loeschabsicht-book_2.json"), b"{").unwrap();
+        assert!(ruhende_loeschungen_streng(&korb).is_err());
+        fs::write(
+            korb.join(".loeschabsicht-book_2.json"),
+            br#"{"buch":"book_3","seiten":[]}"#,
+        )
+        .unwrap();
+        assert!(
+            ruhende_loeschungen_streng(&korb).is_err(),
+            "fremdes Buch in der Absicht"
+        );
     }
 
     #[cfg(unix)]

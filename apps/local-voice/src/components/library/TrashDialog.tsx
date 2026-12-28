@@ -26,6 +26,9 @@ export const TrashDialog: React.FC<{
   /** Kennung des Eintrags, dessen Löschen bestätigt wird; `*` = alle. */
   const [confirm, setConfirm] = useState<string | null>(null);
   const total = entries.reduce((a, e) => a + e.bytes, 0);
+  // Leeren betrifft nur, was sich endgültig löschen lässt (Ordnerkennung, lva#1312).
+  const deletable = entries.filter((e) => e.deletable);
+  const deletableBytes = deletable.reduce((a, e) => a + e.bytes, 0);
   const date = (ms: number) =>
     new Date(ms).toLocaleDateString(i18n.language, {
       day: "numeric",
@@ -56,19 +59,19 @@ export const TrashDialog: React.FC<{
               disabled={busy}
               onClick={() => {
                 setConfirm(null);
-                onPurge(entries);
+                onPurge(deletable);
               }}
               data-testid="library-trash-empty-confirm"
             >
               {t("library.trash.emptyConfirm", {
-                count: entries.length,
-                size: formatBytes(total, i18n.language),
+                count: deletable.length,
+                size: formatBytes(deletableBytes, i18n.language),
               })}
             </Button>
           </>
         ) : (
           <>
-            {entries.length > 0 && (
+            {deletable.length > 0 && (
               <Button
                 variant="danger-ghost"
                 icon={<Trash2 size={16} aria-hidden="true" />}
@@ -106,8 +109,8 @@ export const TrashDialog: React.FC<{
         {confirm === "*" && (
           <p className="library-trash__warn" role="alert">
             {t("library.trash.emptyWarn", {
-              count: entries.length,
-              size: formatBytes(total, i18n.language),
+              count: deletable.length,
+              size: formatBytes(deletableBytes, i18n.language),
             })}
           </p>
         )}
@@ -132,6 +135,14 @@ export const TrashDialog: React.FC<{
                       data-testid="library-trash-interrupted"
                     >
                       {t("library.trash.interrupted")}
+                    </span>
+                  )}
+                  {!e.deletable && (
+                    <span
+                      className="library-meta"
+                      data-testid="library-trash-not-deletable"
+                    >
+                      {t("library.trash.notDeletable")}
                     </span>
                   )}
                   {confirm === e.book.id && (
@@ -179,7 +190,7 @@ export const TrashDialog: React.FC<{
                       )}
                       <Button
                         variant="danger-ghost"
-                        disabled={busy}
+                        disabled={busy || !e.deletable}
                         onClick={() => setConfirm(e.book.id)}
                         aria-label={t("library.trash.deleteOne", {
                           title: e.book.title,

@@ -8716,7 +8716,7 @@ async libraryDelete(id: string) : Promise<Result<null, string>> {
  * Bücher in den Papierkorb legen; die Oberfläche bietet „Rückgängig“ an und
  * löscht danach mit [`library_purge`] endgültig.
  */
-async libraryTrash(ids: string[]) : Promise<Result<null, string>> {
+async libraryTrash(ids: string[]) : Promise<Result<PurgeChoice[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_trash", { ids }) };
 } catch (e) {
@@ -8763,12 +8763,25 @@ async librarySizes(ids: string[]) : Promise<Result<number[], string>> {
 }
 },
 /**
- * Endgültig löschen, nur die genannten Bücher (`ids`); ohne Angabe oder mit
- * leerer Liste geschieht nichts (kein Ablauf nach Zeit, lva#1312).
+ * Endgültig löschen, nur die gewählten Bücher, jeweils an die Ordnerkennung aus der
+ * Papierkorbliste gebunden; ohne Angabe oder mit leerer Liste geschieht nichts (kein
+ * Ablauf nach Zeit, lva#1312).
  */
-async libraryPurge(ids: string[] | null) : Promise<Result<null, string>> {
+async libraryPurge(picks: PurgeChoice[] | null) : Promise<Result<null, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("library_purge", { ids }) };
+    return { status: "ok", data: await TAURI_INVOKE("library_purge", { picks }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Lässt der Datenträger der Bibliothek endgültiges Löschen zu? Ohne Ordnerkennung
+ * (FAT, exFAT, manche Netzlaufwerke) nur Entfernen in den Papierkorb (lva#1312).
+ */
+async libraryPurgeSupported() : Promise<Result<boolean, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_purge_supported") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8808,7 +8821,8 @@ async librarySplitEdition(id: string, editionId: string, newPrimary: string | nu
 }
 },
 /**
- * Sprachfassung löschen (Grabstein, Dateien im Papierkorb bis zum ausdrücklichen Löschen).
+ * Sprachfassung löschen (Grabstein; die Dateien bleiben zum Wiederherstellen liegen,
+ * der Papierkorb der Bibliothek zeigt und löscht sie nicht).
  */
 async libraryRemoveEdition(id: string, editionId: string, newPrimary: string | null) : Promise<Result<LibraryBook, string>> {
     try {
@@ -15920,6 +15934,10 @@ voice_switching: boolean; voice: VoiceDescriptor }
  */
 export type ProviderVoiceSample = { voice_id: string; wav_path: string | null }
 export type Pufferzustand = "Fuellend" | "Bereit" | "Leer"
+/**
+ * Auswahl für das endgültige Löschen: Buch und die Ordnerkennung aus der Liste.
+ */
+export type PurgeChoice = { id: string; folder: string | null }
 export type Quelle = "knopf" | "auswahl" | "freitext" | "kalender"
 export type QuelleSicht = { index: number; title: string; url: string; retrievedAt: string; excerpt: string; 
 /**
@@ -17050,7 +17068,17 @@ bytes: number;
  * Endgültiges Löschen war unterbrochen: nur erneutes Löschen hilft, kein
  * Wiederherstellen (lva#1312). Ohne lesbares `buch.json` trägt `book` nur die Kennung.
  */
-interrupted: boolean }
+interrupted: boolean; 
+/**
+ * Kennung des Papierkorbordners, wie die Person ihn sieht; das endgültige Löschen
+ * gilt nur für genau diesen Ordner (lva#1312). `None`: kein Ordner am Namen.
+ */
+folder: string | null; 
+/**
+ * Endgültig löschbar? Nein, wenn der Datenträger keine Ordnerkennung liefert
+ * (FAT, exFAT, manche Netzlaufwerke) oder der Ordner nicht prüfbar ist.
+ */
+deletable: boolean }
 /**
  * Ergebnis von [`trim_meeting`].
  */

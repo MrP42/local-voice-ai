@@ -39,7 +39,7 @@ const VOICE_PREFIX: &str = "tts.voice.";
 /// Ein Buchtext größer als das ist kein Buch, sondern ein Irrläufer.
 pub const MAX_TEXT_BYTES: u64 = 64 * 1024 * 1024;
 /// Gelöschte Bücher wandern hierhin statt ins Nichts (wie „Entfernen“).
-const TRASH: &str = ".papierkorb";
+pub(crate) const TRASH: &str = ".papierkorb";
 
 // ---------------------------------------------------------------------------
 // Datenformate
@@ -1095,17 +1095,21 @@ pub fn loeschung_ruht(app: &AppHandle, id: &str) -> bool {
     }
 }
 
-/// Alle Bücher, deren endgültige Löschung unterbrochen ist und ruht (lva#1312).
-pub fn ruhende_loeschungen(app: &AppHandle) -> std::collections::BTreeSet<String> {
+/// Alle Bücher, deren endgültige Löschung unterbrochen ist und ruht, mit den Seiten
+/// ihrer Absicht (lva#1312). Ein Lesefehler hält den Lauf an.
+pub fn ruhende_loeschungen(
+    app: &AppHandle,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>, String> {
     let host = AppHost {
         app,
         device_name: "",
     };
-    host.root()
-        .map(|root| crate::library_layout::offene_loeschungen(&root.join(TRASH)))
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
+    let root = host.root()?;
+    Ok(
+        crate::library_layout::ruhende_loeschungen_streng(&root.join(TRASH))?
+            .into_iter()
+            .collect(),
+    )
 }
 
 fn apply_book_on(
@@ -1219,14 +1223,17 @@ fn apply_book_on(
             // und Seitensperre: kein Leser sieht die Fassungen
             // zurück, aber die Karte noch alt. Die Karte wird auch nach einem Fehler neu.
             let _pages = crate::commands::pages::lock();
-            let zurueck = std::fs::rename(&korb, &dir);
-            if zurueck.is_ok() {
-                let _ = std::fs::remove_file(dir.join(".entfernt"));
+            // Der Entfernt-Stempel bleibt liegen (lva#1312); erst ein erneutes Entfernen
+            // setzt ihn sicher neu.
+            // Geprüft und exklusiv (lva#1312); nach einer Abweichung wird auch die
+            // Fundortkarte nicht mehr geschrieben.
+            let zurueck = library::sync_untrash(&root, &korb, &dir);
+            if !matches!(zurueck, Err((_, true))) {
+                if let Some(data) = root.parent() {
+                    crate::commands::library_layout::fundortkarte_neu(data);
+                }
             }
-            if let Some(data) = root.parent() {
-                crate::commands::library_layout::fundortkarte_neu(data);
-            }
-            zurueck.map_err(|e| format!("Buch aus dem Papierkorb zurückholen: {e}"))?;
+            zurueck.map_err(|(e, _)| e)?;
         }
     }
 
@@ -2702,9 +2709,15 @@ mod tests {
             vec!["book_1".to_string()]
         );
         std::fs::remove_file(&absicht).unwrap();
+        std::fs::write(korb.join(".entfernt"), b"1").unwrap();
         apply_book_on(&host, &key, "book_1", Some(&remote), None, &mut cache)
             .unwrap_or_else(|e| panic!("{e:?}"));
         assert!(root.join("book_1").join("buch.json").is_file());
+        assert_eq!(
+            std::fs::read(root.join("book_1").join(".entfernt")).unwrap(),
+            b"1",
+            "Stempel bleibt auch im Abgleich"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

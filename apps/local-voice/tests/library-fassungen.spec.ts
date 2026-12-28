@@ -486,8 +486,9 @@ test.beforeEach(async ({ page }) => {
               []) as Record<string, unknown>[];
             trash.push(...list.filter((x) => ids.has(String(x.id))));
             w.__books = list.filter((x) => !ids.has(String(x.id)));
-            return null;
+            return [...ids].map((id) => ({ id, folder: `f-${id}` }));
           }
+          if (cmd === "library_purge_supported") return true;
           if (cmd === "library_restore") {
             const ids = new Set(args?.ids as string[]);
             const trash = ((w as { __trash?: unknown[] }).__trash ??
@@ -509,6 +510,9 @@ test.beforeEach(async ({ page }) => {
               book,
               removed_ms: 1_793_000_000_000,
               bytes: book.audio ? 10_485_760 : 49_152,
+              interrupted: false,
+              folder: `f-${book.id}`,
+              deletable: true,
             }));
           }
           if (cmd === "library_sizes") {
@@ -518,9 +522,9 @@ test.beforeEach(async ({ page }) => {
             );
           }
           if (cmd === "library_purge") {
-            const ids = args?.ids as string[] | null | undefined;
-            if (ids) {
-              const gone = new Set(ids);
+            const picks = args?.picks as { id: string }[] | null | undefined;
+            if (picks) {
+              const gone = new Set(picks.map((p) => p.id));
               const trash = ((w as { __trash?: unknown[] }).__trash ??
                 []) as Record<string, unknown>[];
               (w as { __trash?: unknown[] }).__trash = trash.filter(

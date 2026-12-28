@@ -13,9 +13,11 @@ import { formatBytes, sizesOf, type RemoveScope } from "@/lib/library/remove";
  */
 export const RemoveDialog: React.FC<{
   books: LibraryBook[];
+  /** Ohne Ordnerkennung des Datenträgers nur Papierkorb (lva#1312). */
+  canDelete?: boolean;
   onConfirm(scope: RemoveScope): void;
   onCancel(): void;
-}> = ({ books, onConfirm, onCancel }) => {
+}> = ({ books, canDelete = true, onConfirm, onCancel }) => {
   const { t } = useTranslation();
   const [scope, setScope] = useState<RemoveScope>("trash");
   const [sure, setSure] = useState(false);
@@ -42,7 +44,7 @@ export const RemoveDialog: React.FC<{
     count === 1
       ? t("library.remove.titleOne", { title: books[0].title })
       : t("library.remove.titleMany", { count });
-  const deleting = scope === "delete";
+  const deleting = canDelete && scope === "delete";
   return (
     <Dialog
       open={open}
@@ -56,7 +58,7 @@ export const RemoveDialog: React.FC<{
           <Button
             variant={deleting ? "danger" : "primary"}
             disabled={deleting && !sure}
-            onClick={() => onConfirm(scope)}
+            onClick={() => onConfirm(deleting ? "delete" : "trash")}
             data-testid="library-remove-confirm"
           >
             {deleting
@@ -102,12 +104,17 @@ export const RemoveDialog: React.FC<{
               type="radio"
               name="library-remove-scope"
               checked={deleting}
+              disabled={!canDelete}
               onChange={() => setScope("delete")}
               data-testid="library-remove-scope-delete"
             />
             <span>
               <strong>{t("library.remove.delete")}</strong>
-              <small>{t("library.remove.deleteHint", { count, size, texts })}</small>
+              <small data-testid="library-remove-delete-hint">
+                {canDelete
+                  ? t("library.remove.deleteHint", { count, size, texts })
+                  : t("library.remove.deleteUnsupported")}
+              </small>
             </span>
           </label>
         </fieldset>

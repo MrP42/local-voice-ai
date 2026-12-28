@@ -326,13 +326,18 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
     }
     led.konto = Some(kennung);
     // Beschädigte Markierung: kein Zyklus (sonst würden gesperrte Daten hochladbar).
-    let nur_lokal = super::uebernahme::data(app)
+    let markiert = super::uebernahme::data(app)
         .and_then(|d| super::uebernahme_kern::nur_lokal_laden(&d))
         .map_err(HubError::Other)?;
     // Fassungsseiten gehören zu ihrem Buch: ist das Buch nur lokal, sind es auch sie.
-    // Bücher mit unterbrochener endgültiger Löschung ruhen samt ihren Seiten, bis die
-    // Person das Löschen im Papierkorb erneut bestätigt (lva#1312).
-    let ruhend = books::ruhende_loeschungen(app);
+    // Bücher mit unterbrochener endgültiger Löschung ruhen samt Seiten, Fortschritt,
+    // Lesezeichen und Dateien, bis die Person das Löschen im Papierkorb erneut bestätigt
+    // (lva#1312): nichts geht hinaus, nichts kommt herein, kein Grabstein. Sie wirken
+    // dazu nur in diesem Lauf wie nur lokale Einheiten (nie gespeichert) und lösen nie
+    // eine Kontokollision aus. Ist die Liste nicht lesbar, hält der Lauf an.
+    let ruhend_seiten = books::ruhende_loeschungen(app).map_err(HubError::Other)?;
+    let ruhend: std::collections::BTreeSet<String> = ruhend_seiten.keys().cloned().collect();
+    let nur_lokal = lauf_sperre(&markiert, &ruhend_seiten);
     let seite_buch: std::collections::BTreeMap<String, String> =
         if nur_lokal.einheiten.is_empty() && ruhend.is_empty() {
             Default::default()
@@ -349,6 +354,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
             && (nur_lokal.einheit_gesperrt(id, &seite_buch)
                 || seite_buch.get(id).is_some_and(|b| ruhend.contains(b))))
             || (collection == books::COLLECTION_BOOK && ruhend.contains(id))
+            || (collection == "page" && ruhend_seiten.values().any(|s| s.iter().any(|p| p == id)))
     };
     let mut kollisionen: std::collections::BTreeSet<String> = Default::default();
     if app.state::<SyncEngine>().take_retry_files()
@@ -585,6 +591,9 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
             .chain(blocked_files.iter())
             .map(|id| ledger::key(book_files::COLLECTION_BOOK_FILE, id)),
     );
+    // Ruhende Bücher (lva#1312): Buch und Seiten gelten als vorhanden, auch wenn ihre
+    // Ordner schon halb gelöscht sind; erst die bestätigte Löschung meldet sie ab.
+    present.extend(ruhend_vorhanden(&ruhend_seiten, &seite_buch));
     if book_files_local.hold_all {
         // Ein Buch-Ordner war unlesbar: in diesem Lauf keine Grabsteine für Dateien.
         let prefix = format!("{}/", book_files::COLLECTION_BOOK_FILE);
@@ -756,6 +765,11 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
                                 removed,
                             ));
                         }
+                        // Auch Konfliktantworten erreichen ein ruhendes Buch nicht.
+                        if buch_gesperrt(&remote.collection, &remote.object_id) {
+                            pending += 1;
+                            continue;
+                        }
                         if settle(app, cfg, &key, &remote, &mut led, &mut removed)
                             .map_err(HubError::Other)?
                         {
@@ -888,7 +902,7 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
             {
                 if !remote.deleted
                     && matches!(remote.collection.as_str(), "page" | "book")
-                    && nur_lokal.einheiten.contains(&remote.object_id)
+                    && markiert.einheiten.contains(&remote.object_id)
                 {
                     kollisionen.insert(remote.object_id.clone());
                 }
@@ -1257,5 +1271,76 @@ fn apply_remote(
             log::warn!("Sync: unbekannte Sammlung {other} übersprungen");
             Ok(changed(false))
         }
+    }
+}
+
+/// Sperren dieses Laufs (lva#1312): die markierten Einheiten und dazu die Bücher mit
+/// unterbrochener endgültiger Löschung. Nur im Speicher, nie gespeichert; eine
+/// Kontokollision prüft weiter nur die markierten Einheiten.
+fn lauf_sperre(
+    markiert: &super::uebernahme_kern::NurLokal,
+    ruhend: &std::collections::BTreeMap<String, Vec<String>>,
+) -> super::uebernahme_kern::NurLokal {
+    let mut sperre = markiert.clone();
+    sperre.einheiten.extend(ruhend.keys().cloned());
+    sperre
+}
+
+/// Ledger-Schlüssel ruhender Bücher und ihrer Seiten (aus der Absicht und dem
+/// Seitenindex), die in diesem Lauf als vorhanden gelten: kein Grabstein.
+fn ruhend_vorhanden(
+    ruhend: &std::collections::BTreeMap<String, Vec<String>>,
+    seite_buch: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut aus = Vec::new();
+    for (buch, seiten) in ruhend {
+        aus.push(ledger::key(books::COLLECTION_BOOK, buch));
+        aus.extend(
+            seiten
+                .iter()
+                .map(|p| ledger::key(collect::COLLECTION_PAGE, p)),
+        );
+    }
+    aus.extend(
+        seite_buch
+            .iter()
+            .filter(|(_, b)| ruhend.contains_key(*b))
+            .map(|(p, _)| ledger::key(collect::COLLECTION_PAGE, p)),
+    );
+    aus
+}
+
+#[cfg(test)]
+mod ruhend_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Ein ruhendes Buch sperrt Senden und Empfangen samt Seiten und abhängigen
+    /// Objekten, gilt aber nie als markiert (keine Kontokollision) und wird nicht
+    /// gespeichert.
+    #[test]
+    fn ruhendes_buch_sperrt_ohne_kollision() {
+        let mut markiert = super::super::uebernahme_kern::NurLokal::default();
+        markiert.einheiten.insert("book_9".into());
+        let ruhend: BTreeMap<String, Vec<String>> =
+            [("book_1".to_string(), vec!["page_1".to_string()])].into();
+        let seite_buch: BTreeMap<String, String> = [
+            ("page_2".to_string(), "book_1".to_string()),
+            ("page_3".to_string(), "book_3".to_string()),
+        ]
+        .into();
+        let sperre = lauf_sperre(&markiert, &ruhend);
+        assert!(sperre.sperrt_eingang("book", "book_1"));
+        assert!(sperre.einheit_gesperrt("page_2", &seite_buch));
+        assert!(!sperre.einheit_gesperrt("page_3", &seite_buch));
+        let fortschritt = serde_json::json!({"book": "book_1"});
+        assert!(sperre.betrifft_mit_buch("book_file", "bf_x", &fortschritt, &seite_buch));
+        assert!(
+            !markiert.einheiten.contains("book_1"),
+            "nie gespeichert, keine Kollision"
+        );
+        let mut da = ruhend_vorhanden(&ruhend, &seite_buch);
+        da.sort();
+        assert_eq!(da, vec!["book/book_1", "page/page_1", "page/page_2"]);
     }
 }

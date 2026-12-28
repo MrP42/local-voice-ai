@@ -103,6 +103,7 @@ import {
   deleteBooks,
   listTrash,
   purgeBooks,
+  purgeSupported,
   restoreBooks,
   trashBooks,
   UNDO_MS,
@@ -440,8 +441,11 @@ export const LibraryPage: React.FC = () => {
   };
   const [trashBusy, setTrashBusy] = useState(false);
   const refreshTrash = async () => setTrash(await listTrash());
+  /** Endgültiges Löschen auf diesem Datenträger möglich (Ordnerkennung, lva#1312)? */
+  const [canPurge, setCanPurge] = useState(true);
   useEffect(() => {
     void refreshTrash();
+    void purgeSupported().then(setCanPurge);
   }, []);
   const toggleSelected = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
@@ -602,10 +606,14 @@ export const LibraryPage: React.FC = () => {
       await Promise.all([reload(), refreshTrash()]);
     }
   };
-  const purgeFromTrash = async (list: LibraryBook[]) => {
+  const purgeFromTrash = async (entries: TrashEntry[]) => {
+    const list = entries.map((e) => e.book);
     setTrashBusy(true);
     try {
-      await purgeBooks(list);
+      await purgeBooks(
+        list,
+        entries.map((e) => ({ id: e.book.id, folder: e.folder })),
+      );
       notify(
         t("library.remove.deleted", {
           count: list.length,
@@ -1582,6 +1590,7 @@ export const LibraryPage: React.FC = () => {
         />
         <RemoveDialog
           books={removing}
+          canDelete={canPurge}
           onConfirm={(scope) => void doRemove(scope)}
           onCancel={() => setRemoving([])}
         />
@@ -1599,7 +1608,7 @@ export const LibraryPage: React.FC = () => {
           busy={trashBusy}
           notice={trashNotice}
           onRestore={(list) => void restoreFromTrash(list.map((e) => e.book))}
-          onPurge={(list) => void purgeFromTrash(list.map((e) => e.book))}
+          onPurge={(list) => void purgeFromTrash(list)}
           onClose={() => {
             setTrashOpen(false);
             setTrashNotice(null);

@@ -2886,6 +2886,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             library::library_trash_list,
             library::library_sizes,
             library::library_purge,
+            library::library_purge_supported,
             library::library_find_duplicate,
             library::library_join_editions,
             library::library_split_edition,

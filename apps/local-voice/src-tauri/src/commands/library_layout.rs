@@ -139,21 +139,27 @@ pub(crate) fn start_hook(app: &AppHandle) {
             Ok(_) => {}
             Err(e) => log::warn!("Buch-Ordner: Wiederanlauf nicht möglich: {e}"),
         }
-        // Unterbrochenes endgültiges Löschen wird nicht von selbst fortgesetzt
-        // (lva#1312): der Papierkorb zeigt es, die Person bestätigt erneut.
-        let offen = library_layout::offene_loeschungen(
-            &data
-                .join(library_layout::BIBLIOTHEK)
-                .join(library_layout::BIBLIOTHEK_PAPIERKORB),
-        );
-        if !offen.is_empty() {
-            log::warn!(
-                "Buch-Ordner: {} unterbrochene Löschung(en) warten auf Bestätigung",
-                offen.len()
-            );
-        }
+        papierkorb_beim_start(&data);
         fundortkarte_neu(&data);
     }
+}
+
+/// Papierkorb beim Start: unterbrochenes endgültiges Löschen wird nicht von selbst
+/// fortgesetzt (lva#1312). Der Papierkorb zeigt es, die Person bestätigt erneut; hier
+/// wird nur gezählt und gewarnt, nichts gelöscht oder bewegt.
+pub(crate) fn papierkorb_beim_start(data: &Path) -> usize {
+    let offen = library_layout::offene_loeschungen(
+        &data
+            .join(library_layout::BIBLIOTHEK)
+            .join(library_layout::BIBLIOTHEK_PAPIERKORB),
+    );
+    if !offen.is_empty() {
+        log::warn!(
+            "Buch-Ordner: {} unterbrochene Löschung(en) warten auf Bestätigung",
+            offen.len()
+        );
+    }
+    offen.len()
 }
 
 // ---------------------------------------------------------------------------

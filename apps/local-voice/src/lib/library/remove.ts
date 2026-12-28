@@ -1,4 +1,9 @@
-import { commands, type LibraryBook, type TrashEntry } from "@/bindings";
+import {
+  commands,
+  type LibraryBook,
+  type PurgeChoice,
+  type TrashEntry,
+} from "@/bindings";
 import { pendingJobs } from "./books";
 import { audioKeysOf, editionsOf } from "./editions";
 import {
@@ -25,9 +30,18 @@ export const UNDO_MS = 12_000;
 
 export type RemoveScope = "trash" | "delete";
 
-export async function trashBooks(books: LibraryBook[]): Promise<void> {
+/** Legt die Bücher in den Papierkorb. Liefert je Buch die Kennung des Ordners, der
+ * dorthin ging; an sie bindet sofortiges endgültiges Löschen (lva#1312). */
+export async function trashBooks(books: LibraryBook[]): Promise<PurgeChoice[]> {
   const r = await commands.libraryTrash(books.map((b) => b.id));
   if (r.status !== "ok") throw new Error(r.error);
+  return r.data;
+}
+
+/** Lässt der Datenträger der Bibliothek endgültiges Löschen zu? (lva#1312) */
+export async function purgeSupported(): Promise<boolean> {
+  const r = await commands.libraryPurgeSupported();
+  return r.status === "ok" ? r.data : false;
 }
 
 /** Holt die Bücher zurück. `back`: die Kennungen, die wirklich zurückkamen
@@ -55,10 +69,18 @@ export async function sizesOf(books: LibraryBook[]): Promise<number> {
 
 /**
  * Endgültig löschen, was schon im Papierkorb liegt: Ordner, Aufträge,
- * Hörstelle sowie Text bzw. Transkript im Vorlesen samt Lesestelle.
+ * Hörstelle sowie Text bzw. Transkript im Vorlesen samt Lesestelle. Jede Wahl
+ * ist an die Ordnerkennung gebunden, die die Person gesehen hat (`picks`); ein
+ * anderer Ordner unter demselben Namen wird nie gelöscht (lva#1312).
  */
-export async function purgeBooks(books: LibraryBook[]): Promise<void> {
-  const r = await commands.libraryPurge(books.map((b) => b.id));
+export async function purgeBooks(
+  books: LibraryBook[],
+  picks: PurgeChoice[],
+): Promise<void> {
+  const folder = new Map(picks.map((p) => [p.id, p.folder]));
+  const r = await commands.libraryPurge(
+    books.map((b) => ({ id: b.id, folder: folder.get(b.id) ?? null })),
+  );
   // Bleibt das Buch im Papierkorb, bleibt auch sein Text.
   if (r.status !== "ok") throw new Error(r.error);
   for (const book of books) {
@@ -76,8 +98,7 @@ export async function purgeBooks(books: LibraryBook[]): Promise<void> {
 
 /** Sofort endgültig löschen (aus der Bibliothek heraus). */
 export async function deleteBooks(books: LibraryBook[]): Promise<void> {
-  await trashBooks(books);
-  await purgeBooks(books);
+  await purgeBooks(books, await trashBooks(books));
 }
 
 export function formatBytes(bytes: number, locale = "de"): string {

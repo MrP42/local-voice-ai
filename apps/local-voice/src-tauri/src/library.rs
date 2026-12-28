@@ -1493,6 +1493,47 @@ pub struct TrashEntry {
     /// Endgültiges Löschen war unterbrochen: nur erneutes Löschen hilft, kein
     /// Wiederherstellen (lva#1312). Ohne lesbares `buch.json` trägt `book` nur die Kennung.
     pub interrupted: bool,
+    /// Kennung des Papierkorbordners, wie die Person ihn sieht; das endgültige Löschen
+    /// gilt nur für genau diesen Ordner (lva#1312). `None`: kein Ordner am Namen.
+    pub folder: Option<String>,
+    /// Endgültig löschbar? Nein, wenn der Datenträger keine Ordnerkennung liefert
+    /// (FAT, exFAT, manche Netzlaufwerke) oder der Ordner nicht prüfbar ist.
+    pub deletable: bool,
+}
+
+/// Auswahl für das endgültige Löschen: Buch und die Ordnerkennung aus der Liste.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct PurgeChoice {
+    pub id: String,
+    pub folder: Option<String>,
+}
+
+/// Ordnerkennung als Text (Datenträger und Datei-Kennung), ohne Linkfolge.
+/// `Ok(None)`: der Name fehlt sicher. Link, Datenträger ohne Kennung oder Prüffehler
+/// sind Fehler (lva#1312).
+pub(crate) fn folder_token(path: &Path) -> Result<Option<String>, String> {
+    match dir_check(path) {
+        Ok(None) => Ok(None),
+        Ok(Some(i)) => Ok(Some(format!("{:x}-{:x}", i.volume, i.id))),
+        Err(DirFault::NotPlain) => Err(format!(
+            "{} ist kein gewöhnlicher Ordner; nichts gelöscht.",
+            path.display()
+        )),
+        Err(DirFault::NoId) => Err(format!(
+            "Der Datenträger liefert keine Ordnerkennung (etwa FAT, exFAT oder manche \
+             Netzlaufwerke); dort wird nichts endgültig gelöscht: {}.",
+            path.display()
+        )),
+        Err(DirFault::Io(e)) => Err(format!(
+            "{} nicht prüfbar ({e}); nichts gelöscht.",
+            path.display()
+        )),
+    }
+}
+
+/// Endgültiges Löschen auf diesem Datenträger möglich (Ordnerkennung vorhanden)?
+fn purge_supported(root: &Path) -> bool {
+    dir_identity(root).is_some()
 }
 
 fn dir_bytes(dir: &Path) -> u64 {
@@ -1536,10 +1577,13 @@ fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
         .filter_map(|e| {
             let dir = e.path();
             let book = read_book(&dir)?;
+            let folder = folder_token(&dir);
             Some(TrashEntry {
                 removed_ms: removed_ms(&dir).unwrap_or(0.0),
                 bytes: dir_bytes(&dir) as f64,
                 interrupted: offen.contains(&book.id),
+                deletable: matches!(folder, Ok(Some(_))),
+                folder: folder.ok().flatten(),
                 book,
             })
         })
@@ -1551,10 +1595,14 @@ fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
             continue;
         }
         let dir = root.join(TRASH).join(id);
+        let folder = folder_token(&dir);
         list.push(TrashEntry {
             removed_ms: removed_ms(&dir).unwrap_or(0.0),
             bytes: dir_bytes(&dir) as f64,
             interrupted: true,
+            // Ohne Ordner am Namen bleibt nur die Absicht abzuschließen.
+            deletable: matches!(folder, Ok(_)),
+            folder: folder.ok().flatten(),
             book: LibraryBook {
                 id: id.clone(),
                 title: id.clone(),
@@ -1581,7 +1629,6 @@ fn write_stamp(dir: &Path) {
             return;
         }
     }
-    let tmp = dir.join(format!("{TRASH_STAMP}.neu-{}", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1589,12 +1636,35 @@ fn write_stamp(dir: &Path) {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = match options.open(&tmp) {
-        Ok(f) => f,
-        Err(e) => {
-            log::warn!("Papierkorb: Stempel nicht angelegt ({e})");
-            return;
+    // Einmaliger Name je Versuch (Prozess, Zeit, Zähler): eine wiederverwendete
+    // Prozessnummer oder ein Rest nach Absturz blockiert den neuen Stempel nicht.
+    static FOLGE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut opened = None;
+    for _ in 0..8 {
+        let tmp = dir.join(format!(
+            "{TRASH_STAMP}.neu-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0),
+            FOLGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        match options.open(&tmp) {
+            Ok(f) => {
+                opened = Some((f, tmp));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                log::warn!("Papierkorb: Stempel nicht angelegt ({e})");
+                return;
+            }
         }
+    }
+    let Some((mut file, tmp)) = opened else {
+        log::warn!("Papierkorb: Stempel nicht angelegt (kein freier Name)");
+        return;
     };
     // Die Zwischendatei ist exklusiv selbst angelegt; nur sie weicht nach einem Fehler.
     let written = file.write_all(format!("{}", now_ms() as i64).as_bytes());
@@ -1611,7 +1681,7 @@ fn trash_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
 
 /// Bücher in den Papierkorb legen (ganzer Ordner, samt Hörbuch und Cover).
 /// Alles oder nichts: scheitert eines, kommen die schon verschobenen zurück.
-fn trash_in(root: &Path, ids: &[String]) -> Result<(), String> {
+fn trash_in(root: &Path, ids: &[String]) -> Result<Vec<PurgeChoice>, String> {
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     let locks = book_locks(&refs);
     let _book_guards: Vec<_> = locks
@@ -1646,50 +1716,165 @@ fn karte_neu(root: &Path) {
 }
 
 /// Wie [`trash_in`], die Sperren hält der Aufrufer (Zusammenlegen: ohne Kaskade).
-fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<(), String> {
+///
+/// Jede Bewegung (auch der Rücklauf nach einem Fehler) ist ein exklusives Umbenennen;
+/// Bibliothek, Papierkorb und Buchordner werden unmittelbar davor und danach an ihrer
+/// Kennung geprüft ([`checked_move`], lva#1312). Weicht eine Prüfung nach einer
+/// Bewegung ab, wird sofort angehalten: kein Rücklauf, kein Stempel, keine weitere
+/// Schreiboperation; die Meldung nennt alle Orte. Liefert der Datenträger keine
+/// Kennung (FAT, exFAT, manche Netzlaufwerke), wird weiterhin exklusiv und ohne
+/// Linkfolge eingelegt, aber ohne selbsttätigen Rücklauf.
+/// Liefert je eingelegtem Buch die Ordnerkennung des Ordners, der in den Papierkorb
+/// ging (ohne Kennung `None`): an sie bindet „sofort endgültig löschen“ (lva#1312).
+fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<Vec<PurgeChoice>, String> {
     // Mit Kaskade wandern Seiten: Leser sollen keinen halben Stand sehen
     // (Sperrreihenfolge: Bibliothek vor Seiten).
     let _pages = kaskade.then(crate::commands::pages::lock);
     std::fs::create_dir_all(root.join(TRASH)).map_err(|e| e.to_string())?;
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let undo = |moved: &[(PathBuf, PathBuf)]| {
-        for (from, to) in moved.iter().rev() {
-            let _ = std::fs::rename(to, from);
+    let no_id = |p: &Path| matches!(dir_check(p), Err(DirFault::NoId));
+    let chain = if no_id(root) || no_id(&root.join(TRASH)) {
+        None
+    } else {
+        match TrashChain::open(root)
+            .map_err(|e| e.replace("nichts zurückgeholt", "nichts entfernt"))?
+        {
+            Some(c) => Some(c),
+            None => return Err("Papierkorb nicht anlegbar; nichts entfernt.".into()),
         }
+    };
+    type Id = crate::managers::model::download::safe::Identity;
+    let mut moved: Vec<(PathBuf, PathBuf, Id)> = Vec::new();
+    let mut taken: Vec<PurgeChoice> = Vec::new();
+    // Rücklauf: nur geprüft und exklusiv; gelingt einer nicht, bleibt alles Weitere,
+    // wie es ist, und die Meldung nennt den Ort.
+    let undo = |moved: &[(PathBuf, PathBuf, Id)]| -> String {
+        let Some(chain) = &chain else {
+            return String::new();
+        };
+        for (from, to, id) in moved.iter().rev() {
+            if !matches!(checked_move(chain, to, Some(*id), from), Moved::Done) {
+                return format!(
+                    " Nicht zurückgelegt, bitte nachsehen: {}, {}.",
+                    to.display(),
+                    from.display()
+                );
+            }
+        }
+        String::new()
     };
     for id in ids {
         let dir = book_dir(root, id)?;
-        if !dir.is_dir() {
-            continue;
-        }
         let to = trash_dir(root, id)?;
+        let fail = |moved: &[(PathBuf, PathBuf, Id)], msg: String| -> String {
+            let left = undo(moved);
+            karte_neu(root);
+            format!("{msg}{left}")
+        };
+        let source = match dir_check(&dir) {
+            Ok(None) => continue,
+            Ok(Some(i)) => Some(i),
+            Err(DirFault::NoId) if chain.is_none() => None,
+            Err(DirFault::NoId) => {
+                return Err(fail(
+                    &moved,
+                    format!("{}", no_id_message(&dir.display().to_string()))
+                        .replace("nicht zurückgeholt", "nicht entfernt"),
+                ))
+            }
+            Err(DirFault::NotPlain) => {
+                return Err(fail(
+                    &moved,
+                    format!(
+                        "{} ist kein gewöhnlicher Ordner; nichts entfernt.",
+                        dir.display()
+                    ),
+                ))
+            }
+            Err(DirFault::Io(e)) => {
+                return Err(fail(
+                    &moved,
+                    format!("{} nicht prüfbar: {e}; nichts entfernt.", dir.display()),
+                ))
+            }
+        };
+        // Eine offene endgültige Löschung dieser Kennung nimmt kein neues Buch auf.
+        match crate::library_layout::loeschung_offen(&to) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(fail(
+                    &moved,
+                    format!(
+                        "Das endgültige Löschen eines früheren „{id}“ ist unterbrochen. Bitte \
+                         es erst im Papierkorb erneut endgültig löschen; nichts entfernt."
+                    ),
+                ))
+            }
+            Err(e) => return Err(fail(&moved, e)),
+        }
         // Ein älterer Papierkorb-Eintrag desselben Buchs wird nie ersetzt: er bliebe
         // sonst auch für „Rückgängig“ verloren. Erst wiederherstellen oder löschen.
-        if to.exists() {
-            undo(&moved);
-            karte_neu(root);
-            return Err(format!(
-                "Im Papierkorb liegt schon ein älterer Eintrag von „{id}“. Bitte ihn erst \
-                 wiederherstellen oder endgültig löschen; nichts entfernt."
+        if !surely_missing(&to) {
+            return Err(fail(
+                &moved,
+                format!(
+                    "Im Papierkorb liegt schon ein älterer Eintrag von „{id}“. Bitte ihn erst \
+                     wiederherstellen oder endgültig löschen; nichts entfernt."
+                ),
             ));
         }
         if let Err(e) = kaskade_vorbereiten(root, &dir, kaskade) {
-            undo(&moved);
-            karte_neu(root);
-            return Err(e);
+            return Err(fail(&moved, e));
         }
-        if let Err(e) = std::fs::rename(&dir, &to) {
-            undo(&moved);
-            karte_neu(root);
-            return Err(format!("Entfernen fehlgeschlagen: {e}"));
+        match (&chain, source) {
+            (Some(chain), Some(source)) => match checked_move(chain, &dir, Some(source), &to) {
+                Moved::Done => {
+                    taken.push(PurgeChoice {
+                        id: id.clone(),
+                        folder: Some(format!("{:x}-{:x}", source.volume, source.id)),
+                    });
+                    moved.push((dir, to.clone(), source))
+                }
+                Moved::Changed => {
+                    return Err(fail(
+                        &moved,
+                        format!(
+                            "{} hat sich vor dem Entfernen geändert; nichts entfernt.",
+                            dir.display()
+                        ),
+                    ))
+                }
+                Moved::Failed(e) => {
+                    return Err(fail(&moved, format!("Entfernen fehlgeschlagen: {e}")))
+                }
+                Moved::Unclear => {
+                    // Sofort anhalten: kein Rücklauf, kein Stempel, nichts weiter.
+                    return Err(format!(
+                        "Nach dem Entfernen weicht ein Ordner ab; nichts weiter geändert. \
+                         Bitte nachsehen: {}, {}, {}.",
+                        dir.display(),
+                        to.display(),
+                        root.join(TRASH).display()
+                    ));
+                }
+            },
+            _ => {
+                // Ohne Kennung: exklusiv und ohne Linkfolge, aber ohne Rücklauf.
+                if let Err(e) = crate::buch_dateien::verschieben_atomar(&dir, &to) {
+                    karte_neu(root);
+                    return Err(format!("Entfernen fehlgeschlagen: {e}"));
+                }
+                taken.push(PurgeChoice {
+                    id: id.clone(),
+                    folder: None,
+                });
+            }
         }
         write_stamp(&to);
-        moved.push((dir, to));
     }
     if kaskade {
         karte_neu(root);
     }
-    Ok(())
+    Ok(taken)
 }
 
 /// Ergebnis des Zurückholens: die Bücher und, wo ein Ordner ohne Buchdaten im Weg
@@ -2037,26 +2222,17 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
                 break;
             }
             Moved::Unclear => {
-                // Liegt nur ein anderer Ordner am Ziel und stimmt die Kette noch, geht
-                // er geprüft zurück in den Papierkorb; sonst bleibt alles, wie es ist.
+                // Nach einer Abweichung wird nichts mehr geschrieben oder gelöscht, auch
+                // kein Rücklauf (lva#1312); die Meldung nennt alle Orte.
                 let mut msg = format!(
                     "Zurückholen von {id} abgebrochen: Nach dem Verschieben stimmte die \
                      Prüfung nicht; es wurde ausgetauscht."
                 );
-                // Zurück nur mit bestätigter Kennung; ohne sie sofort anhalten.
-                let back = chain.intact()
-                    && dir_identity(&to).is_some_and(|now| {
-                        matches!(checked_move(&chain, &to, Some(now), &from), Moved::Done)
-                    });
-                if back {
-                    if let Some((a, e)) = &aside {
-                        put_back(a, *e, &mut msg);
-                    }
-                } else {
-                    let extra: Vec<&Path> = aside.iter().map(|(a, _)| a.as_path()).collect();
-                    msg.push_str(" Nichts weiter geändert.");
-                    msg.push_str(&places(&extra));
-                }
+                let trash = root.join(TRASH);
+                let mut extra: Vec<&Path> = vec![root, trash.as_path()];
+                extra.extend(aside.iter().map(|(a, _)| a.as_path()));
+                msg.push_str(" Nichts weiter geändert.");
+                msg.push_str(&places(&extra));
                 failed = Some(msg);
                 break;
             }
@@ -2175,29 +2351,32 @@ fn orphan_aside(
     ))
 }
 
-/// Endgültig löschen, nur die ausdrücklich genannten Bücher (lva#1312, Zuschnitt
+/// Endgültig löschen, nur die ausdrücklich gewählten Bücher (lva#1312, Zuschnitt
 /// 0.31): Ohne Auswahl oder mit leerer Auswahl löscht die Bibliothek in ihrem
-/// Papierkorb nichts; ein Ablauf nach Zeit findet nicht statt. Eine unterbrochene
-/// Löschung wird nur hier fortgesetzt, wenn die Person das Buch erneut wählt.
-fn purge_in(root: &Path, ids: Option<&[String]>) -> Result<(), String> {
-    let Some(ids) = ids.filter(|ids| !ids.is_empty()) else {
+/// Papierkorb nichts; ein Ablauf nach Zeit findet nicht statt. Jede Wahl ist an die
+/// Ordnerkennung gebunden, die die Person in der Liste gesehen hat: ein anderer Ordner
+/// unter demselben Namen wird nie gelöscht. Eine unterbrochene Löschung wird nur hier
+/// fortgesetzt, wenn die Person das Buch erneut wählt.
+fn purge_in(root: &Path, picks: Option<&[PurgeChoice]>) -> Result<(), String> {
+    let Some(picks) = picks.filter(|p| !p.is_empty()) else {
         return Ok(());
     };
     let _guard = lock();
     // Löschkaskade: die Fassungen gehen mit, ihre Seiten verlassen den Index; der Sync
     // meldet sie danach als gelöscht.
-    let endgueltig = |dir: &Path| -> Result<(), String> {
-        let Some(data) = root.parent() else {
-            return std::fs::remove_dir_all(dir).map_err(|e| format!("could not delete book: {e}"));
-        };
-        let _pages = crate::commands::pages::lock();
-        crate::library_layout::buch_endgueltig_loeschen(data, dir)
-            .map(|_| ())
-            .map_err(|e| format!("could not delete book: {e}"))
+    let Some(data) = root.parent() else {
+        return Err("Bibliothek ohne Datenordner; nichts gelöscht.".into());
     };
-    for id in ids {
-        // Auch ohne Ordner: eine unterbrochene Löschung (Absicht) abschließen.
-        endgueltig(&trash_dir(root, id)?)?;
+    for pick in picks {
+        let dir = trash_dir(root, &pick.id)?;
+        let _pages = crate::commands::pages::lock();
+        crate::library_layout::buch_endgueltig_loeschen_mit(
+            data,
+            &dir,
+            pick.folder.as_deref(),
+            &folder_token,
+        )
+        .map_err(|e| format!("could not delete book: {e}"))?;
     }
     Ok(())
 }
@@ -2206,7 +2385,7 @@ fn purge_in(root: &Path, ids: Option<&[String]>) -> Result<(), String> {
 /// löscht danach mit [`library_purge`] endgültig.
 #[tauri::command]
 #[specta::specta]
-pub fn library_trash(app: AppHandle, ids: Vec<String>) -> Result<(), String> {
+pub fn library_trash(app: AppHandle, ids: Vec<String>) -> Result<Vec<PurgeChoice>, String> {
     let root = library_root(&app)?;
     trash_in(&root, &ids)
 }
@@ -2247,13 +2426,23 @@ pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Library
     .map_err(|e| e.to_string())?
 }
 
-/// Endgültig löschen, nur die genannten Bücher (`ids`); ohne Angabe oder mit
-/// leerer Liste geschieht nichts (kein Ablauf nach Zeit, lva#1312).
+/// Endgültig löschen, nur die gewählten Bücher, jeweils an die Ordnerkennung aus der
+/// Papierkorbliste gebunden; ohne Angabe oder mit leerer Liste geschieht nichts (kein
+/// Ablauf nach Zeit, lva#1312).
 #[tauri::command]
 #[specta::specta]
-pub fn library_purge(app: AppHandle, ids: Option<Vec<String>>) -> Result<(), String> {
+pub fn library_purge(app: AppHandle, picks: Option<Vec<PurgeChoice>>) -> Result<(), String> {
     let root = library_root(&app)?;
-    purge_in(&root, ids.as_deref())
+    purge_in(&root, picks.as_deref())
+}
+
+/// Lässt der Datenträger der Bibliothek endgültiges Löschen zu? Ohne Ordnerkennung
+/// (FAT, exFAT, manche Netzlaufwerke) nur Entfernen in den Papierkorb (lva#1312).
+#[tauri::command]
+#[specta::specta]
+pub fn library_purge_supported(app: AppHandle) -> Result<bool, String> {
+    let root = library_root(&app)?;
+    Ok(purge_supported(&root))
 }
 
 // ---------------------------------------------------------------------------
@@ -2286,7 +2475,8 @@ pub fn library_split_edition(
     Ok(vec![kept, fresh])
 }
 
-/// Sprachfassung löschen (Grabstein, Dateien im Papierkorb bis zum ausdrücklichen Löschen).
+/// Sprachfassung löschen (Grabstein; die Dateien bleiben zum Wiederherstellen liegen,
+/// der Papierkorb der Bibliothek zeigt und löscht sie nicht).
 #[tauri::command]
 #[specta::specta]
 pub fn library_remove_edition(
@@ -3290,6 +3480,61 @@ pub(crate) fn sync_book_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
     book_dir(root, id)
 }
 
+/// Ein Buch im Abgleich aus dem Papierkorb `from` an seinen Platz `to` holen
+/// (lva#1312): exklusiv umbenennen, Bibliothek, Papierkorb und Ordner unmittelbar davor
+/// und danach an ihrer Kennung prüfen. Fehler: Meldung und, ob nach einer Abweichung
+/// nichts mehr geschrieben werden darf (`true`). Ohne Kennung des Datenträgers wird
+/// exklusiv und ohne Linkfolge verschoben. Ohne Ordner am Namen geschieht nichts.
+pub(crate) fn sync_untrash(root: &Path, from: &Path, to: &Path) -> Result<(), (String, bool)> {
+    let no_id = |p: &Path| matches!(dir_check(p), Err(DirFault::NoId));
+    let soft = |m: String| (m, false);
+    let source = match dir_check(from) {
+        Ok(None) => return Ok(()),
+        Ok(Some(i)) => Some(i),
+        Err(DirFault::NoId) => None,
+        Err(DirFault::NotPlain) => {
+            return Err(soft(format!(
+                "{} ist kein gewöhnlicher Ordner; nichts zurückgeholt.",
+                from.display()
+            )))
+        }
+        Err(DirFault::Io(e)) => {
+            return Err(soft(format!(
+                "{} nicht prüfbar ({e}); nichts zurückgeholt.",
+                from.display()
+            )))
+        }
+    };
+    let moved = |e| soft(format!("Buch aus dem Papierkorb zurückholen: {e}"));
+    if source.is_none() || no_id(root) || no_id(&root.join(TRASH)) {
+        return crate::buch_dateien::verschieben_atomar(from, to).map_err(moved);
+    }
+    let Some(chain) = TrashChain::open(root).map_err(soft)? else {
+        return Err(soft(
+            "Papierkorb nicht prüfbar; nichts zurückgeholt.".into(),
+        ));
+    };
+    match checked_move(&chain, from, source, to) {
+        Moved::Done => Ok(()),
+        Moved::Changed => Err(soft(format!(
+            "{} hat sich vor dem Zurückholen geändert; nichts zurückgeholt.",
+            from.display()
+        ))),
+        Moved::Failed(e) => Err(moved(e)),
+        Moved::Unclear => Err((
+            format!(
+                "Nach dem Zurückholen weicht ein Ordner ab; nichts weiter geändert. Bitte \
+                 nachsehen: {}, {}, {}, {}.",
+                from.display(),
+                to.display(),
+                root.display(),
+                root.join(TRASH).display()
+            ),
+            true,
+        )),
+    }
+}
+
 pub(crate) fn sync_read_book(dir: &Path) -> Option<LibraryBook> {
     read_book(dir)
 }
@@ -3751,6 +3996,18 @@ mod tests {
         std::fs::write(dir.join(TRASH_STAMP), b"1").unwrap();
     }
 
+    /// Wie die Oberfläche: jede Wahl mit der Ordnerkennung, die die Liste gerade zeigt.
+    fn purge_ids(root: &Path, ids: &[String]) -> Result<(), String> {
+        let picks: Vec<PurgeChoice> = ids
+            .iter()
+            .map(|id| PurgeChoice {
+                id: id.clone(),
+                folder: folder_token(&root.join(TRASH).join(id)).ok().flatten(),
+            })
+            .collect();
+        purge_in(root, Some(&picks))
+    }
+
     fn free_run() -> tokio::sync::Mutex<()> {
         tokio::sync::Mutex::new(())
     }
@@ -3846,7 +4103,17 @@ mod tests {
         restore_free(&root, &["book_2".into()]).unwrap();
         let stamp = root.join("book_2").join(TRASH_STAMP);
         assert_eq!(std::fs::read(&stamp).unwrap(), b"1", "Stempel bleibt");
+        // Rest einer früheren Zwischendatei mit derselben Prozessnummer blockiert nicht.
+        let rest = root
+            .join("book_2")
+            .join(format!("{TRASH_STAMP}.neu-{}", std::process::id()));
+        std::fs::write(&rest, b"rest").unwrap();
         trash_in(&root, &["book_2".into()]).unwrap();
+        assert_eq!(
+            std::fs::read(trash.join(rest.file_name().unwrap())).unwrap(),
+            b"rest"
+        );
+        std::fs::remove_file(trash.join(rest.file_name().unwrap())).unwrap();
         let neu = std::fs::read_to_string(trash.join(TRASH_STAMP)).unwrap();
         assert_ne!(neu, "1", "neuer Stempel");
         assert!(neu.trim().parse::<u64>().is_ok(), "{neu}");
@@ -3990,10 +4257,149 @@ mod tests {
         for d in [&busy, &old, &unstamped] {
             assert!(d.join("buch.json").is_file(), "{}", d.display());
         }
-        purge_in(&root, Some(&["book_3".into(), "book_4".into()])).unwrap();
+        purge_ids(&root, &["book_3".into(), "book_4".into()]).unwrap();
         assert!(surely_missing(&busy), "ausdrücklich gelöscht");
         assert!(surely_missing(&old), "ausdrücklich gelöscht");
         assert!(unstamped.join("buch.json").is_file());
+    }
+
+    /// Die Wahl gilt nur dem Ordner, den die Liste gezeigt hat (lva#1312): ohne
+    /// Kennung, mit fremder Kennung oder nach einem Austausch unter demselben Namen
+    /// wird nichts gelöscht, auch kein neues Buch mit derselben Kennung.
+    #[test]
+    fn purge_binds_to_the_listed_folder() {
+        let root = scratch("purge-bindung");
+        let trash = trashed_book(&root, "book_2", "Gesehen");
+        let entry = trash_list_in(&root)
+            .into_iter()
+            .find(|e| e.book.id == "book_2")
+            .unwrap();
+        assert!(entry.deletable);
+        let seen = entry.folder.clone().unwrap();
+        let pick = |folder: Option<String>| PurgeChoice {
+            id: "book_2".into(),
+            folder,
+        };
+        assert!(purge_in(&root, Some(&[pick(None)])).is_err());
+        assert!(purge_in(&root, Some(&[pick(Some("0-0".into()))])).is_err());
+        assert!(trash.join("buch.json").is_file(), "nichts gelöscht");
+        // Austausch: der gesehene Ordner wandert weg, ein anderer nimmt den Namen ein.
+        let away = root.join("weg");
+        std::fs::rename(&trash, &away).unwrap();
+        trashed_book(&root, "book_2", "Neu");
+        assert!(purge_in(&root, Some(&[pick(Some(seen.clone()))])).is_err());
+        assert!(trash.join("buch.json").is_file(), "das neue Buch bleibt");
+        assert!(away.join("buch.json").is_file(), "der alte Ordner bleibt");
+        // Mit der aktuellen Kennung geht es.
+        let now = folder_token(&trash).unwrap().unwrap();
+        assert_ne!(now, seen);
+        purge_in(&root, Some(&[pick(Some(now))])).unwrap();
+        assert!(surely_missing(&trash));
+        assert!(away.join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// „Sofort endgültig löschen“ bindet an den Ordner, der gerade eingelegt wurde.
+    #[test]
+    fn trash_returns_the_folder_it_moved() {
+        let root = scratch("einlegen-kennung");
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "Weg".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let before = folder_token(&root.join("book_2")).unwrap();
+        let taken = trash_in(&root, &["book_2".into()]).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].folder, before);
+        assert_eq!(
+            folder_token(&root.join(TRASH).join("book_2")).unwrap(),
+            before
+        );
+        purge_in(&root, Some(&taken)).unwrap();
+        assert!(surely_missing(&root.join(TRASH).join("book_2")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Eine offene Löschabsicht sperrt Einlegen und Zurückholen derselben Kennung.
+    #[test]
+    fn open_intent_blocks_trash_and_restore() {
+        let root = scratch("absicht-sperrt");
+        let trash = trashed_book(&root, "book_2", "Halb gelöscht");
+        std::fs::write(
+            root.join(TRASH).join(".loeschabsicht-book_2.json"),
+            br#"{"buch":"book_2","seiten":[]}"#,
+        )
+        .unwrap();
+        assert!(restore_free(&root, &["book_2".into()]).is_err());
+        assert!(trash.join("buch.json").is_file());
+        // Ein neues Buch gleicher Kennung kommt nicht in den Papierkorb.
+        let other = root.join("book_3");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::rename(&trash, root.join("weg")).unwrap();
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "Neu".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let err = trash_in(&root, &["book_2".into()]).unwrap_err();
+        assert!(err.contains("unterbrochen"), "{err}");
+        assert!(root.join("book_2/buch.json").is_file());
+        assert!(!trash.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Ohne Ordnerkennung (FAT, exFAT, manche Netzlaufwerke) bleibt Entfernen in den
+    /// Papierkorb möglich, endgültiges Löschen nicht; die Liste sagt es vorher.
+    #[test]
+    fn volume_without_ids_trashes_but_never_purges() {
+        let root = scratch("ohne-kennung");
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "FAT".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        NO_ID.with(|h| h.set(Some(|_: &Path| true)));
+        let trashed = trash_in(&root, &["book_2".into()]);
+        let supported = purge_supported(&root);
+        let list = trash_list_in(&root);
+        let purged = purge_in(
+            &root,
+            Some(&[PurgeChoice {
+                id: "book_2".into(),
+                folder: Some("1-1".into()),
+            }]),
+        );
+        NO_ID.with(|h| h.set(None));
+        assert_eq!(
+            trashed.unwrap()[0].folder,
+            None,
+            "ohne Kennung keine Bindung"
+        );
+        assert!(!supported);
+        let entry = list.into_iter().find(|e| e.book.id == "book_2").unwrap();
+        assert!(!entry.deletable);
+        assert_eq!(entry.folder, None);
+        let err = purged.unwrap_err();
+        assert!(err.contains("keine Ordnerkennung"), "{err}");
+        assert!(root.join(TRASH).join("book_2/buch.json").is_file());
+        assert!(root.join(TRASH).join("book_2").join(TRASH_STAMP).is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn move_dir(tag: &str) -> PathBuf {
@@ -5743,7 +6149,7 @@ mod tests {
         std::fs::write(root.join(".papierkorb/book_2/.entfernt"), "0").unwrap();
         purge_in(&root, None).unwrap();
         assert!(root.join(".papierkorb/book_2/buch.json").is_file());
-        purge_in(&root, Some(&["book_2".into()])).unwrap();
+        purge_ids(&root, &["book_2".into()]).unwrap();
         assert!(!root.join(".papierkorb/book_2").exists());
 
         trash_in(&root, &["book_1".into()]).unwrap();
@@ -5753,7 +6159,7 @@ mod tests {
         assert!(root.join("book_1").is_dir());
         assert!(root.join(".papierkorb/book_1/audio/hoerbuch.mp3").is_file());
         std::fs::remove_dir_all(root.join("book_1")).unwrap();
-        purge_in(&root, Some(&["book_1".into()])).unwrap();
+        purge_ids(&root, &["book_1".into()]).unwrap();
         assert!(!root.join(".papierkorb/book_1").exists());
         assert!(trash_in(&root, &["../x".into()]).is_err());
         let _ = std::fs::remove_dir_all(&root);
@@ -5787,15 +6193,70 @@ mod tests {
             liste.iter().any(|e| e.book.id == "book_1" && e.interrupted),
             "ohne buch.json weiter sichtbar"
         );
-        purge_in(&root, Some(&["book_1".into()])).unwrap();
+        purge_ids(&root, &["book_1".into()]).unwrap();
         assert!(!root.join(".papierkorb/book_1").exists());
         assert!(!absicht.exists());
         assert!(trash_list_in(&root).is_empty());
         // Ein wiederholter Purge ohne Ordner schließt eine liegengebliebene Absicht ab.
         std::fs::write(&absicht, roh).unwrap();
-        purge_in(&root, Some(&["book_1".into()])).unwrap();
+        purge_ids(&root, &["book_1".into()]).unwrap();
         assert!(!absicht.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Gesamtablauf mit Neustart (lva#1312): Entfernen, Zurückholen, erneut Entfernen,
+    /// unterbrochenes Löschen, Neustart, Abgleich-freie Wartezeit, erneute Bestätigung.
+    /// Zu keinem Zeitpunkt löscht oder bewegt etwas ohne ausdrückliche Auswahl.
+    #[test]
+    fn papierkorb_gesamtablauf_mit_neustart() {
+        let root = scratch("papierkorb-ablauf");
+        let data = root.parent().unwrap().to_path_buf();
+        audio_book(&root, "book_1", "A", legacy("hoerbuch.mp3", None, None));
+        audio_book(&root, "book_2", "B", legacy("hoerbuch.mp3", None, None));
+        trash_in(&root, &["book_1".into(), "book_2".into()]).unwrap();
+        restore_t(&root, &["book_1".into()]).unwrap();
+        trash_in(&root, &["book_1".into()]).unwrap();
+        // Beide uralt gestempelt: früher wären sie beim Öffnen abgelaufen.
+        for id in ["book_1", "book_2"] {
+            std::fs::write(root.join(TRASH).join(id).join(TRASH_STAMP), b"1").unwrap();
+        }
+        // Löschen von book_1 bricht nach dem Schreiben der Absicht ab (Absturz).
+        let absicht = root.join(TRASH).join(".loeschabsicht-book_1.json");
+        std::fs::write(&absicht, r#"{"buch":"book_1","seiten":[]}"#).unwrap();
+        // „Neustart“: Startschritt und Öffnen der Bibliothek.
+        for _ in 0..2 {
+            assert_eq!(
+                crate::commands::library_layout::papierkorb_beim_start(&data),
+                1
+            );
+            purge_in(&root, None).unwrap();
+        }
+        assert!(root.join(TRASH).join("book_1/buch.json").is_file());
+        assert!(root.join(TRASH).join("book_2/buch.json").is_file());
+        assert!(absicht.is_file());
+        let liste = trash_list_in(&root);
+        assert_eq!(liste.len(), 2);
+        assert!(liste.iter().any(|e| e.book.id == "book_1" && e.interrupted));
+        assert!(liste
+            .iter()
+            .any(|e| e.book.id == "book_2" && !e.interrupted));
+        // Zurückholen: book_2 kommt, book_1 bleibt gesperrt und unverändert.
+        let ids: Vec<String> = ["book_1", "book_2"].map(String::from).into();
+        assert!(restore_t(&root, &ids).is_err());
+        assert!(read_book(&root.join("book_2")).is_some());
+        assert!(root.join(TRASH).join("book_1/buch.json").is_file());
+        assert!(!root.join("book_1").exists());
+        // Erst die erneute Bestätigung schließt ab; danach ist nichts mehr offen.
+        purge_ids(&root, &["book_1".into()]).unwrap();
+        assert!(!root.join(TRASH).join("book_1").exists());
+        assert!(!absicht.exists());
+        assert_eq!(
+            crate::commands::library_layout::papierkorb_beim_start(&data),
+            0
+        );
+        assert!(trash_list_in(&root).is_empty());
+        assert!(read_book(&root.join("book_2")).is_some());
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]

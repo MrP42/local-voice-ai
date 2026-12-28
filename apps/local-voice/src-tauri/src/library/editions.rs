@@ -587,7 +587,7 @@ pub fn join_in(root: &Path, target_id: &str, sources: &[String]) -> Result<Libra
             normalize(&mut target);
             write_book(&tdir, &target)?;
             // Unter denselben Sperren: niemand ändert die Quellen dazwischen.
-            super::trash_locked(root, sources, false)
+            super::trash_locked(root, sources, false).map(|_| ())
         })();
         if let Err(e) = result {
             // Ganz zurück: Ziel wie vorher, Dateien an ihren alten Ort.
@@ -766,7 +766,7 @@ pub fn split_in(
     }
 }
 
-/// Sprachfassung löschen: Grabstein im Buch, Dateien bis zum ausdrücklichen Löschen im Papierkorb
+/// Sprachfassung löschen: Grabstein im Buch, Dateien zum Wiederherstellen im Papierkorb-Ordner
 /// (`.papierkorb/<buch>~<fassung>/`). Haupt- oder aktive Fassung nur mit Ersatz.
 pub fn remove_in(
     root: &Path,
