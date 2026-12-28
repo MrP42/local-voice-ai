@@ -92,6 +92,34 @@ pub struct AudioTrack {
     /// Nicht leer: ersetzt `transcript_job`. Leer: wie bisher ein Auftrag je Teil.
     #[serde(default)]
     pub transcript_jobs: Vec<TranscriptPart>,
+    /// SHA-256 der Datei, als ihre Aufträge eingetragen wurden (lva#1274 B3). Nur
+    /// mit dieser Basis wird ein Transkript übernommen; Aufträge ohne Basis
+    /// (Altbestand) werden nicht automatisch übernommen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<String>,
+}
+
+/// Eine Datei der Audiofassung mit ihrem frisch berechneten SHA-256.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
+pub struct AudioPartBasis {
+    pub file: String,
+    pub sha256: String,
+}
+
+/// Ton eines Buchs (lva#1274 B3): Hauptfassung, Teile in Hörreihenfolge und je
+/// Datei der frisch berechnete Hash. Vorgänge mit Ton verlangen die beim Start
+/// gelesene Basis und vergleichen sie vor jeder Änderung neu.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
+pub struct AudioBasis {
+    pub edition_id: String,
+    pub parts: Vec<AudioPartBasis>,
+}
+
+/// Buchstand und Basis, unter derselben Sperre gelesen.
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+pub struct AudioSnapshot {
+    pub book: LibraryBook,
+    pub basis: AudioBasis,
 }
 
 /// Ein Zeitabschnitt eines Teils mit eigenem Transkriptions-Auftrag (lva#208).
@@ -345,6 +373,51 @@ fn replaced_files(previous: &[String], book: &LibraryBook) -> Vec<String> {
         .filter(|f| !others.contains(*f))
         .cloned()
         .collect()
+}
+
+/// Buch streng lesen (lva#1274): `book_not_found` nur, wenn `buch.json` sicher
+/// fehlt; jeder andere Fehler ist `book_unreadable`.
+pub(crate) fn read_book_strict(dir: &Path) -> Result<LibraryBook, String> {
+    if let Some(book) = read_book(dir) {
+        return Ok(book);
+    }
+    match dir.join("buch.json").try_exists() {
+        Ok(false) => Err("book_not_found".into()),
+        _ => Err("book_unreadable".into()),
+    }
+}
+
+/// SHA-256 einer Datei unter `<buch>/audio/`; nur reguläre Dateien, kein Link.
+fn audio_file_hash(dir: &Path, file: &str) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    if !plain_name(file) {
+        return Err("audio_invalid".into());
+    }
+    let path = dir.join("audio").join(file);
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("audio_unreadable: {e}"))?;
+    if !meta.is_file() {
+        return Err("audio_invalid".into());
+    }
+    let mut f = std::fs::File::open(&path).map_err(|e| format!("audio_unreadable: {e}"))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut f, &mut hasher).map_err(|e| format!("audio_unreadable: {e}"))?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Basis der Arbeitskopie von `book` frisch berechnen (Aufrufer hält die Sperre).
+pub(crate) fn audio_basis_locked(dir: &Path, book: &LibraryBook) -> Result<AudioBasis, String> {
+    let audio = book.audio.as_ref().ok_or("audio_missing")?;
+    let parts = tracks_of(audio)
+        .into_iter()
+        .map(|t| {
+            let sha256 = audio_file_hash(dir, &t.file)?;
+            Ok(AudioPartBasis { file: t.file, sha256 })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(AudioBasis {
+        edition_id: editions::primary_id(book).unwrap_or_default().to_string(),
+        parts,
+    })
 }
 
 fn read_book(dir: &Path) -> Option<LibraryBook> {
@@ -1195,7 +1268,52 @@ pub fn library_list(app: AppHandle) -> Result<Vec<LibraryBook>, String> {
 #[specta::specta]
 pub fn library_save(app: AppHandle, book: LibraryBook) -> Result<LibraryBook, String> {
     let _guard = lock();
+    let mut book = book;
+    if !book.id.is_empty() {
+        // Speichern ändert den Ton nie (lva#1274 B3): Angaben werden auf den
+        // aktuellen, streng gelesenen Stand angewendet; Dateien, Reihenfolge,
+        // Aufträge und Basis kommen aus dem gespeicherten Buch.
+        let root = library_root(&app)?;
+        let dir = book_dir(&root, &book.id)?;
+        match read_book_strict(&dir) {
+            Ok(stored) => keep_stored_audio(&stored, &mut book),
+            Err(e) if e == "book_not_found" => {}
+            Err(_) => {
+                return Err("Die Buchdaten sind gerade nicht lesbar; nichts gespeichert.".into())
+            }
+        }
+    }
     save_locked(app, book)
+}
+
+/// Ton von `stored` in `incoming` übernehmen; aus `incoming` bleiben nur Angaben
+/// (Erzähler, Zeitachse, Transkriptseite, Teiltitel und Dauern je Datei).
+fn keep_stored_audio(stored: &LibraryBook, incoming: &mut LibraryBook) {
+    incoming.audio = keep_audio(stored.audio.as_ref(), incoming.audio.take());
+    for e in incoming.editions.iter_mut() {
+        let kept = stored.editions.iter().find(|s| s.id == e.id);
+        e.audio = keep_audio(kept.and_then(|s| s.audio.as_ref()), e.audio.take());
+    }
+}
+
+fn keep_audio(stored: Option<&AudioVersion>, incoming: Option<AudioVersion>) -> Option<AudioVersion> {
+    let mut out = stored?.clone();
+    let Some(inc) = incoming else {
+        return Some(out);
+    };
+    out.narrator = inc.narrator;
+    out.sync = inc.sync;
+    out.transcript_page_id = inc.transcript_page_id;
+    if out.file == inc.file {
+        out.duration_ms = inc.duration_ms.or(out.duration_ms);
+    }
+    for t in out.tracks.iter_mut() {
+        if let Some(i) = inc.tracks.iter().find(|i| i.file == t.file) {
+            t.title = i.title.clone();
+            t.duration_ms = i.duration_ms.or(t.duration_ms);
+        }
+    }
+    Some(out)
 }
 
 /// Der Aufrufer haelt die Bibliothekssperre (auch bei Hoerbuch-Uebernahme).
