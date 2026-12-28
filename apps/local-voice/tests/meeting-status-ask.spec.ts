@@ -447,7 +447,10 @@ test.describe("Fragen als schwebendes Feld", () => {
     await pickMeeting(page, "m2");
     await expect(statusLine(page)).toBeVisible();
     // Strg+J in einem fremden Textfeld: der Inhalt bleibt, nichts wird eingefügt.
-    const search = page.getByRole("searchbox").first();
+    // Die Listensuche ist seit Y7 (lva#1029) „Suchen und Befehle“ (Strg+K);
+    // das fremde Feld ist deshalb „Meine Notizen“.
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    const search = page.getByRole("textbox").first();
     await search.fill("Lastgang");
     await search.press("Control+j");
     await expect(search).toHaveValue("Lastgang");

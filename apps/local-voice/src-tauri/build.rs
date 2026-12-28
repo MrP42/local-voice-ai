@@ -318,46 +318,73 @@ fn split_versioned_so(name: &str) -> Option<(&str, usize)> {
 
 /// Generate tray menu translations from frontend locale files.
 ///
-/// Source of truth: src/i18n/locales/*/translation.json
-/// The English "tray" section defines the struct fields.
+/// Source of truth: src/i18n/languages.json (released languages) and
+/// src/i18n/locales/{code}/translation.json. The English "tray" section defines the struct
+/// fields. A released language with a missing or empty tray text fails the build.
 fn generate_tray_translations() {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
 
     let out_dir = std::env::var("OUT_DIR").unwrap();
+    let manifest_path = Path::new("../src/i18n/languages.json");
     let locales_dir = Path::new("../src/i18n/locales");
 
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
     println!("cargo:rerun-if-changed=../src/i18n/locales");
 
-    // Collect all locale translations
+    let manifest: Vec<serde_json::Value> =
+        serde_json::from_str(&fs::read_to_string(manifest_path).unwrap()).unwrap();
+    let released: Vec<String> = manifest
+        .iter()
+        .filter(|entry| entry["freigegeben"].as_bool() == Some(true))
+        .map(|entry| {
+            entry["code"]
+                .as_str()
+                .expect("languages.json: code")
+                .to_string()
+        })
+        .collect();
+
+    // Collect the tray section of every released language
     let mut translations: BTreeMap<String, serde_json::Value> = BTreeMap::new();
 
-    for entry in fs::read_dir(locales_dir).unwrap().flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        let lang = path.file_name().unwrap().to_str().unwrap().to_string();
-        let json_path = path.join("translation.json");
+    for lang in &released {
+        let json_path = locales_dir.join(lang).join("translation.json");
 
         println!("cargo:rerun-if-changed={}", json_path.display());
 
-        let content = fs::read_to_string(&json_path).unwrap();
+        let content = fs::read_to_string(&json_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", json_path.display()));
         let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
 
-        if let Some(tray) = parsed.get("tray").cloned() {
-            translations.insert(lang, tray);
-        }
+        let tray = parsed
+            .get("tray")
+            .cloned()
+            .unwrap_or_else(|| panic!("{lang}: Abschnitt \"tray\" fehlt"));
+        translations.insert(lang.clone(), tray);
     }
 
     // English defines the schema
-    let english = translations.get("en").unwrap().as_object().unwrap();
+    let english = translations
+        .get("en")
+        .expect("languages.json: en muss freigegeben sein")
+        .as_object()
+        .unwrap();
     let fields: Vec<_> = english
         .keys()
         .map(|k| (camel_to_snake(k), k.clone()))
         .collect();
+
+    for (lang, tray) in &translations {
+        for (_, json_key) in &fields {
+            let text = tray.get(json_key).and_then(|v| v.as_str()).unwrap_or("");
+            assert!(
+                !text.trim().is_empty(),
+                "{lang}: Tray-Text \"tray.{json_key}\" fehlt"
+            );
+        }
+    }
 
     // Generate code
     let mut out = String::from(
@@ -370,6 +397,10 @@ fn generate_tray_translations() {
         out.push_str(&format!("    pub {rust_field}: String,\n"));
     }
     out.push_str("}\n\n");
+
+    out.push_str(&format!(
+        "pub static RELEASED_LANGUAGES: &[&str] = &{released:?};\n\n"
+    ));
 
     // Static map
     out.push_str(

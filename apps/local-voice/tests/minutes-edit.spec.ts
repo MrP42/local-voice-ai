@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { locateInMarkdown, saveErrorCode } from "../src/lib/minutesEdit";
+import { meetingRow } from "./meetingRow";
 
 // Protokoll von Hand bearbeiten: Stift in der Werkzeugzeile und je Abschnitt,
 // Editor mit der Leiste des Vorlesen-Editors (Formatieren, Suchen, Alle
@@ -321,7 +322,7 @@ const openMinutes = async (page: Page, width = 1280, height = 900) => {
   await openRecordings(page, width, height);
   if (width < 640)
     await page.getByRole("button", { name: "Projekte öffnen" }).click();
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
 };
 

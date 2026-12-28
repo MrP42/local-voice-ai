@@ -1,4 +1,4 @@
-# Aufnahmen
+# Gespräche
 
 Besprechungen aufnehmen oder Dateien importieren, mitschreiben, transkribieren und zu Notizen und einem Protokoll verdichten. Alles bleibt auf diesem Rechner.
 

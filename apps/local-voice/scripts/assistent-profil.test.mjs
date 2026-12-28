@@ -436,8 +436,9 @@ test("Sprechpause und Unterbrechen: „Alles“ ist der Nutzer, sonst gilt das P
     werte(),
   );
   const t = wirkung.wirksamerTurn(nutzer, kurz);
-  assert.equal(t.earlyEndMs, 300);
-  assert.equal(t.endMs, 500);
+  // lva#776: „kurz“ ist die schnelle Stufe 500/1000 (endMs >= 1000, earlyEndMs >= 500).
+  assert.equal(t.earlyEndMs, 500);
+  assert.equal(t.endMs, 1000);
   assert.equal(t.bargeIn, true);
   const rest = { ...t };
   delete rest.earlyEndMs;

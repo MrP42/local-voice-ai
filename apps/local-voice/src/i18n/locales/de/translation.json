@@ -4533,7 +4533,16 @@
   },
   "appLanguage": {
     "title": "Anwendungssprache",
-    "description": "Sprache der Oberfläche ändern"
+    "description": "Sprache der Oberfläche ändern",
+    "notReleased": "{{language}} – wird vorerst auf Englisch angezeigt",
+    "saveFailed": "Die Sprache konnte nicht gespeichert werden. Es gilt weiter die bisherige Einstellung.",
+    "saveUnclear": "Beim Speichern der Sprache kam keine Antwort. Angezeigt wird die gespeicherte Einstellung."
+  },
+  "languageNotice": {
+    "title": "Oberfläche auf Englisch",
+    "body": "Die Oberfläche ist in Ihrer Sprache noch nicht vollständig übersetzt und wird vorerst auf Englisch angezeigt. Ihre Einstellung bleibt gespeichert.",
+    "keep": "Weiter auf Englisch",
+    "switch": "Auf Deutsch umstellen"
   },
   "theme": {
     "title": "Anwendungsdesign",
@@ -6342,7 +6351,8 @@
       "filter": {
         "group": "Personenfilter",
         "chip": "Person: {{name}}",
-        "remove": "Personenfilter „{{name}}“ entfernen"
+        "remove": "Personenfilter „{{name}}“ entfernen",
+        "saveFailed": "Die KI-Notizen ließen sich nicht speichern. Die Besprechung bleibt offen, damit die Änderung nicht verloren geht."
       },
       "dialog": {
         "title": "Personen verwalten",
