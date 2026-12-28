@@ -2436,8 +2436,9 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   // die Fläche folgt nicht.
   const text = page.getByTestId("library-follow-text");
   // Erst das Rad (hält eine noch laufende Fahrt an), dann nach oben.
-  await text.dispatchEvent("wheel", { deltaY: -200 });
-  await text.evaluate((el) => (el.scrollTop = 0));
+  await text.hover();
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => text.evaluate((el) => el.scrollTop)).toBe(0);
   await seekTo(page, 5);
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   await page.waitForTimeout(600);
@@ -2463,43 +2464,86 @@ test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", as
   const text = page.getByTestId("library-follow-text");
   const top = () => text.evaluate((el) => el.scrollTop);
   await expect.poll(top).toBe(0);
-  // Weite Fahrt nach unten anstoßen und mittendrin am Rad drehen.
-  await seekTo(page, 27);
-  await expect.poll(top).toBeGreaterThan(50);
-  const box = await text.boundingBox();
-  await page.mouse.move(box!.x + 50, box!.y + 50);
-  // Höchste Stelle ab dem Rad: fährt die App weiter und das Rad erst danach
-  // zurück, fiele das an der Endstelle allein nicht auf.
+  // Das Rad kommt GARANTIERT mitten in der Fahrt (lva#1267): beim ersten
+  // Scrollschritt der App über 50 px, im selben Ereignis. Ein echtes Rad aus
+  // dem Test kommt erst nach Roundtrips; unter Last war die Fahrt dann schon
+  // am Ende, und der Test maß die fertige Fahrt statt des Anhaltens.
   await text.evaluate((el) => {
     const w = window as any;
-    el.addEventListener("wheel", () => (w.__hoechste = el.scrollTop), {
-      once: true,
-      capture: true,
-    });
-    el.addEventListener("scroll", () => {
-      if (w.__hoechste !== undefined)
+    const onScroll = () => {
+      if (w.__beimRad !== undefined) {
         w.__hoechste = Math.max(w.__hoechste, el.scrollTop);
-    });
+        return;
+      }
+      if (el.scrollTop <= 50) return;
+      w.__beimRad = w.__hoechste = el.scrollTop;
+      w.__radZeit = performance.now();
+      el.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true }),
+      );
+    };
+    el.addEventListener("scroll", onScroll);
   });
-  const ruhe = text.evaluate(
-    (el) =>
-      new Promise<void>((resolve) => {
-        el.addEventListener("scrollend", () => resolve(), { once: true });
-        setTimeout(resolve, 2000);
-      }),
-  );
-  await page.mouse.wheel(0, -100);
-  // Erst wenn auch die eigene Radbewegung steht, zählt die Stelle.
-  await ruhe;
-  const held = await top();
+  // Ruhe ereignisbasiert: 20 Bilder ohne Bewegung UND mindestens 600 ms ab
+  // `seit` (bei 120 Hz wären 20 Bilder nur 170 ms).
+  const ruhe = (seit: string) =>
+    text.evaluate(
+      (el, key) =>
+        new Promise<void>((resolve) => {
+          const w = window as any;
+          let last = el.scrollTop;
+          let still = 0;
+          const frame = () => {
+            if (el.scrollTop === last) still += 1;
+            else {
+              last = el.scrollTop;
+              still = 0;
+            }
+            if (still >= 20 && performance.now() - w[key] >= 600) resolve();
+            else requestAnimationFrame(frame);
+          };
+          requestAnimationFrame(frame);
+        }),
+      seit,
+    );
+  // Weite Fahrt nach unten anstoßen.
+  await seekTo(page, 27);
+  await expect.poll(() => page.evaluate(() => (window as any).__beimRad)).toBeGreaterThan(50);
+  await ruhe("__radZeit");
+  const atWheel = await page.evaluate(() => (window as any).__beimRad as number);
   const end = await text.evaluate((el) => el.scrollHeight - el.clientHeight);
-  expect(held).toBeLessThan(end - 50);
-  // Die Fahrt zieht nicht weiter.
-  await page.waitForTimeout(600);
-  expect(await top()).toBe(held);
-  expect(
-    await page.evaluate(() => (window as any).__hoechste),
-  ).toBeLessThan(end - 50);
+  expect(atWheel).toBeLessThan(end - 50);
+  // Die Fahrt der App zieht nach dem Rad keinen Pixel weiter.
+  expect(await page.evaluate(() => (window as any).__hoechste)).toBe(atWheel);
+  expect(await top()).toBe(atWheel);
+
+  // Danach ein echtes Rad nach oben: die Fläche folgt dem Nutzer, und nichts
+  // zieht sie zur Stelle der Wiedergabe zurück.
+  await text.hover({ position: { x: 50, y: 50 } });
+  // Auch das echte Rad muss den Haltebefehl geben, der oben die Fahrt stoppt:
+  // scrollTo auf die aktuelle Stelle, noch im Rad-Ereignis selbst.
+  await text.evaluate((el) => {
+    const w = window as any;
+    w.__echtZeit = performance.now();
+    w.__halt = [];
+    let echtesRad = false;
+    window.addEventListener("wheel", (e) => (echtesRad = e.isTrusted), { capture: true });
+    window.addEventListener("wheel", () => (echtesRad = false));
+    const scrollTo = el.scrollTo.bind(el) as (o: ScrollToOptions) => void;
+    el.scrollTo = ((o: ScrollToOptions) => {
+      if (echtesRad) w.__halt.push([o.behavior, o.top === el.scrollTop]);
+      scrollTo(o);
+    }) as typeof el.scrollTo;
+  });
+  await page.mouse.wheel(0, -100);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__halt[0]))
+    .toEqual(["auto", true]);
+  await expect.poll(top).toBeLessThan(atWheel);
+  await ruhe("__echtZeit");
+  const afterReal = await top();
+  expect(afterReal).toBeLessThan(atWheel);
+  expect(await page.evaluate(() => (window as any).__hoechste)).toBe(atWheel);
 });
 
 test("Mitlesen ohne Zeitachse (EPUB-Text + Hörbuch): anteilig und als „ungefähr“ gekennzeichnet", async ({
