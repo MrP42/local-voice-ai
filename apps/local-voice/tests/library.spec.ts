@@ -2436,8 +2436,9 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   // die Fläche folgt nicht.
   const text = page.getByTestId("library-follow-text");
   // Erst das Rad (hält eine noch laufende Fahrt an), dann nach oben.
-  await text.dispatchEvent("wheel", { deltaY: -200 });
-  await text.evaluate((el) => (el.scrollTop = 0));
+  await text.hover();
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => text.evaluate((el) => el.scrollTop)).toBe(0);
   await seekTo(page, 5);
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   await page.waitForTimeout(600);
@@ -2518,8 +2519,7 @@ test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", as
 
   // Danach ein echtes Rad nach oben: die Fläche folgt dem Nutzer, und nichts
   // zieht sie zur Stelle der Wiedergabe zurück.
-  const box = (await text.boundingBox())!;
-  await page.mouse.move(box.x + 50, box.y + 50);
+  await text.hover({ position: { x: 50, y: 50 } });
   await page.evaluate(() => {
     (window as any).__echtZeit = performance.now();
   });
