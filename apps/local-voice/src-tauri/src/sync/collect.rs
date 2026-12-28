@@ -284,6 +284,10 @@ pub fn apply_page(
         .to_string();
     let dir = pages::page_path_or_new(app, id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("Seitenordner: {e}"))?;
+    // Ein anderes Original entwertet frühere Übersetzungsstände (lva#1256).
+    if local_title.is_none() || original_ersetzt(&dir, value) {
+        pages::uebersetzungsstand_entwerten(app, id)?;
+    }
     let conflict = apply_state_to_dir(&dir, local_title.as_deref(), value, synced_hash, &mut |t, bytes| {
         let copy = conflict_copy(app, t, bytes.as_deref(), device_name)?;
         log::info!("Sync-Konflikt bei {id}: lokale Fassung als {copy} gesichert");
@@ -302,6 +306,20 @@ pub fn apply_page(
     Ok(conflict)
 }
 
+/// Bringt der empfangene Stand ein anderes Original als das lokale? Nicht
+/// lesbar zählt als anders.
+fn original_ersetzt(dir: &std::path::Path, value: &Value) -> bool {
+    use crate::managers::tts::feld::original_aus;
+    let neu = value.get("state").unwrap_or(&Value::Null);
+    match read_local_state(dir) {
+        Ok(LocalState::Absent) => !neu.is_null(),
+        Ok(LocalState::Valid(alt)) => {
+            original_aus(&alt.to_string()).trim() != original_aus(&neu.to_string()).trim()
+        }
+        _ => true,
+    }
+}
+
 /// Tombstone: Seite aus dem Index nehmen, Ordner nach `projects/_geloescht/`
 /// schieben — Dateien bleiben, der Nutzer räumt selbst auf.
 pub fn tombstone_page(app: &AppHandle, id: &str) -> Result<(), String> {
@@ -309,6 +327,7 @@ pub fn tombstone_page(app: &AppHandle, id: &str) -> Result<(), String> {
     // Erst auflösen (der Index-Eintrag nennt das Buch), dann austragen. Liegt
     // die Seite doppelt vor, ändert sich nichts.
     let found = pages::page_lookup(app, id)?;
+    pages::uebersetzungsstand_entwerten(app, id)?;
     let mut index = pages::load_index(app)?;
     let before = index.pages.len();
     index.pages.retain(|p| p.id != id);
@@ -638,6 +657,27 @@ mod tests {
         std::fs::write(datei(&d), "  \n").unwrap();
         let (r, kopien) = anwenden(d.path(), Some("T"), &json!({"title": "T", "state": null}), None);
         assert!(!r.unwrap() && kopien.is_empty() && !datei(&d).exists());
+    }
+
+    /// lva#1256: Nur ein anderes Original entwertet Übersetzungsstände; ein
+    /// nicht lesbarer lokaler Stand zählt als anders.
+    #[test]
+    fn anderes_original_vom_sync_wird_erkannt() {
+        let d = tempfile::tempdir().unwrap();
+        let fern = |text: &str| json!({"title": "T", "state": {"text": text, "tab": "summary"}});
+        // Noch kein lokaler Stand: ein gelieferter Text ist neu, `null` nicht.
+        assert!(original_ersetzt(d.path(), &fern("x")));
+        assert!(!original_ersetzt(d.path(), &json!({"state": null})));
+        std::fs::write(
+            d.path().join("state.json"),
+            json!({"text": "Hallo", "tab": "original"}).to_string(),
+        )
+        .unwrap();
+        assert!(!original_ersetzt(d.path(), &fern("Hallo\n")));
+        assert!(original_ersetzt(d.path(), &fern("Anders")));
+        assert!(original_ersetzt(d.path(), &json!({"state": null})));
+        std::fs::write(d.path().join("state.json"), b"{halb").unwrap();
+        assert!(original_ersetzt(d.path(), &fern("Hallo")));
     }
 
     fn karte(v: &Value) -> Map<String, Value> {

@@ -15,12 +15,17 @@
 //    ein laufendes Schreiben warten, auch nicht auf ein hängendes.
 // 4. Wird das Ziel gelöscht, während noch nicht Bestätigtes offen ist, wird
 //    nicht mehr geschrieben (`verwaisen`); der Text bleibt hier, bis er
-//    ausdrücklich verworfen ist (`verwerfen`). Solange über ein Ziel noch
+//    ausdrücklich verworfen ist (`verwerfen`). Er steht dann neben dem
+//    Schlüssel unter eigenem Namen (Rettungskarte): eine neue Seite mit
+//    demselben Schlüssel bekommt ihn nicht. Solange über ein Ziel noch
 //    entschieden wird (`anhalten`), vergisst auch ein gelungenes Schreiben den
 //    Text nicht: die Datei kann gleich ohne Ziel sein.
 // 5. Mit `vormerkung` steht jeder unbestätigte Text synchron außerhalb des
 //    Arbeitsspeichers. Ein neuer Start schreibt ihn erst, nachdem sein Ziel
 //    geprüft ist (`wiederaufnehmen`).
+// 6. Jeder Text trägt den Stand, auf dem er entstand (`basis`). Lehnt der Kern
+//    ihn als überholt ab, wird er zur Rettungskarte; beide Fassungen bleiben
+//    erreichbar. Nichts wird ohne diesen Stand übernommen.
 
 export type KorrekturSchluessel = {
   seite: string;
@@ -28,11 +33,30 @@ export type KorrekturSchluessel = {
   lang: string;
 };
 
-type Ergebnis = { ok: true } | { ok: false; fehler: string };
+/** Stand eines Felds, wie ihn der Kern vergibt (`KorrekturBasis`). */
+export type Basis = { fassung: string; stand: number };
+
+export type KonfliktGrund =
+  "neuer" | "original_geaendert" | "seite_fehlt" | "ohne_stand" | "defekt";
+
+export type VerwaistGrund = KonfliktGrund | "ersetzt";
+
+/** Woher ein geretteter Text stammt (ersetztes Hörbuch). */
+export type Herkunft = { buch: string; titel: string; seite: string };
+
+export type Ergebnis =
+  | { ok: true; basis?: Basis | null }
+  | { ok: false; fehler: string }
+  | {
+      ok: false;
+      konflikt: { grund: KonfliktGrund; gespeichert: string | null };
+    };
 
 export type Schreiben = (
   schluessel: KorrekturSchluessel,
   wert: string,
+  basis: Basis | null,
+  vorgaenger: string[],
 ) => Promise<Ergebnis>;
 
 /** Was von einem unbestätigten Text außerhalb des Arbeitsspeichers steht. */
@@ -40,6 +64,15 @@ export type Gemerkt<K = KorrekturSchluessel> = {
   schluessel: K;
   wert: string;
   verwaist: boolean;
+  /** Eigener Name, wenn der Text neben seinem Schlüssel steht. */
+  id?: string;
+  basis?: Basis | null;
+  /** Abgeschickte, noch nicht bestätigte Werte: sie können abgelegt sein. */
+  vorgaenger?: string[];
+  grund?: VerwaistGrund;
+  /** Beim Konflikt: was der Kern stattdessen führt. */
+  gespeichert?: string | null;
+  herkunft?: Herkunft;
 };
 
 export type Vormerkung<K = KorrekturSchluessel> = {
@@ -58,6 +91,8 @@ export type AblageOptionen<K = KorrekturSchluessel> = {
   ruhe?: number;
   /** Wartezeiten der Wiederholungen nach einem Fehler (ms), die letzte gilt weiter. */
   wiederholung?: number[];
+  /** Gemeldet, wenn der Kern einen Text als überholt abgelehnt hat. */
+  konflikt?: (schluessel: K, grund: KonfliktGrund) => void;
   /** Gemeldet nach jedem gelungenen Schreiben. */
   gespeichert?: (schluessel: K, wert: string) => void;
   /** Gemeldet bei jedem Fehler (einmal je Fehlversuch). */
@@ -70,7 +105,14 @@ export type AblageOptionen<K = KorrekturSchluessel> = {
 };
 
 type Eintrag<K> = {
+  /** Name im Speicher: der Schlüssel, bei Rettungskarten ein eigener. */
+  id: string;
   schluessel: K;
+  basis: Basis | null;
+  vorgaenger: string[];
+  grund?: VerwaistGrund;
+  gespeichert: string | null;
+  herkunft?: Herkunft;
   /** Noch zu schreibender Text (neuester gewinnt). */
   vorgemerkt: string | null;
   /** Text des laufenden Auftrags. */
@@ -90,12 +132,18 @@ type Eintrag<K> = {
   verworfen: boolean;
 };
 
-/** Ein Text, dessen Ziel gelöscht wurde. */
+/** Ein Text, der nicht mehr abgelegt wird (Ziel fort oder Konflikt). */
 export type Verwaist<K = KorrekturSchluessel> = {
   id: string;
   schluessel: K;
   wert: string;
+  grund?: VerwaistGrund;
+  gespeichert: string | null;
+  herkunft?: Herkunft;
 };
+
+/** So viele unbestätigte Werte zählen als eigene Vorgänger. */
+const VORGAENGER_MAX = 8;
 
 /** Die eine Stelle, die den Schlüssel bildet: der Rand des Originals zählt nicht,
  *  wie im Kern (`store_translation` schneidet ihn ab). */
@@ -104,7 +152,12 @@ export const korrekturSchluesselText = (k: KorrekturSchluessel) =>
 
 export function schreibKetten<K extends object>(
   schluesselText: (k: K) => string,
-  schreiben: (k: K, wert: string) => Promise<Ergebnis>,
+  schreiben: (
+    k: K,
+    wert: string,
+    basis: Basis | null,
+    vorgaenger: string[],
+  ) => Promise<Ergebnis>,
   optionen: AblageOptionen<K> = {},
 ) {
   const ruhe = optionen.ruhe ?? 600;
@@ -115,21 +168,32 @@ export function schreibKetten<K extends object>(
       globalThis.clearTimeout(h as ReturnType<typeof globalThis.setTimeout>),
   };
   const eintraege = new Map<string, Eintrag<K>>();
+  /** Zuletzt bekannter Stand je Schlüssel, auch ohne offenen Text. */
+  const basen = new Map<string, Basis>();
   /** Offene Sperren (`anhalten`), auch geschachtelt. */
   const sperren: ((k: K) => boolean)[] = [];
   const gesperrt = (k: K) => sperren.some((s) => s(k));
   const wertVon = (e: Eintrag<K>) => e.vorgemerkt ?? e.laeuft ?? e.gesichert;
-  const merke = (e: Eintrag<K>) => {
+  /** `false`: der Text steht nur im Arbeitsspeicher. */
+  const merke = (e: Eintrag<K>): boolean => {
     const wert = wertVon(e);
-    if (!optionen.vormerkung || wert === null) return;
-    const { schluessel, verwaist } = e;
-    const ok = optionen.vormerkung.setzen(schluesselText(schluessel), {
+    if (wert === null) return true;
+    if (!optionen.vormerkung) return false;
+    const { id, schluessel, verwaist, basis, vorgaenger } = e;
+    const ok = optionen.vormerkung.setzen(id, {
       schluessel,
       wert,
       verwaist,
+      ...(id === schluesselText(schluessel) ? {} : { id }),
+      basis,
+      ...(vorgaenger.length ? { vorgaenger } : {}),
+      ...(e.grund
+        ? { grund: e.grund, gespeichert: e.gespeichert, herkunft: e.herkunft }
+        : {}),
     });
     if (!ok && !e.ungemerkt) optionen.nichtVorgemerkt?.(schluessel);
     e.ungemerkt = !ok;
+    return ok;
   };
   const vergiss = (id: string) => {
     eintraege.delete(id);
@@ -151,8 +215,26 @@ export function schreibKetten<K extends object>(
         id,
         schluessel: e.schluessel,
         wert: e.vorgemerkt ?? e.laeuft ?? "",
+        grund: e.grund,
+        gespeichert: e.gespeichert,
+        herkunft: e.herkunft,
       }));
     for (const h of hoerer) h();
+  };
+
+  let rettungen = 0;
+  /** Den Eintrag unter einen eigenen Namen stellen und dort dauerhaft ablegen.
+   *  Erst wenn das gelungen ist, verschwindet der alte Name (erst schreiben,
+   *  dann löschen). */
+  const stelleBeiseite = (e: Eintrag<K>) => {
+    const alt = e.id;
+    rettungen += 1;
+    const neuerName = `${schluesselText(e.schluessel)}#${Date.now().toString(36)}-${rettungen}-${Math.random().toString(36).slice(2, 8)}`;
+    eintraege.delete(alt);
+    e.id = neuerName;
+    eintraege.set(neuerName, e);
+    basen.delete(alt);
+    if (merke(e)) optionen.vormerkung?.loeschen(alt);
   };
 
   const stoppeZeitgeber = (e: Eintrag<K>) => {
@@ -175,7 +257,7 @@ export function schreibKetten<K extends object>(
       e.zeitgeber === null &&
       !gesperrt(e.schluessel)
     )
-      vergiss(schluesselText(e.schluessel));
+      vergiss(e.id);
   };
 
   const starten = (e: Eintrag<K>) => {
@@ -184,7 +266,14 @@ export function schreibKetten<K extends object>(
     const wert = e.vorgemerkt;
     e.vorgemerkt = null;
     e.laeuft = wert;
-    const fertig = (ok: boolean, meldung?: string) => {
+    const basis = e.basis;
+    const vorgaenger = [...e.vorgaenger];
+    // Vor dem Aufruf festhalten: geht die Antwort verloren, gilt der Wert
+    // als eigener Vorgänger.
+    if (!e.vorgaenger.includes(wert))
+      e.vorgaenger = [...e.vorgaenger, wert].slice(-VORGAENGER_MAX);
+    merke(e);
+    const fertig = (r: Ergebnis) => {
       e.laeuft = null;
       if (e.verworfen) return melden();
       if (e.verwaist) {
@@ -194,16 +283,38 @@ export function schreibKetten<K extends object>(
         melden();
         return;
       }
-      if (ok) {
+      if (r.ok) {
         e.fehlversuche = 0;
+        e.vorgaenger = [];
+        // Danach Getipptes baut auf diesem Schreiben auf.
+        if (r.basis) {
+          e.basis = r.basis;
+          basen.set(e.id, r.basis);
+        }
         optionen.gespeichert?.(e.schluessel, wert);
         // Kam inzwischen Neueres, wird es jetzt geschrieben.
         if (e.vorgemerkt !== null && e.zeitgeber === null) starten(e);
+        else if (e.vorgemerkt !== null) merke(e);
         aufraeumen(e);
         melden();
         return;
       }
-      optionen.fehler?.(e.schluessel, meldung ?? "");
+      if ("konflikt" in r) {
+        stoppeZeitgeber(e);
+        // Der neueste Text gewinnt auch auf der Rettungskarte.
+        e.vorgemerkt ??= wert;
+        e.gesichert = null;
+        e.wartet = false;
+        e.verwaist = true;
+        e.grund = r.konflikt.grund;
+        e.gespeichert = r.konflikt.gespeichert;
+        stelleBeiseite(e);
+        verwaisteNeu();
+        optionen.konflikt?.(e.schluessel, r.konflikt.grund);
+        melden(e.schluessel);
+        return;
+      }
+      optionen.fehler?.(e.schluessel, r.fehler);
       // Der fehlgeschlagene Text bleibt vorgemerkt, außer es kam Neueres.
       if (e.vorgemerkt === null) e.vorgemerkt = wert;
       const i = Math.min(e.fehlversuche, wiederholung.length - 1);
@@ -213,19 +324,20 @@ export function schreibKetten<K extends object>(
     };
     let ergebnis: Promise<Ergebnis>;
     try {
-      ergebnis = schreiben(e.schluessel, wert);
+      ergebnis = schreiben(e.schluessel, wert, basis, vorgaenger);
     } catch (err) {
-      fertig(false, String(err));
+      fertig({ ok: false, fehler: String(err) });
       return;
     }
-    ergebnis.then(
-      (r) => (r.ok ? fertig(true) : fertig(false, r.fehler)),
-      (err) => fertig(false, String(err)),
-    );
+    ergebnis.then(fertig, (err) => fertig({ ok: false, fehler: String(err) }));
   };
 
   const neu = (schluessel: K): Eintrag<K> => ({
+    id: schluesselText(schluessel),
     schluessel,
+    basis: basen.get(schluesselText(schluessel)) ?? null,
+    vorgaenger: [],
+    gespeichert: null,
     vorgemerkt: null,
     laeuft: null,
     zeitgeber: null,
@@ -256,6 +368,12 @@ export function schreibKetten<K extends object>(
     vergiss(id);
     if (e.verwaist) verwaisteNeu();
     melden();
+  };
+
+  const entferneAlle = (k: K) => {
+    const text = schluesselText(k);
+    for (const e of [...eintraege.values()])
+      if (schluesselText(e.schluessel) === text) entferne(e.id);
   };
 
   const alle = () => true;
@@ -312,36 +430,70 @@ export function schreibKetten<K extends object>(
     const i = sperren.lastIndexOf(passt);
     if (i >= 0) sperren.splice(i, 1);
   };
-  const verwaise = (e: Eintrag<K>) => {
+  const verwaise = (
+    e: Eintrag<K>,
+    angaben?: { grund: VerwaistGrund; herkunft?: Herkunft },
+  ) => {
+    if (e.verwaist) return;
     stoppeZeitgeber(e);
     e.vorgemerkt = wertVon(e);
     e.gesichert = null;
     e.wartet = false;
     e.verwaist = e.vorgemerkt !== null;
-    if (e.verwaist) merke(e);
-    else aufraeumen(e);
+    if (e.verwaist) {
+      e.grund = angaben?.grund;
+      e.herkunft = angaben?.herkunft;
+      stelleBeiseite(e);
+    } else aufraeumen(e);
   };
 
   // Texte einer früheren Sitzung: sofort nachschlagbar, noch nicht schreibbar.
   for (const g of optionen.vormerkung?.lesen() ?? []) {
-    eintraege.set(schluesselText(g.schluessel), {
+    const id = g.id ?? schluesselText(g.schluessel);
+    eintraege.set(id, {
       ...neu(g.schluessel),
+      id,
+      basis: g.basis ?? null,
+      vorgaenger: g.vorgaenger ?? [],
+      grund: g.grund,
+      gespeichert: g.gespeichert ?? null,
+      herkunft: g.herkunft,
       vorgemerkt: g.wert,
       verwaist: g.verwaist,
       wartet: !g.verwaist,
     });
   }
+  // Frühere Rettungen standen unter ihrem Schlüssel: unter eigene Namen.
+  for (const e of [...eintraege.values()])
+    if (e.verwaist && e.id === schluesselText(e.schluessel)) stelleBeiseite(e);
   verwaisteNeu();
 
   return {
     /** Änderung unter dem Schlüssel ihres Dokuments vormerken; geschrieben wird nach der Ruhezeit. */
     vormerken(k: K, wert: string) {
       const e = eintrag(k);
+      // Ohne offenen Text baut die Eingabe auf dem zuletzt Gelesenen auf;
+      // mit offenem Text auf dessen Stand.
+      if (e.vorgemerkt === null && e.laeuft === null) {
+        e.basis = basen.get(e.id) ?? e.basis;
+        e.vorgaenger = [];
+      }
       e.vorgemerkt = wert;
       e.fehlversuche = 0;
       merke(e);
-      if (e.verwaist) return verwaisteNeu();
       if (!e.wartet && !gesperrt(k)) planen(e, ruhe);
+    },
+    /** Den Stand eines gelesenen Felds merken. Offene Texte behalten den, auf
+     *  dem sie entstanden sind. */
+    setzeBasis(k: K, basis: Basis) {
+      const id = schluesselText(k);
+      const alt = basen.get(id);
+      // Eine überholte Lesung nimmt keinen neueren Stand zurück.
+      if (alt && alt.fassung === basis.fassung && alt.stand > basis.stand)
+        return;
+      basen.set(id, basis);
+      const e = eintraege.get(id);
+      if (e && e.vorgemerkt === null && e.laeuft === null) e.basis = basis;
     },
     /** Neuester noch nicht bestätigter Text zu diesem Schlüssel (vorgemerkt oder laufend). */
     offen(k: K): string | null {
@@ -349,9 +501,31 @@ export function schreibKetten<K extends object>(
       if (!e) return null;
       return e.vorgemerkt ?? e.laeuft;
     },
-    /** Ausdrücklich verwerfen. */
+    /** Ausdrücklich verwerfen: alles zu diesem Schlüssel. */
     verwerfen(k: K) {
-      entferne(schluesselText(k));
+      entferneAlle(k);
+    },
+    /** Eine einzelne Rettungskarte verwerfen. */
+    verwerfenId(id: string) {
+      entferne(id);
+    },
+    /** Den geretteten Text bewusst auf den jetzigen Stand setzen. `false`,
+     *  wenn inzwischen Neueres offen ist oder er nicht abgelegt werden kann. */
+    uebernehmen(id: string, basis: Basis): boolean {
+      const rettung = eintraege.get(id);
+      if (!rettung?.verwaist) return false;
+      const wert = wertVon(rettung);
+      const k = rettung.schluessel;
+      const schon = eintraege.get(schluesselText(k));
+      if (wert === null || (schon && wertVon(schon) !== null)) return false;
+      basen.set(schluesselText(k), basis);
+      const e = eintrag(k);
+      e.basis = basis;
+      e.vorgemerkt = wert;
+      merke(e);
+      entferne(id);
+      if (!gesperrt(k)) planen(e, 0);
+      return true;
     },
     /** Über das Ziel wird entschieden (Löschen, Zusammenführen): vorerst nicht
      *  schreiben, den neuesten Text festhalten. */
@@ -375,11 +549,24 @@ export function schreibKetten<K extends object>(
       melden();
     },
     /** Das Ziel ist gelöscht: Unbestätigtes bleibt, wird aber nie geschrieben. */
-    verwaisen(passt: (k: K) => boolean) {
+    verwaisen(
+      passt: (k: K) => boolean,
+      angaben?: { grund: VerwaistGrund; herkunft?: Herkunft },
+    ) {
       loese(passt);
-      jeden(passt, verwaise);
+      // Über eine Abschrift: `verwaise` benennt Einträge um.
+      for (const e of [...eintraege.values()])
+        if (passt(e.schluessel)) verwaise(e, angaben);
       verwaisteNeu();
       melden();
+    },
+    /** Festgehaltenes dauerhaft ablegen; `false`, wenn etwas davon nur im
+     *  Arbeitsspeicher steht. */
+    sichern(passt: (k: K) => boolean): boolean {
+      let ok = true;
+      for (const e of eintraege.values())
+        if (passt(e.schluessel) && !merke(e)) ok = false;
+      return ok;
     },
     /** Schlüssel mit festgehaltenem Text, über deren Ziel noch zu entscheiden ist. */
     gehalten(passt: (k: K) => boolean): K[] {
@@ -399,8 +586,7 @@ export function schreibKetten<K extends object>(
         } catch {
           // Nicht prüfbar.
         }
-        const id = schluesselText(e.schluessel);
-        if (eintraege.get(id) !== e || !e.wartet) continue;
+        if (eintraege.get(e.id) !== e || !e.wartet) continue;
         e.wartet = false;
         if (weg) {
           verwaise(e);
@@ -491,7 +677,19 @@ export function speicherVormerkung(
               typeof k.text === "string" &&
               typeof k.lang === "string"
             )
-              gefunden.push({ ...g, verwaist: g.verwaist === true });
+              gefunden.push({
+                ...g,
+                verwaist: g.verwaist === true,
+                // Unvollständiger Stand ist kein Stand.
+                basis:
+                  typeof g.basis?.fassung === "string" &&
+                  typeof g.basis.stand === "number"
+                    ? g.basis
+                    : null,
+                vorgaenger: Array.isArray(g.vorgaenger)
+                  ? g.vorgaenger.filter((v) => typeof v === "string")
+                  : [],
+              });
           } catch {
             // Unlesbarer Eintrag: bleibt liegen.
           }

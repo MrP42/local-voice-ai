@@ -14,7 +14,7 @@ function functionSource(source, name) {
   return source.slice(start, source.indexOf("\n}", start) + 2);
 }
 
-async function retry(source, status, sectioned = false, resumeError = false, replacementSuccess = false) {
+async function retry(source, status, sectioned = false, resumeError = false, replacementSuccess = false, saveError = null) {
   const part = { job: "synthetic-job", start_ms: 0, end_ms: null, from_ms: 0, to_ms: null };
   const track = { file: "synthetic.wav", duration_ms: 1000, transcript_job: sectioned ? null : part.job, transcript_jobs: sectioned ? [part] : [] };
   const book = { id: "synthetic-book", text: null, audio: { tracks: [track] }, audio_paths: ["synthetic.wav"] };
@@ -25,6 +25,7 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
     pendingJobs: () => [part.job],
     statusOfJob: async () => status,
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
+    SAVED_UNREADABLE: "book_saved_unreadable",
     tracksOf: () => [track],
     pathsOf: () => book.audio_paths,
     jobsOfTrack: () => [part],
@@ -48,12 +49,16 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
       },
       librarySave: async (next) => {
         calls.push(["save", next.audio.tracks[0]]);
-        return { status: "ok", data: next };
+        return saveError ? { status: "error", error: saveError } : { status: "ok", data: next };
       },
       meetingsDelete: async (id) => calls.push(["delete", id]),
     },
   };
-  runInNewContext(stripTypeScriptTypes(source), context);
+  const errorText = imports.slice(
+    imports.indexOf("export const saveErrorText"),
+    imports.indexOf("error;", imports.indexOf("export const saveErrorText")) + 6,
+  ).replace("export const", "var");
+  runInNewContext(stripTypeScriptTypes(errorText + "\n" + source), context);
   const result = await context.resumeLocked(book.id, (message) => warnings.push(message));
   return { calls, result, book, warnings };
 }
@@ -148,7 +153,7 @@ const retryAdoption = hook.slice(
   hook.indexOf("\n    [reload]", hook.indexOf("const retryTranscript")),
 ).trim().replace(/,$/, "");
 
-async function finishDuringDiscard(source, { document = false, append = false, editAfterWrite = false, editText = false, failFinish = false, discardDuringRead = true, secondAttempt = false, explicitRetry = false, rollbackFailure = false, firstWriteFailure = false } = {}) {
+async function finishDuringDiscard(source, { document = false, append = false, editAfterWrite = false, editText = false, failFinish = false, discardDuringRead = true, secondAttempt = false, explicitRetry = false, rollbackFailure = false, firstWriteFailure = false, finishError = null } = {}) {
   const track = { file: "synthetic.wav", duration_ms: 1000, transcript_job: "job" };
   const book = { id: "book", title: "Synthetic", authors: [], text: null, audio: { tracks: [track] } };
   const calls = [];
@@ -164,6 +169,8 @@ async function finishDuringDiscard(source, { document = false, append = false, e
   const context = {
     Map, Set, Error,
     Superseded: class extends Error {},
+    SAVED_UNREADABLE: "book_saved_unreadable",
+    saveErrorText: (e) => (e === "book_saved_unreadable" ? "Buch nach dem Speichern unlesbar." : e),
     gaveUpRef: { current: new Set() },
     freshBook: async () => book,
     tracksOf: (audio) => audio.tracks,
@@ -233,6 +240,10 @@ async function finishDuringDiscard(source, { document = false, append = false, e
       },
       pagesDelete: async () => calls.push("rollback-page"),
       libraryTranscriptionFinish: async (_book, token, segments) => {
+        if (finishError) {
+          calls.push("written-unreadable");
+          return { status: "error", error: finishError };
+        }
         if (failFinish || token !== "token" || !claimed)
           return { status: "error", error: failFinish ? "synthetic-save-failure" : "stale_audiobook_completion" };
         context.segments = segments;
@@ -380,3 +391,46 @@ test("an unchanged page is restored before releasing a failed adoption", async (
   assert.equal(actual.page.text, "before");
   assert.deepEqual(actual.calls, ["claimed", "write-page", "write-page", "released"]);
 });
+
+test("a failed audiobook import never deletes the book folder (lva#1284), with counterprobe", () => {
+  for (const name of ["export async function addToLibrary", "export async function addAudioGroup"]) {
+    const start = imports.indexOf(name);
+    assert.ok(start >= 0, name);
+  }
+  assert.doesNotMatch(imports, /commands\.libraryDelete\(/);
+  const counter = imports.replace(
+    "throw new ImportError(imported.error);",
+    "await commands.libraryDelete(book.id);\n    throw new ImportError(imported.error);",
+  );
+  assert.match(counter, /commands\.libraryDelete\(/, "the probe must detect a reintroduced deletion");
+});
+
+// lva#1284: Ersatzauftrag, Kern hat geschrieben, aber nicht wieder gelesen: alter und
+// neuer Auftrag bleiben (das Buch kann auf beide zeigen), mit Gegenprobe.
+for (const sectioned of [false, true]) {
+  test(`replacement with book_saved_unreadable keeps old and new ${sectioned ? "section" : "track"} jobs`, async () => {
+    const actual = await retry(resumeSource, null, sectioned, false, true, "book_saved_unreadable");
+    assert.ok(actual.calls.some((c) => c[0] === "save"));
+    assert.deepEqual(actual.calls.filter((c) => c[0] === "delete"), []);
+    assert.deepEqual(actual.warnings, ["Buch nach dem Speichern unlesbar."]);
+    const refused = await retry(resumeSource, null, sectioned, false, true, "Ein Buch braucht einen Titel.");
+    assert.deepEqual(refused.calls.filter((c) => c[0] === "delete"), [["delete", "replacement-job"]]);
+  });
+}
+
+// lva#1284: Der Kern hat das Buch geschrieben, aber nicht wieder gelesen. Neues und
+// erweitertes Transkript wirklich ausgeführt: keine Seite, kein Text, kein Auftrag weg.
+for (const append of [false, true]) {
+  test(`${append ? "extended" : "new"} transcript with book_saved_unreadable keeps page, text and jobs, with counterprobe`, async () => {
+    const actual = await finishDuringDiscard(finish, { append, discardDuringRead: false, finishError: "book_saved_unreadable" });
+    assert.ok(actual.calls.includes("written-unreadable"));
+    assert.ok(!actual.calls.includes("rollback-page"), actual.calls.join());
+    assert.ok(!actual.calls.includes("deleted-job"), actual.calls.join());
+    assert.ok(actual.calls.includes("released"), "Claim wird freigegeben");
+    if (append) assert.match(actual.page.text, /synthetic/, "erweiterter Text bleibt");
+    const refused = await finishDuringDiscard(finish, { append, discardDuringRead: false, finishError: "synthetic-save-failure" });
+    assert.ok(!refused.calls.includes("deleted-job"));
+    if (append) assert.equal(refused.page.text, "before", "nicht geschrieben: Text zurück");
+    else assert.ok(refused.calls.includes("rollback-page"), "nicht geschrieben: Seite weicht");
+  });
+}

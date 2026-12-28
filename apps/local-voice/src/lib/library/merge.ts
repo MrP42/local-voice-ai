@@ -22,6 +22,30 @@ import { cleanTitle, guessFromFileName } from "./names.ts";
 import { joinTranscripts, type TranscriptPiece } from "./transcript";
 import i18n from "@/i18n";
 
+/** Fehlercode des Kerns, solange das Zusammenführen gesperrt ist (lva#1297). */
+export const MERGE_DISABLED = "library_merge_disabled";
+/**
+ * Übergangsweise gesperrt, bis das Zusammenführen keine Dateien mehr verlieren
+ * kann (lva#1297). Nur der Dev-Server der Oberflächentests kann die Sperre für
+ * die Abläufe dahinter aufheben; der Kern lehnt in jedem Fall ab.
+ */
+export function mergeLocked(): boolean {
+  const unlocked =
+    import.meta.env?.DEV === true &&
+    (globalThis as { __lvaMergeUnlocked?: boolean }).__lvaMergeUnlocked ===
+      true;
+  return !unlocked;
+}
+
+/** Wirft vor jeder Änderung, solange das Zusammenführen gesperrt ist. */
+export function assertMergeAllowed(): void {
+  if (mergeLocked()) throw new ImportError(i18n.t("library.merge.disabled"));
+}
+
+/** Meldung eines Kernfehlers; der Sperrcode wird übersetzt. */
+const mergeErrorText = (error: string): string =>
+  error === MERGE_DISABLED ? i18n.t("library.merge.disabled") : error;
+
 /**
  * Zusammenführen (lva#204): einzeln importierte Teile eines Hörbuchs werden
  * ein Buch mit Teileliste. Das Ziel ist ein vorhandenes Werk mit passendem
@@ -76,6 +100,7 @@ function assertIdle(books: LibraryBook[]) {
 }
 
 export async function planMerge(group: SplitGroup): Promise<MergePlan> {
+  assertMergeAllowed();
   assertIdle(group.books);
   const ids = new Set(group.books.map((b) => b.id));
   const work = await findWork(group.title, group.authors);
@@ -121,6 +146,7 @@ export function planManual(books: LibraryBook[]): {
   group: SplitGroup;
   plan: MergePlan;
 } {
+  assertMergeAllowed();
   if (books.length < 2) throw new ImportError(i18n.t("library.merge.needTwo"));
   const documents = books.filter(isDocument);
   if (documents.length > 1)
@@ -298,6 +324,7 @@ async function zusammenfuehren(
   group: SplitGroup,
   plan: MergePlan,
 ): Promise<LibraryBook> {
+  assertMergeAllowed();
   const { target, sources } = plan;
   // Alles, was nach einem Erfolg aufzuräumen ist, vorher festhalten.
   const oldJobs = plan.replacesAudio ? pendingJobs(target) : [];
@@ -338,7 +365,8 @@ async function zusammenfuehren(
     sources.map((b) => b.id),
     plan.replacesAudio,
   );
-  if (merged.status !== "ok") throw new ImportError(merged.error);
+  if (merged.status !== "ok")
+    throw new ImportError(mergeErrorText(merged.error));
   let result = merged.data;
   if (joined) result = await storeJoined(result, joined, plan);
   // Die Transkripte der Quellen stecken jetzt im gemeinsamen Text (oder

@@ -17,7 +17,7 @@ import {
   tracksOf,
 } from "./books";
 import type { AudioGroup } from "./audioGroups";
-import { loescheSeite } from "../reader/korrekturAblageApp";
+import { ersetzeHoerbuch, loescheSeite } from "../reader/korrekturAblageApp";
 import { removeProgress, textProgressKey } from "./progress";
 import { primaryAudioKey } from "./editions";
 import { probeDuration } from "./probe";
@@ -52,6 +52,12 @@ export interface PreparedFile {
 export class ImportError extends Error {}
 
 /** Meldung für Audible-Dateien (aax, aa, aaxc): geschützt, nie umgangen. */
+/** Fehlercode des Kerns: Buch geschrieben, aber nicht wieder lesbar (lva#1284). */
+export const SAVED_UNREADABLE = "book_saved_unreadable";
+/** Anzeigetext eines Speicherfehlers; der Code selbst bleibt für Entscheidungen. */
+export const saveErrorText = (error: string): string =>
+  error === SAVED_UNREADABLE ? "Buch nach dem Speichern unlesbar." : error;
+
 export const drmMessage = (name: string) => i18n.t("library.drm", { name });
 
 const fail = (r: { status: string; error?: string }) => {
@@ -216,22 +222,26 @@ export async function addToLibrary(
   }
   const saved = await commands.librarySave(book);
   if (saved.status !== "ok") {
-    // Keine verwaiste Vorlesen-Seite zurücklassen.
-    if (file.kind === "text" && book.text) await commands.pagesDelete(book.text.page_id);
-    throw new ImportError(saved.error);
+    // Keine verwaiste Vorlesen-Seite zurücklassen. Geschrieben, aber nicht lesbar:
+    // das Buch zeigt schon auf die Seite, sie bleibt.
+    if (file.kind === "text" && book.text && saved.error !== SAVED_UNREADABLE)
+      await commands.pagesDelete(book.text.page_id);
+    throw new ImportError(saveErrorText(saved.error));
   }
   book = saved.data;
 
   if (file.kind === "audio") {
-    const imported = await commands.libraryAudioImport(book.id, file.path);
-    if (imported.status !== "ok") {
-      // Neues Buch ohne jede Fassung wieder entfernen.
-      if (!current) await commands.libraryDelete(book.id);
-      throw new ImportError(imported.error);
-    }
-    book = imported.data;
-    // Neue Hördatei: alte Aufträge, Transkript und Hörposition passen nicht mehr.
-    if (current?.audio) await cleanupReplaced(current);
+    await ersetzeHoerbuch(current?.audio ? current : null, async () => {
+      const imported = await commands.libraryAudioImport(book.id, file.path);
+      if (imported.status !== "ok") {
+        // Nie den Buchordner löschen (lva#1284): er kann schon die Audiodatei oder
+        // fremde Dateien enthalten. Das leere Buch bleibt sichtbar stehen.
+        throw new ImportError(imported.error);
+      }
+      book = imported.data;
+      // Neue Hördatei: alte Aufträge, Transkript und Hörposition passen nicht mehr.
+      if (current?.audio) await cleanupReplaced(current);
+    });
     if (transcribe && book.audio_path && book.audio) {
       // Ein Hörbuch, keine Gesprächsaufnahme: keine Einwilligung nötig. Lange
       // Dateien laufen in Abschnitten (lva#208).
@@ -370,9 +380,11 @@ export async function transcribeTracks(
   const withJobs = applyJobs(latest, jobs);
   const saved = await commands.librarySave(withJobs);
   if (saved.status === "ok") return saved.data;
-  // Ohne Verweis am Buch fände niemand die Aufträge wieder.
-  for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
-  onWarning?.(saved.error);
+  // Ohne Verweis am Buch fände niemand die Aufträge wieder. Hat der Kern aber schon
+  // geschrieben, kann das Buch auf sie zeigen: dann bleiben sie (lva#1284).
+  if (saved.error !== SAVED_UNREADABLE)
+    for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
+  onWarning?.(saveErrorText(saved.error));
   return latest;
 }
 
@@ -558,9 +570,10 @@ async function resumeLocked(
   const latest = (await freshBook(bookId)) ?? book;
   const saved = await commands.librarySave(withTracks(latest, next));
   if (saved.status !== "ok") {
-    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder.
-    for (const id of created) await commands.meetingsDelete(id);
-    onWarning?.(saved.error);
+    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder; nach einem
+    // Schreiben ohne Leseprobe bleiben sie (lva#1284).
+    if (saved.error !== SAVED_UNREADABLE) for (const id of created) await commands.meetingsDelete(id);
+    onWarning?.(saveErrorText(saved.error));
     return latest;
   }
   // Erst jetzt, wo das Buch auf die neuen Aufträge zeigt, die alten weg.
@@ -609,18 +622,24 @@ export async function addAudioGroup(
   let book: LibraryBook = current ?? emptyBook(title, authors, "manual");
   if (candidate) book = { ...book, ...patchFrom(candidate, description) };
   const saved = await commands.librarySave(book);
-  if (saved.status !== "ok") throw new ImportError(saved.error);
+  if (saved.status !== "ok") throw new ImportError(saveErrorText(saved.error));
   book = saved.data;
 
   const hadAudio = !!current?.audio;
-  const imported = await commands.libraryAudioImportTracks(book.id, paths, append);
-  if (imported.status !== "ok") {
-    if (!current) await commands.libraryDelete(book.id);
-    throw new ImportError(imported.error);
-  }
-  book = imported.data;
-  // Ersetztes Hörbuch: alte Aufträge, Transkript und Hörposition passen nicht mehr.
-  if (hadAudio && !append && current) await cleanupReplaced(current);
+  await ersetzeHoerbuch(hadAudio && !append ? current : null, async () => {
+    const imported = await commands.libraryAudioImportTracks(
+      book.id,
+      paths,
+      append,
+    );
+    if (imported.status !== "ok") {
+      // Nie den Buchordner löschen (lva#1284), siehe Einzelimport.
+      throw new ImportError(imported.error);
+    }
+    book = imported.data;
+    // Ersetztes Hörbuch: alte Aufträge, Transkript und Hörposition passen nicht mehr.
+    if (hadAudio && !append && current) await cleanupReplaced(current);
+  });
 
   if (transcribe) {
     const withJobs = await transcribeTracks(
@@ -660,7 +679,10 @@ export async function cleanupReplaced(before: LibraryBook): Promise<void> {
     : before.audio?.transcript_page_id;
   if (transcript && (before.text?.origin === "transcript" || before.text?.page_id !== transcript)) {
     removeProgress(textProgressKey(transcript));
-    await loescheSeite(transcript);
+    await loescheSeite(transcript, {
+      grund: "ersetzt",
+      herkunft: { buch: before.id, titel: before.title, seite: transcript },
+    });
   }
 }
 
@@ -675,12 +697,16 @@ export async function importAudioParts(
   append: boolean,
 ): Promise<LibraryBook> {
   const before = (await freshBook(book.id)) ?? book;
-  const r =
-    paths.length === 1 && !append
-      ? await commands.libraryAudioImport(book.id, paths[0])
-      : await commands.libraryAudioImportTracks(book.id, paths, append);
-  if (r.status === "error") throw new ImportError(r.error);
-  if (before.audio && !append) await cleanupReplaced(before);
+  const ersetzt = !!before.audio && !append;
+  const r = await ersetzeHoerbuch(ersetzt ? before : null, async () => {
+    const r =
+      paths.length === 1 && !append
+        ? await commands.libraryAudioImport(book.id, paths[0])
+        : await commands.libraryAudioImportTracks(book.id, paths, append);
+    if (r.status === "error") throw new ImportError(r.error);
+    if (ersetzt) await cleanupReplaced(before);
+    return r;
+  });
   // Nur beim ersten Hörbuch: wer das Cover bewusst entfernt hat, bekommt es
   // beim Anhängen oder Ersetzen nicht ungefragt zurück.
   const withCover = before.audio ? r.data : await adoptAudioCover(r.data);

@@ -92,6 +92,7 @@ import {
   type SplitGroup,
 } from "@/lib/library/audioGroups";
 import {
+  assertMergeAllowed,
   mergeGroup,
   planManual,
   planMerge,
@@ -490,6 +491,13 @@ export const LibraryPage: React.FC = () => {
     }
   };
   const askMerge = async (group: SplitGroup) => {
+    // Gesperrt (lva#1297): Meldung statt Dialog, nichts wird gelesen oder geändert.
+    try {
+      assertMergeAllowed();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+      return;
+    }
     setMerging({ group, plan: null, busy: false });
     try {
       const plan = await planMerge(group);

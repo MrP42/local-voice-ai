@@ -708,7 +708,9 @@
       "unknown": "The status of the translation job cannot be retrieved. The field stays locked so that nothing gets overwritten; it keeps checking.",
       "cancel": "Cancel job",
       "cancelFailed": "The job could not be cancelled. The field stays locked.",
-      "correctionsUnsaved": "The latest corrections of this page are not saved yet. The translation was not started."
+      "correctionsUnsaved": "The latest corrections of this page are not saved yet. The translation was not started.",
+      "replaceNotSecured": "Open corrections could not be secured. The audiobook was not replaced.",
+      "startOutdated": "Things have changed in the meantime. Please start the translation again."
     },
     "translationLookupTimeout": "timed out",
     "correctionOrphan": {
@@ -716,7 +718,16 @@
       "copy": "Copy",
       "discard": "Discard",
       "copied": "Copied.",
-      "copyFailed": "Copying failed. The text is kept here."
+      "copyFailed": "Copying failed. The text is kept here.",
+      "textNewer": "This translation has since been changed elsewhere. Your text was not saved.",
+      "textOriginal": "The original of this page has changed. Your correction no longer matches it and was not saved.",
+      "textNoBase": "It is no longer known which version this correction was based on. It was not saved automatically.",
+      "textDamaged": "The stored data of this translation is damaged. Your text was not saved.",
+      "textReplaced": "The audiobook of “{{title}}” was replaced. This correction belongs to the old transcript and was not carried over to the new one.",
+      "stored": "Currently saved:",
+      "mine": "Your text:",
+      "takeOver": "Use my text",
+      "takeOverFailed": "The text could not be applied. It stays on this card."
     },
     "pageChangedMeanwhile": "Another page is open now – nothing changed.",
     "pageLoading": "Loading page …",
@@ -10545,6 +10556,7 @@
       "replaces": "“{{title}}” already has an audiobook ({{count}} files). It is replaced and its listening position starts over.",
       "orderHint": "Order of the parts:",
       "keepHint": "The single entries disappear, their audio files stay as parts. Running transcriptions continue.",
+      "disabled": "Merging audiobooks is temporarily disabled because it can lose files. It will be enabled again in an upcoming update. Importing, appending and language versions still work.",
       "confirm": "Merge",
       "working": "Merging …",
       "done": "“{{title}}”: {{count}} entries merged.",

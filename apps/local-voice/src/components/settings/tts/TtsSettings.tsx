@@ -195,15 +195,19 @@ import {
   erledigeStart,
   merkeStart,
   neueStartKennung,
+  offenerStart,
   offenerStartFuer,
+  type OffenerStart,
 } from "@/lib/reader/offeneStarts";
+import { beantrageStart, startFehler } from "@/lib/reader/startAbsicht";
+import { uiSitzung } from "@/lib/reader/sitzung";
 import {
   KORREKTUR_FRIST_MS,
   appAblage,
   beiGespeichert,
+  beiKonflikt,
   leseUebersetzung as leseUebersetzungApp,
 } from "@/lib/reader/korrekturAblageApp";
-import { stromKennung } from "@/lib/reader/stromKennung";
 import {
   bearbeitbar,
   fehlerDes,
@@ -373,14 +377,40 @@ const formatEta = (seconds: number) => {
 /** Fehlercode des Backends, wenn der Nutzer abgebrochen hat. */
 const TRANSFORM_CANCELLED = "transform_cancelled";
 
+/** Stand, auf dem die offene Startabsicht dieser Kennung aufbaut. */
+const erwartetFuer = (jobId: string | null): number | null =>
+  jobId ? (offenerStart(jobId)?.erwartet ?? null) : null;
+
+/** Absender eines Kern-Ereignisses: Auftragsnummer und angeschlossene Starts. */
+type Absender = { auftrag?: string; tickets?: string[] };
+
+/** Gehört das Ereignis zu diesem Auftrag (lva#1256)? Gleicher Text und gleiche
+ *  Sprache genügen nicht. */
+const vonAuftrag = (
+  a: { jobId: string | null; kern: string | null },
+  p: Absender | null | undefined,
+) =>
+  !!p &&
+  ((a.jobId !== null && !!p.tickets?.includes(a.jobId)) ||
+    (a.kern !== null && p.auftrag === a.kern));
+
 /** Hintergrund-Übersetzung des Backends, nur wenn sie zu diesem Text und dieser Sprache gehört. */
 const fetchTranslateJob = async (
   text: string,
   lang: string,
   jobId: string | null,
+  seite: string | null,
 ): Promise<TranslateJob | null> => {
   try {
-    return (await commands.ttsTranslateJob(text, lang, jobId)) ?? null;
+    return (
+      (await commands.ttsTranslateJob(
+        text,
+        lang,
+        jobId,
+        seite,
+        erwartetFuer(jobId),
+      )) ?? null
+    );
   } catch {
     return null;
   }
@@ -1012,6 +1042,22 @@ export const TtsSettings = () => {
   );
   /** „Erneut laden“ nach einem Lesefehler: schlägt neu nach. */
   const [leseVersuch, setLeseVersuch] = useState(0);
+  // Lehnt der Kern den Text dieses Felds ab, zeigt es wieder seinen Stand; der
+  // eigene Text steht auf der Rettungskarte (lva#1256).
+  useEffect(
+    () =>
+      beiKonflikt((k) => {
+        const feld = feldSchluesselRef.current();
+        if (
+          feld &&
+          feld.seite === k.seite &&
+          feld.text === k.text &&
+          feld.lang === k.lang
+        )
+          setLeseVersuch((n) => n + 1);
+      }),
+    [],
+  );
   /** Nutzeränderung an der Übersetzung (lva#1249): der einzige Weg, auf dem eine
    *  Korrektur vorgemerkt wird. Programmatisches Setzen legt nie ab. Gehört das
    *  Feld nicht zur Auswahl, wird die Änderung verworfen. */
@@ -1049,7 +1095,13 @@ export const TtsSettings = () => {
     let last = 0;
     const un = listen<TransformProgress>("tts-transform-progress", (e) => {
       // KI-Textarbeit des Editor-Menüs zeigt ihren Fortschritt selbst.
-      if ((e.payload as { kind?: string }).kind === "assist") return;
+      const p = e.payload as Absender & { kind?: string };
+      if (p.kind === "assist") return;
+      // Fortschritt einer Übersetzung zählt nur vom eigenen Auftrag.
+      if (p.kind === "translation") {
+        const a = auftragRef.current;
+        if (!a || a.beendet || !vonAuftrag(a, p)) return;
+      }
       setTransformProgress(e.payload);
       if (!resyncJob.current || Date.now() - last < 1000) return;
       last = Date.now();
@@ -1116,7 +1168,8 @@ export const TtsSettings = () => {
     stand: Ladestand;
     original: string;
     lang: string;
-    kennung: string;
+    /** Auftragsnummer des Kerns, sobald eine Statusantwort sie genannt hat. */
+    kern: string | null;
     /** Eigene Startkennung (lva#1256), sonst null (fremder Auftrag). */
     jobId: string | null;
     /** Wartet `translateText` selbst auf die Rückgabe? Dann zählt sie, nicht
@@ -1203,7 +1256,7 @@ export const TtsSettings = () => {
       stand,
       original,
       lang,
-      kennung: stromKennung(original, lang),
+      kern: null,
       jobId,
       eigen,
       beendet: false,
@@ -1216,9 +1269,15 @@ export const TtsSettings = () => {
     giltNochRef.current(a.stand) &&
     textRef.current === a.original &&
     targetLangRef.current === a.lang;
-  const gehoertZumAuftrag = (kennung: unknown) => {
+  const gehoertZumAuftrag = (p: Absender | null | undefined) => {
     const a = auftragRef.current;
-    return !!a && !a.beendet && kennung === a.kennung && passtAuftrag(a);
+    return !!a && !a.beendet && vonAuftrag(a, p) && passtAuftrag(a);
+  };
+  /** Die Nummer eines laufenden Auftrags aus der Statusantwort übernehmen.
+   *  Ein verfolgter fremder Auftrag behält seine erste. */
+  const merkeNummer = (a: Auftrag, job: TranslateJob | null | undefined) => {
+    if (job?.running && job.jobId && (a.jobId !== null || a.kern === null))
+      a.kern = job.jobId;
   };
   /** DER eine Abschluss: Erfolg, Abbruch, Fehler, geworfenes `Error` und Frist
    *  laufen hierher. Er beendet den Auftragszustand, hält das Feld gesperrt und
@@ -1271,12 +1330,19 @@ export const TtsSettings = () => {
     const a = auftragRef.current;
     if (!a || a.nr !== nr || a.beendet) return;
     void mitFrist(
-      commands.ttsTranslateJob(a.original, a.lang, a.jobId),
+      commands.ttsTranslateJob(
+        a.original,
+        a.lang,
+        a.jobId,
+        a.stand.seite,
+        erwartetFuer(a.jobId),
+      ),
       WACHE_ABFRAGE_FRIST_MS,
     ).then(
       (job) => {
-        if (auftragRef.current === a && !a.beendet)
-          merkeKennung(job, a.original, a.lang);
+        if (auftragRef.current !== a || a.beendet) return;
+        merkeNummer(a, job);
+        merkeKennung(job, a.original, a.lang);
       },
       () => {},
     );
@@ -1309,9 +1375,29 @@ export const TtsSettings = () => {
     return offenerStartFuer(textRef.current, lang)?.jobId ?? null;
   };
   /** Abbruch des benannten Auftrags. Läuft er nicht mehr, meldet der Kern
-   *  `job_mismatch` und bricht nichts ab. */
-  const sendeAbbruch = async (jobId: string): Promise<boolean> => {
+   *  `job_mismatch` und bricht nichts ab. Ein eigener Start wird vorher
+   *  widerrufen: dann beginnt er auch nicht mehr, wenn er später ankommt. */
+  const sendeAbbruch = async (
+    jobId: string,
+    eigen: OffenerStart | null,
+  ): Promise<boolean> => {
     let fehler: string | null = null;
+    let widerrufen = false;
+    if (eigen) {
+      eigen.widerrufen = true;
+      widerrufen = await mitFrist(
+        commands.ttsTranslateRevoke(
+          eigen.seite,
+          eigen.original,
+          eigen.lang,
+          eigen.jobId,
+        ),
+        WACHE_ABFRAGE_FRIST_MS,
+      ).then(
+        (r) => r.status === "ok",
+        () => false,
+      );
+    }
     try {
       const result = await mitFrist(
         commands.ttsTransformCancel("translation", jobId),
@@ -1322,6 +1408,8 @@ export const TtsSettings = () => {
       fehler = "";
     }
     if (fehler === null) return true;
+    // Noch nicht angekommen und widerrufen: es gibt nichts abzubrechen.
+    if (fehler === JOB_MISMATCH && widerrufen && !bestaetigt) return true;
     if (fehler !== JOB_MISMATCH) {
       toast.error(t("tts.translationStatus.cancelFailed"));
       return false;
@@ -1345,15 +1433,23 @@ export const TtsSettings = () => {
     const start = laufend
       ? laufend.jobId
       : (offenerStartFuer(original, lang)?.jobId ?? null);
+    const eigen = start ? offenerStart(start) : null;
+    const seite = laufend?.stand.seite ?? eigen?.seite ?? activePageRef.current;
     setAbbrechend(true);
-    if (!(await sendeAbbruch(jobId))) {
+    if (!(await sendeAbbruch(jobId, eigen))) {
       setAbbrechend(false);
       return;
     }
     melde({ art: "abbruchAngenommen", auswahl });
     abgebrochenNr.current = laufend?.nr ?? null;
     const job = await mitFrist(
-      commands.ttsTranslateJob(original, lang, start),
+      commands.ttsTranslateJob(
+        original,
+        lang,
+        start,
+        seite || null,
+        erwartetFuer(start),
+      ),
       WACHE_ABFRAGE_FRIST_MS,
     ).catch(() => undefined);
     setAbbrechend(false);
@@ -1417,13 +1513,25 @@ export const TtsSettings = () => {
       let job: TranslateJob | null | undefined;
       try {
         job = await mitFrist(
-          commands.ttsTranslateJob(a.original, a.lang, a.jobId),
+          commands.ttsTranslateJob(
+            a.original,
+            a.lang,
+            a.jobId,
+            a.stand.seite,
+            erwartetFuer(a.jobId),
+          ),
           WACHE_ABFRAGE_FRIST_MS,
         );
       } catch {
         job = undefined;
       }
       if (auftragRef.current !== a || a.beendet) return;
+      // Läuft inzwischen ein anderer Auftrag, ist der verfolgte fremde zu Ende.
+      if (!a.jobId && job?.running && a.kern && job.jobId !== a.kern) {
+        schliesseAuftragAbRef.current(nr, { ok: true });
+        return;
+      }
+      merkeNummer(a, job);
       merkeKennung(job, a.original, a.lang);
       const ende = (ergebnis: Ergebnis) =>
         schliesseAuftragAbRef.current(nr, ergebnis);
@@ -1501,33 +1609,37 @@ export const TtsSettings = () => {
     const a = auftragRef.current;
     if (!a || a.beendet) return;
     const folge = ++teilFolge.current;
-    void fetchTranslateJob(a.original, a.lang, a.jobId).then((job) => {
-      if (job && auftragRef.current === a)
-        merkeKennung(job, a.original, a.lang);
-      if (
-        auftragRef.current !== a ||
-        folge < teilAngewandt.current ||
-        !resyncJob.current ||
-        !job?.partial ||
-        !gehoertZumAuftragRef.current(a.kennung)
-      )
-        return;
-      teilAngewandt.current = folge;
-      a.hatTeil = true;
-      feldFuer(streamKey.current);
-      savedTranslation.current = job.partial;
-      setTranslation(job.partial);
-    });
+    void fetchTranslateJob(a.original, a.lang, a.jobId, a.stand.seite).then(
+      (job) => {
+        if (job && auftragRef.current === a) {
+          merkeNummer(a, job);
+          merkeKennung(job, a.original, a.lang);
+        }
+        if (
+          auftragRef.current !== a ||
+          a.beendet ||
+          folge < teilAngewandt.current ||
+          !resyncJob.current ||
+          !job?.partial ||
+          (!a.jobId && job.jobId !== a.kern) ||
+          !passtAuftrag(a)
+        )
+          return;
+        teilAngewandt.current = folge;
+        a.hatTeil = true;
+        feldFuer(streamKey.current);
+        savedTranslation.current = job.partial;
+        setTranslation(job.partial);
+      },
+    );
   };
   const holeTeilstandRef = useRef(holeTeilstand);
   holeTeilstandRef.current = holeTeilstand;
 
   useEffect(() => {
-    // Nur Ereignisse des eigenen Auftrags, erkannt an der Kennung (lva#1256).
+    // Nur Ereignisse des eigenen Auftrags, erkannt an seiner Nummer (lva#1256).
     const matches = (payload: unknown) =>
-      gehoertZumAuftragRef.current(
-        (payload as { kennung?: string } | null)?.kennung,
-      );
+      gehoertZumAuftragRef.current(payload as Absender | null);
     const unStart = listen("tts-translate-start", (e) => {
       if (!matches(e.payload)) return;
       meldeRef.current({ art: "sperren" });
@@ -1554,18 +1666,19 @@ export const TtsSettings = () => {
   }, []);
   // Hintergrund-Übersetzung: Ende melden und beim Öffnen einen laufenden Job wieder aufnehmen.
   useEffect(() => {
-    const un = listen<{
-      ok: boolean;
-      kennung?: string;
-      lang?: string;
-      error?: string | null;
-      warnings?: unknown[] | null;
-    }>("tts-translate-done", (e) => {
-      const { ok, error, warnings, kennung } = e.payload;
-      // Nur das Ende des eigenen Auftrags zählt (lva#1256); ein fremder Auftrag
-      // (Bibliothek, andere Ansicht) löst hier nichts.
+    const un = listen<
+      Absender & {
+        ok: boolean;
+        lang?: string;
+        error?: string | null;
+        warnings?: unknown[] | null;
+      }
+    >("tts-translate-done", (e) => {
+      const { ok, error, warnings } = e.payload;
+      // Nur das Ende des eigenen Auftrags zählt (lva#1256); ein fremder oder
+      // früherer Auftrag löst hier nichts, auch nicht bei gleicher Vorlage.
       const a = auftragRef.current;
-      if (!a || a.beendet || kennung !== a.kennung) return;
+      if (!a || a.beendet || !vonAuftrag(a, e.payload)) return;
       setTranslateWarnings((warnings ?? []).map(warningText));
       const ergebnis: Ergebnis = ok
         ? { ok: true }
@@ -1953,6 +2066,7 @@ export const TtsSettings = () => {
     /** Ein laufender Auftrag dieser Auswahl: ihm folgen. */
     const uebernimm = (job: TranslateJob, jobId: string | null) => {
       beginneAuftrag(stand, text, targetLang, false, jobId);
+      if (auftragRef.current) merkeNummer(auftragRef.current, job);
       resyncJob.current = true;
       feldFuer(streamKey.current);
       const teil = job.partial ?? "";
@@ -2006,7 +2120,16 @@ export const TtsSettings = () => {
         spaeter(Math.min(WACHE_ABSTAND_MS * 2 ** n, WACHE_ABSTAND_MAX_MS));
       };
       void mitFrist(
-        commands.ttsTranslateJob(text, targetLang, start),
+        // Erst anmelden: damit verfallen Startabsichten von vor dem Neuladen.
+        uiSitzung().then(() =>
+          commands.ttsTranslateJob(
+            text,
+            targetLang,
+            start,
+            stand.seite,
+            erwartetFuer(start),
+          ),
+        ),
         WACHE_ABFRAGE_FRIST_MS,
       ).then(
         (job) => {
@@ -4956,28 +5079,38 @@ export const TtsSettings = () => {
     // Der Start sperrt das Feld und entwertet jede laufende Abfrage (lva#1256).
     // Seine Kennung steht vor dem Aufruf fest.
     const jobId = neueStartKennung();
-    merkeStart({ jobId, original: forText, lang: forLang });
+    const start: OffenerStart = {
+      jobId,
+      original: forText,
+      lang: forLang,
+      seite: stand.seite,
+      erwartet: null,
+    };
+    merkeStart(start);
     const nr = beginneAuftrag(stand, forText, forLang, true, jobId);
     window.setTimeout(() => bestaetigeAuftrag(nr), KENNUNG_NACH_MS);
     let ergebnis: Ergebnis;
     try {
-      // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
-      const result = await commands.ttsTranslate(
-        forText,
-        forLang,
-        stand.seite,
-        jobId,
-      );
+      // Erst die Startabsicht festhalten, dann starten (lva#1256). Die
+      // Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
+      const absicht = await beantrageStart(start);
+      const result = absicht.ok
+        ? await commands.ttsTranslate(forText, forLang, stand.seite, jobId)
+        : ({ status: "error", error: absicht.fehler } as const);
       // Die Rückgabe des Kerns schließt genau diese Kennung ab.
       erledigeStart(jobId);
       ergebnis =
         result.status === "ok"
           ? { ok: true, daten: result.data }
-          : { ok: false, fehler: result.error };
+          : { ok: false, fehler: startFehler(result.error) };
     } catch (e) {
       // Auch ein geworfenes `Error` (Aufruf gescheitert) führt in den Abschluss;
       // der Auftragsstand wird dort erst erfragt. Ob der Start angekommen ist,
-      // ist offen: die Kennung sperren, damit er nicht mehr spät beginnt.
+      // ist offen: die Kennung widerrufen, damit er nicht mehr spät beginnt.
+      await mitFrist(
+        commands.ttsTranslateRevoke(stand.seite, forText, forLang, jobId),
+        WACHE_ABFRAGE_FRIST_MS,
+      ).catch(() => undefined);
       await mitFrist(
         commands.ttsTransformCancel("translation", jobId),
         WACHE_ABFRAGE_FRIST_MS,
@@ -6030,7 +6163,9 @@ export const TtsSettings = () => {
             return;
           }
           const jobId = abbruchKennung();
-          if (jobId) void sendeAbbruch(jobId);
+          const eigenId = laufenderAuftrag()?.jobId;
+          if (jobId)
+            void sendeAbbruch(jobId, eigenId ? offenerStart(eigenId) : null);
         }}
         onSwapSpeakers={() => void openSpeakerSwap()}
       />

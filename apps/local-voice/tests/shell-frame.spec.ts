@@ -791,3 +791,20 @@ test("Update H3 UI: Fußleiste meldet Warten auf die Aufnahme als Status", async
   await expect(status).toHaveText("Wird nach der Aufnahme installiert …");
   await expect(status).toHaveAttribute("aria-live", "polite");
 });
+
+for (const [skalierung, geraetepixel] of [[1, 20], [1.25, 24], [1.5, 30]] as const) {
+  test.describe(`Skalierung ${skalierung * 100} %`, () => {
+    test.use({ deviceScaleFactor: skalierung });
+    // lucide zeichnet auf 24 Einheiten: nur 24 Geraetepixel treffen das Raster (lva#1314).
+    test(`Leistensymbole sind ${geraetepixel} Gerätepixel groß`, async ({ page }) => {
+      await setup(page, "dark");
+      await page.goto("/");
+      const symbole = page.locator(".workspace-nav__item svg");
+      await expect(symbole.first()).toBeVisible();
+      const breiten = await symbole.evaluateAll((alle) =>
+        alle.map((svg) => svg.getBoundingClientRect().width * window.devicePixelRatio),
+      );
+      for (const breite of breiten) expect(Math.abs(breite - geraetepixel)).toBeLessThan(0.1);
+    });
+  });
+}

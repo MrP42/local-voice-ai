@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::commands::pages::write_atomic;
 
@@ -297,6 +297,86 @@ fn cover_file(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Das Buch, in das ein Hörbuch übernommen wird. Ist es nicht lesbar, wird nie
+/// etwas gelöscht (Hotfix 0.31, lva#1274): Ein nur kurz gesperrtes `buch.json`
+/// galt früher als „gelöscht“, und der ganze Buchordner verschwand. Ein verwaister
+/// Ordner nach echtem Löschen ist das kleinere Übel.
+fn import_target_book(dir: &Path) -> Result<LibraryBook, String> {
+    if let Some(book) = read_book(dir) {
+        return Ok(book);
+    }
+    match dir.join("buch.json").try_exists() {
+        Ok(false) => Err(
+            "Audiodatei geändert, Bucheintrag fehlgeschlagen: Buch nicht gefunden.".into(),
+        ),
+        _ => Err("Audiodatei geändert, Bucheintrag fehlgeschlagen: Die Buchdaten sind gerade \
+                  nicht lesbar. Bitte später erneut importieren."
+            .into()),
+    }
+}
+
+/// Unter der Bibliothekssperre: das Buch ist noch da, und sein Ordner `audio` ist
+/// ein echter Ordner (nur dieser wird bei Bedarf mit `create_dir` angelegt, nie der
+/// Buchordner). Verschiebt der Abgleich das Buch danach in den Papierkorb, scheitert
+/// jede weitere Ablage, statt den Buchordner wieder anzulegen (lva#1284).
+fn present_audio_dir(dir: &Path) -> Result<(LibraryBook, PathBuf), String> {
+    let _guard = lock();
+    present_audio_dir_locked(dir)
+}
+
+/// Wie `present_audio_dir`, die Bibliothekssperre hält der Aufrufer.
+fn present_audio_dir_locked(dir: &Path) -> Result<(LibraryBook, PathBuf), String> {
+    let book = import_source_book(dir)?;
+    Ok((book, ensure_audio_dir(dir)?))
+}
+
+/// Legt nur `audio` an (`create_dir`, nie den Buchordner) und prüft, dass es ein
+/// echter Ordner ist.
+fn ensure_audio_dir(dir: &Path) -> Result<PathBuf, String> {
+    let audio = dir.join("audio");
+    match std::fs::create_dir(&audio) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.to_string()),
+    }
+    if !std::fs::symlink_metadata(&audio).is_ok_and(|m| m.is_dir()) {
+        return Err("Der Hörbuchordner des Buchs ist kein Ordner; nichts geändert.".into());
+    }
+    Ok(audio)
+}
+
+/// Dateien, auf die andere Sprachfassungen als die Hauptfassung zeigen.
+fn other_edition_files(book: &LibraryBook) -> Vec<String> {
+    let primary = editions::primary_id(book);
+    book.editions
+        .iter()
+        .filter(|e| Some(e.id.as_str()) != primary)
+        .filter_map(|e| e.audio.as_ref())
+        .flat_map(tracks_of)
+        .map(|t| t.file)
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Prüfhaken nach der ersten Leseprobe eines Imports (Abgleich dazwischen).
+    static AFTER_FIRST_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    /// Prüfprotokoll: Namen, die `commit_staged` beiseitegelegt hat.
+    static PARKED_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Buch für einen Import lesen, bevor etwas abgelegt ist: unterscheidet „fehlt“ von
+/// „gerade nicht lesbar“ wie [`import_target_book`].
+fn import_source_book(dir: &Path) -> Result<LibraryBook, String> {
+    if let Some(book) = read_book(dir) {
+        return Ok(book);
+    }
+    match dir.join("buch.json").try_exists() {
+        Ok(false) => Err("Buch nicht gefunden.".into()),
+        _ => Err("Die Buchdaten sind gerade nicht lesbar. Bitte später erneut importieren.".into()),
+    }
+}
+
 fn read_book(dir: &Path) -> Option<LibraryBook> {
     let raw = std::fs::read_to_string(dir.join("buch.json")).ok()?;
     let mut book: LibraryBook = serde_json::from_str(&raw)
@@ -430,6 +510,18 @@ fn part_number(name: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// Wie `part_number`, aber ohne Rücksicht auf Groß-/Kleinschreibung
+/// (`TEIL_100.mp3` ist auf NTFS derselbe Name wie `teil_100.mp3`). Nur für die
+/// Startnummer des Mehrteilimports (lva#1284).
+fn import_part_number(name: &str) -> Option<u32> {
+    let rest = name
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("teil_"))
+        .and_then(|_| name.get(5..))?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
 fn part_name(number: u32, ext: &str) -> String {
     format!("teil_{number:03}.{ext}")
 }
@@ -482,19 +574,60 @@ fn book_locks(ids: &[&str]) -> Vec<std::sync::Arc<Mutex<()>>> {
         .collect()
 }
 
+/// Zwischenordner `<prefix><stamp>` exklusiv anlegen (lva#1284): ein schon
+/// vorhandener Ordner gleichen Namens wird nie mitbenutzt, sondern der nächste
+/// freie (`<prefix><stamp>-<n>`) gewählt. Nur so angelegte Ordner räumt der
+/// Aufrufer später auf.
+fn fresh_work_dir(parent: &Path, prefix: &str, stamp: i64) -> Result<PathBuf, String> {
+    // Der Elternordner muss schon da sein: ein inzwischen entferntes Buch wird nie
+    // neu angelegt (lva#1284).
+    for n in 0..100u32 {
+        let dir = parent.join(if n == 0 {
+            format!("{prefix}{stamp}")
+        } else {
+            format!("{prefix}{stamp}-{n}")
+        });
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Kein freier Zwischenordner".into())
+}
+
+/// `source` nach `to` kopieren; `to` wird nur neu angelegt. Scheitert das Kopieren
+/// danach, entfernt es die eigene Teilkopie wieder; ein vorhandenes `to` bleibt.
+fn copy_new(source: &Path, to: &Path) -> std::io::Result<()> {
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let copied = std::fs::File::open(source).and_then(|mut input| std::io::copy(&mut input, &mut out));
+    drop(out);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Kopiert die Quellen der Reihe nach als `teil_<start>.<ext>` … in den
 /// Zwischenordner `stage` (jede Datei als `.part`, dann umbenannt). Der Bestand
 /// bleibt unberührt.
 fn stage_tracks(stage: &Path, sources: &[PathBuf], start: u32) -> Result<Vec<AudioTrack>, String> {
-    std::fs::create_dir_all(stage).map_err(|e| e.to_string())?;
-    let mut tracks = Vec::with_capacity(sources.len());
+    let mut tracks: Vec<AudioTrack> = Vec::with_capacity(sources.len());
     for (i, source) in sources.iter().enumerate() {
         let ext = audio_ext(source)?;
         let file = part_name(start + i as u32, &ext);
-        let tmp = stage.join(format!("{file}.part"));
-        std::fs::copy(source, &tmp)
-            .map_err(|e| format!("Kopieren fehlgeschlagen ({}): {e}", stem_of(source)))?;
-        std::fs::rename(&tmp, stage.join(&file)).map_err(|e| e.to_string())?;
+        // Nur neu anlegen, nie überschreiben (lva#1284). Scheitert eine Kopie,
+        // entfernt der Lauf genau die Dateien, die er selbst angelegt hat.
+        if let Err(e) = copy_new(source, &stage.join(&file)) {
+            for t in &tracks {
+                let _ = std::fs::remove_file(stage.join(&t.file));
+            }
+            return Err(format!("Kopieren fehlgeschlagen ({}): {e}", stem_of(source)));
+        }
         tracks.push(AudioTrack {
             file,
             title: stem_of(source),
@@ -504,20 +637,46 @@ fn stage_tracks(stage: &Path, sources: &[PathBuf], start: u32) -> Result<Vec<Aud
     Ok(tracks)
 }
 
-/// Legt die gestagten Dateien in `audio_dir` und schreibt dann (`write`) die
-/// buch.json. Bei `replace` werden die alten Teile vorher nur beiseite
-/// gelegt (`.alt-…`) und erst nach erfolgreichem Schreiben gelöscht. Jeder
-/// Fehler rollt zurück: neue Dateien gehen zurück in `stage`, alte an ihren
-/// Platz. Ein vorhandenes Ziel wird nie überschrieben. Gibt Meldungen über
-/// Aufräumfehler zurück (das Ergebnis selbst steht dann).
+/// Fehler aus [`commit_staged`]: `undone` sagt, ob alles zurückgerollt ist (neue
+/// Dateien wieder in `stage`, alte an ihrem Platz). Ohne Rücklauf (Buch geschrieben,
+/// aber nicht wieder lesbar) bleibt alles, wie es liegt.
+struct CommitError {
+    msg: String,
+    undone: bool,
+}
+
+/// Name aus `names`, ohne Groß-/Kleinschreibung (NTFS, APFS).
+fn names_contain(names: &[String], name: &str) -> bool {
+    names.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Legt die gestagten Dateien in `audio_dir`, schreibt dann (`write`) die buch.json
+/// und liest sie wieder (`read`). Ersetzen betrifft nur die eingetragenen alten
+/// Teile `park` (lva#1284): sie werden vorher in einen eigenen `.alt-…` gelegt und erst
+/// gelöscht, wenn der neue Eintrag geschrieben und wieder gelesen ist und keine
+/// Fassung mehr auf sie zeigt. `hoerbuch.pdf`, Unbekanntes und Nicht-Eingetragenes
+/// bleiben im Ordner. Scheitert etwas vor dem Schreiben, rollt alles zurück. Ein
+/// vorhandenes Ziel wird nie überschrieben. Gibt Meldungen über Aufräumfehler zurück.
 fn commit_staged(
     audio_dir: &Path,
     stage: &Path,
     files: &[String],
-    replace: bool,
+    park: &[String],
     write: impl FnOnce() -> Result<(), String>,
-) -> Result<Vec<String>, String> {
-    let alt = audio_dir.join(format!(".alt-{}", now_ms() as i64));
+    read: impl FnOnce() -> Option<LibraryBook>,
+) -> Result<(LibraryBook, Vec<String>), CommitError> {
+    let fail = |msg: String| CommitError { msg, undone: true };
+    let parkable: Vec<String> = park
+        .iter()
+        .filter(|n| plain_name(n) && audio_ext(&audio_dir.join(n.as_str())).is_ok())
+        .filter(|n| std::fs::symlink_metadata(audio_dir.join(n.as_str())).is_ok_and(|m| m.is_file()))
+        .cloned()
+        .collect();
+    let alt = if parkable.is_empty() {
+        None
+    } else {
+        Some(fresh_work_dir(audio_dir, ".alt-", now_ms() as i64).map_err(fail)?)
+    };
     let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let undo = |parked: &[(PathBuf, PathBuf)], placed: &[(PathBuf, PathBuf)], err: String| {
@@ -528,28 +687,39 @@ fn commit_staged(
             }
         }
         for (orig, in_alt) in parked.iter().rev() {
-            if let Err(e) = std::fs::rename(in_alt, orig) {
+            // Belegter Platz (etwa eine gleichnamige neue Datei, deren Rückweg
+            // scheiterte): nie überschreiben, die alte bleibt im `.alt-`.
+            let result = if std::fs::symlink_metadata(orig).is_ok() {
+                Err(std::io::ErrorKind::AlreadyExists.into())
+            } else {
+                std::fs::rename(in_alt, orig)
+            };
+            if let Err(e) = result {
                 failed.push(format!("{}: {e}", orig.display()));
             }
         }
-        let _ = std::fs::remove_dir(&alt);
+        // Der eigene `.alt-` geht nur, wenn er leer ist.
+        if let Some(alt) = &alt {
+            let _ = std::fs::remove_dir(alt);
+        }
         if failed.is_empty() {
-            err
+            CommitError { msg: err, undone: true }
         } else {
-            format!("{err} (Zurückrollen unvollständig: {})", failed.join("; "))
+            CommitError {
+                msg: format!("{err} (Zurückrollen unvollständig: {})", failed.join("; ")),
+                undone: false,
+            }
         }
     };
-    if replace {
-        std::fs::create_dir_all(&alt).map_err(|e| e.to_string())?;
-        for entry in std::fs::read_dir(audio_dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if !is_audio_part(&path) {
-                continue;
-            }
-            let to = alt.join(entry.file_name());
+    if let Some(alt) = &alt {
+        for name in &parkable {
+            let path = audio_dir.join(name);
+            let to = alt.join(name);
             if let Err(e) = std::fs::rename(&path, &to) {
                 return Err(undo(&parked, &placed, e.to_string()));
             }
+            #[cfg(test)]
+            PARKED_NAMES.with(|p| p.borrow_mut().push(name.clone()));
             parked.push((path, to));
         }
     }
@@ -571,13 +741,96 @@ fn commit_staged(
     if let Err(e) = write() {
         return Err(undo(&parked, &placed, e));
     }
+    // Geschrieben: ab hier kein Rücklauf mehr. Ohne Leseprobe bleibt alles liegen.
+    let Some(saved) = read() else {
+        let wo = alt
+            .as_ref()
+            .map(|a| format!(" Ersetzte Dateien liegen unverändert in {}.", a.display()))
+            .unwrap_or_default();
+        return Err(CommitError {
+            msg: format!("Buch gespeichert, aber gerade nicht lesbar; nichts gelöscht.{wo}"),
+            undone: false,
+        });
+    };
+    let referenced: Vec<String> = editions::all_tracks(&saved).into_iter().map(|t| t.file).collect();
     let mut warnings = Vec::new();
-    if replace {
-        if let Err(e) = std::fs::remove_dir_all(&alt) {
-            warnings.push(format!("Alte Hörbuch-Dateien nicht gelöscht: {e}"));
+    for (orig, in_alt) in &parked {
+        let name = in_alt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Gleichnamig ersetzt: weg. Zeigt eine Fassung noch darauf: zurück an den
+        // freien Platz, sonst im `.alt-` lassen. Sonst weg.
+        let result = if names_contain(files, &name) || !names_contain(&referenced, &name) {
+            std::fs::remove_file(in_alt)
+        } else if std::fs::symlink_metadata(orig).is_ok() {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        } else {
+            std::fs::rename(in_alt, orig)
+        };
+        if let Err(e) = result {
+            warnings.push(format!("Alte Hörbuch-Datei nicht entfernt: {e}"));
         }
     }
-    Ok(warnings)
+    if let Some(alt) = &alt {
+        if let Err(e) = std::fs::remove_dir(alt) {
+            warnings.push(format!("Zwischenordner nicht gelöscht: {e}"));
+        }
+    }
+    Ok((saved, warnings))
+}
+
+/// Eigene Teile, die beim Ersetzen weichen: die eingetragenen Teile der
+/// Hauptfassung, außer denen, die auch eine andere Fassung nutzt (die gelten als
+/// belegt). Beim Anhängen weicht nichts (lva#1284).
+fn import_leaving(book: &LibraryBook, append: bool) -> Vec<String> {
+    if append {
+        return Vec::new();
+    }
+    let shared = other_edition_files(book);
+    book.audio
+        .as_ref()
+        .map(tracks_of)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.file)
+        .filter(|f| !names_contain(&shared, f))
+        .collect()
+}
+
+/// Namen, die ein neuer Teil nicht bekommen darf: alles, was in irgendeiner
+/// Fassung eingetragen ist (auch ohne Datei), außer den weichenden Teilen.
+fn import_reserved(book: &LibraryBook, leaving: &[String]) -> Vec<String> {
+    editions::all_tracks(book)
+        .into_iter()
+        .map(|t| t.file)
+        .filter(|f| !names_contain(leaving, f))
+        .collect()
+}
+
+/// Erste Nummer des Mehrteilimports, für Ersetzen und Anhängen gleich: hinter
+/// allem, was im Ordner liegt oder eingetragen ist, ohne Rücksicht auf
+/// Groß-/Kleinschreibung. Nur die weichenden eigenen Teile zählen nicht mit.
+fn import_start_number(audio_dir: &Path, reserved: &[String], leaving: &[String]) -> u32 {
+    std::fs::read_dir(audio_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !names_contain(leaving, n))
+        .chain(reserved.iter().cloned())
+        .filter_map(|n| import_part_number(&n))
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
+/// Test: Import wie im Befehl mit angehaltenem Abgleich.
+#[cfg(test)]
+fn import_tracks_core(
+    root: &Path,
+    id: &str,
+    sources: &[PathBuf],
+    append: bool,
+) -> Result<LibraryBook, String> {
+    import_tracks_with(root, id, sources, append, true)
 }
 
 /// Importiert Dateien als Teile eines Buchs (Kern von
@@ -585,11 +838,16 @@ fn commit_staged(
 /// Nummern erst unter der Sperre, alte Dateien erst nach erfolgreichem
 /// Schreiben der buch.json weg. Ein Text aus Transkript fällt beim Ersetzen weg
 /// (er passt nicht mehr zum neuen Hörbuch).
-fn import_tracks_core(
+///
+/// Ohne angehaltenen Abgleich (`sync_paused`) nur, wenn die Teile bei 1 beginnen wie
+/// in 0.31.27: Höhere Nummern könnten einen Namen treffen, den ein laufender Abgleich
+/// noch aus einer früheren Auftragsliste ablegt (lva#1284).
+fn import_tracks_with(
     root: &Path,
     id: &str,
     sources: &[PathBuf],
     append: bool,
+    sync_paused: bool,
 ) -> Result<LibraryBook, String> {
     let dir = book_dir(root, id)?;
     let locks = book_locks(&[id]);
@@ -597,39 +855,87 @@ fn import_tracks_core(
         .iter()
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
         .collect();
-    let existing = read_book(&dir).ok_or("Buch nicht gefunden.")?;
-    let audio_dir = dir.join("audio");
-    std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
-    let start = if append {
-        next_part_number(
-            &audio_dir,
-            &existing.audio.as_ref().map(tracks_of).unwrap_or_default(),
-        )
-    } else {
-        1
-    };
-    let stage = audio_dir.join(format!(".neu-{}", now_ms() as i64));
-    let outcome = (|| -> Result<(LibraryBook, Vec<String>), String> {
-        let tracks = stage_tracks(&stage, sources, start)?;
-        let files: Vec<String> = tracks.iter().map(|t| t.file.clone()).collect();
+    // Buch und Vormerkungen des Abgleichs gemeinsam unter der Bibliothekssperre.
+    let (existing, audio_dir, pending, new_audio_dir) = {
         let _guard = lock();
-        let mut book = read_book(&dir).ok_or("Buch nicht gefunden.")?;
+        // Vormerkungen vor dem Anlegen von `audio`: bricht das Lesen ab, bleibt nichts zurück.
+        let book = import_source_book(&dir)?;
+        let pending = crate::sync::books::pending_audio_names(&dir)?;
+        let missing = std::fs::symlink_metadata(dir.join("audio"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        (book, ensure_audio_dir(&dir)?, pending, missing)
+    };
+    #[cfg(test)]
+    AFTER_FIRST_READ.with(|h| {
+        if let Some(hook) = h.take() {
+            hook(&dir)
+        }
+    });
+    // Eine Regel für Ersetzen und Anhängen: die neuen Teile beginnen hinter allem,
+    // was im Ordner liegt oder in irgendeiner Fassung eingetragen ist.
+    let leaving = import_leaving(&existing, append);
+    // Vom Abgleich vorgemerkte Namen gelten wie eingetragene, auch für weichende
+    // Teile: ein späterer Download würde die neue Aufnahme sonst ersetzen.
+    let mut reserved = import_reserved(&existing, &leaving);
+    reserved.extend(pending);
+    let start = import_start_number(&audio_dir, &reserved, &leaving);
+    // Selbst angelegt und noch leer: `remove_dir` löscht nur leere Ordner.
+    let drop_new_audio_dir = || {
+        if new_audio_dir {
+            let _ = std::fs::remove_dir(&audio_dir);
+        }
+    };
+    if !sync_paused && start != 1 {
+        drop_new_audio_dir();
+        return Err("Der Abgleich hat das Buch gerade ergänzt. Das Hörbuch wurde nicht geändert; bitte erneut importieren.".into());
+    }
+    let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64).inspect_err(|_| drop_new_audio_dir())?;
+    let mut staged: Vec<String> = Vec::new();
+    let outcome = (|| -> Result<(LibraryBook, Vec<String>), CommitError> {
+        let fail = |msg: String| CommitError { msg, undone: true };
+        let tracks = stage_tracks(&stage, sources, start).map_err(fail)?;
+        let files: Vec<String> = tracks.iter().map(|t| t.file.clone()).collect();
+        staged.clone_from(&files);
+        let _guard = lock();
+        let mut book = import_source_book(&dir).map_err(fail)?;
+        // Unter der Sperre neu bestimmt: weichen dürfen nur die eigenen Teile, die
+        // jetzt eingetragen sind und keine andere Fassung nutzt. Ist einer der neuen
+        // Namen inzwischen sonst irgendwo eingetragen (etwa eine noch fehlende
+        // Datei, die ein Download später nachliefert): abbrechen, bevor etwas
+        // beiseitegelegt wird. Ein belegter Name im Ordner rollt `commit_staged` zurück.
+        let park = import_leaving(&book, append);
+        let mut reserved_now = import_reserved(&book, &park);
+        reserved_now.extend(crate::sync::books::pending_audio_names(&dir).map_err(fail)?);
+        if let Some(taken) = files.iter().find(|f| names_contain(&reserved_now, f)) {
+            return Err(fail(format!(
+                "Die Datei \u{201e}{taken}\u{201c} ist inzwischen im Buch eingetragen oder zum Abgleich vorgemerkt; nichts geändert. Bitte erneut importieren."
+            )));
+        }
         book.audio = Some(with_tracks(book.audio.take(), tracks, append));
         if !append && book.text.as_ref().is_some_and(|t| t.origin == "transcript") {
             book.text = None;
         }
-        let warnings = commit_staged(&audio_dir, &stage, &files, !append, || {
-            write_book(&dir, &book)
-        })?;
-        let fresh = read_book(&dir).ok_or_else(|| "Buch unlesbar.".to_string())?;
-        Ok((fresh, warnings))
+        commit_staged(&audio_dir, &stage, &files, &park, || write_book(&dir, &book), || read_book(&dir))
     })();
-    if let Err(e) = std::fs::remove_dir_all(&stage) {
-        if stage.exists() {
-            log::warn!("Zwischenordner nicht gelöscht: {e}");
+    match &outcome {
+        Ok(_) => {
+            let _ = std::fs::remove_dir(&stage);
         }
+        // Zurückgerollt: die eigenen Kopien liegen wieder im eigenen Zwischenordner
+        // und werden entfernt, dann der (leere) Ordner. Sonst bleibt alles liegen.
+        Err(e) if e.undone => {
+            for file in &staged {
+                let path = stage.join(file);
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            let _ = std::fs::remove_dir(&stage);
+            drop_new_audio_dir();
+        }
+        Err(_) => {}
     }
-    let (book, warnings) = outcome?;
+    let (book, warnings) = outcome.map_err(|e| e.msg)?;
     for w in warnings {
         log::warn!("{w}");
     }
@@ -1120,8 +1426,13 @@ pub(crate) fn save_locked(app: AppHandle, book: LibraryBook) -> Result<LibraryBo
     validate_book(&book)?;
     write_book(&dir, &book)?;
     seiten_einlagern(&root, &book.id);
-    read_book(&dir).ok_or_else(|| "Buch nach dem Speichern unlesbar.".into())
+    // Eigener Code: geschrieben, aber nicht wieder lesbar. Die Oberfläche räumt dann
+    // nichts auf, was das Buch schon verweisen kann (lva#1284).
+    read_book(&dir).ok_or_else(|| SAVED_UNREADABLE.into())
 }
+
+/// Fehlercode von `library_save`: geschrieben, aber gerade nicht wieder lesbar.
+pub(crate) const SAVED_UNREADABLE: &str = "book_saved_unreadable";
 
 /// Neue Seiten des Buchs (Import, Transkript, Zusammenführen, Übersetzung) direkt in
 /// seinen Buch-Ordner holen (lva#365 P2b-2). Best effort: scheitert es, bleibt die Seite
@@ -2010,64 +2321,95 @@ pub async fn library_audio_import(
     let ext = audio_ext(&source)?;
     let root = library_root(&app)?;
     let dir = book_dir(&root, &id)?;
-    if read_book(&dir).is_none() {
-        return Err("Buch nicht gefunden.".into());
-    }
-    let audio_dir = dir.join("audio");
+    tauri::async_runtime::spawn_blocking(move || audio_import_core(&dir, &source, &ext))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test: läuft zwischen Ablage der Audiodatei und Bucheintrag.
+    static AFTER_PLACE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Kern von [`library_audio_import`], ohne App-Handle prüfbar.
+fn audio_import_core(dir: &Path, source: &Path, ext: &str) -> Result<LibraryBook, String> {
+    // Buchsperre über den ganzen Import: parallele Importe ins selbe Buch überholen
+    // sich nicht (lva#1284).
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let locks = book_locks(&[id.as_str()]);
+    let _book_guards: Vec<_> = locks
+        .iter()
+        .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
+        .collect();
+    let (_, audio_dir) = present_audio_dir(dir)?;
+    #[cfg(test)]
+    AFTER_FIRST_READ.with(|h| {
+        if let Some(hook) = h.take() {
+            hook(dir)
+        }
+    });
     let file = format!("hoerbuch.{ext}");
     let target = audio_dir.join(&file);
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+    let place = || -> Result<(), String> {
         // Erst vollständig kopieren, dann umbenennen: ein Abbruch hinterlässt
         // keine halbe Datei unter dem endgültigen Namen.
         // Altes Hörbuch erst entfernen, wenn das neue an seinem Platz ist.
-        let tmp = audio_dir.join(format!(
-            "{}.part",
-            target.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        std::fs::copy(&source, &tmp).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("Kopieren fehlgeschlagen: {e}")
-        })?;
+        // Eigene Zwischendatei, nur neu angelegt (lva#1284); scheitert der Import,
+        // entfernt er genau diese eigene Kopie.
+        let tmp = audio_dir.join(format!(".hoerbuch-{}.part", now_ms() as i64));
+        copy_new(source, &tmp).map_err(|e| format!("Kopieren fehlgeschlagen: {e}"))?;
         std::fs::rename(&tmp, &target).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             e.to_string()
         })?;
-        for entry in std::fs::read_dir(&audio_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let p = entry.path();
-            if p != target && p.file_stem().is_some_and(|s| s == "hoerbuch") {
-                let _ = std::fs::remove_file(p);
-            }
-        }
         Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    let _guard = lock();
-    let Some(mut book) = read_book(&dir) else {
-        // Während des Kopierens gelöscht: keinen verwaisten Ordner zurücklassen.
-        if !dir.join("buch.json").exists() {
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        return Err("Buch nicht gefunden.".into());
     };
+    place()?;
+    #[cfg(test)]
+    AFTER_PLACE.with(|h| {
+        if let Some(hook) = h.take() {
+            hook(dir)
+        }
+    });
+    let _guard = lock();
+    let mut book = import_target_book(dir)?;
     let previous = book.audio.take().unwrap_or_default();
+    let previous_files: Vec<String> = tracks_of(&previous).into_iter().map(|t| t.file).collect();
     // Ein Text aus dem alten Hörbuch passt nicht zum neuen.
     if book.text.as_ref().is_some_and(|t| t.origin == "transcript") {
         book.text = None;
     }
     // Eine einzelne Datei ersetzt alle Teile; die Zeitachse passt nicht mehr.
     book.audio = Some(AudioVersion {
-        file,
+        file: file.clone(),
         narrator: previous.narrator,
         ..Default::default()
     });
-    write_book(&dir, &book)?;
-    read_book(&dir).ok_or_else(|| "Buch unlesbar.".into())
+    write_book(dir, &book)?;
+    let saved = read_book(dir).ok_or("Buch unlesbar.")?;
+    clear_previous_single(&audio_dir, &file, &previous_files, &saved);
+    Ok(saved)
+}
+
+/// Nach geschriebenem und gelesenem Bucheintrag (lva#1284): nur `hoerbuch.*`, die im
+/// alten Eintrag standen und auf die keine Fassung mehr zeigt. `hoerbuch.pdf` und
+/// Unbekanntes bleiben liegen.
+fn clear_previous_single(audio_dir: &Path, current: &str, previous: &[String], book: &LibraryBook) {
+    // Ohne Groß-/Kleinschreibung: unter NTFS ist `hoerbuch.MP3` dieselbe Datei
+    // wie `hoerbuch.mp3`.
+    let referenced: Vec<String> = editions::all_tracks(book).into_iter().map(|t| t.file).collect();
+    for name in previous {
+        let path = audio_dir.join(name);
+        let ours = !name.eq_ignore_ascii_case(current)
+            && !names_contain(&referenced, name)
+            && plain_name(name)
+            && path.file_stem().is_some_and(|s| s == "hoerbuch")
+            && audio_ext(&path).is_ok();
+        if ours && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Mehrere Dateien als Teile **einer** Audiofassung importieren, in der
@@ -2089,9 +2431,46 @@ pub async fn library_audio_import_tracks(
         audio_ext(source)?;
     }
     let root = library_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || import_tracks_core(&root, &id, &sources, append))
+    // Die Laufsperre gehört dem Hintergrundauftrag, nicht dem Befehl: sie gilt genau
+    // so lange, wie der Import arbeitet.
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<crate::sync::SyncEngine>();
+        let dir = book_dir(&root, &id)?;
+        let run = tauri::async_runtime::block_on(pause_sync(&engine, &dir, SYNC_PAUSE))?;
+        import_tracks_with(&root, &id, &sources, append, run.is_some())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// So lange wartet ein Mehrteilimport auf einen laufenden Abgleich.
+const SYNC_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Hält den Abgleich für die Dauer eines Mehrteilimports an (lva#1284): ein Lauf
+/// arbeitet eine früher gelesene Auftragsliste ab, die in `sync.json` nicht mehr
+/// stehen muss, und könnte sonst eine neue Aufnahme durch eine alte ersetzen. Nicht
+/// gewartet wird nur bei einem Buch ohne `sync.json`, ohne Ordner `audio` und ohne
+/// eingetragene Aufnahme (gerade angelegt). Ob das beim Import noch stimmt, prüft
+/// [`import_tracks_with`] unter der Bibliothekssperre.
+async fn pause_sync<'a>(
+    engine: &'a crate::sync::SyncEngine,
+    dir: &Path,
+    limit: std::time::Duration,
+) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, String> {
+    let missing = |name: &str| dir.join(name).try_exists().is_ok_and(|there| !there);
+    let fresh = missing("sync.json")
+        && missing("audio")
+        && read_book(dir).is_some_and(|b| editions::all_tracks(&b).is_empty());
+    if fresh {
+        return Ok(None);
+    }
+    tokio::time::timeout(limit, engine.account_guard())
         .await
-        .map_err(|e| e.to_string())?
+        .map(Some)
+        .map_err(|_| {
+            "Der Abgleich läuft gerade. Das Hörbuch wurde nicht geändert; bitte danach erneut importieren."
+                .to_string()
+        })
 }
 
 /// Bücher mit je einem Teil zu **einem** Hörbuch zusammenführen: die Teile der
@@ -2107,8 +2486,96 @@ pub fn library_merge_audio(
     source_ids: Vec<String>,
     replace: bool,
 ) -> Result<LibraryBook, String> {
-    let root = library_root(&app)?;
-    merge_audio_in(&root, &target_id, &source_ids, replace)
+    // Übergangsweise gesperrt (lva#1297): Vor jeder Änderung ablehnen, auch ohne
+    // den Bibliotheksordner anzulegen. Die Oberfläche übersetzt den Code.
+    let _ = (app, target_id, source_ids, replace);
+    merge_disabled()
+}
+
+/// Fehlercode, solange das Zusammenführen gesperrt ist (lva#1297).
+pub const MERGE_DISABLED: &str = "library_merge_disabled";
+
+/// Lehnt das Zusammenführen ab, ohne etwas zu lesen oder zu schreiben.
+fn merge_disabled() -> Result<LibraryBook, String> {
+    Err(MERGE_DISABLED.to_string())
+}
+
+/// Zusammenführen wie in 0.31.27 (Hotfix A, lva#1284): eigene, unveränderte Fassung
+/// des alten Commit-Helfers; Nachbesserung des Zusammenführens folgt mit B1.
+/// Legt die gestagten Dateien in `audio_dir` und schreibt dann (`write`) die
+/// buch.json. Bei `replace` werden die alten Teile vorher nur beiseite
+/// gelegt (`.alt-…`) und erst nach erfolgreichem Schreiben gelöscht. Jeder
+/// Fehler rollt zurück: neue Dateien gehen zurück in `stage`, alte an ihren
+/// Platz. Ein vorhandenes Ziel wird nie überschrieben. Gibt Meldungen über
+/// Aufräumfehler zurück (das Ergebnis selbst steht dann).
+fn merge_commit_staged(
+    audio_dir: &Path,
+    stage: &Path,
+    files: &[String],
+    replace: bool,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let alt = audio_dir.join(format!(".alt-{}", now_ms() as i64));
+    let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let undo = |parked: &[(PathBuf, PathBuf)], placed: &[(PathBuf, PathBuf)], err: String| {
+        let mut failed = Vec::new();
+        for (from, to) in placed.iter().rev() {
+            if let Err(e) = std::fs::rename(to, from) {
+                failed.push(format!("{}: {e}", to.display()));
+            }
+        }
+        for (orig, in_alt) in parked.iter().rev() {
+            if let Err(e) = std::fs::rename(in_alt, orig) {
+                failed.push(format!("{}: {e}", orig.display()));
+            }
+        }
+        let _ = std::fs::remove_dir(&alt);
+        if failed.is_empty() {
+            err
+        } else {
+            format!("{err} (Zurückrollen unvollständig: {})", failed.join("; "))
+        }
+    };
+    if replace {
+        std::fs::create_dir_all(&alt).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(audio_dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !is_audio_part(&path) {
+                continue;
+            }
+            let to = alt.join(entry.file_name());
+            if let Err(e) = std::fs::rename(&path, &to) {
+                return Err(undo(&parked, &placed, e.to_string()));
+            }
+            parked.push((path, to));
+        }
+    }
+    for file in files {
+        let from = stage.join(file);
+        let to = audio_dir.join(file);
+        if to.exists() {
+            return Err(undo(
+                &parked,
+                &placed,
+                format!("Die Datei \u{201e}{file}\u{201c} gibt es im Hörbuch schon."),
+            ));
+        }
+        if let Err(e) = std::fs::rename(&from, &to) {
+            return Err(undo(&parked, &placed, e.to_string()));
+        }
+        placed.push((from, to));
+    }
+    if let Err(e) = write() {
+        return Err(undo(&parked, &placed, e));
+    }
+    let mut warnings = Vec::new();
+    if replace {
+        if let Err(e) = std::fs::remove_dir_all(&alt) {
+            warnings.push(format!("Alte Hörbuch-Dateien nicht gelöscht: {e}"));
+        }
+    }
+    Ok(warnings)
 }
 
 /// Verschiebt eine Datei; über Laufwerksgrenzen kopieren und löschen. Klappt
@@ -2125,6 +2592,8 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Bleibt für die Nachbesserung in B1 (lva#1297); bis dahin gesperrt.
+#[cfg_attr(not(test), allow(dead_code))]
 fn merge_audio_in(
     root: &Path,
     target_id: &str,
@@ -2258,7 +2727,7 @@ fn merge_audio_in(
     {
         target.text = None;
     }
-    let warnings = match commit_staged(&target_audio_dir, &stage, &files, replace, || {
+    let warnings = match merge_commit_staged(&target_audio_dir, &stage, &files, replace, || {
         write_book(&target_dir, &target)
     }) {
         Ok(w) => w,
@@ -2386,6 +2855,250 @@ pub(crate) const SYNC_MAX_PROGRESS_VALUE: usize = MAX_PROGRESS_VALUE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn import_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lva-hotfix-import-{tag}-{}-{}",
+            std::process::id(),
+            now_ms() as u64
+        ));
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        std::fs::write(dir.join("audio").join("hoerbuch.mp3"), b"synthetisch").unwrap();
+        dir
+    }
+
+    #[test]
+    fn import_never_deletes_a_book_whose_data_is_missing() {
+        let dir = import_dir("fehlt");
+        let err = import_target_book(&dir).unwrap_err();
+        assert!(err.starts_with("Audiodatei geändert"), "{err}");
+        assert!(err.contains("nicht gefunden"), "{err}");
+        assert!(
+            dir.join("audio").join("hoerbuch.mp3").is_file(),
+            "Ordner bleibt"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_never_deletes_a_book_whose_data_is_unreadable() {
+        let dir = import_dir("kaputt");
+        std::fs::write(dir.join("buch.json"), b"{kaputt").unwrap();
+        let err = import_target_book(&dir).unwrap_err();
+        assert!(err.contains("nicht lesbar"), "{err}");
+        assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), b"{kaputt");
+        assert!(dir.join("audio").join("hoerbuch.mp3").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_never_deletes_a_book_on_an_access_error() {
+        let dir = import_dir("zugriff");
+        // Ein Link auf sich selbst: Lesen und Prüfen scheitern (ELOOP).
+        std::os::unix::fs::symlink(dir.join("buch.json"), dir.join("buch.json")).unwrap();
+        let err = import_target_book(&dir).unwrap_err();
+        assert!(err.contains("nicht lesbar"), "{err}");
+        assert!(dir.join("audio").join("hoerbuch.mp3").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_work_dir_never_reuses_a_foreign_folder() {
+        let dir = import_dir("zwischen");
+        let audio = dir.join("audio");
+        std::fs::create_dir(audio.join(".neu-7")).unwrap();
+        std::fs::write(audio.join(".neu-7").join("fremd.mp3"), b"fremd").unwrap();
+        let own = fresh_work_dir(&audio, ".neu-", 7).unwrap();
+        assert_eq!(own, audio.join(".neu-7-1"));
+        assert_eq!(std::fs::read(audio.join(".neu-7").join("fremd.mp3")).unwrap(), b"fremd");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Gegenprobe: eine vorhandene Datei im Zwischenordner wird nie überschrieben.
+    #[test]
+    fn stage_tracks_never_overwrites_a_file_in_the_stage() {
+        let dir = import_dir("zwischen-datei");
+        let stage = dir.join("audio").join(".neu-1");
+        std::fs::create_dir(&stage).unwrap();
+        std::fs::write(stage.join("teil_001.mp3"), b"fremd").unwrap();
+        let src = dir.join("quelle.mp3");
+        std::fs::write(&src, b"neu").unwrap();
+        let err = stage_tracks(&stage, &[src], 1).unwrap_err();
+        assert!(err.contains("Kopieren fehlgeschlagen"), "{err}");
+        assert_eq!(std::fs::read(stage.join("teil_001.mp3")).unwrap(), b"fremd");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_tracks_leaves_foreign_staging_and_replaces_only_its_own() {
+        let root = import_dir("mehrteil");
+        let id = "book_1";
+        let dir = root.join(id);
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        write_book(
+            &dir,
+            &LibraryBook {
+                id: id.into(),
+                title: "Buch".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let src = root.join("quelle.mp3");
+        std::fs::write(&src, b"neu").unwrap();
+        let book = import_tracks_core(&root, id, &[src.clone()], false).unwrap();
+        let file = book.audio.as_ref().unwrap().tracks[0].file.clone();
+        assert_eq!(std::fs::read(dir.join("audio").join(&file)).unwrap(), b"neu");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("audio"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// NTFS: `hoerbuch.MP3` im alten Eintrag ist dieselbe Datei wie die neue
+    /// `hoerbuch.mp3` und bleibt; ebenso ein noch verwiesener Name in anderer Schreibung.
+    #[test]
+    fn clear_previous_single_ignores_case() {
+        let dir = import_dir("gross-klein");
+        let audio = dir.join("audio");
+        std::fs::write(audio.join("hoerbuch.MP3"), b"neu").unwrap();
+        std::fs::write(audio.join("hoerbuch.m4b"), b"alt").unwrap();
+        let mut book = LibraryBook { id: "book_9".into(), ..Default::default() };
+        book.editions = vec![];
+        book.audio = Some(AudioVersion { file: "HOERBUCH.M4B".into(), ..Default::default() });
+        clear_previous_single(&audio, "hoerbuch.mp3", &["hoerbuch.MP3".into(), "hoerbuch.m4b".into()], &book);
+        assert!(audio.join("hoerbuch.MP3").is_file(), "gleiche Datei unter NTFS");
+        assert!(audio.join("hoerbuch.m4b").is_file(), "noch verwiesen");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Eigene Teilkopie weg, ein vorhandenes Ziel bleibt unberührt.
+    #[test]
+    fn copy_new_removes_only_its_own_partial_copy() {
+        let dir = import_dir("kopie");
+        let fremd = dir.join("fremd.mp3");
+        std::fs::write(&fremd, b"fremd").unwrap();
+        let src = dir.join("q.mp3");
+        std::fs::write(&src, b"q").unwrap();
+        assert!(copy_new(&src, &fremd).is_err());
+        assert_eq!(std::fs::read(&fremd).unwrap(), b"fremd");
+        let own = dir.join("eigen.mp3");
+        assert!(copy_new(&dir.join("fehlt.mp3"), &own).is_err());
+        assert!(!own.exists(), "eigene leere Kopie entfernt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nach erfolgreichem Einzelimport weichen nur `hoerbuch.*`, die im alten Eintrag
+    /// standen; `hoerbuch.pdf`, unregistrierte und noch verwiesene bleiben.
+    #[test]
+    fn single_import_clears_only_previously_registered_audio() {
+        let dir = import_dir("einzel-alt");
+        let audio = dir.join("audio");
+        for name in ["hoerbuch.m4b", "hoerbuch.pdf", "hoerbuch.wav", "teil_001.mp3"] {
+            std::fs::write(audio.join(name), b"x").unwrap();
+        }
+        write_book(
+            &dir,
+            &LibraryBook {
+                id: "book_8".into(),
+                title: "Buch".into(),
+                audio: Some(AudioVersion { file: "hoerbuch.m4b".into(), ..Default::default() }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let src = dir.join("quelle.mp3");
+        std::fs::write(&src, b"neu").unwrap();
+        let book = audio_import_core(&dir, &src, "mp3").unwrap();
+        assert_eq!(book.audio.unwrap().file, "hoerbuch.mp3");
+        assert!(!audio.join("hoerbuch.m4b").exists(), "registriert: weg");
+        for kept in ["hoerbuch.pdf", "hoerbuch.wav", "teil_001.mp3"] {
+            assert!(audio.join(kept).is_file(), "{kept} bleibt");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_still_blocks_on_unreadable_book_data() {
+        let root = import_dir("rueckholen-kaputt");
+        let id = "book_3";
+        let trash = root.join(TRASH).join(id);
+        std::fs::create_dir_all(&trash).unwrap();
+        write_book(&trash, &LibraryBook { id: id.into(), ..Default::default() }).unwrap();
+        std::fs::create_dir_all(root.join(id)).unwrap();
+        std::fs::write(root.join(id).join("buch.json"), b"{kaputt").unwrap();
+        let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+        assert!(err.contains(id), "{err}");
+        assert_eq!(std::fs::read(root.join(id).join("buch.json")).unwrap(), b"{kaputt");
+        assert!(trash.join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Durchgängig über den echten Einzelimport: fehlende oder unlesbare Buchdaten
+    /// nach dem Kopieren lassen Ordner, Buchdaten und Fremddateien stehen.
+    #[test]
+    fn single_import_end_to_end_never_deletes_on_missing_or_unreadable_data() {
+        fn vanish(dir: &Path) {
+            std::fs::remove_file(dir.join("buch.json")).unwrap();
+        }
+        fn break_it(dir: &Path) {
+            std::fs::write(dir.join("buch.json"), b"{kaputt").unwrap();
+        }
+        for (tag, hook, expect) in [
+            ("e2e-fehlt", vanish as fn(&Path), "nicht gefunden"),
+            ("e2e-kaputt", break_it as fn(&Path), "nicht lesbar"),
+        ] {
+            let dir = import_dir(tag);
+            write_book(&dir, &LibraryBook { id: "book_7".into(), title: "Buch".into(), ..Default::default() })
+                .unwrap();
+            std::fs::write(dir.join("fremd.txt"), b"fremd").unwrap();
+            let src = dir.join("quelle.mp3");
+            std::fs::write(&src, b"neu").unwrap();
+            AFTER_PLACE.with(|h| h.set(Some(hook)));
+            let err = audio_import_core(&dir, &src, "mp3").unwrap_err();
+            assert!(err.starts_with("Audiodatei geändert"), "{err}");
+            assert!(err.contains(expect), "{err}");
+            assert!(dir.join("fremd.txt").is_file(), "{tag}");
+            assert_eq!(std::fs::read(dir.join("audio").join("hoerbuch.mp3")).unwrap(), b"neu");
+            if tag == "e2e-kaputt" {
+                assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), b"{kaputt");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Durchgängig über den echten Mehrteilimport: scheitert eine Kopie, entfernt der
+    /// Lauf nur seine eigenen Kopien; Fremddateien und Buchdaten bleiben.
+    #[test]
+    fn tracks_import_end_to_end_removes_only_its_own_copies_on_a_copy_error() {
+        let root = import_dir("e2e-teile");
+        let id = "book_6";
+        let dir = root.join(id);
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        write_book(&dir, &LibraryBook { id: id.into(), title: "Buch".into(), ..Default::default() }).unwrap();
+        let before = std::fs::read(dir.join("buch.json")).unwrap();
+        std::fs::write(dir.join("audio").join("teil_002.mp3"), b"fremd").unwrap();
+        let ok = root.join("a.mp3");
+        std::fs::write(&ok, b"a").unwrap();
+        let missing = root.join("fehlt.mp3");
+        let err = import_tracks_core(&root, id, &[ok, missing], false).unwrap_err();
+        assert!(err.contains("Kopieren fehlgeschlagen"), "{err}");
+        assert_eq!(std::fs::read(dir.join("audio").join("teil_002.mp3")).unwrap(), b"fremd");
+        assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), before);
+        // Die eigenen Kopien samt Teilkopie und der leere eigene Zwischenordner sind weg.
+        let stages: Vec<_> = std::fs::read_dir(dir.join("audio"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".neu-"))
+            .collect();
+        assert!(stages.is_empty(), "eigener Zwischenordner aufgeräumt");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn book(title: &str, authors: &[&str], isbn: Option<&str>) -> LibraryBook {
         LibraryBook {
@@ -2770,6 +3483,53 @@ mod tests {
         }
     }
 
+    /// Alle Dateien unter `root` mit Inhalt, sortiert (für Vorher-nachher-Vergleiche).
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else {
+                    let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                    out.push((rel, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// lva#1297: Zusammenführen ist gesperrt. Die Ablehnung kommt vor jeder Änderung,
+    /// Dateien und buch.json bleiben Byte für Byte, wie sie waren.
+    #[test]
+    fn merge_is_refused_and_changes_nothing() {
+        let root = scratch("merge-gesperrt");
+        audio_book(&root, "book_1", "Ziel", legacy("hoerbuch.mp3", Some("m1"), None));
+        touch(&root.join("book_1/audio/hoerbuch.mp3"), "alt");
+        touch(&root.join("book_1/audio/hoerbuch.pdf"), "pdf");
+        audio_book(&root, "book_2", "Q1", legacy("hoerbuch.mp3", None, Some(5.0)));
+        touch(&root.join("book_2/audio/hoerbuch.mp3"), "q1");
+        let before = snapshot(&root);
+        assert_eq!(merge_disabled().unwrap_err(), MERGE_DISABLED);
+        assert_eq!(snapshot(&root), before);
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// Der Befehl selbst ruft keinen Weg auf, der liest, anlegt oder verschiebt.
+    #[test]
+    fn merge_command_only_refuses() {
+        let src = include_str!("library.rs").replace("\r\n", "\n");
+        let start = src.find("pub fn library_merge_audio(").unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("merge_disabled()"), "{body}");
+        for forbidden in ["library_root", "merge_audio_in", "read_book", "std::fs"] {
+            assert!(!body.contains(forbidden), "{forbidden} in {body}");
+        }
+    }
+
     #[test]
     fn legacy_audio_is_one_track() {
         let old =
@@ -2911,7 +3671,8 @@ mod tests {
             std::fs::read_to_string(audio_dir.join("teil_002.mp3")).unwrap(),
             "b - 02"
         );
-        assert!(!audio_dir.join("hoerbuch.m4b").exists(), "alte Datei weg");
+        // Nicht eingetragen: bleibt liegen (lva#1284).
+        assert_eq!(std::fs::read_to_string(audio_dir.join("hoerbuch.m4b")).unwrap(), "alt");
         let leftovers: Vec<_> = std::fs::read_dir(&audio_dir)
             .unwrap()
             .flatten()
@@ -2953,56 +3714,94 @@ mod tests {
     }
 
     #[test]
+    fn rollback_never_puts_an_old_file_over_an_occupied_place() {
+        let root = scratch("rollback-occupied");
+        let dir = root.join("book_1/audio");
+        touch(&dir.join("teil_001.mp3"), "alt");
+        let stage = dir.join(".neu-1");
+        touch(&stage.join("teil_001.mp3"), "neu");
+        let park = ["teil_001.mp3".to_string()];
+        // Schreiben scheitert, und der Rückweg der neuen Datei in den Zwischenordner
+        // auch (der Zwischenordner ist dann weg): die alte darf sie nicht überschreiben.
+        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || {
+            std::fs::remove_dir(&stage).unwrap();
+            Err("Schreiben kaputt".into())
+        }, || None)
+        .err()
+        .unwrap();
+        assert!(!err.undone, "{}", err.msg);
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu");
+        let alt: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".alt-"))
+            .collect();
+        assert_eq!(alt.len(), 1);
+        assert_eq!(std::fs::read_to_string(alt[0].path().join("teil_001.mp3")).unwrap(), "alt");
+    }
+
+    #[test]
     fn replacing_keeps_old_files_when_writing_fails_and_drops_transcript_text() {
         let root = scratch("replace-fail");
         let dir = root.join("book_1/audio");
         touch(&dir.join("teil_001.mp3"), "alt1");
         touch(&dir.join("teil_002.mp3"), "alt2");
+        touch(&dir.join("hoerbuch.pdf"), "pdf");
+        touch(&dir.join("teil_009.mp3"), "fremd");
         let stage = dir.join(".neu-1");
         touch(&stage.join("teil_001.mp3"), "neu1");
-        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], true, || {
+        let park = ["teil_001.mp3".to_string(), "teil_002.mp3".to_string(), "hoerbuch.pdf".to_string()];
+        let new_book = || {
+            let mut b = book("T", &[], None);
+            b.audio = Some(AudioVersion {
+                file: "teil_001.mp3".into(),
+                tracks: vec![AudioTrack { file: "teil_001.mp3".into(), ..Default::default() }],
+                ..Default::default()
+            });
+            b
+        };
+        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || {
             Err("Schreiben kaputt".into())
-        })
-        .unwrap_err();
-        assert!(err.contains("Schreiben kaputt"));
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(),
-            "alt1"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_002.mp3")).unwrap(),
-            "alt2"
-        );
-        assert_eq!(
-            std::fs::read_to_string(stage.join("teil_001.mp3")).unwrap(),
-            "neu1"
-        );
-        // Erfolg: Alte Dateien erst danach weg.
-        let ok = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], true, || {
+        }, || None)
+        .err()
+        .unwrap();
+        assert!(err.msg.contains("Schreiben kaputt") && err.undone);
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "alt1");
+        assert_eq!(std::fs::read_to_string(dir.join("teil_002.mp3")).unwrap(), "alt2");
+        assert_eq!(std::fs::read_to_string(stage.join("teil_001.mp3")).unwrap(), "neu1");
+        // Geschrieben, aber nicht lesbar: kein Rücklauf, nichts wird entfernt.
+        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || Ok(()), || None)
+            .err()
+            .unwrap();
+        assert!(!err.undone);
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu1");
+        let alt: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".alt-"))
+            .collect();
+        assert_eq!(alt.len(), 1);
+        assert_eq!(std::fs::read_to_string(alt[0].path().join("teil_002.mp3")).unwrap(), "alt2");
+        // Erfolg mit Leseprobe: nur eingetragene Audioteile weg, PDF und Fremdes bleiben.
+        std::fs::rename(dir.join("teil_001.mp3"), stage.join("teil_001.mp3")).unwrap();
+        std::fs::rename(alt[0].path().join("teil_001.mp3"), dir.join("teil_001.mp3")).unwrap();
+        std::fs::rename(alt[0].path().join("teil_002.mp3"), dir.join("teil_002.mp3")).unwrap();
+        std::fs::remove_dir(alt[0].path()).unwrap();
+        let (_, warnings) = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || {
             assert!(dir.join("teil_001.mp3").is_file(), "Neue Datei liegt schon");
             Ok(())
-        })
+        }, || Some(new_book()))
+        .ok()
         .unwrap();
-        assert!(ok.is_empty());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(),
-            "neu1"
-        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu1");
         assert!(!dir.join("teil_002.mp3").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("hoerbuch.pdf")).unwrap(), "pdf");
+        assert_eq!(std::fs::read_to_string(dir.join("teil_009.mp3")).unwrap(), "fremd");
         // Ohne Ersetzen wird nie überschrieben.
         touch(&stage.join("teil_001.mp3"), "dritte");
-        assert!(commit_staged(
-            &dir,
-            &stage,
-            &["teil_001.mp3".to_string()],
-            false,
-            || Ok(())
-        )
-        .is_err());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(),
-            "neu1"
-        );
+        assert!(commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &[], || Ok(()), || None).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu1");
 
         // Ersetzen verwirft einen Transkript-Text, behält aber einen Dokumenttext.
         let src = root.join("q");
@@ -3183,6 +3982,654 @@ mod tests {
         );
         assert!(root.join("book_5").exists(), "Quelle bleibt bei Fehler");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Abgleich gegen Import (lva#1284): Das Buch geht nach der ersten Leseprobe in den
+    /// Papierkorb. Der Import legt den Buchordner nicht neu an; Wiederherstellen holt
+    /// das Original vollständig zurück. Einzel- und Mehrteilimport.
+    #[test]
+    fn import_never_recreates_a_book_moved_away_meanwhile() {
+        fn away(dir: &Path) {
+            let to = dir.parent().unwrap().join(TRASH).join("book_1");
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::rename(dir, &to).unwrap();
+        }
+        for single in [true, false] {
+            let root = scratch(if single { "away-single" } else { "away-tracks" });
+            audio_book(&root, "book_1", "Original", legacy("hoerbuch.mp3", Some("m1"), None));
+            touch(&root.join("book_1/audio/hoerbuch.mp3"), "original");
+            touch(&root.join("book_1/audio/hoerbuch.pdf"), "pdf");
+            let before = std::fs::read(root.join("book_1/buch.json")).unwrap();
+            let src = root.join("neu.m4a");
+            touch(&src, "neu");
+            AFTER_FIRST_READ.with(|h| h.set(Some(away)));
+            let result = if single {
+                audio_import_core(&root.join("book_1"), &src, "m4a")
+            } else {
+                import_tracks_core(&root, "book_1", &[src.clone()], false)
+            };
+            assert!(result.is_err(), "single={single}");
+            assert!(!root.join("book_1").exists(), "kein neu angelegter Buchordner");
+            restore_in(&root, &["book_1".to_string()]).unwrap();
+            assert_eq!(std::fs::read(root.join("book_1/buch.json")).unwrap(), before);
+            assert_eq!(std::fs::read_to_string(root.join("book_1/audio/hoerbuch.mp3")).unwrap(), "original");
+            assert_eq!(std::fs::read_to_string(root.join("book_1/audio/hoerbuch.pdf")).unwrap(), "pdf");
+            let names: Vec<_> = std::fs::read_dir(root.join("book_1/audio"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names.len(), 2, "{names:?}");
+            assert!(src.is_file());
+        }
+    }
+
+    /// Einzelimport mit Schreibfehler und anderer Endung: alte Aufnahme, Buchdaten und
+    /// fremde Dateien bleiben unverändert.
+    #[test]
+    fn single_import_write_error_keeps_old_audio_data_and_foreign_files() {
+        let root = scratch("single-write-error");
+        audio_book(&root, "book_1", "Buch", legacy("hoerbuch.mp3", Some("m1"), None));
+        let dir = root.join("book_1");
+        touch(&dir.join("audio/hoerbuch.mp3"), "alt");
+        touch(&dir.join("audio/fremd.txt"), "fremd");
+        let before = std::fs::read(dir.join("buch.json")).unwrap();
+        // Die Zwischendatei von `write_atomic` ist belegt: das Schreiben scheitert.
+        std::fs::create_dir_all(dir.join(format!("buch.tmp-{}/x", std::process::id()))).unwrap();
+        let src = root.join("neu.m4a");
+        touch(&src, "neu");
+        assert!(audio_import_core(&dir, &src, "m4a").is_err());
+        assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(dir.join("audio/hoerbuch.mp3")).unwrap(), "alt");
+        assert_eq!(std::fs::read_to_string(dir.join("audio/fremd.txt")).unwrap(), "fremd");
+        assert_eq!(read_book(&dir).unwrap().audio.unwrap().transcript_job.as_deref(), Some("m1"));
+    }
+
+    /// Zwei Sprachfassungen teilen eine Aufnahme, die Hauptfassung wird ersetzt
+    /// (Einzel- und Mehrteilimport): die gemeinsame Aufnahme bleibt.
+    #[test]
+    fn replacing_one_edition_keeps_a_recording_shared_with_another() {
+        for (single, shared) in [(true, "hoerbuch.mp3"), (false, "teil_001.mp3")] {
+            let root = scratch(if single { "shared-single" } else { "shared-tracks" });
+            let dir = root.join("book_1");
+            let track = AudioVersion {
+                file: shared.into(),
+                tracks: if single {
+                    Vec::new()
+                } else {
+                    vec![AudioTrack { file: shared.into(), ..Default::default() }]
+                },
+                ..Default::default()
+            };
+            let edition = |id: &str, added: f64| Edition {
+                id: id.into(),
+                audio: Some(track.clone()),
+                added_ms: added,
+                ..Default::default()
+            };
+            let mut b = book("Buch", &[], None);
+            b.id = "book_1".into();
+            b.audio = Some(track.clone());
+            b.editions = vec![edition("ed_de", 1.0), edition("ed_en", 2.0)];
+            write_book(&dir, &b).unwrap();
+            touch(&dir.join("audio").join(shared), "gemeinsam");
+            let src = root.join(if single { "neu.m4a" } else { "neu.mp3" });
+            touch(&src, "neu");
+            let saved = if single {
+                audio_import_core(&dir, &src, "m4a").unwrap()
+            } else {
+                import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap()
+            };
+            assert_eq!(
+                std::fs::read_to_string(dir.join("audio").join(shared)).unwrap(),
+                "gemeinsam",
+                "single={single}"
+            );
+            let en = saved.editions.iter().find(|e| e.id == "ed_en").unwrap();
+            assert_eq!(tracks_of(en.audio.as_ref().unwrap())[0].file, shared);
+            assert!(tracks_of(saved.audio.as_ref().unwrap()).iter().all(|t| t.file != shared));
+        }
+    }
+
+    /// Zwei Sprachfassungen teilen `teil_099.mp3` und `TEIL_100.mp3`, daneben liegt
+    /// eine nicht eingetragene `TEIL_001.mp3`. Zweimal ersetzen: beide gemeinsamen
+    /// Aufnahmen und die fremde Datei behalten ihren Inhalt (Codex Runde 8).
+    #[test]
+    fn replacing_twice_keeps_shared_parts_regardless_of_case() {
+        let root = scratch("shared-case");
+        let dir = root.join("book_1");
+        let shared = ["teil_099.mp3", "TEIL_100.mp3"];
+        let version = AudioVersion {
+            file: shared[0].into(),
+            tracks: shared.iter().map(|f| AudioTrack { file: (*f).into(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let edition = |id: &str, added: f64| Edition {
+            id: id.into(),
+            audio: Some(version.clone()),
+            added_ms: added,
+            ..Default::default()
+        };
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        b.audio = Some(version.clone());
+        b.editions = vec![edition("ed_de", 1.0), edition("ed_en", 2.0)];
+        write_book(&dir, &b).unwrap();
+        for f in shared {
+            touch(&dir.join("audio").join(f), &format!("gemeinsam {f}"));
+        }
+        touch(&dir.join("audio/TEIL_001.mp3"), "fremd");
+        for round in 0..2 {
+            PARKED_NAMES.with(|p| p.borrow_mut().clear());
+            let src = root.join(format!("neu{round}.mp3"));
+            touch(&src, &format!("neu {round}"));
+            let saved = import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap();
+            for f in shared {
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("audio").join(f)).unwrap(),
+                    format!("gemeinsam {f}"),
+                    "Runde {round}"
+                );
+            }
+            assert_eq!(std::fs::read_to_string(dir.join("audio/TEIL_001.mp3")).unwrap(), "fremd");
+            // Nie bewegt: keine gemeinsame Aufnahme und nicht die fremde Datei wurde
+            // beiseitegelegt; in Runde 1 nur der eigene Teil aus Runde 0.
+            let parked = PARKED_NAMES.with(|p| p.borrow().clone());
+            assert!(
+                parked.iter().all(|n| !names_contain(&shared.map(String::from), n) && n != "TEIL_001.mp3"),
+                "Runde {round}: {parked:?}"
+            );
+            assert_eq!(parked.len(), round, "Runde {round}: {parked:?}");
+            let own = tracks_of(saved.audio.as_ref().unwrap());
+            assert!(own.iter().all(|t| !names_contain(&shared.map(String::from), &t.file)), "Runde {round}");
+            assert!(own.iter().all(|t| part_number(&t.file).unwrap() > 100), "Runde {round}");
+            let en = saved.editions.iter().find(|e| e.id == "ed_en").unwrap();
+            let en_files: Vec<String> = tracks_of(en.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
+            assert_eq!(en_files, shared.map(String::from).to_vec());
+        }
+    }
+
+    /// Fehlt die Datei einer gemeinsamen Aufnahme gerade, beginnen die neuen Teile
+    /// trotzdem hinter ihr: kein neuer Teil übernimmt ihren Namen.
+    #[test]
+    fn start_number_counts_a_shared_part_whose_file_is_missing() {
+        let root = scratch("shared-missing");
+        let dir = root.join("book_1");
+        let version = AudioVersion {
+            file: "teil_007.mp3".into(),
+            tracks: vec![AudioTrack { file: "teil_007.mp3".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        b.audio = Some(version.clone());
+        b.editions = ["ed_de", "ed_en"]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| Edition {
+                id: (*id).into(),
+                audio: Some(version.clone()),
+                added_ms: i as f64 + 1.0,
+                ..Default::default()
+            })
+            .collect();
+        write_book(&dir, &b).unwrap();
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        let src = root.join("neu.mp3");
+        touch(&src, "neu");
+        let saved = import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap();
+        let own = tracks_of(saved.audio.as_ref().unwrap());
+        assert_eq!(own[0].file, "teil_008.mp3");
+    }
+
+    #[test]
+    fn import_part_number_ignores_case_and_next_part_number_stays() {
+        assert_eq!(import_part_number("TEIL_100.mp3"), Some(100));
+        assert_eq!(import_part_number("Teil_002.m4a"), Some(2));
+        assert_eq!(import_part_number("teil_099.mp3"), Some(99));
+        assert_eq!(import_part_number("tel_1.mp3"), None);
+        assert_eq!(import_part_number("ä"), None);
+        // Zusammenführen und Anhängen zählen wie in 0.31.27.
+        assert_eq!(part_number("TEIL_100.mp3"), None);
+        let root = scratch("next-part-case");
+        let audio = root.join("audio");
+        touch(&audio.join("teil_099.mp3"), "a");
+        touch(&audio.join("TEIL_100.mp3"), "b");
+        assert_eq!(next_part_number(&audio, &[]), 100);
+    }
+
+    /// Bringt der Abgleich nach der ersten Leseprobe eine Sprachfassung, die einen
+    /// der neuen Namen nutzt (Datei fehlt noch), bricht der Import ab und ändert
+    /// nichts, beim Ersetzen wie beim Anhängen (Codex Runde 9).
+    #[test]
+    fn import_aborts_when_a_new_name_meanwhile_belongs_to_another_edition() {
+        for append in [false, true] {
+            let root = scratch(if append { "shared-race-append" } else { "shared-race-replace" });
+            let dir = root.join("book_1");
+            let own = AudioVersion {
+                file: "teil_050.mp3".into(),
+                tracks: vec![AudioTrack { file: "teil_050.mp3".into(), ..Default::default() }],
+                ..Default::default()
+            };
+            let mut b = book("Buch", &[], None);
+            b.id = "book_1".into();
+            b.audio = Some(own.clone());
+            b.editions = vec![Edition {
+                id: "ed_de".into(),
+                audio: Some(own.clone()),
+                added_ms: 1.0,
+                ..Default::default()
+            }];
+            write_book(&dir, &b).unwrap();
+            touch(&dir.join("audio/teil_050.mp3"), "eigen");
+            // Nicht eingetragen: die neuen Teile beginnen in beiden Arten bei 101.
+            touch(&dir.join("audio/teil_100.mp3"), "fremd");
+            fn add_en(dir: &Path) {
+                    let mut b = read_book(dir).unwrap();
+                    b.editions.push(Edition {
+                        id: "ed_en".into(),
+                        audio: Some(AudioVersion {
+                            file: "Teil_101.Mp3".into(),
+                            tracks: vec![AudioTrack { file: "Teil_101.Mp3".into(), ..Default::default() }],
+                            ..Default::default()
+                        }),
+                        added_ms: 2.0,
+                        ..Default::default()
+                    });
+                    write_book(dir, &b).unwrap();
+                    std::fs::copy(dir.join("buch.json"), dir.parent().unwrap().join("erwartet.json")).unwrap();
+            }
+            AFTER_FIRST_READ.with(|h| h.set(Some(add_en)));
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            let err = import_tracks_core(&root, "book_1", &[src.clone()], append).unwrap_err();
+            assert!(err.contains("teil_101.mp3"), "append={append}: {err}");
+            // Die ganze buch.json ist genau die des Abgleichs.
+            assert_eq!(
+                std::fs::read(dir.join("buch.json")).unwrap(),
+                std::fs::read(root.join("erwartet.json")).unwrap(),
+                "append={append}"
+            );
+            // Die Buchdaten sind genau die des Abgleichs: eigene Fassung unverändert,
+            // die neue Sprachfassung zeigt weiter auf teil_101.mp3.
+            let after = read_book(&dir).unwrap();
+            let own: Vec<String> = tracks_of(after.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
+            assert_eq!(own, vec!["teil_050.mp3".to_string()], "append={append}");
+            let en = after.editions.iter().find(|e| e.id == "ed_en").unwrap();
+            assert_eq!(tracks_of(en.audio.as_ref().unwrap())[0].file, "Teil_101.Mp3");
+            assert_eq!(std::fs::read_to_string(dir.join("audio/teil_050.mp3")).unwrap(), "eigen");
+            assert_eq!(std::fs::read_to_string(dir.join("audio/teil_100.mp3")).unwrap(), "fremd");
+            assert!(!dir.join("audio/teil_101.mp3").exists(), "append={append}");
+            let mut left: Vec<String> = std::fs::read_dir(dir.join("audio"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            left.sort();
+            assert_eq!(left, vec!["teil_050.mp3".to_string(), "teil_100.mp3".to_string()], "append={append}");
+            assert!(src.is_file());
+        }
+    }
+
+    /// Codex Runde 10: eingetragen sind `teil_099.mp3` und `TEIL_101.mp3` (Datei
+    /// fehlt), `TEIL_100.mp3` gehört einer anderen Fassung. Anhängen beginnt bei
+    /// 102; Ersetzen bewegt die gemeinsame Aufnahme nie. Danach dasselbe mit einer
+    /// Änderung nach dem ersten Lesen (eigener `TEIL_102.mp3` ohne Datei): Abbruch.
+    fn codex_r10_book(root: &Path) -> PathBuf {
+        let dir = root.join("book_1");
+        let version = |files: &[&str]| AudioVersion {
+            file: files[0].into(),
+            tracks: files.iter().map(|f| AudioTrack { file: (*f).into(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let own = version(&["teil_099.mp3", "TEIL_101.mp3"]);
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        b.audio = Some(own.clone());
+        b.editions = vec![
+            Edition { id: "ed_de".into(), audio: Some(own), added_ms: 1.0, ..Default::default() },
+            Edition {
+                id: "ed_en".into(),
+                audio: Some(version(&["TEIL_100.mp3"])),
+                added_ms: 2.0,
+                ..Default::default()
+            },
+        ];
+        write_book(&dir, &b).unwrap();
+        touch(&dir.join("audio/teil_099.mp3"), "eigen");
+        touch(&dir.join("audio/TEIL_100.mp3"), "gemeinsam");
+        dir
+    }
+
+    #[test]
+    fn import_numbers_behind_every_registered_name_regardless_of_case() {
+        for append in [true, false] {
+            let root = scratch(if append { "r10-append" } else { "r10-replace" });
+            let dir = codex_r10_book(&root);
+            PARKED_NAMES.with(|p| p.borrow_mut().clear());
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            let saved = import_tracks_core(&root, "book_1", &[src.clone()], append).unwrap();
+            let own: Vec<String> = tracks_of(saved.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
+            if append {
+                assert_eq!(own, vec!["teil_099.mp3", "TEIL_101.mp3", "teil_102.mp3"]);
+                assert_eq!(std::fs::read_to_string(dir.join("audio/teil_099.mp3")).unwrap(), "eigen");
+            } else {
+                // Weichen dürfen nur die eigenen Teile; der neue liegt hinter 100.
+                assert_eq!(own.len(), 1);
+                assert!(import_part_number(&own[0]).unwrap() > 100, "{own:?}");
+            }
+            assert_eq!(std::fs::read_to_string(dir.join("audio/TEIL_100.mp3")).unwrap(), "gemeinsam");
+            let parked = PARKED_NAMES.with(|p| p.borrow().clone());
+            assert!(parked.iter().all(|n| !n.eq_ignore_ascii_case("TEIL_100.mp3")), "{parked:?}");
+            let en = saved.editions.iter().find(|e| e.id == "ed_en").unwrap();
+            assert_eq!(tracks_of(en.audio.as_ref().unwrap())[0].file, "TEIL_100.mp3");
+        }
+    }
+
+    #[test]
+    fn import_aborts_when_an_own_part_is_registered_meanwhile_without_file() {
+        fn add_own(dir: &Path) {
+            let mut b = read_book(dir).unwrap();
+            let mut audio = b.audio.take().unwrap();
+            audio.tracks.push(AudioTrack { file: "TEIL_102.mp3".into(), ..Default::default() });
+            b.audio = Some(audio.clone());
+            b.editions[0].audio = Some(audio);
+            write_book(dir, &b).unwrap();
+            std::fs::copy(dir.join("buch.json"), dir.parent().unwrap().join("erwartet.json")).unwrap();
+        }
+        let root = scratch("r10-race");
+        let dir = codex_r10_book(&root);
+        AFTER_FIRST_READ.with(|h| h.set(Some(add_own)));
+        PARKED_NAMES.with(|p| p.borrow_mut().clear());
+        let src = root.join("neu.mp3");
+        touch(&src, "neu");
+        let err = import_tracks_core(&root, "book_1", &[src.clone()], true).unwrap_err();
+        assert!(err.contains("teil_102.mp3"), "{err}");
+        assert_eq!(
+            std::fs::read(dir.join("buch.json")).unwrap(),
+            std::fs::read(root.join("erwartet.json")).unwrap()
+        );
+        let mut left: Vec<String> = std::fs::read_dir(dir.join("audio"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, vec!["TEIL_100.mp3".to_string(), "teil_099.mp3".to_string()]);
+        assert!(PARKED_NAMES.with(|p| p.borrow().is_empty()));
+        assert!(src.is_file());
+    }
+
+    fn write_pending(dir: &Path, flat: &[&str], edition: &[&str]) {
+        let r = |f: &&str| serde_json::json!({ "blob": format!("b-{f}"), "size": 1, "chunks": 1, "file": f });
+        let side = serde_json::json!({
+            "updated": 0.0,
+            "hash": "",
+            "pending": {
+                "audio": flat.iter().map(r).collect::<Vec<_>>(),
+                "editions": { "ed_en": { "audio": edition.iter().map(r).collect::<Vec<_>>() } }
+            }
+        });
+        std::fs::write(dir.join("sync.json"), serde_json::to_vec(&side).unwrap()).unwrap();
+    }
+
+    fn single_audio_book(root: &Path) -> PathBuf {
+        let dir = root.join("book_1");
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        b.audio = Some(AudioVersion { file: "hoerbuch.mp3".into(), ..Default::default() });
+        write_book(&dir, &b).unwrap();
+        touch(&dir.join("audio/hoerbuch.mp3"), "alt");
+        dir
+    }
+
+    fn audio_listing(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir.join("audio"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Codex Weg X: vorgemerkte Download-Namen vergibt der Mehrteilimport nie,
+    /// flach und je Sprachfassung, ohne Rücksicht auf Groß-/Kleinschreibung.
+    #[test]
+    fn import_never_assigns_a_name_pending_for_download() {
+        // Anhängen (Fall aus Runde 11): TEIL_001.mp3 liegt, teil_002 ist vorgemerkt.
+        for (flat, edition) in [(&["Teil_002.MP3"][..], &[][..]), (&[][..], &["teil_002.mp3"][..])] {
+            let root = scratch("pending-append");
+            let dir = single_audio_book(&root);
+            touch(&dir.join("audio/TEIL_001.mp3"), "fremd");
+            write_pending(&dir, flat, edition);
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            let saved = import_tracks_core(&root, "book_1", &[src.clone()], true).unwrap();
+            let own: Vec<String> = tracks_of(saved.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
+            assert_eq!(own, vec!["hoerbuch.mp3", "teil_003.mp3"], "{flat:?} {edition:?}");
+            assert_eq!(std::fs::read_to_string(dir.join("audio/TEIL_001.mp3")).unwrap(), "fremd");
+        }
+        // Ersetzen: nicht eingetragene teil_001.mp3, Auftrag für die fehlende 003,
+        // zwei neue Dateien: 004 und 005.
+        let root = scratch("pending-replace");
+        let dir = single_audio_book(&root);
+        touch(&dir.join("audio/teil_001.mp3"), "fremd");
+        write_pending(&dir, &["teil_003.mp3"], &[]);
+        let a = root.join("a.mp3");
+        let b = root.join("b.mp3");
+        touch(&a, "a");
+        touch(&b, "b");
+        PARKED_NAMES.with(|p| p.borrow_mut().clear());
+        let saved = import_tracks_core(&root, "book_1", &[a, b], false).unwrap();
+        let own: Vec<String> = tracks_of(saved.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
+        assert_eq!(own, vec!["teil_004.mp3", "teil_005.mp3"]);
+        assert_eq!(std::fs::read_to_string(dir.join("audio/teil_001.mp3")).unwrap(), "fremd");
+        assert_eq!(PARKED_NAMES.with(|p| p.borrow().clone()), vec!["hoerbuch.mp3".to_string()]);
+        // Ein weichender eigener Teil, der vorgemerkt ist, zählt ebenfalls: 002 bleibt frei.
+        let root = scratch("pending-leaving");
+        let dir = root.join("book_1");
+        let mut bk = book("Buch", &[], None);
+        bk.id = "book_1".into();
+        bk.audio = Some(AudioVersion {
+            file: "teil_001.mp3".into(),
+            tracks: ["teil_001.mp3", "teil_002.mp3"]
+                .iter()
+                .map(|f| AudioTrack { file: (*f).into(), ..Default::default() })
+                .collect(),
+            ..Default::default()
+        });
+        write_book(&dir, &bk).unwrap();
+        touch(&dir.join("audio/teil_001.mp3"), "eigen");
+        write_pending(&dir, &["teil_002.mp3"], &[]);
+        let src = root.join("neu.mp3");
+        touch(&src, "neu");
+        let saved = import_tracks_core(&root, "book_1", &[src], false).unwrap();
+        let own: Vec<String> = tracks_of(saved.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
+        assert_eq!(own, vec!["teil_003.mp3"]);
+    }
+
+    /// Unlesbarer Abgleichstand vor dem ersten Mehrteilimport: kein Ordner `audio`
+    /// bleibt zurück.
+    #[test]
+    fn unreadable_sync_state_leaves_no_audio_folder() {
+        let root = scratch("pending-no-audio");
+        let dir = root.join("book_1");
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        write_book(&dir, &b).unwrap();
+        std::fs::write(dir.join("sync.json"), b"{kaputt").unwrap();
+        let src = root.join("neu.mp3");
+        touch(&src, "neu");
+        assert!(import_tracks_core(&root, "book_1", &[src], false).is_err());
+        assert!(!dir.join("audio").exists());
+    }
+
+    /// Scheitert erst die zweite Lesung, bleibt der selbst angelegte Ordner nicht
+    /// liegen; ein schon vorhandener bleibt.
+    #[test]
+    fn late_unreadable_sync_state_removes_only_the_own_empty_audio_folder() {
+        for existed in [false, true] {
+            let root = scratch(&format!("pending-late-folder-{existed}"));
+            let dir = root.join("book_1");
+            let mut b = book("Buch", &[], None);
+            b.id = "book_1".into();
+            write_book(&dir, &b).unwrap();
+            if existed {
+                std::fs::create_dir(dir.join("audio")).unwrap();
+            }
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            AFTER_FIRST_READ.with(|h| h.set(Some(broken_sync_after_first_read)));
+            assert!(import_tracks_core(&root, "book_1", &[src], false).is_err());
+            assert_eq!(dir.join("audio").exists(), existed);
+        }
+    }
+
+    /// lva#1284, Codex Runde 14: ein laufender Abgleich hält den Mehrteilimport auf,
+    /// außer bei einem gerade angelegten Buch ohne Aufnahme und Abgleichstand.
+    #[test]
+    fn multi_part_import_waits_for_a_running_sync_unless_the_book_is_new() {
+        let ms = std::time::Duration::from_millis;
+        let dir = scratch("pause-sync").join("book_1");
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        write_book(&dir, &b).unwrap();
+        let engine = crate::sync::SyncEngine::default();
+        tauri::async_runtime::block_on(async {
+            let run = engine.account_guard().await;
+            assert!(pause_sync(&engine, &dir, ms(20)).await.unwrap().is_none());
+            std::fs::create_dir(dir.join("audio")).unwrap();
+            assert!(pause_sync(&engine, &dir, ms(20)).await.is_err());
+            std::fs::remove_dir(dir.join("audio")).unwrap();
+            std::fs::write(dir.join("sync.json"), b"{}").unwrap();
+            assert!(pause_sync(&engine, &dir, ms(20)).await.is_err());
+            drop(run);
+            let import = pause_sync(&engine, &dir, ms(20)).await.unwrap();
+            assert!(import.is_some());
+            // Umgekehrt beginnt kein Lauf, solange der Import die Sperre hält.
+            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_err());
+            drop(import);
+            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_ok());
+            // Auch ein Absturz im Import gibt die Sperre frei.
+            // Aufbau wie im Befehl: Sperre im Hintergrundauftrag.
+            let engine = std::sync::Arc::new(engine);
+            let (engine2, dir2) = (engine.clone(), dir.clone());
+            let crashed = tauri::async_runtime::spawn_blocking(move || {
+                let run = tauri::async_runtime::block_on(pause_sync(&engine2, &dir2, ms(20)));
+                let run = run.unwrap();
+                assert!(run.is_some());
+                panic!("Import");
+            })
+            .await;
+            assert!(crashed.is_err());
+            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_ok());
+        });
+    }
+
+    fn pending_after_first_read(dir: &Path) {
+        write_pending(dir, &[], &["TEIL_003.mp3"]);
+        std::fs::copy(dir.join("sync.json"), dir.parent().unwrap().join("sync-erwartet.json")).unwrap();
+    }
+
+    /// lva#1284, Codex Runde 15: Der Abgleich ergänzt das eben noch neue Buch, bevor
+    /// der Import beginnt, und verliert danach die Vormerkung. Ohne Laufsperre kein
+    /// Import mit höherer Nummer; mit Laufsperre oder bei 1 beginnend schon.
+    #[test]
+    fn import_without_paused_sync_never_uses_higher_numbers() {
+        for (n, (known, paused, ok)) in
+            [(true, false, false), (true, true, true), (false, false, true)].into_iter().enumerate()
+        {
+            let root = scratch(&format!("unpaused-{n}"));
+            let dir = root.join("book_1");
+            let mut b = book("Buch", &[], None);
+            if known {
+                b.audio = Some(AudioVersion { file: "teil_002.mp3".into(), ..Default::default() });
+            }
+            b.id = "book_1".into();
+            write_book(&dir, &b).unwrap();
+            let before = std::fs::read(dir.join("buch.json")).unwrap();
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            let r = import_tracks_with(&root, "book_1", &[src], true, paused);
+            assert_eq!(r.is_ok(), ok, "Fall {n}");
+            if !ok {
+                assert!(!dir.join("audio").exists());
+                let after = std::fs::read(dir.join("buch.json")).unwrap();
+                assert_eq!(before, after);
+            } else if !known {
+                assert!(dir.join("audio").join("teil_001.mp3").is_file());
+            }
+        }
+    }
+
+    fn broken_sync_after_first_read(dir: &Path) {
+        std::fs::write(dir.join("sync.json"), b"{kaputt").unwrap();
+    }
+
+    /// Nachträgliche Vormerkung (gemischt geschrieben) und unlesbarer
+    /// Abgleichstand nach der ersten Leseprobe sowie von Anfang an: Abbruch,
+    /// Buchdaten, Dateien und Abgleichstand unverändert, nichts beiseitegelegt.
+    #[test]
+    fn import_aborts_on_late_pending_name_or_unreadable_sync_state() {
+        type Hook = Option<fn(&Path)>;
+        let cases: [(&str, Hook, bool, bool); 4] = [
+            ("late-append", Some(pending_after_first_read), true, false),
+            ("late-replace", Some(pending_after_first_read), false, false),
+            ("broken-late", Some(broken_sync_after_first_read), true, true),
+            ("broken-start", None, false, true),
+        ];
+        for (name, hook, append, broken) in cases {
+            let root = scratch(&format!("pending-{name}"));
+            let dir = single_audio_book(&root);
+            touch(&dir.join("audio/TEIL_001.mp3"), "fremd");
+            // Mit dem fremden Teil 002 beginnen beide Arten bei 003.
+            touch(&dir.join("audio/teil_002.mp3"), "fremd2");
+            if hook.is_none() {
+                std::fs::write(dir.join("sync.json"), b"{kaputt").unwrap();
+            }
+            let before_book = std::fs::read(dir.join("buch.json")).unwrap();
+            let before_files = audio_listing(&dir);
+            AFTER_FIRST_READ.with(|h| h.set(hook));
+            PARKED_NAMES.with(|p| p.borrow_mut().clear());
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            let err = import_tracks_core(&root, "book_1", &[src.clone()], append).unwrap_err();
+            if broken {
+                assert!(err.contains("Abgleichstand"), "{name}: {err}");
+            } else {
+                assert!(err.contains("teil_003.mp3"), "{name}: {err}");
+                assert_eq!(
+                    std::fs::read(dir.join("sync.json")).unwrap(),
+                    std::fs::read(root.join("sync-erwartet.json")).unwrap(),
+                    "{name}"
+                );
+            }
+            assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), before_book, "{name}");
+            assert_eq!(audio_listing(&dir), before_files, "{name}");
+            assert_eq!(std::fs::read_to_string(dir.join("audio/hoerbuch.mp3")).unwrap(), "alt");
+            assert!(PARKED_NAMES.with(|p| p.borrow().is_empty()), "{name}");
+            assert!(src.is_file());
+            AFTER_FIRST_READ.with(|h| h.set(None));
+        }
+    }
+
+    /// Mehrteilimport in ein gerade unlesbares Buch: dieselbe Meldung wie beim
+    /// Einzelimport, nichts kopiert, nichts gelöscht.
+    #[test]
+    fn tracks_import_into_an_unreadable_book_says_so() {
+        let root = scratch("tracks-unreadable");
+        let dir = root.join("book_1");
+        touch(&dir.join("buch.json"), "{kaputt");
+        touch(&dir.join("audio/teil_001.mp3"), "alt");
+        let src = root.join("quelle.mp3");
+        touch(&src, "neu");
+        let err = import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap_err();
+        assert!(err.contains("nicht lesbar"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join("buch.json")).unwrap(), "{kaputt");
+        assert_eq!(std::fs::read_to_string(dir.join("audio/teil_001.mp3")).unwrap(), "alt");
+        assert!(src.is_file());
     }
 
     #[test]
