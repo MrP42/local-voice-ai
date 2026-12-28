@@ -178,14 +178,41 @@ test.beforeEach(async ({ page }) => {
             return hit ?? null;
           }
           if (cmd === "tts_cached_translation") return null;
+          if (cmd === "tts_translate_job") {
+            // lva#1256: Kennung und Seite des laufenden Auftrags.
+            const x = window as unknown as { __auftrag?: string };
+            if (!x.__auftrag) return null;
+            return {
+              jobId: "auftrag-1",
+              pageId: x.__auftrag,
+              lang: args?.targetLang,
+              textKey: "k",
+              done: 1,
+              total: 41,
+              chapters: 18,
+              workers: [],
+              partial: "",
+              error: null,
+              running: true,
+              warnings: [],
+            };
+          }
           if (cmd === "tts_translate")
             return new Promise((done, fail) => {
               const x = window as unknown as {
+                __auftrag?: string;
                 __finishTranslate: (v: string) => void;
                 __failTranslate: (e: string) => void;
               };
-              x.__finishTranslate = (v) => done(v);
-              x.__failTranslate = (e) => fail(e);
+              x.__auftrag = String(args?.pageId);
+              x.__finishTranslate = (v) => {
+                delete x.__auftrag;
+                done(v);
+              };
+              x.__failTranslate = (e) => {
+                delete x.__auftrag;
+                fail(e);
+              };
             });
           if (cmd === "library_progress_load")
             return (

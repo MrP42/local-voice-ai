@@ -111,17 +111,8 @@ async function setup(page: Page, theme: "light" | "dark") {
           }
           if (cmd === "plugin:updater|install") {
             calls.push([cmd, args]);
-            await new Promise((r) => setTimeout(r, (updateState.__LV_INSTALL_MS as number | undefined) ?? 0));
             if (updateState.__LV_INSTALL_FAIL) throw new Error("update_test_failed");
             return null;
-          }
-          // lva#1256: Beenden. `__LV_ANTWORT=false`: die Anfrage ist überholt.
-          if (cmd === "beenden_antworten") {
-            calls.push([cmd, args]);
-            return (
-              (window as unknown as { __LV_ANTWORT?: boolean }).__LV_ANTWORT ??
-              true
-            );
           }
           if (cmd === "get_selected_model") return "";
           if (cmd === "meetings_is_recording" || cmd === "is_recording")
@@ -654,7 +645,7 @@ test("Update H3: vorgemerktes Angebot erscheint beim Frei-Event", async ({ page 
 for (const fail of [false, true]) {
   test(`Update H3: Download vor Gate, begin vor install, Fehlerfreigabe ${fail}`, async ({ page }) => {
     await setup(page, "light");
-    await page.addInitScript((fail) => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_REC: true, __LV_INSTALL_FAIL: fail, __LV_INSTALL_MS: 1500 }); }, fail);
+    await page.addInitScript((fail) => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0", __LV_REC: true, __LV_INSTALL_FAIL: fail }); }, fail);
     await page.goto("/");
     await expect(page.getByTestId("footer-version")).toContainText("↑");
     await page.getByTestId("footer-version").click();
@@ -666,63 +657,14 @@ for (const fail of [false, true]) {
       state.__LV_REC = false;
       state.__lvEmit("lv-update-gate", { belegt: false });
     });
-    // lva#1256: während der Installation gesperrt, ohne „Wird gespeichert …“ darüber.
-    await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:updater|install")).toBe(true);
-    await page.waitForTimeout(700);
-    await expect(page.getByTestId("eingabe-sperre")).toHaveCount(0);
-    expect(await page.evaluate(() => document.body.inert)).toBe(true);
     await expect.poll(async () => (await callsOf(page)).some(([c]) => c === (fail ? "update_install_abort" : "plugin:process|restart"))).toBe(true);
     const calls = (await callsOf(page)).map(([c]) => c);
     expect(calls.indexOf("plugin:updater|download")).toBeLessThan(calls.indexOf("update_install_begin"));
     expect(calls.lastIndexOf("update_install_begin")).toBeLessThan(calls.indexOf("update_install_commit"));
     expect(calls.indexOf("update_install_commit")).toBeLessThan(calls.indexOf("plugin:updater|install"));
     expect(calls.includes("plugin:process|restart")).toBe(!fail);
-    // lva#1256: bis zum Neustart keine Eingaben; nach dem Abbruch wieder frei.
-    await expect
-      .poll(() => page.evaluate(() => document.body.inert))
-      .toBe(!fail);
   });
 }
-
-test("Update: ein im Dialog abgebrochenes Beenden hebt die Sperre der Installation nicht auf (lva#1256)", async ({
-  page,
-}) => {
-  await setup(page, "light");
-  await page.addInitScript(() => {
-    Object.assign(window, {
-      __LV_ONLINE: true,
-      __LV_ONLINE_VERSION: "0.31.0",
-      __LV_INSTALL_MS: 8000,
-      __LV_ANTWORT: false,
-    });
-  });
-  await page.goto("/");
-  // Ohne laufende Aufnahme fragt die App selbst.
-  await page.getByTestId("update-install").click();
-  await expect
-    .poll(async () =>
-      (await callsOf(page)).some(([c]) => c === "plugin:updater|install"),
-    )
-    .toBe(true);
-  const emit = (name: string, payload: number) =>
-    page.evaluate(
-      ([name, payload]) =>
-        (
-          window as unknown as { __lvEmit: (e: string, p: unknown) => void }
-        ).__lvEmit(name as string, payload),
-      [name, payload] as const,
-    );
-  await emit("app-beenden-angefragt", 1);
-  await expect
-    .poll(async () =>
-      (await callsOf(page)).some(([c]) => c === "beenden_antworten"),
-    )
-    .toBe(true);
-  // Im nativen Dialog abgebrochen: nur die Sperre dieser Anfrage geht.
-  await emit("app-beenden-abgebrochen", 1);
-  await page.waitForTimeout(300);
-  expect(await page.evaluate(() => document.body.inert)).toBe(true);
-});
 
 // 29.11.2026: Fenster per Klick auf die Version geöffnet (nicht automatisch gefragt), Gate frei.
 // Der erste Klick auf „Jetzt installieren“ schloss das Fenster, die automatische Nachfrage

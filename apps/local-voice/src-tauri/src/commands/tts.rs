@@ -313,9 +313,11 @@ pub async fn tts_translate(
     app: AppHandle,
     text: String,
     target_lang: String,
+    page_id: Option<String>,
 ) -> Result<String, String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_text(&text, &target_lang).await
+    tts.translate_text(&text, &target_lang, page_id.as_deref())
+        .await
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
@@ -374,11 +376,11 @@ pub fn tts_store_translation(
 
 /// Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (lva#1249). Die Oberfläche
 /// bietet sie auf Nachfrage an; übernommen wird sie mit `tts_store_translation` der Seite.
-#[tauri::command]
-#[specta::specta]
 ///
 /// Mit Seite: kein Angebot, sobald diese Seite eine eigene Korrektur hat; eine maschinelle
 /// Fassung verdeckt es nicht.
+#[tauri::command]
+#[specta::specta]
 pub fn tts_earlier_translation(
     app: AppHandle,
     page_id: Option<String>,
@@ -387,6 +389,24 @@ pub fn tts_earlier_translation(
 ) -> Option<String> {
     app.state::<Arc<TtsManager>>()
         .earlier_translation(page_id.as_deref(), &text, &target_lang)
+}
+
+/// Die Fassung v2 (bis lva#1249, ohne Seite) als Korrektur dieser Seite übernehmen
+/// (lva#1256). Aufgerufen, wenn die Seite die Sprache als übersetzt führt und
+/// `tts_cached_translation` nichts liefert. `texts[0]` ist das Original, weitere
+/// sind ältere Schreibweisen davon (ohne Seitenmarken).
+///
+/// `None`: nichts zu übernehmen. Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“.
+#[tauri::command]
+#[specta::specta]
+pub fn tts_adopt_earlier_translation(
+    app: AppHandle,
+    page_id: String,
+    texts: Vec<String>,
+    target_lang: String,
+) -> Result<Option<String>, String> {
+    app.state::<Arc<TtsManager>>()
+        .adopt_earlier_translation(&page_id, &texts, &target_lang)
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.
@@ -636,17 +656,28 @@ pub fn tts_piper_voice_for_text(app: AppHandle, text: String) -> Option<String> 
 }
 
 /// Laufende Übersetzung (`translation`) oder Zusammenfassung (`summary`)
-/// abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet.
+/// abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet. Die
+/// Übersetzung nur mit ihrer Kennung aus `tts_translate_job` (`job_id`); läuft
+/// ein anderer Auftrag oder keiner, bleibt er unberührt (`job_mismatch`).
 #[tauri::command]
 #[specta::specta]
-pub fn tts_transform_cancel(kind: String) {
+pub fn tts_transform_cancel(
+    app: AppHandle,
+    kind: String,
+    job_id: Option<String>,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     match kind.as_str() {
-        "translation" => crate::translator::TRANSLATE_CANCEL.store(true, Ordering::SeqCst),
+        "translation" => {
+            return app
+                .state::<Arc<TtsManager>>()
+                .cancel_translation(job_id.as_deref().unwrap_or_default())
+        }
         "summary" => crate::summarizer::SUMMARY_CANCEL.store(true, Ordering::SeqCst),
         "assist" => crate::summarizer::ASSIST_CANCEL.store(true, Ordering::SeqCst),
         _ => {}
     }
+    Ok(())
 }
 
 /// Text fürs Vorlesen aufbereiten (Seitenzahlen, Kopfzeilen, Trennungen

@@ -35,6 +35,11 @@ test("translation check rejects duplicates in reference and other locales, with 
   const checker = readFileSync(new URL("./check-translations.ts", import.meta.url), "utf8")
     .replace(/^import .*;\r?\n/gm, "")
     .replace(/const __dirname = .*;/, 'const __dirname = ".";');
+  const languages = JSON.parse(
+    readFileSync(new URL("../src/i18n/languages.json", import.meta.url), "utf8"),
+  ).map((language) => ({ ...language, freigegeben: ["de", "en"].includes(language.code) }));
+  const manifest = JSON.stringify(languages);
+  const codes = languages.map((language) => language.code);
   const run = (source, duplicateLang) => {
     let exitCode;
     const stop = new Error("synthetic exit");
@@ -42,11 +47,11 @@ test("translation check rejects duplicates in reference and other locales, with 
       path,
       parseUniqueJson: parse,
       fs: {
-        readdirSync: () => ["en", "de"].map((name) => ({ name, isDirectory: () => true })),
-        readFileSync: (file) => file.includes(`${path.sep}${duplicateLang}${path.sep}`) ? '{"key":"one","key":"two"}' : '{"key":"two"}',
+        readdirSync: () => codes.map((name) => ({ name, isDirectory: () => true })),
+        readFileSync: (file) => file.endsWith("languages.json") ? manifest : file.includes(`${path.sep}${duplicateLang}${path.sep}`) ? '{"key":"one","key":"two"}' : '{"key":"two"}',
       },
       console: { log() {}, error() {} },
-      process: { exit(code) { exitCode = code; throw stop; } },
+      process: { argv: [], exit(code) { exitCode = code; throw stop; } },
     };
     assert.throws(() => runInNewContext(stripTypeScriptTypes(source), sandbox), (error) => error === stop);
     return exitCode;

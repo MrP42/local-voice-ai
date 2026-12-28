@@ -17,31 +17,6 @@ async deepLinkReady() : Promise<void> {
 async systemDoppelklickzeit() : Promise<number> {
     return await TAURI_INVOKE("system_doppelklickzeit");
 },
-/**
- * Antwort auf „app-beenden-angefragt“: gesichert beendet, sonst kommt das Fenster nach vorn.
- * `false`: die Anfrage ist überholt (Frist abgelaufen oder neuer Versuch).
- */
-async beendenAntworten(nr: number, gesichert: boolean) : Promise<boolean> {
-    return await TAURI_INVOKE("beenden_antworten", { nr, gesichert });
-},
-/**
- * „Trotzdem beenden“ nach der Verlustwarnung, nur für den aktuellen Versuch.
- */
-async beendenTrotzdem(nr: number) : Promise<boolean> {
-    return await TAURI_INVOKE("beenden_trotzdem", { nr });
-},
-/**
- * „Erneut versuchen“: eine neue Anfrage mit neuer Nummer und neuer Frist.
- */
-async beendenErneut() : Promise<void> {
-    await TAURI_INVOKE("beenden_erneut");
-},
-/**
- * Noch offene Anfrage; die Oberfläche holt sie beim Anmelden nach.
- */
-async beendenOffen() : Promise<number | null> {
-    return await TAURI_INVOKE("beenden_offen");
-},
 async changeBinding(id: string, binding: string) : Promise<Result<BindingResponse, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_binding", { id, binding }) };
@@ -7284,9 +7259,9 @@ async ttsServerKill() : Promise<Result<string, string>> {
  * Text uebersetzen, ohne ihn abzuspielen. Zwischengespeichert je Text und
  * Sprache; laeuft der Fish-Server, rechnet die Uebersetzung auf der CPU.
  */
-async ttsTranslate(text: string, targetLang: string) : Promise<Result<string, string>> {
+async ttsTranslate(text: string, targetLang: string, pageId: string | null) : Promise<Result<string, string>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang }) };
+    return { status: "ok", data: await TAURI_INVOKE("tts_translate", { text, targetLang, pageId }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -8435,10 +8410,17 @@ async ttsSummarizeText(text: string, options: SummaryOptions) : Promise<Result<s
 },
 /**
  * Laufende Übersetzung (`translation`) oder Zusammenfassung (`summary`)
- * abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet.
+ * abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet. Die
+ * Übersetzung nur mit ihrer Kennung aus `tts_translate_job` (`job_id`); läuft
+ * ein anderer Auftrag oder keiner, bleibt er unberührt (`job_mismatch`).
  */
-async ttsTransformCancel(kind: string) : Promise<void> {
-    await TAURI_INVOKE("tts_transform_cancel", { kind });
+async ttsTransformCancel(kind: string, jobId: string | null) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_transform_cancel", { kind, jobId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Stimme oder Engine wurden umgestellt: sofort gelten lassen, auch mitten im
@@ -8469,6 +8451,22 @@ async ttsStoreTranslation(pageId: string, text: string, targetLang: string, tran
  */
 async ttsEarlierTranslation(pageId: string | null, text: string, targetLang: string) : Promise<string | null> {
     return await TAURI_INVOKE("tts_earlier_translation", { pageId, text, targetLang });
+},
+/**
+ * Die Fassung v2 (bis lva#1249, ohne Seite) als Korrektur dieser Seite übernehmen
+ * (lva#1256). Aufgerufen, wenn die Seite die Sprache als übersetzt führt und
+ * `tts_cached_translation` nichts liefert. `texts[0]` ist das Original, weitere
+ * sind ältere Schreibweisen davon (ohne Seitenmarken).
+ * 
+ * `None`: nichts zu übernehmen. Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“.
+ */
+async ttsAdoptEarlierTranslation(pageId: string, texts: string[], targetLang: string) : Promise<Result<string | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("tts_adopt_earlier_translation", { pageId, texts, targetLang }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Die Piper-Stimme, die diesen Text tatsaechlich liest, wenn die automatische
@@ -17152,7 +17150,15 @@ flagged: number }
  * Backend: schließt die Oberfläche, läuft er weiter, und sie holt sich den
  * Stand mit `tts_translate_job` wieder.
  */
-export type TranslateJob = { lang: string;
+export type TranslateJob = {
+/**
+ * Kennung des Auftrags: ein Abbruch trifft nur diese (lva#1256).
+ */
+jobId: string;
+/**
+ * Seite, für die er gestartet wurde.
+ */
+pageId: string | null; lang: string;
 /**
  * Schlüssel des Originaltexts (wie der Dateiname im Ganztext-Cache).
  */

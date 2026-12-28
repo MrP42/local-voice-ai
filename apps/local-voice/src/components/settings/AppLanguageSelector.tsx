@@ -1,12 +1,15 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { Dropdown } from "../ui/Dropdown";
+import { Dropdown, type DropdownOption } from "../ui/Dropdown";
 import { SettingContainer } from "../ui/SettingContainer";
+import { SUPPORTED_LANGUAGES, type SupportedLanguageCode } from "../../i18n";
 import {
-  SUPPORTED_LANGUAGES,
-  getSupportedLanguage,
-  type SupportedLanguageCode,
-} from "../../i18n";
+  LANGUAGE_METADATA,
+  isReleased,
+  resolveLanguage,
+} from "@/i18n/languages";
+import { chooseLanguage } from "@/i18n/chooseLanguage";
+import { useLanguageChoice } from "@/i18n/languageChoice";
 import { useSettings } from "@/hooks/useSettings";
 
 interface AppLanguageSelectorProps {
@@ -17,20 +20,30 @@ interface AppLanguageSelectorProps {
 export const AppLanguageSelector: React.FC<AppLanguageSelectorProps> =
   React.memo(({ descriptionMode = "tooltip", grouped = false }) => {
     const { t, i18n } = useTranslation();
-    const { settings, updateSetting } = useSettings();
+    const { settings } = useSettings();
+    const pending = useLanguageChoice((s) => s.pending);
 
-    const currentLanguage = (getSupportedLanguage(settings?.app_language) ||
+    const currentLanguage = (resolveLanguage(settings?.app_language) ||
       i18n.language) as SupportedLanguageCode;
 
-    const languageOptions = SUPPORTED_LANGUAGES.map((lang) => ({
-      value: lang.code,
-      label: `${lang.nativeName} (${lang.name})`,
-    }));
+    const languageOptions: DropdownOption[] = SUPPORTED_LANGUAGES.map(
+      (lang) => ({
+        value: lang.code,
+        label: `${lang.nativeName} (${lang.name})`,
+      }),
+    );
 
-    const handleLanguageChange = (langCode: string) => {
-      i18n.changeLanguage(langCode);
-      updateSetting("app_language", langCode);
-    };
+    // Eine gespeicherte, nicht freigegebene Sprache bleibt sichtbar (lva#1265): nicht
+    // wählbar, und nur eine ausdrückliche andere Wahl ersetzt sie.
+    const stored = LANGUAGE_METADATA[currentLanguage];
+    if (stored && !isReleased(stored.code))
+      languageOptions.unshift({
+        value: stored.code,
+        label: t("appLanguage.notReleased", {
+          language: `${stored.nativeName} (${stored.name})`,
+        }),
+        disabled: true,
+      });
 
     return (
       <SettingContainer
@@ -42,7 +55,8 @@ export const AppLanguageSelector: React.FC<AppLanguageSelectorProps> =
         <Dropdown
           options={languageOptions}
           selectedValue={currentLanguage}
-          onSelect={handleLanguageChange}
+          disabled={pending}
+          onSelect={(code) => void chooseLanguage(code)}
         />
       </SettingContainer>
     );

@@ -14,7 +14,6 @@ import {
 } from "@/lib/voices/replaceSpeaker";
 import { getPageStateStore } from "@/lib/reader/pageStore";
 import { providerVoiceValue } from "../providers/providerModel";
-import { alsMutation } from "@/lib/mutationen";
 
 interface Props {
   open: boolean;
@@ -207,10 +206,7 @@ export const ReplaceSpeakerDialog: React.FC<Props> = ({
     };
   }, [from, to, speakers, providerId, active, others]);
 
-  // Ersetzt über mehrere Seiten und am Ende im offenen Feld: eine laufende
-  // Mutation, auf die das Sichern vor dem Beenden wartet (lva#1256).
-  const apply = () => alsMutation(ersetze);
-  const ersetze = async () => {
+  const apply = async () => {
     if (!from || !to || from.id === to.id) return;
     setBusy(true);
     const fromValue = valueOf(providerId, from);

@@ -197,6 +197,11 @@ test.beforeEach(async ({ page }) => {
             ((w as { __saved?: unknown[] }).__saved ??= []).push(args);
             return null;
           }
+          // lva#1256: Bestand aus main: nur die Datei der Fassung v2 (`__v2`).
+          const v2 = (w as { __v2?: string }).__v2;
+          if (cmd === "tts_adopt_earlier_translation")
+            return args?.targetLang === "English" ? (v2 ?? null) : null;
+          if (cmd === "tts_cached_translation" && v2) return null;
           if (cmd === "tts_cached_translation")
             return args?.targetLang === "English"
               ? "# Effi Briest\n\nIn front of the manor."
@@ -262,6 +267,9 @@ test.beforeEach(async ({ page }) => {
                   language: args?.targetLang ?? null,
                 });
             });
+          // lva#1256: Kennung und Seite des Auftrags, wenn der Test sie setzt.
+          if (cmd === "tts_translate_job")
+            return (w as { __auftrag?: unknown }).__auftrag ?? null;
           if (cmd === "tts_translate")
             return new Promise((resolve) => {
               (w as { __finishTranslate?: () => void }).__finishTranslate =
@@ -817,6 +825,36 @@ test("Übersetzen aus der Bibliothek: läuft im Hintergrund und trägt die Sprac
   await expect(page.getByText(/ist fertig/)).toBeVisible();
 });
 
+test("Übersetzen aus der Bibliothek abbrechen: erst mit bestätigter Auftragskennung (lva#1256)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-more-book_1").click();
+  await page.getByTestId("library-ki-translate-book_1").click();
+  await page.getByTestId("ki-create-start").click();
+  await expect(page.getByTestId("library-kijob-row")).toBeVisible();
+  await expect
+    .poll(async () => (await calls(page, "tts_translate")).length)
+    .toBe(1);
+  const [call] = await calls(page, "tts_translate");
+  expect(call.pageId).toBe("page_1");
+  await expect(page.getByTestId("library-kijob-cancel")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { __auftrag: unknown }).__auftrag = {
+      jobId: "auftrag-7",
+      pageId: "page_1",
+      running: true,
+      partial: "",
+      error: null,
+    };
+  });
+  await page.getByTestId("library-kijob-cancel").click();
+  await expect
+    .poll(async () => await calls(page, "tts_transform_cancel"))
+    .toEqual([{ kind: "translation", jobId: "auftrag-7" }]);
+});
+
 test("Kurzbuch aus der Bibliothek: Kern-Aufruf mit Vorlage und Sprache, ohne Vorlesen zu öffnen", async ({
   page,
 }) => {
@@ -1023,6 +1061,32 @@ test("Exportieren: Übersetzung als EPUB und Buchtext als PDF in einen Ordner", 
     "Theodor Fontane",
   ]);
   await expect(page.getByTestId("export-reveal")).toBeVisible();
+});
+
+test("Bestand aus main: Fassungen und Export zeigen die übernommene Übersetzung (lva#1256)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    const w = window as unknown as { __pick: string; __v2: string };
+    w.__pick = "C:/Export";
+    w.__v2 = "# Effi Briest\n\nThe old corrected manor.";
+  });
+  await page.goto("/");
+  await page.getByTestId("library-more-book_1").click();
+  await page.getByTestId("library-export-book_1").click();
+  await expect(page.getByTestId("export-dialog")).toBeVisible();
+  const translation = page.getByTestId("export-row-translation");
+  await translation.getByRole("checkbox").check();
+  await page.getByTestId("export-run").click();
+  await expect(page.getByTestId("export-state-translation")).toContainText(
+    "gespeichert",
+  );
+  const exported = await calls(page, "library_export_text");
+  expect(exported[1].markdown).toContain("The old corrected manor.");
+  const [erste] = await calls(page, "tts_adopt_earlier_translation");
+  expect(erste.pageId).toBe("page_1");
+  expect(erste.targetLang).toBe("English");
 });
 
 test("Exportieren: Hörbuch als M4B mit ffmpeg", async ({ page }) => {
@@ -1448,74 +1512,3 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 }
-
-// lva#1256 (Befund 7): wie beim Export geht Ungeschriebenes vor dem Kerntext.
-test("Kurzbuch-Karte zeigt die noch ungeschriebene Änderung, nicht den alten Kerntext (lva#1256)", async ({
-  page,
-}) => {
-  const gliederung = (aussagen: string[]) =>
-    [
-      "## Worum es geht",
-      "",
-      "Eine Ehe und ihre Folgen.",
-      "",
-      "## Für wen",
-      "",
-      "- Alle",
-      "",
-      ...aussagen.flatMap((a) => [`## ${a}`, "", "Text.", ""]),
-      "## Fazit",
-      "",
-      "Ende.",
-    ].join("\n");
-  await page.addInitScript(
-    (kern) => {
-      const w = window as unknown as Record<string, unknown>;
-      w.__kidocs = [
-        {
-          id: "01KURZBUCH000000000000000001",
-          title: "Kurzbuch",
-          template_id: "builtin:kurzbuch",
-          template_title: "Kurzbuch",
-          source: { kind: "book" },
-          source_label: "Ganzes Buch",
-          created_ms: 1,
-          modified_ms: 1,
-          words: 40,
-          model: "ollama/x",
-        },
-      ];
-      w.__docText = kern;
-      const bruecke = (
-        window as unknown as {
-          __TAURI_INTERNALS__: {
-            invoke: (cmd: string, args?: unknown) => Promise<unknown>;
-          };
-        }
-      ).__TAURI_INTERNALS__;
-      const invoke = bruecke.invoke;
-      bruecke.invoke = async (cmd, args) => {
-        if (cmd === "book_ai_document_update") throw "Datenträger voll";
-        return invoke(cmd, args);
-      };
-    },
-    gliederung(["Pflicht: Eins."]),
-  );
-  await page.goto("/");
-  await page.evaluate(
-    async (text) => {
-      const ablage = await import("/src/lib/reader/dokumentAblageApp.ts");
-      ablage.dokumentAblage.vormerken(
-        { seite: "page_1", id: "01KURZBUCH000000000000000001" },
-        text,
-      );
-    },
-    gliederung(["Pflicht: Eins.", "Folgen: Zwei.", "Wandel: Drei."]),
-  );
-  await page
-    .getByRole("button", { name: "„Effi Briest“: Details öffnen" })
-    .click();
-  await expect(page.getByRole("region", { name: "Kurzbuch" })).toContainText(
-    "3 Kernaussagen",
-  );
-});

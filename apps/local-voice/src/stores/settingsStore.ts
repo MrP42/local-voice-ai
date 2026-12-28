@@ -391,6 +391,11 @@ const settingUpdaters: {
     ),
 };
 
+/** Nummer der jüngsten Leseanfrage von `refreshSettings`. */
+let refreshRun = 0;
+/** Nummer der Anfrage, deren Stand gezeigt wird. */
+let shownRun = 0;
+
 export const useSettingsStore = create<SettingsStore>()(
   subscribeWithSelector((set, get) => ({
     settings: null,
@@ -420,9 +425,13 @@ export const useSettingsStore = create<SettingsStore>()(
 
     // Load settings from store
     refreshSettings: async () => {
+      const run = ++refreshRun;
       try {
         const result = await commands.getAppSettings();
+        // Ein jüngerer Stand ist schon da: Er gilt.
+        if (run < shownRun) return;
         if (result.status === "ok") {
+          shownRun = run;
           const settings = result.data;
           const normalizedSettings: Settings = {
             ...settings,

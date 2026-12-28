@@ -37,6 +37,8 @@ import { WindowControls } from "./components/shell/WindowControls";
 import { ShellProfil, useShellKuerzel } from "./components/shell/ShellProfil";
 import { ModelUpdateGate } from "./components/llm/ModelUpdateGate";
 import { IntroTour } from "./components/intro-tour/IntroTour";
+import { LanguageNotice } from "./components/LanguageNotice";
+import { showStoredLanguage } from "@/i18n/chooseLanguage";
 import {
   startFirstRunDictation,
   useFirstRunModelSelection,
@@ -52,8 +54,7 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
-import { installBeendenBruecke } from "./lib/beenden";
-import { BeendenVerlustfrage } from "./components/BeendenVerlustfrage";
+import { KorrekturVerwaist } from "./components/KorrekturVerwaist";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -326,8 +327,6 @@ function App() {
 
   // Hauptgespräch per Tastenkürzel: läuft im Hauptfenster, auch wenn es verborgen ist.
   useEffect(() => installMainCallBridge(), []);
-  // „Beenden“ wartet, bis alle offenen Texte gesichert sind (lva#1256).
-  useEffect(() => installBeendenBruecke(), []);
 
   // "Vorbereiten" im Hinweisfenster (M5-P5e): das Hauptfenster kommt nach vorn
   // (Backend), hier wechselt es zu den Aufnahmen. Den Brief oeffnet dort die
@@ -345,15 +344,14 @@ function App() {
 
   // Der Geraete-Sync hat Einstellungen von einem anderen Geraet uebernommen:
   // den Store neu lesen, sonst zeigt die Oberflaeche den alten Stand.
-  const refreshSettings = useSettingsStore((state) => state.refreshSettings);
   useEffect(() => {
     const unlisten = listen("sync-changed", () => {
-      void refreshSettings();
+      void showStoredLanguage();
     });
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [refreshSettings]);
+  }, []);
 
   // Listen for paste failures and show a toast.
   // The technical error detail is logged to the app log on the Rust side
@@ -550,8 +548,6 @@ function App() {
           // Aktion als erkennbarer Knopf, nicht als blasser Text.
           actionButton:
             "shrink-0 rounded-md bg-[var(--colorBrandBackground)] text-[var(--colorNeutralForegroundOnBrand)] font-medium px-3 py-1.5 min-h-[32px] hover:bg-[var(--colorBrandBackgroundHover)]",
-          cancelButton:
-            "shrink-0 rounded-md border border-mid-gray/40 font-medium px-3 py-1.5 min-h-[32px] hover:bg-mid-gray/15",
         },
       }}
     />
@@ -637,6 +633,7 @@ function App() {
           />
           <WindowControls />
         </header>
+        <LanguageNotice />
         <div className="workspace-shell flex-1 flex overflow-hidden">
           <Sidebar
             activeSection={
@@ -739,7 +736,7 @@ function App() {
       <TitleContextSlotContext.Provider value={kontextSlot}>
         <HelpDockSlotContext.Provider value={helpDock}>
           {toaster}
-          <BeendenVerlustfrage />
+          <KorrekturVerwaist />
           {content}
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>

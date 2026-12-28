@@ -14,7 +14,6 @@ import {
   parseKurzbuch,
   type Kurzbuch,
 } from "@/lib/kurzbuch/kurzbuch";
-import { leseDokument } from "@/lib/reader/dokumentAblageApp";
 import { openKiDocInReader } from "@/lib/library/books";
 import {
   cancelBookJob,
@@ -131,10 +130,9 @@ export function KurzbuchCard({
     setFound(null);
     if (!page || !doc) return;
     let alive = true;
-    // Noch nicht Gesichertes geht vor (lva#1256).
-    void leseDokument({ seite: page, id: doc.id }).then((text) => {
-      if (!alive || text === null) return;
-      const kb = parseKurzbuch(text);
+    void commands.bookAiDocumentText(page, doc.id).then((text) => {
+      if (!alive || text.status !== "ok") return;
+      const kb = parseKurzbuch(text.data);
       if (kb) setFound({ doc, kb });
     });
     return () => {

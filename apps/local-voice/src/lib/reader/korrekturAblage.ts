@@ -1,6 +1,5 @@
-// lva#1249, lva#1256: Schreibketten je Dokument. Übersetzungskorrekturen
-// (Schlüssel Seite, Original, Sprache) und KI-Dokumente (Seite, Kennung) haben
-// jeweils eine eigene Kette. Reine Logik ohne React, direkt testbar
+// lva#1249, lva#1256: Schreibkette je Übersetzungskorrektur (Schlüssel Seite,
+// Original, Sprache). Reine Logik ohne React, direkt testbar
 // (scripts/korrektur-ablage.test.mjs).
 //
 // Regeln:
@@ -14,6 +13,9 @@
 //    überholten. Ein anderes Dokument verdrängt ihn nicht.
 // 3. Nachschlagen fragt zuerst hier (`offen`), dann den Kern. Niemand muss auf
 //    ein laufendes Schreiben warten, auch nicht auf ein hängendes.
+// 4. Wird das Ziel gelöscht, während noch nicht Bestätigtes offen ist, wird
+//    nicht mehr geschrieben (`verwaisen`); der Text bleibt hier, bis er
+//    ausdrücklich verworfen ist (`verwerfen`).
 
 export type KorrekturSchluessel = {
   seite: string;
@@ -21,10 +23,7 @@ export type KorrekturSchluessel = {
   lang: string;
 };
 
-type Ergebnis =
-  | { ok: true }
-  /** `endgueltig`: das Ziel gibt es nicht mehr, Wiederholen hilft nie. */
-  | { ok: false; fehler: string; endgueltig?: boolean };
+type Ergebnis = { ok: true } | { ok: false; fehler: string };
 
 export type Schreiben = (
   schluessel: KorrekturSchluessel,
@@ -40,9 +39,6 @@ export type AblageOptionen<K = KorrekturSchluessel> = {
   gespeichert?: (schluessel: K, wert: string) => void;
   /** Gemeldet bei jedem Fehler (einmal je Fehlversuch). */
   fehler?: (schluessel: K, meldung: string) => void;
-  /** Endgültig nicht schreibbar (`endgueltig`): der neueste Text wird aus der
-   *  Ablage genommen und hier einmal übergeben, nie still verworfen. */
-  entfallen?: (schluessel: K, wert: string, meldung: string) => void;
   /** Für Tests austauschbar. */
   uhr?: {
     setTimeout: (f: () => void, ms: number) => unknown;
@@ -58,8 +54,19 @@ type Eintrag<K> = {
   laeuft: string | null;
   zeitgeber: unknown;
   fehlversuche: number;
-  /** Das Dokument gibt es nicht mehr: nichts mehr schreiben, nichts melden. */
+  /** Vorläufig nicht schreiben (das Löschen läuft). */
+  angehalten: boolean;
+  /** Das Ziel gibt es nicht mehr: nie mehr schreiben, nur noch zeigen. */
+  verwaist: boolean;
+  /** Ausdrücklich verworfen: ein spätes Ende meldet nichts mehr. */
   verworfen: boolean;
+};
+
+/** Ein Text, dessen Ziel gelöscht wurde. */
+export type Verwaist<K = KorrekturSchluessel> = {
+  id: string;
+  schluessel: K;
+  wert: string;
 };
 
 /** Die eine Stelle, die den Schlüssel bildet: der Rand des Originals zählt nicht,
@@ -80,14 +87,33 @@ export function schreibKetten<K extends object>(
       globalThis.clearTimeout(h as ReturnType<typeof globalThis.setTimeout>),
   };
   const eintraege = new Map<string, Eintrag<K>>();
-  /** Wartende von `schreibeAlles`: erfahren jedes Ende eines Schreibauftrags. */
-  const warter = new Set<(gescheitert: boolean) => void>();
-  const melden = (gescheitert: boolean) => {
+  /** Wartende von `schreibe`: erfahren jedes Ende eines Schreibauftrags, bei
+   *  einem Fehlschlag auch, wessen. */
+  const warter = new Set<(gescheitert?: K) => void>();
+  const melden = (gescheitert?: K) => {
     for (const w of [...warter]) w(gescheitert);
+  };
+  /** Verwaiste Texte für die Anzeige (stabil bis zur nächsten Änderung). */
+  let verwaiste: readonly Verwaist<K>[] = [];
+  const hoerer = new Set<() => void>();
+  const verwaisteNeu = () => {
+    verwaiste = [...eintraege]
+      .filter(([, e]) => e.verwaist)
+      .map(([id, e]) => ({
+        id,
+        schluessel: e.schluessel,
+        wert: e.vorgemerkt ?? e.laeuft ?? "",
+      }));
+    for (const h of hoerer) h();
+  };
+
+  const stoppeZeitgeber = (e: Eintrag<K>) => {
+    if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
+    e.zeitgeber = null;
   };
 
   const planen = (e: Eintrag<K>, ms: number) => {
-    if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
+    stoppeZeitgeber(e);
     e.zeitgeber = uhr.setTimeout(() => {
       e.zeitgeber = null;
       starten(e);
@@ -101,19 +127,18 @@ export function schreibKetten<K extends object>(
 
   const starten = (e: Eintrag<K>) => {
     if (e.laeuft !== null || e.vorgemerkt === null) return;
+    if (e.angehalten || e.verwaist) return;
     const wert = e.vorgemerkt;
     e.vorgemerkt = null;
     e.laeuft = wert;
-    const fertig = (ok: boolean, meldung?: string, endgueltig?: boolean) => {
+    const fertig = (ok: boolean, meldung?: string) => {
       e.laeuft = null;
-      if (e.verworfen) return melden(false);
-      if (!ok && endgueltig) {
-        const neuester = e.vorgemerkt ?? wert;
-        const schluessel = e.schluessel;
-        // Erst melden, dann entfernen: wer auf das Ende wartet, soll den
-        // Hinweis schon haben.
-        optionen.entfallen?.(schluessel, neuester, meldung ?? "");
-        entferne(schluesselText(schluessel));
+      if (e.verworfen) return melden();
+      if (e.verwaist) {
+        // Verwaist bleibt verwaist: nur ausdrücklich verwerfen entfernt ihn.
+        if (e.vorgemerkt === null) e.vorgemerkt = wert;
+        verwaisteNeu();
+        melden();
         return;
       }
       if (ok) {
@@ -122,7 +147,7 @@ export function schreibKetten<K extends object>(
         // Kam inzwischen Neueres, wird es jetzt geschrieben.
         if (e.vorgemerkt !== null && e.zeitgeber === null) starten(e);
         aufraeumen(e);
-        melden(false);
+        melden();
         return;
       }
       optionen.fehler?.(e.schluessel, meldung ?? "");
@@ -130,8 +155,8 @@ export function schreibKetten<K extends object>(
       if (e.vorgemerkt === null) e.vorgemerkt = wert;
       const i = Math.min(e.fehlversuche, wiederholung.length - 1);
       e.fehlversuche += 1;
-      planen(e, wiederholung[i]);
-      melden(true);
+      if (!e.angehalten) planen(e, wiederholung[i]);
+      melden(e.schluessel);
     };
     let ergebnis: Promise<Ergebnis>;
     try {
@@ -141,7 +166,7 @@ export function schreibKetten<K extends object>(
       return;
     }
     ergebnis.then(
-      (r) => (r.ok ? fertig(true) : fertig(false, r.fehler, r.endgueltig)),
+      (r) => (r.ok ? fertig(true) : fertig(false, r.fehler)),
       (err) => fertig(false, String(err)),
     );
   };
@@ -156,6 +181,8 @@ export function schreibKetten<K extends object>(
         laeuft: null,
         zeitgeber: null,
         fehlversuche: 0,
+        angehalten: false,
+        verwaist: false,
         verworfen: false,
       };
       eintraege.set(id, e);
@@ -167,27 +194,63 @@ export function schreibKetten<K extends object>(
   const entferne = (id: string) => {
     const e = eintraege.get(id);
     if (!e) return;
-    if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
-    e.zeitgeber = null;
+    stoppeZeitgeber(e);
     e.vorgemerkt = null;
     e.verworfen = true;
     eintraege.delete(id);
-    melden(false);
+    if (e.verwaist) verwaisteNeu();
+    melden();
   };
 
-  const jetzt = () => {
+  const alle = () => true;
+  const jetzt = (passt: (k: K) => boolean = alle) => {
     for (const e of eintraege.values()) {
-      if (e.zeitgeber !== null) {
-        uhr.clearTimeout(e.zeitgeber);
-        e.zeitgeber = null;
-      }
+      if (!passt(e.schluessel)) continue;
+      stoppeZeitgeber(e);
       starten(e);
     }
   };
-  const ausstehend = () => {
+  /** Gibt es Unbestätigtes? Verwaistes zählt nicht: es wird nie geschrieben. */
+  const ausstehend = (passt: (k: K) => boolean = alle) => {
     for (const e of eintraege.values())
-      if (e.vorgemerkt !== null || e.laeuft !== null) return true;
+      if (
+        !e.verwaist &&
+        (e.vorgemerkt !== null || e.laeuft !== null) &&
+        passt(e.schluessel)
+      )
+        return true;
     return false;
+  };
+
+  /**
+   * Die passenden Schlüssel sofort schreiben und die Bestätigung abwarten
+   * (lva#1256): auch was erst nach einem laufenden Auftrag starten kann oder
+   * während des Wartens dazukommt. `false`, sobald eines davon scheitert oder
+   * nach `frist` ms noch etwas offen ist; die Texte bleiben dann vorgemerkt.
+   */
+  const schreibe = (
+    passt: (k: K) => boolean,
+    frist: number,
+  ): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      let zeit: unknown = null;
+      const ende = (ok: boolean) => {
+        warter.delete(pruefe);
+        if (zeit !== null) uhr.clearTimeout(zeit);
+        resolve(ok);
+      };
+      const pruefe = (gescheitert?: K) => {
+        if (gescheitert && passt(gescheitert)) return ende(false);
+        jetzt(passt);
+        if (!ausstehend(passt)) ende(true);
+      };
+      warter.add(pruefe);
+      zeit = uhr.setTimeout(() => ende(false), frist);
+      pruefe();
+    });
+
+  const jeden = (passt: (k: K) => boolean, f: (e: Eintrag<K>) => void) => {
+    for (const e of eintraege.values()) if (passt(e.schluessel)) f(e);
   };
 
   return {
@@ -196,7 +259,8 @@ export function schreibKetten<K extends object>(
       const e = eintrag(k);
       e.vorgemerkt = wert;
       e.fehlversuche = 0;
-      planen(e, ruhe);
+      if (e.verwaist) return verwaisteNeu();
+      if (!e.angehalten) planen(e, ruhe);
     },
     /** Neuester noch nicht bestätigter Text zu diesem Schlüssel (vorgemerkt oder laufend). */
     offen(k: K): string | null {
@@ -204,52 +268,52 @@ export function schreibKetten<K extends object>(
       if (!e) return null;
       return e.vorgemerkt ?? e.laeuft;
     },
-    /** Das Dokument ist gelöscht: Vorgemerktes fallen lassen. */
+    /** Ausdrücklich verwerfen. */
     verwerfen(k: K) {
       entferne(schluesselText(k));
     },
-    /** Alle Ruhezeiten abbrechen und sofort schreiben (Ansicht verlassen). */
-    jetzt,
-    /** Gibt es noch Ungeschriebenes? */
-    ausstehend,
-    /**
-     * Alles sofort schreiben und die Bestätigung abwarten (Beenden, lva#1256):
-     * auch was erst nach einem laufenden Auftrag starten kann oder während des
-     * Wartens dazukommt. `false`, sobald ein Schreiben scheitert oder nach
-     * `frist` ms noch etwas offen ist; die Texte bleiben dann vorgemerkt.
-     */
-    schreibeAlles(frist: number): Promise<boolean> {
-      return new Promise<boolean>((resolve) => {
-        let zeit: unknown = null;
-        const ende = (ok: boolean) => {
-          warter.delete(pruefe);
-          if (zeit !== null) uhr.clearTimeout(zeit);
-          resolve(ok);
-        };
-        const pruefe = (gescheitert: boolean) => {
-          if (gescheitert) return ende(false);
-          jetzt();
-          if (!ausstehend()) ende(true);
-        };
-        warter.add(pruefe);
-        zeit = uhr.setTimeout(() => ende(false), frist);
-        pruefe(false);
+    /** Das Löschen des Ziels beginnt: vorerst nicht schreiben. */
+    anhalten(passt: (k: K) => boolean) {
+      jeden(passt, (e) => {
+        e.angehalten = true;
+        stoppeZeitgeber(e);
       });
     },
+    /** Das Löschen ist gescheitert: weiter wie zuvor. */
+    fortsetzen(passt: (k: K) => boolean) {
+      jeden(passt, (e) => {
+        e.angehalten = false;
+        if (e.vorgemerkt !== null) planen(e, ruhe);
+      });
+    },
+    /** Das Ziel ist gelöscht: Unbestätigtes bleibt, wird aber nie geschrieben. */
+    verwaisen(passt: (k: K) => boolean) {
+      jeden(passt, (e) => {
+        e.angehalten = false;
+        stoppeZeitgeber(e);
+        if (e.vorgemerkt === null) e.vorgemerkt = e.laeuft;
+        e.verwaist = e.vorgemerkt !== null;
+        if (!e.verwaist) aufraeumen(e);
+      });
+      verwaisteNeu();
+      melden();
+    },
+    /** Texte ohne Ziel, für die Anzeige (stabil bis zur nächsten Änderung). */
+    verwaiste: () => verwaiste,
+    /** Meldet jede Änderung an `verwaiste`; gibt die Abmeldung zurück. */
+    beiVerwaisten(h: () => void) {
+      hoerer.add(h);
+      return () => {
+        hoerer.delete(h);
+      };
+    },
+    /** Alle Ruhezeiten abbrechen und sofort schreiben (Ansicht verlassen). */
+    jetzt: () => jetzt(),
+    /** Gibt es noch Ungeschriebenes (zu passenden Schlüsseln)? */
+    ausstehend,
+    /** Die passenden Schlüssel sofort schreiben und bestätigen lassen. */
+    schreibe,
   };
-}
-
-/** Die eine Lesung mit Vorrang (lva#1256): noch nicht Geschriebenes geht vor
- *  dem Kern, auch wenn es erst während des Lesens entstanden ist. */
-export async function leseMitVorrang<K, T>(
-  ablage: { offen: (k: K) => string | null },
-  k: K,
-  ausKern: () => Promise<T>,
-): Promise<T | string> {
-  const vorher = ablage.offen(k);
-  if (vorher !== null) return vorher;
-  const gelesen = await ausKern();
-  return ablage.offen(k) ?? gelesen;
 }
 
 /** Die Schreibketten der Übersetzungskorrekturen. */

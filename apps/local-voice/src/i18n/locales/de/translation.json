@@ -8,11 +8,7 @@
     "unloadLlm": "Sprachmodell entladen",
     "model": "Modell",
     "quit": "Beenden",
-    "cancel": "Abbrechen",
-    "quitUnsavedTitle": "Nicht bestätigt gespeichert",
-    "quitUnsavedText": "Die App konnte nicht bestätigen, dass alle Änderungen gespeichert sind. Beim Beenden gehen nicht gespeicherte Änderungen verloren.",
-    "quitAnyway": "Trotzdem beenden",
-    "quitRetry": "Erneut versuchen"
+    "cancel": "Abbrechen"
   },
   "planung": {
     "insel": {
@@ -702,16 +698,25 @@
     "pageSaveFailedLost": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr letzter Text ist nicht gesichert.",
     "translationLookupFailed": "Die Übersetzung ließ sich nicht laden ({{error}}). Das Feld bleibt gesperrt, damit nichts überschrieben wird.",
     "translationStatus": {
+      "jobMismatch": "Dieser Übersetzungsauftrag läuft nicht mehr. Es wurde nichts abgebrochen.",
       "otherSelection": "Abbrechen lässt sich hier nichts: Die laufende Übersetzung gehört zu einer anderen Seite oder Sprache.",
       "cancelRequested": "Abbruch angefordert. Das Feld bleibt gesperrt, bis das Ende der Übersetzung bestätigt ist.",
-      "unlockWarning": "Eine laufende Übersetzung kann danach eine neuere Fassung ablegen; Ihre Änderungen können dann überschrieben werden.",
-      "unlockAnyway": "Trotz unbekanntem Stand freigeben",
-      "unconfirmed": "Ohne bestätigten Stand freigegeben. Eine laufende Übersetzung kann eine neuere Fassung ablegen; Ihre Änderungen können dann überschrieben werden. Der Stand wird weiter abgefragt.",
+      "unlockWarning": "Du kannst das Warten beenden: Der Text lässt sich dann ansehen und kopieren. Das Feld bleibt aber gesperrt, bis der Stand bestätigt ist.",
+      "unlockAnyway": "Warten beenden",
+      "unconfirmed": "Ohne bestätigten Stand freigegeben: Das Warten ist beendet, das Feld bleibt aber gesperrt (ansehen und kopieren geht), bis das Ende der Übersetzung bestätigt und der Text neu gelesen ist.",
       "unknown": "Der Stand des Übersetzungsauftrags ist nicht abrufbar. Das Feld bleibt gesperrt, damit nichts überschrieben wird; es wird weiter abgefragt.",
       "cancel": "Auftrag abbrechen",
-      "cancelFailed": "Der Auftrag ließ sich nicht abbrechen. Das Feld bleibt gesperrt."
+      "cancelFailed": "Der Auftrag ließ sich nicht abbrechen. Das Feld bleibt gesperrt.",
+      "correctionsUnsaved": "Die letzten Korrekturen dieser Seite sind noch nicht gespeichert. Die Übersetzung wurde nicht gestartet."
     },
     "translationLookupTimeout": "Zeitüberschreitung",
+    "correctionOrphan": {
+      "text": "Die Seite wurde gelöscht. Diese Korrektur der Übersetzung ist nicht mehr gespeichert worden:",
+      "copy": "Kopieren",
+      "discard": "Verwerfen",
+      "copied": "Kopiert.",
+      "copyFailed": "Kopieren fehlgeschlagen. Der Text bleibt hier erhalten."
+    },
     "pageChangedMeanwhile": "Inzwischen ist eine andere Seite offen – nichts geändert.",
     "pageLoading": "Seite wird geladen …",
     "earlierTranslation": "Frühere Korrektur gefunden, übernehmen? Sie stammt aus der Zeit, bevor Korrekturen einer Seite gehörten, und kann auch eine maschinelle Übersetzung sein.",
@@ -890,7 +895,6 @@
       "pasteFullAction": "Letzte Einfügungen aufräumen",
       "pasteAbortedPage": "Einfügen abgebrochen: Seite gewechselt.",
       "pasteAbortedChanged": "Einfügen abgebrochen: Der Text wurde währenddessen geändert. Die Zwischenablage ist unverändert.",
-      "pasteDiscarded": "Einfügen verworfen: Beim Sichern lag noch kein Text vor. Die Zwischenablage ist unverändert.",
       "pasteNotCleaned": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil sich der Text inzwischen geändert hat.",
       "pasteNotCleanedFocus": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil der Cursor den Editor inzwischen verlassen hat.",
       "pasteNotCleanedComposing": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil gerade eine Eingabe (Komposition) läuft.",
@@ -1708,6 +1712,7 @@
     },
     "transform": {
       "translateStarting": "Übersetze …",
+      "translateBlock": "Übersetze … Block {{done}} von {{total}}",
       "summaryStarting": "Fasse zusammen …",
       "summaryBlock": "Fasse zusammen … Abschnitt {{done}} von {{total}}",
       "summaryCombine": "Führe die Abschnitte zusammen …",
@@ -2033,8 +2038,6 @@
       }
     },
     "kiDocs": {
-      "gone": "Das KI-Dokument gibt es nicht mehr. Die noch nicht gespeicherte Änderung wurde nicht geschrieben.",
-      "goneCopy": "Text kopieren",
       "tokens": {
         "estimating": "Token-Bedarf wird geschätzt …",
         "estimate": "Geschätzter Bedarf: ca. {{total}} Tokens",
@@ -2145,8 +2148,7 @@
         "generic": "Das hat nicht geklappt ({{code}}).",
         "outlineUnreadable": "Das Modell hat keine brauchbare Gliederung geliefert. Bitte noch einmal versuchen oder ein anderes Modell wählen.",
         "emptyAnswer": "Das Modell hat für eine Kernaussage keinen Text geliefert. Bitte noch einmal versuchen; Fertiges bleibt erhalten.",
-        "languageUnknown": "Diese Sprache wird für KI-Dokumente nicht angeboten.",
-        "unsaved": "Die letzte Änderung ist noch nicht gespeichert, darum wurde nichts exportiert."
+        "languageUnknown": "Diese Sprache wird für KI-Dokumente nicht angeboten."
       }
     },
     "summaryPlaceholder": "Noch keine Zusammenfassung — unten Umfang, Detailgrad und Zielgruppe wählen und auf „Zusammenfassen“ klicken. Der Text bleibt änderbar.",
@@ -4555,7 +4557,16 @@
   },
   "appLanguage": {
     "title": "Anwendungssprache",
-    "description": "Sprache der Oberfläche ändern"
+    "description": "Sprache der Oberfläche ändern",
+    "notReleased": "{{language}} – wird vorerst auf Englisch angezeigt",
+    "saveFailed": "Die Sprache konnte nicht gespeichert werden. Es gilt weiter die bisherige Einstellung.",
+    "saveUnclear": "Beim Speichern der Sprache kam keine Antwort. Angezeigt wird die gespeicherte Einstellung."
+  },
+  "languageNotice": {
+    "title": "Oberfläche auf Englisch",
+    "body": "Die Oberfläche ist in Ihrer Sprache noch nicht vollständig übersetzt und wird vorerst auf Englisch angezeigt. Ihre Einstellung bleibt gespeichert.",
+    "keep": "Weiter auf Englisch",
+    "switch": "Auf Deutsch umstellen"
   },
   "theme": {
     "title": "Anwendungsdesign",
@@ -11967,14 +11978,5 @@
       "keine_besprechungserkennung": "Von der Firmenrichtlinie gesperrt: Die App erkennt laufende Besprechungen nicht automatisch. Aufnahmen startest du selbst.",
       "kein_systemton": "Von der Firmenrichtlinie gesperrt: Aufgenommen wird nur das Mikrofon, nicht der Ton des Rechners."
     }
-  },
-  "quit": {
-    "unsaved": "Noch nicht alles gespeichert",
-    "unsavedDetail": "Die App wurde nicht beendet, weil nicht bestätigt ist, dass alle Änderungen gespeichert sind.",
-    "retry": "Erneut versuchen",
-    "anyway": "Trotzdem beenden",
-    "saving": "Wird gespeichert …",
-    "lossTitle": "Ohne Speichern beenden?",
-    "lossText": "Nicht gespeicherte Änderungen gehen dabei verloren."
   }
 }

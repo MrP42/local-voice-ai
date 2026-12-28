@@ -6,7 +6,6 @@ import type { Aufbereitung, Dokument } from "@/bindings";
 import { Button } from "../../../ui/Button";
 import { Dialog } from "../../../ui/Dialog";
 import { BuchKiBereich } from "./BuchKiBereich";
-import { alsMutation } from "@/lib/mutationen";
 import {
   anzeigeText,
   ergebnisText,
@@ -340,9 +339,7 @@ const AufbereitenSitzung: React.FC<
     }
   };
 
-  // Bis das Ergebnis im Text steht, laufende Mutationen (lva#1256).
-  const uebernehmen = () => alsMutation(uebernimm);
-  const uebernimm = async () => {
+  const uebernehmen = async () => {
     if (sperre.current || readOnly || !entwurf || veraltet) return;
     sperre.current = true;
     setBusy(true);
@@ -417,7 +414,7 @@ const AufbereitenSitzung: React.FC<
         action: {
           label: t("tts.aufbereiten.undo"),
           onClick: () => {
-            void alsMutation(async () => {
+            void (async () => {
               if (!aktuell.current.aktiv || aktuell.current.readOnly ||
                 aktuell.current.text !== neuerText ||
                 JSON.stringify(aktuell.current.dokument) !==
@@ -450,7 +447,7 @@ const AufbereitenSitzung: React.FC<
               } catch {
                 toast.error(fehlermeldung("general"));
               }
-            });
+            })();
           },
         },
       });
@@ -462,8 +459,7 @@ const AufbereitenSitzung: React.FC<
     }
   };
 
-  const wiederherstellen = () => alsMutation(stelleWiederHer);
-  const stelleWiederHer = async () => {
+  const wiederherstellen = async () => {
     if (sperre.current || readOnly || original === null) return;
     sperre.current = true;
     setBusy(true);

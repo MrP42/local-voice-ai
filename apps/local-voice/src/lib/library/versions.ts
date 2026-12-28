@@ -11,7 +11,6 @@ import { commands, type KiDocument, type LibraryBook } from "@/bindings";
 import { TTS_TARGET_LANGS } from "@/lib/constants/languages";
 import { KURZBUCH_TEMPLATE_ID } from "@/lib/kurzbuch/kurzbuch";
 import { getPageStateStore } from "@/lib/reader/pageStore";
-import { leseDokument } from "@/lib/reader/dokumentAblageApp";
 import { leseUebersetzung } from "@/lib/reader/korrekturAblageApp";
 import { tracksOf } from "./names";
 
@@ -192,8 +191,8 @@ export async function versionText(
     return r.wert;
   }
   if ((v.kind === "kurzbuch" || v.kind === "kidoc") && v.doc) {
-    // Noch nicht Gesichertes geht vor, wie bei den Korrekturen (lva#1256).
-    return leseDokument({ seite: pageId, id: v.doc.id });
+    const r = await commands.bookAiDocumentText(pageId, v.doc.id);
+    return r.status === "ok" ? r.data : null;
   }
   return null;
 }

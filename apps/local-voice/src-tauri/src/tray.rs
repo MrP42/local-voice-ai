@@ -332,7 +332,9 @@ pub fn update_tray_menu(app: &AppHandle, locale: Option<&str>) {
     };
 
     let tray = app.state::<TrayIcon>();
-    let _ = tray.set_menu(Some(menu));
+    if let Err(e) = tray.set_menu(Some(menu)) {
+        log::warn!("Traymenue nicht aktualisiert: {e}");
+    }
     let _ = tray.set_icon_as_template(true);
     let meeting_label = meeting_recording_label(app, &strings);
     let _ = tray.set_tooltip(Some(tooltip_text(&version_label, meeting_label.as_deref())));

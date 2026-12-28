@@ -12,8 +12,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
+import i18n from "@/i18n";
+import { KORREKTUR_FRIST_MS, appAblage } from "@/lib/reader/korrekturAblageApp";
 import { stromKennung } from "@/lib/reader/stromKennung";
-import { uebersetze } from "@/lib/reader/uebersetzungsLauf";
 import { markTranslated } from "./versions";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
@@ -32,6 +33,10 @@ export interface BookJob {
   status: "queued" | "running";
   done: number;
   total: number;
+  /** Der Übersetzungsaufruf läuft im Kern. Abbrechen lässt er sich erst mit
+   *  der dort bestätigten Kennung `kernId` (lva#1256). */
+  imKern?: boolean;
+  kernId?: string;
 }
 
 export interface BookJobResult {
@@ -71,10 +76,10 @@ async function whenFree<T>(
   >,
 ): Promise<{ status: "ok"; data: T } | { status: "error"; error: string }> {
   for (;;) {
+    if (cancelled.has(job.id)) return { status: "error", error: "cancelled" };
     const r = await call();
     if (r.status === "ok" || !isBusy(r.error)) return r;
     await sleep(BUSY_RETRY_MS);
-    if (cancelled.has(job.id)) return { status: "error", error: "cancelled" };
   }
 }
 
@@ -89,6 +94,26 @@ const update = (id: string, patch: Partial<BookJob>) => {
 };
 
 const lane = (kind: BookJobKind) => (kind === "translation" ? "t" : "k");
+
+/** Kennung des eigenen Kern-Auftrags erfragen, solange der Aufruf läuft: er
+ *  muss zu GENAU dieser Seite gehören (lva#1256). */
+async function erfrageKennung(
+  job: BookJob,
+  text: string,
+  offen: () => boolean,
+) {
+  for (let warte = 500; offen(); warte = Math.min(warte * 2, 5000)) {
+    const stand = await commands
+      .ttsTranslateJob(text, job.target!)
+      .catch(() => null);
+    if (!offen()) return;
+    if (stand?.running && stand.jobId && stand.pageId === job.pageId) {
+      update(job.id, { kernId: stand.jobId });
+      return;
+    }
+    await sleep(warte);
+  }
+}
 
 let eventsBound = false;
 function bindEvents() {
@@ -141,14 +166,28 @@ async function run(job: BookJob): Promise<BookJobResult> {
       const text = state.status === "ok" ? pageText(state.data) : "";
       if (!text.trim())
         return { job, ok: false, error: "book_ai:page_without_text" };
+      // Offene Korrekturen dieser Seite erst bestätigen (lva#1256).
+      const passt = (k: { seite: string }) => k.seite === job.pageId;
+      if (!(await appAblage.schreibe(passt, KORREKTUR_FRIST_MS)))
+        return {
+          job,
+          ok: false,
+          error: i18n.t("tts.translationStatus.correctionsUnsaved"),
+        };
       const r = await whenFree(job, async () => {
         ownTranslation = job.id;
         ownKennung = stromKennung(text, job.target!);
+        let offen = true;
         try {
-          return await uebersetze(text, job.target!);
+          const aufruf = commands.ttsTranslate(text, job.target!, job.pageId);
+          update(job.id, { imKern: true });
+          void erfrageKennung(job, text, () => offen);
+          return await aufruf;
         } finally {
+          offen = false;
           ownTranslation = null;
           ownKennung = null;
+          update(job.id, { imKern: false, kernId: undefined });
         }
       });
       if (r.status === "error") return { job, ok: false, error: r.error };
@@ -229,7 +268,8 @@ export function cancelBookJob(id: string) {
   // Wartet der Auftrag noch auf einen Lauf aus dem Vorlesen, reicht die Marke;
   // sonst würde der fremde Lauf mit abgebrochen.
   if (job.kind === "translation") {
-    if (ownTranslation === id) void commands.ttsTransformCancel("translation");
+    if (ownTranslation === id && job.kernId)
+      void commands.ttsTransformCancel("translation", job.kernId);
   } else if (ownKi === id) void commands.bookAiCancel();
 }
 

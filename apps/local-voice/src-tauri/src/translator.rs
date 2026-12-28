@@ -233,6 +233,26 @@ pub static TRANSLATE_CANCEL: std::sync::atomic::AtomicBool =
 /// Fehlercode, wenn der Nutzer abgebrochen hat.
 pub const CANCELLED: &str = "transform_cancelled";
 
+/// Fehlercode: Der Abbruch meinte einen anderen Auftrag als den laufenden.
+pub const JOB_MISMATCH: &str = "job_mismatch";
+
+/// Den Abbruch an den gemeinten Auftrag binden (lva#1256): Der Merker wird nur
+/// gesetzt, wenn genau `job_id` noch läuft. Der Aufrufer hält dabei die Sperre,
+/// unter der auch neue Aufträge angelegt werden.
+pub fn cancel_job(
+    job: Option<&TranslateJob>,
+    job_id: &str,
+    flag: &std::sync::atomic::AtomicBool,
+) -> Result<(), String> {
+    match job {
+        Some(job) if job.running && job.job_id == job_id => {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+        _ => Err(JOB_MISMATCH.to_string()),
+    }
+}
+
 /// Text in Blöcke ganzer Zeilen bis etwa `max` Zeichen. Leerzeilen bleiben
 /// erhalten; zusammengesetzt mit `"\n"` ergibt sich wieder der Ausgangstext.
 pub fn split_blocks(text: &str, max: usize) -> Vec<String> {
@@ -1077,8 +1097,8 @@ pub async fn translate_blocks(
     cache: &dyn SectionCache,
     observer: &dyn TranslateObserver,
 ) -> Result<Outcome, String> {
-    use std::sync::atomic::Ordering;
-    TRANSLATE_CANCEL.store(false, Ordering::SeqCst);
+    // Den Abbruchmerker setzt zurück, wer den Auftrag anlegt: unter derselben
+    // Sperre, unter der ihn `cancel_job` setzt (lva#1256).
     translate_document(
         text,
         translation_block_chars(settings),
@@ -1106,6 +1126,10 @@ pub struct WorkerProgress {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslateJob {
+    /// Kennung des Auftrags: ein Abbruch trifft nur diese (lva#1256).
+    pub job_id: String,
+    /// Seite, für die er gestartet wurde.
+    pub page_id: Option<String>,
     pub lang: String,
     /// Schlüssel des Originaltexts (wie der Dateiname im Ganztext-Cache).
     pub text_key: String,
@@ -1131,12 +1155,20 @@ impl JobTracker {
     pub fn new(lang: &str, text_key: &str) -> Self {
         Self {
             inner: std::sync::Mutex::new(TranslateJob {
+                job_id: ulid::Ulid::new().to_string(),
                 lang: lang.to_string(),
                 text_key: text_key.to_string(),
                 running: true,
                 ..TranslateJob::default()
             }),
         }
+    }
+
+    /// Für diese Seite gestartet (lva#1256).
+    pub fn for_page(mut self, page_id: Option<&str>) -> Self {
+        let job = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        job.page_id = page_id.map(str::to_string);
+        self
     }
 
     pub fn snapshot(&self) -> TranslateJob {
@@ -1898,6 +1930,29 @@ mod section_tests {
             .iter()
             .any(|p| p.done == 2 && p.workers[1].0 == 2 && p.workers[0].0 == 0));
         assert_eq!(chunks.len(), 4);
+    }
+
+    #[test]
+    fn a_cancel_only_hits_the_job_it_names() {
+        let flag = AtomicBool::new(false);
+        let first = JobTracker::new("German", "abc").for_page(Some("p1"));
+        let second = JobTracker::new("German", "abc").for_page(Some("p2"));
+        let (a, b) = (first.snapshot(), second.snapshot());
+        // Gleicher Text und gleiche Sprache: Kennung und Seite unterscheiden.
+        assert_ne!(a.job_id, b.job_id);
+        assert_eq!(a.page_id.as_deref(), Some("p1"));
+        let mismatch = Err(JOB_MISMATCH.to_string());
+        assert_eq!(cancel_job(Some(&b), &a.job_id, &flag), mismatch);
+        assert_eq!(cancel_job(None, &a.job_id, &flag), mismatch);
+        assert_eq!(cancel_job(Some(&a), "", &flag), mismatch);
+        assert!(!flag.load(Ordering::SeqCst));
+        assert_eq!(cancel_job(Some(&a), &a.job_id, &flag), Ok(()));
+        assert!(flag.load(Ordering::SeqCst));
+        flag.store(false, Ordering::SeqCst);
+        first.finish(&Err("x".into()));
+        let done = first.snapshot();
+        assert_eq!(cancel_job(Some(&done), &a.job_id, &flag), mismatch);
+        assert!(!flag.load(Ordering::SeqCst));
     }
 
     #[test]

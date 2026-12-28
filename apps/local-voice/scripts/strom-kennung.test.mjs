@@ -6,11 +6,17 @@ import test from "node:test";
 import { stromKennung } from "../src/lib/reader/stromKennung.ts";
 
 test("gleiche Werte wie strom_kennung im Kern", () => {
-  assert.equal(stromKennung("Ein Satz. Über Ärger.", "English"), "a4739a18e4edaefc");
+  assert.equal(
+    stromKennung("Ein Satz. Über Ärger.", "English"),
+    "a4739a18e4edaefc",
+  );
   assert.equal(stromKennung("  x ", "French"), "bb1e59ed90e79785");
 });
 
 test("Original und Sprache trennen", () => {
   assert.notEqual(stromKennung("Af", "English"), stromKennung("A", "fEnglish"));
-  assert.notEqual(stromKennung("Text", "English"), stromKennung("Text", "French"));
+  assert.notEqual(
+    stromKennung("Text", "English"),
+    stromKennung("Text", "French"),
+  );
 });

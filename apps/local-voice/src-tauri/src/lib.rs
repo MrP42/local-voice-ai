@@ -8,10 +8,9 @@ mod appdata_migration;
 mod apple_intelligence;
 mod assistent; // ADR-0028 A2: Einstufung, Ansagen, Messung (wai-assistent)
 mod audio_feedback;
+mod bindings_stabil; // lva#1217: stabile bindings.ts
 pub mod audio_toolkit;
 mod background_activity; // lva#806 P1a
-mod beenden; // lva#1256: Beenden erst nach bestätigtem Sichern
-mod bindings_stabil; // lva#1217: stabile bindings.ts
 mod book_ai; // lva#181: KI-Funktionen im Buch-Reader
 
 /// Eval-Tor des Buch-Gesprächs (lva#324); Kern des Examples `book_talk_eval`.
@@ -677,7 +676,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 cancel_current_operation(app);
             }
             "quit" => {
-                beenden::anfragen(app);
+                app.exit(0);
             }
             id if id.starts_with("model_select:") => {
                 let model_id = id.strip_prefix("model_select:").unwrap().to_string();
@@ -1998,10 +1997,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             richtlinie::richtlinie_lesen,
             deep_link::deep_link_ready,
             commands::system::system_doppelklickzeit,
-            beenden::beenden_antworten,
-            beenden::beenden_trotzdem,
-            beenden::beenden_erneut,
-            beenden::beenden_offen,
             shortcut::change_binding,
             shortcut::reset_binding,
             shortcut::change_ptt_setting,
@@ -2854,6 +2849,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::tts::tts_voice_changed,
             commands::tts::tts_store_translation,
             commands::tts::tts_earlier_translation,
+            commands::tts::tts_adopt_earlier_translation,
             commands::tts::tts_piper_voice_for_text,
             commands::tts::tts_tidy_text,
             commands::tts::tts_text_assist,
@@ -3293,14 +3289,6 @@ pub fn run(cli_args: CliArgs) {
                     )
                     .build(),
             );
-    }
-
-    // lva#1256: Cmd+Q läuft über denselben Ablauf wie „Beenden“ im Infobereich.
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder
-            .menu(beenden::mac_menue)
-            .on_menu_event(beenden::mac_menue_ereignis);
     }
 
     builder
@@ -3949,14 +3937,6 @@ pub fn run(cli_args: CliArgs) {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 show_main_window(app);
-            }
-            // lva#1256: ohne bestätigtes Sichern nicht beenden. Ein Neustart
-            // (nach einem Update) hat vorher gesichert und ist nicht aufhaltbar.
-            tauri::RunEvent::ExitRequested { code, api, .. } => {
-                if *code != Some(tauri::RESTART_EXIT_CODE) && !beenden::bestaetigt() {
-                    api.prevent_exit();
-                    beenden::anfragen(app);
-                }
             }
             // Teardown transcribe.cpp before exit
             tauri::RunEvent::Exit => {

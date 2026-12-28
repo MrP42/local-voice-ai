@@ -4,7 +4,6 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { toast } from "sonner";
 import { commands, type Meeting } from "@/bindings";
-import { eingabenGesperrt } from "@/lib/eingabeSperre";
 import { notifyMeetingsChanged } from "@/lib/meetingsBus";
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
@@ -374,8 +373,7 @@ export function useImportDrop(onPaths: (paths: string[]) => void): boolean {
           return;
         }
         setOver(false);
-        // Tauris Drop geht an `inert` vorbei (lva#1256).
-        if (!inside || eingabenGesperrt()) return;
+        if (!inside) return;
         const accepted = payload.paths.filter(hasImportExtension);
         if (accepted.length === 0) {
           toast.error(t("meetings.errors.unsupportedFile"));

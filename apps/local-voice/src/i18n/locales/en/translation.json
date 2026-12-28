@@ -8,11 +8,7 @@
     "unloadLlm": "Unload Language Model",
     "model": "Model",
     "quit": "Quit",
-    "cancel": "Cancel",
-    "quitUnsavedTitle": "Saving not confirmed",
-    "quitUnsavedText": "The app could not confirm that all changes are saved. Changes that are not saved are lost when you quit.",
-    "quitAnyway": "Quit anyway",
-    "quitRetry": "Try again"
+    "cancel": "Cancel"
   },
   "planung": {
     "insel": {
@@ -702,16 +698,25 @@
     "pageSaveFailedLost": "The page “{{title}}” could not be saved. Its latest text is not secured.",
     "translationLookupFailed": "The translation could not be loaded ({{error}}). The field stays locked so nothing is overwritten.",
     "translationStatus": {
+      "jobMismatch": "This translation job is no longer running. Nothing was cancelled.",
       "otherSelection": "Nothing can be cancelled here: the running translation belongs to another page or language.",
       "cancelRequested": "Cancellation requested. The field stays locked until the end of the translation is confirmed.",
-      "unlockWarning": "A running translation may then store a newer version; your changes may then be overwritten.",
-      "unlockAnyway": "Unlock despite unknown status",
-      "unconfirmed": "Unlocked without a confirmed status. A running translation may store a newer version; your changes may then be overwritten. It keeps checking.",
+      "unlockWarning": "You can stop waiting: the text can then be viewed and copied. The field stays locked until the status is confirmed.",
+      "unlockAnyway": "Stop waiting",
+      "unconfirmed": "Unlocked without a confirmed status: waiting has ended, but the field stays locked (viewing and copying work) until the end of the translation is confirmed and the text has been read again.",
       "unknown": "The status of the translation job cannot be retrieved. The field stays locked so that nothing gets overwritten; it keeps checking.",
       "cancel": "Cancel job",
-      "cancelFailed": "The job could not be cancelled. The field stays locked."
+      "cancelFailed": "The job could not be cancelled. The field stays locked.",
+      "correctionsUnsaved": "The latest corrections of this page are not saved yet. The translation was not started."
     },
     "translationLookupTimeout": "timed out",
+    "correctionOrphan": {
+      "text": "The page was deleted. This correction of the translation was not saved:",
+      "copy": "Copy",
+      "discard": "Discard",
+      "copied": "Copied.",
+      "copyFailed": "Copying failed. The text is kept here."
+    },
     "pageChangedMeanwhile": "Another page is open now – nothing changed.",
     "pageLoading": "Loading page …",
     "earlierTranslation": "Earlier correction found. Use it? It dates from before corrections belonged to a page and may also be a machine translation.",
@@ -890,7 +895,6 @@
       "pasteFullAction": "Clean up recent pastes",
       "pasteAbortedPage": "Paste cancelled: page changed.",
       "pasteAbortedChanged": "Paste cancelled: the text changed in the meantime. The clipboard is unchanged.",
-      "pasteDiscarded": "Paste discarded: no text had arrived when saving. The clipboard is unchanged.",
       "pasteNotCleaned": "The original is saved. Cleanup was skipped because the text has changed in the meantime.",
       "pasteNotCleanedFocus": "The original is saved. Cleanup was skipped because the editor lost focus in the meantime.",
       "pasteNotCleanedComposing": "The original is saved. Cleanup was skipped because an input composition is in progress.",
@@ -1708,6 +1712,7 @@
     },
     "transform": {
       "translateStarting": "Translating …",
+      "translateBlock": "Translating … block {{done}} of {{total}}",
       "summaryStarting": "Summarizing …",
       "summaryBlock": "Summarizing … part {{done}} of {{total}}",
       "summaryCombine": "Combining the parts …",
@@ -2033,8 +2038,6 @@
       }
     },
     "kiDocs": {
-      "gone": "This AI document no longer exists. The unsaved change was not written.",
-      "goneCopy": "Copy text",
       "tokens": {
         "estimating": "Estimating token usage …",
         "estimate": "Estimated need: approx. {{total}} tokens",
@@ -2145,8 +2148,7 @@
         "generic": "That did not work ({{code}}).",
         "outlineUnreadable": "The model did not return a usable outline. Please try again or choose another model.",
         "emptyAnswer": "The model returned no text for a key idea. Please try again; finished parts are kept.",
-        "languageUnknown": "This language is not offered for AI documents.",
-        "unsaved": "The latest change is not saved yet, so nothing was exported."
+        "languageUnknown": "This language is not offered for AI documents."
       }
     },
     "summaryPlaceholder": "No summary yet — pick length, detail and audience below and press “Summarize”. The text stays editable.",
@@ -4558,7 +4560,16 @@
   },
   "appLanguage": {
     "title": "Application Language",
-    "description": "Change the language of the Local Voice AI interface"
+    "description": "Change the language of the Local Voice AI interface",
+    "notReleased": "{{language}} – shown in English for now",
+    "saveFailed": "The language could not be saved. Your previous setting still applies.",
+    "saveUnclear": "No response while saving the language. The saved setting is shown."
+  },
+  "languageNotice": {
+    "title": "Interface shown in English",
+    "body": "The interface is not yet fully translated into your language and is shown in English for now. Your setting stays saved.",
+    "keep": "Continue in English",
+    "switch": "Switch to English"
   },
   "theme": {
     "title": "Application Theme",
@@ -11967,14 +11978,5 @@
       "keine_besprechungserkennung": "Blocked by company policy: the app does not detect running meetings automatically. Start recordings yourself.",
       "kein_systemton": "Blocked by company policy: only the microphone is recorded, not the computer's audio."
     }
-  },
-  "quit": {
-    "unsaved": "Not everything is saved yet",
-    "unsavedDetail": "The app was not closed because it is not confirmed that all changes are saved.",
-    "retry": "Try again",
-    "anyway": "Quit anyway",
-    "saving": "Saving …",
-    "lossTitle": "Quit without saving?",
-    "lossText": "Changes that are not saved will be lost."
   }
 }

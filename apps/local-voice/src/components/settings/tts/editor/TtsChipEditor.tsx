@@ -30,8 +30,6 @@ import {
 import { TagContextMenu } from "../tags/TagContextMenu";
 import { Play, PlayCircle, Replace } from "lucide-react";
 import { ReplaceAllDialog } from "./ReplaceAllDialog";
-import { eingabenGesperrt } from "@/lib/eingabeSperre";
-import { alsMutation, beginneMutation } from "@/lib/mutationen";
 
 // ---------------------------------------------------------------------------
 // BINDENDER Vertrag (Paket-Brief B-T3): Ein späteres Paket baut einen
@@ -541,12 +539,9 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
       ta.focus();
       ta.setSelectionRange(start, end);
       let ok = false;
-      // Unter der Eingabesperre vor dem Beenden (lva#1256) schluckt sie
-      // `beforeinput` und nimmt den Fokus: dann direkt einsetzen.
       try {
-        ok = eingabenGesperrt()
-          ? false
-          : insert === ""
+        ok =
+          insert === ""
             ? document.execCommand("delete")
             : document.execCommand("insertText", false, insert);
       } catch {
@@ -681,7 +676,7 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
         toast(t("tts.editorMenu.pasteNotCleanedComposing"));
         return;
       }
-      if (document.activeElement !== ta && !eingabenGesperrt()) {
+      if (document.activeElement !== ta) {
         toast(t("tts.editorMenu.pasteNotCleanedFocus"));
         return;
       }
@@ -784,13 +779,12 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
     if (!cleanPaste || !raw) return false;
     // Grenzen zählen UTF-8-Bytes (Näheres bei rawExceedsEntryLimit).
     if (rawExceedsEntryLimit(raw)) {
-      void alsMutation(() => noteOversized(raw));
+      void noteOversized(raw);
       return false;
     }
     const result = cleanPasted(raw);
     if (result.changes === 0) return false;
-    // Sichern, Bereinigen und Einsetzen zählen als laufende Mutation (lva#1256).
-    void alsMutation(() => insertCleaned(ta, start, end, raw, result));
+    void insertCleaned(ta, start, end, raw, result);
     return true;
   };
 
@@ -1374,23 +1368,10 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
     // Text von jetzt.
     const target = taRef.current;
     const base = valueRef.current;
-    const lesen = navigator.clipboard?.readText();
-    if (!lesen) return;
-    // Eine späte Zwischenablage darf beim Beenden nicht verloren gehen
-    // (lva#1256): bis zum Einsetzen läuft eine Mutation. Antwortet sie beim
-    // Sichern nicht, wird sie verworfen: die Zwischenablage behält den Text,
-    // und eine spätere Antwort setzt nichts mehr ein.
-    let verworfen = false;
-    const ende = beginneMutation(undefined, () => {
-      verworfen = true;
-    });
-    void lesen
+    void navigator.clipboard
+      ?.readText()
       .then((clipText) => {
         if (!clipText) return;
-        if (verworfen) {
-          toast(t("tts.editorMenu.pasteDiscarded"));
-          return;
-        }
         if (taRef.current !== target || docKeyRef.current !== doc || !target) {
           toast(t("tts.editorMenu.pasteAbortedPage"));
           return;
@@ -1402,8 +1383,7 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
         if (takePaste(target, selStart, selEnd, clipText)) return;
         execInsert(target, selStart, selEnd, clipText);
       })
-      .catch(() => undefined)
-      .finally(ende);
+      .catch(() => undefined);
   };
 
   const menuInsertTag = (tagText: string) => {

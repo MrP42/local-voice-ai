@@ -1351,16 +1351,20 @@ export const LibraryPage: React.FC = () => {
                                     </div>
                                   )}
                                 </div>
-                                <span className="library-touch">
-                                  <IconButton
-                                    icon={<X size={16} aria-hidden="true" />}
-                                    label={t("library.ki.cancelJob", {
-                                      what: jobTitle(t, job),
-                                    })}
-                                    onClick={() => cancelBookJob(job.id)}
-                                    data-testid="library-kijob-cancel"
-                                  />
-                                </span>
+                                {/* lva#1256: Läuft der Aufruf im Kern, erst mit
+                                    bestätigter Auftragskennung abbrechbar. */}
+                                {!(job.imKern && !job.kernId) && (
+                                  <span className="library-touch">
+                                    <IconButton
+                                      icon={<X size={16} aria-hidden="true" />}
+                                      label={t("library.ki.cancelJob", {
+                                        what: jobTitle(t, job),
+                                      })}
+                                      onClick={() => cancelBookJob(job.id)}
+                                      data-testid="library-kijob-cancel"
+                                    />
+                                  </span>
+                                )}
                               </div>
                             );
                           })}

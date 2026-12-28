@@ -1,4 +1,4 @@
-// lva#1256 (Codex Runde 7, Auflage 4): EINE Warteschlange der
+// lva#1256: EINE Warteschlange der
 // Übersetzungskorrekturen für die ganze App. Jede Ansicht (auch eine neu
 // eingehängte) sieht dieselben offenen Texte; ein älterer Schreibauftrag einer
 // ausgehängten Ansicht kann einen neueren deshalb nicht überholen. Beim
@@ -7,11 +7,11 @@ import { toast } from "sonner";
 
 import { commands } from "@/bindings";
 
-import {
-  korrekturAblage,
-  type KorrekturSchluessel,
-} from "./korrekturAblage";
+import { korrekturAblage, type KorrekturSchluessel } from "./korrekturAblage";
 import { stripPageMarks } from "./spokenScript";
+
+/** So lange wartet ein Übersetzungsstart auf die Bestätigung offener Korrekturen. */
+export const KORREKTUR_FRIST_MS = 10000;
 
 type Gespeichert = (schluessel: KorrekturSchluessel, wert: string) => void;
 
@@ -27,7 +27,8 @@ export const appAblage = korrekturAblage(
       for (const h of hoerer) h(k, wert);
     },
     // Eine Meldung, solange die Wiederholungen scheitern.
-    fehler: (_k, meldung) => toast.error(meldung, { id: "tts-korrektur-ablage" }),
+    fehler: (_k, meldung) =>
+      toast.error(meldung, { id: "tts-korrektur-ablage" }),
   },
 );
 
@@ -39,16 +40,56 @@ export const beiGespeichert = (h: Gespeichert): (() => void) => {
   };
 };
 
+/**
+ * Eine Seite löschen, ohne offene Korrekturen still zu verlieren (lva#1256):
+ * Während des Löschens wird nichts geschrieben. Gelingt es, bleiben noch nicht
+ * bestätigte Texte erreichbar (`appAblage.verwaiste`), bis sie verworfen sind;
+ * scheitert es, geht es weiter wie zuvor.
+ */
+export async function loescheSeite(seite: string) {
+  const passt = (k: KorrekturSchluessel) => k.seite === seite;
+  appAblage.anhalten(passt);
+  let r;
+  try {
+    r = await commands.pagesDelete(seite);
+  } catch (e) {
+    appAblage.fortsetzen(passt);
+    throw e;
+  }
+  if (r.status === "error") appAblage.fortsetzen(passt);
+  else appAblage.verwaisen(passt);
+  return r;
+}
+
 export type Gelesen =
-  | { ok: true; wert: string | null }
-  | { ok: false; fehler: string };
+  { ok: true; wert: string | null } | { ok: false; fehler: string };
+
+/** Führt die Seite diese Sprache als übersetzt (`translatedLangs`)? Ein nicht
+ *  lesbarer Stand ist ein Fehler, ein alter reiner Text kein Beleg. */
+async function kenntSprache(seite: string, lang: string): Promise<boolean> {
+  const r = await commands.pageStateLoad(seite);
+  if (r.status === "error") throw new Error(r.error);
+  try {
+    const { translatedLangs } = JSON.parse(r.data) as {
+      translatedLangs?: unknown;
+    };
+    return Array.isArray(translatedLangs) && translatedLangs.includes(lang);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Die eine schlüsselgebundene Lesung einer Übersetzung (lva#1249, lva#1256):
  * zuerst die Warteschlange, dann der Kern, am Ende noch einmal die
- * Warteschlange (während des Wartens kann getippt worden sein). Das Feld,
- * der Dokument- und der Bibliotheksexport lesen alle hierüber. „Nicht
- * lesbar“ ist kein „nicht vorhanden“.
+ * Warteschlange (während des Wartens kann getippt worden sein). Das Feld
+ * und die Fassungen der Bibliothek lesen alle hierüber. „Nicht lesbar“ ist
+ * kein „nicht vorhanden“.
+ *
+ * Liefert der Kern nichts, führt die Seite die Sprache aber als übersetzt,
+ * liegt der Text noch in der Fassung v2 (ohne Seite, wie in main): der Kern
+ * übernimmt ihn als Korrektur dieser Seite. Ohne diesen Beleg bleibt es beim
+ * Angebot „Frühere Korrektur gefunden“.
  */
 export async function leseUebersetzung(
   seite: string | null,
@@ -70,6 +111,15 @@ export async function leseUebersetzung(
     let hit = await lies(original);
     const stripped = stripPageMarks(original);
     if (hit === null && stripped !== original) hit = await lies(stripped);
+    if (hit === null && seite && (await kenntSprache(seite, lang))) {
+      const r = await commands.ttsAdoptEarlierTranslation(
+        seite,
+        stripped === original ? [original] : [original, stripped],
+        lang,
+      );
+      if (r.status === "error") throw new Error(r.error);
+      hit = r.data;
+    }
     return { ok: true, wert: offen() ?? hit };
   } catch (e) {
     return { ok: false, fehler: e instanceof Error ? e.message : String(e) };
