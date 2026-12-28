@@ -10508,6 +10508,8 @@
       "restored_one": "„{{title}}“ wiederhergestellt.",
       "restored_other": "{{count}} Einträge wiederhergestellt.",
       "rescued": "An seinem Platz lag ein Ordner ohne Buchdaten. Er wurde nicht gelöscht, sondern liegt jetzt unter {{path}}.",
+      "notRestored_one": "„{{title}}“ konnte nicht wiederhergestellt werden und liegt nicht mehr im Papierkorb.",
+      "notRestored_other": "{{count}} Einträge konnten nicht wiederhergestellt werden ({{titles}}) und liegen nicht mehr im Papierkorb.",
       "deleted_one": "„{{title}}“ endgültig gelöscht.",
       "deleted_other": "{{count}} Einträge endgültig gelöscht."
     },

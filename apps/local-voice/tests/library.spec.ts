@@ -313,7 +313,10 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "library_restore") {
             const ids = new Set(args?.ids as string[]);
             const trash = ((w as { __trash?: unknown[] }).__trash ?? []) as Record<string, unknown>[];
-            const back = trash.filter((x) => ids.has(String(x.id)));
+            // `__restoreSkip`: das Backend überspringt diese Bücher ohne Fehler; wie in
+            // `restore_in` liegen sie danach nicht mehr im Papierkorb.
+            const skip = new Set(((w as { __restoreSkip?: string[] }).__restoreSkip ?? []) as string[]);
+            const back = trash.filter((x) => ids.has(String(x.id)) && !skip.has(String(x.id)));
             (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !ids.has(String(x.id)));
             w.__books = [...list, ...back];
             return {
@@ -3564,6 +3567,33 @@ test("Papierkorb: Liste, Wiederherstellen und einzeln endgültig löschen", asyn
   await expect(page.getByTestId("library-trash-none")).toBeVisible();
   await expect(page.getByTestId("library-trash-notice")).toHaveText("„Der Schimmelreiter“ endgültig gelöscht.");
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+});
+
+test("Rückgängig: ein übersprungenes Buch wird nicht als wiederhergestellt gemeldet", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-select-start").click();
+  await page.locator('[data-drop-book="book_1"] [data-testid="library-select"]').check();
+  await page.locator('[data-drop-book="book_2"] [data-testid="library-select"]').check();
+  await page.getByTestId("library-select-remove").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-card")).toHaveCount(1);
+  await page.evaluate(() => {
+    (window as unknown as { __restoreSkip?: string[] }).__restoreSkip = ["book_2"];
+  });
+  const toast = page.locator(".library-undo-toast");
+  await toast.getByRole("button", { name: "Rückgängig" }).click();
+  await expect(page.getByTestId("library-card")).toHaveCount(2);
+  expect(await calls(page, "library_restore")).toEqual([{ ids: ["book_1", "book_2"] }]);
+  const shown = page.locator("[data-sonner-toast]").filter({ hasText: "nicht wiederhergestellt" });
+  await expect(shown).toContainText("„Effi Briest“ wiederhergestellt.");
+  await expect(shown).toContainText(
+    "„Der Schimmelreiter“ konnte nicht wiederhergestellt werden und liegt nicht mehr im Papierkorb.",
+  );
+  await expect(shown).not.toContainText("im Papierkorb nachsehen");
+  await expect(page.getByText("2 Einträge wiederhergestellt.")).toHaveCount(0);
 });
 
 test("Mehrfachauswahl: drei Einträge entfernen, Leiste zeigt die Zahl", async ({ page }) => {
