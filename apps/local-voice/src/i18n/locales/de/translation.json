@@ -4533,7 +4533,14 @@
   },
   "appLanguage": {
     "title": "Anwendungssprache",
-    "description": "Sprache der Oberfläche ändern"
+    "description": "Sprache der Oberfläche ändern",
+    "notReleased": "{{language}} – wird vorerst auf Englisch angezeigt"
+  },
+  "languageNotice": {
+    "title": "Oberfläche auf Englisch",
+    "body": "Die Oberfläche ist in Ihrer Sprache noch nicht vollständig übersetzt und wird vorerst auf Englisch angezeigt. Ihre Einstellung bleibt gespeichert.",
+    "keep": "Weiter auf Englisch",
+    "switch": "Auf Deutsch umstellen"
   },
   "theme": {
     "title": "Anwendungsdesign",

@@ -5,7 +5,7 @@
  * They work with the i18n system to automatically update HTML attributes when
  * the language changes.
  */
-import { LANGUAGE_METADATA } from "@/i18n/languages";
+import { LANGUAGE_METADATA, uiLanguage } from "@/i18n/languages";
 
 /**
  * Check if a language code is RTL (Right-to-Left)
@@ -19,12 +19,11 @@ export const isRTLLanguage = (langCode: string): boolean => {
 };
 
 /**
- * Get the text direction ('ltr' or 'rtl') for a language
- * @param langCode - The language code (e.g., 'ar', 'en', 'he')
- * @returns 'rtl' if RTL language, 'ltr' otherwise
+ * Schreibrichtung der Oberfläche zu einer Sprachpräferenz. Eine nicht freigegebene
+ * Sprache wird auf Englisch angezeigt, also von links nach rechts.
  */
 export const getLanguageDirection = (langCode: string): "ltr" | "rtl" => {
-  return isRTLLanguage(langCode) ? "rtl" : "ltr";
+  return isRTLLanguage(uiLanguage(langCode)) ? "rtl" : "ltr";
 };
 
 /**
@@ -38,12 +37,12 @@ export const updateDocumentDirection = (dir: "ltr" | "rtl"): void => {
 };
 
 /**
- * Update the HTML document's lang attribute
- * @param lang - The language code (e.g., 'ar', 'en')
+ * Update the HTML document's lang attribute with the language actually shown.
+ * @param lang - The preferred language code (e.g., 'ar', 'en')
  */
 export const updateDocumentLanguage = (lang: string): void => {
   if (typeof document !== "undefined") {
-    document.documentElement.setAttribute("lang", lang);
+    document.documentElement.setAttribute("lang", uiLanguage(lang));
   }
 };
 

@@ -37,6 +37,7 @@ import { WindowControls } from "./components/shell/WindowControls";
 import { ShellProfil, useShellKuerzel } from "./components/shell/ShellProfil";
 import { ModelUpdateGate } from "./components/llm/ModelUpdateGate";
 import { IntroTour } from "./components/intro-tour/IntroTour";
+import { LanguageNotice } from "./components/LanguageNotice";
 import {
   startFirstRunDictation,
   useFirstRunModelSelection,
@@ -631,6 +632,7 @@ function App() {
           />
           <WindowControls />
         </header>
+        <LanguageNotice />
         <div className="workspace-shell flex-1 flex overflow-hidden">
           <Sidebar
             activeSection={

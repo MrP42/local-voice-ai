@@ -1,0 +1,339 @@
+import { test, expect, type Page } from "@playwright/test";
+
+// lva#1265: Vorerst sind nur Deutsch und Englisch freigegeben. Eine andere gespeicherte oder
+// vom System gemeldete Sprache bleibt gespeichert (Datumsformate, fachliche Werte), die
+// Oberfläche läuft auf Englisch, und ein Hinweis erscheint bis zur Bestätigung.
+// Mit LVA_SHOTS entstehen Vorschaubilder (2-fache Pixeldichte).
+const SHOTS = process.env.LVA_SHOTS;
+if (SHOTS) test.use({ deviceScaleFactor: 2 });
+
+// 22.09.2026 12:00 UTC: die Monatsnamen unterscheiden sich je Sprache.
+const STAMP = 1790078400;
+
+async function setup(
+  page: Page,
+  opts: {
+    /** gespeicherte app_language ("" = keine) */
+    stored: string;
+    /** Sprache des Systems */
+    system?: string;
+    /** localStorage vor dem ersten Start */
+    local?: Record<string, string>;
+    /** Die Speicherung der Sprache kommt nie an (Abbruch mitten im Vorgang). */
+    hangWrite?: boolean;
+  },
+) {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+  await page.addInitScript(
+    ({ STORED, SYSTEM, LOCAL, HANG, TIME }) => {
+      let callback = 0;
+      const writes: [string, unknown][] = [];
+      (window as any).__writes = writes;
+      // Der gespeicherte Wert übersteht das Neuladen wie in der Einstellungsdatei.
+      const stored = () => sessionStorage.getItem("__stored") ?? STORED;
+      const settings = () => ({
+        onboarding_completed: true,
+        app_language: stored(),
+        theme: "light",
+        show_whats_new_on_update: false,
+        debug_mode: false,
+        selected_model: "",
+        bindings: {
+          transcribe: {
+            id: "transcribe",
+            name: "Diktat",
+            description: "",
+            current_binding: "Ctrl+Space",
+            default_binding: "Ctrl+Space",
+          },
+        },
+        post_process_providers: [],
+        post_process_prompts: [],
+        custom_words: [],
+        post_process_models: {},
+        post_process_api_keys: {},
+        push_to_talk: true,
+      });
+      Object.assign(window, {
+        __TAURI_OS_PLUGIN_INTERNALS__: {
+          platform: "windows",
+          os_type: "windows",
+          family: "windows",
+          arch: "x86_64",
+          version: "10.0.26200",
+          eol: "\r\n",
+        },
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+        __TAURI_INTERNALS__: {
+          metadata: {
+            currentWindow: { label: "main" },
+            currentWebview: { label: "main" },
+          },
+          transformCallback: () => ++callback,
+          unregisterCallback: () => {},
+          convertFileSrc: (path: string) => path,
+          invoke: async (cmd: string, args?: Record<string, unknown>) => {
+            if (cmd === "change_app_language_setting") {
+              writes.push([cmd, args]);
+              if (HANG) return new Promise(() => {});
+              sessionStorage.setItem("__stored", String(args?.language));
+              return null;
+            }
+            if (cmd === "get_app_settings" || cmd === "get_default_settings")
+              return settings();
+            if (cmd === "plugin:os|locale") return SYSTEM;
+            if (cmd === "plugin:app|version") return "0.31.9";
+            if (cmd === "plugin:event|listen") return ++callback;
+            if (cmd === "get_history_entries")
+              return {
+                entries: [
+                  {
+                    id: 1,
+                    file_name: "synthetisch.wav",
+                    timestamp: TIME,
+                    saved: false,
+                    title: "",
+                    transcription_text: "Synthetic sample entry",
+                    post_processed_text: null,
+                    post_process_prompt: null,
+                    post_process_requested: false,
+                  },
+                ],
+                has_more: false,
+              };
+            if (cmd.includes("permission")) return true;
+            if (cmd === "get_selected_model") return "";
+            if (cmd === "meetings_is_recording") return false;
+            if (cmd === "tts_server_status")
+              return { phase: "stopped", message: null };
+            if (cmd === "get_custom_sounds")
+              return { start: false, stop: false };
+            if (cmd === "sync_status")
+              return {
+                connected: false,
+                running: false,
+                pending: 0,
+                dead_letters: 0,
+                key_mismatch: false,
+                pages: 0,
+              };
+            if (
+              /^(pages_list|page_files|llm_ps|llm_local_list|meetings_list|library_trash_list|library_backup_list)$/.test(
+                cmd,
+              ) ||
+              /^tts_(list_|reading_list)|history|models|devices/.test(cmd)
+            )
+              return [];
+            return null;
+          },
+        },
+      });
+      if (!sessionStorage.getItem("__seeded")) {
+        sessionStorage.setItem("__seeded", "1");
+        for (const [k, v] of Object.entries(LOCAL)) localStorage.setItem(k, v);
+      }
+    },
+    {
+      STORED: opts.stored,
+      SYSTEM: opts.system ?? "de-DE",
+      LOCAL: opts.local ?? {},
+      HANG: !!opts.hangWrite,
+      TIME: STAMP,
+    },
+  );
+}
+
+const html = (page: Page) => page.locator("html");
+const notice = (page: Page) => page.getByTestId("language-notice");
+const nav = (page: Page, name: string) =>
+  page.getByRole("navigation", { name });
+const writes = (page: Page) =>
+  page.evaluate(() => (window as any).__writes as [string, unknown][]);
+/** Die Sprache, nach der sich Datumsformate und fachliche Werte richten. */
+const preference = (page: Page) =>
+  page.evaluate(
+    async () =>
+      (await import("/src/i18n/index.ts" as string)).default.language as string,
+  );
+
+/** Die App läuft auf Englisch, die Präferenz bleibt, nichts wird geschrieben. */
+async function expectEnglishUi(page: Page, preferred: string) {
+  await expect(notice(page)).toBeVisible();
+  await expect(html(page)).toHaveAttribute("lang", "en");
+  await expect(html(page)).toHaveAttribute("dir", "ltr");
+  await expect(nav(page, "Main navigation")).toBeVisible();
+  await expect.poll(() => preference(page)).toBe(preferred);
+  expect(await writes(page)).toEqual([]);
+}
+
+for (const [stored, month] of [
+  ["fr", "septembre"],
+  ["ar", "سبتمبر"],
+] as const) {
+  test(`gespeichert ${stored}: Oberfläche Englisch, Datum und Präferenz bleiben`, async ({
+    page,
+  }) => {
+    await setup(page, { stored, local: { "lva.ui.section": "history" } });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/");
+    await expectEnglishUi(page, stored);
+    await expect(page.getByText(month, { exact: false })).toBeVisible();
+    await expect(notice(page).locator('[lang="en"]').first()).toContainText(
+      "Your setting stays saved.",
+    );
+    await expect(notice(page).locator('div[lang="de"]')).toContainText(
+      "Die Oberfläche ist in Ihrer Sprache noch nicht vollständig übersetzt und wird vorerst auf Englisch angezeigt. Ihre Einstellung bleibt gespeichert.",
+    );
+    if (SHOTS) {
+      await page.screenshot({
+        path: `${SHOTS}/hinweis-gespeichert-${stored}-1280.png`,
+        animations: "disabled",
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(notice(page)).toBeVisible();
+      await page.screenshot({
+        path: `${SHOTS}/hinweis-gespeichert-${stored}-390.png`,
+        animations: "disabled",
+      });
+    }
+  });
+}
+
+for (const stored of ["he", "zh-TW", "es"]) {
+  test(`gespeichert ${stored}: Englisch von links nach rechts`, async ({
+    page,
+  }) => {
+    await setup(page, { stored });
+    await page.goto("/");
+    await expectEnglishUi(page, stored);
+  });
+}
+
+test("ohne gespeicherte Sprache gilt die Systemsprache, angezeigt wird Englisch", async ({
+  page,
+}) => {
+  await setup(page, { stored: "", system: "he-IL" });
+  await page.goto("/");
+  await expectEnglishUi(page, "he");
+});
+
+for (const [stored, lang, navigation] of [
+  ["de", "de", "Hauptnavigation"],
+  ["de-AT", "de", "Hauptnavigation"],
+  ["en-US", "en", "Main navigation"],
+  ["sw-KE", "en", "Main navigation"],
+] as const) {
+  test(`gespeichert ${stored}: kein Hinweis`, async ({ page }) => {
+    await setup(page, { stored });
+    await page.goto("/");
+    await expect(nav(page, navigation)).toBeVisible();
+    await expect(html(page)).toHaveAttribute("lang", lang);
+    await expect(notice(page)).toHaveCount(0);
+  });
+}
+
+test("ohne Bestätigung kommt der Hinweis wieder, nach „Continue in English“ nicht mehr", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr" });
+  await page.goto("/");
+  await expect(notice(page)).toBeVisible();
+  await page.reload();
+  await expect(notice(page)).toBeVisible();
+  await page.getByRole("button", { name: "Continue in English" }).click();
+  await expect(notice(page)).toHaveCount(0);
+  await page.reload();
+  await expect(nav(page, "Main navigation")).toBeVisible();
+  await expect.poll(() => preference(page)).toBe("fr");
+  await expect(notice(page)).toHaveCount(0);
+  expect(await writes(page)).toEqual([]);
+});
+
+test("Sprachwahl im Hinweis: Deutsch wird gespeichert, der Hinweis ist erledigt", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr" });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Auf Deutsch umstellen" }).click();
+  await expect(notice(page)).toHaveCount(0);
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect(nav(page, "Hauptnavigation")).toBeVisible();
+  expect(await writes(page)).toEqual([
+    ["change_app_language_setting", { language: "de" }],
+  ]);
+  await page.reload();
+  await expect(nav(page, "Hauptnavigation")).toBeVisible();
+  await expect(notice(page)).toHaveCount(0);
+  expect(
+    await page.evaluate(() => localStorage.getItem("lva.languageNotice.ack")),
+  ).toBe("1");
+});
+
+test("Abbruch vor dem Speichern: die alte Sprache bleibt, der Hinweis kommt wieder", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr", hangWrite: true });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Auf Deutsch umstellen" }).click();
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await page.reload();
+  await expect(notice(page)).toBeVisible();
+  await expect.poll(() => preference(page)).toBe("fr");
+});
+
+test("voller Speicher: die Bestätigung schließt den Hinweis ohne Fehler", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr" });
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key === "lva.languageNotice.ack")
+        throw new DOMException("full", "QuotaExceededError");
+      original.call(this, key, value);
+    };
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Continue in English" }).click();
+  await expect(notice(page)).toHaveCount(0);
+});
+
+test("Sprachauswahl: nur Deutsch und Englisch, die gespeicherte bleibt sichtbar", async ({
+  page,
+}) => {
+  await setup(page, {
+    stored: "fr",
+    local: {
+      "lva.ui.section": "settings",
+      "lva.ui.settings.tab": "app",
+      "lva.languageNotice.ack": "1",
+    },
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/");
+  const select = page.getByRole("combobox", { name: "Application Language" });
+  await expect(select).toContainText(
+    "Français (French) – shown in English for now",
+  );
+  await select.click();
+  const options = page.getByRole("option");
+  await expect(options).toHaveText([
+    "Français (French) – shown in English for now",
+    "English (English)",
+    "Deutsch (German)",
+  ]);
+  await expect(options.first()).toHaveAttribute("aria-disabled", "true");
+  if (SHOTS)
+    await page.screenshot({
+      path: `${SHOTS}/sprachauswahl-gespeichert-fr-1280.png`,
+      animations: "disabled",
+    });
+  expect(await writes(page)).toEqual([]);
+  await page.getByRole("option", { name: "Deutsch (German)" }).click();
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  expect(await writes(page)).toEqual([
+    ["change_app_language_setting", { language: "de" }],
+  ]);
+});
