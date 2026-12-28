@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::commands::pages::write_atomic;
 
@@ -826,11 +826,16 @@ fn import_start_number(audio_dir: &Path, reserved: &[String], leaving: &[String]
 /// Nummern erst unter der Sperre, alte Dateien erst nach erfolgreichem
 /// Schreiben der buch.json weg. Ein Text aus Transkript fällt beim Ersetzen weg
 /// (er passt nicht mehr zum neuen Hörbuch).
-fn import_tracks_core(
+///
+/// Ohne angehaltenen Abgleich (`sync_paused`) nur, wenn die Teile bei 1 beginnen wie
+/// in 0.31.27: Höhere Nummern könnten einen Namen treffen, den ein laufender Abgleich
+/// noch aus einer früheren Auftragsliste ablegt (lva#1284).
+fn import_tracks_with(
     root: &Path,
     id: &str,
     sources: &[PathBuf],
     append: bool,
+    sync_paused: bool,
 ) -> Result<LibraryBook, String> {
     let dir = book_dir(root, id)?;
     let locks = book_locks(&[id]);
@@ -839,12 +844,14 @@ fn import_tracks_core(
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
         .collect();
     // Buch und Vormerkungen des Abgleichs gemeinsam unter der Bibliothekssperre.
-    let (existing, audio_dir, pending) = {
+    let (existing, audio_dir, pending, new_audio_dir) = {
         let _guard = lock();
         // Vormerkungen vor dem Anlegen von `audio`: bricht das Lesen ab, bleibt nichts zurück.
         let book = import_source_book(&dir)?;
         let pending = crate::sync::books::pending_audio_names(&dir)?;
-        (book, ensure_audio_dir(&dir)?, pending)
+        let missing = std::fs::symlink_metadata(dir.join("audio"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        (book, ensure_audio_dir(&dir)?, pending, missing)
     };
     #[cfg(test)]
     AFTER_FIRST_READ.with(|h| {
@@ -860,7 +867,17 @@ fn import_tracks_core(
     let mut reserved = import_reserved(&existing, &leaving);
     reserved.extend(pending);
     let start = import_start_number(&audio_dir, &reserved, &leaving);
-    let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64)?;
+    // Selbst angelegt und noch leer: `remove_dir` löscht nur leere Ordner.
+    let drop_new_audio_dir = || {
+        if new_audio_dir {
+            let _ = std::fs::remove_dir(&audio_dir);
+        }
+    };
+    if !sync_paused && start != 1 {
+        drop_new_audio_dir();
+        return Err("Der Abgleich hat das Buch gerade ergänzt. Das Hörbuch wurde nicht geändert; bitte erneut importieren.".into());
+    }
+    let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64).inspect_err(|_| drop_new_audio_dir())?;
     let mut staged: Vec<String> = Vec::new();
     let outcome = (|| -> Result<(LibraryBook, Vec<String>), CommitError> {
         let fail = |msg: String| CommitError { msg, undone: true };
@@ -902,6 +919,7 @@ fn import_tracks_core(
                 }
             }
             let _ = std::fs::remove_dir(&stage);
+            drop_new_audio_dir();
         }
         Err(_) => {}
     }
@@ -2372,9 +2390,46 @@ pub async fn library_audio_import_tracks(
         audio_ext(source)?;
     }
     let root = library_root(&app)?;
-    tauri::async_runtime::spawn_blocking(move || import_tracks_core(&root, &id, &sources, append))
+    // Die Laufsperre gehört dem Hintergrundauftrag, nicht dem Befehl: sie gilt genau
+    // so lange, wie der Import arbeitet.
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<crate::sync::SyncEngine>();
+        let dir = book_dir(&root, &id)?;
+        let run = tauri::async_runtime::block_on(pause_sync(&engine, &dir, SYNC_PAUSE))?;
+        import_tracks_with(&root, &id, &sources, append, run.is_some())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// So lange wartet ein Mehrteilimport auf einen laufenden Abgleich.
+const SYNC_PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Hält den Abgleich für die Dauer eines Mehrteilimports an (lva#1284): ein Lauf
+/// arbeitet eine früher gelesene Auftragsliste ab, die in `sync.json` nicht mehr
+/// stehen muss, und könnte sonst eine neue Aufnahme durch eine alte ersetzen. Nicht
+/// gewartet wird nur bei einem Buch ohne `sync.json`, ohne Ordner `audio` und ohne
+/// eingetragene Aufnahme (gerade angelegt). Ob das beim Import noch stimmt, prüft
+/// [`import_tracks_with`] unter der Bibliothekssperre.
+async fn pause_sync<'a>(
+    engine: &'a crate::sync::SyncEngine,
+    dir: &Path,
+    limit: std::time::Duration,
+) -> Result<Option<tokio::sync::MutexGuard<'a, ()>>, String> {
+    let missing = |name: &str| dir.join(name).try_exists().is_ok_and(|there| !there);
+    let fresh = missing("sync.json")
+        && missing("audio")
+        && read_book(dir).is_some_and(|b| editions::all_tracks(&b).is_empty());
+    if fresh {
+        return Ok(None);
+    }
+    tokio::time::timeout(limit, engine.account_guard())
         .await
-        .map_err(|e| e.to_string())?
+        .map(Some)
+        .map_err(|_| {
+            "Der Abgleich läuft gerade. Das Hörbuch wurde nicht geändert; bitte danach erneut importieren."
+                .to_string()
+        })
 }
 
 /// Bücher mit je einem Teil zu **einem** Hörbuch zusammenführen: die Teile der
@@ -4276,9 +4331,111 @@ mod tests {
         assert!(!dir.join("audio").exists());
     }
 
+    /// Scheitert erst die zweite Lesung, bleibt der selbst angelegte Ordner nicht
+    /// liegen; ein schon vorhandener bleibt.
+    #[test]
+    fn late_unreadable_sync_state_removes_only_the_own_empty_audio_folder() {
+        for existed in [false, true] {
+            let root = scratch(&format!("pending-late-folder-{existed}"));
+            let dir = root.join("book_1");
+            let mut b = book("Buch", &[], None);
+            b.id = "book_1".into();
+            write_book(&dir, &b).unwrap();
+            if existed {
+                std::fs::create_dir(dir.join("audio")).unwrap();
+            }
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            AFTER_FIRST_READ.with(|h| h.set(Some(broken_sync_after_first_read)));
+            assert!(import_tracks_core(&root, "book_1", &[src], false).is_err());
+            assert_eq!(dir.join("audio").exists(), existed);
+        }
+    }
+
+    /// lva#1284, Codex Runde 14: ein laufender Abgleich hält den Mehrteilimport auf,
+    /// außer bei einem gerade angelegten Buch ohne Aufnahme und Abgleichstand.
+    #[test]
+    fn multi_part_import_waits_for_a_running_sync_unless_the_book_is_new() {
+        let ms = std::time::Duration::from_millis;
+        let dir = scratch("pause-sync").join("book_1");
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        write_book(&dir, &b).unwrap();
+        let engine = crate::sync::SyncEngine::default();
+        tauri::async_runtime::block_on(async {
+            let run = engine.account_guard().await;
+            assert!(pause_sync(&engine, &dir, ms(20)).await.unwrap().is_none());
+            std::fs::create_dir(dir.join("audio")).unwrap();
+            assert!(pause_sync(&engine, &dir, ms(20)).await.is_err());
+            std::fs::remove_dir(dir.join("audio")).unwrap();
+            std::fs::write(dir.join("sync.json"), b"{}").unwrap();
+            assert!(pause_sync(&engine, &dir, ms(20)).await.is_err());
+            drop(run);
+            let import = pause_sync(&engine, &dir, ms(20)).await.unwrap();
+            assert!(import.is_some());
+            // Umgekehrt beginnt kein Lauf, solange der Import die Sperre hält.
+            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_err());
+            drop(import);
+            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_ok());
+            // Auch ein Absturz im Import gibt die Sperre frei.
+            // Aufbau wie im Befehl: Sperre im Hintergrundauftrag.
+            let engine = std::sync::Arc::new(engine);
+            let (engine2, dir2) = (engine.clone(), dir.clone());
+            let crashed = tauri::async_runtime::spawn_blocking(move || {
+                let run = tauri::async_runtime::block_on(pause_sync(&engine2, &dir2, ms(20)));
+                let run = run.unwrap();
+                assert!(run.is_some());
+                panic!("Import");
+            })
+            .await;
+            assert!(crashed.is_err());
+            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_ok());
+        });
+    }
+
     fn pending_after_first_read(dir: &Path) {
         write_pending(dir, &[], &["TEIL_003.mp3"]);
         std::fs::copy(dir.join("sync.json"), dir.parent().unwrap().join("sync-erwartet.json")).unwrap();
+    }
+
+    fn import_tracks_core(
+        root: &Path,
+        id: &str,
+        sources: &[PathBuf],
+        append: bool,
+    ) -> Result<LibraryBook, String> {
+        import_tracks_with(root, id, sources, append, true)
+    }
+
+    /// lva#1284, Codex Runde 15: Der Abgleich ergänzt das eben noch neue Buch, bevor
+    /// der Import beginnt, und verliert danach die Vormerkung. Ohne Laufsperre kein
+    /// Import mit höherer Nummer; mit Laufsperre oder bei 1 beginnend schon.
+    #[test]
+    fn import_without_paused_sync_never_uses_higher_numbers() {
+        for (n, (known, paused, ok)) in
+            [(true, false, false), (true, true, true), (false, false, true)].into_iter().enumerate()
+        {
+            let root = scratch(&format!("unpaused-{n}"));
+            let dir = root.join("book_1");
+            let mut b = book("Buch", &[], None);
+            if known {
+                b.audio = Some(AudioVersion { file: "teil_002.mp3".into(), ..Default::default() });
+            }
+            b.id = "book_1".into();
+            write_book(&dir, &b).unwrap();
+            let before = std::fs::read(dir.join("buch.json")).unwrap();
+            let src = root.join("neu.mp3");
+            touch(&src, "neu");
+            let r = import_tracks_with(&root, "book_1", &[src], true, paused);
+            assert_eq!(r.is_ok(), ok, "Fall {n}");
+            if !ok {
+                assert!(!dir.join("audio").exists());
+                let after = std::fs::read(dir.join("buch.json")).unwrap();
+                assert_eq!(before, after);
+            } else if !known {
+                assert!(dir.join("audio").join("teil_001.mp3").is_file());
+            }
+        }
     }
 
     fn broken_sync_after_first_read(dir: &Path) {
