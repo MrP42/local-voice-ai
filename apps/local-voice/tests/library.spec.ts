@@ -2420,8 +2420,18 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   // Der Nutzer scrollt nach oben: das Hören läuft an eine andere Stelle,
   // die Fläche folgt nicht.
   const text = page.getByTestId("library-follow-text");
-  await text.evaluate((el) => (el.scrollTop = 0));
+  // Das sanfte Mitscrollen erst auslaufen lassen: „im Bild“ ist der Absatz schon
+  // vor dem Ende der Fahrt, und ein Setzen von scrollTop mitten in der Fahrt hält
+  // Chromium nicht zuverlässig auf (blieb bei 12 bis 19 px stehen).
+  await expect
+    .poll(async () => {
+      const a = await text.evaluate((el) => el.scrollTop);
+      await page.waitForTimeout(100);
+      return a === (await text.evaluate((el) => el.scrollTop));
+    })
+    .toBe(true);
   await text.dispatchEvent("wheel", { deltaY: -200 });
+  await text.evaluate((el) => (el.scrollTop = 0));
   await seekTo(page, 5);
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   await page.waitForTimeout(600);
