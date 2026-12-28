@@ -1559,8 +1559,14 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
             continue;
         }
         let to = book_dir(root, id)?;
-        // Belegtes Ziel (auch ein Ordner ohne Buchdaten): nichts verändern.
-        if !matches!(std::fs::symlink_metadata(&to).map(|_| ()).map_err(|e| e.kind()), Err(std::io::ErrorKind::NotFound)) {
+        // Belegtes Ziel: nur ein echter Ordner ohne Buchdaten (Rest eines gescheiterten
+        // Imports) wird unmittelbar vor dem Zurückholen beiseitegelegt (lva#1274 B1);
+        // alles andere blockiert, nichts wird verändert.
+        let occupied = !matches!(
+            std::fs::symlink_metadata(&to).map(|_| ()).map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::NotFound)
+        );
+        if occupied && !is_orphan_folder(&to) {
             blocked.push(id.clone());
             continue;
         }
@@ -1590,9 +1596,35 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
             gone.push(id.clone());
             continue;
         }
-        if let Err(e) = std::fs::rename(&from, &to) {
-            failed = Some(format!("Zurückholen fehlgeschlagen: {e}"));
+        let aside = if occupied {
+            match orphan_aside(root, &to, id) {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        } else {
+            None
+        };
+        // Nie ersetzen: taucht das Ziel inzwischen wieder auf, bricht es ab.
+        if let Err(e) = crate::buch_dateien::verschieben_atomar(&from, &to) {
+            let mut msg = format!("Zurückholen fehlgeschlagen: {e}");
+            if let Some(a) = &aside {
+                // Den beiseitegelegten Ordner zurücklegen; klappt das nicht, bleibt er
+                // unter seinem Namen liegen.
+                if let Err(back) = crate::buch_dateien::verschieben_atomar(a, &to) {
+                    msg.push_str(&format!(
+                        " (der Ordner ohne Buchdaten liegt unter {}: {back})",
+                        a.display()
+                    ));
+                }
+            }
+            failed = Some(msg);
             break;
+        }
+        if let Some(a) = &aside {
+            log::warn!("Ordner ohne Buchdaten beiseitegelegt: {}", a.display());
         }
         let _ = std::fs::remove_file(to.join(TRASH_STAMP));
         if let Some(book) = read_book(&to) {
@@ -1616,6 +1648,33 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
         ));
     }
     Ok(restored)
+}
+
+/// Ein echter Ordner (kein Link), in dem es sicher keine `buch.json` gibt; ein
+/// Prüffehler zählt nicht als „fehlt“.
+fn is_orphan_folder(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir())
+        && matches!(dir.join("buch.json").try_exists(), Ok(false))
+}
+
+/// Den verwaisten Ordner `dir` als `.verwaist-<id>-<ms>[-n]` neben die Bücher legen,
+/// ohne je zu ersetzen (lva#1274 B1). Liefert den neuen Pfad.
+fn orphan_aside(root: &Path, dir: &Path, id: &str) -> Result<PathBuf, String> {
+    let stamp = now_ms() as i64;
+    for n in 0..50u32 {
+        let name = if n == 0 {
+            format!(".verwaist-{id}-{stamp}")
+        } else {
+            format!(".verwaist-{id}-{stamp}-{n}")
+        };
+        let aside = root.join(name);
+        match crate::buch_dateien::verschieben_atomar(dir, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(crate::buch_dateien::AtomarFehler::Belegt) => continue,
+            Err(e) => return Err(format!("Ordner ohne Buchdaten nicht beiseitelegbar: {e}")),
+        }
+    }
+    Err("Ordner ohne Buchdaten nicht beiseitelegbar: kein freier Name".into())
 }
 
 /// Endgültig löschen: die genannten Bücher, ohne Angabe alles, was länger
@@ -2862,22 +2921,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Gegenprobe: ein belegtes Ziel (Ordner ohne Buchdaten) blockiert, nichts ändert sich.
+    /// B1: ein Ordner ohne Buchdaten wird beiseitegelegt, das Buch kommt zurück;
+    /// eine Datei unter dem Namen blockiert, nichts ändert sich.
     #[test]
-    fn restore_blocks_on_an_occupied_target_and_changes_nothing() {
+    fn restore_sets_an_orphan_folder_aside_and_blocks_on_anything_else() {
         let root = import_dir("rueckholen");
         let id = "book_2";
         let trash = root.join(TRASH).join(id);
         std::fs::create_dir_all(&trash).unwrap();
         write_book(&trash, &LibraryBook { id: id.into(), title: "Zurück".into(), ..Default::default() })
             .unwrap();
-        std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
-        std::fs::write(root.join(id).join("audio").join("hoerbuch.mp3"), b"rest").unwrap();
+        std::fs::write(root.join(id), b"datei").unwrap();
         let err = restore_in(&root, &[id.to_string()]).unwrap_err();
         assert!(err.contains(id), "{err}");
-        assert_eq!(std::fs::read(root.join(id).join("audio").join("hoerbuch.mp3")).unwrap(), b"rest");
-        assert!(!root.join(id).join("buch.json").exists());
+        assert_eq!(std::fs::read(root.join(id)).unwrap(), b"datei");
         assert!(trash.join("buch.json").is_file());
+        std::fs::remove_file(root.join(id)).unwrap();
+        std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+        std::fs::write(root.join(id).join("audio").join("hoerbuch.mp3"), b"rest").unwrap();
+        let restored = restore_in(&root, &[id.to_string()]).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(read_book(&root.join(id)).unwrap().title, "Zurück");
+        let aside: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".verwaist-book_2-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(aside[0].path().join("audio").join("hoerbuch.mp3")).unwrap(), b"rest");
         let _ = std::fs::remove_dir_all(&root);
     }
 
