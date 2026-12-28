@@ -349,6 +349,8 @@ fn other_edition_files(book: &LibraryBook) -> Vec<String> {
 thread_local! {
     /// Prüfhaken nach der ersten Leseprobe eines Imports (Abgleich dazwischen).
     static AFTER_FIRST_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    /// Prüfprotokoll: Namen, die `commit_staged` beiseitegelegt hat.
+    static PARKED_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Buch für einen Import lesen, bevor etwas abgelegt ist: unterscheidet „fehlt“ von
@@ -704,6 +706,8 @@ fn commit_staged(
             if let Err(e) = std::fs::rename(&path, &to) {
                 return Err(undo(&parked, &placed, e.to_string()));
             }
+            #[cfg(test)]
+            PARKED_NAMES.with(|p| p.borrow_mut().push(name.clone()));
             parked.push((path, to));
         }
     }
@@ -3909,6 +3913,7 @@ mod tests {
         }
         touch(&dir.join("audio/TEIL_001.mp3"), "fremd");
         for round in 0..2 {
+            PARKED_NAMES.with(|p| p.borrow_mut().clear());
             let src = root.join(format!("neu{round}.mp3"));
             touch(&src, &format!("neu {round}"));
             let saved = import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap();
@@ -3920,6 +3925,14 @@ mod tests {
                 );
             }
             assert_eq!(std::fs::read_to_string(dir.join("audio/TEIL_001.mp3")).unwrap(), "fremd");
+            // Nie bewegt: keine gemeinsame Aufnahme und nicht die fremde Datei wurde
+            // beiseitegelegt; in Runde 1 nur der eigene Teil aus Runde 0.
+            let parked = PARKED_NAMES.with(|p| p.borrow().clone());
+            assert!(
+                parked.iter().all(|n| !names_contain(&shared.map(String::from), n) && n != "TEIL_001.mp3"),
+                "Runde {round}: {parked:?}"
+            );
+            assert_eq!(parked.len(), round, "Runde {round}: {parked:?}");
             let own = tracks_of(saved.audio.as_ref().unwrap());
             assert!(own.iter().all(|t| !names_contain(&shared.map(String::from), &t.file)), "Runde {round}");
             assert!(own.iter().all(|t| part_number(&t.file).unwrap() > 100), "Runde {round}");
