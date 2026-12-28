@@ -195,8 +195,10 @@ export async function addToLibrary(
   }
   const saved = await commands.librarySave(book);
   if (saved.status !== "ok") {
-    // Keine verwaiste Vorlesen-Seite zurücklassen.
-    if (file.kind === "text" && book.text) await commands.pagesDelete(book.text.page_id);
+    // Keine verwaiste Vorlesen-Seite zurücklassen. Geschrieben, aber nicht lesbar:
+    // das Buch zeigt schon auf die Seite, sie bleibt.
+    if (file.kind === "text" && book.text && saved.error !== SAVED_UNREADABLE)
+      await commands.pagesDelete(book.text.page_id);
     throw new ImportError(saved.error);
   }
   book = saved.data;

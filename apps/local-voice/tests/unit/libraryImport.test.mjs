@@ -230,3 +230,20 @@ test("Aufträge bleiben, wenn das Buch geschrieben, aber nicht lesbar ist, mit G
   const refused = await run("Ein Buch braucht einen Titel.");
   assert.equal(refused.deleted.length, refused.started.length, "nicht geschrieben: Aufträge weichen");
 });
+
+// lva#1284 Runde 6: Auch Seiten und Text bleiben, wenn der Kern schon geschrieben hat.
+test("Geschrieben, aber nicht lesbar: Importseite und Transkriptseite bleiben", () => {
+  const importFile = read("src/lib/library/importFile.ts");
+  assert.match(
+    importFile,
+    /file\.kind === "text" && book\.text && saved\.error !== SAVED_UNREADABLE\)\s*await commands\.pagesDelete/,
+  );
+  const useLibrary = read("src/components/library/useLibrary.ts");
+  const guard = useLibrary.indexOf("saved.error === SAVED_UNREADABLE");
+  const drop = useLibrary.indexOf("if (created) await commands.pagesDelete(created)");
+  assert.ok(guard > 0 && drop > guard, "Fall vor dem Aufräumen behandelt");
+  const branch = useLibrary.slice(guard, useLibrary.indexOf("throw new Error(saved.error)", guard));
+  assert.match(branch, /created = null;/);
+  assert.match(branch, /restore = null;/);
+  assert.doesNotMatch(branch, /meetingsDelete/);
+});

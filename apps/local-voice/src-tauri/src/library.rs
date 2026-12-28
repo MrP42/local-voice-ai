@@ -611,7 +611,14 @@ fn commit_staged(
             }
         }
         for (orig, in_alt) in parked.iter().rev() {
-            if let Err(e) = std::fs::rename(in_alt, orig) {
+            // Belegter Platz (etwa eine gleichnamige neue Datei, deren Rückweg
+            // scheiterte): nie überschreiben, die alte bleibt im `.alt-`.
+            let result = if std::fs::symlink_metadata(orig).is_ok() {
+                Err(std::io::ErrorKind::AlreadyExists.into())
+            } else {
+                std::fs::rename(in_alt, orig)
+            };
+            if let Err(e) = result {
                 failed.push(format!("{}: {e}", orig.display()));
             }
         }
@@ -658,8 +665,12 @@ fn commit_staged(
     }
     // Geschrieben: ab hier kein Rücklauf mehr. Ohne Leseprobe bleibt alles liegen.
     let Some(saved) = read() else {
+        let wo = alt
+            .as_ref()
+            .map(|a| format!(" Ersetzte Dateien liegen unverändert in {}.", a.display()))
+            .unwrap_or_default();
         return Err(CommitError {
-            msg: "Buch gespeichert, aber gerade nicht lesbar; alte Dateien bleiben liegen.".into(),
+            msg: format!("Buch gespeichert, aber gerade nicht lesbar; nichts gelöscht.{wo}"),
             undone: false,
         });
     };
@@ -671,7 +682,7 @@ fn commit_staged(
         // freien Platz, sonst im `.alt-` lassen. Sonst weg.
         let result = if names_contain(files, &name) || !names_contain(&referenced, &name) {
             std::fs::remove_file(in_alt)
-        } else if orig.exists() {
+        } else if std::fs::symlink_metadata(orig).is_ok() {
             Err(std::io::ErrorKind::AlreadyExists.into())
         } else {
             std::fs::rename(in_alt, orig)
@@ -2278,6 +2289,10 @@ pub fn library_merge_audio(
 /// und löschen. Eine eigene Teilkopie wird entfernt; klappt das Löschen der Quelle
 /// nach vollständiger Kopie nicht, wird die nachweislich doppelte Kopie entfernt.
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+    // `rename` ersetzt ein vorhandenes Ziel: ein belegter Platz bleibt unberührt.
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(format!("Verschieben fehlgeschlagen: {} ist belegt.", to.display()));
+    }
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
@@ -2441,24 +2456,24 @@ fn merge_audio_in(
         || read_book(&target_dir),
     ) {
         Ok(r) => r,
-        Err(e) if e.undone => {
+        // Was noch im eigenen `.neu-` liegt, geht an seinen alten Platz zurück (nie
+        // über eine vorhandene Datei); eingetragene Dateien bleiben im Ziel. Die
+        // Quellbücher bleiben stehen.
+        Err(e) => {
             rollback(&moved);
             return Err(e.msg);
         }
-        // Geschrieben, aber nicht lesbar, oder Rücklauf unvollständig: nichts weiter
-        // bewegen, die Quellbücher bleiben.
-        Err(e) => return Err(e.msg),
     };
     let _ = std::fs::remove_dir(&stage);
     for w in &warnings {
         log::warn!("{w}");
     }
     let mut leftovers = Vec::new();
-    for (dir, book) in &sources {
-        let entfernt = seiten_retten(root, dir)
-            .and_then(|()| crate::buch_dateien::ordner_retten(dir, &book.id))
-            .and_then(|()| std::fs::remove_dir_all(dir).map_err(|e| e.to_string()));
-        if let Err(e) = entfernt {
+    // Quellbücher nie löschen: sie gehen samt allem, was noch darin liegt (Cover,
+    // `hoerbuch.pdf`, nicht eingetragene Aufnahmen, Notizen), in den Papierkorb.
+    // Ihre Seiten werden Fassungen des Ziels (ohne Kaskade).
+    for (_, book) in &sources {
+        if let Err(e) = trash_locked(root, std::slice::from_ref(&book.id), false) {
             leftovers.push(format!("\u{201e}{}\u{201c}: {e}", book.title));
         }
     }
@@ -3379,6 +3394,43 @@ mod tests {
     }
 
     #[test]
+    fn rollback_never_puts_an_old_file_over_an_occupied_place() {
+        let root = scratch("rollback-occupied");
+        let dir = root.join("book_1/audio");
+        touch(&dir.join("teil_001.mp3"), "alt");
+        let stage = dir.join(".neu-1");
+        touch(&stage.join("teil_001.mp3"), "neu");
+        let park = ["teil_001.mp3".to_string()];
+        // Schreiben scheitert, und der Rückweg der neuen Datei in den Zwischenordner
+        // auch (der Zwischenordner ist dann weg): die alte darf sie nicht überschreiben.
+        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || {
+            std::fs::remove_dir(&stage).unwrap();
+            Err("Schreiben kaputt".into())
+        }, || None)
+        .err()
+        .unwrap();
+        assert!(!err.undone, "{}", err.msg);
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu");
+        let alt: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".alt-"))
+            .collect();
+        assert_eq!(alt.len(), 1);
+        assert_eq!(std::fs::read_to_string(alt[0].path().join("teil_001.mp3")).unwrap(), "alt");
+    }
+
+    #[test]
+    fn move_file_never_replaces_an_occupied_target() {
+        let root = scratch("move-occupied");
+        touch(&root.join("a.mp3"), "a");
+        touch(&root.join("b.mp3"), "b");
+        assert!(move_file(&root.join("a.mp3"), &root.join("b.mp3")).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("a.mp3")).unwrap(), "a");
+        assert_eq!(std::fs::read_to_string(root.join("b.mp3")).unwrap(), "b");
+    }
+
+    #[test]
     fn replacing_keeps_old_files_when_writing_fails_and_drops_transcript_text() {
         let root = scratch("replace-fail");
         let dir = root.join("book_1/audio");
@@ -3566,6 +3618,7 @@ mod tests {
         audio_book(&root, "book_3", "Rich Dad Track 03", multi);
         touch(&root.join("book_3/audio/teil_001.mp3"), "t3");
         touch(&root.join("book_3/audio/teil_002.m4a"), "t4");
+        touch(&root.join("book_3/audio/hoerbuch.pdf"), "pdf3");
 
         let merged = merge_audio_in(
             &root,
@@ -3606,6 +3659,12 @@ mod tests {
             "t4"
         );
         assert!(!root.join("book_2").exists() && !root.join("book_3").exists());
+        // Quellbücher werden nie gelöscht: sie liegen samt Resten im Papierkorb.
+        assert_eq!(
+            std::fs::read_to_string(root.join(".papierkorb/book_3/audio/hoerbuch.pdf")).unwrap(),
+            "pdf3"
+        );
+        assert!(root.join(".papierkorb/book_2/buch.json").is_file());
 
         // Fehlerfälle: Ziel als Quelle, doppelt, ohne Audio, fehlende Datei.
         audio_book(&root, "book_5", "X", legacy("hoerbuch.mp3", None, None));
