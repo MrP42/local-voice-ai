@@ -3189,18 +3189,21 @@ mod tests {
             gate: false,
             ..RigOptions::default()
         });
-        let a = r.add_part("teil0", None);
-        let b = r.add_part("teil1", None);
-        eventually(|| r.started() == vec![a.clone()], "Teil 0 beginnt");
+        let parts = [r.add_part("teil0", None), r.add_part("teil1", None)];
+        eventually(|| r.started().len() == 1, "ein Teil beginnt");
         settle(&r);
         assert_eq!(
-            r.started(),
-            vec![a.clone()],
+            r.started().len(),
+            1,
             "ohne Speicher keine zweite Engine, auch nicht fuer Teile"
         );
+        // Welcher Teil zuerst beginnt, ist nicht zugesagt (belegte Datenbank).
+        let a = r.started()[0].clone();
+        let b = parts.iter().find(|id| **id != a).unwrap().clone();
+        assert!(parts.contains(&a));
         assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Memory));
         r.gate.store(true, Ordering::SeqCst);
-        eventually(|| r.started().len() == 2, "Tor offen: Teil 1 beginnt");
+        eventually(|| r.started().len() == 2, "Tor offen: der andere Teil beginnt");
         // Eine Besprechung dahinter wartet bei Einstellung 1, solange Teile laufen.
         let m = r.add("besprechung");
         settle(&r);
