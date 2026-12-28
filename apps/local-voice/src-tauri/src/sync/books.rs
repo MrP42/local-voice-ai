@@ -228,12 +228,28 @@ fn read_sidecar(dir: &Path) -> Sidecar {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Prüfhaken: so viele Lesevorgänge von `sync.json` scheitern wie eine kurz
+    /// gesperrte Datei (Schreiben bleibt möglich).
+    static SIDECAR_READ_FAILS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn read_sidecar_raw(dir: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if SIDECAR_READ_FAILS.with(|f| f.get()) > 0 {
+        SIDECAR_READ_FAILS.with(|f| f.set(f.get() - 1));
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    std::fs::read(dir.join(SIDECAR))
+}
+
 /// `sync.json` zum Fortschreiben lesen (lva#1284): fehlt sie oder ist ihr Inhalt
 /// ungültig, beginnt ein neuer Stand (wie bisher). Ein Lesefehler (etwa eine kurz
 /// gesperrte Datei) ist ein Fehler: dann darf nichts zurückgeschrieben werden,
 /// sonst gingen Vormerkungen verloren.
 fn read_sidecar_for_write(dir: &Path) -> Result<Sidecar, String> {
-    match std::fs::read(dir.join(SIDECAR)) {
+    match read_sidecar_raw(dir) {
         Ok(raw) => Ok(serde_json::from_slice(&raw).unwrap_or_default()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Sidecar::default()),
         Err(e) => Err(format!("Abgleichstand des Buchs nicht lesbar: {e}")),
@@ -243,7 +259,7 @@ fn read_sidecar_for_write(dir: &Path) -> Result<Sidecar, String> {
 /// `sync.json` streng gelesen (lva#1284): fehlt sie, gibt es keinen Abgleichstand
 /// (`None`); unlesbar oder ungültig ist ein Fehler, anders als bei `read_sidecar`.
 fn read_sidecar_strict(dir: &Path) -> Result<Option<Sidecar>, String> {
-    let raw = match std::fs::read(dir.join(SIDECAR)) {
+    let raw = match read_sidecar_raw(dir) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("Abgleichstand des Buchs nicht lesbar: {e}")),
@@ -2771,10 +2787,8 @@ mod tests {
         let w = wanted_in(&root).unwrap().pop().unwrap();
         assert_eq!(w.what, WantedKind::Audio("teil_001.mp3".into()));
         std::fs::write(download_target(&w), b"ton").unwrap();
-        // Gesperrt: hier als Ordner unter dem Namen nachgestellt (Lesefehler, kein NotFound).
-        let aside = dir.join("sync.json.weg");
-        std::fs::rename(dir.join(SIDECAR), &aside).unwrap();
-        std::fs::create_dir(dir.join(SIDECAR)).unwrap();
+        // Gesperrt: jedes Lesen scheitert, Schreiben wäre möglich.
+        SIDECAR_READ_FAILS.with(|f| f.set(1000));
         let mut host = MemPages(BTreeMap::new(), root.clone());
         let mut cache = BTreeMap::new();
         assert!(book_hash_locked(&host, &key, &dir, &mut cache).is_err());
@@ -2782,10 +2796,9 @@ mod tests {
         assert!(wanted_in(&root).unwrap().is_empty());
         assert!(finish_download_on(&mut host, &w).is_err());
         assert!(!dir.join("audio/teil_001.mp3").exists());
-        assert!(dir.join(SIDECAR).is_dir(), "nichts zurückgeschrieben");
-        // Die Sperre endet: Vormerkung unverändert, der Teil wird abgelegt.
-        std::fs::remove_dir(dir.join(SIDECAR)).unwrap();
-        std::fs::rename(&aside, dir.join(SIDECAR)).unwrap();
+        // Die Sperre endet: nichts zurückgeschrieben, Vormerkung unverändert, der
+        // Teil wird abgelegt.
+        SIDECAR_READ_FAILS.with(|f| f.set(0));
         assert_eq!(std::fs::read(dir.join(SIDECAR)).unwrap(), before);
         assert_eq!(wanted_in(&root).unwrap().len(), 1);
         if !download_target(&w).exists() {
