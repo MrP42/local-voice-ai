@@ -25,6 +25,7 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
     pendingJobs: () => [part.job],
     statusOfJob: async () => status,
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
+    SAVED_UNREADABLE: "book_saved_unreadable",
     tracksOf: () => [track],
     pathsOf: () => book.audio_paths,
     jobsOfTrack: () => [part],

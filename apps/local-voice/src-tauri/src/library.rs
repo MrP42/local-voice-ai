@@ -520,25 +520,38 @@ fn fresh_work_dir(parent: &Path, prefix: &str, stamp: i64) -> Result<PathBuf, St
     Err("Kein freier Zwischenordner".into())
 }
 
+/// `source` nach `to` kopieren; `to` wird nur neu angelegt. Scheitert das Kopieren
+/// danach, entfernt es die eigene Teilkopie wieder; ein vorhandenes `to` bleibt.
+fn copy_new(source: &Path, to: &Path) -> std::io::Result<()> {
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    let copied = std::fs::File::open(source).and_then(|mut input| std::io::copy(&mut input, &mut out));
+    drop(out);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Kopiert die Quellen der Reihe nach als `teil_<start>.<ext>` … in den
 /// Zwischenordner `stage` (jede Datei als `.part`, dann umbenannt). Der Bestand
 /// bleibt unberührt.
 fn stage_tracks(stage: &Path, sources: &[PathBuf], start: u32) -> Result<Vec<AudioTrack>, String> {
-    let mut tracks = Vec::with_capacity(sources.len());
+    let mut tracks: Vec<AudioTrack> = Vec::with_capacity(sources.len());
     for (i, source) in sources.iter().enumerate() {
         let ext = audio_ext(source)?;
         let file = part_name(start + i as u32, &ext);
-        // Nur neu anlegen, nie überschreiben (lva#1284); eine halbe Kopie bleibt im
-        // eigenen Zwischenordner liegen, der Bestand ist unberührt.
-        let copy = || -> std::io::Result<()> {
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(stage.join(&file))?;
-            std::io::copy(&mut std::fs::File::open(source)?, &mut out)?;
-            Ok(())
-        };
-        copy().map_err(|e| format!("Kopieren fehlgeschlagen ({}): {e}", stem_of(source)))?;
+        // Nur neu anlegen, nie überschreiben (lva#1284). Scheitert eine Kopie,
+        // entfernt der Lauf genau die Dateien, die er selbst angelegt hat.
+        if let Err(e) = copy_new(source, &stage.join(&file)) {
+            for t in &tracks {
+                let _ = std::fs::remove_file(stage.join(&t.file));
+            }
+            return Err(format!("Kopieren fehlgeschlagen ({}): {e}", stem_of(source)));
+        }
         tracks.push(AudioTrack {
             file,
             title: stem_of(source),
@@ -548,23 +561,45 @@ fn stage_tracks(stage: &Path, sources: &[PathBuf], start: u32) -> Result<Vec<Aud
     Ok(tracks)
 }
 
-/// Legt die gestagten Dateien in `audio_dir` und schreibt dann (`write`) die
-/// buch.json. Bei `replace` werden die alten Teile vorher nur beiseite
-/// gelegt (`.alt-…`) und erst nach erfolgreichem Schreiben gelöscht. Jeder
-/// Fehler rollt zurück: neue Dateien gehen zurück in `stage`, alte an ihren
-/// Platz. Ein vorhandenes Ziel wird nie überschrieben. Gibt Meldungen über
-/// Aufräumfehler zurück (das Ergebnis selbst steht dann).
+/// Fehler aus [`commit_staged`]: `undone` sagt, ob alles zurückgerollt ist (neue
+/// Dateien wieder in `stage`, alte an ihrem Platz). Ohne Rücklauf (Buch geschrieben,
+/// aber nicht wieder lesbar) bleibt alles, wie es liegt.
+struct CommitError {
+    msg: String,
+    undone: bool,
+}
+
+/// Name aus `names`, ohne Groß-/Kleinschreibung (NTFS, APFS).
+fn names_contain(names: &[String], name: &str) -> bool {
+    names.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// Legt die gestagten Dateien in `audio_dir`, schreibt dann (`write`) die buch.json
+/// und liest sie wieder (`read`). Ersetzen betrifft nur die eingetragenen alten
+/// Teile `park` (lva#1284): sie werden vorher in einen eigenen `.alt-…` gelegt und erst
+/// gelöscht, wenn der neue Eintrag geschrieben und wieder gelesen ist und keine
+/// Fassung mehr auf sie zeigt. `hoerbuch.pdf`, Unbekanntes und Nicht-Eingetragenes
+/// bleiben im Ordner. Scheitert etwas vor dem Schreiben, rollt alles zurück. Ein
+/// vorhandenes Ziel wird nie überschrieben. Gibt Meldungen über Aufräumfehler zurück.
 fn commit_staged(
     audio_dir: &Path,
     stage: &Path,
     files: &[String],
-    replace: bool,
+    park: &[String],
     write: impl FnOnce() -> Result<(), String>,
-) -> Result<Vec<String>, String> {
-    let alt = if replace {
-        fresh_work_dir(audio_dir, ".alt-", now_ms() as i64)?
+    read: impl FnOnce() -> Option<LibraryBook>,
+) -> Result<(LibraryBook, Vec<String>), CommitError> {
+    let fail = |msg: String| CommitError { msg, undone: true };
+    let parkable: Vec<String> = park
+        .iter()
+        .filter(|n| plain_name(n) && audio_ext(&audio_dir.join(n.as_str())).is_ok())
+        .filter(|n| std::fs::symlink_metadata(audio_dir.join(n.as_str())).is_ok_and(|m| m.is_file()))
+        .cloned()
+        .collect();
+    let alt = if parkable.is_empty() {
+        None
     } else {
-        PathBuf::new()
+        Some(fresh_work_dir(audio_dir, ".alt-", now_ms() as i64).map_err(fail)?)
     };
     let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
@@ -580,20 +615,23 @@ fn commit_staged(
                 failed.push(format!("{}: {e}", orig.display()));
             }
         }
-        // Nach einem Fehler bleibt der eigene `.alt-`-Ordner liegen (lva#1284).
+        // Der eigene `.alt-` geht nur, wenn er leer ist.
+        if let Some(alt) = &alt {
+            let _ = std::fs::remove_dir(alt);
+        }
         if failed.is_empty() {
-            err
+            CommitError { msg: err, undone: true }
         } else {
-            format!("{err} (Zurückrollen unvollständig: {})", failed.join("; "))
+            CommitError {
+                msg: format!("{err} (Zurückrollen unvollständig: {})", failed.join("; ")),
+                undone: false,
+            }
         }
     };
-    if replace {
-        for entry in std::fs::read_dir(audio_dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if !is_audio_part(&path) {
-                continue;
-            }
-            let to = alt.join(entry.file_name());
+    if let Some(alt) = &alt {
+        for name in &parkable {
+            let path = audio_dir.join(name);
+            let to = alt.join(name);
             if let Err(e) = std::fs::rename(&path, &to) {
                 return Err(undo(&parked, &placed, e.to_string()));
             }
@@ -618,19 +656,51 @@ fn commit_staged(
     if let Err(e) = write() {
         return Err(undo(&parked, &placed, e));
     }
+    // Geschrieben: ab hier kein Rücklauf mehr. Ohne Leseprobe bleibt alles liegen.
+    let Some(saved) = read() else {
+        return Err(CommitError {
+            msg: "Buch gespeichert, aber gerade nicht lesbar; alte Dateien bleiben liegen.".into(),
+            undone: false,
+        });
+    };
+    let referenced: Vec<String> = editions::all_tracks(&saved).into_iter().map(|t| t.file).collect();
     let mut warnings = Vec::new();
-    if replace {
-        // Nur die selbst beiseitegelegten Dateien, dann den eigenen Ordner.
-        for (_, in_alt) in &parked {
-            if let Err(e) = std::fs::remove_file(in_alt) {
-                warnings.push(format!("Alte Hörbuch-Datei nicht gelöscht: {e}"));
-            }
+    for (orig, in_alt) in &parked {
+        let name = in_alt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Gleichnamig ersetzt: weg. Zeigt eine Fassung noch darauf: zurück an den
+        // freien Platz, sonst im `.alt-` lassen. Sonst weg.
+        let result = if names_contain(files, &name) || !names_contain(&referenced, &name) {
+            std::fs::remove_file(in_alt)
+        } else if orig.exists() {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        } else {
+            std::fs::rename(in_alt, orig)
+        };
+        if let Err(e) = result {
+            warnings.push(format!("Alte Hörbuch-Datei nicht entfernt: {e}"));
         }
-        if let Err(e) = std::fs::remove_dir(&alt) {
+    }
+    if let Some(alt) = &alt {
+        if let Err(e) = std::fs::remove_dir(alt) {
             warnings.push(format!("Zwischenordner nicht gelöscht: {e}"));
         }
     }
-    Ok(warnings)
+    Ok((saved, warnings))
+}
+
+/// Erste Teilnummer hinter allen `teil_*` im Ordner, die nicht in `registered`
+/// stehen: unregistrierte Dateien bleiben liegen und werden nie getroffen.
+fn first_part_beside(audio_dir: &Path, registered: &[String]) -> u32 {
+    std::fs::read_dir(audio_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| !names_contain(registered, n))
+        .filter_map(|n| part_number(&n))
+        .max()
+        .unwrap_or(0)
+        + 1
 }
 
 /// Importiert Dateien als Teile eines Buchs (Kern von
@@ -653,36 +723,63 @@ fn import_tracks_core(
     let existing = read_book(&dir).ok_or("Buch nicht gefunden.")?;
     let audio_dir = dir.join("audio");
     std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
+    let registered: Vec<String> = existing
+        .audio
+        .as_ref()
+        .map(tracks_of)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.file)
+        .collect();
     let start = if append {
         next_part_number(
             &audio_dir,
             &existing.audio.as_ref().map(tracks_of).unwrap_or_default(),
         )
     } else {
-        1
+        // Nur eingetragene Teile weichen; unregistrierte `teil_*` bleiben, die neuen
+        // beginnen dahinter.
+        first_part_beside(&audio_dir, &registered)
     };
     let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64)?;
-    let outcome = (|| -> Result<(LibraryBook, Vec<String>), String> {
-        let tracks = stage_tracks(&stage, sources, start)?;
+    let mut staged: Vec<String> = Vec::new();
+    let outcome = (|| -> Result<(LibraryBook, Vec<String>), CommitError> {
+        let fail = |msg: String| CommitError { msg, undone: true };
+        let tracks = stage_tracks(&stage, sources, start).map_err(fail)?;
         let files: Vec<String> = tracks.iter().map(|t| t.file.clone()).collect();
+        staged.clone_from(&files);
         let _guard = lock();
-        let mut book = read_book(&dir).ok_or("Buch nicht gefunden.")?;
+        let mut book = read_book(&dir).ok_or_else(|| fail("Buch nicht gefunden.".into()))?;
+        // Ersetzt werden die Teile, die jetzt eingetragen sind.
+        let park: Vec<String> = if append {
+            Vec::new()
+        } else {
+            book.audio.as_ref().map(tracks_of).unwrap_or_default().into_iter().map(|t| t.file).collect()
+        };
         book.audio = Some(with_tracks(book.audio.take(), tracks, append));
         if !append && book.text.as_ref().is_some_and(|t| t.origin == "transcript") {
             book.text = None;
         }
-        let warnings = commit_staged(&audio_dir, &stage, &files, !append, || {
-            write_book(&dir, &book)
-        })?;
-        let fresh = read_book(&dir).ok_or_else(|| "Buch unlesbar.".to_string())?;
-        Ok((fresh, warnings))
+        commit_staged(&audio_dir, &stage, &files, &park, || write_book(&dir, &book), || read_book(&dir))
     })();
-    // Nach Erfolg ist der eigene Zwischenordner leer; `remove_dir` entfernt nur
-    // einen leeren Ordner. Nach einem Fehler bleibt er samt Inhalt liegen.
-    if outcome.is_ok() {
-        let _ = std::fs::remove_dir(&stage);
+    match &outcome {
+        Ok(_) => {
+            let _ = std::fs::remove_dir(&stage);
+        }
+        // Zurückgerollt: die eigenen Kopien liegen wieder im eigenen Zwischenordner
+        // und werden entfernt, dann der (leere) Ordner. Sonst bleibt alles liegen.
+        Err(e) if e.undone => {
+            for file in &staged {
+                let path = stage.join(file);
+                if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            let _ = std::fs::remove_dir(&stage);
+        }
+        Err(_) => {}
     }
-    let (book, warnings) = outcome?;
+    let (book, warnings) = outcome.map_err(|e| e.msg)?;
     for w in warnings {
         log::warn!("{w}");
     }
@@ -1144,8 +1241,13 @@ pub(crate) fn save_locked(app: AppHandle, book: LibraryBook) -> Result<LibraryBo
     validate_book(&book)?;
     write_book(&dir, &book)?;
     seiten_einlagern(&root, &book.id);
-    read_book(&dir).ok_or_else(|| "Buch nach dem Speichern unlesbar.".into())
+    // Eigener Code: geschrieben, aber nicht wieder lesbar. Die Oberfläche räumt dann
+    // nichts auf, was das Buch schon verweisen kann (lva#1284).
+    read_book(&dir).ok_or_else(|| SAVED_UNREADABLE.into())
 }
+
+/// Fehlercode von `library_save`: geschrieben, aber gerade nicht wieder lesbar.
+pub(crate) const SAVED_UNREADABLE: &str = "book_saved_unreadable";
 
 /// Neue Seiten des Buchs (Import, Transkript, Zusammenführen, Übersetzung) direkt in
 /// seinen Buch-Ordner holen (lva#365 P2b-2). Best effort: scheitert es, bleibt die Seite
@@ -2055,6 +2157,14 @@ thread_local! {
 
 /// Kern von [`library_audio_import`], ohne App-Handle prüfbar.
 fn audio_import_core(dir: &Path, source: &Path, ext: &str) -> Result<LibraryBook, String> {
+    // Buchsperre über den ganzen Import: parallele Importe ins selbe Buch überholen
+    // sich nicht (lva#1284).
+    let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let locks = book_locks(&[id.as_str()]);
+    let _book_guards: Vec<_> = locks
+        .iter()
+        .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
+        .collect();
     if read_book(dir).is_none() {
         return Err("Buch nicht gefunden.".into());
     }
@@ -2066,19 +2176,14 @@ fn audio_import_core(dir: &Path, source: &Path, ext: &str) -> Result<LibraryBook
         // Erst vollständig kopieren, dann umbenennen: ein Abbruch hinterlässt
         // keine halbe Datei unter dem endgültigen Namen.
         // Altes Hörbuch erst entfernen, wenn das neue an seinem Platz ist.
-        // Eigene Zwischendatei, nur neu angelegt (lva#1284); nach einem Fehler bleibt
-        // sie liegen, nichts wird gelöscht.
+        // Eigene Zwischendatei, nur neu angelegt (lva#1284); scheitert der Import,
+        // entfernt er genau diese eigene Kopie.
         let tmp = audio_dir.join(format!(".hoerbuch-{}.part", now_ms() as i64));
-        let copy = || -> std::io::Result<()> {
-            let mut out = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
-            std::io::copy(&mut std::fs::File::open(source)?, &mut out)?;
-            Ok(())
-        };
-        copy().map_err(|e| format!("Kopieren fehlgeschlagen: {e}"))?;
-        std::fs::rename(&tmp, &target).map_err(|e| e.to_string())?;
+        copy_new(source, &tmp).map_err(|e| format!("Kopieren fehlgeschlagen: {e}"))?;
+        std::fs::rename(&tmp, &target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
         Ok(())
     };
     place()?;
@@ -2112,14 +2217,13 @@ fn audio_import_core(dir: &Path, source: &Path, ext: &str) -> Result<LibraryBook
 /// alten Eintrag standen und auf die keine Fassung mehr zeigt. `hoerbuch.pdf` und
 /// Unbekanntes bleiben liegen.
 fn clear_previous_single(audio_dir: &Path, current: &str, previous: &[String], book: &LibraryBook) {
-    let referenced: std::collections::BTreeSet<String> = editions::all_tracks(book)
-        .into_iter()
-        .map(|t| t.file)
-        .collect();
+    // Ohne Groß-/Kleinschreibung: unter NTFS ist `hoerbuch.MP3` dieselbe Datei
+    // wie `hoerbuch.mp3`.
+    let referenced: Vec<String> = editions::all_tracks(book).into_iter().map(|t| t.file).collect();
     for name in previous {
         let path = audio_dir.join(name);
-        let ours = name != current
-            && !referenced.contains(name)
+        let ours = !name.eq_ignore_ascii_case(current)
+            && !names_contain(&referenced, name)
             && plain_name(name)
             && path.file_stem().is_some_and(|s| s == "hoerbuch")
             && audio_ext(&path).is_ok();
@@ -2170,24 +2274,19 @@ pub fn library_merge_audio(
     merge_audio_in(&root, &target_id, &source_ids, replace)
 }
 
-/// Verschiebt eine Datei; über Laufwerksgrenzen kopieren (nur neu anlegen) und
-/// löschen. Klappt das Löschen nach dem Kopieren nicht, bleiben beide liegen.
+/// Verschiebt eine Datei; über Laufwerksgrenzen kopieren (Ziel nur neu angelegt)
+/// und löschen. Eine eigene Teilkopie wird entfernt; klappt das Löschen der Quelle
+/// nach vollständiger Kopie nicht, wird die nachweislich doppelte Kopie entfernt.
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    // Nur neu anlegen, nie ein vorhandenes Ziel überschreiben; nach einem Fehler
-    // bleibt die Kopie liegen (lva#1284).
-    let copy = || -> std::io::Result<()> {
-        let mut out = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(to)?;
-        std::io::copy(&mut std::fs::File::open(from)?, &mut out)?;
-        Ok(())
-    };
-    copy().map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))?;
-    std::fs::remove_file(from).map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))
+    copy_new(from, to).map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))?;
+    if let Err(e) = std::fs::remove_file(from) {
+        let _ = std::fs::remove_file(to);
+        return Err(format!("Verschieben fehlgeschlagen: {e}"));
+    }
+    Ok(())
 }
 
 fn merge_audio_in(
@@ -2233,15 +2332,24 @@ fn merge_audio_in(
         sources.push((dir, book));
     }
 
-    // Ohne Audiofassung ist alles, was im Ordner liegt, Rest einer früheren.
+    // Ohne Audiofassung ist alles, was im Ordner liegt, Rest einer früheren; ersetzt
+    // werden trotzdem nur eingetragene Teile (lva#1284).
     let replace = replace || target.audio.is_none();
+    let old_files: Vec<String> = target
+        .audio
+        .as_ref()
+        .map(tracks_of)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|t| t.file)
+        .collect();
     let target_audio = if replace { None } else { target.audio.take() };
     let previous_narrator = target.audio.take().and_then(|a| a.narrator);
     let target_audio_dir = target_dir.join("audio");
     std::fs::create_dir_all(&target_audio_dir).map_err(|e| e.to_string())?;
     let mut tracks = target_audio.as_ref().map(tracks_of).unwrap_or_default();
     let mut number = if replace {
-        1
+        first_part_beside(&target_audio_dir, &old_files)
     } else {
         next_part_number(&target_audio_dir, &tracks)
     };
@@ -2253,7 +2361,8 @@ fn merge_audio_in(
                 log::warn!("Zurückrollen von {} fehlgeschlagen: {e}", from.display());
             }
         }
-        // Der eigene `.neu-`-Ordner bleibt nach einem Fehler liegen (lva#1284).
+        // Der eigene `.neu-` geht nur, wenn er leer ist.
+        let _ = std::fs::remove_dir(&stage);
     };
     let mut added: Vec<AudioTrack> = Vec::new();
     for (dir, book) in &sources {
@@ -2322,14 +2431,23 @@ fn merge_audio_in(
     {
         target.text = None;
     }
-    let warnings = match commit_staged(&target_audio_dir, &stage, &files, replace, || {
-        write_book(&target_dir, &target)
-    }) {
-        Ok(w) => w,
-        Err(e) => {
+    let park: Vec<String> = if replace { old_files } else { Vec::new() };
+    let (saved, warnings) = match commit_staged(
+        &target_audio_dir,
+        &stage,
+        &files,
+        &park,
+        || write_book(&target_dir, &target),
+        || read_book(&target_dir),
+    ) {
+        Ok(r) => r,
+        Err(e) if e.undone => {
             rollback(&moved);
-            return Err(e);
+            return Err(e.msg);
         }
+        // Geschrieben, aber nicht lesbar, oder Rücklauf unvollständig: nichts weiter
+        // bewegen, die Quellbücher bleiben.
+        Err(e) => return Err(e.msg),
     };
     let _ = std::fs::remove_dir(&stage);
     for w in &warnings {
@@ -2350,7 +2468,7 @@ fn merge_audio_in(
             leftovers.join("; ")
         ));
     }
-    read_book(&target_dir).ok_or_else(|| "Buch unlesbar.".into())
+    Ok(saved)
 }
 
 /// Gesamter gespeicherter Fortschritt (Schlüssel → JSON-Text).
@@ -2554,6 +2672,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// NTFS: `hoerbuch.MP3` im alten Eintrag ist dieselbe Datei wie die neue
+    /// `hoerbuch.mp3` und bleibt; ebenso ein noch verwiesener Name in anderer Schreibung.
+    #[test]
+    fn clear_previous_single_ignores_case() {
+        let dir = import_dir("gross-klein");
+        let audio = dir.join("audio");
+        std::fs::write(audio.join("hoerbuch.MP3"), b"neu").unwrap();
+        std::fs::write(audio.join("hoerbuch.m4b"), b"alt").unwrap();
+        let mut book = LibraryBook { id: "book_9".into(), ..Default::default() };
+        book.editions = vec![];
+        book.audio = Some(AudioVersion { file: "HOERBUCH.M4B".into(), ..Default::default() });
+        clear_previous_single(&audio, "hoerbuch.mp3", &["hoerbuch.MP3".into(), "hoerbuch.m4b".into()], &book);
+        assert!(audio.join("hoerbuch.MP3").is_file(), "gleiche Datei unter NTFS");
+        assert!(audio.join("hoerbuch.m4b").is_file(), "noch verwiesen");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Eigene Teilkopie weg, ein vorhandenes Ziel bleibt unberührt.
+    #[test]
+    fn copy_new_removes_only_its_own_partial_copy() {
+        let dir = import_dir("kopie");
+        let fremd = dir.join("fremd.mp3");
+        std::fs::write(&fremd, b"fremd").unwrap();
+        let src = dir.join("q.mp3");
+        std::fs::write(&src, b"q").unwrap();
+        assert!(copy_new(&src, &fremd).is_err());
+        assert_eq!(std::fs::read(&fremd).unwrap(), b"fremd");
+        let own = dir.join("eigen.mp3");
+        assert!(copy_new(&dir.join("fehlt.mp3"), &own).is_err());
+        assert!(!own.exists(), "eigene leere Kopie entfernt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Gegenprobe: unlesbare Buchdaten im Papierkorb bei freiem Ziel: abbrechen.
     #[test]
     fn restore_refuses_unreadable_trash_data_with_a_free_target() {
@@ -2648,10 +2799,10 @@ mod tests {
         }
     }
 
-    /// Durchgängig über den echten Mehrteilimport: scheitert eine Kopie, bleibt der
-    /// Zwischenordner samt Inhalt liegen; Fremddateien und Buchdaten bleiben.
+    /// Durchgängig über den echten Mehrteilimport: scheitert eine Kopie, entfernt der
+    /// Lauf nur seine eigenen Kopien; Fremddateien und Buchdaten bleiben.
     #[test]
-    fn tracks_import_end_to_end_leaves_everything_on_a_copy_error() {
+    fn tracks_import_end_to_end_removes_only_its_own_copies_on_a_copy_error() {
         let root = import_dir("e2e-teile");
         let id = "book_6";
         let dir = root.join(id);
@@ -2666,13 +2817,13 @@ mod tests {
         assert!(err.contains("Kopieren fehlgeschlagen"), "{err}");
         assert_eq!(std::fs::read(dir.join("audio").join("teil_002.mp3")).unwrap(), b"fremd");
         assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), before);
+        // Die eigenen Kopien samt Teilkopie und der leere eigene Zwischenordner sind weg.
         let stages: Vec<_> = std::fs::read_dir(dir.join("audio"))
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().starts_with(".neu-"))
             .collect();
-        assert_eq!(stages.len(), 1, "Zwischenordner bleibt liegen");
-        assert!(stages[0].path().join("teil_001.mp3").is_file());
+        assert!(stages.is_empty(), "eigener Zwischenordner aufgeräumt");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3185,7 +3336,8 @@ mod tests {
             std::fs::read_to_string(audio_dir.join("teil_002.mp3")).unwrap(),
             "b - 02"
         );
-        assert!(!audio_dir.join("hoerbuch.m4b").exists(), "alte Datei weg");
+        // Nicht eingetragen: bleibt liegen (lva#1284).
+        assert_eq!(std::fs::read_to_string(audio_dir.join("hoerbuch.m4b")).unwrap(), "alt");
         let leftovers: Vec<_> = std::fs::read_dir(&audio_dir)
             .unwrap()
             .flatten()
@@ -3232,51 +3384,62 @@ mod tests {
         let dir = root.join("book_1/audio");
         touch(&dir.join("teil_001.mp3"), "alt1");
         touch(&dir.join("teil_002.mp3"), "alt2");
+        touch(&dir.join("hoerbuch.pdf"), "pdf");
+        touch(&dir.join("teil_009.mp3"), "fremd");
         let stage = dir.join(".neu-1");
         touch(&stage.join("teil_001.mp3"), "neu1");
-        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], true, || {
+        let park = ["teil_001.mp3".to_string(), "teil_002.mp3".to_string(), "hoerbuch.pdf".to_string()];
+        let new_book = || {
+            let mut b = book("T", &[], None);
+            b.audio = Some(AudioVersion {
+                file: "teil_001.mp3".into(),
+                tracks: vec![AudioTrack { file: "teil_001.mp3".into(), ..Default::default() }],
+                ..Default::default()
+            });
+            b
+        };
+        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || {
             Err("Schreiben kaputt".into())
-        })
-        .unwrap_err();
-        assert!(err.contains("Schreiben kaputt"));
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(),
-            "alt1"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_002.mp3")).unwrap(),
-            "alt2"
-        );
-        assert_eq!(
-            std::fs::read_to_string(stage.join("teil_001.mp3")).unwrap(),
-            "neu1"
-        );
-        // Erfolg: Alte Dateien erst danach weg.
-        let ok = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], true, || {
+        }, || None)
+        .err()
+        .unwrap();
+        assert!(err.msg.contains("Schreiben kaputt") && err.undone);
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "alt1");
+        assert_eq!(std::fs::read_to_string(dir.join("teil_002.mp3")).unwrap(), "alt2");
+        assert_eq!(std::fs::read_to_string(stage.join("teil_001.mp3")).unwrap(), "neu1");
+        // Geschrieben, aber nicht lesbar: kein Rücklauf, nichts wird entfernt.
+        let err = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || Ok(()), || None)
+            .err()
+            .unwrap();
+        assert!(!err.undone);
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu1");
+        let alt: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".alt-"))
+            .collect();
+        assert_eq!(alt.len(), 1);
+        assert_eq!(std::fs::read_to_string(alt[0].path().join("teil_002.mp3")).unwrap(), "alt2");
+        // Erfolg mit Leseprobe: nur eingetragene Audioteile weg, PDF und Fremdes bleiben.
+        std::fs::rename(dir.join("teil_001.mp3"), stage.join("teil_001.mp3")).unwrap();
+        std::fs::rename(alt[0].path().join("teil_001.mp3"), dir.join("teil_001.mp3")).unwrap();
+        std::fs::rename(alt[0].path().join("teil_002.mp3"), dir.join("teil_002.mp3")).unwrap();
+        std::fs::remove_dir(alt[0].path()).unwrap();
+        let (_, warnings) = commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &park, || {
             assert!(dir.join("teil_001.mp3").is_file(), "Neue Datei liegt schon");
             Ok(())
-        })
+        }, || Some(new_book()))
+        .ok()
         .unwrap();
-        assert!(ok.is_empty());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(),
-            "neu1"
-        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu1");
         assert!(!dir.join("teil_002.mp3").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("hoerbuch.pdf")).unwrap(), "pdf");
+        assert_eq!(std::fs::read_to_string(dir.join("teil_009.mp3")).unwrap(), "fremd");
         // Ohne Ersetzen wird nie überschrieben.
         touch(&stage.join("teil_001.mp3"), "dritte");
-        assert!(commit_staged(
-            &dir,
-            &stage,
-            &["teil_001.mp3".to_string()],
-            false,
-            || Ok(())
-        )
-        .is_err());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(),
-            "neu1"
-        );
+        assert!(commit_staged(&dir, &stage, &["teil_001.mp3".to_string()], &[], || Ok(()), || None).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("teil_001.mp3")).unwrap(), "neu1");
 
         // Ersetzen verwirft einen Transkript-Text, behält aber einen Dokumenttext.
         let src = root.join("q");
@@ -3559,7 +3722,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_into_a_target_without_audio_clears_stale_files() {
+    fn merge_into_a_target_without_audio_keeps_unregistered_files() {
         let root = scratch("merge-stale");
         let mut target = book("Ziel", &["A B"], None);
         target.id = "book_1".into();
@@ -3576,7 +3739,8 @@ mod tests {
             .map(|t| t.file.clone())
             .collect();
         assert_eq!(files, ["teil_001.mp3"]);
-        assert!(!root.join("book_1/audio/hoerbuch.mp3").exists());
+        // Nicht eingetragen: bleibt liegen (lva#1284).
+        assert_eq!(std::fs::read_to_string(root.join("book_1/audio/hoerbuch.mp3")).unwrap(), "alt");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

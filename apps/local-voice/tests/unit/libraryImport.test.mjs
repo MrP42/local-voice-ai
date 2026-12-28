@@ -207,3 +207,26 @@ for (const [name, invoke] of [
     assert.deepEqual(counter.removed, ["synthetic-book"], "die Gegenprobe muss den alten Löschweg finden");
   });
 }
+
+// lva#1284: Neue Hilfsaufträge weichen nur, wenn der Kern sicher nicht geschrieben hat.
+test("Aufträge bleiben, wenn das Buch geschrieben, aber nicht lesbar ist, mit Gegenprobe", async () => {
+  const initial = {
+    id: "synthetic-book",
+    title: "Synthetic",
+    text: null,
+    audio: { tracks: [{ file: "teil_001.mp3", duration_ms: 1000, transcript_job: null }] },
+    audio_paths: ["synthetic/teil_001.mp3"],
+  };
+  const run = async (error) => {
+    const current = library(source, initial);
+    current.api.commands.librarySave = async () => ({ status: "error", error });
+    current.api.pathsOf = (b) => b.audio_paths;
+    await current.api.transcribeTracks("synthetic-book", () => {});
+    return current;
+  };
+  const written = await run("book_saved_unreadable");
+  assert.ok(written.started.length > 0);
+  assert.deepEqual(written.deleted, [], "das Buch kann schon auf die Aufträge zeigen");
+  const refused = await run("Ein Buch braucht einen Titel.");
+  assert.equal(refused.deleted.length, refused.started.length, "nicht geschrieben: Aufträge weichen");
+});

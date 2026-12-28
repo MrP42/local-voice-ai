@@ -49,6 +49,9 @@ export interface PreparedFile {
 export class ImportError extends Error {}
 
 /** Meldung für Audible-Dateien (aax, aa, aaxc): geschützt, nie umgangen. */
+/** Fehlercode des Kerns: Buch geschrieben, aber nicht wieder lesbar (lva#1284). */
+export const SAVED_UNREADABLE = "book_saved_unreadable";
+
 export const drmMessage = (name: string) => i18n.t("library.drm", { name });
 
 const fail = (r: { status: string; error?: string }) => {
@@ -346,8 +349,10 @@ export async function transcribeTracks(
   const withJobs = applyJobs(latest, jobs);
   const saved = await commands.librarySave(withJobs);
   if (saved.status === "ok") return saved.data;
-  // Ohne Verweis am Buch fände niemand die Aufträge wieder.
-  for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
+  // Ohne Verweis am Buch fände niemand die Aufträge wieder. Hat der Kern aber schon
+  // geschrieben, kann das Buch auf sie zeigen: dann bleiben sie (lva#1284).
+  if (saved.error !== SAVED_UNREADABLE)
+    for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
   onWarning?.(saved.error);
   return latest;
 }
@@ -534,8 +539,9 @@ async function resumeLocked(
   const latest = (await freshBook(bookId)) ?? book;
   const saved = await commands.librarySave(withTracks(latest, next));
   if (saved.status !== "ok") {
-    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder.
-    for (const id of created) await commands.meetingsDelete(id);
+    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder; nach einem
+    // Schreiben ohne Leseprobe bleiben sie (lva#1284).
+    if (saved.error !== SAVED_UNREADABLE) for (const id of created) await commands.meetingsDelete(id);
     onWarning?.(saved.error);
     return latest;
   }
