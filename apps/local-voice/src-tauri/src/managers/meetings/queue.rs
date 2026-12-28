@@ -3124,20 +3124,27 @@ mod tests {
         settle(&r);
         assert_eq!(r.started().len(), 4, "der fuenfte und sechste warten");
         assert_eq!(r.peak.load(Ordering::SeqCst), 4);
-        assert_eq!(r.queue.snapshot().waiting, ids[4..].to_vec());
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Slot));
-        assert_eq!(r.slot_of(&ids[0]), Slot::Primary);
-        for id in &ids[1..4] {
-            assert_eq!(r.slot_of(id), Slot::Extra);
-        }
-        for id in &ids[..4] {
+        // Welche vier zuerst beginnen, ist nicht zugesagt: Ist die Datenbank in einem
+        // Takt belegt, kommt ein Teil erst im nächsten an die Reihe.
+        let first = r.started();
+        let rest: Vec<String> = ids.iter().filter(|id| !first.contains(id)).cloned().collect();
+        assert_eq!(r.queue.snapshot().waiting, rest);
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Slot),
+            "Grund: kein freier Platz",
+        );
+        let primary = first.iter().filter(|id| r.slot_of(id) == Slot::Primary).count();
+        assert_eq!(primary, 1, "genau einer nutzt den gemeinsamen Platz");
+        for id in &first {
             r.finish(id, Release::Done);
         }
         eventually(|| r.started().len() == 6, "die letzten beiden beginnen");
-        for id in &ids[4..] {
+        for id in &rest {
             r.finish(id, Release::Done);
         }
         assert!(r.queue.wait_idle(IDLE));
+        assert_eq!(r.started().len(), 6);
+        assert_eq!(started_set(&r), ids.iter().cloned().collect(), "jeder Teil genau einmal");
         assert_eq!(r.peak.load(Ordering::SeqCst), 4, "nie mehr als vier");
     }
 
@@ -3163,10 +3170,16 @@ mod tests {
         assert_eq!(r.started().len(), 3, "der dritte Teil wartet (Grenze 2)");
         assert_eq!(r.peak.load(Ordering::SeqCst), 2);
         assert_eq!(r.queue.snapshot().limit, 2, "wirksame Grenze mit Hoerbuch");
-        for id in &ids {
+        // Die Reihenfolge der Teile ist nicht zugesagt (siehe oben).
+        let first = r.started()[1..].to_vec();
+        for id in first.iter().chain(ids.iter().filter(|id| !first.contains(id))) {
             r.finish(id, Release::Done);
         }
         assert!(r.queue.wait_idle(IDLE));
+        let parts: HashSet<String> = r.started()[1..].iter().cloned().collect();
+        assert_eq!(r.started().len(), 4);
+        assert_eq!(parts, ids.iter().cloned().collect(), "jeder Teil genau einmal");
+        assert_eq!(r.peak.load(Ordering::SeqCst), 2, "nie mehr als zwei");
     }
 
     #[test]
@@ -3176,18 +3189,25 @@ mod tests {
             gate: false,
             ..RigOptions::default()
         });
-        let a = r.add_part("teil0", None);
-        let b = r.add_part("teil1", None);
-        eventually(|| r.started() == vec![a.clone()], "Teil 0 beginnt");
+        let parts = [r.add_part("teil0", None), r.add_part("teil1", None)];
+        eventually(|| r.started().len() == 1, "ein Teil beginnt");
         settle(&r);
         assert_eq!(
-            r.started(),
-            vec![a.clone()],
+            r.started().len(),
+            1,
             "ohne Speicher keine zweite Engine, auch nicht fuer Teile"
         );
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Memory));
+        // Welcher Teil zuerst beginnt, ist nicht zugesagt (belegte Datenbank).
+        let a = r.started()[0].clone();
+        let b = parts.iter().find(|id| **id != a).unwrap().clone();
+        assert!(parts.contains(&a));
+        // Der Grund gilt je Takt; ein Takt mit belegter Datenbank nennt keinen.
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Memory),
+            "der andere Teil wartet auf Speicher",
+        );
         r.gate.store(true, Ordering::SeqCst);
-        eventually(|| r.started().len() == 2, "Tor offen: Teil 1 beginnt");
+        eventually(|| r.started().len() == 2, "Tor offen: der andere Teil beginnt");
         // Eine Besprechung dahinter wartet bei Einstellung 1, solange Teile laufen.
         let m = r.add("besprechung");
         settle(&r);
@@ -3209,7 +3229,10 @@ mod tests {
         let a = r.add_part("teil0", None);
         settle(&r);
         assert!(r.started().is_empty());
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Recording));
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Recording),
+            "Grund: Aufnahme",
+        );
         r.recording.store(false, Ordering::SeqCst);
         eventually(|| r.started() == vec![a.clone()], "nach der Aufnahme");
         r.finish(&a, Release::Done);
@@ -3429,7 +3452,10 @@ mod tests {
             r.started().is_empty(),
             "waehrend der Aufnahme beginnt nichts"
         );
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Recording));
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Recording),
+            "Grund: Aufnahme",
+        );
         assert_eq!(r.status(&a), "queued");
         r.recording.store(false, Ordering::SeqCst);
         eventually(|| r.started() == vec![a.clone()], "danach beginnt sie");
@@ -3450,7 +3476,10 @@ mod tests {
             r.started().is_empty(),
             "die gemeinsame Engine gehoert dem Enddurchlauf"
         );
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Slot));
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Slot),
+            "Grund: kein freier Platz",
+        );
         drop(foreign);
         eventually(|| r.started() == vec![a.clone()], "danach beginnt sie");
         r.finish(&a, Release::Done);

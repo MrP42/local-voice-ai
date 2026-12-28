@@ -227,6 +227,27 @@ fn read_sidecar(dir: &Path) -> Sidecar {
         .unwrap_or_default()
 }
 
+/// Hörbuch-Dateinamen, die der Abgleich für dieses Buch zum Herunterladen
+/// vorgemerkt hat, mit und ohne Sprachfassung. Der Mehrteilimport vergibt sie nie
+/// (lva#1284). Ohne `sync.json` keine; unlesbar oder ungültig ist ein Fehler,
+/// anders als bei `read_sidecar`. Liest nur, der Abgleich selbst bleibt unverändert.
+pub(crate) fn pending_audio_names(dir: &Path) -> Result<Vec<String>, String> {
+    let raw = match std::fs::read(dir.join(SIDECAR)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Abgleichstand des Buchs nicht lesbar: {e}")),
+    };
+    let side: Sidecar = serde_json::from_slice(&raw)
+        .map_err(|e| format!("Abgleichstand des Buchs ungültig: {e}"))?;
+    Ok(side
+        .pending
+        .audio
+        .iter()
+        .chain(side.pending.editions.values().flat_map(|e| e.audio.iter()))
+        .filter_map(|r| r.file.clone())
+        .collect())
+}
+
 fn write_sidecar(dir: &Path, s: &Sidecar) -> Result<(), String> {
     let raw = serde_json::to_vec(s).map_err(|e| e.to_string())?;
     crate::commands::pages::write_atomic(&dir.join(SIDECAR), &raw)
