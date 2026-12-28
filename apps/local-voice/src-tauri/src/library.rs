@@ -363,6 +363,10 @@ thread_local! {
     /// Prüfhaken des Zurückholens, nachdem ein Ordner ohne Buchdaten beiseitegelegt ist
     /// (Papierkorbeintrag, Ziel).
     static AFTER_ASIDE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    /// Testnaht: läuft unmittelbar vor dem Beiseitelegen (Ordner austauschen).
+    static BEFORE_ASIDE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    /// Testnaht: läuft unmittelbar vor dem Zurückholen aus dem Papierkorb.
+    static BEFORE_MOVE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
     /// Prüfprotokoll: Namen, die `commit_staged` beiseitegelegt hat.
     static PARKED_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -1643,6 +1647,7 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
     let mut restored = Vec::new();
     let mut rescued: Vec<String> = Vec::new();
     let mut blocked = Vec::new();
+    let mut refused = Vec::new();
     let mut failed = None;
     let mut gone = Vec::new();
     for id in ids {
@@ -1650,17 +1655,33 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
             failed = Some(format!("Ungültige Kennung: {id}"));
             break;
         };
-        if !from.is_dir() {
-            continue;
+        // Ohne Linkfolge: nur ein echter Ordner im Papierkorb wird zurückgeholt.
+        match std::fs::symlink_metadata(&from) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                failed = Some(format!("Papierkorb von {id} nicht prüfbar: {e}"));
+                break;
+            }
+            Ok(_) => {}
         }
+        let Some(source_id) = dir_identity(&from) else {
+            refused.push(id.clone());
+            continue;
+        };
         let to = book_dir(root, id)?;
         // Belegt ist alles außer einem sicher fehlenden Namen (auch ein Prüffehler).
-        let occupied = !std::fs::symlink_metadata(&to)
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        if occupied && !is_orphan_folder(&to) {
-            blocked.push(id.clone());
-            continue;
-        }
+        let occupied = !surely_missing(&to);
+        let orphan_id = if occupied {
+            match dir_identity(&to).filter(|_| is_orphan_folder(&to)) {
+                Some(i) => Some(i),
+                None => {
+                    blocked.push(id.clone());
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
         // Unterbrochene endgültige Löschung: erst abschließen, nie ein halb
         // gelöschtes Buch zurückholen.
         let offen = match crate::library_layout::loeschung_offen(&from) {
@@ -1680,16 +1701,43 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
             gone.push(id.clone());
             continue;
         }
-        let aside = if occupied {
-            match orphan_aside(root, &to, id) {
-                Ok(a) => Some(a),
+        // Den beiseitegelegten Ordner an seinen Platz zurück, ohne Ersetzen; misslingt
+        // das, nennt die Meldung, wo er jetzt liegt.
+        let put_back = |aside: &Path, msg: &mut String| {
+            if let Err(back) = crate::buch_dateien::verschieben_atomar(aside, &to) {
+                msg.push_str(&format!(
+                    " Der Ordner ohne Buchdaten liegt jetzt unter {} ({back}).",
+                    aside.display()
+                ));
+            }
+        };
+        #[cfg(test)]
+        if orphan_id.is_some() {
+            BEFORE_ASIDE.with(|h| {
+                if let Some(hook) = h.get() {
+                    hook(&from, &to)
+                }
+            });
+        }
+        let aside = match orphan_id {
+            Some(expected) => match orphan_aside(root, &to, id) {
+                // Erst weiter, wenn genau der geprüfte, noch verwaiste Ordner beiseiteliegt.
+                Ok(a) if dir_identity(&a) == Some(expected) && is_orphan_folder(&a) => Some(a),
+                Ok(a) => {
+                    let mut msg = format!(
+                        "Zurückholen von {id} abgebrochen: Der Ordner an seinem Platz wurde \
+                         während der Prüfung ausgetauscht oder verändert."
+                    );
+                    put_back(&a, &mut msg);
+                    failed = Some(msg);
+                    break;
+                }
                 Err(e) => {
                     failed = Some(e);
                     break;
                 }
-            }
-        } else {
-            None
+            },
+            None => None,
         };
         #[cfg(test)]
         if aside.is_some() {
@@ -1699,18 +1747,36 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
                 }
             });
         }
+        #[cfg(test)]
+        BEFORE_MOVE.with(|h| {
+            if let Some(hook) = h.get() {
+                hook(&from, &to)
+            }
+        });
         // Nie ersetzen: taucht das Ziel inzwischen wieder auf, bricht es ab.
         if let Err(e) = crate::buch_dateien::verschieben_atomar(&from, &to) {
             let mut msg = format!("Zurückholen von {id} fehlgeschlagen: {e}");
             if let Some(a) = &aside {
-                // Zurücklegen, ebenfalls ohne Ersetzen. Klappt das nicht, bleibt der
-                // Ordner unter seinem neuen Namen liegen, und die Meldung nennt ihn.
-                match crate::buch_dateien::verschieben_atomar(a, &to) {
-                    Ok(()) => {}
-                    Err(back) => msg.push_str(&format!(
-                        " Der Ordner ohne Buchdaten liegt jetzt unter {} ({back}).",
-                        a.display()
-                    )),
+                put_back(a, &mut msg);
+            }
+            failed = Some(msg);
+            break;
+        }
+        // Genau der geprüfte Papierkorb-Ordner? Sonst wurde er dazwischen
+        // ausgetauscht: das Fremde geht zurück in den Papierkorb, nichts wird gelöscht.
+        if dir_identity(&to) != Some(source_id) {
+            let mut msg = format!(
+                "Zurückholen von {id} abgebrochen: Der Ordner im Papierkorb wurde während \
+                 der Prüfung ausgetauscht."
+            );
+            match crate::buch_dateien::verschieben_atomar(&to, &from) {
+                Ok(()) => {
+                    if let Some(a) = &aside {
+                        put_back(a, &mut msg);
+                    }
+                }
+                Err(back) => {
+                    msg.push_str(&format!(" Er liegt jetzt unter {} ({back}).", to.display()))
                 }
             }
             failed = Some(msg);
@@ -1739,6 +1805,12 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
     if let Some(e) = failed {
         return Err(saved(e));
     }
+    if !refused.is_empty() {
+        return Err(saved(format!(
+            "Im Papierkorb kein gewöhnlicher Ordner (Link oder Datei), nicht zurückgeholt: {}",
+            refused.join(", ")
+        )));
+    }
     if !blocked.is_empty() {
         return Err(saved(format!(
             "Schon wieder vorhanden: {}",
@@ -1758,14 +1830,41 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
     })
 }
 
+/// Kennung eines echten Ordners, ohne einem Link oder Reparse-Punkt am letzten
+/// Namen zu folgen. `None`: kein echter Ordner, nicht prüfbar oder ohne Kennung.
+fn dir_identity(path: &Path) -> Option<crate::managers::model::download::safe::Identity> {
+    use crate::managers::model::download::safe;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS (Ordner öffnen) | FILE_FLAG_OPEN_REPARSE_POINT.
+        options.custom_flags(0x0200_0000 | 0x0020_0000);
+    }
+    let dir = options.open(path).ok()?;
+    let info = safe::file_info(&dir).ok()?;
+    if !info.is_dir || info.reparse {
+        return None;
+    }
+    info.identity
+}
+
 /// Name sicher nicht belegt: nur `NotFound` zählt, jeder Prüffehler nicht.
 fn surely_missing(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Ein echter Ordner (kein Link), in dem sicher keine `buch.json` und kein
-/// Abgleichstand liegen und in dem kein Download wartet (`*.download` im Ordner
-/// oder in `audio`). Jeder Prüffehler zählt als „nicht verwaist“.
+/// Abgleichstand liegen und in dem kein Download wartet oder läuft
+/// ([`is_transfer_name`], im Ordner oder in `audio`). Jeder Prüffehler zählt als
+/// „nicht verwaist“. Gegen einen gerade laufenden Abgleich schützt zusätzlich die
+/// Laufsperre in [`library_restore`].
 fn is_orphan_folder(dir: &Path) -> bool {
     if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()) {
         return false;
@@ -1777,7 +1876,7 @@ fn is_orphan_folder(dir: &Path) -> bool {
         match std::fs::read_dir(d) {
             Ok(entries) => entries
                 .into_iter()
-                .all(|e| e.is_ok_and(|e| !e.file_name().to_string_lossy().ends_with(".download"))),
+                .all(|e| e.is_ok_and(|e| !is_transfer_name(&e.file_name().to_string_lossy()))),
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         }
     };
@@ -1786,6 +1885,16 @@ fn is_orphan_folder(dir: &Path) -> bool {
         || (std::fs::symlink_metadata(&audio).is_ok_and(|m| m.file_type().is_dir())
             && no_download(&audio));
     no_download(dir) && audio_ok
+}
+
+/// Arbeitsname eines Abgleichs, unabhängig von der Schreibweise: `*.download`
+/// (vorgemerkt) und `*.sync-<PID>` (wird gerade geschrieben, `sync/blobs.rs`).
+fn is_transfer_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.ends_with(".download")
+        || name
+            .rsplit_once(".sync-")
+            .is_some_and(|(_, pid)| !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Den verwaisten Ordner `dir` als `.verwaist-<id>-<ms>[-n]` neben die Bücher legen,
@@ -1889,11 +1998,31 @@ pub fn library_sizes(app: AppHandle, ids: Vec<String>) -> Result<Vec<f64>, Strin
         .collect()
 }
 
+/// Bücher aus dem Papierkorb zurückholen. Vor der Bibliothekssperre hält der
+/// Befehl die Laufsperre des Abgleichs (lva#1312, Codex 2): ein laufender Lauf
+/// kann den Ordner eines Buchs im Papierkorb neu anlegen, um dort einen Download
+/// abzulegen; das Zurückholen soll diesen Ordner nie für verwaist halten oder
+/// dem Lauf unter den Füßen wegziehen. Läuft der Abgleich länger, bricht es ab,
+/// ohne etwas zu ändern.
 #[tauri::command]
 #[specta::specta]
-pub fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<LibraryRestore, String> {
+pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<LibraryRestore, String> {
     let root = library_root(&app)?;
-    restore_in(&root, &ids)
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = app.state::<crate::sync::SyncEngine>();
+        let _run = tauri::async_runtime::block_on(tokio::time::timeout(
+            SYNC_PAUSE,
+            engine.account_guard(),
+        ))
+        .map_err(|_| {
+            "Der Abgleich läuft gerade. Nichts wurde zurückgeholt; bitte gleich noch einmal \
+             versuchen."
+                .to_string()
+        })?;
+        restore_in(&root, &ids)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Endgültig löschen (`ids`), ohne Angabe nur, was länger als 30 Tage im
@@ -2686,106 +2815,195 @@ fn merge_commit_staged(
 
 /// Verschiebt eine Datei, ohne je etwas zu ersetzen (lva#1297, Punkte 7–9).
 /// Auf demselben Datenträger ein einziges Umbenennen ohne Ersetzen. Nur über
-/// Laufwerksgrenzen eine exklusiv neu angelegte Kopie; entfernt werden danach nur
-/// die eigene Teilkopie oder eine nachweislich gleiche Kopie. Ist die Quelle nach
-/// dem Kopieren sicher verschwunden, gilt das als Erfolg. Lässt sich die Quelle
-/// nicht entfernen und die Kopie nicht als gleich nachweisen, bleiben beide liegen
-/// und der Fehler nennt beide Orte.
+/// Laufwerksgrenzen eine exklusiv neu angelegte, dauerhaft geschriebene Kopie;
+/// Einzelheiten bei [`move_file_via`].
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
-    move_file_via(from, to, crate::buch_dateien::verschieben_atomar, |p| {
-        std::fs::remove_file(p)
-    })
+    move_file_via(
+        from,
+        to,
+        crate::buch_dateien::verschieben_atomar,
+        remove_checked_source,
+    )
+}
+
+/// Die geprüfte Quelle entfernen. Windows löscht genau das geöffnete Objekt
+/// (`FileDispositionInfo` am Handle). Unix kennt kein Löschen am Handle: dort
+/// prüft [`move_file_via`] unmittelbar vorher, dass der Name noch dieselbe Datei
+/// nennt; ein Austausch in dem kurzen Rest dazwischen bleibt ungedeckt.
+fn remove_checked_source(path: &Path, file: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        crate::managers::model::download::safe::remove_handle(file)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        std::fs::remove_file(path)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Testnaht: läuft nach der Kopie (auch einer abgebrochenen), vor jeder Prüfung.
+    static NACH_KOPIE: std::cell::RefCell<Option<Box<dyn FnMut(&Path, &Path)>>> =
+        std::cell::RefCell::new(None);
+    /// Testnaht: die Kopie bricht nach so vielen Bytes mit einem Schreibfehler ab.
+    static KOPIE_BIS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Von Handle zu Handle kopieren (mit Testnaht für einen Abbruch mittendrin).
+fn copy_handles(src: &mut std::fs::File, out: &mut std::fs::File) -> std::io::Result<u64> {
+    use std::io::{Read, Write};
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        #[cfg(test)]
+        if let Some(limit) = KOPIE_BIS.get() {
+            if total + n as u64 > limit {
+                let keep = (limit - total) as usize;
+                out.write_all(&buf[..keep])?;
+                out.sync_all()?;
+                return Err(std::io::Error::other("Schreibfehler (Test)"));
+            }
+        }
+        out.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
+/// Ordnereintrag dauerhaft machen (Unix); Windows schreibt ihn mit der Datei.
+fn sync_parent(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    let _ = path;
+    Ok(())
 }
 
 /// Kern von [`move_file`]; Tests geben Umbenennen und Entfernen der Quelle vor.
+///
+/// Über Laufwerksgrenzen (lva#1312, Codex 1): Die Quelle wird ohne Linkfolge
+/// geöffnet und über ihr Handle kopiert, die Kopie samt Ordnereintrag dauerhaft
+/// geschrieben. Gelöscht wird die Quelle erst, wenn ihr Name noch dieselbe,
+/// unveränderte Datei nennt und unter dem Ziel noch die eigene Kopie liegt. Bei
+/// jeder Unsicherheit bleiben beide Dateien, und die Meldung nennt beide Pfade.
+/// Eine abgebrochene Teilkopie geht nur weg, wenn ihr Name noch die eigene nennt.
 fn move_file_via(
     from: &Path,
     to: &Path,
     rename: impl Fn(&Path, &Path) -> Result<(), crate::buch_dateien::AtomarFehler>,
-    remove_source: impl Fn(&Path) -> std::io::Result<()>,
+    remove_source: impl Fn(&Path, &std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
     use crate::buch_dateien::AtomarFehler;
+    use crate::managers::model::download::safe;
+    let occupied = || {
+        format!(
+            "Verschieben abgebrochen: \u{201e}{}\u{201c} gibt es schon; nichts ersetzt.",
+            to.display()
+        )
+    };
     match rename(from, to) {
         Ok(()) => return Ok(()),
         Err(AtomarFehler::AndererDatentraeger) => {}
-        Err(AtomarFehler::Belegt) => {
-            return Err(format!(
-                "Verschieben abgebrochen: \u{201e}{}\u{201c} gibt es schon; nichts ersetzt.",
-                to.display()
-            ))
-        }
+        Err(AtomarFehler::Belegt) => return Err(occupied()),
         Err(e) => return Err(format!("Verschieben fehlgeschlagen: {e}")),
     }
-    // Über Laufwerksgrenzen: nur eine echte Datei, nie das Ziel eines Links.
-    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) {
-        return Err(format!(
+    let both = |why: &str| {
+        format!(
+            "Verschieben unvollständig: {why}. Die Datei liegt jetzt an zwei Orten, \
+             \u{201e}{}\u{201c} und \u{201e}{}\u{201c}; nichts gelöscht.",
+            from.display(),
+            to.display()
+        )
+    };
+    // Nur eine echte, einfach verlinkte Datei mit bekannter Kennung, nie das Ziel eines Links.
+    let not_plain = || {
+        format!(
             "Verschieben abgebrochen: \u{201e}{}\u{201c} ist keine gewöhnliche Datei.",
             from.display()
-        ));
-    }
-    // `copy_new` legt nur neu an und entfernt bei Fehlern nur die eigene Teilkopie.
-    copy_new(from, to).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            format!(
-                "Verschieben abgebrochen: \u{201e}{}\u{201c} gibt es schon; nichts ersetzt.",
-                to.display()
-            )
+        )
+    };
+    let mut src = safe::open_read(from).map_err(|e| {
+        if safe::is_refusal(&e) {
+            not_plain()
         } else {
             format!("Verschieben fehlgeschlagen: {e}")
         }
     })?;
-    match remove_source(from) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    let si = safe::file_info(&src).map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))?;
+    if si.identity.is_none() || si.links != 1 {
+        return Err(not_plain());
+    }
+    let state = |f: &std::fs::File| f.metadata().ok().map(|m| (m.len(), m.modified().ok()));
+    let before = state(&src);
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                occupied()
+            } else {
+                format!("Verschieben fehlgeschlagen: {e}")
+            }
+        })?;
+    let oi = safe::file_info(&out).ok();
+    // Liegt unter `to` noch genau die eigene Kopie?
+    let own_copy = || {
+        let named = safe::open_read(to)
+            .ok()
+            .and_then(|f| safe::file_info(&f).ok());
+        matches!((named, oi), (Some(n), Some(o)) if n.same_file_as(&o))
+    };
+    let copied = copy_handles(&mut src, &mut out)
+        .and_then(|n| out.sync_all().map(|_| n))
+        .and_then(|n| sync_parent(to).map(|_| n));
+    drop(out);
+    #[cfg(test)]
+    NACH_KOPIE.with(|h| {
+        if let Some(f) = h.borrow_mut().as_mut() {
+            f(from, to)
+        }
+    });
+    let copied = match copied {
+        Ok(n) => n,
         Err(e) => {
-            // Die Quelle bleibt. Die eigene Kopie weicht nur, wenn sie nachweislich
-            // gleich ist; sonst bleiben beide.
-            if same_content(from, to) && std::fs::remove_file(to).is_ok() {
+            if own_copy() && std::fs::remove_file(to).is_ok() {
                 return Err(format!("Verschieben fehlgeschlagen: {e}"));
             }
-            Err(format!(
-                "Verschieben unvollständig: {e}. Die Datei liegt jetzt an zwei Orten, \
-                 \u{201e}{}\u{201c} und \u{201e}{}\u{201c}; nichts gelöscht.",
-                from.display(),
-                to.display()
-            ))
+            return Err(format!(
+                "Verschieben fehlgeschlagen: {e}. Unter \u{201e}{}\u{201c} bleibt eine \
+                 unvollständige Kopie; \u{201e}{}\u{201c} ist unverändert.",
+                to.display(),
+                from.display()
+            ));
         }
-    }
-}
-
-/// Beide Dateien lesbar, gleich lang und byteweise gleich. Jeder Lesefehler
-/// zählt als „nicht nachgewiesen“.
-fn same_content(a: &Path, b: &Path) -> bool {
-    use std::io::Read;
-    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
-        return false;
     };
-    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
-    loop {
-        let na = match read_full(&mut fa, &mut ba) {
-            Ok(n) => n,
-            Err(_) => return false,
-        };
-        let nb = match read_full(&mut fb, &mut bb) {
-            Ok(n) => n,
-            Err(_) => return false,
-        };
-        if na != nb || ba[..na] != bb[..nb] {
-            return false;
-        }
-        if na == 0 {
-            return true;
-        }
+    // Vor dem Löschen: dieselbe Datei unter dem Quellnamen, unverändert und ganz kopiert.
+    let named = match safe::open_read(from) {
+        Ok(f) => f,
+        // Quelle sicher fort: die gesicherte Kopie ist jetzt die einzige.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && own_copy() => return Ok(()),
+        Err(e) => return Err(both(&format!("Quelle nicht prüfbar ({e})"))),
+    };
+    let same_source = safe::file_info(&named).is_ok_and(|n| n.same_file_as(&si));
+    let unchanged =
+        before.is_some() && state(&src) == before && before.map(|b| b.0) == Some(copied);
+    if !same_source || !unchanged || !own_copy() {
+        return Err(both(
+            "die Quelle wurde während des Kopierens verändert oder ausgetauscht",
+        ));
     }
-    fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
-        let mut n = 0;
-        while n < buf.len() {
-            match f.read(&mut buf[n..])? {
-                0 => break,
-                k => n += k,
-            }
-        }
-        Ok(n)
+    match remove_source(from, &named) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(both(&e.to_string())),
     }
 }
 
@@ -3301,6 +3519,20 @@ mod tests {
                 std::fs::create_dir_all(p).unwrap();
                 std::fs::write(p.join("sync-text.download"), b"").unwrap();
             }),
+            // Schreibweise egal (schreibungsunabhängige Laufwerke), Codex 2.
+            ("download-gross", |p: &Path| {
+                std::fs::create_dir_all(p.join("audio")).unwrap();
+                std::fs::write(p.join("audio").join("TEIL_001.MP3.DOWNLOAD"), b"").unwrap();
+            }),
+            // Ein laufender Download schreibt zuerst `*.sync-<PID>`.
+            ("abgleich-laeuft", |p: &Path| {
+                std::fs::create_dir_all(p.join("audio")).unwrap();
+                std::fs::write(p.join("audio").join("teil_001.sync-4242"), b"teil").unwrap();
+            }),
+            ("abgleich-laeuft-text", |p: &Path| {
+                std::fs::create_dir_all(p).unwrap();
+                std::fs::write(p.join("cover.SYNC-17"), b"").unwrap();
+            }),
             #[cfg(unix)]
             ("buchdaten-link", |p: &Path| {
                 std::fs::create_dir_all(p).unwrap();
@@ -3388,6 +3620,105 @@ mod tests {
         }
     }
 
+    fn swap_target_dir(_from: &Path, to: &Path) {
+        std::fs::rename(to, to.with_file_name("geprueft")).unwrap();
+        std::fs::create_dir_all(to).unwrap();
+        std::fs::write(to.join("fremd.txt"), b"fremd").unwrap();
+    }
+
+    fn swap_trash_dir(from: &Path, _to: &Path) {
+        std::fs::rename(from, from.with_file_name("geprueft")).unwrap();
+        std::fs::create_dir_all(from).unwrap();
+        std::fs::write(from.join("fremd.txt"), b"fremd").unwrap();
+    }
+
+    /// Codex 3 (lva#1312): Wird der geprüfte Ordner am Platz des Buchs oder im
+    /// Papierkorb vor dem Verschieben ausgetauscht, bricht das Zurückholen ab, legt
+    /// alles an seinen Ort zurück und löscht nichts.
+    #[test]
+    fn restore_refuses_swapped_folders_and_puts_everything_back() {
+        // Ordner am Platz des Buchs ausgetauscht.
+        let root = import_dir("rueckholen-tausch-ziel");
+        let id = "book_2";
+        let trash = trashed_book(&root, id, "Zurück");
+        std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+        std::fs::write(root.join(id).join("audio").join("teil_001.mp3"), b"rest").unwrap();
+        BEFORE_ASIDE.with(|h| h.set(Some(swap_target_dir)));
+        let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+        BEFORE_ASIDE.with(|h| h.set(None));
+        assert!(err.contains("ausgetauscht"), "{err}");
+        assert_eq!(
+            std::fs::read(root.join(id).join("fremd.txt")).unwrap(),
+            b"fremd"
+        );
+        assert_eq!(
+            std::fs::read(root.join("geprueft").join("audio").join("teil_001.mp3")).unwrap(),
+            b"rest"
+        );
+        assert!(aside_dirs(&root, id).is_empty());
+        assert!(trash.join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Ordner im Papierkorb ausgetauscht.
+        let root = import_dir("rueckholen-tausch-korb");
+        let trash = trashed_book(&root, id, "Zurück");
+        BEFORE_MOVE.with(|h| h.set(Some(swap_trash_dir)));
+        let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+        BEFORE_MOVE.with(|h| h.set(None));
+        assert!(err.contains("ausgetauscht"), "{err}");
+        assert!(surely_missing(&root.join(id)), "nichts am Platz des Buchs");
+        assert_eq!(std::fs::read(trash.join("fremd.txt")).unwrap(), b"fremd");
+        assert!(trash.with_file_name("geprueft").join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Codex 3: Ein Link im Papierkorb wird nie zurückgeholt; Link und sein Ziel
+    /// samt Ablaufstempel bleiben unberührt, die Meldung nennt das Buch.
+    #[cfg(unix)]
+    #[test]
+    fn restore_refuses_a_link_in_the_trash() {
+        let root = import_dir("rueckholen-link");
+        let id = "book_2";
+        let real = root.join("anderswo");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join(TRASH_STAMP), b"1").unwrap();
+        std::fs::create_dir_all(root.join(TRASH)).unwrap();
+        std::os::unix::fs::symlink(&real, root.join(TRASH).join(id)).unwrap();
+        let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+        assert!(
+            err.contains(id) && err.contains("kein gewöhnlicher Ordner"),
+            "{err}"
+        );
+        assert!(std::fs::symlink_metadata(root.join(TRASH).join(id))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(real.join(TRASH_STAMP).is_file());
+        assert!(surely_missing(&root.join(id)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn transfer_names_ignore_case() {
+        for n in [
+            "a.download",
+            "A.DOWNLOAD",
+            "teil_001.sync-12",
+            "cover.SYNC-7",
+        ] {
+            assert!(is_transfer_name(n), "{n}");
+        }
+        for n in [
+            "teil_001.mp3",
+            "sync.json",
+            "x.sync-",
+            "x.sync-ab",
+            "download",
+        ] {
+            assert!(!is_transfer_name(n), "{n}");
+        }
+    }
+
     fn move_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
             "lva-move-{tag}-{}-{}",
@@ -3410,15 +3741,37 @@ mod tests {
         std::fs::write(d.join("b"), b"2").unwrap();
         assert!(move_file(&d.join("a"), &d.join("b")).is_err());
         assert!(move_file(&d.join("b"), &d.join("a")).is_err());
-        // Auch über Laufwerksgrenzen: die exklusive Kopie legt nie über etwas an.
-        let ok = |_: &Path| -> std::io::Result<()> { panic!("Quelle nie entfernen") };
-        assert!(move_file_via(&d.join("a"), &d.join("b"), other_drive, ok).is_err());
+        // Auch über Laufwerksgrenzen, in beiden Richtungen: die exklusive Kopie legt
+        // nie über etwas an.
+        assert!(move_file_via(&d.join("a"), &d.join("b"), other_drive, never_remove).is_err());
+        assert!(move_file_via(&d.join("b"), &d.join("a"), other_drive, never_remove).is_err());
         assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
         assert_eq!(std::fs::read(d.join("b")).unwrap(), b"2");
         move_file(&d.join("a"), &d.join("c")).unwrap();
         move_file(&d.join("c"), &d.join("a")).unwrap();
         assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
+        // Über Laufwerksgrenzen hin und wieder zurück.
+        move_file_via(
+            &d.join("a"),
+            &d.join("c"),
+            other_drive,
+            remove_checked_source,
+        )
+        .unwrap();
+        move_file_via(
+            &d.join("c"),
+            &d.join("a"),
+            other_drive,
+            remove_checked_source,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
+        assert!(surely_missing(&d.join("c")));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn never_remove(_: &Path, _: &std::fs::File) -> std::io::Result<()> {
+        panic!("Quelle nie entfernen")
     }
 
     /// Ohne Umbenennen ohne Ersetzen: Fehler, keine Kopie, nichts geändert.
@@ -3428,71 +3781,171 @@ mod tests {
         std::fs::write(d.join("a"), b"1").unwrap();
         let unsupported =
             |_: &Path, _: &Path| Err(crate::buch_dateien::AtomarFehler::NichtUnterstuetzt);
-        let never = |_: &Path| -> std::io::Result<()> { panic!("Quelle nie entfernen") };
-        let err = move_file_via(&d.join("a"), &d.join("b"), unsupported, never).unwrap_err();
+        let err = move_file_via(&d.join("a"), &d.join("b"), unsupported, never_remove).unwrap_err();
         assert!(err.contains("ohne vorhandene zu ersetzen"), "{err}");
         assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
         assert!(!d.join("b").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// lva#1297 Punkte 8 und 9 über Laufwerksgrenzen: Eine Quelle, die sicher fehlt,
-    /// heißt Erfolg. Lässt sie sich nicht entfernen, weicht nur die nachweislich
-    /// gleiche eigene Kopie; ist die Gleichheit unklar, bleiben beide.
+    /// Testnaht setzen, ausführen, wieder lösen.
+    fn after_copy<T>(hook: impl FnMut(&Path, &Path) + 'static, f: impl FnOnce() -> T) -> T {
+        NACH_KOPIE.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+        let out = f();
+        NACH_KOPIE.with(|h| *h.borrow_mut() = None);
+        out
+    }
+
+    /// lva#1297 Punkte 8 und 9, lva#1312 Codex 1 über Laufwerksgrenzen: Erfolg nur
+    /// mit gesicherter Kopie und derselben, unveränderten Quelle. Eine Quelle, die
+    /// sicher fehlt, heißt Erfolg. Lässt sie sich nicht entfernen, wurde sie verändert
+    /// oder ausgetauscht, bleiben beide Dateien, und die Meldung nennt beide Pfade.
     #[test]
     fn move_file_across_drives_keeps_the_only_copy() {
         let d = move_dir("laufwerk");
         // Erfolg.
         std::fs::write(d.join("a"), b"inhalt").unwrap();
-        move_file_via(&d.join("a"), &d.join("b"), other_drive, |p| {
-            std::fs::remove_file(p)
-        })
+        move_file_via(
+            &d.join("a"),
+            &d.join("b"),
+            other_drive,
+            remove_checked_source,
+        )
         .unwrap();
-        assert!(!d.join("a").exists());
+        assert!(surely_missing(&d.join("a")));
         assert_eq!(std::fs::read(d.join("b")).unwrap(), b"inhalt");
         // Quelle schon weg: Erfolg, die Kopie bleibt.
         std::fs::write(d.join("c"), b"inhalt").unwrap();
-        let gone = |_: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::NotFound.into()) };
+        let gone = |_: &Path, _: &std::fs::File| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::NotFound.into())
+        };
         move_file_via(&d.join("c"), &d.join("e"), other_drive, gone).unwrap();
         assert_eq!(std::fs::read(d.join("e")).unwrap(), b"inhalt");
-        // Quelle gesperrt, Kopie gleich: die eigene Kopie weicht, die Quelle bleibt.
+        // Quelle gesperrt: beide bleiben, die Meldung nennt beide.
         std::fs::write(d.join("f"), b"inhalt").unwrap();
-        let locked =
-            |_: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::PermissionDenied.into()) };
-        assert!(move_file_via(&d.join("f"), &d.join("g"), other_drive, locked).is_err());
-        assert_eq!(std::fs::read(d.join("f")).unwrap(), b"inhalt");
-        assert!(!d.join("g").exists());
-        // Quelle gesperrt und inzwischen anders: beide bleiben, die Meldung nennt beide.
-        std::fs::write(d.join("h"), b"inhalt").unwrap();
-        let changed = |p: &Path| -> std::io::Result<()> {
-            std::fs::write(p, b"inzwischen anders").unwrap();
+        let locked = |_: &Path, _: &std::fs::File| -> std::io::Result<()> {
             Err(std::io::ErrorKind::PermissionDenied.into())
         };
-        let err = move_file_via(&d.join("h"), &d.join("i"), other_drive, changed).unwrap_err();
+        let err = move_file_via(&d.join("f"), &d.join("g"), other_drive, locked).unwrap_err();
+        assert!(
+            err.contains("an zwei Orten") && err.contains(&d.join("g").display().to_string()),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(d.join("f")).unwrap(), b"inhalt");
+        assert_eq!(std::fs::read(d.join("g")).unwrap(), b"inhalt");
+        // Quelle während des Kopierens verändert: beide bleiben.
+        std::fs::write(d.join("h"), b"inhalt").unwrap();
+        let err = after_copy(
+            |from, _| std::fs::write(from, b"inzwischen anders").unwrap(),
+            || move_file_via(&d.join("h"), &d.join("i"), other_drive, never_remove),
+        )
+        .unwrap_err();
         assert!(err.contains("an zwei Orten"), "{err}");
         assert_eq!(std::fs::read(d.join("h")).unwrap(), b"inzwischen anders");
         assert_eq!(std::fs::read(d.join("i")).unwrap(), b"inhalt");
+        // Unter dem Quellnamen liegt inzwischen eine andere Aufnahme: sie bleibt, die
+        // geprüfte Quelle liegt unverändert unter ihrem neuen Namen, die Kopie bleibt.
+        std::fs::write(d.join("j"), b"inhalt").unwrap();
+        let err = after_copy(
+            |from, _| {
+                std::fs::rename(from, from.with_file_name("j-alt")).unwrap();
+                std::fs::write(from, b"andere aufnahme").unwrap();
+            },
+            || move_file_via(&d.join("j"), &d.join("k"), other_drive, never_remove),
+        )
+        .unwrap_err();
+        assert!(err.contains("ausgetauscht"), "{err}");
+        assert_eq!(std::fs::read(d.join("j")).unwrap(), b"andere aufnahme");
+        assert_eq!(std::fs::read(d.join("j-alt")).unwrap(), b"inhalt");
+        assert_eq!(std::fs::read(d.join("k")).unwrap(), b"inhalt");
+        // Die Kopie wurde unter ihrem Namen ausgetauscht: die Quelle bleibt.
+        std::fs::write(d.join("l"), b"inhalt").unwrap();
+        let err = after_copy(
+            |_, to| {
+                std::fs::rename(to, to.with_file_name("m-alt")).unwrap();
+                std::fs::write(to, b"fremd").unwrap();
+            },
+            || move_file_via(&d.join("l"), &d.join("m"), other_drive, never_remove),
+        )
+        .unwrap_err();
+        assert!(err.contains("an zwei Orten"), "{err}");
+        assert_eq!(std::fs::read(d.join("l")).unwrap(), b"inhalt");
+        assert_eq!(std::fs::read(d.join("m")).unwrap(), b"fremd");
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// lva#1297 Punkt 8: Scheitert die Kopie, bleibt keine Teilkopie, und eine
-    /// Wiederholung trifft kein wachsendes Ziel. Eine Linkquelle wird nie kopiert.
+    /// lva#1297 Punkt 8, lva#1312 Codex 4: Eine echte Teilkopie (Abbruch nach
+    /// geschriebenen Bytes) geht nur weg, solange ihr Name noch die eigene Datei
+    /// nennt; ein inzwischen fremdes Ziel bleibt. Die Quelle bleibt immer, eine
+    /// Linkquelle wird nie kopiert.
     #[test]
     fn move_file_across_drives_leaves_no_partial_copy() {
         let d = move_dir("teil");
-        // Quelle verschwindet zwischen Prüfung und Öffnen: simuliert über fehlende Quelle.
-        let never = |_: &Path| -> std::io::Result<()> { panic!("Quelle nie entfernen") };
-        assert!(move_file_via(&d.join("fehlt"), &d.join("b"), other_drive, never).is_err());
-        assert!(!d.join("b").exists());
-        assert!(copy_new(&d.join("fehlt"), &d.join("b")).is_err());
-        assert!(!d.join("b").exists(), "eigene Teilkopie entfernt");
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        // Abbruch nach 70 000 Bytes: eigene Teilkopie entfernt, Quelle unverändert.
+        std::fs::write(d.join("a"), &data).unwrap();
+        KOPIE_BIS.set(Some(70_000));
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0u64));
+        let seen2 = seen.clone();
+        let err = after_copy(
+            move |_, to| seen2.set(std::fs::metadata(to).map(|m| m.len()).unwrap_or(0)),
+            || move_file_via(&d.join("a"), &d.join("b"), other_drive, never_remove),
+        )
+        .unwrap_err();
+        KOPIE_BIS.set(None);
+        assert_eq!(seen.get(), 70_000, "echte Teilkopie auf der Platte");
+        assert!(err.contains("Schreibfehler"), "{err}");
+        assert!(surely_missing(&d.join("b")), "eigene Teilkopie entfernt");
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), data);
+        // Dasselbe, aber das Ziel wurde inzwischen ausgetauscht: das Fremde bleibt.
+        KOPIE_BIS.set(Some(70_000));
+        let err = after_copy(
+            |_, to| {
+                std::fs::rename(to, to.with_file_name("teil-weg")).unwrap();
+                std::fs::write(to, b"fremd").unwrap();
+            },
+            || move_file_via(&d.join("a"), &d.join("b"), other_drive, never_remove),
+        )
+        .unwrap_err();
+        KOPIE_BIS.set(None);
+        assert!(err.contains("unvollständige Kopie"), "{err}");
+        assert_eq!(std::fs::read(d.join("b")).unwrap(), b"fremd");
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), data);
+        // Rückrichtung nach dem Abbruch: gelingt und ersetzt nichts.
+        std::fs::remove_file(d.join("b")).unwrap();
+        move_file_via(
+            &d.join("a"),
+            &d.join("b"),
+            other_drive,
+            remove_checked_source,
+        )
+        .unwrap();
+        move_file_via(
+            &d.join("b"),
+            &d.join("a"),
+            other_drive,
+            remove_checked_source,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), data);
+        // Fehlende Quelle: nichts angelegt.
+        assert!(move_file_via(&d.join("fehlt"), &d.join("c"), other_drive, never_remove).is_err());
+        assert!(surely_missing(&d.join("c")));
         #[cfg(unix)]
         {
             std::fs::write(d.join("ziel"), b"z").unwrap();
             std::os::unix::fs::symlink(d.join("ziel"), d.join("link")).unwrap();
-            assert!(move_file_via(&d.join("link"), &d.join("b"), other_drive, never).is_err());
-            assert!(!d.join("b").exists());
+            let err = move_file_via(&d.join("link"), &d.join("c"), other_drive, never_remove)
+                .unwrap_err();
+            assert!(err.contains("keine gewöhnliche Datei"), "{err}");
+            assert!(surely_missing(&d.join("c")));
             assert!(std::fs::symlink_metadata(d.join("link")).is_ok());
+            // Eine Datei mit zwei Namen ist keine gewöhnliche Quelle.
+            std::fs::hard_link(d.join("ziel"), d.join("zweiter")).unwrap();
+            assert!(
+                move_file_via(&d.join("ziel"), &d.join("c"), other_drive, never_remove).is_err()
+            );
+            assert!(surely_missing(&d.join("c")));
         }
         let _ = std::fs::remove_dir_all(&d);
     }

@@ -459,6 +459,13 @@ pub(crate) fn verschieben_atomar(von: &Path, nach: &Path) -> Result<(), AtomarFe
         };
         let (quelle, ziel) = (aufgeloest(von)?, aufgeloest(nach)?);
         let breit = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+        // Ein Nullzeichen im Namen schnitte ihn ab: abweisen statt einen anderen Pfad zu treffen.
+        if [&quelle, &ziel]
+            .iter()
+            .any(|p| p.as_os_str().encode_wide().any(|c| c == 0))
+        {
+            return Err(AtomarFehler::Io(std::io::ErrorKind::InvalidInput.into()));
+        }
         let (a, b) = (breit(&quelle), breit(&ziel));
         // SAFETY: nullterminierte Zeichenketten, nur gelesen. Flags 0: nie ersetzen, nur
         // auf demselben Datenträger, keine Kopie.
@@ -1951,8 +1958,12 @@ mod tests {
     /// ersetzender Ersatzweg; fremder Datenträger und Belegung eigene Klassen.
     #[test]
     fn atomar_fehler_names_unsupported_filesystems() {
-        #[cfg(unix)]
+        // Linux/Android melden ein fehlendes RENAME_NOREPLACE als EINVAL, Apple
+        // ein fehlendes RENAME_EXCL als ENOTSUP.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let (nicht, xdev, belegt) = (libc::EINVAL, libc::EXDEV, libc::EEXIST);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let (nicht, xdev, belegt) = (libc::ENOTSUP, libc::EXDEV, libc::EEXIST);
         #[cfg(windows)]
         let (nicht, xdev, belegt) = (50, 17, 183);
         let f = atomar_fehler(std::io::Error::from_raw_os_error(nicht));
