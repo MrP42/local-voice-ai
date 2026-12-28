@@ -52,6 +52,12 @@ export interface PreparedFile {
 export class ImportError extends Error {}
 
 /** Meldung für Audible-Dateien (aax, aa, aaxc): geschützt, nie umgangen. */
+/** Fehlercode des Kerns: Buch geschrieben, aber nicht wieder lesbar (lva#1284). */
+export const SAVED_UNREADABLE = "book_saved_unreadable";
+/** Anzeigetext eines Speicherfehlers; der Code selbst bleibt für Entscheidungen. */
+export const saveErrorText = (error: string): string =>
+  error === SAVED_UNREADABLE ? "Buch nach dem Speichern unlesbar." : error;
+
 export const drmMessage = (name: string) => i18n.t("library.drm", { name });
 
 const fail = (r: { status: string; error?: string }) => {
@@ -216,9 +222,11 @@ export async function addToLibrary(
   }
   const saved = await commands.librarySave(book);
   if (saved.status !== "ok") {
-    // Keine verwaiste Vorlesen-Seite zurücklassen.
-    if (file.kind === "text" && book.text) await commands.pagesDelete(book.text.page_id);
-    throw new ImportError(saved.error);
+    // Keine verwaiste Vorlesen-Seite zurücklassen. Geschrieben, aber nicht lesbar:
+    // das Buch zeigt schon auf die Seite, sie bleibt.
+    if (file.kind === "text" && book.text && saved.error !== SAVED_UNREADABLE)
+      await commands.pagesDelete(book.text.page_id);
+    throw new ImportError(saveErrorText(saved.error));
   }
   book = saved.data;
 
@@ -226,8 +234,8 @@ export async function addToLibrary(
     await ersetzeHoerbuch(current?.audio ? current : null, async () => {
       const imported = await commands.libraryAudioImport(book.id, file.path);
       if (imported.status !== "ok") {
-        // Neues Buch ohne jede Fassung wieder entfernen.
-        if (!current) await commands.libraryDelete(book.id);
+        // Nie den Buchordner löschen (lva#1284): er kann schon die Audiodatei oder
+        // fremde Dateien enthalten. Das leere Buch bleibt sichtbar stehen.
         throw new ImportError(imported.error);
       }
       book = imported.data;
@@ -372,9 +380,11 @@ export async function transcribeTracks(
   const withJobs = applyJobs(latest, jobs);
   const saved = await commands.librarySave(withJobs);
   if (saved.status === "ok") return saved.data;
-  // Ohne Verweis am Buch fände niemand die Aufträge wieder.
-  for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
-  onWarning?.(saved.error);
+  // Ohne Verweis am Buch fände niemand die Aufträge wieder. Hat der Kern aber schon
+  // geschrieben, kann das Buch auf sie zeigen: dann bleiben sie (lva#1284).
+  if (saved.error !== SAVED_UNREADABLE)
+    for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
+  onWarning?.(saveErrorText(saved.error));
   return latest;
 }
 
@@ -560,9 +570,10 @@ async function resumeLocked(
   const latest = (await freshBook(bookId)) ?? book;
   const saved = await commands.librarySave(withTracks(latest, next));
   if (saved.status !== "ok") {
-    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder.
-    for (const id of created) await commands.meetingsDelete(id);
-    onWarning?.(saved.error);
+    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder; nach einem
+    // Schreiben ohne Leseprobe bleiben sie (lva#1284).
+    if (saved.error !== SAVED_UNREADABLE) for (const id of created) await commands.meetingsDelete(id);
+    onWarning?.(saveErrorText(saved.error));
     return latest;
   }
   // Erst jetzt, wo das Buch auf die neuen Aufträge zeigt, die alten weg.
@@ -611,7 +622,7 @@ export async function addAudioGroup(
   let book: LibraryBook = current ?? emptyBook(title, authors, "manual");
   if (candidate) book = { ...book, ...patchFrom(candidate, description) };
   const saved = await commands.librarySave(book);
-  if (saved.status !== "ok") throw new ImportError(saved.error);
+  if (saved.status !== "ok") throw new ImportError(saveErrorText(saved.error));
   book = saved.data;
 
   const hadAudio = !!current?.audio;
@@ -622,7 +633,7 @@ export async function addAudioGroup(
       append,
     );
     if (imported.status !== "ok") {
-      if (!current) await commands.libraryDelete(book.id);
+      // Nie den Buchordner löschen (lva#1284), siehe Einzelimport.
       throw new ImportError(imported.error);
     }
     book = imported.data;

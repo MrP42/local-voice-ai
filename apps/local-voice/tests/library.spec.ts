@@ -1480,7 +1480,17 @@ test("Ablegen auf ein Buch mit Audio: Rückfrage mit drei Wahlmöglichkeiten", a
     ]);
 });
 
-test("Zusammenführen: Hinweisbalken, Rückfrage mit Reihenfolge, ein Buch danach", async ({
+/** Nur im Dev-Server: hebt die Sperre des Zusammenführens für Tests seiner Abläufe auf (lva#1297). */
+async function unlockMerge(page: Page) {
+  await page.addInitScript(() => {
+    (window as unknown as { __lvaMergeUnlocked?: boolean }).__lvaMergeUnlocked = true;
+  });
+}
+
+const MERGE_DISABLED_TEXT =
+  "Hörbücher zusammenführen ist vorübergehend gesperrt, weil dabei Dateien verloren gehen können.";
+
+test("Zusammenführen gesperrt (lva#1297): Hinweisbalken zeigt die Meldung, nichts wird geändert", async ({
   page,
 }) => {
   const parts = [3, 1, 2].map((n) =>
@@ -1495,64 +1505,36 @@ test("Zusammenführen: Hinweisbalken, Rückfrage mit Reihenfolge, ein Buch danac
   await page.goto("/");
   const bar = page.getByTestId("library-merge-bar");
   await expect(bar).toHaveCount(1);
-  await expect(bar).toContainText("3 Einträge gehören wohl zu einem Hörbuch: Rich Dad Poor Dad");
-  await page.screenshot({ path: shot("liste-merge-balken-1440.png") });
+  const cards = page.getByTestId("library-card");
+  const before = await cards.count();
   await bar.getByTestId("library-merge-start").click();
-  const dialog = page.getByTestId("library-merge-dialog");
-  await expect(dialog).toBeVisible();
-  await expect(page.getByTestId("library-merge-summary")).toContainText(
-    "3 Einträge werden zu einem Hörbuch „Rich Dad Poor Dad“ mit 3 Teilen",
-  );
-  const order = page.getByTestId("library-merge-order").locator("li");
-  await expect(order).toHaveCount(3);
-  await expect(order.nth(0)).toContainText("Track 01");
-  await expect(order.nth(2)).toContainText("Track 03");
-  await expect(page.getByTestId("library-merge-replaces")).toHaveCount(0);
-  await page.screenshot({ path: shot("merge-dialog-1440.png") });
-  await page.getByTestId("library-merge-confirm").click();
-  await expect
-    .poll(async () => await calls(page, "library_merge_audio"))
-    .toEqual([{ targetId: "book_p1", sourceIds: ["book_p2", "book_p3"], replace: false }]);
-  // Das erste Buch bekommt vorher den Stamm-Titel.
-  const saves = await calls(page, "library_save");
-  expect((saves[0].book as { id: string; title: string }).title).toBe("Rich Dad Poor Dad");
-  expect((saves[0].book as { id: string }).id).toBe("book_p1");
-  const cards = page.getByTestId("library-card").filter({ hasText: "Rich Dad Poor Dad" });
-  await expect(cards).toHaveCount(1);
-  await expect(page.getByTestId("library-merge-bar")).toHaveCount(0);
-  await expect(page.getByText("„Rich Dad Poor Dad“: 3 Einträge zusammengeführt.")).toBeVisible();
+  await expect(page.getByText(MERGE_DISABLED_TEXT)).toBeVisible();
+  await expect(page.getByTestId("library-merge-dialog")).toHaveCount(0);
+  // Erst nach dem Einblenden der Meldung aufnehmen.
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: shot("merge-gesperrt-1440.png") });
+  expect(await calls(page, "library_merge_audio")).toHaveLength(0);
+  expect(await calls(page, "library_save")).toHaveLength(0);
+  await expect(cards).toHaveCount(before);
+  await expect(bar).toHaveCount(1);
 });
 
-test("Zusammenführen in ein vorhandenes Werk: dessen Hörbuch wird ersetzt und im Dialog genannt", async ({
-  page,
-}) => {
+test("Zusammenführen gesperrt (lva#1297): auch aus der Auswahl nur die Meldung", async ({ page }) => {
   const parts = [1, 2].map((n) =>
     baseBook(`book_p${n}`, `Rich Dad Poor Dad - Teil ${n}`, legacyAudio(`book_p${n}`)),
   );
-  const work = baseBook("book_w", "Rich Dad Poor Dad", {
-    authors: ["Robert Kiyosaki"],
-    ...legacyAudio("book_w"),
-  });
-  (work.audio as { transcript_job: string }).transcript_job = "m9";
-  await addBooks(page, [...parts, work]);
+  await addBooks(page, parts);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
-  await page.getByTestId("library-merge-start").click();
-  await expect(page.getByTestId("library-merge-target")).toContainText("vorhandenen Eintrag");
-  await expect(page.getByTestId("library-merge-replaces")).toContainText(
-    "„Rich Dad Poor Dad“ hat schon ein Hörbuch (1 Dateien). Es wird dabei ersetzt",
-  );
-  await page.getByTestId("library-merge-confirm").click();
-  // Das Ersetzen entscheidet der Kern in einem Schritt (replace), das Ziel wird
-  // vorher nicht angefasst.
-  await expect
-    .poll(async () => await calls(page, "library_merge_audio"))
-    .toEqual([{ targetId: "book_w", sourceIds: ["book_p1", "book_p2"], replace: true }]);
+  await page.getByTestId("library-select-start").click();
+  await page.locator('[data-drop-book="book_p1"] [data-testid="library-select"]').check();
+  await page.locator('[data-drop-book="book_p2"] [data-testid="library-select"]').check();
+  await page.getByTestId("library-select-merge").click();
+  await expect(page.getByText(MERGE_DISABLED_TEXT)).toBeVisible();
+  await expect(page.getByTestId("library-merge-dialog")).toHaveCount(0);
+  expect(await calls(page, "library_merge_audio")).toHaveLength(0);
   expect(await calls(page, "library_save")).toHaveLength(0);
-  // Erst nach Erfolg: der laufende Auftrag des alten Hörbuchs wird gelöscht.
-  await expect
-    .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId))
-    .toEqual(["m9"]);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
 });
 
 test("Reihenbände ohne Teil-Angabe lösen keinen Zusammenführen-Hinweis aus", async ({ page }) => {
@@ -2454,8 +2436,9 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   // die Fläche folgt nicht.
   const text = page.getByTestId("library-follow-text");
   // Erst das Rad (hält eine noch laufende Fahrt an), dann nach oben.
-  await text.dispatchEvent("wheel", { deltaY: -200 });
-  await text.evaluate((el) => (el.scrollTop = 0));
+  await text.hover();
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => text.evaluate((el) => el.scrollTop)).toBe(0);
   await seekTo(page, 5);
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   await page.waitForTimeout(600);
@@ -2481,43 +2464,86 @@ test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", as
   const text = page.getByTestId("library-follow-text");
   const top = () => text.evaluate((el) => el.scrollTop);
   await expect.poll(top).toBe(0);
-  // Weite Fahrt nach unten anstoßen und mittendrin am Rad drehen.
-  await seekTo(page, 27);
-  await expect.poll(top).toBeGreaterThan(50);
-  const box = await text.boundingBox();
-  await page.mouse.move(box!.x + 50, box!.y + 50);
-  // Höchste Stelle ab dem Rad: fährt die App weiter und das Rad erst danach
-  // zurück, fiele das an der Endstelle allein nicht auf.
+  // Das Rad kommt GARANTIERT mitten in der Fahrt (lva#1267): beim ersten
+  // Scrollschritt der App über 50 px, im selben Ereignis. Ein echtes Rad aus
+  // dem Test kommt erst nach Roundtrips; unter Last war die Fahrt dann schon
+  // am Ende, und der Test maß die fertige Fahrt statt des Anhaltens.
   await text.evaluate((el) => {
     const w = window as any;
-    el.addEventListener("wheel", () => (w.__hoechste = el.scrollTop), {
-      once: true,
-      capture: true,
-    });
-    el.addEventListener("scroll", () => {
-      if (w.__hoechste !== undefined)
+    const onScroll = () => {
+      if (w.__beimRad !== undefined) {
         w.__hoechste = Math.max(w.__hoechste, el.scrollTop);
-    });
+        return;
+      }
+      if (el.scrollTop <= 50) return;
+      w.__beimRad = w.__hoechste = el.scrollTop;
+      w.__radZeit = performance.now();
+      el.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true }),
+      );
+    };
+    el.addEventListener("scroll", onScroll);
   });
-  const ruhe = text.evaluate(
-    (el) =>
-      new Promise<void>((resolve) => {
-        el.addEventListener("scrollend", () => resolve(), { once: true });
-        setTimeout(resolve, 2000);
-      }),
-  );
-  await page.mouse.wheel(0, -100);
-  // Erst wenn auch die eigene Radbewegung steht, zählt die Stelle.
-  await ruhe;
-  const held = await top();
+  // Ruhe ereignisbasiert: 20 Bilder ohne Bewegung UND mindestens 600 ms ab
+  // `seit` (bei 120 Hz wären 20 Bilder nur 170 ms).
+  const ruhe = (seit: string) =>
+    text.evaluate(
+      (el, key) =>
+        new Promise<void>((resolve) => {
+          const w = window as any;
+          let last = el.scrollTop;
+          let still = 0;
+          const frame = () => {
+            if (el.scrollTop === last) still += 1;
+            else {
+              last = el.scrollTop;
+              still = 0;
+            }
+            if (still >= 20 && performance.now() - w[key] >= 600) resolve();
+            else requestAnimationFrame(frame);
+          };
+          requestAnimationFrame(frame);
+        }),
+      seit,
+    );
+  // Weite Fahrt nach unten anstoßen.
+  await seekTo(page, 27);
+  await expect.poll(() => page.evaluate(() => (window as any).__beimRad)).toBeGreaterThan(50);
+  await ruhe("__radZeit");
+  const atWheel = await page.evaluate(() => (window as any).__beimRad as number);
   const end = await text.evaluate((el) => el.scrollHeight - el.clientHeight);
-  expect(held).toBeLessThan(end - 50);
-  // Die Fahrt zieht nicht weiter.
-  await page.waitForTimeout(600);
-  expect(await top()).toBe(held);
-  expect(
-    await page.evaluate(() => (window as any).__hoechste),
-  ).toBeLessThan(end - 50);
+  expect(atWheel).toBeLessThan(end - 50);
+  // Die Fahrt der App zieht nach dem Rad keinen Pixel weiter.
+  expect(await page.evaluate(() => (window as any).__hoechste)).toBe(atWheel);
+  expect(await top()).toBe(atWheel);
+
+  // Danach ein echtes Rad nach oben: die Fläche folgt dem Nutzer, und nichts
+  // zieht sie zur Stelle der Wiedergabe zurück.
+  await text.hover({ position: { x: 50, y: 50 } });
+  // Auch das echte Rad muss den Haltebefehl geben, der oben die Fahrt stoppt:
+  // scrollTo auf die aktuelle Stelle, noch im Rad-Ereignis selbst.
+  await text.evaluate((el) => {
+    const w = window as any;
+    w.__echtZeit = performance.now();
+    w.__halt = [];
+    let echtesRad = false;
+    window.addEventListener("wheel", (e) => (echtesRad = e.isTrusted), { capture: true });
+    window.addEventListener("wheel", () => (echtesRad = false));
+    const scrollTo = el.scrollTo.bind(el) as (o: ScrollToOptions) => void;
+    el.scrollTo = ((o: ScrollToOptions) => {
+      if (echtesRad) w.__halt.push([o.behavior, o.top === el.scrollTop]);
+      scrollTo(o);
+    }) as typeof el.scrollTo;
+  });
+  await page.mouse.wheel(0, -100);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__halt[0]))
+    .toEqual(["auto", true]);
+  await expect.poll(top).toBeLessThan(atWheel);
+  await ruhe("__echtZeit");
+  const afterReal = await top();
+  expect(afterReal).toBeLessThan(atWheel);
+  expect(await page.evaluate(() => (window as any).__hoechste)).toBe(atWheel);
 });
 
 test("Mitlesen ohne Zeitachse (EPUB-Text + Hörbuch): anteilig und als „ungefähr“ gekennzeichnet", async ({
@@ -3663,6 +3689,7 @@ test("Zusammenführen von Hand: Teile mit Transkript werden ein Text mit Zeitach
     w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
   }, titles);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await unlockMerge(page);
   await page.goto("/");
   // Der Vorschlag erscheint auch für Teile mit Transkript.
   await expect(page.getByTestId("library-merge-bar")).toContainText("Rich Dad Poor Dad");
@@ -3761,6 +3788,7 @@ async function startManualMerge(page: Page, broken: Broken) {
     [MERGE_TITLES, BROKEN_PAGES[broken]] as const,
   );
   await page.setViewportSize({ width: 1440, height: 900 });
+  await unlockMerge(page);
   await page.goto("/");
   await page.getByTestId("library-select-start").click();
   for (const id of ["book_t1", "book_t2"])
@@ -3863,6 +3891,7 @@ test("Text und Hörbuch eines Titels: Zusammenführen hängt das Hörbuch ans Bu
     baseBook("book_a", "Effi Briest (Hörbuch)", { authors: ["Theodor Fontane"], ...legacyAudio("book_a") }),
   ]);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await unlockMerge(page);
   await page.goto("/");
   await page.getByTestId("library-select-start").click();
   await page.locator('[data-drop-book="book_1"] [data-testid="library-select"]').check();
@@ -3949,6 +3978,7 @@ test("Dunkel 1440: Patricks Fall mit Auswahl, Titelhinweis und Rückfrage", asyn
     (window as unknown as { __settings: { theme: string } }).__settings.theme = "dark";
   });
   await page.setViewportSize({ width: 1440, height: 900 });
+  await unlockMerge(page);
   await page.goto("/");
   await expect(page.getByTestId("library-clean-bar")).toBeVisible();
   await expect(page.getByTestId("library-merge-bar")).toBeVisible();
@@ -4850,6 +4880,7 @@ test("Zusammenführen: eine zwischendurch geänderte Seite des Ziels behält ihr
     };
   }, titles);
   await page.setViewportSize({ width: 1440, height: 900 });
+  await unlockMerge(page);
   await page.goto("/");
   await page.getByTestId("library-select-start").click();
   for (const id of ["book_t1", "book_t2"])

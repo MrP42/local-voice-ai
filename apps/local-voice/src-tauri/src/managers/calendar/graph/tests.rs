@@ -546,7 +546,22 @@ async fn loopback_cancel_ends_the_wait_and_frees_the_port() {
         .unwrap()
         .unwrap_err();
     assert_eq!(err, GraphError::Cancelled);
-    TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    if let Err(e) = TcpListener::bind(("127.0.0.1", port)).await {
+        // Einmal rot in der ganzen Reihe, Ursache offen: beim nächsten Mal zeigt die
+        // Ausgabe, welcher Prozess den Port hält.
+        let belegt = std::process::Command::new("netstat")
+            .arg("-ano")
+            .output()
+            .map(|n| {
+                String::from_utf8_lossy(&n.stdout)
+                    .lines()
+                    .filter(|z| z.contains(&format!(":{port} ")))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        panic!("Port {port} nicht frei: {e:?}, eigene PID {}\n{belegt}", std::process::id());
+    }
 }
 
 #[tokio::test]

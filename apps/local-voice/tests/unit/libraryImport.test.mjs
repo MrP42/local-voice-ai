@@ -210,3 +210,96 @@ test("Startknopf nur bei Audio ohne Transkript und ohne vorhandenen Auftrag", ()
   const old = runInNewContext(`(book, job) => { ${declarations.replace(" && !transcribing", "")} return canTranscribe; }`, { pendingJobs: () => ["synthetic-existing"] });
   assert.equal(old(book), true);
 });
+
+// lva#1284: Ein gescheiterter Hörbuchimport löscht nie den Buchordner, auch nicht
+// bei einem neu angelegten Buch. Der echte Importweg läuft, nur die Systemgrenze
+// scheitert.
+for (const [name, invoke] of [
+  ["Einzeldatei", (api) => api.addToLibrary(file)],
+  ["Gruppe", (api) => api.addAudioGroup(group)],
+]) {
+  test(`${name}: gescheiterter Import ruft nie libraryDelete auf, mit Gegenprobe`, async () => {
+    const run = async (code) => {
+      const current = library(code);
+      const removed = [];
+      current.api.commands.libraryDelete = async (id) => {
+        removed.push(id);
+        return { status: "ok", data: null };
+      };
+      const refuse = async () => ({ status: "error", error: "synthetisch: Bucheintrag fehlgeschlagen" });
+      current.api.commands.libraryAudioImport = refuse;
+      current.api.commands.libraryAudioImportTracks = refuse;
+      await assert.rejects(() => invoke(current.api), /Bucheintrag fehlgeschlagen/);
+      return { removed, book: current.book() };
+    };
+    const actual = await run(source);
+    assert.deepEqual(actual.removed, []);
+    assert.ok(actual.book, "das leere Buch bleibt stehen");
+    const old = source.replaceAll(
+      "throw new ImportError(imported.error);",
+      "if (!current) await commands.libraryDelete(book.id);\n    throw new ImportError(imported.error);",
+    );
+    const counter = await run(old);
+    assert.deepEqual(counter.removed, ["synthetic-book"], "die Gegenprobe muss den alten Löschweg finden");
+  });
+}
+
+// lva#1284: Neue Hilfsaufträge weichen nur, wenn der Kern sicher nicht geschrieben hat.
+test("Aufträge bleiben, wenn das Buch geschrieben, aber nicht lesbar ist, mit Gegenprobe", async () => {
+  const initial = {
+    id: "synthetic-book",
+    title: "Synthetic",
+    text: null,
+    audio: { tracks: [{ file: "teil_001.mp3", duration_ms: 1000, transcript_job: null }] },
+    audio_paths: ["synthetic/teil_001.mp3"],
+  };
+  const run = async (error) => {
+    const current = library(source, initial);
+    current.api.commands.librarySave = async () => ({ status: "error", error });
+    current.api.pathsOf = (b) => b.audio_paths;
+    await current.api.transcribeTracks("synthetic-book", () => {});
+    return current;
+  };
+  const written = await run("book_saved_unreadable");
+  assert.ok(written.started.length > 0);
+  assert.deepEqual(written.deleted, [], "das Buch kann schon auf die Aufträge zeigen");
+  const refused = await run("Ein Buch braucht einen Titel.");
+  assert.equal(refused.deleted.length, refused.started.length, "nicht geschrieben: Aufträge weichen");
+});
+
+// lva#1284 Runde 6: Auch Seiten und Text bleiben, wenn der Kern schon geschrieben hat.
+test("Geschrieben, aber nicht lesbar: Importseite und Transkriptseite bleiben", () => {
+  const importFile = read("src/lib/library/importFile.ts");
+  assert.match(
+    importFile,
+    /file\.kind === "text" && book\.text && saved\.error !== SAVED_UNREADABLE\)\s*await commands\.pagesDelete/,
+  );
+  const useLibrary = read("src/components/library/useLibrary.ts");
+  const guard = useLibrary.indexOf("saved.error === SAVED_UNREADABLE");
+  const drop = useLibrary.indexOf("if (created) await commands.pagesDelete(created)");
+  assert.ok(guard > 0 && drop > guard, "Fall vor dem Aufräumen behandelt");
+  const branch = useLibrary.slice(guard, useLibrary.indexOf("throw new Error(saveErrorText(saved.error))", guard));
+  assert.match(branch, /created = null;/);
+  assert.match(branch, /restore = null;/);
+  assert.doesNotMatch(branch, /meetingsDelete/);
+});
+
+// lva#1284 Runde 8: Importseite wirklich ausgeführt, mit Gegenprobe.
+test("Textimport: Seite bleibt bei book_saved_unreadable, weicht bei anderem Fehler", async () => {
+  const run = async (error) => {
+    const current = library(source, null);
+    const removed = [];
+    current.api.commands.pagesDelete = async (id) => removed.push(id);
+    current.api.commands.librarySave = async () => ({ status: "error", error });
+    current.api.detectLanguage = () => null;
+    current.api.langName = () => "";
+    const text = { path: "synthetic/a.txt", name: "a.txt", kind: "text", text: "Synthetisch.", title: "T", authors: [] };
+    const err = await current.api.addToLibrary(text, {}).then(() => null, (e) => e);
+    return { err, removed };
+  };
+  const written = await run("book_saved_unreadable");
+  assert.deepEqual(written.removed, [], "das Buch zeigt schon auf die Seite");
+  assert.equal(written.err.message, "Buch nach dem Speichern unlesbar.");
+  const refused = await run("Ein Buch braucht einen Titel.");
+  assert.deepEqual(refused.removed, ["page_epub"]);
+});
