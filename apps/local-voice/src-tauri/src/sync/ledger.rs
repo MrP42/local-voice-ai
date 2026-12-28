@@ -50,6 +50,11 @@ pub struct Ledger {
     /// anderen Kontos gilt als leer; fehlt die Angabe (ältere Fassung), wird sie übernommen.
     #[serde(default)]
     pub konto: Option<String>,
+    /// Bücher, deren eingehende Änderungen ein Lauf zurückhielt, weil ihre endgültige
+    /// Löschung ruhte (lva#1312 B7). Der Cursor läuft trotzdem weiter; ruht eines nicht
+    /// mehr, liest der nächste Lauf einmal alles neu ein (bekannte Stände übersprungen).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub nachholen: BTreeSet<String>,
 }
 
 /// 1: iPhone-Buchkennungen `book_<ms>_<hex>` wurden bis 0.23.5 übersprungen.

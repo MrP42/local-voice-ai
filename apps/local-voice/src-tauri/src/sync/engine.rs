@@ -342,7 +342,8 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
         if nur_lokal.einheiten.is_empty() && ruhend.is_empty() {
             Default::default()
         } else {
-            crate::commands::pages::load_index(app)
+            // Streng (lva#1312 B8): ein zerstörter Index hält den Lauf an.
+            crate::commands::pages::load_index_streng(app)
                 .map_err(HubError::Other)?
                 .pages
                 .into_iter()
@@ -594,6 +595,9 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
     // Ruhende Bücher (lva#1312): Buch und Seiten gelten als vorhanden, auch wenn ihre
     // Ordner schon halb gelöscht sind; erst die bestätigte Löschung meldet sie ab.
     present.extend(ruhend_vorhanden(&ruhend_seiten, &seite_buch));
+    // Solange ein Buch ruht, entstehen keine Grabsteine für Buchdateien, Fortschritte
+    // und Lesezeichen: ihr Fehlen kann vom halb gelöschten Ordner kommen (lva#1312 B8).
+    present.extend(abhaengige_halten(led.objects.keys(), !ruhend.is_empty()));
     if book_files_local.hold_all {
         // Ein Buch-Ordner war unlesbar: in diesem Lauf keine Grabsteine für Dateien.
         let prefix = format!("{}/", book_files::COLLECTION_BOOK_FILE);
@@ -765,8 +769,17 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
                                 removed,
                             ));
                         }
-                        // Auch Konfliktantworten erreichen ein ruhendes Buch nicht.
-                        if buch_gesperrt(&remote.collection, &remote.object_id) {
+                        // Auch Konfliktantworten erreichen ein ruhendes Buch nicht, weder
+                        // das Buch selbst noch Fortschritt, Lesezeichen oder Buchdateien
+                        // daran (lva#1312 B6).
+                        if konflikt_gesperrt(
+                            buch_gesperrt(&remote.collection, &remote.object_id),
+                            &nur_lokal,
+                            &geschuetzt,
+                            &seite_buch,
+                            &remote,
+                            &|r| decrypt(&key, cfg, r).ok(),
+                        ) {
                             pending += 1;
                             continue;
                         }
@@ -808,6 +821,13 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
     }
 
     // ---- Pull -----------------------------------------------------------
+    // Was ein Lauf für ein ruhendes Buch zurückhielt, kommt nach, sobald es nicht
+    // mehr ruht (lva#1312 B7).
+    let (bleibt, nachholen) = nachholen_planen(&led.nachholen, &ruhend);
+    led.nachholen = bleibt;
+    if nachholen {
+        led.rescan = 0;
+    }
     // Einmal alles neu einlesen: früher übersprungene Objekte kommen so an.
     // Bekannte Stände werden dabei nicht erneut angewendet (keine Konfliktkopien).
     let rescanning = led.rescan < ledger::RESCAN_LEVEL;
@@ -879,22 +899,9 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
             // Einheit ebenfalls: sie würden lokale Stände überschreiben und nach einer
             // Kollision als Grabsteine zurückkehren (Review lva#412). Freigegebene
             // Einheiten lesen sie beim Neueinlesen (rescan) nach.
-            let abhaengig_gesperrt = !nur_lokal.ist_leer()
-                && matches!(
-                    remote.collection.as_str(),
-                    "progress" | "bookmark" | "book_file"
-                )
-                && (geschuetzt.contains(&ledger::key(&remote.collection, &remote.object_id))
-                    || (!remote.deleted
-                        && decrypt(&key, cfg, remote).is_ok_and(|v| {
-                            super::uebernahme_kern::einheit_von(
-                                &remote.collection,
-                                &remote.object_id,
-                                &v,
-                            )
-                            .is_some_and(|u| nur_lokal.einheit_gesperrt(&u, &seite_buch))
-                        })));
-            if abhaengig_gesperrt {
+            if abhaengig_gesperrt(&nur_lokal, &geschuetzt, &seite_buch, remote, &|r| {
+                decrypt(&key, cfg, r).ok()
+            }) {
                 continue;
             }
             if nur_lokal.sperrt_eingang(&remote.collection, &remote.object_id)
@@ -1274,6 +1281,74 @@ fn apply_remote(
     }
 }
 
+/// Ledger-Schlüssel abhängiger Objekte, die in diesem Lauf als vorhanden gelten,
+/// weil ein Buch ruht (lva#1312 B8).
+fn abhaengige_halten<'a>(
+    schluessel: impl Iterator<Item = &'a String>,
+    ruht_etwas: bool,
+) -> Vec<String> {
+    if !ruht_etwas {
+        return Vec::new();
+    }
+    let prefixe = [
+        format!("{}/", book_files::COLLECTION_BOOK_FILE),
+        "progress/".to_string(),
+        "bookmark/".to_string(),
+    ];
+    schluessel
+        .filter(|k| prefixe.iter().any(|p| k.starts_with(p.as_str())))
+        .cloned()
+        .collect()
+}
+
+/// Nachholen nach ruhenden Löschungen (lva#1312 B7): Jedes Buch, das in diesem Lauf
+/// ruht, wird vorgemerkt, denn der Cursor läuft über seine zurückgehaltenen
+/// Änderungen hinweg. Ruht ein vorgemerktes Buch nicht mehr, ist ein einmaliges
+/// Neueinlesen fällig. Liefert die neue Vormerkung und ob neu eingelesen wird.
+fn nachholen_planen(
+    vorgemerkt: &std::collections::BTreeSet<String>,
+    ruhend: &std::collections::BTreeSet<String>,
+) -> (std::collections::BTreeSet<String>, bool) {
+    let faellig = vorgemerkt.iter().any(|b| !ruhend.contains(b));
+    (ruhend.clone(), faellig)
+}
+
+/// Ein abhängiges Objekt (Fortschritt, Lesezeichen, Buchdatei), dessen Einheit in
+/// diesem Lauf gesperrt ist (nur lokal oder ruhende Löschung) oder dessen Kennung
+/// lokal geschützt ist: weder anwenden noch verbuchen.
+fn abhaengig_gesperrt(
+    nur_lokal: &super::uebernahme_kern::NurLokal,
+    geschuetzt: &HashSet<String>,
+    seite_buch: &std::collections::BTreeMap<String, String>,
+    remote: &RemoteObject,
+    wert: &dyn Fn(&RemoteObject) -> Option<serde_json::Value>,
+) -> bool {
+    !nur_lokal.ist_leer()
+        && matches!(
+            remote.collection.as_str(),
+            "progress" | "bookmark" | "book_file"
+        )
+        && (geschuetzt.contains(&ledger::key(&remote.collection, &remote.object_id))
+            || (!remote.deleted
+                && wert(remote).is_some_and(|v| {
+                    super::uebernahme_kern::einheit_von(&remote.collection, &remote.object_id, &v)
+                        .is_some_and(|u| nur_lokal.einheit_gesperrt(&u, seite_buch))
+                })))
+}
+
+/// Eine Konfliktantwort (`superseded`) wird nicht übernommen, wenn ihr Objekt oder
+/// die Einheit, zu der es gehört, in diesem Lauf gesperrt ist (lva#1312 B6).
+fn konflikt_gesperrt(
+    buch_gesperrt: bool,
+    nur_lokal: &super::uebernahme_kern::NurLokal,
+    geschuetzt: &HashSet<String>,
+    seite_buch: &std::collections::BTreeMap<String, String>,
+    remote: &RemoteObject,
+    wert: &dyn Fn(&RemoteObject) -> Option<serde_json::Value>,
+) -> bool {
+    buch_gesperrt || abhaengig_gesperrt(nur_lokal, geschuetzt, seite_buch, remote, wert)
+}
+
 /// Sperren dieses Laufs (lva#1312): die markierten Einheiten und dazu die Bücher mit
 /// unterbrochener endgültiger Löschung. Nur im Speicher, nie gespeichert; eine
 /// Kontokollision prüft weiter nur die markierten Einheiten.
@@ -1318,6 +1393,136 @@ mod ruhend_tests {
     /// Ein ruhendes Buch sperrt Senden und Empfangen samt Seiten und abhängigen
     /// Objekten, gilt aber nie als markiert (keine Kontokollision) und wird nicht
     /// gespeichert.
+    /// lva#1312 B7: Ein ruhendes Buch wird vorgemerkt; ruht es nicht mehr, liest der
+    /// nächste Lauf einmal neu ein, danach nicht wieder.
+    #[test]
+    fn ruhendes_buch_wird_nachgeholt() {
+        use std::collections::BTreeSet;
+        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+        let (v, f) = nachholen_planen(&set(&[]), &set(&["book_1"]));
+        assert_eq!((v.clone(), f), (set(&["book_1"]), false));
+        let (v, f) = nachholen_planen(&v, &set(&["book_1"]));
+        assert_eq!((v.clone(), f), (set(&["book_1"]), false));
+        let (v, f) = nachholen_planen(&v, &set(&["book_2"]));
+        assert_eq!((v.clone(), f), (set(&["book_2"]), true));
+        let (v, f) = nachholen_planen(&v, &set(&[]));
+        assert_eq!((v.clone(), f), (set(&[]), true));
+        let (v, f) = nachholen_planen(&v, &set(&[]));
+        assert_eq!((v, f), (set(&[]), false));
+        // Die Vormerkung übersteht das Speichern; ein altes Ledger hat keine.
+        let mut led = Ledger::default();
+        led.nachholen = set(&["book_1"]);
+        let roh = serde_json::to_string(&led).unwrap();
+        let zurueck: Ledger = serde_json::from_str(&roh).unwrap();
+        assert_eq!(zurueck.nachholen, set(&["book_1"]));
+        let alt: Ledger = serde_json::from_str(r#"{"cursor":5}"#).unwrap();
+        assert!(alt.nachholen.is_empty());
+    }
+
+    /// lva#1312 B8: Ruht ein Buch, gelten alle bekannten Buchdateien, Fortschritte
+    /// und Lesezeichen als vorhanden (kein Grabstein); Bücher und Seiten regelt
+    /// `ruhend_vorhanden`. Ohne ruhendes Buch hält nichts.
+    #[test]
+    fn ruhendes_buch_haelt_grabsteine_abhaengiger_objekte() {
+        let keys: Vec<String> = [
+            ledger::key(book_files::COLLECTION_BOOK_FILE, "f1"),
+            ledger::key("progress", "p1"),
+            ledger::key("bookmark", "m1"),
+            ledger::key(books::COLLECTION_BOOK, "book_2"),
+            ledger::key(collect::COLLECTION_PAGE, "page_2"),
+        ]
+        .into();
+        let mut gehalten = abhaengige_halten(keys.iter(), true);
+        gehalten.sort();
+        let mut erwartet = keys[..3].to_vec();
+        erwartet.sort();
+        assert_eq!(gehalten, erwartet);
+        assert!(abhaengige_halten(keys.iter(), false).is_empty());
+    }
+
+    fn entfernt(collection: &str, id: &str) -> RemoteObject {
+        RemoteObject {
+            collection: collection.into(),
+            object_id: id.into(),
+            revision: 7,
+            payload: String::new(),
+            key_id: "k1".into(),
+            deleted: false,
+            device_id: "d-2".into(),
+            server_seq: 7,
+            blob_refs: None,
+        }
+    }
+
+    /// lva#1312 B6: Eine Konfliktantwort für Fortschritt, Lesezeichen oder eine
+    /// Buchdatei eines ruhenden Buchs wird nicht übernommen, auch wenn das Objekt
+    /// selbst kein Buch ist. Früher prüfte die Antwort nur `buch_gesperrt` (hier
+    /// `false`) und überschrieb den lokalen Stand.
+    #[test]
+    fn konfliktantwort_erreicht_abhaengiges_eines_ruhenden_buchs_nicht() {
+        let markiert = super::super::uebernahme_kern::NurLokal::default();
+        let ruhend: BTreeMap<String, Vec<String>> =
+            [("book_1".to_string(), vec!["page_1".to_string()])].into();
+        let seite_buch: BTreeMap<String, String> =
+            [("page_2".to_string(), "book_1".to_string())].into();
+        let sperre = lauf_sperre(&markiert, &ruhend);
+        let leer = HashSet::new();
+        let werte: [(&str, &str, serde_json::Value); 4] = [
+            ("progress", "p1", serde_json::json!({"key": "audio:book_1"})),
+            ("progress", "p2", serde_json::json!({"key": "text:page_2"})),
+            (
+                "bookmark",
+                "m1",
+                serde_json::json!({"key": "tts.bookmarks.book_1"}),
+            ),
+            ("book_file", "f1", serde_json::json!({"book": "book_1"})),
+        ];
+        for (c, id, wert) in werte {
+            let r = entfernt(c, id);
+            let w = wert.clone();
+            assert!(
+                konflikt_gesperrt(false, &sperre, &leer, &seite_buch, &r, &|_| Some(w.clone())),
+                "{c}/{id}"
+            );
+        }
+        // Ein anderes Buch bleibt frei; ohne lesbaren Wert entscheidet nur der Schutz.
+        let r = entfernt("progress", "p3");
+        let anderes = serde_json::json!({"key": "audio:book_3"});
+        assert!(!konflikt_gesperrt(
+            false,
+            &sperre,
+            &leer,
+            &seite_buch,
+            &r,
+            &|_| Some(anderes.clone())
+        ));
+        assert!(!konflikt_gesperrt(
+            false,
+            &sperre,
+            &leer,
+            &seite_buch,
+            &r,
+            &|_| None
+        ));
+        let geschuetzt: HashSet<String> = [ledger::key("progress", "p3")].into();
+        assert!(konflikt_gesperrt(
+            false,
+            &sperre,
+            &geschuetzt,
+            &seite_buch,
+            &r,
+            &|_| None
+        ));
+        assert!(konflikt_gesperrt(
+            true,
+            &sperre,
+            &leer,
+            &seite_buch,
+            &r,
+            &|_| None
+        ));
+    }
+
     #[test]
     fn ruhendes_buch_sperrt_ohne_kollision() {
         let mut markiert = super::super::uebernahme_kern::NurLokal::default();

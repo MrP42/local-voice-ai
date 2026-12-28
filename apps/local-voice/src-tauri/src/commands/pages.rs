@@ -406,6 +406,26 @@ pub(crate) fn page_path_or_new(app: &AppHandle, id: &str) -> Result<PathBuf, Str
     }
 }
 
+/// Seitenindex für Entscheidungen des Abgleichs (lva#1312 B8): anders als
+/// [`load_index`] wird ein zerstörter Index nicht aus den Ordnern neu aufgebaut,
+/// sondern ist ein Fehler. Ein Neuaufbau kennt die Zuordnung zu Büchern im
+/// Papierkorb nicht, und ein Lauf entschiede auf dieser Lücke über Sperren und
+/// Löschungen.
+pub(crate) fn load_index_streng(app: &AppHandle) -> Result<PagesIndex, String> {
+    index_streng_lesen(&projects_root(app)?.join("index.json"))
+}
+
+fn index_streng_lesen(path: &std::path::Path) -> Result<PagesIndex, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PagesIndex::default()),
+        Err(e) => return Err(format!("could not read pages index: {e}")),
+    };
+    serde_json::from_str(&raw).map_err(|e| {
+        format!("Seitenindex nicht lesbar ({e}); der Abgleich hält an, bis er repariert ist.")
+    })
+}
+
 pub(crate) fn load_index(app: &AppHandle) -> Result<PagesIndex, String> {
     let path = projects_root(app)?.join("index.json");
     // Nur "gibt es nicht" heisst "leer". Jeder andere Lesefehler (Rechte,
@@ -774,6 +794,30 @@ pub fn page_file_open(app: AppHandle, id: String, name: String) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
+    /// lva#1312 B8: Ein zerstörter Index ist für den Abgleich ein Fehler, kein
+    /// leerer oder neu aufgebauter Index; ein fehlender ist leer.
+    #[test]
+    fn strenger_index_haelt_bei_zerstoertem_index() {
+        let dir = std::env::temp_dir().join(format!("lv-index-streng-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pfad = dir.join("index.json");
+        assert!(super::index_streng_lesen(&pfad).unwrap().pages.is_empty());
+        std::fs::write(
+            &pfad,
+            br#"{"pages":[{"id":"page_1","title":"T","buch":"book_1"}]}"#,
+        )
+        .unwrap();
+        let index = super::index_streng_lesen(&pfad).unwrap();
+        assert_eq!(index.pages.len(), 1);
+        assert_eq!(index.pages[0].buch.as_deref(), Some("book_1"));
+        std::fs::write(&pfad, b"{\"pages\":[{").unwrap();
+        let Err(fehler) = super::index_streng_lesen(&pfad) else {
+            panic!("zerstörter Index gilt als lesbar");
+        };
+        assert!(fehler.contains("Seitenindex nicht lesbar"), "{fehler}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

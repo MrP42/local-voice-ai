@@ -8767,7 +8767,7 @@ async librarySizes(ids: string[]) : Promise<Result<number[], string>> {
  * Papierkorbliste gebunden; ohne Angabe oder mit leerer Liste geschieht nichts (kein
  * Ablauf nach Zeit, lva#1312).
  */
-async libraryPurge(picks: PurgeChoice[] | null) : Promise<Result<null, string>> {
+async libraryPurge(picks: PurgeChoice[] | null) : Promise<Result<string[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_purge", { picks }) };
 } catch (e) {

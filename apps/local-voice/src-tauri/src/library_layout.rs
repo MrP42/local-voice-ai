@@ -3791,6 +3791,37 @@ struct Loeschabsicht {
 /// gelöscht: ein später unter den Buchnamen gelegter Ordner wird nie erfasst.
 const LOESCHORT: &str = ".loeschen-";
 
+/// Ordnerkennung, die die unterbrochene Löschung von `buch` im Papierkorb `korb`
+/// trägt (keine, unlesbar oder ohne Kennung: `None`). Für die Anzeige, wenn kein
+/// Ordner mehr da ist: die Person bestätigt dann genau diese Absicht.
+pub fn absicht_kennung(korb: &Path, buch: &str) -> Option<String> {
+    let pfad = korb.join(format!("{LOESCHABSICHT}{buch}.json"));
+    absicht_laden(&pfad, buch)
+        .ok()
+        .flatten()
+        .and_then(|a| a.ordner)
+}
+
+/// Ort, an dem ein Buch während des endgültigen Löschens liegt (im Papierkorb `korb`).
+pub fn loeschort(korb: &Path, buch: &str) -> PathBuf {
+    korb.join(format!("{LOESCHORT}{buch}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test: nach Schritt n (1 Absicht, 2 gesichert, 3 beiseitegelegt, 4 Ordner
+    /// gelöscht, 5 Seiten ausgetragen) abbrechen, als stürzte die App ab.
+    pub(crate) static ABBRUCH_NACH: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+fn abbruch(_schritt: u8) -> Result<(), String> {
+    #[cfg(test)]
+    if ABBRUCH_NACH.with(|a| a.get()) == _schritt {
+        return Err(format!("Abbruch nach Schritt {_schritt} (Test)"));
+    }
+    Ok(())
+}
+
 /// Absicht zum Buch-Ordner `buch_dir` (im selben Elternordner).
 fn absicht_pfad(buch_dir: &Path, buch: &str) -> PathBuf {
     buch_dir
@@ -4112,14 +4143,26 @@ pub fn buch_endgueltig_loeschen_mit(
     let korb = buch_dir.parent().unwrap_or(buch_dir).to_path_buf();
     let absicht_datei = absicht_pfad(buch_dir, &buch);
     let mut absicht = absicht_laden(&absicht_datei, &buch)?;
-    let beiseite = korb.join(format!("{LOESCHORT}{buch}"));
+    // Eine Absicht ohne Ordnerkennung (ältere Fassung) belegt nicht, welcher Ordner
+    // gemeint war: dann wird nichts endgültig gelöscht, auch nicht aus dem Index.
+    if absicht.as_ref().is_some_and(|a| a.ordner.is_none()) {
+        return Err(format!(
+            "Die unterbrochene Löschung von {buch} trägt keine Ordnerkennung; ohne sie wird \
+             nichts endgültig gelöscht. Zum Reparieren die Datei {LOESCHABSICHT}{buch}.json \
+             im Papierkorb der Bibliothek entfernen; das Buch bleibt dann im Papierkorb."
+        ));
+    }
+    let beiseite = loeschort(&korb, &buch);
     let orte = || format!("{}, {}", buch_dir.display(), beiseite.display());
+    let unbestaetigt = |dir: &Path| {
+        format!(
+            "{} wurde nicht mit seiner Ordnerkennung bestätigt; nichts gelöscht.",
+            dir.display()
+        )
+    };
     if let Some(jetzt) = kennung(buch_dir)? {
         let Some(bestaetigt) = bestaetigt else {
-            return Err(format!(
-                "{} wurde nicht mit seiner Ordnerkennung bestätigt; nichts gelöscht.",
-                buch_dir.display()
-            ));
+            return Err(unbestaetigt(buch_dir));
         };
         let alt = absicht.as_ref().and_then(|a| a.ordner.as_deref());
         if bestaetigt != jetzt || alt.is_some_and(|o| o != jetzt) {
@@ -4153,9 +4196,11 @@ pub fn buch_endgueltig_loeschen_mit(
             let bytes = serde_json::to_vec_pretty(&neu).map_err(|e| e.to_string())?;
             schreibe_atomar(&absicht_datei, &bytes)?;
         }
+        abbruch(1)?;
         // Vor jedem ersten oder fortgesetzten Löschen: die Absicht ist dauerhaft
         // (auch wenn sie schon da war und das Sichern beim letzten Mal scheiterte).
         kette_sichern(data, &absicht_datei)?;
+        abbruch(2)?;
         absicht = Some(neu);
         if kennung(buch_dir)?.as_deref() != Some(jetzt.as_str()) {
             return Err(format!(
@@ -4173,9 +4218,38 @@ pub fn buch_endgueltig_loeschen_mit(
                 orte()
             ));
         }
+        abbruch(3)?;
+    } else if let Some(jetzt) = kennung(&beiseite)? {
+        // Nach einem Abbruch liegt nur noch der beiseitegelegte Ordner da: auch er wird
+        // nur gelöscht, wenn die Person genau ihn bestätigt hat.
+        let Some(bestaetigt) = bestaetigt else {
+            return Err(unbestaetigt(&beiseite));
+        };
+        if bestaetigt != jetzt {
+            return Err(format!(
+                "{} ist nicht der Ordner, dessen Löschen bestätigt wurde; nichts gelöscht.",
+                beiseite.display()
+            ));
+        }
+    } else if absicht.is_none() {
+        // Weder Ordner noch Absicht: nichts mehr zu löschen, und das ist kein Erfolg
+        // (sonst räumte die Oberfläche Seiten eines anderen Buchs nach Kennung ab).
+        return Err(format!(
+            "„{buch}“ liegt nicht mehr im Papierkorb; nichts gelöscht."
+        ));
+    } else {
+        // Kein Ordner mehr, aber eine Absicht: abschließen (Seiten austragen) nur mit
+        // genau der Kennung, die die Absicht trägt (lva#1312 A3). Sonst könnte ein aus
+        // anderem Grund verschwundener Ordner ohne Bestätigung abgeschlossen werden.
+        let erwartet = absicht.as_ref().and_then(|a| a.ordner.as_deref());
+        if bestaetigt.is_none() || bestaetigt != erwartet {
+            return Err(format!(
+                "Die unterbrochene Löschung von „{buch}“ wurde nicht mit ihrer \
+                 Ordnerkennung bestätigt; nichts ausgetragen."
+            ));
+        }
     }
-    // Auch nach einem Abbruch: nur ein beiseitegelegter Ordner mit der Kennung der
-    // Absicht wird gelöscht.
+    // Nur ein beiseitegelegter Ordner mit der Kennung der Absicht wird gelöscht.
     if let Some(jetzt) = kennung(&beiseite)? {
         let erwartet = absicht.as_ref().and_then(|a| a.ordner.as_deref());
         if erwartet != Some(jetzt.as_str()) {
@@ -4186,11 +4260,15 @@ pub fn buch_endgueltig_loeschen_mit(
         }
         buch_ordner_entfernen(&beiseite)
             .map_err(|e| format!("Buch nicht vollständig gelöscht: {e}"))?;
+        abbruch(4)?;
     }
     let Some(absicht) = absicht else {
-        return Ok(0);
+        return Err(format!(
+            "Die Löschung von „{buch}“ ist nicht belegt; nichts ausgetragen."
+        ));
     };
     let ausgetragen = seiten_austragen(data, &korb, &buch, &absicht.seiten)?;
+    abbruch(5)?;
     match fs::remove_file(&absicht_datei) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -4202,7 +4280,20 @@ pub fn buch_endgueltig_loeschen_mit(
 /// Für Tests: löschen, als hätte die Person den Ordner, wie er gerade ist, bestätigt.
 #[cfg(test)]
 pub fn buch_endgueltig_loeschen(data: &Path, buch_dir: &Path) -> Result<usize, String> {
-    let jetzt = crate::library::folder_token(buch_dir).ok().flatten();
+    let korb = buch_dir.parent().unwrap_or(buch_dir);
+    let buch = buch_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let jetzt = crate::library::folder_token(buch_dir)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            crate::library::folder_token(&loeschort(korb, buch))
+                .ok()
+                .flatten()
+        })
+        .or_else(|| absicht_kennung(korb, buch));
     buch_endgueltig_loeschen_mit(
         data,
         buch_dir,
@@ -6704,11 +6795,10 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["page_9"]);
         assert!(data.join("projects/page_9").is_dir());
-        // Fehlender Ordner: nichts zu tun.
-        assert_eq!(
-            buch_endgueltig_loeschen(&data, &korb.join("book_1")).unwrap(),
-            0
-        );
+        // Fehlender Ordner ohne Absicht: kein Erfolg, nichts gelöscht (lva#1312 A3).
+        let fehler = buch_endgueltig_loeschen(&data, &korb.join("book_1")).unwrap_err();
+        assert!(fehler.contains("nichts gelöscht"), "{fehler}");
+        assert!(data.join("projects/page_9").is_dir());
     }
 
     #[test]
@@ -6859,6 +6949,92 @@ mod tests {
         assert!(buch_dateien(&data, "book_1").is_err());
     }
 
+    /// Abbruch nach jedem Löschschritt (lva#1312 A2/A5): Bis der Ordner weg ist,
+    /// setzt nur eine Bestätigung mit genau seiner Kennung fort, auch wenn nur noch
+    /// der beiseitegelegte Ordner da ist. Danach schließt die erneute Bestätigung ab:
+    /// Ordner, Seiten und Absicht sind weg, andere Seiten bleiben.
+    #[test]
+    fn endgueltig_loeschen_nach_abbruch_in_jedem_schritt() {
+        for schritt in 1..=5u8 {
+            let data = standardlage(&format!("kaskade-abbruch-{schritt}"));
+            migrieren(&data, &optionen()).unwrap();
+            let korb = data.join(BIBLIOTHEK).join(BIBLIOTHEK_PAPIERKORB);
+            fs::create_dir_all(&korb).unwrap();
+            fs::rename(data.join("library/book_1"), korb.join("book_1")).unwrap();
+            let dir = korb.join("book_1");
+            let token = crate::library::folder_token(&dir).unwrap().unwrap();
+            let kennung = &crate::library::folder_token;
+            ABBRUCH_NACH.with(|a| a.set(schritt));
+            let fehler = buch_endgueltig_loeschen_mit(&data, &dir, Some(&token), kennung);
+            ABBRUCH_NACH.with(|a| a.set(0));
+            assert!(
+                fehler
+                    .as_ref()
+                    .is_err_and(|e| e.contains("Abbruch nach Schritt")),
+                "Schritt {schritt}: {fehler:?}"
+            );
+            assert!(absicht_pfad(&dir, "book_1").exists(), "Schritt {schritt}");
+            if schritt <= 3 {
+                // Der Ordner (am Platz oder beiseite) ist noch da: eine fremde
+                // Kennung löscht nichts.
+                let ort = if schritt == 3 {
+                    loeschort(&korb, "book_1")
+                } else {
+                    dir.clone()
+                };
+                assert!(ort.join(BUCH_JSON).is_file(), "Schritt {schritt}");
+                let falsch =
+                    buch_endgueltig_loeschen_mit(&data, &dir, Some("0-0"), kennung).unwrap_err();
+                assert!(
+                    falsch.contains("nichts gelöscht"),
+                    "Schritt {schritt}: {falsch}"
+                );
+                let ohne = buch_endgueltig_loeschen_mit(&data, &dir, None, kennung).unwrap_err();
+                assert!(
+                    ohne.contains("nichts gelöscht"),
+                    "Schritt {schritt}: {ohne}"
+                );
+                assert!(ort.join(BUCH_JSON).is_file(), "Schritt {schritt}");
+                assert_eq!(
+                    index_buch(&data, "page_1").unwrap().as_deref(),
+                    Some("book_1"),
+                    "Schritt {schritt}"
+                );
+            }
+            if schritt >= 4 {
+                // Kein Ordner mehr: nur die Kennung der Absicht schließt ab.
+                for falsch in [Some("0-0"), None] {
+                    let e = buch_endgueltig_loeschen_mit(&data, &dir, falsch, kennung).unwrap_err();
+                    assert!(e.contains("nichts ausgetragen"), "Schritt {schritt}: {e}");
+                }
+                assert!(absicht_pfad(&dir, "book_1").exists(), "Schritt {schritt}");
+                if schritt == 4 {
+                    assert_eq!(
+                        index_buch(&data, "page_1").unwrap().as_deref(),
+                        Some("book_1"),
+                        "Schritt {schritt}"
+                    );
+                }
+                assert_eq!(
+                    absicht_kennung(&korb, "book_1").as_deref(),
+                    Some(token.as_str())
+                );
+            }
+            buch_endgueltig_loeschen_mit(&data, &dir, Some(&token), kennung)
+                .unwrap_or_else(|e| panic!("Schritt {schritt}: {e}"));
+            assert!(!dir.exists(), "Schritt {schritt}");
+            assert!(!loeschort(&korb, "book_1").exists(), "Schritt {schritt}");
+            assert!(!absicht_pfad(&dir, "book_1").exists(), "Schritt {schritt}");
+            assert_eq!(
+                index_buch(&data, "page_1").unwrap(),
+                None,
+                "Schritt {schritt}"
+            );
+            // Danach ist nichts mehr zu löschen, und das ist kein Erfolg.
+            assert!(buch_endgueltig_loeschen_mit(&data, &dir, Some(&token), kennung).is_err());
+        }
+    }
+
     #[test]
     fn endgueltig_loeschen_setzt_nach_absturz_fort() {
         let data = standardlage("kaskade-absturz");
@@ -6868,17 +7044,43 @@ mod tests {
         fs::rename(data.join("library/book_1"), korb.join("book_1")).unwrap();
         // Absturz nach dem Schreiben der Absicht und einem Teil des Löschens: die
         // Fassungen sind weg, buch.json (zuletzt gelöscht) liegt noch da.
-        let absicht = Loeschabsicht {
+        fs::remove_dir_all(korb.join("book_1/fassungen")).unwrap();
+        // Eine alte Absicht ohne Ordnerkennung löscht nichts (lva#1312 A1): weder
+        // Ordner noch Seiten; sie bleibt stehen und nennt den Ausweg.
+        let ohne = Loeschabsicht {
             buch: "book_1".into(),
             seiten: vec!["page_1".into(), "page_2".into()],
             ordner: None,
         };
         schreibe_atomar(
             &absicht_pfad(&korb.join("book_1"), "book_1"),
+            &serde_json::to_vec(&ohne).unwrap(),
+        )
+        .unwrap();
+        let fehler = loeschabsichten_abschliessen(&data);
+        assert!(
+            matches!(&fehler[..], [Err(e)] if e.contains("keine Ordnerkennung")),
+            "{fehler:?}"
+        );
+        assert!(korb.join("book_1/buch.json").is_file());
+        assert!(absicht_pfad(&korb.join("book_1"), "book_1").exists());
+        assert_eq!(
+            index_buch(&data, "page_1").unwrap().as_deref(),
+            Some("book_1")
+        );
+        let token = crate::library::folder_token(&korb.join("book_1"))
+            .unwrap()
+            .expect("Testdatenträger liefert Ordnerkennungen");
+        let absicht = Loeschabsicht {
+            buch: "book_1".into(),
+            seiten: vec!["page_1".into(), "page_2".into()],
+            ordner: Some(token),
+        };
+        schreibe_atomar(
+            &absicht_pfad(&korb.join("book_1"), "book_1"),
             &serde_json::to_vec(&absicht).unwrap(),
         )
         .unwrap();
-        fs::remove_dir_all(korb.join("book_1/fassungen")).unwrap();
         // Das Buch ist weiter als „im Papierkorb“ erkennbar.
         assert!(buch_im_papierkorb(&data, "book_1"));
         assert_eq!(
@@ -6899,7 +7101,7 @@ mod tests {
         let absicht = Loeschabsicht {
             buch: "book_1".into(),
             seiten: vec!["page_3".into()],
-            ordner: None,
+            ordner: Some("1-1".into()),
         };
         schreibe_atomar(
             &absicht_pfad(&korb.join("book_1"), "book_1"),

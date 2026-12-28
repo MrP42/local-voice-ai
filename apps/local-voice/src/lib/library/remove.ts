@@ -72,33 +72,45 @@ export async function sizesOf(books: LibraryBook[]): Promise<number> {
  * Hörstelle sowie Text bzw. Transkript im Vorlesen samt Lesestelle. Jede Wahl
  * ist an die Ordnerkennung gebunden, die die Person gesehen hat (`picks`); ein
  * anderer Ordner unter demselben Namen wird nie gelöscht (lva#1312).
+ *
+ * Die Seiten trägt das Backend mit der bestätigten Löschung aus. Hier wird nur
+ * für die Bücher aufgeräumt, deren Löschung das Backend als abgeschlossen meldet,
+ * und nie eine Seite nach Kennung gelöscht: Sie könnte inzwischen zu einem
+ * anderen Buch gehören (lva#1312 A3). Liefert die gelöschten Kennungen.
  */
 export async function purgeBooks(
   books: LibraryBook[],
   picks: PurgeChoice[],
-): Promise<void> {
+): Promise<string[]> {
   const folder = new Map(picks.map((p) => [p.id, p.folder]));
-  const r = await commands.libraryPurge(
-    books.map((b) => ({ id: b.id, folder: folder.get(b.id) ?? null })),
-  );
-  // Bleibt das Buch im Papierkorb, bleibt auch sein Text.
-  if (r.status !== "ok") throw new Error(r.error);
+  const deleted: string[] = [];
+  let failure: string | null = null;
+  // Einzeln: scheitert ein Buch, wird für die schon gelöschten trotzdem aufgeräumt.
   for (const book of books) {
+    const r = await commands.libraryPurge([
+      { id: book.id, folder: folder.get(book.id) ?? null },
+    ]);
+    // Bleibt das Buch im Papierkorb, bleibt auch sein Text.
+    if (r.status !== "ok") {
+      failure = r.error;
+      break;
+    }
+    if (!r.data.includes(book.id)) continue;
+    deleted.push(book.id);
     for (const job of pendingJobs(book)) await commands.meetingsDelete(job);
     for (const key of audioKeysOf(book)) removeProgress(key);
     for (const e of editionsOf(book))
       if (e.text) removeProgress(textProgressKey(e.text.page_id));
-    if (book.text) {
-      removeProgress(textProgressKey(book.text.page_id));
-      await commands.pagesDelete(book.text.page_id);
-    }
+    if (book.text) removeProgress(textProgressKey(book.text.page_id));
   }
   await flushProgress();
+  if (failure !== null) throw new Error(failure);
+  return deleted;
 }
 
 /** Sofort endgültig löschen (aus der Bibliothek heraus). */
-export async function deleteBooks(books: LibraryBook[]): Promise<void> {
-  await purgeBooks(books, await trashBooks(books));
+export async function deleteBooks(books: LibraryBook[]): Promise<string[]> {
+  return purgeBooks(books, await trashBooks(books));
 }
 
 export function formatBytes(bytes: number, locale = "de"): string {

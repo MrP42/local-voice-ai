@@ -1595,7 +1595,20 @@ fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
             continue;
         }
         let dir = root.join(TRASH).join(id);
-        let folder = folder_token(&dir);
+        // Nach einem Abbruch liegt der Ordner womöglich schon am Löschort; dann gilt
+        // dessen Kennung (die Person bestätigt genau ihn).
+        let folder = match folder_token(&dir) {
+            Ok(None) => folder_token(&crate::library_layout::loeschort(&root.join(TRASH), id)),
+            other => other,
+        };
+        // Kein Ordner mehr: die Kennung der Absicht (lva#1312 A3).
+        let folder = match folder {
+            Ok(None) => Ok(crate::library_layout::absicht_kennung(
+                &root.join(TRASH),
+                id,
+            )),
+            other => other,
+        };
         list.push(TrashEntry {
             removed_ms: removed_ms(&dir).unwrap_or(0.0),
             bytes: dir_bytes(&dir) as f64,
@@ -1727,6 +1740,19 @@ fn karte_neu(root: &Path) {
 /// Liefert je eingelegtem Buch die Ordnerkennung des Ordners, der in den Papierkorb
 /// ging (ohne Kennung `None`): an sie bindet „sofort endgültig löschen“ (lva#1312).
 fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<Vec<PurgeChoice>, String> {
+    trash_locked_halt(root, ids, kaskade, &std::cell::Cell::new(false))
+}
+
+/// Wie [`trash_locked`]; `halt` wird gesetzt, wenn danach nichts mehr geschrieben
+/// werden darf (lva#1312 C9): eine Bewegung ist unklar ausgegangen oder der Rücklauf
+/// hat nicht alles zurückgelegt. Ein Aufrufer nimmt dann auch eigene Schritte nicht
+/// zurück.
+pub(super) fn trash_locked_halt(
+    root: &Path,
+    ids: &[String],
+    kaskade: bool,
+    halt: &std::cell::Cell<bool>,
+) -> Result<Vec<PurgeChoice>, String> {
     // Mit Kaskade wandern Seiten: Leser sollen keinen halben Stand sehen
     // (Sperrreihenfolge: Bibliothek vor Seiten).
     let _pages = kaskade.then(crate::commands::pages::lock);
@@ -1753,6 +1779,7 @@ fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<Vec<PurgeC
         };
         for (from, to, id) in moved.iter().rev() {
             if !matches!(checked_move(chain, to, Some(*id), from), Moved::Done) {
+                halt.set(true);
                 return format!(
                     " Nicht zurückgelegt, bitte nachsehen: {}, {}.",
                     to.display(),
@@ -1848,6 +1875,7 @@ fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<Vec<PurgeC
                 }
                 Moved::Unclear => {
                     // Sofort anhalten: kein Rücklauf, kein Stempel, nichts weiter.
+                    halt.set(true);
                     return Err(format!(
                         "Nach dem Entfernen weicht ein Ordner ab; nichts weiter geändert. \
                          Bitte nachsehen: {}, {}, {}.",
@@ -1858,8 +1886,13 @@ fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<Vec<PurgeC
                 }
             },
             _ => {
-                // Ohne Kennung: exklusiv und ohne Linkfolge, aber ohne Rücklauf.
-                if let Err(e) = crate::buch_dateien::verschieben_atomar(&dir, &to) {
+                // Ohne Kennung: exklusiv und ohne Linkfolge, aber ohne Rücklauf; die
+                // Kette wird davor und danach geprüft (lva#1312 C11).
+                if let Err((e, stop)) = ohne_kennung_bewegen(root, &dir, &to) {
+                    if stop {
+                        halt.set(true);
+                        return Err(e);
+                    }
                     karte_neu(root);
                     return Err(format!("Entfernen fehlgeschlagen: {e}"));
                 }
@@ -2357,9 +2390,12 @@ fn orphan_aside(
 /// Ordnerkennung gebunden, die die Person in der Liste gesehen hat: ein anderer Ordner
 /// unter demselben Namen wird nie gelöscht. Eine unterbrochene Löschung wird nur hier
 /// fortgesetzt, wenn die Person das Buch erneut wählt.
-fn purge_in(root: &Path, picks: Option<&[PurgeChoice]>) -> Result<(), String> {
+///
+/// Liefert die Bücher, deren Löschung bestätigt und abgeschlossen ist; nur für sie
+/// räumt die Oberfläche Fortschritt und Aufträge ab.
+fn purge_in(root: &Path, picks: Option<&[PurgeChoice]>) -> Result<Vec<String>, String> {
     let Some(picks) = picks.filter(|p| !p.is_empty()) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let _guard = lock();
     // Löschkaskade: die Fassungen gehen mit, ihre Seiten verlassen den Index; der Sync
@@ -2367,6 +2403,7 @@ fn purge_in(root: &Path, picks: Option<&[PurgeChoice]>) -> Result<(), String> {
     let Some(data) = root.parent() else {
         return Err("Bibliothek ohne Datenordner; nichts gelöscht.".into());
     };
+    let mut deleted = Vec::new();
     for pick in picks {
         let dir = trash_dir(root, &pick.id)?;
         let _pages = crate::commands::pages::lock();
@@ -2377,8 +2414,9 @@ fn purge_in(root: &Path, picks: Option<&[PurgeChoice]>) -> Result<(), String> {
             &folder_token,
         )
         .map_err(|e| format!("could not delete book: {e}"))?;
+        deleted.push(pick.id.clone());
     }
-    Ok(())
+    Ok(deleted)
 }
 
 /// Bücher in den Papierkorb legen; die Oberfläche bietet „Rückgängig“ an und
@@ -2431,7 +2469,10 @@ pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Library
 /// Ablauf nach Zeit, lva#1312).
 #[tauri::command]
 #[specta::specta]
-pub fn library_purge(app: AppHandle, picks: Option<Vec<PurgeChoice>>) -> Result<(), String> {
+pub fn library_purge(
+    app: AppHandle,
+    picks: Option<Vec<PurgeChoice>>,
+) -> Result<Vec<String>, String> {
     let root = library_root(&app)?;
     purge_in(&root, picks.as_deref())
 }
@@ -3507,7 +3548,7 @@ pub(crate) fn sync_untrash(root: &Path, from: &Path, to: &Path) -> Result<(), (S
     };
     let moved = |e| soft(format!("Buch aus dem Papierkorb zurückholen: {e}"));
     if source.is_none() || no_id(root) || no_id(&root.join(TRASH)) {
-        return crate::buch_dateien::verschieben_atomar(from, to).map_err(moved);
+        return ohne_kennung_bewegen(root, from, to);
     }
     let Some(chain) = TrashChain::open(root).map_err(soft)? else {
         return Err(soft(
@@ -3529,6 +3570,106 @@ pub(crate) fn sync_untrash(root: &Path, from: &Path, to: &Path) -> Result<(), (S
                 to.display(),
                 root.display(),
                 root.join(TRASH).display()
+            ),
+            true,
+        )),
+    }
+}
+
+/// Ohne Kennung des Datenträgers (lva#1312 C11): Bibliothek und Papierkorb müssen
+/// trotzdem echte Ordner sein, kein Link und kein Reparse-Punkt. Geprüft wird
+/// unmittelbar vor und nach jeder Bewegung ohne Kennung.
+fn kette_ohne_kennung(root: &Path) -> Result<(), String> {
+    for p in [root.to_path_buf(), root.join(TRASH)] {
+        match dir_check(&p) {
+            Ok(Some(_)) | Err(DirFault::NoId) => {}
+            Ok(None) => return Err(format!("{} fehlt.", p.display())),
+            Err(DirFault::NotPlain) => {
+                return Err(format!("{} ist kein gewöhnlicher Ordner.", p.display()))
+            }
+            Err(DirFault::Io(e)) => return Err(format!("{} nicht prüfbar: {e}.", p.display())),
+        }
+    }
+    Ok(())
+}
+
+/// Ohne Kennung exklusiv und ohne Linkfolge verschieben, mit der Prüfung der Kette
+/// davor und danach (lva#1312 C11). Nach der Bewegung ist eine Abweichung ein Halt.
+fn ohne_kennung_bewegen(root: &Path, from: &Path, to: &Path) -> Result<(), (String, bool)> {
+    kette_ohne_kennung(root).map_err(|e| (format!("{e} Nichts bewegt."), false))?;
+    crate::buch_dateien::verschieben_atomar(from, to)
+        .map_err(|e| (format!("Verschieben fehlgeschlagen: {e}"), false))?;
+    kette_ohne_kennung(root).map_err(|e| {
+        (
+            format!(
+                "Nach dem Verschieben weicht ein Ordner ab ({e}); nichts weiter geändert. \
+                 Bitte nachsehen: {}, {}.",
+                from.display(),
+                to.display()
+            ),
+            true,
+        )
+    })
+}
+
+/// Ein Buch im Abgleich (Grabstein) in den Papierkorb legen (lva#1312 C10): exklusiv
+/// umbenennen, nie einen Eintrag ersetzen (belegt: neuer Name mit Zeitstempel),
+/// Bibliothek, Papierkorb und Ordner davor und danach an ihrer Kennung prüfen.
+/// Ohne Ordner am Namen geschieht nichts.
+pub(crate) fn sync_trash(root: &Path, dir: &Path, name: &str) -> Result<(), (String, bool)> {
+    let soft = |m: String| (m, false);
+    let source = match dir_check(dir) {
+        Ok(None) => return Ok(()),
+        Ok(Some(i)) => Some(i),
+        Err(DirFault::NoId) => None,
+        Err(DirFault::NotPlain) => {
+            return Err(soft(format!(
+                "{} ist kein gewöhnlicher Ordner; nichts entfernt.",
+                dir.display()
+            )))
+        }
+        Err(DirFault::Io(e)) => {
+            return Err(soft(format!(
+                "{} nicht prüfbar ({e}); nichts entfernt.",
+                dir.display()
+            )))
+        }
+    };
+    let trash = root.join(TRASH);
+    match std::fs::create_dir(&trash) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(soft(format!(
+                "Papierkorb nicht anlegbar: {e}; nichts entfernt."
+            )))
+        }
+    }
+    let mut to = trash.join(name);
+    if !surely_missing(&to) {
+        to = trash.join(format!("{name}-{}", now_ms() as i64));
+    }
+    let no_id = |p: &Path| matches!(dir_check(p), Err(DirFault::NoId));
+    if source.is_none() || no_id(root) || no_id(&trash) {
+        return ohne_kennung_bewegen(root, dir, &to);
+    }
+    let Some(chain) = TrashChain::open(root).map_err(soft)? else {
+        return Err(soft("Papierkorb nicht prüfbar; nichts entfernt.".into()));
+    };
+    match checked_move(&chain, dir, source, &to) {
+        Moved::Done => Ok(()),
+        Moved::Changed => Err(soft(format!(
+            "{} hat sich vor dem Entfernen geändert; nichts entfernt.",
+            dir.display()
+        ))),
+        Moved::Failed(e) => Err(soft(format!("Buch in den Papierkorb legen: {e}"))),
+        Moved::Unclear => Err((
+            format!(
+                "Nach dem Entfernen weicht ein Ordner ab; nichts weiter geändert. Bitte \
+                 nachsehen: {}, {}, {}.",
+                dir.display(),
+                to.display(),
+                trash.display()
             ),
             true,
         )),
@@ -3997,12 +4138,24 @@ mod tests {
     }
 
     /// Wie die Oberfläche: jede Wahl mit der Ordnerkennung, die die Liste gerade zeigt.
-    fn purge_ids(root: &Path, ids: &[String]) -> Result<(), String> {
+    /// Löschabsicht, wie `buch_endgueltig_loeschen` sie schreibt: mit der Kennung
+    /// des Papierkorb-Ordners.
+    fn absicht_mit_kennung(root: &Path, id: &str) -> String {
+        let token = folder_token(&root.join(TRASH).join(id)).unwrap().unwrap();
+        serde_json::json!({ "buch": id, "seiten": [], "ordner": token }).to_string()
+    }
+
+    fn purge_ids(root: &Path, ids: &[String]) -> Result<Vec<String>, String> {
         let picks: Vec<PurgeChoice> = ids
             .iter()
             .map(|id| PurgeChoice {
                 id: id.clone(),
-                folder: folder_token(&root.join(TRASH).join(id)).ok().flatten(),
+                // Wie die Liste im Papierkorb: Ordner, Löschort, sonst die Absicht.
+                folder: trash_list_in(root)
+                    .into_iter()
+                    .find(|e| &e.book.id == id)
+                    .and_then(|e| e.folder)
+                    .or_else(|| folder_token(&root.join(TRASH).join(id)).ok().flatten()),
             })
             .collect();
         purge_in(root, Some(&picks))
@@ -4361,6 +4514,90 @@ mod tests {
 
     /// Ohne Ordnerkennung (FAT, exFAT, manche Netzlaufwerke) bleibt Entfernen in den
     /// Papierkorb möglich, endgültiges Löschen nicht; die Liste sagt es vorher.
+    /// lva#1312 C11: Auch ohne Kennung des Datenträgers wird geprüft, dass der
+    /// Papierkorb ein echter Ordner ist. Ist er ein Link auf einen fremden Ordner,
+    /// wird nichts bewegt. Früher landete das Buch im Linkziel.
+    #[cfg(unix)]
+    #[test]
+    fn ohne_kennung_kein_bewegen_durch_einen_verlinkten_papierkorb() {
+        let root = scratch("ohne-kennung-link");
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        write_book(
+            &root.join("book_2"),
+            &LibraryBook {
+                id: "book_2".into(),
+                title: "FAT".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let fremd = root.with_file_name(format!(
+            "{}-fremd",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::create_dir_all(&fremd).unwrap();
+        std::os::unix::fs::symlink(&fremd, root.join(TRASH)).unwrap();
+        NO_ID.with(|h| h.set(Some(|_: &Path| true)));
+        let trashed = trash_in(&root, &["book_2".into()]);
+        NO_ID.with(|h| h.set(None));
+        let err = trashed.unwrap_err();
+        assert!(err.contains("kein gewöhnlicher Ordner"), "{err}");
+        assert!(root.join("book_2/buch.json").is_file());
+        assert_eq!(std::fs::read_dir(&fremd).unwrap().count(), 0);
+        // Zurückholen ohne Kennung prüft ebenso: aus dem verlinkten Korb nichts.
+        std::fs::create_dir_all(fremd.join("book_3")).unwrap();
+        NO_ID.with(|h| h.set(Some(|_: &Path| true)));
+        let back = sync_untrash(
+            &root,
+            &root.join(TRASH).join("book_3"),
+            &root.join("book_3"),
+        );
+        NO_ID.with(|h| h.set(None));
+        assert!(back.is_err());
+        assert!(fremd.join("book_3").is_dir());
+        assert!(!root.join("book_3").exists());
+        let _ = std::fs::remove_dir_all(&fremd);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1312 C10: Der Grabstein des Abgleichs legt exklusiv und geprüft in den
+    /// Papierkorb: ein belegter Eintrag bleibt, ein Austausch des Papierkorbs während
+    /// der Bewegung hält an (nichts weiter geändert), ein Link wird nicht bewegt.
+    #[test]
+    fn grabstein_legt_geprueft_in_den_papierkorb() {
+        let root = scratch("grabstein-korb");
+        trashed_book(&root, "book_1", "Alt");
+        std::fs::write(root.join(TRASH).join("book_1").join("fremd.txt"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("book_1")).unwrap();
+        std::fs::write(root.join("book_1").join("buch.json"), b"{}").unwrap();
+        sync_trash(&root, &root.join("book_1"), "book_1").unwrap();
+        assert!(
+            root.join(TRASH).join("book_1/fremd.txt").is_file(),
+            "belegt bleibt"
+        );
+        assert!(!root.join("book_1").exists());
+        let neu: Vec<_> = std::fs::read_dir(root.join(TRASH))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("book_1-"))
+            .collect();
+        assert_eq!(neu.len(), 1, "{neu:?}");
+        // Austausch des Papierkorbs zwischen Prüfung und Umbenennen.
+        std::fs::create_dir_all(root.join("book_2")).unwrap();
+        fn korb_neu(from: &Path, _to: &Path) {
+            let root = from.parent().unwrap();
+            std::fs::rename(root.join(TRASH), root.join(".korb-alt")).unwrap();
+            std::fs::create_dir(root.join(TRASH)).unwrap();
+        }
+        IN_MOVE.with(|h| h.set(Some(korb_neu)));
+        let err = sync_trash(&root, &root.join("book_2"), "book_2").unwrap_err();
+        IN_MOVE.with(|h| h.set(None));
+        assert!(err.1, "nach Abweichung: nichts weiter schreiben");
+        assert!(err.0.contains("Bitte nachsehen"), "{}", err.0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn volume_without_ids_trashes_but_never_purges() {
         let root = scratch("ohne-kennung");
@@ -6175,7 +6412,8 @@ mod tests {
         audio_book(&root, "book_1", "A", legacy("hoerbuch.mp3", None, None));
         trash_in(&root, &["book_1".into()]).unwrap();
         let absicht = root.join(".papierkorb/.loeschabsicht-book_1.json");
-        let roh = r#"{"buch":"book_1","seiten":[]}"#;
+        let roh = absicht_mit_kennung(&root, "book_1");
+        let roh = roh.as_str();
         std::fs::write(&absicht, roh).unwrap();
         let liste = trash_list_in(&root);
         assert!(liste.iter().any(|e| e.book.id == "book_1" && e.interrupted));
@@ -6222,7 +6460,7 @@ mod tests {
         }
         // Löschen von book_1 bricht nach dem Schreiben der Absicht ab (Absturz).
         let absicht = root.join(TRASH).join(".loeschabsicht-book_1.json");
-        std::fs::write(&absicht, r#"{"buch":"book_1","seiten":[]}"#).unwrap();
+        std::fs::write(&absicht, absicht_mit_kennung(&root, "book_1")).unwrap();
         // „Neustart“: Startschritt und Öffnen der Bibliothek.
         for _ in 0..2 {
             assert_eq!(

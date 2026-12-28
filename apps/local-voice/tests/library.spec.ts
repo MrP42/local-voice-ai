@@ -357,7 +357,8 @@ test.beforeEach(async ({ page }) => {
               const trash = ((w as { __trash?: unknown[] }).__trash ?? []) as Record<string, unknown>[];
               (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !gone.has(String(x.id)));
             }
-            return null;
+            // Wie `purge_in`: die Kennungen der abgeschlossenen Löschungen.
+            return (picks ?? []).map((p) => p.id);
           }
           if (cmd === "library_merge_audio") {
             const target = list.find((x) => x.id === args?.targetId) as Record<string, any>;
@@ -2435,8 +2436,18 @@ test("Mitlesen: Scrollen des Nutzers pausiert das Mitscrollen, danach „Zur akt
   // Der Nutzer scrollt nach oben: das Hören läuft an eine andere Stelle,
   // die Fläche folgt nicht.
   const text = page.getByTestId("library-follow-text");
-  await text.evaluate((el) => (el.scrollTop = 0));
+  // Das sanfte Mitscrollen erst auslaufen lassen: „im Bild“ ist der Absatz schon
+  // vor dem Ende der Fahrt, und ein Setzen von scrollTop mitten in der Fahrt hält
+  // Chromium nicht zuverlässig auf (blieb bei 12 bis 19 px stehen).
+  await expect
+    .poll(async () => {
+      const a = await text.evaluate((el) => el.scrollTop);
+      await page.waitForTimeout(100);
+      return a === (await text.evaluate((el) => el.scrollTop));
+    })
+    .toBe(true);
   await text.dispatchEvent("wheel", { deltaY: -200 });
+  await text.evaluate((el) => (el.scrollTop = 0));
   await seekTo(page, 5);
   await expect.poll(() => activeText(page)).toMatch(/^Absatz 3:/);
   await page.waitForTimeout(600);
@@ -3538,10 +3549,10 @@ test("Endgültig löschen: eigene Bestätigung mit Zahl und Größe, sofort samt
   await expect
     .poll(async () => await calls(page, "library_purge"))
     .toContainEqual({ picks: [{ id: "book_1", folder: "f-book_1" }] });
-  await expect
-    .poll(async () => (await calls(page, "pages_delete")).map((a) => a.id))
-    .toEqual(["page_1"]);
   await expect(page.getByText("„Effi Briest“ endgültig gelöscht.")).toBeVisible();
+  // Die Seite trägt das Backend mit der bestätigten Löschung aus; die Oberfläche
+  // löscht keine Seite nach Kennung (lva#1312 A3).
+  expect(await calls(page, "pages_delete")).toEqual([]);
   // Kein Rückgängig bei endgültigem Löschen.
   await expect(page.locator(".library-undo-toast")).toHaveCount(0);
 });
@@ -3584,6 +3595,40 @@ test("Papierkorb: Liste, Wiederherstellen und einzeln endgültig löschen", asyn
   await expect(page.getByTestId("library-trash-none")).toBeVisible();
   await expect(page.getByTestId("library-trash-notice")).toHaveText("„Der Schimmelreiter“ endgültig gelöscht.");
   await expect(page.locator("[data-sonner-toast]")).toHaveCount(0);
+});
+
+test("Papierkorb leeren: alle Fassungen genannt, jede Wahl mit Ordnerkennung, keine Seite nach Kennung gelöscht", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-select-start").click();
+  await page.locator('[data-drop-book="book_1"] [data-testid="library-select"]').check();
+  await page.locator('[data-drop-book="book_2"] [data-testid="library-select"]').check();
+  await page.getByTestId("library-select-remove").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-card")).toHaveCount(1);
+  await page.getByTestId("library-trash-open").click();
+  const dialog = page.getByTestId("library-trash-dialog");
+  await expect(page.getByTestId("library-trash-item")).toHaveCount(2);
+  await page.getByTestId("library-trash-empty").click();
+  await expect(dialog).toContainText("mit allen Sprachfassungen");
+  await expect(dialog).toContainText("lässt sich nicht rückgängig machen");
+  await page.getByTestId("library-trash-empty-confirm").click();
+  // Je Buch ein Aufruf mit seiner Kennung: scheitert eines, wird für die schon
+  // gelöschten trotzdem aufgeräumt.
+  const picked = async () =>
+    ((await calls(page, "library_purge")) as { picks?: { id: string; folder: string | null }[] }[])
+      .flatMap((a) => a.picks ?? []);
+  await expect.poll(async () => (await picked()).length).toBe(2);
+  const picks = await picked();
+  expect([...picks].sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+    { id: "book_1", folder: "f-book_1" },
+    { id: "book_2", folder: "f-book_2" },
+  ]);
+  await expect(page.getByTestId("library-trash-none")).toBeVisible();
+  await expect(page.getByTestId("library-trash-notice")).toHaveText("2 Einträge endgültig gelöscht.");
+  expect(await calls(page, "pages_delete")).toEqual([]);
 });
 
 test("Datenträger ohne Ordnerkennung: Papierkorb ja, endgültig löschen nicht, vorher gesagt", async ({
@@ -3656,7 +3701,9 @@ test("Mehrfachauswahl: drei Einträge entfernen, Leiste zeigt die Zahl", async (
   await page.getByTestId("library-select-remove").click();
   await expect(page.getByRole("dialog")).toContainText("3 Einträge entfernen?");
   await page.getByTestId("library-remove-scope-delete").check();
-  await expect(page.getByTestId("library-remove-sure")).toContainText("3 Einträge (");
+  await expect(page.getByTestId("library-remove-sure")).toContainText(
+    "3 Einträge mit allen Sprachfassungen (",
+  );
   await page.screenshot({ path: shot("endgueltig-mehrere-1440.png") });
   await page.getByTestId("library-remove-scope-trash").check();
   await page.getByTestId("library-remove-confirm").click();

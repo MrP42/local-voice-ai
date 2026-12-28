@@ -610,14 +610,18 @@ export const LibraryPage: React.FC = () => {
     const list = entries.map((e) => e.book);
     setTrashBusy(true);
     try {
-      await purgeBooks(
-        list,
-        entries.map((e) => ({ id: e.book.id, folder: e.folder })),
+      const gone = new Set(
+        await purgeBooks(
+          list,
+          entries.map((e) => ({ id: e.book.id, folder: e.folder })),
+        ),
       );
+      // Nur melden, was wirklich gelöscht wurde (lva#1312).
+      const done = list.filter((b) => gone.has(b.id));
       notify(
         t("library.remove.deleted", {
-          count: list.length,
-          title: list[0]?.title ?? "",
+          count: done.length,
+          title: done[0]?.title ?? "",
         }),
       );
     } catch (e) {

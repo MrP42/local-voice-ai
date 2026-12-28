@@ -1032,9 +1032,9 @@ fn trash_target(root: &Path, name: &str) -> Result<PathBuf, String> {
     })
 }
 
+/// Grabstein: exklusiv und geprüft in den Papierkorb (lva#1312 C10), nie ersetzend.
 fn move_to_trash(root: &Path, dir: &Path, id: &str) -> Result<(), String> {
-    let target = trash_target(root, id)?;
-    std::fs::rename(dir, &target).map_err(|e| format!("Buch verschieben: {e}"))
+    library::sync_trash(root, dir, id).map_err(|(e, _)| e)
 }
 
 /// Hash des Buchs wie beim Sammeln; der Aufrufer hält die Sperre und hat
@@ -1804,8 +1804,18 @@ pub fn wanted(app: &AppHandle) -> Result<Vec<Wanted>, String> {
 
 fn wanted_in(root: &Path) -> Result<Vec<Wanted>, String> {
     let root = root.to_path_buf();
+    // Bücher mit unterbrochener endgültiger Löschung laden nichts nach (lva#1312 B6);
+    // eine unlesbare Absicht hält alle Downloads an.
+    let ruhend: std::collections::BTreeSet<String> =
+        crate::library_layout::ruhende_loeschungen_streng(&root.join(TRASH))?
+            .into_iter()
+            .map(|(buch, _)| buch)
+            .collect();
     let mut out = Vec::new();
     for (id, dir) in book_dirs(&root)? {
+        if ruhend.contains(&id) {
+            continue;
+        }
         let mut side = read_sidecar(&dir);
         if side.pending.is_empty() {
             continue;
@@ -2398,6 +2408,64 @@ mod tests {
             self.0.insert(page_id.into(), page.clone());
             Ok(())
         }
+    }
+
+    /// lva#1312 C10: Ein Grabstein bewegt keinen Link (früher ein einfaches
+    /// `rename`, das auch einen Link in den Papierkorb trug).
+    #[cfg(unix)]
+    #[test]
+    fn grabstein_bewegt_keinen_link() {
+        let root = cover_tmp();
+        let fremd = root.join("fremd");
+        std::fs::create_dir_all(&fremd).unwrap();
+        std::os::unix::fs::symlink(&fremd, root.join("book_1")).unwrap();
+        let err = move_to_trash(&root, &root.join("book_1"), "book_1").unwrap_err();
+        assert!(err.contains("kein gewöhnlicher Ordner"), "{err}");
+        assert!(std::fs::symlink_metadata(root.join("book_1")).is_ok());
+        assert!(!root.join(TRASH).join("book_1").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1312 B6: Ein Buch mit unterbrochener endgültiger Löschung lädt nichts
+    /// nach; eine unlesbare Absicht hält alle Downloads an. Andere Bücher laden.
+    #[test]
+    fn ruhendes_buch_laedt_nichts_nach() {
+        let root = cover_tmp();
+        for id in ["book_1", "book_2"] {
+            let dir = root.join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            let side = Sidecar {
+                pending: BookFiles {
+                    cover: Some(BlobRef {
+                        blob: format!("b-{id}"),
+                        size: 10,
+                        chunks: 1,
+                        kind: Some("png".into()),
+                        file: None,
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            write_sidecar(&dir, &side).unwrap();
+        }
+        let ids = |w: Vec<Wanted>| {
+            let mut v = w.into_iter().map(|w| w.book_id).collect::<Vec<_>>();
+            v.sort();
+            v
+        };
+        assert_eq!(ids(wanted_in(&root).unwrap()), vec!["book_1", "book_2"]);
+        let korb = root.join(TRASH);
+        std::fs::create_dir_all(&korb).unwrap();
+        std::fs::write(
+            korb.join(".loeschabsicht-book_1.json"),
+            br#"{"buch":"book_1","seiten":[],"ordner":"1-1"}"#,
+        )
+        .unwrap();
+        assert_eq!(ids(wanted_in(&root).unwrap()), vec!["book_2"]);
+        std::fs::write(korb.join(".loeschabsicht-book_1.json"), b"{").unwrap();
+        assert!(wanted_in(&root).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Codex R7: Text wie Cover – DE (flach, Sender-Hauptfassung) und EN

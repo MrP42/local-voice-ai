@@ -531,7 +531,7 @@ test.beforeEach(async ({ page }) => {
                 (x) => !gone.has(String(x.id)),
               );
             }
-            return null;
+            return (picks ?? []).map((p) => p.id);
           }
           if (cmd === "library_merge_audio") {
             const target = list.find((x) => x.id === args?.targetId) as Record<
