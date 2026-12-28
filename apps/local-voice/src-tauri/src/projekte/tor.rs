@@ -1065,14 +1065,16 @@ impl ProjektTor {
         }
         wache.pruefen()?;
 
-        // 5. Klassen: Zuerst die Klasse des Raums gegen das Modell, vor jedem Versand und auch ohne
-        // Kontext (lva#1242 X3): Die Frage selbst gehört zum Raum.
+        // 5. Klassen: Die Klasse des Raums ist die Mindestklasse jedes Versands (lva#1324), auch ohne
+        // Quellen und Anweisungen: Die Frage selbst gehört zum Raum. Sie gilt gegen das Modell und geht
+        // in Schein, Antwortregister und damit in die Klasse eines Entwurfs ein. Sie deckt auch
+        // Ablage-Auszüge (die Ablage prüft zusätzlich je Datei) und die Anweisungen des Raums.
         let klasse_raum = klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
         if !klasse_zulaessig(klasse_raum, &ziel) {
             return Err(Abbruch::Klasse { code: CODE_KLASSE });
         }
         // Je Text gilt max(Eintrags-, Projektklasse), mit Art. 9 mindestens Special.
-        let mut klasse_projekt = Klasse::Public;
+        let mut klasse_projekt = klasse_raum;
         for t in &kontext.texte {
             let k = klasse_wirksam(t.klasse, projekt_klasse, projekt.special_category);
             if !klasse_zulaessig(k, &ziel) {
@@ -1080,19 +1082,10 @@ impl ProjektTor {
             }
             klasse_projekt = klasse_projekt.max(k);
         }
-        // Auch ein Projekt, das nur Ablage-Verweise einschaltet, hat seine Klasse: Sie gilt für alles,
-        // was aus ihm kommt, auch für die Auszüge (die Ablage prüft zusätzlich die Klasse je Datei).
-        if !kontext.ablage.is_empty() {
-            klasse_projekt = klasse_projekt.max(klasse_raum);
-        }
-
         // 5b. Anweisungen des Raums (lva#1242 X1): nur ein auf diesem Gerät bestätigter Text der
         // Person, mit der Klasse des Projekts. Er steht als eigene Nutzernachricht direkt vor der
         // letzten Frage, zählt ins Budget und schaltet nichts frei. Eine Änderung widerruft den Lauf.
         let anweisungen = wirksame_anweisungen(&projekt);
-        if anweisungen.is_some() {
-            klasse_projekt = klasse_projekt.max(klasse_raum);
-        }
 
         // 6. Ablage-Auszüge je Frage.
         let auszuege = if kontext.ablage.is_empty() {
@@ -1799,8 +1792,7 @@ impl ProjektTor {
         let ablage_ok = s
             .klasse_ablage
             .is_none_or(|k| ki::klasse_erlaubt(k, &ziel.anbieter, true));
-        let klasse_raum = klasse_wirksam(Klasse::Public, s.projekt_klasse, s.projekt_art9);
-        if !klasse_zulaessig(s.klasse_projekt.max(klasse_raum), &ziel) || !ablage_ok {
+        if !klasse_zulaessig(s.klasse_projekt, &ziel) || !ablage_ok {
             return Err(Abbruch::Klasse { code: CODE_KLASSE });
         }
         let abbruch = self

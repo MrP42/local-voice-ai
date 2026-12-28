@@ -39,7 +39,8 @@ use super::recherche::{
 use super::tests::server;
 use super::tests_p4c::{
     ablage_verweis, auszug, buch, env, env_echt, env_echt_mit_ablage, env_mit, env_mit_ablage,
-    freigeschaltet, projekt, seite, seite_text, szene, ziel, Env, GEHEIM, P,
+    freigeschaltet, leerer_raum, projekt, seite, seite_text, szene, ziel, Env, GEHEIM, P,
+    RAUM_FAELLE,
 };
 use super::tor::{Abbruch, Element, StapelAuftrag, Ziel, CODE_KLASSE};
 use super::tor_herkunft;
@@ -2054,4 +2055,64 @@ async fn stapel_kontrolltext_und_fehlendes_kurzbuch(e: Env) {
         );
     }
     assert_eq!(d.e.tor.offene_laeufe(), 0);
+}
+
+// ---------------------------------------------------------------- Raumklasse ohne Kontext (lva#1324)
+
+#[tokio::test]
+async fn dokument_aus_leerem_raum_je_klasse() {
+    let e = env().await;
+    for (klasse, art9, cloud, mindest) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(false));
+        let weg = FakeWeg::neu();
+        let ablage = TestAblage::neu(None);
+        let auftrag = || DokumentAuftrag {
+            projekt: P.into(),
+            auftrag: "Schreibe etwas.".into(),
+            ordner: None,
+            name: "Notiz".into(),
+            erwarteter_stand: None,
+        };
+        let versand = WegVersand(weg.clone());
+        let r = dokument::erstellen(&s.tor, &versand, &e.dienst, ablage.as_ref(), auftrag()).await;
+        if cloud {
+            r.unwrap();
+        } else {
+            assert_eq!(
+                r.unwrap_err(),
+                DokumentFehler::Tor(Abbruch::Klasse { code: CODE_KLASSE }),
+                "Cloud: {klasse}, Art. 9: {art9}"
+            );
+            assert_eq!(weg.zaehl(), 0, "nichts ging an die Cloud: {klasse}");
+            assert_eq!(ablage.angelegt(), 0);
+        }
+        s.ziele.setzen(ziel(true));
+        dokument::erstellen(&s.tor, &versand, &e.dienst, ablage.as_ref(), auftrag())
+            .await
+            .unwrap();
+        assert_eq!(ablage.letzte().1, mindest, "{klasse}, Art. 9: {art9}");
+        assert_eq!(s.tor.offene_laeufe(), 0);
+    }
+}
+
+#[tokio::test]
+async fn entwurf_aus_leerem_personal_projekt_ist_personenbezogen() {
+    let e = env_mit_ablage().await;
+    let p = projekt(&e, Klasse::Personal).await;
+    let ablage = TestAblage::neu(Some(e.ablage_dir.clone()));
+    let d = D {
+        e,
+        p,
+        weg: FakeWeg::neu(),
+        ablage,
+    };
+    d.e.ziele.setzen(ziel(false));
+    assert_eq!(
+        d.erstellen().await.unwrap_err(),
+        DokumentFehler::Tor(Abbruch::Klasse { code: CODE_KLASSE })
+    );
+    assert_eq!(d.weg.zaehl(), 0);
+    assert_eq!(ablage_dateien(&d.e), 0);
+    d.e.ziele.setzen(ziel(true));
+    assert_eq!(d.erstellen().await.unwrap().klasse, "personal");
 }
