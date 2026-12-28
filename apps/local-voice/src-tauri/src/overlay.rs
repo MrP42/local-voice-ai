@@ -414,6 +414,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
         tauri::WebviewUrl::App("src/overlay/index.html".into()),
     )
     .title("Recording")
+    .additional_browser_args(crate::webview_args::BROWSER_ARGS)
     .resizable(false)
     .inner_size(OVERLAY_WIDTH, OVERLAY_HEIGHT)
     .shadow(false)

@@ -270,6 +270,7 @@ pub fn close(app: &AppHandle) {
 fn create_window(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(PAGE.into()))
         .title("Local Voice AI")
+        .additional_browser_args(crate::webview_args::BROWSER_ARGS)
         .inner_size(WIDTH, START_HEIGHT)
         .resizable(false)
         .maximizable(false)
