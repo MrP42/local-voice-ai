@@ -1580,6 +1580,19 @@ async projektEinstellungen(id: string, titel: string, anweisungen: string, web: 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Umbenennen aus den Seitenleisten (lva#1242). Namensfehler kommen als die Codes der
+ * Besprechungsordner (`folder_name_taken`, `folder_name_invalid`), damit die Oberfläche denselben
+ * Text zeigt wie in „Gespräche“.
+ */
+async projektUmbenennen(id: string, titel: string) : Promise<Result<SuiteProjekt, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_umbenennen", { id, titel }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async projektLoeschen(id: string) : Promise<Result<LoeschErgebnis, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("projekt_loeschen", { id }) };

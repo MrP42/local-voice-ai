@@ -2381,6 +2381,7 @@
       "searchClear": "Clear search",
       "hits": "Results",
       "openRoom": "Open project room",
+      "newPageHere": "New page here",
       "addToProject": "Add to “{{name}}”",
       "removeFromProject": "Remove from “{{name}}”",
       "noLoose": "No loose texts",

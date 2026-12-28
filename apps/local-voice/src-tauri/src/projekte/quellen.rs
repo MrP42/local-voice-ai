@@ -56,6 +56,8 @@ pub trait LvaQuellen: Send + Sync {
     fn ordner_anlegen(&self, _name: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// Benennt einen Besprechungsordner um; seine Farbe bleibt (lva#1242).
+    fn ordner_umbenennen(&self, ordner_id: &str, name: &str) -> Result<(), String>;
     /// Suite-Projekte, auf die die Ordner einer Besprechung zeigen.
     fn projekte_der_besprechung(&self, meeting_id: &str) -> Result<Vec<String>, String>;
     /// Alle Vorlesen-Seiten. `None`: Bestand nicht verfügbar; Seitenverweise bleiben dann
@@ -173,6 +175,20 @@ impl LvaQuellen for ProdQuellen {
             Err(e) if e.to_string() == "folder_name_taken" => Ok(None),
             Err(e) => Err(text(e)),
         }
+    }
+
+    fn ordner_umbenennen(&self, ordner_id: &str, name: &str) -> Result<(), String> {
+        let farbe = self
+            .meetings
+            .folders_list()
+            .map_err(text)?
+            .into_iter()
+            .find(|f| f.id == ordner_id)
+            .and_then(|f| f.color);
+        self.meetings
+            .folder_save(Some(ordner_id), name, farbe.as_deref())
+            .map(|_| ())
+            .map_err(text)
     }
 
     fn projekte_der_besprechung(&self, meeting_id: &str) -> Result<Vec<String>, String> {

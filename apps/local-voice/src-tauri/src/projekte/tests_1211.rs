@@ -462,3 +462,83 @@ async fn fehlender_zettel_nimmt_die_sicherung_und_verliert_nichts() {
     assert_eq!(e.store.besprechungen_kurz().unwrap().len(), 1);
     assert_eq!(e.store.besprechungen_im_ordner(&o).unwrap(), [m]);
 }
+
+/// lva#1242: Umbenennen aus der Vorlesen-Leiste hält beide Seiten gleich, mit den Namensregeln aus
+/// „Gespräche“; Ordnerfarbe und bestätigte Anweisungen bleiben.
+#[tokio::test]
+async fn umbenennen_wirkt_auf_projekt_und_ordner_und_behaelt_farbe_und_bestaetigung() {
+    let e = env().await;
+    let ordner = e
+        .store
+        .folder_save(None, "Kunde Beta", Some("#498205"))
+        .unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    let p = e.projekte.projekte().await.unwrap().remove(0);
+    let p = e
+        .projekte
+        .einstellungen(&p.id, "Kunde Beta", "Kurz antworten.", false, &p.revision)
+        .await
+        .unwrap();
+    assert!(p.instructions_confirmed);
+
+    let neu = e
+        .projekte
+        .umbenennen(&p.id, "  Kunde Delta ")
+        .await
+        .unwrap();
+    assert_eq!(neu.title, "Kunde Delta");
+    assert_eq!(neu.instructions.as_deref(), Some("Kurz antworten."));
+    assert!(neu.instructions_confirmed, "Umbenennen hebt nichts auf");
+    assert_eq!(
+        verweise(&e),
+        [("Kunde Delta".to_string(), Some(p.id.clone()))]
+    );
+    let f = e.store.folders_list().unwrap().remove(0);
+    assert_eq!((f.id, f.color.as_deref()), (ordner.id, Some("#498205")));
+    // Der Angleich legt danach nichts doppelt an.
+    assert!(!e.projekte.gemeinsam_angleichen().await.unwrap().geaendert());
+}
+
+#[tokio::test]
+async fn umbenennen_weist_vergebene_und_ungueltige_namen_ab_ohne_etwas_zu_aendern() {
+    let e = env().await;
+    e.store.folder_save(None, "Kunde Beta", None).unwrap();
+    e.store.folder_save(None, "Intern Gamma", None).unwrap();
+    e.projekte.gemeinsam_angleichen().await.unwrap();
+    // Ein Projekt ohne Ordner (schwächere Klasse) zählt als vergebener Name.
+    e.projekte
+        .anlegen("Lesekreis", Klasse::Internal, false)
+        .await
+        .unwrap();
+    let liste = e.projekte.projekte().await.unwrap();
+    let beta = liste.iter().find(|p| p.title == "Kunde Beta").unwrap();
+    let vorher = verweise(&e);
+    let zu_lang = "x".repeat(61);
+    for (name, code) in [
+        ("intern gamma", "folder_name_taken"),
+        ("LESEKREIS", "folder_name_taken"),
+        ("   ", "folder_name_invalid"),
+        (zu_lang.as_str(), "folder_name_invalid"),
+    ] {
+        let f = e.projekte.umbenennen(&beta.id, name).await.unwrap_err();
+        assert_eq!(f.code, code, "{name}");
+    }
+    assert_eq!(verweise(&e), vorher);
+    assert_eq!(
+        e.projekte.projekt(&beta.id).await.unwrap().title,
+        "Kunde Beta"
+    );
+}
+
+#[tokio::test]
+async fn umbenennen_ohne_ordner_aendert_nur_das_projekt() {
+    let e = env().await;
+    let p = e
+        .projekte
+        .anlegen("Lesekreis", Klasse::Internal, false)
+        .await
+        .unwrap();
+    let neu = e.projekte.umbenennen(&p.id, "Lesezirkel").await.unwrap();
+    assert_eq!(neu.title, "Lesezirkel");
+    assert!(verweise(&e).is_empty());
+}

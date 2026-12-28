@@ -1,0 +1,442 @@
+import { test, expect, type Page } from "@playwright/test";
+import { installLiveMock } from "./recLiveMock";
+
+// lva#1242: Projektbedienung in der Vorlesen-Leiste wie in „Gespräche“
+// (Umbenennen, Sortieren, Projektfarbe, Kontextmenü, „Neu hier“) und per
+// Tastatur erreichbare Seitenzeilen. Die Attrappe spielt nur nach, was das
+// Backend tut; die Regeln des Umbenennens prüft `projekte/tests_1211.rs`.
+// Nur synthetische Daten.
+
+const installVorlesenProjekte = async (page: Page) => {
+  await installLiveMock(page);
+  await page.addInitScript(() => {
+    const w = window as any;
+    const inner = w.__TAURI_INTERNALS__.invoke;
+    const now = Date.now();
+    const projekt = (id: string, title: string, dataClass = "PERSONAL") => ({
+      id,
+      title,
+      goal: null,
+      instructions: null,
+      instructionsConfirmed: false,
+      dataClass,
+      specialCategory: false,
+      archived: false,
+      webResearchEnabled: false,
+      entryCount: 0,
+      revision: "1",
+    });
+    const ordner = (
+      id: string,
+      name: string,
+      projekt_id: string,
+      color: string | null,
+    ) => ({
+      id,
+      name,
+      color,
+      sort: 0,
+      meeting_count: 0,
+      created_at: 1,
+      updated_at: 1,
+      projekt_id,
+    });
+    const s = (w.__vp = {
+      // Reihenfolge der Projektliste (nach Anlage) und der Ordner (in
+      // „Gespräche“ sortiert) sind absichtlich verschieden.
+      projekte: [
+        projekt("p-a", "Alpha Lesekreis"),
+        projekt("p-b", "Beta Kunde"),
+        projekt("p-c", "Gamma Archiv", "INTERNAL"),
+      ],
+      ordner: [
+        ordner("fb", "Beta Kunde", "p-b", "#498205"),
+        ordner("fa", "Alpha Lesekreis", "p-a", null),
+      ],
+      seiten: [
+        {
+          id: "s1",
+          title: "KI-Verordnung Art. 4",
+          preview: "Art. 4 verlangt KI-Kompetenz …",
+          modified_ms: now - 60_000,
+        },
+        {
+          id: "s2",
+          title: "Rundschreiben Posteingang",
+          preview: "Neue Regeln für die Poststelle …",
+          modified_ms: now - 3_600_000,
+        },
+        {
+          id: "s3",
+          title: "Die drei Feen",
+          preview: "Mara: Aber Wünsche sind doch schön.",
+          modified_ms: now - 86_400_000,
+        },
+      ],
+      zuordnung: { "p-a": ["s1", "s2"] } as Record<string, string[]>,
+      calls: [] as { cmd: string; args: any }[],
+      seq: 0,
+    });
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      const log = () => s.calls.push({ cmd, args });
+      switch (cmd) {
+        case "projekte_liste":
+          return s.projekte.map((p) => ({ ...p }));
+        case "projekt_eintraege":
+          return (s.zuordnung[args.suiteId] ?? []).map((id) => ({
+            id: `e-${args.suiteId}-${id}`,
+            kind: "note",
+            title: s.seiten.find((x) => x.id === id)?.title ?? id,
+            subtitle: null,
+            originApp: "lva",
+            dataClass: "PERSONAL",
+            available: true,
+            assignedAt: "2026-11-05T09:15:00Z",
+            assignedBy: "person",
+            link: `wai://lva/seite/${id}`,
+          }));
+        case "projekt_umbenennen": {
+          log();
+          const taken = s.projekte.some(
+            (p) =>
+              p.id !== args.id &&
+              p.title.toLowerCase() === String(args.titel).toLowerCase(),
+          );
+          if (taken) throw "folder_name_taken";
+          const p = s.projekte.find((x) => x.id === args.id)!;
+          p.title = args.titel;
+          for (const f of s.ordner)
+            if (f.projekt_id === args.id) f.name = args.titel;
+          return { ...p };
+        }
+        case "meeting_folders_list":
+          return s.ordner.map((f, i) => ({ ...f, sort: i + 1 }));
+        case "meeting_folders_reorder":
+          log();
+          s.ordner = args.ids.map((id: string) =>
+            s.ordner.find((f) => f.id === id)!,
+          );
+          return null;
+        case "pages_list":
+          return s.seiten.map((p) => ({ ...p }));
+        case "pages_create": {
+          log();
+          const neu = {
+            id: `neu-${++s.seq}`,
+            title: `Neue Seite ${s.seq}`,
+            preview: "",
+            modified_ms: Date.now(),
+          };
+          s.seiten.unshift(neu);
+          return neu;
+        }
+        case "pages_rename":
+          log();
+          s.seiten.find((p) => p.id === args.id)!.title = args.title;
+          return null;
+        case "projekt_seite_zuordnen":
+          log();
+          (s.zuordnung[args.suiteId] ??= []).push(args.seiteId);
+          return null;
+        default:
+          return inner(cmd, args);
+      }
+    };
+    localStorage.setItem("lva.ui.tts.folder", "all");
+    localStorage.setItem("lva.ui.tts.activePage", "s3");
+  });
+};
+
+const open = async (page: Page, width = 1280) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto("/");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Vorlesen", exact: true })
+    .click();
+  const leiste = page.getByTestId("reader-folders");
+  await expect(leiste.locator('[data-folder^="projekt:"]')).toHaveCount(3);
+  return leiste;
+};
+
+const callsOf = (page: Page, cmd: string) =>
+  page.evaluate(
+    (c) =>
+      ((window as any).__vp.calls as { cmd: string; args: any }[])
+        .filter((x) => x.cmd === c)
+        .map((x) => x.args),
+    cmd,
+  );
+
+const projectRows = (page: Page) =>
+  page.getByTestId("reader-folders").locator('[data-folder^="projekt:"]');
+
+const row = (page: Page, key: string) =>
+  page.getByTestId("reader-folders").locator(`[data-folder="${key}"]`);
+
+const names = (page: Page) =>
+  projectRows(page).locator("span.min-w-0.flex-1.truncate");
+
+test.beforeEach(async ({ page }) => {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+  await installVorlesenProjekte(page);
+});
+
+test("Reihenfolge und Projektfarbe wie in „Gespräche“", async ({ page }) => {
+  await open(page);
+  await expect(names(page)).toHaveText([
+    "Beta Kunde",
+    "Alpha Lesekreis",
+    "Gamma Archiv",
+  ]);
+  const icon = (key: string) => row(page, key).getByTestId("project-color");
+  await expect(icon("projekt:p-b")).toHaveCSS("color", "rgb(73, 130, 5)");
+  // Ohne gespeicherte Farbe: die aus der Ordnerkennung, wie in „Gespräche“.
+  await expect(icon("projekt:p-a")).toHaveAttribute("style", /color:/);
+  // Ohne Besprechungsordner gibt es keine Farbe.
+  await expect(icon("projekt:p-c")).not.toHaveAttribute("style", /color:/);
+});
+
+test("Umbenennen: Doppelklick, F2 und Kontextmenü", async ({ page }) => {
+  await open(page);
+  const input = page.getByTestId("project-edit-row").getByRole("textbox");
+
+  await row(page, "projekt:p-a").dblclick();
+  await expect(input).toHaveValue("Alpha Lesekreis");
+  await input.fill("Alpha Neu");
+  await input.press("Enter");
+  await expect(row(page, "projekt:p-a")).toContainText("Alpha Neu");
+  expect(await callsOf(page, "projekt_umbenennen")).toEqual([
+    { id: "p-a", titel: "Alpha Neu" },
+  ]);
+
+  // Der erste Klick klappt die Liste über den Projekten zu; der Doppelklick
+  // gilt trotzdem der angeklickten Zeile (nicht der, die nachgerückt ist).
+  await expect(page.getByTestId("project-edit-row")).toHaveCount(0);
+
+  await row(page, "projekt:p-b").press("F2");
+  await expect(input).toHaveValue("Beta Kunde");
+  await input.press("Escape");
+  await expect(row(page, "projekt:p-b")).toContainText("Beta Kunde");
+  expect(await callsOf(page, "projekt_umbenennen")).toHaveLength(1);
+
+  await row(page, "projekt:p-b").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Umbenennen" }).click();
+  await input.fill("alpha neu");
+  await input.press("Enter");
+  await expect(page.getByRole("alert")).toContainText(
+    "Ein Projekt mit diesem Namen gibt es schon.",
+  );
+  await expect(input).toBeVisible();
+});
+
+test("Sortieren mit Alt+Pfeil, Menü ohne Löschen", async ({ page }) => {
+  await open(page);
+  await row(page, "projekt:p-b").focus();
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect(names(page)).toHaveText([
+    "Alpha Lesekreis",
+    "Beta Kunde",
+    "Gamma Archiv",
+  ]);
+  await expect(row(page, "projekt:p-b")).toBeFocused();
+  expect(await callsOf(page, "meeting_folders_reorder")).toEqual([
+    { ids: ["fa", "fb"] },
+  ]);
+
+  const items = page.getByRole("menu").getByRole("menuitem");
+  await row(page, "projekt:p-a").click({ button: "right" });
+  await expect(items).toHaveText([
+    "Neue Seite hier",
+    "Projektraum öffnen",
+    "Umbenennen",
+    "Nach unten",
+  ]);
+  await page.keyboard.press("Escape");
+  await row(page, "projekt:p-b").click({ button: "right" });
+  await expect(items).toHaveText([
+    "Neue Seite hier",
+    "Projektraum öffnen",
+    "Umbenennen",
+    "Nach oben",
+  ]);
+  await page.getByRole("menuitem", { name: "Nach oben" }).click();
+  await expect(names(page)).toHaveText([
+    "Beta Kunde",
+    "Alpha Lesekreis",
+    "Gamma Archiv",
+  ]);
+  // Ohne Besprechungsordner gibt es keinen Platz in der Reihenfolge.
+  await row(page, "projekt:p-c").click({ button: "right" });
+  await expect(items).toHaveText([
+    "Neue Seite hier",
+    "Projektraum öffnen",
+    "Umbenennen",
+  ]);
+});
+
+test("„Neue Seite hier“ auf Projekt, „Alle Texte“ und „Ohne Projekt“", async ({
+  page,
+}) => {
+  await open(page);
+  const newHere = async (key: string) => {
+    await row(page, key).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Neue Seite hier" }).click();
+  };
+
+  await newHere("projekt:p-b");
+  await expect(row(page, "projekt:p-b")).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.locator('[data-page-row="neu-1"]')).toHaveClass(
+    /bg-logo-primary\/15/,
+  );
+  expect(await callsOf(page, "projekt_seite_zuordnen")).toEqual([
+    { suiteId: "p-b", seiteId: "neu-1" },
+  ]);
+  await expect(row(page, "projekt:p-b")).toContainText("1");
+
+  await newHere("ohne-projekt");
+  await expect(row(page, "ohne-projekt")).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.locator('[data-page-row="neu-2"]')).toHaveClass(
+    /bg-logo-primary\/15/,
+  );
+
+  await newHere("all");
+  await expect(row(page, "all")).toHaveAttribute("aria-current", "true");
+  await expect(page.locator('[data-page-row="neu-3"]')).toHaveClass(
+    /bg-logo-primary\/15/,
+  );
+  expect(await callsOf(page, "projekt_seite_zuordnen")).toHaveLength(1);
+});
+
+test("Seitenzeilen: per Tab erreichbar, sichtbarer Fokus, Enter, F2, Menü", async ({
+  page,
+}) => {
+  await open(page);
+  await row(page, "all").click();
+  const opener = (id: string) =>
+    page.locator(`[data-page-row="${id}"] [data-page-open]`);
+
+  // Von der gewählten Zeile aus mit Tab in die Seiten darunter.
+  await row(page, "all").focus();
+  await page.keyboard.press("Tab");
+  await expect(opener("s1")).toBeFocused();
+  await expect(page.locator('[data-page-row="s1"]')).not.toHaveCSS(
+    "box-shadow",
+    "none",
+  );
+
+  // Ein Mausklick lässt die schwebenden Zeilenknöpfe nicht stehen.
+  await opener("s2").click();
+  await page.mouse.move(1200, 880);
+  await expect(
+    page
+      .locator('[data-page-row="s2"]')
+      .getByRole("button", { name: "Umbenennen" }),
+  ).toBeHidden();
+
+  await row(page, "projekt:p-a").click();
+  await opener("s2").focus();
+  await page.keyboard.press("Enter");
+  await expect(opener("s2")).toHaveAttribute("aria-current", "true");
+
+  await opener("s1").focus();
+  await page.keyboard.press("Space");
+  await expect(opener("s1")).toHaveAttribute("aria-current", "true");
+
+  await page.keyboard.press("F2");
+  const input = page.locator('[data-page-row="s1"] input');
+  await expect(input).toHaveValue("KI-Verordnung Art. 4");
+  await input.fill("KI-Kompetenz");
+  await input.press("Enter");
+  await expect(opener("s1")).toContainText("KI-Kompetenz");
+  await expect(opener("s1")).toBeFocused();
+  expect(await callsOf(page, "pages_rename")).toEqual([
+    { id: "s1", title: "KI-Kompetenz" },
+  ]);
+
+  await page.keyboard.press("Shift+F10");
+  await expect(
+    page.getByRole("menuitem", { name: "Umbenennen" }),
+  ).toBeVisible();
+});
+
+// Bilder für die Sichtprüfung (nur mit LV_1242_SHOTS=<Ordner>).
+test.describe("Vorschau lva#1242", () => {
+  const dir = process.env.LV_1242_SHOTS ?? "";
+  test.skip(!dir, "Nur mit LV_1242_SHOTS");
+
+  for (const [theme, name] of [
+    ["light", "hell"],
+    ["dark", "dunkel"],
+  ] as const) {
+    for (const breite of [1280, 390])
+      test(`Leiste ${breite} ${name}`, async ({ page }) => {
+        await page.addInitScript((t) => {
+          (window as any).__settings.theme = t;
+          localStorage.setItem("lva.ui.tts.folder", "projekt:p-a");
+          localStorage.setItem("lva.ui.tts.activePage", "s1");
+        }, theme);
+        await page.setViewportSize({ width: breite, height: 900 });
+        await page.goto("/");
+        if (breite < 820)
+          await page
+            .getByRole("button", { name: /Menü|Navigation/ })
+            .first()
+            .click();
+        await page
+          .getByRole("navigation")
+          .getByRole("button", { name: "Vorlesen", exact: true })
+          .click();
+        const narrow = breite <= 620;
+        if (narrow) {
+          await page.getByTestId("mback-reader").click();
+          await page.getByTestId("mback-list").click();
+        }
+        const shot = async (szene: string) => {
+          await page.waitForTimeout(400);
+          await page.screenshot({
+            path: `${dir}/${szene}-${breite}-${name}.png`,
+          });
+        };
+        await expect(projectRows(page)).toHaveCount(3);
+        await shot("farben");
+
+        await row(page, "projekt:p-a").click({ button: "right" });
+        await expect(page.getByRole("menu")).toBeVisible();
+        await shot("kontextmenue");
+        await page.keyboard.press("Escape");
+
+        await row(page, "projekt:p-a").press("F2");
+        await expect(page.getByTestId("project-edit-row")).toBeVisible();
+        await shot("umbenennen");
+        await page.keyboard.press("Escape");
+
+        // Im schmalen Fenster stehen die Seiten eine Ebene tiefer.
+        if (narrow) await row(page, "projekt:p-a").click();
+        const opener = page.locator('[data-page-row="s1"] [data-page-open]');
+        await expect(opener).toBeVisible();
+        await row(page, narrow ? "projekt:p-a" : "projekt:p-b")
+          .focus()
+          .catch(() => {});
+        await opener.focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        await expect(opener).toBeFocused();
+        await page.mouse.move(breite - 2, 890);
+        await shot("fokus-seite");
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        ).toBe(true);
+      });
+  }
+});

@@ -46,8 +46,18 @@ export const movedOrder = (
   direction: -1 | 1,
 ): string[] | null => {
   const from = ids.indexOf(id);
-  const to = from + direction;
-  if (from < 0 || to < 0 || to >= ids.length) return null;
+  return from < 0 ? null : swappedOrder(ids, id, ids[from + direction]);
+};
+
+/** `ids` mit vertauschten Plätzen von `a` und `b`; `null`, wenn einer fehlt. */
+export const swappedOrder = (
+  ids: string[],
+  a: string,
+  b: string | undefined,
+): string[] | null => {
+  const from = ids.indexOf(a);
+  const to = b === undefined ? -1 : ids.indexOf(b);
+  if (from < 0 || to < 0) return null;
   const next = [...ids];
   [next[from], next[to]] = [next[to], next[from]];
   return next;

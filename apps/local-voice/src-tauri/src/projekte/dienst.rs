@@ -563,6 +563,77 @@ impl ProjektDienst {
         Ok(self.mit_bestaetigung(proj_aus(&p, self.anzahl(id, &h).await)))
     }
 
+    /// Umbenennen aus der Seitenleiste (lva#1242): nur der Titel. Zeigt ein Besprechungsordner auf
+    /// das Projekt, bekommt er denselben Namen, damit „Gespräche“ und Vorlesen dieselbe Liste zeigen
+    /// (lva#1211). Namen gelten wie in „Gespräche“: 1 bis 60 Zeichen, keine Steuerzeichen, unter
+    /// Ordnern und laufenden Projekten nicht doppelt. Die Anweisungen sind unberührt, ihre
+    /// Bestätigung gilt weiter; der Titel geht nicht in einen Lauf ein, also wird nichts widerrufen.
+    pub async fn umbenennen(&self, id: &str, titel: &str) -> Res<SuiteProjekt> {
+        let name = titel.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return Err(Fehler::neu("folder_name_invalid", "Der Name ist ungültig."));
+        }
+        let vergeben = || Fehler::neu("folder_name_taken", "Den Namen gibt es schon.");
+        let reihe = RAUM_AENDERUNG.lock().await;
+        let sperre = self.sperre.lock().await;
+        let alt = self.verz.projekt_lesen(&self.principal, id).await?;
+        let neu = gemeinsam::name_schluessel(name);
+        let ordner = self.quellen.ordner().map_err(quelle)?;
+        // Bei mehreren Verweisen: der Ordner mit dem bisherigen Namen, sonst der erste.
+        let verwiesen = || {
+            ordner
+                .iter()
+                .filter(|o| o.projekt_id.as_deref() == Some(id))
+        };
+        let eigener = verwiesen()
+            .find(|o| gemeinsam::name_schluessel(&o.name) == gemeinsam::name_schluessel(&alt.title))
+            .or_else(|| verwiesen().next());
+        let projekte = self.verz.projekte_auflisten(&self.principal, false).await?;
+        if ordner.iter().any(|o| {
+            eigener.is_none_or(|e| e.id != o.id) && gemeinsam::name_schluessel(&o.name) == neu
+        }) || projekte
+            .iter()
+            .any(|p| p.id != id && gemeinsam::name_schluessel(&p.title) == neu)
+        {
+            return Err(vergeben());
+        }
+        // Erst der Ordner (er prüft den Namen), dann das Projekt; scheitert es, kommt der alte Name zurück.
+        if let Some(o) = eigener {
+            self.quellen
+                .ordner_umbenennen(&o.id, name)
+                .map_err(quelle)?;
+        }
+        let geaendert = self
+            .verz
+            .projekt_aendern(
+                &self.principal,
+                id,
+                alt.revision,
+                Aenderung {
+                    title: Some(name.to_string()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        let p = match geaendert {
+            Ok(p) => p,
+            Err(e) => {
+                if let Some(o) = eigener {
+                    if self.quellen.ordner_umbenennen(&o.id, &o.name).is_err() {
+                        self.protokoll("umbenennen", id, "fehler", "ordner_nicht_zurueckgesetzt");
+                    }
+                }
+                return Err(e.into());
+            }
+        };
+        self.bestaetigungen_aendern(id, |b| b.mitnehmen(id, alt.revision, p.revision));
+        drop(sperre);
+        drop(reihe);
+        self.protokoll("umbenennen", id, "ok", "konfiguration_geaendert");
+        let h = self.herkunft().await?;
+        Ok(self.mit_bestaetigung(proj_aus(&p, self.anzahl(id, &h).await)))
+    }
+
     // ---- Eine Projektliste für Gespräche, Vorlesen und Start (lva#1211)
 
     /// Gleicht Besprechungsordner und Suite-Projekte an (siehe [`super::gemeinsam`]). Ohne

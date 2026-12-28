@@ -328,7 +328,8 @@ test("every row action has a click target of at least 24x24 px", async ({
 
   const check = async (row: Locator, expected: number) => {
     await row.hover();
-    const buttons = row.getByRole("button");
+    // Ohne die Schaltfläche, die die Seite selbst öffnet (lva#1242, unten).
+    const buttons = row.locator("button:not([data-page-open])");
     await expect(buttons).toHaveCount(expected);
     for (let index = 0; index < expected; index++) {
       const button = buttons.nth(index);
@@ -345,6 +346,12 @@ test("every row action has a click target of at least 24x24 px", async ({
 
   // Seitenzeile: hoch, runter, umbenennen, exportieren, löschen.
   await check(page.getByTestId("tts-pages").locator(".group").nth(0), 5);
+  // Dazu die Zeile selbst (öffnet die Seite, lva#1242): auch ein großes Ziel.
+  const opener = await size(
+    page.getByTestId("tts-pages").locator("[data-page-open]").nth(0),
+  );
+  expect(opener.width).toBeGreaterThanOrEqual(24);
+  expect(opener.height).toBeGreaterThanOrEqual(24);
   // Audio-Dateizeile: anhören, umbenennen, löschen.
   await check(
     page.getByTestId("tts-files").locator(".group").filter({ hasText: AUDIO }),

@@ -2381,6 +2381,7 @@
       "searchClear": "Suche leeren",
       "hits": "Treffer",
       "openRoom": "Projektraum öffnen",
+      "newPageHere": "Neue Seite hier",
       "addToProject": "Zu „{{name}}“ hinzufügen",
       "removeFromProject": "Aus „{{name}}“ entfernen",
       "noLoose": "Keine losen Texte",

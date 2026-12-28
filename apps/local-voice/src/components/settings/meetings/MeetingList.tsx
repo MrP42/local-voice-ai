@@ -48,6 +48,7 @@ import { isSettledStatus } from "./MeetingHeader";
 import { notifyMeetingsChanged, useMeetingsChanged } from "@/lib/meetingsBus";
 import type { BriefInfo } from "@/bindings";
 import { ProjectRow } from "./projects/ProjectRow";
+import { projectEditItems } from "./projects/projectMenu";
 import { ProjectFilter, activeFilterCount } from "./projects/ProjectFilter";
 import { NextUp } from "./projects/NextUp";
 import { groupByDay, projectColor, relativeDay } from "./projects/overviewModel";
@@ -1375,30 +1376,15 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                   },
                 ]
               : []),
-            {
-              label: t("meetings.projects.rename"),
-              onSelect: () => {
+            ...projectEditItems(t, {
+              index: projectMenuIndex,
+              count: folders.length,
+              onRename: () => {
                 setCreating(false);
                 setRenamingId(projectMenuTarget.id);
               },
-            },
-            ...(projectMenuIndex > 0
-              ? [
-                  {
-                    label: t("meetings.projects.moveUp"),
-                    onSelect: () =>
-                      void projects.move(projectMenuTarget.id, -1),
-                  },
-                ]
-              : []),
-            ...(projectMenuIndex < folders.length - 1
-              ? [
-                  {
-                    label: t("meetings.projects.moveDown"),
-                    onSelect: () => void projects.move(projectMenuTarget.id, 1),
-                  },
-                ]
-              : []),
+              onMove: (dir) => void projects.move(projectMenuTarget.id, dir),
+            }),
             {
               label: t("meetings.projects.delete"),
               danger: true,

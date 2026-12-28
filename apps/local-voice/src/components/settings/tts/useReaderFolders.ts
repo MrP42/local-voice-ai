@@ -17,6 +17,7 @@ import {
 } from "@/lib/reader/folders";
 import { buchIdVon, seiteIdVon } from "@/lib/projekteKontext";
 import { useProjekteStand } from "../../projekte/useProjekte";
+import { useReaderProjects } from "./useReaderProjects";
 
 /**
  * Ordnerleiste im Vorlesen (lva#365 P1): lädt die Bücher, ordnet die Seiten
@@ -102,6 +103,11 @@ export function useReaderFolders(
   // Projekte wie in „Gespräche“: die App-Projekte (Räume) mit ihren Seiten.
   // Ein Buch im Projekt bringt seine Seiten mit.
   const projekte = useProjekteStand();
+  const reader = useReaderProjects(
+    projekte.projekte,
+    projekte.neuLaden,
+    active,
+  );
   const projectPages: ProjectPages = useMemo(() => {
     const out: ProjectPages = new Map();
     for (const p of projekte.projekte) {
@@ -220,7 +226,12 @@ export function useReaderFolders(
     select,
     visibleIds,
     langOf,
-    projekte: projekte.projekte,
+    projekte: reader.projekte,
+    movableProjects: reader.movable,
+    projectColorOf: reader.colorOf,
+    moveProject: reader.move,
+    renameProject: reader.rename,
+    reloadProjects: projekte.neuLaden,
     projectPages,
     countOf,
     query,

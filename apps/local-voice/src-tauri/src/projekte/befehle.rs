@@ -79,6 +79,30 @@ pub async fn projekt_einstellungen(
         .await?)
 }
 
+/// Umbenennen aus den Seitenleisten (lva#1242). Namensfehler kommen als die Codes der
+/// Besprechungsordner (`folder_name_taken`, `folder_name_invalid`), damit die Oberfläche denselben
+/// Text zeigt wie in „Gespräche“.
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_umbenennen(
+    z: State<'_, ProjekteZustand>,
+    id: String,
+    titel: String,
+) -> Antwort<SuiteProjekt> {
+    z.dienste()
+        .await?
+        .projekte
+        .umbenennen(&id, &titel)
+        .await
+        .map_err(|e| {
+            if e.code.starts_with("folder_name_") {
+                e.code.to_string()
+            } else {
+                e.into()
+            }
+        })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn projekt_loeschen(
