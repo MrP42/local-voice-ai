@@ -11,7 +11,8 @@
     "cancel": "Cancel",
     "quitUnsavedTitle": "Saving not confirmed",
     "quitUnsavedText": "The app could not confirm that all changes are saved. Changes that are not saved are lost when you quit.",
-    "quitAnyway": "Quit anyway"
+    "quitAnyway": "Quit anyway",
+    "quitRetry": "Try again"
   },
   "planung": {
     "insel": {

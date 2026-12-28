@@ -9,7 +9,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 
 use crate::tray_i18n::get_tray_translations;
 
@@ -108,26 +110,38 @@ fn unbestaetigt(app: &AppHandle, nr: u32) {
     nachfragen(app, nr);
 }
 
-/// Nativer Dialog mit Verlustwarnung: er braucht die Oberfläche nicht.
+/// Nativer Dialog mit Verlustwarnung: er braucht die Oberfläche nicht. Beendet
+/// wird nur mit dem ausdrücklich gewählten „Trotzdem beenden“.
 fn nachfragen(app: &AppHandle, nr: u32) {
     let sprache = crate::settings::get_settings(app).app_language;
     let eigene = get_tray_translations(Some(sprache));
     let englisch = get_tray_translations(Some("en".to_string()));
     let oder = |eigen: String, ersatz: String| if eigen.is_empty() { ersatz } else { eigen };
+    let erneut = oder(eigene.quit_retry, englisch.quit_retry);
+    let trotzdem = oder(eigene.quit_anyway, englisch.quit_anyway);
+    let abbrechen = oder(eigene.cancel, englisch.cancel);
     let handle = app.clone();
     app.dialog()
         .message(oder(eigene.quit_unsaved_text, englisch.quit_unsaved_text))
         .title(oder(eigene.quit_unsaved_title, englisch.quit_unsaved_title))
         .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            oder(eigene.quit_anyway, englisch.quit_anyway),
-            oder(eigene.cancel, englisch.cancel),
+        // Die erste Schaltfläche ist vorgewählt (Enter), die letzte gilt beim
+        // Schließen: beide dürfen nichts verlieren.
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            erneut.clone(),
+            trotzdem.clone(),
+            abbrechen,
         ))
-        // Schließen ohne Wahl zählt als Abbrechen.
-        .show(move |trotzdem| {
-            if trotzdem {
+        .show_with_result(move |wahl| {
+            let gewaehlt =
+                |knopf: &str| matches!(&wahl, MessageDialogResult::Custom(w) if w == knopf);
+            if gewaehlt(&trotzdem) {
                 beenden_trotzdem(handle, nr);
-            } else if anfrage().aktuell(nr) {
+            } else if !anfrage().aktuell(nr) {
+                // Überholt: ein neuer Versuch gilt.
+            } else if gewaehlt(&erneut) {
+                anfragen(&handle);
+            } else {
                 // Die Oberfläche gibt ihre Eingabesperre wieder frei.
                 let _ = handle.emit_to("main", "app-beenden-abgebrochen", nr);
             }

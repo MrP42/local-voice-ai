@@ -11,7 +11,8 @@
     "cancel": "Abbrechen",
     "quitUnsavedTitle": "Nicht bestätigt gespeichert",
     "quitUnsavedText": "Die App konnte nicht bestätigen, dass alle Änderungen gespeichert sind. Beim Beenden gehen nicht gespeicherte Änderungen verloren.",
-    "quitAnyway": "Trotzdem beenden"
+    "quitAnyway": "Trotzdem beenden",
+    "quitRetry": "Erneut versuchen"
   },
   "planung": {
     "insel": {
