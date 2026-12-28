@@ -13,7 +13,9 @@ use rusqlite::types::Value;
 use rusqlite::{params, Connection};
 use rusqlite_migration::{Migrations, M};
 
-use super::store::{MeetingStore, MIGRATIONS};
+use super::store::{
+    adopt_audiobook_run_draft_database, MeetingStore, AUDIOBOOK_RUN_INDEX, MIGRATIONS,
+};
 
 const CALENDAR_FIXTURE: &str =
     include_str!("../../../tests/fixtures/integrations/calendar_sources.sql");
@@ -38,6 +40,115 @@ const OLD_TABLES: [(&str, &str); 6] = [
 fn user_version(conn: &Connection) -> i64 {
     conn.query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
+}
+
+#[test]
+fn audiobook_context_upgrade_preserves_pause_cursor_and_adoption() {
+    // 22: vor dem Adoptionsanspruch; 23: mit Anspruch; AUDIOBOOK_RUN_INDEX: alles davor.
+    for version in [22, 23, AUDIOBOOK_RUN_INDEX] {
+        let mut conn = Connection::open_in_memory().unwrap();
+        Migrations::new(MIGRATIONS[..version].to_vec())
+            .to_latest(&mut conn)
+            .unwrap();
+        assert!(has_table(&conn, "audiobook_control"));
+        assert!(!has_table(&conn, "audiobook_runs"));
+        assert_eq!(has_table(&conn, "audiobook_adoption"), version >= 23);
+        conn.execute_batch(
+            "INSERT INTO audiobook_control (meeting_id, desired_state, generation, next_sample)
+             VALUES ('synthetic', 'paused', 7, 320000);",
+        )
+        .unwrap();
+        if version >= 23 {
+            conn.execute_batch(
+                "INSERT INTO audiobook_adoption VALUES ('synthetic', 'book', 'token');",
+            )
+            .unwrap();
+        }
+        Migrations::new(MIGRATIONS.to_vec())
+            .to_latest(&mut conn)
+            .unwrap();
+        assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+        assert!(has_table(&conn, "audiobook_runs"));
+        let control: (String, i64, i64) = conn
+            .query_row(
+                "SELECT desired_state, generation, next_sample FROM audiobook_control
+                 WHERE meeting_id='synthetic'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(control, ("paused".into(), 7, 320000));
+        let claims: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audiobook_adoption", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(claims, i64::from(version >= 23));
+    }
+}
+
+#[test]
+fn audiobook_run_sits_at_its_index() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    Migrations::new(MIGRATIONS[..AUDIOBOOK_RUN_INDEX].to_vec())
+        .to_latest(&mut conn)
+        .unwrap();
+    assert!(!has_table(&conn, "audiobook_runs"));
+    Migrations::new(MIGRATIONS[..=AUDIOBOOK_RUN_INDEX].to_vec())
+        .to_latest(&mut conn)
+        .unwrap();
+    assert!(has_table(&conn, "audiobook_runs"));
+}
+
+/// lva#809: Datenbank aus dem Entwurf von #824 (Hoerbuch-Lauf an Index 23, `user_version` 24)
+/// bekommt Terminfindung, P5, Tore und Tonsperre nachgeholt; Lauf, Pause und Cursor bleiben.
+#[test]
+fn audiobook_run_draft_database_is_adopted_once() {
+    let mut draft: Vec<M<'static>> = MIGRATIONS[..23].to_vec();
+    draft.push(MIGRATIONS[AUDIOBOOK_RUN_INDEX].clone());
+    let mut conn = Connection::open_in_memory().unwrap();
+    Migrations::new(draft).to_latest(&mut conn).unwrap();
+    assert_eq!(user_version(&conn), 24);
+    conn.execute_batch(
+        "INSERT INTO audiobook_control (meeting_id, desired_state, generation, next_sample)
+         VALUES ('synthetic', 'paused', 3, 160000);
+         INSERT INTO audiobook_runs VALUES ('run1', 'book', NULL, 'model', 'auto', 'de',
+             'metadata', 'fixed', NULL);",
+    )
+    .unwrap();
+    assert!(!has_table(&conn, "meeting_polls"));
+
+    assert!(adopt_audiobook_run_draft_database(&mut conn).unwrap());
+    assert_eq!(user_version(&conn), AUDIOBOOK_RUN_INDEX as i64 + 1);
+    assert!(has_table(&conn, "meeting_polls"));
+    assert!(has_table(&conn, "meeting_plan_protocols"));
+    // Zweiter Aufruf: nichts mehr zu tun.
+    assert!(!adopt_audiobook_run_draft_database(&mut conn).unwrap());
+    Migrations::new(MIGRATIONS.to_vec())
+        .to_latest(&mut conn)
+        .unwrap();
+    assert_eq!(user_version(&conn), MIGRATIONS.len() as i64);
+    let run: String = conn
+        .query_row("SELECT language FROM audiobook_runs WHERE id='run1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(run, "de");
+    let cursor: i64 = conn
+        .query_row(
+            "SELECT next_sample FROM audiobook_control WHERE meeting_id='synthetic'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(cursor, 160000);
+}
+
+/// Eine heutige Datenbank im Stand 24 (bis P5) gilt nicht als Entwurf.
+#[test]
+fn current_database_at_version_24_is_not_a_draft() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    Migrations::new(MIGRATIONS[..24].to_vec())
+        .to_latest(&mut conn)
+        .unwrap();
+    assert!(!adopt_audiobook_run_draft_database(&mut conn).unwrap());
+    assert_eq!(user_version(&conn), 24);
 }
 
 fn has_table(conn: &Connection, name: &str) -> bool {

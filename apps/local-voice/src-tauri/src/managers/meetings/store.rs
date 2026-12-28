@@ -178,6 +178,9 @@ pub(crate) static MIGRATIONS: &[M] = &[
     M::up(crate::managers::planning::START_TOR_MIGRATION),
     // lva#1219, Index 27: dauerhafte Tonsperre und Löschauftrag.
     M::up(include_str!("retention.sql")),
+    // lva#809 V1, Index 28 (im Entwurf Index 23, dort inzwischen die Terminfindung): nur CREATE und
+    // nullable ADD COLUMN; Altauftraege bleiben unveraendert.
+    M::up(super::audiobook_run::AUDIOBOOK_MIGRATION),
 ];
 
 /// Position von P5 (`PROTOKOLL_MIGRATION`) in [`MIGRATIONS`] (Index, nicht Version): die einzige
@@ -1043,6 +1046,51 @@ pub(super) fn adopt_p5_in(
     }
 }
 
+/// Index des Hoerbuch-Laufs (lva#809) in [`MIGRATIONS`]. Im Entwurf (#824) stand er an Index 23,
+/// wo heute die Terminfindung steht.
+pub(crate) const AUDIOBOOK_RUN_INDEX: usize = 28;
+/// `user_version` einer Datenbank aus dem Entwurf: Hoerbuch-Lauf als letzter Schritt an Index 23.
+const AUDIOBOOK_RUN_DRAFT_VERSION: usize = 24;
+
+/// lva#809: Eine Datenbank aus dem Entwurf von #824 hat den Hoerbuch-Lauf an Index 23 angewendet
+/// (`user_version` 24), aber nicht die Schritte, die heute an 23 bis `AUDIOBOOK_RUN_INDEX - 1`
+/// stehen (Terminfindung, P5, Tor-Migrationen, Tonsperre). `to_latest` zaehlt nur die Version: es
+/// liesse diese Schritte aus und scheiterte am zweiten `CREATE TABLE audiobook_runs`.
+///
+/// Erkannt an Version UND Schema (Laufkontext da, Terminfindung nicht). Nachgeholt werden genau die
+/// fehlenden Schritte der heutigen Kette in EINER Transaktion samt `user_version`, danach steht die
+/// Version auf `AUDIOBOOK_RUN_INDEX + 1`; der Hoerbuch-Lauf selbst laeuft nicht noch einmal.
+pub(super) fn adopt_audiobook_run_draft_database(conn: &mut Connection) -> Result<bool> {
+    adopt_audiobook_run_draft_in(conn, MIGRATIONS, AUDIOBOOK_RUN_INDEX)
+}
+
+pub(super) fn adopt_audiobook_run_draft_in(
+    conn: &mut Connection,
+    chain: &[M<'static>],
+    run_index: usize,
+) -> Result<bool> {
+    let is_draft = |conn: &Connection| -> Result<bool> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        Ok(version == AUDIOBOOK_RUN_DRAFT_VERSION as i64
+            && has_table(conn, "audiobook_runs")?
+            && !has_table(conn, "meeting_polls")?)
+    };
+    if !is_draft(conn)? {
+        return Ok(false);
+    }
+    let draft_index = AUDIOBOOK_RUN_DRAFT_VERSION - 1;
+    let mut steps = vec![M::up("SELECT 1;"); AUDIOBOOK_RUN_DRAFT_VERSION];
+    steps.extend_from_slice(&chain[draft_index..run_index]);
+    match Migrations::new(steps).to_latest(conn) {
+        Ok(()) => Ok(true),
+        Err(e) if !is_draft(conn)? => {
+            debug!("audiobook-run draft adoption lost the race to another process: {e}");
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub struct MeetingStore {
     db_path: PathBuf,
     /// Queue-Versuche unter der State-Sperre warten niemals auf SQLite.
@@ -1162,6 +1210,11 @@ impl MeetingStore {
         // stillschweigend aus.
         if adopt_p5_first_database(&mut conn)? {
             info!("Meetings database from a pre-merge P5 build adopted into the merged migration order");
+        }
+        // lva#809: eine Datenbank aus dem Entwurf von #824 (Hoerbuch-Lauf an Index 23) bekommt die
+        // seither davor eingefuegten Schritte nachgeholt; ein Fehler bricht den Start ab.
+        if adopt_audiobook_run_draft_database(&mut conn)? {
+            info!("Meetings database from the audiobook-run draft adopted into the migration order");
         }
 
         let migrations = Migrations::new(MIGRATIONS.to_vec());
