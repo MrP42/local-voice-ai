@@ -1111,7 +1111,7 @@ export const LibraryPage: React.FC = () => {
               onExport={() => setExportFor(open.book)}
               onAddEdition={() => setAdding(true)}
               onAlign={(pair) => setAligning({ bookId: open.book.id, pair })}
-              onRetryTranscript={(onWarning) => retryTranscript(open.book.id, onWarning)}
+              onRetryTranscript={(report) => retryTranscript(open.book.id, report)}
             />
           </div>
         ) : (
@@ -1345,7 +1345,9 @@ export const LibraryPage: React.FC = () => {
                                 </div>
                                 <TranscriptionControls
                                   job={job}
-                                  onRetry={() => retryTranscript(job.bookId)}
+                                  onRetry={async () => {
+                                    await retryTranscript(job.bookId);
+                                  }}
                                   onRemove={() => removeTranscript(job.bookId)}
                                 />
                               </div>

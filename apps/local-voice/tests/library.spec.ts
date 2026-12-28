@@ -269,6 +269,8 @@ test.beforeEach(async ({ page }) => {
           if (cmd === "meetings_import_audiobook_part") {
             const fail = (w as { __importAudiobookError?: string }).__importAudiobookError;
             if (fail) throw fail;
+            const delay = (w as { __importDelay?: number }).__importDelay;
+            if (delay) await new Promise((r) => setTimeout(r, delay));
             const id = `m${++jobCounter}`;
             (w.__jobs as string[]).push(id);
             return id;
@@ -3418,7 +3420,83 @@ test("Status unter dem Autor: gescheiterte Transkription per Klick oder Tastatur
     .poll(() => calls(page, "meetings_continue"))
     .toEqual([{ meetingId: "m81" }, { meetingId: "m82" }]);
   expect(await calls(page, "meetings_delete")).toHaveLength(0);
-  await expect(page.getByText("Transkription neu gestartet")).toBeVisible();
+  await expect(page.getByText("Transkription neu gestartet").first()).toBeVisible();
+  // Fokus auf dem bleibenden Status, Ansage für Bildschirmleser.
+  await expect(page.getByLabel("Stand der Fassungen")).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: "Transkription neu gestartet" })).toHaveCount(1);
+});
+
+test("Status unter dem Autor: Rückfrage nennt gescheiterte und fehlende Teile getrennt", async ({
+  page,
+}) => {
+  const id = "book_c";
+  await addBooks(page, [
+    baseBook(id, "Der Verschollene", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        {
+          ...track(1, "Teil 1", 120_000, null),
+          transcript_jobs: [
+            sectionPart("mc1", 0, 62_000, 0, 60_000),
+            sectionPart("mc2", 58_000, 122_000, 60_000, null),
+          ],
+        } as ReturnType<typeof track>,
+        track(2, "Teil 2", 60_000, null),
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mc1", "mc2");
+    w.__jobStatus["mc1"] = "failed";
+    w.__jobStatus["mc2"] = "failed";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Verschollene“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  const ask = page.getByRole("alertdialog", { name: "Transkription neu starten?" });
+  await expect(ask).toContainText("Gescheitert: 2. Ohne Auftrag: 1. Fertig: 0.");
+});
+
+test("Status unter dem Autor: Neustart und automatischer Nachstart starten einen fehlenden Teil nur einmal", async ({
+  page,
+}) => {
+  const id = "book_k";
+  await addBooks(page, [
+    baseBook(id, "Der Prozess", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        {
+          ...track(1, "Teil 1", 60_000, null),
+          transcript_jobs: [sectionPart("mk1", 0, 60_000, 0, null)],
+        } as ReturnType<typeof track>,
+        track(2, "Teil 2", 60_000, null),
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mk1");
+    w.__jobStatus["mk1"] = "ready";
+    // Der automatische Nachstart des fehlenden Teils dauert: währenddessen
+    // bestätigt der Nutzer den Neustart.
+    w.__importDelay = 1500;
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Prozess“: Details öffnen" }).click();
+  await expect.poll(async () => (await calls(page, "meetings_import_audiobook_part")).length).toBe(1);
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText("Die Transkription läuft bereits.").first()).toBeVisible({ timeout: 8000 });
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  const saved = await page.evaluate(
+    (id) => (window as any).__books.find((b: any) => b.id === id).audio.tracks[1],
+    id,
+  );
+  expect((saved.transcript_jobs ?? []).length + (saved.transcript_job ? 1 : 0)).toBe(1);
 });
 
 for (const dark of [false, true]) {
@@ -3478,7 +3556,7 @@ test("Status unter dem Autor: Neustart scheitert mit Grund", async ({ page }) =>
   await page.getByRole("button", { name: "„Der Bau“: Details öffnen" }).click();
   await page.getByTestId("library-fmt-retry").click();
   await page.getByTestId("library-retry-confirm").click();
-  await expect(page.getByText(/Neustart fehlgeschlagen: .+/)).toBeVisible();
+  await expect(page.getByText(/Neustart fehlgeschlagen: .+/).first()).toBeVisible();
 });
 
 test("Fortschritt: laufender Abschnitt zählt anteilig, Karte und Produktseite zeigen Prozent und Balken", async ({

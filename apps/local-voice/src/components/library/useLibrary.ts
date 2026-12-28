@@ -15,7 +15,11 @@ import { listen } from "@tauri-apps/api/event";
 import i18n from "@/i18n";
 import { probeDuration } from "@/lib/library/probe";
 import { editionsOf } from "@/lib/library/editions";
-import { resumeTranscription, transcribeTracks } from "@/lib/library/importFile";
+import {
+  resumeTranscriptionResult,
+  transcribeTracks,
+  type ResumeResult,
+} from "@/lib/library/importFile";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import type { ProgressMap } from "@/lib/meetingJobs";
 import {
@@ -555,7 +559,7 @@ export function useLibrary() {
    * Abfrage sie erneut.
    */
   const retryTranscript = useCallback(
-    async (bookId: string, onWarning: (message: string) => void = (m) => toast.error(m)) => {
+    async (bookId: string, report?: (result: ResumeResult) => void): Promise<ResumeResult> => {
       failures.current.delete(bookId);
       restarted.current.delete(bookId);
       for (const [guard, timer] of [...releaseTimers.current])
@@ -572,8 +576,11 @@ export function useLibrary() {
         next.delete(bookId);
         return next;
       });
-      await resumeTranscription(bookId, onWarning);
+      const result = await resumeTranscriptionResult(bookId);
+      if (report) report(result);
+      else for (const w of result.warnings) toast.error(w);
       await reload();
+      return result;
     },
     [reload],
   );

@@ -334,6 +334,39 @@ const startedIds = (started: Iterable<StartedTrack>): string[] =>
   [...started].flatMap((s) => (s.job ? [s.job] : s.parts.map((p) => p.job)));
 
 /**
+ * Starts je Buch nacheinander (Codex #1266): Die automatische Abfrage
+ * (fehlender Teil) und der Neustart von Hand lesen sonst dieselbe Lücke,
+ * starten beide und speichern konkurrierende Aufträge.
+ */
+const startLocks = new Map<string, Promise<void>>();
+async function withStartLock<T>(bookId: string, task: () => Promise<T>): Promise<T> {
+  const prev = startLocks.get(bookId) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>((resolve) => (release = resolve));
+  const chained = prev.then(() => mine);
+  startLocks.set(bookId, chained);
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (startLocks.get(bookId) === chained) startLocks.delete(bookId);
+  }
+}
+
+/**
+ * Belegung der Teile mit Aufträgen und die Transkript-Seite: Ändert sie sich
+ * zwischen Lesen und Speichern (Übernahme, anderer Start), wird nicht
+ * gespeichert; sonst schriebe ein Start alte Verweise zurück.
+ */
+const jobsFingerprint = (book: LibraryBook | null): string =>
+  JSON.stringify([
+    book?.audio?.transcript_page_id ?? null,
+    book?.text?.origin === "transcript" ? book.text.page_id : null,
+    book?.audio ? tracksOf(book.audio).map((t) => jobsOfTrack(t).map((j) => j.job)) : null,
+  ]);
+
+/**
  * Transkription für jeden Teil ohne Auftrag und ohne Text starten, ein
  * Hilfs-Meeting je Teil (die Warteschlange nimmt nur leere Besprechungen auf);
  * hat das Hörbuch nur einen langen Teil, einen je Zeitabschnitt. Die Aufträge
@@ -344,6 +377,14 @@ export async function transcribeTracks(
   onWarning?: (message: string) => void,
   /** Nur Teile ab diesem Index (angehängte Teile an ein Transkript). */
   from?: number,
+): Promise<LibraryBook | null> {
+  return withStartLock(bookId, () => transcribeTracksLocked(bookId, onWarning, from));
+}
+
+async function transcribeTracksLocked(
+  bookId: string,
+  onWarning: ((message: string) => void) | undefined,
+  from: number | undefined,
 ): Promise<LibraryBook | null> {
   const book = await freshBook(bookId);
   if (!book?.audio) return book;
@@ -365,7 +406,13 @@ export async function transcribeTracks(
     jobs.set(i, r);
   }
   if (!jobs.size) return book;
-  const latest = (await freshBook(bookId)) ?? book;
+  const fresh = await freshBook(bookId);
+  if (!fresh || jobsFingerprint(fresh) !== jobsFingerprint(book)) {
+    // Inzwischen gelöscht, übernommen oder anders belegt: nichts überschreiben.
+    for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
+    return fresh;
+  }
+  const latest = fresh;
   const withJobs = applyJobs(latest, jobs);
   const saved = await commands.librarySave(withJobs);
   if (saved.status === "ok") return saved.data;
@@ -431,6 +478,24 @@ async function statusOfJob(job: string): Promise<string | null | undefined> {
 /** Bücher, für die gerade ein Fortsetzen läuft (kein zweites parallel). */
 const resuming = new Set<string>();
 
+/** Ergebnis eines Neustarts (Codex #1266): was angestoßen wurde und warum nicht. */
+export interface ResumeResult {
+  book: LibraryBook | null;
+  /** Neu angelegte Aufträge (Teile oder Abschnitte). */
+  started: number;
+  /** Am gesicherten Stand fortgesetzte Aufträge. */
+  continued: number;
+  warnings: string[];
+  /** Ein anderer Weg hat das Buch inzwischen geändert; nichts gespeichert. */
+  superseded: boolean;
+  /** Es lief schon ein Neustart für dieses Buch. */
+  busy: boolean;
+  /** Aufträge, die warten oder laufen (nichts davon neu gestartet). */
+  running: number;
+  /** Das Buch gibt es nicht mehr oder es hat kein Hörbuch. */
+  gone: boolean;
+}
+
 /**
  * Fehlende Teile transkribieren (lva#208): nur Aufträge, die fehlgeschlagen,
  * abgebrochen oder verschwunden sind, und Teile ohne Auftrag starten neu. Was
@@ -441,27 +506,47 @@ export async function resumeTranscription(
   bookId: string,
   onWarning?: (message: string) => void,
 ): Promise<LibraryBook | null> {
-  if (resuming.has(bookId)) return freshBook(bookId);
+  const r = await resumeTranscriptionResult(bookId);
+  for (const w of r.warnings) onWarning?.(w);
+  return r.book;
+}
+
+/** Wie {@link resumeTranscription}, mit Ergebnis statt Rückruf. */
+export async function resumeTranscriptionResult(bookId: string): Promise<ResumeResult> {
+  if (resuming.has(bookId))
+    return { ...emptyResult(await freshBook(bookId)), busy: true };
   resuming.add(bookId);
   try {
-    return await resumeLocked(bookId, onWarning);
+    return await withStartLock(bookId, () => resumeLocked(bookId));
   } finally {
     resuming.delete(bookId);
   }
 }
 
-async function resumeLocked(
-  bookId: string,
-  onWarning?: (message: string) => void,
-): Promise<LibraryBook | null> {
+const emptyResult = (book: LibraryBook | null): ResumeResult => ({
+  book,
+  started: 0,
+  continued: 0,
+  warnings: [],
+  superseded: false,
+  busy: false,
+  running: 0,
+  gone: !book?.audio,
+});
+
+async function resumeLocked(bookId: string): Promise<ResumeResult> {
   const book = await freshBook(bookId);
-  if (!book?.audio) return book;
+  const result = emptyResult(book);
+  if (!book?.audio) return result;
   // Jeder Auftrag einzeln: nur fehlgeschlagen, abgebrochen oder wirklich nicht
   // gefunden zählt. Was wartet oder läuft, und was sich nicht lesen lässt, bleibt.
   const ids = pendingJobs(book);
   const statuses = new Map(
     await Promise.all(ids.map(async (id) => [id, await statusOfJob(id)] as const)),
   );
+  result.running = [...statuses.values()].filter(
+    (st) => typeof st === "string" && !RESTART_STATUSES.has(st) && st !== "ready" && st !== "done",
+  ).length;
   const needsRestart = (job: string) => {
     const status = statuses.get(job);
     return status === null || (typeof status === "string" && RESTART_STATUSES.has(status));
@@ -473,7 +558,10 @@ async function resumeLocked(
     if (statuses.get(id) === "failed" || statuses.get(id) === "cancelled") {
       try {
         const resumed = await commands.meetingsContinue(id);
-        if (resumed.status === "ok") statuses.set(id, "queued");
+        if (resumed.status === "ok") {
+          statuses.set(id, "queued");
+          result.continued += 1;
+        }
       } catch {
         // Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.
       }
@@ -552,19 +640,25 @@ async function resumeLocked(
     }
     next.push({ ...track, transcript_jobs: parts });
   }
-  if (failed) onWarning?.(failed);
-  if (!created.length) return book;
-  const latest = (await freshBook(bookId)) ?? book;
-  const saved = await commands.librarySave(withTracks(latest, next));
+  if (failed) result.warnings.push(failed);
+  if (!created.length) return result;
+  const fresh = await freshBook(bookId);
+  if (!fresh || jobsFingerprint(fresh) !== jobsFingerprint(book)) {
+    // Inzwischen gelöscht, übernommen oder anders belegt: keine alten
+    // Verweise zurückschreiben, die eigenen neuen Aufträge wieder weg.
+    for (const id of created) await commands.meetingsDelete(id);
+    return { ...result, book: fresh, superseded: !!fresh, gone: !fresh };
+  }
+  const saved = await commands.librarySave(withTracks(fresh, next));
   if (saved.status !== "ok") {
     // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder.
     for (const id of created) await commands.meetingsDelete(id);
-    onWarning?.(saved.error);
-    return latest;
+    result.warnings.push(saved.error);
+    return { ...result, book: fresh };
   }
   // Erst jetzt, wo das Buch auf die neuen Aufträge zeigt, die alten weg.
   for (const id of replaced) await commands.meetingsDelete(id);
-  return saved.data;
+  return { ...result, book: saved.data, started: created.length };
 }
 
 /**

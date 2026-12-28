@@ -49,7 +49,9 @@ import {
   drmMessage,
   importAudioParts,
   resumeTranscription,
+  resumeTranscriptionResult,
   transcribeTracks,
+  type ResumeResult,
 } from "@/lib/library/importFile";
 import { jobsOfTrack } from "@/lib/library/sections";
 import {
@@ -99,7 +101,7 @@ interface Props {
   /** lva#344: Kapitel zweier Sprachfassungen zuordnen. */
   onAlign?(pair: { a: string; b: string }): void;
   /** Gescheiterte Transkription erneut anstoßen (useLibrary.retryTranscript). */
-  onRetryTranscript?(onWarning?: (message: string) => void): Promise<void>;
+  onRetryTranscript?(report?: (result: ResumeResult) => void): Promise<unknown>;
 }
 
 /**
@@ -150,8 +152,21 @@ export const BookDetail: React.FC<Props> = ({
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [coverOpen, setCoverOpen] = useState(false);
-  /** Rückfrage vor dem Neustart einer gescheiterten Transkription. */
-  const [retryAsk, setRetryAsk] = useState(false);
+  /**
+   * Rückfrage vor dem Neustart einer gescheiterten Transkription, je Buch:
+   * wechselt die Ansicht das Buch, trifft eine offene Rückfrage nicht das neue.
+   */
+  const [retryAsk, setRetryAsk] = useState<string | null>(null);
+  /** Buch, dessen Neustart gerade angestoßen wird. */
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  /** Ansage für Bildschirmleser (Neustart läuft, Ergebnis). */
+  const [retryNote, setRetryNote] = useState("");
+  /** Der Status bleibt da und bekommt nach der Rückfrage den Fokus. */
+  const statusRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setRetryAsk(null);
+    setRetryNote("");
+  }, [book.id]);
   const [titleEditing, setTitleEditing] = useState(editTitle);
   useEffect(() => setTitleEditing(editTitle), [book.id, editTitle]);
   // Editor zu: Fokus zurück auf den Stift (Tastatur, Bildschirmleser).
@@ -233,30 +248,66 @@ export const BookDetail: React.FC<Props> = ({
   const transcribing = pendingJobs(book).length > 0 || job !== undefined;
   const hasTranscript = !!book.audio?.transcript_page_id || book.text?.origin === "transcript";
   const canTranscribe = !!book.audio_path && !!book.audio && !hasTranscript && !transcribing;
-  /** Neustart aus dem Status unter dem Autor: Fehler mit Grund melden. */
-  const retry = async () => {
-    setBusy("transcribe");
-    const failed = (reason: string) =>
-      toast.error(t("library.job.retryFailed", { reason }));
-    let warned = false;
-    const onWarning = (m: string) => {
-      warned = true;
-      failed(m);
-    };
+  /**
+   * Neustart aus dem Status unter dem Autor (Codex #1266): Ergebnis statt
+   * Rückrufe, Warnungen gebündelt, ein gescheitertes Nachladen getrennt.
+   */
+  const retry = async (bookId: string) => {
+    if (bookId !== book.id || retryingId !== null) return;
+    setRetryingId(bookId);
+    setRetryNote(t("library.job.retrying"));
+    const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    let result: ResumeResult | null = null;
+    let message: { error: boolean; text: string } | null = null;
     try {
-      if (onRetryTranscript) await onRetryTranscript(onWarning);
-      else await resumeTranscription(book.id, onWarning);
-      await onChanged();
-      if (!warned) toast(t("library.job.retryStarted"));
+      if (onRetryTranscript) {
+        await onRetryTranscript((r) => {
+          result = r;
+        });
+      } else {
+        result = await resumeTranscriptionResult(bookId);
+        await onChanged();
+      }
     } catch (e) {
-      failed(e instanceof Error ? e.message : String(e));
+      message = result
+        ? { error: true, text: t("library.job.refreshFailed", { reason: reasonOf(e) }) }
+        : { error: true, text: t("library.job.retryFailed", { reason: reasonOf(e) }) };
     } finally {
-      setBusy(null);
+      setRetryingId(null);
+    }
+    const outcome = describeRetry(result, message);
+    if (outcome) {
+      setRetryNote(outcome.text);
+      if (outcome.error) toast.error(outcome.text);
+      else toast(outcome.text);
     }
   };
 
-  const missingParts =
-    !hasTranscript && tracksOf(book.audio).some((x) => !jobsOfTrack(x).length);
+  const describeRetry = (
+    r: ResumeResult | null,
+    refresh: { error: boolean; text: string } | null,
+  ): { error: boolean; text: string } | null => {
+    if (!r) return refresh;
+    if (r.gone) return { error: true, text: t("library.job.retryGone") };
+    if (r.busy) return { error: false, text: t("library.job.retryBusy") };
+    const reason = r.warnings.join(" · ");
+    const kicked = r.started + r.continued;
+    if (r.warnings.length)
+      return {
+        error: true,
+        text: t(kicked ? "library.job.retryPartly" : "library.job.retryFailed", { reason }),
+      };
+    if (r.superseded) return { error: false, text: t("library.job.retrySuperseded") };
+    if (refresh) return refresh;
+    if (kicked) return { error: false, text: t("library.job.retryStarted") };
+    if (r.running) return { error: false, text: t("library.job.retryRunning") };
+    return { error: false, text: t("library.job.retryAdopt") };
+  };
+
+  const jobless = hasTranscript
+    ? 0
+    : tracksOf(book.audio).filter((x) => !jobsOfTrack(x).length).length;
+  const missingParts = jobless > 0;
   const canResume =
     job !== undefined &&
     (missingParts ||
@@ -377,14 +428,23 @@ export const BookDetail: React.FC<Props> = ({
             </div>
           )}
           <LastActive book={book} />
-          <div style={{ margin: "10px 0" }}>
+          <div
+            ref={statusRef}
+            tabIndex={-1}
+            aria-label={t("library.job.statusRegion")}
+            className="library-hero__status"
+            style={{ margin: "10px 0" }}
+          >
+            <span className="sr-only" role="status" aria-live="polite">
+              {retryNote}
+            </span>
             <Formats
               view={view}
               job={job}
               otherAudio={audioLang || undefined}
               otherAudioLocal={audioLocal}
-              onRetry={canResume ? () => setRetryAsk(true) : undefined}
-              retrying={busy === "transcribe"}
+              onRetry={canResume ? () => setRetryAsk(book.id) : undefined}
+              retrying={retryingId === book.id}
             />
           </div>
           <dl className="library-kv">
@@ -828,18 +888,19 @@ export const BookDetail: React.FC<Props> = ({
         </div>
       )}
       <Dialog
-        open={retryAsk}
+        open={retryAsk === book.id}
         alert
-        onOpenChange={(o) => !o && setRetryAsk(false)}
+        contentFades={false}
+        onOpenChange={(o) => !o && setRetryAsk(null)}
         title={t("library.job.retryTitle")}
         description={
-          job && job.total > 1 && job.failed > 0
-            ? t("library.job.retryBodyParts", {
-                failed: job.failed,
-                total: job.total,
-                done: job.done,
+          (job?.failed ?? 0) + jobless > 0
+            ? t("library.job.retryBodyCounts", {
+                failed: job?.failed ?? 0,
+                missing: jobless,
+                done: job?.done ?? 0,
               })
-            : t("library.job.retryBody")
+            : t("library.job.retryBodyAdopt")
         }
         closeLabel={t("library.cancel")}
         footer={
@@ -847,14 +908,18 @@ export const BookDetail: React.FC<Props> = ({
             <Button
               variant="primary"
               onClick={() => {
-                setRetryAsk(false);
-                void retry();
+                const id = retryAsk;
+                setRetryAsk(null);
+                // Nach dem Schließen: Fokus auf den bleibenden Status, nicht
+                // auf den Knopf, der gleich verschwindet.
+                window.setTimeout(() => statusRef.current?.focus(), 0);
+                if (id && id === book.id && canResume) void retry(id);
               }}
               data-testid="library-retry-confirm"
             >
               {t("library.job.retryConfirm")}
             </Button>
-            <Button onClick={() => setRetryAsk(false)}>{t("library.cancel")}</Button>
+            <Button onClick={() => setRetryAsk(null)}>{t("library.cancel")}</Button>
           </>
         }
       >
