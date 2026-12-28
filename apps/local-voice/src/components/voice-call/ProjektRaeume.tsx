@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, FolderOpen, MessageSquare, Plus } from "lucide-react";
 import { commands, type ConversationSummary } from "@/bindings";
@@ -30,7 +30,21 @@ export const ProjektRaeume: React.FC<{
   onGespraech: (id: string) => void;
   /** Nach jeder Wahl (z. B. Schublade der schmalen Ansicht schließen). */
   onGewaehlt?: () => void;
-}> = ({ gespraeche, aktivesGespraech, onGespraech, onGewaehlt }) => {
+  /** Gerade wird ein Gespräch gezogen: die Projekte sind Ablageziele (lva#1242 X6). */
+  zieht?: boolean;
+  /** Projekt unter dem Zeiger. */
+  ablageZiel?: string | null;
+  /** Meldet, ob es ein Ziel für „In Projekt verschieben…“ gibt. */
+  onVorhanden?: (vorhanden: boolean) => void;
+}> = ({
+  gespraeche,
+  aktivesGespraech,
+  onGespraech,
+  onGewaehlt,
+  zieht = false,
+  ablageZiel = null,
+  onVorhanden,
+}) => {
   const { t } = useTranslation();
   const stand = useProjekteStand();
   const raumId = useProjektRaum((s) => s.raumId);
@@ -39,6 +53,8 @@ export const ProjektRaeume: React.FC<{
   const [titel, setTitel] = useState("");
   const [klasse, setKlasse] = useState("PERSONAL");
   const [fehler, setFehler] = useState<string | null>(null);
+  const vorhanden = stand.projekte.length > 0;
+  useEffect(() => onVorhanden?.(vorhanden), [vorhanden, onVorhanden]);
 
   const umschalten = (id: string) =>
     setOffen((alt) => {
@@ -74,9 +90,15 @@ export const ProjektRaeume: React.FC<{
       <div className="flex items-center justify-between ps-2">
         <span
           id="pr-raeume-titel"
-          className="pb-1 text-xs font-medium text-text-muted"
+          className="pb-1 text-xs font-medium text-text-muted truncate min-w-0"
         >
-          {t("projektRaum.titel")}
+          {/* Beim Ziehen steht der Hinweis an der Stelle der Überschrift: nichts verschiebt sich
+              unter dem Zeiger. */}
+          {t(
+            zieht && stand.projekte.length > 0
+              ? "projektRaum.verschieben.ablegen"
+              : "projektRaum.titel",
+          )}
         </span>
         <button
           type="button"
@@ -106,7 +128,14 @@ export const ProjektRaeume: React.FC<{
           const aktiv = raumId === p.id;
           const listeId = `pr-raum-${p.id}`;
           return (
-            <li key={p.id}>
+            <li
+              key={p.id}
+              data-ablage-projekt={p.id}
+              data-ablage={
+                ablageZiel === p.id ? "aktiv" : zieht ? "bereit" : undefined
+              }
+              className="rounded-md data-[ablage=bereit]:outline-dashed data-[ablage=bereit]:outline-1 data-[ablage=bereit]:-outline-offset-1 data-[ablage=bereit]:outline-mid-gray/50 data-[ablage=aktiv]:outline data-[ablage=aktiv]:outline-2 data-[ablage=aktiv]:-outline-offset-2 data-[ablage=aktiv]:outline-logo-primary data-[ablage=aktiv]:bg-logo-primary/25"
+            >
               <div
                 className={`flex items-center rounded-md ${aktiv ? "bg-logo-primary/15" : "hover:bg-mid-gray/10"}`}
               >

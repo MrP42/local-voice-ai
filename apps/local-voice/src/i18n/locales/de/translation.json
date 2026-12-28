@@ -11912,6 +11912,20 @@
     }
   },
   "projektRaum": {
+    "panel": {
+      "schliessen": "Quellen ausblenden"
+    },
+    "verschieben": {
+      "menue": "In Projekt verschieben…",
+      "titel": "„{{title}}“ in ein Projekt verschieben?",
+      "projekt": "Projekt",
+      "folgen": "Für das Gespräch gelten danach die Regeln des Projekts. Alle Beiträge bleiben sichtbar, frühere Antworten werden aber nicht mehr an das Modell weitergegeben. Zurückverschieben lässt sich das Gespräch nicht.",
+      "hauptgespraech": "Das ist das Hauptgespräch. Die Fußleiste beginnt beim nächsten Mal ein neues.",
+      "keine": "Es gibt noch kein Projekt. Leg zuerst eins über „Neues Projekt“ an.",
+      "bestaetigen": "Verschieben",
+      "erfolg": "Gespräch nach „{{projekt}}“ verschoben.",
+      "ablegen": "Auf ein Projekt ziehen"
+    },
     "titel": "Projekte",
     "neu": "Neues Projekt",
     "neuText": "Ein Projekt bündelt Gespräche, Bücher, Texte, Aufnahmen und Dateien zu einem Thema. Im Projekt antwortet die KI nur aus den Quellen, die du einschaltest.",

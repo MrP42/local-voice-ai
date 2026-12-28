@@ -41,6 +41,9 @@ import { PermissionChip } from "./PermissionChip";
 import { ProjektLeiste } from "./ProjektLeiste";
 import { ProjektRaeume } from "./ProjektRaeume";
 import { ProjektRaum } from "./ProjektRaum";
+import { QuellenPanel } from "./QuellenPanel";
+import { InProjektDialog } from "./InProjektDialog";
+import { useGespraechZiehen, ZiehBild } from "./gespraechZiehen";
 import { useProjektRaum } from "@/lib/projektRaum";
 import { SettingsPanel } from "./SettingsPanel";
 import { Transcript } from "./Transcript";
@@ -70,6 +73,8 @@ interface Attachment extends ComposerAttachment {
 const HISTORY_OPEN_KEY = "voice-call.history-open";
 /** Unter dieser Breite liegt die Verlaufsliste als Überlagerung über dem Gespräch. */
 const NARROW_QUERY = "(max-width: 819.98px)";
+/** Unter dieser Breite bleibt neben Verlauf und Gespräch kein Platz: die Quellen als Schublade. */
+const SOURCES_DRAWER_QUERY = "(max-width: 1099.98px)";
 
 function readHistoryOpen(): boolean {
   try {
@@ -79,18 +84,18 @@ function readHistoryOpen(): boolean {
   }
 }
 
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(
-    () => window.matchMedia(NARROW_QUERY).matches,
+function useMedia(media: string): boolean {
+  const [matches, setMatches] = useState(
+    () => window.matchMedia(media).matches,
   );
   useEffect(() => {
-    const query = window.matchMedia(NARROW_QUERY);
-    const onChange = () => setNarrow(query.matches);
+    const query = window.matchMedia(media);
+    const onChange = () => setMatches(query.matches);
     onChange();
     query.addEventListener("change", onChange);
     return () => query.removeEventListener("change", onChange);
-  }, []);
-  return narrow;
+  }, [media]);
+  return matches;
 }
 
 export const VoiceCallPage: React.FC = () => {
@@ -140,7 +145,7 @@ export const VoiceCallPage: React.FC = () => {
   const mainConversationId = useVoiceCallStore((s) => s.mainConversationId);
   const showArchived = useVoiceCallStore((s) => s.showArchived);
   const store = useVoiceCallStore;
-  const narrow = useNarrow();
+  const narrow = useMedia(NARROW_QUERY);
   const raumId = useProjektRaum((s) => s.raumId);
   const raumSchliessen = useProjektRaum((s) => s.schliessen);
   const [wideOpen, setWideOpen] = useState(readHistoryOpen);
@@ -148,6 +153,35 @@ export const VoiceCallPage: React.FC = () => {
   const [searchOpen, setSearchOpen] = useState(false);
   const historyOpen = narrow ? overlayOpen : wideOpen;
   const historyId = useId();
+  // lva#1242 X6: Quellen-Panel des Projektgesprächs.
+  const projektId = useVoiceCallStore((s) => s.projectId);
+  const quellenId = useId();
+  const quellenKnopf = useRef<HTMLButtonElement>(null);
+  const [quellenOffen, setQuellenOffen] = useState(false);
+  const quellenSchublade = useMedia(SOURCES_DRAWER_QUERY);
+  const quellenSichtbar =
+    quellenOffen && projektId !== null && !raumId && !settingsOpen;
+  useEffect(() => {
+    if (projektId === null) setQuellenOffen(false);
+  }, [projektId]);
+  const quellenSchliessen = () => {
+    setQuellenOffen(false);
+    // Erst nach dem Aufheben von `inert` nimmt der Knopf den Fokus wieder an.
+    window.requestAnimationFrame(() => quellenKnopf.current?.focus());
+  };
+  // lva#1242 X6: Gespräch in ein Projekt, per Ziehen oder Kontextmenü, immer mit Bestätigung.
+  const [verschieben, setVerschieben] = useState<{
+    id: string;
+    title: string;
+    vorwahl: string | null;
+  } | null>(null);
+  const inProjekt = (id: string, vorwahl: string | null) => {
+    const gespraech = store.getState().conversations.find((c) => c.id === id);
+    if (gespraech) setVerschieben({ id, title: gespraech.title, vorwahl });
+  };
+  const { gezogen, beginnen } = useGespraechZiehen(inProjekt);
+  // Ohne Projekt gibt es kein Ziel: dann weder Menüpunkt noch Ziehen.
+  const [hatProjekte, setHatProjekte] = useState(false);
   const [draft, setDraft] = useState("");
   const [rechercheOffen, setRechercheOffen] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -285,6 +319,7 @@ export const VoiceCallPage: React.FC = () => {
       archive: t("voiceCall.history.archive"),
       unarchive: t("voiceCall.history.unarchive"),
       delete: t("voiceCall.history.delete"),
+      move: t("projektRaum.verschieben.menue"),
       openInCorporate: t("voiceCall.history.openInCorporate"),
       corporateHint: t("voiceCall.history.corporateHint"),
       confirmDelete: (title: string) =>
@@ -313,6 +348,7 @@ export const VoiceCallPage: React.FC = () => {
       }}
       oben={
         <ProjektRaeume
+          onVorhanden={setHatProjekte}
           gespraeche={conversations}
           aktivesGespraech={raumId ? null : conversationId}
           onGespraech={(id) => {
@@ -320,8 +356,12 @@ export const VoiceCallPage: React.FC = () => {
             void store.getState().openConversation(id);
           }}
           onGewaehlt={afterPick}
+          zieht={gezogen !== null}
+          ablageZiel={gezogen?.ziel ?? null}
         />
       }
+      onMove={hatProjekte ? (id) => inProjekt(id, null) : undefined}
+      onRowPointerDown={hatProjekte ? beginnen : undefined}
       controlsId={historyId}
       onCollapse={toggleHistory}
       onSearch={() => setSearchOpen(true)}
@@ -611,7 +651,13 @@ export const VoiceCallPage: React.FC = () => {
             </aside>
           </>
         )}
-        <div className="flex flex-col flex-1 min-w-0 min-h-0">
+        <div
+          className="flex flex-col flex-1 min-w-0 min-h-0"
+          // Die Schublade ist modal: das Gespräch dahinter ist so lange nicht erreichbar.
+          {...((quellenSichtbar && quellenSchublade
+            ? { inert: "" }
+            : {}) as React.HTMLAttributes<HTMLDivElement>)}
+        >
           <InfoLine
             leading={
               <>
@@ -652,7 +698,18 @@ export const VoiceCallPage: React.FC = () => {
             <ProjektRaum key={raumId} projektId={raumId} />
           ) : (
             <>
-              <ProjektLeiste />
+              <ProjektLeiste
+                quellen={{
+                  offen: quellenOffen && !settingsOpen,
+                  panelId: quellenId,
+                  knopfRef: quellenKnopf,
+                  umschalten: () => {
+                    // Die Einstellungen verdecken die Quellen: dann zeigt der Knopf sie.
+                    if (settingsOpen) store.getState().closeSettings();
+                    setQuellenOffen((o) => settingsOpen || !o);
+                  },
+                }}
+              />
               {alerts.map((a) => (
                 <div
                   key={`${a.kind}-${a.text}`}
@@ -720,8 +777,25 @@ export const VoiceCallPage: React.FC = () => {
             </>
           )}
         </div>
+        {quellenSichtbar && projektId && (
+          <QuellenPanel
+            id={quellenId}
+            projektId={projektId}
+            schublade={quellenSchublade}
+            onClose={quellenSchliessen}
+          />
+        )}
         {settingsOpen && <SettingsPanel />}
       </div>
+      <ZiehBild gezogen={gezogen} />
+      {verschieben && (
+        <InProjektDialog
+          key={verschieben.id}
+          gespraech={verschieben}
+          vorwahl={verschieben.vorwahl}
+          onClose={() => setVerschieben(null)}
+        />
+      )}
       <SprachRecherche
         open={rechercheOffen}
         onOpenChange={setRechercheOffen}

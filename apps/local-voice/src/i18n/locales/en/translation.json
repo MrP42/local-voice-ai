@@ -11912,6 +11912,20 @@
     }
   },
   "projektRaum": {
+    "panel": {
+      "schliessen": "Hide sources"
+    },
+    "verschieben": {
+      "menue": "Move to project…",
+      "titel": "Move “{{title}}” to a project?",
+      "projekt": "Project",
+      "folgen": "The conversation then follows the project’s rules. All messages stay visible, but earlier answers are no longer passed to the model. It cannot be moved back.",
+      "hauptgespraech": "This is the main conversation. The footer starts a new one next time.",
+      "keine": "There is no project yet. Create one with “New project” first.",
+      "bestaetigen": "Move",
+      "erfolg": "Conversation moved to “{{projekt}}”.",
+      "ablegen": "Drop on a project"
+    },
     "titel": "Projects",
     "neu": "New project",
     "neuText": "A project groups conversations, books, texts, recordings and files around one topic. Inside a project the AI answers only from the sources you switch on.",

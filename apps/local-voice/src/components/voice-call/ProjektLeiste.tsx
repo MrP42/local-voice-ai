@@ -7,7 +7,7 @@ import {
   MessageBarBody,
   MessageBarTitle,
 } from "@fluentui/react-components";
-import { FolderOpen, X } from "lucide-react";
+import { FolderOpen, PanelRight, X } from "lucide-react";
 import { commands } from "@/bindings";
 import { auspacken } from "@/lib/projekte";
 import { oeffneProjekt } from "@/lib/projekteBus";
@@ -179,7 +179,15 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
  * sagt, dass die Antworten auf der Auswahl im Projekt beruhen (kein Notizbuch, keine App-Daten, keine
  * Werkzeuge); die Leiste zeigt, warum nichts gesendet wurde oder was am Verlauf geändert wurde.
  */
-export const ProjektLeiste: React.FC = () => {
+export const ProjektLeiste: React.FC<{
+  /** Knopf „Quellen“ für das Seitenpanel (lva#1242 X6). */
+  quellen?: {
+    offen: boolean;
+    panelId: string;
+    knopfRef: React.Ref<HTMLButtonElement>;
+    umschalten: () => void;
+  };
+}> = ({ quellen }) => {
   const { t } = useTranslation();
   const projektId = useVoiceCallStore((s) => s.projectId);
   const hinweis = useVoiceCallStore((s) => s.projektHinweis);
@@ -205,6 +213,20 @@ export const ProjektLeiste: React.FC = () => {
         <span className="text-text/60 truncate max-sm:hidden">
           {t("voiceCall.projekt.chipText")}
         </span>
+        {quellen && (
+          <button
+            type="button"
+            ref={quellen.knopfRef}
+            data-testid="projekt-quellen-knopf"
+            aria-expanded={quellen.offen}
+            aria-controls={quellen.offen ? quellen.panelId : undefined}
+            onClick={quellen.umschalten}
+            className={`ms-auto shrink-0 inline-flex items-center gap-1.5 rounded-md border border-mid-gray/30 px-2.5 min-h-6 max-sm:min-h-[44px] max-sm:min-w-[44px] cursor-pointer text-text/85 hover:bg-mid-gray/15 hover:text-text ${quellen.offen ? "bg-logo-primary/15 font-semibold" : ""}`}
+          >
+            <PanelRight className="w-3.5 h-3.5" aria-hidden="true" />
+            {t("projektRaum.quellen")}
+          </button>
+        )}
       </div>
       {hinweis && <Hinweis hinweis={hinweis} projektId={projektId} />}
     </div>
