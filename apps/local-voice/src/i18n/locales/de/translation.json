@@ -708,7 +708,9 @@
       "unknown": "Der Stand des Übersetzungsauftrags ist nicht abrufbar. Das Feld bleibt gesperrt, damit nichts überschrieben wird; es wird weiter abgefragt.",
       "cancel": "Auftrag abbrechen",
       "cancelFailed": "Der Auftrag ließ sich nicht abbrechen. Das Feld bleibt gesperrt.",
-      "correctionsUnsaved": "Die letzten Korrekturen dieser Seite sind noch nicht gespeichert. Die Übersetzung wurde nicht gestartet."
+      "correctionsUnsaved": "Die letzten Korrekturen dieser Seite sind noch nicht gespeichert. Die Übersetzung wurde nicht gestartet.",
+      "replaceNotSecured": "Offene Korrekturen ließen sich nicht sichern. Das Hörbuch wurde nicht ersetzt.",
+      "startOutdated": "Der Stand hat sich inzwischen geändert. Bitte starte die Übersetzung erneut."
     },
     "translationLookupTimeout": "Zeitüberschreitung",
     "correctionOrphan": {
@@ -716,7 +718,16 @@
       "copy": "Kopieren",
       "discard": "Verwerfen",
       "copied": "Kopiert.",
-      "copyFailed": "Kopieren fehlgeschlagen. Der Text bleibt hier erhalten."
+      "copyFailed": "Kopieren fehlgeschlagen. Der Text bleibt hier erhalten.",
+      "textNewer": "Diese Übersetzung wurde inzwischen an anderer Stelle geändert. Dein Text wurde nicht gespeichert.",
+      "textOriginal": "Das Original dieser Seite hat sich geändert. Deine Korrektur passt nicht mehr dazu und wurde nicht gespeichert.",
+      "textNoBase": "Zu dieser Korrektur ist nicht mehr bekannt, auf welchem Stand sie entstanden ist. Sie wurde nicht automatisch gespeichert.",
+      "textDamaged": "Die gespeicherten Daten dieser Übersetzung sind beschädigt. Dein Text wurde nicht gespeichert.",
+      "textReplaced": "Das Hörbuch von „{{title}}“ wurde ersetzt. Diese Korrektur gehört zum alten Transkript und wurde nicht auf das neue übertragen.",
+      "stored": "Jetzt gespeichert:",
+      "mine": "Dein Text:",
+      "takeOver": "Meinen Text übernehmen",
+      "takeOverFailed": "Der Text ließ sich nicht übernehmen. Er bleibt auf der Karte."
     },
     "pageChangedMeanwhile": "Inzwischen ist eine andere Seite offen – nichts geändert.",
     "pageLoading": "Seite wird geladen …",

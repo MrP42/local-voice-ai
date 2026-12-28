@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { titleId } from "../src/lib/kurzbuch/kurzbuch";
-import { stromKennung } from "../src/lib/reader/stromKennung";
+import { mitKennung, stromKennung } from "./kernEreignisse";
+import { KernFake } from "./kernFake";
 
 // Vorlesen: Übersetzung und Zusammenfassung zeigen Fortschritt und lassen sich
 // abbrechen, haben ein Menü (Skript prüfen …), und die Sprecher der Übersetzung
@@ -85,6 +86,18 @@ test.beforeEach(async ({ page }) => {
             const name = String(args?.event);
             (listeners[name] ??= []).push(Number(args?.handler));
             return ++callback;
+          }
+          // Gegenläufe über das Neuladen: ein Kern, der in Node lebt (kernFake.ts).
+          if (typeof w.__kern === "function") {
+            const kern = w.__kern as (
+              c: string,
+              a: unknown,
+            ) => Promise<{ nicht?: true; ok?: unknown; err?: string }>;
+            const r = await kern(cmd, args ?? {});
+            if (!r.nicht) {
+              if (r.err !== undefined) throw r.err;
+              return r.ok;
+            }
           }
           if (cmd === "get_selected_model") return "";
           if (cmd === "meetings_is_recording") return false;
@@ -386,24 +399,6 @@ const open = async (page: Page) => {
   await page.locator("textarea").first().fill(ORIGINAL);
 };
 
-/** Ereignisse eines Übersetzungsauftrags tragen wie im Kern dessen Kennung
- *  (lva#1256): ohne Angabe die des letzten `tts_translate`-Aufrufs. */
-const mitKennung = async (page: Page, name: string, payload: unknown) => {
-  if (!name.startsWith("tts-translate-")) return payload;
-  const p = payload as Record<string, unknown>;
-  if ("kennung" in p) return payload;
-  const letzte = await page.evaluate(() =>
-    (
-      (window as unknown as { __calls: [string, Record<string, unknown>][] })
-        .__calls ?? []
-    )
-      .filter(([c]) => c === "tts_translate")
-      .at(-1),
-  );
-  if (!letzte) return payload;
-  const args = letzte[1] as { text: string; targetLang: string };
-  return { ...p, kennung: stromKennung(args.text, args.targetLang) };
-};
 const emit = async (page: Page, name: string, payload: unknown) => {
   const mit = await mitKennung(page, name, payload);
   return page.evaluate(
@@ -1304,10 +1299,27 @@ test("fremde Übersetzungsereignisse erreichen das Feld nicht (lva#1256)", async
   const editor = page.locator("textarea:visible").first();
   await expect(editor).toHaveValue("Good day.");
   await page.getByTestId("tts-action-translate").click();
-  const fremd = stromKennung("Ein ganz anderer Text.", "English");
-  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40, kennung: fremd });
-  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Fremd.", { kennung: fremd }));
-  await emit(page, "tts-translate-done", { kennung: fremd, text: "<Erzählerin> Fremd." });
+  // Fremd in beiden Formen: andere Vorlage und anderer Auftrag.
+  const fremd = {
+    kennung: stromKennung("Ein ganz anderer Text.", "English"),
+    auftrag: "fremder-auftrag",
+    tickets: ["fremder-auftrag"],
+  };
+  await emit(page, "tts-translate-start", {
+    total: 2,
+    chapters: 1,
+    totalChars: 40,
+    ...fremd,
+  });
+  await emit(
+    page,
+    "tts-translate-chunk",
+    abschnitt("<Erzählerin> Fremd.", fremd),
+  );
+  await emit(page, "tts-translate-done", {
+    ...fremd,
+    text: "<Erzählerin> Fremd.",
+  });
   await page.waitForTimeout(500);
   await expect(page.getByText("Fremd.", { exact: true })).toHaveCount(0);
   await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Eigen."));
@@ -2557,6 +2569,7 @@ test("eine überholte Fortschrittsantwort setzt den Teiltext nicht zurück (lva#
     page.evaluate(
       ([nr, partial]) =>
         (window as unknown as { __jobQueue: ((v: unknown) => void)[] }).__jobQueue[nr as number]({
+          jobId: "auftrag-1",
           lang: "English",
           textKey: "k",
           done: 1,
@@ -2575,7 +2588,14 @@ test("eine überholte Fortschrittsantwort setzt den Teiltext nicht zurück (lva#
   const seite = page.getByRole("document", { name: "Buchseiten" });
   await expect(seite).toHaveText("Eins.");
   const fortschritt = () =>
-    emit(page, "tts-transform-progress", { kind: "translation", done: 1, total: 4 });
+    // Wie der Kern: jedes Ereignis nennt seinen Auftrag.
+    emit(page, "tts-transform-progress", {
+      kind: "translation",
+      done: 1,
+      total: 4,
+      auftrag: "auftrag-1",
+      tickets: ["auftrag-1"],
+    });
   await fortschritt();
   await expect.poll(offen).toBeGreaterThan(1);
   const aelter = await offen();
@@ -3343,4 +3363,398 @@ test("Fassung v2 nicht lesbar: Fehler statt leerem Feld, „Erneut laden“ übe
   await expect(page.getByTestId("translation-load-error")).toHaveCount(0);
   await zumFeld(page);
   await expect(editor).toHaveValue("Good morning, old correction.");
+});
+
+// ---------------------------------------------------------------------------
+// lva#1256 (PR A, Abnahmeliste): Gegenläufe mit einem Kern, der das Neuladen
+// übersteht (kernFake.ts). Die Kennung A<n> nennt den Abnahmepunkt.
+
+const ALT = "Meine alte Fassung.";
+const NEUERE = "Neuere Fassung von anderswo.";
+
+const mitKern = async (page: Page, maschinell: string | null = "Good day.") => {
+  const kern = new KernFake({ p1: ORIGINAL });
+  await kern.verbinde(page);
+  if (maschinell !== null)
+    kern.maschinell.set(
+      JSON.stringify(["p1", ORIGINAL, "English"]),
+      maschinell,
+    );
+  return kern;
+};
+const oeffneUebersetzung = async (page: Page) => {
+  await page.goto("/");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Vorlesen", exact: true })
+    .click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  return zumFeld(page);
+};
+const karte = (page: Page) => page.getByTestId("correction-orphan");
+const fortschritt = (page: Page) => page.getByTestId("tts-translate-progress");
+/** Getippt, aber die Ablage hat vor dem Neuladen nicht geantwortet. */
+const tippeOhneBestaetigung = async (
+  page: Page,
+  kern: KernFake,
+  wert: string,
+) => {
+  const editor = page.locator("textarea:visible").first();
+  await expect(offen(page)).toHaveCount(1);
+  kern.halteAblage = true;
+  await editor.fill(wert);
+  await expect
+    .poll(
+      () => kern.aufrufe.filter(([c]) => c === "tts_store_translation").length,
+    )
+    .toBe(1);
+  // Die hängende Ablage kommt nie mehr an.
+  kern.verwerfeAblagen();
+};
+
+test("A1: verspäteter Start nach Abbruch und über 1.024 weiteren Starts beginnt nicht", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  kern.halteStarts = true;
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => kern.angekommen).toBe(1);
+  await page.clock.runFor(60_000);
+  await page.getByTestId("translation-status-cancel").click();
+  await page.clock.runFor(30_000);
+  await expect(fortschritt(page)).toHaveCount(0);
+  kern.weitereStarts("p1", 1025);
+  await kern.liefere();
+  await page.clock.runFor(30_000);
+  expect(kern.auftrag).toBeNull();
+});
+
+test("A1: verlorene Antwort und über 1.024 weitere Starts lassen das Feld nicht dauerhaft gesperrt", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  kern.verschluckeAntwort = true;
+  kern.statusGestoert = true;
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => kern.auftrag?.running ?? false).toBe(true);
+  kern.beende("Fertig übersetzt.");
+  kern.weitereStarts("p1", 1025);
+  kern.auftrag = null;
+  kern.auftraege = [];
+  kern.statusGestoert = false;
+  await page.clock.runFor(5 * 60_000);
+  await expect(fortschritt(page)).toHaveCount(0);
+  await zumFeld(page);
+  await expect(offen(page)).toHaveValue("Fertig übersetzt.");
+});
+
+test("A1: Neuladen vor Kernankunft entwertet den Start, er beginnt auch später nicht", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  kern.halteStarts = true;
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => kern.angekommen).toBe(1);
+  await neuOeffnen(page);
+  await zumFeld(page);
+  await expect(offen(page)).toHaveValue("Good day.");
+  await kern.liefere();
+  await page.waitForTimeout(500);
+  expect(kern.auftrag).toBeNull();
+});
+
+test("A1: Neuladen nach Kernankunft folgt dem laufenden Auftrag, das Feld bleibt gesperrt", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => kern.auftrag?.running ?? false).toBe(true);
+  await neuOeffnen(page);
+  await expect(fortschritt(page)).toBeVisible();
+  await expect(offen(page)).toHaveCount(0);
+});
+
+/** Auftrag A läuft, wird im Kern abgebrochen und beendet; dann läuft B mit
+ *  derselben Vorlage. */
+const aDannB = async (page: Page, kern: KernFake) => {
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => kern.auftrag?.running ?? false).toBe(true);
+  const a = kern.auftrag!;
+  kern.beende(null, "transform_cancelled");
+  await expect(fortschritt(page)).toHaveCount(0);
+  await page.getByTestId("tts-action-translate").click();
+  await expect
+    .poll(() => kern.auftrag !== a && !!kern.auftrag?.running)
+    .toBe(true);
+  await expect(fortschritt(page)).toBeVisible();
+  return a;
+};
+
+test("A2: verspäteter Teiltext von A erscheint nicht in B (gleiche Vorlage)", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  const a = await aDannB(page, kern);
+  await kern.ereignis(
+    page,
+    "tts-translate-chunk",
+    a,
+    abschnitt("Teiltext von A."),
+  );
+  await page.waitForTimeout(500);
+  await expect(page.getByText("Teiltext von A.")).toHaveCount(0);
+  expect(
+    await page
+      .locator("textarea")
+      .evaluateAll((alle) =>
+        alle.map((t) => (t as HTMLTextAreaElement).value).join("\n"),
+      ),
+  ).not.toContain("Teiltext von A.");
+});
+
+test("A2: spätes Ende von A beendet B nicht, auch bei gescheiterter Statusabfrage", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  const a = await aDannB(page, kern);
+  kern.statusGestoert = true;
+  await kern.ereignis(page, "tts-translate-done", a, {
+    ok: true,
+    lang: "English",
+  });
+  await page.clock.runFor(2 * 60_000);
+  await expect(fortschritt(page)).toBeVisible();
+  await expect(offen(page)).toHaveCount(0);
+});
+
+test("A2: nach dem Neuladen beendet das späte Ende von A den verfolgten Auftrag B nicht", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  const a = await aDannB(page, kern);
+  await neuOeffnen(page);
+  await expect(fortschritt(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  await kern.ereignis(page, "tts-translate-done", a, {
+    ok: true,
+    lang: "English",
+  });
+  await page.waitForTimeout(800);
+  await expect(fortschritt(page)).toBeVisible();
+  await expect(offen(page)).toHaveCount(0);
+  // B selbst endet: dann wird frei.
+  const b = kern.auftrag!;
+  kern.beende("Ergebnis B.");
+  await kern.ereignis(page, "tts-translate-done", b, {
+    ok: true,
+    lang: "English",
+  });
+  await expect(fortschritt(page)).toHaveCount(0);
+});
+
+test("A2: Teiltext und Ende von A auf einer anderen Seite erreichen B nicht", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  kern.seiten.set("p2", {
+    titel: "Seite p2",
+    text: "Guten Abend.",
+    tab: "translation",
+  });
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => kern.auftrag?.running ?? false).toBe(true);
+  const a = kern.auftrag!;
+  kern.beende(null, "transform_cancelled");
+  await expect(fortschritt(page)).toHaveCount(0);
+  await page
+    .locator(".tts-pages__list")
+    .getByText("Seite p2", { exact: true })
+    .first()
+    .click();
+  await page.getByTestId("tts-action-translate").click();
+  await expect
+    .poll(() => kern.auftrag !== a && !!kern.auftrag?.running)
+    .toBe(true);
+  await expect(fortschritt(page)).toBeVisible();
+  await kern.ereignis(
+    page,
+    "tts-translate-chunk",
+    a,
+    abschnitt("Teiltext von A."),
+  );
+  await kern.ereignis(page, "tts-translate-done", a, {
+    ok: true,
+    lang: "English",
+  });
+  await page.waitForTimeout(800);
+  await expect(page.getByText("Teiltext von A.")).toHaveCount(0);
+  await expect(fortschritt(page)).toBeVisible();
+});
+
+test("A2: gemeinsamer Auftrag: nur sein eigenes Ende gibt das Feld frei", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const kern = await mitKern(page, null);
+  await page.goto("/");
+  await page
+    .getByRole("navigation")
+    .getByRole("button", { name: "Vorlesen", exact: true })
+    .click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => kern.auftrag?.running ?? false).toBe(true);
+  const a = kern.auftrag!;
+  kern.beende(null, "transform_cancelled");
+  await expect(fortschritt(page)).toHaveCount(0);
+  // Die Bibliothek bestellt denselben Text, die Ansicht schließt sich an.
+  const gemeinsam = kern.fremderAuftrag("p1", "bibliothek-1");
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(() => gemeinsam.tickets.length).toBe(2);
+  await expect(fortschritt(page)).toBeVisible();
+  kern.statusGestoert = true;
+  await kern.ereignis(page, "tts-translate-done", a, {
+    ok: true,
+    lang: "English",
+  });
+  await page.clock.runFor(2 * 60_000);
+  await expect(fortschritt(page)).toBeVisible();
+  kern.statusGestoert = false;
+  kern.beende("Gemeinsames Ergebnis.");
+  await kern.ereignis(page, "tts-translate-done", gemeinsam, {
+    ok: true,
+    lang: "English",
+  });
+  await page.clock.runFor(10_000);
+  await expect(fortschritt(page)).toHaveCount(0);
+  await zumFeld(page);
+  await expect(offen(page)).toHaveValue("Gemeinsames Ergebnis.");
+});
+
+test("A3: veraltete Vormerkung überschreibt keine neuere Korrektur, beide Fassungen bleiben erreichbar", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  await oeffneUebersetzung(page);
+  await tippeOhneBestaetigung(page, kern, ALT);
+  kern.schreibeFremd("p1", NEUERE);
+  await neuOeffnen(page);
+  await expect(karte(page)).toContainText(ALT);
+  await expect(karte(page)).toContainText(NEUERE);
+  expect(kern.feld("p1").wert).toBe(NEUERE);
+  await zumFeld(page);
+  await expect(offen(page)).toHaveValue(NEUERE);
+  // Bewusst übernehmen: erst jetzt ersetzt der eigene Text den gespeicherten.
+  await page.getByTestId("correction-orphan-takeover").click();
+  await expect.poll(() => kern.feld("p1").wert).toBe(ALT);
+  await expect(karte(page)).toHaveCount(0);
+  await expect(offen(page)).toHaveValue(ALT);
+});
+
+test("A3: nach einem Originalwechsel wird der offene Text angeboten statt geschrieben", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  await oeffneUebersetzung(page);
+  await tippeOhneBestaetigung(page, kern, ALT);
+  kern.aendereOriginal("p1", "Ganz neues Original.");
+  await neuOeffnen(page);
+  await expect(karte(page)).toContainText(ALT);
+  expect(
+    kern.satz({ pageId: "p1", text: ORIGINAL, targetLang: "English" }).wert,
+  ).toBeNull();
+});
+
+test("A3: Originalwechsel und Rückwechsel entwerten den alten Stand", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  await oeffneUebersetzung(page);
+  await tippeOhneBestaetigung(page, kern, ALT);
+  kern.aendereOriginal("p1", "Zwischendurch anders.");
+  kern.aendereOriginal("p1", ORIGINAL);
+  await neuOeffnen(page);
+  await expect(karte(page)).toContainText(ALT);
+  expect(kern.feld("p1").wert).toBeNull();
+});
+
+test("A3: eine unter derselben Kennung neu angelegte Seite bekommt den alten Text nicht", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  await oeffneUebersetzung(page);
+  await tippeOhneBestaetigung(page, kern, ALT);
+  await kern.rufe("pages_delete", { id: "p1" });
+  kern.seiten.set("p1", {
+    titel: "Seite p1",
+    text: ORIGINAL,
+    tab: "translation",
+  });
+  kern.saetze.clear();
+  await neuOeffnen(page);
+  await expect(karte(page)).toContainText(ALT);
+  expect(kern.feld("p1").wert).toBeNull();
+});
+
+test("A3: eine Vormerkung ohne Stand (früheres Format) wird angeboten statt geschrieben", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  kern.schreibeFremd("p1", NEUERE);
+  await page.addInitScript(
+    ([original, wert]) => {
+      if (localStorage.getItem("altbestand-gesetzt")) return;
+      localStorage.setItem("altbestand-gesetzt", "1");
+      localStorage.setItem(
+        "lv.korrektur.alt",
+        JSON.stringify({
+          schluessel: { seite: "p1", text: original, lang: "English" },
+          wert,
+          verwaist: false,
+        }),
+      );
+    },
+    [ORIGINAL, ALT] as const,
+  );
+  await oeffneUebersetzung(page);
+  await expect(karte(page)).toContainText(ALT);
+  expect(kern.feld("p1").wert).toBe(NEUERE);
+});
+
+test("A3: während eines Schreibens Getipptes behält seine Basis und wird ohne Konflikt abgelegt", async ({
+  page,
+}) => {
+  const kern = await mitKern(page);
+  const editor = await oeffneUebersetzung(page);
+  await expect(editor).toHaveValue("Good day.");
+  kern.halteAblage = true;
+  await editor.fill("Erste Fassung.");
+  await expect
+    .poll(
+      () => kern.aufrufe.filter(([c]) => c === "tts_store_translation").length,
+    )
+    .toBe(1);
+  await editor.fill("Zweite Fassung.");
+  kern.gibAblageFrei();
+  await expect.poll(() => kern.feld("p1").wert).toBe("Zweite Fassung.");
+  await expect(karte(page)).toHaveCount(0);
 });

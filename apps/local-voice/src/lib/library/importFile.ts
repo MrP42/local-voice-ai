@@ -17,7 +17,7 @@ import {
   tracksOf,
 } from "./books";
 import type { AudioGroup } from "./audioGroups";
-import { loescheSeite } from "../reader/korrekturAblageApp";
+import { ersetzeHoerbuch, loescheSeite } from "../reader/korrekturAblageApp";
 import { removeProgress, textProgressKey } from "./progress";
 import { primaryAudioKey } from "./editions";
 import { probeDuration } from "./probe";
@@ -223,15 +223,17 @@ export async function addToLibrary(
   book = saved.data;
 
   if (file.kind === "audio") {
-    const imported = await commands.libraryAudioImport(book.id, file.path);
-    if (imported.status !== "ok") {
-      // Neues Buch ohne jede Fassung wieder entfernen.
-      if (!current) await commands.libraryDelete(book.id);
-      throw new ImportError(imported.error);
-    }
-    book = imported.data;
-    // Neue Hördatei: alte Aufträge, Transkript und Hörposition passen nicht mehr.
-    if (current?.audio) await cleanupReplaced(current);
+    await ersetzeHoerbuch(current?.audio ? current : null, async () => {
+      const imported = await commands.libraryAudioImport(book.id, file.path);
+      if (imported.status !== "ok") {
+        // Neues Buch ohne jede Fassung wieder entfernen.
+        if (!current) await commands.libraryDelete(book.id);
+        throw new ImportError(imported.error);
+      }
+      book = imported.data;
+      // Neue Hördatei: alte Aufträge, Transkript und Hörposition passen nicht mehr.
+      if (current?.audio) await cleanupReplaced(current);
+    });
     if (transcribe && book.audio_path && book.audio) {
       // Ein Hörbuch, keine Gesprächsaufnahme: keine Einwilligung nötig. Lange
       // Dateien laufen in Abschnitten (lva#208).
@@ -613,14 +615,20 @@ export async function addAudioGroup(
   book = saved.data;
 
   const hadAudio = !!current?.audio;
-  const imported = await commands.libraryAudioImportTracks(book.id, paths, append);
-  if (imported.status !== "ok") {
-    if (!current) await commands.libraryDelete(book.id);
-    throw new ImportError(imported.error);
-  }
-  book = imported.data;
-  // Ersetztes Hörbuch: alte Aufträge, Transkript und Hörposition passen nicht mehr.
-  if (hadAudio && !append && current) await cleanupReplaced(current);
+  await ersetzeHoerbuch(hadAudio && !append ? current : null, async () => {
+    const imported = await commands.libraryAudioImportTracks(
+      book.id,
+      paths,
+      append,
+    );
+    if (imported.status !== "ok") {
+      if (!current) await commands.libraryDelete(book.id);
+      throw new ImportError(imported.error);
+    }
+    book = imported.data;
+    // Ersetztes Hörbuch: alte Aufträge, Transkript und Hörposition passen nicht mehr.
+    if (hadAudio && !append && current) await cleanupReplaced(current);
+  });
 
   if (transcribe) {
     const withJobs = await transcribeTracks(
@@ -660,7 +668,10 @@ export async function cleanupReplaced(before: LibraryBook): Promise<void> {
     : before.audio?.transcript_page_id;
   if (transcript && (before.text?.origin === "transcript" || before.text?.page_id !== transcript)) {
     removeProgress(textProgressKey(transcript));
-    await loescheSeite(transcript);
+    await loescheSeite(transcript, {
+      grund: "ersetzt",
+      herkunft: { buch: before.id, titel: before.title, seite: transcript },
+    });
   }
 }
 
@@ -675,12 +686,16 @@ export async function importAudioParts(
   append: boolean,
 ): Promise<LibraryBook> {
   const before = (await freshBook(book.id)) ?? book;
-  const r =
-    paths.length === 1 && !append
-      ? await commands.libraryAudioImport(book.id, paths[0])
-      : await commands.libraryAudioImportTracks(book.id, paths, append);
-  if (r.status === "error") throw new ImportError(r.error);
-  if (before.audio && !append) await cleanupReplaced(before);
+  const ersetzt = !!before.audio && !append;
+  const r = await ersetzeHoerbuch(ersetzt ? before : null, async () => {
+    const r =
+      paths.length === 1 && !append
+        ? await commands.libraryAudioImport(book.id, paths[0])
+        : await commands.libraryAudioImportTracks(book.id, paths, append);
+    if (r.status === "error") throw new ImportError(r.error);
+    if (ersetzt) await cleanupReplaced(before);
+    return r;
+  });
   // Nur beim ersten Hörbuch: wer das Cover bewusst entfernt hat, bekommt es
   // beim Anhängen oder Ersetzen nicht ungefragt zurück.
   const withCover = before.audio ? r.data : await adoptAudioCover(r.data);

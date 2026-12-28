@@ -272,6 +272,9 @@ fn gesperrt<T>(
     let _umbau = pages::umbau_beginnen();
     let _library = crate::library::sync_lock();
     let _pages = pages::lock();
+    // Rücksicherung und Umbau können ältere Seitenstände zurückbringen: kein
+    // früherer Übersetzungsstand darf damit wieder gelten (lva#1256).
+    crate::managers::tts::feld::KERN.entwerte_alle(&crate::managers::tts::feld::ordner(&data))?;
     let ergebnis = lauf(&data);
     fundortkarte_neu(&data);
     // Seitenordner können umgezogen sein: die Oberfläche holt gemerkte Pfade

@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { stromKennung } from "../src/lib/reader/stromKennung";
+import { mitKennung } from "./kernEreignisse";
 
 // Buchübersetzung im Vorlesemodul: Ergebnis streamt abschnittsweise auf die
 // Übersetzungsseite, feine Fortschrittszeile, Fortsetzen nach Fehler.
@@ -240,24 +240,6 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-/** Ereignisse eines Übersetzungsauftrags tragen wie im Kern dessen Kennung
- *  (lva#1256): ohne Angabe die des letzten `tts_translate`-Aufrufs. */
-const mitKennung = async (page: Page, name: string, payload: unknown) => {
-  if (!name.startsWith("tts-translate-")) return payload;
-  const p = payload as Record<string, unknown>;
-  if ("kennung" in p) return payload;
-  const letzte = await page.evaluate(() =>
-    (
-      (window as unknown as { __calls: [string, Record<string, unknown>][] })
-        .__calls ?? []
-    )
-      .filter(([c]) => c === "tts_translate")
-      .at(-1),
-  );
-  if (!letzte) return payload;
-  const args = letzte[1] as { text: string; targetLang: string };
-  return { ...p, kennung: stromKennung(args.text, args.targetLang) };
-};
 const emit = async (page: Page, name: string, payload: unknown) => {
   const mit = await mitKennung(page, name, payload);
   return page.evaluate(

@@ -626,7 +626,10 @@ pub fn pages_rename(app: AppHandle, id: String, title: String) -> Result<(), Str
 pub fn pages_delete(app: AppHandle, id: String) -> Result<(), String> {
     let _guard = lock();
     // Liegt die Seite doppelt vor, wird nichts gelöscht (Fehler mit allen Pfaden).
-    if let Some(dir) = page_lookup(&app, &id)? {
+    let found = page_lookup(&app, &id)?;
+    // Kein früherer Übersetzungsstand gilt für eine neue Seite gleicher Kennung.
+    uebersetzungsstand_entwerten(&app, &id)?;
+    if let Some(dir) = found {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("could not delete page: {e}"))?;
     }
     let mut index = load_index(&app)?;
@@ -681,7 +684,48 @@ pub fn page_state_save(app: AppHandle, id: String, state: String) -> Result<(), 
     let _guard = lock();
     let dir = page_path_or_new(&app, &id)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create page dir: {e}"))?;
+    original_vermerken(&app, &id, &dir, &state)?;
     write_state_merged(&dir, &state)
+}
+
+/// Vor dem Schreiben eines Seitenstands (lva#1256): ändert sich das Original,
+/// gelten frühere Übersetzungsstände dieser Seite nicht mehr.
+fn original_vermerken(app: &AppHandle, id: &str, dir: &Path, neu: &str) -> Result<(), String> {
+    use crate::managers::tts::feld;
+    let Ok(alt) = state_lesen(dir) else {
+        // Nicht lesbar: das Schreiben scheitert gleich darauf selbst.
+        return Ok(());
+    };
+    feld::KERN.seite_gespeichert(
+        &feld::ordner(&data_root(app)?),
+        id,
+        &feld::original_aus(&alt),
+        &feld::original_aus(neu),
+    )
+}
+
+/// Seite gelöscht oder von außen ersetzt (Geräte-Sync).
+pub(crate) fn uebersetzungsstand_entwerten(app: &AppHandle, id: &str) -> Result<(), String> {
+    use crate::managers::tts::feld;
+    feld::KERN.entwerte_seite(&feld::ordner(&data_root(app)?), id)
+}
+
+/// Original der Seite, wie es gerade gespeichert ist. Der Aufrufer hält die
+/// Seitensperre, wenn dazwischen nichts passieren darf.
+pub(crate) fn original_der_seite(
+    app: &AppHandle,
+    id: &str,
+) -> Result<crate::managers::tts::feld::Platte, String> {
+    use crate::managers::tts::feld::{original_aus, Platte};
+    let _guard = lock_lesend()?;
+    if !load_index(app)?.pages.iter().any(|p| p.id == id) {
+        return Ok(Platte::Fehlt);
+    }
+    let roh = match page_lookup(app, id)? {
+        Some(dir) => state_lesen(&dir)?,
+        None => String::new(),
+    };
+    Ok(Platte::Original(original_aus(&roh)))
 }
 
 #[tauri::command]

@@ -14,7 +14,8 @@ import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
 import i18n from "@/i18n";
 import { KORREKTUR_FRIST_MS, appAblage } from "@/lib/reader/korrekturAblageApp";
-import { stromKennung } from "@/lib/reader/stromKennung";
+import { neueStartKennung, type OffenerStart } from "@/lib/reader/offeneStarts";
+import { beantrageStart } from "@/lib/reader/startAbsicht";
 import { markTranslated } from "./versions";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
@@ -56,8 +57,8 @@ let counter = 0;
 const cancelled = new Set<string>();
 /** Nur während des eigenen Aufrufs zählen Übersetzungsschritte (Vorlesen meldet dieselben Events). */
 let ownTranslation: string | null = null;
-/** Kennung des eigenen Übersetzungsstroms (Text + Zielsprache, wie im Kern). */
-let ownKennung: string | null = null;
+/** Der eigene Start: seine Kennung steht an jedem Ereignis seines Auftrags. */
+let ownStart: OffenerStart | null = null;
 let ownKi: string | null = null;
 const BUSY_RETRY_MS = 4000;
 
@@ -96,18 +97,28 @@ const update = (id: string, patch: Partial<BookJob>) => {
 const lane = (kind: BookJobKind) => (kind === "translation" ? "t" : "k");
 
 /** Kennung des eigenen Kern-Auftrags erfragen, solange der Aufruf läuft: er
- *  muss zu GENAU dieser Seite gehören (lva#1256). */
+ *  muss den eigenen Start führen (lva#1256). */
 async function erfrageKennung(
   job: BookJob,
-  text: string,
+  start: OffenerStart,
   offen: () => boolean,
 ) {
   for (let warte = 500; offen(); warte = Math.min(warte * 2, 5000)) {
     const stand = await commands
-      .ttsTranslateJob(text, job.target!, null)
+      .ttsTranslateJob(
+        start.original,
+        start.lang,
+        start.jobId,
+        job.pageId,
+        start.erwartet,
+      )
       .catch(() => null);
     if (!offen()) return;
-    if (stand?.running && stand.jobId && stand.pageId === job.pageId) {
+    if (
+      stand?.running &&
+      stand.jobId &&
+      (stand.tickets?.includes(start.jobId) || stand.pageId === job.pageId)
+    ) {
       update(job.id, { kernId: stand.jobId });
       return;
     }
@@ -129,11 +140,11 @@ function bindEvents() {
       if (run) update(run.id, { done: e.payload.done, total: e.payload.total });
     },
   );
-  void listen<{ index: number; total: number; kennung?: string }>(
+  void listen<{ index: number; total: number; tickets?: string[] }>(
     "tts-translate-chunk",
     (e) => {
       // Nur Abschnitte des eigenen Auftrags zählen (lva#1256).
-      if (e.payload.kennung !== ownKennung) return;
+      if (!ownStart || !e.payload.tickets?.includes(ownStart.jobId)) return;
       const run = jobs.find((j) => j.id === ownTranslation);
       if (run)
         update(run.id, {
@@ -178,22 +189,33 @@ async function run(job: BookJob): Promise<BookJobResult> {
         if (cancelled.has(job.id))
           return { status: "error", error: "cancelled" };
         ownTranslation = job.id;
-        ownKennung = stromKennung(text, job.target!);
+        const start: OffenerStart = {
+          jobId: neueStartKennung(),
+          original: text,
+          lang: job.target!,
+          seite: job.pageId,
+          erwartet: null,
+        };
+        ownStart = start;
         let offen = true;
         try {
+          const absicht = await beantrageStart(start);
+          if (cancelled.has(job.id))
+            return { status: "error", error: "cancelled" };
+          if (!absicht.ok) return { status: "error", error: absicht.fehler };
           const aufruf = commands.ttsTranslate(
             text,
             job.target!,
             job.pageId,
-            null,
+            start.jobId,
           );
           update(job.id, { imKern: true });
-          void erfrageKennung(job, text, () => offen);
+          void erfrageKennung(job, start, () => offen);
           return await aufruf;
         } finally {
           offen = false;
           ownTranslation = null;
-          ownKennung = null;
+          ownStart = null;
           update(job.id, { imKern: false, kernId: undefined });
         }
       });
@@ -275,8 +297,17 @@ export function cancelBookJob(id: string) {
   // Wartet der Auftrag noch auf einen Lauf aus dem Vorlesen, reicht die Marke;
   // sonst würde der fremde Lauf mit abgebrochen.
   if (job.kind === "translation") {
-    if (ownTranslation === id && job.kernId)
-      void commands.ttsTransformCancel("translation", job.kernId);
+    if (ownTranslation !== id || !ownStart) return;
+    // Den eigenen Start widerrufen: er beginnt dann auch nicht mehr, wenn er
+    // erst noch ankommt.
+    ownStart.widerrufen = true;
+    void commands.ttsTranslateRevoke(
+      ownStart.seite,
+      ownStart.original,
+      ownStart.lang,
+      ownStart.jobId,
+    );
+    if (job.kernId) void commands.ttsTransformCancel("translation", job.kernId);
   } else if (ownKi === id) void commands.bookAiCancel();
 }
 

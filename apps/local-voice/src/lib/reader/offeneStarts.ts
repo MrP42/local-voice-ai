@@ -7,6 +7,11 @@ export type OffenerStart = {
   jobId: string;
   original: string;
   lang: string;
+  seite: string | null;
+  /** Stand, auf dem die Startabsicht aufbaut; `null`: noch keine abgegeben. */
+  erwartet: number | null;
+  /** Abbruch verlangt: keine weitere Absicht, kein Aufruf mehr. */
+  widerrufen?: boolean;
 };
 
 const offene = new Map<string, OffenerStart>();
@@ -18,6 +23,9 @@ export const neueStartKennung = (): string =>
 export const merkeStart = (start: OffenerStart) => {
   offene.set(start.jobId, start);
 };
+
+export const offenerStart = (jobId: string): OffenerStart | null =>
+  offene.get(jobId) ?? null;
 
 export const erledigeStart = (jobId: string) => {
   offene.delete(jobId);

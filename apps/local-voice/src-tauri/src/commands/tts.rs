@@ -314,14 +314,79 @@ pub async fn tts_translate(
     text: String,
     target_lang: String,
     page_id: Option<String>,
-    job_id: Option<String>,
+    job_id: String,
 ) -> Result<String, String> {
-    if let Some(kennung) = job_id.as_deref() {
-        crate::translator::startkennung_pruefen(kennung)?;
-    }
+    crate::translator::startkennung_pruefen(&job_id)?;
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_text(&text, &target_lang, page_id.as_deref(), job_id.as_deref())
+    tts.translate_text(&text, &target_lang, page_id.as_deref(), &job_id)
         .await
+}
+
+/// Eine Ansicht wurde (neu) geladen (lva#1256): frühere, noch nicht begonnene
+/// Starts sind damit entwertet. Liefert die Nummer dieser Ansicht.
+#[tauri::command]
+#[specta::specta]
+pub fn tts_ui_loaded(app: AppHandle) -> u32 {
+    app.state::<Arc<TtsManager>>().ansicht_geladen()
+}
+
+/// Stand eines Übersetzungsfelds. Die Oberfläche holt ihn, BEVOR sie den
+/// Inhalt liest oder einen Start beantragt.
+#[tauri::command]
+#[specta::specta]
+pub fn tts_correction_base(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+) -> Result<crate::managers::tts::feld::KorrekturBasis, String> {
+    app.state::<Arc<TtsManager>>()
+        .korrektur_basis(page_id.as_deref(), &text, &target_lang)
+}
+
+/// Startabsicht dauerhaft festhalten, bevor `tts_translate` aufgerufen wird.
+/// `erwartet` ist der Stand aus `tts_correction_base`; hat er sich geändert,
+/// wird abgelehnt. Liefert den neuen Stand.
+#[tauri::command]
+#[specta::specta]
+pub fn tts_translate_intent(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+    job_id: String,
+    erwartet: u32,
+    sitzung: u32,
+) -> Result<u32, String> {
+    crate::translator::startkennung_pruefen(&job_id)?;
+    app.state::<Arc<TtsManager>>().translate_intent(
+        page_id.as_deref(),
+        &text,
+        &target_lang,
+        &job_id,
+        erwartet,
+        sitzung,
+    )
+}
+
+/// Einen eigenen Start zurücknehmen: kommt er noch an, beginnt nichts; läuft
+/// er, endet er nach seinem Block.
+#[tauri::command]
+#[specta::specta]
+pub fn tts_translate_revoke(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+    job_id: String,
+) -> Result<(), String> {
+    crate::translator::startkennung_pruefen(&job_id)?;
+    app.state::<Arc<TtsManager>>().revoke_translation(
+        page_id.as_deref(),
+        &text,
+        &target_lang,
+        &job_id,
+    )
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
@@ -336,9 +401,16 @@ pub fn tts_translate_job(
     text: String,
     target_lang: String,
     job_id: Option<String>,
+    page_id: Option<String>,
+    erwartet: Option<u32>,
 ) -> Option<crate::translator::TranslateJob> {
-    app.state::<Arc<TtsManager>>()
-        .translate_job_for(&text, &target_lang, job_id.as_deref())
+    app.state::<Arc<TtsManager>>().translate_job_for(
+        &text,
+        &target_lang,
+        job_id.as_deref(),
+        page_id.as_deref(),
+        erwartet,
+    )
 }
 
 /// Liegt fuer diesen Text in dieser Sprache schon eine Uebersetzung bereit?
@@ -372,12 +444,16 @@ pub fn tts_store_translation(
     text: String,
     target_lang: String,
     translation: String,
-) -> Result<(), String> {
+    basis: Option<crate::managers::tts::feld::KorrekturBasis>,
+    vorgaenger: Vec<String>,
+) -> Result<crate::managers::tts::feld::Abgelegt, String> {
     app.state::<Arc<TtsManager>>().save_corrected_translation(
         &page_id,
         &text,
         &target_lang,
         &translation,
+        basis.as_ref(),
+        &vorgaenger,
     )
 }
 
