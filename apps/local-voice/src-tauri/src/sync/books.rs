@@ -1162,6 +1162,11 @@ fn apply_book_on(
     // Server wieder (anderes Gerät hat es wiederhergestellt), kehrt der Papierkorb-Ordner
     // samt Fassungen zurück, statt daneben einen leeren Ordner anzulegen; die Seiten
     // des Buchs sind damit wieder auffindbar. Danach wird wie gewohnt angeglichen.
+    // Ein Ordner ohne Buchdaten (Rest eines gescheiterten Imports) blockiert das
+    // Zurückholen nicht: er wird gesichert beiseitegelegt (lva#1284).
+    if dir.exists() && root.join(TRASH).join(id).join("buch.json").is_file() {
+        library::orphan_aside(&root, &dir, id)?;
+    }
     if !dir.exists() {
         let korb = root.join(TRASH).join(id);
         if crate::library_layout::loeschung_offen(&korb)? {

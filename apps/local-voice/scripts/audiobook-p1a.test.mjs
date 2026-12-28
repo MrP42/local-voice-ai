@@ -380,3 +380,16 @@ test("an unchanged page is restored before releasing a failed adoption", async (
   assert.equal(actual.page.text, "before");
   assert.deepEqual(actual.calls, ["claimed", "write-page", "write-page", "released"]);
 });
+
+test("a failed audiobook import never deletes the book folder (lva#1284), with counterprobe", () => {
+  for (const name of ["export async function addToLibrary", "export async function addAudioGroup"]) {
+    const start = imports.indexOf(name);
+    assert.ok(start >= 0, name);
+  }
+  assert.doesNotMatch(imports, /commands\.libraryDelete\(/);
+  const counter = imports.replace(
+    "throw new ImportError(imported.error);",
+    "await commands.libraryDelete(book.id);\n    throw new ImportError(imported.error);",
+  );
+  assert.match(counter, /commands\.libraryDelete\(/, "the probe must detect a reintroduced deletion");
+});
