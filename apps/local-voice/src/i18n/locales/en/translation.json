@@ -9309,6 +9309,7 @@
         "ziel_fenster": "The size of this model's context window is not known. Nothing was sent. Enter the model's context limit under Settings > AI models & providers.",
         "ziel_lokal": "The local model is not ready right now. Nothing was sent. Wait a moment and ask again, or choose another model.",
         "modell_unlesbar": "The model choice of this room cannot be read. Nothing was sent. Choose a model for the room above.",
+        "modell_fehlt": "The selected model is unavailable or not permitted for this room. Please choose a local model. Nothing was sent.",
         "modell": "The model did not answer. No answer was kept. Ask the question again or choose another model.",
         "verspaetet": "The answer came too late: the selection in the project changed while it was being written. Nothing was kept.",
         "zeitueberschreitung": "The model took too long (more than five minutes). The answer was discarded and nothing was spoken. Ask the question again, choose a smaller project context or use a faster model.",
@@ -11059,6 +11060,7 @@
       "projekt.ziel_fenster": "The size of this model’s context window is not known. Enter the model’s context limit in the settings. Nothing was sent.",
       "projekt.ziel_compliance": "The selected model is not permitted by the organisation’s rules. Nothing was sent. Choose another model.",
       "projekt.modell_unlesbar": "The model choice of this room cannot be read. Nothing was sent. Choose a model for the room above.",
+      "projekt.modell_fehlt": "The selected model is unavailable or not permitted for this room. Please choose a local model. Nothing was sent.",
       "projekt.ungueltig": "The project is not available right now. Nothing was sent. Open the project and check that it still exists.",
       "projekt.anfrage": "The request was incomplete. Nothing was sent. Please try again.",
       "projekt.stand_veraltet": "The selection in the project changed since it was displayed. Nothing was sent. Look at the current selection and start again.",
@@ -11937,8 +11939,8 @@
         "fenster": "The context window size of {{modell}} is unknown. Nothing is sent until then.",
         "sonst": "{{modell}} is not available. Nothing is sent until then."
       },
-      "fehlt": "The model chosen for this room, “{{name}}”, is no longer available. The app default applies ({{standard}}). Conversations and sources stay unchanged.",
-      "fehltKurz": "The model chosen for this room, “{{name}}”, is no longer available.",
+      "gesperrt": "The selected model is unavailable or not permitted for this room. Please choose a local model. Nothing was sent.",
+      "gewaehltWar": "The chosen model was “{{name}}”.",
       "unlesbar": "The stored model choice cannot be read. Nothing is sent until you choose again. The old file is kept."
     },
     "titel": "Projects",

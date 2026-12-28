@@ -15,7 +15,8 @@ export interface ActiveLlm {
 
 /**
  * Der Sprecher des Gesprächs: Modell der Funktion „Sprachgespräch“, sonst das Standardmodell.
- * `raumModell`: im Projekt das am Raum wirksame Modell (lva#1242 X3).
+ * `raumModell`: im Projekt das am Raum wirksame Modell (lva#1242 X3); `null`: dort darf gerade an
+ * keines gesendet werden.
  */
 export function useActiveLlm(raumModell?: string | null): ActiveLlm {
   const { getSetting } = useSettings();
@@ -27,7 +28,7 @@ export function useActiveLlm(raumModell?: string | null): ActiveLlm {
     llm_models: models,
     llm_connections: connections,
   });
-  const activeId = raumModell ?? global;
+  const activeId = raumModell === undefined ? global : raumModell;
   return useMemo(() => {
     const model = models.find((m) => m.id === activeId);
     const connection = model

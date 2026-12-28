@@ -91,7 +91,7 @@ export function useModellfenster(raumModell?: string | null): Modellfenster {
     llm_models: models,
     llm_connections: connections,
   });
-  const aktiv = raumModell ?? global;
+  const aktiv = raumModell === undefined ? global : raumModell;
   return useMemo(() => {
     const m = models.find((x) => x.id === aktiv);
     if (!m) return { tokens: STANDARD_FENSTER, modell: null };

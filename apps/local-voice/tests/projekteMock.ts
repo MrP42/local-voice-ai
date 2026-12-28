@@ -596,9 +596,10 @@ export const installProjekteKontextMock = async (page: Page) => {
           ),
       );
       const klasse = K.modellKlasse;
+      const lokal = (m: any) =>
+        conns.find((c: any) => c.id === m.connection_id)?.kind === "local";
       const grund = (m: any) =>
-        conns.find((c: any) => c.id === m.connection_id)?.kind !== "local" &&
-        !["PUBLIC", "INTERNAL"].includes(klasse)
+        !lokal(m) && !["PUBLIC", "INTERNAL"].includes(klasse)
           ? "projekt.klasse_ziel"
           : null;
       const standard =
@@ -615,18 +616,20 @@ export const installProjekteKontextMock = async (page: Page) => {
             ? "raum"
             : "fehlt";
       const wirksam =
-        zustand === "unlesbar"
-          ? null
-          : zustand === "raum"
-            ? wahl.modell
-            : standard;
+        zustand === "raum"
+          ? wahl.modell
+          : zustand === "standard"
+            ? standard
+            : null;
       const m = an.find((x: any) => x.id === wirksam);
       const g =
         zustand === "unlesbar"
           ? "projekt.modell_unlesbar"
-          : m
-            ? grund(m)
-            : "projekt.kein_modell";
+          : zustand === "fehlt"
+            ? "projekt.modell_fehlt"
+            : m
+              ? grund(m)
+              : "projekt.kein_modell";
       return {
         zustand,
         gewaehlt: wahl?.modell ?? null,
@@ -638,7 +641,11 @@ export const installProjekteKontextMock = async (page: Page) => {
         klasse,
         zulaessig: !g,
         grund: g,
-        modelle: an.map((x: any) => ({ id: x.id, grund: grund(x) })),
+        modelle: an.map((x: any) => ({
+          id: x.id,
+          grund: grund(x),
+          lokal: lokal(x),
+        })),
       };
     };
 

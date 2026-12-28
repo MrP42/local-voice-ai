@@ -21,8 +21,8 @@
 
 use super::raum_modell::{Gespeichert, Wahl};
 use super::tor::{
-    klasse_zulaessig, Abbruch, Ziel, AUSGABE_VORGABE, CODE_KLASSE, CODE_MODELL_UNLESBAR,
-    FENSTER_LOKAL_VORGABE,
+    klasse_zulaessig, Abbruch, Ziel, AUSGABE_VORGABE, CODE_KLASSE, CODE_MODELL_FEHLT,
+    CODE_MODELL_UNLESBAR, FENSTER_LOKAL_VORGABE,
 };
 use crate::ablage::ki::ZielAnbieter;
 use crate::ablage::zusammenfuehren::Klasse as AblageKlasse;
@@ -63,7 +63,7 @@ pub fn datenklasse_max(
 
 /// Die Einstellungen mit der Modellwahl eines Raums als Modell der Funktion (lva#1242 X3). `None`, wenn
 /// es das Modell auf diesem Gerät nicht (mehr) gibt oder seine Verbindung nicht nutzbar ist: Dann
-/// gilt der Standard, und die Oberfläche sagt es. Geprüft wird die Nutzbarkeit, weil ein nur
+/// wird nichts gesendet, und die Oberfläche sagt es. Geprüft wird die Nutzbarkeit, weil ein nur
 /// ausgewähltes Modell ohne installierte CLI sonst still durch ein anderes ersetzt würde.
 pub fn raum_einstellungen(
     einstellungen: &AppSettings,
@@ -92,6 +92,31 @@ pub fn raum_einstellungen(
     Some(s)
 }
 
+/// Die Einstellungen, mit denen die Funktion sendet, auf Wunsch mit einem ausdrücklich genannten
+/// Modell (`None`, wenn es nicht wählbar ist).
+fn mit_modell(
+    einstellungen: &AppSettings,
+    funktion: &str,
+    modell: Option<&str>,
+) -> Option<AppSettings> {
+    let mut s = einstellungen.for_function(funktion);
+    if let Some(id) = modell {
+        if !s.llm_model_selectable(id) {
+            return None;
+        }
+        s.llm_active_model_id = Some(id.to_string());
+        s.sync_legacy_from_llm();
+    }
+    Some(s)
+}
+
+/// Läuft das Modell, an das die Funktion senden würde, auf diesem Gerät?
+fn ist_lokal(einstellungen: &AppSettings, funktion: &str, modell: Option<&str>) -> bool {
+    mit_modell(einstellungen, funktion, modell)
+        .and_then(|s| resolve_provider(&s).ok())
+        .is_some_and(|(p, _, _)| crate::managers::llm::is_local(&p))
+}
+
 /// Bestimmt das Ziel aus den Einstellungen. `heute` als `YYYY-MM-DD` (Alter der Anbieterangaben).
 /// `server_kontext`: Kontext des lokalen Servers in Token, falls bekannt; er begrenzt nur das Fenster
 /// eines lokalen Ziels. `pinned_local` setzt der Aufrufer nach dem Start des Servers.
@@ -105,14 +130,7 @@ pub fn aus_einstellungen(
     let kein_modell = Abbruch::ZielUnklar {
         code: CODE_KEIN_MODELL,
     };
-    let mut s = einstellungen.for_function(funktion);
-    if let Some(id) = modell {
-        if !s.llm_model_selectable(id) {
-            return Err(kein_modell.clone());
-        }
-        s.llm_active_model_id = Some(id.to_string());
-        s.sync_legacy_from_llm();
-    }
+    let s = mit_modell(einstellungen, funktion, modell).ok_or_else(|| kein_modell.clone())?;
     let (provider, name, schluessel) = resolve_provider(&s).map_err(|_| kein_modell)?;
     let lokal = crate::managers::llm::is_local(&provider);
     let bewertung = compliance::assess(
@@ -166,7 +184,7 @@ pub enum RaumModellZustand {
     Standard,
     /// Die am Raum gespeicherte Wahl.
     Raum,
-    /// Das gespeicherte Modell gibt es hier nicht (mehr): Es gilt der Standard.
+    /// Das gespeicherte Modell gibt es hier nicht (mehr): Es wird nichts gesendet.
     Fehlt,
     /// Die gespeicherte Wahl ist nicht lesbar: Es wird nichts gesendet.
     Unlesbar,
@@ -177,6 +195,8 @@ pub enum RaumModellZustand {
 pub struct RaumModellEintrag {
     pub id: String,
     pub grund: Option<String>,
+    /// Läuft das Modell auf diesem Gerät? Vorgeschlagen werden nur solche.
+    pub lokal: bool,
 }
 
 /// Stand der Modellwahl eines Raums für die Oberfläche (lva#1242 X3).
@@ -264,12 +284,9 @@ pub fn raum_sicht(
             Some(w.modell.clone()),
             ablehnung_wahl(einstellungen, w, klasse, heute),
         ),
-        _ => (
-            if wahl.is_some() {
-                RaumModellZustand::Fehlt
-            } else {
-                RaumModellZustand::Standard
-            },
+        Gespeichert::Wahl(_) => (RaumModellZustand::Fehlt, None, Some(CODE_MODELL_FEHLT)),
+        Gespeichert::Keine => (
+            RaumModellZustand::Standard,
             standard.clone(),
             ablehnung(einstellungen, None, klasse, heute),
         ),
@@ -282,6 +299,7 @@ pub fn raum_sicht(
             id: m.id.clone(),
             grund: ablehnung_wahl(einstellungen, &nur_modell(&m.id), klasse, heute)
                 .map(str::to_string),
+            lokal: ist_lokal(einstellungen, FN_VOICE_SPEAKER, Some(&m.id)),
         })
         .collect();
     RaumModellSicht {

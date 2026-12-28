@@ -9309,6 +9309,7 @@
         "ziel_fenster": "Für dieses Modell ist die Größe des Kontextfensters nicht bekannt. Es wurde nichts gesendet. Unter Einstellungen > KI-Modelle & Anbieter das Kontextlimit des Modells eintragen.",
         "ziel_lokal": "Das lokale Modell ist gerade nicht bereit. Es wurde nichts gesendet. Einen Moment warten und noch einmal fragen oder ein anderes Modell wählen.",
         "modell_unlesbar": "Die Modellwahl dieses Raums ist nicht lesbar. Es wurde nichts gesendet. Oben ein Modell für den Raum wählen.",
+        "modell_fehlt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
         "modell": "Das Modell hat nicht geantwortet. Es wurde keine Antwort übernommen. Die Frage noch einmal stellen oder ein anderes Modell wählen.",
         "verspaetet": "Die Antwort kam zu spät: Die Auswahl im Projekt hat sich geändert, während sie entstand. Es wurde nichts übernommen.",
         "zeitueberschreitung": "Das Modell hat zu lange gebraucht (mehr als fünf Minuten). Die Antwort wurde verworfen und nichts gesprochen. Die Frage noch einmal stellen, einen kleineren Projektkontext wählen oder ein schnelleres Modell nutzen.",
@@ -11059,6 +11060,7 @@
       "projekt.ziel_fenster": "Für dieses Modell ist die Größe des Kontextfensters nicht bekannt. Das Kontextlimit des Modells in den Einstellungen eintragen. Es wurde nichts gesendet.",
       "projekt.ziel_compliance": "Das gewählte Modell ist nach den Regeln der Organisation nicht zulässig. Es wurde nichts gesendet. Ein anderes Modell wählen.",
       "projekt.modell_unlesbar": "Die Modellwahl dieses Raums ist nicht lesbar. Es wurde nichts gesendet. Oben ein Modell für den Raum wählen.",
+      "projekt.modell_fehlt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
       "projekt.ungueltig": "Das Projekt ist gerade nicht verfügbar. Es wurde nichts gesendet. Das Projekt öffnen und prüfen, ob es noch vorhanden ist.",
       "projekt.anfrage": "Die Anfrage war unvollständig. Es wurde nichts gesendet. Bitte noch einmal versuchen.",
       "projekt.stand_veraltet": "Die Auswahl im Projekt hat sich seit der Anzeige geändert. Es wurde nichts gesendet. Die aktuelle Auswahl ansehen und noch einmal starten.",
@@ -11937,8 +11939,8 @@
         "fenster": "Für {{modell}} ist die Größe des Kontextfensters nicht bekannt. Bis dahin wird nichts gesendet.",
         "sonst": "{{modell}} steht nicht zur Verfügung. Bis dahin wird nichts gesendet."
       },
-      "fehlt": "Das für diesen Raum gewählte Modell „{{name}}“ ist nicht mehr vorhanden. Es gilt der Standard der App ({{standard}}). Gespräche und Quellen bleiben unverändert.",
-      "fehltKurz": "Das für diesen Raum gewählte Modell „{{name}}“ ist nicht mehr vorhanden.",
+      "gesperrt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
+      "gewaehltWar": "Gewählt war „{{name}}“.",
       "unlesbar": "Die gespeicherte Modellwahl kann nicht gelesen werden. Es wird nichts gesendet, bis du neu wählst. Die alte Datei bleibt erhalten."
     },
     "titel": "Projekte",

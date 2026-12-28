@@ -16082,7 +16082,11 @@ export type Rang = { nr: number; punkte: number; ausgeschlossen: boolean; begrue
 /**
  * Ein wählbares Modell und, falls der Raum es nicht annimmt, der Code der Ablehnung.
  */
-export type RaumModellEintrag = { id: string; grund: string | null }
+export type RaumModellEintrag = { id: string; grund: string | null;
+/**
+ * Läuft das Modell auf diesem Gerät? Vorgeschlagen werden nur solche.
+ */
+lokal: boolean }
 /**
  * Stand der Modellwahl eines Raums für die Oberfläche (lva#1242 X3).
  */
@@ -16124,7 +16128,7 @@ export type RaumModellZustand =
  */
 "raum" |
 /**
- * Das gespeicherte Modell gibt es hier nicht (mehr): Es gilt der Standard.
+ * Das gespeicherte Modell gibt es hier nicht (mehr): Es wird nichts gesendet.
  */
 "fehlt" |
 /**

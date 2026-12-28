@@ -97,7 +97,7 @@ export const ModelPicker: React.FC = () => {
     ? null
     : sicht?.zustand === "raum"
       ? (sicht.gewaehlt ?? STANDARD)
-      : sicht?.zustand === "standard" || sicht?.zustand === "fehlt"
+      : sicht?.zustand === "standard"
         ? STANDARD
         : null;
   const active = selectable.find((s) => s.model.id === speakerId) ?? null;
@@ -156,7 +156,7 @@ export const ModelPicker: React.FC = () => {
 
   const name = active
     ? modelLabel(active.model.remote_id, active.model.label)
-    : imRaum && sicht?.zustand === "unlesbar"
+    : imRaum && (sicht?.zustand === "unlesbar" || sicht?.zustand === "fehlt")
       ? t("projektRaum.modell.waehlen")
       : t("voiceCall.model.none");
   const standardModell = selectable.find((s) => s.model.id === sicht?.standard);

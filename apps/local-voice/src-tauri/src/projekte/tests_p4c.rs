@@ -3369,16 +3369,22 @@ async fn gespeicherte_raumwahl_geht_vor_dem_standard() {
 }
 
 #[tokio::test]
-async fn fehlendes_raummodell_nutzt_den_standard() {
-    let s = szene();
-    raum_setzen(&s, Gespeichert::Wahl(raum_wahl_von("weg")));
-    let f = s
-        .tor
-        .vor_versand(auftrag("r1", "g1", vec![], "F"))
-        .await
-        .unwrap();
-    assert!(!f.ziel.anbieter.lokal);
-    assert_eq!(s.ziele.aufrufe(), 1);
+async fn fehlendes_raummodell_sperrt_statt_zum_standard_zu_wechseln() {
+    // Entscheid b zu #1242: nie selbst wechseln, auch nicht zu einem zulässigen Standard.
+    for standard in [ziel(false), ziel(true)] {
+        let s = szene_mit(suite_projekt("INTERNAL"), standard, None);
+        raum_setzen(&s, Gespeichert::Wahl(raum_wahl_von("weg")));
+        let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+        assert_eq!(
+            r.err().map(String::from).as_deref(),
+            Some(
+                "projekt.modell_fehlt: Das gewählte Modell ist nicht verfügbar oder für diesen \
+                 Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet."
+            )
+        );
+        assert_eq!(s.ziele.aufrufe(), 0, "kein Ersatzziel");
+        assert_eq!(s.tor.offene_laeufe(), 0);
+    }
 }
 
 #[tokio::test]
@@ -3516,10 +3522,20 @@ fn raum_stand_nach_den_regeln_des_tors() {
     assert_eq!((c.zustand, c.zulaessig), (Z::Raum, true));
     assert_eq!(c.wirksam.as_deref(), Some("l:m"));
 
+    // Die Wahl gibt es nicht mehr: gesperrt, der Standard tritt nicht an ihre Stelle.
     let d = sicht(&Gespeichert::Wahl(raum_wahl_von("v:aus")), Klasse::Internal);
-    assert_eq!((d.zustand, d.zulaessig), (Z::Fehlt, true));
+    assert_eq!((d.zustand, d.zulaessig), (Z::Fehlt, false));
+    assert_eq!(d.grund.as_deref(), Some("projekt.modell_fehlt"));
     assert_eq!(d.gewaehlt.as_deref(), Some("v:aus"));
-    assert_eq!(d.wirksam.as_deref(), Some("v:m"));
+    assert_eq!(d.wirksam, None);
+    // Vorgeschlagen werden lokale Modelle: Die Sicht nennt, welche das sind.
+    assert_eq!(
+        d.modelle
+            .iter()
+            .map(|m| (m.id.as_str(), m.lokal))
+            .collect::<Vec<_>>(),
+        [("v:m", false), ("l:m", true)]
+    );
     assert_eq!(
         (d.name.as_deref(), d.label.as_deref()),
         (Some("r"), Some("L"))

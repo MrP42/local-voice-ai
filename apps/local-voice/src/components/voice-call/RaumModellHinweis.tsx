@@ -20,7 +20,7 @@ const MAX_VORSCHLAEGE = 3;
 /**
  * Sichtbarer Hinweis zur Modellwahl eines Raums (lva#1242 X3): das Modell ist für die Schutzklasse des
  * Raums nicht zulässig, nicht mehr vorhanden oder die gespeicherte Wahl nicht lesbar. Nichts wird still
- * ersetzt: die Person wählt ein zulässiges Modell oder übernimmt den Standard.
+ * ersetzt: vorgeschlagen werden lokale Modelle, gewählt wird nur auf Knopfdruck.
  */
 export const RaumModellHinweis: React.FC<{
   projektId: string;
@@ -78,7 +78,7 @@ export const RaumModellHinweis: React.FC<{
     : "";
   const wirksamName = name(sicht.wirksam) ?? t("voiceCall.model.none");
   const vorschlaege = sicht.modelle
-    .filter((m) => !m.grund && m.id !== sicht.wirksam && name(m.id))
+    .filter((m) => m.lokal && !m.grund && m.id !== sicht.wirksam && name(m.id))
     .slice(0, MAX_VORSCHLAEGE);
   const standardZulaessig =
     sicht.standard !== null &&
@@ -86,32 +86,26 @@ export const RaumModellHinweis: React.FC<{
   // „Standard übernehmen“ hebt die gespeicherte Wahl auf. Sinnvoll, wenn es eine gibt und der
   // Standard danach gelten darf (oder die Wahl ohnehin schon ins Leere zeigt).
   const standardAnbieten =
-    lage === "fehlt" ||
-    lage === "unlesbar" ||
-    (sicht.zustand === "raum" && standardZulaessig);
+    lage === "unlesbar" || (sicht.zustand !== "standard" && standardZulaessig);
+  // Ist die eigene Wahl des Raums verschwunden oder nicht zulässig, gilt der Wortlaut aus lva#1242.
+  const wahlGesperrt = lage !== null && sicht.zustand !== "standard";
 
   const text =
     lage === "unlesbar"
       ? t("projektRaum.modell.unlesbar")
-      : lage === "fehlt"
-        ? t("projektRaum.modell.fehlt", {
-            name: eigenName,
-            standard: name(sicht.standard) ?? t("voiceCall.model.none"),
-          })
-        : [
-            sicht.zustand === "fehlt"
-              ? t("projektRaum.modell.fehltKurz", { name: eigenName })
-              : null,
-            t(`projektRaum.modell.grund.${grundSchluessel(sicht.grund)}`, {
-              modell: wirksamName,
-              klasse: klassenName(sicht.klasse, t),
-            }),
-            vorschlaege.length === 0 && !standardAnbieten
-              ? t("projektRaum.modell.keinZulaessiges")
-              : null,
-          ]
-            .filter(Boolean)
-            .join(" ");
+      : [
+          wahlGesperrt
+            ? `${t("projektRaum.modell.gesperrt")} ${t("projektRaum.modell.gewaehltWar", { name: eigenName })}`
+            : t(`projektRaum.modell.grund.${grundSchluessel(sicht.grund)}`, {
+                modell: wirksamName,
+                klasse: klassenName(sicht.klasse, t),
+              }),
+          vorschlaege.length === 0 && !standardAnbieten
+            ? t("projektRaum.modell.keinZulaessiges")
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" ");
 
   return (
     <div className="flex flex-col gap-2 min-w-0">
@@ -130,19 +124,18 @@ export const RaumModellHinweis: React.FC<{
             {text}
           </MessageBarBody>
           <MessageBarActions>
-            {lage !== "fehlt" &&
-              vorschlaege.map((m) => (
-                <Button
-                  key={m.id}
-                  size="small"
-                  disabled={busy}
-                  data-testid="raum-modell-waehlen"
-                  data-modell={m.id}
-                  onClick={() => void waehlen(m.id)}
-                >
-                  {t("projektRaum.modell.verwenden", { name: name(m.id) })}
-                </Button>
-              ))}
+            {vorschlaege.map((m) => (
+              <Button
+                key={m.id}
+                size="small"
+                disabled={busy}
+                data-testid="raum-modell-waehlen"
+                data-modell={m.id}
+                onClick={() => void waehlen(m.id)}
+              >
+                {t("projektRaum.modell.verwenden", { name: name(m.id) })}
+              </Button>
+            ))}
             {standardAnbieten && (
               <Button
                 size="small"
@@ -153,7 +146,7 @@ export const RaumModellHinweis: React.FC<{
                 {t("projektRaum.modell.standardUebernehmen")}
               </Button>
             )}
-            {lage === "unzulaessig" && vorschlaege.length === 0 && (
+            {lage !== "unlesbar" && vorschlaege.length === 0 && (
               <Button
                 size="small"
                 data-testid="raum-modell-einrichten"
@@ -173,9 +166,8 @@ export const RaumModellHinweis: React.FC<{
 type Lage = "unlesbar" | "unzulaessig" | "fehlt";
 
 const lageVon = (s: RaumModellSicht): Lage | null => {
-  if (s.zustand === "unlesbar") return "unlesbar";
-  if (!s.zulaessig) return "unzulaessig";
-  return s.zustand === "fehlt" ? "fehlt" : null;
+  if (s.zustand === "unlesbar" || s.zustand === "fehlt") return s.zustand;
+  return s.zulaessig ? null : "unzulaessig";
 };
 
 const grundSchluessel = (grund: string | null): string => {

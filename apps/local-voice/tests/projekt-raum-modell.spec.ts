@@ -7,7 +7,7 @@ import {
 import { raumOeffnen } from "./projektRaumHelfer";
 
 // lva#1242 X3: Modell je Raum. Vorauswahl, Wechsel (gespeichert am Projekt), nicht zulässig
-// (sichtbarer Hinweis, nie still ersetzt), nicht mehr vorhanden (Rückkehr zum Standard).
+// (sichtbarer Hinweis, nie still ersetzt), nicht mehr vorhanden (gesperrt, lokales Modell vorschlagen).
 
 test.use({ timezoneId: "Europe/Berlin", locale: "de-DE" });
 
@@ -51,6 +51,10 @@ const setup = async (page: Page) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
 };
+
+// Wortlaut aus lva#1242 (Entscheid zu Frage b).
+const GESPERRT =
+  "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.";
 
 const picker = (page: Page) => page.getByTestId("model-picker");
 const hinweis = (page: Page) => page.getByTestId("raum-modell-hinweis");
@@ -202,7 +206,7 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     );
   });
 
-  test("Modell nicht mehr vorhanden: Hinweis, Standard gilt, Übernehmen verliert nichts", async ({
+  test("Modell nicht mehr vorhanden: gesperrt, der Standard tritt nicht an seine Stelle", async ({
     page,
   }) => {
     await setup(page);
@@ -216,7 +220,13 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     await expect(hinweis(page)).toHaveAttribute("data-lage", "fehlt");
     await expect(hinweis(page)).toContainText("Modell nicht mehr vorhanden");
     await expect(hinweis(page)).toContainText("Claude Opus 4.8");
-    await expect(picker(page)).toContainText("GPT-6.1-Terra");
+    await expect(hinweis(page)).toContainText(GESPERRT);
+    await expect(picker(page)).toContainText("Modell wählen");
+    await expect(picker(page)).not.toContainText("GPT-6.1-Terra");
+    // Vorgeschlagen wird nur ein lokales Modell, gewählt wird nichts von selbst.
+    await expect(page.getByTestId("raum-modell-waehlen")).toHaveText([
+      "Gemma 4 E2B verwenden",
+    ]);
     expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([]);
 
     await page.getByTestId("raum-modell-standard").click();
@@ -224,6 +234,7 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([
       { id: "p-fin", modell: null, effort: null },
     ]);
+    await expect(picker(page)).toContainText("GPT-6.1-Terra");
     await expect(page.getByTestId("projekt-eintrag")).toHaveCount(9);
     expect(await aufrufe(page, "llm_set_function_model")).toEqual([]);
   });

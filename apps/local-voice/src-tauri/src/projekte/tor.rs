@@ -60,6 +60,8 @@ pub const ENTZOGEN_ANTWORT_PROJEKT: &str =
 pub const CODE_KLASSE: &str = "projekt.klasse_ziel";
 /// Code, wenn die am Raum gespeicherte Modellwahl nicht lesbar ist (lva#1242 X3).
 pub const CODE_MODELL_UNLESBAR: &str = "projekt.modell_unlesbar";
+/// Das am Raum gewählte Modell gibt es nicht mehr oder ist nicht nutzbar (lva#1242 X3).
+pub const CODE_MODELL_FEHLT: &str = "projekt.modell_fehlt";
 /// Code, wenn die Ablage nicht lesbar ist.
 pub const CODE_ABLAGE: &str = "projekt.ablage";
 /// Code, wenn das Modell oder sein Sendeweg scheitert (derselbe wie im Sprachgespräch).
@@ -472,6 +474,11 @@ impl Abbruch {
             Abbruch::ZielUnklar { code } if *code == CODE_MODELL_UNLESBAR => {
                 "Die Modellwahl dieses Raums ist nicht lesbar. Bitte für den Raum ein Modell wählen. \
                  Es wurde nichts gesendet."
+                    .into()
+            }
+            Abbruch::ZielUnklar { code } if *code == CODE_MODELL_FEHLT => {
+                "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte \
+                 wählen Sie ein lokales Modell. Es wurde nichts gesendet."
                     .into()
             }
             Abbruch::ZielUnklar { .. } => {
@@ -981,10 +988,15 @@ impl ProjektTor {
                         code: CODE_MODELL_UNLESBAR,
                     })
                 }
+                // Nie selbst wechseln: Gibt es das gewählte Modell nicht, wird gesperrt.
                 Gespeichert::Wahl(w) => {
-                    if let Some(ziel) = self.ziele.ziel_raum(funktion, &w).await? {
-                        return Ok(ziel);
-                    }
+                    return self
+                        .ziele
+                        .ziel_raum(funktion, &w)
+                        .await?
+                        .ok_or(Abbruch::ZielUnklar {
+                            code: CODE_MODELL_FEHLT,
+                        })
                 }
             }
         }
