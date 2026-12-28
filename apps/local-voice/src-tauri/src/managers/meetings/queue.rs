@@ -3201,7 +3201,11 @@ mod tests {
         let a = r.started()[0].clone();
         let b = parts.iter().find(|id| **id != a).unwrap().clone();
         assert!(parts.contains(&a));
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Memory));
+        // Der Grund gilt je Takt; ein Takt mit belegter Datenbank nennt keinen.
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Memory),
+            "der andere Teil wartet auf Speicher",
+        );
         r.gate.store(true, Ordering::SeqCst);
         eventually(|| r.started().len() == 2, "Tor offen: der andere Teil beginnt");
         // Eine Besprechung dahinter wartet bei Einstellung 1, solange Teile laufen.
