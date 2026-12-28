@@ -116,6 +116,19 @@
   }
 }
 
+/* Symbole auf dem Pixelraster (lva#1314): lucide zeichnet auf 24 Einheiten mit
+   2 Einheiten Strich. Bei 125 % Windows-Skalierung sind 20px genau 25
+   Gerätepixel, die Linien liegen zwischen zwei Pixeln und bekommen graue Ränder.
+   19,2px sind 24 Gerätepixel. In @layer base, damit eigene Größen gewinnen. */
+@media (min-resolution: 1.24dppx) and (max-resolution: 1.26dppx) {
+  @layer base {
+    :where(svg.lucide[width="18"], svg.lucide[width="20"]) {
+      width: 19.2px;
+      height: 19.2px;
+    }
+  }
+}
+
 :root {
   /* Typography */
   font-size: 15px;

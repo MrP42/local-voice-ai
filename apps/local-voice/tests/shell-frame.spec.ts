@@ -128,6 +128,9 @@ async function setup(page: Page, theme: "light" | "dark") {
             ] };
           if (["tts_list_voices", "tts_list_voice_infos", "llm_ps", "tts_reading_list", "pages_list", "page_files", "tts_list_downloads", "llm_local_list"].includes(cmd)) return [];
           if (cmd.includes("history") || cmd.includes("models") || cmd.includes("devices") || cmd === "meetings_list") return [];
+          // Listen liefert der Kern immer als Liste, nie null (lva#1259).
+          if (cmd === "tts_list_voices" || cmd === "library_trash_list" || cmd === "library_backup_list")
+            return [];
           if (cmd === "get_custom_sounds") return { start: false, stop: false };
           return null;
         },
@@ -788,3 +791,20 @@ test("Update H3 UI: Fußleiste meldet Warten auf die Aufnahme als Status", async
   await expect(status).toHaveText("Wird nach der Aufnahme installiert …");
   await expect(status).toHaveAttribute("aria-live", "polite");
 });
+
+for (const [skalierung, geraetepixel] of [[1, 20], [1.25, 24], [1.5, 30]] as const) {
+  test.describe(`Skalierung ${skalierung * 100} %`, () => {
+    test.use({ deviceScaleFactor: skalierung });
+    // lucide zeichnet auf 24 Einheiten: nur 24 Geraetepixel treffen das Raster (lva#1314).
+    test(`Leistensymbole sind ${geraetepixel} Gerätepixel groß`, async ({ page }) => {
+      await setup(page, "dark");
+      await page.goto("/");
+      const symbole = page.locator(".workspace-nav__item svg");
+      await expect(symbole.first()).toBeVisible();
+      const breiten = await symbole.evaluateAll((alle) =>
+        alle.map((svg) => svg.getBoundingClientRect().width * window.devicePixelRatio),
+      );
+      for (const breite of breiten) expect(Math.abs(breite - geraetepixel)).toBeLessThan(0.1);
+    });
+  });
+}
