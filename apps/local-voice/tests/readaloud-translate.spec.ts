@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { titleId } from "../src/lib/kurzbuch/kurzbuch";
+import { stromKennung } from "../src/lib/reader/stromKennung";
 
 // Vorlesen: Übersetzung und Zusammenfassung zeigen Fortschritt und lassen sich
 // abbrechen, haben ein Menü (Skript prüfen …), und die Sprecher der Übersetzung
@@ -142,14 +143,77 @@ test.beforeEach(async ({ page }) => {
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          // lva#1256: die Auftragsabfrage scheitert.
+          if (cmd === "tts_translate_job" && w.__failJob) throw new Error("Abfrage gestört");
+          // lva#1256: der Aufruf selbst scheitert mit `Error` (bindings werfen weiter).
+          if (cmd === "tts_translate" && w.__throwTranslate) throw new Error("Brücke gestört");
+          if (cmd === "tts_store_translation" && w.__failStore) throw "Datenträger voll";
+          // lva#1256: Ablage je Seite und Sprache (window.__ablage). `__leseFehler`
+          // und `__halt` treffen eine Lesung, `__haltSpeichern` das nächste
+          // Ablegen; beide warten auf __finish("ablage:<Seite>|<Sprache>" bzw.
+          // "speichern").
+          if (w.__ablage && (cmd === "tts_cached_translation" || cmd === "tts_store_translation")) {
+            const a = args as { pageId?: string; targetLang: string; translation?: string };
+            const key = `${a.pageId}|${a.targetLang}`;
+            const ablage = w.__ablage as Record<string, string>;
+            if (cmd === "tts_store_translation") {
+              if (w.__haltSpeichern) {
+                w.__haltSpeichern = false;
+                await new Promise((resolve, reject) => {
+                  pending.speichern = { resolve, reject };
+                });
+              }
+              ablage[key] = String(a.translation);
+              return null;
+            }
+            if (w.__leseFehler === key) throw "Zwischenspeicher nicht lesbar";
+            if (w.__halt === key) {
+              w.__halt = null;
+              await new Promise((resolve, reject) => {
+                pending[`ablage:${key}`] = { resolve, reject };
+              });
+            }
+            return ablage[key] ?? null;
+          }
+          if (cmd === "pages_delete" && w.__pages) {
+            const id = (args as { id: string }).id;
+            w.__pages = (w.__pages as { id: string }[]).filter((x) => x.id !== id);
+            return null;
+          }
+          // Auftragsabfragen, die der Test einzeln beantwortet (in beliebiger Folge).
+          if (cmd === "tts_translate_job" && w.__jobQueue)
+            return new Promise((resolve) =>
+              (w.__jobQueue as ((v: unknown) => void)[]).push(resolve),
+            );
           if (cmd === "tts_translate" || cmd === "tts_summarize_text" || cmd === "book_ai_summarize")
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          if (cmd === "tts_store_translation" && w.__holdStore) {
+            // Das erste Ablegen hängt, bis der Test es freigibt; `__stored` ist
+            // der zuletzt fertig abgelegte Text (lva#1249).
+            const a = args as { translation: string };
+            if (!w.__storeHeld) {
+              w.__storeHeld = true;
+              return new Promise((resolve) => {
+                w.__releaseStore = () => {
+                  w.__stored = a.translation;
+                  resolve(null);
+                };
+              });
+            }
+            w.__stored = a.translation;
+            return null;
+          }
+          if (cmd === "tts_earlier_translation") return (w.__earlier as string | undefined) ?? null;
           if (cmd === "tts_translate_job" && w.__jobs) {
             // Laufende Übersetzung im Kern; die zweite Abfrage für den Text
             // mit `__holdJobFor` wartet, bis der Test sie auflöst (lva#1250).
-            const a = args as { text: string };
+            const a = args as { text: string; targetLang: string };
+            // `__jobLang`: nur diese Sprache hat einen Auftrag; `__hangJob`:
+            // die Abfrage antwortet nie; `__jobDone`: er läuft nicht mehr.
+            if (w.__jobLang && a.targetLang !== w.__jobLang) return null;
+            if (w.__hangJob) return new Promise(() => {});
             const hold = w.__holdJobFor as string | undefined;
             if (hold && a.text.includes(hold)) {
               w.__jobSeen = ((w.__jobSeen as number | undefined) ?? 0) + 1;
@@ -158,7 +222,11 @@ test.beforeEach(async ({ page }) => {
                   pending[cmd] = { resolve, reject };
                 });
             }
+            // lva#1256: Der Kern nennt Kennung und Seite des Auftrags
+            // (`__jobPageId`: ein Auftrag einer anderen Seite).
             return {
+              jobId: "auftrag-1",
+              pageId: (w.__jobPageId as string | undefined) ?? "p1",
               lang: "en",
               textKey: "k",
               done: 1,
@@ -167,16 +235,51 @@ test.beforeEach(async ({ page }) => {
               workers: [],
               partial: "",
               error: null,
-              running: true,
+              running: !w.__jobDone,
               warnings: [],
             };
           }
-          if (cmd === "tts_cached_translation") return (w.__cached as string | undefined) ?? null;
+          // window.__langStore: Ablage je Sprache; Ablegen hält __storeDelay ms
+          // (lva#1249, Sprachwechsel innerhalb der 600 ms).
+          if (cmd === "tts_store_translation" && w.__langStore) {
+            const a = args as { targetLang: string; translation: string };
+            const d = (w.__storeDelay as number | undefined) ?? 0;
+            if (d) await new Promise((res) => setTimeout(res, d));
+            (w.__langStore as Record<string, string>)[a.targetLang] = a.translation;
+            return null;
+          }
+          if (cmd === "tts_cached_translation" && w.__langStore) {
+            const lang = (args as { targetLang: string }).targetLang;
+            // window.__failLang: Nachschlagen dieser Sprache scheitert.
+            if (w.__failLang === lang) throw "Zwischenspeicher nicht lesbar";
+            // window.__holdLang: Nachschlagen dieser Sprache wartet auf
+            // __finish("lang:<Sprache>").
+            if (w.__holdLang === lang) {
+              w.__holdLang = null;
+              await new Promise((resolve, reject) => {
+                pending[`lang:${lang}`] = { resolve, reject };
+              });
+            }
+            return (w.__langStore as Record<string, string>)[lang] ?? null;
+          }
+          if (cmd === "tts_cached_translation") {
+            // window.__cachedHold: das Nachschlagen dieser Seite wartet auf
+            // __finish("cached:<Seite>", …) (lva#1249).
+            const seite = String((args as { pageId?: unknown } | undefined)?.pageId ?? "");
+            const hold = (w.__cachedHold as Record<string, boolean> | undefined) ?? {};
+            if (hold[seite])
+              return new Promise((resolve, reject) => {
+                pending[`cached:${seite}`] = { resolve, reject };
+              });
+            return (w.__cached as string | undefined) ?? null;
+          }
           // Seitenwechsel während laufender Aufträge (lva#1250).
           if (cmd === "tts_text_assist" || cmd === "tts_dictate_stop" || cmd === "tts_extract_url")
             return new Promise((resolve, reject) => {
               pending[cmd] = { resolve, reject };
             });
+          if (cmd === "tts_transform_cancel" && w.__cancelError)
+            throw w.__cancelError as string;
           if (cmd === "pages_create") {
             const neu = { id: "pn", title: String((args as { title?: string })?.title ?? "Neu") };
             w.__pages = [...((w.__pages as unknown[] | undefined) ?? []), neu];
@@ -204,11 +307,35 @@ const open = async (page: Page) => {
   await page.locator("textarea").first().fill(ORIGINAL);
 };
 
-const emit = (page: Page, name: string, payload: unknown) =>
-  page.evaluate(
-    ([name, payload]) => (window as unknown as { __emit: (n: string, p: unknown) => void }).__emit(name as string, payload),
-    [name, payload] as const,
+/** Ereignisse eines Übersetzungsauftrags tragen wie im Kern dessen Kennung
+ *  (lva#1256): ohne Angabe die des letzten `tts_translate`-Aufrufs. */
+const mitKennung = async (page: Page, name: string, payload: unknown) => {
+  if (!name.startsWith("tts-translate-")) return payload;
+  const p = payload as Record<string, unknown>;
+  if ("kennung" in p) return payload;
+  const letzte = await page.evaluate(() =>
+    (
+      (window as unknown as { __calls: [string, Record<string, unknown>][] })
+        .__calls ?? []
+    )
+      .filter(([c]) => c === "tts_translate")
+      .at(-1),
   );
+  if (!letzte) return payload;
+  const args = letzte[1] as { text: string; targetLang: string };
+  return { ...p, kennung: stromKennung(args.text, args.targetLang) };
+};
+const emit = async (page: Page, name: string, payload: unknown) => {
+  const mit = await mitKennung(page, name, payload);
+  return page.evaluate(
+    ([name, payload]) =>
+      (window as unknown as { __emit: (n: string, p: unknown) => void }).__emit(
+        name as string,
+        payload,
+      ),
+    [name, mit] as const,
+  );
+};
 const finish = (page: Page, cmd: string, value: unknown, error?: string) =>
   page.evaluate(
     ([cmd, value, error]) =>
@@ -227,9 +354,12 @@ test("Übersetzung zeigt den Fortschritt in Abschnitten und lässt sich abbreche
   // Heutige Anzeige: Balken mit Prozent und „Abschnitt x von y fertig“.
   await expect(fortschritt.getByRole("progressbar")).toBeVisible();
   await expect(fortschritt.getByText("Abschnitt 1 von 4 fertig")).toBeVisible();
-  await page.getByRole("button", { name: "Abbrechen" }).first().click();
+  // lva#1256: Den Knopf gibt es erst mit bestätigter Auftragskennung.
+  await expect(fortschritt.getByRole("button", { name: "Abbrechen" })).toHaveCount(0);
+  await setze(page, "__jobs", true);
+  await fortschritt.getByRole("button", { name: "Abbrechen" }).click();
   expect((await calls(page)).filter(([c]) => c === "tts_transform_cancel")).toEqual([
-    ["tts_transform_cancel", { kind: "translation" }],
+    ["tts_transform_cancel", { kind: "translation", jobId: "auftrag-1" }],
   ]);
   await finish(page, "tts_translate", null, "transform_cancelled");
   await expect(page.getByText("Abgebrochen.")).toBeVisible();
@@ -595,6 +725,49 @@ test("Rückgängig nach dem Seitenwechsel ändert Seite B nicht (lva#1250)", asy
   expect(await gespeichertFuerB(page, "Roher Text.")).toHaveLength(0);
 });
 
+test("ein verspätetes Nachschlagen für Seite A landet nicht auf Seite B mit gleichem Original (lva#1249)", async ({ page }) => {
+  await page.addInitScript((original) => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__pages = [
+      { id: "pa", title: "Seite A" },
+      { id: "pb", title: "Seite B" },
+    ];
+    w.__pageStates = {
+      pa: JSON.stringify({ text: original, tab: "translation" }),
+      pb: JSON.stringify({ text: original, tab: "translation" }),
+    };
+    w.__cachedHold = { pa: true };
+  }, ORIGINAL);
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await expect
+    .poll(async () =>
+      (await calls(page)).some(
+        ([c, a]) => c === "tts_cached_translation" && (a as { pageId?: string }).pageId === "pa",
+      ),
+    )
+    .toBe(true);
+  await page.locator(".tts-pages__list").getByText("Seite B", { exact: true }).first().click();
+  await expect
+    .poll(async () =>
+      (await calls(page)).some(
+        ([c, a]) => c === "tts_cached_translation" && (a as { pageId?: string }).pageId === "pb",
+      ),
+    )
+    .toBe(true);
+  await finish(page, "cached:pa", "<Erzählerin> Nur die Korrektur von A.");
+  await page.waitForTimeout(900);
+  await expect(page.getByText("Nur die Korrektur von A.")).toHaveCount(0);
+  await expect(page.locator("textarea").first()).not.toHaveValue(/Korrektur von A/);
+  const fuerB = (await calls(page)).filter(
+    ([c, a]) =>
+      (c === "tts_store_translation" || c === "page_state_save") &&
+      ((a as { pageId?: string; id?: string }).pageId ?? (a as { id?: string }).id) === "pb" &&
+      JSON.stringify(a).includes("Korrektur von A"),
+  );
+  expect(fuerB).toHaveLength(0);
+});
+
 test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht überschrieben", async ({ page }) => {
   await open(page);
   await page.getByRole("tab", { name: "Übersetzung" }).click();
@@ -609,10 +782,18 @@ test("eine korrigierte Übersetzung wird abgelegt und beim Neuladen nicht übers
     .toBeGreaterThan(0);
   const stored = (await calls(page)).filter(([c]) => c === "tts_store_translation").at(-1)!;
   expect(stored[1]).toMatchObject({
+    // Die Korrektur gehört der Seite (lva#1242): eine andere Seite mit gleichem
+    // Original sieht sie nicht.
+    pageId: expect.stringMatching(/\S/),
     text: ORIGINAL,
     targetLang: "English",
     translation: "<Erzählerin> Good morning, everyone.",
   });
+  // Auch das Nachschlagen fragt mit der Seite.
+  const lookups = (await calls(page)).filter(([c]) => c === "tts_cached_translation");
+  expect(lookups.length).toBeGreaterThan(0);
+  const seite = (stored[1] as { pageId?: unknown }).pageId;
+  for (const [, args] of lookups) expect((args as { pageId?: unknown }).pageId).toBe(seite);
 });
 
 test("eine unveränderte maschinelle Übersetzung wird nicht noch einmal abgelegt", async ({ page }) => {
@@ -663,6 +844,510 @@ test("eine aus dem Speicher geladene Übersetzung lässt sich nicht wegundo-n", 
   await expect(editor).toHaveValue("Hello there.");
   await editor.press("Control+z");
   await expect(editor).toHaveValue("Hello there.");
+});
+
+test("eine frühere Korrektur wird auch neben einer maschinellen Übersetzung angeboten und entfällt nach Bearbeitung (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__cached = "Good day.";
+    w.__earlier = "Hi there, my corrected text.";
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await expect(page.getByTestId("earlier-translation")).toBeVisible();
+  const frage = (await calls(page)).filter(([c]) => c === "tts_earlier_translation");
+  expect((frage[0]?.[1] as { pageId?: string | null })?.pageId).toBeTruthy();
+  // Neue Bearbeitung: das Angebot entfällt, ein späterer Klick kann nichts überschreiben.
+  await editor.fill("Good day, edited.");
+  await expect(page.getByTestId("earlier-translation")).toHaveCount(0);
+  await expect(editor).toHaveValue("Good day, edited.");
+});
+
+test("frühere Korrektur übernehmen und sofort weitertippen: die neue Bearbeitung bleibt (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__cached = "Good day.";
+    w.__earlier = "Hi there, my corrected text.";
+    w.__holdStore = true;
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(page.getByTestId("earlier-translation")).toBeVisible();
+  await page.getByTestId("earlier-translation-take").click();
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => (window as unknown as { __releaseStore?: () => void }).__releaseStore?.());
+  await page.waitForTimeout(1200);
+  const stored = await page.evaluate(() => (window as unknown as { __stored?: string }).__stored);
+  expect(stored).toContain("Plus.");
+  expect(stored).toBe(await editor.inputValue());
+});
+
+test("tippen und binnen 600 ms Sprache wechseln und zurück: die Bearbeitung bleibt (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__storeDelay = 400;
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(editor).toHaveValue("Bonjour.");
+  await page.getByTestId("lang-tab-English").click();
+  await expect(editor).toHaveValue("Good day. Plus.");
+  // Abgelegt wird nach der Ruhezeit unter der Sprache, in der getippt wurde.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __langStore: Record<string, string> }).__langStore,
+      ),
+    )
+    .toEqual({ English: "Good day. Plus.", French: "Bonjour." });
+});
+
+test("nach dem Sprachwechsel nimmt das Feld bis zum Treffer keine Eingaben an (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__holdLang = "French";
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await page.getByTestId("lang-tab-French").click();
+  // Gesperrt und ohne fremden Text (lva#1256, Codex issuecomment-8095829959
+  // Auflage 1: „fremden Text ausblenden“): Eingaben gehen nicht verloren,
+  // weil keine angenommen werden.
+  await expect(editor).toHaveAttribute("readonly", "");
+  await editor.focus();
+  await page.keyboard.type(" Weg.");
+  await expect(editor).toHaveValue("");
+  await page.evaluate(() =>
+    (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish("lang:French", null),
+  );
+  await expect(editor).toHaveValue("Bonjour.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await page.getByTestId("lang-tab-English").click();
+  await expect(editor).toHaveValue("Good day. Plus.");
+});
+
+const zweiSprachen = () => {
+  const w = window as unknown as Record<string, unknown>;
+  w.__langStore = { English: "Good day.", French: "Bonjour." };
+  w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+};
+const langStore = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __langStore: Record<string, string> }).__langStore);
+
+test("ändern und binnen 600 ms zurückändern: der Zwischenstand kommt nie zurück (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" X");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(editor).toHaveValue("Bonjour.");
+  await page.getByTestId("lang-tab-English").click();
+  await expect(editor).toHaveValue("Good day.");
+  await page.waitForTimeout(1200);
+  expect((await langStore(page)).English).toBe("Good day.");
+  await page.getByTestId("lang-tab-French").click();
+  await page.getByTestId("lang-tab-English").click();
+  await expect(editor).toHaveValue("Good day.");
+});
+
+test("korrigieren und sofort neu übersetzen: die offene Korrektur geht vor (lva#1249)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await page.getByTestId("tts-action-translate").click();
+  await finish(page, "tts_translate", "Good day.");
+  await expect(editor).toHaveValue("Good day. Plus.");
+  await expect.poll(async () => (await langStore(page)).English).toBe("Good day. Plus.");
+});
+
+test("Original ändern und rückgängig machen: Schritte zum alten Original bleiben dort (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.fill("Good day. Eins.");
+  await editor.fill("Good day. Zwei.");
+  await page.getByRole("tab", { name: "Original" }).click();
+  await page.locator("textarea:visible").first().fill("<Erzählerin> Ein anderes Original.");
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.focus();
+  await editor.press("Control+z");
+  await page.waitForTimeout(300);
+  await expect(editor).toHaveValue("Good day.");
+});
+
+test("nicht lesbare Übersetzung: Feld bleibt gesperrt, nimmt nichts an, „Erneut laden“ lädt (lva#1249)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+    w.__failLang = "French";
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(page.getByTestId("translation-load-error")).toContainText(
+    "Die Übersetzung ließ sich nicht laden",
+  );
+  await expect(editor).toHaveAttribute("readonly", "");
+  await editor.focus();
+  await page.keyboard.type(" Weg.");
+  await page.waitForTimeout(1200);
+  expect(await editor.inputValue()).not.toContain("Weg.");
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__failLang = null;
+  });
+  await page.getByTestId("translation-load-retry").click();
+  await expect(editor).toHaveValue("Bonjour.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await expect(page.getByTestId("translation-load-error")).toHaveCount(0);
+  expect(await langStore(page)).toEqual({ English: "Good day.", French: "Bonjour." });
+});
+
+test("neu übersetzen mit Start und Abschnitt vor dem Ende legt nichts ab (lva#1249)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+  await emit(page, "tts-translate-chunk", {
+    index: 0,
+    total: 2,
+    chapter: 0,
+    chapters: 1,
+    chapterTitle: "",
+    text: "<Erzählerin> Hello.",
+    cached: false,
+  });
+  // Während des Streamens steht der Text als Ansicht, nicht als Feld.
+  await expect(page.getByText("Hello.", { exact: true })).toBeVisible();
+  await page.waitForTimeout(1200);
+  await finish(page, "tts_translate", "<Erzählerin> Hello.\n<Erzähler> Hi all.");
+  // Die abgelegte Korrektur der Seite geht der neuen Fassung vor.
+  await expect(editor).toHaveValue("Good day.");
+  await page.waitForTimeout(1200);
+  // Nur der Kern legt die maschinelle Fassung ab; die Oberfläche nie.
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+  expect((await langStore(page)).English).toBe("Good day.");
+});
+
+test("Verlauf je Original: „Af“ und „FA“ teilen keine Schritte (lva#1249)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.locator("textarea:visible").first().fill("Af");
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await editor.fill("Good day. Eins.");
+  await editor.fill("Good day. Zwei.");
+  await page.getByRole("tab", { name: "Original" }).click();
+  await page.locator("textarea:visible").first().fill("FA");
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  const geladen = await editor.inputValue();
+  await editor.focus();
+  await editor.press("Control+z");
+  await page.waitForTimeout(300);
+  await expect(editor).toHaveValue(geladen);
+});
+
+const abschnitt = (text: string, extra: Record<string, unknown> = {}) => ({
+  index: 0,
+  total: 2,
+  chapter: 0,
+  chapters: 1,
+  chapterTitle: "",
+  text,
+  cached: false,
+  ...extra,
+});
+const einfuegen = (page: Page, text: string) =>
+  page.evaluate((text) => {
+    const ta = [...document.querySelectorAll("textarea")].find(
+      (t) => t.offsetParent !== null,
+    )!;
+    const dt = new DataTransfer();
+    dt.setData("text/plain", text);
+    ta.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, text);
+
+test("Treffer mit Korrektur: Start, Abschnitt, Ende und Strg+Z behalten die Korrektur (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Hello.", { cached: true }));
+  await finish(page, "tts_translate", "<Erzählerin> Hello.\n<Erzähler> Hi all.");
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await editor.focus();
+  await editor.press("Control+z");
+  await page.waitForTimeout(1200);
+  await expect(editor).toHaveValue("Good day.");
+  expect((await langStore(page)).English).toBe("Good day.");
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+});
+
+test("beide Lesungen gehalten: Tippen und Einfügen gesperrt, danach kommt die Korrektur (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__holdLang = "English";
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveAttribute("readonly", "");
+  await expect(editor).toHaveValue("");
+  await editor.focus();
+  await page.keyboard.type("Weg.");
+  await einfuegen(page, "Eingefügt.");
+  await expect(editor).toHaveValue("");
+  await page.evaluate(() =>
+    (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish("lang:English", null),
+  );
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+
+  // Zweite Lesung nach dem Auftragsende hält ebenfalls.
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__holdLang = "English";
+  });
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+  await finish(page, "tts_translate", "<Erzählerin> Hello.");
+  await expect(editor).toHaveAttribute("readonly", "");
+  await editor.focus();
+  await page.keyboard.type("Weg.");
+  await einfuegen(page, "Eingefügt.");
+  await page.evaluate(() =>
+    (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish("lang:English", null),
+  );
+  await expect(editor).toHaveValue("Good day.");
+  await page.waitForTimeout(1200);
+  expect(await editor.inputValue()).not.toContain("Weg.");
+  expect(await editor.inputValue()).not.toContain("Eingefügt.");
+  expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+});
+
+test("Sprachwechsel mit Lesefehler: Abspielen und Speichern gesperrt, keine Kernaufrufe (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__failLang = "French";
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(page.getByTestId("translation-load-error")).toBeVisible();
+  const vorher = (await calls(page)).length;
+  await expect(page.getByTestId("reader-play")).toBeDisabled();
+  await page.getByTestId("reader-play").click({ force: true });
+  await page.getByTestId("tts-action-save").click({ force: true });
+  await page.waitForTimeout(800);
+  const danach = (await calls(page)).slice(vorher).map(([c]) => c);
+  expect(
+    danach.filter((c) => /^tts_(speak|save|translate$|store_translation)/.test(c)),
+  ).toEqual([]);
+});
+
+test("fremde Übersetzungsereignisse erreichen das Feld nicht (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  const fremd = stromKennung("Ein ganz anderer Text.", "English");
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40, kennung: fremd });
+  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Fremd.", { kennung: fremd }));
+  await emit(page, "tts-translate-done", { kennung: fremd, text: "<Erzählerin> Fremd." });
+  await page.waitForTimeout(500);
+  await expect(page.getByText("Fremd.", { exact: true })).toHaveCount(0);
+  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Eigen."));
+  await expect(page.getByText("Eigen.", { exact: true })).toBeVisible();
+  await finish(page, "tts_translate", "<Erzählerin> Eigen.");
+  await expect(editor).toHaveValue("Good day.");
+  expect(await editor.inputValue()).not.toContain("Fremd.");
+});
+
+const loese = (page: Page, key: string) =>
+  page.evaluate(
+    (key) => (window as unknown as { __finish: (c: string, v: unknown) => void }).__finish(key, null),
+    key,
+  );
+
+test("A→B→A: die verspätete Antwort für B erreicht das Feld von A nicht (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__holdLang = "French";
+  });
+  await page.getByTestId("lang-tab-French").click();
+  await expect(editor).toHaveAttribute("readonly", "");
+  await page.getByTestId("lang-tab-English").click();
+  await expect(editor).toHaveValue("Good day.");
+  await loese(page, "lang:French");
+  await page.waitForTimeout(800);
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+test("A dann B: die verspätete Antwort für A überschreibt B nicht (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "Good day.", French: "Bonjour." };
+    w.__holdLang = "English";
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveAttribute("readonly", "");
+  await page.getByTestId("lang-tab-French").click();
+  await expect(editor).toHaveValue("Bonjour.");
+  await loese(page, "lang:English");
+  await page.waitForTimeout(800);
+  await expect(editor).toHaveValue("Bonjour.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+for (const mitAbschnitt of [false, true]) {
+  test(`Abbruch ${mitAbschnitt ? "mit" : "ohne"} Abschnitt liest neu und gibt die Korrektur frei (lva#1256)`, async ({
+    page,
+  }) => {
+    await page.addInitScript(zweiSprachen);
+    await open(page);
+    await page.getByRole("tab", { name: "Übersetzung" }).click();
+    const editor = page.locator("textarea:visible").first();
+    await expect(editor).toHaveValue("Good day.");
+    const lesungen = async () =>
+      (await calls(page)).filter(([c]) => c === "tts_cached_translation").length;
+    const vorher = await lesungen();
+    await page.getByTestId("tts-action-translate").click();
+    await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+    if (mitAbschnitt) await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Hello."));
+    await finish(page, "tts_translate", null, "transform_cancelled");
+    await expect(editor).toHaveValue("Good day.");
+    await expect(editor).not.toHaveAttribute("readonly", "");
+    expect(await lesungen()).toBeGreaterThan(vorher);
+    expect((await calls(page)).filter(([c]) => c === "tts_store_translation")).toEqual([]);
+  });
+}
+
+test("leere Korrektur bleibt leer und fällt nicht auf die Maschine zurück (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = { English: "" };
+    w.__pageState = JSON.stringify({ translatedLangs: ["English"] });
+  });
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await expect(editor).toHaveValue("");
+  await expect(page.getByTestId("translation-load-error")).toHaveCount(0);
+  expect((await calls(page)).filter(([c]) => c === "tts_translate")).toEqual([]);
+});
+
+test("pausiertes Englisch wird bei bereitem Französisch nicht fortgesetzt (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = page.locator("textarea:visible").first();
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("reader-play").click();
+  await expect
+    .poll(async () => (await calls(page)).some(([c]) => c === "tts_speak_text"))
+    .toBe(true);
+  await emit(page, "tts-speak-progress", { position: 1, total: 3 });
+  await emit(page, "tts-state-changed", { phase: "idle", owns_server: false, message: null, server_up: true });
+  await page.getByTestId("lang-tab-French").click();
+  await expect(editor).toHaveValue("Bonjour.");
+  const vorher = (await calls(page)).length;
+  await page.getByTestId("reader-play").click();
+  await expect
+    .poll(async () => (await calls(page)).slice(vorher).some(([c]) => c.startsWith("tts_speak")))
+    .toBe(true);
+  const neu = (await calls(page)).slice(vorher);
+  expect(neu.some(([c]) => c === "tts_speak_resume")).toBe(false);
+  const gesprochen = neu.filter(([c]) => c.startsWith("tts_speak_text")).at(-1)!;
+  expect(JSON.stringify(gesprochen[1])).toContain("Bonjour");
+  expect(JSON.stringify(gesprochen[1])).not.toContain("Good day");
 });
 
 const kiDoc = (n: number, tpl: string) => ({
@@ -1534,4 +2219,773 @@ for (const width of [1440, 390]) test(`KI-Dokument zeigt vorher die Token-Progno
   await card.scrollIntoViewIfNeeded();
   if (wide) await page.screenshot({ path: `${shots}/04-liste-verbrauch-${suffix}.png` });
   else await card.screenshot({ path: `${shots}/04-liste-verbrauch-${suffix}.png` });
+});
+
+// lva#1256, Codex zu #1256 (5 HOCH, 3 MITTEL): ein Abschluss je Auftrag.
+const uebersetzungOeffnen = async (page: Page) => {
+  await open(page);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  return page.locator("textarea:visible").first();
+};
+const setze = (page: Page, name: string, wert: unknown) =>
+  page.evaluate(
+    ([name, wert]) => {
+      (window as unknown as Record<string, unknown>)[name as string] = wert;
+    },
+    [name, wert] as const,
+  );
+const namen = async (page: Page, cmd: string) =>
+  (await calls(page)).filter(([c]) => c === cmd).map(([, a]) => a);
+/** Steht die Übersetzung in der Leseansicht, zum Feld wechseln. */
+const zumFeld = async (page: Page) => {
+  await page
+    .getByRole("group", { name: "Ansicht" })
+    .getByRole("button", { name: "Bearbeiten" })
+    .click();
+  return page.locator("textarea:visible").first();
+};
+
+test("Abbruch nach Teilstand mit bestätigter Korrektur: Teilstatus weg, jede Änderung wird abgelegt (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 40 });
+  await emit(page, "tts-translate-chunk", abschnitt("<Erzählerin> Hello."));
+  await finish(page, "tts_translate", null, "transform_cancelled");
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await expect(page.getByTestId("tts-translate-partial")).toHaveCount(0);
+  await editor.focus();
+  await editor.press("Control+End");
+  await page.keyboard.type(" Plus.");
+  await expect.poll(async () => (await langStore(page)).English).toBe("Good day. Plus.");
+});
+
+test("wiederaufgenommener Auftrag endet nach Sprachwechsel: die aktuelle Auswahl wird neu gelesen (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jobs = true;
+    w.__jobLang = "English";
+  });
+  await open(page);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  await page.getByTestId("lang-tab-French").click();
+  // Während ein Auftrag läuft, zeigt die Übersetzung die Leseansicht.
+  const seite = page.getByRole("document", { name: "Buchseiten" });
+  await expect(seite).toHaveText("Bonjour.");
+  const franzoesisch = async () =>
+    (await namen(page, "tts_cached_translation")).filter(
+      (a) => (a as { targetLang: string }).targetLang === "French",
+    ).length;
+  const vorher = await franzoesisch();
+  await setze(page, "__jobDone", true);
+  await expect.poll(franzoesisch).toBeGreaterThan(vorher);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  const editor = await zumFeld(page);
+  await expect(editor).toHaveValue("Bonjour.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+for (const zurueck of [false, true]) {
+  test(`Ende nach Seitenwechsel ${zurueck ? "A→B→A" : "A→B"} mit gleichem Original: neu gelesen und frei (lva#1256)`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__pages = [
+        { id: "pa", title: "Seite A" },
+        { id: "pb", title: "Seite B" },
+      ];
+      const stand = JSON.stringify({ text: "Guten Tag.", tab: "translation", translatedLangs: ["English"] });
+      w.__pageStates = { pa: stand, pb: stand };
+      w.__langStore = { English: "Alte Fassung." };
+    });
+    await page.goto("/");
+    await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+    const reiter = page.getByRole("tab", { name: "Übersetzung" });
+    await reiter.click();
+    let editor = await zumFeld(page);
+    await expect(editor).toHaveValue("Alte Fassung.");
+    await page.getByTestId("tts-action-translate").click();
+    await emit(page, "tts-translate-start", { total: 2, chapters: 1, totalChars: 12 });
+    await zuB(page);
+    if (zurueck) {
+      await page.locator(".tts-pages__list").getByText("Seite A", { exact: true }).first().click();
+      await page.waitForTimeout(500);
+    }
+    await reiter.click();
+    await page.evaluate(() => {
+      (window as unknown as { __langStore: Record<string, string> }).__langStore.English = "Neue Fassung.";
+    });
+    await finish(page, "tts_translate", "Neue Fassung.");
+    await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+    editor = await zumFeld(page);
+    await expect(editor).toHaveValue("Neue Fassung.");
+    await expect(editor).not.toHaveAttribute("readonly", "");
+    await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  });
+}
+
+test("geworfenes Error aus dem Übersetzungsaufruf: Abschluss läuft, Feld frei (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__throwTranslate = true;
+  });
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByText("Brücke gestört").first()).toBeVisible();
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+test("Übersetzungsaufruf, der nie antwortet: nach der Frist abgeschlossen und frei (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await page.clock.runFor(75_000);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+test("hängende Auftragsabfrage nach der Wiederaufnahme: gesperrt, bis der Kern das Ende bestätigt (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__jobs = true;
+  });
+  await open(page);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await setze(page, "__hangJob", true);
+  await page.clock.runFor(120_000);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await setze(page, "__hangJob", false);
+  await setze(page, "__jobDone", true);
+  await page.clock.runFor(60_000);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = await zumFeld(page);
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+test("gescheiterte Auftragsabfragen lösen den Abschluss nicht aus und werden seltener (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  // Die Störung beginnt erst nach dem Laden: ohne bestätigten Stand bliebe das
+  // Feld schon beim Laden gesperrt (eigene Tests unten).
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__failJob", true);
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  const abfragen = async () => (await namen(page, "tts_translate_job")).length;
+  const vorher = await abfragen();
+  await page.clock.runFor(120_000);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  // Wachsender Abstand (bis 30 s), auch für Wache und Wiederaufnahme zusammen:
+  // bei festen 2 s wären es rund 60 Abfragen.
+  const inZweiMinuten = (await abfragen()) - vorher;
+  expect(inZweiMinuten).toBeGreaterThan(3);
+  expect(inZweiMinuten).toBeLessThan(20);
+  await setze(page, "__failJob", false);
+  await setze(page, "__jobs", true);
+  await setze(page, "__jobDone", true);
+  await page.clock.runFor(60_000);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Good day.");
+  await expect(editor).not.toHaveAttribute("readonly", "");
+});
+
+test("Wiederaufnahme: scheitert die erste Abfrage, wird erneut gefragt und dann gesperrt (lva#1256)", async ({ page }) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jobs = true;
+    w.__failJob = true;
+  });
+  await open(page);
+  await expect.poll(async () => (await namen(page, "tts_translate_job")).length).toBeGreaterThan(0);
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  await setze(page, "__failJob", false);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible({ timeout: 20_000 });
+});
+
+test("Einfügen aus dem Menü, das erst nach dem Sprachwechsel ankommt, trifft die andere Sprache nicht (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    // Gleicher Wortlaut in beiden Sprachen: nur das Feld unterscheidet sie.
+    w.__langStore = { English: "Good day.", French: "Good day." };
+    w.__pageState = JSON.stringify({ translatedLangs: ["English", "French"] });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        readText: () =>
+          new Promise((resolve) => {
+            w.__paste = () => resolve("Eingefügt.");
+          }),
+        writeText: async () => {},
+      },
+    });
+  });
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await editor.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Einfügen", exact: true }).click();
+  await page.getByTestId("lang-tab-French").click();
+  await expect(editor).not.toHaveAttribute("readonly", "");
+  await page.evaluate(() => (window as unknown as { __paste: () => void }).__paste());
+  await expect(page.getByText("Einfügen abgebrochen: Seite gewechselt.")).toBeVisible();
+  await page.waitForTimeout(900);
+  await expect(editor).toHaveValue("Good day.");
+  expect(await namen(page, "tts_store_translation")).toEqual([]);
+});
+
+test("eine überholte Fortschrittsantwort setzt den Teiltext nicht zurück (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__jobQueue = [];
+  });
+  await open(page);
+  const offen = () =>
+    page.evaluate(() => (window as unknown as { __jobQueue: unknown[] }).__jobQueue.length);
+  const antworte = (nr: number, partial: string) =>
+    page.evaluate(
+      ([nr, partial]) =>
+        (window as unknown as { __jobQueue: ((v: unknown) => void)[] }).__jobQueue[nr as number]({
+          lang: "English",
+          textKey: "k",
+          done: 1,
+          total: 4,
+          chapters: 1,
+          workers: [],
+          partial,
+          error: null,
+          running: true,
+          warnings: [],
+        }),
+      [nr, partial] as const,
+    );
+  await expect.poll(offen).toBe(1);
+  await antworte(0, "Eins.");
+  const seite = page.getByRole("document", { name: "Buchseiten" });
+  await expect(seite).toHaveText("Eins.");
+  const fortschritt = () =>
+    emit(page, "tts-transform-progress", { kind: "translation", done: 1, total: 4 });
+  await fortschritt();
+  await expect.poll(offen).toBeGreaterThan(1);
+  const aelter = await offen();
+  await page.waitForTimeout(1100);
+  await fortschritt();
+  await expect.poll(offen).toBeGreaterThan(aelter);
+  const alle = await offen();
+  // Erst die neueren Antworten, dann die überholten.
+  for (let nr = aelter; nr < alle; nr++) await antworte(nr, "Eins. Zwei.");
+  for (let nr = 1; nr < aelter; nr++) await antworte(nr, "Eins.");
+  await page.waitForTimeout(500);
+  await expect(seite).toHaveText("Eins. Zwei.");
+});
+
+// lva#1256, Fixrunde 3: zwei Regeln. (1) Freigegeben wird nur, was bestätigt
+// ist. (2) Nichts Laufendes wird beim Sichern vergessen.
+const statusHinweis = (page: Page) =>
+  page.getByTestId("translation-status-unknown");
+
+test("unbekannter Erststand: das Feld bleibt gesperrt, ein inzwischen fertiger Auftrag wird übernommen (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__langStore = {};
+    w.__pageState = JSON.stringify({ translatedLangs: ["English"] });
+    w.__failJob = true;
+  });
+  const editor = await uebersetzungOeffnen(page);
+  await expect(statusHinweis(page)).toBeVisible();
+  await expect(editor).toHaveAttribute("readonly", "");
+  // Der Auftrag endet, bevor die Abfrage wieder gelingt: Ergebnis in der Ablage.
+  await setze(page, "__langStore", { English: "Good day." });
+  await setze(page, "__failJob", false);
+  await expect(statusHinweis(page)).toHaveCount(0, { timeout: 20_000 });
+  const feld = (await page.getByRole("group", { name: "Ansicht" }).count())
+    ? await zumFeld(page)
+    : editor;
+  await expect(feld).toHaveValue("Good day.");
+  await expect(feld).not.toHaveAttribute("readonly", "");
+});
+
+// Codex-Regel 1 (Prüfbefund zu 9295a0c4): Ein angenommener Abbruch setzt nur
+// den Merker, der Auftrag endet erst nach dem Block. Solange der Stand nicht
+// bestätigt ist, bleibt das Feld zu. Die beiden folgenden Tests verlangten
+// vorher die Freigabe direkt nach dem Abbruch.
+const unbestaetigtHinweis = (page: Page) =>
+  page.getByTestId("translation-status-unconfirmed");
+
+test("Status bleibt aus: der angenommene Abbruch allein gibt nicht frei, erst ein bestätigtes Ende (lva#1256)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__jobs = true;
+  });
+  // lva#1256: Erst nennt der Kern Kennung und Seite des Auftrags, dann bleibt
+  // er stumm. Ohne bestätigte Kennung gäbe es keinen Abbruchknopf.
+  const editor = await uebersetzungOeffnen(page);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await setze(page, "__failJob", true);
+  await page.clock.runFor(30_000);
+  await expect(statusHinweis(page)).toContainText(
+    "Der Stand des Übersetzungsauftrags ist nicht abrufbar.",
+  );
+  await expect(editor).toHaveAttribute("readonly", "");
+  expect(await namen(page, "tts_transform_cancel")).toEqual([]);
+  // Der Ausweg erscheint erst nach dem angenommenen Abbruch.
+  await expect(page.getByTestId("translation-status-unlock")).toHaveCount(0);
+  await page.getByTestId("translation-status-cancel").click();
+  await expect(statusHinweis(page)).toContainText("Abbruch angefordert");
+  expect(await namen(page, "tts_transform_cancel")).toEqual([
+    { kind: "translation", jobId: "auftrag-1" },
+  ]);
+  // Die Abfrage bleibt gestört: gesperrt, es wird weiter abgefragt.
+  const vorher = (await namen(page, "tts_translate_job")).length;
+  await page.clock.runFor(60_000);
+  expect((await namen(page, "tts_translate_job")).length).toBeGreaterThan(vorher);
+  await expect(statusHinweis(page)).toBeVisible();
+  await expect(editor).toHaveAttribute("readonly", "");
+  // Jetzt bestätigt „läuft nicht“: neu lesen, frei.
+  await setze(page, "__jobDone", true);
+  await setze(page, "__failJob", false);
+  await page.clock.runFor(60_000);
+  await expect(statusHinweis(page)).toHaveCount(0);
+  await expect(unbestaetigtHinweis(page)).toHaveCount(0);
+  const feld = (await page.getByRole("group", { name: "Ansicht" }).count())
+    ? await zumFeld(page)
+    : editor;
+  await expect(feld).toHaveValue("Good day.");
+  await expect(feld).not.toHaveAttribute("readonly", "");
+});
+
+test("Status, Rückgabe und Ende-Ereignis bleiben aus: der Ausweg beendet nur das Warten, gekennzeichnet und gesperrt bis zur bestätigten Neulesung (lva#1256)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__jobs", true);
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await page.clock.runFor(1_000);
+  await setze(page, "__failJob", true);
+  await page.clock.runFor(30_000);
+  await expect(statusHinweis(page)).toBeVisible();
+  await expect(page.getByTestId("translation-status-unlock")).toHaveCount(0);
+  await page.getByTestId("translation-status-cancel").click();
+  await page.clock.runFor(60_000);
+  // Weiter gestört: gesperrt, keine Freigabe von selbst.
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  // Vorlesen und Export hängen am freigegebenen Feld.
+  const speichern = page.getByRole("button", { name: "Als Audio speichern…" });
+  await expect(speichern).toBeDisabled();
+  await expect(statusHinweis(page)).toContainText(
+    "Das Feld bleibt aber gesperrt, bis der Stand bestätigt ist.",
+  );
+  await page.getByTestId("translation-status-unlock").click();
+  await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
+  const gesperrt = async () => {
+    await expect(unbestaetigtHinweis(page)).toContainText(
+      "Ohne bestätigten Stand freigegeben",
+    );
+    await expect(speichern).toBeDisabled();
+    await expect(page.locator("textarea:visible:not([readonly])")).toHaveCount(0);
+  };
+  await page.clock.runFor(1_000);
+  await gesperrt();
+  await zumFeld(page);
+  await expect(editor).toHaveValue("Good day.");
+  // Die Folgeabfrage scheitert weiter: nichts ändert sich.
+  await page.clock.runFor(60_000);
+  await gesperrt();
+  // Sprachwechsel und zurück: die Kennzeichnung bleibt.
+  await page.getByTestId("lang-tab-French").click();
+  await page.clock.runFor(2_000);
+  await page.getByTestId("lang-tab-English").click();
+  await page.clock.runFor(2_000);
+  await gesperrt();
+  // Ein neuer Übersetzungsstart löscht sie nicht.
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await expect(unbestaetigtHinweis(page)).toBeVisible();
+  await finish(page, "tts_translate", null, "transform_cancelled");
+  await page.clock.runFor(5_000);
+  await gesperrt();
+  // „läuft“: dem Auftrag folgen, weiter gekennzeichnet und gesperrt.
+  await setze(page, "__failJob", false);
+  await page.clock.runFor(60_000);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await expect(unbestaetigtHinweis(page)).toBeVisible();
+  // Bestätigtes Ende: neu gelesen, frei.
+  await setze(page, "__jobDone", true);
+  await page.clock.runFor(60_000);
+  await expect(unbestaetigtHinweis(page)).toHaveCount(0);
+  await expect(statusHinweis(page)).toHaveCount(0);
+  const feld = (await page.getByRole("group", { name: "Ansicht" }).count())
+    ? await zumFeld(page)
+    : editor;
+  await expect(feld).toHaveValue("Good day.");
+  await expect(feld).not.toHaveAttribute("readonly", "");
+});
+
+test("Auftrag einer anderen Sprache: hier gibt es keinen Abbruch, nur dort (lva#1256)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__jobs", true);
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  // lva#1256: Kennung und Seite bestätigen, danach bleibt der Kern stumm.
+  await page.clock.runFor(1_000);
+  await setze(page, "__failJob", true);
+  await page.getByTestId("lang-tab-French").click();
+  await page.clock.runFor(30_000);
+  await expect(statusHinweis(page)).toContainText(
+    "gehört zu einer anderen Seite oder Sprache",
+  );
+  await expect(page.getByTestId("translation-status-cancel")).toHaveCount(0);
+  await expect(page.getByTestId("translation-status-unlock")).toHaveCount(0);
+  // Auch der Stopp am Fortschritt träfe den fremden Auftrag.
+  const stopp = page
+    .getByTestId("tts-translate-progress")
+    .getByRole("button", { name: "Abbrechen" });
+  await expect(stopp).toBeDisabled();
+  expect(await namen(page, "tts_transform_cancel")).toEqual([]);
+  // Zurück zum Auftrag: dort lässt er sich abbrechen.
+  await page.getByTestId("lang-tab-English").click();
+  await expect(page.getByTestId("translation-status-cancel")).toBeVisible();
+  await expect(stopp).toBeEnabled();
+  await expect(statusHinweis(page)).not.toContainText(
+    "gehört zu einer anderen Seite oder Sprache",
+  );
+});
+
+test("scheitert nur der Aufruf, während der Auftrag läuft, wird er verfolgt statt freigegeben (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__throwTranslate", true);
+  await setze(page, "__jobs", true);
+  await page.getByTestId("tts-action-translate").click();
+  await expect
+    .poll(async () => (await namen(page, "tts_translate_job")).length)
+    .toBeGreaterThan(1);
+  await page.waitForTimeout(500);
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await expect(page.locator("textarea:visible[readonly]")).not.toHaveCount(0);
+});
+
+test("Abbruch: nach dem Neuladen ist der Auftrag einer anderen Seite nicht abbrechbar (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__jobs = true;
+    // Gleicher Text, gleiche Sprache, andere Seite.
+    w.__jobPageId = "p9";
+  });
+  await open(page);
+  const stopp = page
+    .getByTestId("tts-translate-progress")
+    .getByRole("button", { name: "Abbrechen" });
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(stopp).toBeDisabled();
+  expect(await namen(page, "tts_transform_cancel")).toEqual([]);
+});
+
+test("Abbruch: ohne bestätigte Kennung gibt es keinen Abbruchknopf (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  await page.addInitScript(() => {
+    (window as unknown as Record<string, unknown>).__failJob = true;
+  });
+  await uebersetzungOeffnen(page);
+  await expect(statusHinweis(page)).toBeVisible();
+  await expect(page.getByTestId("translation-status-cancel")).toHaveCount(0);
+  await expect(page.getByTestId("translation-status-unlock")).toHaveCount(0);
+});
+
+test("Abbruch: passt die Kennung nicht mehr, wird nichts als abgebrochen gemeldet (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiSprachen);
+  await uebersetzungOeffnen(page);
+  await setze(page, "__jobs", true);
+  await setze(page, "__cancelError", "job_mismatch");
+  await page.getByTestId("tts-action-translate").click();
+  await page
+    .getByTestId("tts-translate-progress")
+    .getByRole("button", { name: "Abbrechen" })
+    .click();
+  await expect(
+    page.getByText("Dieser Übersetzungsauftrag läuft nicht mehr."),
+  ).toBeVisible();
+  expect(await namen(page, "tts_transform_cancel")).toEqual([
+    { kind: "translation", jobId: "auftrag-1" },
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// lva#1256 (PR A), Nachweis 1: gleicher Text auf zwei Seiten; bearbeitbar ist
+// das Feld nur im Zustand „bereit“.
+
+const zweiSeitenGleich = () => {
+  const w = window as unknown as Record<string, unknown>;
+  w.__pages = [
+    { id: "pa", title: "Seite A" },
+    { id: "pb", title: "Seite B" },
+  ];
+  const stand = JSON.stringify({
+    text: "Guten Morgen zusammen.",
+    tab: "translation",
+    translatedLangs: ["English", "French"],
+  });
+  w.__pageStates = { pa: stand, pb: stand };
+  w.__ablage = {
+    "pa|English": "Good morning A.",
+    "pb|English": "Good morning B.",
+    "pa|French": "Bonjour A.",
+  };
+};
+/** Das Feld, das Eingaben annimmt (nur im Zustand „bereit“). */
+const offen = (page: Page) => page.locator("textarea:visible:not([readonly])");
+const seite = (page: Page, name: "Seite A" | "Seite B") =>
+  page.locator(".tts-pages__list").getByText(name, { exact: true }).first().click();
+const ablageInhalt = (page: Page) =>
+  page.evaluate(
+    () => (window as unknown as { __ablage: Record<string, string> }).__ablage,
+  );
+const warteschlangeLaenge = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __jobQueue: unknown[] }).__jobQueue.length);
+const beantworte = (page: Page, nr: number, wert: unknown) =>
+  page.evaluate(
+    ([nr, wert]) =>
+      (window as unknown as { __jobQueue: ((v: unknown) => void)[] }).__jobQueue[nr as number](wert),
+    [nr, wert] as const,
+  );
+
+const beginn = async (page: Page) => {
+  await page.addInitScript(zweiSeitenGleich);
+  await page.goto("/");
+  await page.getByRole("navigation").getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const editor = await zumFeld(page);
+  await expect(editor).toHaveValue("Good morning A.");
+  await expect(offen(page)).toHaveCount(1);
+  return editor;
+};
+
+type Stoerung = { name: string; lauf: (page: Page) => Promise<void> };
+const stoerungen: Stoerung[] = [
+  {
+    name: "Seitenwechsel bei gleichem Text",
+    lauf: async (page) => {
+      await setze(page, "__halt", "pb|English");
+      await seite(page, "Seite B");
+      await expect
+        .poll(async () =>
+          (await namen(page, "tts_cached_translation")).some(
+            (a) => (a as { pageId?: string }).pageId === "pb",
+          ),
+        )
+        .toBe(true);
+      await expect(offen(page)).toHaveCount(0);
+      await expect(page.locator("textarea:visible").first()).not.toHaveValue("Good morning A.");
+      await finish(page, "ablage:pb|English", null);
+      await expect(page.locator("textarea:visible").first()).toHaveValue("Good morning B.");
+    },
+  },
+  {
+    name: "Sprachwechsel",
+    lauf: async (page) => {
+      await setze(page, "__halt", "pa|French");
+      await page.getByTestId("lang-tab-French").click();
+      await expect(offen(page)).toHaveCount(0);
+      await finish(page, "ablage:pa|French", null);
+      await expect(page.locator("textarea:visible").first()).toHaveValue("Bonjour A.");
+    },
+  },
+  {
+    name: "verspäteter Stillstand für die vorige Seite",
+    lauf: async (page) => {
+      await setze(page, "__jobQueue", []);
+      await seite(page, "Seite B");
+      await expect.poll(() => warteschlangeLaenge(page)).toBeGreaterThan(0);
+      await seite(page, "Seite A");
+      await expect.poll(() => warteschlangeLaenge(page)).toBeGreaterThan(1);
+      // „Läuft nicht“ für B kommt erst jetzt: A bleibt gesperrt.
+      await beantworte(page, 0, null);
+      await page.waitForTimeout(300);
+      await expect(offen(page)).toHaveCount(0);
+      const letzte = (await warteschlangeLaenge(page)) - 1;
+      await beantworte(page, letzte, null);
+      await setze(page, "__jobQueue", null);
+      await expect(page.locator("textarea:visible").first()).toHaveValue("Good morning A.");
+    },
+  },
+  {
+    name: "Auftrag einer anderen Seite (fremder Abbruch)",
+    lauf: async (page) => {
+      await setze(page, "__jobs", true);
+      await setze(page, "__jobPageId", "pb");
+      await page.getByTestId("lang-tab-French").click();
+      await page.getByTestId("lang-tab-English").click();
+      const fortschritt = page.getByTestId("tts-translate-progress");
+      await expect(fortschritt).toBeVisible();
+      await expect(offen(page)).toHaveCount(0);
+      await page.waitForTimeout(500);
+      await expect(fortschritt.getByRole("button", { name: "Abbrechen" })).toBeDisabled();
+      expect(await namen(page, "tts_transform_cancel")).toEqual([]);
+      await setze(page, "__jobDone", true);
+      await page.clock.runFor(60_000);
+      await expect(fortschritt).toHaveCount(0);
+    },
+  },
+  {
+    name: "fehlgeschlagene Neulesung nach einem Abbruch",
+    lauf: async (page) => {
+      await page.getByTestId("tts-action-translate").click();
+      await expect(offen(page)).toHaveCount(0);
+      await setze(page, "__leseFehler", "pa|English");
+      await finish(page, "tts_translate", null, "transform_cancelled");
+      await expect(page.getByTestId("translation-load-error")).toBeVisible();
+      await expect(offen(page)).toHaveCount(0);
+      // Zeit allein gibt nichts frei.
+      await page.clock.runFor(60_000);
+      await expect(offen(page)).toHaveCount(0);
+      await setze(page, "__leseFehler", null);
+      await page.getByTestId("translation-load-retry").click();
+    },
+  },
+];
+
+for (const { name, lauf } of stoerungen) {
+  test(`nur „bereit“ ist bearbeitbar: ${name} (lva#1256)`, async ({ page }) => {
+    await page.clock.install();
+    await beginn(page);
+    await lauf(page);
+    await expect(offen(page)).toHaveCount(1);
+    // Die Korrekturen und Fassungen der anderen Seite blieben unberührt.
+    expect(await ablageInhalt(page)).toEqual({
+      "pa|English": "Good morning A.",
+      "pb|English": "Good morning B.",
+      "pa|French": "Bonjour A.",
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// lva#1256 (PR A), Nachweis 2: die Korrekturkette. Neuerer Text während des
+// Schreibens, Fehler, Start, Abbruch, Löschung: am Ende zählt die letzte Fassung.
+
+test("neuerer Text während eines hängenden Schreibens: die letzte Fassung gewinnt (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  const editor = await beginn(page);
+  await setze(page, "__haltSpeichern", true);
+  await editor.fill("Eins.");
+  await page.clock.runFor(1_000);
+  await editor.fill("Zwei.");
+  await page.clock.runFor(1_000);
+  expect((await ablageInhalt(page))["pa|English"]).toBe("Good morning A.");
+  await finish(page, "speichern", null);
+  await expect.poll(async () => (await ablageInhalt(page))["pa|English"]).toBe("Zwei.");
+});
+
+test("Seitenwechsel innerhalb der Ruhezeit: die Korrektur wird für die alte Seite gespeichert (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  const editor = await beginn(page);
+  await editor.fill("Meine Fassung A.");
+  await seite(page, "Seite B");
+  await expect(page.locator("textarea:visible").first()).toHaveValue("Good morning B.");
+  await page.clock.runFor(1_000);
+  await expect.poll(async () => (await ablageInhalt(page))["pa|English"]).toBe("Meine Fassung A.");
+  expect((await ablageInhalt(page))["pb|English"]).toBe("Good morning B.");
+});
+
+test("Start mit nicht speicherbarer Korrektur wird verweigert, danach gelingt er (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  const editor = await beginn(page);
+  await setze(page, "__failStore", true);
+  await editor.fill("Ungespeichert.");
+  await page.getByTestId("tts-action-translate").click();
+  await expect(
+    page.getByText("Die letzten Korrekturen dieser Seite sind noch nicht gespeichert."),
+  ).toBeVisible();
+  expect(await namen(page, "tts_translate")).toEqual([]);
+  await expect(editor).toHaveValue("Ungespeichert.");
+  await expect(offen(page)).toHaveCount(1);
+  await setze(page, "__failStore", false);
+  await page.getByTestId("tts-action-translate").click();
+  await expect.poll(async () => (await namen(page, "tts_translate")).length).toBe(1);
+  // Vor dem Start war die Korrektur gespeichert.
+  expect((await ablageInhalt(page))["pa|English"]).toBe("Ungespeichert.");
+  await finish(page, "tts_translate", null, "transform_cancelled");
+  await expect(page.locator("textarea:visible").first()).toHaveValue("Ungespeichert.");
+  await expect(offen(page)).toHaveCount(1);
+});
+
+test("Start während eines laufenden Schreibens wartet, sperrt das Feld und startet erst danach (lva#1256)", async ({ page }) => {
+  await page.clock.install();
+  const editor = await beginn(page);
+  await setze(page, "__haltSpeichern", true);
+  await editor.fill("Fast fertig.");
+  await page.getByTestId("tts-action-translate").click();
+  await expect(offen(page)).toHaveCount(0);
+  await page.getByTestId("tts-action-translate").click();
+  expect(await namen(page, "tts_translate")).toEqual([]);
+  await finish(page, "speichern", null);
+  await expect.poll(async () => (await namen(page, "tts_translate")).length).toBe(1);
+  expect((await ablageInhalt(page))["pa|English"]).toBe("Fast fertig.");
+  await finish(page, "tts_translate", null, "transform_cancelled");
+  await expect(page.locator("textarea:visible").first()).toHaveValue("Fast fertig.");
+});
+
+test("Seite löschen mit offener Korrektur: nicht mehr schreiben, Text mit Kopieren und Verwerfen erreichbar (lva#1256)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>;
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: async (s: string) => void (w.__kopiert = s), readText: async () => "" },
+    });
+  });
+  const editor = await beginn(page);
+  await setze(page, "__failStore", true);
+  await editor.fill("Nur hier erhalten.");
+  await page.locator("[data-page-row='pa']").hover();
+  await page.locator("[data-page-row='pa']").getByRole("button", { name: "Seite löschen" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Seite löschen" }).click();
+  const hinweis = page.getByTestId("correction-orphan");
+  await expect(hinweis).toContainText("Nur hier erhalten.");
+  await setze(page, "__failStore", false);
+  const vorher = (await namen(page, "tts_store_translation")).length;
+  await page.waitForTimeout(1_500);
+  expect((await namen(page, "tts_store_translation")).length).toBe(vorher);
+  await page.getByTestId("correction-orphan-copy").click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __kopiert?: string }).__kopiert)).toBe("Nur hier erhalten.");
+  await expect(hinweis).toBeVisible();
+  await page.getByTestId("correction-orphan-discard").click();
+  await expect(hinweis).toHaveCount(0);
 });

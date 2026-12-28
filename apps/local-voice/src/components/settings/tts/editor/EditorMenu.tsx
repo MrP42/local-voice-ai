@@ -333,7 +333,7 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
     );
   };
 
-  const cancelAssist = () => void commands.ttsTransformCancel("assist");
+  const cancelAssist = () => void commands.ttsTransformCancel("assist", null);
 
   // ---- Tastenkürzel -------------------------------------------------------
   const openFind = useCallback((withReplace: boolean) => {

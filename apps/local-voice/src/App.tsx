@@ -54,6 +54,7 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
+import { KorrekturVerwaist } from "./components/KorrekturVerwaist";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -735,6 +736,7 @@ function App() {
       <TitleContextSlotContext.Provider value={kontextSlot}>
         <HelpDockSlotContext.Provider value={helpDock}>
           {toaster}
+          <KorrekturVerwaist />
           {content}
         </HelpDockSlotContext.Provider>
       </TitleContextSlotContext.Provider>

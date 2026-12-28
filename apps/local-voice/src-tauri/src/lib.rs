@@ -2848,6 +2848,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::tts::tts_transform_cancel,
             commands::tts::tts_voice_changed,
             commands::tts::tts_store_translation,
+            commands::tts::tts_earlier_translation,
             commands::tts::tts_piper_voice_for_text,
             commands::tts::tts_tidy_text,
             commands::tts::tts_text_assist,

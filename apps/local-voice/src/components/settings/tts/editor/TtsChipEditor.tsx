@@ -427,6 +427,10 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
   const mirrorRef = useRef<HTMLDivElement>(null);
 
   const valueRef = useRef(value);
+  /** Schreibschutz auch für den Ersatzweg und programmatisches Einfügen
+   *  (lva#1256): `readOnly` der textarea hält nur Tastatur und Maus auf. */
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   useEffect(() => {
     valueRef.current = value;
   }, [value]);
@@ -453,6 +457,8 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
     y: number;
     selStart: number;
     selEnd: number;
+    /** `docKey` beim Öffnen: Offsets und Text gelten nur für dieses Dokument. */
+    doc: string | null | undefined;
   } | null>(null);
 
   /** Zwingt Anker-Neuvermessung (Scroll/Resize) ohne Layout-Umbau. */
@@ -528,6 +534,7 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
    */
   const execInsert = useCallback(
     (ta: HTMLTextAreaElement, start: number, end: number, insert: string) => {
+      if (readOnlyRef.current) return;
       if (insert === "" && start === end) return;
       ta.focus();
       ta.setSelectionRange(start, end);
@@ -782,6 +789,10 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (readOnlyRef.current) {
+      event.preventDefault();
+      return;
+    }
     const ta = event.currentTarget;
     const raw = event.clipboardData.getData("text/plain");
     if (takePaste(ta, ta.selectionStart, ta.selectionEnd, raw))
@@ -1267,7 +1278,13 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
       x = r.left + 16;
       y = r.top + 16;
     }
-    setMenu({ x, y, selStart: ta.selectionStart, selEnd: ta.selectionEnd });
+    setMenu({
+      x,
+      y,
+      selStart: ta.selectionStart,
+      selEnd: ta.selectionEnd,
+      doc: docKeyRef.current,
+    });
   };
 
   // preventScroll: Ein Schließen durch Seiten-Scroll darf den Viewport
@@ -1309,8 +1326,22 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
 
   // ---- Kontextmenü-Grundfunktionen (Offset-Splice + navigator.clipboard) --
 
+  /** Darf ein Menü oder Dialog, der auf `doc` begann, noch ändern (lva#1256)?
+   *  Vor JEDER Änderung, auch vor `valueRef`. */
+  const nochSchreibbar = (doc: string | null | undefined) => {
+    if (docKeyRef.current !== doc) {
+      toast(t("tts.editorMenu.pasteAbortedPage"));
+      return false;
+    }
+    return !readOnlyRef.current;
+  };
+
   const menuCut = () => {
     if (!menu) return;
+    if (!nochSchreibbar(menu.doc)) {
+      closeMenu();
+      return;
+    }
     const { selStart, selEnd } = menu;
     const selected = valueRef.current.slice(selStart, selEnd);
     closeMenu();
@@ -1330,13 +1361,12 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
 
   const menuPaste = () => {
     if (!menu) return;
-    const { selStart, selEnd } = menu;
+    const { selStart, selEnd, doc } = menu;
     closeMenu();
     // Ziel VOR dem Warten festhalten: die Zwischenablage kann langsam sein, der
     // Nutzer in der Zeit die Seite wechseln. Die Offsets gelten nur für den
     // Text von jetzt.
     const target = taRef.current;
-    const doc = docKeyRef.current;
     const base = valueRef.current;
     void navigator.clipboard
       ?.readText()
@@ -1360,6 +1390,7 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
     if (!menu) return;
     const { selStart, selEnd } = menu;
     closeMenu();
+    if (!nochSchreibbar(menu.doc)) return;
     const ta = taRef.current;
     if (ta) execInsert(ta, selStart, selEnd, tagText);
   };
@@ -1373,10 +1404,12 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
     caret: menu?.selStart,
     replaceRange: (start, end, insert) => {
       closeMenu();
+      if (!menu || !nochSchreibbar(menu.doc)) return;
       replaceRange(start, end, insert);
     },
     replaceText: (next) => {
       closeMenu();
+      if (!menu || !nochSchreibbar(menu.doc)) return;
       valueRef.current = next;
       onChangeRef.current(next);
     },
@@ -1419,12 +1452,15 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
   }, [menu]);
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [replaceSearch, setReplaceSearch] = useState("");
+  const replaceDoc = useRef<string | null | undefined>(undefined);
   const openReplaceAll = () => {
+    replaceDoc.current = menu?.doc;
     setReplaceSearch(replaceTarget);
     setReplaceOpen(true);
     setMenu(null);
   };
   const applyReplaceAll = (nextText: string) => {
+    if (!nochSchreibbar(replaceDoc.current)) return;
     // Ein Schritt in der Historie: der ganze Text wird ersetzt.
     valueRef.current = nextText;
     onChangeRef.current(nextText);

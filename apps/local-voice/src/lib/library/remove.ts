@@ -1,6 +1,7 @@
 import { commands, type LibraryBook, type TrashEntry } from "@/bindings";
 import { pendingJobs } from "./books";
 import { audioKeysOf, editionsOf } from "./editions";
+import { loescheSeite } from "@/lib/reader/korrekturAblageApp";
 import {
   flushProgress,
   removeProgress,
@@ -61,7 +62,7 @@ export async function purgeBooks(books: LibraryBook[]): Promise<void> {
       if (e.text) removeProgress(textProgressKey(e.text.page_id));
     if (book.text) {
       removeProgress(textProgressKey(book.text.page_id));
-      await commands.pagesDelete(book.text.page_id);
+      await loescheSeite(book.text.page_id);
     }
   }
   await flushProgress();

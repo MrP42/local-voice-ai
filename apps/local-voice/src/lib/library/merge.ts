@@ -1,5 +1,6 @@
 import { commands, type LibraryBook } from "@/bindings";
 import { getPageStateStore } from "@/lib/reader/pageStore";
+import { loescheSeite } from "@/lib/reader/korrekturAblageApp";
 import type { SplitGroup } from "./audioGroups";
 import { assetUrl, pendingJobs, totalDuration, tracksOf } from "./books";
 import {
@@ -329,12 +330,12 @@ export async function mergeGroup(
   for (const pageId of sourcePages) {
     if (pageId === result.text?.page_id) continue;
     removeProgress(textProgressKey(pageId));
-    await commands.pagesDelete(pageId);
+    await loescheSeite(pageId);
   }
   for (const id of oldJobs) await commands.meetingsDelete(id);
   if (oldText) {
     removeProgress(textProgressKey(oldText.page_id));
-    await commands.pagesDelete(oldText.page_id);
+    await loescheSeite(oldText.page_id);
   }
   if (plan.replacesAudio) removeProgress(primaryAudioKey(target));
   for (const source of sources) removeProgress(primaryAudioKey(source));

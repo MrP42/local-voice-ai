@@ -313,9 +313,11 @@ pub async fn tts_translate(
     app: AppHandle,
     text: String,
     target_lang: String,
+    page_id: Option<String>,
 ) -> Result<String, String> {
     let tts = app.state::<Arc<TtsManager>>().inner().clone();
-    tts.translate_text(&text, &target_lang).await
+    tts.translate_text(&text, &target_lang, page_id.as_deref())
+        .await
 }
 
 /// Stand des Uebersetzungsauftrags im Hintergrund (laufend oder zuletzt
@@ -337,23 +339,56 @@ pub fn tts_translate_job(
 /// kann, was da ist, ohne eine Uebersetzung anzustossen.
 #[tauri::command]
 #[specta::specta]
-pub fn tts_cached_translation(app: AppHandle, text: String, target_lang: String) -> Option<String> {
-    app.state::<Arc<TtsManager>>()
-        .cached_translation(text.trim(), &target_lang)
+pub fn tts_cached_translation(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+) -> Result<Option<String>, String> {
+    // Mit Seite zuerst deren Korrektur (lva#1242), sonst die maschinelle Übersetzung.
+    // Nicht lesbar ist ein Fehler, nicht „nicht vorhanden“ (lva#1249).
+    app.state::<Arc<TtsManager>>().cached_translation_for(
+        page_id.as_deref(),
+        text.trim(),
+        &target_lang,
+    )
 }
 
 /// Die vom Nutzer korrigierte Uebersetzung zu diesem Text und dieser Sprache
-/// ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen.
+/// ablegen; `tts_cached_translation` liefert danach SIE statt der maschinellen, aber nur
+/// fuer diese Seite (lva#1242).
 #[tauri::command]
 #[specta::specta]
 pub fn tts_store_translation(
     app: AppHandle,
+    page_id: String,
     text: String,
     target_lang: String,
     translation: String,
-) {
+) -> Result<(), String> {
+    app.state::<Arc<TtsManager>>().save_corrected_translation(
+        &page_id,
+        &text,
+        &target_lang,
+        &translation,
+    )
+}
+
+/// Übersetzung aus der Zeit vor seitenbezogenen Korrekturen (lva#1249). Die Oberfläche
+/// bietet sie auf Nachfrage an; übernommen wird sie mit `tts_store_translation` der Seite.
+///
+/// Mit Seite: kein Angebot, sobald diese Seite eine eigene Korrektur hat; eine maschinelle
+/// Fassung verdeckt es nicht.
+#[tauri::command]
+#[specta::specta]
+pub fn tts_earlier_translation(
+    app: AppHandle,
+    page_id: Option<String>,
+    text: String,
+    target_lang: String,
+) -> Option<String> {
     app.state::<Arc<TtsManager>>()
-        .save_corrected_translation(&text, &target_lang, &translation);
+        .earlier_translation(page_id.as_deref(), &text, &target_lang)
 }
 
 /// Welche Modelle das lokale Ollama gerade geladen hat.
@@ -603,17 +638,28 @@ pub fn tts_piper_voice_for_text(app: AppHandle, text: String) -> Option<String> 
 }
 
 /// Laufende Übersetzung (`translation`) oder Zusammenfassung (`summary`)
-/// abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet.
+/// abbrechen; sie endet nach dem Block, an dem sie gerade arbeitet. Die
+/// Übersetzung nur mit ihrer Kennung aus `tts_translate_job` (`job_id`); läuft
+/// ein anderer Auftrag oder keiner, bleibt er unberührt (`job_mismatch`).
 #[tauri::command]
 #[specta::specta]
-pub fn tts_transform_cancel(kind: String) {
+pub fn tts_transform_cancel(
+    app: AppHandle,
+    kind: String,
+    job_id: Option<String>,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     match kind.as_str() {
-        "translation" => crate::translator::TRANSLATE_CANCEL.store(true, Ordering::SeqCst),
+        "translation" => {
+            return app
+                .state::<Arc<TtsManager>>()
+                .cancel_translation(job_id.as_deref().unwrap_or_default())
+        }
         "summary" => crate::summarizer::SUMMARY_CANCEL.store(true, Ordering::SeqCst),
         "assist" => crate::summarizer::ASSIST_CANCEL.store(true, Ordering::SeqCst),
         _ => {}
     }
+    Ok(())
 }
 
 /// Text fürs Vorlesen aufbereiten (Seitenzahlen, Kopfzeilen, Trennungen

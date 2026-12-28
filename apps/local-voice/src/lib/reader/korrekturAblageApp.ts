@@ -1,0 +1,107 @@
+// lva#1256: EINE Warteschlange der
+// Übersetzungskorrekturen für die ganze App. Jede Ansicht (auch eine neu
+// eingehängte) sieht dieselben offenen Texte; ein älterer Schreibauftrag einer
+// ausgehängten Ansicht kann einen neueren deshalb nicht überholen. Beim
+// Verstecken oder Schließen des Fensters wird sofort geschrieben.
+import { toast } from "sonner";
+
+import { commands } from "@/bindings";
+
+import { korrekturAblage, type KorrekturSchluessel } from "./korrekturAblage";
+import { stripPageMarks } from "./spokenScript";
+
+/** So lange wartet ein Übersetzungsstart auf die Bestätigung offener Korrekturen. */
+export const KORREKTUR_FRIST_MS = 10000;
+
+type Gespeichert = (schluessel: KorrekturSchluessel, wert: string) => void;
+
+const hoerer = new Set<Gespeichert>();
+
+export const appAblage = korrekturAblage(
+  async (k, wert) => {
+    const r = await commands.ttsStoreTranslation(k.seite, k.text, k.lang, wert);
+    return r.status === "ok" ? { ok: true } : { ok: false, fehler: r.error };
+  },
+  {
+    gespeichert: (k, wert) => {
+      for (const h of hoerer) h(k, wert);
+    },
+    // Eine Meldung, solange die Wiederholungen scheitern.
+    fehler: (_k, meldung) =>
+      toast.error(meldung, { id: "tts-korrektur-ablage" }),
+  },
+);
+
+/** Meldet jedes gelungene Schreiben; gibt die Abmeldung zurück. */
+export const beiGespeichert = (h: Gespeichert): (() => void) => {
+  hoerer.add(h);
+  return () => {
+    hoerer.delete(h);
+  };
+};
+
+/**
+ * Eine Seite löschen, ohne offene Korrekturen still zu verlieren (lva#1256):
+ * Während des Löschens wird nichts geschrieben. Gelingt es, bleiben noch nicht
+ * bestätigte Texte erreichbar (`appAblage.verwaiste`), bis sie verworfen sind;
+ * scheitert es, geht es weiter wie zuvor.
+ */
+export async function loescheSeite(seite: string) {
+  const passt = (k: KorrekturSchluessel) => k.seite === seite;
+  appAblage.anhalten(passt);
+  let r;
+  try {
+    r = await commands.pagesDelete(seite);
+  } catch (e) {
+    appAblage.fortsetzen(passt);
+    throw e;
+  }
+  if (r.status === "error") appAblage.fortsetzen(passt);
+  else appAblage.verwaisen(passt);
+  return r;
+}
+
+export type Gelesen =
+  { ok: true; wert: string | null } | { ok: false; fehler: string };
+
+/**
+ * Die eine schlüsselgebundene Lesung einer Übersetzung (lva#1249, lva#1256):
+ * zuerst die Warteschlange, dann der Kern, am Ende noch einmal die
+ * Warteschlange (während des Wartens kann getippt worden sein). Das Feld
+ * und die Fassungen der Bibliothek lesen alle hierüber. „Nicht lesbar“ ist
+ * kein „nicht vorhanden“.
+ */
+export async function leseUebersetzung(
+  seite: string | null,
+  original: string,
+  lang: string,
+): Promise<Gelesen> {
+  const offen = () =>
+    seite ? appAblage.offen({ seite, text: original, lang }) : null;
+  const vorher = offen();
+  if (vorher !== null) return { ok: true, wert: vorher };
+  try {
+    // Erst mit Seitenmarken, dann ohne: Übersetzungen vor der Marken-Erhaltung
+    // liegen unter dem gestrippten Text. Mit der Seite: deren Korrektur geht vor.
+    const lies = async (text: string) => {
+      const r = await commands.ttsCachedTranslation(seite, text, lang);
+      if (r.status === "error") throw new Error(r.error);
+      return r.data;
+    };
+    let hit = await lies(original);
+    const stripped = stripPageMarks(original);
+    if (hit === null && stripped !== original) hit = await lies(stripped);
+    return { ok: true, wert: offen() ?? hit };
+  } catch (e) {
+    return { ok: false, fehler: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+if (typeof window !== "undefined") {
+  const sofort = () => appAblage.jetzt();
+  window.addEventListener("pagehide", sofort);
+  window.addEventListener("beforeunload", sofort);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") sofort();
+  });
+}

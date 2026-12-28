@@ -262,6 +262,9 @@ test.beforeEach(async ({ page }) => {
                   language: args?.targetLang ?? null,
                 });
             });
+          // lva#1256: Kennung und Seite des Auftrags, wenn der Test sie setzt.
+          if (cmd === "tts_translate_job")
+            return (w as { __auftrag?: unknown }).__auftrag ?? null;
           if (cmd === "tts_translate")
             return new Promise((resolve) => {
               (w as { __finishTranslate?: () => void }).__finishTranslate =
@@ -815,6 +818,36 @@ test("Übersetzen aus der Bibliothek: läuft im Hintergrund und trägt die Sprac
     call.targetLang,
   ]);
   await expect(page.getByText(/ist fertig/)).toBeVisible();
+});
+
+test("Übersetzen aus der Bibliothek abbrechen: erst mit bestätigter Auftragskennung (lva#1256)", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByTestId("library-more-book_1").click();
+  await page.getByTestId("library-ki-translate-book_1").click();
+  await page.getByTestId("ki-create-start").click();
+  await expect(page.getByTestId("library-kijob-row")).toBeVisible();
+  await expect
+    .poll(async () => (await calls(page, "tts_translate")).length)
+    .toBe(1);
+  const [call] = await calls(page, "tts_translate");
+  expect(call.pageId).toBe("page_1");
+  await expect(page.getByTestId("library-kijob-cancel")).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { __auftrag: unknown }).__auftrag = {
+      jobId: "auftrag-7",
+      pageId: "page_1",
+      running: true,
+      partial: "",
+      error: null,
+    };
+  });
+  await page.getByTestId("library-kijob-cancel").click();
+  await expect
+    .poll(async () => await calls(page, "tts_transform_cancel"))
+    .toEqual([{ kind: "translation", jobId: "auftrag-7" }]);
 });
 
 test("Kurzbuch aus der Bibliothek: Kern-Aufruf mit Vorlage und Sprache, ohne Vorlesen zu öffnen", async ({
