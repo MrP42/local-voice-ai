@@ -563,13 +563,27 @@ export const LibraryPage: React.FC = () => {
   const restoreFromTrash = async (list: LibraryBook[]) => {
     setTrashBusy(true);
     try {
-      await restoreBooks(list);
-      notify(
-        t("library.remove.restored", {
-          count: list.length,
-          title: list[0]?.title ?? "",
-        }),
-      );
+      // Nur melden, was wirklich zurückkam: ein übersprungenes Buch bleibt im
+      // Papierkorb und liefe dort sonst unbemerkt ab.
+      const back = new Set(await restoreBooks(list));
+      const done = list.filter((b) => back.has(b.id));
+      const missed = list.filter((b) => !back.has(b.id));
+      const doneText = done.length
+        ? t("library.remove.restored", {
+            count: done.length,
+            title: done[0]?.title ?? "",
+          })
+        : "";
+      if (missed.length) {
+        const missedText = t("library.remove.notRestored", {
+          count: missed.length,
+          title: missed[0]?.title ?? "",
+          titles: missed.map((b) => b.title).join(", "),
+        });
+        notify(doneText ? `${doneText} ${missedText}` : missedText, true);
+      } else {
+        notify(doneText);
+      }
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true);
     } finally {

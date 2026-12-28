@@ -10506,6 +10506,8 @@
       "undo": "Rückgängig",
       "restored_one": "„{{title}}“ wiederhergestellt.",
       "restored_other": "{{count}} Einträge wiederhergestellt.",
+      "notRestored_one": "„{{title}}“ wurde nicht wiederhergestellt. Bitte im Papierkorb nachsehen.",
+      "notRestored_other": "{{count}} Einträge wurden nicht wiederhergestellt ({{titles}}). Bitte im Papierkorb nachsehen.",
       "deleted_one": "„{{title}}“ endgültig gelöscht.",
       "deleted_other": "{{count}} Einträge endgültig gelöscht."
     },
