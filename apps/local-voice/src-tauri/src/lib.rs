@@ -97,6 +97,7 @@ mod tray_i18n;
 mod tts_cli; // P3b (Goal tts-provider)
 mod utils;
 mod voice_call; // Sprachgespräch mit der KI
+mod webview_args; // lva#1314: gleiche WebView2-Argumente für alle Fenster
 
 pub use cli::CliArgs;
 // Ohne cfg-Gate: `export_bindings` (headless Export) braucht die Typen auch im
@@ -3757,6 +3758,7 @@ pub fn run(cli_args: CliArgs) {
             let mut win_builder =
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("/".into()))
                     .title("Local Voice AI")
+                    .additional_browser_args(crate::webview_args::BROWSER_ARGS)
                     // Start size; the persisted geometry (tauri-plugin-window-state)
                     // overrides this from the second launch on.
                     .inner_size(800.0, 600.0)
