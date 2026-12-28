@@ -2520,10 +2520,25 @@ test("Mitlesen: Mausrad mitten in der Fahrt hält das Mitscrollen sofort an", as
   // Danach ein echtes Rad nach oben: die Fläche folgt dem Nutzer, und nichts
   // zieht sie zur Stelle der Wiedergabe zurück.
   await text.hover({ position: { x: 50, y: 50 } });
-  await page.evaluate(() => {
-    (window as any).__echtZeit = performance.now();
+  // Auch das echte Rad muss den Haltebefehl geben, der oben die Fahrt stoppt:
+  // scrollTo auf die aktuelle Stelle, noch im Rad-Ereignis selbst.
+  await text.evaluate((el) => {
+    const w = window as any;
+    w.__echtZeit = performance.now();
+    w.__halt = [];
+    let echtesRad = false;
+    window.addEventListener("wheel", (e) => (echtesRad = e.isTrusted), { capture: true });
+    window.addEventListener("wheel", () => (echtesRad = false));
+    const scrollTo = el.scrollTo.bind(el) as (o: ScrollToOptions) => void;
+    el.scrollTo = ((o: ScrollToOptions) => {
+      if (echtesRad) w.__halt.push([o.behavior, o.top === el.scrollTop]);
+      scrollTo(o);
+    }) as typeof el.scrollTo;
   });
   await page.mouse.wheel(0, -100);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__halt[0]))
+    .toEqual(["auto", true]);
   await expect.poll(top).toBeLessThan(atWheel);
   await ruhe("__echtZeit");
   const afterReal = await top();
