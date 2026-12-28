@@ -2123,7 +2123,7 @@ fn adopt_import(
     }
     // Eine einzelne Datei ersetzt alle Teile; die Zeitachse passt nicht mehr.
     book.audio = Some(AudioVersion {
-        file: file.clone(),
+        file,
         narrator: previous.narrator,
         ..Default::default()
     });
@@ -2131,12 +2131,14 @@ fn adopt_import(
         let _ = std::fs::remove_file(&target);
         return Err(e);
     }
+    // Nur Altdateien, auf die keine Fassung des Buchs mehr verweist; nie
+    // ein Pfad nach außen.
+    let still: std::collections::BTreeSet<String> = editions::all_tracks(&book)
+        .into_iter()
+        .map(|t| t.file)
+        .collect();
     for old in listed {
-        // Nur schlichte Dateinamen aus buch.json, nie ein Pfad nach außen.
-        let plain = Path::new(&old)
-            .file_name()
-            .is_some_and(|n| n == old.as_str());
-        if plain && old != file {
+        if plain_name(&old) && !still.contains(&old) {
             let _ = std::fs::remove_file(audio_dir.join(&old));
         }
     }
@@ -2550,6 +2552,37 @@ mod tests {
             vec![std::ffi::OsString::from("hoerbuch.mp3")],
             "nur die eigene neue Datei ist weg"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audio_import_keeps_files_another_edition_still_uses() {
+        let (root, dir) = import_fixture("fassung");
+        let audio = dir.join("audio");
+        std::fs::write(audio.join("hoerbuch.mp3"), b"alt").unwrap();
+        let tmp = audio.join(".import-5.part");
+        std::fs::write(&tmp, b"neu").unwrap();
+        let mut b = with_audio("hoerbuch.mp3");
+        b.editions = vec![
+            editions::Edition {
+                id: "ed_a".into(),
+                lang: "de".into(),
+                ..Default::default()
+            },
+            editions::Edition {
+                id: "ed_b".into(),
+                lang: "en".into(),
+                added_ms: 1.0,
+                audio: Some(AudioVersion {
+                    file: "hoerbuch.mp3".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        ];
+        b.primary = None;
+        adopt_import(&dir, &tmp, "mp3", b, |_, _| Ok(())).unwrap();
+        assert_eq!(std::fs::read(audio.join("hoerbuch.mp3")).unwrap(), b"alt");
         let _ = std::fs::remove_dir_all(&root);
     }
 
