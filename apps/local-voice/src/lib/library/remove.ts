@@ -11,7 +11,8 @@ import {
  * Entfernen (Codex-Abnahme lva#221): zwei klar getrennte Wege.
  * - **Papierkorb:** Der Kern verschiebt den Buchordner (Eintrag, Cover,
  *   Hörbuch-Kopie) nach `library/.papierkorb`. Wiederherstellbar über den
- *   Papierkorb der Bibliothek, 30 Tage lang. Seit den Buch-Ordnern (lva#365
+ *   Papierkorb der Bibliothek, bis die Person ihn dort endgültig löscht
+ *   (nichts läuft von selbst ab, lva#1312). Seit den Buch-Ordnern (lva#365
  *   P2b-2) gehen Text und Sprachfassungen im Buch-Ordner mit und kommen beim
  *   Wiederherstellen zurück; endgültiges Löschen trägt sie aus dem Vorlesen aus.
  * - **Endgültig:** sofort und ohne Rückweg, samt Text bzw. Transkript im
@@ -74,11 +75,6 @@ export async function purgeBooks(books: LibraryBook[]): Promise<void> {
 export async function deleteBooks(books: LibraryBook[]): Promise<void> {
   await trashBooks(books);
   await purgeBooks(books);
-}
-
-/** Was länger als 30 Tage im Papierkorb liegt, wegräumen. */
-export async function purgeStaleTrash(): Promise<void> {
-  await commands.libraryPurge(null);
 }
 
 export function formatBytes(bytes: number, locale = "de"): string {

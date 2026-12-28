@@ -43,7 +43,7 @@ export async function splitEdition(
   );
 }
 
-/** Sprachfassung löschen (Papierkorb, 30 Tage). */
+/** Sprachfassung löschen (Papierkorb, bis zum ausdrücklichen Löschen). */
 export async function removeEdition(
   bookId: string,
   editionId: string,

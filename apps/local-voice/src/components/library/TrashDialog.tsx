@@ -126,6 +126,14 @@ export const TrashDialog: React.FC<{
                       size: formatBytes(e.bytes, i18n.language),
                     })}
                   </span>
+                  {e.interrupted && (
+                    <span
+                      className="library-trash__warn"
+                      data-testid="library-trash-interrupted"
+                    >
+                      {t("library.trash.interrupted")}
+                    </span>
+                  )}
                   {confirm === e.book.id && (
                     <span className="library-trash__warn" role="alert">
                       {t("library.trash.deleteWarn", {
@@ -159,14 +167,16 @@ export const TrashDialog: React.FC<{
                     </>
                   ) : (
                     <>
-                      <Button
-                        icon={<RotateCcw size={16} aria-hidden="true" />}
-                        disabled={busy}
-                        onClick={() => onRestore([e])}
-                        data-testid="library-trash-restore"
-                      >
-                        {t("library.trash.restore")}
-                      </Button>
+                      {!e.interrupted && (
+                        <Button
+                          icon={<RotateCcw size={16} aria-hidden="true" />}
+                          disabled={busy}
+                          onClick={() => onRestore([e])}
+                          data-testid="library-trash-restore"
+                        >
+                          {t("library.trash.restore")}
+                        </Button>
+                      )}
                       <Button
                         variant="danger-ghost"
                         disabled={busy}

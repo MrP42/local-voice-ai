@@ -103,7 +103,6 @@ import {
   deleteBooks,
   listTrash,
   purgeBooks,
-  purgeStaleTrash,
   restoreBooks,
   trashBooks,
   UNDO_MS,
@@ -426,7 +425,7 @@ export const LibraryPage: React.FC = () => {
   }, [sectionActive, reload]);
   const [cleaning, setCleaning] = useState<LibraryBook[]>([]);
   const [cleanBusy, setCleanBusy] = useState(false);
-  /** Papierkorb: dauerhaft erreichbar, 30 Tage wiederherstellbar. */
+  /** Papierkorb: dauerhaft erreichbar; gelöscht wird nur auf ausdrücklichen Wunsch (lva#1312). */
   const [trash, setTrash] = useState<TrashEntry[]>([]);
   const [trashOpen, setTrashOpen] = useState(false);
   /** Meldung im offenen Papierkorb statt eines Hinweises darüber (lva#221). */
@@ -442,7 +441,7 @@ export const LibraryPage: React.FC = () => {
   const [trashBusy, setTrashBusy] = useState(false);
   const refreshTrash = async () => setTrash(await listTrash());
   useEffect(() => {
-    void purgeStaleTrash().finally(() => void refreshTrash());
+    void refreshTrash();
   }, []);
   const toggleSelected = (id: string) =>
     setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));

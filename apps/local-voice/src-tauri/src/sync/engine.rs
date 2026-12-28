@@ -330,18 +330,25 @@ async fn cycle(app: &AppHandle, cfg: &SyncConfig) -> Result<Outcome, HubError> {
         .and_then(|d| super::uebernahme_kern::nur_lokal_laden(&d))
         .map_err(HubError::Other)?;
     // Fassungsseiten gehören zu ihrem Buch: ist das Buch nur lokal, sind es auch sie.
-    let seite_buch: std::collections::BTreeMap<String, String> = if nur_lokal.einheiten.is_empty() {
-        Default::default()
-    } else {
-        crate::commands::pages::load_index(app)
-            .map_err(HubError::Other)?
-            .pages
-            .into_iter()
-            .filter_map(|p| p.buch.map(|b| (p.id, b)))
-            .collect()
-    };
+    // Bücher mit unterbrochener endgültiger Löschung ruhen samt ihren Seiten, bis die
+    // Person das Löschen im Papierkorb erneut bestätigt (lva#1312).
+    let ruhend = books::ruhende_loeschungen(app);
+    let seite_buch: std::collections::BTreeMap<String, String> =
+        if nur_lokal.einheiten.is_empty() && ruhend.is_empty() {
+            Default::default()
+        } else {
+            crate::commands::pages::load_index(app)
+                .map_err(HubError::Other)?
+                .pages
+                .into_iter()
+                .filter_map(|p| p.buch.map(|b| (p.id, b)))
+                .collect()
+        };
     let buch_gesperrt = |collection: &str, id: &str| {
-        collection == "page" && nur_lokal.einheit_gesperrt(id, &seite_buch)
+        (collection == "page"
+            && (nur_lokal.einheit_gesperrt(id, &seite_buch)
+                || seite_buch.get(id).is_some_and(|b| ruhend.contains(b))))
+            || (collection == books::COLLECTION_BOOK && ruhend.contains(id))
     };
     let mut kollisionen: std::collections::BTreeSet<String> = Default::default();
     if app.state::<SyncEngine>().take_retry_files()
@@ -1106,6 +1113,11 @@ fn settle(
     led: &mut Ledger,
     removed: &mut Vec<String>,
 ) -> Result<bool, String> {
+    if remote.collection == books::COLLECTION_BOOK && books::loeschung_ruht(app, &remote.object_id)
+    {
+        log::warn!("Sync: Buch übersprungen, eine unterbrochene Löschung wartet auf Bestätigung");
+        return Ok(false);
+    }
     let synced = led
         .get(&remote.collection, &remote.object_id)
         .map(|e| e.hash.clone());

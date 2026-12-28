@@ -4022,14 +4022,35 @@ pub fn loeschung_offen(buch_dir: &Path) -> Result<bool, String> {
     }
 }
 
+/// Bücher im Papierkorb `korb` mit unterbrochener endgültiger Löschung (offene
+/// Löschabsicht), sortiert. Fortgesetzt wird nur, wenn die Person erneut bestätigt
+/// (lva#1312): weder beim Start noch beim Zurückholen oder im Abgleich von selbst.
+pub fn offene_loeschungen(korb: &Path) -> Vec<String> {
+    let Ok(eintraege) = fs::read_dir(korb) else {
+        return Vec::new();
+    };
+    let mut namen: Vec<String> = eintraege
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter_map(|n| {
+            n.strip_prefix(LOESCHABSICHT)?
+                .strip_suffix(".json")
+                .map(str::to_owned)
+        })
+        .filter(|b| gueltiges_buch(b))
+        .collect();
+    namen.sort();
+    namen
+}
+
 /// Ein Buch endgültig löschen (aus dem Papierkorb), samt seinen Fassungen:
 /// 1. Löschabsicht mit den Seiten-Kennungen dauerhaft schreiben,
 /// 2. den Ordner entfernen (`buch.json` zuletzt),
 /// 3. die Seiten aus dem Index nehmen, die dem Buch gehören und nirgends sonst liegen,
 /// 4. die Absicht entfernen.
 ///
-/// Scheitert ein Schritt, bleibt die Absicht; der nächste Aufruf (oder
-/// [`loeschabsichten_abschliessen`] beim Start) setzt fort. Der Aufrufer hält
+/// Scheitert ein Schritt, bleibt die Absicht; erst ein erneut bestätigtes Löschen
+/// setzt fort (nie von selbst, lva#1312). Der Aufrufer hält
 /// Bibliotheks- und Seitensperre. Liefert die Zahl der ausgetragenen Seiten.
 pub fn buch_endgueltig_loeschen(data: &Path, buch_dir: &Path) -> Result<usize, String> {
     let buch = loeschort_pruefen(data, buch_dir)?;
@@ -4083,23 +4104,10 @@ pub fn buch_endgueltig_loeschen(data: &Path, buch_dir: &Path) -> Result<usize, S
 
 /// Beim Start: unterbrochene endgültige Löschungen abschließen. Liefert je Absicht das
 /// Buch oder den Fehler; eine gescheiterte Absicht bleibt für den nächsten Start stehen.
+#[cfg(test)]
 pub fn loeschabsichten_abschliessen(data: &Path) -> Vec<Result<String, String>> {
     let korb = data.join(BIBLIOTHEK).join(BIBLIOTHEK_PAPIERKORB);
-    let Ok(eintraege) = fs::read_dir(&korb) else {
-        return Vec::new();
-    };
-    let mut namen: Vec<String> = eintraege
-        .flatten()
-        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
-        .filter_map(|n| {
-            n.strip_prefix(LOESCHABSICHT)?
-                .strip_suffix(".json")
-                .map(str::to_owned)
-        })
-        .filter(|b| gueltiges_buch(b))
-        .collect();
-    namen.sort();
-    namen
+    offene_loeschungen(&korb)
         .into_iter()
         .map(|buch| buch_endgueltig_loeschen(data, &korb.join(&buch)).map(|_| buch))
         .collect()

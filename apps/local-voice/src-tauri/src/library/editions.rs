@@ -766,7 +766,7 @@ pub fn split_in(
     }
 }
 
-/// Sprachfassung löschen: Grabstein im Buch, Dateien 30 Tage im Papierkorb
+/// Sprachfassung löschen: Grabstein im Buch, Dateien bis zum ausdrücklichen Löschen im Papierkorb
 /// (`.papierkorb/<buch>~<fassung>/`). Haupt- oder aktive Fassung nur mit Ersatz.
 pub fn remove_in(
     root: &Path,

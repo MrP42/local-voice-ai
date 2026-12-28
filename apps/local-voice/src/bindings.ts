@@ -8724,6 +8724,14 @@ async libraryTrash(ids: string[]) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Bücher aus dem Papierkorb zurückholen. Vor der Bibliothekssperre hält der
+ * Befehl die Laufsperre des Abgleichs (lva#1312, Codex 2): ein laufender Lauf
+ * kann den Ordner eines Buchs im Papierkorb neu anlegen, um dort einen Download
+ * abzulegen; das Zurückholen soll diesen Ordner nie für verwaist halten oder
+ * dem Lauf unter den Füßen wegziehen. Läuft der Abgleich länger, bricht es ab,
+ * ohne etwas zu bewegen ([`restore_guarded`]); die Einträge bleiben im Papierkorb.
+ */
 async libraryRestore(ids: string[]) : Promise<Result<LibraryRestore, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_restore", { ids }) };
@@ -8755,8 +8763,8 @@ async librarySizes(ids: string[]) : Promise<Result<number[], string>> {
 }
 },
 /**
- * Endgültig löschen (`ids`), ohne Angabe nur, was länger als 30 Tage im
- * Papierkorb liegt.
+ * Endgültig löschen, nur die genannten Bücher (`ids`); ohne Angabe oder mit
+ * leerer Liste geschieht nichts (kein Ablauf nach Zeit, lva#1312).
  */
 async libraryPurge(ids: string[] | null) : Promise<Result<null, string>> {
     try {
@@ -8800,7 +8808,7 @@ async librarySplitEdition(id: string, editionId: string, newPrimary: string | nu
 }
 },
 /**
- * Sprachfassung löschen (Grabstein, Dateien 30 Tage im Papierkorb).
+ * Sprachfassung löschen (Grabstein, Dateien im Papierkorb bis zum ausdrücklichen Löschen).
  */
 async libraryRemoveEdition(id: string, editionId: string, newPrimary: string | null) : Promise<Result<LibraryBook, string>> {
     try {
@@ -17037,7 +17045,12 @@ removed_ms: number;
 /**
  * Belegter Platz des Buchordners (Bytes).
  */
-bytes: number }
+bytes: number; 
+/**
+ * Endgültiges Löschen war unterbrochen: nur erneutes Löschen hilft, kein
+ * Wiederherstellen (lva#1312). Ohne lesbares `buch.json` trägt `book` nur die Kennung.
+ */
+interrupted: boolean }
 /**
  * Ergebnis von [`trim_meeting`].
  */

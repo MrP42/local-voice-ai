@@ -139,12 +139,18 @@ pub(crate) fn start_hook(app: &AppHandle) {
             Ok(_) => {}
             Err(e) => log::warn!("Buch-Ordner: Wiederanlauf nicht möglich: {e}"),
         }
-        // Unterbrochenes endgültiges Löschen eines Buchs (Löschkaskade) abschließen.
-        for r in library_layout::loeschabsichten_abschliessen(&data) {
-            match r {
-                Ok(_) => log::info!("Buch-Ordner: unterbrochenes Löschen abgeschlossen"),
-                Err(e) => log::warn!("Buch-Ordner: unterbrochenes Löschen offen ({e})"),
-            }
+        // Unterbrochenes endgültiges Löschen wird nicht von selbst fortgesetzt
+        // (lva#1312): der Papierkorb zeigt es, die Person bestätigt erneut.
+        let offen = library_layout::offene_loeschungen(
+            &data
+                .join(library_layout::BIBLIOTHEK)
+                .join(library_layout::BIBLIOTHEK_PAPIERKORB),
+        );
+        if !offen.is_empty() {
+            log::warn!(
+                "Buch-Ordner: {} unterbrochene Löschung(en) warten auf Bestätigung",
+                offen.len()
+            );
         }
         fundortkarte_neu(&data);
     }

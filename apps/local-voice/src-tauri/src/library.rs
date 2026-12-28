@@ -1481,8 +1481,6 @@ fn seiten_retten(root: &Path, dir: &Path) -> Result<(), String> {
 
 const TRASH: &str = ".papierkorb";
 const TRASH_STAMP: &str = ".entfernt";
-/// So lange bleibt ein Eintrag im Papierkorb wiederherstellbar.
-const TRASH_KEEP_MS: f64 = 30.0 * 24.0 * 3600.0 * 1000.0;
 
 /// Ein Eintrag im Papierkorb.
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq)]
@@ -1492,6 +1490,9 @@ pub struct TrashEntry {
     pub removed_ms: f64,
     /// Belegter Platz des Buchordners (Bytes).
     pub bytes: f64,
+    /// Endgültiges Löschen war unterbrochen: nur erneutes Löschen hilft, kein
+    /// Wiederherstellen (lva#1312). Ohne lesbares `buch.json` trägt `book` nur die Kennung.
+    pub interrupted: bool,
 }
 
 fn dir_bytes(dir: &Path) -> u64 {
@@ -1525,6 +1526,10 @@ fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
     let Ok(entries) = std::fs::read_dir(root.join(TRASH)) else {
         return Vec::new();
     };
+    let offen: std::collections::BTreeSet<String> =
+        crate::library_layout::offene_loeschungen(&root.join(TRASH))
+            .into_iter()
+            .collect();
     let mut list: Vec<TrashEntry> = entries
         .flatten()
         .filter(|e| checked_id(&e.file_name().to_string_lossy()).is_ok())
@@ -1534,12 +1539,70 @@ fn trash_list_in(root: &Path) -> Vec<TrashEntry> {
             Some(TrashEntry {
                 removed_ms: removed_ms(&dir).unwrap_or(0.0),
                 bytes: dir_bytes(&dir) as f64,
+                interrupted: offen.contains(&book.id),
                 book,
             })
         })
         .collect();
+    // Unterbrochene Löschungen, deren `buch.json` schon fehlt, bleiben sichtbar, damit
+    // die Person sie erneut bestätigen kann.
+    for id in &offen {
+        if list.iter().any(|e| &e.book.id == id) {
+            continue;
+        }
+        let dir = root.join(TRASH).join(id);
+        list.push(TrashEntry {
+            removed_ms: removed_ms(&dir).unwrap_or(0.0),
+            bytes: dir_bytes(&dir) as f64,
+            interrupted: true,
+            book: LibraryBook {
+                id: id.clone(),
+                title: id.clone(),
+                ..Default::default()
+            },
+        });
+    }
     list.sort_by(|a, b| b.removed_ms.total_cmp(&a.removed_ms));
     list
+}
+
+/// Entfernt-Stempel (neu) setzen, nie durch einen Link oder Reparse-Punkt hindurch:
+/// ein Stempel, der keine gewöhnliche Datei ist, bleibt unangetastet. Der neue wird
+/// exklusiv und ohne Linkfolge angelegt und über den alten Namen gelegt (das
+/// Umbenennen ersetzt nur den Eintrag, nie ein Linkziel). Nur zur Anzeige.
+fn write_stamp(dir: &Path) {
+    use std::io::Write;
+    let stamp = dir.join(TRASH_STAMP);
+    match std::fs::symlink_metadata(&stamp) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(m) if m.file_type().is_file() => {}
+        _ => {
+            log::warn!("Papierkorb: {TRASH_STAMP} ist keine gewöhnliche Datei und bleibt.");
+            return;
+        }
+    }
+    let tmp = dir.join(format!("{TRASH_STAMP}.neu-{}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = match options.open(&tmp) {
+        Ok(f) => f,
+        Err(e) => {
+            log::warn!("Papierkorb: Stempel nicht angelegt ({e})");
+            return;
+        }
+    };
+    // Die Zwischendatei ist exklusiv selbst angelegt; nur sie weicht nach einem Fehler.
+    let written = file.write_all(format!("{}", now_ms() as i64).as_bytes());
+    drop(file);
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &stamp)) {
+        log::warn!("Papierkorb: Stempel nicht gesetzt ({e})");
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 fn trash_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -1620,7 +1683,7 @@ fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<(), String
             karte_neu(root);
             return Err(format!("Entfernen fehlgeschlagen: {e}"));
         }
-        let _ = std::fs::write(to.join(TRASH_STAMP), format!("{}", now_ms() as i64));
+        write_stamp(&to);
         moved.push((dir, to));
     }
     if kaskade {
@@ -1638,13 +1701,6 @@ pub struct LibraryRestore {
     pub rescued: Vec<String>,
 }
 
-/// Notiz im Papierkorbeintrag: das Zurückholen wurde verlangt und ist nicht
-/// abgeschlossen. Ein Eintrag mit Notiz läuft nie automatisch ab (lva#1312).
-const RESTORE_PENDING: &str = ".zurueckholen-offen";
-/// Unabhängiger Schutz, falls die Notiz im Eintrag nicht schreibbar ist: eine Liste
-/// der Kennungen neben den Büchern, je Zeile eine.
-const TRASH_GUARD: &str = ".papierkorb-schutz";
-
 /// Laufsperre des Abgleichs (`SyncEngine::account_guard`). Wer sie hält, schließt
 /// jeden Schreiber im Buchordner aus: Download und Einordnung laufen in einem Lauf
 /// (`sync/engine.rs`), die dauerhafte Vormerkung steht in `sync.json`.
@@ -1652,26 +1708,10 @@ type RunGuard<'a> = tokio::sync::MutexGuard<'a, ()>;
 
 #[cfg(test)]
 thread_local! {
-    /// Testnaht: Störungen der Ablaufschutz-Notizen (Bits: 1 Notiz schreiben,
-    /// 2 Liste schreiben, 4 Notiz lesen, 8 Liste lesen, 16 Stempel entfernen).
-    static GUARD_FAULT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// Testnaht: Ordner, für die der Datenträger keine Datei-Kennung liefert.
     static NO_ID: std::cell::Cell<Option<fn(&Path) -> bool>> = const { std::cell::Cell::new(None) };
     /// Testnaht: zwischen der Prüfung vor einer Bewegung und dem Umbenennen.
     static IN_MOVE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
-    /// Testnaht: unmittelbar vor dem Entfernen von Stempel und Notiz am Buchordner.
-    static BEFORE_STAMP: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-}
-
-fn guard_fault(_bit: u8) -> bool {
-    #[cfg(test)]
-    return GUARD_FAULT.get() & _bit != 0;
-    #[cfg(not(test))]
-    false
-}
-
-fn injected(what: &str) -> std::io::Error {
-    std::io::Error::other(format!("{what} (Testnaht)"))
 }
 
 /// Warum ein Ordner nicht als echter Ordner mit Kennung gilt.
@@ -1844,205 +1884,9 @@ fn checked_move(
     }
 }
 
-/// Stempel und Notiz am bestätigten Buchordner entfernen: nur gewöhnliche Dateien,
-/// nur wenn Kette und Ordner unmittelbar vorher stimmen. Links und unprüfbare Namen
-/// bleiben unangetastet.
-fn clear_marks(
-    chain: &TrashChain,
-    dir: &Path,
-    id: crate::managers::model::download::safe::Identity,
-) {
-    #[cfg(test)]
-    if let Some(hook) = BEFORE_STAMP.get() {
-        hook(dir)
-    }
-    for name in [TRASH_STAMP, RESTORE_PENDING] {
-        if !chain.intact() || dir_identity(dir) != Some(id) {
-            log::warn!("Zurückgeholt, aber der Ordner wurde ausgetauscht; {name} bleibt.");
-            return;
-        }
-        let path = dir.join(name);
-        match std::fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(m) if m.file_type().is_file() => {
-                if let Err(e) = std::fs::remove_file(&path) {
-                    log::warn!("{name} nicht entfernt: {e}");
-                }
-            }
-            _ => log::warn!("{name} ist keine gewöhnliche Datei und bleibt."),
-        }
-    }
-}
-
-/// Die Schutzliste lesen; fehlt sie sicher, ist sie leer.
-fn read_trash_guard(root: &Path) -> std::io::Result<std::collections::BTreeSet<String>> {
-    if guard_fault(8) {
-        return Err(injected("Schutzliste nicht lesbar"));
-    }
-    match std::fs::read_to_string(root.join(TRASH_GUARD)) {
-        Ok(s) => Ok(s
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(String::from)
-            .collect()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-        Err(e) => Err(e),
-    }
-}
-
-/// Die Schutzliste dauerhaft schreiben: Zwischendatei mit fsync, Umbenennen,
-/// Ordnereintrag sichern.
-fn write_trash_guard(root: &Path, ids: &std::collections::BTreeSet<String>) -> std::io::Result<()> {
-    use std::io::Write;
-    if guard_fault(2) {
-        return Err(injected("Schutzliste nicht schreibbar"));
-    }
-    let path = root.join(TRASH_GUARD);
-    if ids.is_empty() {
-        return match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
-    }
-    let tmp = root.join(format!("{TRASH_GUARD}.tmp-{}", std::process::id()));
-    let body: String = ids.iter().map(|id| format!("{id}\n")).collect();
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(body.as_bytes())?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, &path)?;
-    #[cfg(unix)]
-    std::fs::File::open(root)?.sync_all()?;
-    Ok(())
-}
-
-/// Notiz [`RESTORE_PENDING`] neu im Papierkorbeintrag anlegen, ohne einem Link am
-/// letzten Namen zu folgen, und dauerhaft schreiben. Liegt sie schon da, genügt das.
-fn write_restore_pending(dir: &Path) -> std::io::Result<()> {
-    use std::io::Write;
-    if guard_fault(1) {
-        return Err(injected("Notiz nicht schreibbar"));
-    }
-    let path = dir.join(RESTORE_PENDING);
-    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
-        return Ok(());
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut f = options.open(&path)?;
-    f.write_all(format!("{}\n", now_ms() as i64).as_bytes())?;
-    f.sync_all()?;
-    #[cfg(unix)]
-    std::fs::File::open(dir)?.sync_all()?;
-    Ok(())
-}
-
-/// Liegt im Eintrag eine Notiz, oder ist das nicht sicher auszuschließen?
-fn restore_pending(dir: &Path) -> bool {
-    if guard_fault(4) {
-        return true;
-    }
-    !surely_missing(&dir.join(RESTORE_PENDING))
-}
-
-/// Vor dem Warten auf die Laufsperre (lva#1312): jeden verlangten Eintrag vor dem
-/// automatischen Ablauf schützen. Erst die Notiz im Eintrag; scheitert sie, die
-/// Schutzliste; scheitert auch die, wird der Ablaufstempel entfernt (ohne gültigen
-/// Stempel läuft nichts automatisch ab, siehe [`purge_in`]). Gelingt nichts davon,
-/// bricht das Zurückholen ab, bevor etwas bewegt wird.
-fn protect_in(root: &Path, ids: &[String]) -> Result<(), String> {
-    let _guard = lock();
-    let mut listed: Option<std::collections::BTreeSet<String>> = None;
-    let mut unprotected = Vec::new();
-    for id in ids {
-        let dir = trash_dir(root, id)?;
-        let plain = match dir_check(&dir) {
-            Ok(None) => continue,
-            Ok(Some(_)) => true,
-            Err(DirFault::NoId) => true,
-            Err(_) => false,
-        };
-        if plain {
-            match write_restore_pending(&dir) {
-                Ok(()) => continue,
-                Err(e) => log::warn!("Papierkorb: Notiz für {id} nicht geschrieben ({e})"),
-            }
-        }
-        if listed.is_none() {
-            match read_trash_guard(root) {
-                Ok(s) => listed = Some(s),
-                Err(e) => log::warn!("Papierkorb: Schutzliste nicht lesbar ({e})"),
-            }
-        }
-        if let Some(set) = listed.as_mut() {
-            let mut next = set.clone();
-            next.insert(id.clone());
-            match write_trash_guard(root, &next) {
-                Ok(()) => {
-                    *set = next;
-                    continue;
-                }
-                Err(e) => log::warn!("Papierkorb: Schutzliste nicht geschrieben ({e})"),
-            }
-        }
-        // Ein Link im Papierkorb läuft ohnehin nie ab (endgültiges Löschen lehnt ihn ab).
-        if !plain {
-            continue;
-        }
-        let stamp = dir.join(TRASH_STAMP);
-        let revoked = if guard_fault(16) {
-            false
-        } else {
-            match std::fs::symlink_metadata(&stamp) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                Ok(m) if m.file_type().is_file() => std::fs::remove_file(&stamp).is_ok(),
-                _ => false,
-            }
-        };
-        if !revoked {
-            unprotected.push(id.clone());
-        }
-    }
-    if unprotected.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Papierkorb: {} ließ sich nicht vor dem automatischen Löschen schützen (Notiz, \
-             Schutzliste und Ablaufstempel nicht änderbar). Nichts wurde zurückgeholt.",
-            unprotected.join(", ")
-        ))
-    }
-}
-
-/// Ein erfolgreich zurückgeholtes Buch aus der Schutzliste nehmen.
-fn unlist_trash_guard(root: &Path, done: &[String]) {
-    if done.is_empty() {
-        return;
-    }
-    match read_trash_guard(root) {
-        Ok(mut set) => {
-            let before = set.len();
-            set.retain(|id| !done.contains(id));
-            if set.len() != before {
-                if let Err(e) = write_trash_guard(root, &set) {
-                    log::warn!("Papierkorb: Schutzliste nicht bereinigt ({e})");
-                }
-            }
-        }
-        Err(e) => log::warn!("Papierkorb: Schutzliste nicht lesbar ({e})"),
-    }
-}
-
 /// Bücher aus dem Papierkorb zurückholen (lva#1274 B1a, lva#1312). Wer aufruft,
-/// hält die Laufsperre des Abgleichs (`_run`) und hat die Einträge vorher mit
-/// [`protect_in`] vor dem Ablauf geschützt; ein Eintrag, der nicht zurückkommt,
-/// behält seinen Schutz.
+/// hält die Laufsperre des Abgleichs (`_run`). Der Entfernt-Stempel bleibt im
+/// zurückgeholten Ordner liegen; erst ein erneutes Entfernen setzt ihn neu.
 ///
 /// Bibliothek, Papierkorb und beteiligte Buchordner werden ohne Linkfolge geprüft,
 /// vor und nach jeder Bewegung erneut ([`checked_move`]); es wird nur exklusiv
@@ -2058,13 +1902,12 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
         None => return Ok(LibraryRestore::default()),
     };
     let mut restored = Vec::new();
-    let mut done_ids = Vec::new();
     let mut rescued: Vec<String> = Vec::new();
     let mut blocked = Vec::new();
     let mut refused = Vec::new();
     let mut no_id = Vec::new();
     let mut failed = None;
-    let mut gone = Vec::new();
+    let mut interrupted = Vec::new();
     for id in ids {
         let Ok(from) = trash_dir(root, id) else {
             failed = Some(format!("Ungültige Kennung: {id}"));
@@ -2100,24 +1943,18 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
                 continue;
             }
         };
-        // Unterbrochene endgültige Löschung: erst abschließen, nie ein halb
-        // gelöschtes Buch zurückholen.
-        let offen = match crate::library_layout::loeschung_offen(&from) {
-            Ok(o) => o,
+        // Unterbrochene endgültige Löschung: nie von selbst fortsetzen und nie ein
+        // halb gelöschtes Buch zurückholen. Die Person bestätigt das Löschen erneut.
+        match crate::library_layout::loeschung_offen(&from) {
+            Ok(false) => {}
+            Ok(true) => {
+                interrupted.push(id.clone());
+                continue;
+            }
             Err(e) => {
                 failed = Some(e);
                 break;
             }
-        };
-        if offen {
-            if let Some(data) = root.parent() {
-                if let Err(e) = crate::library_layout::buch_endgueltig_loeschen(data, &from) {
-                    failed = Some(format!("Löschen von {id} nicht abschließbar: {e}"));
-                    break;
-                }
-            }
-            gone.push(id.clone());
-            continue;
         }
         let places = |extra: &[&Path]| -> String {
             let mut list = vec![from.display().to_string(), to.display().to_string()];
@@ -2132,8 +1969,8 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
                 Moved::Done
             ) {
                 msg.push_str(&format!(
-                    " Der Ordner ohne Buchdaten liegt jetzt unter {}.",
-                    aside.display()
+                    " Der Ordner ohne Buchdaten ließ sich nicht sicher zurücklegen.{}",
+                    places(&[aside])
                 ));
             }
         };
@@ -2206,11 +2043,11 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
                     "Zurückholen von {id} abgebrochen: Nach dem Verschieben stimmte die \
                      Prüfung nicht; es wurde ausgetauscht."
                 );
+                // Zurück nur mit bestätigter Kennung; ohne sie sofort anhalten.
                 let back = chain.intact()
-                    && matches!(
-                        checked_move(&chain, &to, dir_identity(&to), &from),
-                        Moved::Done
-                    );
+                    && dir_identity(&to).is_some_and(|now| {
+                        matches!(checked_move(&chain, &to, Some(now), &from), Moved::Done)
+                    });
                 if back {
                     if let Some((a, e)) = &aside {
                         put_back(a, *e, &mut msg);
@@ -2228,13 +2065,10 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
             log::warn!("Ordner ohne Buchdaten beiseitegelegt: {}", a.display());
             rescued.push(a.display().to_string());
         }
-        clear_marks(&chain, &to, source_id);
-        done_ids.push(id.clone());
         if let Some(book) = read_book(&to) {
             restored.push(book);
         }
     }
-    unlist_trash_guard(root, &done_ids);
     // Die Fassungen kamen mit dem Buch zurück (Löschkaskade); auch nach einem Fehler
     // sind schon zurückgeholte Bücher wieder da.
     karte_neu(root);
@@ -2264,11 +2098,11 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
             blocked.join(", ")
         )));
     }
-    if !gone.is_empty() {
+    if !interrupted.is_empty() {
         return Err(saved(format!(
-            "Endgültiges Löschen war unterbrochen und ist jetzt abgeschlossen; nicht \
-             wiederherstellbar: {}",
-            gone.join(", ")
+            "Endgültiges Löschen war unterbrochen; bitte im Papierkorb erneut endgültig \
+             löschen. Nicht zurückgeholt: {}",
+            interrupted.join(", ")
         )));
     }
     Ok(LibraryRestore {
@@ -2277,21 +2111,19 @@ fn restore_in(root: &Path, ids: &[String], _run: &RunGuard<'_>) -> Result<Librar
     })
 }
 
-/// Schützen, auf die Laufsperre warten (höchstens `wait`), zurückholen. Der Schutz
-/// greift vor dem Warten: auch eine Zeitüberschreitung lässt keinen verlangten
-/// Eintrag ablaufen.
+/// Auf die Laufsperre warten (höchstens `wait`), dann zurückholen. Nach einer
+/// Zeitüberschreitung bleibt alles im Papierkorb; dort läuft nichts selbsttätig ab.
 fn restore_guarded<'a>(
     root: &Path,
     ids: &[String],
     run: impl std::future::Future<Output = RunGuard<'a>>,
     wait: std::time::Duration,
 ) -> Result<LibraryRestore, String> {
-    protect_in(root, ids)?;
     // Die Frist entsteht erst im Laufzeitkontext (auch außerhalb von `spawn_blocking`).
     let run = tauri::async_runtime::block_on(async move { tokio::time::timeout(wait, run).await })
         .map_err(|_| {
             "Der Abgleich läuft gerade. Nichts wurde zurückgeholt; die Einträge bleiben im \
-         Papierkorb geschützt. Bitte gleich noch einmal versuchen."
+         Papierkorb. Bitte gleich noch einmal versuchen."
                 .to_string()
         })?;
     restore_in(root, ids, &run)
@@ -2343,25 +2175,15 @@ fn orphan_aside(
     ))
 }
 
-/// Ablaufstempel als Löschfreigabe: nur eine gewöhnliche Datei mit Zeitstempel.
-/// Ohne sie läuft ein Eintrag nie automatisch ab.
-fn stamp_ms(dir: &Path) -> Option<f64> {
-    let path = dir.join(TRASH_STAMP);
-    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
-        return None;
-    }
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| s.trim().parse::<f64>().ok())
-}
-
-/// Endgültig löschen: die genannten Bücher, ohne Angabe alles, was nachweislich
-/// länger als [`TRASH_KEEP_MS`] im Papierkorb liegt. Automatisch läuft nur ab, was
-/// einen gültigen Ablaufstempel hat, weder Notiz ([`RESTORE_PENDING`]) noch Eintrag
-/// in der Schutzliste trägt und dessen Schutz sich prüfen lässt.
+/// Endgültig löschen, nur die ausdrücklich genannten Bücher (lva#1312, Zuschnitt
+/// 0.31): Ohne Auswahl oder mit leerer Auswahl löscht die Bibliothek in ihrem
+/// Papierkorb nichts; ein Ablauf nach Zeit findet nicht statt. Eine unterbrochene
+/// Löschung wird nur hier fortgesetzt, wenn die Person das Buch erneut wählt.
 fn purge_in(root: &Path, ids: Option<&[String]>) -> Result<(), String> {
+    let Some(ids) = ids.filter(|ids| !ids.is_empty()) else {
+        return Ok(());
+    };
     let _guard = lock();
-    let trash = root.join(TRASH);
     // Löschkaskade: die Fassungen gehen mit, ihre Seiten verlassen den Index; der Sync
     // meldet sie danach als gelöscht.
     let endgueltig = |dir: &Path| -> Result<(), String> {
@@ -2373,45 +2195,9 @@ fn purge_in(root: &Path, ids: Option<&[String]>) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("could not delete book: {e}"))
     };
-    match ids {
-        Some(ids) => {
-            for id in ids {
-                // Auch ohne Ordner: eine unterbrochene Löschung (Absicht) abschließen.
-                endgueltig(&trash_dir(root, id)?)?;
-            }
-            unlist_trash_guard(root, ids);
-        }
-        None => {
-            let guarded = read_trash_guard(root).map_err(|e| {
-                format!(
-                    "Papierkorb: Die Schutzliste ist nicht lesbar ({e}); nichts wurde \
-                     automatisch gelöscht."
-                )
-            })?;
-            let Ok(entries) = std::fs::read_dir(&trash) else {
-                return Ok(());
-            };
-            let now = now_ms();
-            // Nur Buch-Einträge; Löschabsichten u. ä. gehören nicht dazu.
-            for entry in entries
-                .flatten()
-                .filter(|e| checked_id(&e.file_name().to_string_lossy()).is_ok())
-            {
-                let id = entry.file_name().to_string_lossy().to_string();
-                let dir = entry.path();
-                if guarded.contains(&id) || restore_pending(&dir) {
-                    continue;
-                }
-                let Some(stamp) = stamp_ms(&dir) else {
-                    continue;
-                };
-                if now - stamp > TRASH_KEEP_MS {
-                    if let Err(e) = endgueltig(&dir) {
-                        log::warn!("Papierkorb: alter Eintrag nicht gelöscht ({e})");
-                    }
-                }
-            }
-        }
+    for id in ids {
+        // Auch ohne Ordner: eine unterbrochene Löschung (Absicht) abschließen.
+        endgueltig(&trash_dir(root, id)?)?;
     }
     Ok(())
 }
@@ -2447,9 +2233,8 @@ pub fn library_sizes(app: AppHandle, ids: Vec<String>) -> Result<Vec<f64>, Strin
 /// Befehl die Laufsperre des Abgleichs (lva#1312, Codex 2): ein laufender Lauf
 /// kann den Ordner eines Buchs im Papierkorb neu anlegen, um dort einen Download
 /// abzulegen; das Zurückholen soll diesen Ordner nie für verwaist halten oder
-/// dem Lauf unter den Füßen wegziehen. Vorher sind die Einträge vor dem Ablauf
-/// geschützt ([`restore_guarded`]); läuft der Abgleich länger, bricht es ab, ohne
-/// etwas zu bewegen.
+/// dem Lauf unter den Füßen wegziehen. Läuft der Abgleich länger, bricht es ab,
+/// ohne etwas zu bewegen ([`restore_guarded`]); die Einträge bleiben im Papierkorb.
 #[tauri::command]
 #[specta::specta]
 pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<LibraryRestore, String> {
@@ -2462,8 +2247,8 @@ pub async fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Library
     .map_err(|e| e.to_string())?
 }
 
-/// Endgültig löschen (`ids`), ohne Angabe nur, was länger als 30 Tage im
-/// Papierkorb liegt.
+/// Endgültig löschen, nur die genannten Bücher (`ids`); ohne Angabe oder mit
+/// leerer Liste geschieht nichts (kein Ablauf nach Zeit, lva#1312).
 #[tauri::command]
 #[specta::specta]
 pub fn library_purge(app: AppHandle, ids: Option<Vec<String>>) -> Result<(), String> {
@@ -2501,7 +2286,7 @@ pub fn library_split_edition(
     Ok(vec![kept, fresh])
 }
 
-/// Sprachfassung löschen (Grabstein, Dateien 30 Tage im Papierkorb).
+/// Sprachfassung löschen (Grabstein, Dateien im Papierkorb bis zum ausdrücklichen Löschen).
 #[tauri::command]
 #[specta::specta]
 pub fn library_remove_edition(
@@ -3961,7 +3746,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Uralter, gültiger Ablaufstempel: ohne Schutz läuft der Eintrag ab.
+    /// Uralter, gültiger Stempel: früher wäre der Eintrag abgelaufen, jetzt nie (lva#1312).
     fn old_stamp(dir: &Path) {
         std::fs::write(dir.join(TRASH_STAMP), b"1").unwrap();
     }
@@ -4051,59 +3836,41 @@ mod tests {
         std::os::unix::fs::symlink(&foreign, dir.join(TRASH_STAMP)).unwrap();
     }
 
-    fn swap_restored(dir: &Path) {
-        std::fs::rename(dir, dir.with_file_name("echt-zurueck")).unwrap();
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join(TRASH_STAMP), b"fremd").unwrap();
-    }
-
-    /// Stempel als Link und Austausch des Buchordners vor dem Entfernen: der Link und
-    /// sein Ziel bleiben, ebenso der Stempel im untergeschobenen Ordner.
+    /// Der Stempel bleibt nach dem Zurückholen stehen (lva#1312). Erneutes Entfernen
+    /// ersetzt ihn sicher; ist er ein Link, bleiben Link und Ziel unverändert.
     #[test]
-    fn restore_removes_the_stamp_only_at_the_confirmed_book_folder() {
-        #[cfg(unix)]
-        {
-            let root = scratch("rueck-stempel-link");
-            let trash = trashed_book(&root, "book_2", "Zurück");
-            old_stamp(&trash);
-            BEFORE_STAMP.with(|h| h.set(Some(stamp_to_link)));
-            restore_t(&root, &["book_2".into()]).unwrap();
-            BEFORE_STAMP.with(|h| h.set(None));
-            assert!(
-                std::fs::symlink_metadata(root.join("book_2").join(TRASH_STAMP))
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
-            assert_eq!(std::fs::read(root.join("fremd-stempel")).unwrap(), b"fremd");
-        }
-        let root = scratch("rueck-stempel-tausch");
-        let trash = trashed_book(&root, "book_2", "Zurück");
-        old_stamp(&trash);
-        BEFORE_STAMP.with(|h| h.set(Some(swap_restored)));
-        restore_t(&root, &["book_2".into()]).unwrap();
-        BEFORE_STAMP.with(|h| h.set(None));
-        assert_eq!(
-            std::fs::read(root.join("book_2").join(TRASH_STAMP)).unwrap(),
-            b"fremd"
-        );
-        assert!(root.join("echt-zurueck").join("buch.json").is_file());
-    }
-
-    /// Ohne Störung: Stempel und Notiz verschwinden am zurückgeholten Buch.
-    #[test]
-    fn restore_clears_stamp_and_note_of_the_restored_book() {
-        let root = scratch("rueck-sauber");
+    fn restore_keeps_the_stamp_and_retrash_replaces_it_safely() {
+        let root = scratch("rueck-stempel");
         let trash = trashed_book(&root, "book_2", "Zurück");
         old_stamp(&trash);
         restore_free(&root, &["book_2".into()]).unwrap();
-        assert!(surely_missing(&root.join("book_2").join(TRASH_STAMP)));
-        assert!(surely_missing(&root.join("book_2").join(RESTORE_PENDING)));
-        assert!(surely_missing(&root.join(TRASH_GUARD)));
+        let stamp = root.join("book_2").join(TRASH_STAMP);
+        assert_eq!(std::fs::read(&stamp).unwrap(), b"1", "Stempel bleibt");
+        trash_in(&root, &["book_2".into()]).unwrap();
+        let neu = std::fs::read_to_string(trash.join(TRASH_STAMP)).unwrap();
+        assert_ne!(neu, "1", "neuer Stempel");
+        assert!(neu.trim().parse::<u64>().is_ok(), "{neu}");
+        let reste: Vec<_> = std::fs::read_dir(&trash)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".neu-"))
+            .collect();
+        assert!(reste.is_empty(), "keine Zwischendatei");
+        #[cfg(unix)]
+        {
+            restore_free(&root, &["book_2".into()]).unwrap();
+            stamp_to_link(&root.join("book_2"));
+            trash_in(&root, &["book_2".into()]).unwrap();
+            assert!(std::fs::symlink_metadata(trash.join(TRASH_STAMP))
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert_eq!(std::fs::read(root.join("fremd-stempel")).unwrap(), b"fremd");
+        }
     }
 
     /// Ein tatsächlich laufender Abgleich hält die Laufsperre: das Zurückholen wartet,
-    /// bricht nach der Frist ab, und der gleichzeitige Ablauf lässt den Eintrag stehen.
+    /// bricht nach der Frist ab, und ein Aufräumen ohne Auswahl lässt den Eintrag stehen.
     /// Danach gelingt es; Reste beider Arten (`*.download`, `*.sync-<PID>`) werden
     /// unverändert beiseitegelegt und genannt.
     #[test]
@@ -4141,12 +3908,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("Abgleich läuft"), "{err}");
-        assert!(trash.join(RESTORE_PENDING).is_file());
         purge_in(&root, None).unwrap();
-        assert!(
-            trash.join("buch.json").is_file(),
-            "geschützt, nicht abgelaufen"
-        );
+        assert!(trash.join("buch.json").is_file(), "nichts läuft ab");
         assert!(place.join("audio").join("teil_002.sync-4242").is_file());
         go_tx.send(()).unwrap();
         lauf.join().unwrap();
@@ -4169,11 +3932,10 @@ mod tests {
             std::fs::read(audio.join("teil_002.sync-4242")).unwrap(),
             b"halb"
         );
-        assert!(surely_missing(&place.join(RESTORE_PENDING)));
     }
 
     /// Fehlt die Datei-Kennung (Papierkorbeintrag, Platz des Buchs oder Kette), sagt
-    /// die Meldung das ausdrücklich; nichts wird bewegt, der Schutz bleibt.
+    /// die Meldung das ausdrücklich; nichts wird bewegt oder gelöscht.
     #[test]
     fn restore_names_a_volume_without_file_ids() {
         type Pick = fn(&Path) -> bool;
@@ -4202,119 +3964,36 @@ mod tests {
             assert!(err.contains("keine Datei-Kennung"), "{name}: {err}");
             assert!(trash.join("buch.json").is_file(), "{name}");
             purge_in(&root, None).unwrap();
-            assert!(trash.join("buch.json").is_file(), "{name}: geschützt");
+            assert!(trash.join("buch.json").is_file(), "{name}: nichts läuft ab");
         }
     }
 
-    /// Mehrfachauswahl: was zurückkommt, verliert den Schutz; jeder erfolglose Eintrag
-    /// behält ihn über einen Neustart hinweg. Der Ablauf nach 30 Tagen trifft nur
-    /// reguläre Einträge mit gültigem Stempel; ausdrücklich gelöscht wird alles.
+    /// Ohne Auswahl löscht nichts, auch nicht uralte Einträge mit Stempel oder solche,
+    /// die eine Mehrfachauswahl nicht zurückholen konnte (lva#1312). Ausdrücklich
+    /// gewählte Einträge gehen; die übrigen bleiben.
     #[test]
-    fn restore_protects_every_unsuccessful_entry_of_a_selection() {
-        let root = scratch("rueck-mehrfach");
+    fn purge_without_selection_deletes_nothing_even_with_old_stamps() {
+        let root = scratch("purge-nichts");
         let ok = trashed_book(&root, "book_2", "Gut");
         let busy = trashed_book(&root, "book_3", "Belegt");
-        let damaged = trashed_book(&root, "book_4", "Kaputt");
-        let regular = trashed_book(&root, "book_5", "Regulär");
-        let unstamped = trashed_book(&root, "book_6", "Ohne Stempel");
-        for d in [&ok, &busy, &damaged, &regular] {
+        let old = trashed_book(&root, "book_4", "Alt");
+        let unstamped = trashed_book(&root, "book_5", "Ohne Stempel");
+        for d in [&ok, &busy, &old] {
             old_stamp(d);
         }
-        let _ = &unstamped;
         std::fs::write(root.join("book_3"), b"datei").unwrap();
-        std::fs::create_dir_all(root.join("book_4")).unwrap();
-        std::fs::write(root.join("book_4").join("buch.json"), b"{kaputt").unwrap();
-        let ids: Vec<String> = ["book_2", "book_3", "book_4"].map(String::from).into();
+        let ids: Vec<String> = ["book_2", "book_3"].map(String::from).into();
         assert!(restore_free(&root, &ids).is_err());
         assert!(read_book(&root.join("book_2")).is_some());
-        // „Neustart“: nur der Plattenstand zählt.
         purge_in(&root, None).unwrap();
-        assert!(busy.join("buch.json").is_file());
-        assert!(damaged.join("buch.json").is_file());
-        assert!(surely_missing(&regular), "regulär abgelaufen");
-        assert!(
-            unstamped.join("buch.json").is_file(),
-            "ohne Stempel keine Freigabe"
-        );
-        purge_in(&root, Some(&["book_3".into()])).unwrap();
+        purge_in(&root, Some(&[])).unwrap();
+        for d in [&busy, &old, &unstamped] {
+            assert!(d.join("buch.json").is_file(), "{}", d.display());
+        }
+        purge_in(&root, Some(&["book_3".into(), "book_4".into()])).unwrap();
         assert!(surely_missing(&busy), "ausdrücklich gelöscht");
-    }
-
-    /// Absturz nach dem Schützen, vor dem Zurückholen: der Eintrag bleibt geschützt.
-    #[test]
-    fn restore_protection_survives_a_crash() {
-        let root = scratch("rueck-absturz");
-        let trash = trashed_book(&root, "book_2", "Zurück");
-        old_stamp(&trash);
-        protect_in(&root, &["book_2".into()]).unwrap();
-        purge_in(&root, None).unwrap();
-        assert!(trash.join("buch.json").is_file());
-        restore_free(&root, &["book_2".into()]).unwrap();
-        assert!(surely_missing(&root.join("book_2").join(RESTORE_PENDING)));
-    }
-
-    /// Schreib- und Lesefehler der Notiz: erst die Schutzliste, dann das Entfernen
-    /// des Stempels; gelingt nichts, wird nichts bewegt. Ist eine Notiz oder die
-    /// Liste nicht lesbar, läuft nichts automatisch ab.
-    #[test]
-    fn restore_falls_back_when_the_note_fails() {
-        let setup = |name: &str| {
-            let root = scratch(&format!("rueck-notiz-{name}"));
-            let trash = trashed_book(&root, "book_2", "Zurück");
-            old_stamp(&trash);
-            std::fs::write(root.join("book_2"), b"belegt").unwrap();
-            (root, trash)
-        };
-        // Notiz nicht schreibbar: Schutzliste.
-        let (root, trash) = setup("liste");
-        GUARD_FAULT.with(|g| g.set(1));
-        assert!(restore_free(&root, &["book_2".into()]).is_err());
-        GUARD_FAULT.with(|g| g.set(0));
-        assert!(surely_missing(&trash.join(RESTORE_PENDING)));
-        assert_eq!(
-            std::fs::read_to_string(root.join(TRASH_GUARD)).unwrap(),
-            "book_2\n"
-        );
-        purge_in(&root, None).unwrap();
-        assert!(trash.join("buch.json").is_file());
-        std::fs::remove_file(root.join("book_2")).unwrap();
-        restore_free(&root, &["book_2".into()]).unwrap();
-        assert!(
-            surely_missing(&root.join(TRASH_GUARD)),
-            "nach Erfolg bereinigt"
-        );
-        // Auch die Liste nicht schreibbar: der Stempel als Freigabe geht weg.
-        let (root, trash) = setup("stempel");
-        GUARD_FAULT.with(|g| g.set(1 | 2));
-        assert!(restore_free(&root, &["book_2".into()]).is_err());
-        GUARD_FAULT.with(|g| g.set(0));
-        assert!(surely_missing(&trash.join(TRASH_STAMP)));
-        purge_in(&root, None).unwrap();
-        assert!(trash.join("buch.json").is_file());
-        // Nichts änderbar: Abbruch vor jeder Bewegung, sichtbare Meldung.
-        let (root, trash) = setup("nichts");
-        std::fs::remove_file(root.join("book_2")).unwrap();
-        GUARD_FAULT.with(|g| g.set(1 | 2 | 16));
-        let err = restore_free(&root, &["book_2".into()]).unwrap_err();
-        GUARD_FAULT.with(|g| g.set(0));
-        assert!(
-            err.contains("nicht vor dem automatischen Löschen schützen"),
-            "{err}"
-        );
-        assert!(trash.join("buch.json").is_file());
-        assert!(surely_missing(&root.join("book_2")));
-        // Notiz nicht lesbar: nichts läuft ab.
-        let (root, trash) = setup("lesen");
-        GUARD_FAULT.with(|g| g.set(4));
-        purge_in(&root, None).unwrap();
-        GUARD_FAULT.with(|g| g.set(0));
-        assert!(trash.join("buch.json").is_file());
-        // Schutzliste nicht lesbar: sichtbarer Fehler, nichts gelöscht.
-        GUARD_FAULT.with(|g| g.set(8));
-        let err = purge_in(&root, None).unwrap_err();
-        GUARD_FAULT.with(|g| g.set(0));
-        assert!(err.contains("Schutzliste"), "{err}");
-        assert!(trash.join("buch.json").is_file());
+        assert!(surely_missing(&old), "ausdrücklich gelöscht");
+        assert!(unstamped.join("buch.json").is_file());
     }
 
     fn move_dir(tag: &str) -> PathBuf {
@@ -6053,13 +5732,18 @@ mod tests {
         let back = restore_t(&root, &["book_1".into()]).unwrap();
         assert_eq!(back.books.len(), 1);
         assert_eq!(list_books(&root).len(), 1);
-        assert!(!root.join("book_1/.entfernt").exists());
+        assert!(
+            root.join("book_1/.entfernt").is_file(),
+            "Stempel bleibt (lva#1312)"
+        );
 
-        // Ohne Angabe bleiben frische Einträge liegen, alte fallen weg.
+        // Ohne Angabe läuft nichts ab, auch kein uralter Eintrag (lva#1312).
         purge_in(&root, None).unwrap();
         assert!(root.join(".papierkorb/book_2").exists());
         std::fs::write(root.join(".papierkorb/book_2/.entfernt"), "0").unwrap();
         purge_in(&root, None).unwrap();
+        assert!(root.join(".papierkorb/book_2/buch.json").is_file());
+        purge_in(&root, Some(&["book_2".into()])).unwrap();
         assert!(!root.join(".papierkorb/book_2").exists());
 
         trash_in(&root, &["book_1".into()]).unwrap();
@@ -6075,19 +5759,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Eine unterbrochene Löschung wird nie von selbst fortgesetzt (lva#1312): das
+    /// Zurückholen sperrt sie, nennt den Ausweg und lässt Absicht und Ordner, wie sie
+    /// sind; auch ein Aufräumen ohne Auswahl tut nichts. Erst das erneut bestätigte
+    /// Löschen schließt ab, auch ohne Ordner.
     #[test]
-    fn unterbrochenes_loeschen_wird_abgeschlossen_statt_wiederhergestellt() {
+    fn unterbrochenes_loeschen_ruht_bis_zur_erneuten_bestaetigung() {
         let root = scratch("trash-absicht");
         audio_book(&root, "book_1", "A", legacy("hoerbuch.mp3", None, None));
         trash_in(&root, &["book_1".into()]).unwrap();
         let absicht = root.join(".papierkorb/.loeschabsicht-book_1.json");
         let roh = r#"{"buch":"book_1","seiten":[]}"#;
         std::fs::write(&absicht, roh).unwrap();
-        // Wiederherstellen holt kein halb gelöschtes Buch zurück, sondern schließt ab.
-        assert!(restore_t(&root, &["book_1".into()]).is_err());
+        let liste = trash_list_in(&root);
+        assert!(liste.iter().any(|e| e.book.id == "book_1" && e.interrupted));
+        let err = restore_t(&root, &["book_1".into()]).unwrap_err();
+        assert!(err.contains("erneut endgültig löschen"), "{err}");
         assert!(!root.join("book_1").exists());
+        assert!(root.join(".papierkorb/book_1/buch.json").is_file());
+        assert_eq!(std::fs::read_to_string(&absicht).unwrap(), roh);
+        purge_in(&root, None).unwrap();
+        assert!(root.join(".papierkorb/book_1/buch.json").is_file());
+        assert_eq!(std::fs::read_to_string(&absicht).unwrap(), roh);
+        std::fs::remove_file(root.join(".papierkorb/book_1/buch.json")).unwrap();
+        let liste = trash_list_in(&root);
+        assert!(
+            liste.iter().any(|e| e.book.id == "book_1" && e.interrupted),
+            "ohne buch.json weiter sichtbar"
+        );
+        purge_in(&root, Some(&["book_1".into()])).unwrap();
         assert!(!root.join(".papierkorb/book_1").exists());
         assert!(!absicht.exists());
+        assert!(trash_list_in(&root).is_empty());
         // Ein wiederholter Purge ohne Ordner schließt eine liegengebliebene Absicht ab.
         std::fs::write(&absicht, roh).unwrap();
         purge_in(&root, Some(&["book_1".into()])).unwrap();

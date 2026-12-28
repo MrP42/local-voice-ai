@@ -3453,7 +3453,10 @@ test("Entfernen über ⋮: Papierkorb mit Umfang, Rückgängig im Hinweis holt d
   await expect(page.getByRole("dialog")).toContainText("„Der Schimmelreiter“ entfernen?");
   await expect(page.getByTestId("library-remove-summary")).toContainText("10 MB");
   await expect(page.getByTestId("library-remove-scope-trash")).toBeChecked();
-  await expect(dialog).toContainText("30 Tage lang wiederherstellen");
+  await expect(dialog).toContainText("bis du ihn dort endgültig löschst");
+  await expect(dialog).not.toContainText("30 Tage");
+  // lva#1312: Beim Öffnen der Bibliothek räumt nichts den Papierkorb ab.
+  expect(await calls(page, "library_purge")).toEqual([]);
   await expect(dialog).toContainText("Originaldateien");
   await expect(page.getByTestId("library-remove-confirm")).toHaveText("In den Papierkorb legen");
   await page.screenshot({ path: shot("entfernen-dialog-1440.png") });

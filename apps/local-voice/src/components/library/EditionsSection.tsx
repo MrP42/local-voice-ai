@@ -46,8 +46,6 @@ import { UNDO_MS } from "@/lib/library/remove";
 import "./sprachfassungen.css";
 
 /** Rückholfrist im Papierkorb (wie im Kern). */
-const TRASH_DAYS = 30;
-const DAY_MS = 86_400_000;
 
 /** „vor 2 Std.“, „vor 5 Min.“ in der Sprache der Oberfläche. */
 export function relativeTime(ms: number, now = Date.now()): string {
@@ -117,11 +115,9 @@ export const EditionsSection: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
   const [replacement, setReplacement] = useState<string>("");
 
-  const now = Date.now();
   const restored = new Set(list.map((e) => e.id));
   const graves = (book.edition_tombstones ?? []).filter(
-    (g) =>
-      !restored.has(`${g.id}_r`) && g.removed_ms + TRASH_DAYS * DAY_MS > now,
+    (g) => !restored.has(`${g.id}_r`),
   );
 
   const run = async (task: () => Promise<void>) => {
@@ -425,12 +421,6 @@ export const EditionsSection: React.FC<Props> = ({
                     n: i + 1,
                     date: new Date(g.removed_ms).toLocaleDateString(
                       i18n.language,
-                    ),
-                    days: Math.max(
-                      1,
-                      Math.ceil(
-                        (g.removed_ms + TRASH_DAYS * DAY_MS - now) / DAY_MS,
-                      ),
                     ),
                   })}
                 </span>
