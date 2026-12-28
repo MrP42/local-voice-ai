@@ -7,7 +7,7 @@ use crate::commands::pages;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const COLLECTION_PAGE: &str = "page";
 pub const COLLECTION_SETTINGS: &str = "settings";
@@ -370,7 +370,17 @@ pub fn apply_settings(app: &AppHandle, value: &Value) -> Result<(), String> {
     }
     let merged: crate::settings::AppSettings =
         serde_json::from_value(all).map_err(|e| format!("Einstellungen unlesbar: {e}"))?;
+    let neue_sprache = merged.app_language != current.app_language;
     crate::settings::write_settings(app, merged);
+    // Oberfläche und Tray folgen auch nach einer Wiederherstellung, die sonst kein Ereignis
+    // sendet (lva#1265).
+    let _ = app.emit(super::engine::EVENT_CHANGED, ());
+    if neue_sprache && app.try_state::<tauri::tray::TrayIcon>().is_some() {
+        // Nur einreihen, nicht warten: Der Aufrufer hält die Seitensperre, auf die der
+        // Hauptthread gerade warten kann, und Menüs entstehen nur dort.
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || crate::tray::update_tray_menu(&app2, None));
+    }
     Ok(())
 }
 

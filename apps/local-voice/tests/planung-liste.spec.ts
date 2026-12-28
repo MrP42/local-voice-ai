@@ -387,7 +387,10 @@ test("Schublade bei 900 px: öffnen und schließen per Tastatur, Fokus zurück, 
   await page.keyboard.press("Enter");
   const schublade = page.getByRole("dialog", { name: "Planungen" });
   await expect(schublade).toBeVisible();
-  await expect(knopf).toHaveAttribute("aria-expanded", "true");
+  // Die offene Schublade blendet den Hintergrund für Hilfsmittel aus, kurz nach dem Öffnen.
+  await expect(
+    page.getByRole("button", { name: "Planungen anzeigen", includeHidden: true }),
+  ).toHaveAttribute("aria-expanded", "true");
   await expect(suche(page)).toBeFocused();
   // Suche und Filter stehen auch hier bereit.
   await expect(schublade.getByRole("tab", { name: /Aktiv/ })).toHaveText(

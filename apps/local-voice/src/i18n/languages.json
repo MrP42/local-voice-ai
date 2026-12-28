@@ -1,0 +1,194 @@
+[
+  {
+    "code": "en",
+    "name": "English",
+    "nativeName": "English",
+    "direction": "ltr",
+    "priority": 1,
+    "freigegeben": true
+  },
+  {
+    "code": "zh",
+    "name": "Simplified Chinese",
+    "nativeName": "简体中文",
+    "direction": "ltr",
+    "priority": 2,
+    "freigegeben": false
+  },
+  {
+    "code": "zh-TW",
+    "name": "Traditional Chinese",
+    "nativeName": "繁體中文",
+    "direction": "ltr",
+    "priority": 3,
+    "freigegeben": false
+  },
+  {
+    "code": "es",
+    "name": "Spanish",
+    "nativeName": "Español",
+    "direction": "ltr",
+    "priority": 4,
+    "freigegeben": false
+  },
+  {
+    "code": "fr",
+    "name": "French",
+    "nativeName": "Français",
+    "direction": "ltr",
+    "priority": 5,
+    "freigegeben": false
+  },
+  {
+    "code": "de",
+    "name": "German",
+    "nativeName": "Deutsch",
+    "direction": "ltr",
+    "priority": 6,
+    "freigegeben": true
+  },
+  {
+    "code": "ja",
+    "name": "Japanese",
+    "nativeName": "日本語",
+    "direction": "ltr",
+    "priority": 7,
+    "freigegeben": false
+  },
+  {
+    "code": "ko",
+    "name": "Korean",
+    "nativeName": "한국어",
+    "direction": "ltr",
+    "priority": 8,
+    "freigegeben": false
+  },
+  {
+    "code": "vi",
+    "name": "Vietnamese",
+    "nativeName": "Tiếng Việt",
+    "direction": "ltr",
+    "priority": 9,
+    "freigegeben": false
+  },
+  {
+    "code": "pl",
+    "name": "Polish",
+    "nativeName": "Polski",
+    "direction": "ltr",
+    "priority": 10,
+    "freigegeben": false
+  },
+  {
+    "code": "it",
+    "name": "Italian",
+    "nativeName": "Italiano",
+    "direction": "ltr",
+    "priority": 11,
+    "freigegeben": false
+  },
+  {
+    "code": "ru",
+    "name": "Russian",
+    "nativeName": "Русский",
+    "direction": "ltr",
+    "priority": 12,
+    "freigegeben": false
+  },
+  {
+    "code": "uk",
+    "name": "Ukrainian",
+    "nativeName": "Українська",
+    "direction": "ltr",
+    "priority": 13,
+    "freigegeben": false
+  },
+  {
+    "code": "pt",
+    "name": "Portuguese",
+    "nativeName": "Português",
+    "direction": "ltr",
+    "priority": 14,
+    "freigegeben": false
+  },
+  {
+    "code": "cs",
+    "name": "Czech",
+    "nativeName": "Čeština",
+    "direction": "ltr",
+    "priority": 15,
+    "freigegeben": false
+  },
+  {
+    "code": "tr",
+    "name": "Turkish",
+    "nativeName": "Türkçe",
+    "direction": "ltr",
+    "priority": 16,
+    "freigegeben": false
+  },
+  {
+    "code": "ar",
+    "name": "Arabic",
+    "nativeName": "العربية",
+    "direction": "rtl",
+    "priority": 17,
+    "freigegeben": false
+  },
+  {
+    "code": "he",
+    "name": "Hebrew",
+    "nativeName": "עברית",
+    "direction": "rtl",
+    "priority": 18,
+    "freigegeben": false
+  },
+  {
+    "code": "sv",
+    "name": "Swedish",
+    "nativeName": "Svenska",
+    "direction": "ltr",
+    "priority": 19,
+    "freigegeben": false
+  },
+  {
+    "code": "bg",
+    "name": "Bulgarian",
+    "nativeName": "Български",
+    "direction": "ltr",
+    "priority": 20,
+    "freigegeben": false
+  },
+  {
+    "code": "nl",
+    "name": "Dutch",
+    "nativeName": "Nederlands",
+    "direction": "ltr",
+    "priority": 21,
+    "freigegeben": false
+  },
+  {
+    "code": "ne",
+    "name": "Nepali",
+    "nativeName": "नेपाली",
+    "direction": "ltr",
+    "priority": 22,
+    "freigegeben": false
+  },
+  {
+    "code": "hi",
+    "name": "Hindi",
+    "nativeName": "हिन्दी",
+    "direction": "ltr",
+    "priority": 23,
+    "freigegeben": false
+  },
+  {
+    "code": "da",
+    "name": "Danish",
+    "nativeName": "Dansk",
+    "direction": "ltr",
+    "priority": 24,
+    "freigegeben": false
+  }
+]

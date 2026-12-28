@@ -942,13 +942,19 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
       } else if (payload.kind === "state") {
         // Statusfeld und Dauer/Audio-Pfade kommen aus dem Datensatz; nach
         // ready/failed/cancelled einmal frisch laden, damit Badge und Player
-        // stimmen. P8a: auch beim Wechsel nach `processing` (Fortsetzen).
+        // stimmen. P8a: auch beim Wechsel nach `processing` (Fortsetzen),
+        // U7: und nach `queued` (wieder eingereiht), sonst bleibt der Kopf
+        // auf „Abgebrochen“ stehen.
         const finished =
           payload.status === "ready" ||
           payload.status === "failed" ||
           payload.status === "cancelled";
         if (finished) void loadSegmentsRef.current();
-        if (finished || payload.status === "processing") {
+        if (
+          finished ||
+          payload.status === "processing" ||
+          payload.status === "queued"
+        ) {
           void commands.meetingsList(0, 200).then((r) => {
             if (r.status !== "ok") return;
             const fresh = r.data.find((m) => m.id === meetingId);

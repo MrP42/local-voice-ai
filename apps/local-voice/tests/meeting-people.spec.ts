@@ -4,6 +4,7 @@ import {
   orderParticipants,
   peopleErrorKey,
 } from "../src/lib/meetingPeople";
+import { meetingRow, meetingRows } from "./meetingRow";
 
 // M5-P5d/P5e: Personen (Chips, Popover, "Personen verwalten", Personenfilter der
 // Liste, Fragen zu einer Person) und der Pre-Meeting-Brief ("Vorbereiten" an
@@ -270,9 +271,15 @@ test.beforeEach(async ({ page }) => {
                 return null;
               }
               case "meetings_is_recording":
-                return false;
+                return w.__recording ?? false;
+              case "meetings_recording_id":
+                return w.__recording ? "m1" : null;
               case "meetings_recording_position":
-                return null;
+                return w.__recording
+                  ? { meeting_id: "m1", position_ms: 195_000 }
+                  : null;
+              case "meeting_notes_save":
+                return { revision: 1, updated_at: 1 };
               case "meetings_list":
                 return w.__meetings;
               case "meetings_search": {
@@ -310,6 +317,24 @@ test.beforeEach(async ({ page }) => {
               case "meetings_segment_epoch":
                 return 1;
               case "meetings_get_documents":
+                if (w.__docsHold)
+                  await new Promise((r) => (w.__releaseDocs = r));
+                if (w.__failDocs) throw "io_error";
+                return w.__documents ?? [];
+              case "meeting_notes_update_enhanced": {
+                // __updateHold: Antwort wartet auf __releaseUpdate(); danach
+                // gilt __updateMode ("stale" = zweites Fenster war schneller).
+                if (w.__updateHold)
+                  await new Promise((r) => (w.__releaseUpdate = r));
+                if (w.__updateMode === "stale") throw "stale_document";
+                if (w.__failUpdate) throw "io_error";
+                const doc = w.__documents.find(
+                  (d: any) => d.id === args.documentId,
+                );
+                doc.body = JSON.stringify(args.notes);
+                doc.updated_at += 1;
+                return doc.updated_at;
+              }
               case "action_items_list":
               case "meeting_speakers_list":
               case "meeting_speaker_notices":
@@ -497,9 +522,64 @@ const openRecordings = async (page: Page) => {
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
 };
 
+/** Eine Besprechung mit KI-Notiz „Preis zu hoch“ (Eintrag E1). */
+const kiNotiz = () => {
+  const flags = { needs_review: false, edited: false, unsourced: false };
+  const notes = {
+    format: "enhanced@1",
+    template_id: "builtin:vertrieb",
+    template_title: "Kundengespräch / Vertrieb",
+    segment_epoch: 1,
+    sections: [
+      {
+        id: "kernpunkte",
+        title: "Kernpunkte",
+        kind: "text",
+        entries: [
+          {
+            id: "E1",
+            origin: "ai",
+            text: "Preis zu hoch",
+            note_id: null,
+            source_segment_ids: [],
+            assignee: null,
+            due: null,
+            flags,
+          },
+        ],
+      },
+    ],
+    stats: {
+      user_notes_total: 0,
+      user_notes_by_model: 0,
+      user_notes_by_fallback: 0,
+      ai_entries: 1,
+      ai_entries_sourced: 0,
+      dropped_source_ids: 0,
+      chunks_total: 1,
+      chunks_failed: [],
+      single_pass: true,
+    },
+  };
+  const w = window as any;
+  w.__documents = [
+    {
+      id: "d1",
+      meeting_id: "m1",
+      kind: "enhanced_notes",
+      body_format: "enhanced@1",
+      body: JSON.stringify(notes),
+      version: 1,
+      created_at: 1790000700,
+      template_id: "builtin:vertrieb",
+      updated_at: 100,
+    },
+  ];
+};
+
 const openDetail = async (page: Page) => {
   await openRecordings(page);
-  await page.getByText("Kundentermin Meyer", { exact: true }).click();
+  await meetingRow(page, "Kundentermin Meyer").click();
   await expect(page.getByTestId("participants-chip")).toBeVisible();
 };
 
@@ -570,7 +650,7 @@ test.describe("Personen", () => {
     page,
   }) => {
     await openRecordings(page);
-    await page.getByText("Teamrunde", { exact: true }).click();
+    await meetingRow(page, "Teamrunde").click();
     await expect(page.locator('[data-segment-index="0"]')).toBeVisible();
     const chip = page.getByTestId("participants-chip");
     await expect(chip).toHaveText("Teilnehmende hinzufügen");
@@ -623,24 +703,270 @@ test.describe("Personen", () => {
     await openDetail(page);
     await openPeople(page);
     await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
-    // Die Liste links zeigt den Chip "Person: Bernd Alt"; die Detailansicht
-    // bleibt daneben offen.
-    const list = page.getByTestId("rec-sessions");
-    await expect(page.getByTestId("person-filter-chip")).toContainText(
+    // Der Filter wechselt in die Übersicht; dort steht der Chip
+    // „Person: Bernd Alt“ (Codex zu lva#1259).
+    const overview = page.getByTestId("meeting-overview");
+    const inOverview = (title: string) =>
+      overview
+        .getByTestId("meeting-row")
+        .filter({ has: page.getByText(title, { exact: true }) });
+    await expect(overview.getByTestId("person-filter-chip")).toContainText(
       "Person: Bernd Alt",
     );
-    await expect(
-      list.getByText("Kundentermin Meyer", { exact: true }),
-    ).toBeVisible();
-    await expect(list.getByText("Teamrunde", { exact: true })).toHaveCount(0);
+    await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
+    await expect(inOverview("Teamrunde")).toHaveCount(0);
     const search = await calls(page, "meetings_search");
     expect(search[search.length - 1].args.filter).toMatchObject({
       person_id: "h2",
     });
-    // Chip entfernen: alle Besprechungen wieder.
-    await page.getByTestId("person-filter-remove").click();
+    // Chip entfernen: alle Besprechungen wieder, genau in der Übersicht
+    // (nicht nur unter „Zuletzt“ in der Leiste).
+    await overview.getByTestId("person-filter-remove").click();
     await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
-    await expect(list.getByText("Teamrunde", { exact: true })).toBeVisible();
+    await expect(inOverview("Teamrunde")).toHaveCount(1);
+    await expect(inOverview("Kundentermin Meyer")).toHaveCount(1);
+  });
+
+  // Codex zu lva#1259: der Wechsel in die Übersicht verliert keine Notizen
+  // und hält keine laufende Aufnahme an (Sperre/Merken: lva#1261).
+  test("„Besprechungen mit …“ sichert ungesicherte Notizen", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
+    await page.getByTestId("note-starter").click();
+    await page.keyboard.type("Angebot bis Freitag", { delay: 10 });
+    expect(await calls(page, "meeting_notes_save")).toHaveLength(0);
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(page.getByTestId("person-filter-chip")).toBeVisible();
+    await expect
+      .poll(async () => {
+        const saves = await calls(page, "meeting_notes_save");
+        const last = saves[saves.length - 1]?.args as any;
+        return last?.blocks?.[0]?.text ?? null;
+      })
+      .toBe("Angebot bis Freitag");
+    expect(
+      ((await calls(page, "meeting_notes_save")).at(-1)!.args as any).meetingId,
+    ).toBe("m1");
+  });
+
+  test("„Besprechungen mit …“ bleibt in der Besprechung, wenn die KI-Notizen nicht gespeichert werden", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    const entry = page.locator(
+      '[data-testid=enhanced-entry][data-entry-id="E1"]',
+    );
+    await entry.getByTestId("entry-text").click();
+    await expect(entry.getByTestId("entry-editor")).toBeFocused();
+    // Tippen ohne das Feld zu verlassen: die Änderung ist noch ungesichert.
+    await page.keyboard.type(" (geprüft)");
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    // Speichern scheitert: Meldung, die Besprechung bleibt offen, kein Filter.
+    await expect(
+      page.getByText("Die KI-Notizen ließen sich nicht speichern", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(page.getByTestId("enhanced-status")).toHaveAttribute(
+      "data-status",
+      "error",
+    );
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+    // Wiederholen klappt: gespeichert, dann erst in die Übersicht.
+    await page.evaluate(() => ((window as any).__failUpdate = false));
+    await page.keyboard.press("Escape");
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(
+      page.getByTestId("meeting-overview").getByTestId("person-filter-chip"),
+    ).toBeVisible();
+    const saved = await page.evaluate(
+      () =>
+        JSON.parse((window as any).__documents[0].body).sections[0].entries[0],
+    );
+    expect(saved.text).toBe("Preis zu hoch (geprüft)");
+  });
+
+  const tippeInE1 = async (page: Page) => {
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    const entry = page.locator(
+      '[data-testid=enhanced-entry][data-entry-id="E1"]',
+    );
+    await entry.getByTestId("entry-text").click();
+    await expect(entry.getByTestId("entry-editor")).toBeFocused();
+    await page.keyboard.type(" (geprüft)");
+    return entry;
+  };
+  const filtereBernd = async (page: Page) => {
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+  };
+
+  for (const ladenScheitert of [false, true]) {
+    test(`„Besprechungen mit …“: Versionskonflikt beim Sichern hält die Besprechung offen${ladenScheitert ? " (Nachladen scheitert)" : ""}`, async ({
+      page,
+    }) => {
+      await page.addInitScript(kiNotiz);
+      await page.addInitScript((scheitert) => {
+        const w = window as any;
+        w.__updateHold = true;
+        w.__updateMode = "stale";
+        w.__failDocsLater = scheitert;
+      }, ladenScheitert);
+      await tippeInE1(page);
+      await filtereBernd(page);
+      // Erst jetzt antwortet der Kern: ein zweites Fenster war schneller.
+      await expect
+        .poll(() => page.evaluate(() => typeof (window as any).__releaseUpdate))
+        .toBe("function");
+      await page.evaluate(() => {
+        const w = window as any;
+        if (w.__failDocsLater) w.__failDocs = true;
+        w.__updateHold = false;
+        w.__releaseUpdate();
+      });
+      await page.waitForTimeout(500);
+      await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+      await expect(page.getByTestId("participants-chip")).toBeVisible();
+      if (!ladenScheitert)
+        await expect(
+          page.getByText("zwischenzeitlich geändert", { exact: false }),
+        ).toBeVisible();
+    });
+  }
+
+  test("„Besprechungen mit …“: langsames Sichern schließt eine inzwischen geöffnete Besprechung nicht", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    await tippeInE1(page);
+    await filtereBernd(page);
+    // Zweiter Klick: höchstens ein Wechsel läuft.
+    if (!(await page.getByTestId("participants-popover").isVisible()))
+      await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await page.keyboard.press("Escape");
+    await meetingRow(page, "Teamrunde").click();
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate?.();
+    });
+    await page.waitForTimeout(800);
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    await expect(page.getByTestId("meeting-overview")).toHaveCount(0);
+  });
+
+  test("„Besprechungen mit …“: nach A → B → A gilt der alte Wechsel nicht mehr", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    await tippeInE1(page);
+    await filtereBernd(page);
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseUpdate))
+      .toBe("function");
+    await page.keyboard.press("Escape");
+    await meetingRow(page, "Teamrunde").click();
+    await expect(page.getByTestId("participants-chip")).toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await meetingRow(page, "Kundentermin Meyer").click();
+    await expect(page.getByTestId("participants-chip")).not.toHaveText(
+      "Teilnehmende hinzufügen",
+    );
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await page.waitForTimeout(800);
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(page.getByTestId("participants-chip")).toBeVisible();
+    // Ein neuer Klick in der wieder geöffneten Besprechung wechselt.
+    await filtereBernd(page);
+    await expect(
+      page.getByTestId("meeting-overview").getByTestId("person-filter-chip"),
+    ).toBeVisible();
+  });
+
+  test("„Besprechungen mit …“: Konflikt noch vor dem Klick, Nachladen läuft: Besprechung bleibt offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateMode = "stale"));
+    await tippeInE1(page);
+    await page.evaluate(() => ((window as any).__docsHold = true));
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => page.evaluate(() => typeof (window as any).__releaseDocs))
+      .toBe("function");
+    await filtereBernd(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__docsHold = false;
+      w.__releaseDocs();
+    });
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(
+      page.getByText("zwischenzeitlich geändert", { exact: false }),
+    ).toBeVisible();
+  });
+
+  test("„Besprechungen mit …“: hängt das Sichern, bleibt die Besprechung nach der Frist offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    const entry = await tippeInE1(page);
+    await filtereBernd(page);
+    await expect(
+      page.getByText("Die KI-Notizen ließen sich nicht speichern", {
+        exact: false,
+      }),
+    ).toBeVisible({ timeout: 12_000 });
+    await expect(page.getByTestId("person-filter-chip")).toHaveCount(0);
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+  });
+
+  test("„Besprechungen mit …“ lässt eine laufende Aufnahme weiterlaufen", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as any).__recording = true;
+    });
+    await openDetail(page);
+    await expect(page.getByTestId("rec-live")).toHaveAttribute(
+      "data-state",
+      "recording",
+    );
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(page.getByTestId("person-filter-chip")).toBeVisible();
+    await page.waitForTimeout(500);
+    await expect(page.getByTestId("rec-live")).toHaveAttribute(
+      "data-state",
+      "recording",
+    );
+    expect(await calls(page, "meetings_stop")).toHaveLength(0);
+    expect(await calls(page, "meetings_pause")).toHaveLength(0);
   });
 
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({

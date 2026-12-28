@@ -1857,9 +1857,13 @@ pub fn change_vad_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), S
 #[tauri::command]
 #[specta::specta]
 pub fn change_app_language_setting(app: AppHandle, language: String) -> Result<(), String> {
-    let mut settings = settings::get_settings(&app);
-    settings.app_language = language.clone();
-    settings::write_settings(&app, settings);
+    // Wählbar sind nur freigegebene Sprachen (src/i18n/languages.json). Eine früher gespeicherte
+    // andere Sprache bleibt unangetastet, nur eine gültige Wahl ersetzt sie.
+    if !crate::tray_i18n::is_released_language(&language) {
+        return Err(format!("Sprache '{language}' ist nicht freigegeben"));
+    }
+
+    settings::app_language_speichern(&app, &language)?;
 
     // Refresh the tray menu with the new language
     tray::update_tray_menu(&app, Some(&language));

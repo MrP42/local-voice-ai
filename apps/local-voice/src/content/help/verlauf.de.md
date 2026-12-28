@@ -12,7 +12,7 @@ Alles, was du diktiert hast, landet hier: Text, Aufnahme und Zeitpunkt.
 
 ## Was nicht hier liegt
 
-Besprechungen und importierte Dateien stehen unter Aufnahmen. Vorgelesene Texte stehen als Seiten auf der Vorlesen-Seite.
+Besprechungen und importierte Dateien stehen unter Gespräche. Vorgelesene Texte stehen als Seiten auf der Vorlesen-Seite.
 
 ## Wenn etwas fehlt
 

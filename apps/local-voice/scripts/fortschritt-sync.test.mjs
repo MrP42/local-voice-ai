@@ -88,7 +88,7 @@ test("Gemeinsame Budget-Fixture: gleiche Auswahl an der Grenze, auch nach erneut
     assert.deepEqual(out.reading_log.map(e => e.start_ms), c.retained);
     assert.deepEqual(merge(out, rec({ reading_log: entries })).reading_log, out.reading_log);
   }
-  const source = readFileSync(new URL("../src/lib/library/progress.ts", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../src/lib/library/progress.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     .replace('from "./frontier"', `from "${new URL("../src/lib/library/frontier.ts", import.meta.url).href}"`)
     .replace("readingLogBudget(sorted)", "new TextEncoder().encode(JSON.stringify(sorted)).length");
   const legacy = await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString("base64")}`);
@@ -148,7 +148,7 @@ test("Desktop-Sitzung: Wanduhrsprung vor der Schwelle verlängert das Sitzungsen
     assert.equal(entry.end_ms, 32000);
   };
   check(beginReadingSession);
-  const source = readFileSync(new URL("../src/lib/library/progress.ts", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../src/lib/library/progress.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     .replace('from "./frontier"', `from "${new URL("../src/lib/library/frontier.ts", import.meta.url).href}"`);
   const old = source.replace(
     "if (clocks.monotonic() - start < 30_000) return;\n    entry.end_ms = Math.max(entry.end_ms, clocks.wall());",
@@ -187,7 +187,7 @@ test("Altclient entfernt Historie: bekannte Bereiche und Grenze bleiben monoton"
   assert.deepEqual(out.read, old.read);
   assert.equal(out.coordinate_history.raw.frontier, 600);
   // Gegenprobe im Speicher: ein Ersatz ohne Erhaltung würde den Stand senken.
-  const source = readFileSync(new URL("../src/lib/library/progress.ts", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../src/lib/library/progress.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     .replace('from "./frontier"', `from "${new URL("../src/lib/library/frontier.ts", import.meta.url).href}"`)
     .replace("const frontier = Math.max(reach(older), reach(newer));", "const frontier = reach(newer);")
     .replace("heard: mergeRanges([...(older.heard ?? []), ...(newer.heard ?? [])])", "heard: newer.heard")
@@ -211,7 +211,7 @@ test("Reader-Lebenszyklus: Blättern, Pause, Hintergrund, Buchwechsel und Verlas
       });
     },
   };
-  const source = readFileSync(new URL("../src/lib/library/useReadingSession.ts", import.meta.url), "utf8")
+  const source = readFileSync(new URL("../src/lib/library/useReadingSession.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     .replace('import { useEffect, useRef } from "react";', "const { useEffect, useRef } = globalThis.__sessionHooks;")
     .replace('from "./progress"', `from "${new URL("../src/lib/library/progress.ts", import.meta.url).href}"`);
   const { useReadingSession } = await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString("base64")}`);
