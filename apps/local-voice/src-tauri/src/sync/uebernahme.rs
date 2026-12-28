@@ -388,8 +388,7 @@ fn herkunft_fuer(app: &AppHandle, cfg: &SyncConfig) -> Option<kern::Herkunft> {
     let d = data(app).ok()?;
     let mut herkunft =
         kern::herkunft_laden(&d).filter(|h| h.gleiches_konto(cfg.user_id, &cfg.url))?;
-    let einstellungen =
-        kern::schluessel(collect::COLLECTION_SETTINGS, collect::SETTINGS_OBJECT_ID);
+    let einstellungen = kern::schluessel(collect::COLLECTION_SETTINGS, collect::SETTINGS_OBJECT_ID);
     if let Some(hash) = herkunft.eintraege.get_mut(&einstellungen) {
         collect::adopt_legacy_settings(app, hash);
     }

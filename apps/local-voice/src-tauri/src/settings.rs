@@ -2439,8 +2439,8 @@ impl EinstellungsAblage for AppAblage<'_> {
     }
     fn festschreiben(&self, wert: &serde_json::Value) -> Result<(), String> {
         let relativ = crate::portable::store_path(SETTINGS_STORE_PATH);
-        let datei = tauri_plugin_store::resolve_store_path(self.app, relativ)
-            .map_err(|e| e.to_string())?;
+        let datei =
+            tauri_plugin_store::resolve_store_path(self.app, relativ).map_err(|e| e.to_string())?;
         datei_ersetzen(&datei, self.store.entries(), wert)
     }
 }

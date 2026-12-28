@@ -161,7 +161,11 @@ pub fn load(app: &AppHandle) -> Ledger {
         super::collect::COLLECTION_SETTINGS,
         super::collect::SETTINGS_OBJECT_ID,
     );
-    if let Some(e) = ledger.objects.get_mut(&einstellungen).filter(|e| !e.deleted) {
+    if let Some(e) = ledger
+        .objects
+        .get_mut(&einstellungen)
+        .filter(|e| !e.deleted)
+    {
         super::collect::adopt_legacy_settings(app, &mut e.hash);
     }
     ledger
