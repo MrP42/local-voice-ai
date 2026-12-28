@@ -21,7 +21,10 @@ export type KorrekturSchluessel = {
   lang: string;
 };
 
-type Ergebnis = { ok: true } | { ok: false; fehler: string };
+type Ergebnis =
+  | { ok: true }
+  /** `endgueltig`: das Ziel gibt es nicht mehr, Wiederholen hilft nie. */
+  | { ok: false; fehler: string; endgueltig?: boolean };
 
 export type Schreiben = (
   schluessel: KorrekturSchluessel,
@@ -37,6 +40,9 @@ export type AblageOptionen<K = KorrekturSchluessel> = {
   gespeichert?: (schluessel: K, wert: string) => void;
   /** Gemeldet bei jedem Fehler (einmal je Fehlversuch). */
   fehler?: (schluessel: K, meldung: string) => void;
+  /** Endgültig nicht schreibbar (`endgueltig`): der neueste Text wird aus der
+   *  Ablage genommen und hier einmal übergeben, nie still verworfen. */
+  entfallen?: (schluessel: K, wert: string, meldung: string) => void;
   /** Für Tests austauschbar. */
   uhr?: {
     setTimeout: (f: () => void, ms: number) => unknown;
@@ -98,9 +104,18 @@ export function schreibKetten<K extends object>(
     const wert = e.vorgemerkt;
     e.vorgemerkt = null;
     e.laeuft = wert;
-    const fertig = (ok: boolean, meldung?: string) => {
+    const fertig = (ok: boolean, meldung?: string, endgueltig?: boolean) => {
       e.laeuft = null;
       if (e.verworfen) return melden(false);
+      if (!ok && endgueltig) {
+        const neuester = e.vorgemerkt ?? wert;
+        const schluessel = e.schluessel;
+        // Erst melden, dann entfernen: wer auf das Ende wartet, soll den
+        // Hinweis schon haben.
+        optionen.entfallen?.(schluessel, neuester, meldung ?? "");
+        entferne(schluesselText(schluessel));
+        return;
+      }
       if (ok) {
         e.fehlversuche = 0;
         optionen.gespeichert?.(e.schluessel, wert);
@@ -126,7 +141,7 @@ export function schreibKetten<K extends object>(
       return;
     }
     ergebnis.then(
-      (r) => (r.ok ? fertig(true) : fertig(false, r.fehler)),
+      (r) => (r.ok ? fertig(true) : fertig(false, r.fehler, r.endgueltig)),
       (err) => fertig(false, String(err)),
     );
   };
@@ -146,6 +161,18 @@ export function schreibKetten<K extends object>(
       eintraege.set(id, e);
     }
     return e;
+  };
+
+  /** Eintrag samt Vorgemerktem fallen lassen; Wartende erfahren es. */
+  const entferne = (id: string) => {
+    const e = eintraege.get(id);
+    if (!e) return;
+    if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
+    e.zeitgeber = null;
+    e.vorgemerkt = null;
+    e.verworfen = true;
+    eintraege.delete(id);
+    melden(false);
   };
 
   const jetzt = () => {
@@ -179,15 +206,7 @@ export function schreibKetten<K extends object>(
     },
     /** Das Dokument ist gelöscht: Vorgemerktes fallen lassen. */
     verwerfen(k: K) {
-      const id = schluesselText(k);
-      const e = eintraege.get(id);
-      if (!e) return;
-      if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
-      e.zeitgeber = null;
-      e.vorgemerkt = null;
-      e.verworfen = true;
-      eintraege.delete(id);
-      melden(false);
+      entferne(schluesselText(k));
     },
     /** Alle Ruhezeiten abbrechen und sofort schreiben (Ansicht verlassen). */
     jetzt,
@@ -218,6 +237,19 @@ export function schreibKetten<K extends object>(
       });
     },
   };
+}
+
+/** Die eine Lesung mit Vorrang (lva#1256): noch nicht Geschriebenes geht vor
+ *  dem Kern, auch wenn es erst während des Lesens entstanden ist. */
+export async function leseMitVorrang<K, T>(
+  ablage: { offen: (k: K) => string | null },
+  k: K,
+  ausKern: () => Promise<T>,
+): Promise<T | string> {
+  const vorher = ablage.offen(k);
+  if (vorher !== null) return vorher;
+  const gelesen = await ausKern();
+  return ablage.offen(k) ?? gelesen;
 }
 
 /** Die Schreibketten der Übersetzungskorrekturen. */

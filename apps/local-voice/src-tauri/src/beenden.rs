@@ -198,6 +198,9 @@ const MENUE_BEENDEN: &str = "app_quit";
 /// nicht nach dem Text eines Eintrags gesucht: der kann übersetzt sein.
 /// Windows und Linux haben kein Hauptmenü (rahmenloses Fenster): dort nimmt die
 /// Oberfläche Strg+Q an (`src/lib/beenden.ts`).
+/// Offen (lva#1256): Dock „Beenden“, Abmelden und Cmd+Q im App-Umschalter rufen
+/// weiter `terminate:`. tao hat kein `applicationShouldTerminate:`, es kommt nur
+/// `RunEvent::Exit`, dort lässt sich nichts mehr aufhalten.
 #[cfg(target_os = "macos")]
 pub fn mac_menue(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};

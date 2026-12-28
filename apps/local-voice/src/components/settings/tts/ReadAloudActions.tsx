@@ -120,6 +120,7 @@ export interface ReadAloudActionsProps {
   /** „Fortsetzen“ nach Fehler/Abbruch. */
   onResumeTranslate?: () => void;
   onCancelTransform: (kind: "translation" | "summary") => void;
+  cancelElsewhere?: boolean;
   /** Sprecher der Übersetzung gegen Stimmen der Zielsprache tauschen. */
   onSwapSpeakers: () => void;
 }
@@ -189,8 +190,10 @@ const Bar: React.FC<{
 const TranslateProgress: React.FC<{
   progress: TransformProgress | null;
   waiting: boolean;
+  /** Die laufende Übersetzung gehört nicht zur gezeigten Auswahl (lva#1256). */
+  elsewhere?: boolean;
   onCancel: () => void;
-}> = ({ progress, waiting, onCancel }) => {
+}> = ({ progress, waiting, elsewhere, onCancel }) => {
   const { t, i18n } = useTranslation();
   const started = !!progress && progress.total > 1;
   const ratio = progress ? progressRatio(progress) : 0;
@@ -212,8 +215,13 @@ const TranslateProgress: React.FC<{
           type="button"
           className="mbtn mbtn--sm min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0"
           onClick={onCancel}
+          disabled={elsewhere}
           aria-label={t("tts.transform.cancel")}
-          title={t("tts.transform.cancel")}
+          title={t(
+            elsewhere
+              ? "tts.translationStatus.otherSelection"
+              : "tts.transform.cancel",
+          )}
         >
           <Glyph name="stop" />
         </button>
@@ -643,6 +651,7 @@ export const ReadAloudActions: React.FC<ReadAloudActionsProps> = (props) => {
         key="progress"
         progress={running}
         waiting={!!props.waitingForTranslation}
+        elsewhere={props.cancelElsewhere}
         onCancel={() => props.onCancelTransform("translation")}
       />,
     );

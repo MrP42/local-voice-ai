@@ -6,6 +6,7 @@ import {
   loadProgress,
   progressFraction,
 } from "@/lib/library/progress";
+import { sichereDokument } from "@/lib/reader/dokumentAblageApp";
 import { exportFileName } from "@/lib/utils/exportName";
 
 /** Gruppen der Vorlagen (wie im Rust-Kern) plus übernommene Dokumente. */
@@ -47,22 +48,13 @@ export async function exportKiDocument(
     defaultPath: exportFileName(doc.title, "KI-Dokument", format),
   });
   if (typeof target !== "string") return false;
+  // Der Kern exportiert seine Datei: noch nicht Geschriebenes erst sichern,
+  // sonst ginge der alte Stand hinaus (lva#1256).
+  if (!(await sichereDokument({ seite: pageId, id: doc.id })))
+    throw new Error("book_ai:unsaved");
   const result = await commands.bookAiDocumentExport(pageId, doc.id, target);
   if (result.status === "error") throw new Error(result.error);
   return true;
 }
 
-/** Fehlercodes des Kerns in lesbaren Text. */
-export function kiErrorText(code: string, t: TFunction): string {
-  const known: Record<string, string> = {
-    "book_ai:too_long": "tts.kiDocs.errors.tooLong",
-    "book_ai:busy": "tts.kiDocs.errors.busy",
-    "book_ai:empty_source": "tts.kiDocs.errors.empty",
-    "book_ai:cancelled": "tts.kiDocs.errors.cancelled",
-    "book_ai:outline_unreadable": "tts.kiDocs.errors.outlineUnreadable",
-    "book_ai:empty_answer": "tts.kiDocs.errors.emptyAnswer",
-    "book_ai:language_unknown": "tts.kiDocs.errors.languageUnknown",
-  };
-  const key = known[code];
-  return key ? t(key) : t("tts.kiDocs.errors.generic", { code });
-}
+export { kiErrorText } from "./kiFehler";

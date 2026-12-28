@@ -1448,3 +1448,74 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 }
+
+// lva#1256 (Befund 7): wie beim Export geht Ungeschriebenes vor dem Kerntext.
+test("Kurzbuch-Karte zeigt die noch ungeschriebene Änderung, nicht den alten Kerntext (lva#1256)", async ({
+  page,
+}) => {
+  const gliederung = (aussagen: string[]) =>
+    [
+      "## Worum es geht",
+      "",
+      "Eine Ehe und ihre Folgen.",
+      "",
+      "## Für wen",
+      "",
+      "- Alle",
+      "",
+      ...aussagen.flatMap((a) => [`## ${a}`, "", "Text.", ""]),
+      "## Fazit",
+      "",
+      "Ende.",
+    ].join("\n");
+  await page.addInitScript(
+    (kern) => {
+      const w = window as unknown as Record<string, unknown>;
+      w.__kidocs = [
+        {
+          id: "01KURZBUCH000000000000000001",
+          title: "Kurzbuch",
+          template_id: "builtin:kurzbuch",
+          template_title: "Kurzbuch",
+          source: { kind: "book" },
+          source_label: "Ganzes Buch",
+          created_ms: 1,
+          modified_ms: 1,
+          words: 40,
+          model: "ollama/x",
+        },
+      ];
+      w.__docText = kern;
+      const bruecke = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const invoke = bruecke.invoke;
+      bruecke.invoke = async (cmd, args) => {
+        if (cmd === "book_ai_document_update") throw "Datenträger voll";
+        return invoke(cmd, args);
+      };
+    },
+    gliederung(["Pflicht: Eins."]),
+  );
+  await page.goto("/");
+  await page.evaluate(
+    async (text) => {
+      const ablage = await import("/src/lib/reader/dokumentAblageApp.ts");
+      ablage.dokumentAblage.vormerken(
+        { seite: "page_1", id: "01KURZBUCH000000000000000001" },
+        text,
+      );
+    },
+    gliederung(["Pflicht: Eins.", "Folgen: Zwei.", "Wandel: Drei."]),
+  );
+  await page
+    .getByRole("button", { name: "„Effi Briest“: Details öffnen" })
+    .click();
+  await expect(page.getByRole("region", { name: "Kurzbuch" })).toContainText(
+    "3 Kernaussagen",
+  );
+});

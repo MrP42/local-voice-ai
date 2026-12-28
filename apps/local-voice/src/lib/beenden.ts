@@ -15,14 +15,24 @@ import {
   mutationenOffen,
   mutationenStand,
   schliesseMutationenAb,
+  verwirfMutationen,
   warteAufMutationen,
 } from "@/lib/mutationen";
 import { dokumentAblage } from "@/lib/reader/dokumentAblageApp";
 import { appAblage } from "@/lib/reader/korrekturAblageApp";
 import { getPageStateStore } from "@/lib/reader/pageStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 
-/** So lange darf das Sichern dauern; der Kern wartet etwas länger (beenden.rs). */
+/** So lange darf das Sichern dauern; der Kern wartet etwas länger (beenden.rs).
+ *  Dauert das Umschreiben eines langen Diktats länger, gilt dieser Versuch als
+ *  nicht gesichert: Die Person sieht den Hinweis, das Diktat läuft weiter, und
+ *  „Erneut versuchen“ sichert sein Ergebnis mit. Eine Frist erst ab Diktat-Ende
+ *  liefe in die Frist des Kerns. */
 export const SICHERN_FRIST_MS = 7000;
+
+/** So lange wartet das Sichern auf Verwerfbares (die Zwischenablage antwortet
+ *  in Millisekunden); danach wird es fallen gelassen. */
+const VERWERFEN_NACH_MS = 1500;
 
 /** Sichert Ausstehendes einer Ansicht; `false`, wenn es nicht gelang. */
 type Sicherer = () => Promise<boolean>;
@@ -76,7 +86,9 @@ export async function sichereOffenes(
       const stand = mutationenStand();
       if (!(await einDurchgang(frist))) return false;
       if (mutationenOffen() || mutationenStand() !== stand) {
+        const verwerfen = setTimeout(verwirfMutationen, VERWERFEN_NACH_MS);
         await warteAufMutationen();
+        clearTimeout(verwerfen);
         await new Promise((r) => setTimeout(r, ANWENDEN_MS));
         continue;
       }
@@ -212,6 +224,22 @@ async function beendenVersuchen(nr: number): Promise<void> {
   if (!ok && nr === aktuelleNr) zeigeHinweis(nr);
 }
 
+/** Ist Strg+Q schon selbst belegt (Aufnahme, Vorlesen …)? Dann gehört die
+ *  Taste dieser Belegung; der Hörer im Kern bekommt sie ebenfalls. */
+const strgQBelegt = (): boolean =>
+  Object.values(useSettingsStore.getState().settings?.bindings ?? {}).some(
+    (belegung) => {
+      const teile = (belegung?.current_binding ?? "")
+        .toLowerCase()
+        .split("+")
+        .map((t) => t.trim().replace(/_(left|right)$|^(left|right) /, ""))
+        .map((t) => (t === "control" ? "ctrl" : t));
+      return (
+        teile.length === 2 && teile.includes("ctrl") && teile.includes("q")
+      );
+    },
+  );
+
 /** Auf die Nachfrage des Kerns hören (einmal je Hauptfenster). */
 export function installBeendenBruecke(): () => void {
   let weg = false;
@@ -238,6 +266,7 @@ export function installBeendenBruecke(): () => void {
     setTimeout(() => {
       if (e.defaultPrevented) return;
       if (document.querySelector("[data-shortcut-recording]")) return;
+      if (strgQBelegt()) return;
       void commands.beendenErneut().catch(() => undefined);
     }, 0);
   };

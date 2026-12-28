@@ -702,6 +702,11 @@
     "pageSaveFailedLost": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr letzter Text ist nicht gesichert.",
     "translationLookupFailed": "Die Übersetzung ließ sich nicht laden ({{error}}). Das Feld bleibt gesperrt, damit nichts überschrieben wird.",
     "translationStatus": {
+      "otherSelection": "Abbrechen lässt sich hier nichts: Die laufende Übersetzung gehört zu einer anderen Seite oder Sprache.",
+      "cancelRequested": "Abbruch angefordert. Das Feld bleibt gesperrt, bis das Ende der Übersetzung bestätigt ist.",
+      "unlockWarning": "Eine laufende Übersetzung kann danach eine neuere Fassung ablegen; Ihre Änderungen können dann überschrieben werden.",
+      "unlockAnyway": "Trotz unbekanntem Stand freigeben",
+      "unconfirmed": "Ohne bestätigten Stand freigegeben. Eine laufende Übersetzung kann eine neuere Fassung ablegen; Ihre Änderungen können dann überschrieben werden. Der Stand wird weiter abgefragt.",
       "unknown": "Der Stand des Übersetzungsauftrags ist nicht abrufbar. Das Feld bleibt gesperrt, damit nichts überschrieben wird; es wird weiter abgefragt.",
       "cancel": "Auftrag abbrechen",
       "cancelFailed": "Der Auftrag ließ sich nicht abbrechen. Das Feld bleibt gesperrt."
@@ -885,6 +890,7 @@
       "pasteFullAction": "Letzte Einfügungen aufräumen",
       "pasteAbortedPage": "Einfügen abgebrochen: Seite gewechselt.",
       "pasteAbortedChanged": "Einfügen abgebrochen: Der Text wurde währenddessen geändert. Die Zwischenablage ist unverändert.",
+      "pasteDiscarded": "Einfügen verworfen: Beim Sichern lag noch kein Text vor. Die Zwischenablage ist unverändert.",
       "pasteNotCleaned": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil sich der Text inzwischen geändert hat.",
       "pasteNotCleanedFocus": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil der Cursor den Editor inzwischen verlassen hat.",
       "pasteNotCleanedComposing": "Die Rohfassung ist gesichert. Die Bereinigung wurde ausgelassen, weil gerade eine Eingabe (Komposition) läuft.",
@@ -2027,6 +2033,8 @@
       }
     },
     "kiDocs": {
+      "gone": "Das KI-Dokument gibt es nicht mehr. Die noch nicht gespeicherte Änderung wurde nicht geschrieben.",
+      "goneCopy": "Text kopieren",
       "tokens": {
         "estimating": "Token-Bedarf wird geschätzt …",
         "estimate": "Geschätzter Bedarf: ca. {{total}} Tokens",
@@ -2137,7 +2145,8 @@
         "generic": "Das hat nicht geklappt ({{code}}).",
         "outlineUnreadable": "Das Modell hat keine brauchbare Gliederung geliefert. Bitte noch einmal versuchen oder ein anderes Modell wählen.",
         "emptyAnswer": "Das Modell hat für eine Kernaussage keinen Text geliefert. Bitte noch einmal versuchen; Fertiges bleibt erhalten.",
-        "languageUnknown": "Diese Sprache wird für KI-Dokumente nicht angeboten."
+        "languageUnknown": "Diese Sprache wird für KI-Dokumente nicht angeboten.",
+        "unsaved": "Die letzte Änderung ist noch nicht gespeichert, darum wurde nichts exportiert."
       }
     },
     "summaryPlaceholder": "Noch keine Zusammenfassung — unten Umfang, Detailgrad und Zielgruppe wählen und auf „Zusammenfassen“ klicken. Der Text bleibt änderbar.",

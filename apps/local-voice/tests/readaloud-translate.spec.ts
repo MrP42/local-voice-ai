@@ -123,7 +123,8 @@ test.beforeEach(async ({ page }) => {
             cmd === "book_ai_document_update" &&
             (w.__failDoc as string[] | undefined)?.includes(String(args?.id))
           )
-            throw "Datenträger voll";
+            throw (w.__docError as string | undefined) ?? "Datenträger voll";
+          if (cmd === "plugin:dialog|save") return (w.__savePath as string | undefined) ?? null;
           if (cmd === "page_state_save" && w.__keepSaves) {
             // Geschriebenes bleibt, damit ein erneutes Laden es zeigt (lva#1250).
             const a = args as { id: string; state: string };
@@ -2712,9 +2713,17 @@ test("unbekannter Erststand: das Feld bleibt gesperrt, ein inzwischen fertiger A
   await expect(feld).not.toHaveAttribute("readonly", "");
 });
 
-test("Status bleibt aus: „Auftrag abbrechen“ gibt erst nach dem angenommenen Abbruch frei (lva#1256)", async ({
+// Codex-Regel 1 (Prüfbefund zu 9295a0c4): Ein angenommener Abbruch setzt nur
+// den Merker, der Auftrag endet erst nach dem Block. Solange der Stand nicht
+// bestätigt ist, bleibt das Feld zu. Die beiden folgenden Tests verlangten
+// vorher die Freigabe direkt nach dem Abbruch.
+const unbestaetigtHinweis = (page: Page) =>
+  page.getByTestId("translation-status-unconfirmed");
+
+test("Status bleibt aus: der angenommene Abbruch allein gibt nicht frei, erst ein bestätigtes Ende (lva#1256)", async ({
   page,
 }) => {
+  await page.clock.install();
   await page.addInitScript(zweiSprachen);
   await page.addInitScript(() => {
     (window as unknown as Record<string, unknown>).__failJob = true;
@@ -2725,11 +2734,24 @@ test("Status bleibt aus: „Auftrag abbrechen“ gibt erst nach dem angenommenen
   );
   await expect(editor).toHaveAttribute("readonly", "");
   expect(await namen(page, "tts_transform_cancel")).toEqual([]);
+  // Der Ausweg erscheint erst nach dem angenommenen Abbruch.
+  await expect(page.getByTestId("translation-status-unlock")).toHaveCount(0);
   await page.getByTestId("translation-status-cancel").click();
-  await expect(statusHinweis(page)).toHaveCount(0);
+  await expect(statusHinweis(page)).toContainText("Abbruch angefordert");
   expect(await namen(page, "tts_transform_cancel")).toEqual([
     { kind: "translation" },
   ]);
+  // Die Abfrage bleibt gestört: gesperrt, es wird weiter abgefragt.
+  const vorher = (await namen(page, "tts_translate_job")).length;
+  await page.clock.runFor(60_000);
+  expect((await namen(page, "tts_translate_job")).length).toBeGreaterThan(vorher);
+  await expect(statusHinweis(page)).toBeVisible();
+  await expect(editor).toHaveAttribute("readonly", "");
+  // Jetzt bestätigt „läuft nicht“: neu lesen, frei.
+  await setze(page, "__failJob", false);
+  await page.clock.runFor(60_000);
+  await expect(statusHinweis(page)).toHaveCount(0);
+  await expect(unbestaetigtHinweis(page)).toHaveCount(0);
   const feld = (await page.getByRole("group", { name: "Ansicht" }).count())
     ? await zumFeld(page)
     : editor;
@@ -2737,7 +2759,7 @@ test("Status bleibt aus: „Auftrag abbrechen“ gibt erst nach dem angenommenen
   await expect(feld).not.toHaveAttribute("readonly", "");
 });
 
-test("Status, Rückgabe und Ende-Ereignis bleiben aus: sichtbarer Abbruch statt Dauersperre (lva#1256)", async ({
+test("Status, Rückgabe und Ende-Ereignis bleiben aus: nach dem Abbruch nur der ausdrückliche Ausweg gibt frei, gekennzeichnet (lva#1256)", async ({
   page,
 }) => {
   await page.clock.install();
@@ -2749,13 +2771,106 @@ test("Status, Rückgabe und Ende-Ereignis bleiben aus: sichtbarer Abbruch statt 
   await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
   await page.clock.runFor(30_000);
   await expect(statusHinweis(page)).toBeVisible();
+  await expect(page.getByTestId("translation-status-unlock")).toHaveCount(0);
   await page.getByTestId("translation-status-cancel").click();
+  await page.clock.runFor(60_000);
+  // Weiter gestört: gesperrt, keine Freigabe von selbst.
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  // Vorlesen und Export hängen am freigegebenen Feld.
+  await expect(
+    page.getByRole("button", { name: "Als Audio speichern…" }),
+  ).toBeDisabled();
+  await expect(statusHinweis(page)).toContainText(
+    "Eine laufende Übersetzung kann danach eine neuere Fassung ablegen; Ihre Änderungen können dann überschrieben werden.",
+  );
+  await page.getByTestId("translation-status-unlock").click();
   await expect(page.getByTestId("tts-translate-progress")).toHaveCount(0);
-  await expect(statusHinweis(page)).toHaveCount(0);
+  await expect(unbestaetigtHinweis(page)).toContainText(
+    "Ohne bestätigten Stand freigegeben",
+  );
   await page.clock.runFor(1_000);
   await zumFeld(page);
   await expect(editor).toHaveValue("Good day.");
   await expect(editor).not.toHaveAttribute("readonly", "");
+  // Unbestätigt bleibt gekennzeichnet, bis der Kern das Ende bestätigt.
+  await page.clock.runFor(60_000);
+  await expect(unbestaetigtHinweis(page)).toBeVisible();
+  await setze(page, "__failJob", false);
+  await page.clock.runFor(60_000);
+  await expect(unbestaetigtHinweis(page)).toHaveCount(0);
+  await expect(statusHinweis(page)).toHaveCount(0);
+});
+
+test("Auftrag einer anderen Sprache: hier gibt es keinen Abbruch, nur dort (lva#1256)", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(zweiSprachen);
+  const editor = await uebersetzungOeffnen(page);
+  await expect(editor).toHaveValue("Good day.");
+  await setze(page, "__failJob", true);
+  await page.getByTestId("tts-action-translate").click();
+  await expect(page.getByTestId("tts-translate-progress")).toBeVisible();
+  await page.getByTestId("lang-tab-French").click();
+  await page.clock.runFor(30_000);
+  await expect(statusHinweis(page)).toContainText(
+    "gehört zu einer anderen Seite oder Sprache",
+  );
+  await expect(page.getByTestId("translation-status-cancel")).toHaveCount(0);
+  await expect(page.getByTestId("translation-status-unlock")).toHaveCount(0);
+  // Auch der Stopp am Fortschritt träfe den fremden Auftrag.
+  const stopp = page
+    .getByTestId("tts-translate-progress")
+    .getByRole("button", { name: "Abbrechen" });
+  await expect(stopp).toBeDisabled();
+  expect(await namen(page, "tts_transform_cancel")).toEqual([]);
+  // Zurück zum Auftrag: dort lässt er sich abbrechen.
+  await page.getByTestId("lang-tab-English").click();
+  await expect(page.getByTestId("translation-status-cancel")).toBeVisible();
+  await expect(stopp).toBeEnabled();
+  await expect(statusHinweis(page)).not.toContainText(
+    "gehört zu einer anderen Seite oder Sprache",
+  );
+});
+
+const haengendeZwischenablage = () => {
+  const w = window as unknown as Record<string, unknown>;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      readText: () =>
+        new Promise((resolve) => {
+          w.__paste = () => resolve("Eingefügt.");
+        }),
+      writeText: async () => {},
+    },
+  });
+};
+
+test("Beenden wartet nicht auf eine Zwischenablage, die nicht antwortet, und fügt später nichts mehr ein (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(haengendeZwischenablage);
+  await open(page);
+  await page.waitForTimeout(800);
+  const editor = page.locator("textarea:visible").first();
+  await editor.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Einfügen", exact: true }).click();
+  await emit(page, "app-beenden-angefragt", 1);
+  await expect
+    .poll(() => namen(page, "beenden_antworten"))
+    .toEqual([{ nr: 1, gesichert: true }]);
+  // Die späte Antwort der Zwischenablage trifft nichts mehr, auch nicht nach
+  // dem Abbruch im Kern.
+  await emit(page, "app-beenden-abgebrochen", 1);
+  await expect(page.locator("body")).not.toHaveAttribute("inert");
+  await page.evaluate(() =>
+    (window as unknown as { __paste: () => void }).__paste(),
+  );
+  await expect(
+    page.getByText("Einfügen verworfen: Beim Sichern lag noch kein Text vor. Die Zwischenablage ist unverändert."),
+  ).toBeVisible();
+  await expect(editor).toHaveValue(ORIGINAL);
 });
 
 test("scheitert nur der Aufruf, während der Auftrag läuft, wird er verfolgt statt freigegeben (lva#1256)", async ({
@@ -3018,4 +3133,88 @@ test("Strg+Q läuft über den Beenden-Ablauf, AltGr+Q (@) nicht (lva#1256)", asy
   await expect
     .poll(() => antworten(page))
     .toEqual([{ nr: 2, gesichert: true }]);
+});
+
+const kiOeffnen = async (page: Page, id: string, text: string) => {
+  await page
+    .getByTestId(`kidocs-card-${id}`)
+    .locator("span, p, h3, div")
+    .getByText(/^Dokument [AB]$/)
+    .first()
+    .click();
+  await expect(page.getByText("Kurz gesagt: alles gut.").first()).toBeVisible();
+  const feld = await zumFeld(page);
+  await feld.fill(text);
+  await expect
+    .poll(async () => (await kiSchreiben(page, id)).map((a) => a.text))
+    .toContain(text);
+};
+
+test("Beenden: ein KI-Dokument, das es im Kern nicht mehr gibt, wird gemeldet verworfen statt endlos wiederholt (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiKiDokumente, [KIDOC_A, KIDOC_B]);
+  await page.addInitScript((a) => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__failDoc = [a];
+    w.__docError = "Seite nicht gefunden: p1";
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        readText: async () => "",
+        writeText: async (t: string) => {
+          w.__copied = t;
+        },
+      },
+    });
+  }, KIDOC_A);
+  await open(page);
+  await page.getByRole("tab", { name: "KI-Dokumente" }).click();
+  await kiOeffnen(page, KIDOC_A, "A neu.");
+  await expect(
+    page.getByText("Das KI-Dokument gibt es nicht mehr."),
+  ).toBeVisible();
+  // Länger als die erste Wiederholung (1 s): es bleibt bei dem einen Versuch.
+  await page.waitForTimeout(2500);
+  expect(await kiSchreiben(page, KIDOC_A)).toHaveLength(1);
+  // Der Text ist nicht still weg.
+  await page.getByRole("button", { name: "Text kopieren" }).click();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __copied?: string }).__copied,
+    ),
+  ).toBe("A neu.");
+  await emit(page, "app-beenden-angefragt", 1);
+  await expect
+    .poll(() => antworten(page))
+    .toEqual([{ nr: 1, gesichert: true }]);
+});
+
+test("KI-Dokument exportieren: ohne gesicherte Änderung kein Export des alten Stands (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(zweiKiDokumente, [KIDOC_A, KIDOC_B]);
+  await page.addInitScript((a) => {
+    const w = window as unknown as Record<string, unknown>;
+    w.__failDoc = [a];
+    w.__savePath = "C:\\export.md";
+  }, KIDOC_A);
+  await open(page);
+  await page.getByRole("tab", { name: "KI-Dokumente" }).click();
+  await kiOeffnen(page, KIDOC_A, "A neu.");
+  const exportiere = async () => {
+    await page.getByTestId("kidoc-export").click();
+    await page.getByRole("menuitem", { name: "Markdown (.md)" }).click();
+  };
+  await exportiere();
+  await expect(
+    page.getByText("Die letzte Änderung ist noch nicht gespeichert"),
+  ).toBeVisible();
+  expect(await namen(page, "book_ai_document_export")).toEqual([]);
+  await setze(page, "__failDoc", []);
+  await exportiere();
+  await expect
+    .poll(async () => (await namen(page, "book_ai_document_export")).length)
+    .toBe(1);
+  expect((await kiSchreiben(page, KIDOC_A)).at(-1)!.text).toBe("A neu.");
 });

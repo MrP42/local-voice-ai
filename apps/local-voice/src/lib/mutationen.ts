@@ -7,6 +7,11 @@ type Mutation = {
   /** Zum Ende bringen, was sonst nie fertig würde (laufendes Diktat). */
   abschliessen?: () => void;
   gerufen: boolean;
+  /** Hat noch keinen Text und darf beim Sichern fallen gelassen werden
+   *  (Einfügen aus dem Menü): danach wird ein spätes Ergebnis nicht mehr
+   *  angewandt. */
+  verwerfen?: () => void;
+  ende: () => void;
 };
 
 const laufend = new Set<Mutation>();
@@ -14,14 +19,32 @@ const warter = new Set<() => void>();
 let beendet = 0;
 
 /** Eine Mutation beginnt; die Rückgabe meldet ihr Ende (nur das eigene). */
-export function beginneMutation(abschliessen?: () => void): () => void {
-  const m: Mutation = { abschliessen, gerufen: false };
-  laufend.add(m);
-  return () => {
-    if (!laufend.delete(m)) return;
-    beendet += 1;
-    if (laufend.size === 0) for (const w of [...warter]) w();
+export function beginneMutation(
+  abschliessen?: () => void,
+  verwerfen?: () => void,
+): () => void {
+  const m: Mutation = {
+    abschliessen,
+    gerufen: false,
+    verwerfen,
+    ende: () => {
+      if (!laufend.delete(m)) return;
+      beendet += 1;
+      if (laufend.size === 0) for (const w of [...warter]) w();
+    },
   };
+  laufend.add(m);
+  return m.ende;
+}
+
+/** Beim Sichern: was verwerfbar ist und noch immer nichts geliefert hat,
+ *  beenden. Ohne das blockierte eine Quelle, die nie antwortet, jedes Sichern. */
+export function verwirfMutationen(): void {
+  for (const m of [...laufend]) {
+    if (!m.verwerfen) continue;
+    m.verwerfen();
+    m.ende();
+  }
 }
 
 export const mutationenOffen = () => laufend.size > 0;

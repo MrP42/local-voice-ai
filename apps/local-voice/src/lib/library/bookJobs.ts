@@ -13,6 +13,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { commands, type KiDocument } from "@/bindings";
 import { stromKennung } from "@/lib/reader/stromKennung";
+import { uebersetze } from "@/lib/reader/uebersetzungsLauf";
 import { markTranslated } from "./versions";
 
 export type BookJobKind = "translation" | "kurzbuch" | "kidoc";
@@ -144,7 +145,7 @@ async function run(job: BookJob): Promise<BookJobResult> {
         ownTranslation = job.id;
         ownKennung = stromKennung(text, job.target!);
         try {
-          return await commands.ttsTranslate(text, job.target!);
+          return await uebersetze(text, job.target!);
         } finally {
           ownTranslation = null;
           ownKennung = null;

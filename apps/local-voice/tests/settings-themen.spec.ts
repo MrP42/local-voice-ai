@@ -160,3 +160,56 @@ test("Strg+Q während der Kürzel-Aufnahme beendet nicht (lva#1256)", async ({
   await page.waitForTimeout(300);
   expect(await beendet()).toBe(0);
 });
+
+for (const [belegung, beendet] of [
+  ["ctrl+q", 0],
+  ["ctrl_left+q", 0],
+  ["ctrl+shift+q", 1],
+  ["ctrl+space", 1],
+] as const) {
+  test(`Strg+Q bei der Belegung ${belegung} beendet ${beendet ? "weiterhin" : "nicht"} (lva#1256)`, async ({
+    page,
+  }) => {
+    await setup(page);
+    // Ein eigenes Kürzel auf Strg+Q (HandyKeys lässt die Taste zum Fenster durch).
+    await page.addInitScript((wert) => {
+      const kern = (
+        window as unknown as {
+          __TAURI_INTERNALS__: {
+            invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__;
+      const invoke = kern.invoke;
+      kern.invoke = async (cmd, args) => {
+        const r = await invoke(cmd, args);
+        return cmd === "get_app_settings"
+          ? {
+              ...(r as object),
+              bindings: {
+                transcribe: {
+                  id: "transcribe",
+                  name: "Diktat",
+                  description: "",
+                  current_binding: wert,
+                  default_binding: "ctrl+space",
+                },
+              },
+            }
+          : r;
+      };
+    }, belegung);
+    await open(page);
+    await expect(page.getByRole("tab", { name: "Eingabe" })).toBeVisible();
+    await page.keyboard.press("Control+q");
+    await page.waitForTimeout(300);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __calls: [string][] }).__calls.filter(
+            ([c]) => c === "beenden_erneut",
+          ).length,
+      ),
+    ).toBe(beendet);
+  });
+}

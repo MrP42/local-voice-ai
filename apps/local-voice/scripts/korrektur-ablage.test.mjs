@@ -5,6 +5,7 @@ import test from "node:test";
 
 import {
   korrekturAblage,
+  leseMitVorrang,
   schreibKetten,
 } from "../src/lib/reader/korrekturAblage.ts";
 
@@ -331,4 +332,69 @@ test("Schreibketten (lva#1256): verwerfen lässt nichts mehr schreiben, auch nac
   assert.equal(c.auftraege.length, 1);
   assert.deepEqual(fehler, []);
   assert.equal(a.ausstehend(), false);
+});
+
+test("Schreibketten (lva#1256): ein verschwundenes Dokument wird gemeldet verworfen, nicht endlos wiederholt", async () => {
+  const u = uhr();
+  const auftraege = [];
+  const gemeldet = [];
+  const a = schreibKetten(
+    dokument,
+    (k, wert) =>
+      new Promise((resolve) => auftraege.push({ k, wert, resolve })),
+    {
+      uhr: u,
+      entfallen: (k, wert, meldung) => gemeldet.push([k.id, wert, meldung]),
+    },
+  );
+  a.vormerken(A, "A1");
+  await u.vor(600);
+  // Während des Schreibens kam Neueres: auch dafür gibt es kein Ziel mehr.
+  a.vormerken(A, "A2");
+  auftraege[0].resolve({
+    ok: false,
+    fehler: "book_ai:document_missing",
+    endgueltig: true,
+  });
+  await ruhig();
+  await u.vor(60_000);
+  assert.equal(auftraege.length, 1);
+  assert.equal(a.offen(A), null);
+  assert.equal(a.ausstehend(), false);
+  assert.deepEqual(gemeldet, [["a", "A2", "book_ai:document_missing"]]);
+});
+
+test("Schreibketten (lva#1256): endgültig Verschwundenes lässt das Beenden nicht scheitern", async () => {
+  const u = uhr();
+  const a = schreibKetten(
+    dokument,
+    async () => ({ ok: false, fehler: "weg", endgueltig: true }),
+    { uhr: u },
+  );
+  a.vormerken(A, "A1");
+  assert.equal(await a.schreibeAlles(5000), true);
+});
+
+test("Lesen (lva#1256): Ungeschriebenes geht vor dem Kern, auch wenn es während des Lesens entstand", async () => {
+  const offene = new Map();
+  const ablage = { offen: (k) => offene.get(k.id) ?? null };
+  offene.set("a", "noch nicht geschrieben");
+  let gelesen = 0;
+  const lies = async () => {
+    gelesen += 1;
+    return "aus dem Kern";
+  };
+  assert.equal(await leseMitVorrang(ablage, A, lies), "noch nicht geschrieben");
+  assert.equal(gelesen, 0);
+  offene.clear();
+  assert.equal(await leseMitVorrang(ablage, A, lies), "aus dem Kern");
+  assert.equal(
+    await leseMitVorrang(ablage, A, async () => {
+      offene.set("a", "inzwischen getippt");
+      return "aus dem Kern";
+    }),
+    "inzwischen getippt",
+  );
+  offene.clear();
+  assert.equal(await leseMitVorrang(ablage, A, async () => null), null);
 });

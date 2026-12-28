@@ -201,6 +201,11 @@ import {
   dokumentAblage,
 } from "@/lib/reader/dokumentAblageApp";
 import { stromKennung } from "@/lib/reader/stromKennung";
+import {
+  andereUebersetzungLaeuft,
+  uebersetze,
+  vergissUebersetzung,
+} from "@/lib/reader/uebersetzungsLauf";
 import { ReaderBookmarks } from "./reader/ReaderBookmarks";
 import { ReaderContents } from "./reader/ReaderContents";
 import { ReaderSearch } from "./reader/ReaderSearch";
@@ -1149,8 +1154,14 @@ export const TtsSettings = () => {
   };
   type Ergebnis =
     | { ok: true; daten?: string }
-    /** `unbestaetigt`: der Aufruf selbst scheiterte, der Auftrag kann weiterlaufen. */
-    | { ok: false; fehler: string; unbestaetigt?: boolean };
+    /** `unbestaetigt`: der Aufruf selbst scheiterte, der Auftrag kann weiterlaufen.
+     *  `erzwungen`: ausdrücklich ohne bestätigten Stand freigegeben. */
+    | {
+        ok: false;
+        fehler: string;
+        unbestaetigt?: boolean;
+        erzwungen?: boolean;
+      };
   const auftragRef = useRef<Auftrag | null>(null);
   const auftragNr = useRef(0);
   /** Ende eines Auftrags, das der Leser noch auf seine Auswahl anwenden muss. */
@@ -1168,9 +1179,21 @@ export const TtsSettings = () => {
   const standFehl = useRef({ auswahl: "", n: 0 });
   /** Auftrag, dessen Stand die Wache wiederholt nicht erfahren hat. */
   const [wacheUnsicher, setWacheUnsicher] = useState<number | null>(null);
-  /** Auswahl, deren unbekannten Auftrag der Kern auf Wunsch abgebrochen hat. */
-  const abbruchBestaetigt = useRef<string | null>(null);
+  /** Vom Kern angenommener Abbruch: für diese Auswahl (Anzeige) und diesen
+   *  Auftrag (Wache). Er setzt dort nur den Merker, der Auftrag endet erst nach
+   *  seinem Block; gesperrt bleibt, bis „läuft nicht“ bestätigt ist. */
+  const [abbruch, setAbbruch] = useState<string | null>(null);
+  const abgebrochenNr = useRef<number | null>(null);
   const [abbrechend, setAbbrechend] = useState(false);
+  /** Ausdrücklich freigegeben, obwohl der Stand unbekannt ist: gekennzeichnet
+   *  und weiter abgefragt, bis der Kern antwortet. */
+  const [ungeprueft, setUngeprueft] = useState<{
+    auswahl: string;
+    original: string;
+    lang: string;
+  } | null>(null);
+  /** Auswahl, die der Leser trotz unbekanntem Stand freigibt. */
+  const erzwungenRef = useRef<string | null>(null);
   const neuerAuftrag = (
     stand: Ladestand,
     original: string,
@@ -1217,8 +1240,14 @@ export const TtsSettings = () => {
     setTranslating(false);
     setTransformProgress(null);
     const passt = passtAuftrag(a);
+    if (ergebnis.ok || !ergebnis.unbestaetigt) {
+      vergissUebersetzung(a.kennung);
+      setAbbruch(null);
+    }
     if (!ergebnis.ok && ergebnis.fehler === TRANSFORM_CANCELLED) {
-      if (passt) toast.info(t("tts.transform.cancelled"));
+      // Erzwungen ist nicht „abgebrochen“: dafür steht der eigene Hinweis.
+      if (passt && !ergebnis.erzwungen)
+        toast.info(t("tts.transform.cancelled"));
     } else if (!ergebnis.ok && !(passt && a.hatTeil)) {
       // Mit Teilstand zeigt der Leser den Fehler dort an.
       setLastError(ergebnis.fehler);
@@ -1236,14 +1265,29 @@ export const TtsSettings = () => {
   schliesseAuftragAbRef.current = schliesseAuftragAb;
   const gehoertZumAuftragRef = useRef(gehoertZumAuftrag);
   gehoertZumAuftragRef.current = gehoertZumAuftrag;
-  /** Wiederherstellung, wenn der Stand ausbleibt: erst der vom Kern angenommene
-   *  Abbruch gibt frei; meldet der Kern den Auftrag danach noch als laufend,
-   *  bleibt das Feld zu. */
+  const laufenderAuftrag = () =>
+    auftragRef.current && !auftragRef.current.beendet
+      ? auftragRef.current
+      : null;
+  /** Der Kern bricht ab, was gerade läuft. Darum nur, wenn das zur gezeigten
+   *  Seite und Sprache gehört (lva#1256). */
+  const abbruchTrifftHier = () => {
+    const a = laufenderAuftrag();
+    if (
+      a &&
+      (a.stand.seite !== activePageRef.current ||
+        a.lang !== targetLangRef.current)
+    )
+      return false;
+    return !andereUebersetzungLaeuft(
+      () => a?.kennung ?? stromKennung(textRef.current, targetLangRef.current),
+    );
+  };
+  /** Wiederherstellung, wenn der Stand ausbleibt. Der angenommene Abbruch gibt
+   *  noch nichts frei: erst das bestätigte Ende. */
   const brichAuftragAb = async () => {
-    const laufend =
-      auftragRef.current && !auftragRef.current.beendet
-        ? auftragRef.current
-        : null;
+    if (!abbruchTrifftHier()) return;
+    const laufend = laufenderAuftrag();
     const auswahl = auswahlRef.current;
     const original = laufend?.original ?? textRef.current;
     const lang = laufend?.lang ?? targetLangRef.current;
@@ -1258,25 +1302,83 @@ export const TtsSettings = () => {
       setAbbrechend(false);
       return;
     }
+    setAbbruch(auswahl);
+    abgebrochenNr.current = laufend?.nr ?? null;
     const job = await mitFrist(
       commands.ttsTranslateJob(original, lang),
       WACHE_ABFRAGE_FRIST_MS,
     ).catch(() => undefined);
     setAbbrechend(false);
-    if (job?.running) {
-      setStandVersuch((n) => n + 1);
-      return;
-    }
-    if (laufend) {
-      schliesseAuftragAbRef.current(laufend.nr, {
+    // Beim eigenen Aufruf sagt „kein Auftrag“ noch nichts: er kann erst
+    // entstehen. Dann entscheiden Rückgabe oder Wache.
+    if (laufend && job !== undefined && !job?.running) {
+      if (job || !laufend.eigen)
+        schliesseAuftragAbRef.current(
+          laufend.nr,
+          job && !job.error
+            ? { ok: true }
+            : { ok: false, fehler: job?.error ?? TRANSFORM_CANCELLED },
+        );
+    } else if (!laufend) setStandVersuch((n) => n + 1);
+  };
+  /** Ausweg bei dauerhaft gestörtem Kern: ein ausdrücklicher zweiter Schritt
+   *  nach dem angenommenen Abbruch. Die Freigabe bleibt gekennzeichnet. */
+  const gibUnbestaetigtFrei = () => {
+    if (!abbruchTrifftHier()) return;
+    const a = laufenderAuftrag();
+    const auswahl = auswahlRef.current;
+    const original = a?.original ?? textRef.current;
+    const lang = a?.lang ?? targetLangRef.current;
+    erzwungenRef.current = auswahl;
+    setUngeprueft({ auswahl, original, lang });
+    setAbbruch(null);
+    setStandUnbekannt(null);
+    if (a) {
+      vergissUebersetzung(a.kennung);
+      schliesseAuftragAbRef.current(a.nr, {
         ok: false,
         fehler: TRANSFORM_CANCELLED,
+        unbestaetigt: true,
+        erzwungen: true,
       });
-    } else if (auswahlRef.current === auswahl) {
-      abbruchBestaetigt.current = auswahl;
-      setStandVersuch((n) => n + 1);
-    }
+    } else setStandVersuch((n) => n + 1);
   };
+  // Unbestätigt freigegeben: weiter fragen. Antwortet der Kern, gilt wieder der
+  // normale Weg (der Leser fragt, folgt einem laufenden Auftrag oder liest neu).
+  useEffect(() => {
+    if (!ungeprueft) return;
+    let weg = false;
+    let uhr: number | undefined;
+    let n = 0;
+    const weiter = () => {
+      uhr = window.setTimeout(
+        () => {
+          void mitFrist(
+            commands.ttsTranslateJob(ungeprueft.original, ungeprueft.lang),
+            WACHE_ABFRAGE_FRIST_MS,
+          ).then(
+            () => {
+              if (weg) return;
+              erzwungenRef.current = null;
+              setUngeprueft(null);
+              setStandVersuch((v) => v + 1);
+            },
+            () => {
+              if (weg) return;
+              n += 1;
+              weiter();
+            },
+          );
+        },
+        Math.min(WACHE_ABSTAND_MS * 2 ** n, WACHE_ABSTAND_MAX_MS),
+      );
+    };
+    weiter();
+    return () => {
+      weg = true;
+      window.clearTimeout(uhr);
+    };
+  }, [ungeprueft]);
   /** Wache über den Auftrag: kommt weder die Rückgabe noch das Ende-Ereignis
    *  (verloren, hängt), fragt sie beim Kern nach und schließt selbst ab. Nur
    *  ein bestätigtes Ende schließt ab: eine gescheiterte Abfrage sagt nichts,
@@ -1318,7 +1420,7 @@ export const TtsSettings = () => {
         gescheitert = 0;
         setWacheUnsicher(null);
         if (job?.running) ohneAuftrag = 0;
-        else if (!a.eigen) {
+        else if (!a.eigen || (job && abgebrochenNr.current === nr)) {
           ende(job?.error ? { ok: false, fehler: job.error } : { ok: true });
           return;
         } else {
@@ -1357,6 +1459,10 @@ export const TtsSettings = () => {
     streamRef.current = emptyStream();
     resyncJob.current = false;
     setWacheUnsicher(null);
+    setAbbruch(null);
+    setUngeprueft(null);
+    erzwungenRef.current = null;
+    abgebrochenNr.current = null;
     starteWache(nr);
     return nr;
   };
@@ -1666,6 +1772,9 @@ export const TtsSettings = () => {
     if (neueAuswahl) {
       setTranslatePartial(null);
       setStandUnbekannt(null);
+      // Die ausdrückliche Freigabe galt nur für die Auswahl, in der sie fiel.
+      setUngeprueft(null);
+      erzwungenRef.current = null;
     }
     if (!text.trim()) {
       abschlussRef.current = null;
@@ -1692,8 +1801,6 @@ export const TtsSettings = () => {
     if (offen && !ende) abschlussRef.current = null;
     const gilt = () =>
       !abandoned && lesung === leseNr.current && giltNoch(stand);
-    const abgebrochen = abbruchBestaetigt.current === auswahl;
-    abbruchBestaetigt.current = null;
     let frist: number | undefined;
     let wiederholung: number | undefined;
     const lies = () => {
@@ -1825,8 +1932,8 @@ export const TtsSettings = () => {
       setTab("translation");
     };
     // Bekannt ist der Stand beim eigenen laufenden Auftrag (dann holt die
-    // Lesung nur den Teilstand), nach einem vom Kern bestätigten Ende und nach
-    // einem angenommenen Abbruch. Sonst wird er zuerst erfragt.
+    // Lesung nur den Teilstand) und nach einem vom Kern bestätigten Ende. Sonst
+    // wird er zuerst erfragt, außer die Person hat ausdrücklich freigegeben.
     const eigenerLaeuft =
       translatingRef.current &&
       streamStand.current?.nr === stand.nr &&
@@ -1836,7 +1943,8 @@ export const TtsSettings = () => {
     const spaeter = (ms: number) => {
       wiederholung = window.setTimeout(() => setStandVersuch((n) => n + 1), ms);
     };
-    if (eigenerLaeuft || endeBestaetigt || abgebrochen) lies();
+    if (eigenerLaeuft || endeBestaetigt || erzwungenRef.current === auswahl)
+      lies();
     else
       void mitFrist(
         commands.ttsTranslateJob(text, targetLang),
@@ -1845,7 +1953,10 @@ export const TtsSettings = () => {
         (job) => {
           if (!gilt()) return;
           standFehl.current = { auswahl, n: 0 };
-          if (!job?.running) return lies();
+          if (!job?.running) {
+            setAbbruch(null);
+            return lies();
+          }
           if (!translatingRef.current) return uebernimm(job);
           // Ein Auftrag dieser Auswahl neben dem eigenen: abwarten.
           setStandUnbekannt(null);
@@ -4467,11 +4578,14 @@ export const TtsSettings = () => {
     passtFreigabe(freigabe, text, targetLang, translating);
   /** Der Auftragsstand fehlt (beim Lesen oder bei der Wache): sichtbar machen
    *  und den Abbruch anbieten, sonst bliebe das Feld ohne Erklärung zu. */
+  const auswahlSchluessel = `${pageLoadTick}\u0000${targetLang}\u0000${text}`;
   const standOffen =
-    standUnbekannt === `${pageLoadTick}\u0000${targetLang}\u0000${text}` ||
+    standUnbekannt === auswahlSchluessel ||
     (translating &&
       wacheUnsicher !== null &&
       wacheUnsicher === auftragNr.current);
+  const abbruchHier = (standOffen || translating) && abbruchTrifftHier();
+  const abbruchAngefordert = abbruch === auswahlSchluessel;
   /** Vorlesen, Fortsetzen, Vorberechnen und Audioexport: im Übersetzungsreiter
    *  nur mit freigegebenem Feld; ein Teilstand wird nur angezeigt. */
   const sprechbar = !seiteGesperrt && (tab !== "translation" || feldBereit);
@@ -4816,7 +4930,7 @@ export const TtsSettings = () => {
     let ergebnis: Ergebnis;
     try {
       // Die Seitenmarken bleiben im Text; das Backend maskiert sie selbst.
-      const result = await commands.ttsTranslate(forText, forLang);
+      const result = await uebersetze(forText, forLang);
       ergebnis =
         result.status === "ok"
           ? { ok: true, daten: result.data }
@@ -5908,9 +6022,11 @@ export const TtsSettings = () => {
         translateWarnings={translateWarnings}
         waitingForTranslation={waitingForTranslation}
         onResumeTranslate={() => void translateText()}
-        onCancelTransform={(kind) =>
-          void commands.ttsTransformCancel(kind)
-        }
+        cancelElsewhere={translating && !abbruchHier}
+        onCancelTransform={(kind) => {
+          if (kind !== "translation" || abbruchTrifftHier())
+            void commands.ttsTransformCancel(kind);
+        }}
         onSwapSpeakers={() => void openSpeakerSwap()}
       />
   );
@@ -6461,18 +6577,61 @@ export const TtsSettings = () => {
                   />
                   <span className="min-w-0 flex-1">
                     {t("tts.translationStatus.unknown")}
+                    {!abbruchHier && (
+                      <> {t("tts.translationStatus.otherSelection")}</>
+                    )}
+                    {abbruchHier && abbruchAngefordert && (
+                      <>
+                        {" "}
+                        {t("tts.translationStatus.cancelRequested")}{" "}
+                        {t("tts.translationStatus.unlockWarning")}
+                      </>
+                    )}
                   </span>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    data-testid="translation-status-cancel"
-                    disabled={abbrechend}
-                    onClick={() => void brichAuftragAb()}
-                  >
-                    {t("tts.translationStatus.cancel")}
-                  </Button>
+                  {abbruchHier && !abbruchAngefordert && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="translation-status-cancel"
+                      disabled={abbrechend}
+                      onClick={() => void brichAuftragAb()}
+                    >
+                      {t("tts.translationStatus.cancel")}
+                    </Button>
+                  )}
+                  {abbruchHier && abbruchAngefordert && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-testid="translation-status-unlock"
+                      disabled={abbrechend}
+                      onClick={gibUnbestaetigtFrei}
+                    >
+                      {t("tts.translationStatus.unlockAnyway")}
+                    </Button>
+                  )}
                 </div>
               )}
+              {!seiteGesperrt &&
+                tab === "translation" &&
+                !standOffen &&
+                ungeprueft?.auswahl === auswahlSchluessel && (
+                  <div
+                    role="alert"
+                    className="flex flex-wrap items-center gap-2 rounded-md border border-orange-500/40 bg-orange-500/5 px-3 py-2 text-sm"
+                    data-testid="translation-status-unconfirmed"
+                  >
+                    <TriangleAlert
+                      width={16}
+                      height={16}
+                      className="shrink-0 text-orange-500"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1">
+                      {t("tts.translationStatus.unconfirmed")}
+                    </span>
+                  </div>
+                )}
               <div
                 ref={seitenInhaltRef}
                 className={seiteGesperrt ? "hidden" : "contents"}

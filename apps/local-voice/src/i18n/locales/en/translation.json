@@ -702,6 +702,11 @@
     "pageSaveFailedLost": "The page “{{title}}” could not be saved. Its latest text is not secured.",
     "translationLookupFailed": "The translation could not be loaded ({{error}}). The field stays locked so nothing is overwritten.",
     "translationStatus": {
+      "otherSelection": "Nothing can be cancelled here: the running translation belongs to another page or language.",
+      "cancelRequested": "Cancellation requested. The field stays locked until the end of the translation is confirmed.",
+      "unlockWarning": "A running translation may then store a newer version; your changes may then be overwritten.",
+      "unlockAnyway": "Unlock despite unknown status",
+      "unconfirmed": "Unlocked without a confirmed status. A running translation may store a newer version; your changes may then be overwritten. It keeps checking.",
       "unknown": "The status of the translation job cannot be retrieved. The field stays locked so that nothing gets overwritten; it keeps checking.",
       "cancel": "Cancel job",
       "cancelFailed": "The job could not be cancelled. The field stays locked."
@@ -885,6 +890,7 @@
       "pasteFullAction": "Clean up recent pastes",
       "pasteAbortedPage": "Paste cancelled: page changed.",
       "pasteAbortedChanged": "Paste cancelled: the text changed in the meantime. The clipboard is unchanged.",
+      "pasteDiscarded": "Paste discarded: no text had arrived when saving. The clipboard is unchanged.",
       "pasteNotCleaned": "The original is saved. Cleanup was skipped because the text has changed in the meantime.",
       "pasteNotCleanedFocus": "The original is saved. Cleanup was skipped because the editor lost focus in the meantime.",
       "pasteNotCleanedComposing": "The original is saved. Cleanup was skipped because an input composition is in progress.",
@@ -2027,6 +2033,8 @@
       }
     },
     "kiDocs": {
+      "gone": "This AI document no longer exists. The unsaved change was not written.",
+      "goneCopy": "Copy text",
       "tokens": {
         "estimating": "Estimating token usage …",
         "estimate": "Estimated need: approx. {{total}} tokens",
@@ -2137,7 +2145,8 @@
         "generic": "That did not work ({{code}}).",
         "outlineUnreadable": "The model did not return a usable outline. Please try again or choose another model.",
         "emptyAnswer": "The model returned no text for a key idea. Please try again; finished parts are kept.",
-        "languageUnknown": "This language is not offered for AI documents."
+        "languageUnknown": "This language is not offered for AI documents.",
+        "unsaved": "The latest change is not saved yet, so nothing was exported."
       }
     },
     "summaryPlaceholder": "No summary yet — pick length, detail and audience below and press “Summarize”. The text stays editable.",

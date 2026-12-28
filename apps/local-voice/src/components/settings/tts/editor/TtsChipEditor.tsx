@@ -1377,11 +1377,20 @@ export const TtsChipEditor: React.FC<TtsChipEditorProps> = ({
     const lesen = navigator.clipboard?.readText();
     if (!lesen) return;
     // Eine späte Zwischenablage darf beim Beenden nicht verloren gehen
-    // (lva#1256): bis zum Einsetzen läuft eine Mutation.
-    const ende = beginneMutation();
+    // (lva#1256): bis zum Einsetzen läuft eine Mutation. Antwortet sie beim
+    // Sichern nicht, wird sie verworfen: die Zwischenablage behält den Text,
+    // und eine spätere Antwort setzt nichts mehr ein.
+    let verworfen = false;
+    const ende = beginneMutation(undefined, () => {
+      verworfen = true;
+    });
     void lesen
       .then((clipText) => {
         if (!clipText) return;
+        if (verworfen) {
+          toast(t("tts.editorMenu.pasteDiscarded"));
+          return;
+        }
         if (taRef.current !== target || docKeyRef.current !== doc || !target) {
           toast(t("tts.editorMenu.pasteAbortedPage"));
           return;
