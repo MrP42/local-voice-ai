@@ -64,18 +64,38 @@ pub(crate) fn link_jobs(
     expected_page: Option<&str>,
     tracks: Vec<crate::library::AudioTrack>,
 ) -> Result<(), String> {
+    check_unchanged(book, expected, expected_page, &tracks)?;
+    apply_tracks(book, tracks)
+}
+
+/// Das gespeicherte Buch hat noch genau den gelesenen Stand (lva#1266).
+fn check_unchanged(
+    book: &crate::library::LibraryBook,
+    expected: &[String],
+    expected_page: Option<&str>,
+    tracks: &[crate::library::AudioTrack],
+) -> Result<(), String> {
     let page = transcript_page(book);
-    let audio = book.audio.as_mut().ok_or("audio_missing")?;
+    let audio = book.audio.as_ref().ok_or("audio_missing")?;
     let mut want = expected.to_vec();
     want.sort();
     want.dedup();
     let files = |t: &[crate::library::AudioTrack]| t.iter().map(|t| t.file.clone()).collect::<Vec<_>>();
     if ids_of(audio) != want
         || page.as_deref() != expected_page
-        || files(&crate::library::tracks_of(audio)) != files(&tracks)
+        || files(&crate::library::tracks_of(audio)) != files(tracks)
     {
         return Err(STALE_JOBS.into());
     }
+    Ok(())
+}
+
+/// Die Auftragsfelder der Teile aus `tracks` übernehmen (Stand geprüft).
+fn apply_tracks(
+    book: &mut crate::library::LibraryBook,
+    tracks: Vec<crate::library::AudioTrack>,
+) -> Result<(), String> {
+    let audio = book.audio.as_mut().ok_or("audio_missing")?;
     if !audio.tracks.is_empty() {
         for (current, next) in audio.tracks.iter_mut().zip(tracks) {
             current.transcript_job = next.transcript_job;
@@ -98,6 +118,8 @@ pub(crate) fn link_jobs(
 }
 
 const STALE_JOBS: &str = "stale_audiobook_jobs";
+/// Übernahme mit unklarem Ausgang (Codex #1266).
+const ADOPTION_UNCLEAR: &str = "adoption_unclear";
 
 #[tauri::command]
 #[specta::specta]
@@ -162,8 +184,11 @@ pub fn library_transcription_finish(
         .map_err(|e| e.to_string())?;
     // Nach erfolgreicher Übernahme löscht die Oberfläche die Hilfsaufnahmen.
     // Zeiten vorher sichern, unter demselben Claim wie den Seitenstand.
-    crate::library::timeline::adopt(&app, &book, &segments)?;
-    let saved = crate::library::save_locked(app, book)?;
+    // Ab hier kann gespeichert sein: die Oberfläche nimmt dann nichts zurück
+    // und versucht es nicht von selbst erneut (Codex #1266).
+    let unclear = |e: String| format!("{ADOPTION_UNCLEAR}: {e}");
+    crate::library::timeline::adopt(&app, &book, &segments).map_err(unclear)?;
+    let saved = crate::library::save_locked(app, book).map_err(unclear)?;
     // Das Buch ist bereits gespeichert: ein Freigabefehler darf keinen
     // Frontend-Rollback ausloesen. Finally versucht die Freigabe erneut.
     if store.audiobook_release_claim(&saved.id, &token).is_err() {
@@ -172,26 +197,208 @@ pub fn library_transcription_finish(
     Ok(saved)
 }
 
-/// Vergleich und Speichern in einem Schritt unter der Bibliothekssperre
-/// (lva#1266). Fehler: `book_not_found` (das Buch ist weg),
-/// `stale_audiobook_jobs` (inzwischen anders belegt; nichts gespeichert),
-/// sonst ein Lese- oder Schreibfehler.
+/// Platzhalter für einen Auftrag, den erst der Kern anlegt (lva#1266).
+pub(crate) const NEW_JOB: &str = "new:";
+const FOREIGN_JOB: &str = "foreign_audiobook_job";
+const BOOK_UNREADABLE: &str = "book_unreadable";
+
+/// Ein neuer Auftrag laut Plan: Teil, Platzhalter und Bereich in der Datei.
+#[derive(Debug, PartialEq)]
+pub(crate) struct NewJob {
+    pub track: usize,
+    pub key: String,
+    pub range: Option<(u64, Option<u64>)>,
+}
+
+/// Aufträge eines Teils: der ganze Teil oder seine Abschnitte.
+fn entries(track: &crate::library::AudioTrack) -> Vec<crate::library::TranscriptPart> {
+    if track.transcript_jobs.is_empty() {
+        track
+            .transcript_job
+            .iter()
+            .filter(|j| !j.is_empty())
+            .map(|job| crate::library::TranscriptPart { job: job.clone(), ..Default::default() })
+            .collect()
+    } else {
+        track.transcript_jobs.clone()
+    }
+}
+
+fn ms(v: f64) -> Result<u64, String> {
+    (v.is_finite() && v >= 0.0)
+        .then(|| v.round() as u64)
+        .ok_or_else(|| "range_invalid".to_string())
+}
+
+/// Plan der Oberfläche gegen das gespeicherte Hörbuch prüfen (Codex #1266):
+/// Jeder bestehende Auftrag bleibt genau so an seinem Teil, wie er war; neu
+/// ist nur, was als [`NEW_JOB`] kommt. Eine fremde oder umgehängte Kennung ist
+/// `foreign_audiobook_job`. Zurück: neue Aufträge und weggelassene Kennungen.
+pub(crate) fn plan_start(
+    audio: &crate::library::AudioVersion,
+    target: &[crate::library::AudioTrack],
+) -> Result<(Vec<NewJob>, Vec<String>), String> {
+    let current = crate::library::tracks_of(audio);
+    let mut fresh = Vec::new();
+    let mut kept = std::collections::HashSet::new();
+    for (i, track) in target.iter().enumerate() {
+        let own = current.get(i).map(entries).unwrap_or_default();
+        let whole = track.transcript_jobs.is_empty();
+        for part in entries(track) {
+            if let Some(key) = part.job.strip_prefix(NEW_JOB) {
+                if fresh.iter().any(|n: &NewJob| n.key == key) {
+                    return Err(FOREIGN_JOB.into());
+                }
+                let range = if whole {
+                    None
+                } else {
+                    crate::managers::meetings::queue::part_range(
+                        Some(ms(part.start_ms)?),
+                        part.end_ms.map(ms).transpose()?,
+                    )?
+                };
+                fresh.push(NewJob { track: i, key: key.to_string(), range });
+                continue;
+            }
+            if !own.contains(&part) || !kept.insert(part.job.clone()) {
+                return Err(FOREIGN_JOB.into());
+            }
+        }
+    }
+    let dropped = current
+        .iter()
+        .flat_map(entries)
+        .map(|p| p.job)
+        .filter(|id| !kept.contains(id))
+        .collect();
+    Ok((fresh, dropped))
+}
+
+/// Platzhalter durch die angelegten Kennungen ersetzen.
+fn with_created(
+    mut tracks: Vec<crate::library::AudioTrack>,
+    created: &[(String, String)],
+) -> Vec<crate::library::AudioTrack> {
+    let real = |job: &mut String| {
+        if let Some(key) = job.strip_prefix(NEW_JOB) {
+            if let Some((_, id)) = created.iter().find(|(k, _)| k == key) {
+                *job = id.clone();
+            }
+        }
+    };
+    for t in &mut tracks {
+        if let Some(job) = t.transcript_job.as_mut() {
+            real(job);
+        }
+        for part in &mut t.transcript_jobs {
+            real(&mut part.job);
+        }
+    }
+    tracks
+}
+
+/// Buch streng lesen (Codex #1266): nur ein fehlender Ordner ist `book_not_found`;
+/// ein Ordner ohne lesbare `buch.json` ist `book_unreadable`, nie „weg“.
+fn strict_book(
+    app: &AppHandle,
+    id: &str,
+) -> Result<Option<(std::path::PathBuf, crate::library::LibraryBook)>, String> {
+    let root = crate::library::sync_root(app)?;
+    let dir = crate::library::sync_book_dir(&root, id)?;
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    match crate::library::sync_read_book_strict(&dir) {
+        Ok(Some(book)) => Ok(Some((dir, book))),
+        _ => Err(BOOK_UNREADABLE.into()),
+    }
+}
+
+/// Ein Buch streng gelesen: `None` nur, wenn sein Ordner fehlt; ein unlesbares
+/// Buch ist der Fehler `book_unreadable` (Codex #1266).
 #[tauri::command]
 #[specta::specta]
-pub fn library_transcription_link(
+pub fn library_transcription_book(
     app: AppHandle,
+    book_id: String,
+) -> Result<Option<crate::library::LibraryBook>, String> {
+    let _book = crate::library::lock();
+    Ok(strict_book(&app, &book_id)?.map(|(_, b)| b))
+}
+
+/// Eigene, nie sicher verknüpfte Aufträge anhalten, nichts löschen.
+fn stop_created(queue: &ImportQueue, ids: &[String]) {
+    if !ids.is_empty() && queue.control_audiobooks(ids, "cancelled", true).is_err() {
+        log::warn!("library: could not stop unlinked audiobook jobs");
+    }
+}
+
+/// Transkription eines Hörbuchs starten (lva#1266): Prüfen, Einreihen und
+/// Verknüpfen in einem Schritt unter der Bibliothekssperre. Die Oberfläche
+/// schickt die Teile mit [`NEW_JOB`]-Platzhaltern; der Kern legt die Aufträge
+/// für Datei und Bereich dieses Buchs selbst an, so läuft nichts doppelt und
+/// keine fremde Kennung landet am Buch. Weggelassen werden darf nur ein
+/// Auftrag, den es nicht mehr gibt; nichts wird gelöscht.
+/// Fehler: `book_not_found`, `book_unreadable`, `audio_missing`,
+/// `stale_audiobook_jobs`, `foreign_audiobook_job`, `import_source_missing`.
+#[tauri::command]
+#[specta::specta]
+pub fn library_transcription_start(
+    app: AppHandle,
+    store: State<'_, Arc<MeetingStore>>,
+    queue: State<'_, Arc<ImportQueue>>,
     book_id: String,
     expected: Vec<String>,
     expected_page: Option<String>,
     tracks: Vec<crate::library::AudioTrack>,
 ) -> Result<crate::library::LibraryBook, String> {
     let _book = crate::library::lock();
-    let mut book = crate::library::library_list(app.clone())?
-        .into_iter()
-        .find(|b| b.id == book_id)
-        .ok_or("book_not_found")?;
-    link_jobs(&mut book, &expected, expected_page.as_deref(), tracks)?;
-    crate::library::save_locked(app, book)
+    let (dir, mut book) = strict_book(&app, &book_id)?.ok_or("book_not_found")?;
+    check_unchanged(&book, &expected, expected_page.as_deref(), &tracks)?;
+    let audio = book.audio.as_ref().ok_or("audio_missing")?;
+    let (fresh, dropped) = plan_start(audio, &tracks)?;
+    for id in &dropped {
+        // Ein vorhandener Auftrag wird nie von selbst ersetzt (Codex #1269).
+        if store.get_meeting(id).map_err(|e| e.to_string())?.is_some() {
+            return Err(STALE_JOBS.into());
+        }
+    }
+    let paths = fresh
+        .iter()
+        .map(|n| {
+            let path = dir.join("audio").join(&tracks[n.track].file);
+            path.is_file()
+                .then_some(path)
+                .ok_or_else(|| "import_source_missing".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut created: Vec<(String, String)> = Vec::new();
+    for (n, path) in fresh.iter().zip(&paths) {
+        let title = crate::managers::meetings::queue::part_title(path, n.range);
+        match queue.enqueue_part(&title, &path.to_string_lossy(), n.range) {
+            Ok(meeting) => created.push((n.key.clone(), meeting.id)),
+            Err(e) => {
+                stop_created(&queue, &created.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+                return Err(e);
+            }
+        }
+    }
+    let ids: Vec<String> = created.iter().map(|(_, id)| id.clone()).collect();
+    apply_tracks(&mut book, with_created(tracks, &created))?;
+    match crate::library::save_locked(app.clone(), book) {
+        Ok(saved) => Ok(saved),
+        Err(e) => {
+            // Ausgang unklar: erst den gespeicherten Stand abgleichen.
+            if let Ok(Some((_, stored))) = strict_book(&app, &book_id) {
+                let have = stored.audio.as_ref().map(ids_of).unwrap_or_default();
+                if ids.iter().all(|id| have.contains(id)) {
+                    return Ok(stored);
+                }
+            }
+            stop_created(&queue, &ids);
+            Err(e)
+        }
+    }
 }
 
 #[tauri::command]
@@ -378,5 +585,73 @@ mod link_tests {
         assert_eq!(audio.tracks.len(), 1);
         assert_eq!(audio.tracks[0].transcript_jobs[0].job, "s1");
         assert!(audio.transcript_job.is_none());
+    }
+
+    fn part(job: &str, start: f64, end: Option<f64>) -> TranscriptPart {
+        TranscriptPart { job: job.into(), start_ms: start, end_ms: end, from_ms: start, to_ms: end }
+    }
+
+    #[test]
+    fn plan_creates_only_placeholders_and_keeps_existing() {
+        let mut sectioned = track("a.wav", None);
+        sectioned.transcript_jobs = vec![part("s1", 0.0, Some(60_000.0)), part("s2", 58_000.0, None)];
+        let b = book(vec![sectioned.clone(), track("b.wav", None)]);
+        let mut target = vec![sectioned, track("b.wav", Some("new:0"))];
+        target[0].transcript_jobs[1] = part("new:1", 58_000.0, None);
+        let audio = b.audio.as_ref().unwrap();
+        let (fresh, dropped) = plan_start(audio, &target).unwrap();
+        assert_eq!(
+            fresh,
+            vec![
+                NewJob { track: 0, key: "1".into(), range: Some((58_000, None)) },
+                NewJob { track: 1, key: "0".into(), range: None },
+            ]
+        );
+        assert_eq!(dropped, vec!["s2".to_string()]);
+    }
+
+    #[test]
+    fn plan_refuses_foreign_moved_or_changed_jobs() {
+        let b = book(vec![track("a.wav", Some("j1")), track("b.wav", None)]);
+        let audio = b.audio.as_ref().unwrap();
+        // Fremde Kennung.
+        let foreign = vec![track("a.wav", Some("j1")), track("b.wav", Some("other"))];
+        assert_eq!(plan_start(audio, &foreign).unwrap_err(), FOREIGN_JOB);
+        // Eigene Kennung an einen anderen Teil gehängt.
+        let moved = vec![track("a.wav", None), track("b.wav", Some("j1"))];
+        assert_eq!(plan_start(audio, &moved).unwrap_err(), FOREIGN_JOB);
+        // Doppelt verwendet.
+        let twice = vec![track("a.wav", Some("j1")), track("b.wav", Some("j1"))];
+        assert_eq!(plan_start(audio, &twice).unwrap_err(), FOREIGN_JOB);
+        // Doppelter Platzhalter.
+        let dup = vec![track("a.wav", Some("new:0")), track("b.wav", Some("new:0"))];
+        assert_eq!(plan_start(audio, &dup).unwrap_err(), FOREIGN_JOB);
+        // Bereich eines bestehenden Abschnitts verändert.
+        let mut s = track("a.wav", None);
+        s.transcript_jobs = vec![part("s1", 0.0, Some(60_000.0))];
+        let b = book(vec![s.clone()]);
+        let mut changed = s;
+        changed.transcript_jobs[0].end_ms = Some(90_000.0);
+        assert_eq!(plan_start(b.audio.as_ref().unwrap(), &[changed]).unwrap_err(), FOREIGN_JOB);
+    }
+
+    #[test]
+    fn plan_rejects_invalid_ranges() {
+        let b = book(vec![track("a.wav", None)]);
+        let mut t = track("a.wav", None);
+        t.transcript_jobs = vec![part("new:0", 60_000.0, Some(10_000.0))];
+        assert_eq!(plan_start(b.audio.as_ref().unwrap(), &[t.clone()]).unwrap_err(), "range_invalid");
+        t.transcript_jobs = vec![part("new:0", -1.0, None)];
+        assert_eq!(plan_start(b.audio.as_ref().unwrap(), &[t]).unwrap_err(), "range_invalid");
+    }
+
+    #[test]
+    fn placeholders_become_created_ids() {
+        let mut t = track("a.wav", None);
+        t.transcript_jobs = vec![part("keep", 0.0, Some(1.0)), part("new:3", 1.0, None)];
+        let out = with_created(vec![t, track("b.wav", Some("new:4"))], &[("3".into(), "m3".into()), ("4".into(), "m4".into())]);
+        assert_eq!(out[0].transcript_jobs[0].job, "keep");
+        assert_eq!(out[0].transcript_jobs[1].job, "m3");
+        assert_eq!(out[1].transcript_job.as_deref(), Some("m4"));
     }
 }

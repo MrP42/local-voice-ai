@@ -171,14 +171,16 @@ test.beforeEach(async ({ page }) => {
             return { id: "page_new", title: String(args?.title ?? ""), modified_ms: 0, preview: "" };
           if (cmd === "tts_extract_document")
             return (w as { __extracted?: string }).__extracted ?? "# Ein Buch\n\nText.";
-          if (cmd === "library_list") {
-            // Einmaliger Lesefehler der Bibliothek (Codex #1266).
-            const fail = (w as { __listErrorOnce?: string }).__listErrorOnce;
-            if (fail) {
-              (w as { __listErrorOnce?: string }).__listErrorOnce = undefined;
-              throw fail;
-            }
-            return list;
+          if (cmd === "library_list") return list;
+          if (cmd === "library_transcription_start") {
+            // Ein anderes Fenster hat das Buch zwischen Lesen und Start anders belegt.
+            const other = (w as { __otherWindowJob?: string }).__otherWindowJob;
+            if (other)
+              w.__books = (w.__books as Record<string, any>[]).map((b) =>
+                b.audio?.tracks?.length
+                  ? { ...b, audio: { ...b.audio, tracks: b.audio.tracks.map((t: any, i: number) => (i === 0 ? { ...t, transcript_job: other, transcript_jobs: [] } : t)) } }
+                  : b,
+              );
           }
           if (cmd.startsWith("library_transcription_"))
             return (w as any).__libraryTranscriptionMock(cmd, args);
@@ -283,17 +285,6 @@ test.beforeEach(async ({ page }) => {
               (w as { __holdImport?: boolean }).__holdImport = false;
               await new Promise((r) => ((w as { __releaseImport?: unknown }).__releaseImport = r));
             }
-            // Nach dem Auftragsstart scheitert das Lesen der Bibliothek im Kern.
-            const after = (w as { __listErrorAfterImport?: string }).__listErrorAfterImport;
-            if (after) (w as { __linkError?: string }).__linkError = after;
-            // Ein anderes Fenster belegt das Buch inzwischen anders.
-            const other = (w as { __otherWindowJob?: string }).__otherWindowJob;
-            if (other)
-              w.__books = (w.__books as Record<string, any>[]).map((b) =>
-                b.audio?.tracks?.length
-                  ? { ...b, audio: { ...b.audio, tracks: b.audio.tracks.map((t: any, i: number) => (i === 0 ? { ...t, transcript_job: other, transcript_jobs: [] } : t)) } }
-                  : b,
-              );
             const id = `m${++jobCounter}`;
             (w.__jobs as string[]).push(id);
             return id;
@@ -2872,6 +2863,36 @@ test("Transkription je Teil: sind alle fertig, entstehen Text und Zeitachse mit 
 });
 
 
+test("Übernahme mit unklarem Ausgang: nichts zurückgenommen, kein automatischer neuer Versuch", async ({
+  page,
+}) => {
+  await addBooks(page, [
+    baseBook("book_v", "Das Schloss", {
+      authors: ["Franz Kafka"],
+      ...multiAudio("book_v", [track(1, "Eins", 10_000, "mv1")]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    w.__jobs.push("mv1");
+    w.__jobStatus["mv1"] = "ready";
+    w.__segments["mv1"] = [
+      { segment_index: 0, text: "Eins.", start_ms: 0, end_ms: 1000, channel: 0, speaker_index: null },
+    ];
+    // Der Kern hat gespeichert, die Antwort meldet aber einen unklaren Ausgang.
+    w.__finishUnclear = "adoption_unclear: Buch nach dem Speichern unlesbar.";
+  });
+  await page.goto("/");
+  await expect(page.getByText("Übernahme unklar.", { exact: false }).first()).toBeVisible();
+  await page.waitForTimeout(6_000);
+  // Weder Seite gelöscht noch Text zurückgenommen, die Hilfsaufnahme bleibt,
+  // und es gibt keinen zweiten Versuch.
+  expect(await calls(page, "pages_delete")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  expect(await calls(page, "library_transcription_finish")).toHaveLength(1);
+  expect(await calls(page, "page_state_save")).toHaveLength(1);
+});
+
 const transcriptBook = (jobOnFirst: string | null = null): Extra =>
   baseBook("book_m", "Der Prozess", {
     authors: ["Franz Kafka"],
@@ -3264,7 +3285,7 @@ test("In Arbeit: Stand „12 von 36“ nennt, wie viele parallel laufen", async 
 });
 
 for (const restart of [false, true]) {
-  test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung neu gestartet" : "am Cursor fortgesetzt"}`, async ({ page }) => {
+  test(`Fortsetzen: nur der fehlgeschlagene Abschnitt wird ${restart ? "bei Ablehnung behalten" : "am Cursor fortgesetzt"}`, async ({ page }) => {
     const parts = [
       sectionPart("m51", 0, 62_000, 0, 60_000),
       sectionPart("m52", 58_000, 122_000, 60_000, 120_000),
@@ -3295,32 +3316,17 @@ for (const restart of [false, true]) {
       expect(await calls(page, "library_save")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(1);
-    const [restarted] = await calls(page, "meetings_import_audiobook_part");
-    expect(restarted).toEqual({
-      path: "C:/lib/book_r/audio/teil_001.wav",
-      startMs: 58_000,
-      endMs: 122_000,
-    });
-    await expect
-      .poll(async () => {
-        const saves = await calls(page, "library_save");
-        const last = saves[saves.length - 1]?.book as {
-          audio: { tracks: { transcript_jobs: { job: string }[] }[] };
-        };
-        return last?.audio.tracks[0].transcript_jobs.map((p) => p.job);
-      })
-      .toEqual(["m51", "m2", "m53", "m54"]);
-    await expect
-      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId))
-      .toEqual(["m52"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 
   // Patrick 07.11.: gescheiterte Transkription auf der Übersicht wiederholen,
   // Fortschritt der Transkription sichtbar.
-  test(`Transkription unterbrochen: „Fortsetzen“ ${restart ? "startet bei Ablehnung nur Fehlendes neu" : "setzt vorhandene Aufträge fort"}`, async ({
+  test(`Transkription unterbrochen: „Fortsetzen“ ${restart ? "behält bei Ablehnung die Aufträge" : "setzt vorhandene Aufträge fort"}`, async ({
     page,
   }) => {
     const parts = [
@@ -3352,15 +3358,15 @@ for (const restart of [false, true]) {
       expect(await calls(page, "meetings_delete")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(2);
-    await expect
-      .poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort())
-      .toEqual(["m52", "m53"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 
-  test(`Transkription komplett fehlgeschlagen: „Erneut versuchen“ ${restart ? "startet bei Ablehnung neu" : "setzt vorhandene Aufträge fort"}`, async ({
+  test(`Transkription komplett fehlgeschlagen: „Erneut versuchen“ ${restart ? "behält bei Ablehnung die Aufträge" : "setzt vorhandene Aufträge fort"}`, async ({
     page,
   }) => {
     const parts = [
@@ -3384,8 +3390,10 @@ for (const restart of [false, true]) {
     await page.setViewportSize({ width: 390, height: 844 });
     const box = (await retry.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(44);
-    await retry.dblclick();
-    // Doppelklick setzt jeden Auftrag nur einmal fort.
+    // Doppelklick setzt jeden Auftrag nur einmal fort. Abgelehnt ist der Lauf
+    // sofort vorbei, ein zweiter Klick ist dann ein neuer Versuch.
+    if (restart) await retry.click();
+    else await retry.dblclick();
     await expect.poll(() => calls(page, "meetings_continue")).toEqual([{ meetingId: "m61" }, { meetingId: "m62" }]);
     if (!restart) {
       await page.waitForTimeout(500);
@@ -3394,12 +3402,12 @@ for (const restart of [false, true]) {
       expect(await calls(page, "meetings_delete")).toHaveLength(0);
       return;
     }
-    await expect
-      .poll(async () => (await calls(page, "meetings_import_audiobook_part")).length)
-      .toBe(2);
-    await page.waitForTimeout(500);
-    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(2);
-    await expect.poll(async () => (await calls(page, "meetings_delete")).map((a) => a.meetingId).sort()).toEqual(["m61", "m62"]);
+    // Abgelehnt (Codex #1269): das Original bleibt, nichts ersetzt oder gelöscht.
+    await expect(page.locator("[data-sonner-toast]").first()).toBeVisible();
+    await page.waitForTimeout(300);
+    expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+    expect(await calls(page, "meetings_delete")).toHaveLength(0);
+    expect(await calls(page, "library_save")).toHaveLength(0);
   });
 }
 
@@ -3449,9 +3457,7 @@ test("Status unter dem Autor: gescheiterte Transkription per Klick oder Tastatur
   await expect(page.getByRole("status").filter({ hasText: "Transkription neu gestartet" })).toHaveCount(1);
 });
 
-test("Status unter dem Autor: Lesefehler nach dem Auftragsstart löscht nichts", async ({
-  page,
-}) => {
+test("Status unter dem Autor: unklarer Ausgang beim Speichern im Kern löscht nichts", async ({ page }) => {
   const id = "book_l";
   await addBooks(page, [
     baseBook(id, "Amerika", {
@@ -3464,26 +3470,50 @@ test("Status unter dem Autor: Lesefehler nach dem Auftragsstart löscht nichts",
   ]);
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, any>;
-    w.__jobs.push("ml1", "ml2");
+    // ml2 gibt es nicht mehr: er wird neu angelegt, dann scheitert das
+    // Speichern im Kern mit unklarem Ausgang.
+    w.__jobs.push("ml1");
     w.__jobStatus["ml1"] = "ready";
-    w.__jobStatus["ml2"] = "failed";
-    // Fortsetzen geht nicht: ein neuer Auftrag wird angelegt, danach scheitert
-    // das Lesen der Bibliothek im Kern.
-    w.__continueError = "nicht fortsetzbar";
-    w.__listErrorAfterImport = "Bibliothek nicht lesbar";
+    w.__startSaveError = "Speichern unklar";
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "„Amerika“: Details öffnen" }).click();
   await page.getByTestId("library-fmt-retry").click();
   await page.getByTestId("library-retry-confirm").click();
-  await expect(page.getByText(/Bibliothek nicht lesbar/).first()).toBeVisible();
+  await expect(page.getByText(/Speichern unklar/).first()).toBeVisible();
   expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
   // Weder der neue noch ein alter Auftrag wird gelöscht.
   expect(await calls(page, "meetings_delete")).toHaveLength(0);
 });
 
-test("Status unter dem Autor: anders belegt zwischen Lesen und Speichern, nur der eigene neue Auftrag geht", async ({
+test("Status unter dem Autor: unlesbares Buch startet und löscht nichts", async ({ page }) => {
+  const id = "book_u";
+  await addBooks(page, [
+    baseBook(id, "Der Heizer", {
+      authors: ["Franz Kafka"],
+      ...multiAudio(id, [
+        { ...track(1, "Teil 1", 60_000, null), transcript_job: "mu1" } as ReturnType<typeof track>,
+      ]),
+    }),
+  ]);
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    // mu1 ist nicht zu finden, das Buch selbst gerade nicht lesbar.
+    w.__bookReadError = "book_unreadable";
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "„Der Heizer“: Details öffnen" }).click();
+  await page.getByTestId("library-fmt-retry").click();
+  await page.getByTestId("library-retry-confirm").click();
+  await expect(page.getByText(/Neustart fehlgeschlagen: .+/).first()).toBeVisible();
+  expect(await calls(page, "library_transcription_start")).toHaveLength(0);
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
+});
+
+test("Status unter dem Autor: anders belegt zwischen Lesen und Start, nichts angelegt und nichts gelöscht", async ({
   page,
 }) => {
   const id = "book_w";
@@ -3497,9 +3527,8 @@ test("Status unter dem Autor: anders belegt zwischen Lesen und Speichern, nur de
   ]);
   await page.addInitScript(() => {
     const w = window as unknown as Record<string, any>;
-    w.__jobs.push("mw1");
-    w.__jobStatus["mw1"] = "failed";
-    w.__continueError = "nicht fortsetzbar";
+    // mw1 gibt es nicht mehr; ein anderes Fenster belegt den Teil, bevor
+    // der Kern startet.
     w.__otherWindowJob = "fremd";
   });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -3508,13 +3537,9 @@ test("Status unter dem Autor: anders belegt zwischen Lesen und Speichern, nur de
   await page.getByTestId("library-fmt-retry").click();
   await page.getByTestId("library-retry-confirm").click();
   await expect(page.getByText("Das Buch wurde inzwischen anders gestartet").first()).toBeVisible();
-  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
-  // Gelöscht wird nur der eigene, nie verknüpfte neue Auftrag; das Original
-  // und der Auftrag des anderen Fensters bleiben, gespeichert wird nichts.
-  const deleted = (await calls(page, "meetings_delete")).map((a) => a.meetingId);
-  expect(deleted).toHaveLength(1);
-  expect(deleted).not.toContain("mw1");
-  expect(deleted).not.toContain("fremd");
+  // Der Kern prüft vor dem Einreihen: kein Auftrag, nichts gelöscht, nichts gespeichert.
+  expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(0);
+  expect(await calls(page, "meetings_delete")).toHaveLength(0);
   expect(await calls(page, "library_save")).toHaveLength(0);
   const saved = await page.evaluate(
     (id) => (window as any).__books.find((b: any) => b.id === id).audio.tracks[0].transcript_job,

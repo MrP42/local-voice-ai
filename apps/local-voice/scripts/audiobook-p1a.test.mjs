@@ -14,37 +14,35 @@ function functionSource(source, name) {
   return source.slice(start, source.indexOf("\n}", start) + 2);
 }
 
-async function retry(source, status, sectioned = false, resumeError = false, replacementSuccess = false) {
+async function retry(source, status, sectioned = false, resumeError = false) {
   const part = { job: "synthetic-job", start_ms: 0, end_ms: null, from_ms: 0, to_ms: null };
   const track = { file: "synthetic.wav", duration_ms: 1000, transcript_job: sectioned ? null : part.job, transcript_jobs: sectioned ? [part] : [] };
   const book = { id: "synthetic-book", text: null, audio: { tracks: [track] }, audio_paths: ["synthetic.wav"] };
   const calls = [];
   const warnings = [];
   const context = {
-    freshBook: async () => book,
     readBook: async () => ({ ok: true, book }),
     emptyResult: (b) => ({ book: b, started: 0, continued: 0, warnings: [], superseded: false, busy: false, running: 0, gone: !b?.audio, unreadable: 0 }),
-    // Vergleich und Speichern im Kern (lva#1266); hier immer unveraendert.
-    linkJobs: async (_read, tracks) => {
-      calls.push(["save", tracks[0]]);
+    // Anlegen und Verknüpfen im Kern (lva#1266); hier immer unverändert.
+    startJobs: async (_read, tracks) => {
+      calls.push(["start", tracks[0]]);
       return { status: "ok", book: { ...book, audio: { tracks } } };
     },
     pendingJobs: () => [part.job],
     statusOfJob: async () => status,
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
-    // Die echte Regel aus importFile.ts, nicht nachgebaut.
-    keepsOriginal: runInNewContext(`(${stripTypeScriptTypes(imports.match(/const keepsOriginal = ([\s\S]*?);\n/)[1])})`),
     tracksOf: (audio) => audio.tracks,
     pathsOf: () => book.audio_paths,
     jobsOfTrack: () => [part],
     isSectioned: () => sectioned,
     durationOfTrack: async () => 1000,
-    startedIds: () => ["replacement-job"],
-    withTracks: (book, tracks) => ({ ...book, audio: { tracks } }),
-    startTrackJobs: async () => {
+    placeholders: () => () => {
       calls.push("replacement");
-      return replacementSuccess ? { job: "replacement-job", parts: [] } : { error: "synthetic replacement refused" };
+      return "new:0";
     },
+    planTrackJobs: (_duration, next) => ({ job: next(), parts: [] }),
+    plannedIds: (started) => [...started].flatMap((s) => (s.job ? [s.job] : s.parts.map((p) => p.job))),
+    withTracks: (book, tracks) => ({ ...book, audio: { tracks } }),
     commands: {
       meetingsContinue: async (id) => {
         calls.push(["resume", id]);
@@ -52,14 +50,8 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
         if (resumeError === "job_stopping") return { status: "error", error: "job_stopping" };
         return resumeError ? { status: "error", error: "synthetic" } : { status: "ok" };
       },
-      meetingsImportAudiobookPart: async () => {
-        calls.push("replacement");
-        return replacementSuccess ? { status: "ok", data: "replacement-job" } : { status: "error", error: "synthetic replacement refused" };
-      },
-      librarySave: async (next) => {
-        calls.push(["save", next.audio.tracks[0]]);
-        return { status: "ok", data: next };
-      },
+      meetingsImportAudiobookPart: async () => calls.push("direct-import"),
+      librarySave: async () => calls.push("direct-save"),
       meetingsDelete: async (id) => calls.push(["delete", id]),
     },
   };
@@ -71,62 +63,49 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
 
 const resumeSource = functionSource(imports, "async function resumeLocked");
 const withoutResume = resumeSource.replace(
-  /  \/\/ Bestehende Hoerbuchimporte[\s\S]*?  const tracks = tracksOf/,
+  /  \/\/ Bestehende Hörbuchimporte[\s\S]*?  const tracks = tracksOf/,
   "  const tracks = tracksOf",
 );
+// Gegenprobe: ohne „bleibt bei Ablehnung“ und mit der alten Ersatzregel.
+const keepGuard = '} else {\n          statuses.set(id, "stopping");';
+const throwGuard = '} catch (e) {\n        statuses.set(id, "stopping");';
+const goneRule = "const gone = (job: string) => statuses.get(job) === null;";
+const replacingSource = resumeSource
+  .replace(keepGuard, "} else {")
+  .replace(throwGuard, "} catch (e) {")
+  .replace(goneRule, "const gone = (job: string) => statuses.get(job) === null || RESTART_STATUSES.has(statuses.get(job));");
 
 for (const sectioned of [false, true]) {
   for (const status of ["cancelled", "failed"]) {
-    test(`retry keeps the same ${sectioned ? "section" : "track"} after ${status}, with counterprobe`, async () => {
+    test(`retry continues the same ${sectioned ? "section" : "track"} after ${status}, with counterprobe`, async () => {
       const actual = await retry(resumeSource, status, sectioned);
       assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
       assert.equal(actual.result, actual.book);
+      assert.equal(actual.outcome.continued, 1);
       const counter = await retry(withoutResume, status, sectioned);
-      assert.ok(counter.calls.includes("replacement"), "removing the fix must restart from zero");
+      assert.deepEqual(counter.calls, [], "removing the fix must not continue");
     });
   }
 }
 
 for (const sectioned of [false, true]) {
-  test(`a rejected resume restarts the missing ${sectioned ? "section" : "track"}`, async () => {
-    const actual = await retry(resumeSource, "failed", sectioned, true);
-    assert.deepEqual(actual.calls, [["resume", "synthetic-job"], "replacement"]);
-    assert.equal(actual.result, actual.book);
-  });
-  for (const failure of [true, "throw"]) {
-    test(`rejected resume (${failure}) saves replacement before deleting old ${sectioned ? "section" : "track"}, with counterprobe`, async () => {
-      const actual = await retry(resumeSource, "failed", sectioned, failure, true);
-      assert.deepEqual(actual.calls.slice(0, 2), [["resume", "synthetic-job"], "replacement"]);
-      assert.equal(actual.calls[2][0], "save");
-      assert.deepEqual(actual.calls[3], ["delete", "synthetic-job"]);
-      const track = actual.result.audio.tracks[0];
-      assert.equal(sectioned ? track.transcript_jobs[0].job : track.transcript_job, "replacement-job");
-      assert.deepEqual(actual.warnings, []);
-      // Ohne Rueckfall wird nach dem abgelehnten Fortsetzen abgebrochen.
-      const fallback = '          result.continued += 1;\n        }';
-      assert.ok(resumeSource.includes(fallback));
-      const withoutFallback = resumeSource.replace(fallback, fallback + " else return result;")
-        .replace('// Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.', 'return result;');
-      assert.equal((await retry(withoutFallback, "failed", sectioned, failure, true)).calls.length, 1);
+  for (const failure of [true, "throw", "job_stopping"]) {
+    test(`a rejected resume (${failure}) keeps the original ${sectioned ? "section" : "track"}, with counterprobe`, async () => {
+      const actual = await retry(resumeSource, sectioned ? "cancelled" : "failed", sectioned, failure);
+      assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
+      assert.deepEqual(actual.warnings, [failure === "job_stopping" ? "job_stopping" : "synthetic"]);
+      assert.equal(actual.result, actual.book);
+      for (const guard of [keepGuard, throwGuard, goneRule]) assert.ok(resumeSource.includes(guard));
+      const counter = await retry(replacingSource, sectioned ? "cancelled" : "failed", sectioned, failure);
+      assert.ok(counter.calls.includes("replacement"), "without the guards the original is replaced");
     });
   }
-  test(`deleted helper restarts and links the ${sectioned ? "section" : "track"} without attempting continue`, async () => {
-    const actual = await retry(resumeSource, null, sectioned, false, true);
+  test(`deleted helper restarts and links the ${sectioned ? "section" : "track"} in the core without continue or delete`, async () => {
+    const actual = await retry(resumeSource, null, sectioned);
     assert.equal(actual.calls[0], "replacement");
-    assert.equal(actual.calls[1][0], "save");
-    assert.deepEqual(actual.calls[2], ["delete", "synthetic-job"]);
-  });
-}
-
-for (const sectioned of [false, true]) {
-  test(`a still stopping ${sectioned ? "section" : "track"} keeps its original, with counterprobe`, async () => {
-    const actual = await retry(resumeSource, "cancelled", sectioned, "job_stopping", true);
-    assert.deepEqual(actual.calls, [["resume", "synthetic-job"]]);
-    assert.deepEqual(actual.warnings, ["job_stopping"]);
-    const guard = 'if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {';
-    assert.ok(resumeSource.includes(guard));
-    const counter = await retry(resumeSource.replace(guard, "if (false) {"), "cancelled", sectioned, "job_stopping", true);
-    assert.ok(counter.calls.some((c) => Array.isArray(c) && c[0] === "delete"), "without the guard the original is deleted");
+    assert.equal(actual.calls[1][0], "start");
+    assert.equal(actual.calls.length, 2);
+    assert.equal(actual.outcome.started, 1);
   });
 }
 
@@ -136,8 +115,10 @@ test("queued, processing and ready parts are unchanged", async () => {
   }
 });
 
-test("a genuinely missing task still uses the existing replacement path", async () => {
-  assert.ok((await retry(resumeSource, null)).calls.includes("replacement"));
+test("a genuinely missing task is planned again, nothing imported or deleted directly", async () => {
+  const actual = await retry(resumeSource, null);
+  assert.ok(actual.calls.includes("replacement"));
+  assert.ok(!actual.calls.some((c) => c === "direct-import" || c === "direct-save" || (Array.isArray(c) && c[0] === "delete")));
 });
 
 test("pause labels take precedence over multipart progress, with counterprobe", () => {
@@ -173,7 +154,7 @@ const retryAdoption = hook.slice(
   hook.indexOf("\n    [reload]", hook.indexOf("const retryTranscript")),
 ).trim().replace(/,$/, "");
 
-async function finishDuringDiscard(source, { document = false, append = false, editAfterWrite = false, editText = false, failFinish = false, discardDuringRead = true, secondAttempt = false, explicitRetry = false, rollbackFailure = false, firstWriteFailure = false } = {}) {
+async function finishDuringDiscard(source, { document = false, append = false, editAfterWrite = false, editText = false, failFinish = false, discardDuringRead = true, secondAttempt = false, explicitRetry = false, rollbackFailure = false, firstWriteFailure = false, unclearFinish = false } = {}) {
   const track = { file: "synthetic.wav", duration_ms: 1000, transcript_job: "job" };
   const book = { id: "book", title: "Synthetic", authors: [], text: null, audio: { tracks: [track] } };
   const calls = [];
@@ -211,6 +192,7 @@ async function finishDuringDiscard(source, { document = false, append = false, e
       messages.push(message);
     },
     MAX_FAILURES: 3,
+    ADOPTION_UNCLEAR: hook.match(/const ADOPTION_UNCLEAR = "([^"]+)";/)[1],
     getPageStateStore: () => ({ mutate: async (_id, change) => {
       if (rollbackFailure && calls.includes("write-page")) return false;
       const next = { ...page };
@@ -260,6 +242,9 @@ async function finishDuringDiscard(source, { document = false, append = false, e
       },
       pagesDelete: async () => calls.push("rollback-page"),
       libraryTranscriptionFinish: async (_book, token, segments) => {
+        // Der Kern hat womöglich gespeichert, die Antwort ist unklar.
+        if (unclearFinish === "throw") throw new Error("synthetic lost answer");
+        if (unclearFinish) return { status: "error", error: "adoption_unclear: synthetic" };
         if (failFinish || token !== "token" || !claimed)
           return { status: "error", error: failFinish ? "synthetic-save-failure" : "stale_audiobook_completion" };
         context.segments = segments;
@@ -383,12 +368,30 @@ test("an intervening text edit blocks automatic adoption until explicit retry, w
   assert.deepEqual(actual.messages, ["library.job.adoptionUnclear"]);
   assert.equal(actual.calls.filter((c) => c === "claimed").length, 1);
   assert.equal(actual.page.summary, "edited-summary");
-  const withoutBlock = finish.replace('giveUp(bookId, i18n.t("library.job.adoptionUnclear"));', "");
+  // Die Sperre nach fehlgeschlagener Rücknahme (nicht die bei unklarem Speichern).
+  const withoutBlock = finish.replace('            giveUp(bookId, i18n.t("library.job.adoptionUnclear"));', "");
   const counter = await finishDuringDiscard(withoutBlock, options);
   assert.equal(counter.calls.filter((c) => c === "claimed").length, 2);
   const explicit = await finishDuringDiscard(finish, { ...options, explicitRetry: true });
   assert.equal(explicit.calls.filter((c) => c === "claimed").length, 2);
 });
+
+for (const unclear of ["error", "throw"]) {
+  test(`an unclear adoption (${unclear}) rolls nothing back and never retries automatically, with counterprobe`, async () => {
+    const options = { append: true, discardDuringRead: false, secondAttempt: true, unclearFinish: unclear };
+    const actual = await finishDuringDiscard(finish, options);
+    assert.deepEqual(actual.messages, ["library.job.adoptionUnclear"]);
+    assert.ok(!actual.calls.includes("rollback-page"));
+    assert.equal(actual.page.text, "before\n\nsynthetic");
+    assert.equal(actual.calls.filter((c) => c === "claimed").length, 1);
+    assert.ok(actual.calls.includes("released"));
+    const guard = "        if (finishCalled) {";
+    assert.ok(finish.includes(guard));
+    const counter = await finishDuringDiscard(finish.replace(guard, "        if (false) {"), options);
+    assert.ok(counter.page.text !== "before\n\nsynthetic" || counter.calls.includes("rollback-page") ||
+      counter.calls.filter((c) => c === "claimed").length > 1, "without the guard the text is rolled back or retried");
+  });
+}
 
 test("a failed rollback also blocks automatic adoption", async () => {
   const actual = await finishDuringDiscard(finish, { append: true, failFinish: true, discardDuringRead: false, secondAttempt: true, rollbackFailure: true });

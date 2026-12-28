@@ -98,15 +98,15 @@ export async function freshBook(id: string): Promise<LibraryBook | null> {
 }
 
 /**
- * Wie {@link freshBook}, aber ein Lesefehler ist kein „Buch weg“ (Codex #1266):
- * Bei einem Fehler darf niemand Aufträge löschen.
+ * Wie {@link freshBook}, aber streng gelesen (Codex #1266): `null` nur, wenn
+ * der Ordner des Buchs fehlt; ein unlesbares Buch ist ein Fehler, kein „weg“.
  */
 export async function readBook(
   id: string,
 ): Promise<{ ok: true; book: LibraryBook | null } | { ok: false; error: string }> {
-  const r = await commands.libraryList();
+  const r = await commands.libraryTranscriptionBook(id);
   if (r.status !== "ok") return { ok: false, error: r.error };
-  return { ok: true, book: (r.data ?? []).find((b) => b.id === id) ?? null };
+  return { ok: true, book: r.data };
 }
 
 /** Vorhandenes Werk zu Titel/Autor/ISBN, sonst `null`. */
@@ -308,41 +308,41 @@ async function durationOfTrack(
   return url ? probeDuration(url) : null;
 }
 
+/** Platzhalter für einen Auftrag, den erst der Kern anlegt (lva#1266). */
+const NEW_JOB = "new:";
+
+/** Fortlaufende Platzhalter für einen Start. */
+const placeholders = () => {
+  let n = 0;
+  return () => `${NEW_JOB}${n++}`;
+};
+
 /**
- * Auftrag oder Aufträge für eine Datei starten: ein Hörbuch-Auftrag für den
- * ganzen Teil, bei `sections` (lange Einzeldatei) einer je Zeitabschnitt.
- * Scheitert einer, werden schon gestartete wieder entfernt.
+ * Aufträge für eine Datei planen: einer für den ganzen Teil, bei `sections`
+ * (lange Einzeldatei) einer je Zeitabschnitt. Angelegt werden sie erst im Kern,
+ * in einem Schritt mit dem Verknüpfen ({@link startJobs}).
  */
-export async function startTrackJobs(
-  path: string,
+export function planTrackJobs(
   durationMs: number | null,
+  next: () => string,
   sections = true,
-): Promise<StartedTrack | { error: string }> {
+): StartedTrack {
   const plan = sections ? planSections(durationMs) : [];
-  if (!plan.length) {
-    const r = await commands.meetingsImportAudiobookPart(path, null, null);
-    return r.status === "ok" ? { job: r.data, parts: [] } : { error: r.error };
-  }
-  const parts: TrackJob[] = [];
-  for (const s of plan) {
-    const r = await commands.meetingsImportAudiobookPart(path, s.start_ms, s.end_ms);
-    if (r.status !== "ok") {
-      for (const p of parts) await commands.meetingsDelete(p.job);
-      return { error: r.error };
-    }
-    parts.push({
-      job: r.data,
+  if (!plan.length) return { job: next(), parts: [] };
+  return {
+    job: null,
+    parts: plan.map((s) => ({
+      job: next(),
       start_ms: s.start_ms,
       end_ms: s.end_ms,
       from_ms: s.from_ms,
       to_ms: s.to_ms,
-    });
-  }
-  return { job: null, parts };
+    })),
+  };
 }
 
-/** Alle Hilfs-Besprechungen, die ein Start angelegt hat. */
-const startedIds = (started: Iterable<StartedTrack>): string[] =>
+/** Neu geplante Aufträge eines Starts. */
+const plannedIds = (started: Iterable<StartedTrack>): string[] =>
   [...started].flatMap((s) => (s.job ? [s.job] : s.parts.map((p) => p.job)));
 
 /**
@@ -373,18 +373,19 @@ type Linked =
   | { status: "error"; error: string };
 
 /**
- * Neue Aufträge an die Teile hängen, Vergleich und Speichern in einem Schritt
- * im Kern (lva#1266): Hat sich das Buch seit `read` geändert (Übernahme,
- * anderer Start, anderes Fenster, getauschte Teile), wird nichts gespeichert.
+ * Geplante Aufträge im Kern anlegen und an die Teile hängen, in einem Schritt
+ * unter der Bibliothekssperre (lva#1266): Der Kern prüft, dass das Buch noch
+ * den Stand von `read` hat, legt nur die Platzhalter für Datei und Bereich
+ * dieses Buchs an und ersetzt keinen vorhandenen Auftrag. Gelöscht wird nichts.
  */
-async function linkJobs(read: LibraryBook, tracks: AudioTrack[]): Promise<Linked> {
+async function startJobs(read: LibraryBook, tracks: AudioTrack[]): Promise<Linked> {
   const audio = read.audio;
   if (!audio) return { status: "stale" };
   const expected = tracksOf(audio).flatMap((t) => jobsOfTrack(t).map((j) => j.job));
   const page =
     audio.transcript_page_id ??
     (read.text?.origin === "transcript" ? read.text.page_id : null);
-  const r = await commands.libraryTranscriptionLink(read.id, expected, page, tracks);
+  const r = await commands.libraryTranscriptionStart(read.id, expected, page, tracks);
   if (r.status === "ok") return { status: "ok", book: r.data };
   if (r.error === "book_not_found" || r.error === "audio_missing") return { status: "gone" };
   if (r.error === "stale_audiobook_jobs") return { status: "stale" };
@@ -423,32 +424,26 @@ async function transcribeTracksLocked(
     return book;
   const tracks = tracksOf(book.audio);
   const paths = pathsOf(book);
+  const next = placeholders();
   const jobs = new Map<number, StartedTrack>();
   for (let i = from ?? 0; i < tracks.length; i++) {
     if (jobsOfTrack(tracks[i]).length || !paths[i]) continue;
     // Nur ein einzelner Teil wird geteilt; mehrere Teile laufen schon parallel.
     const duration = tracks.length === 1 ? await durationOfTrack(book, i, paths[i]) : null;
-    const r = await startTrackJobs(paths[i], duration);
-    if ("error" in r) {
-      onWarning?.(r.error);
-      break;
-    }
-    jobs.set(i, r);
+    jobs.set(i, planTrackJobs(duration, next));
   }
   if (!jobs.size) return book;
   const withJobs = applyJobs(book, jobs);
-  const linked = await linkJobs(book, withJobs.audio ? tracksOf(withJobs.audio) : []);
+  const linked = await startJobs(book, withJobs.audio ? tracksOf(withJobs.audio) : []);
   if (linked.status === "ok") return linked.book;
   if (linked.status === "error") {
-    // Unklar, ob der Kern gespeichert hat: nichts löschen, lieber ein
-    // verwaister Auftrag als verlorene Arbeit.
     onWarning?.(linked.error);
     return book;
   }
-  // Buch weg oder inzwischen anders belegt: die eigenen, nie verknüpften
-  // Aufträge wieder entfernen, nichts überschreiben.
-  for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
-  return (await freshBook(bookId)) ?? null;
+  // Buch weg oder inzwischen anders belegt: der Kern hat nichts angelegt.
+  if (linked.status === "gone") return null;
+  const again = await readBook(bookId);
+  return again.ok ? again.book : book;
 }
 
 /** Aufträge (Teilindex → gestartete Aufträge) in die Teile eintragen. */
@@ -503,14 +498,6 @@ async function statusOfJob(job: string): Promise<string | null | undefined> {
   const r = await commands.meetingsGetStatus(job);
   return r.status === "ok" ? r.data : undefined;
 }
-
-/**
- * Vorübergehende Gründe, aus denen ein Fortsetzen scheitert: Der Auftrag
- * stoppt noch oder ist belegt. Dann bleibt das Original; ersetzt wird nur, was
- * sich nachweislich nicht fortsetzen lässt.
- */
-const keepsOriginal = (error: string) =>
-  error === "job_stopping" || error === "job_busy" || /\b(locked|busy)\b/i.test(error);
 
 /** Bücher, für die gerade ein Fortsetzen läuft (kein zweites parallel). */
 const resuming = new Set<string>();
@@ -594,13 +581,13 @@ async function resumeLocked(bookId: string): Promise<ResumeResult> {
     (st) => typeof st === "string" && !RESTART_STATUSES.has(st) && st !== "ready" && st !== "done",
   ).length;
   result.unreadable = [...statuses.values()].filter((st) => st === undefined).length;
-  const needsRestart = (job: string) => {
-    const status = statuses.get(job);
-    return status === null || (typeof status === "string" && RESTART_STATUSES.has(status));
-  };
-  // Bestehende Hoerbuchimporte am atomaren Cursor fortsetzen. Fehlende
-  // oder nicht fortsetzbare Hilfsauftraege werden darunter mit ihrem Bereich
-  // neu angelegt. Erst nach erfolgreichem Speichern die alten loeschen.
+  // Neu angelegt wird nur, was es wirklich nicht mehr gibt.
+  const gone = (job: string) => statuses.get(job) === null;
+  // Bestehende Hörbuchimporte am atomaren Cursor fortsetzen. Kein Fehlercode
+  // beweist, dass ein Auftrag verloren ist (Codex #1269): ein kurz gesperrter
+  // Datenträger oder ein zweites Fenster lösen sie ebenso aus. Bei jeder
+  // Ablehnung und jedem unklaren Ausgang bleibt das Original samt
+  // Teiltranskript, der Grund wird gezeigt, nichts ersetzt oder gelöscht.
   for (const id of ids) {
     if (statuses.get(id) === "failed" || statuses.get(id) === "cancelled") {
       try {
@@ -608,110 +595,81 @@ async function resumeLocked(bookId: string): Promise<ResumeResult> {
         if (resumed.status === "ok") {
           statuses.set(id, "queued");
           result.continued += 1;
-        }
-        if (resumed.status !== "ok" && keepsOriginal(resumed.error)) {
-          // Der alte Lauf stoppt noch (Codex #1269): das Original samt
-          // Teiltranskript und Cursor bleibt, kein Ersatz, nichts gelöscht.
+        } else {
           statuses.set(id, "stopping");
           result.warnings.push(resumed.error);
         }
-      } catch {
-        // Auch ein Invoke-Fehler nutzt den bisherigen Teil-Neustart.
+      } catch (e) {
+        statuses.set(id, "stopping");
+        result.warnings.push(String((e as { message?: unknown } | null)?.message ?? e));
       }
     }
   }
   const tracks = tracksOf(book.audio);
   const paths = pathsOf(book);
+  const next = placeholders();
   const created: string[] = [];
-  const replaced: string[] = [];
-  const next: AudioTrack[] = [];
-  let failed: string | null = null;
+  const planned: AudioTrack[] = [];
   for (let i = 0; i < tracks.length; i++) {
     const track = tracks[i];
     const jobs = jobsOfTrack(track);
     const path = paths[i];
     if (!path) result.unreadable += 1;
-    if (failed || !path) {
-      next.push(track);
+    if (!path) {
+      planned.push(track);
       continue;
     }
     // Ohne Aufträge: nur ein Hörbuch ohne Text startet hier; mit Transkript
     // sind solche Teile schon im Text.
     if (!jobs.length) {
       if (book.audio.transcript_page_id || book.text?.origin === "transcript") {
-        next.push(track);
+        planned.push(track);
         continue;
       }
       const duration = tracks.length === 1 ? await durationOfTrack(book, i, path) : null;
-      const r = await startTrackJobs(path, duration);
-      if ("error" in r) {
-        failed = r.error;
-        next.push(track);
-        continue;
-      }
-      created.push(...startedIds([r]));
-      next.push({ ...track, transcript_job: r.job, transcript_jobs: r.parts });
+      const r = planTrackJobs(duration, next);
+      created.push(...plannedIds([r]));
+      planned.push({ ...track, transcript_job: r.job, transcript_jobs: r.parts });
       continue;
     }
     if (!isSectioned(track)) {
-      const job = jobs[0].job;
-      if (!needsRestart(job)) {
-        next.push(track);
+      if (!gone(jobs[0].job)) {
+        planned.push(track);
         continue;
       }
       const duration = tracks.length === 1 ? await durationOfTrack(book, i, path) : null;
-      const r = await startTrackJobs(path, duration);
-      if ("error" in r) {
-        failed = r.error;
-        next.push(track);
-        continue;
-      }
-      replaced.push(job);
-      created.push(...startedIds([r]));
-      next.push({ ...track, transcript_job: r.job, transcript_jobs: r.parts });
+      const r = planTrackJobs(duration, next);
+      created.push(...plannedIds([r]));
+      planned.push({ ...track, transcript_job: r.job, transcript_jobs: r.parts });
       continue;
     }
-    // Abschnitte: jeder fehlende mit demselben Bereich neu.
-    const parts: TrackJob[] = [];
-    for (const part of jobs) {
-      if (failed || !needsRestart(part.job)) {
-        parts.push(part);
-        continue;
-      }
-      const r = await commands.meetingsImportAudiobookPart(
-        path,
-        part.start_ms,
-        part.end_ms ?? null,
-      );
-      if (r.status !== "ok") {
-        failed = r.error;
-        parts.push(part);
-        continue;
-      }
-      replaced.push(part.job);
-      created.push(r.data);
-      parts.push({ ...part, job: r.data });
-    }
-    next.push({ ...track, transcript_jobs: parts });
+    // Abschnitte: ein verschwundener mit demselben Bereich neu.
+    const parts = jobs.map((part) => {
+      if (!gone(part.job)) return part;
+      const job = next();
+      created.push(job);
+      return { ...part, job };
+    });
+    planned.push({ ...track, transcript_jobs: parts });
   }
-  if (failed) result.warnings.push(failed);
   if (!created.length) return result;
-  const target = withTracks(book, next);
-  const linked = await linkJobs(book, target.audio ? tracksOf(target.audio) : []);
+  const target = withTracks(book, planned);
+  const linked = await startJobs(book, target.audio ? tracksOf(target.audio) : []);
   if (linked.status === "error") {
-    // Unklar, ob der Kern gespeichert hat: nichts löschen (Codex #1266).
     result.warnings.push(linked.error);
-    return { ...result, started: created.length };
+    return result;
   }
   if (linked.status !== "ok") {
-    // Buch weg oder inzwischen anders belegt: keine alten Verweise
-    // zurückschreiben, die eigenen, nie verknüpften Aufträge wieder weg.
-    for (const id of created) await commands.meetingsDelete(id);
-    const gone = linked.status === "gone";
-    return { ...result, book: gone ? null : await freshBook(bookId), superseded: !gone, gone };
+    // Buch weg oder inzwischen anders belegt: der Kern hat nichts angelegt.
+    const isGone = linked.status === "gone";
+    const again = isGone ? null : await readBook(bookId);
+    return {
+      ...result,
+      book: isGone ? null : again?.ok ? again.book : book,
+      superseded: !isGone,
+      gone: isGone,
+    };
   }
-  // Erst jetzt, wo das Buch auf die neuen Aufträge zeigt, die alten weg.
-  for (const id of replaced) await commands.meetingsDelete(id);
   return { ...result, book: linked.book, started: created.length };
 }
 

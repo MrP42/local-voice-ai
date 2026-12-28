@@ -33,6 +33,8 @@ import {
 
 /** Nach so vielen Fehlversuchen gilt die Übernahme als fehlgeschlagen. */
 const MAX_FAILURES = 3;
+/** Fehler der Übernahme, nachdem der Kern womöglich schon gespeichert hat. */
+const ADOPTION_UNCLEAR = "adoption_unclear";
 
 /** Zwischenzeitlich geändertes Buch: die Übernahme wird still verworfen. */
 class Superseded extends Error {}
@@ -235,6 +237,7 @@ export function useLibrary() {
       let created: string | null = null;
       let restore: { pageId: string; text: unknown; written: string } | null = null;
       let claimToken: string | null = null;
+      let finishCalled = false;
       try {
         // Generationen VOR dem Lesen des Texts; der dauerhafte Backend-Claim
         // prueft sie vor der ersten Seitenaenderung gegen Pause und Abbruch.
@@ -393,6 +396,8 @@ export function useLibrary() {
           throw new Superseded();
         }
         const multi = !!latest.audio.tracks?.length;
+        // Ab hier kann der Kern gespeichert haben, auch wenn keine Antwort kommt.
+        finishCalled = true;
         const saved = await commands.libraryTranscriptionFinish({
           ...latest,
           text: latest.text ?? { page_id: pageId, origin: "transcript", source_name: latest.audio.file ?? null },
@@ -420,6 +425,8 @@ export function useLibrary() {
           end_ms: Math.round(end_ms),
           words: words ?? null,
         })));
+        // Vor dem Speichern abgelehnt: der Ausgang ist klar, Rücknahme erlaubt.
+        if (saved.status === "error" && !saved.error.startsWith(ADOPTION_UNCLEAR)) finishCalled = false;
         if (saved.status === "error" && saved.error === "stale_audiobook_completion")
           throw new Superseded();
         if (saved.status !== "ok") throw new Error(saved.error);
@@ -432,6 +439,14 @@ export function useLibrary() {
         failures.current.delete(bookId);
         await reload();
       } catch (e) {
+        if (finishCalled) {
+          // Ausgang der Übernahme unklar (Codex #1266): Der Text kann schon am
+          // Buch hängen. Nichts zurücknehmen und nicht von selbst wiederholen.
+          done = true;
+          giveUp(bookId, i18n.t("library.job.adoptionUnclear"));
+          await reload();
+          return;
+        }
         if (created) await commands.pagesDelete(created);
         if (restore) {
           // Nur den eigenen Text zuruecknehmen; fremde Felder bleiben erhalten.
