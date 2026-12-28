@@ -167,6 +167,7 @@ pub fn tracks_of(audio: &AudioVersion) -> Vec<AudioTrack> {
         duration_ms: audio.duration_ms,
         transcript_job: audio.transcript_job.clone(),
         transcript_jobs: Vec::new(),
+        basis: None,
     }]
 }
 
@@ -2528,6 +2529,8 @@ fn merge_audio_in(
                 duration_ms: track.duration_ms,
                 transcript_job: track.transcript_job,
                 transcript_jobs: track.transcript_jobs,
+                // Gleicher Inhalt: der Fingerabdruck gilt weiter.
+                basis: track.basis,
             });
         }
     }

@@ -513,6 +513,7 @@ mod tests {
             duration_ms: Some(d),
             transcript_job: None,
             transcript_jobs: vec![],
+            basis: None,
         }
     }
 

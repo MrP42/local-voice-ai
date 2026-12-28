@@ -3417,6 +3417,44 @@ async libraryTranscriptionClaim(bookId: string, generations: ([string, number])[
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Buchstand und frische Basis zusammen unter der Bibliothekssperre (lva#1274 B3).
+ * Nur für Vorgänge mit Ton; berechnet den Hash jeder Datei.
+ */
+async libraryAudioBasis(bookId: string) : Promise<Result<AudioSnapshot, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_audio_basis", { bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Aufträge unter der Sperre eintragen (lva#1271, lva#1274 B3/B4), nur wenn die Basis
+ * noch gilt, und nur in Teile, deren Aufträge seit dem Lesen unverändert sind. Neu
+ * eingetragene Aufträge bekommen die Basis ihres Teils. Übernommen werden nur die
+ * Auftragsfelder, nie Datei, Titel oder Dauer. Weicht die Basis ab: `audio_changed`,
+ * nichts wird geschrieben.
+ */
+async libraryTranscriptionUpdateTracks(bookId: string, basis: AudioBasis, expected: AudioTrack[], next: AudioTrack[]) : Promise<Result<LibraryBook, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_update_tracks", { bookId, basis, expected, next }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Auftragsverweise und Basis am Hörbuch löschen („Entfernen“), unter der Sperre.
+ */
+async libraryTranscriptionClearJobs(bookId: string) : Promise<Result<LibraryBook, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_transcription_clear_jobs", { bookId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async libraryTranscriptionRelease(bookId: string, token: string) : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_transcription_release", { bookId, token }) };
@@ -11569,6 +11607,12 @@ email: string | null; name: string | null; organizer: boolean;
  * Wird erst von der Personen-/Einstellungsschicht gesetzt (P5b/P5d).
  */
 is_self: boolean; partstat: string | null }
+/**
+ * Ton eines Buchs (lva#1274 B3): Hauptfassung, Teile in Hörreihenfolge und je
+ * Datei der frisch berechnete Hash. Vorgänge mit Ton verlangen die beim Start
+ * gelesene Basis und vergleichen sie vor jeder Änderung neu.
+ */
+export type AudioBasis = { edition_id: string; parts: AudioPartBasis[] }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 /**
  * Kodierung von Audiodaten: rohes PCM (16 Bit little endian bzw. 32 Bit
@@ -11599,6 +11643,10 @@ created_ms: number;
  */
 segments?: AudioSegment[] }
 /**
+ * Eine Datei der Audiofassung mit ihrem frisch berechneten SHA-256.
+ */
+export type AudioPartBasis = { file: string; sha256: string }
+/**
  * Ein Satz der Aufnahme mit seiner Lage in der Datei.
  * 
  * Damit kann die Wiedergabe mitlaufen: welcher Satz gerade klingt und wer
@@ -11611,6 +11659,10 @@ export type AudioSegment = { text: string;
  * Sprecher dieses Satzes; `None` ist die Stimme des Stuecks.
  */
 voice: string | null; start_ms: number; end_ms: number }
+/**
+ * Buchstand und Basis, unter derselben Sperre gelesen.
+ */
+export type AudioSnapshot = { book: LibraryBook; basis: AudioBasis }
 /**
  * Inhalt von `sync-live.json`.
  */
@@ -11664,7 +11716,13 @@ transcript_job: string | null;
  * Lange Einzeldatei in Abschnitten (lva#208): ein Auftrag je Zeitabschnitt.
  * Nicht leer: ersetzt `transcript_job`. Leer: wie bisher ein Auftrag je Teil.
  */
-transcript_jobs?: TranscriptPart[] }
+transcript_jobs?: TranscriptPart[]; 
+/**
+ * SHA-256 der Datei, als ihre Aufträge eingetragen wurden (lva#1274 B3). Nur
+ * mit dieser Basis wird ein Transkript übernommen; Aufträge ohne Basis
+ * (Altbestand) werden nicht automatisch übernommen.
+ */
+basis?: string | null }
 export type AudioVersion = { 
 /**
  * Dateiname unter `<id>/audio/`. Bei mehreren Teilen der erste Teil.
