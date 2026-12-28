@@ -1151,8 +1151,12 @@ fn apply_book_on(
     // des Buchs sind damit wieder auffindbar. Danach wird wie gewohnt angeglichen.
     // Ein Ordner ohne Buchdaten (Rest eines gescheiterten Imports) blockiert das
     // Zurückholen nicht: er wird gesichert beiseitegelegt (lva#1284).
+    // Bei unklarem Stand (Buchdaten vorhanden, aber nicht lesbar, oder Prüfung
+    // gescheitert) wird abgebrochen, nie überschrieben.
     if dir.exists() && root.join(TRASH).join(id).join("buch.json").is_file() {
-        library::orphan_aside(&root, &dir, id)?;
+        if !library::orphan_aside(&root, &dir, id)? && library::sync_read_book(&dir).is_none() {
+            return Err("Buchdaten gerade nicht lesbar; dieses Buch wird später abgeglichen".into());
+        }
     }
     if !dir.exists() {
         let korb = root.join(TRASH).join(id);
@@ -2318,6 +2322,59 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("covers/ed_de.jpg")).unwrap(), b"DE");
         assert!(read_sidecar(&dir).pending.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1284, durchgängig über den Abgleich: Kommt ein Buch zurück, das hier im
+    /// Papierkorb liegt, wird ein Ordner ohne Buchdaten beiseitegelegt und das Buch
+    /// zurückgeholt; unlesbare Buchdaten brechen ab und bleiben unverändert.
+    #[test]
+    fn rueckholung_beim_abgleich_sichert_verwaiste_und_bricht_bei_unklarem_ab() {
+        let key = [6u8; KEY_LEN];
+        for unreadable in [false, true] {
+            let root = cover_tmp();
+            let korb = root.join(TRASH).join("book_1");
+            library::sync_write_book(
+                &korb,
+                &LibraryBook {
+                    id: "book_1".into(),
+                    title: "Zurück".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let host = MemPages(BTreeMap::new(), root.clone());
+            let book = library::sync_read_book(&korb).unwrap();
+            let side = read_sidecar(&korb);
+            let mut cache = BTreeMap::new();
+            let built =
+                build_book(&host, &key, &korb, &book, &side, &mut cache, &mut u64::MAX).unwrap();
+            let dir = root.join("book_1");
+            std::fs::create_dir_all(dir.join("audio")).unwrap();
+            std::fs::write(dir.join("audio/hoerbuch.mp3"), b"rest").unwrap();
+            if unreadable {
+                std::fs::write(dir.join("buch.json"), b"{kaputt").unwrap();
+            }
+            let r = apply_book_on(&host, &key, "book_1", Some(&built.core_files), None, &mut cache);
+            if unreadable {
+                assert!(r.is_err());
+                assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), b"{kaputt");
+                assert!(korb.join("buch.json").is_file(), "Papierkorb unberührt");
+            } else {
+                assert!(r.is_ok());
+                assert_eq!(library::sync_read_book(&dir).unwrap().title, "Zurück");
+                let aside: Vec<_> = std::fs::read_dir(&root)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(".verwaist-book_1-"))
+                    .collect();
+                assert_eq!(aside.len(), 1);
+                assert_eq!(
+                    std::fs::read(aside[0].path().join("audio/hoerbuch.mp3")).unwrap(),
+                    b"rest"
+                );
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     /// Seiten im Speicher; `.1` ist der Bibliotheksordner.

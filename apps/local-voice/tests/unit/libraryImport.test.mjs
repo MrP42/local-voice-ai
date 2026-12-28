@@ -174,3 +174,36 @@ test("Startknopf nur bei Audio ohne Transkript und ohne vorhandenen Auftrag", ()
   const old = runInNewContext(`(book, job) => { ${declarations.replace(" && !transcribing", "")} return canTranscribe; }`, { pendingJobs: () => ["synthetic-existing"] });
   assert.equal(old(book), true);
 });
+
+// lva#1284: Ein gescheiterter Hörbuchimport löscht nie den Buchordner, auch nicht
+// bei einem neu angelegten Buch. Der echte Importweg läuft, nur die Systemgrenze
+// scheitert.
+for (const [name, invoke] of [
+  ["Einzeldatei", (api) => api.addToLibrary(file)],
+  ["Gruppe", (api) => api.addAudioGroup(group)],
+]) {
+  test(`${name}: gescheiterter Import ruft nie libraryDelete auf, mit Gegenprobe`, async () => {
+    const run = async (code) => {
+      const current = library(code);
+      const removed = [];
+      current.api.commands.libraryDelete = async (id) => {
+        removed.push(id);
+        return { status: "ok", data: null };
+      };
+      const refuse = async () => ({ status: "error", error: "synthetisch: Bucheintrag fehlgeschlagen" });
+      current.api.commands.libraryAudioImport = refuse;
+      current.api.commands.libraryAudioImportTracks = refuse;
+      await assert.rejects(() => invoke(current.api), /Bucheintrag fehlgeschlagen/);
+      return { removed, book: current.book() };
+    };
+    const actual = await run(source);
+    assert.deepEqual(actual.removed, []);
+    assert.ok(actual.book, "das leere Buch bleibt stehen");
+    const old = source.replaceAll(
+      "throw new ImportError(imported.error);",
+      "if (!current) await commands.libraryDelete(book.id);\n    throw new ImportError(imported.error);",
+    );
+    const counter = await run(old);
+    assert.deepEqual(counter.removed, ["synthetic-book"], "die Gegenprobe muss den alten Löschweg finden");
+  });
+}
