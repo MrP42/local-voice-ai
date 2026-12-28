@@ -93,8 +93,11 @@ async function setup(
               sessionStorage.setItem("__stored", String(args?.language));
               return null;
             }
-            if (cmd === "get_app_settings" || cmd === "get_default_settings")
-              return settings();
+            if (cmd === "get_app_settings" || cmd === "get_default_settings") {
+              const read = settings();
+              await (window as any).__hold;
+              return read;
+            }
             if (cmd === "plugin:os|locale") return SYSTEM;
             if (cmd === "plugin:app|version") return "0.31.9";
             if (cmd === "plugin:event|listen") {
@@ -297,9 +300,44 @@ test("Abbruch vor dem Speichern: die alte Sprache bleibt, der Hinweis kommt wied
   // Ohne Bestätigung des Kerns bleibt alles, wie es war.
   await expect(html(page)).toHaveAttribute("lang", "en");
   await expect(notice(page)).toBeVisible();
+  // Bis zur Antwort ist beides gesperrt, auch die Bestätigung.
+  await expect(
+    notice(page).getByRole("button", { name: "Continue in English" }),
+  ).toBeDisabled();
+  await expect(
+    notice(page).getByRole("button", { name: "Auf Deutsch umstellen" }),
+  ).toBeDisabled();
   await page.reload();
   await expect(notice(page)).toBeVisible();
   await expect.poll(() => preference(page)).toBe("fr");
+});
+
+test("ein verspätet gelesener Stand überholt die Sprachwahl nicht", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr" });
+  await page.goto("/");
+  await expect(notice(page)).toBeVisible();
+  // Der Abgleich liest „fr“, seine Antwort kommt erst nach der Wahl an.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__hold = new Promise<void>((resolve) => (w.__release = resolve));
+    w.__emit("sync-changed");
+  });
+  await page.getByRole("button", { name: "Auf Deutsch umstellen" }).click();
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await page.evaluate(() => (window as any).__release());
+  await page.waitForTimeout(500);
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect(notice(page)).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      async () =>
+        (
+          await import("/src/stores/settingsStore.ts" as string)
+        ).useSettingsStore.getState().settings.app_language,
+    ),
+  ).toBe("de");
 });
 
 test("Schreibfehler: Meldung, alte Sprache, der Hinweis bleibt und kommt wieder", async ({

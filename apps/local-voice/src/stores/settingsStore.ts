@@ -17,6 +17,7 @@ import type {
 import { commands } from "@/bindings";
 import { toast } from "sonner";
 import i18n from "@/i18n";
+import { languageEpoch } from "@/i18n/languageChoice";
 import { richtlinienText } from "@/lib/firmenrichtlinie";
 
 interface SettingsStore {
@@ -420,6 +421,7 @@ export const useSettingsStore = create<SettingsStore>()(
 
     // Load settings from store
     refreshSettings: async () => {
+      const epoch = languageEpoch();
       try {
         const result = await commands.getAppSettings();
         if (result.status === "ok") {
@@ -431,6 +433,10 @@ export const useSettingsStore = create<SettingsStore>()(
             clamshell_microphone: settings.clamshell_microphone ?? "Default",
             selected_output_device:
               settings.selected_output_device ?? "Default",
+            // Eine Sprachwahl während des Lesens ist neuer als das Gelesene (lva#1265).
+            app_language:
+              (epoch === languageEpoch() ? null : get().settings?.app_language) ??
+              settings.app_language,
           };
           set({ settings: normalizedSettings, isLoading: false });
         } else {

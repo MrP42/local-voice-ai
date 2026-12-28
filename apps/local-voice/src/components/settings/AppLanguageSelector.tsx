@@ -9,6 +9,7 @@ import {
   resolveLanguage,
 } from "@/i18n/languages";
 import { chooseLanguage } from "@/i18n/chooseLanguage";
+import { useLanguageChoice } from "@/i18n/languageChoice";
 import { useSettings } from "@/hooks/useSettings";
 
 interface AppLanguageSelectorProps {
@@ -20,6 +21,7 @@ export const AppLanguageSelector: React.FC<AppLanguageSelectorProps> =
   React.memo(({ descriptionMode = "tooltip", grouped = false }) => {
     const { t, i18n } = useTranslation();
     const { settings } = useSettings();
+    const pending = useLanguageChoice((s) => s.pending);
 
     const currentLanguage = (resolveLanguage(settings?.app_language) ||
       i18n.language) as SupportedLanguageCode;
@@ -53,6 +55,7 @@ export const AppLanguageSelector: React.FC<AppLanguageSelectorProps> =
         <Dropdown
           options={languageOptions}
           selectedValue={currentLanguage}
+          disabled={pending}
           onSelect={(code) => void chooseLanguage(code)}
         />
       </SettingContainer>

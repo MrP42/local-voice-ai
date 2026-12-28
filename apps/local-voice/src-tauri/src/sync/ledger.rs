@@ -152,10 +152,19 @@ pub fn load(app: &AppHandle) -> Ledger {
     let Ok(p) = path(app) else {
         return Ledger::default();
     };
-    std::fs::read_to_string(p)
+    let mut ledger: Ledger = std::fs::read_to_string(p)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // lva#1265: Bis dahin gehörte die Sprache zum abgeglichenen Stand.
+    let einstellungen = key(
+        super::collect::COLLECTION_SETTINGS,
+        super::collect::SETTINGS_OBJECT_ID,
+    );
+    if let Some(e) = ledger.objects.get_mut(&einstellungen).filter(|e| !e.deleted) {
+        super::collect::adopt_legacy_settings(app, &mut e.hash);
+    }
+    ledger
 }
 
 pub fn save(app: &AppHandle, ledger: &Ledger) -> Result<(), String> {

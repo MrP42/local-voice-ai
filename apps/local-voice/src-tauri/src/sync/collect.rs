@@ -154,6 +154,35 @@ pub fn confirmed_hash(collection: &str, value: &Value) -> String {
     }
 }
 
+/// Übernimmt einen Hash aus einer Fassung, die `app_language` noch abgeglichen hat. `lokal` ist
+/// die heutige Teilmenge. Passt der bestätigte Hash zu ihr mit irgendeiner Sprache, war der Stand
+/// gesichert und bleibt es. Sonst hielte das erste Gerät nach dem Update seine Einstellungen für
+/// geändert, lüde sie hoch und verdrängte die eines anderen Geräts. Echte Änderungen bleiben offen.
+pub fn adopt_legacy_settings_hash(confirmed: &mut String, lokal: &Value, stored_language: &str) {
+    let neu = hash(lokal);
+    if *confirmed == neu {
+        return;
+    }
+    let bekannt: Vec<Value> =
+        serde_json::from_str(include_str!("../../../src/i18n/languages.json")).unwrap_or_default();
+    let mut codes = bekannt.iter().filter_map(|l| l["code"].as_str());
+    let passt = |code: &str| {
+        let mut alt = lokal.clone();
+        alt["app_language"] = json!(code);
+        hash(&alt) == *confirmed
+    };
+    if passt(stored_language) || codes.any(passt) {
+        *confirmed = neu;
+    }
+}
+
+/// [`adopt_legacy_settings_hash`] mit den Einstellungen dieser App.
+pub fn adopt_legacy_settings(app: &AppHandle, confirmed: &mut String) {
+    let settings = crate::settings::get_settings(app);
+    let lokal = settings_subset(&serde_json::to_value(&settings).unwrap_or(Value::Null));
+    adopt_legacy_settings_hash(confirmed, &lokal, &settings.app_language);
+}
+
 /// Upload-Stand: fehlend oder leer ist `null`, kaputt wird zurückgehalten.
 fn read_state_file(dir: &std::path::Path) -> Result<Value, String> {
     match read_local_state(dir)? {
@@ -455,6 +484,31 @@ mod tests {
         assert_ne!(hash(&alt), lokal);
         // Andere Sammlungen zählen weiter vollständig.
         assert_eq!(confirmed_hash(COLLECTION_PAGE, &alt), hash(&alt));
+    }
+
+    /// Erster Lauf nach dem Update: Ein gesicherter Stand bleibt gesichert, auch mit einer Sprache
+    /// aus dem System („de-AT“) oder nach einem Sprachwechsel. Eine echte Änderung bleibt offen.
+    #[test]
+    fn update_macht_gesicherte_einstellungen_nicht_zur_aenderung() {
+        let lokal = json!({"theme": "dark", "tts_seed": 42});
+        let mit = |sprache: &str, seed: i64| {
+            hash(&json!({"app_language": sprache, "theme": "dark", "tts_seed": seed}))
+        };
+        for (bestaetigt, gespeichert) in [
+            (mit("de-AT", 42), "de-AT"),
+            (mit("fr", 42), "de"),
+            (mit("zh-TW", 42), "en"),
+        ] {
+            let mut h = bestaetigt;
+            adopt_legacy_settings_hash(&mut h, &lokal, gespeichert);
+            assert_eq!(h, hash(&lokal));
+        }
+        let mut geaendert = mit("de", 41);
+        adopt_legacy_settings_hash(&mut geaendert, &lokal, "de");
+        assert_eq!(geaendert, mit("de", 41));
+        let mut neu = hash(&lokal);
+        adopt_legacy_settings_hash(&mut neu, &lokal, "de");
+        assert_eq!(neu, hash(&lokal));
     }
 
     #[test]

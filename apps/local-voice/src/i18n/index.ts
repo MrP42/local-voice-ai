@@ -6,6 +6,7 @@ import {
   RELEASED_LANGUAGES,
   resolveLanguage,
 } from "./languages";
+import { languageEpoch } from "./languageChoice";
 import { commands } from "@/bindings";
 import {
   getLanguageDirection,
@@ -50,10 +51,16 @@ i18n.use(initReactI18next).init({
   },
 });
 
-// Sync language from app settings
+// Sync language from app settings. Only the latest read counts, and none that a language
+// choice has overtaken (lva#1265).
+let syncRun = 0;
 export const syncLanguageFromSettings = async () => {
+  const run = ++syncRun;
+  const epoch = languageEpoch();
+  const outdated = () => run !== syncRun || epoch !== languageEpoch();
   try {
     const result = await commands.getAppSettings();
+    if (outdated()) return;
     if (result.status === "ok" && result.data.app_language) {
       const preferred = resolveLanguage(result.data.app_language);
       if (preferred && preferred !== i18n.language) {
@@ -62,6 +69,7 @@ export const syncLanguageFromSettings = async () => {
     } else {
       // Fall back to system locale detection if no saved preference
       const systemLocale = await locale();
+      if (outdated()) return;
       const preferred = resolveLanguage(systemLocale);
       if (preferred && preferred !== i18n.language) {
         await i18n.changeLanguage(preferred);

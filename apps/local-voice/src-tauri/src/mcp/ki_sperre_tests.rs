@@ -853,7 +853,7 @@ impl crate::settings::EinstellungsAblage for DateiAblage {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    fn festschreiben(&self) -> Result<(), String> {
+    fn festschreiben(&self, _: &Value) -> Result<(), String> {
         Ok(())
     }
 }

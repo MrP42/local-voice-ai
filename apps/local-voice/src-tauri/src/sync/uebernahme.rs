@@ -386,7 +386,14 @@ fn konto_hat(w: &Wartend, einheit: &str) -> bool {
 
 fn herkunft_fuer(app: &AppHandle, cfg: &SyncConfig) -> Option<kern::Herkunft> {
     let d = data(app).ok()?;
-    kern::herkunft_laden(&d).filter(|h| h.gleiches_konto(cfg.user_id, &cfg.url))
+    let mut herkunft =
+        kern::herkunft_laden(&d).filter(|h| h.gleiches_konto(cfg.user_id, &cfg.url))?;
+    let einstellungen =
+        kern::schluessel(collect::COLLECTION_SETTINGS, collect::SETTINGS_OBJECT_ID);
+    if let Some(hash) = herkunft.eintraege.get_mut(&einstellungen) {
+        collect::adopt_legacy_settings(app, hash);
+    }
+    Some(herkunft)
 }
 
 /// Bestand berechnen (Kopien der Objekte, damit `Erfasst` weiterverwendbar bleibt).

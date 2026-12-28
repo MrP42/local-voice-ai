@@ -9,6 +9,7 @@ import {
 import { Button } from "./ui/Button";
 import { useSettings } from "@/hooks/useSettings";
 import { chooseLanguage } from "@/i18n/chooseLanguage";
+import { useLanguageChoice } from "@/i18n/languageChoice";
 import {
   RELEASED_LANGUAGES,
   isReleased,
@@ -43,6 +44,7 @@ export const LanguageNotice: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { settings } = useSettings();
   const [done, setDone] = useState(wasAcknowledged);
+  const pending = useLanguageChoice((s) => s.pending);
 
   // Maßgeblich ist die gespeicherte Sprache, ohne sie die des Systems (`i18n.language`).
   const preferred = resolveLanguage(settings?.app_language) ?? i18n.language;
@@ -88,12 +90,18 @@ export const LanguageNotice: React.FC = () => {
               type="button"
               size="sm"
               lang={code}
+              disabled={pending}
               onClick={() => void switchTo(code)}
             >
               {i18n.getFixedT(code)("languageNotice.switch")}
             </Button>
           ))}
-        <Button type="button" size="sm" onClick={acknowledge}>
+        <Button
+          type="button"
+          size="sm"
+          disabled={pending}
+          onClick={acknowledge}
+        >
           {t("languageNotice.keep")}
         </Button>
       </MessageBarActions>
