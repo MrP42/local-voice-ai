@@ -1211,7 +1211,7 @@ fn remote_hash(key: &[u8; crypto::KEY_LEN], cfg: &SyncConfig, remote: &RemoteObj
         return String::new();
     }
     decrypt(key, cfg, remote)
-        .map(|v| collect::hash(&v))
+        .map(|v| collect::confirmed_hash(&remote.collection, &v))
         .unwrap_or_default()
 }
 

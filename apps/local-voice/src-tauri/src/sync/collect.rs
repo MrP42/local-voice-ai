@@ -14,9 +14,9 @@ pub const COLLECTION_SETTINGS: &str = "settings";
 pub const SETTINGS_OBJECT_ID: &str = "app";
 
 /// Einstellungen, die zwischen Geräten gleich sein sollen. Pfade, Ports,
-/// Tastenkürzel, Geräte- und Engine-Wahl bleiben gerätespezifisch.
+/// Tastenkürzel, Geräte- und Engine-Wahl bleiben gerätespezifisch, ebenso die Sprache der
+/// Oberfläche (`app_language`): Nur eine Wahl an diesem Gerät ändert sie (lva#1265).
 pub const SYNCED_SETTINGS: &[&str] = &[
-    "app_language",
     "theme",
     "custom_words",
     "tts_seed",
@@ -141,6 +141,17 @@ pub fn settings_subset(all: &Value) -> Value {
         }
     }
     Value::Object(m)
+}
+
+/// Hash eines Server-Objekts, wie er lokal entstünde. Bei den Einstellungen zählen nur die
+/// abgeglichenen Schlüssel: Ältere Fassungen schicken weitere mit (`app_language`), die dieses
+/// Gerät verwirft. Zählten sie mit, schickten sich beide Geräte ihren Stand endlos gegenseitig.
+pub fn confirmed_hash(collection: &str, value: &Value) -> String {
+    if collection == COLLECTION_SETTINGS {
+        hash(&settings_subset(value))
+    } else {
+        hash(value)
+    }
 }
 
 /// Upload-Stand: fehlend oder leer ist `null`, kaputt wird zurückgehalten.
@@ -356,8 +367,17 @@ pub fn conflict_copy(
 
 /// Empfangene Einstellungen anwenden: nur die Allowlist, alles andere bleibt.
 pub fn apply_settings(app: &AppHandle, value: &Value) -> Result<(), String> {
-    let current = crate::settings::get_settings(app);
-    let mut all = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+    let merged = merge_settings(&crate::settings::get_settings(app), value)?;
+    crate::settings::write_settings(app, merged);
+    Ok(())
+}
+
+/// Kern von [`apply_settings`], ohne App.
+fn merge_settings(
+    current: &crate::settings::AppSettings,
+    value: &Value,
+) -> Result<crate::settings::AppSettings, String> {
+    let mut all = serde_json::to_value(current).map_err(|e| e.to_string())?;
     let Value::Object(incoming) = value else {
         return Err("Einstellungen: kein Objekt".into());
     };
@@ -368,10 +388,7 @@ pub fn apply_settings(app: &AppHandle, value: &Value) -> Result<(), String> {
             }
         }
     }
-    let merged: crate::settings::AppSettings =
-        serde_json::from_value(all).map_err(|e| format!("Einstellungen unlesbar: {e}"))?;
-    crate::settings::write_settings(app, merged);
-    Ok(())
+    serde_json::from_value(all).map_err(|e| format!("Einstellungen unlesbar: {e}"))
 }
 
 /// Vergleicht zwei Seiten-Objekte auf den Inhalt, den ein Mensch verliert:
@@ -407,6 +424,37 @@ mod tests {
         let all = json!({"tts_seed": 42, "tts_fish_dir": "C:/fish", "theme": "dark", "tts_port": 8080, "bindings": {}});
         let sub = settings_subset(&all);
         assert_eq!(sub, json!({"tts_seed": 42, "theme": "dark"}));
+    }
+
+    /// lva#1265: Eine ältere Fassung oder Sicherung schickt `app_language` noch mit. Die Sprache
+    /// dieses Geräts bleibt, alles Abgeglichene kommt an.
+    #[test]
+    fn sprache_einer_aelteren_fassung_ueberschreibt_nichts() {
+        let mut current = crate::settings::get_default_settings();
+        current.app_language = "de".into();
+        current.tts_seed = 1;
+        let alt = json!({"app_language": "fr", "tts_seed": 42});
+        let merged = merge_settings(&current, &alt).unwrap();
+        assert_eq!(merged.app_language, "de");
+        assert_eq!(merged.tts_seed, 42);
+        assert_eq!(settings_subset(&alt), json!({"tts_seed": 42}));
+    }
+
+    /// Nach dem Übernehmen eines alten Standes ist nichts mehr offen, sonst schickten sich eine
+    /// alte und eine neue Fassung ihre Einstellungen in jedem Lauf gegenseitig.
+    #[test]
+    fn alter_einstellungsstand_loest_keinen_endlosen_abgleich_aus() {
+        let mut current = crate::settings::get_default_settings();
+        current.app_language = "de".into();
+        let mut alt = settings_subset(&serde_json::to_value(&current).unwrap());
+        alt["app_language"] = json!("fr");
+        let merged = merge_settings(&current, &alt).unwrap();
+        let lokal = hash(&settings_subset(&serde_json::to_value(&merged).unwrap()));
+        assert_eq!(confirmed_hash(COLLECTION_SETTINGS, &alt), lokal);
+        // Gegenprobe: Mit dem ganzen Objekt bliebe der Stand offen.
+        assert_ne!(hash(&alt), lokal);
+        // Andere Sammlungen zählen weiter vollständig.
+        assert_eq!(confirmed_hash(COLLECTION_PAGE, &alt), hash(&alt));
     }
 
     #[test]

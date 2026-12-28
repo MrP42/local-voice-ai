@@ -853,6 +853,9 @@ impl crate::settings::EinstellungsAblage for DateiAblage {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
+    fn festschreiben(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Setzt die Barriere im Ladepfad (`settings::laden`) und entfernt sie am Ende.

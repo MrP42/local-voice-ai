@@ -4534,7 +4534,8 @@
   "appLanguage": {
     "title": "Anwendungssprache",
     "description": "Sprache der Oberfläche ändern",
-    "notReleased": "{{language}} – wird vorerst auf Englisch angezeigt"
+    "notReleased": "{{language}} – wird vorerst auf Englisch angezeigt",
+    "saveFailed": "Die Sprache konnte nicht gespeichert werden. Es gilt weiter die bisherige Einstellung."
   },
   "languageNotice": {
     "title": "Oberfläche auf Englisch",

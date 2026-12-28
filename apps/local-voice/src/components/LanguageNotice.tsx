@@ -8,7 +8,13 @@ import {
 } from "@fluentui/react-components";
 import { Button } from "./ui/Button";
 import { useSettings } from "@/hooks/useSettings";
-import { RELEASED_LANGUAGES, isReleased, uiLanguage } from "@/i18n/languages";
+import { chooseLanguage } from "@/i18n/chooseLanguage";
+import {
+  RELEASED_LANGUAGES,
+  isReleased,
+  resolveLanguage,
+  uiLanguage,
+} from "@/i18n/languages";
 
 const ACK_KEY = "lva.languageNotice.ack";
 
@@ -35,13 +41,14 @@ const rememberAcknowledged = () => {
  */
 export const LanguageNotice: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { settings, updateSetting, getSetting } = useSettings();
+  const { settings } = useSettings();
   const [done, setDone] = useState(wasAcknowledged);
 
-  // `i18n.language` ist die Präferenz, nicht die angezeigte Sprache.
-  if (done || !settings || isReleased(i18n.language)) return null;
+  // Maßgeblich ist die gespeicherte Sprache, ohne sie die des Systems (`i18n.language`).
+  const preferred = resolveLanguage(settings?.app_language) ?? i18n.language;
+  if (done || !settings || isReleased(preferred)) return null;
 
-  const shown = uiLanguage(i18n.language);
+  const shown = uiLanguage(preferred);
   const languages = [...RELEASED_LANGUAGES].sort(
     (a, b) => Number(b.code === shown) - Number(a.code === shown),
   );
@@ -50,10 +57,8 @@ export const LanguageNotice: React.FC = () => {
     setDone(true);
   };
   const switchTo = async (code: string) => {
-    void i18n.changeLanguage(code); // blendet den Hinweis sofort aus
-    await updateSetting("app_language", code);
-    // Erst schreiben, dann merken: bricht die App vorher ab, kommt der Hinweis wieder.
-    if (getSetting("app_language") === code) acknowledge();
+    // Erst schreiben, dann merken: scheitert das Speichern, bleibt der Hinweis stehen.
+    if (await chooseLanguage(code)) acknowledge();
   };
 
   return (

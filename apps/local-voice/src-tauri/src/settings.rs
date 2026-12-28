@@ -2405,6 +2405,8 @@ pub(crate) trait EinstellungsAblage {
     fn schreiben(&self, wert: serde_json::Value);
     /// Richtlinienspiegel der Besprechungsdatenbank nach `settings` (ohne Datenbank: nichts).
     fn spiegeln(&self, settings: &AppSettings) -> Result<(), String>;
+    /// Schreibt den Stand sofort auf die Platte; erst danach gilt er als gespeichert.
+    fn festschreiben(&self) -> Result<(), String>;
 }
 
 /// `settings_store.json` der App.
@@ -2433,6 +2435,9 @@ impl EinstellungsAblage for AppAblage<'_> {
     }
     fn spiegeln(&self, settings: &AppSettings) -> Result<(), String> {
         richtlinie_spiegeln(self.app, settings)
+    }
+    fn festschreiben(&self) -> Result<(), String> {
+        self.store.save().map_err(|e| e.to_string())
     }
 }
 
@@ -3105,6 +3110,36 @@ pub(crate) fn richtlinie_aendern_in<T>(
     let ergebnis = f(&mut settings);
     schreiben_in(ablage, zaehler, settings, Schreibart::Richtlinie)?;
     Ok(ergebnis)
+}
+
+/// Speichert die Sprache der Oberflaeche und bestaetigt erst, wenn sie auf der Platte steht
+/// (lva#1265). Liest frisch unter der Sperre; scheitert das Schreiben, gilt wieder der alte Stand.
+pub fn app_language_speichern(app: &AppHandle, language: &str) -> Result<(), String> {
+    crate::llm_keys::ensure_dir(app);
+    app_language_speichern_in(
+        &AppAblage::von(app),
+        crate::app_context::berechtigung::global(),
+        language,
+    )
+}
+
+/// Kern von [`app_language_speichern`].
+pub(crate) fn app_language_speichern_in(
+    ablage: &impl EinstellungsAblage,
+    zaehler: &crate::app_context::berechtigung::Zaehler,
+    language: &str,
+) -> Result<(), String> {
+    let _sperre = zaehler.sperren();
+    let mut settings = laden(ablage, zaehler);
+    crate::richtlinie::einstellungen_begrenzen(crate::richtlinie::aktuell(), &mut settings);
+    let vorher = ablage.lesen();
+    settings.app_language = language.to_string();
+    schreiben_in(ablage, zaehler, settings, Schreibart::Allgemein)?;
+    ablage.festschreiben().inspect_err(|_| {
+        if let Some(vorher) = vorher {
+            ablage.schreiben(vorher);
+        }
+    })
 }
 
 /// Wie [`write_settings`], aber ein nicht verschluesselbarer API-Schluessel
@@ -4695,6 +4730,66 @@ mod tests {
         assert!(!crate::sync::collect::SYNCED_SETTINGS
             .iter()
             .any(|key| key.starts_with("meeting_mcp")));
+    }
+
+    /// Einstellungsdatei im Speicher; `platte` ist, was einen Neustart uebersteht.
+    struct SprachAblage {
+        speicher: std::cell::RefCell<Option<serde_json::Value>>,
+        platte: std::cell::RefCell<Option<serde_json::Value>>,
+        voll: bool,
+    }
+
+    impl SprachAblage {
+        fn mit(language: &str, voll: bool) -> Self {
+            let mut settings = get_default_settings();
+            settings.app_language = language.into();
+            let wert = Some(serde_json::to_value(settings).unwrap());
+            Self {
+                speicher: std::cell::RefCell::new(wert.clone()),
+                platte: std::cell::RefCell::new(wert),
+                voll,
+            }
+        }
+        fn sprache(wert: &std::cell::RefCell<Option<serde_json::Value>>) -> String {
+            wert.borrow().as_ref().unwrap()["app_language"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    }
+
+    impl EinstellungsAblage for SprachAblage {
+        fn lesen(&self) -> Option<serde_json::Value> {
+            self.speicher.borrow().clone()
+        }
+        fn schreiben(&self, wert: serde_json::Value) {
+            *self.speicher.borrow_mut() = Some(wert);
+        }
+        fn spiegeln(&self, _: &AppSettings) -> Result<(), String> {
+            Ok(())
+        }
+        fn festschreiben(&self) -> Result<(), String> {
+            if self.voll {
+                return Err("Datentraeger voll".into());
+            }
+            *self.platte.borrow_mut() = self.speicher.borrow().clone();
+            Ok(())
+        }
+    }
+
+    /// lva#1265: Die Sprache gilt erst als gespeichert, wenn sie auf der Platte steht.
+    #[test]
+    fn sprache_wird_erst_nach_dem_festschreiben_bestaetigt() {
+        let zaehler = crate::app_context::berechtigung::Zaehler::neu();
+        let ablage = SprachAblage::mit("fr", false);
+        assert_eq!(app_language_speichern_in(&ablage, &zaehler, "de"), Ok(()));
+        assert_eq!(SprachAblage::sprache(&ablage.speicher), "de");
+        assert_eq!(SprachAblage::sprache(&ablage.platte), "de");
+
+        let voll = SprachAblage::mit("fr", true);
+        assert!(app_language_speichern_in(&voll, &zaehler, "de").is_err());
+        assert_eq!(SprachAblage::sprache(&voll.speicher), "fr");
+        assert_eq!(SprachAblage::sprache(&voll.platte), "fr");
     }
 
     /// A2: der Schalter „privat“ ist ohne Zutun AUS (auch bei einer settings.json

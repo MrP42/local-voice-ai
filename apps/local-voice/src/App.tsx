@@ -38,6 +38,7 @@ import { ShellProfil, useShellKuerzel } from "./components/shell/ShellProfil";
 import { ModelUpdateGate } from "./components/llm/ModelUpdateGate";
 import { IntroTour } from "./components/intro-tour/IntroTour";
 import { LanguageNotice } from "./components/LanguageNotice";
+import { syncLanguageFromSettings } from "@/i18n";
 import {
   startFirstRunDictation,
   useFirstRunModelSelection,
@@ -345,7 +346,7 @@ function App() {
   const refreshSettings = useSettingsStore((state) => state.refreshSettings);
   useEffect(() => {
     const unlisten = listen("sync-changed", () => {
-      void refreshSettings();
+      void refreshSettings().then(syncLanguageFromSettings);
     });
     return () => {
       unlisten.then((fn) => fn());

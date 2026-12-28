@@ -21,14 +21,22 @@ async function setup(
     local?: Record<string, string>;
     /** Die Speicherung der Sprache kommt nie an (Abbruch mitten im Vorgang). */
     hangWrite?: boolean;
+    /** Der Kern meldet einen Schreibfehler. */
+    failWrite?: boolean;
   },
 ) {
   page.on("pageerror", (error) => {
     throw error;
   });
   await page.addInitScript(
-    ({ STORED, SYSTEM, LOCAL, HANG, TIME }) => {
+    ({ STORED, SYSTEM, LOCAL, HANG, FAIL, TIME }) => {
       let callback = 0;
+      const callbacks = new Map<number, (event: unknown) => void>();
+      const listeners: [string, number][] = [];
+      (window as any).__emit = (event: string) => {
+        for (const [name, id] of listeners)
+          if (name === event) callbacks.get(id)?.({ event, id, payload: null });
+      };
       const writes: [string, unknown][] = [];
       (window as any).__writes = writes;
       // Der gespeicherte Wert übersteht das Neuladen wie in der Einstellungsdatei.
@@ -71,13 +79,17 @@ async function setup(
             currentWindow: { label: "main" },
             currentWebview: { label: "main" },
           },
-          transformCallback: () => ++callback,
+          transformCallback: (handler: (event: unknown) => void) => {
+            callbacks.set(++callback, handler);
+            return callback;
+          },
           unregisterCallback: () => {},
           convertFileSrc: (path: string) => path,
           invoke: async (cmd: string, args?: Record<string, unknown>) => {
             if (cmd === "change_app_language_setting") {
               writes.push([cmd, args]);
               if (HANG) return new Promise(() => {});
+              if (FAIL) throw "Datenträger voll";
               sessionStorage.setItem("__stored", String(args?.language));
               return null;
             }
@@ -85,7 +97,10 @@ async function setup(
               return settings();
             if (cmd === "plugin:os|locale") return SYSTEM;
             if (cmd === "plugin:app|version") return "0.31.9";
-            if (cmd === "plugin:event|listen") return ++callback;
+            if (cmd === "plugin:event|listen") {
+              listeners.push([String(args?.event), Number(args?.handler)]);
+              return ++callback;
+            }
             if (cmd === "get_history_entries")
               return {
                 entries: [
@@ -140,6 +155,7 @@ async function setup(
       SYSTEM: opts.system ?? "de-DE",
       LOCAL: opts.local ?? {},
       HANG: !!opts.hangWrite,
+      FAIL: !!opts.failWrite,
       TIME: STAMP,
     },
   );
@@ -277,10 +293,70 @@ test("Abbruch vor dem Speichern: die alte Sprache bleibt, der Hinweis kommt wied
   await setup(page, { stored: "fr", hangWrite: true });
   await page.goto("/");
   await page.getByRole("button", { name: "Auf Deutsch umstellen" }).click();
-  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect.poll(async () => (await writes(page)).length).toBe(1);
+  // Ohne Bestätigung des Kerns bleibt alles, wie es war.
+  await expect(html(page)).toHaveAttribute("lang", "en");
+  await expect(notice(page)).toBeVisible();
   await page.reload();
   await expect(notice(page)).toBeVisible();
   await expect.poll(() => preference(page)).toBe("fr");
+});
+
+test("Schreibfehler: Meldung, alte Sprache, der Hinweis bleibt und kommt wieder", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr", failWrite: true });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Auf Deutsch umstellen" }).click();
+  await expect(
+    page.getByText("The language could not be saved.", { exact: false }),
+  ).toBeVisible();
+  await expect(html(page)).toHaveAttribute("lang", "en");
+  await expect(notice(page)).toBeVisible();
+  expect(
+    await page.evaluate(() => localStorage.getItem("lva.languageNotice.ack")),
+  ).toBeNull();
+  await page.reload();
+  await expect(notice(page)).toBeVisible();
+  await expect.poll(() => preference(page)).toBe("fr");
+});
+
+test("Schreibfehler in den Einstellungen: Auswahl und Oberfläche bleiben", async ({
+  page,
+}) => {
+  await setup(page, {
+    stored: "de",
+    failWrite: true,
+    local: { "lva.ui.section": "settings", "lva.ui.settings.tab": "app" },
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/");
+  const select = page.getByRole("combobox", { name: "Anwendungssprache" });
+  await select.click();
+  await page.getByRole("option", { name: "English (English)" }).click();
+  await expect(
+    page.getByText("Die Sprache konnte nicht gespeichert werden.", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect(select).toContainText("Deutsch (German)");
+});
+
+test("ändert sich die gespeicherte Sprache von außen, folgen Oberfläche und Hinweis", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr" });
+  await page.goto("/");
+  await expect(notice(page)).toBeVisible();
+  await page.evaluate(() => {
+    sessionStorage.setItem("__stored", "de");
+    (window as any).__emit("sync-changed");
+  });
+  await expect(notice(page)).toHaveCount(0);
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect(nav(page, "Hauptnavigation")).toBeVisible();
+  expect(await writes(page)).toEqual([]);
 });
 
 test("voller Speicher: die Bestätigung schließt den Hinweis ohne Fehler", async ({
