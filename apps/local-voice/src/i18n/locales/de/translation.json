@@ -4535,7 +4535,8 @@
     "title": "Anwendungssprache",
     "description": "Sprache der Oberfläche ändern",
     "notReleased": "{{language}} – wird vorerst auf Englisch angezeigt",
-    "saveFailed": "Die Sprache konnte nicht gespeichert werden. Es gilt weiter die bisherige Einstellung."
+    "saveFailed": "Die Sprache konnte nicht gespeichert werden. Es gilt weiter die bisherige Einstellung.",
+    "saveUnclear": "Beim Speichern der Sprache kam keine Antwort. Angezeigt wird die gespeicherte Einstellung."
   },
   "languageNotice": {
     "title": "Oberfläche auf Englisch",

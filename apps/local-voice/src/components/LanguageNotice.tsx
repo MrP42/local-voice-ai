@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   MessageBar,
@@ -19,48 +19,54 @@ import {
 
 const ACK_KEY = "lva.languageNotice.ack";
 
-const wasAcknowledged = () => {
+const readAcknowledged = () => {
   try {
-    return window.localStorage.getItem(ACK_KEY) === "1";
+    return window.localStorage.getItem(ACK_KEY);
   } catch {
-    return false;
+    return null;
   }
 };
 
-const rememberAcknowledged = () => {
+const storeAcknowledged = (code: string | null) => {
   try {
-    window.localStorage.setItem(ACK_KEY, "1");
+    if (code === null) window.localStorage.removeItem(ACK_KEY);
+    else window.localStorage.setItem(ACK_KEY, code);
   } catch {
     /* Ohne Speicher gilt die Bestätigung bis zum nächsten Start. */
   }
 };
 
 /**
- * Einmaliger Hinweis (lva#1265): Die gespeicherte Sprache ist noch nicht freigegeben, die
- * Oberfläche läuft auf Englisch. Der Text steht in jeder freigegebenen Sprache. Nur ein
- * ausdrücklicher Wechsel ändert die gespeicherte Einstellung.
+ * Hinweis (lva#1265): Die gespeicherte Sprache ist noch nicht freigegeben, die Oberfläche läuft
+ * auf Englisch. Der Text steht in jeder freigegebenen Sprache. Nur ein ausdrücklicher Wechsel
+ * ändert die gespeicherte Einstellung. Die Bestätigung gilt für diese eine Sprache und nur, bis
+ * eine andere gespeichert ist; bringt der Abgleich sie später wieder, erscheint er erneut.
  */
 export const LanguageNotice: React.FC = () => {
   const { t, i18n } = useTranslation();
   const { settings } = useSettings();
-  const [done, setDone] = useState(wasAcknowledged);
+  const [acknowledged, setAcknowledged] = useState(readAcknowledged);
   const pending = useLanguageChoice((s) => s.pending);
 
   // Maßgeblich ist die gespeicherte Sprache, ohne sie die des Systems (`i18n.language`).
   const preferred = resolveLanguage(settings?.app_language) ?? i18n.language;
-  if (done || !settings || isReleased(preferred)) return null;
+  const outdated =
+    !!settings && acknowledged !== null && acknowledged !== preferred;
+  useEffect(() => {
+    if (!outdated) return;
+    storeAcknowledged(null);
+    setAcknowledged(null);
+  }, [outdated]);
+  if (!settings || acknowledged === preferred || isReleased(preferred))
+    return null;
 
   const shown = uiLanguage(preferred);
   const languages = [...RELEASED_LANGUAGES].sort(
     (a, b) => Number(b.code === shown) - Number(a.code === shown),
   );
   const acknowledge = () => {
-    rememberAcknowledged();
-    setDone(true);
-  };
-  const switchTo = async (code: string) => {
-    // Erst schreiben, dann merken: scheitert das Speichern, bleibt der Hinweis stehen.
-    if (await chooseLanguage(code)) acknowledge();
+    storeAcknowledged(preferred);
+    setAcknowledged(preferred);
   };
 
   return (
@@ -91,7 +97,7 @@ export const LanguageNotice: React.FC = () => {
               size="sm"
               lang={code}
               disabled={pending}
-              onClick={() => void switchTo(code)}
+              onClick={() => void chooseLanguage(code)}
             >
               {i18n.getFixedT(code)("languageNotice.switch")}
             </Button>

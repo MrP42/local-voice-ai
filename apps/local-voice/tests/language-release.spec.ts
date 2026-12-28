@@ -88,14 +88,22 @@ async function setup(
           invoke: async (cmd: string, args?: Record<string, unknown>) => {
             if (cmd === "change_app_language_setting") {
               writes.push([cmd, args]);
-              if (HANG) return new Promise(() => {});
+              // Mit __late kommt die Antwort erst, wenn der Test sie freigibt.
+              if (HANG && !(window as any).__late) return new Promise(() => {});
+              if (HANG) await (window as any).__late;
               if (FAIL) throw "Datenträger voll";
               sessionStorage.setItem("__stored", String(args?.language));
               return null;
             }
             if (cmd === "get_app_settings" || cmd === "get_default_settings") {
               const read = settings();
-              await (window as any).__hold;
+              const hold = (window as any).__hold;
+              if (hold) {
+                (window as any).__held = ((window as any).__held ?? 0) + 1;
+                await hold;
+                // Erst nach allen Folgeschritten des Lesers gilt die Antwort als verarbeitet.
+                setTimeout(() => (window as any).__held--, 0);
+              }
               return read;
             }
             if (cmd === "plugin:os|locale") return SYSTEM;
@@ -287,7 +295,7 @@ test("Sprachwahl im Hinweis: Deutsch wird gespeichert, der Hinweis ist erledigt"
   await expect(notice(page)).toHaveCount(0);
   expect(
     await page.evaluate(() => localStorage.getItem("lva.languageNotice.ack")),
-  ).toBe("1");
+  ).toBeNull();
 });
 
 test("Abbruch vor dem Speichern: die alte Sprache bleibt, der Hinweis kommt wieder", async ({
@@ -324,10 +332,15 @@ test("ein verspätet gelesener Stand überholt die Sprachwahl nicht", async ({
     w.__hold = new Promise<void>((resolve) => (w.__release = resolve));
     w.__emit("sync-changed");
   });
+  const held = () => page.evaluate(() => (window as any).__held);
+  await expect.poll(held).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Auf Deutsch umstellen" }).click();
   await expect(html(page)).toHaveAttribute("lang", "de");
-  await page.evaluate(() => (window as any).__release());
-  await page.waitForTimeout(500);
+  await page.evaluate(() => {
+    (window as any).__hold = null;
+    (window as any).__release();
+  });
+  await expect.poll(held).toBe(0);
   await expect(html(page)).toHaveAttribute("lang", "de");
   await expect(notice(page)).toHaveCount(0);
   expect(
@@ -397,6 +410,82 @@ test("ändert sich die gespeicherte Sprache von außen, folgen Oberfläche und H
   expect(await writes(page)).toEqual([]);
 });
 
+test("die Bestätigung gilt je Sprache und nur, bis eine andere gespeichert ist", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr" });
+  await page.goto("/");
+  const keep = page.getByRole("button", { name: "Continue in English" });
+  const fromOutside = (code: string) =>
+    page.evaluate((language) => {
+      sessionStorage.setItem("__stored", language);
+      (window as any).__emit("sync-changed");
+    }, code);
+  await keep.click();
+  await expect(notice(page)).toHaveCount(0);
+  await fromOutside("ar");
+  await expect(notice(page)).toBeVisible();
+  await keep.click();
+  await expect(notice(page)).toHaveCount(0);
+  await fromOutside("de");
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await fromOutside("ar");
+  await expect(notice(page)).toBeVisible();
+  await expect(html(page)).toHaveAttribute("lang", "en");
+  expect(await writes(page)).toEqual([]);
+});
+
+test("zwei Leseantworten in umgekehrter Reihenfolge: die jüngere gilt", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr" });
+  await page.goto("/");
+  await expect(notice(page)).toBeVisible();
+  const held = () => page.evaluate(() => (window as any).__held);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__hold = new Promise<void>((resolve) => (w.__release = resolve));
+    w.__emit("sync-changed");
+  });
+  await expect.poll(held).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    (window as any).__hold = null;
+    sessionStorage.setItem("__stored", "de");
+    (window as any).__emit("sync-changed");
+  });
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await page.evaluate(() => (window as any).__release());
+  await expect.poll(held).toBe(0);
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect(notice(page)).toHaveCount(0);
+});
+
+test("keine Antwort: nach zehn Sekunden ist die Auswahl frei, eine späte Antwort zählt", async ({
+  page,
+}) => {
+  await setup(page, { stored: "fr", hangWrite: true });
+  await page.clock.install();
+  await page.goto("/");
+  await expect(notice(page)).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__late = new Promise<void>((resolve) => (w.__answer = resolve));
+  });
+  const german = page.getByRole("button", { name: "Auf Deutsch umstellen" });
+  await german.click();
+  await expect(german).toBeDisabled();
+  await page.clock.runFor(10_001);
+  await expect(german).toBeEnabled();
+  await expect(
+    page.getByText("No response while saving the language.", { exact: false }),
+  ).toBeVisible();
+  await expect(html(page)).toHaveAttribute("lang", "en");
+  // Der Kern war nur langsam: Die Oberfläche folgt dem, was jetzt gespeichert ist.
+  await page.evaluate(() => (window as any).__answer());
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect(notice(page)).toHaveCount(0);
+});
+
 test("voller Speicher: die Bestätigung schließt den Hinweis ohne Fehler", async ({
   page,
 }) => {
@@ -422,7 +511,7 @@ test("Sprachauswahl: nur Deutsch und Englisch, die gespeicherte bleibt sichtbar"
     local: {
       "lva.ui.section": "settings",
       "lva.ui.settings.tab": "app",
-      "lva.languageNotice.ack": "1",
+      "lva.languageNotice.ack": "fr",
     },
   });
   await page.setViewportSize({ width: 1280, height: 720 });

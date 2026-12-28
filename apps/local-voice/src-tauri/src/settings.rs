@@ -2405,10 +2405,20 @@ pub(crate) trait EinstellungsAblage {
     fn schreiben(&self, wert: serde_json::Value);
     /// Richtlinienspiegel der Besprechungsdatenbank nach `settings` (ohne Datenbank: nichts).
     fn spiegeln(&self, settings: &AppSettings) -> Result<(), String>;
-    /// Ersetzt die Datei in einem Schritt durch den Stand mit `wert`; der Stand im Speicher
-    /// bleibt. Scheitert das, ist die Datei unveraendert.
-    fn festschreiben(&self, wert: &serde_json::Value) -> Result<(), String>;
 }
+
+/// Ablage, deren Datei sich in einem Schritt ersetzen laesst (lva#1265).
+pub(crate) trait ErsetzbareAblage: EinstellungsAblage {
+    /// Alle Eintraege, wie sie im Speicher stehen.
+    fn eintraege(&self) -> Eintraege;
+    /// Ersetzt die Datei durch `eintraege`. Scheitert das, ist die Datei unveraendert.
+    fn ersetzen(&self, eintraege: &Eintraege) -> Result<(), String>;
+    /// `settings`, wie es gerade in der Datei steht.
+    fn von_platte(&self) -> Option<serde_json::Value>;
+}
+
+/// Eintraege von `settings_store.json`.
+pub(crate) type Eintraege = serde_json::Map<String, serde_json::Value>;
 
 /// `settings_store.json` der App.
 struct AppAblage<'a> {
@@ -2437,54 +2447,95 @@ impl EinstellungsAblage for AppAblage<'_> {
     fn spiegeln(&self, settings: &AppSettings) -> Result<(), String> {
         richtlinie_spiegeln(self.app, settings)
     }
-    fn festschreiben(&self, wert: &serde_json::Value) -> Result<(), String> {
+}
+
+impl AppAblage<'_> {
+    fn datei(&self) -> Result<std::path::PathBuf, String> {
         let relativ = crate::portable::store_path(SETTINGS_STORE_PATH);
-        let datei =
-            tauri_plugin_store::resolve_store_path(self.app, relativ).map_err(|e| e.to_string())?;
-        datei_ersetzen(&datei, self.store.entries(), wert)
+        tauri_plugin_store::resolve_store_path(self.app, relativ).map_err(|e| e.to_string())
     }
 }
 
-/// Schreibt alle Eintraege des Speichers samt neuem `settings` in dem Format, das auch das
-/// Store-Plugin schreibt. Zwischendatei und Umbenennen: Ein voller Datentraeger oder ein Absturz
-/// laesst die bisherige Datei ganz.
-fn datei_ersetzen(
-    datei: &std::path::Path,
-    eintraege: Vec<(String, serde_json::Value)>,
-    wert: &serde_json::Value,
-) -> Result<(), String> {
-    let mut alles: serde_json::Map<String, serde_json::Value> = eintraege.into_iter().collect();
-    alles.insert("settings".into(), wert.clone());
-    let bytes = serde_json::to_vec_pretty(&alles).map_err(|e| e.to_string())?;
+impl ErsetzbareAblage for AppAblage<'_> {
+    fn eintraege(&self) -> Eintraege {
+        self.store.entries().into_iter().collect()
+    }
+    fn ersetzen(&self, eintraege: &Eintraege) -> Result<(), String> {
+        datei_ersetzen(&self.datei()?, eintraege)
+    }
+    fn von_platte(&self) -> Option<serde_json::Value> {
+        aus_datei(&self.datei().ok()?)
+    }
+}
+
+/// Schreibt die Eintraege in dem Format, das auch das Store-Plugin schreibt. Zwischendatei und
+/// Umbenennen: Ein voller Datentraeger oder ein Absturz laesst die bisherige Datei ganz.
+fn datei_ersetzen(datei: &std::path::Path, eintraege: &Eintraege) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(eintraege).map_err(|e| e.to_string())?;
     if let Some(ordner) = datei.parent() {
         std::fs::create_dir_all(ordner).map_err(|e| e.to_string())?;
     }
     crate::managers::letterhead::write_atomic(datei, &bytes)
 }
 
-/// Schreibt erst auf die Platte und uebernimmt den Wert nur bei Erfolg in den Speicher. So gibt es
-/// nach einem Fehler nichts zurueckzunehmen, und das verzoegerte Schreiben des Plugins kann keinen
-/// abgelehnten Stand nachreichen.
-struct ErstAufPlatte<'a, A: EinstellungsAblage> {
+fn aus_datei(datei: &std::path::Path) -> Option<serde_json::Value> {
+    let mut alles: Eintraege = serde_json::from_slice(&std::fs::read(datei).ok()?).ok()?;
+    alles.remove("settings")
+}
+
+/// Bestaetigt einen Wert erst, wenn er auf der Platte steht (lva#1265):
+/// 1. Datei ersetzen. Scheitert das, hat sich nichts geaendert.
+/// 2. Wert in den Speicher uebernehmen.
+/// 3. Datei noch einmal aus dem Speicher ersetzen. `Store::set` und das verzoegerte Schreiben des
+///    Plugins teilen sich eine Sperre; nach 2. ist ein Schreiben mit dem alten Stand also beendet
+///    und jedes spaetere traegt den neuen. 3. ueberschreibt, was dazwischen auf die Platte kam.
+struct ErstAufPlatte<'a, A: ErsetzbareAblage> {
     innen: &'a A,
     fehler: std::cell::RefCell<Option<String>>,
 }
 
-impl<A: EinstellungsAblage> EinstellungsAblage for ErstAufPlatte<'_, A> {
+impl<A: ErsetzbareAblage> ErstAufPlatte<'_, A> {
+    fn uebernehmen(&self, wert: serde_json::Value) -> Result<(), String> {
+        let vorher = self.innen.lesen();
+        let mut stand = self.innen.eintraege();
+        stand.insert("settings".into(), wert.clone());
+        self.innen.ersetzen(&stand)?;
+        self.innen.schreiben(wert.clone());
+        // Kam waehrend des Ersetzens ein anderer Eintrag dazu (`update_spaeter`), noch einmal.
+        // Danach traegt ihn das verzoegerte Schreiben des Plugins nach.
+        for _ in 0..3 {
+            let stand = self.innen.eintraege();
+            if let Err(e) = self.innen.ersetzen(&stand) {
+                // Beide Seiten einmal durch dieselbe Darstellung: Kommazahlen runden beim Lesen.
+                let gelesen = serde_json::to_vec(&wert)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+                if gelesen.is_some() && self.innen.von_platte() == gelesen {
+                    return Ok(());
+                }
+                // Auf der Platte steht der alte Stand: Der Speicher folgt ihm.
+                if let Some(alt) = vorher {
+                    self.innen.schreiben(alt);
+                }
+                return Err(e);
+            }
+            if self.innen.eintraege() == stand {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<A: ErsetzbareAblage> EinstellungsAblage for ErstAufPlatte<'_, A> {
     fn lesen(&self) -> Option<serde_json::Value> {
         self.innen.lesen()
     }
     fn schreiben(&self, wert: serde_json::Value) {
-        match self.innen.festschreiben(&wert) {
-            Ok(()) => self.innen.schreiben(wert),
-            Err(e) => *self.fehler.borrow_mut() = Some(e),
-        }
+        *self.fehler.borrow_mut() = self.uebernehmen(wert).err();
     }
     fn spiegeln(&self, settings: &AppSettings) -> Result<(), String> {
         self.innen.spiegeln(settings)
-    }
-    fn festschreiben(&self, wert: &serde_json::Value) -> Result<(), String> {
-        self.innen.festschreiben(wert)
     }
 }
 
@@ -3172,7 +3223,7 @@ pub fn app_language_speichern(app: &AppHandle, language: &str) -> Result<(), Str
 
 /// Kern von [`app_language_speichern`].
 pub(crate) fn app_language_speichern_in(
-    ablage: &impl EinstellungsAblage,
+    ablage: &impl ErsetzbareAblage,
     zaehler: &crate::app_context::berechtigung::Zaehler,
     language: &str,
 ) -> Result<(), String> {
@@ -4778,67 +4829,102 @@ mod tests {
             .any(|key| key.starts_with("meeting_mcp")));
     }
 
-    /// Speicher und echte Datei wie beim Store-Plugin, aber ohne dessen verzoegertes Schreiben.
-    /// `geschrieben` zaehlt, wie oft sich der Stand im Speicher geaendert hat.
-    struct SprachAblage {
-        speicher: std::cell::RefCell<Option<serde_json::Value>>,
+    /// Speicher und echte Datei wie beim Store-Plugin. `stoerung` laeuft vor jedem Ersetzen mit
+    /// dessen Nummer (ab 1) und sagt, ob es gelingt.
+    struct SprachAblage<'a> {
+        speicher: std::cell::RefCell<Eintraege>,
+        ersetzt: std::cell::Cell<u32>,
         geschrieben: std::cell::Cell<u32>,
         datei: std::path::PathBuf,
+        stoerung: Box<dyn Fn(&SprachAblage, u32) -> bool + 'a>,
     }
 
-    impl SprachAblage {
-        fn mit(language: &str, datei: std::path::PathBuf) -> Self {
+    impl<'a> SprachAblage<'a> {
+        fn mit(
+            language: &str,
+            datei: std::path::PathBuf,
+            stoerung: impl Fn(&SprachAblage, u32) -> bool + 'a,
+        ) -> Self {
             let mut settings = get_default_settings();
             settings.app_language = language.into();
+            let mut speicher = Eintraege::new();
+            speicher.insert("settings".into(), serde_json::to_value(settings).unwrap());
+            speicher.insert("update_spaeter".into(), serde_json::json!({"bis": 1}));
             Self {
-                speicher: std::cell::RefCell::new(Some(serde_json::to_value(settings).unwrap())),
+                speicher: std::cell::RefCell::new(speicher),
+                ersetzt: Default::default(),
                 geschrieben: Default::default(),
                 datei,
+                stoerung: Box::new(stoerung),
             }
         }
         fn im_speicher(&self) -> String {
-            self.speicher.borrow().as_ref().unwrap()["app_language"]
-                .as_str()
-                .unwrap()
-                .to_string()
+            let wert = self.lesen().unwrap();
+            wert["app_language"].as_str().unwrap().to_string()
         }
         fn auf_platte(&self) -> serde_json::Value {
             serde_json::from_slice(&std::fs::read(&self.datei).unwrap()).unwrap()
         }
+        fn sprache_nach_neustart(&self) -> serde_json::Value {
+            self.auf_platte()["settings"]["app_language"].clone()
+        }
+        /// Das verzoegerte Schreiben des Plugins: der Stand im Speicher, nicht atomar.
+        fn plugin_schreibt(&self) {
+            let bytes = serde_json::to_vec_pretty(&*self.speicher.borrow()).unwrap();
+            std::fs::write(&self.datei, bytes).unwrap();
+        }
     }
 
-    impl EinstellungsAblage for SprachAblage {
+    impl EinstellungsAblage for SprachAblage<'_> {
         fn lesen(&self) -> Option<serde_json::Value> {
-            self.speicher.borrow().clone()
+            self.speicher.borrow().get("settings").cloned()
         }
         fn schreiben(&self, wert: serde_json::Value) {
             self.geschrieben.set(self.geschrieben.get() + 1);
-            *self.speicher.borrow_mut() = Some(wert);
+            // Ein faelliges Schreiben des Plugins kommt der Uebernahme gerade noch zuvor.
+            if self.ersetzt.get() == 1 {
+                self.plugin_schreibt();
+            }
+            self.speicher.borrow_mut().insert("settings".into(), wert);
         }
         fn spiegeln(&self, _: &AppSettings) -> Result<(), String> {
             Ok(())
         }
-        fn festschreiben(&self, wert: &serde_json::Value) -> Result<(), String> {
-            let andere = vec![("update_spaeter".to_string(), serde_json::json!({"bis": 1}))];
-            datei_ersetzen(&self.datei, andere, wert)
+    }
+
+    impl ErsetzbareAblage for SprachAblage<'_> {
+        fn eintraege(&self) -> Eintraege {
+            self.speicher.borrow().clone()
+        }
+        fn ersetzen(&self, eintraege: &Eintraege) -> Result<(), String> {
+            self.ersetzt.set(self.ersetzt.get() + 1);
+            if !(self.stoerung)(self, self.ersetzt.get()) {
+                return Err("Datentraeger voll".into());
+            }
+            datei_ersetzen(&self.datei, eintraege)
+        }
+        fn von_platte(&self) -> Option<serde_json::Value> {
+            aus_datei(&self.datei)
         }
     }
 
-    /// lva#1265: Die Sprache gilt erst als gespeichert, wenn sie auf der Platte steht.
+    /// lva#1265: Die Sprache steht nach der Bestaetigung auf der Platte, auch wenn das Plugin
+    /// zwischen Ersetzen und Uebernehmen noch den alten Stand schreibt.
     #[test]
-    fn sprache_wird_erst_nach_dem_festschreiben_bestaetigt() {
+    fn sprache_steht_nach_der_bestaetigung_auf_der_platte() {
         let zaehler = crate::app_context::berechtigung::Zaehler::neu();
         let ordner = tempfile::tempdir().unwrap();
-        let ablage = SprachAblage::mit("fr", ordner.path().join("neu").join("settings.json"));
+        let datei = ordner.path().join("neu").join("settings.json");
+        let ablage = SprachAblage::mit("fr", datei, |_, _| true);
         assert_eq!(app_language_speichern_in(&ablage, &zaehler, "de"), Ok(()));
         assert_eq!(ablage.im_speicher(), "de");
-        assert_eq!(ablage.auf_platte()["settings"]["app_language"], "de");
+        assert_eq!(ablage.sprache_nach_neustart(), "de");
         // Andere Eintraege derselben Datei bleiben stehen.
         assert_eq!(ablage.auf_platte()["update_spaeter"]["bis"], 1);
     }
 
-    /// Scheitert das Ersetzen der Datei, hat sich nirgends etwas geaendert: kein Zwischenstand im
-    /// Speicher, den das verzoegerte Schreiben nachreichen koennte, und keine Reste im Ordner.
+    /// Scheitert schon das erste Ersetzen, hat sich nirgends etwas geaendert, und im Ordner
+    /// bleibt keine Zwischendatei.
     #[test]
     fn gescheitertes_speichern_der_sprache_laesst_alles_beim_alten() {
         let zaehler = crate::app_context::berechtigung::Zaehler::neu();
@@ -4847,7 +4933,7 @@ mod tests {
         let ziel = ordner.path().join("settings.json");
         std::fs::create_dir(&ziel).unwrap();
         std::fs::write(ziel.join("alt"), "alt").unwrap();
-        let ablage = SprachAblage::mit("fr", ziel.clone());
+        let ablage = SprachAblage::mit("fr", ziel.clone(), |_, _| true);
         // Reparaturen beim Laden zaehlen nicht mit.
         let _ = laden(&ablage, &zaehler);
         let vorher = ablage.geschrieben.get();
@@ -4856,6 +4942,60 @@ mod tests {
         assert_eq!(ablage.geschrieben.get(), vorher);
         assert_eq!(std::fs::read(ziel.join("alt")).unwrap(), b"alt");
         assert_eq!(std::fs::read_dir(ordner.path()).unwrap().count(), 1);
+    }
+
+    /// Das Plugin hat den alten Stand nachgereicht, und das zweite Ersetzen scheitert: gemeldet
+    /// wird der Fehler, und Speicher und Platte tragen beide die alte Sprache.
+    #[test]
+    fn scheitert_das_zweite_ersetzen_folgt_der_speicher_der_platte() {
+        let zaehler = crate::app_context::berechtigung::Zaehler::neu();
+        let ordner = tempfile::tempdir().unwrap();
+        let datei = ordner.path().join("settings.json");
+        let ablage = SprachAblage::mit("fr", datei, |_, nummer| nummer == 1);
+        assert!(app_language_speichern_in(&ablage, &zaehler, "de").is_err());
+        assert_eq!(ablage.im_speicher(), "fr");
+        assert_eq!(ablage.sprache_nach_neustart(), "fr");
+    }
+
+    /// Steht die neue Sprache trotz gescheitertem zweiten Ersetzen auf der Platte, gilt sie.
+    #[test]
+    fn neue_sprache_auf_der_platte_gilt_auch_ohne_zweites_ersetzen() {
+        let zaehler = crate::app_context::berechtigung::Zaehler::neu();
+        let ordner = tempfile::tempdir().unwrap();
+        let datei = ordner.path().join("settings.json");
+        let ablage = SprachAblage::mit("fr", datei, |ablage, nummer| {
+            if nummer == 2 {
+                ablage.plugin_schreibt();
+            }
+            nummer == 1
+        });
+        assert_eq!(app_language_speichern_in(&ablage, &zaehler, "de"), Ok(()));
+        assert_eq!(ablage.im_speicher(), "de");
+        assert_eq!(ablage.sprache_nach_neustart(), "de");
+    }
+
+    /// `update_spaeter` speichert ohne die Sperre der Einstellungen. Kommt der Vermerk zwischen
+    /// Lesen und Ersetzen an, steht er danach trotzdem auf der Platte.
+    #[test]
+    fn gleichzeitiger_update_vermerk_geht_beim_ersetzen_nicht_verloren() {
+        for wann in [1, 2] {
+            let zaehler = crate::app_context::berechtigung::Zaehler::neu();
+            let ordner = tempfile::tempdir().unwrap();
+            let datei = ordner.path().join("settings.json");
+            let ablage = SprachAblage::mit("fr", datei, move |ablage, nummer| {
+                if nummer == wann {
+                    let vermerk = serde_json::json!({"bis": 2});
+                    let mut speicher = ablage.speicher.borrow_mut();
+                    speicher.insert("update_spaeter".into(), vermerk);
+                    drop(speicher);
+                    ablage.plugin_schreibt();
+                }
+                true
+            });
+            assert_eq!(app_language_speichern_in(&ablage, &zaehler, "de"), Ok(()));
+            assert_eq!(ablage.auf_platte()["update_spaeter"]["bis"], 2, "{wann}");
+            assert_eq!(ablage.sprache_nach_neustart(), "de", "{wann}");
+        }
     }
 
     /// A2: der Schalter „privat“ ist ohne Zutun AUS (auch bei einer settings.json

@@ -7,16 +7,16 @@ use crate::commands::pages;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const COLLECTION_PAGE: &str = "page";
 pub const COLLECTION_SETTINGS: &str = "settings";
 pub const SETTINGS_OBJECT_ID: &str = "app";
 
 /// Einstellungen, die zwischen Geräten gleich sein sollen. Pfade, Ports,
-/// Tastenkürzel, Geräte- und Engine-Wahl bleiben gerätespezifisch, ebenso die Sprache der
-/// Oberfläche (`app_language`): Nur eine Wahl an diesem Gerät ändert sie (lva#1265).
+/// Tastenkürzel, Geräte- und Engine-Wahl bleiben gerätespezifisch.
 pub const SYNCED_SETTINGS: &[&str] = &[
+    "app_language",
     "theme",
     "custom_words",
     "tts_seed",
@@ -141,46 +141,6 @@ pub fn settings_subset(all: &Value) -> Value {
         }
     }
     Value::Object(m)
-}
-
-/// Hash eines Server-Objekts, wie er lokal entstünde. Bei den Einstellungen zählen nur die
-/// abgeglichenen Schlüssel: Ältere Fassungen schicken weitere mit (`app_language`), die dieses
-/// Gerät verwirft. Zählten sie mit, schickten sich beide Geräte ihren Stand endlos gegenseitig.
-pub fn confirmed_hash(collection: &str, value: &Value) -> String {
-    if collection == COLLECTION_SETTINGS {
-        hash(&settings_subset(value))
-    } else {
-        hash(value)
-    }
-}
-
-/// Übernimmt einen Hash aus einer Fassung, die `app_language` noch abgeglichen hat. `lokal` ist
-/// die heutige Teilmenge. Passt der bestätigte Hash zu ihr mit irgendeiner Sprache, war der Stand
-/// gesichert und bleibt es. Sonst hielte das erste Gerät nach dem Update seine Einstellungen für
-/// geändert, lüde sie hoch und verdrängte die eines anderen Geräts. Echte Änderungen bleiben offen.
-pub fn adopt_legacy_settings_hash(confirmed: &mut String, lokal: &Value, stored_language: &str) {
-    let neu = hash(lokal);
-    if *confirmed == neu {
-        return;
-    }
-    let bekannt: Vec<Value> =
-        serde_json::from_str(include_str!("../../../src/i18n/languages.json")).unwrap_or_default();
-    let mut codes = bekannt.iter().filter_map(|l| l["code"].as_str());
-    let passt = |code: &str| {
-        let mut alt = lokal.clone();
-        alt["app_language"] = json!(code);
-        hash(&alt) == *confirmed
-    };
-    if passt(stored_language) || codes.any(passt) {
-        *confirmed = neu;
-    }
-}
-
-/// [`adopt_legacy_settings_hash`] mit den Einstellungen dieser App.
-pub fn adopt_legacy_settings(app: &AppHandle, confirmed: &mut String) {
-    let settings = crate::settings::get_settings(app);
-    let lokal = settings_subset(&serde_json::to_value(&settings).unwrap_or(Value::Null));
-    adopt_legacy_settings_hash(confirmed, &lokal, &settings.app_language);
 }
 
 /// Upload-Stand: fehlend oder leer ist `null`, kaputt wird zurückgehalten.
@@ -396,17 +356,8 @@ pub fn conflict_copy(
 
 /// Empfangene Einstellungen anwenden: nur die Allowlist, alles andere bleibt.
 pub fn apply_settings(app: &AppHandle, value: &Value) -> Result<(), String> {
-    let merged = merge_settings(&crate::settings::get_settings(app), value)?;
-    crate::settings::write_settings(app, merged);
-    Ok(())
-}
-
-/// Kern von [`apply_settings`], ohne App.
-fn merge_settings(
-    current: &crate::settings::AppSettings,
-    value: &Value,
-) -> Result<crate::settings::AppSettings, String> {
-    let mut all = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    let current = crate::settings::get_settings(app);
+    let mut all = serde_json::to_value(&current).map_err(|e| e.to_string())?;
     let Value::Object(incoming) = value else {
         return Err("Einstellungen: kein Objekt".into());
     };
@@ -417,7 +368,17 @@ fn merge_settings(
             }
         }
     }
-    serde_json::from_value(all).map_err(|e| format!("Einstellungen unlesbar: {e}"))
+    let merged: crate::settings::AppSettings =
+        serde_json::from_value(all).map_err(|e| format!("Einstellungen unlesbar: {e}"))?;
+    let neue_sprache = merged.app_language != current.app_language;
+    crate::settings::write_settings(app, merged);
+    // Oberfläche und Tray folgen auch nach einer Wiederherstellung, die sonst kein Ereignis
+    // sendet (lva#1265).
+    let _ = app.emit(super::engine::EVENT_CHANGED, ());
+    if neue_sprache && app.try_state::<tauri::tray::TrayIcon>().is_some() {
+        crate::tray::update_tray_menu(app, None);
+    }
+    Ok(())
 }
 
 /// Vergleicht zwei Seiten-Objekte auf den Inhalt, den ein Mensch verliert:
@@ -453,62 +414,6 @@ mod tests {
         let all = json!({"tts_seed": 42, "tts_fish_dir": "C:/fish", "theme": "dark", "tts_port": 8080, "bindings": {}});
         let sub = settings_subset(&all);
         assert_eq!(sub, json!({"tts_seed": 42, "theme": "dark"}));
-    }
-
-    /// lva#1265: Eine ältere Fassung oder Sicherung schickt `app_language` noch mit. Die Sprache
-    /// dieses Geräts bleibt, alles Abgeglichene kommt an.
-    #[test]
-    fn sprache_einer_aelteren_fassung_ueberschreibt_nichts() {
-        let mut current = crate::settings::get_default_settings();
-        current.app_language = "de".into();
-        current.tts_seed = 1;
-        let alt = json!({"app_language": "fr", "tts_seed": 42});
-        let merged = merge_settings(&current, &alt).unwrap();
-        assert_eq!(merged.app_language, "de");
-        assert_eq!(merged.tts_seed, 42);
-        assert_eq!(settings_subset(&alt), json!({"tts_seed": 42}));
-    }
-
-    /// Nach dem Übernehmen eines alten Standes ist nichts mehr offen, sonst schickten sich eine
-    /// alte und eine neue Fassung ihre Einstellungen in jedem Lauf gegenseitig.
-    #[test]
-    fn alter_einstellungsstand_loest_keinen_endlosen_abgleich_aus() {
-        let mut current = crate::settings::get_default_settings();
-        current.app_language = "de".into();
-        let mut alt = settings_subset(&serde_json::to_value(&current).unwrap());
-        alt["app_language"] = json!("fr");
-        let merged = merge_settings(&current, &alt).unwrap();
-        let lokal = hash(&settings_subset(&serde_json::to_value(&merged).unwrap()));
-        assert_eq!(confirmed_hash(COLLECTION_SETTINGS, &alt), lokal);
-        // Gegenprobe: Mit dem ganzen Objekt bliebe der Stand offen.
-        assert_ne!(hash(&alt), lokal);
-        // Andere Sammlungen zählen weiter vollständig.
-        assert_eq!(confirmed_hash(COLLECTION_PAGE, &alt), hash(&alt));
-    }
-
-    /// Erster Lauf nach dem Update: Ein gesicherter Stand bleibt gesichert, auch mit einer Sprache
-    /// aus dem System („de-AT“) oder nach einem Sprachwechsel. Eine echte Änderung bleibt offen.
-    #[test]
-    fn update_macht_gesicherte_einstellungen_nicht_zur_aenderung() {
-        let lokal = json!({"theme": "dark", "tts_seed": 42});
-        let mit = |sprache: &str, seed: i64| {
-            hash(&json!({"app_language": sprache, "theme": "dark", "tts_seed": seed}))
-        };
-        for (bestaetigt, gespeichert) in [
-            (mit("de-AT", 42), "de-AT"),
-            (mit("fr", 42), "de"),
-            (mit("zh-TW", 42), "en"),
-        ] {
-            let mut h = bestaetigt;
-            adopt_legacy_settings_hash(&mut h, &lokal, gespeichert);
-            assert_eq!(h, hash(&lokal));
-        }
-        let mut geaendert = mit("de", 41);
-        adopt_legacy_settings_hash(&mut geaendert, &lokal, "de");
-        assert_eq!(geaendert, mit("de", 41));
-        let mut neu = hash(&lokal);
-        adopt_legacy_settings_hash(&mut neu, &lokal, "de");
-        assert_eq!(neu, hash(&lokal));
     }
 
     #[test]

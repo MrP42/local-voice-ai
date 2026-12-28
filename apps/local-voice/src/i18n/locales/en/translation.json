@@ -4538,7 +4538,8 @@
     "title": "Application Language",
     "description": "Change the language of the Local Voice AI interface",
     "notReleased": "{{language}} – shown in English for now",
-    "saveFailed": "The language could not be saved. Your previous setting still applies."
+    "saveFailed": "The language could not be saved. Your previous setting still applies.",
+    "saveUnclear": "No response while saving the language. The saved setting is shown."
   },
   "languageNotice": {
     "title": "Interface shown in English",
