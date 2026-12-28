@@ -201,8 +201,8 @@ export async function addToLibrary(
   if (file.kind === "audio") {
     const imported = await commands.libraryAudioImport(book.id, file.path);
     if (imported.status !== "ok") {
-      // Neues Buch ohne jede Fassung wieder entfernen.
-      if (!current) await commands.libraryDelete(book.id);
+      // Nie den Buchordner löschen (lva#1284): er kann schon die Audiodatei oder
+      // fremde Dateien enthalten. Das leere Buch bleibt sichtbar stehen.
       throw new ImportError(imported.error);
     }
     book = imported.data;
@@ -591,7 +591,7 @@ export async function addAudioGroup(
   const hadAudio = !!current?.audio;
   const imported = await commands.libraryAudioImportTracks(book.id, paths, append);
   if (imported.status !== "ok") {
-    if (!current) await commands.libraryDelete(book.id);
+    // Nie den Buchordner löschen (lva#1284), siehe Einzelimport.
     throw new ImportError(imported.error);
   }
   book = imported.data;

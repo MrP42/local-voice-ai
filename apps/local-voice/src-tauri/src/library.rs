@@ -305,8 +305,12 @@ fn import_target_book(dir: &Path) -> Result<LibraryBook, String> {
         return Ok(book);
     }
     match dir.join("buch.json").try_exists() {
-        Ok(false) => Err("Buch nicht gefunden.".into()),
-        _ => Err("Die Buchdaten sind gerade nicht lesbar. Das Hörbuch wurde nicht übernommen; bitte später erneut versuchen.".into()),
+        Ok(false) => Err(
+            "Audiodatei geändert, Bucheintrag fehlgeschlagen: Buch nicht gefunden.".into(),
+        ),
+        _ => Err("Audiodatei geändert, Bucheintrag fehlgeschlagen: Die Buchdaten sind gerade \
+                  nicht lesbar. Bitte später erneut importieren."
+            .into()),
     }
 }
 
@@ -495,6 +499,40 @@ fn book_locks(ids: &[&str]) -> Vec<std::sync::Arc<Mutex<()>>> {
         .collect()
 }
 
+/// Zwischenordner `<prefix><stamp>` exklusiv anlegen (lva#1284): ein schon
+/// vorhandener Ordner gleichen Namens wird nie mitbenutzt, sondern der nächste
+/// freie (`<prefix><stamp>-<n>`) gewählt. Nur so angelegte Ordner räumt der
+/// Aufrufer später auf.
+fn fresh_work_dir(parent: &Path, prefix: &str, stamp: i64) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    for n in 0..100u32 {
+        let dir = parent.join(if n == 0 {
+            format!("{prefix}{stamp}")
+        } else {
+            format!("{prefix}{stamp}-{n}")
+        });
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Kein freier Zwischenordner".into())
+}
+
+/// Nur die eigenen Dateien aus einem eigenen Zwischenordner entfernen, dann den
+/// leeren Ordner; fremder Inhalt bleibt stehen.
+fn clear_own(dir: &Path, names: &[String]) {
+    for name in names {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    if let Err(e) = std::fs::remove_dir(dir) {
+        if dir.exists() {
+            log::warn!("Zwischenordner nicht gelöscht: {e}");
+        }
+    }
+}
+
 /// Kopiert die Quellen der Reihe nach als `teil_<start>.<ext>` … in den
 /// Zwischenordner `stage` (jede Datei als `.part`, dann umbenannt). Der Bestand
 /// bleibt unberührt.
@@ -530,7 +568,11 @@ fn commit_staged(
     replace: bool,
     write: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
-    let alt = audio_dir.join(format!(".alt-{}", now_ms() as i64));
+    let alt = if replace {
+        fresh_work_dir(audio_dir, ".alt-", now_ms() as i64)?
+    } else {
+        PathBuf::new()
+    };
     let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
     let undo = |parked: &[(PathBuf, PathBuf)], placed: &[(PathBuf, PathBuf)], err: String| {
@@ -545,7 +587,9 @@ fn commit_staged(
                 failed.push(format!("{}: {e}", orig.display()));
             }
         }
-        let _ = std::fs::remove_dir(&alt);
+        if replace {
+            let _ = std::fs::remove_dir(&alt);
+        }
         if failed.is_empty() {
             err
         } else {
@@ -553,7 +597,6 @@ fn commit_staged(
         }
     };
     if replace {
-        std::fs::create_dir_all(&alt).map_err(|e| e.to_string())?;
         for entry in std::fs::read_dir(audio_dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if !is_audio_part(&path) {
@@ -586,8 +629,14 @@ fn commit_staged(
     }
     let mut warnings = Vec::new();
     if replace {
-        if let Err(e) = std::fs::remove_dir_all(&alt) {
-            warnings.push(format!("Alte Hörbuch-Dateien nicht gelöscht: {e}"));
+        // Nur die selbst beiseitegelegten Dateien, dann den eigenen Ordner.
+        for (_, in_alt) in &parked {
+            if let Err(e) = std::fs::remove_file(in_alt) {
+                warnings.push(format!("Alte Hörbuch-Datei nicht gelöscht: {e}"));
+            }
+        }
+        if let Err(e) = std::fs::remove_dir(&alt) {
+            warnings.push(format!("Zwischenordner nicht gelöscht: {e}"));
         }
     }
     Ok(warnings)
@@ -621,7 +670,13 @@ fn import_tracks_core(
     } else {
         1
     };
-    let stage = audio_dir.join(format!(".neu-{}", now_ms() as i64));
+    let mut own = Vec::with_capacity(sources.len() * 2);
+    for (i, source) in sources.iter().enumerate() {
+        let file = part_name(start + i as u32, &audio_ext(source)?);
+        own.push(format!("{file}.part"));
+        own.push(file);
+    }
+    let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64)?;
     let outcome = (|| -> Result<(LibraryBook, Vec<String>), String> {
         let tracks = stage_tracks(&stage, sources, start)?;
         let files: Vec<String> = tracks.iter().map(|t| t.file.clone()).collect();
@@ -637,11 +692,7 @@ fn import_tracks_core(
         let fresh = read_book(&dir).ok_or_else(|| "Buch unlesbar.".to_string())?;
         Ok((fresh, warnings))
     })();
-    if let Err(e) = std::fs::remove_dir_all(&stage) {
-        if stage.exists() {
-            log::warn!("Zwischenordner nicht gelöscht: {e}");
-        }
-    }
+    clear_own(&stage, &own);
     let (book, warnings) = outcome?;
     for w in warnings {
         log::warn!("{w}");
@@ -1315,6 +1366,34 @@ fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<(), String
     Ok(())
 }
 
+/// Liegt unter `dir` ein Buchordner ohne `buch.json` (sicher festgestellt, nicht
+/// nur unlesbar), wird er samt Inhalt unter `.verwaist-<id>-<ms>` im
+/// Bibliotheksordner abgelegt, nie ersetzend, nie gelöscht (lva#1284). `true`:
+/// der Name ist jetzt frei.
+pub(crate) fn orphan_aside(root: &Path, dir: &Path, id: &str) -> Result<bool, String> {
+    let is_dir = std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    if !is_dir || !matches!(dir.join("buch.json").try_exists(), Ok(false)) {
+        return Ok(false);
+    }
+    let stamp = now_ms() as i64;
+    for n in 0..50u32 {
+        let name = if n == 0 {
+            format!(".verwaist-{id}-{stamp}")
+        } else {
+            format!(".verwaist-{id}-{stamp}-{n}")
+        };
+        match crate::buch_dateien::verschieben_ohne_ersetzen(dir, &root.join(&name)) {
+            Ok(()) => {
+                log::warn!("Buchordner ohne Buchdaten beiseitegelegt: {name}");
+                return Ok(true);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Verwaisten Buchordner nicht beiseitelegbar: {e}")),
+        }
+    }
+    Err("Verwaisten Buchordner nicht beiseitelegbar: kein freier Name".into())
+}
+
 /// Bücher aus dem Papierkorb zurückholen. Ein Buch, dessen Kennung inzwischen
 /// wieder belegt ist, bleibt im Papierkorb (Fehlermeldung nennt es).
 fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
@@ -1334,8 +1413,19 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
         }
         let to = book_dir(root, id)?;
         if to.exists() {
-            blocked.push(id.clone());
-            continue;
+            // Ein Ordner ohne Buchdaten (Rest eines gescheiterten Imports) wird
+            // gesichert beiseitegelegt, statt das Zurückholen zu blockieren (lva#1284).
+            match orphan_aside(root, &to, id) {
+                Ok(true) => {}
+                Ok(false) => {
+                    blocked.push(id.clone());
+                    continue;
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
         }
         // Unterbrochene endgültige Löschung: erst abschließen, nie ein halb
         // gelöschtes Buch zurückholen.
@@ -2158,8 +2248,7 @@ fn merge_audio_in(
     } else {
         next_part_number(&target_audio_dir, &tracks)
     };
-    let stage = target_audio_dir.join(format!(".neu-{}", now_ms() as i64));
-    std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
+    let stage = fresh_work_dir(&target_audio_dir, ".neu-", now_ms() as i64)?;
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
     let rollback = |moved: &[(PathBuf, PathBuf)]| {
         for (from, to) in moved.iter().rev() {
@@ -2167,7 +2256,8 @@ fn merge_audio_in(
                 log::warn!("Zurückrollen von {} fehlgeschlagen: {e}", from.display());
             }
         }
-        let _ = std::fs::remove_dir_all(&stage);
+        // Eigener, exklusiv angelegter Ordner; nach dem Zurückrollen leer.
+        let _ = std::fs::remove_dir(&stage);
     };
     let mut added: Vec<AudioTrack> = Vec::new();
     for (dir, book) in &sources {
@@ -2245,7 +2335,7 @@ fn merge_audio_in(
             return Err(e);
         }
     };
-    let _ = std::fs::remove_dir_all(&stage);
+    let _ = std::fs::remove_dir(&stage);
     for w in &warnings {
         log::warn!("{w}");
     }
@@ -2359,10 +2449,9 @@ mod tests {
     #[test]
     fn import_never_deletes_a_book_whose_data_is_missing() {
         let dir = import_dir("fehlt");
-        assert_eq!(
-            import_target_book(&dir).unwrap_err(),
-            "Buch nicht gefunden."
-        );
+        let err = import_target_book(&dir).unwrap_err();
+        assert!(err.starts_with("Audiodatei geändert"), "{err}");
+        assert!(err.contains("nicht gefunden"), "{err}");
         assert!(
             dir.join("audio").join("hoerbuch.mp3").is_file(),
             "Ordner bleibt"
@@ -2391,6 +2480,105 @@ mod tests {
         assert!(err.contains("nicht lesbar"), "{err}");
         assert!(dir.join("audio").join("hoerbuch.mp3").is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fresh_work_dir_never_reuses_a_foreign_folder() {
+        let dir = import_dir("zwischen");
+        let audio = dir.join("audio");
+        std::fs::create_dir(audio.join(".neu-7")).unwrap();
+        std::fs::write(audio.join(".neu-7").join("fremd.mp3"), b"fremd").unwrap();
+        let own = fresh_work_dir(&audio, ".neu-", 7).unwrap();
+        assert_eq!(own, audio.join(".neu-7-1"));
+        clear_own(&own, &["teil_001.mp3".into()]);
+        assert!(!own.exists());
+        assert_eq!(std::fs::read(audio.join(".neu-7").join("fremd.mp3")).unwrap(), b"fremd");
+        // Fremder Inhalt im eigenen Ordner bleibt ebenfalls stehen.
+        let own = fresh_work_dir(&audio, ".neu-", 7).unwrap();
+        std::fs::write(own.join("fremd.txt"), b"x").unwrap();
+        clear_own(&own, &[]);
+        assert!(own.join("fremd.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_tracks_leaves_foreign_staging_and_replaces_only_its_own() {
+        let root = import_dir("mehrteil");
+        let id = "book_1";
+        let dir = root.join(id);
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        write_book(
+            &dir,
+            &LibraryBook {
+                id: id.into(),
+                title: "Buch".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let src = root.join("quelle.mp3");
+        std::fs::write(&src, b"neu").unwrap();
+        let book = import_tracks_core(&root, id, &[src.clone()], false).unwrap();
+        let file = book.audio.as_ref().unwrap().tracks[0].file.clone();
+        assert_eq!(std::fs::read(dir.join("audio").join(&file)).unwrap(), b"neu");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.join("audio"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_sets_an_orphan_folder_aside_instead_of_blocking() {
+        let root = import_dir("rueckholen");
+        let id = "book_2";
+        let trash = root.join(TRASH).join(id);
+        std::fs::create_dir_all(&trash).unwrap();
+        write_book(
+            &trash,
+            &LibraryBook {
+                id: id.into(),
+                title: "Zurück".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Rest eines gescheiterten Imports: Ordner mit Audio, ohne buch.json.
+        std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+        std::fs::write(root.join(id).join("audio").join("hoerbuch.mp3"), b"rest").unwrap();
+        let restored = restore_in(&root, &[id.to_string()]).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert!(root.join(id).join("buch.json").is_file());
+        let aside: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".verwaist-book_2-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(
+            std::fs::read(aside[0].path().join("audio").join("hoerbuch.mp3")).unwrap(),
+            b"rest"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_still_blocks_on_unreadable_book_data() {
+        let root = import_dir("rueckholen-kaputt");
+        let id = "book_3";
+        let trash = root.join(TRASH).join(id);
+        std::fs::create_dir_all(&trash).unwrap();
+        write_book(&trash, &LibraryBook { id: id.into(), ..Default::default() }).unwrap();
+        std::fs::create_dir_all(root.join(id)).unwrap();
+        std::fs::write(root.join(id).join("buch.json"), b"{kaputt").unwrap();
+        let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+        assert!(err.contains(id), "{err}");
+        assert_eq!(std::fs::read(root.join(id).join("buch.json")).unwrap(), b"{kaputt");
+        assert!(trash.join("buch.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn book(title: &str, authors: &[&str], isbn: Option<&str>) -> LibraryBook {
