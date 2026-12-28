@@ -92,7 +92,10 @@ async function setup(
               if (HANG && !(window as any).__late) return new Promise(() => {});
               if (HANG) await (window as any).__late;
               if (FAIL) throw "Datenträger voll";
-              sessionStorage.setItem("__stored", String(args?.language));
+              sessionStorage.setItem(
+                "__stored",
+                (window as any).__after ?? String(args?.language),
+              );
               return null;
             }
             if (cmd === "get_app_settings" || cmd === "get_default_settings") {
@@ -334,12 +337,11 @@ test("ein verspätet gelesener Stand überholt die Sprachwahl nicht", async ({
   });
   const held = () => page.evaluate(() => (window as any).__held);
   await expect.poll(held).toBeGreaterThan(0);
+  // Nur dieser Leser hängt, spätere bekommen ihre Antwort sofort.
+  await page.evaluate(() => ((window as any).__hold = null));
   await page.getByRole("button", { name: "Auf Deutsch umstellen" }).click();
   await expect(html(page)).toHaveAttribute("lang", "de");
-  await page.evaluate(() => {
-    (window as any).__hold = null;
-    (window as any).__release();
-  });
+  await page.evaluate(() => (window as any).__release());
   await expect.poll(held).toBe(0);
   await expect(html(page)).toHaveAttribute("lang", "de");
   await expect(notice(page)).toHaveCount(0);
@@ -484,6 +486,76 @@ test("keine Antwort: nach zehn Sekunden ist die Auswahl frei, eine späte Antwor
   await page.evaluate(() => (window as any).__answer());
   await expect(html(page)).toHaveAttribute("lang", "de");
   await expect(notice(page)).toHaveCount(0);
+});
+
+test("eine hängende Wahl überschreibt die spätere nicht", async ({ page }) => {
+  await setup(page, {
+    stored: "de",
+    hangWrite: true,
+    local: { "lva.ui.section": "settings", "lva.ui.settings.tab": "app" },
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.clock.install();
+  await page.goto("/");
+  const select = page.getByRole("combobox", { name: "Anwendungssprache" });
+  await expect(select).toContainText("Deutsch (German)");
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__late = new Promise<void>((resolve) => (w.__answer = resolve));
+  });
+  const choose = async (name: string) => {
+    await select.click();
+    await page.getByRole("option", { name }).click();
+    await expect(select).toBeDisabled();
+  };
+  await choose("English (English)");
+  await page.clock.runFor(10_001);
+  await expect(select).toBeEnabled();
+  await choose("Deutsch (German)");
+  // Die zweite Wahl wartet, bis die erste beantwortet ist.
+  expect(await writes(page)).toEqual([
+    ["change_app_language_setting", { language: "en" }],
+  ]);
+  await page.evaluate(() => (window as any).__answer());
+  await expect
+    .poll(() => writes(page))
+    .toEqual([
+      ["change_app_language_setting", { language: "en" }],
+      ["change_app_language_setting", { language: "de" }],
+    ]);
+  await expect(select).toBeEnabled();
+  await expect(html(page)).toHaveAttribute("lang", "de");
+  await expect(select).toContainText("Deutsch (German)");
+});
+
+test("bringt der Abgleich vor der Antwort eine andere Sprache, gilt die gespeicherte", async ({
+  page,
+}) => {
+  await setup(page, {
+    stored: "en",
+    hangWrite: true,
+    local: {
+      "lva.ui.section": "settings",
+      "lva.ui.settings.tab": "app",
+    },
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/");
+  await page.evaluate(() => {
+    const w = window as any;
+    // Der Kern speichert „de“, der Abgleich danach „fr“; erst dann kommt die Antwort an.
+    w.__late = new Promise<void>((resolve) => (w.__answer = resolve));
+    w.__after = "fr";
+  });
+  const select = page.getByRole("combobox", { name: "Application Language" });
+  await select.click();
+  await page.getByRole("option", { name: "Deutsch (German)" }).click();
+  await expect.poll(async () => (await writes(page)).length).toBe(1);
+  await page.evaluate(() => (window as any).__answer());
+  await expect(notice(page)).toBeVisible();
+  await expect(select).toContainText("Français (French)");
+  await expect(html(page)).toHaveAttribute("lang", "en");
+  await expect.poll(() => preference(page)).toBe("fr");
 });
 
 test("voller Speicher: die Bestätigung schließt den Hinweis ohne Fehler", async ({

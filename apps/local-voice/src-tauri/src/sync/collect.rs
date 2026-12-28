@@ -376,7 +376,10 @@ pub fn apply_settings(app: &AppHandle, value: &Value) -> Result<(), String> {
     // sendet (lva#1265).
     let _ = app.emit(super::engine::EVENT_CHANGED, ());
     if neue_sprache && app.try_state::<tauri::tray::TrayIcon>().is_some() {
-        crate::tray::update_tray_menu(app, None);
+        // Nur einreihen, nicht warten: Der Aufrufer hält die Seitensperre, auf die der
+        // Hauptthread gerade warten kann, und Menüs entstehen nur dort.
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || crate::tray::update_tray_menu(&app2, None));
     }
     Ok(())
 }

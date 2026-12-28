@@ -38,7 +38,7 @@ import { ShellProfil, useShellKuerzel } from "./components/shell/ShellProfil";
 import { ModelUpdateGate } from "./components/llm/ModelUpdateGate";
 import { IntroTour } from "./components/intro-tour/IntroTour";
 import { LanguageNotice } from "./components/LanguageNotice";
-import { syncLanguageFromSettings } from "@/i18n";
+import { showStoredLanguage } from "@/i18n/chooseLanguage";
 import {
   startFirstRunDictation,
   useFirstRunModelSelection,
@@ -343,15 +343,14 @@ function App() {
 
   // Der Geraete-Sync hat Einstellungen von einem anderen Geraet uebernommen:
   // den Store neu lesen, sonst zeigt die Oberflaeche den alten Stand.
-  const refreshSettings = useSettingsStore((state) => state.refreshSettings);
   useEffect(() => {
     const unlisten = listen("sync-changed", () => {
-      void refreshSettings().then(syncLanguageFromSettings);
+      void showStoredLanguage();
     });
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, [refreshSettings]);
+  }, []);
 
   // Listen for paste failures and show a toast.
   // The technical error detail is logged to the app log on the Rust side

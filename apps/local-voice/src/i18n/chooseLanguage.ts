@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import i18n, { syncLanguageFromSettings } from "@/i18n";
+import i18n, { showLanguage } from "@/i18n";
 import { commands } from "@/bindings";
 import { richtlinienText } from "@/lib/firmenrichtlinie";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -18,21 +18,26 @@ const save = async (code: string): Promise<unknown> => {
   }
 };
 
-/** Auswahl, Hinweis und Oberfläche auf den gespeicherten Stand bringen. */
-const showStoredLanguage = async () => {
+/** Liest die Einstellungen neu; Auswahl, Hinweis und Oberfläche zeigen denselben Stand. */
+export const showStoredLanguage = async () => {
   await useSettingsStore.getState().refreshSettings();
-  await syncLanguageFromSettings();
+  await showLanguage(useSettingsStore.getState().settings?.app_language);
 };
 
+// Eine Wahl geht erst an den Kern, wenn die vorige beantwortet ist: Eine hängende frühere kann
+// eine spätere so nicht überschreiben.
+let lastAnswer: Promise<unknown> = Promise.resolve();
+
 /**
- * Speichert die gewählte Sprache und stellt die Oberfläche erst um, wenn der Kern das Schreiben
- * bestätigt hat (lva#1265). Solange eine Wahl läuft, gilt keine zweite; Auswahl und Hinweis sind
- * dann gesperrt. `false`: nicht bestätigt, es gilt der gespeicherte Stand.
+ * Speichert die gewählte Sprache. Gezeigt wird danach immer, was gespeichert ist, nie die Wahl
+ * selbst: Der Abgleich kann inzwischen eine andere gebracht haben (lva#1265). Solange eine Wahl
+ * läuft, gilt keine zweite; Auswahl und Hinweis sind dann gesperrt. `false`: nicht bestätigt.
  */
 export const chooseLanguage = async (code: string): Promise<boolean> => {
   if (useLanguageChoice.getState().pending) return false;
   setChoicePending(true);
-  const answer = save(code);
+  const answer = lastAnswer.then(() => save(code));
+  lastAnswer = answer;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let error: unknown = NO_ANSWER;
   try {
@@ -42,21 +47,17 @@ export const chooseLanguage = async (code: string): Promise<boolean> => {
         timer = setTimeout(() => resolve(NO_ANSWER), ANSWER_TIMEOUT_MS);
       }),
     ]);
-    if (error === null) {
-      useSettingsStore.setState(({ settings }) =>
-        settings ? { settings: { ...settings, app_language: code } } : {},
-      );
-      await i18n.changeLanguage(code);
-    }
   } finally {
     clearTimeout(timer);
     setChoicePending(false);
   }
+  const shown = showStoredLanguage();
+  if (error !== NO_ANSWER) await shown;
   if (error === null) return true;
   console.error("Failed to save the app language:", error);
   if (error === NO_ANSWER) {
     toast.error(i18n.t("appLanguage.saveUnclear"));
-    // Der Befehl läuft im Kern weiter. Kommt er doch noch an, gilt, was dann gespeichert ist.
+    // Der Befehl läuft im Kern weiter; kommt er doch noch an, wird neu gelesen.
     void answer.then(showStoredLanguage);
     return false;
   }

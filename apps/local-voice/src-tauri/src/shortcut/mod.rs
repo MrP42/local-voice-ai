@@ -1863,8 +1863,6 @@ pub fn change_app_language_setting(app: AppHandle, language: String) -> Result<(
         return Err(format!("Sprache '{language}' ist nicht freigegeben"));
     }
 
-    // Kein `async`: Tauri fuehrt solche Befehle nacheinander aus. Eine spaetere Wahl kann eine
-    // haengende fruehere deshalb nicht ueberholen (lva#1265).
     settings::app_language_speichern(&app, &language)?;
 
     // Refresh the tray menu with the new language
