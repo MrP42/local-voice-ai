@@ -1891,7 +1891,15 @@ pub struct TtsManager {
     provider_roster: Mutex<Option<providers::speakers::RosterCache>>,
     /// Der laufende (oder zuletzt beendete) Übersetzungsauftrag. Er läuft
     /// im Hintergrund und hängt nicht am Aufrufer.
-    translate_job: Mutex<Option<TranslateJobHandle>>,
+    translate_job: Mutex<Uebersetzungen>,
+}
+
+/// Der Übersetzungsauftrag und die Startkennungen der Oberfläche (lva#1256),
+/// unter einer Sperre: Start, Abbruch und Auskunft sehen denselben Stand.
+#[derive(Default)]
+struct Uebersetzungen {
+    auftrag: Option<TranslateJobHandle>,
+    starts: crate::translator::StartBuch,
 }
 
 /// Ein Übersetzungsauftrag: Stand für die Oberfläche und der Kanal, über den
@@ -2802,6 +2810,36 @@ fn lies_uebersetzung(pfad: &std::path::Path) -> Result<Option<String>, String> {
     }
 }
 
+/// Was `tts_translate` ohne neue Rechnung liefert (lva#1256): die Korrektur dieser
+/// Seite, sonst die maschinelle Fassung. Sonst würde neu gerechnet und das Ergebnis
+/// gleich von der Korrektur verdeckt. Eine leere Korrektur ist kein Treffer; wer
+/// ausdrücklich neu übersetzt, will das Ergebnis sehen, darum wird sie entfernt.
+/// Nicht Lesbares ist kein Treffer (es bleibt stehen, siehe `translation_ablegen`).
+fn uebersetzung_fuer_start(
+    dir: &std::path::Path,
+    page_id: Option<&str>,
+    text: &str,
+    target_lang: &str,
+) -> Option<String> {
+    let text = text.trim();
+    if let Some(p) = page_id.filter(|p| !p.trim().is_empty()) {
+        let _schloss = KORREKTUR_SCHLOSS.lock().unwrap_or_else(|e| e.into_inner());
+        let pfad = dir.join(format!("{}.txt", correction_key(p, text, target_lang)));
+        match std::fs::read_to_string(&pfad) {
+            Ok(korrektur) if !korrektur.is_empty() => return Some(korrektur),
+            Ok(_) => {
+                if let Err(e) = std::fs::remove_file(&pfad) {
+                    log::warn!("empty correction not removed: {e}");
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    lies_uebersetzung(&dir.join(format!("{}.txt", translation_key(text, target_lang))))
+        .ok()
+        .flatten()
+}
+
 /// Übersetzung in `dir` für diese Seite: zuerst deren Korrektur, sonst die maschinelle.
 /// Ist eine der Dateien da, aber nicht lesbar, ist das ein Fehler (lva#1249).
 fn uebersetzung_nachschlagen(
@@ -2879,18 +2917,97 @@ fn seite_angelegt_ms(page_id: &str) -> Option<u128> {
     ziffern.parse().ok()
 }
 
+/// Eine Seite, soweit sie die Zuordnung einer v2-Datei betrifft. `stand` = `None`:
+/// nicht lesbar.
+pub(crate) struct SeitenBeleg {
+    pub id: String,
+    pub stand: Option<SeitenStand>,
+}
+
+pub(crate) struct SeitenStand {
+    original: String,
+    sprachen: Vec<String>,
+    geaendert_ms: u128,
+}
+
+fn geaendert_ms(pfad: &std::path::Path) -> Option<u128> {
+    std::fs::metadata(pfad)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|z| z.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+}
+
+/// Gespeicherter Stand der Seite in `dir`. Ohne `state.json` ist sie leer; ein alter
+/// reiner Text führt keine Sprache.
+pub(crate) fn seiten_stand(dir: &std::path::Path) -> Option<SeitenStand> {
+    let pfad = dir.join("state.json");
+    let roh = match std::fs::read_to_string(&pfad) {
+        Ok(roh) => roh,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
+    let wert: serde_json::Value = serde_json::from_str(&roh).unwrap_or_default();
+    let sprachen = wert["translatedLangs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str().map(str::to_string))
+        .collect();
+    Some(SeitenStand {
+        original: wert["text"].as_str().unwrap_or_default().to_string(),
+        sprachen,
+        // Ohne Zeit gilt die Seite als eben geändert.
+        geaendert_ms: geaendert_ms(&pfad).unwrap_or(u128::MAX),
+    })
+}
+
+/// Gehört die v2-Datei belegbar dieser Seite? Nur dann wird sie selbst übernommen:
+/// beide Zeiten sind bekannt, die Seite gab es schon, genau EINE Seite hat dieses
+/// Original und diese Sprache, und ihr Stand ist seit der Datei unverändert. Eine
+/// nicht lesbare Seite könnte die Besitzerin sein.
+fn zuordnung_eindeutig(
+    seiten: &[SeitenBeleg],
+    page_id: &str,
+    texte: &[&str],
+    target_lang: &str,
+    v2_ms: Option<u128>,
+) -> bool {
+    let (Some(v2), Some(angelegt)) = (v2_ms, seite_angelegt_ms(page_id)) else {
+        return false;
+    };
+    let mut treffer = seiten.iter().filter(|s| {
+        s.stand.as_ref().is_none_or(|st| {
+            let ohne = crate::translator::ohne_seitenmarken(&st.original);
+            (texte.contains(&st.original.trim()) || texte.contains(&ohne.trim()))
+                && st.sprachen.iter().any(|l| l == target_lang)
+        })
+    });
+    match (treffer.next(), treffer.next()) {
+        (Some(s), None) => {
+            angelegt <= v2
+                && s.id == page_id
+                && s.stand.as_ref().is_some_and(|st| st.geaendert_ms <= v2)
+        }
+        _ => false,
+    }
+}
+
 /// Übernahme der Fassung v2 als Korrektur dieser Seite (lva#1256). Bis lva#1249 lagen
 /// Korrekturen dort, ohne Seite; ohne Übernahme wären sie nach dem Umstieg auf v3 nicht
 /// mehr zu sehen. `texte[0]` ist das Original, weitere sind ältere Schreibweisen.
 ///
-/// Liefert v3 schon etwas, gilt das. Vorhandene Korrekturen werden nie ersetzt, v2-Dateien
-/// nie gelöscht. Unlesbar ist ein Fehler, nie „nicht vorhanden“. Scheitert das Ablegen,
-/// wird der Text trotzdem geliefert; das nächste Lesen übernimmt erneut.
+/// Liefert v3 schon etwas, gilt das. Selbst übernommen wird nur bei eindeutiger
+/// Zuordnung ([`zuordnung_eindeutig`]); sonst bleibt es beim Angebot. Vorhandene
+/// Korrekturen werden nie ersetzt, v2-Dateien nie gelöscht. Unlesbar ist ein Fehler,
+/// nie „nicht vorhanden“. Scheitert das Ablegen, wird der Text trotzdem geliefert;
+/// das nächste Lesen übernimmt erneut.
 fn fruehere_uebernehmen(
     dir: &std::path::Path,
     page_id: &str,
     texte: &[String],
     target_lang: &str,
+    belege: impl Fn() -> Result<Vec<SeitenBeleg>, String>,
     schreibe: impl Fn(&std::path::Path, &[u8]) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     let texte: Vec<&str> = texte
@@ -2915,14 +3032,11 @@ fn fruehere_uebernehmen(
         let Some(alt) = lies_uebersetzung(&pfad)? else {
             continue;
         };
-        // Eine Seite, die erst nach dem Schreiben dieser Datei angelegt wurde, kann nicht
-        // deren Besitzerin sein: ihr bleibt nur das Angebot.
-        let geschrieben = std::fs::metadata(&pfad)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|z| z.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis());
-        if matches!((seite_angelegt_ms(page_id), geschrieben), (Some(a), Some(g)) if a > g) {
+        let seiten = belege().unwrap_or_else(|e| {
+            log::warn!("earlier translation not assigned: {e}");
+            Vec::new()
+        });
+        if !zuordnung_eindeutig(&seiten, page_id, &texte, target_lang, geaendert_ms(&pfad)) {
             return Ok(None);
         }
         let ziel = dir.join(format!(
@@ -3074,7 +3188,7 @@ impl TtsManager {
                 provider_host,
                 provider_preview,
                 provider_roster: Mutex::new(None),
-                translate_job: Mutex::new(None),
+                translate_job: Mutex::new(Uebersetzungen::default()),
             }
         });
         manager.refresh_from_settings();
@@ -4254,60 +4368,91 @@ impl TtsManager {
         text: &str,
         target_lang: &str,
         page_id: Option<&str>,
+        kennung: Option<&str>,
     ) -> Result<String, String> {
+        use crate::translator::StartStand;
         let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err("kein Text zum Übersetzen".to_string());
-        }
-        if let Some(hit) = self.cached_translation(trimmed, target_lang) {
-            // Der Ganztext-Cache trifft: die Oberfläche bekommt trotzdem den
-            // Ablauf start + ein Abschnitt mit dem ganzen Text.
-            use crate::translator::TranslateObserver;
-            let observer = TranslateEmitter {
-                app: self.app.clone(),
-                tracker: Arc::new(crate::translator::JobTracker::new(target_lang, "")),
-                kennung: strom_kennung(trimmed, target_lang),
-            };
-            observer.started(&crate::translator::StartInfo {
-                total: 1,
-                chapters: 1,
-                total_chars: trimmed.chars().count(),
-            });
-            observer.chunk(&crate::translator::ChunkInfo {
-                index: 0,
-                total: 1,
-                chapter: 0,
-                chapters: 1,
-                chapter_title: None,
-                text: hit.clone(),
-                cached: true,
-            });
-            return Ok(hit);
-        }
         let key = translation_key(trimmed, target_lang);
-        // Läuft schon ein Auftrag für denselben Text und dieselbe Sprache,
-        // hängt sich dieser Aufruf daran an (kein Doppelstart).
         let mut done_rx = {
             let mut guard = self.translate_job.lock().unwrap();
-            let running = guard.as_ref().map(|h| h.tracker.snapshot());
-            match running {
+            let Uebersetzungen { auftrag, starts } = &mut *guard;
+            // Gesperrt (vorher abgebrochen) oder doppelt: es beginnt nichts.
+            if let Some(k) = kennung {
+                starts.pruefen(k)?;
+            }
+            let mut merke = |stand: StartStand| {
+                if let Some(k) = kennung {
+                    starts.setzen(k, stand);
+                }
+            };
+            if trimmed.is_empty() {
+                let fehler = "kein Text zum Übersetzen".to_string();
+                merke(StartStand::Erledigt(Some(fehler.clone())));
+                return Err(fehler);
+            }
+            let hit = translation_base(&self.app).and_then(|base| {
+                uebersetzung_fuer_start(&base.join("translations"), page_id, trimmed, target_lang)
+            });
+            if let Some(hit) = hit {
+                merke(StartStand::Erledigt(None));
+                drop(guard);
+                // Der Cache trifft: die Oberfläche bekommt trotzdem den Ablauf
+                // start + ein Abschnitt mit dem ganzen Text.
+                use crate::translator::TranslateObserver;
+                let observer = TranslateEmitter {
+                    app: self.app.clone(),
+                    tracker: Arc::new(crate::translator::JobTracker::new(target_lang, "")),
+                    kennung: strom_kennung(trimmed, target_lang),
+                };
+                observer.started(&crate::translator::StartInfo {
+                    total: 1,
+                    chapters: 1,
+                    total_chars: trimmed.chars().count(),
+                });
+                observer.chunk(&crate::translator::ChunkInfo {
+                    index: 0,
+                    total: 1,
+                    chapter: 0,
+                    chapters: 1,
+                    chapter_title: None,
+                    text: hit.clone(),
+                    cached: true,
+                });
+                return Ok(hit);
+            }
+            // Läuft schon ein Auftrag für denselben Text und dieselbe Sprache,
+            // hängt sich dieser Aufruf daran an (kein Doppelstart).
+            let stand = auftrag.as_ref().map(|h| h.tracker.snapshot());
+            match stand {
                 Some(job) if job.running => {
                     if job.text_key != key || job.lang != target_lang {
-                        return Err("Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.".to_string());
+                        let fehler = "Es läuft bereits eine Übersetzung für einen anderen Text oder eine andere Sprache.".to_string();
+                        merke(StartStand::Erledigt(Some(fehler.clone())));
+                        return Err(fehler);
                     }
-                    guard.as_ref().unwrap().done.clone()
+                    merke(StartStand::Auftrag(job.job_id));
+                    auftrag.as_ref().unwrap().done.clone()
                 }
-                _ => {
+                alt => {
                     // Modell der Funktion „Vorlesen“ (Fusszeile), sonst das aktive.
                     let settings = crate::settings::get_settings(&self.app)
                         .for_function(crate::settings::FN_READ_ALOUD);
                     let gpu_busy = self.gpu_busy();
                     let tracker = Arc::new(
-                        crate::translator::JobTracker::new(target_lang, &key).for_page(page_id),
+                        crate::translator::JobTracker::new(target_lang, &key)
+                            .mit_kennung(kennung)
+                            .for_page(page_id),
                     );
+                    if let Some(alt) = alt {
+                        starts.abgeloest(&alt.job_id, &alt.error);
+                    }
+                    // Auch Aufträge ohne eigene Startkennung merken: ein später
+                    // Abbruch dafür bleibt `job_mismatch`.
+                    let id = tracker.snapshot().job_id;
+                    starts.setzen(&id, StartStand::Auftrag(id.clone()));
                     crate::translator::TRANSLATE_CANCEL.store(false, Ordering::SeqCst);
                     let (tx, rx) = tokio::sync::watch::channel(None);
-                    *guard = Some(TranslateJobHandle {
+                    *auftrag = Some(TranslateJobHandle {
                         tracker: tracker.clone(),
                         done: rx.clone(),
                     });
@@ -4342,10 +4487,12 @@ impl TtsManager {
 
     /// Abbruch des benannten Auftrags (lva#1256). Unter derselben Sperre, unter
     /// der `translate_text` neue Aufträge anlegt: er trifft nie einen späteren.
+    /// Eine Startkennung, die noch nicht angekommen ist, wird gesperrt.
     pub fn cancel_translation(&self, job_id: &str) -> Result<(), String> {
-        let guard = self.translate_job.lock().unwrap();
-        let job = guard.as_ref().map(|h| h.tracker.snapshot());
-        crate::translator::cancel_job(job.as_ref(), job_id, &crate::translator::TRANSLATE_CANCEL)
+        let mut guard = self.translate_job.lock().unwrap();
+        let Uebersetzungen { auftrag, starts } = &mut *guard;
+        let job = auftrag.as_ref().map(|h| h.tracker.snapshot());
+        starts.abbrechen(job.as_ref(), job_id, &crate::translator::TRANSLATE_CANCEL)
     }
 
     /// Stand des laufenden oder zuletzt beendeten Übersetzungsauftrags.
@@ -4353,26 +4500,29 @@ impl TtsManager {
         self.translate_job
             .lock()
             .unwrap()
+            .auftrag
             .as_ref()
             .map(|h| h.tracker.snapshot())
     }
 
-    /// Der Auftrag, aber nur wenn er zu GENAU diesem Text und dieser Sprache
-    /// gehört (Text wie bei `tts_translate`, also mit Seitenmarken).
+    /// Mit Startkennung: was der Kern über genau diesen Start weiß (`None`:
+    /// noch nicht angekommen). Ohne: der Auftrag, aber nur wenn er zu GENAU
+    /// diesem Text und dieser Sprache gehört (mit Seitenmarken).
     pub fn translate_job_for(
         &self,
         text: &str,
         target_lang: &str,
+        kennung: Option<&str>,
     ) -> Option<crate::translator::TranslateJob> {
         let key = translation_key(text.trim(), target_lang);
-        self.translate_job()
-            .filter(|job| job.text_key == key && job.lang == target_lang)
-    }
-
-    /// Liegt für diesen Text in dieser Sprache schon eine Übersetzung?
-    pub fn cached_translation(&self, text: &str, target_lang: &str) -> Option<String> {
-        let path = self.translation_path(text, target_lang)?;
-        std::fs::read_to_string(path).ok().filter(|s| !s.is_empty())
+        let Some(kennung) = kennung else {
+            return self
+                .translate_job()
+                .filter(|job| job.text_key == key && job.lang == target_lang);
+        };
+        let guard = self.translate_job.lock().unwrap();
+        let job = guard.auftrag.as_ref().map(|h| h.tracker.snapshot());
+        guard.starts.auskunft(kennung, job, target_lang, &key)
     }
 
     /// Übersetzung für diese Seite: zuerst die Korrektur dieser Seite, sonst die maschinelle.
@@ -4453,16 +4603,16 @@ impl TtsManager {
             page_id,
             texts,
             target_lang,
+            || {
+                Ok(crate::commands::pages::seiten_ordner(&self.app)?
+                    .into_iter()
+                    .map(|(id, ordner)| SeitenBeleg {
+                        stand: ordner.and_then(|d| seiten_stand(&d)),
+                        id,
+                    })
+                    .collect())
+            },
             crate::library_layout::schreibe_atomar,
-        )
-    }
-
-    /// Ablageort einer Übersetzung (Dateiname = [`translation_key`]).
-    fn translation_path(&self, text: &str, target_lang: &str) -> Option<std::path::PathBuf> {
-        Some(
-            translation_base(&self.app)?
-                .join("translations")
-                .join(format!("{}.txt", translation_key(text, target_lang))),
         )
     }
 
@@ -9552,10 +9702,31 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
     const ALTE_SEITE: &str = "page_1000000000000";
     const NEUE_SEITE: &str = "page_9000000000000";
 
+    /// Seite mit diesem Original, als „English“ geführt, zuletzt zu `geaendert_ms` gespeichert.
+    fn beleg(page: &str, original: &str, geaendert_ms: u128) -> SeitenBeleg {
+        SeitenBeleg {
+            id: page.to_string(),
+            stand: Some(SeitenStand {
+                original: original.to_string(),
+                sprachen: vec!["English".to_string()],
+                geaendert_ms,
+            }),
+        }
+    }
+
     fn uebernimm(
         dir: &std::path::Path,
         page: &str,
         texte: &[&str],
+    ) -> Result<Option<String>, String> {
+        uebernimm_mit(dir, page, texte, &|| vec![beleg(page, texte[0], 0)])
+    }
+
+    fn uebernimm_mit(
+        dir: &std::path::Path,
+        page: &str,
+        texte: &[&str],
+        seiten: &dyn Fn() -> Vec<SeitenBeleg>,
     ) -> Result<Option<String>, String> {
         let texte: Vec<String> = texte.iter().map(|t| t.to_string()).collect();
         fruehere_uebernehmen(
@@ -9563,6 +9734,7 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
             page,
             &texte,
             "English",
+            || Ok(seiten()),
             crate::library_layout::schreibe_atomar,
         )
     }
@@ -9639,6 +9811,106 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
         assert_eq!(seite_angelegt_ms("page_abc"), None);
     }
 
+    /// Ohne eindeutige Zuordnung wird nichts übernommen; das Angebot bleibt (lva#1256).
+    #[test]
+    fn mehrdeutige_fruehere_fassung_wird_nur_angeboten() {
+        let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
+        let dir = t.path();
+        let zweite = "page_1000000000001";
+        type Seiten = Box<dyn Fn() -> Vec<SeitenBeleg>>;
+        let faelle: [(&str, Seiten); 5] = [
+            (
+                "zwei gleichlautende Seiten",
+                Box::new(move || {
+                    vec![
+                        beleg(ALTE_SEITE, "Guten Tag.", 0),
+                        beleg(zweite, "Guten {{S. 2}} Tag.", 0),
+                    ]
+                }),
+            ),
+            (
+                "Original seit der v2-Datei gespeichert",
+                Box::new(|| vec![beleg(ALTE_SEITE, "Guten Tag.", u128::MAX)]),
+            ),
+            (
+                "andere Seite nicht lesbar",
+                Box::new(move || {
+                    vec![
+                        beleg(ALTE_SEITE, "Guten Tag.", 0),
+                        SeitenBeleg {
+                            id: zweite.to_string(),
+                            stand: None,
+                        },
+                    ]
+                }),
+            ),
+            (
+                "Seite führt ein anderes Original",
+                Box::new(|| vec![beleg(ALTE_SEITE, "Guten Abend.", 0)]),
+            ),
+            ("Bestand nicht ermittelbar", Box::new(Vec::new)),
+        ];
+        for (fall, seiten) in &faelle {
+            assert_eq!(
+                uebernimm_mit(dir, ALTE_SEITE, &["Guten Tag."], seiten.as_ref()).unwrap(),
+                None,
+                "{fall}"
+            );
+            assert!(
+                !korrektur_datei(dir, ALTE_SEITE, "Guten Tag.").exists(),
+                "{fall}"
+            );
+        }
+        // Unbekannte Anlagezeit: keine Kennung der Form `page_<ms>`.
+        assert_eq!(uebernimm(dir, "page_alt", &["Guten Tag."]).unwrap(), None);
+        assert_eq!(
+            fruehere_angebot(dir, Some(ALTE_SEITE), "Guten Tag.", "English").as_deref(),
+            Some("Hi there.")
+        );
+    }
+
+    #[test]
+    fn seitenstand_fuer_die_zuordnung() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let leer = seiten_stand(dir).unwrap();
+        assert!(leer.original.is_empty() && leer.sprachen.is_empty());
+        std::fs::write(
+            dir.join("state.json"),
+            r#"{"text":"Guten Tag.","translatedLangs":["English"]}"#,
+        )
+        .unwrap();
+        let stand = seiten_stand(dir).unwrap();
+        assert_eq!(stand.original, "Guten Tag.");
+        assert_eq!(stand.sprachen, ["English"]);
+        assert!(stand.geaendert_ms > 1_000_000_000_000);
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        std::fs::create_dir(dir.join("state.json")).unwrap();
+        assert!(seiten_stand(dir).is_none(), "nicht lesbar ist nicht leer");
+    }
+
+    #[test]
+    fn ausdruecklicher_start_liefert_die_korrektur_der_seite() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path();
+        let text = "Guten Tag.";
+        let start = |page: &str| uebersetzung_fuer_start(dir, Some(page), text, "English");
+        assert_eq!(start(ALTE_SEITE), None);
+        std::fs::write(korrektur_datei(dir, ALTE_SEITE, text), "Hello.").unwrap();
+        assert_eq!(start(ALTE_SEITE).as_deref(), Some("Hello."));
+        assert_eq!(start(NEUE_SEITE), None, "Korrektur einer anderen Seite");
+        std::fs::write(
+            dir.join(format!("{}.txt", translation_key(text, "English"))),
+            "Good day.",
+        )
+        .unwrap();
+        assert_eq!(start(ALTE_SEITE).as_deref(), Some("Hello."));
+        // Geleertes Feld: ausdrücklich neu übersetzt, also weg damit.
+        std::fs::write(korrektur_datei(dir, ALTE_SEITE, text), "").unwrap();
+        assert_eq!(start(ALTE_SEITE).as_deref(), Some("Good day."));
+        assert!(!korrektur_datei(dir, ALTE_SEITE, text).exists());
+    }
+
     #[test]
     fn aeltere_schreibweise_wird_unter_dem_original_abgelegt() {
         let (t, _) = v2_bestand("Guten Tag.", "Hi there.");
@@ -9673,6 +9945,7 @@ Sie stieg ein und setzte sich ans Fenster, wo die Sonne hereinschien.";
             ALTE_SEITE,
             &["Guten Tag.".to_string()],
             "English",
+            || Ok(vec![beleg(ALTE_SEITE, "Guten Tag.", 0)]),
             |_, _| Err("Datenträger voll".to_string()),
         );
         assert_eq!(voll.unwrap().as_deref(), Some("Hi there."));

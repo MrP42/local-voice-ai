@@ -3,10 +3,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  korrekturAblage,
-  schreibKetten,
-} from "../src/lib/reader/korrekturAblage.ts";
+import * as ablageModul from "../src/lib/reader/korrekturAblage.ts";
+
+// Als Namensraum: auf älteren Ständen fehlen Ausfuhren, dann scheitern nur
+// deren Tests.
+const { korrekturAblage, schreibKetten } = ablageModul;
 
 /** Handgesteuerte Uhr: `vor(ms)` lässt fällige Zeitgeber laufen. */
 function uhr() {
@@ -455,4 +456,222 @@ test("Schreibketten: verwerfen lässt nichts mehr schreiben, auch nach einem lau
   assert.equal(c.auftraege.length, 1);
   assert.deepEqual(fehler, []);
   assert.equal(a.ausstehend(), false);
+});
+
+// lva#1256: Die Bestätigung während des Löschens vergisst nichts.
+
+test("Löschen: bestätigt sich der laufende Auftrag vor der Löschantwort, bleibt der Text verwaist erreichbar", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  a.vormerken(EN, "A.");
+  await u.vor(600);
+  a.anhalten(p1);
+  c.auftraege[0].ok();
+  await ruhig();
+  a.verwaisen(p1);
+  assert.deepEqual(
+    a.verwaiste().map((v) => v.wert),
+    ["A."],
+  );
+});
+
+test("Löschen: bestätigt und dann doch nicht gelöscht, bleibt kein Rest", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  a.vormerken(EN, "A.");
+  await u.vor(600);
+  a.anhalten(p1);
+  c.auftraege[0].ok();
+  await ruhig();
+  a.fortsetzen(p1);
+  await u.vor(60_000);
+  assert.equal(c.auftraege.length, 1);
+  a.verwaisen(p1);
+  assert.deepEqual(a.verwaiste(), []);
+});
+
+test("Löschen: geschachtelte Sperren, die innere Freigabe hebt die äußere nicht auf", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  const alles = () => true;
+  a.anhalten(alles);
+  a.anhalten(p1);
+  a.fortsetzen(p1);
+  a.vormerken(EN, "A.");
+  await u.vor(60_000);
+  assert.equal(c.auftraege.length, 0);
+  a.fortsetzen(alles);
+  await u.vor(600);
+  assert.equal(c.auftraege.length, 1);
+});
+
+// Buch löschen und Zusammenführen: erst alles festhalten, dann jedes Ziel prüfen.
+
+test("Sicherung: ein während des Vorgangs bestätigter Text eines verlorenen Ziels bleibt erreichbar", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  const NEBEN = { seite: "p2", text: "Good day.", lang: "German" };
+  a.vormerken(NEBEN, "Nebenfassung.");
+  await u.vor(600);
+  a.vormerken(EN, "Bleibt.");
+  await ablageModul.unterSicherung(
+    a,
+    () => true,
+    async () => {
+      c.auftraege[0].ok();
+      await ruhig();
+      await u.vor(60_000);
+      assert.equal(c.auftraege.length, 1, "während des Vorgangs kein Schreiben");
+    },
+    async (k) => k.seite === "p2",
+  );
+  assert.deepEqual(
+    a.verwaiste().map((v) => [v.schluessel.seite, v.wert]),
+    [["p2", "Nebenfassung."]],
+  );
+  await u.vor(600);
+  assert.deepEqual(
+    c.auftraege.slice(1).map((x) => x.wert),
+    ["Bleibt."],
+  );
+});
+
+test("Sicherung: scheitert der Vorgang oder die Prüfung, geht nichts verloren", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  a.vormerken(EN, "A.");
+  await assert.rejects(
+    ablageModul.unterSicherung(
+      a,
+      () => true,
+      async () => {
+        throw new Error("Kern weg");
+      },
+      async () => false,
+    ),
+    /Kern weg/,
+  );
+  await u.vor(600);
+  assert.equal(c.auftraege.length, 1, "Ziel da: weiter wie zuvor");
+  a.vormerken(FR, "F.");
+  await ablageModul.unterSicherung(
+    a,
+    () => true,
+    async () => {},
+    async () => {
+      throw new Error("Seitenliste nicht lesbar");
+    },
+  );
+  assert.deepEqual(
+    a.verwaiste().map((v) => v.wert).sort(),
+    ["A.", "F."],
+  );
+});
+
+// Vormerkung im Speicher des Fensters: übersteht Neuladen und Absturz.
+
+/** `localStorage`-Attrappe; `voll` lässt das Ablegen scheitern. */
+function speicher() {
+  const daten = new Map();
+  return {
+    daten,
+    voll: false,
+    get length() {
+      return daten.size;
+    },
+    key: (i) => [...daten.keys()][i] ?? null,
+    getItem: (k) => daten.get(k) ?? null,
+    setItem(k, v) {
+      if (this.voll) throw new Error("QuotaExceededError");
+      daten.set(k, v);
+    },
+    removeItem: (k) => void daten.delete(k),
+  };
+}
+const mitVormerkung = (s, c, u, mehr = {}) =>
+  korrekturAblage(c.schreiben, {
+    uhr: u,
+    vormerkung: ablageModul.speicherVormerkung(() => s),
+    ...mehr,
+  });
+
+test("Vormerkung: jede Eingabe steht sofort im Speicher, Bestätigtes verschwindet", async () => {
+  const u = uhr();
+  const c = kern();
+  const s = speicher();
+  const a = mitVormerkung(s, c, u);
+  a.vormerken(EN, "A.");
+  assert.equal(s.daten.size, 1);
+  await u.vor(600);
+  a.vormerken(EN, "B.");
+  assert.match([...s.daten.values()][0], /"B\."/);
+  c.auftraege[0].ok();
+  await ruhig();
+  assert.equal(s.daten.size, 1, "B ist noch nicht bestätigt");
+  await u.vor(600);
+  c.auftraege[1].ok();
+  await ruhig();
+  assert.equal(s.daten.size, 0);
+});
+
+test("Vormerkung: nach dem Neustart erst prüfen, dann schreiben; Getipptes gewinnt", async () => {
+  const s = speicher();
+  mitVormerkung(s, kern(), uhr()).vormerken(EN, "Aus der alten Sitzung.");
+  const u = uhr();
+  const c = kern();
+  const a = mitVormerkung(s, c, u);
+  assert.equal(a.offen(EN), "Aus der alten Sitzung.");
+  await u.vor(60_000);
+  assert.equal(c.auftraege.length, 0, "vor der Zielprüfung kein Schreiben");
+  a.vormerken(EN, "Neu getippt.");
+  await a.wiederaufnehmen(async () => false);
+  await u.vor(600);
+  assert.deepEqual(
+    c.auftraege.map((x) => x.wert),
+    ["Neu getippt."],
+  );
+});
+
+test("Vormerkung: fehlt das Ziel, bleibt der Text angeboten, bis er verworfen ist", async () => {
+  const s = speicher();
+  mitVormerkung(s, kern(), uhr()).vormerken(EN, "Ohne Seite.");
+  const c = kern();
+  const u = uhr();
+  const a = mitVormerkung(s, c, u);
+  await a.wiederaufnehmen(async () => true);
+  await u.vor(60_000);
+  assert.equal(c.auftraege.length, 0);
+  assert.deepEqual(
+    a.verwaiste().map((v) => v.wert),
+    ["Ohne Seite."],
+  );
+  // Auch der nächste Start zeigt ihn, ohne erneut zu prüfen.
+  const b = mitVormerkung(s, kern(), uhr());
+  assert.deepEqual(
+    b.verwaiste().map((v) => v.wert),
+    ["Ohne Seite."],
+  );
+  b.verwerfen(b.verwaiste()[0].schluessel);
+  assert.equal(s.daten.size, 0);
+});
+
+test("Vormerkung: ist der Speicher voll, bleibt kein älterer Stand liegen, und es wird gemeldet", async () => {
+  const s = speicher();
+  const c = kern();
+  const gemeldet = [];
+  const a = mitVormerkung(s, c, uhr(), {
+    nichtVorgemerkt: (k) => gemeldet.push(k.seite),
+  });
+  a.vormerken(EN, "A.");
+  s.voll = true;
+  a.vormerken(EN, "B.");
+  a.vormerken(EN, "B, weiter.");
+  assert.equal(s.daten.size, 0, "A.“ darf nicht wiederkommen");
+  assert.deepEqual(gemeldet, ["p1"]);
+  assert.equal(a.offen(EN), "B, weiter.");
 });

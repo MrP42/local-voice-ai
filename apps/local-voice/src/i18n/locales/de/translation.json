@@ -698,6 +698,7 @@
     "pageSaveFailedLost": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr letzter Text ist nicht gesichert.",
     "translationLookupFailed": "Die Übersetzung ließ sich nicht laden ({{error}}). Das Feld bleibt gesperrt, damit nichts überschrieben wird.",
     "translationStatus": {
+      "correctionNotBuffered": "Die Korrektur konnte nicht zwischengespeichert werden. Schließe das Fenster erst, wenn sie gespeichert ist.",
       "jobMismatch": "Dieser Übersetzungsauftrag läuft nicht mehr. Es wurde nichts abgebrochen.",
       "otherSelection": "Abbrechen lässt sich hier nichts: Die laufende Übersetzung gehört zu einer anderen Seite oder Sprache.",
       "cancelRequested": "Abbruch angefordert. Das Feld bleibt gesperrt, bis das Ende der Übersetzung bestätigt ist.",
@@ -711,7 +712,7 @@
     },
     "translationLookupTimeout": "Zeitüberschreitung",
     "correctionOrphan": {
-      "text": "Die Seite wurde gelöscht. Diese Korrektur der Übersetzung ist nicht mehr gespeichert worden:",
+      "text": "Diese Seite gibt es so nicht mehr (gelöscht oder geändert). Diese Korrektur der Übersetzung wurde nicht mehr gespeichert:",
       "copy": "Kopieren",
       "discard": "Verwerfen",
       "copied": "Kopiert.",
@@ -1083,6 +1084,7 @@
           "translation_failed": "Die Übersetzung ist fehlgeschlagen.",
           "unusable_reply": "Das Modell lieferte keine brauchbare Übersetzung.",
           "source_invalid": "Dieser Text lässt sich nicht live übersetzen.",
+          "corrections_unsaved": "Die letzten Korrekturen dieser Seite sind noch nicht gespeichert. Die Live-Übersetzung wurde nicht gestartet.",
           "failed": "Die Live-Übersetzung ist fehlgeschlagen."
         }
       },

@@ -1,6 +1,9 @@
 import { commands, type LibraryBook } from "@/bindings";
 import { getPageStateStore } from "@/lib/reader/pageStore";
-import { loescheSeite } from "@/lib/reader/korrekturAblageApp";
+import {
+  beiBuchAenderung,
+  loescheSeite,
+} from "@/lib/reader/korrekturAblageApp";
 import type { SplitGroup } from "./audioGroups";
 import { assetUrl, pendingJobs, totalDuration, tracksOf } from "./books";
 import {
@@ -278,7 +281,20 @@ async function durationsOf(book: LibraryBook): Promise<(number | null)[]> {
   return out;
 }
 
-export async function mergeGroup(
+export function mergeGroup(
+  group: SplitGroup,
+  plan: MergePlan,
+): Promise<LibraryBook> {
+  // Quellseiten verschwinden, das Ziel bekommt womöglich ein neues Original:
+  // vorher alle offenen Korrekturen festhalten (lva#1256).
+  const { text } = plan.target;
+  return beiBuchAenderung(
+    () => zusammenfuehren(group, plan),
+    text?.origin === "transcript" ? text.page_id : null,
+  );
+}
+
+async function zusammenfuehren(
   group: SplitGroup,
   plan: MergePlan,
 ): Promise<LibraryBook> {

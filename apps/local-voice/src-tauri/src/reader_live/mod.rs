@@ -444,18 +444,23 @@ async fn translate(
     let list = units(&request.text)?;
     let range = window(&list, request.source_offset, request.rate)?;
     let (generation, rx) = state.begin(request)?;
-    let existing = app
-        .state::<Arc<TtsManager>>()
-        .cached_translation_for(
-            Some(&request.page_id),
-            request.text.trim(),
-            // Abgelegt wird unter dem Namen der Zielsprache ("English"), Live
-            // schickt den Code ("en"): sonst verfehlte Live die Seitenkorrektur.
-            &crate::managers::meetings::language::name_en(&request.target_lang),
-        )
-        // Live liest nur; ist die Ablage nicht lesbar, übersetzt es neu, ohne abzulegen.
-        .ok()
-        .flatten();
+    let existing = {
+        // Abgelegt wird unter dem Namen der Zielsprache ("English"), Live
+        // schickt den Code ("en"): sonst verfehlte Live die Seitenkorrektur.
+        let sprache = crate::managers::meetings::language::name_en(&request.target_lang);
+        let tts = app.state::<Arc<TtsManager>>();
+        let lies = |text: &str| tts.cached_translation_for(Some(&request.page_id), text, &sprache);
+        let original = request.text.trim();
+        // Wie das Feld (lva#1256): ohne Treffer noch einmal ohne Seitenmarken.
+        lies(original)
+            .and_then(|treffer| match treffer {
+                Some(t) => Ok(Some(t)),
+                None => lies(&crate::translator::ohne_seitenmarken(original)),
+            })
+            // Live liest nur; ist die Ablage nicht lesbar, übersetzt es neu.
+            .ok()
+            .flatten()
+    };
     let result = prefer_existing(existing, || {
         translate_local(app, state, request, &list, range, generation, rx)
     })

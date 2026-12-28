@@ -4928,3 +4928,112 @@ test("Anhängen scheitert und rollt zurück: gesicherte Rohfassungen der Seite b
   expect(after.text).toBe(text);
   expect(after.einfuegungen?.map((e) => e.roh)).toEqual(["Roh"]);
 });
+
+// ---------------------------------------------------------------------------
+// lva#1256: Löschen und Zusammenführen dürfen offene Übersetzungskorrekturen
+// nicht verschwinden lassen. Die Korrektur entsteht im Vorlesen; das Speichern
+// scheitert, sie bleibt also offen.
+
+/** Vorlesen mit der offenen Seite `aktiv`; gelöschte Seiten fehlen danach in der Liste. */
+const mitVorlesen = (page: Page, aktiv: string, seiten: { id: string; title: string }[]) =>
+  page.addInitScript(([aktiv, seiten]) => {
+    window.localStorage.setItem("lva.ui.tts.activePage", aktiv);
+    const w = window as unknown as Record<string, any>;
+    const internals = w.__TAURI_INTERNALS__;
+    const orig = internals.invoke;
+    const weg = new Set<string>();
+    internals.invoke = async (cmd: string, args: Record<string, any>) => {
+      if (cmd === "pages_list") return seiten.filter((s) => !weg.has(s.id));
+      if (cmd === "pages_delete") weg.add(args.id);
+      // `purgeStaleTrash` (ids: null) räumt hier nichts.
+      if (cmd === "library_purge" && args.ids)
+        for (const id of w.__seitenDesBuchs ?? []) weg.add(id);
+      if (cmd === "page_state_save") w.__pageText[args.id] = JSON.parse(args.state).text;
+      if (cmd === "tts_store_translation") {
+        w.__calls.push([cmd, args]);
+        throw "Datenträger voll";
+      }
+      return orig(cmd, args);
+    };
+  }, [aktiv, seiten] as const);
+
+const offeneKorrektur = async (page: Page, text: string) => {
+  const nav = page.getByRole("navigation", { name: "Hauptnavigation" });
+  await nav.getByRole("button", { name: "Vorlesen", exact: true }).click();
+  await page.getByRole("tab", { name: "Übersetzung" }).click();
+  const feld = page.locator("textarea:visible:not([readonly])");
+  await expect(feld).toHaveCount(1);
+  await feld.fill(text);
+  await expect
+    .poll(async () => (await calls(page, "tts_store_translation")).length)
+    .toBeGreaterThan(0);
+  await nav.getByRole("button", { name: "Bibliothek", exact: true }).click();
+};
+
+test("Endgültig löschen: die offene Korrektur einer Nebenfassung bleibt erreichbar (lva#1256)", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, any>;
+    const buch = w.__books.find((b: any) => b.id === "book_3");
+    const fassung = (id: string, lang: string, page_id: string) => ({
+      id,
+      lang,
+      title: "Die Verwandlung",
+      text: { page_id, origin: "document", source_name: null },
+      audio: null,
+      audio_key: id,
+      origin: "import",
+    });
+    buch.editions = [fassung("ed_a", "de", "page_3"), fassung("ed_b", "en", "page_3b")];
+    buch.schema = 2;
+    w.__seitenDesBuchs = ["page_3", "page_3b"];
+    w.__pageText.page_3b = "Als Gregor Samsa erwachte.";
+  });
+  await mitVorlesen(page, "page_3b", [
+    { id: "page_3", title: "Die Verwandlung" },
+    { id: "page_3b", title: "Metamorphosis" },
+  ]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await offeneKorrektur(page, "Offene Korrektur der Nebenfassung.");
+  await page.getByTestId("library-more-book_3").click();
+  await page.getByTestId("library-remove-book_3").click();
+  await page.getByTestId("library-remove-scope-delete").check();
+  await page.getByTestId("library-remove-sure").check();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect.poll(async () => (await calls(page, "library_purge")).length).toBeGreaterThan(0);
+  await expect(page.getByTestId("correction-orphan")).toContainText(
+    "Offene Korrektur der Nebenfassung.",
+  );
+});
+
+test("Zusammenführen: wechselt das Original der Zielseite, bleibt ihre offene Korrektur erreichbar (lva#1256)", async ({
+  page,
+}) => {
+  await mitVorlesen(page, "page_book_t1", [
+    { id: "page_book_t1", title: "Teil eins" },
+    { id: "page_book_t2", title: "Teil zwei" },
+  ]);
+  await addBooks(page, [
+    partWithTranscript("book_t2", MERGE_TITLES[0], 60_000),
+    partWithTranscript("book_t1", MERGE_TITLES[1], 30_000),
+  ]);
+  await page.addInitScript((titles) => {
+    const w = window as unknown as Record<string, any>;
+    w.__pageText.page_book_t1 = `# ${titles[1]}\n\nAnfang des Buchs.`;
+    w.__pageText.page_book_t2 = `# ${titles[0]}\n\nZweiter Teil.`;
+  }, MERGE_TITLES);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await offeneKorrektur(page, "Offene Korrektur des ersten Teils.");
+  await page.getByTestId("library-select-start").click();
+  for (const id of ["book_t1", "book_t2"])
+    await page.locator(`[data-drop-book="${id}"] [data-testid="library-select"]`).check();
+  await page.getByTestId("library-select-merge").click();
+  await page.getByTestId("library-merge-confirm").click();
+  await expect.poll(async () => (await calls(page, "library_merge_audio")).length).toBe(1);
+  await expect(page.getByTestId("correction-orphan")).toContainText(
+    "Offene Korrektur des ersten Teils.",
+  );
+});

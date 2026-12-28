@@ -253,6 +253,116 @@ pub fn cancel_job(
     }
 }
 
+/// Fehlertext, wenn eine Startkennung ein zweites Mal ankommt.
+pub const DOPPELTER_START: &str = "Diese Übersetzung wurde bereits gestartet.";
+
+/// Höchstzahl gemerkter Startkennungen je Programmlauf.
+const STARTS_MAX: usize = 1024;
+
+/// Die Oberfläche vergibt die Startkennung vor dem Aufruf (lva#1256): kurz,
+/// nur Buchstaben, Ziffern und Bindestriche.
+pub fn startkennung_pruefen(kennung: &str) -> Result<(), String> {
+    let zeichen = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    if kennung.is_empty() || kennung.len() > 64 || !kennung.bytes().all(zeichen) {
+        return Err("Ungültige Startkennung".to_string());
+    }
+    Ok(())
+}
+
+/// Was der Kern über eine Startkennung weiß (lva#1256).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartStand {
+    /// Gehört zu diesem Auftrag: dem eigenen oder dem, an den sie sich hängte.
+    Auftrag(String),
+    /// Beendet oder abgelehnt, mit dem Fehler, wenn es einen gab.
+    Erledigt(Option<String>),
+    /// Abgebrochen, bevor der Start ankam: er darf nie beginnen.
+    Gesperrt,
+}
+
+/// Die Startkennungen dieses Programmlaufs. Eine unbekannte Kennung heißt
+/// „noch nicht angekommen“ und ist nie ein Beleg für Stillstand.
+#[derive(Default)]
+pub struct StartBuch {
+    stand: std::collections::HashMap<String, StartStand>,
+    folge: std::collections::VecDeque<String>,
+}
+
+impl StartBuch {
+    /// Vor jedem Start: gesperrte und schon benutzte Kennungen werden abgewiesen.
+    pub fn pruefen(&self, kennung: &str) -> Result<(), String> {
+        match self.stand.get(kennung) {
+            None => Ok(()),
+            Some(StartStand::Gesperrt) => Err(CANCELLED.to_string()),
+            Some(_) => Err(DOPPELTER_START.to_string()),
+        }
+    }
+
+    pub fn setzen(&mut self, kennung: &str, stand: StartStand) {
+        if self.stand.insert(kennung.to_string(), stand).is_none() {
+            self.folge.push_back(kennung.to_string());
+            if self.folge.len() > STARTS_MAX {
+                if let Some(alt) = self.folge.pop_front() {
+                    self.stand.remove(&alt);
+                }
+            }
+        }
+    }
+
+    /// Ein neuer Auftrag löst den beendeten ab: dessen Kennungen behalten das
+    /// Ergebnis.
+    pub fn abgeloest(&mut self, auftrag: &str, fehler: &Option<String>) {
+        for stand in self.stand.values_mut() {
+            if matches!(stand, StartStand::Auftrag(a) if a == auftrag) {
+                *stand = StartStand::Erledigt(fehler.clone());
+            }
+        }
+    }
+
+    /// Abbruch zu einer Auftrags- oder Startkennung. Eine noch unbekannte
+    /// Kennung wird gesperrt: ihr Start darf nicht mehr beginnen.
+    pub fn abbrechen(
+        &mut self,
+        job: Option<&TranslateJob>,
+        kennung: &str,
+        flag: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        let auftrag = match self.stand.get(kennung) {
+            Some(StartStand::Auftrag(a)) => a.clone(),
+            _ => kennung.to_string(),
+        };
+        let ergebnis = cancel_job(job, &auftrag, flag);
+        if ergebnis.is_err() && !kennung.is_empty() && !self.stand.contains_key(kennung) {
+            self.setzen(kennung, StartStand::Gesperrt);
+            return Ok(());
+        }
+        ergebnis
+    }
+
+    /// Stand zu einer Startkennung; `job` ist der laufende oder zuletzt beendete
+    /// Auftrag. `None`: unbekannt.
+    pub fn auskunft(
+        &self,
+        kennung: &str,
+        job: Option<TranslateJob>,
+        lang: &str,
+        text_key: &str,
+    ) -> Option<TranslateJob> {
+        let fehler = match self.stand.get(kennung)? {
+            StartStand::Auftrag(a) => return job.filter(|j| &j.job_id == a),
+            StartStand::Erledigt(fehler) => fehler.clone(),
+            StartStand::Gesperrt => Some(CANCELLED.to_string()),
+        };
+        Some(TranslateJob {
+            job_id: kennung.to_string(),
+            lang: lang.to_string(),
+            text_key: text_key.to_string(),
+            error: fehler,
+            ..TranslateJob::default()
+        })
+    }
+}
+
 /// Text in Blöcke ganzer Zeilen bis etwa `max` Zeichen. Leerzeilen bleiben
 /// erhalten; zusammengesetzt mit `"\n"` ergibt sich wieder der Ausgangstext.
 pub fn split_blocks(text: &str, max: usize) -> Vec<String> {
@@ -271,6 +381,39 @@ pub fn split_blocks(text: &str, max: usize) -> Vec<String> {
     }
     blocks.push(current.join("\n"));
     blocks
+}
+
+/// Wie `stripPageMarks` der Oberfläche (`spokenScript.ts`): ` ?{{S. n}} ?`
+/// entfällt; zwischen zwei Wörtern bleibt genau ein Leerzeichen.
+pub fn ohne_seitenmarken(text: &str) -> String {
+    // Länge der Marke am Anfang von `rest`, ohne die Leerzeichen darum.
+    fn marke(rest: &str) -> Option<usize> {
+        let r = rest.strip_prefix("{{S.")?;
+        let r = r.strip_prefix(' ').unwrap_or(r);
+        let ziffern = r.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=5).contains(&ziffern) {
+            return None;
+        }
+        let r = r[ziffern..].strip_prefix("}}")?;
+        Some(rest.len() - r.len())
+    }
+    let mut aus = String::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        let davor = c == ' ';
+        let kern = &text[i + usize::from(davor)..];
+        if let Some(n) = marke(kern) {
+            let danach = kern[n..].starts_with(' ');
+            if i > 0 && davor && danach {
+                aus.push(' ');
+            }
+            i += usize::from(davor) + n + usize::from(danach);
+            continue;
+        }
+        aus.push(c);
+        i += c.len_utf8();
+    }
+    aus
 }
 
 /// Länge (in Bytes) einer Seitenmarke `{{S. n}}` am Anfang von `text`.
@@ -1164,6 +1307,15 @@ impl JobTracker {
         }
     }
 
+    /// Der Auftrag trägt die Startkennung der Oberfläche (lva#1256).
+    pub fn mit_kennung(mut self, kennung: Option<&str>) -> Self {
+        let job = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = kennung {
+            job.job_id = k.to_string();
+        }
+        self
+    }
+
     /// Für diese Seite gestartet (lva#1256).
     pub fn for_page(mut self, page_id: Option<&str>) -> Self {
         let job = self.inner.get_mut().unwrap_or_else(|e| e.into_inner());
@@ -1930,6 +2082,83 @@ mod section_tests {
             .iter()
             .any(|p| p.done == 2 && p.workers[1].0 == 2 && p.workers[0].0 == 0));
         assert_eq!(chunks.len(), 4);
+    }
+
+    #[test]
+    fn an_unknown_start_id_is_never_idle_and_cancel_seals_it() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let mut buch = StartBuch::default();
+        // Die Statusfrage überholt den Start: unbekannt, nie „beendet“.
+        assert_eq!(buch.auskunft("k1", None, "English", "t"), None);
+        // Abbruch vor der Ankunft: der Start wird abgewiesen.
+        assert_eq!(buch.abbrechen(None, "k1", &flag), Ok(()));
+        assert_eq!(buch.pruefen("k1"), Err(CANCELLED.to_string()));
+        let gesperrt = buch.auskunft("k1", None, "English", "t").unwrap();
+        assert!(!gesperrt.running);
+        assert_eq!(gesperrt.error.as_deref(), Some(CANCELLED));
+        assert!(!flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_start_id_runs_once_and_keeps_its_result() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let mut buch = StartBuch::default();
+        assert_eq!(buch.pruefen("k1"), Ok(()));
+        let tracker = JobTracker::new("English", "t").mit_kennung(Some("k1"));
+        buch.setzen("k1", StartStand::Auftrag("k1".into()));
+        assert_eq!(buch.pruefen("k1"), Err(DOPPELTER_START.to_string()));
+        // Ein zweiter Start hängt sich an denselben Auftrag.
+        buch.setzen("k2", StartStand::Auftrag("k1".into()));
+        let job = tracker.snapshot();
+        assert_eq!(job.job_id, "k1");
+        assert!(
+            buch.auskunft("k2", Some(job.clone()), "English", "t")
+                .unwrap()
+                .running
+        );
+        assert_eq!(buch.abbrechen(Some(&job), "k2", &flag), Ok(()));
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+        tracker.finish(&Err("LLM nicht erreichbar".to_string()));
+        buch.abgeloest("k1", &tracker.snapshot().error);
+        for kennung in ["k1", "k2"] {
+            let alt = buch.auskunft(kennung, None, "English", "t").unwrap();
+            assert!(!alt.running);
+            assert_eq!(alt.error.as_deref(), Some("LLM nicht erreichbar"));
+        }
+        // Eine schon bekannte Kennung wird nicht nachträglich gesperrt.
+        assert_eq!(
+            buch.abbrechen(None, "k1", &flag),
+            Err(JOB_MISMATCH.to_string())
+        );
+    }
+
+    #[test]
+    fn start_ids_are_bounded_and_checked() {
+        let mut buch = StartBuch::default();
+        for i in 0..=STARTS_MAX {
+            buch.setzen(&format!("k{i}"), StartStand::Erledigt(None));
+        }
+        assert_eq!(buch.pruefen("k0"), Ok(()));
+        assert_eq!(buch.pruefen("k1"), Err(DOPPELTER_START.to_string()));
+        assert_eq!(startkennung_pruefen("0f8a-11"), Ok(()));
+        for schlecht in ["", "a b", "../x", &"a".repeat(65)] {
+            assert!(startkennung_pruefen(schlecht).is_err(), "{schlecht}");
+        }
+    }
+
+    #[test]
+    fn page_marks_are_stripped_like_in_the_ui() {
+        for (roh, ohne) in [
+            ("Eins {{S. 2}} zwei", "Eins zwei"),
+            ("{{S. 1}} Anfang", "Anfang"),
+            ("Ende {{S.12}}", "Ende"),
+            ("Wort{{S. 3}}Wort", "WortWort"),
+            ("Zeile\n{{S. 4}}\nweiter", "Zeile\n\nweiter"),
+            ("Ärger {{S. 123456}} bleibt", "Ärger {{S. 123456}} bleibt"),
+            ("a  {{S. 5}} b", "a  b"),
+        ] {
+            assert_eq!(ohne_seitenmarken(roh), ohne, "{roh:?}");
+        }
     }
 
     #[test]
