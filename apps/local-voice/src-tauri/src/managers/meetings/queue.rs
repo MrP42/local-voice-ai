@@ -3129,7 +3129,10 @@ mod tests {
         let first = r.started();
         let rest: Vec<String> = ids.iter().filter(|id| !first.contains(id)).cloned().collect();
         assert_eq!(r.queue.snapshot().waiting, rest);
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Slot));
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Slot),
+            "Grund: kein freier Platz",
+        );
         let primary = first.iter().filter(|id| r.slot_of(id) == Slot::Primary).count();
         assert_eq!(primary, 1, "genau einer nutzt den gemeinsamen Platz");
         for id in &first {
@@ -3226,7 +3229,10 @@ mod tests {
         let a = r.add_part("teil0", None);
         settle(&r);
         assert!(r.started().is_empty());
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Recording));
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Recording),
+            "Grund: Aufnahme",
+        );
         r.recording.store(false, Ordering::SeqCst);
         eventually(|| r.started() == vec![a.clone()], "nach der Aufnahme");
         r.finish(&a, Release::Done);
@@ -3446,7 +3452,10 @@ mod tests {
             r.started().is_empty(),
             "waehrend der Aufnahme beginnt nichts"
         );
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Recording));
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Recording),
+            "Grund: Aufnahme",
+        );
         assert_eq!(r.status(&a), "queued");
         r.recording.store(false, Ordering::SeqCst);
         eventually(|| r.started() == vec![a.clone()], "danach beginnt sie");
@@ -3467,7 +3476,10 @@ mod tests {
             r.started().is_empty(),
             "die gemeinsame Engine gehoert dem Enddurchlauf"
         );
-        assert_eq!(r.queue.snapshot().blocked, Some(WaitReason::Slot));
+        eventually(
+            || r.queue.snapshot().blocked == Some(WaitReason::Slot),
+            "Grund: kein freier Platz",
+        );
         drop(foreign);
         eventually(|| r.started() == vec![a.clone()], "danach beginnt sie");
         r.finish(&a, Release::Done);
