@@ -3458,7 +3458,7 @@ mod tests {
     /// Der Befehl selbst ruft keinen Weg auf, der liest, anlegt oder verschiebt.
     #[test]
     fn merge_command_only_refuses() {
-        let src = include_str!("library.rs");
+        let src = include_str!("library.rs").replace("\r\n", "\n");
         let start = src.find("pub fn library_merge_audio(").unwrap();
         let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
         assert!(body.contains("merge_disabled()"), "{body}");
