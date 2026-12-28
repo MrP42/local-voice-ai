@@ -2056,7 +2056,10 @@ pub async fn library_audio_import(
             remove_orphan_import(&dir, &dir.join("audio").join(&file));
             return Err("Buch nicht gefunden.".into());
         }
-        return Err(BUCH_UNLESBAR.into());
+        return Err(
+            "Die Buchdaten sind gerade nicht lesbar. Das Hörbuch wurde kopiert, aber noch nicht eingetragen; bitte später erneut versuchen."
+                .into(),
+        );
     };
     let previous = book.audio.take().unwrap_or_default();
     // Ein Text aus dem alten Hörbuch passt nicht zum neuen.
