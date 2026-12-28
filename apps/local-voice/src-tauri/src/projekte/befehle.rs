@@ -146,6 +146,13 @@ pub async fn projekt_modell_setzen(
     raum_modell_sicht(&app, &d.projekte, &id).await
 }
 
+/// Die Modelle, an die Recherche und Dokumente gerade senden würden (lva#1242, Entscheid c).
+#[tauri::command]
+#[specta::specta]
+pub async fn projekt_ziele(app: AppHandle) -> Antwort<tor_ziel::AufrufZiele> {
+    Ok(tor_ziel::aufruf_ziele(&crate::settings::get_settings(&app)))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn projekt_loeschen(

@@ -23,7 +23,8 @@ use crate::ablage::{neue_id, PRAEFIX_DATEI, PRAEFIX_FASSUNG};
 use crate::managers::compliance::{self, ComplianceProfile};
 use crate::managers::meetings::search::index::tests::tmp_store;
 use crate::settings::{
-    get_default_settings, AppSettings, LlmConnection, LlmModelConfig, PostProcessProvider,
+    get_default_settings, AppSettings, FunctionModel, LlmConnection, LlmModelConfig,
+    PostProcessProvider,
 };
 use async_trait::async_trait;
 use std::collections::{BTreeMap, HashMap};
@@ -3702,6 +3703,35 @@ async fn ein_echter_raum_verlangt_die_wahl_vor_dem_cloud_versand() {
         .vor_versand(real_auftrag("r2", &p, "g1", vec![], "F"))
         .await
         .is_ok());
+}
+
+#[test]
+fn aufrufziele_nennen_je_weg_das_tatsaechliche_modell() {
+    use tor_ziel::AufrufZiel;
+    let ziel = |modell: &str, lokal: bool| AufrufZiel {
+        modell: Some(modell.into()),
+        lokal,
+    };
+    let mut s = raum_einstellungen_fixture();
+    let z = tor_ziel::aufruf_ziele(&s);
+    assert_eq!(z.recherche, ziel("v:m", false));
+    assert_eq!(z.recherche_mit_kontext, ziel("v:m", false));
+    assert_eq!(z.dokument, ziel("v:m", false));
+
+    for funktion in ["projekt_recherche", "projekt_dokument"] {
+        s.function_models.insert(
+            funktion.into(),
+            FunctionModel {
+                model_id: "l:m".into(),
+                effort: None,
+            },
+        );
+    }
+    let z = tor_ziel::aufruf_ziele(&s);
+    // Ohne Projektkontext fragt die Recherche das Standardmodell der App (`AppModelle`).
+    assert_eq!(z.recherche, ziel("v:m", false));
+    assert_eq!(z.recherche_mit_kontext, ziel("l:m", true));
+    assert_eq!(z.dokument, ziel("l:m", true));
 }
 
 // ---------------------------------------------------------------- Raumklasse ohne Kontext (lva#1324)

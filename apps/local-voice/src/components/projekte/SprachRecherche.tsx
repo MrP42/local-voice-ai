@@ -10,6 +10,7 @@ import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { RechercheKarte } from "./RechercheKarte";
 import { useRechercheStart } from "./useRechercheStart";
+import { AufrufZielHinweis } from "./AufrufZiel";
 
 interface Props {
   open: boolean;
@@ -145,6 +146,7 @@ export const SprachRecherche: React.FC<Props> = ({
                 onChange={(e) => setFrage(e.target.value)}
               />
             </div>
+            <AufrufZielHinweis art="recherche" />
           </>
         )}
         {meldung && (

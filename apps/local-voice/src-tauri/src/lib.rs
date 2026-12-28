@@ -2159,6 +2159,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             projekte::befehle::projekt_einstellungen,
             projekte::befehle::projekt_modell,
             projekte::befehle::projekt_modell_setzen,
+            projekte::befehle::projekt_ziele,
             projekte::befehle::projekt_loeschen,
             projekte::befehle::projekt_eintraege,
             projekte::befehle::projekt_ordner_verknuepfen,

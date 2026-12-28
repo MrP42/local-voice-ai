@@ -10828,6 +10828,12 @@
     }
   },
   "projekte": {
+    "ziel": {
+      "lokal": "Ziel dieses Aufrufs: {{name}} (lokal).",
+      "cloud": "Ziel dieses Aufrufs: {{name}} ({{anbieter}}, Cloud).",
+      "ohne": "Für diesen Aufruf ist kein Modell eingerichtet.",
+      "raummodell": "Das Raummodell gilt nur für den Chat. Recherche und Dokumente verwenden ihre eigenen Modelleinstellungen und können Cloud-Dienste nutzen."
+    },
     "menu": {
       "suiteProjekt": "Suite-Projekt …"
     },

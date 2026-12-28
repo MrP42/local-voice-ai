@@ -1146,3 +1146,46 @@ export const installGespraechMock = async (page: Page) => {
     };
   });
 };
+
+/**
+ * lva#1242, Entscheid c: Modelle und `projekt_ziele`. Dokument und Recherche mit Projektkontext gehen
+ * an das lokale Modell ihrer Funktion, die Recherche ohne Kontext an den Cloud-Standard. Nach den
+ * anderen Attrappen aufrufen.
+ */
+export const installAufrufZielMock = async (page: Page) => {
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__settings.llm_connections = [
+      { id: "c1", kind: "openai", enabled: true, label: "OpenAI" },
+      { id: "c3", kind: "local", enabled: true, label: "Lokal" },
+    ];
+    w.__settings.llm_models = [
+      {
+        id: "m-terra",
+        connection_id: "c1",
+        remote_id: "gpt-6.1-terra",
+        label: "GPT-6.1-Terra",
+        enabled: true,
+        context_limit: 128000,
+      },
+      {
+        id: "m-gemma",
+        connection_id: "c3",
+        remote_id: "gemma-4-e2b",
+        label: "Gemma 4 E2B",
+        enabled: true,
+      },
+    ];
+    w.__settings.llm_active_model_id = "m-terra";
+    const inner = w.__TAURI_INTERNALS__.invoke;
+    const lokal = { modell: "m-gemma", lokal: true };
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: unknown) =>
+      cmd === "projekt_ziele"
+        ? {
+            recherche: { modell: "m-terra", lokal: false },
+            rechercheMitKontext: lokal,
+            dokument: lokal,
+          }
+        : inner(cmd, args);
+  });
+};

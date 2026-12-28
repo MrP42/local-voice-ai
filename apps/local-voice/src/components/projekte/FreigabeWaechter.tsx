@@ -18,6 +18,7 @@ import {
 } from "@/lib/projekteBus";
 import { RechercheFreigabe } from "../../vendor/wai-ui/projekt";
 import { useFreigabeLabels } from "./labels";
+import { useAufrufZiel } from "./AufrufZiel";
 
 /** Wie oft nach abgelaufenen Halten gesehen wird, solange einer offen ist. */
 const PRUEFEN_MS = 20_000;
@@ -89,6 +90,15 @@ export const FreigabeWaechter: React.FC = () => {
   useEffect(() => {
     setFehler(undefined);
   }, [aktuellId]);
+  // Wohin die Recherche nach der Freigabe geht (lva#1242 c): Der Kern bestimmt das Modell beim Senden
+  // neu, deshalb gilt der Stand von jetzt.
+  const ziel = useAufrufZiel(
+    aktuell
+      ? aktuell.withContext
+        ? "rechercheMitKontext"
+        : "recherche"
+      : null,
+  );
 
   const entscheiden = async (
     aktion: FreigabeAktion,
@@ -148,6 +158,8 @@ export const FreigabeWaechter: React.FC = () => {
         freigabeKontext(aktuell, t),
         aktuell.withContext ? t("projekte.freigabe.mitKontext") : undefined,
         rest,
+        // Der Dialog setzt den Schlusspunkt selbst.
+        ziel?.replace(/\.$/, ""),
       ]
         .filter(Boolean)
         .join("; ")

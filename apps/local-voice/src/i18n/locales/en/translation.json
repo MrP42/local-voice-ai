@@ -10828,6 +10828,12 @@
     }
   },
   "projekte": {
+    "ziel": {
+      "lokal": "Target of this call: {{name}} (local).",
+      "cloud": "Target of this call: {{name}} ({{anbieter}}, cloud).",
+      "ohne": "No model is set up for this call.",
+      "raummodell": "The room model applies to chat only. Research and documents use their own model settings and may use cloud services."
+    },
     "menu": {
       "suiteProjekt": "Suite project …"
     },

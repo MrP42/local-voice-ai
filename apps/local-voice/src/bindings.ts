@@ -1603,6 +1603,17 @@ async projektModellSetzen(id: string, modell: string | null, effort: string | nu
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Die Modelle, an die Recherche und Dokumente gerade senden würden (lva#1242, Entscheid c).
+ */
+async projektZiele() : Promise<Result<AufrufZiele, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("projekt_ziele") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async projektLoeschen(id: string) : Promise<Result<LoeschErgebnis, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("projekt_loeschen", { id }) };
@@ -11816,6 +11827,15 @@ export type Aufbereitung = { id: string; dokument: Dokument; basis: Basis; vorga
 export type AufbereitungEntscheidung = "angenommen" | "abgelehnt" | "offen"
 export type AufbereitungQuelle = "buch" | "seite" | "transkript"
 export type AufbereitungStatus = "laeuft" | "entwurf" | "aktiv" | "abgeloest" | "verworfen" | "veraltet" | "abgebrochen"
+/**
+ * Ein Modell, an das ein Aufruf gehen würde.
+ */
+export type AufrufZiel = { modell: string | null; lokal: boolean }
+/**
+ * Wohin Recherche und Dokumente senden. Für beide gilt das Raummodell nicht (Entscheid c zu #1242);
+ * die Oberfläche nennt deshalb vor dem Aufruf das tatsächliche Ziel.
+ */
+export type AufrufZiele = { recherche: AufrufZiel; rechercheMitKontext: AufrufZiel; dokument: AufrufZiel }
 /**
  * Ein Stück des Sprechtexts: unveränderter Text oder die Aussprache eines Treffers. Dieselbe Form
  * liefert `zerlegeAussprache` im Frontend.

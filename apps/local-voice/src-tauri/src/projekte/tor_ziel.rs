@@ -19,7 +19,9 @@
 //!   sonst `projekt.ziel_fenster` (`ZielUnklar`), weil jede Vorgabe zu groß sein und ein Cloud-Modell
 //!   den Prompt dann abschneiden könnte.
 
+use super::dokument::FUNKTION_DOKUMENT;
 use super::raum_modell::{Gespeichert, Wahl};
+use super::recherche::FUNKTION_RECHERCHE;
 use super::tor::{
     klasse_zulaessig, Abbruch, Ziel, AUSGABE_VORGABE, CODE_KLASSE, CODE_MODELL_FEHLT,
     CODE_MODELL_UNLESBAR, FENSTER_LOKAL_VORGABE,
@@ -174,6 +176,38 @@ pub fn aus_einstellungen(
         fenster,
         ausgabe,
     })
+}
+
+/// Ein Modell, an das ein Aufruf gehen würde.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AufrufZiel {
+    pub modell: Option<String>,
+    pub lokal: bool,
+}
+
+/// Wohin Recherche und Dokumente senden. Für beide gilt das Raummodell nicht (Entscheid c zu #1242);
+/// die Oberfläche nennt deshalb vor dem Aufruf das tatsächliche Ziel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AufrufZiele {
+    pub recherche: AufrufZiel,
+    pub recherche_mit_kontext: AufrufZiel,
+    pub dokument: AufrufZiel,
+}
+
+/// Gleiche Auflösung wie beim Versand: ohne Projektkontext fragt die Recherche das Standardmodell der
+/// App (`AppModelle`), sonst gilt das Modell der Funktion wie im Versandtor.
+pub fn aufruf_ziele(einstellungen: &AppSettings) -> AufrufZiele {
+    let ziel = |s: AppSettings| AufrufZiel {
+        lokal: resolve_provider(&s).is_ok_and(|(p, _, _)| crate::managers::llm::is_local(&p)),
+        modell: s.llm_active_model_id,
+    };
+    AufrufZiele {
+        recherche: ziel(einstellungen.clone()),
+        recherche_mit_kontext: ziel(einstellungen.for_function(FUNKTION_RECHERCHE)),
+        dokument: ziel(einstellungen.for_function(FUNKTION_DOKUMENT)),
+    }
 }
 
 /// Woher das Modell eines Raums kommt.
