@@ -97,6 +97,8 @@ mod tray_i18n;
 mod tts_cli; // P3b (Goal tts-provider)
 mod utils;
 mod voice_call; // Sprachgespräch mit der KI
+mod webview_args; // lva#1314: gleiche WebView2-Argumente für alle Fenster
+mod webview_start; // lva#1318: Hauptfenster nach dem Update sicher öffnen
 
 pub use cli::CliArgs;
 // Ohne cfg-Gate: `export_bindings` (headless Export) braucht die Typen auch im
@@ -3760,6 +3762,7 @@ pub fn run(cli_args: CliArgs) {
             let mut win_builder =
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("/".into()))
                     .title("Local Voice AI")
+                    .additional_browser_args(crate::webview_args::BROWSER_ARGS)
                     // Start size; the persisted geometry (tauri-plugin-window-state)
                     // overrides this from the second launch on.
                     .inner_size(800.0, 600.0)
@@ -3796,9 +3799,14 @@ pub fn run(cli_args: CliArgs) {
                 win_builder = win_builder.data_directory(data_dir.join("webview"));
             }
 
-            win_builder.build()?;
+            #[allow(unused_variables)]
+            let hauptfenster = win_builder.build()?;
 
             let mut settings = get_settings(app.handle());
+
+            // Vor allem Weiteren: ohne Fenster neu starten oder Hinweis zeigen (lva#1318).
+            #[cfg(windows)]
+            webview_start::absichern(&hauptfenster, &settings.app_language);
 
             // Apply the persisted appearance theme to the Windows title bar before
             // the window is shown, so it matches the in-app palette without a flash
