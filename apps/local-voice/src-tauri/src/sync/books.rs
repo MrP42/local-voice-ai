@@ -1173,7 +1173,8 @@ fn trash_target(root: &Path, name: &str) -> Result<PathBuf, String> {
     let trash = root.join(TRASH);
     std::fs::create_dir_all(&trash).map_err(|e| format!("Papierkorb: {e}"))?;
     let target = trash.join(name);
-    Ok(if target.exists() {
+    // Im Zweifel einen neuen Namen nehmen: nie eine gesicherte Datei überschreiben.
+    Ok(if !matches!(target.try_exists(), Ok(false)) {
         trash.join(format!("{name}-{}", now_ms() as i64))
     } else {
         target
@@ -2048,9 +2049,15 @@ pub fn finish_download(
 fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>, String> {
     let tmp = download_target(w);
     let _guard = library::sync_lock();
-    if !w.dir.join("buch.json").is_file() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err("Buch verschwunden".into());
+    // Nur ein bestätigt fehlendes Buch verwirft den Download. Ein Zugriffsfehler
+    // (Rechte, gesperrter Datenträger) behält ihn für einen späteren Versuch.
+    match w.dir.join("buch.json").try_exists() {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("Buch verschwunden".into());
+        }
+        Err(e) => return Err(format!("Buch gerade nicht lesbar: {e}")),
     }
     // Ein laufender Altbestand-Download (ohne Kennung) auf einem Buch mit
     // Fassungen gehört zu `ed_<buch>` (siehe upgrade_pending).
@@ -2126,19 +2133,39 @@ fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>
         WantedKind::EditionCover(eid) => finish_edition_cover(w, eid, &tmp),
         WantedKind::Audio(f) => {
             let target = w.dir.join("audio").join(f);
-            // Eine abweichende Datei gleichen Namens geht in den Papierkorb.
-            if target.is_file() {
+            // Eine abweichende Datei gleichen Namens geht in den Papierkorb. Ist
+            // unklar, ob dort eine liegt, bleibt alles, wie es ist, und der
+            // Download wird später erneut versucht.
+            let present = target
+                .try_exists()
+                .map_err(|e| format!("Hörbuchteil prüfen: {e}"))?;
+            if present {
                 let root = host.root()?;
                 let aside = trash_target(&root, &format!("{}-{f}", w.book_id))?;
                 std::fs::rename(&target, &aside).map_err(|e| format!("Teil beiseitelegen: {e}"))?;
             }
-            std::fs::rename(&tmp, &target).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("Hörbuchteil ablegen: {e}")
-            })?;
+            place_new(&tmp, &target).map_err(|e| format!("Hörbuchteil ablegen: {e}"))?;
             clear_pending(&w.dir, &w.what)?;
             Ok(Some(target))
         }
+    }
+}
+
+/// Die geladene Datei unter `target` ablegen, ohne dort etwas zu ersetzen.
+/// Ein harter Link scheitert an einem vorhandenen Ziel; wo das Dateisystem
+/// keine kennt, wird erst nach erneuter Prüfung umbenannt. Bei einem Fehler
+/// bleibt der Download liegen.
+fn place_new(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(tmp, target) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(tmp);
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+        Err(_) => match target.try_exists()? {
+            false => std::fs::rename(tmp, target),
+            true => Err(std::io::ErrorKind::AlreadyExists.into()),
+        },
     }
 }
 
@@ -2400,6 +2427,89 @@ mod tests {
     }
 
     use super::*;
+
+    /// Ein Pfad, dessen Abfrage scheitert (Link auf sich selbst): so sieht ein
+    /// Zugriffsfehler für `try_exists` aus, ohne Rechte entziehen zu müssen.
+    #[cfg(unix)]
+    fn unreadable(path: &Path) {
+        std::os::unix::fs::symlink(path, path).unwrap();
+        assert!(path.try_exists().is_err());
+    }
+
+    #[cfg(unix)]
+    fn audio_wanted(tag: &str) -> (PathBuf, MemPages, Wanted) {
+        let root = cover_tmp().join(tag);
+        let dir = root.join("book_1");
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        let host = MemPages(BTreeMap::new(), root.clone());
+        let w = Wanted {
+            book_id: "book_1".into(),
+            dir,
+            blob: BlobRef::default(),
+            what: WantedKind::Audio("teil_001.mp3".into()),
+        };
+        std::fs::write(download_target(&w), b"neu").unwrap();
+        (root, host, w)
+    }
+
+    /// lva#1277: Ein Zugriffsfehler auf buch.json heißt nicht „Buch weg“.
+    #[cfg(unix)]
+    #[test]
+    fn download_bleibt_bei_unlesbarem_buch() {
+        let (root, mut host, w) = audio_wanted("buch");
+        unreadable(&w.dir.join("buch.json"));
+        let err = finish_download_on(&mut host, &w).unwrap_err();
+        assert!(!err.contains("verschwunden"), "{err}");
+        assert!(download_target(&w).is_file(), "Download bleibt für später");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1277: Ist unklar, ob unter dem Namen schon eine Aufnahme liegt,
+    /// wird nichts ersetzt.
+    #[cfg(unix)]
+    #[test]
+    fn download_ersetzt_nichts_bei_unklarem_ziel() {
+        let (root, mut host, w) = audio_wanted("ziel");
+        std::fs::write(w.dir.join("buch.json"), b"{}").unwrap();
+        let target = w.dir.join("audio").join("teil_001.mp3");
+        unreadable(&target);
+        assert!(finish_download_on(&mut host, &w).is_err());
+        assert!(std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(download_target(&w).is_file(), "Download bleibt für später");
+        assert!(!root.join(TRASH).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Eine vorhandene Aufnahme geht in den Papierkorb, bevor die neue kommt.
+    #[cfg(unix)]
+    #[test]
+    fn download_sichert_vorhandene_aufnahme() {
+        let (root, mut host, w) = audio_wanted("sichern");
+        std::fs::write(w.dir.join("buch.json"), b"{}").unwrap();
+        let target = w.dir.join("audio").join("teil_001.mp3");
+        std::fs::write(&target, b"alt").unwrap();
+        finish_download_on(&mut host, &w).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"neu");
+        let aside = root.join(TRASH).join("book_1-teil_001.mp3");
+        assert_eq!(std::fs::read(aside).unwrap(), b"alt");
+        assert!(!download_target(&w).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ablegen_ersetzt_nie_ein_vorhandenes_ziel() {
+        let root = cover_tmp();
+        let (tmp, target) = (root.join("a.download"), root.join("a.mp3"));
+        std::fs::write(&tmp, b"neu").unwrap();
+        std::fs::write(&target, b"alt").unwrap();
+        assert!(place_new(&tmp, &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"alt");
+        assert!(tmp.is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn cover_tmp() -> PathBuf {
         let d = std::env::temp_dir().join(format!(
