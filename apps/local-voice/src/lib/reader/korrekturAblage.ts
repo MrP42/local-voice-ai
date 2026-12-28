@@ -62,6 +62,11 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
       globalThis.clearTimeout(h as ReturnType<typeof globalThis.setTimeout>),
   };
   const eintraege = new Map<string, Eintrag>();
+  /** Wartende von `schreibeAlles`: erfahren jedes Ende eines Schreibauftrags. */
+  const warter = new Set<(gescheitert: boolean) => void>();
+  const melden = (gescheitert: boolean) => {
+    for (const w of [...warter]) w(gescheitert);
+  };
 
   const planen = (e: Eintrag, ms: number) => {
     if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
@@ -89,6 +94,7 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
         // Kam inzwischen Neueres, wird es jetzt geschrieben.
         if (e.vorgemerkt !== null && e.zeitgeber === null) starten(e);
         aufraeumen(e);
+        melden(false);
         return;
       }
       optionen.fehler?.(e.schluessel, meldung ?? "");
@@ -97,6 +103,7 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
       const i = Math.min(e.fehlversuche, wiederholung.length - 1);
       e.fehlversuche += 1;
       planen(e, wiederholung[i]);
+      melden(true);
     };
     let ergebnis: Promise<{ ok: true } | { ok: false; fehler: string }>;
     try {
@@ -121,6 +128,21 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
     return e;
   };
 
+  const jetzt = () => {
+    for (const e of eintraege.values()) {
+      if (e.zeitgeber !== null) {
+        uhr.clearTimeout(e.zeitgeber);
+        e.zeitgeber = null;
+      }
+      starten(e);
+    }
+  };
+  const ausstehend = () => {
+    for (const e of eintraege.values())
+      if (e.vorgemerkt !== null || e.laeuft !== null) return true;
+    return false;
+  };
+
   return {
     /** Korrektur unter dem Schlüssel des Feldes vormerken; geschrieben wird nach der Ruhezeit. */
     vormerken(k: KorrekturSchluessel, wert: string) {
@@ -136,20 +158,32 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
       return e.vorgemerkt ?? e.laeuft;
     },
     /** Alle Ruhezeiten abbrechen und sofort schreiben (Ansicht verlassen). */
-    jetzt() {
-      for (const e of eintraege.values()) {
-        if (e.zeitgeber !== null) {
-          uhr.clearTimeout(e.zeitgeber);
-          e.zeitgeber = null;
-        }
-        starten(e);
-      }
-    },
+    jetzt,
     /** Gibt es noch Ungeschriebenes? */
-    ausstehend(): boolean {
-      for (const e of eintraege.values())
-        if (e.vorgemerkt !== null || e.laeuft !== null) return true;
-      return false;
+    ausstehend,
+    /**
+     * Alles sofort schreiben und die Bestätigung abwarten (Beenden, lva#1256):
+     * auch was erst nach einem laufenden Auftrag starten kann oder während des
+     * Wartens dazukommt. `false`, sobald ein Schreiben scheitert oder nach
+     * `frist` ms noch etwas offen ist; die Texte bleiben dann vorgemerkt.
+     */
+    schreibeAlles(frist: number): Promise<boolean> {
+      return new Promise<boolean>((resolve) => {
+        let zeit: unknown = null;
+        const ende = (ok: boolean) => {
+          warter.delete(pruefe);
+          if (zeit !== null) uhr.clearTimeout(zeit);
+          resolve(ok);
+        };
+        const pruefe = (gescheitert: boolean) => {
+          if (gescheitert) return ende(false);
+          jetzt();
+          if (!ausstehend()) ende(true);
+        };
+        warter.add(pruefe);
+        zeit = uhr.setTimeout(() => ende(false), frist);
+        pruefe(false);
+      });
     },
   };
 }

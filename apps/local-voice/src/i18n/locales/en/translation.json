@@ -11949,5 +11949,11 @@
       "keine_besprechungserkennung": "Blocked by company policy: the app does not detect running meetings automatically. Start recordings yourself.",
       "kein_systemton": "Blocked by company policy: only the microphone is recorded, not the computer's audio."
     }
+  },
+  "quit": {
+    "unsaved": "Not everything is saved yet",
+    "unsavedDetail": "The app was not closed because a change could not be saved.",
+    "retry": "Try again",
+    "anyway": "Quit anyway"
   }
 }

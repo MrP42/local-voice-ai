@@ -581,12 +581,35 @@ export function createPageStateStore(options: PageStateStoreOptions) {
     }, page);
   }
 
+  /**
+   * Beenden (lva#1256): alle eingereihten Aufträge abwarten und jeden
+   * gescheiterten Stand noch einmal schreiben, auch den einer verlassenen Seite.
+   * `false`, solange ein Stand nur im Speicher liegt.
+   */
+  async function flush(): Promise<boolean> {
+    for (let t = tail; ; t = tail) {
+      await t;
+      if (t === tail) break;
+    }
+    for (const [page, entry] of [...failedSaves]) {
+      const retry =
+        entry.handedOut && live.isLive(page)
+          ? save(page, live.build())
+          : resolveFailed(page);
+      await retry.catch(() => undefined);
+    }
+    for (const page of [...heldTexts.keys()])
+      await enqueue(() => flushHeld(page), page).catch(() => undefined);
+    return failedSaves.size === 0 && heldTexts.size === 0;
+  }
+
   return {
     commitLog,
     commitLogOutcome,
     addLogEntry,
     save,
     read,
+    flush,
     hasFailedSave,
     /** Verdrängte ältere Stände, die nur im Speicher liegen (Sichern als Fassung gescheitert). */
     held: (page: string): string[] => heldTexts.get(page) ?? [],

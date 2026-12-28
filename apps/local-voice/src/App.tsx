@@ -52,6 +52,7 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
+import { installBeendenBruecke } from "./lib/beenden";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -324,6 +325,8 @@ function App() {
 
   // Hauptgespräch per Tastenkürzel: läuft im Hauptfenster, auch wenn es verborgen ist.
   useEffect(() => installMainCallBridge(), []);
+  // „Beenden“ wartet, bis alle offenen Texte gesichert sind (lva#1256).
+  useEffect(() => installBeendenBruecke(), []);
 
   // "Vorbereiten" im Hinweisfenster (M5-P5e): das Hauptfenster kommt nach vorn
   // (Backend), hier wechselt es zu den Aufnahmen. Den Brief oeffnet dort die
@@ -546,6 +549,8 @@ function App() {
           // Aktion als erkennbarer Knopf, nicht als blasser Text.
           actionButton:
             "shrink-0 rounded-md bg-[var(--colorBrandBackground)] text-[var(--colorNeutralForegroundOnBrand)] font-medium px-3 py-1.5 min-h-[32px] hover:bg-[var(--colorBrandBackgroundHover)]",
+          cancelButton:
+            "shrink-0 rounded-md border border-mid-gray/40 font-medium px-3 py-1.5 min-h-[32px] hover:bg-mid-gray/15",
         },
       }}
     />

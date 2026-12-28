@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { sichereOffenes } from "@/lib/beenden";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ProgressBar } from "../shared";
@@ -380,6 +381,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       ownsGate = true;
       setInstallPhase("installieren");
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
+      // Installieren beendet die App: offene Texte erst bestätigt sichern (lva#1256).
+      if (!(await sichereOffenes())) throw new Error("update_ungesichert");
       const committed = await commands.updateInstallCommit(update.version);
       if (committed.status === "error") throw new Error(committed.error.code);
       await update.install();

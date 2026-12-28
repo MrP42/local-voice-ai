@@ -17,6 +17,13 @@ async deepLinkReady() : Promise<void> {
 async systemDoppelklickzeit() : Promise<number> {
     return await TAURI_INVOKE("system_doppelklickzeit");
 },
+/**
+ * Antwort auf „app-beenden-angefragt“: `true` beendet, `false` (Sichern
+ * gescheitert) holt das Fenster mit dem Hinweis nach vorn.
+ */
+async beendenAntworten(beenden: boolean) : Promise<void> {
+    await TAURI_INVOKE("beenden_antworten", { beenden });
+},
 async changeBinding(id: string, binding: string) : Promise<Result<BindingResponse, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("change_binding", { id, binding }) };

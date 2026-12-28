@@ -215,3 +215,50 @@ test("Rand des Originals zählt nicht: eine Warteschlange wie im Kern", async ()
   await ruhig();
   assert.equal(c.auftraege[1].wert, "B");
 });
+
+test("Beenden (lva#1256): schreibeAlles wartet auch auf Neueres, das während eines laufenden Schreibens dazukam", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  a.vormerken(EN, "A.");
+  await u.vor(600);
+  a.vormerken(EN, "B.");
+  let ergebnis = null;
+  void a.schreibeAlles(5000).then((ok) => (ergebnis = ok));
+  await ruhig();
+  assert.equal(ergebnis, null);
+  c.auftraege[0].ok();
+  await ruhig();
+  assert.equal(ergebnis, null, "B ist noch nicht bestätigt");
+  assert.equal(c.auftraege[1].wert, "B.");
+  c.auftraege[1].ok();
+  await ruhig();
+  assert.equal(ergebnis, true);
+  assert.equal(c.abgelegt.get(id(EN)), "B.");
+});
+
+test("Beenden (lva#1256): scheitert ein Schreiben, meldet schreibeAlles false und behält den Text", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  a.vormerken(EN, "A.");
+  const alles = a.schreibeAlles(5000);
+  c.auftraege[0].fehl();
+  assert.equal(await alles, false);
+  assert.equal(a.offen(EN), "A.");
+  // Der nächste Versuch schreibt sofort, ohne die Wartezeit der Wiederholung.
+  const erneut = a.schreibeAlles(5000);
+  c.auftraege[1].ok();
+  assert.equal(await erneut, true);
+});
+
+test("Beenden (lva#1256): ein hängendes Schreiben endet nach der Frist mit false", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = korrekturAblage(c.schreiben, { uhr: u });
+  a.vormerken(EN, "A.");
+  const alles = a.schreibeAlles(5000);
+  await u.vor(5000);
+  assert.equal(await alles, false);
+  assert.equal(a.offen(EN), "A.");
+});

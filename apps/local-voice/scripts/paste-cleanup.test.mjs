@@ -3649,3 +3649,31 @@ test("pageState R6: scheitert das Sichern der Fassung für den Dateitext beim Re
   assert.deepEqual(h.store.held("A"), ["v2"]);
   assert.deepEqual(h.rescues, [["A", "held"]]);
 });
+
+test("pageState Beenden (lva#1256): flush wartet auf das laufende Schreiben und wiederholt den gescheiterten Stand einer verlassenen Seite", async () => {
+  const h = harness({ A: stateWith({ text: "alt" }) });
+  const held = gate();
+  h.holdSave = () => held.promise;
+  h.failNextSave = true;
+  const saved = h.store.save("A", stateWith({ text: "neu" }));
+  const flushed = h.store.flush();
+  let fertig = false;
+  void flushed.then(() => (fertig = true));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(fertig, false);
+  h.holdSave = null;
+  held.release();
+  await assert.rejects(saved);
+  assert.equal(await flushed, true);
+  assert.equal(h.fileState("A").text, "neu");
+});
+
+test("pageState Beenden (lva#1256): flush meldet false, solange der Datenträger nichts annimmt, und behält den Stand", async () => {
+  const h = harness({ A: stateWith({ text: "alt" }) });
+  h.failSaves = 2;
+  await assert.rejects(h.store.save("A", stateWith({ text: "neu" })));
+  assert.equal(await h.store.flush(), false);
+  assert.equal(h.fileState("A").text, "alt");
+  assert.equal(await h.store.flush(), true);
+  assert.equal(h.fileState("A").text, "neu");
+});

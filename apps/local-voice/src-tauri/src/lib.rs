@@ -11,6 +11,7 @@ mod audio_feedback;
 mod bindings_stabil; // lva#1217: stabile bindings.ts
 pub mod audio_toolkit;
 mod background_activity; // lva#806 P1a
+mod beenden; // lva#1256: Beenden erst nach bestätigtem Sichern
 mod book_ai; // lva#181: KI-Funktionen im Buch-Reader
 
 /// Eval-Tor des Buch-Gesprächs (lva#324); Kern des Examples `book_talk_eval`.
@@ -676,7 +677,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 cancel_current_operation(app);
             }
             "quit" => {
-                app.exit(0);
+                beenden::anfragen(app);
             }
             id if id.starts_with("model_select:") => {
                 let model_id = id.strip_prefix("model_select:").unwrap().to_string();
@@ -1997,6 +1998,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             richtlinie::richtlinie_lesen,
             deep_link::deep_link_ready,
             commands::system::system_doppelklickzeit,
+            beenden::beenden_antworten,
             shortcut::change_binding,
             shortcut::reset_binding,
             shortcut::change_ptt_setting,
