@@ -490,8 +490,12 @@ fn audio_ext(source: &Path) -> Result<String, String> {
 }
 
 /// Nummer im Dateinamen `teil_007.mp3` → 7.
+/// Ohne Rücksicht auf Groß-/Kleinschreibung (`TEIL_100.mp3` ist auf NTFS derselbe Name).
 fn part_number(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix("teil_")?;
+    let rest = name
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("teil_"))
+        .and_then(|_| name.get(5..))?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().ok()
 }
@@ -810,6 +814,12 @@ fn import_tracks_core(
         // beginnen dahinter.
         first_part_beside(&audio_dir, &registered)
     };
+    // Auch gemeinsame Aufnahmen, deren Datei gerade fehlt, liegen vor dem Start.
+    let start = shared
+        .iter()
+        .filter_map(|n| part_number(n))
+        .max()
+        .map_or(start, |m| start.max(m + 1));
     let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64)?;
     let mut staged: Vec<String> = Vec::new();
     let outcome = (|| -> Result<(LibraryBook, Vec<String>), CommitError> {
@@ -819,11 +829,21 @@ fn import_tracks_core(
         staged.clone_from(&files);
         let _guard = lock();
         let mut book = import_source_book(&dir).map_err(fail)?;
-        // Ersetzt werden die Teile, die jetzt eingetragen sind.
+        // Ersetzt werden die Teile, die jetzt eingetragen sind, nie aber eine
+        // Aufnahme, die eine andere Sprachfassung nach diesem Lesen nutzt. Liegt ein
+        // neuer Teil auf ihrem Namen, rollt `commit_staged` zurück.
+        let shared_now = other_edition_files(&book);
         let park: Vec<String> = if append {
             Vec::new()
         } else {
-            book.audio.as_ref().map(tracks_of).unwrap_or_default().into_iter().map(|t| t.file).collect()
+            book.audio
+                .as_ref()
+                .map(tracks_of)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| t.file)
+                .filter(|f| !names_contain(&shared_now, f))
+                .collect()
         };
         book.audio = Some(with_tracks(book.audio.take(), tracks, append));
         if !append && book.text.as_ref().is_some_and(|t| t.origin == "transcript") {
@@ -3842,6 +3862,97 @@ mod tests {
             assert_eq!(tracks_of(en.audio.as_ref().unwrap())[0].file, shared);
             assert!(tracks_of(saved.audio.as_ref().unwrap()).iter().all(|t| t.file != shared));
         }
+    }
+
+    /// Zwei Sprachfassungen teilen `teil_099.mp3` und `TEIL_100.mp3`, daneben liegt
+    /// eine nicht eingetragene `TEIL_001.mp3`. Zweimal ersetzen: beide gemeinsamen
+    /// Aufnahmen und die fremde Datei behalten ihren Inhalt (Codex Runde 8).
+    #[test]
+    fn replacing_twice_keeps_shared_parts_regardless_of_case() {
+        let root = scratch("shared-case");
+        let dir = root.join("book_1");
+        let shared = ["teil_099.mp3", "TEIL_100.mp3"];
+        let version = AudioVersion {
+            file: shared[0].into(),
+            tracks: shared.iter().map(|f| AudioTrack { file: (*f).into(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let edition = |id: &str, added: f64| Edition {
+            id: id.into(),
+            audio: Some(version.clone()),
+            added_ms: added,
+            ..Default::default()
+        };
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        b.audio = Some(version.clone());
+        b.editions = vec![edition("ed_de", 1.0), edition("ed_en", 2.0)];
+        write_book(&dir, &b).unwrap();
+        for f in shared {
+            touch(&dir.join("audio").join(f), &format!("gemeinsam {f}"));
+        }
+        touch(&dir.join("audio/TEIL_001.mp3"), "fremd");
+        for round in 0..2 {
+            let src = root.join(format!("neu{round}.mp3"));
+            touch(&src, &format!("neu {round}"));
+            let saved = import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap();
+            for f in shared {
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("audio").join(f)).unwrap(),
+                    format!("gemeinsam {f}"),
+                    "Runde {round}"
+                );
+            }
+            assert_eq!(std::fs::read_to_string(dir.join("audio/TEIL_001.mp3")).unwrap(), "fremd");
+            let own = tracks_of(saved.audio.as_ref().unwrap());
+            assert!(own.iter().all(|t| !names_contain(&shared.map(String::from), &t.file)), "Runde {round}");
+            assert!(own.iter().all(|t| part_number(&t.file).unwrap() > 100), "Runde {round}");
+            let en = saved.editions.iter().find(|e| e.id == "ed_en").unwrap();
+            let en_files: Vec<String> = tracks_of(en.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
+            assert_eq!(en_files, shared.map(String::from).to_vec());
+        }
+    }
+
+    /// Fehlt die Datei einer gemeinsamen Aufnahme gerade, beginnen die neuen Teile
+    /// trotzdem hinter ihr: kein neuer Teil übernimmt ihren Namen.
+    #[test]
+    fn start_number_counts_a_shared_part_whose_file_is_missing() {
+        let root = scratch("shared-missing");
+        let dir = root.join("book_1");
+        let version = AudioVersion {
+            file: "teil_007.mp3".into(),
+            tracks: vec![AudioTrack { file: "teil_007.mp3".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        b.audio = Some(version.clone());
+        b.editions = ["ed_de", "ed_en"]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| Edition {
+                id: (*id).into(),
+                audio: Some(version.clone()),
+                added_ms: i as f64 + 1.0,
+                ..Default::default()
+            })
+            .collect();
+        write_book(&dir, &b).unwrap();
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        let src = root.join("neu.mp3");
+        touch(&src, "neu");
+        let saved = import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap();
+        let own = tracks_of(saved.audio.as_ref().unwrap());
+        assert_eq!(own[0].file, "teil_008.mp3");
+    }
+
+    #[test]
+    fn part_number_ignores_case() {
+        assert_eq!(part_number("TEIL_100.mp3"), Some(100));
+        assert_eq!(part_number("Teil_002.m4a"), Some(2));
+        assert_eq!(part_number("teil_099.mp3"), Some(99));
+        assert_eq!(part_number("tel_1.mp3"), None);
+        assert_eq!(part_number("ä"), None);
     }
 
     /// Mehrteilimport in ein gerade unlesbares Buch: dieselbe Meldung wie beim
