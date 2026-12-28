@@ -225,11 +225,16 @@ pub struct Sidecar {
     pub pending: BookFiles,
 }
 
-fn read_sidecar(dir: &Path) -> Sidecar {
-    std::fs::read_to_string(dir.join(SIDECAR))
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+/// Abgleichstand des Buchs. Fehlt `sync.json`, gilt der leere Stand. Ein
+/// Lese- oder Formatfehler ist ein Fehler (lva#1282): Ein leerer Stand, der
+/// danach geschrieben wird, verlöre die ausstehenden Downloads.
+fn read_sidecar(dir: &Path) -> Result<Sidecar, String> {
+    let raw = match std::fs::read_to_string(dir.join(SIDECAR)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sidecar::default()),
+        Err(e) => return Err(format!("Abgleichstand nicht lesbar: {e}")),
+    };
+    serde_json::from_str(&raw).map_err(|e| format!("Abgleichstand nicht lesbar: {e}"))
 }
 
 fn write_sidecar(dir: &Path, s: &Sidecar) -> Result<(), String> {
@@ -914,7 +919,16 @@ pub fn collect_library(
             continue;
         };
         // Altbestand (flach) vor dem Versand den Fassungen zuordnen.
-        let mut side = read_sidecar_for(&dir, Some(&book));
+        let mut side = match read_sidecar_for(&dir, Some(&book)) {
+            Ok(side) => side,
+            Err(e) => {
+                // Ohne gelesenen Abgleichstand nichts senden und nichts schreiben.
+                log::warn!("Sync: Buch {id} zurückgehalten: {e}");
+                out.warnings.push(format!("Buch „{}“: {e}", book.title));
+                out.held.insert(id);
+                continue;
+            }
+        };
         // Nur noch der Zwischenspeicher: wer jetzt ungeprüft ist, wartet.
         let mut no_budget = 0;
         let host = AppHost {
@@ -1208,7 +1222,7 @@ fn book_hash_locked(
     let Some(book) = library::sync_read_book(dir) else {
         return Ok(None);
     };
-    let mut side = read_sidecar_for(dir, Some(&book));
+    let mut side = read_sidecar_for(dir, Some(&book))?;
     let mut budget = u64::MAX;
     let built = build_book(host, key, dir, &book, &side, cache, &mut budget)?;
     let updated = stamp_updated(dir, &mut side, &built.core_files)?;
@@ -1364,7 +1378,7 @@ fn apply_book_on(
 
     // Unlesbare Buchdaten nie wie fehlende behandeln (lva#1252): nichts schreiben.
     let existing = library::sync_read_book_strict(&dir)?;
-    let mut side = read_sidecar_for(&dir, existing.as_ref());
+    let mut side = read_sidecar_for(&dir, existing.as_ref())?;
     // Die flachen Dateiverweise (`files.text/audio/cover`) gehören zur
     // Hauptfassung des Senders, nicht zwingend zur Hauptfassung nach dem Merge.
     let sender_primary = library::editions::sender_primary(existing.as_ref(), &incoming);
@@ -1627,12 +1641,12 @@ fn upgrade_pending(pending: &mut BookFiles, book: &LibraryBook) -> bool {
 }
 
 /// `sync.json` lesen, Altbestand nach [`upgrade_pending`] zugeordnet.
-fn read_sidecar_for(dir: &Path, book: Option<&LibraryBook>) -> Sidecar {
-    let mut side = read_sidecar(dir);
+fn read_sidecar_for(dir: &Path, book: Option<&LibraryBook>) -> Result<Sidecar, String> {
+    let mut side = read_sidecar(dir)?;
     if let Some(b) = book {
         upgrade_pending(&mut side.pending, b);
     }
-    side
+    Ok(side)
 }
 
 /// Ausstehende Cover eintragen. Mit Fassungen immer mit Kennung: welche Datei
@@ -1979,7 +1993,14 @@ fn wanted_in(root: &Path) -> Result<Vec<Wanted>, String> {
     let root = root.to_path_buf();
     let mut out = Vec::new();
     for (id, dir) in book_dirs(&root)? {
-        let mut side = read_sidecar(&dir);
+        let mut side = match read_sidecar(&dir) {
+            Ok(side) => side,
+            Err(e) => {
+                // Dieses Buch wartet, die anderen laden weiter.
+                log::warn!("Sync: Downloads für Buch {id} zurückgehalten: {e}");
+                continue;
+            }
+        };
         if side.pending.is_empty() {
             continue;
         }
@@ -2316,7 +2337,7 @@ fn finish_edition_cover(w: &Wanted, eid: &str, tmp: &Path) -> Result<Option<Path
 }
 
 fn clear_pending(dir: &Path, what: &WantedKind) -> Result<(), String> {
-    let mut side = read_sidecar(dir);
+    let mut side = read_sidecar(dir)?;
     match what {
         WantedKind::Text => side.pending.text = None,
         WantedKind::Cover => side.pending.cover = None,
@@ -2514,6 +2535,35 @@ mod tests {
         assert_eq!(book_dirs(&root).unwrap().len(), 1);
         unreadable(&root.join("book_2"));
         assert!(book_dirs(&root).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1282: Eine unlesbare oder kaputte `sync.json` ist kein leerer Stand.
+    /// Nichts wird darüber geschrieben, die Downloads bleiben ausstehend.
+    #[cfg(unix)]
+    #[test]
+    fn unlesbarer_abgleichstand_wird_nie_ueberschrieben() {
+        let root = cover_tmp();
+        let dir = root.join("book_1");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            read_sidecar(&dir).unwrap(),
+            Sidecar::default(),
+            "fehlt = leer"
+        );
+        std::fs::write(dir.join(SIDECAR), b"{kaputt").unwrap();
+        assert!(read_sidecar(&dir).is_err());
+        assert!(clear_pending(&dir, &WantedKind::Text).is_err());
+        assert_eq!(std::fs::read(dir.join(SIDECAR)).unwrap(), b"{kaputt");
+        std::fs::remove_file(dir.join(SIDECAR)).unwrap();
+        unreadable(&dir.join(SIDECAR));
+        assert!(read_sidecar(&dir).is_err());
+        assert!(clear_pending(&dir, &WantedKind::Text).is_err());
+        assert!(dir.join(SIDECAR).is_symlink(), "nichts darübergeschrieben");
+        assert!(
+            wanted_in(&root).unwrap().is_empty(),
+            "Buch wartet, Lauf geht weiter"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2771,7 +2821,7 @@ mod tests {
         let cover = library::sync_cover_file(&dir).unwrap();
         assert_eq!(std::fs::read(cover).unwrap(), b"EN");
         assert_eq!(std::fs::read(dir.join("covers/ed_de.jpg")).unwrap(), b"DE");
-        assert!(read_sidecar(&dir).pending.is_empty());
+        assert!(read_sidecar(&dir).unwrap().pending.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2877,7 +2927,7 @@ mod tests {
         let text = |p: &str| pages.0[p]["state"]["text"].as_str().unwrap().to_string();
         assert_eq!(text("p_de"), "Deutsch");
         assert_eq!(text("p_en"), "English");
-        assert!(read_sidecar(&dir).pending.is_empty());
+        assert!(read_sidecar(&dir).unwrap().pending.is_empty());
         let after = library::sync_read_book(&dir).unwrap();
         assert_eq!(after.text.unwrap().page_id, "p_en");
         let _ = std::fs::remove_dir_all(&root);
@@ -2966,7 +3016,7 @@ mod tests {
             std::fs::read(dir.join("covers/ed_book_1.jpg")).unwrap(),
             b"DE"
         );
-        assert!(read_sidecar(&dir).pending.is_empty());
+        assert!(read_sidecar(&dir).unwrap().pending.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3082,9 +3132,9 @@ mod tests {
             json!({ "title": "The Way", "state": { "text": "English" } }),
         );
         // Versand vor `wanted`: sync.json ist noch flach.
-        assert!(read_sidecar(&dir).pending.text.is_some());
+        assert!(read_sidecar(&dir).unwrap().pending.text.is_some());
         let book = library::sync_read_book(&dir).unwrap();
-        let side = read_sidecar(&dir);
+        let side = read_sidecar(&dir).unwrap();
         let mut cache = BTreeMap::new();
         let built = build_book(&host, &key, &dir, &book, &side, &mut cache, &mut u64::MAX).unwrap();
         let files: BookFiles = serde_json::from_value(built.core_files["files"].clone()).unwrap();
@@ -3130,7 +3180,7 @@ mod tests {
             std::fs::read(dir.join("covers/ed_book_1.jpg")).unwrap(),
             b"DE"
         );
-        assert!(read_sidecar(&dir).pending.is_empty());
+        assert!(read_sidecar(&dir).unwrap().pending.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3817,7 +3867,7 @@ mod tests {
         let host = DiskPages(root.clone());
         let datensatz = |host: &DiskPages| {
             let book = library::sync_read_book(&dir).unwrap();
-            let side = read_sidecar(&dir);
+            let side = read_sidecar(&dir).unwrap();
             let mut cache = BTreeMap::new();
             let built =
                 build_book(host, &key, &dir, &book, &side, &mut cache, &mut u64::MAX).unwrap();
