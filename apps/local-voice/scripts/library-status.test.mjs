@@ -4,7 +4,8 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 
-const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+const read = (path) =>
+  readFileSync(new URL(`../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const hook = read("src/components/library/useLibrary.ts");
 const poll = hook.slice(hook.indexOf("const poll = async () =>"), hook.indexOf("    void poll();"));
 
@@ -62,13 +63,24 @@ test("null-status counterprobe crashes at the old dereference", async () => {
 });
 
 test("controls reject absent and unknown states, with counterprobe", () => {
+  // Seit #806/#944 entscheidet `controlMode`, was die Zeile anbietet (statt eines Guards im Rendern).
   const source = read("src/components/library/TranscriptionControls.tsx");
-  const guard = source.match(/  if \(!state[^\n]+return null;/)?.[0] ?? "";
-  const render = runInNewContext(`(state) => { ${guard} return "controls"; }`);
-  for (const state of [undefined, null, "future"]) assert.equal(render(state), null);
+  const fn = (src) => {
+    const start = src.indexOf("export function controlMode(");
+    const body = src.slice(start, src.indexOf("\n}\n", start) + 2).replace("export ", "");
+    const states = src.match(/const CONTROL_STATES = new Set\(\[[\s\S]*?\]\);/)?.[0] ?? "";
+    return runInNewContext(`${stripTypeScriptTypes(states)}\n${stripTypeScriptTypes(body)}\ncontrolMode`);
+  };
+  const mode = fn(source);
+  const job = (controlState) => ({ status: "running", controlState, failed: 0, done: 0, total: 2 });
+  for (const state of [undefined, null, "future"]) assert.equal(mode(job(state)), "none");
   for (const state of ["running", "pausing", "paused", "stopping", "cancelled"])
-    assert.equal(render(state), "controls");
-  assert.equal(runInNewContext('(state) => "controls"')(undefined), "controls");
+    assert.equal(mode(job(state)), "control");
+  // Gegenprobe: ohne die Liste der bekannten Zustände bekäme ein unbekannter Zustand Knöpfe.
+  const old = fn(
+    source.replace(/const state =\s*job\.controlState &&[\s\S]*?: undefined;/, "const state = job.controlState;"),
+  );
+  assert.equal(old(job("future")), "control");
 });
 
 test("missing adoption status is superseded without exhausting retries, with counterprobe", async () => {
