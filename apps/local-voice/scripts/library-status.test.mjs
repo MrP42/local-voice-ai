@@ -62,13 +62,24 @@ test("null-status counterprobe crashes at the old dereference", async () => {
 });
 
 test("controls reject absent and unknown states, with counterprobe", () => {
+  // Seit #806/#944 entscheidet `controlMode`, was die Zeile anbietet (statt eines Guards im Rendern).
   const source = read("src/components/library/TranscriptionControls.tsx");
-  const guard = source.match(/  if \(!state[^\n]+return null;/)?.[0] ?? "";
-  const render = runInNewContext(`(state) => { ${guard} return "controls"; }`);
-  for (const state of [undefined, null, "future"]) assert.equal(render(state), null);
+  const fn = (src) => {
+    const start = src.indexOf("export function controlMode(");
+    const body = src.slice(start, src.indexOf("\n}\n", start) + 2).replace("export ", "");
+    const states = src.match(/const CONTROL_STATES = new Set\(\[[\s\S]*?\]\);/)?.[0] ?? "";
+    return runInNewContext(`${stripTypeScriptTypes(states)}\n${stripTypeScriptTypes(body)}\ncontrolMode`);
+  };
+  const mode = fn(source);
+  const job = (controlState) => ({ status: "running", controlState, failed: 0, done: 0, total: 2 });
+  for (const state of [undefined, null, "future"]) assert.equal(mode(job(state)), "none");
   for (const state of ["running", "pausing", "paused", "stopping", "cancelled"])
-    assert.equal(render(state), "controls");
-  assert.equal(runInNewContext('(state) => "controls"')(undefined), "controls");
+    assert.equal(mode(job(state)), "control");
+  // Gegenprobe: ohne die Liste der bekannten Zustände bekäme ein unbekannter Zustand Knöpfe.
+  const old = fn(
+    source.replace(/const state =\s*job\.controlState &&[\s\S]*?: undefined;/, "const state = job.controlState;"),
+  );
+  assert.equal(old(job("future")), "control");
 });
 
 test("missing adoption status is superseded without exhausting retries, with counterprobe", async () => {
@@ -83,6 +94,7 @@ test("missing adoption status is superseded without exhausting retries, with cou
     const context = {
       Map, Set, Array, Error,
       Superseded: class extends Error {},
+      NoAdoption: class extends Error {},
       gaveUpRef: { current: new Set() },
       freshBook: async () => ({ audio: { tracks: [track] }, text: null }),
       tracksOf: (audio) => audio.tracks,
