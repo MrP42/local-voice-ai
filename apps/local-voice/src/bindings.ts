@@ -16114,7 +16114,11 @@ klasse: string;
 /**
  * Darf an `wirksam` gesendet werden? Sonst nennt `grund` den Code.
  */
-zulaessig: boolean; grund: string | null; modelle: RaumModellEintrag[] }
+zulaessig: boolean; grund: string | null;
+/**
+ * Ohne eigene Wahl ginge das Gespräch an die Cloud: erst nach Bestätigung (Wahl des Modells).
+ */
+bestaetigen: boolean; modelle: RaumModellEintrag[] }
 /**
  * Woher das Modell eines Raums kommt.
  */

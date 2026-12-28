@@ -9310,6 +9310,7 @@
         "ziel_lokal": "Das lokale Modell ist gerade nicht bereit. Es wurde nichts gesendet. Einen Moment warten und noch einmal fragen oder ein anderes Modell wählen.",
         "modell_unlesbar": "Die Modellwahl dieses Raums ist nicht lesbar. Es wurde nichts gesendet. Oben ein Modell für den Raum wählen.",
         "modell_fehlt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
+        "cloud_bestaetigen": "Dieser Raum sendet an ein Cloud-Modell. Es wurde nichts gesendet. Oben das Cloud-Modell bestätigen oder ein lokales Modell wählen.",
         "modell": "Das Modell hat nicht geantwortet. Es wurde keine Antwort übernommen. Die Frage noch einmal stellen oder ein anderes Modell wählen.",
         "verspaetet": "Die Antwort kam zu spät: Die Auswahl im Projekt hat sich geändert, während sie entstand. Es wurde nichts übernommen.",
         "zeitueberschreitung": "Das Modell hat zu lange gebraucht (mehr als fünf Minuten). Die Antwort wurde verworfen und nichts gesprochen. Die Frage noch einmal stellen, einen kleineren Projektkontext wählen oder ein schnelleres Modell nutzen.",
@@ -11061,6 +11062,7 @@
       "projekt.ziel_compliance": "Das gewählte Modell ist nach den Regeln der Organisation nicht zulässig. Es wurde nichts gesendet. Ein anderes Modell wählen.",
       "projekt.modell_unlesbar": "Die Modellwahl dieses Raums ist nicht lesbar. Es wurde nichts gesendet. Oben ein Modell für den Raum wählen.",
       "projekt.modell_fehlt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
+      "projekt.cloud_bestaetigen": "Dieser Raum sendet an ein Cloud-Modell. Es wurde nichts gesendet. Oben das Cloud-Modell bestätigen oder ein lokales Modell wählen.",
       "projekt.ungueltig": "Das Projekt ist gerade nicht verfügbar. Es wurde nichts gesendet. Das Projekt öffnen und prüfen, ob es noch vorhanden ist.",
       "projekt.anfrage": "Die Anfrage war unvollständig. Es wurde nichts gesendet. Bitte noch einmal versuchen.",
       "projekt.stand_veraltet": "Die Auswahl im Projekt hat sich seit der Anzeige geändert. Es wurde nichts gesendet. Die aktuelle Auswahl ansehen und noch einmal starten.",
@@ -11931,7 +11933,8 @@
         "wahl": "Modell und Denktiefe für diesen Raum wählen",
         "unzulaessig": "Modell für diesen Raum nicht zulässig",
         "fehlt": "Modell nicht mehr vorhanden",
-        "unlesbar": "Modellwahl dieses Raums nicht lesbar"
+        "unlesbar": "Modellwahl dieses Raums nicht lesbar",
+        "bestaetigen": "Cloud-Modell bestätigen"
       },
       "grund": {
         "klasse": "{{modell}} ist kein lokales Modell. Inhalte dieses Raums (Schutzklasse {{klasse}}) gehen nur an ein lokales Modell. Bis dahin wird nichts gesendet.",
@@ -11941,6 +11944,8 @@
       },
       "gesperrt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
       "gewaehltWar": "Gewählt war „{{name}}“.",
+      "cloudText": "Ohne eigene Wahl sendet dieser Raum an {{name}} ({{anbieter}}, Cloud). Bis zur Bestätigung wird nichts gesendet.",
+      "cloudBestaetigen": "{{name}} (Cloud) bestätigen",
       "unlesbar": "Die gespeicherte Modellwahl kann nicht gelesen werden. Es wird nichts gesendet, bis du neu wählst. Die alte Datei bleibt erhalten."
     },
     "titel": "Projekte",

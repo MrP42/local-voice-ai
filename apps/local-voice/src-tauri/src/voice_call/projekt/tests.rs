@@ -12,7 +12,7 @@ use super::*;
 use crate::conversations::store::{ConversationStore, ProjectBinding};
 use crate::projekte::kontext::KontextForm;
 use crate::projekte::tests_p4c::{
-    buch, env, env_echt, env_mit, freigeschaltet, projekt, seite, ziel, Env, GEHEIM,
+    bestaetigen, buch, env, env_echt, env_mit, freigeschaltet, projekt, seite, ziel, Env, GEHEIM,
 };
 use crate::projekte::tor::{CODE_KLASSE, ENTZOGEN_ANTWORT_PROJEKT};
 use crate::projekte::tor_herkunft::{self, Register};
@@ -308,6 +308,7 @@ fn kontrolltext_aus_steht_in_keinem_prompt_und_in_keiner_meldung_lauf(echt: bool
                 &[("s1", BELEG), ("s2", &geheimer_beleg())],
             )
             .await;
+            abnahme_bestaetigen(&e, &p, echt).await;
             ausschalten(&e, &p, "s2").await;
             let (weg, bote) = (FakeWeg::mit(&[ANTWORT]), FakeBote::default());
             let id = format!("pt-k-{art:?}");
@@ -354,6 +355,7 @@ fn ausschalten_mitten_im_gespraech_ersetzt_die_alte_antwort_lauf(echt: bool) {
             let e = abnahme_env(echt).await;
             let g = format!("g-{art:?}");
             let p = projekt_mit(&e, Klasse::Internal, &[("s1", &geheimer_beleg())]).await;
+            abnahme_bestaetigen(&e, &p, echt).await;
             let weg = FakeWeg::mit(&[&geheime_antwort()]);
             let bote = FakeBote::default();
             let r1 = durch(
@@ -1711,6 +1713,14 @@ async fn abnahme_env(echt: bool) -> Env {
     }
 }
 
+/// Am echten Dienst geht ein Raum ohne eigene Wahl nicht ungefragt an die Cloud: Die Person
+/// bestätigt zuerst.
+async fn abnahme_bestaetigen(e: &Env, p: &str, echt: bool) {
+    if echt {
+        bestaetigen(e, p).await;
+    }
+}
+
 /// Der Rohtext eines Buchs, das kein Kurzbuch hat.
 const ROHTEXT: &str = "ROHTEXT-BUCH-4d21";
 
@@ -1719,6 +1729,7 @@ fn kurzbuch_ohne_rohtext_lauf(echt: bool) {
         for art in ARTEN {
             let e = abnahme_env(echt).await;
             let p = projekt_mit(&e, Klasse::Internal, &[("s1", BELEG)]).await;
+            abnahme_bestaetigen(&e, &p, echt).await;
             buch(&e, "b1", None, ROHTEXT);
             e.dienst.buch_zuordnen(&p, "b1").await.unwrap();
             let g = format!("g-kb-{art:?}");

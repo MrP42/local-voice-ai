@@ -219,6 +219,8 @@ pub struct RaumModellSicht {
     /// Darf an `wirksam` gesendet werden? Sonst nennt `grund` den Code.
     pub zulaessig: bool,
     pub grund: Option<String>,
+    /// Ohne eigene Wahl ginge das Gespräch an die Cloud: erst nach Bestätigung (Wahl des Modells).
+    pub bestaetigen: bool,
     pub modelle: Vec<RaumModellEintrag>,
 }
 
@@ -291,6 +293,9 @@ pub fn raum_sicht(
             ablehnung(einstellungen, None, klasse, heute),
         ),
     };
+    let bestaetigen = matches!(zustand, RaumModellZustand::Standard)
+        && grund.is_none()
+        && !ist_lokal(einstellungen, FN_VOICE_SPEAKER, None);
     let modelle = einstellungen
         .llm_models
         .iter()
@@ -313,6 +318,7 @@ pub fn raum_sicht(
         klasse: super::dienst::klasse_text(klasse).to_string(),
         zulaessig: grund.is_none(),
         grund: grund.map(str::to_string),
+        bestaetigen,
         modelle,
     }
 }

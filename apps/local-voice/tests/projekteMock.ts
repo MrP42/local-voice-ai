@@ -641,6 +641,7 @@ export const installProjekteKontextMock = async (page: Page) => {
         klasse,
         zulaessig: !g,
         grund: g,
+        bestaetigen: zustand === "standard" && !g && !lokal(m),
         modelle: an.map((x: any) => ({
           id: x.id,
           grund: grund(x),

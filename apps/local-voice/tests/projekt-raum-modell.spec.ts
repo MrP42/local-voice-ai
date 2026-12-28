@@ -187,9 +187,39 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     ]);
   });
 
+  test("Ohne Raumwahl wird ein Cloud-Modell erst bestätigt, ein lokales nicht", async ({
+    page,
+  }) => {
+    await setup(page);
+    await raumOeffnen(page, "Finanzwissen");
+    await expect(hinweis(page)).toHaveAttribute("data-lage", "bestaetigen");
+    await expect(hinweis(page)).toContainText(
+      "GPT-6.1-Terra (OpenAI, Cloud). Bis zur Bestätigung wird nichts gesendet.",
+    );
+    await expect(page.getByTestId("raum-modell-waehlen")).toHaveText([
+      "Gemma 4 E2B verwenden",
+    ]);
+    expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([]);
+    await page.getByTestId("raum-modell-bestaetigen").click();
+    await expect(hinweis(page)).toHaveCount(0);
+    expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([
+      { id: "p-fin", modell: "m-terra", effort: null },
+    ]);
+
+    // Ein lokaler Standard braucht keine Bestätigung.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__settings.llm_active_model_id = "m-gemma";
+    });
+    await raumOeffnen(page, "KI-Strategie LRA");
+    await expect(picker(page)).toContainText("Gemma 4 E2B");
+    await expect(hinweis(page)).toHaveCount(0);
+  });
+
   test("Nicht zulässig steht auch im Projektgespräch", async ({ page }) => {
     await setup(page);
     await raumOeffnen(page, "Finanzwissen");
+    await page.getByTestId("raum-modell-bestaetigen").click();
     await page.getByTestId("projekt-raum-eingabe").fill("Frage");
     await page.getByTestId("projekt-raum-eingabe").press("Enter");
     await expect(page.getByTestId("projekt-chip")).toBeVisible();
@@ -230,7 +260,8 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([]);
 
     await page.getByTestId("raum-modell-standard").click();
-    await expect(hinweis(page)).toHaveCount(0);
+    // Der Standard ist ein Cloud-Modell: Er will noch bestätigt werden.
+    await expect(hinweis(page)).toHaveAttribute("data-lage", "bestaetigen");
     expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([
       { id: "p-fin", modell: null, effort: null },
     ]);
@@ -250,7 +281,7 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     await expect(hinweis(page)).toHaveAttribute("data-lage", "unlesbar");
     await expect(picker(page)).toContainText("Modell wählen");
     await page.getByTestId("raum-modell-standard").click();
-    await expect(hinweis(page)).toHaveCount(0);
+    await expect(hinweis(page)).toHaveAttribute("data-lage", "bestaetigen");
     await expect(picker(page)).toContainText("GPT-6.1-Terra");
   });
 

@@ -7,7 +7,11 @@ import {
   MessageBarBody,
   MessageBarTitle,
 } from "@fluentui/react-components";
-import type { LlmModelConfig, RaumModellSicht } from "@/bindings";
+import type {
+  LlmConnection,
+  LlmModelConfig,
+  RaumModellSicht,
+} from "@/bindings";
 import { useSettings } from "@/hooks/useSettings";
 import { modelLabel } from "@/lib/modelNames";
 import { openSettingsTab } from "@/lib/openSettingsTab";
@@ -20,7 +24,8 @@ const MAX_VORSCHLAEGE = 3;
 /**
  * Sichtbarer Hinweis zur Modellwahl eines Raums (lva#1242 X3): das Modell ist für die Schutzklasse des
  * Raums nicht zulässig, nicht mehr vorhanden oder die gespeicherte Wahl nicht lesbar. Nichts wird still
- * ersetzt: vorgeschlagen werden lokale Modelle, gewählt wird nur auf Knopfdruck.
+ * ersetzt: vorgeschlagen werden lokale Modelle, gewählt wird nur auf Knopfdruck. Ohne eigene Wahl
+ * steht hier auch die Bestätigung, bevor der Raum an ein Cloud-Modell sendet.
  */
 export const RaumModellHinweis: React.FC<{
   projektId: string;
@@ -34,6 +39,11 @@ export const RaumModellHinweis: React.FC<{
   const setzen = useRaumModellStore((s) => s.setzen);
   const [busy, setBusy] = useState(false);
   const modelle = (getSetting("llm_models") ?? []) as LlmModelConfig[];
+  const verbindungen = (getSetting("llm_connections") ?? []) as LlmConnection[];
+  const anbieter = (id: string | null) => {
+    const m = modelle.find((x) => x.id === id);
+    return verbindungen.find((c) => c.id === m?.connection_id)?.label ?? "";
+  };
   const name = (id: string | null) => {
     const m = modelle.find((x) => x.id === id);
     return m ? modelLabel(m.remote_id, m.label) : null;
@@ -93,19 +103,24 @@ export const RaumModellHinweis: React.FC<{
   const text =
     lage === "unlesbar"
       ? t("projektRaum.modell.unlesbar")
-      : [
-          wahlGesperrt
-            ? `${t("projektRaum.modell.gesperrt")} ${t("projektRaum.modell.gewaehltWar", { name: eigenName })}`
-            : t(`projektRaum.modell.grund.${grundSchluessel(sicht.grund)}`, {
-                modell: wirksamName,
-                klasse: klassenName(sicht.klasse, t),
-              }),
-          vorschlaege.length === 0 && !standardAnbieten
-            ? t("projektRaum.modell.keinZulaessiges")
-            : null,
-        ]
-          .filter(Boolean)
-          .join(" ");
+      : lage === "bestaetigen"
+        ? t("projektRaum.modell.cloudText", {
+            name: wirksamName,
+            anbieter: anbieter(sicht.wirksam),
+          })
+        : [
+            wahlGesperrt
+              ? `${t("projektRaum.modell.gesperrt")} ${t("projektRaum.modell.gewaehltWar", { name: eigenName })}`
+              : t(`projektRaum.modell.grund.${grundSchluessel(sicht.grund)}`, {
+                  modell: wirksamName,
+                  klasse: klassenName(sicht.klasse, t),
+                }),
+            vorschlaege.length === 0 && !standardAnbieten
+              ? t("projektRaum.modell.keinZulaessiges")
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" ");
 
   return (
     <div className="flex flex-col gap-2 min-w-0">
@@ -124,6 +139,18 @@ export const RaumModellHinweis: React.FC<{
             {text}
           </MessageBarBody>
           <MessageBarActions>
+            {lage === "bestaetigen" && (
+              <Button
+                size="small"
+                disabled={busy}
+                data-testid="raum-modell-bestaetigen"
+                onClick={() => void waehlen(sicht.wirksam)}
+              >
+                {t("projektRaum.modell.cloudBestaetigen", {
+                  name: wirksamName,
+                })}
+              </Button>
+            )}
             {vorschlaege.map((m) => (
               <Button
                 key={m.id}
@@ -146,15 +173,16 @@ export const RaumModellHinweis: React.FC<{
                 {t("projektRaum.modell.standardUebernehmen")}
               </Button>
             )}
-            {lage !== "unlesbar" && vorschlaege.length === 0 && (
-              <Button
-                size="small"
-                data-testid="raum-modell-einrichten"
-                onClick={() => openSettingsTab("models", "connections")}
-              >
-                {t("projektRaum.modell.einrichten")}
-              </Button>
-            )}
+            {(lage === "unzulaessig" || lage === "fehlt") &&
+              vorschlaege.length === 0 && (
+                <Button
+                  size="small"
+                  data-testid="raum-modell-einrichten"
+                  onClick={() => openSettingsTab("models", "connections")}
+                >
+                  {t("projektRaum.modell.einrichten")}
+                </Button>
+              )}
           </MessageBarActions>
         </MessageBar>
       )}
@@ -163,11 +191,12 @@ export const RaumModellHinweis: React.FC<{
   );
 };
 
-type Lage = "unlesbar" | "unzulaessig" | "fehlt";
+type Lage = "unlesbar" | "unzulaessig" | "fehlt" | "bestaetigen";
 
 const lageVon = (s: RaumModellSicht): Lage | null => {
   if (s.zustand === "unlesbar" || s.zustand === "fehlt") return s.zustand;
-  return s.zulaessig ? null : "unzulaessig";
+  if (!s.zulaessig) return "unzulaessig";
+  return s.bestaetigen ? "bestaetigen" : null;
 };
 
 const grundSchluessel = (grund: string | null): string => {

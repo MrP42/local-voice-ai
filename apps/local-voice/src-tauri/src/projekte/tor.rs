@@ -62,6 +62,8 @@ pub const CODE_KLASSE: &str = "projekt.klasse_ziel";
 pub const CODE_MODELL_UNLESBAR: &str = "projekt.modell_unlesbar";
 /// Das am Raum gewählte Modell gibt es nicht mehr oder ist nicht nutzbar (lva#1242 X3).
 pub const CODE_MODELL_FEHLT: &str = "projekt.modell_fehlt";
+/// Der Raum ohne eigene Modellwahl ginge an die Cloud: erst nach Bestätigung (lva#1242 X3).
+pub const CODE_CLOUD_BESTAETIGEN: &str = "projekt.cloud_bestaetigen";
 /// Code, wenn die Ablage nicht lesbar ist.
 pub const CODE_ABLAGE: &str = "projekt.ablage";
 /// Code, wenn das Modell oder sein Sendeweg scheitert (derselbe wie im Sprachgespräch).
@@ -481,6 +483,11 @@ impl Abbruch {
                  wählen Sie ein lokales Modell. Es wurde nichts gesendet."
                     .into()
             }
+            Abbruch::ZielUnklar { code } if *code == CODE_CLOUD_BESTAETIGEN => {
+                "Dieser Raum sendet an ein Cloud-Modell. Bitte das Cloud-Modell bestätigen oder ein \
+                 lokales Modell wählen. Es wurde nichts gesendet."
+                    .into()
+            }
             Abbruch::ZielUnklar { .. } => {
                 "Es ist kein zulässiges Modell gewählt. Bitte die Einstellungen prüfen. Es wurde nichts \
                  gesendet."
@@ -555,6 +562,11 @@ pub(super) trait KontextQuelle: Send + Sync {
     /// Am Raum gespeicherte Modellwahl (lva#1242 X3).
     fn raum_modell(&self, _projekt: &str) -> Gespeichert {
         Gespeichert::Keine
+    }
+    /// Darf das Gespräch dieses Raums an ein Cloud-Modell gehen? Die Person bestätigt das, indem sie
+    /// das Modell für den Raum wählt.
+    fn cloud_bestaetigt(&self, projekt: &str) -> bool {
+        self.raum_modell(projekt) != Gespeichert::Keine
     }
 }
 
@@ -1098,6 +1110,17 @@ impl ProjektTor {
         // Person, mit der Klasse des Projekts. Er steht als eigene Nutzernachricht direkt vor der
         // letzten Frage, zählt ins Budget und schaltet nichts frei. Eine Änderung widerruft den Lauf.
         let anweisungen = wirksame_anweisungen(&projekt);
+
+        // Ohne eigene Wahl des Raums geht das Gespräch nicht ungefragt an die Cloud. Nach den Klassen:
+        // Was der Raum gar nicht darf, lässt sich auch nicht bestätigen.
+        if funktion == crate::settings::FN_VOICE_SPEAKER
+            && !ziel.anbieter.lokal
+            && !self.kontext.cloud_bestaetigt(&bindung.projekt)
+        {
+            return Err(Abbruch::ZielUnklar {
+                code: CODE_CLOUD_BESTAETIGEN,
+            });
+        }
 
         // 6. Ablage-Auszüge je Frage.
         let auszuege = if kontext.ablage.is_empty() {

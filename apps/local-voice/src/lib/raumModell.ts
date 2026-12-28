@@ -42,6 +42,7 @@ const MODELL_HINWEISE: readonly string[] = [
   "projekt.ziel_lokal",
   "projekt.modell_unlesbar",
   "projekt.modell_fehlt",
+  "projekt.cloud_bestaetigen",
 ];
 const veralteteHinweiseSchliessen = () => {
   const s = useVoiceCallStore.getState();
