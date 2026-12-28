@@ -193,29 +193,47 @@ pub fn beenden_offen() -> Option<u32> {
 const MENUE_BEENDEN: &str = "app_quit";
 
 /// macOS: „Beenden“ des Standardmenüs ruft `terminate:` und endet ohne
-/// `ExitRequested`. Darum ein eigener Eintrag mit Cmd+Q über denselben Ablauf.
+/// `ExitRequested`. Darum ersetzt ein eigenes App-Menü das ganze Standardmenü an
+/// erster Stelle, mit eigenem „Beenden“ (Cmd+Q) über denselben Ablauf. Es wird
+/// nicht nach dem Text eines Eintrags gesucht: der kann übersetzt sein.
+/// Windows und Linux haben kein Hauptmenü (rahmenloses Fenster): dort nimmt die
+/// Oberfläche Strg+Q an (`src/lib/beenden.ts`).
 #[cfg(target_os = "macos")]
 pub fn mac_menue(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let paket = app.package_info();
+    let konfig = app.config();
+    let ueber = AboutMetadata {
+        name: Some(paket.name.clone()),
+        version: Some(paket.version.to_string()),
+        copyright: konfig.bundle.copyright.clone(),
+        authors: konfig.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+    let app_menue = Submenu::with_items(
+        app,
+        paket.name.clone(),
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, Some(ueber))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &MenuItem::with_id(
+                app,
+                MENUE_BEENDEN,
+                "Quit Local Voice AI",
+                true,
+                Some("Cmd+Q"),
+            )?,
+        ],
+    )?;
     let menue = Menu::default(app)?;
-    let eintraege = menue.items()?;
-    if let Some(MenuItemKind::Submenu(app_menue)) = eintraege.first() {
-        for punkt in app_menue.items()? {
-            let MenuItemKind::Predefined(vorgabe) = punkt else {
-                continue;
-            };
-            if vorgabe.text()?.starts_with("Quit") {
-                app_menue.remove(&vorgabe)?;
-            }
-        }
-        app_menue.append(&MenuItem::with_id(
-            app,
-            MENUE_BEENDEN,
-            "Quit Local Voice AI",
-            true,
-            Some("Cmd+Q"),
-        )?)?;
-    }
+    menue.remove_at(0)?;
+    menue.prepend(&app_menue)?;
     Ok(menue)
 }
 

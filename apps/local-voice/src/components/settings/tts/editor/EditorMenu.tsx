@@ -48,6 +48,7 @@ import { ActionMenu } from "../../../ui/ActionMenu";
 import { Button } from "../../../ui/Button";
 import type { ChipEditorInsertApi } from "./TtsChipEditor";
 import { PasteLogDialog } from "./PasteLogDialog";
+import { alsMutation } from "@/lib/mutationen";
 import { AufbereitenDialog } from "./AufbereitenDialog";
 import {
   applyFormat,
@@ -268,7 +269,10 @@ export const EditorMenu: React.FC<EditorMenuProps> = ({
     };
   }, [busy]);
 
-  const assist = async (task: AssistTask) => {
+  // KI-Ersatz: bis das Ergebnis im Text steht, eine laufende Mutation, das
+  // Sichern vor dem Beenden wartet darauf (lva#1256).
+  const assist = (task: AssistTask) => alsMutation(() => ersetzeMitKi(task));
+  const ersetzeMitKi = async (task: AssistTask) => {
     if (busy || readOnly || empty) return;
     const sel = selection();
     const input = buildAssistInput(value, sel.start, sel.end);

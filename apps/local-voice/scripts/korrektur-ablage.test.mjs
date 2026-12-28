@@ -3,7 +3,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { korrekturAblage } from "../src/lib/reader/korrekturAblage.ts";
+import {
+  korrekturAblage,
+  schreibKetten,
+} from "../src/lib/reader/korrekturAblage.ts";
 
 /** Handgesteuerte Uhr: `vor(ms)` lässt fällige Zeitgeber laufen. */
 function uhr() {
@@ -261,4 +264,71 @@ test("Beenden (lva#1256): ein hängendes Schreiben endet nach der Frist mit fals
   await u.vor(5000);
   assert.equal(await alles, false);
   assert.equal(a.offen(EN), "A.");
+});
+
+// lva#1256, Fixrunde 3: je KI-Dokument eine eigene Kette.
+const dokument = (k) => JSON.stringify([k.seite, k.id]);
+const A = { seite: "p1", id: "a" };
+const B = { seite: "p1", id: "b" };
+
+test("Schreibketten (lva#1256): B verdrängt das gescheiterte A nicht, die Wiederholung schreibt den neuesten Stand", async () => {
+  const u = uhr();
+  const c = kern();
+  const a = schreibKetten(dokument, c.schreiben, { uhr: u });
+  a.vormerken(A, "A1");
+  await u.vor(600);
+  c.auftraege[0].fehl();
+  await ruhig();
+  a.vormerken(B, "B1");
+  let ergebnis;
+  void a.schreibeAlles(5000).then((ok) => (ergebnis = ok));
+  await ruhig();
+  assert.deepEqual(
+    c.auftraege.slice(1).map((x) => [x.k.id, x.wert]),
+    [
+      ["a", "A1"],
+      ["b", "B1"],
+    ],
+  );
+  c.auftraege[2].ok();
+  await ruhig();
+  c.auftraege[1].fehl();
+  await ruhig();
+  assert.equal(ergebnis, false);
+  assert.equal(a.offen(A), "A1");
+  // Neuer Stand von A: die Wiederholung schreibt ihn, nie mehr den alten.
+  a.vormerken(A, "A2");
+  await u.vor(600);
+  assert.equal(c.auftraege.at(-1).wert, "A2");
+  c.auftraege.at(-1).ok();
+  await ruhig();
+  await u.vor(60_000);
+  assert.equal(a.ausstehend(), false);
+  assert.deepEqual(
+    c.auftraege.filter((x) => x.k.id === "a").map((x) => x.wert),
+    ["A1", "A1", "A2"],
+  );
+});
+
+test("Schreibketten (lva#1256): verwerfen lässt nichts mehr schreiben, auch nach einem laufenden Fehlschlag", async () => {
+  const u = uhr();
+  const c = kern();
+  const fehler = [];
+  const a = schreibKetten(dokument, c.schreiben, {
+    uhr: u,
+    fehler: (k) => fehler.push(k.id),
+  });
+  a.vormerken(A, "A1");
+  a.verwerfen(A);
+  await u.vor(600);
+  assert.equal(c.auftraege.length, 0);
+  a.vormerken(B, "B1");
+  await u.vor(600);
+  a.verwerfen(B);
+  c.auftraege[0].fehl();
+  await ruhig();
+  await u.vor(60_000);
+  assert.equal(c.auftraege.length, 1);
+  assert.deepEqual(fehler, []);
+  assert.equal(a.ausstehend(), false);
 });

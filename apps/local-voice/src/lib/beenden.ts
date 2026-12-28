@@ -4,12 +4,20 @@
 // nie von selbst. Dasselbe Sichern läuft vor dem Installieren eines Updates,
 // denn auch das beendet die App. Ab dem Sichern sind Eingaben gesperrt.
 import { listen } from "@tauri-apps/api/event";
+import { platform } from "@tauri-apps/plugin-os";
 import { toast } from "sonner";
 
 import { commands } from "@/bindings";
 import { flushAllNotes } from "@/components/settings/meetings/notes/useNotesAutosave";
 import i18n from "@/i18n";
-import { gibEingabenFrei, sperreEingaben } from "@/lib/eingabeSperre";
+import { sperreEingaben, type Sperre } from "@/lib/eingabeSperre";
+import {
+  mutationenOffen,
+  mutationenStand,
+  schliesseMutationenAb,
+  warteAufMutationen,
+} from "@/lib/mutationen";
+import { dokumentAblage } from "@/lib/reader/dokumentAblageApp";
 import { appAblage } from "@/lib/reader/korrekturAblageApp";
 import { getPageStateStore } from "@/lib/reader/pageStore";
 
@@ -32,34 +40,50 @@ export const meldeSicherer = (
   };
 };
 
+/** Dem Ergebnis einer Mutation Zeit geben, sich in der Ansicht anzuwenden. */
+const ANWENDEN_MS = 50;
+
 const einDurchgang = async (frist: number): Promise<boolean> => {
   // Zuerst die Ansichten: sie reihen ihr gebündeltes Sichern sofort ein, erst
-  // dann wartet der Seitenspeicher auf seine Kette.
+  // dann warten die Ketten auf ihre Bestätigung.
   const ansichten = [...sicherer.keys()].map((s) => s().catch(() => false));
   const ergebnisse = await Promise.all([
     ...ansichten,
     getPageStateStore().flush(),
     appAblage.schreibeAlles(frist),
+    dokumentAblage.schreibeAlles(frist),
     flushAllNotes(frist),
   ]);
   return ergebnisse.every(Boolean);
 };
 
 const nochOffen = () =>
-  appAblage.ausstehend() || [...sicherer.values()].some((offen) => offen());
+  appAblage.ausstehend() ||
+  dokumentAblage.ausstehend() ||
+  [...sicherer.values()].some((offen) => offen());
 
-/** Alles Offene sichern; `true` erst, wenn alles bestätigt ist. */
+/**
+ * Alles Offene sichern; `true` erst, wenn alles bestätigt ist. Laufende
+ * Mutationen werden abgewartet und ihr Ergebnis noch mitgesichert.
+ */
 export async function sichereOffenes(
   frist = SICHERN_FRIST_MS,
 ): Promise<boolean> {
   let vorbei = false;
   const alle = (async () => {
     while (!vorbei) {
+      schliesseMutationenAb();
+      const stand = mutationenStand();
       if (!(await einDurchgang(frist))) return false;
+      if (mutationenOffen() || mutationenStand() !== stand) {
+        await warteAufMutationen();
+        await new Promise((r) => setTimeout(r, ANWENDEN_MS));
+        continue;
+      }
       // Nachzügler (Effekt des letzten Bildes, ein spätes Ergebnis): noch ein
       // Durchgang, sonst gälte als gesichert, was noch nicht geschrieben ist.
       await new Promise((r) => setTimeout(r, 0));
-      if (!nochOffen()) return true;
+      if (!nochOffen() && !mutationenOffen()) return true;
     }
     return false;
   })().catch(() => false);
@@ -73,20 +97,6 @@ export async function sichereOffenes(
     vorbei = true;
     clearTimeout(zeit);
   }
-}
-
-/**
- * Eingaben sperren und alles sichern. Bei `false` ist schon wieder freigegeben;
- * bei `true` bleibt die Sperre, bis die App endet oder `freigeben` gerufen wird.
- */
-export async function sichereGesperrt(): Promise<{
-  ok: boolean;
-  freigeben: () => void;
-}> {
-  const freigeben = sperreEingaben();
-  const ok = await sichereOffenes();
-  if (!ok) freigeben();
-  return { ok, freigeben };
 }
 
 /** Der aktuelle Versuch; ältere werden nicht mehr beantwortet. */
@@ -160,6 +170,14 @@ export function brichVerlustAb(): void {
   if (nr === aktuelleNr) zeigeHinweis(nr);
 }
 
+/** Die Eingabesperre je Anfrage: der Abbruch einer Anfrage hebt nur ihre auf. */
+const sperren = new Map<number, Sperre>();
+
+const gibFrei = (nr: number) => {
+  sperren.get(nr)?.frei();
+  sperren.delete(nr);
+};
+
 /** Eine Anfrage beantworten. Jede neue Nummer sichert neu, auch während eine
  *  ältere noch sichert; beantwortet wird nur die aktuelle. */
 async function beendenVersuchen(nr: number): Promise<void> {
@@ -167,9 +185,12 @@ async function beendenVersuchen(nr: number): Promise<void> {
   aktuelleNr = nr;
   schliesseMeldung();
   setzeVerlustfrage(null);
-  const { ok, freigeben } = await sichereGesperrt();
-  if (nr !== aktuelleNr) {
-    freigeben();
+  const sperre = sperreEingaben();
+  sperren.set(nr, sperre);
+  const ok = await sichereOffenes();
+  // Überholt, oder im Dialog des Kerns abgebrochen: nichts zu beantworten.
+  if (nr !== aktuelleNr || !sperren.has(nr)) {
+    gibFrei(nr);
     return;
   }
   let angenommen: boolean;
@@ -177,13 +198,16 @@ async function beendenVersuchen(nr: number): Promise<void> {
     angenommen = await commands.beendenAntworten(nr, ok);
   } catch {
     // Die Antwort kam nicht an: der Kern beendet nicht, die Person entscheidet.
-    freigeben();
+    gibFrei(nr);
     zeigeHinweis(nr);
     return;
   }
   // Angenommen und gesichert: die Sperre bleibt, bis die App endet.
-  if (ok && angenommen) return;
-  freigeben();
+  if (ok && angenommen) {
+    sperre.gesichert();
+    return;
+  }
+  gibFrei(nr);
   // Überholt und gesichert: der Kern fragt selbst nach.
   if (!ok && nr === aktuelleNr) zeigeHinweis(nr);
 }
@@ -195,12 +219,30 @@ export function installBeendenBruecke(): () => void {
     "app-beenden-angefragt",
     (e) => void beendenVersuchen(e.payload),
   );
-  // Im Dialog des Kerns abgebrochen: Eingaben wieder frei.
-  const abgebrochen = listen("app-beenden-abgebrochen", () => {
-    gibEingabenFrei();
+  // Im Dialog des Kerns abgebrochen: die Sperre genau dieser Anfrage aufheben,
+  // nicht die eines laufenden Updates.
+  const abgebrochen = listen<number>("app-beenden-abgebrochen", (e) => {
+    gibFrei(e.payload);
+    if (e.payload !== aktuelleNr) return;
     schliesseMeldung();
     setzeVerlustfrage(null);
   });
+  // Strg+Q (Windows, Linux): das rahmenlose Fenster hat kein Hauptmenü, das den
+  // Beschleuniger tragen könnte; unter macOS übernimmt ihn das Menü (beenden.rs).
+  const taste = (e: KeyboardEvent) => {
+    // Nicht AltGr (meldet Strg+Alt; AltGr+Q ist auf deutschen Tastaturen „@“).
+    if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat) return;
+    if (e.key.toLowerCase() !== "q") return;
+    // Erst nach den übrigen Hörern: eine Tastenbelegungs-Aufnahme beansprucht
+    // die Kombination für sich.
+    setTimeout(() => {
+      if (e.defaultPrevented) return;
+      if (document.querySelector("[data-shortcut-recording]")) return;
+      void commands.beendenErneut().catch(() => undefined);
+    }, 0);
+  };
+  const mitTaste = platform() !== "macos";
+  if (mitTaste) window.addEventListener("keydown", taste);
   // Eine Anfrage, die vor dem Anmelden kam (Start, Neuladen), nachholen.
   void angefragt
     .then(async () => {
@@ -210,6 +252,7 @@ export function installBeendenBruecke(): () => void {
     .catch(() => undefined);
   return () => {
     weg = true;
+    if (mitTaste) window.removeEventListener("keydown", taste);
     for (const un of [angefragt, abgebrochen])
       void un.then((off) => off()).catch(() => undefined);
   };

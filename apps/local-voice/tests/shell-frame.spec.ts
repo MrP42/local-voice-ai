@@ -115,6 +115,14 @@ async function setup(page: Page, theme: "light" | "dark") {
             if (updateState.__LV_INSTALL_FAIL) throw new Error("update_test_failed");
             return null;
           }
+          // lva#1256: Beenden. `__LV_ANTWORT=false`: die Anfrage ist überholt.
+          if (cmd === "beenden_antworten") {
+            calls.push([cmd, args]);
+            return (
+              (window as unknown as { __LV_ANTWORT?: boolean }).__LV_ANTWORT ??
+              true
+            );
+          }
           if (cmd === "get_selected_model") return "";
           if (cmd === "meetings_is_recording" || cmd === "is_recording")
             return (window as unknown as { __LV_REC?: boolean }).__LV_REC ?? false;
@@ -675,6 +683,46 @@ for (const fail of [false, true]) {
       .toBe(!fail);
   });
 }
+
+test("Update: ein im Dialog abgebrochenes Beenden hebt die Sperre der Installation nicht auf (lva#1256)", async ({
+  page,
+}) => {
+  await setup(page, "light");
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __LV_ONLINE: true,
+      __LV_ONLINE_VERSION: "0.31.0",
+      __LV_INSTALL_MS: 8000,
+      __LV_ANTWORT: false,
+    });
+  });
+  await page.goto("/");
+  // Ohne laufende Aufnahme fragt die App selbst.
+  await page.getByTestId("update-install").click();
+  await expect
+    .poll(async () =>
+      (await callsOf(page)).some(([c]) => c === "plugin:updater|install"),
+    )
+    .toBe(true);
+  const emit = (name: string, payload: number) =>
+    page.evaluate(
+      ([name, payload]) =>
+        (
+          window as unknown as { __lvEmit: (e: string, p: unknown) => void }
+        ).__lvEmit(name as string, payload),
+      [name, payload] as const,
+    );
+  await emit("app-beenden-angefragt", 1);
+  await expect
+    .poll(async () =>
+      (await callsOf(page)).some(([c]) => c === "beenden_antworten"),
+    )
+    .toBe(true);
+  // Im nativen Dialog abgebrochen: nur die Sperre dieser Anfrage geht.
+  await emit("app-beenden-abgebrochen", 1);
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => document.body.inert)).toBe(true);
+});
 
 // 29.11.2026: Fenster per Klick auf die Version geöffnet (nicht automatisch gefragt), Gate frei.
 // Der erste Klick auf „Jetzt installieren“ schloss das Fenster, die automatische Nachfrage

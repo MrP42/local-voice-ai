@@ -1,13 +1,17 @@
-// lva#1249: Ablage der Übersetzungskorrekturen je Schlüssel (Seite, Original,
-// Sprache). Reine Logik ohne React, direkt testbar (scripts/korrektur-ablage.test.mjs).
+// lva#1249, lva#1256: Schreibketten je Dokument. Übersetzungskorrekturen
+// (Schlüssel Seite, Original, Sprache) und KI-Dokumente (Seite, Kennung) haben
+// jeweils eine eigene Kette. Reine Logik ohne React, direkt testbar
+// (scripts/korrektur-ablage.test.mjs).
 //
 // Regeln:
-// 1. Jede Korrektur wird unter dem Schlüssel des Feldes vorgemerkt, auf dem sie
-//    entstand, nie unter dem gerade gewählten Ziel.
+// 1. Jede Änderung wird unter dem Schlüssel ihres Dokuments vorgemerkt, auf dem
+//    sie entstand, nie unter dem gerade gewählten Ziel.
 // 2. Je Schlüssel läuft höchstens ein Schreibauftrag; der neueste Text gewinnt.
 //    Ein älterer Auftrag, der später fertig wird, kann den neueren nicht
 //    überschreiben, weil der neuere erst danach geschrieben wird.
-//    Scheitert das Schreiben, bleibt der Text vorgemerkt und wird erneut versucht.
+//    Scheitert das Schreiben, bleibt der Text vorgemerkt und wird erneut
+//    versucht; eine Wiederholung schreibt immer den neuesten Stand, nie einen
+//    überholten. Ein anderes Dokument verdrängt ihn nicht.
 // 3. Nachschlagen fragt zuerst hier (`offen`), dann den Kern. Niemand muss auf
 //    ein laufendes Schreiben warten, auch nicht auf ein hängendes.
 
@@ -17,20 +21,22 @@ export type KorrekturSchluessel = {
   lang: string;
 };
 
+type Ergebnis = { ok: true } | { ok: false; fehler: string };
+
 export type Schreiben = (
   schluessel: KorrekturSchluessel,
   wert: string,
-) => Promise<{ ok: true } | { ok: false; fehler: string }>;
+) => Promise<Ergebnis>;
 
-export type AblageOptionen = {
+export type AblageOptionen<K = KorrekturSchluessel> = {
   /** Ruhezeit nach der letzten Eingabe, bevor geschrieben wird (ms). */
   ruhe?: number;
   /** Wartezeiten der Wiederholungen nach einem Fehler (ms), die letzte gilt weiter. */
   wiederholung?: number[];
   /** Gemeldet nach jedem gelungenen Schreiben. */
-  gespeichert?: (schluessel: KorrekturSchluessel, wert: string) => void;
+  gespeichert?: (schluessel: K, wert: string) => void;
   /** Gemeldet bei jedem Fehler (einmal je Fehlversuch). */
-  fehler?: (schluessel: KorrekturSchluessel, meldung: string) => void;
+  fehler?: (schluessel: K, meldung: string) => void;
   /** Für Tests austauschbar. */
   uhr?: {
     setTimeout: (f: () => void, ms: number) => unknown;
@@ -38,14 +44,16 @@ export type AblageOptionen = {
   };
 };
 
-type Eintrag = {
-  schluessel: KorrekturSchluessel;
+type Eintrag<K> = {
+  schluessel: K;
   /** Noch zu schreibender Text (neuester gewinnt). */
   vorgemerkt: string | null;
   /** Text des laufenden Auftrags. */
   laeuft: string | null;
   zeitgeber: unknown;
   fehlversuche: number;
+  /** Das Dokument gibt es nicht mehr: nichts mehr schreiben, nichts melden. */
+  verworfen: boolean;
 };
 
 /** Die eine Stelle, die den Schlüssel bildet: der Rand des Originals zählt nicht,
@@ -53,7 +61,11 @@ type Eintrag = {
 export const korrekturSchluesselText = (k: KorrekturSchluessel) =>
   JSON.stringify([k.seite, k.text.trim(), k.lang]);
 
-export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen = {}) {
+export function schreibKetten<K extends object>(
+  schluesselText: (k: K) => string,
+  schreiben: (k: K, wert: string) => Promise<Ergebnis>,
+  optionen: AblageOptionen<K> = {},
+) {
   const ruhe = optionen.ruhe ?? 600;
   const wiederholung = optionen.wiederholung ?? [1000, 3000, 10000];
   const uhr = optionen.uhr ?? {
@@ -61,14 +73,14 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
     clearTimeout: (h: unknown) =>
       globalThis.clearTimeout(h as ReturnType<typeof globalThis.setTimeout>),
   };
-  const eintraege = new Map<string, Eintrag>();
+  const eintraege = new Map<string, Eintrag<K>>();
   /** Wartende von `schreibeAlles`: erfahren jedes Ende eines Schreibauftrags. */
   const warter = new Set<(gescheitert: boolean) => void>();
   const melden = (gescheitert: boolean) => {
     for (const w of [...warter]) w(gescheitert);
   };
 
-  const planen = (e: Eintrag, ms: number) => {
+  const planen = (e: Eintrag<K>, ms: number) => {
     if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
     e.zeitgeber = uhr.setTimeout(() => {
       e.zeitgeber = null;
@@ -76,18 +88,19 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
     }, ms);
   };
 
-  const aufraeumen = (e: Eintrag) => {
+  const aufraeumen = (e: Eintrag<K>) => {
     if (e.vorgemerkt === null && e.laeuft === null && e.zeitgeber === null)
-      eintraege.delete(korrekturSchluesselText(e.schluessel));
+      eintraege.delete(schluesselText(e.schluessel));
   };
 
-  const starten = (e: Eintrag) => {
+  const starten = (e: Eintrag<K>) => {
     if (e.laeuft !== null || e.vorgemerkt === null) return;
     const wert = e.vorgemerkt;
     e.vorgemerkt = null;
     e.laeuft = wert;
     const fertig = (ok: boolean, meldung?: string) => {
       e.laeuft = null;
+      if (e.verworfen) return melden(false);
       if (ok) {
         e.fehlversuche = 0;
         optionen.gespeichert?.(e.schluessel, wert);
@@ -105,7 +118,7 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
       planen(e, wiederholung[i]);
       melden(true);
     };
-    let ergebnis: Promise<{ ok: true } | { ok: false; fehler: string }>;
+    let ergebnis: Promise<Ergebnis>;
     try {
       ergebnis = schreiben(e.schluessel, wert);
     } catch (err) {
@@ -118,11 +131,18 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
     );
   };
 
-  const eintrag = (k: KorrekturSchluessel) => {
-    const id = korrekturSchluesselText(k);
+  const eintrag = (k: K) => {
+    const id = schluesselText(k);
     let e = eintraege.get(id);
     if (!e) {
-      e = { schluessel: { ...k }, vorgemerkt: null, laeuft: null, zeitgeber: null, fehlversuche: 0 };
+      e = {
+        schluessel: { ...k },
+        vorgemerkt: null,
+        laeuft: null,
+        zeitgeber: null,
+        fehlversuche: 0,
+        verworfen: false,
+      };
       eintraege.set(id, e);
     }
     return e;
@@ -144,18 +164,30 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
   };
 
   return {
-    /** Korrektur unter dem Schlüssel des Feldes vormerken; geschrieben wird nach der Ruhezeit. */
-    vormerken(k: KorrekturSchluessel, wert: string) {
+    /** Änderung unter dem Schlüssel ihres Dokuments vormerken; geschrieben wird nach der Ruhezeit. */
+    vormerken(k: K, wert: string) {
       const e = eintrag(k);
       e.vorgemerkt = wert;
       e.fehlversuche = 0;
       planen(e, ruhe);
     },
     /** Neuester noch nicht bestätigter Text zu diesem Schlüssel (vorgemerkt oder laufend). */
-    offen(k: KorrekturSchluessel): string | null {
-      const e = eintraege.get(korrekturSchluesselText(k));
+    offen(k: K): string | null {
+      const e = eintraege.get(schluesselText(k));
       if (!e) return null;
       return e.vorgemerkt ?? e.laeuft;
+    },
+    /** Das Dokument ist gelöscht: Vorgemerktes fallen lassen. */
+    verwerfen(k: K) {
+      const id = schluesselText(k);
+      const e = eintraege.get(id);
+      if (!e) return;
+      if (e.zeitgeber !== null) uhr.clearTimeout(e.zeitgeber);
+      e.zeitgeber = null;
+      e.vorgemerkt = null;
+      e.verworfen = true;
+      eintraege.delete(id);
+      melden(false);
     },
     /** Alle Ruhezeiten abbrechen und sofort schreiben (Ansicht verlassen). */
     jetzt,
@@ -187,5 +219,11 @@ export function korrekturAblage(schreiben: Schreiben, optionen: AblageOptionen =
     },
   };
 }
+
+/** Die Schreibketten der Übersetzungskorrekturen. */
+export const korrekturAblage = (
+  schreiben: Schreiben,
+  optionen: AblageOptionen = {},
+) => schreibKetten(korrekturSchluesselText, schreiben, optionen);
 
 export type KorrekturAblage = ReturnType<typeof korrekturAblage>;

@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { sichereGesperrt } from "@/lib/beenden";
-import { verbergeSperrHinweis } from "@/lib/eingabeSperre";
+import { sichereOffenes } from "@/lib/beenden";
+import { sperreEingaben } from "@/lib/eingabeSperre";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ProgressBar } from "../shared";
@@ -385,10 +385,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       // Installieren beendet die App: offene Texte erst bestätigt sichern (lva#1256).
       // Ab hier keine Eingaben mehr, bis zum Neustart oder bis zum Abbruch.
-      const sicherung = await sichereGesperrt();
-      eingabenFreigeben = sicherung.freigeben;
-      if (!sicherung.ok) throw new Error("update_ungesichert");
-      verbergeSperrHinweis();
+      // Die eigene Marke: ein abgebrochenes Beenden hebt sie nicht auf.
+      const sperre = sperreEingaben();
+      eingabenFreigeben = sperre.frei;
+      if (!(await sichereOffenes())) throw new Error("update_ungesichert");
+      sperre.gesichert();
       const committed = await commands.updateInstallCommit(update.version);
       if (committed.status === "error") throw new Error(committed.error.code);
       await update.install();

@@ -123,3 +123,40 @@ for (const [alt, neu] of [
     await expect(page.getByRole("tab", { name: neu, exact: true })).toHaveAttribute("aria-selected", "true");
   });
 }
+
+test("Strg+Q während der Kürzel-Aufnahme beendet nicht (lva#1256)", async ({
+  page,
+}) => {
+  await setup(page);
+  // HandyKeys nimmt die Tasten im Kern auf: das Webview-Ereignis bleibt
+  // unverbraucht, nur die Aufnahme-Markierung hält Strg+Q zurück.
+  await page.addInitScript(() => {
+    const kern = (
+      window as unknown as {
+        __TAURI_INTERNALS__: {
+          invoke: (cmd: string, args?: unknown) => Promise<unknown>;
+        };
+      }
+    ).__TAURI_INTERNALS__;
+    const invoke = kern.invoke;
+    kern.invoke = async (cmd, args) => {
+      const r = await invoke(cmd, args);
+      return cmd === "get_app_settings"
+        ? { ...(r as object), keyboard_implementation: "handy_keys" }
+        : r;
+    };
+  });
+  await open(page);
+  const beendet = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { __calls: [string][] }).__calls.filter(
+          ([c]) => c === "beenden_erneut",
+        ).length,
+    );
+  await page.getByText("Ctrl + Space").first().click();
+  await expect(page.locator("[data-shortcut-recording]")).toBeVisible();
+  await page.keyboard.press("Control+q");
+  await page.waitForTimeout(300);
+  expect(await beendet()).toBe(0);
+});

@@ -701,6 +701,11 @@
     "pageSaveFailedLeft": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr Text liegt vorerst nur im Speicher; beim nächsten Öffnen der Seite wird das Speichern erneut versucht.",
     "pageSaveFailedLost": "Die Seite „{{title}}“ konnte nicht gespeichert werden. Ihr letzter Text ist nicht gesichert.",
     "translationLookupFailed": "Die Übersetzung ließ sich nicht laden ({{error}}). Das Feld bleibt gesperrt, damit nichts überschrieben wird.",
+    "translationStatus": {
+      "unknown": "Der Stand des Übersetzungsauftrags ist nicht abrufbar. Das Feld bleibt gesperrt, damit nichts überschrieben wird; es wird weiter abgefragt.",
+      "cancel": "Auftrag abbrechen",
+      "cancelFailed": "Der Auftrag ließ sich nicht abbrechen. Das Feld bleibt gesperrt."
+    },
     "translationLookupTimeout": "Zeitüberschreitung",
     "pageChangedMeanwhile": "Inzwischen ist eine andere Seite offen – nichts geändert.",
     "pageLoading": "Seite wird geladen …",
