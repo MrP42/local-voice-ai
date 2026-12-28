@@ -1118,9 +1118,35 @@ pub(crate) fn save_locked(app: AppHandle, book: LibraryBook) -> Result<LibraryBo
         return Err("Das Buch ist nicht mehr in der Bibliothek.".into());
     }
     validate_book(&book)?;
+    if !created {
+        if let Some(stored) = read_book(&dir) {
+            if stale_audio(&stored, &book) {
+                return Err(AUDIO_STALE.into());
+            }
+        }
+    }
     write_book(&dir, &book)?;
     seiten_einlagern(&root, &book.id);
     read_book(&dir).ok_or_else(|| "Buch nach dem Speichern unlesbar.".into())
+}
+
+/// Meldung, wenn ein Buchstand gespeichert werden soll, der vor einem
+/// Hörbuch-Austausch gelesen wurde.
+pub(crate) const AUDIO_STALE: &str = "Das Hörbuch dieses Buchs wurde inzwischen ausgetauscht. Bitte das Buch neu öffnen und die Änderung erneut vornehmen.";
+
+/// Wurde `incoming` vor einem Austausch der Aufnahme gelesen? Ja, wenn es eine
+/// Audiodatei nennt, die das gespeicherte Buch (alle Fassungen) nicht mehr
+/// verzeichnet. Weglassen und Umordnen von Teilen bleibt erlaubt; neue Dateien
+/// kommen nur über die Importbefehle ins Buch. Gemeinsam für das Speichern, die
+/// Übernahme und den Start von Transkriptionen (lva#1276, #1269, #1266).
+pub(crate) fn stale_audio(stored: &LibraryBook, incoming: &LibraryBook) -> bool {
+    let known: std::collections::BTreeSet<String> = editions::all_tracks(stored)
+        .into_iter()
+        .map(|t| t.file)
+        .collect();
+    editions::all_tracks(incoming)
+        .iter()
+        .any(|t| !known.contains(&t.file))
 }
 
 /// Neue Seiten des Buchs (Import, Transkript, Zusammenführen, Übersetzung) direkt in
@@ -2026,7 +2052,11 @@ pub async fn library_audio_import(
     let staged = tmp.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
-        copy_exclusive(&source, &staged).map_err(|e| format!("Kopieren fehlgeschlagen: {e}"))
+        copy_exclusive(&source, &staged).map_err(|e| {
+            // Die Zwischendatei hat einen eindeutigen eigenen Namen.
+            let _ = std::fs::remove_file(&staged);
+            format!("Kopieren fehlgeschlagen: {e}")
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -2054,20 +2084,17 @@ pub async fn library_audio_import(
 static IMPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Kopie in eine neu anzulegende Datei; eine vorhandene wird nie überschrieben.
-/// Bei einem Fehler wird nur die eigene, gerade angelegte Datei entfernt.
+/// Bei einem Fehler bleibt die angelegte Datei liegen: Unter ihrem Namen kann
+/// inzwischen eine fremde liegen (Abgleich). Nur wer einen eindeutigen eigenen
+/// Namen gewählt hat (Zwischendatei), räumt selbst auf.
 pub(crate) fn copy_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)?;
-    let result = std::fs::File::open(source)
+    std::fs::File::open(source)
         .and_then(|mut input| std::io::copy(&mut input, &mut out))
-        .and_then(|_| out.sync_all());
-    drop(out);
-    if result.is_err() {
-        let _ = std::fs::remove_file(target);
-    }
-    result
+        .and_then(|_| out.sync_all())
 }
 
 /// Die Zwischenkopie unter dem ersten freien Namen `hoerbuch.<ext>`, sonst
@@ -2526,6 +2553,28 @@ mod tests {
         assert_eq!(std::fs::read(audio.join("hoerbuch.mp3")).unwrap(), b"alt");
         // Die veröffentlichte Kopie bleibt liegen (Eigentum nicht gesichert).
         assert_eq!(names(&audio), vec!["hoerbuch.2.mp3", "hoerbuch.mp3"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stale_audio_refuses_a_book_read_before_the_swap() {
+        let stored = with_audio("hoerbuch.2.mp3");
+        assert!(stale_audio(&stored, &with_audio("hoerbuch.mp3")));
+        assert!(!stale_audio(&stored, &with_audio("hoerbuch.2.mp3")));
+        let mut without = stored.clone();
+        without.audio = None;
+        assert!(!stale_audio(&stored, &without), "Entfernen bleibt erlaubt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_exclusive_leaves_the_target_on_a_copy_error() {
+        let (root, dir) = import_fixture("kopierfehler");
+        let target = dir.join("audio").join("hoerbuch.mp3");
+        // Ein Ordner als Quelle: Öffnen gelingt, Lesen scheitert.
+        let err = copy_exclusive(&dir.join("audio"), &target).unwrap_err();
+        assert_ne!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(target.exists(), "Ziel bleibt liegen, kann fremd sein");
         let _ = std::fs::remove_dir_all(&root);
     }
 

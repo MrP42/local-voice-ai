@@ -2177,7 +2177,9 @@ fn strict_book(dir: &Path) -> Result<library::LibraryBook, String> {
 /// `from` unter `to` ablegen, ohne dort etwas zu ersetzen: ein harter Link oder,
 /// wo das Dateisystem keine kennt, eine neu angelegte Kopie scheitern beide an
 /// einem vorhandenen Ziel (`AlreadyExists`). Danach verschwindet nur der alte
-/// Name; scheitert ein Schritt, bleibt `from` liegen.
+/// Name; scheitert ein Schritt, bleibt `from` liegen. Eine abgebrochene Kopie
+/// bleibt unter `to` liegen (der Name kann inzwischen fremd sein, #1276); das
+/// Zurücklegen der Sicherung scheitert dann, sie bleibt im Papierkorb.
 fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
     match std::fs::hard_link(from, to) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
