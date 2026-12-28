@@ -528,6 +528,91 @@ test("eine hängende Wahl überschreibt die spätere nicht", async ({ page }) =>
   await expect(select).toContainText("Deutsch (German)");
 });
 
+test("warten mehrere Wahlen, erreicht nur die letzte den Kern", async ({
+  page,
+}) => {
+  await setup(page, {
+    stored: "de",
+    hangWrite: true,
+    local: { "lva.ui.section": "settings", "lva.ui.settings.tab": "app" },
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.clock.install();
+  await page.goto("/");
+  const select = page.getByRole("combobox", { name: "Anwendungssprache" });
+  await expect(select).toContainText("Deutsch (German)");
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__late = new Promise<void>((resolve) => (w.__answer = resolve));
+  });
+  for (const name of [
+    "English (English)",
+    "Deutsch (German)",
+    "English (English)",
+  ]) {
+    await select.click();
+    await page.getByRole("option", { name }).click();
+    await expect(select).toBeDisabled();
+    await page.clock.runFor(10_001);
+    await expect(select).toBeEnabled();
+  }
+  await page.evaluate(() => (window as any).__answer());
+  await expect(html(page)).toHaveAttribute("lang", "en");
+  expect(await writes(page)).toEqual([
+    ["change_app_language_setting", { language: "en" }],
+    ["change_app_language_setting", { language: "en" }],
+  ]);
+});
+
+for (const first of ["Wahl", "Stimmereignis"]) {
+  test(`zwei Leser nach der Wahl, zuerst antwortet: ${first}`, async ({
+    page,
+  }) => {
+    await setup(page, {
+      stored: "en",
+      hangWrite: true,
+      local: { "lva.ui.section": "settings", "lva.ui.settings.tab": "app" },
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto("/");
+    const select = page.getByRole("combobox", { name: "Application Language" });
+    await expect(select).toContainText("English (English)");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__late = new Promise<void>((resolve) => (w.__answer = resolve));
+    });
+    await select.click();
+    await page.getByRole("option", { name: "Deutsch (German)" }).click();
+    await expect.poll(async () => (await writes(page)).length).toBe(1);
+    const held = () => page.evaluate(() => (window as any).__held ?? 0);
+    const hold = (name: string) =>
+      page.evaluate((key) => {
+        const w = window as any;
+        w.__hold = new Promise<void>((resolve) => (w[key] = resolve));
+      }, name);
+    await hold("Wahl");
+    await page.evaluate(() => (window as any).__answer());
+    await expect.poll(held).toBe(1);
+    await hold("Stimmereignis");
+    await page.evaluate(() =>
+      (window as any).__emit("tts-default-voice-applied"),
+    );
+    await expect.poll(held).toBeGreaterThan(1);
+    // Schon die erste Antwort stellt Auswahl und Oberfläche gemeinsam um.
+    await page.evaluate((key) => (window as any)[key](), first);
+    await expect(html(page)).toHaveAttribute("lang", "de");
+    await expect(
+      page.getByRole("combobox", { name: "Anwendungssprache" }),
+    ).toContainText("Deutsch (German)");
+    await page.evaluate(() => {
+      (window as any).Wahl();
+      (window as any).Stimmereignis();
+    });
+    await expect.poll(held).toBe(0);
+    await expect(html(page)).toHaveAttribute("lang", "de");
+  });
+}
+
 test("bringt der Abgleich vor der Antwort eine andere Sprache, gilt die gespeicherte", async ({
   page,
 }) => {

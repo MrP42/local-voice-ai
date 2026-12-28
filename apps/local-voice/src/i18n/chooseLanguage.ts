@@ -18,6 +18,13 @@ const save = async (code: string): Promise<unknown> => {
   }
 };
 
+// Die Oberfläche folgt jedem übernommenen Stand, gleich wer ihn gelesen hat. So können Auswahl,
+// Hinweis und Oberfläche nicht auseinanderlaufen (lva#1265).
+useSettingsStore.subscribe(({ settings }, { settings: before }) => {
+  if (settings && settings.app_language !== before?.app_language)
+    void showLanguage(settings.app_language);
+});
+
 /** Liest die Einstellungen neu; Auswahl, Hinweis und Oberfläche zeigen denselben Stand. */
 export const showStoredLanguage = async () => {
   await useSettingsStore.getState().refreshSettings();
@@ -25,8 +32,9 @@ export const showStoredLanguage = async () => {
 };
 
 // Eine Wahl geht erst an den Kern, wenn die vorige beantwortet ist: Eine hängende frühere kann
-// eine spätere so nicht überschreiben.
+// eine spätere so nicht überschreiben. Warten mehrere, gilt nur die letzte.
 let lastAnswer: Promise<unknown> = Promise.resolve();
+let lastChoice = 0;
 
 /**
  * Speichert die gewählte Sprache. Gezeigt wird danach immer, was gespeichert ist, nie die Wahl
@@ -36,7 +44,10 @@ let lastAnswer: Promise<unknown> = Promise.resolve();
 export const chooseLanguage = async (code: string): Promise<boolean> => {
   if (useLanguageChoice.getState().pending) return false;
   setChoicePending(true);
-  const answer = lastAnswer.then(() => save(code));
+  const choice = ++lastChoice;
+  const answer = lastAnswer.then(() =>
+    choice === lastChoice ? save(code) : null,
+  );
   lastAnswer = answer;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let error: unknown = NO_ANSWER;
