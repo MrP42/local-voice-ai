@@ -972,19 +972,15 @@ impl ProjektTor {
         }
         wache.pruefen()?;
 
-        // 5. Klassen: Je Text gilt max(Eintrags-, Projektklasse), mit Art. 9 mindestens Special.
-        let mut klasse_projekt = Klasse::Public;
+        // 5. Klassen: Die Projektklasse (mit Art. 9 mindestens Special) ist die Mindestklasse jedes
+        // Versands (#1324), auch ohne Quellen. Je Text gilt max(Eintrags-, Projektklasse).
+        let klasse_raum = klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
+        if !klasse_zulaessig(klasse_raum, &ziel) {
+            return Err(Abbruch::Klasse { code: CODE_KLASSE });
+        }
+        let mut klasse_projekt = klasse_raum;
         for t in &kontext.texte {
             let k = klasse_wirksam(t.klasse, projekt_klasse, projekt.special_category);
-            if !klasse_zulaessig(k, &ziel) {
-                return Err(Abbruch::Klasse { code: CODE_KLASSE });
-            }
-            klasse_projekt = klasse_projekt.max(k);
-        }
-        // Auch ein Projekt, das nur Ablage-Verweise einschaltet, hat seine Klasse: Sie gilt für alles,
-        // was aus ihm kommt, auch für die Auszüge (die Ablage prüft zusätzlich die Klasse je Datei).
-        if !kontext.ablage.is_empty() {
-            let k = klasse_wirksam(Klasse::Public, projekt_klasse, projekt.special_category);
             if !klasse_zulaessig(k, &ziel) {
                 return Err(Abbruch::Klasse { code: CODE_KLASSE });
             }

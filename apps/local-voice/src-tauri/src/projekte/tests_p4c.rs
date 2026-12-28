@@ -299,7 +299,7 @@ pub(crate) fn szene() -> Szene {
     szene_mit(suite_projekt("INTERNAL"), ziel(false), None)
 }
 
-fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -> Szene {
+pub(crate) fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -> Szene {
     let dir = tempfile::tempdir().unwrap();
     let kontext = Arc::new(FakeKontext {
         frei: AtomicBool::new(true),
@@ -2997,4 +2997,96 @@ async fn datei_ablage_ohne_ordner_liefert_fehler_statt_inhalte() {
     let z = ziel(false).anbieter;
     let u = nichts.herkunft_pruefen(&["dokument:x".into()], &[], &z);
     assert!(u.iter().all(|x| x.urteil == Urteil::Entzogen));
+}
+
+// ---------------------------------------------------------------- Raumklasse ohne Kontext (lva#1324)
+
+/// (Datenklasse, Art.-9-Kennzeichen, Cloud erlaubt, Mindestklasse eines Entwurfs)
+pub(crate) const RAUM_FAELLE: [(&str, bool, bool, AblageKlasse); 7] = [
+    ("PUBLIC", false, true, AblageKlasse::Public),
+    ("INTERNAL", false, true, AblageKlasse::Internal),
+    ("PERSONAL", false, false, AblageKlasse::Personal),
+    ("SPECIAL", false, false, AblageKlasse::Personal),
+    ("RESTRICTED", false, false, AblageKlasse::Personal),
+    ("PUBLIC", true, false, AblageKlasse::Personal),
+    ("INTERNAL", true, false, AblageKlasse::Personal),
+];
+
+/// Ein Raum dieser Klasse ohne Quellen, Ablage-Verweise und Anweisungen.
+pub(crate) fn leerer_raum(klasse: &str, art9: bool, z: Ziel) -> Szene {
+    let mut p = suite_projekt(klasse);
+    p.special_category = art9;
+    let s = szene_mit(p, z, None);
+    s.kontext.setzen(&[], &[], "st1");
+    s
+}
+
+#[tokio::test]
+async fn leerer_raum_je_klasse_cloud_gesperrt_lokal_frei() {
+    for (klasse, art9, cloud, _) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(false));
+        let r = s.tor.vor_versand(auftrag("r1", "g1", vec[], "F")).await;
+        assert_eq!(
+            r.as_ref().err(),
+            (!cloud).then_some(&Abbruch::Klasse { code: CODE_KLASSE }),
+            "Cloud: {klasse}, Art. 9: {art9}"
+        );
+        drop(r);
+        assert_eq!(s.tor.offene_laeufe(), 0);
+        s.ziele.setzen(ziel(true));
+        assert!(
+            s.tor
+                .vor_versand(auftrag("r2", "g1", vec[], "F"))
+                .await
+                .is_ok(),
+            "lokal: {klasse}, Art. 9: {art9}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn antwort_aus_leerem_raum_traegt_die_raumklasse() {
+    for (klasse, art9, _, mindest) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(true));
+        let f = s
+            .tor
+            .vor_versand(auftrag("r1", "g1", vec[], "F"))
+            .await
+            .unwrap();
+        s.tor
+            .abschliessen(f.schein, "Antwort aus dem Raum.")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.tor.mindestklasse(&bindung("g1")).await.unwrap(),
+            mindest,
+            "{klasse}, Art. 9: {art9}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn antwort_aus_leerem_personal_raum_geht_nach_herabstufung_nicht_an_die_cloud() {
+    const ANTWORT: &str = "Erika Mustermann wohnt im Musterweg 1.";
+    let s = leerer_raum("PERSONAL", false, ziel(true));
+    let f = s
+        .tor
+        .vor_versand(auftrag("r1", "g1", vec[], "F"))
+        .await
+        .unwrap();
+    s.tor.abschliessen(f.schein, ANTWORT).await.unwrap();
+    *s.kontext.projekt.lock().unwrap() = suite_projekt("INTERNAL");
+    s.ziele.setzen(ziel(false));
+    let f = s
+        .tor
+        .vor_versand(auftrag(
+            "r2",
+            "g1",
+            vec[nutzer("F"), antwort(ANTWORT)],
+            "weiter",
+        ))
+        .await
+        .unwrap();
+    assert!(!alle_texte(&f).contains(ANTWORT), "{}", alle_texte(&f));
+    assert!(alle_texte(&f).contains(ENTZOGEN_ANTWORT_PROJEKT));
 }
