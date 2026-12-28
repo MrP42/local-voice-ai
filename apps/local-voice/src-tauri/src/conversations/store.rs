@@ -844,7 +844,8 @@ impl ConversationStore {
     /// Legt ein Gespräch an, das an ein Suite-Projekt gebunden ist (`scope.project_id`, lva#365 P4c-2),
     /// mit der Datenklasse des Projekts statt der festen Klasse INTERNAL. Die Klasse ist eine
     /// Momentaufnahme zum Anlegen; das Versandtor liest sie bei jedem Versand frisch aus dem Projekt.
-    /// Die Bindung wird nur hier gesetzt und von keinem Pfad geändert (`update`, `append_entry`).
+    /// Die Bindung eines Datensatzes wird beim Anlegen gesetzt und von keinem Pfad geändert (`update`,
+    /// `append_entry`); [`Self::move_into_project`] legt dafür einen neuen Datensatz an.
     pub fn create_in_project_class(
         &self,
         title: Option<String>,
@@ -926,7 +927,11 @@ impl ConversationStore {
             archived: false,
             ext: None,
         };
-        let conn = self.lock();
+        Self::insert_conversation(&self.lock(), &conversation)?;
+        Ok(conversation)
+    }
+
+    fn insert_conversation(conn: &Connection, conversation: &Conversation) -> Result<()> {
         conn.execute(
             &format!(
                 "INSERT INTO conversations ({CONVERSATION_COLUMNS})
@@ -949,7 +954,57 @@ impl ConversationStore {
                 opt_to_json(&conversation.ext)?,
             ],
         )?;
-        Ok(conversation)
+        Ok(())
+    }
+
+    /// Ordnet ein Gespräch ohne Projekt einem Projekt zu (lva#1242 X6). Die Bindung eines Datensatzes
+    /// bleibt unveränderlich: In EINER Transaktion entsteht ein gebundener Datensatz mit neuer Kennung,
+    /// die Beiträge ziehen um, der alte Datensatz wird gelöscht. Die Datenklasse wird dabei nie
+    /// gesenkt. Ein Gespräch, das schon zu einem Projekt gehört, wird abgelehnt.
+    ///
+    /// Nur über `voice_call::projekt::gespraech_verschieben` aufrufen: Die alte Kennung braucht vorher
+    /// den Grabstein.
+    pub fn move_into_project(
+        &self,
+        id: &str,
+        project_id: &str,
+        data_class: &str,
+        special_category: bool,
+    ) -> Result<Conversation> {
+        check_id(id)?;
+        let rang = |klasse: &str| PROJEKT_KLASSEN.iter().position(|k| *k == klasse);
+        let Some(rang_projekt) = rang(data_class) else {
+            bail!("Die Datenklasse des Projekts ist unbekannt.");
+        };
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mut neu = Self::conversation(&tx, id)?;
+        if neu.scope.project_id.is_some() {
+            bail!("Das Gespräch gehört schon zu einem Projekt.");
+        }
+        let Some(rang_bisher) = rang(&neu.scope.data_class) else {
+            bail!("Die Datenklasse des Gesprächs ist unbekannt.");
+        };
+        neu.id = new_id("conv");
+        neu.scope.project_id = Some(project_id.to_string());
+        if rang_projekt > rang_bisher {
+            neu.scope.data_class = data_class.to_string();
+        }
+        neu.scope.special_category |= special_category;
+        Self::insert_conversation(&tx, &neu)?;
+        tx.execute(
+            "UPDATE conversations
+                SET pinned_at = (SELECT pinned_at FROM conversations WHERE id = ?1)
+              WHERE id = ?2",
+            params![id, neu.id],
+        )?;
+        tx.execute(
+            "UPDATE conversation_entries SET conversation_id = ?2 WHERE conversation_id = ?1",
+            params![id, neu.id],
+        )?;
+        tx.execute("DELETE FROM conversations WHERE id = ?1", params![id])?;
+        tx.commit()?;
+        Ok(neu)
     }
 
     /// Ändert Titel, Anheften oder Archiv. `updated_at` bleibt unberührt: es

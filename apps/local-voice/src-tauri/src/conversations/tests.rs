@@ -648,3 +648,86 @@ fn list_traegt_projekt_kennung_nur_als_text() {
         .iter()
         .all(|c| c.project_id.is_none()));
 }
+
+const PRJ: &str = "prj_01HZZZZZZZZZZZZZZZZZZZZZZZ";
+const PRJ2: &str = "prj_01HZZZZZZZZZZZZZZZZZZZZZZY";
+
+/// lva#1242 X6: Die Zuordnung legt einen neuen, gebundenen Datensatz an; die Beiträge ziehen um.
+#[test]
+fn verschieben_in_ein_projekt_nimmt_beitraege_und_metadaten_mit() {
+    let s = store();
+    let alt = s.create(Some("Wetter".into())).unwrap();
+    s.append_entry(&alt.id, entry("user", "Frage")).unwrap();
+    s.append_entry(&alt.id, entry("assistant", "Antwort"))
+        .unwrap();
+    s.set_pinned(&alt.id, true).unwrap();
+    tick();
+    let spaeter = s.create(Some("Später angeheftet".into())).unwrap();
+    s.set_pinned(&spaeter.id, true).unwrap();
+    s.update(&alt.id, None, None, Some(true)).unwrap();
+    let vorher = s.get(&alt.id).unwrap();
+
+    let neu = s
+        .move_into_project(&alt.id, PRJ, "PERSONAL", false)
+        .unwrap();
+
+    assert_ne!(neu.id, alt.id);
+    assert_eq!(neu.scope.project_id.as_deref(), Some(PRJ));
+    assert_eq!(neu.scope.data_class, "PERSONAL");
+    assert_eq!(neu.title, "Wetter");
+    assert_eq!(neu.created_at, vorher.conversation.created_at);
+    assert_eq!(neu.updated_at, vorher.conversation.updated_at);
+    assert!(neu.pinned && neu.archived);
+    let nachher = s.get(&neu.id).unwrap();
+    assert_eq!(nachher.conversation, neu);
+    // Dieselben Beiträge mit denselben Kennungen; nur die Gesprächskennung wechselt.
+    let erwartet: Vec<_> = vorher
+        .entries
+        .into_iter()
+        .map(|mut e| {
+            e.conversation_id = neu.id.clone();
+            e
+        })
+        .collect();
+    assert_eq!(erwartet.len(), 2);
+    assert_eq!(nachher.entries, erwartet);
+    assert!(s.get(&alt.id).is_err());
+    assert_eq!(s.project_binding(&alt.id).unwrap(), ProjectBinding::Missing);
+    // Der Zeitpunkt des Anheftens zieht mit: Die Reihenfolge der Angehefteten bleibt.
+    let titel: Vec<_> = s.list(true).unwrap().into_iter().map(|c| c.title).collect();
+    assert_eq!(titel, ["Später angeheftet", "Wetter"]);
+}
+
+#[test]
+fn verschieben_senkt_die_datenklasse_nie() {
+    let s = store();
+    let alt = s.create(None).unwrap();
+    let neu = s.move_into_project(&alt.id, PRJ, "PUBLIC", true).unwrap();
+    assert_eq!(neu.scope.data_class, "INTERNAL");
+    assert!(neu.scope.special_category);
+}
+
+#[test]
+fn verschieben_lehnt_ab_ohne_etwas_zu_aendern() {
+    let s = store();
+    let gebunden = s.create_in_project(None, PRJ).unwrap();
+    assert!(s
+        .move_into_project(&gebunden.id, PRJ2, "INTERNAL", false)
+        .is_err());
+    assert_eq!(
+        s.project_binding(&gebunden.id).unwrap(),
+        ProjectBinding::Project(PRJ.into())
+    );
+    let frei = s.create(None).unwrap();
+    for klasse in ["", "internal", "GEHEIM"] {
+        assert!(
+            s.move_into_project(&frei.id, PRJ, klasse, false).is_err(),
+            "{klasse:?}"
+        );
+    }
+    assert!(s
+        .move_into_project("conv_00000000000000000000000000", PRJ, "INTERNAL", false)
+        .is_err());
+    assert_eq!(s.list(true).unwrap().len(), 2);
+    assert_eq!(s.project_binding(&frei.id).unwrap(), ProjectBinding::None);
+}

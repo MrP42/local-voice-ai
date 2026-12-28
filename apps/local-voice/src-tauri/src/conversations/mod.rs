@@ -58,8 +58,8 @@ pub async fn conversation_get(app: AppHandle, id: String) -> Result<Conversation
 /// Legt eine leere Unterhaltung an (`kind` = `voice`, Datenklasse INTERNAL). Mit `project_id` gehört
 /// sie zu einem Suite-Projekt (`scope.project_id`, lva#365 P4c-2): Das Projekt muss es geben und darf
 /// nicht archiviert sein, und das Gespräch trägt die Datenklasse des Projekts (Momentaufnahme, das
-/// Versandtor liest sie bei jedem Versand frisch). Die Bindung wird nur hier gesetzt; kein Befehl
-/// ändert sie danach.
+/// Versandtor liest sie bei jedem Versand frisch). Die Bindung eines Datensatzes wird beim Anlegen
+/// gesetzt; kein Befehl ändert sie danach.
 #[tauri::command]
 #[specta::specta]
 pub async fn conversation_create(
@@ -74,6 +74,24 @@ pub async fn conversation_create(
         crate::projekte::zustand::projekt_fuer_gespraech(&app, &projekt).await?;
     run(&app, move |s| {
         s.create_in_project_class(title, &projekt, &klasse, besonders)
+    })
+    .await
+}
+
+/// Ordnet ein Gespräch ohne Projekt einem Projekt zu (lva#1242 X6). Das Projekt muss es geben und darf
+/// nicht archiviert sein. Zurückgegeben wird der neue, gebundene Datensatz; die alte Kennung gibt es
+/// danach nicht mehr (`store::ConversationStore::move_into_project`).
+#[tauri::command]
+#[specta::specta]
+pub async fn conversation_move_to_project(
+    app: AppHandle,
+    id: String,
+    project_id: String,
+) -> Result<Conversation, String> {
+    let (klasse, besonders) =
+        crate::projekte::zustand::projekt_fuer_gespraech(&app, &project_id).await?;
+    run(&app, move |s| {
+        crate::voice_call::projekt::gespraech_verschieben(s, &id, &project_id, &klasse, besonders)
     })
     .await
 }
