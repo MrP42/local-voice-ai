@@ -1000,20 +1000,33 @@ fn invalid(s: impl Into<String>) -> ApplyError {
     ApplyError::Invalid(s.into())
 }
 
-fn trash_target(root: &Path, name: &str) -> Result<PathBuf, String> {
+/// `von` unter `name` (belegt: `name-<ms>`, `name-<ms>-<n>`) in den Papierkorb legen,
+/// in einem Systemaufruf, der nie ersetzt (lva#1274). Nach einem Fehler liegt alles
+/// unverändert da.
+fn trash_aside(root: &Path, von: &Path, name: &str) -> Result<PathBuf, String> {
+    use crate::buch_dateien::{verschieben_atomar, AtomarFehler};
     let trash = root.join(TRASH);
     std::fs::create_dir_all(&trash).map_err(|e| format!("Papierkorb: {e}"))?;
-    let target = trash.join(name);
-    Ok(if target.exists() {
-        trash.join(format!("{name}-{}", now_ms() as i64))
-    } else {
-        target
-    })
+    let stamp = now_ms() as i64;
+    for n in 0..50u32 {
+        let target = trash.join(match n {
+            0 => name.to_string(),
+            1 => format!("{name}-{stamp}"),
+            _ => format!("{name}-{stamp}-{n}"),
+        });
+        match verschieben_atomar(von, &target) {
+            Ok(()) => return Ok(target),
+            Err(AtomarFehler::Belegt) => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Kein freier Name im Papierkorb".into())
 }
 
 fn move_to_trash(root: &Path, dir: &Path, id: &str) -> Result<(), String> {
-    let target = trash_target(root, id)?;
-    std::fs::rename(dir, &target).map_err(|e| format!("Buch verschieben: {e}"))
+    trash_aside(root, dir, id)
+        .map(|_| ())
+        .map_err(|e| format!("Buch verschieben: {e}"))
 }
 
 /// Hash des Buchs wie beim Sammeln; der Aufrufer hält die Sperre und hat
@@ -1165,7 +1178,8 @@ fn apply_book_on(
             // und Seitensperre: kein Leser sieht die Fassungen
             // zurück, aber die Karte noch alt. Die Karte wird auch nach einem Fehler neu.
             let _pages = crate::commands::pages::lock();
-            let zurueck = std::fs::rename(&korb, &dir);
+            // Nie ersetzend: ist der Buchordner inzwischen wieder da, bleibt beides.
+            let zurueck = crate::buch_dateien::verschieben_atomar(&korb, &dir);
             if zurueck.is_ok() {
                 let _ = std::fs::remove_file(dir.join(".entfernt"));
             }
@@ -1904,16 +1918,20 @@ fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>
         WantedKind::EditionCover(eid) => finish_edition_cover(w, eid, &tmp),
         WantedKind::Audio(f) => {
             let target = w.dir.join("audio").join(f);
-            // Eine abweichende Datei gleichen Namens geht in den Papierkorb.
-            if target.is_file() {
-                let root = host.root()?;
-                let aside = trash_target(&root, &format!("{}-{f}", w.book_id))?;
-                std::fs::rename(&target, &aside).map_err(|e| format!("Teil beiseitelegen: {e}"))?;
+            // Eine abweichende Datei gleichen Namens geht in den Papierkorb. Beide
+            // Schritte ersetzen nie (lva#1274); nach einem Fehler bleibt alles
+            // liegen, auch die geladene Datei, und der nächste Lauf versucht es neu.
+            match std::fs::symlink_metadata(&target) {
+                Ok(_) => {
+                    let root = host.root()?;
+                    trash_aside(&root, &target, &format!("{}-{f}", w.book_id))
+                        .map_err(|e| format!("Teil beiseitelegen: {e}"))?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Teil beiseitelegen: {e}")),
             }
-            std::fs::rename(&tmp, &target).map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("Hörbuchteil ablegen: {e}")
-            })?;
+            crate::buch_dateien::verschieben_atomar(&tmp, &target)
+                .map_err(|e| format!("Hörbuchteil ablegen: {e}"))?;
             clear_pending(&w.dir, &w.what)?;
             Ok(Some(target))
         }
@@ -2312,6 +2330,47 @@ mod tests {
         assert_eq!(std::fs::read(cover).unwrap(), b"EN");
         assert_eq!(std::fs::read(dir.join("covers/ed_de.jpg")).unwrap(), b"DE");
         assert!(read_sidecar(&dir).pending.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1274: Ein Hörbuchteil wird abgelegt, ohne je zu ersetzen; die bisherige
+    /// Datei und ein gleichnamiger Eintrag im Papierkorb bleiben erhalten.
+    #[test]
+    fn hoerbuchteil_ablegen_ersetzt_nie() {
+        let key = [5u8; KEY_LEN];
+        let root = cover_tmp();
+        let dir = root.join("book_1");
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        library::sync_write_book(
+            &dir,
+            &LibraryBook {
+                id: "book_1".into(),
+                title: "Buch".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(dir.join("audio/teil_001.mp3"), b"alt").unwrap();
+        std::fs::create_dir_all(root.join(TRASH)).unwrap();
+        std::fs::write(root.join(TRASH).join("book_1-teil_001.mp3"), b"fremd").unwrap();
+        let w = Wanted {
+            book_id: "book_1".into(),
+            dir: dir.clone(),
+            blob: BlobRef::new(&key, &blobs::stamp_bytes(b"neu")).unwrap(),
+            what: WantedKind::Audio("teil_001.mp3".into()),
+        };
+        std::fs::write(download_target(&w), b"neu").unwrap();
+        let mut host = MemPages(BTreeMap::new(), root.clone());
+        finish_download_on(&mut host, &w).unwrap();
+        assert_eq!(std::fs::read(dir.join("audio/teil_001.mp3")).unwrap(), b"neu");
+        assert!(!download_target(&w).exists());
+        let mut korb: Vec<Vec<u8>> = std::fs::read_dir(root.join(TRASH))
+            .unwrap()
+            .flatten()
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        korb.sort();
+        assert_eq!(korb, vec![b"alt".to_vec(), b"fremd".to_vec()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

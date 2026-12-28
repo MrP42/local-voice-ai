@@ -352,6 +352,120 @@ pub(crate) fn verschieben_ohne_ersetzen(von: &Path, nach: &Path) -> std::io::Res
     }
 }
 
+/// Warum ein atomares Verschieben nicht stattfand. In jedem Fall ist nichts
+/// geschehen: Quelle und Ziel sind unverändert.
+#[derive(Debug)]
+pub(crate) enum AtomarFehler {
+    /// Am Ziel liegt schon etwas.
+    Belegt,
+    /// Das Dateisystem kennt kein Umbenennen ohne Ersetzen.
+    NichtUnterstuetzt,
+    /// Quelle und Ziel liegen auf verschiedenen Datenträgern.
+    AndererDatentraeger,
+    /// Sonst (Rechte, Sperre, fehlende Quelle …), unverändert weitergereicht.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for AtomarFehler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Belegt => f.write_str("Ziel bereits vorhanden"),
+            Self::NichtUnterstuetzt => {
+                f.write_str("Dieser Datenträger kann Dateien nicht sicher ablegen")
+            }
+            Self::AndererDatentraeger => f.write_str("Quelle und Ziel auf verschiedenen Datenträgern"),
+            Self::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// `von` nach `nach` in einem einzigen Systemaufruf umbenennen, der nie ersetzt
+/// (lva#1274): Windows `MoveFileExW` ohne Flags, Apple `renamex_np(RENAME_EXCL)`,
+/// Linux/Android `renameat2(RENAME_NOREPLACE)`. Kein harter Link, keine Kopie, kein
+/// Löschen nach Namen: Kennt das System den Aufruf nicht, wird abgebrochen.
+/// [`verschieben_ohne_ersetzen`] bleibt für seine bisherigen Aufrufer unverändert.
+pub(crate) fn verschieben_atomar(von: &Path, nach: &Path) -> Result<(), AtomarFehler> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(von: *const u16, nach: *const u16, flags: u32) -> i32;
+        }
+        // Lange Pfade: über die aufgelöste Form (`\\?\…`) gehen.
+        let quelle = fs::canonicalize(von).map_err(AtomarFehler::Io)?;
+        let ziel = match (nach.parent(), nach.file_name()) {
+            (Some(dir), Some(name)) => fs::canonicalize(dir).map_err(AtomarFehler::Io)?.join(name),
+            _ => return Err(AtomarFehler::Io(std::io::ErrorKind::InvalidInput.into())),
+        };
+        let breit = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+        let (a, b) = (breit(&quelle), breit(&ziel));
+        // SAFETY: nullterminierte Zeichenketten, nur gelesen. Flags 0: nie ersetzen, nur
+        // auf demselben Datenträger.
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), 0) } != 0 {
+            return Ok(());
+        }
+        Err(atomar_fehler(std::io::Error::last_os_error()))
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &Path| {
+            CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| AtomarFehler::Io(std::io::ErrorKind::InvalidInput.into()))
+        };
+        let (a, b) = (c(von)?, c(nach)?);
+        match umbenennen_roh(&a, &b) {
+            Ok(0) => Ok(()),
+            Ok(_) => Err(atomar_fehler(std::io::Error::last_os_error())),
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                Err(AtomarFehler::NichtUnterstuetzt)
+            }
+            Err(e) => Err(AtomarFehler::Io(e)),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (von, nach);
+        Err(AtomarFehler::NichtUnterstuetzt)
+    }
+}
+
+/// Systemfehler des Umbenennens den Fehlerklassen zuordnen (Codex zu lva#1274).
+fn atomar_fehler(e: std::io::Error) -> AtomarFehler {
+    let code = e.raw_os_error();
+    #[cfg(windows)]
+    {
+        match code {
+            Some(80) | Some(183) => return AtomarFehler::Belegt,
+            Some(50) | Some(1) => return AtomarFehler::NichtUnterstuetzt,
+            Some(17) => return AtomarFehler::AndererDatentraeger,
+            _ => {}
+        }
+    }
+    #[cfg(unix)]
+    {
+        if code == Some(libc::EEXIST) {
+            return AtomarFehler::Belegt;
+        }
+        if code == Some(libc::EXDEV) {
+            return AtomarFehler::AndererDatentraeger;
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if code == Some(libc::ENOTSUP) {
+            return AtomarFehler::NichtUnterstuetzt;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if matches!(code, Some(c) if c == libc::ENOSYS || c == libc::EOPNOTSUPP || c == libc::EINVAL)
+        {
+            return AtomarFehler::NichtUnterstuetzt;
+        }
+    }
+    let _ = code;
+    AtomarFehler::Io(e)
+}
+
 #[cfg(unix)]
 fn umbenennen_ohne_ersetzen(von: &Path, nach: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
@@ -1734,6 +1848,48 @@ pub fn erwarten(buch_dir: &Path, rel: &str, blob: &Value) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn atomar_dir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("lva-atomar-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn verschieben_atomar_moves_into_a_free_name() {
+        let d = atomar_dir("frei");
+        fs::write(d.join("a"), b"1").unwrap();
+        verschieben_atomar(&d.join("a"), &d.join("b")).unwrap();
+        assert!(!d.join("a").exists());
+        assert_eq!(fs::read(d.join("b")).unwrap(), b"1");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn verschieben_atomar_never_replaces_and_leaves_both() {
+        let d = atomar_dir("belegt");
+        fs::write(d.join("a"), b"1").unwrap();
+        fs::write(d.join("b"), b"2").unwrap();
+        assert!(matches!(
+            verschieben_atomar(&d.join("a"), &d.join("b")),
+            Err(AtomarFehler::Belegt)
+        ));
+        assert_eq!(fs::read(d.join("a")).unwrap(), b"1");
+        assert_eq!(fs::read(d.join("b")).unwrap(), b"2");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn verschieben_atomar_passes_a_missing_source_through() {
+        let d = atomar_dir("fehlt");
+        match verschieben_atomar(&d.join("a"), &d.join("b")) {
+            Err(AtomarFehler::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+            other => panic!("{other:?}"),
+        }
+        assert!(!d.join("b").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
 
     const ICH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const DU: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

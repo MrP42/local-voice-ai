@@ -1998,39 +1998,9 @@ pub async fn library_audio_import(
         return Err("Buch nicht gefunden.".into());
     }
     let audio_dir = dir.join("audio");
-    let file = format!("hoerbuch.{ext}");
-    let target = audio_dir.join(&file);
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
-        // Erst vollständig kopieren, dann umbenennen: ein Abbruch hinterlässt
-        // keine halbe Datei unter dem endgültigen Namen.
-        // Altes Hörbuch erst entfernen, wenn das neue an seinem Platz ist.
-        let tmp = audio_dir.join(format!(
-            "{}.part",
-            target.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        std::fs::copy(&source, &tmp).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("Kopieren fehlgeschlagen: {e}")
-        })?;
-        std::fs::rename(&tmp, &target).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })?;
-        for entry in std::fs::read_dir(&audio_dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let p = entry.path();
-            if p != target && p.file_stem().is_some_and(|s| s == "hoerbuch") {
-                let _ = std::fs::remove_file(p);
-            }
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let file = tauri::async_runtime::spawn_blocking(move || import_publish(&source, &audio_dir, &ext))
+        .await
+        .map_err(|e| e.to_string())??;
     let _guard = lock();
     let mut book = import_target_book(&dir)?;
     let previous = book.audio.take().unwrap_or_default();
@@ -2040,12 +2010,79 @@ pub async fn library_audio_import(
     }
     // Eine einzelne Datei ersetzt alle Teile; die Zeitachse passt nicht mehr.
     book.audio = Some(AudioVersion {
-        file,
+        file: file.clone(),
         narrator: previous.narrator,
         ..Default::default()
     });
     write_book(&dir, &book)?;
-    read_book(&dir).ok_or_else(|| "Buch unlesbar.".into())
+    let saved = read_book(&dir).ok_or("Buch unlesbar.")?;
+    // Erst jetzt, mit dem neuen Hörbuch im Buch, weichen frühere Importdateien,
+    // auf die keine Fassung mehr verweist.
+    import_clear_previous(&dir.join("audio"), &file, &saved);
+    Ok(saved)
+}
+
+/// Quelle vollständig unter einen eigenen Zwischennamen kopieren und dann unter
+/// einem freien Namen `hoerbuch[_N].<ext>` ablegen, ohne je zu ersetzen (lva#1274):
+/// das bisherige Hörbuch bleibt unberührt, bis das Buch auf das neue zeigt. Nach
+/// einem Fehler bleibt alles liegen, auch die Zwischendatei; nichts wird nach Namen
+/// gelöscht.
+fn import_publish(source: &Path, audio_dir: &Path, ext: &str) -> Result<String, String> {
+    use std::io::Write;
+    std::fs::create_dir_all(audio_dir).map_err(|e| e.to_string())?;
+    let tmp = audio_dir.join(format!(".hoerbuch-{}.part", now_ms() as i64));
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("Kopieren fehlgeschlagen: {e}"))?;
+    let mut input = std::fs::File::open(source).map_err(|e| format!("Kopieren fehlgeschlagen: {e}"))?;
+    std::io::copy(&mut input, &mut out)
+        .and_then(|_| out.flush())
+        .and_then(|()| out.sync_all())
+        .map_err(|e| format!("Kopieren fehlgeschlagen: {e}"))?;
+    drop(out);
+    for n in 1..=50u32 {
+        let name = if n == 1 {
+            format!("hoerbuch.{ext}")
+        } else {
+            format!("hoerbuch_{n}.{ext}")
+        };
+        match crate::buch_dateien::verschieben_atomar(&tmp, &audio_dir.join(&name)) {
+            Ok(()) => return Ok(name),
+            Err(crate::buch_dateien::AtomarFehler::Belegt) => continue,
+            Err(e) => return Err(format!("Hörbuch nicht ablegbar: {e}")),
+        }
+    }
+    Err("Hörbuch nicht ablegbar: kein freier Name".into())
+}
+
+fn is_import_name(name: &str) -> bool {
+    let stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    stem == "hoerbuch"
+        || stem
+            .strip_prefix("hoerbuch_")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Frühere Einzeldatei-Importe entfernen, auf die keine Fassung von `book` verweist.
+fn import_clear_previous(audio_dir: &Path, current: &str, book: &LibraryBook) {
+    let referenced: std::collections::BTreeSet<String> = editions::all_tracks(book)
+        .into_iter()
+        .map(|t| t.file)
+        .collect();
+    for entry in std::fs::read_dir(audio_dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == current || referenced.contains(&name) || !is_import_name(&name) {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Mehrere Dateien als Teile **einer** Audiofassung importieren, in der
@@ -2390,6 +2427,53 @@ mod tests {
         let err = import_target_book(&dir).unwrap_err();
         assert!(err.contains("nicht lesbar"), "{err}");
         assert!(dir.join("audio").join("hoerbuch.mp3").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_publish_never_replaces_the_previous_audiobook() {
+        let dir = import_dir("ablegen");
+        let audio = dir.join("audio");
+        let source = dir.join("quelle.mp3");
+        std::fs::write(&source, b"neu").unwrap();
+        let name = import_publish(&source, &audio, "mp3").unwrap();
+        assert_eq!(name, "hoerbuch_2.mp3");
+        assert_eq!(std::fs::read(audio.join("hoerbuch.mp3")).unwrap(), b"synthetisch");
+        assert_eq!(std::fs::read(audio.join(&name)).unwrap(), b"neu");
+        let left: Vec<_> = std::fs::read_dir(&audio)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".part"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_clear_previous_keeps_referenced_and_foreign_files() {
+        let dir = import_dir("aufraeumen");
+        let audio = dir.join("audio");
+        for name in ["hoerbuch_2.mp3", "hoerbuch_3.m4a", "teil_001.mp3", "hoerbuch_x.mp3", ".hoerbuch-1.part"] {
+            std::fs::write(audio.join(name), b"x").unwrap();
+        }
+        let book = LibraryBook {
+            id: "b".into(),
+            audio: Some(AudioVersion {
+                file: "hoerbuch_2.mp3".into(),
+                tracks: vec![AudioTrack {
+                    file: "hoerbuch_3.m4a".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        import_clear_previous(&audio, "hoerbuch_2.mp3", &book);
+        assert!(!audio.join("hoerbuch.mp3").exists(), "alter Import weicht");
+        for keep in ["hoerbuch_2.mp3", "hoerbuch_3.m4a", "teil_001.mp3", "hoerbuch_x.mp3", ".hoerbuch-1.part"] {
+            assert!(audio.join(keep).exists(), "{keep} bleibt");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
