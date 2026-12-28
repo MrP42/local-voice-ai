@@ -1695,11 +1695,18 @@ pub fn lauf(
     Ok(l)
 }
 
-/// Test: Rückstellungen vergessen (neuer Prozess).
+/// Test: Rückstellungen dieser Ablage vergessen (neuer Prozess). Nur die eigenen: Die Liste gilt für den
+/// ganzen Prozess, und parallele Tests verlören sonst ihre (#1319).
 #[cfg(test)]
-pub fn rueckstellungen_vergessen() {
+pub fn rueckstellungen_vergessen(a: &Ablage) {
+    let eigene: BTreeSet<String> = liste(a.dir())
+        .unwrap()
+        .iter()
+        .flat_map(|v| bestand(a.dir(), &v.id).dateien.into_values())
+        .map(|e| e.dat)
+        .collect();
     if let Ok(mut z) = ZURUECK.lock() {
-        z.clear();
+        z.retain(|(d, _, _)| !eigene.contains(d));
     }
 }
 
