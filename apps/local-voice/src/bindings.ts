@@ -8724,7 +8724,7 @@ async libraryTrash(ids: string[]) : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
-async libraryRestore(ids: string[]) : Promise<Result<LibraryBook[], string>> {
+async libraryRestore(ids: string[]) : Promise<Result<LibraryRestore, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("library_restore", { ids }) };
 } catch (e) {
@@ -14053,6 +14053,15 @@ platz_benoetigt: number;
  * Freier Platz auf dem Datenträger (Bytes), falls bekannt.
  */
 platz_frei: number | null }
+/**
+ * Ergebnis des Zurückholens: die Bücher und, wo ein Ordner ohne Buchdaten im Weg
+ * lag, wohin er gerettet wurde.
+ */
+export type LibraryRestore = { books: LibraryBook[]; 
+/**
+ * Pfade der beiseitegelegten Ordner ohne Buchdaten (`.verwaist-…`).
+ */
+rescued: string[] }
 /**
  * Was das Laufwerk des Datenordners beim Sichern tatsächlich kann (lva#371).
  */

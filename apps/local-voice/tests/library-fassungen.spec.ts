@@ -497,7 +497,10 @@ test.beforeEach(async ({ page }) => {
               (x) => !ids.has(String(x.id)),
             );
             w.__books = [...list, ...back];
-            return back;
+            return {
+              books: back,
+              rescued: (w as { __rescued?: string[] }).__rescued ?? [],
+            };
           }
           if (cmd === "library_trash_list") {
             const trash = ((w as { __trash?: unknown[] }).__trash ??

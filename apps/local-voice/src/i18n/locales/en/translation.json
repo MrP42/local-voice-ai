@@ -10507,6 +10507,7 @@
       "undo": "Undo",
       "restored_one": "“{{title}}” restored.",
       "restored_other": "{{count}} entries restored.",
+      "rescued": "A folder without book data was in its place. It was not deleted and is now at {{path}}.",
       "deleted_one": "“{{title}}” deleted permanently.",
       "deleted_other": "{{count}} entries deleted permanently."
     },

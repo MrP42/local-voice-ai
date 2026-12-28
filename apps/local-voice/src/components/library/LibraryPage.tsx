@@ -571,13 +571,15 @@ export const LibraryPage: React.FC = () => {
   const restoreFromTrash = async (list: LibraryBook[]) => {
     setTrashBusy(true);
     try {
-      await restoreBooks(list);
+      const rescued = await restoreBooks(list);
       notify(
         t("library.remove.restored", {
           count: list.length,
           title: list[0]?.title ?? "",
         }),
       );
+      for (const path of rescued)
+        notify(t("library.remove.rescued", { path }), true);
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e), true);
     } finally {

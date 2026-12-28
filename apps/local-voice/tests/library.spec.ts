@@ -316,7 +316,10 @@ test.beforeEach(async ({ page }) => {
             const back = trash.filter((x) => ids.has(String(x.id)));
             (w as { __trash?: unknown[] }).__trash = trash.filter((x) => !ids.has(String(x.id)));
             w.__books = [...list, ...back];
-            return back;
+            return {
+              books: back,
+              rescued: (w as { __rescued?: string[] }).__rescued ?? [],
+            };
           }
           if (cmd === "library_trash_list") {
             const trash = ((w as { __trash?: unknown[] }).__trash ?? []) as Record<string, unknown>[];
@@ -3469,6 +3472,26 @@ test("Entfernen über ⋮: Papierkorb mit Umfang, Rückgängig im Hinweis holt d
   expect(await calls(page, "library_restore")).toEqual([{ ids: ["book_2"] }]);
   await page.waitForTimeout(300);
   // Nichts wird endgültig gelöscht (nur das Aufräumen alter Reste ohne Kennungen).
+  expect((await calls(page, "library_purge")).filter((a) => a.ids)).toEqual([]);
+});
+
+test("Zurückholen: ein Ordner ohne Buchdaten im Weg wird gerettet, der Hinweis nennt den Ort", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByTestId("library-card")).toHaveCount(3);
+  await page.getByTestId("library-more-book_2").click();
+  await page.getByTestId("library-remove-book_2").click();
+  await page.getByTestId("library-remove-confirm").click();
+  await expect(page.getByTestId("library-card")).toHaveCount(2);
+  const ort = "/bibliothek/.verwaist-book_2-1700000000000";
+  await page.evaluate((p) => {
+    (window as { __rescued?: string[] }).__rescued = [p];
+  }, ort);
+  await page.locator(".library-undo-toast").getByRole("button", { name: "Rückgängig" }).click();
+  await expect(page.getByTestId("library-card")).toHaveCount(3);
+  await expect(page.getByText(`liegt jetzt unter ${ort}`)).toBeVisible();
   expect((await calls(page, "library_purge")).filter((a) => a.ids)).toEqual([]);
 });
 

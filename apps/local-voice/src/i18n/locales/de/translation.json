@@ -10507,6 +10507,7 @@
       "undo": "Rückgängig",
       "restored_one": "„{{title}}“ wiederhergestellt.",
       "restored_other": "{{count}} Einträge wiederhergestellt.",
+      "rescued": "An seinem Platz lag ein Ordner ohne Buchdaten. Er wurde nicht gelöscht, sondern liegt jetzt unter {{path}}.",
       "deleted_one": "„{{title}}“ endgültig gelöscht.",
       "deleted_other": "{{count}} Einträge endgültig gelöscht."
     },

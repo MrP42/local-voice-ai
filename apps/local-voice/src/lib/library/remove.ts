@@ -29,9 +29,12 @@ export async function trashBooks(books: LibraryBook[]): Promise<void> {
   if (r.status !== "ok") throw new Error(r.error);
 }
 
-export async function restoreBooks(books: LibraryBook[]): Promise<void> {
+/** Holt die Bücher zurück; liefert die Orte, an die ein Ordner ohne Buchdaten
+ * gerettet wurde, der im Weg lag (lva#1274 B1a). */
+export async function restoreBooks(books: LibraryBook[]): Promise<string[]> {
   const r = await commands.libraryRestore(books.map((b) => b.id));
   if (r.status !== "ok") throw new Error(r.error);
+  return r.data.rescued;
 }
 
 export async function listTrash(): Promise<TrashEntry[]> {

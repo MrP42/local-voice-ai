@@ -360,6 +360,9 @@ fn other_edition_files(book: &LibraryBook) -> Vec<String> {
 thread_local! {
     /// Prüfhaken nach der ersten Leseprobe eines Imports (Abgleich dazwischen).
     static AFTER_FIRST_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    /// Prüfhaken des Zurückholens, nachdem ein Ordner ohne Buchdaten beiseitegelegt ist
+    /// (Papierkorbeintrag, Ziel).
+    static AFTER_ASIDE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
     /// Prüfprotokoll: Namen, die `commit_staged` beiseitegelegt hat.
     static PARKED_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -860,9 +863,14 @@ fn import_tracks_with(
         // Vormerkungen vor dem Anlegen von `audio`: bricht das Lesen ab, bleibt nichts zurück.
         let book = import_source_book(&dir)?;
         let pending = crate::sync::books::pending_audio_names(&dir)?;
-        let missing = std::fs::symlink_metadata(dir.join("audio"))
+        let audio = dir.join("audio");
+        let missing = std::fs::symlink_metadata(&audio)
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
-        (book, ensure_audio_dir(&dir)?, pending, missing)
+        // `audio` wird erst nach der Prüfung der Startnummer angelegt (lva#1284).
+        if !missing && !std::fs::symlink_metadata(&audio).is_ok_and(|m| m.is_dir()) {
+            return Err("Der Hörbuchordner des Buchs ist kein Ordner; nichts geändert.".into());
+        }
+        (book, audio, pending, missing)
     };
     #[cfg(test)]
     AFTER_FIRST_READ.with(|h| {
@@ -885,8 +893,11 @@ fn import_tracks_with(
         }
     };
     if !sync_paused && start != 1 {
-        drop_new_audio_dir();
         return Err("Der Abgleich hat das Buch gerade ergänzt. Das Hörbuch wurde nicht geändert; bitte erneut importieren.".into());
+    }
+    if new_audio_dir {
+        let _guard = lock();
+        ensure_audio_dir(&dir)?;
     }
     let stage = fresh_work_dir(&audio_dir, ".neu-", now_ms() as i64).inspect_err(|_| drop_new_audio_dir())?;
     let mut staged: Vec<String> = Vec::new();
@@ -1612,12 +1623,25 @@ fn trash_locked(root: &Path, ids: &[String], kaskade: bool) -> Result<(), String
     Ok(())
 }
 
+/// Ergebnis des Zurückholens: die Bücher und, wo ein Ordner ohne Buchdaten im Weg
+/// lag, wohin er gerettet wurde.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+pub struct LibraryRestore {
+    pub books: Vec<LibraryBook>,
+    /// Pfade der beiseitegelegten Ordner ohne Buchdaten (`.verwaist-…`).
+    pub rescued: Vec<String>,
+}
+
 /// Bücher aus dem Papierkorb zurückholen. Ein Buch, dessen Kennung inzwischen
-/// wieder belegt ist, bleibt im Papierkorb (Fehlermeldung nennt es).
-fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
+/// wieder belegt ist, bleibt im Papierkorb (Fehlermeldung nennt es). Nur ein
+/// echter Ordner, in dem sicher keine Buchdaten, kein Abgleichstand und kein
+/// laufender Download liegen, wird vorher beiseitegelegt (lva#1274 B1a); Hinweg,
+/// Zurückholen und Rückweg ersetzen nie.
+fn restore_in(root: &Path, ids: &[String]) -> Result<LibraryRestore, String> {
     let _guard = lock();
     let _pages = crate::commands::pages::lock();
     let mut restored = Vec::new();
+    let mut rescued: Vec<String> = Vec::new();
     let mut blocked = Vec::new();
     let mut failed = None;
     let mut gone = Vec::new();
@@ -1630,7 +1654,10 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
             continue;
         }
         let to = book_dir(root, id)?;
-        if to.exists() {
+        // Belegt ist alles außer einem sicher fehlenden Namen (auch ein Prüffehler).
+        let occupied = !std::fs::symlink_metadata(&to)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if occupied && !is_orphan_folder(&to) {
             blocked.push(id.clone());
             continue;
         }
@@ -1653,9 +1680,45 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
             gone.push(id.clone());
             continue;
         }
-        if let Err(e) = std::fs::rename(&from, &to) {
-            failed = Some(format!("Zurückholen fehlgeschlagen: {e}"));
+        let aside = if occupied {
+            match orphan_aside(root, &to, id) {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(test)]
+        if aside.is_some() {
+            AFTER_ASIDE.with(|h| {
+                if let Some(hook) = h.get() {
+                    hook(&from, &to)
+                }
+            });
+        }
+        // Nie ersetzen: taucht das Ziel inzwischen wieder auf, bricht es ab.
+        if let Err(e) = crate::buch_dateien::verschieben_atomar(&from, &to) {
+            let mut msg = format!("Zurückholen von {id} fehlgeschlagen: {e}");
+            if let Some(a) = &aside {
+                // Zurücklegen, ebenfalls ohne Ersetzen. Klappt das nicht, bleibt der
+                // Ordner unter seinem neuen Namen liegen, und die Meldung nennt ihn.
+                match crate::buch_dateien::verschieben_atomar(a, &to) {
+                    Ok(()) => {}
+                    Err(back) => msg.push_str(&format!(
+                        " Der Ordner ohne Buchdaten liegt jetzt unter {} ({back}).",
+                        a.display()
+                    )),
+                }
+            }
+            failed = Some(msg);
             break;
+        }
+        if let Some(a) = aside {
+            log::warn!("Ordner ohne Buchdaten beiseitegelegt: {}", a.display());
+            rescued.push(a.display().to_string());
         }
         let _ = std::fs::remove_file(to.join(TRASH_STAMP));
         if let Some(book) = read_book(&to) {
@@ -1665,20 +1728,91 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
     // Die Fassungen kamen mit dem Buch zurück (Löschkaskade); auch nach einem Fehler
     // sind schon zurückgeholte Bücher wieder da.
     karte_neu(root);
+    // Ein schon Geretteter wird auch nach einem späteren Fehler genannt.
+    let saved = |msg: String| {
+        if rescued.is_empty() {
+            msg
+        } else {
+            format!("{msg} Beiseitegelegt: {}", rescued.join(", "))
+        }
+    };
     if let Some(e) = failed {
-        return Err(e);
+        return Err(saved(e));
     }
     if !blocked.is_empty() {
-        return Err(format!("Schon wieder vorhanden: {}", blocked.join(", ")));
+        return Err(saved(format!(
+            "Schon wieder vorhanden: {}",
+            blocked.join(", ")
+        )));
     }
     if !gone.is_empty() {
-        return Err(format!(
+        return Err(saved(format!(
             "Endgültiges Löschen war unterbrochen und ist jetzt abgeschlossen; nicht \
              wiederherstellbar: {}",
             gone.join(", ")
-        ));
+        )));
     }
-    Ok(restored)
+    Ok(LibraryRestore {
+        books: restored,
+        rescued,
+    })
+}
+
+/// Name sicher nicht belegt: nur `NotFound` zählt, jeder Prüffehler nicht.
+fn surely_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Ein echter Ordner (kein Link), in dem sicher keine `buch.json` und kein
+/// Abgleichstand liegen und in dem kein Download wartet (`*.download` im Ordner
+/// oder in `audio`). Jeder Prüffehler zählt als „nicht verwaist“.
+fn is_orphan_folder(dir: &Path) -> bool {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir()) {
+        return false;
+    }
+    if !surely_missing(&dir.join("buch.json")) || !surely_missing(&dir.join("sync.json")) {
+        return false;
+    }
+    let no_download = |d: &Path| -> bool {
+        match std::fs::read_dir(d) {
+            Ok(entries) => entries
+                .into_iter()
+                .all(|e| e.is_ok_and(|e| !e.file_name().to_string_lossy().ends_with(".download"))),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        }
+    };
+    let audio = dir.join("audio");
+    let audio_ok = surely_missing(&audio)
+        || (std::fs::symlink_metadata(&audio).is_ok_and(|m| m.file_type().is_dir())
+            && no_download(&audio));
+    no_download(dir) && audio_ok
+}
+
+/// Den verwaisten Ordner `dir` als `.verwaist-<id>-<ms>[-n]` neben die Bücher legen,
+/// ohne je zu ersetzen (lva#1274 B1a). Liefert den neuen Pfad.
+fn orphan_aside(root: &Path, dir: &Path, id: &str) -> Result<PathBuf, String> {
+    let stamp = now_ms() as i64;
+    for n in 0..50u32 {
+        let name = if n == 0 {
+            format!(".verwaist-{id}-{stamp}")
+        } else {
+            format!(".verwaist-{id}-{stamp}-{n}")
+        };
+        let aside = root.join(name);
+        match crate::buch_dateien::verschieben_atomar(dir, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(crate::buch_dateien::AtomarFehler::Belegt) => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Zurückholen von {id} abgebrochen: Der Ordner ohne Buchdaten an seinem \
+                     Platz lässt sich nicht beiseitelegen ({e}); nichts geändert."
+                ))
+            }
+        }
+    }
+    Err(format!(
+        "Zurückholen von {id} abgebrochen: kein freier Name zum Beiseitelegen; nichts geändert."
+    ))
 }
 
 /// Endgültig löschen: die genannten Bücher, ohne Angabe alles, was länger
@@ -1757,7 +1891,7 @@ pub fn library_sizes(app: AppHandle, ids: Vec<String>) -> Result<Vec<f64>, Strin
 
 #[tauri::command]
 #[specta::specta]
-pub fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<Vec<LibraryBook>, String> {
+pub fn library_restore(app: AppHandle, ids: Vec<String>) -> Result<LibraryRestore, String> {
     let root = library_root(&app)?;
     restore_in(&root, &ids)
 }
@@ -2550,18 +2684,109 @@ fn merge_commit_staged(
     Ok(warnings)
 }
 
-/// Verschiebt eine Datei; über Laufwerksgrenzen kopieren und löschen. Klappt
-/// das Löschen nach dem Kopieren nicht, verschwindet die Kopie wieder.
+/// Verschiebt eine Datei, ohne je etwas zu ersetzen (lva#1297, Punkte 7–9).
+/// Auf demselben Datenträger ein einziges Umbenennen ohne Ersetzen. Nur über
+/// Laufwerksgrenzen eine exklusiv neu angelegte Kopie; entfernt werden danach nur
+/// die eigene Teilkopie oder eine nachweislich gleiche Kopie. Ist die Quelle nach
+/// dem Kopieren sicher verschwunden, gilt das als Erfolg. Lässt sich die Quelle
+/// nicht entfernen und die Kopie nicht als gleich nachweisen, bleiben beide liegen
+/// und der Fehler nennt beide Orte.
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    move_file_via(from, to, crate::buch_dateien::verschieben_atomar, |p| {
+        std::fs::remove_file(p)
+    })
+}
+
+/// Kern von [`move_file`]; Tests geben Umbenennen und Entfernen der Quelle vor.
+fn move_file_via(
+    from: &Path,
+    to: &Path,
+    rename: impl Fn(&Path, &Path) -> Result<(), crate::buch_dateien::AtomarFehler>,
+    remove_source: impl Fn(&Path) -> std::io::Result<()>,
+) -> Result<(), String> {
+    use crate::buch_dateien::AtomarFehler;
+    match rename(from, to) {
+        Ok(()) => return Ok(()),
+        Err(AtomarFehler::AndererDatentraeger) => {}
+        Err(AtomarFehler::Belegt) => {
+            return Err(format!(
+                "Verschieben abgebrochen: \u{201e}{}\u{201c} gibt es schon; nichts ersetzt.",
+                to.display()
+            ))
+        }
+        Err(e) => return Err(format!("Verschieben fehlgeschlagen: {e}")),
     }
-    std::fs::copy(from, to).map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))?;
-    if let Err(e) = std::fs::remove_file(from) {
-        let _ = std::fs::remove_file(to);
-        return Err(format!("Verschieben fehlgeschlagen: {e}"));
+    // Über Laufwerksgrenzen: nur eine echte Datei, nie das Ziel eines Links.
+    if !std::fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) {
+        return Err(format!(
+            "Verschieben abgebrochen: \u{201e}{}\u{201c} ist keine gewöhnliche Datei.",
+            from.display()
+        ));
     }
-    Ok(())
+    // `copy_new` legt nur neu an und entfernt bei Fehlern nur die eigene Teilkopie.
+    copy_new(from, to).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "Verschieben abgebrochen: \u{201e}{}\u{201c} gibt es schon; nichts ersetzt.",
+                to.display()
+            )
+        } else {
+            format!("Verschieben fehlgeschlagen: {e}")
+        }
+    })?;
+    match remove_source(from) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            // Die Quelle bleibt. Die eigene Kopie weicht nur, wenn sie nachweislich
+            // gleich ist; sonst bleiben beide.
+            if same_content(from, to) && std::fs::remove_file(to).is_ok() {
+                return Err(format!("Verschieben fehlgeschlagen: {e}"));
+            }
+            Err(format!(
+                "Verschieben unvollständig: {e}. Die Datei liegt jetzt an zwei Orten, \
+                 \u{201e}{}\u{201c} und \u{201e}{}\u{201c}; nichts gelöscht.",
+                from.display(),
+                to.display()
+            ))
+        }
+    }
+}
+
+/// Beide Dateien lesbar, gleich lang und byteweise gleich. Jeder Lesefehler
+/// zählt als „nicht nachgewiesen“.
+fn same_content(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        let na = match read_full(&mut fa, &mut ba) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        let nb = match read_full(&mut fb, &mut bb) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        if na != nb || ba[..na] != bb[..nb] {
+            return false;
+        }
+        if na == 0 {
+            return true;
+        }
+    }
+    fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut n = 0;
+        while n < buf.len() {
+            match f.read(&mut buf[n..])? {
+                0 => break,
+                k => n += k,
+            }
+        }
+        Ok(n)
+    }
 }
 
 // Bleibt für die Nachbesserung in B1 (lva#1297); bis dahin gesperrt.
@@ -2624,13 +2849,24 @@ fn merge_audio_in(
     let stage = target_audio_dir.join(format!(".neu-{}", now_ms() as i64));
     std::fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
     let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let rollback = |moved: &[(PathBuf, PathBuf)]| {
+    // Zurückrollen ersetzt nie. Der eigene Zwischenordner weicht nur leer
+    // (`remove_dir`); scheitert ein Rückweg, bleibt er samt Inhalt und wird genannt.
+    let rollback = |moved: &[(PathBuf, PathBuf)]| -> String {
+        let mut failed = Vec::new();
         for (from, to) in moved.iter().rev() {
             if let Err(e) = move_file(to, from) {
                 log::warn!("Zurückrollen von {} fehlgeschlagen: {e}", from.display());
+                failed.push(e);
             }
         }
-        let _ = std::fs::remove_dir_all(&stage);
+        if failed.is_empty() && std::fs::remove_dir(&stage).is_ok() {
+            return String::new();
+        }
+        format!(
+            " (Zurückrollen unvollständig, Dateien liegen in {}: {})",
+            stage.display(),
+            failed.join("; ")
+        )
     };
     let mut added: Vec<AudioTrack> = Vec::new();
     for (dir, book) in &sources {
@@ -2638,9 +2874,9 @@ fn merge_audio_in(
         for track in tracks_of(audio) {
             let from = dir.join("audio").join(&track.file);
             if !from.is_file() {
-                rollback(&moved);
+                let undo = rollback(&moved);
                 return Err(format!(
-                    "Die Datei \u{201e}{}\u{201c} von \u{201e}{}\u{201c} fehlt.",
+                    "Die Datei \u{201e}{}\u{201c} von \u{201e}{}\u{201c} fehlt.{undo}",
                     track.file, book.title
                 ));
             }
@@ -2653,8 +2889,8 @@ fn merge_audio_in(
             number += 1;
             let to = stage.join(&file);
             if let Err(e) = move_file(&from, &to) {
-                rollback(&moved);
-                return Err(e);
+                let undo = rollback(&moved);
+                return Err(format!("{e}{undo}"));
             }
             moved.push((from, to));
             added.push(AudioTrack {
@@ -2704,11 +2940,12 @@ fn merge_audio_in(
     }) {
         Ok(w) => w,
         Err(e) => {
-            rollback(&moved);
-            return Err(e);
+            let undo = rollback(&moved);
+            return Err(format!("{e}{undo}"));
         }
     };
-    let _ = std::fs::remove_dir_all(&stage);
+    // Leer nach dem Ablegen; sonst bleibt der Rest liegen.
+    let _ = std::fs::remove_dir(&stage);
     for w in &warnings {
         log::warn!("{w}");
     }
@@ -2989,6 +3226,275 @@ mod tests {
         assert_eq!(std::fs::read(root.join(id).join("buch.json")).unwrap(), b"{kaputt");
         assert!(trash.join("buch.json").is_file());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn trashed_book(root: &Path, id: &str, title: &str) -> PathBuf {
+        let trash = root.join(TRASH).join(id);
+        std::fs::create_dir_all(&trash).unwrap();
+        write_book(
+            &trash,
+            &LibraryBook {
+                id: id.into(),
+                title: title.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        trash
+    }
+
+    fn aside_dirs(root: &Path, id: &str) -> Vec<PathBuf> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!(".verwaist-{id}-"))
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+
+    /// B1a: Ein echter Ordner ohne Buchdaten wird beiseitegelegt, das Buch kommt
+    /// zurück, und das Ergebnis nennt den Rettungsort.
+    #[test]
+    fn restore_sets_an_orphan_folder_aside_and_reports_where() {
+        let root = import_dir("rueckholen-verwaist");
+        let id = "book_2";
+        trashed_book(&root, id, "Zurück");
+        std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+        std::fs::write(root.join(id).join("audio").join("teil_001.mp3"), b"rest").unwrap();
+        let r = restore_in(&root, &[id.to_string()]).unwrap();
+        assert_eq!(r.books.len(), 1);
+        assert_eq!(read_book(&root.join(id)).unwrap().title, "Zurück");
+        let aside = aside_dirs(&root, id);
+        assert_eq!(aside.len(), 1);
+        assert_eq!(r.rescued, vec![aside[0].display().to_string()]);
+        assert_eq!(
+            std::fs::read(aside[0].join("audio").join("teil_001.mp3")).unwrap(),
+            b"rest"
+        );
+        assert!(
+            list_books(&root).iter().all(|b| b.id == id),
+            "Rettung zählt nicht als Buch"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Gegenproben: Datei am Platz, Abgleichstand, wartender Download im leeren
+    /// Ordner, Link als Buchdaten oder als Ordner. Alles blockiert, nichts ändert sich.
+    #[test]
+    fn restore_blocks_on_anything_but_a_surely_orphaned_folder() {
+        type Setup = fn(&Path);
+        let cases: Vec<(&str, Setup)> = vec![
+            ("datei", |p: &Path| std::fs::write(p, b"datei").unwrap()),
+            ("abgleich", |p: &Path| {
+                std::fs::create_dir_all(p).unwrap();
+                std::fs::write(p.join("sync.json"), b"{}").unwrap();
+            }),
+            ("download-leer", |p: &Path| {
+                std::fs::create_dir_all(p.join("audio")).unwrap();
+                std::fs::write(p.join("audio").join("teil_001.mp3.download"), b"").unwrap();
+            }),
+            ("download-text", |p: &Path| {
+                std::fs::create_dir_all(p).unwrap();
+                std::fs::write(p.join("sync-text.download"), b"").unwrap();
+            }),
+            #[cfg(unix)]
+            ("buchdaten-link", |p: &Path| {
+                std::fs::create_dir_all(p).unwrap();
+                std::os::unix::fs::symlink(p.join("nirgends.json"), p.join("buch.json")).unwrap();
+            }),
+            #[cfg(unix)]
+            ("ordner-link", |p: &Path| {
+                let echt = p.with_file_name("echt");
+                std::fs::create_dir_all(&echt).unwrap();
+                std::os::unix::fs::symlink(&echt, p).unwrap();
+            }),
+        ];
+        for (name, setup) in cases {
+            let root = import_dir(&format!("rueckholen-block-{name}"));
+            let id = "book_2";
+            let trash = trashed_book(&root, id, "Zurück");
+            let target = root.join(id);
+            setup(&target);
+            let before = std::fs::symlink_metadata(&target).unwrap().file_type();
+            let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+            assert!(err.contains(id), "{name}: {err}");
+            assert_eq!(
+                std::fs::symlink_metadata(&target).unwrap().file_type(),
+                before,
+                "{name}"
+            );
+            assert!(trash.join("buch.json").is_file(), "{name}");
+            assert!(aside_dirs(&root, id).is_empty(), "{name}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    fn occupy_target(_from: &Path, to: &Path) {
+        std::fs::write(to, b"konkurrent").unwrap();
+    }
+
+    fn take_trash_away(from: &Path, _to: &Path) {
+        std::fs::rename(from, from.with_file_name("weg")).unwrap();
+    }
+
+    /// Scheitert das Zurückholen nach dem Beiseitelegen: Mit freiem Platz kommt der
+    /// Ordner zurück. Belegt ein Konkurrent den Platz, wird er nicht ersetzt, und die
+    /// Meldung nennt den Rettungsort.
+    #[test]
+    fn restore_failure_after_setting_aside_puts_back_or_names_the_rescue() {
+        for (name, hook, back) in [
+            ("zurueck", take_trash_away as fn(&Path, &Path), true),
+            ("konkurrent", occupy_target as fn(&Path, &Path), false),
+        ] {
+            let root = import_dir(&format!("rueckholen-rueckweg-{name}"));
+            let id = "book_2";
+            trashed_book(&root, id, "Zurück");
+            std::fs::create_dir_all(root.join(id).join("audio")).unwrap();
+            std::fs::write(root.join(id).join("audio").join("teil_001.mp3"), b"rest").unwrap();
+            AFTER_ASIDE.with(|h| h.set(Some(hook)));
+            let err = restore_in(&root, &[id.to_string()]).unwrap_err();
+            AFTER_ASIDE.with(|h| h.set(None));
+            assert!(err.contains(id), "{name}: {err}");
+            if back {
+                assert_eq!(
+                    std::fs::read(root.join(id).join("audio").join("teil_001.mp3")).unwrap(),
+                    b"rest",
+                    "{name}"
+                );
+                assert!(aside_dirs(&root, id).is_empty(), "{name}");
+            } else {
+                assert_eq!(
+                    std::fs::read(root.join(id)).unwrap(),
+                    b"konkurrent",
+                    "{name}"
+                );
+                let aside = aside_dirs(&root, id);
+                assert_eq!(aside.len(), 1, "{name}");
+                assert!(
+                    err.contains(&aside[0].display().to_string()),
+                    "{name}: {err}"
+                );
+                assert_eq!(
+                    std::fs::read(aside[0].join("audio").join("teil_001.mp3")).unwrap(),
+                    b"rest"
+                );
+                assert!(root.join(TRASH).join(id).join("buch.json").is_file());
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    fn move_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "lva-move-{tag}-{}-{}",
+            std::process::id(),
+            now_ms() as u64
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn other_drive(_: &Path, _: &Path) -> Result<(), crate::buch_dateien::AtomarFehler> {
+        Err(crate::buch_dateien::AtomarFehler::AndererDatentraeger)
+    }
+
+    /// lva#1297 Punkt 7, hin und zurück: ein belegtes Ziel wird nie ersetzt.
+    #[test]
+    fn move_file_never_replaces_in_either_direction() {
+        let d = move_dir("belegt");
+        std::fs::write(d.join("a"), b"1").unwrap();
+        std::fs::write(d.join("b"), b"2").unwrap();
+        assert!(move_file(&d.join("a"), &d.join("b")).is_err());
+        assert!(move_file(&d.join("b"), &d.join("a")).is_err());
+        // Auch über Laufwerksgrenzen: die exklusive Kopie legt nie über etwas an.
+        let ok = |_: &Path| -> std::io::Result<()> { panic!("Quelle nie entfernen") };
+        assert!(move_file_via(&d.join("a"), &d.join("b"), other_drive, ok).is_err());
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
+        assert_eq!(std::fs::read(d.join("b")).unwrap(), b"2");
+        move_file(&d.join("a"), &d.join("c")).unwrap();
+        move_file(&d.join("c"), &d.join("a")).unwrap();
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Ohne Umbenennen ohne Ersetzen: Fehler, keine Kopie, nichts geändert.
+    #[test]
+    fn move_file_refuses_on_an_unsupported_filesystem() {
+        let d = move_dir("nicht");
+        std::fs::write(d.join("a"), b"1").unwrap();
+        let unsupported =
+            |_: &Path, _: &Path| Err(crate::buch_dateien::AtomarFehler::NichtUnterstuetzt);
+        let never = |_: &Path| -> std::io::Result<()> { panic!("Quelle nie entfernen") };
+        let err = move_file_via(&d.join("a"), &d.join("b"), unsupported, never).unwrap_err();
+        assert!(err.contains("ohne vorhandene zu ersetzen"), "{err}");
+        assert_eq!(std::fs::read(d.join("a")).unwrap(), b"1");
+        assert!(!d.join("b").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// lva#1297 Punkte 8 und 9 über Laufwerksgrenzen: Eine Quelle, die sicher fehlt,
+    /// heißt Erfolg. Lässt sie sich nicht entfernen, weicht nur die nachweislich
+    /// gleiche eigene Kopie; ist die Gleichheit unklar, bleiben beide.
+    #[test]
+    fn move_file_across_drives_keeps_the_only_copy() {
+        let d = move_dir("laufwerk");
+        // Erfolg.
+        std::fs::write(d.join("a"), b"inhalt").unwrap();
+        move_file_via(&d.join("a"), &d.join("b"), other_drive, |p| {
+            std::fs::remove_file(p)
+        })
+        .unwrap();
+        assert!(!d.join("a").exists());
+        assert_eq!(std::fs::read(d.join("b")).unwrap(), b"inhalt");
+        // Quelle schon weg: Erfolg, die Kopie bleibt.
+        std::fs::write(d.join("c"), b"inhalt").unwrap();
+        let gone = |_: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::NotFound.into()) };
+        move_file_via(&d.join("c"), &d.join("e"), other_drive, gone).unwrap();
+        assert_eq!(std::fs::read(d.join("e")).unwrap(), b"inhalt");
+        // Quelle gesperrt, Kopie gleich: die eigene Kopie weicht, die Quelle bleibt.
+        std::fs::write(d.join("f"), b"inhalt").unwrap();
+        let locked =
+            |_: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::PermissionDenied.into()) };
+        assert!(move_file_via(&d.join("f"), &d.join("g"), other_drive, locked).is_err());
+        assert_eq!(std::fs::read(d.join("f")).unwrap(), b"inhalt");
+        assert!(!d.join("g").exists());
+        // Quelle gesperrt und inzwischen anders: beide bleiben, die Meldung nennt beide.
+        std::fs::write(d.join("h"), b"inhalt").unwrap();
+        let changed = |p: &Path| -> std::io::Result<()> {
+            std::fs::write(p, b"inzwischen anders").unwrap();
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        };
+        let err = move_file_via(&d.join("h"), &d.join("i"), other_drive, changed).unwrap_err();
+        assert!(err.contains("an zwei Orten"), "{err}");
+        assert_eq!(std::fs::read(d.join("h")).unwrap(), b"inzwischen anders");
+        assert_eq!(std::fs::read(d.join("i")).unwrap(), b"inhalt");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// lva#1297 Punkt 8: Scheitert die Kopie, bleibt keine Teilkopie, und eine
+    /// Wiederholung trifft kein wachsendes Ziel. Eine Linkquelle wird nie kopiert.
+    #[test]
+    fn move_file_across_drives_leaves_no_partial_copy() {
+        let d = move_dir("teil");
+        // Quelle verschwindet zwischen Prüfung und Öffnen: simuliert über fehlende Quelle.
+        let never = |_: &Path| -> std::io::Result<()> { panic!("Quelle nie entfernen") };
+        assert!(move_file_via(&d.join("fehlt"), &d.join("b"), other_drive, never).is_err());
+        assert!(!d.join("b").exists());
+        assert!(copy_new(&d.join("fehlt"), &d.join("b")).is_err());
+        assert!(!d.join("b").exists(), "eigene Teilkopie entfernt");
+        #[cfg(unix)]
+        {
+            std::fs::write(d.join("ziel"), b"z").unwrap();
+            std::os::unix::fs::symlink(d.join("ziel"), d.join("link")).unwrap();
+            assert!(move_file_via(&d.join("link"), &d.join("b"), other_drive, never).is_err());
+            assert!(!d.join("b").exists());
+            assert!(std::fs::symlink_metadata(d.join("link")).is_ok());
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Durchgängig über den echten Einzelimport: fehlende oder unlesbare Buchdaten
@@ -4453,15 +4959,27 @@ mod tests {
             // Aufbau wie im Befehl: Sperre im Hintergrundauftrag.
             let engine = std::sync::Arc::new(engine);
             let (engine2, dir2) = (engine.clone(), dir.clone());
+            // Getrennter Nachweis, dass der Import die Sperre wirklich hielt: sonst
+            // ginge auch ein früher Fehlschlag als „Absturz“ durch.
+            let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let entered2 = entered.clone();
             let crashed = tauri::async_runtime::spawn_blocking(move || {
                 let run = tauri::async_runtime::block_on(pause_sync(&engine2, &dir2, ms(20)));
-                let run = run.unwrap();
-                assert!(run.is_some());
+                if matches!(run, Ok(Some(_))) {
+                    entered2.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let _held = run;
                 panic!("Import");
             })
             .await;
             assert!(crashed.is_err());
-            assert!(tokio::time::timeout(ms(20), engine.account_guard()).await.is_ok());
+            assert!(
+                entered.load(std::sync::atomic::Ordering::SeqCst),
+                "Import nie erreicht"
+            );
+            assert!(tokio::time::timeout(ms(20), engine.account_guard())
+                .await
+                .is_ok());
         });
     }
 
@@ -4586,7 +5104,7 @@ mod tests {
             .iter()
             .any(|e| e.book.id == "book_1" && e.bytes >= 1.0));
         let back = restore_in(&root, &["book_1".into()]).unwrap();
-        assert_eq!(back.len(), 1);
+        assert_eq!(back.books.len(), 1);
         assert_eq!(list_books(&root).len(), 1);
         assert!(!root.join("book_1/.entfernt").exists());
 
