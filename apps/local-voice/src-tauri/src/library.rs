@@ -2550,6 +2550,84 @@ fn merge_commit_staged(
     Ok(warnings)
 }
 
+/// Zusammenführen wie in 0.31.27 (Hotfix A, lva#1284): eigene, unveränderte Fassung
+/// des alten Commit-Helfers; Nachbesserung des Zusammenführens folgt mit B1.
+/// Legt die gestagten Dateien in `audio_dir` und schreibt dann (`write`) die
+/// buch.json. Bei `replace` werden die alten Teile vorher nur beiseite
+/// gelegt (`.alt-…`) und erst nach erfolgreichem Schreiben gelöscht. Jeder
+/// Fehler rollt zurück: neue Dateien gehen zurück in `stage`, alte an ihren
+/// Platz. Ein vorhandenes Ziel wird nie überschrieben. Gibt Meldungen über
+/// Aufräumfehler zurück (das Ergebnis selbst steht dann).
+fn merge_commit_staged(
+    audio_dir: &Path,
+    stage: &Path,
+    files: &[String],
+    replace: bool,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let alt = audio_dir.join(format!(".alt-{}", now_ms() as i64));
+    let mut parked: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut placed: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let undo = |parked: &[(PathBuf, PathBuf)], placed: &[(PathBuf, PathBuf)], err: String| {
+        let mut failed = Vec::new();
+        for (from, to) in placed.iter().rev() {
+            if let Err(e) = std::fs::rename(to, from) {
+                failed.push(format!("{}: {e}", to.display()));
+            }
+        }
+        for (orig, in_alt) in parked.iter().rev() {
+            if let Err(e) = std::fs::rename(in_alt, orig) {
+                failed.push(format!("{}: {e}", orig.display()));
+            }
+        }
+        let _ = std::fs::remove_dir(&alt);
+        if failed.is_empty() {
+            err
+        } else {
+            format!("{err} (Zurückrollen unvollständig: {})", failed.join("; "))
+        }
+    };
+    if replace {
+        std::fs::create_dir_all(&alt).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(audio_dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if !is_audio_part(&path) {
+                continue;
+            }
+            let to = alt.join(entry.file_name());
+            if let Err(e) = std::fs::rename(&path, &to) {
+                return Err(undo(&parked, &placed, e.to_string()));
+            }
+            parked.push((path, to));
+        }
+    }
+    for file in files {
+        let from = stage.join(file);
+        let to = audio_dir.join(file);
+        if to.exists() {
+            return Err(undo(
+                &parked,
+                &placed,
+                format!("Die Datei \u{201e}{file}\u{201c} gibt es im Hörbuch schon."),
+            ));
+        }
+        if let Err(e) = std::fs::rename(&from, &to) {
+            return Err(undo(&parked, &placed, e.to_string()));
+        }
+        placed.push((from, to));
+    }
+    if let Err(e) = write() {
+        return Err(undo(&parked, &placed, e));
+    }
+    let mut warnings = Vec::new();
+    if replace {
+        if let Err(e) = std::fs::remove_dir_all(&alt) {
+            warnings.push(format!("Alte Hörbuch-Dateien nicht gelöscht: {e}"));
+        }
+    }
+    Ok(warnings)
+}
+
 /// Verschiebt eine Datei; über Laufwerksgrenzen kopieren und löschen. Klappt
 /// das Löschen nach dem Kopieren nicht, verschwindet die Kopie wieder.
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
