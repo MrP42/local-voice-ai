@@ -227,6 +227,35 @@ fn read_sidecar(dir: &Path) -> Sidecar {
         .unwrap_or_default()
 }
 
+/// `sync.json` streng gelesen (lva#1284): fehlt sie, gibt es keinen Abgleichstand
+/// (`None`); unlesbar oder ungültig ist ein Fehler, anders als bei `read_sidecar`.
+fn read_sidecar_strict(dir: &Path) -> Result<Option<Sidecar>, String> {
+    let raw = match std::fs::read(dir.join(SIDECAR)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Abgleichstand des Buchs nicht lesbar: {e}")),
+    };
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|e| format!("Abgleichstand des Buchs ungültig: {e}"))
+}
+
+fn pending_audio(side: &Sidecar) -> impl Iterator<Item = &BlobRef> {
+    side.pending
+        .audio
+        .iter()
+        .chain(side.pending.editions.values().flat_map(|e| e.audio.iter()))
+}
+
+/// Hörbuch-Dateinamen, die der Abgleich für dieses Buch zum Herunterladen
+/// vorgemerkt hat, mit und ohne Sprachfassung. Der Mehrteilimport vergibt sie nie
+/// (lva#1284). Ohne `sync.json` keine; unlesbar oder ungültig: Fehler.
+pub(crate) fn pending_audio_names(dir: &Path) -> Result<Vec<String>, String> {
+    Ok(read_sidecar_strict(dir)?
+        .map(|side| pending_audio(&side).filter_map(|r| r.file.clone()).collect())
+        .unwrap_or_default())
+}
+
 fn write_sidecar(dir: &Path, s: &Sidecar) -> Result<(), String> {
     let raw = serde_json::to_vec(s).map_err(|e| e.to_string())?;
     crate::commands::pages::write_atomic(&dir.join(SIDECAR), &raw)
@@ -1903,6 +1932,18 @@ fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>
         }
         WantedKind::EditionCover(eid) => finish_edition_cover(w, eid, &tmp),
         WantedKind::Audio(f) => {
+            // Nur ablegen, solange genau diese Vormerkung (Name und Blob) noch besteht
+            // (lva#1284): ein erledigter oder überholter Auftrag verschiebt nichts.
+            let wanted = read_sidecar_strict(&w.dir).map(|side| {
+                side.is_some_and(|side| {
+                    pending_audio(&side)
+                        .any(|r| r.file.as_deref() == Some(f.as_str()) && r.blob == w.blob.blob)
+                })
+            });
+            if !matches!(wanted, Ok(true)) {
+                let _ = std::fs::remove_file(&tmp);
+                return wanted.map(|_| None);
+            }
             let target = w.dir.join("audio").join(f);
             // Eine abweichende Datei gleichen Namens geht in den Papierkorb.
             if target.is_file() {
@@ -2615,6 +2656,66 @@ mod tests {
             b"DE"
         );
         assert!(read_sidecar(&dir).pending.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1284: Abgelegt wird nur, solange genau diese Vormerkung (Name und Blob)
+    /// besteht. Ein doppelter Auftrag und ein überholter Blob verschieben nichts,
+    /// eine unlesbare `sync.json` auch nicht.
+    #[test]
+    fn hoerbuchteil_nur_bei_bestehender_vormerkung_ablegen() {
+        let root = cover_tmp();
+        let dir = root.join("book_1");
+        let mut book = LibraryBook { id: "book_1".into(), title: "B".into(), ..Default::default() };
+        book.audio = Some(library::AudioVersion { file: "teil_002.mp3".into(), ..Default::default() });
+        library::sync_write_book(&dir, &book).unwrap();
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        let blob = |id: &str| BlobRef {
+            blob: id.into(),
+            size: 1,
+            chunks: 1,
+            kind: None,
+            file: Some("teil_002.mp3".into()),
+        };
+        let mut side = Sidecar::default();
+        side.pending.audio.push(blob("b1"));
+        write_sidecar(&dir, &side).unwrap();
+        let w = Wanted {
+            book_id: "book_1".into(),
+            dir: dir.clone(),
+            blob: blob("b1"),
+            what: WantedKind::Audio("teil_002.mp3".into()),
+        };
+        let mut host = MemPages(BTreeMap::new(), root.clone());
+        std::fs::write(download_target(&w), b"erster").unwrap();
+        assert!(finish_download_on(&mut host, &w).unwrap().is_some());
+        assert_eq!(std::fs::read(dir.join("audio/teil_002.mp3")).unwrap(), b"erster");
+        // Doppelter Auftrag: die Vormerkung ist erledigt, nichts wird ersetzt.
+        std::fs::write(download_target(&w), b"zweiter").unwrap();
+        assert_eq!(finish_download_on(&mut host, &w).unwrap(), None);
+        assert_eq!(std::fs::read(dir.join("audio/teil_002.mp3")).unwrap(), b"erster");
+        assert!(!download_target(&w).exists());
+        // Vorgemerkt ist ein anderer Blob gleichen Namens: nichts verschieben.
+        let mut side = read_sidecar(&dir);
+        side.pending.audio.push(blob("b2"));
+        write_sidecar(&dir, &side).unwrap();
+        std::fs::write(download_target(&w), b"alt").unwrap();
+        assert_eq!(finish_download_on(&mut host, &w).unwrap(), None);
+        assert_eq!(std::fs::read(dir.join("audio/teil_002.mp3")).unwrap(), b"erster");
+        // Fassungsbezogene Vormerkung mit diesem Blob: wird abgelegt.
+        let mut side = read_sidecar(&dir);
+        side.pending.audio.clear();
+        side.pending.editions.entry("ed_en".into()).or_default().audio.push(blob("b1"));
+        write_sidecar(&dir, &side).unwrap();
+        std::fs::write(download_target(&w), b"fassung").unwrap();
+        assert!(finish_download_on(&mut host, &w).unwrap().is_some());
+        assert_eq!(std::fs::read(dir.join("audio/teil_002.mp3")).unwrap(), b"fassung");
+        // Unlesbarer Abgleichstand: Fehler, nichts verschoben.
+        std::fs::write(dir.join(SIDECAR), b"{kaputt").unwrap();
+        std::fs::write(download_target(&w), b"neu").unwrap();
+        assert!(finish_download_on(&mut host, &w).is_err());
+        assert_eq!(std::fs::read(dir.join("audio/teil_002.mp3")).unwrap(), b"fassung");
+        assert!(pending_audio_names(&dir).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
