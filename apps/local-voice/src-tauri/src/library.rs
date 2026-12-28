@@ -326,6 +326,12 @@ fn present_audio_dir(dir: &Path) -> Result<(LibraryBook, PathBuf), String> {
 /// Wie `present_audio_dir`, die Bibliothekssperre hält der Aufrufer.
 fn present_audio_dir_locked(dir: &Path) -> Result<(LibraryBook, PathBuf), String> {
     let book = import_source_book(dir)?;
+    Ok((book, ensure_audio_dir(dir)?))
+}
+
+/// Legt nur `audio` an (`create_dir`, nie den Buchordner) und prüft, dass es ein
+/// echter Ordner ist.
+fn ensure_audio_dir(dir: &Path) -> Result<PathBuf, String> {
     let audio = dir.join("audio");
     match std::fs::create_dir(&audio) {
         Ok(()) => {}
@@ -335,7 +341,7 @@ fn present_audio_dir_locked(dir: &Path) -> Result<(LibraryBook, PathBuf), String
     if !std::fs::symlink_metadata(&audio).is_ok_and(|m| m.is_dir()) {
         return Err("Der Hörbuchordner des Buchs ist kein Ordner; nichts geändert.".into());
     }
-    Ok((book, audio))
+    Ok(audio)
 }
 
 /// Dateien, auf die andere Sprachfassungen als die Hauptfassung zeigen.
@@ -835,8 +841,10 @@ fn import_tracks_core(
     // Buch und Vormerkungen des Abgleichs gemeinsam unter der Bibliothekssperre.
     let (existing, audio_dir, pending) = {
         let _guard = lock();
-        let (book, audio) = present_audio_dir_locked(&dir)?;
-        (book, audio, crate::sync::books::pending_audio_names(&dir)?)
+        // Vormerkungen vor dem Anlegen von `audio`: bricht das Lesen ab, bleibt nichts zurück.
+        let book = import_source_book(&dir)?;
+        let pending = crate::sync::books::pending_audio_names(&dir)?;
+        (book, ensure_audio_dir(&dir)?, pending)
     };
     #[cfg(test)]
     AFTER_FIRST_READ.with(|h| {
@@ -4250,6 +4258,22 @@ mod tests {
         let saved = import_tracks_core(&root, "book_1", &[src], false).unwrap();
         let own: Vec<String> = tracks_of(saved.audio.as_ref().unwrap()).into_iter().map(|t| t.file).collect();
         assert_eq!(own, vec!["teil_003.mp3"]);
+    }
+
+    /// Unlesbarer Abgleichstand vor dem ersten Mehrteilimport: kein Ordner `audio`
+    /// bleibt zurück.
+    #[test]
+    fn unreadable_sync_state_leaves_no_audio_folder() {
+        let root = scratch("pending-no-audio");
+        let dir = root.join("book_1");
+        let mut b = book("Buch", &[], None);
+        b.id = "book_1".into();
+        write_book(&dir, &b).unwrap();
+        std::fs::write(dir.join("sync.json"), b"{kaputt").unwrap();
+        let src = root.join("neu.mp3");
+        touch(&src, "neu");
+        assert!(import_tracks_core(&root, "book_1", &[src], false).is_err());
+        assert!(!dir.join("audio").exists());
     }
 
     fn pending_after_first_read(dir: &Path) {

@@ -220,11 +220,24 @@ pub struct Sidecar {
     pub pending: BookFiles,
 }
 
+#[cfg(test)]
 fn read_sidecar(dir: &Path) -> Sidecar {
     std::fs::read_to_string(dir.join(SIDECAR))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
+}
+
+/// `sync.json` zum Fortschreiben lesen (lva#1284): fehlt sie oder ist ihr Inhalt
+/// ungültig, beginnt ein neuer Stand (wie bisher). Ein Lesefehler (etwa eine kurz
+/// gesperrte Datei) ist ein Fehler: dann darf nichts zurückgeschrieben werden,
+/// sonst gingen Vormerkungen verloren.
+fn read_sidecar_for_write(dir: &Path) -> Result<Sidecar, String> {
+    match std::fs::read(dir.join(SIDECAR)) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw).unwrap_or_default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Sidecar::default()),
+        Err(e) => Err(format!("Abgleichstand des Buchs nicht lesbar: {e}")),
+    }
 }
 
 /// `sync.json` streng gelesen (lva#1284): fehlt sie, gibt es keinen Abgleichstand
@@ -830,7 +843,16 @@ pub fn collect_library(
             continue;
         };
         // Altbestand (flach) vor dem Versand den Fassungen zuordnen.
-        let mut side = read_sidecar_for(&dir, Some(&book));
+        let mut side = match read_sidecar_for(&dir, Some(&book)) {
+            Ok(side) => side,
+            Err(e) => {
+                // Nur dieses Buch wartet; nichts wird zurückgeschrieben.
+                log::warn!("Sync: Buch {id} übersprungen: {e}");
+                out.warnings.push(format!("Buch „{}“: {e}", book.title));
+                out.held.insert(id);
+                continue;
+            }
+        };
         // Nur noch der Zwischenspeicher: wer jetzt ungeprüft ist, wartet.
         let mut no_budget = 0;
         let host = AppHost {
@@ -1056,7 +1078,7 @@ fn book_hash_locked(
     let Some(book) = library::sync_read_book(dir) else {
         return Ok(None);
     };
-    let mut side = read_sidecar_for(dir, Some(&book));
+    let mut side = read_sidecar_for(dir, Some(&book))?;
     let mut budget = u64::MAX;
     let built = build_book(host, key, dir, &book, &side, cache, &mut budget)?;
     let updated = stamp_updated(dir, &mut side, &built.core_files)?;
@@ -1206,7 +1228,7 @@ fn apply_book_on(
     }
 
     let existing = library::sync_read_book(&dir);
-    let mut side = read_sidecar_for(&dir, existing.as_ref());
+    let mut side = read_sidecar_for(&dir, existing.as_ref())?;
     // Die flachen Dateiverweise (`files.text/audio/cover`) gehören zur
     // Hauptfassung des Senders, nicht zwingend zur Hauptfassung nach dem Merge.
     let sender_primary = library::editions::sender_primary(existing.as_ref(), &incoming);
@@ -1469,12 +1491,12 @@ fn upgrade_pending(pending: &mut BookFiles, book: &LibraryBook) -> bool {
 }
 
 /// `sync.json` lesen, Altbestand nach [`upgrade_pending`] zugeordnet.
-fn read_sidecar_for(dir: &Path, book: Option<&LibraryBook>) -> Sidecar {
-    let mut side = read_sidecar(dir);
+fn read_sidecar_for(dir: &Path, book: Option<&LibraryBook>) -> Result<Sidecar, String> {
+    let mut side = read_sidecar_for_write(dir)?;
     if let Some(b) = book {
         upgrade_pending(&mut side.pending, b);
     }
-    side
+    Ok(side)
 }
 
 /// Ausstehende Cover eintragen. Mit Fassungen immer mit Kennung: welche Datei
@@ -1774,7 +1796,10 @@ fn wanted_in(root: &Path) -> Result<Vec<Wanted>, String> {
     let root = root.to_path_buf();
     let mut out = Vec::new();
     for (id, dir) in book_dirs(&root)? {
-        let mut side = read_sidecar(&dir);
+        // Kurz unlesbar: dieses Buch beim nächsten Lauf, nichts zurückschreiben.
+        let Ok(mut side) = read_sidecar_for_write(&dir) else {
+            continue;
+        };
         if side.pending.is_empty() {
             continue;
         }
@@ -1940,9 +1965,16 @@ fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>
                         .any(|r| r.file.as_deref() == Some(f.as_str()) && r.blob == w.blob.blob)
                 })
             });
-            if !matches!(wanted, Ok(true)) {
-                let _ = std::fs::remove_file(&tmp);
-                return wanted.map(|_| None);
+            match wanted {
+                Ok(true) => {}
+                // Erledigt oder überholt: der Download wird nicht gebraucht.
+                Ok(false) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Ok(None);
+                }
+                // Kurz unlesbar: nichts verschieben, nichts schreiben; die Vormerkung
+                // bleibt, der nächste Lauf holt den Teil erneut.
+                Err(e) => return Err(e),
             }
             let target = w.dir.join("audio").join(f);
             // Eine abweichende Datei gleichen Namens geht in den Papierkorb.
@@ -2067,7 +2099,7 @@ fn finish_edition_cover(w: &Wanted, eid: &str, tmp: &Path) -> Result<Option<Path
 }
 
 fn clear_pending(dir: &Path, what: &WantedKind) -> Result<(), String> {
-    let mut side = read_sidecar(dir);
+    let mut side = read_sidecar_for_write(dir)?;
     match what {
         WantedKind::Text => side.pending.text = None,
         WantedKind::Cover => side.pending.cover = None,
@@ -2716,6 +2748,56 @@ mod tests {
         assert!(finish_download_on(&mut host, &w).is_err());
         assert_eq!(std::fs::read(dir.join("audio/teil_002.mp3")).unwrap(), b"fassung");
         assert!(pending_audio_names(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// lva#1284, Codex Runde 12: Ein fertiger Download, und `sync.json` ist genau
+    /// beim Fortschreiben kurz nicht lesbar. Nichts wird zurückgeschrieben, die
+    /// Vormerkung bleibt, der Abschluss verschiebt nichts und gelingt danach.
+    #[test]
+    fn kurz_unlesbarer_abgleichstand_verliert_keine_vormerkung() {
+        let key = [7u8; KEY_LEN];
+        let root = cover_tmp();
+        let dir = root.join("book_1");
+        let mut book = LibraryBook { id: "book_1".into(), title: "B".into(), ..Default::default() };
+        book.audio = Some(library::AudioVersion { file: "teil_001.mp3".into(), ..Default::default() });
+        library::sync_write_book(&dir, &book).unwrap();
+        std::fs::create_dir_all(dir.join("audio")).unwrap();
+        let blob = BlobRef { blob: "b1".into(), size: 1, chunks: 1, kind: None, file: Some("teil_001.mp3".into()) };
+        let mut side = Sidecar::default();
+        side.pending.audio.push(blob.clone());
+        write_sidecar(&dir, &side).unwrap();
+        let before = std::fs::read(dir.join(SIDECAR)).unwrap();
+        let w = wanted_in(&root).unwrap().pop().unwrap();
+        assert_eq!(w.what, WantedKind::Audio("teil_001.mp3".into()));
+        std::fs::write(download_target(&w), b"ton").unwrap();
+        // Gesperrt: hier als Ordner unter dem Namen nachgestellt (Lesefehler, kein NotFound).
+        let aside = dir.join("sync.json.weg");
+        std::fs::rename(dir.join(SIDECAR), &aside).unwrap();
+        std::fs::create_dir(dir.join(SIDECAR)).unwrap();
+        let mut host = MemPages(BTreeMap::new(), root.clone());
+        let mut cache = BTreeMap::new();
+        assert!(book_hash_locked(&host, &key, &dir, &mut cache).is_err());
+        assert!(clear_pending(&dir, &w.what).is_err());
+        assert!(wanted_in(&root).unwrap().is_empty());
+        assert!(finish_download_on(&mut host, &w).is_err());
+        assert!(!dir.join("audio/teil_001.mp3").exists());
+        assert!(dir.join(SIDECAR).is_dir(), "nichts zurückgeschrieben");
+        // Die Sperre endet: Vormerkung unverändert, der Teil wird abgelegt.
+        std::fs::remove_dir(dir.join(SIDECAR)).unwrap();
+        std::fs::rename(&aside, dir.join(SIDECAR)).unwrap();
+        assert_eq!(std::fs::read(dir.join(SIDECAR)).unwrap(), before);
+        assert_eq!(wanted_in(&root).unwrap().len(), 1);
+        if !download_target(&w).exists() {
+            std::fs::write(download_target(&w), b"ton").unwrap();
+        }
+        assert!(finish_download_on(&mut host, &w).unwrap().is_some());
+        assert_eq!(std::fs::read(dir.join("audio/teil_001.mp3")).unwrap(), b"ton");
+        assert!(read_sidecar(&dir).pending.audio.is_empty());
+        // Ungültiger Inhalt wird wie bisher durch einen neuen Stand ersetzt.
+        std::fs::write(dir.join(SIDECAR), b"{kaputt").unwrap();
+        assert!(book_hash_locked(&host, &key, &dir, &mut cache).unwrap().is_some());
+        assert!(serde_json::from_slice::<Sidecar>(&std::fs::read(dir.join(SIDECAR)).unwrap()).is_ok());
         let _ = std::fs::remove_dir_all(&root);
     }
 
