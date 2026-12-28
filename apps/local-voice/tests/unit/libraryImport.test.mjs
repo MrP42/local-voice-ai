@@ -247,3 +247,23 @@ test("Geschrieben, aber nicht lesbar: Importseite und Transkriptseite bleiben", 
   assert.match(branch, /restore = null;/);
   assert.doesNotMatch(branch, /meetingsDelete/);
 });
+
+// lva#1284 Runde 8: Importseite wirklich ausgeführt, mit Gegenprobe.
+test("Textimport: Seite bleibt bei book_saved_unreadable, weicht bei anderem Fehler", async () => {
+  const run = async (error) => {
+    const current = library(source, null);
+    const removed = [];
+    current.api.commands.pagesDelete = async (id) => removed.push(id);
+    current.api.commands.librarySave = async () => ({ status: "error", error });
+    current.api.detectLanguage = () => null;
+    current.api.langName = () => "";
+    const text = { path: "synthetic/a.txt", name: "a.txt", kind: "text", text: "Synthetisch.", title: "T", authors: [] };
+    const err = await current.api.addToLibrary(text, {}).then(() => null, (e) => e);
+    return { err, removed };
+  };
+  const written = await run("book_saved_unreadable");
+  assert.deepEqual(written.removed, [], "das Buch zeigt schon auf die Seite");
+  assert.equal(written.err.message, "Buch nach dem Speichern unlesbar.");
+  const refused = await run("Ein Buch braucht einen Titel.");
+  assert.deepEqual(refused.removed, ["page_epub"]);
+});
