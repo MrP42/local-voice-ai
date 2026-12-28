@@ -433,6 +433,8 @@ export function useLibrary() {
         created = null;
         restore = null;
         done = true;
+        // Gespeichert: ein späterer Fehler beim Aufräumen ist kein unklarer Ausgang.
+        finishCalled = false;
         // Erst jetzt, wo der Text sicher am Buch hängt, die ausgewerteten
         // Hilfsaufnahmen weg.
         for (const e of evaluated) await commands.meetingsDelete(e.job);

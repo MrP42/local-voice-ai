@@ -92,7 +92,7 @@ export async function installLibraryTranscriptionMock(page: Page) {
             if (String(p.job).startsWith("new:")) continue;
             const own = entries(current[i] ?? {}).find((o: any) => o.job === p.job);
             if (!own || kept.has(p.job) ||
-                (own.start_ms ?? null) !== (p.start_ms ?? null) || (own.end_ms ?? null) !== (p.end_ms ?? null))
+                ["start_ms", "end_ms", "from_ms", "to_ms"].some((k) => (own[k] ?? null) !== (p[k] ?? null)))
               throw "foreign_audiobook_job";
             kept.add(p.job);
           }
@@ -134,8 +134,13 @@ export async function installLibraryTranscriptionMock(page: Page) {
             ? { ...book, audio: { ...audio, transcript_job: null, tracks: [only] } }
             : { ...book, audio: { ...audio, transcript_job: only.transcript_job ?? null } };
         }
+        // Unklarer Ausgang beim Speichern: wie der Kern die eigenen Aufträge
+        // anhalten (Status „cancelled“), nichts löschen.
         const saveFail = w.__startSaveError as string | undefined;
-        if (saveFail) throw saveFail;
+        if (saveFail) {
+          for (const job of created.values()) if (w.__jobStatus) w.__jobStatus[job] = "cancelled";
+          throw saveFail;
+        }
         return w.__TAURI_INTERNALS__.invoke("library_save", { book: linked });
       }
       if (claims.has(id)) throw "audiobook_adopting";

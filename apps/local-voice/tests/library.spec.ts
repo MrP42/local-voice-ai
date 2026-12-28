@@ -3485,6 +3485,9 @@ test("Status unter dem Autor: unklarer Ausgang beim Speichern im Kern löscht ni
   expect(await calls(page, "meetings_import_audiobook_part")).toHaveLength(1);
   // Weder der neue noch ein alter Auftrag wird gelöscht.
   expect(await calls(page, "meetings_delete")).toHaveLength(0);
+  // Der eigene, nie sicher verknüpfte Auftrag ist angehalten, nicht gelöscht.
+  const [made] = await page.evaluate(() => (window as any).__jobs.filter((j: string) => j !== "ml1"));
+  expect(await page.evaluate((j) => (window as any).__jobStatus[j], made)).toBe("cancelled");
 });
 
 test("Status unter dem Autor: unlesbares Buch startet und löscht nichts", async ({ page }) => {

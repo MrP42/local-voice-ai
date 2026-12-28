@@ -260,6 +260,7 @@ export const BookDetail: React.FC<Props> = ({
     if (bookId !== book.id || retryingId === bookId) return;
     setRetryingId(bookId);
     setRetryNote(t("library.job.retrying"));
+    const title = book.title;
     const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
     let result: ResumeResult | null = null;
     let message: { error: boolean; text: string } | null = null;
@@ -281,9 +282,13 @@ export const BookDetail: React.FC<Props> = ({
     }
     const outcome = describeRetry(result, message);
     if (outcome) {
-      if (shownRef.current === bookId) setRetryNote(outcome.text);
-      if (outcome.error) toast.error(outcome.text);
-      else toast(outcome.text);
+      // Die Meldung gehört zu diesem Buch: ist inzwischen ein anderes offen,
+      // nennt sie den Titel (Codex #1266).
+      const here = shownRef.current === bookId;
+      if (here) setRetryNote(outcome.text);
+      const text = here ? outcome.text : `„${title}“: ${outcome.text}`;
+      if (outcome.error) toast.error(text);
+      else toast(text);
     }
   };
 
@@ -304,8 +309,9 @@ export const BookDetail: React.FC<Props> = ({
     if (r.superseded) return { error: false, text: t("library.job.retrySuperseded") };
     if (refresh) return refresh;
     if (kicked) return { error: false, text: t("library.job.retryStarted") };
-    if (r.running) return { error: false, text: t("library.job.retryRunning") };
+    // Ein Lesefehler geht vor „läuft“: er darf nicht verdeckt werden.
     if (r.unreadable) return { error: true, text: t("library.job.retryUnreadable") };
+    if (r.running) return { error: false, text: t("library.job.retryRunning") };
     return { error: false, text: t("library.job.retryAdopt") };
   };
 
