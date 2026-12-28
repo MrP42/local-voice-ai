@@ -242,7 +242,7 @@ test("Geschrieben, aber nicht lesbar: Importseite und Transkriptseite bleiben", 
   const guard = useLibrary.indexOf("saved.error === SAVED_UNREADABLE");
   const drop = useLibrary.indexOf("if (created) await commands.pagesDelete(created)");
   assert.ok(guard > 0 && drop > guard, "Fall vor dem Aufräumen behandelt");
-  const branch = useLibrary.slice(guard, useLibrary.indexOf("throw new Error(saved.error)", guard));
+  const branch = useLibrary.slice(guard, useLibrary.indexOf("throw new Error(saveErrorText(saved.error))", guard));
   assert.match(branch, /created = null;/);
   assert.match(branch, /restore = null;/);
   assert.doesNotMatch(branch, /meetingsDelete/);

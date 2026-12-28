@@ -15,7 +15,7 @@ import { listen } from "@tauri-apps/api/event";
 import i18n from "@/i18n";
 import { probeDuration } from "@/lib/library/probe";
 import { editionsOf } from "@/lib/library/editions";
-import { SAVED_UNREADABLE, resumeTranscription, transcribeTracks } from "@/lib/library/importFile";
+import { SAVED_UNREADABLE, saveErrorText, resumeTranscription, transcribeTracks } from "@/lib/library/importFile";
 import { useMeetingProgress } from "@/hooks/useMeetingJobs";
 import type { ProgressMap } from "@/lib/meetingJobs";
 import {
@@ -424,7 +424,7 @@ export function useLibrary() {
           created = null;
           restore = null;
           done = true;
-          throw new Error(saved.error);
+          throw new Error(saveErrorText(saved.error));
         }
         if (saved.status !== "ok") throw new Error(saved.error);
         created = null;

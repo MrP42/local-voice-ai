@@ -314,6 +314,18 @@ fn import_target_book(dir: &Path) -> Result<LibraryBook, String> {
     }
 }
 
+/// Buch für einen Import lesen, bevor etwas abgelegt ist: unterscheidet „fehlt“ von
+/// „gerade nicht lesbar“ wie [`import_target_book`].
+fn import_source_book(dir: &Path) -> Result<LibraryBook, String> {
+    if let Some(book) = read_book(dir) {
+        return Ok(book);
+    }
+    match dir.join("buch.json").try_exists() {
+        Ok(false) => Err("Buch nicht gefunden.".into()),
+        _ => Err("Die Buchdaten sind gerade nicht lesbar. Bitte später erneut importieren.".into()),
+    }
+}
+
 fn read_book(dir: &Path) -> Option<LibraryBook> {
     let raw = std::fs::read_to_string(dir.join("buch.json")).ok()?;
     let mut book: LibraryBook = serde_json::from_str(&raw)
@@ -731,7 +743,7 @@ fn import_tracks_core(
         .iter()
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
         .collect();
-    let existing = read_book(&dir).ok_or("Buch nicht gefunden.")?;
+    let existing = import_source_book(&dir)?;
     let audio_dir = dir.join("audio");
     std::fs::create_dir_all(&audio_dir).map_err(|e| e.to_string())?;
     let registered: Vec<String> = existing
@@ -760,7 +772,7 @@ fn import_tracks_core(
         let files: Vec<String> = tracks.iter().map(|t| t.file.clone()).collect();
         staged.clone_from(&files);
         let _guard = lock();
-        let mut book = read_book(&dir).ok_or_else(|| fail("Buch nicht gefunden.".into()))?;
+        let mut book = import_source_book(&dir).map_err(fail)?;
         // Ersetzt werden die Teile, die jetzt eingetragen sind.
         let park: Vec<String> = if append {
             Vec::new()
@@ -1477,6 +1489,7 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
     let mut blocked = Vec::new();
     let mut failed = None;
     let mut gone = Vec::new();
+    let mut unreadable = Vec::new();
     for id in ids {
         let Ok(from) = trash_dir(root, id) else {
             failed = Some(format!("Ungültige Kennung: {id}"));
@@ -1490,13 +1503,6 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
         if !matches!(std::fs::symlink_metadata(&to).map(|_| ()).map_err(|e| e.kind()), Err(std::io::ErrorKind::NotFound)) {
             blocked.push(id.clone());
             continue;
-        }
-        // Unlesbare Buchdaten im Papierkorb: nicht zurückholen, nichts verändern (lva#1284).
-        if read_book(&from).is_none() {
-            failed = Some(format!(
-                "Die Buchdaten von {id} im Papierkorb sind nicht lesbar; nichts zurückgeholt."
-            ));
-            break;
         }
         // Unterbrochene endgültige Löschung: erst abschließen, nie ein halb
         // gelöschtes Buch zurückholen.
@@ -1517,6 +1523,11 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
             gone.push(id.clone());
             continue;
         }
+        // Unlesbare Buchdaten im Papierkorb: nicht zurückholen, nichts verändern (lva#1284).
+        if read_book(&from).is_none() {
+            unreadable.push(id.clone());
+            continue;
+        }
         if let Err(e) = std::fs::rename(&from, &to) {
             failed = Some(format!("Zurückholen fehlgeschlagen: {e}"));
             break;
@@ -1531,6 +1542,12 @@ fn restore_in(root: &Path, ids: &[String]) -> Result<Vec<LibraryBook>, String> {
     karte_neu(root);
     if let Some(e) = failed {
         return Err(e);
+    }
+    if !unreadable.is_empty() {
+        return Err(format!(
+            "Die Buchdaten im Papierkorb sind nicht lesbar, nichts zurückgeholt: {}",
+            unreadable.join(", ")
+        ));
     }
     if !blocked.is_empty() {
         return Err(format!("Schon wieder vorhanden: {}", blocked.join(", ")));
@@ -2176,9 +2193,7 @@ fn audio_import_core(dir: &Path, source: &Path, ext: &str) -> Result<LibraryBook
         .iter()
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()))
         .collect();
-    if read_book(dir).is_none() {
-        return Err("Buch nicht gefunden.".into());
-    }
+    import_source_book(dir)?;
     let audio_dir = dir.join("audio");
     let file = format!("hoerbuch.{ext}");
     let target = audio_dir.join(&file);
@@ -3717,6 +3732,38 @@ mod tests {
         );
         assert!(root.join("book_5").exists(), "Quelle bleibt bei Fehler");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Mehrteilimport in ein gerade unlesbares Buch: dieselbe Meldung wie beim
+    /// Einzelimport, nichts kopiert, nichts gelöscht.
+    #[test]
+    fn tracks_import_into_an_unreadable_book_says_so() {
+        let root = scratch("tracks-unreadable");
+        let dir = root.join("book_1");
+        touch(&dir.join("buch.json"), "{kaputt");
+        touch(&dir.join("audio/teil_001.mp3"), "alt");
+        let src = root.join("quelle.mp3");
+        touch(&src, "neu");
+        let err = import_tracks_core(&root, "book_1", &[src.clone()], false).unwrap_err();
+        assert!(err.contains("nicht lesbar"), "{err}");
+        assert_eq!(std::fs::read_to_string(dir.join("buch.json")).unwrap(), "{kaputt");
+        assert_eq!(std::fs::read_to_string(dir.join("audio/teil_001.mp3")).unwrap(), "alt");
+        assert!(src.is_file());
+    }
+
+    /// Sammelwiederherstellung: ein unlesbares Buch hält die übrigen nicht auf.
+    #[test]
+    fn restore_skips_unreadable_books_and_restores_the_rest() {
+        let root = scratch("restore-mixed");
+        audio_book(&root, "book_1", "A", legacy("hoerbuch.mp3", None, None));
+        audio_book(&root, "book_2", "B", legacy("hoerbuch.mp3", None, None));
+        trash_in(&root, &["book_1".into(), "book_2".into()]).unwrap();
+        std::fs::write(root.join(".papierkorb/book_1/buch.json"), b"{kaputt").unwrap();
+        let err = restore_in(&root, &["book_1".into(), "book_2".into()]).unwrap_err();
+        assert!(err.contains("nicht lesbar") && err.contains("book_1"), "{err}");
+        assert!(root.join("book_2/buch.json").is_file());
+        assert_eq!(std::fs::read(root.join(".papierkorb/book_1/buch.json")).unwrap(), b"{kaputt");
+        assert!(!root.join("book_1").exists());
     }
 
     #[test]
