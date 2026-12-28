@@ -447,10 +447,11 @@ async function statusOfJob(job: string): Promise<string | null | undefined> {
 const resuming = new Set<string>();
 
 /**
- * Fehlende Teile transkribieren (lva#208): nur Aufträge, die fehlgeschlagen,
- * abgebrochen oder verschwunden sind, und Teile ohne Auftrag starten neu. Was
- * läuft oder fertig ist, bleibt unberührt; ein Abschnitt wird mit demselben
- * Bereich neu gestartet. Gibt das gespeicherte Buch zurück.
+ * Fehlende Teile transkribieren (lva#208): fehlgeschlagene und abgebrochene
+ * Aufträge werden am Cursor fortgesetzt (abgelehnt bleiben sie, wie sie sind);
+ * neu angelegt werden nur verschwundene Aufträge, ein Abschnitt mit demselben
+ * Bereich, und Teile ohne Auftrag. Was läuft oder fertig ist, bleibt
+ * unberührt. Gibt das gespeicherte Buch zurück.
  */
 export async function resumeTranscription(
   bookId: string,
@@ -499,8 +500,8 @@ async function resumeLocked(
     const status = statuses.get(job);
     return status === null || (typeof status === "string" && RESTART_STATUSES.has(status));
   };
-  // Bestehende Hoerbuchimporte am atomaren Cursor fortsetzen. Neu angelegt
-  // werden nur Hilfsauftraege, die es wirklich nicht mehr gibt.
+  // Bestehende Hörbuchimporte am atomaren Cursor fortsetzen. Neu angelegt
+  // werden nur Hilfsaufträge, die es wirklich nicht mehr gibt.
   for (const id of ids) {
     if (statuses.get(id) === "failed" || statuses.get(id) === "cancelled") {
       try {

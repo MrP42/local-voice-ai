@@ -318,7 +318,7 @@ export function mergeSections(sections: SectionResult[]): TranscriptSegment[] {
   return prepared.flatMap((p, k) => slice(p, keepFrom[k], keepTo[k]));
 }
 
-/** Status eines Auftrags, der erneut gestartet werden muss. */
+/** Status eines Auftrags, der nicht mehr läuft und fortgesetzt werden muss. */
 export const RESTART_STATUSES: ReadonlySet<string> = new Set([
   "failed",
   "cancelled",
