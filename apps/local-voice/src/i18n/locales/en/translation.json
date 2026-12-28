@@ -10519,6 +10519,7 @@
       "replaces": "“{{title}}” already has an audiobook ({{count}} files). It is replaced and its listening position starts over.",
       "orderHint": "Order of the parts:",
       "keepHint": "The single entries disappear, their audio files stay as parts. Running transcriptions continue.",
+      "disabled": "Merging audiobooks is temporarily disabled because it can lose files. It will be enabled again in an upcoming update. Importing, appending and language versions still work.",
       "confirm": "Merge",
       "working": "Merging …",
       "done": "“{{title}}”: {{count}} entries merged.",

@@ -2107,8 +2107,18 @@ pub fn library_merge_audio(
     source_ids: Vec<String>,
     replace: bool,
 ) -> Result<LibraryBook, String> {
-    let root = library_root(&app)?;
-    merge_audio_in(&root, &target_id, &source_ids, replace)
+    // Übergangsweise gesperrt (lva#1297): Vor jeder Änderung ablehnen, auch ohne
+    // den Bibliotheksordner anzulegen. Die Oberfläche übersetzt den Code.
+    let _ = (app, target_id, source_ids, replace);
+    merge_disabled()
+}
+
+/// Fehlercode, solange das Zusammenführen gesperrt ist (lva#1297).
+pub const MERGE_DISABLED: &str = "library_merge_disabled";
+
+/// Lehnt das Zusammenführen ab, ohne etwas zu lesen oder zu schreiben.
+fn merge_disabled() -> Result<LibraryBook, String> {
+    Err(MERGE_DISABLED.to_string())
 }
 
 /// Verschiebt eine Datei; über Laufwerksgrenzen kopieren und löschen. Klappt
@@ -2125,6 +2135,8 @@ fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// Bleibt für die Nachbesserung in B1 (lva#1297); bis dahin gesperrt.
+#[cfg_attr(not(test), allow(dead_code))]
 fn merge_audio_in(
     root: &Path,
     target_id: &str,
@@ -2767,6 +2779,53 @@ mod tests {
             duration_ms: ms,
             transcript_job: job.map(str::to_string),
             ..Default::default()
+        }
+    }
+
+    /// Alle Dateien unter `root` mit Inhalt, sortiert (für Vorher-nachher-Vergleiche).
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else {
+                    let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                    out.push((rel, std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// lva#1297: Zusammenführen ist gesperrt. Die Ablehnung kommt vor jeder Änderung,
+    /// Dateien und buch.json bleiben Byte für Byte, wie sie waren.
+    #[test]
+    fn merge_is_refused_and_changes_nothing() {
+        let root = scratch("merge-gesperrt");
+        audio_book(&root, "book_1", "Ziel", legacy("hoerbuch.mp3", Some("m1"), None));
+        touch(&root.join("book_1/audio/hoerbuch.mp3"), "alt");
+        touch(&root.join("book_1/audio/hoerbuch.pdf"), "pdf");
+        audio_book(&root, "book_2", "Q1", legacy("hoerbuch.mp3", None, Some(5.0)));
+        touch(&root.join("book_2/audio/hoerbuch.mp3"), "q1");
+        let before = snapshot(&root);
+        assert_eq!(merge_disabled().unwrap_err(), MERGE_DISABLED);
+        assert_eq!(snapshot(&root), before);
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// Der Befehl selbst ruft keinen Weg auf, der liest, anlegt oder verschiebt.
+    #[test]
+    fn merge_command_only_refuses() {
+        let src = include_str!("library.rs");
+        let start = src.find("pub fn library_merge_audio(").unwrap();
+        let body = &src[start..start + src[start..].find("\n}\n").unwrap()];
+        assert!(body.contains("merge_disabled()"), "{body}");
+        for forbidden in ["library_root", "merge_audio_in", "read_book", "std::fs"] {
+            assert!(!body.contains(forbidden), "{forbidden} in {body}");
         }
     }
 
