@@ -216,6 +216,19 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     await expect(hinweis(page)).toHaveCount(0);
   });
 
+  test("390 px: der Modellname in der Kopfzeile bleibt lesbar", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await raumOeffnen(page, "Finanzwissen");
+    await expect(hinweis(page)).toHaveAttribute("data-lage", "bestaetigen");
+    const name = picker(page).locator("span.truncate");
+    await expect(name).toHaveText("GPT-6.1-Terra");
+    const fehlt = await name.evaluate((e) => e.scrollWidth - e.clientWidth);
+    expect(fehlt).toBeLessThanOrEqual(0);
+  });
+
   test("Nicht zulässig steht auch im Projektgespräch", async ({ page }) => {
     await setup(page);
     await raumOeffnen(page, "Finanzwissen");

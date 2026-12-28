@@ -160,10 +160,15 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
           {t(`voiceCall.state.${state}`)}
         </span>
       </span>
+      {/* Schmal nennt die Modellwahl links schon das Modell; doppelt würde sie es auf einen
+          Buchstaben drücken (lva#1242). */}
       {model && (
         <>
-          <span className="w-px h-3.5 bg-mid-gray/30 shrink-0" />
-          <span className="truncate min-w-16" title={t("voiceCall.info.model")}>
+          <span className="w-px h-3.5 bg-mid-gray/30 shrink-0 max-sm:hidden" />
+          <span
+            className="truncate min-w-16 max-sm:hidden"
+            title={t("voiceCall.info.model")}
+          >
             {model}
             {ready?.llm_local && !usage.anyCloud
               ? ` · ${t("voiceCall.local")}`
