@@ -869,16 +869,27 @@ fn stamp_updated(dir: &Path, side: &mut Sidecar, core_files: &Value) -> Result<f
 }
 
 /// Bücher mit gültiger Kennung, auch wenn `buch.json` gerade unlesbar ist.
+/// Ein unlesbarer Eintrag bricht ab: Eine unvollständige Inventur darf kein Buch
+/// als gelöscht melden, sonst schöbe der Grabstein es auf anderen Geräten in den
+/// Papierkorb (Codex #1279).
 pub(crate) fn book_dirs(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let entries = std::fs::read_dir(root).map_err(|e| format!("Bibliothek nicht lesbar: {e}"))?;
-    Ok(entries
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            let id = e.file_name().to_string_lossy().into_owned();
-            library::sync_book_dir(root, &id).ok().map(|d| (id, d))
-        })
-        .collect())
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Bibliothek nicht vollständig lesbar: {e}"))?;
+        // Nur Namen, die eine Buchkennung sein können, zählen zur Inventur.
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let Ok(dir) = library::sync_book_dir(root, &id) else {
+            continue;
+        };
+        let is_dir = std::fs::metadata(&dir)
+            .map_err(|e| format!("Bibliothek nicht vollständig lesbar: {e}"))?
+            .is_dir();
+        if is_dir {
+            out.push((id, dir));
+        }
+    }
+    Ok(out)
 }
 
 /// Alle Bibliotheks-Objekte. `cache` sind die Prüfsummen der Dateien (im
@@ -2049,44 +2060,41 @@ pub fn finish_download(
 fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>, String> {
     let tmp = download_target(w);
     let _guard = library::sync_lock();
-    // Nur ein bestätigt fehlendes Buch verwirft den Download. Ein Zugriffsfehler
-    // (Rechte, gesperrter Datenträger) behält ihn für einen späteren Versuch.
-    match w.dir.join("buch.json").try_exists() {
-        Ok(true) => {}
-        Ok(false) => {
+    // Nur ein bestätigt fehlendes Buch verwirft den Download. Ein Lesefehler
+    // (Rechte, gesperrter Datenträger, kaputte Datei) behält ihn für später.
+    let book = match library::sync_read_book_strict(&w.dir) {
+        Ok(Some(book)) => book,
+        Ok(None) => {
             let _ = std::fs::remove_file(&tmp);
             return Err("Buch verschwunden".into());
         }
         Err(e) => return Err(format!("Buch gerade nicht lesbar: {e}")),
-    }
+    };
     // Ein laufender Altbestand-Download (ohne Kennung) auf einem Buch mit
     // Fassungen gehört zu `ed_<buch>` (siehe upgrade_pending).
-    if matches!(w.what, WantedKind::Text | WantedKind::Cover) {
-        if let Some(book) = library::sync_read_book(&w.dir).filter(|b| !b.editions.is_empty()) {
-            let mid = library::editions::migrated_id(&book.id);
-            let (done, kind) = if w.what == WantedKind::Text {
-                (
-                    finish_edition_text(w, &mid, &tmp, host),
-                    WantedKind::EditionText(mid),
-                )
-            } else {
-                (
-                    finish_edition_cover(w, &mid, &tmp),
-                    WantedKind::EditionCover(mid),
-                )
-            };
-            if done.is_ok() {
-                clear_pending(&w.dir, &kind)?;
-            }
-            return done;
+    if matches!(w.what, WantedKind::Text | WantedKind::Cover) && !book.editions.is_empty() {
+        let mid = library::editions::migrated_id(&book.id);
+        let (done, kind) = if w.what == WantedKind::Text {
+            (
+                finish_edition_text(w, &mid, &tmp, host),
+                WantedKind::EditionText(mid),
+            )
+        } else {
+            (
+                finish_edition_cover(w, &mid, &tmp),
+                WantedKind::EditionCover(mid),
+            )
+        };
+        if done.is_ok() {
+            clear_pending(&w.dir, &kind)?;
         }
+        return done;
     }
     match &w.what {
         WantedKind::Text => {
-            let bytes = std::fs::read(&tmp).map_err(|e| format!("Buchtext: {e}"));
-            let _ = std::fs::remove_file(&tmp);
-            let text = String::from_utf8_lossy(&bytes?).into_owned();
-            let mut book = library::sync_read_book(&w.dir).ok_or("Buch unlesbar")?;
+            let bytes = std::fs::read(&tmp).map_err(|e| format!("Buchtext: {e}"))?;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let mut book = book;
             let page_id = book
                 .text
                 .as_ref()
@@ -2106,6 +2114,8 @@ fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>
                 }
             }
             clear_pending(&w.dir, &w.what)?;
+            // Erst nach der Übernahme: ein Fehler davor behält den Download.
+            let _ = std::fs::remove_file(&tmp);
             // Neue Textseite direkt in den Buch-Ordner (lva#365 P2b-2).
             if let Some(root) = w.dir.parent() {
                 library::seiten_einlagern(root, &book.id);
@@ -2139,34 +2149,63 @@ fn finish_download_on(host: &mut dyn Host, w: &Wanted) -> Result<Option<PathBuf>
             let present = target
                 .try_exists()
                 .map_err(|e| format!("Hörbuchteil prüfen: {e}"))?;
-            if present {
+            let aside = if present {
                 let root = host.root()?;
-                let aside = trash_target(&root, &format!("{}-{f}", w.book_id))?;
-                std::fs::rename(&target, &aside).map_err(|e| format!("Teil beiseitelegen: {e}"))?;
+                Some(set_aside(&root, &format!("{}-{f}", w.book_id), &target)?)
+            } else {
+                None
+            };
+            if let Err(e) = place_new(&tmp, &target) {
+                // Die gesicherte Aufnahme zurück, ebenfalls ohne Ersetzen; gelingt
+                // das nicht, bleibt sie im Papierkorb und der Download liegen.
+                if let Some(aside) = &aside {
+                    let _ = place_new(aside, &target);
+                }
+                return Err(format!("Hörbuchteil ablegen: {e}"));
             }
-            place_new(&tmp, &target).map_err(|e| format!("Hörbuchteil ablegen: {e}"))?;
             clear_pending(&w.dir, &w.what)?;
             Ok(Some(target))
         }
     }
 }
 
-/// Die geladene Datei unter `target` ablegen, ohne dort etwas zu ersetzen.
-/// Ein harter Link scheitert an einem vorhandenen Ziel; wo das Dateisystem
-/// keine kennt, wird erst nach erneuter Prüfung umbenannt. Bei einem Fehler
-/// bleibt der Download liegen.
-fn place_new(tmp: &Path, target: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(tmp, target) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(tmp);
-            Ok(())
+/// Buch streng gelesen: fehlt es, „verschwunden“; ein Lesefehler ist ein Fehler.
+fn strict_book(dir: &Path) -> Result<library::LibraryBook, String> {
+    library::sync_read_book_strict(dir)?.ok_or_else(|| "Buch verschwunden".into())
+}
+
+/// `from` unter `to` ablegen, ohne dort etwas zu ersetzen: ein harter Link oder,
+/// wo das Dateisystem keine kennt, eine neu angelegte Kopie scheitern beide an
+/// einem vorhandenen Ziel (`AlreadyExists`). Danach verschwindet nur der alte
+/// Name; scheitert ein Schritt, bleibt `from` liegen.
+fn place_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(from, to) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            library::copy_exclusive(from, to)?
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) => match target.try_exists()? {
-            false => std::fs::rename(tmp, target),
-            true => Err(std::io::ErrorKind::AlreadyExists.into()),
-        },
+        other => other?,
     }
+    std::fs::remove_file(from)
+}
+
+/// Eine vorhandene Aufnahme in den Papierkorb sichern, ohne dort etwas zu
+/// ersetzen: erst wenn die Sicherung angelegt ist, verschwindet das Original.
+fn set_aside(root: &Path, name: &str, target: &Path) -> Result<PathBuf, String> {
+    let trash = root.join(TRASH);
+    std::fs::create_dir_all(&trash).map_err(|e| format!("Papierkorb: {e}"))?;
+    for n in 0..1000 {
+        let aside = if n == 0 {
+            trash.join(name)
+        } else {
+            trash.join(format!("{name}-{}-{n}", now_ms() as i64))
+        };
+        match place_new(target, &aside) {
+            Ok(()) => return Ok(aside),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Teil beiseitelegen: {e}")),
+        }
+    }
+    Err("Teil beiseitelegen: kein freier Name im Papierkorb".into())
 }
 
 /// Umgebung des Abgleichs (Bibliotheksordner, Seitenablage); im Test
@@ -2220,13 +2259,13 @@ fn finish_edition_text(
     tmp: &Path,
     pages: &mut dyn Host,
 ) -> Result<Option<PathBuf>, String> {
-    let bytes = std::fs::read(tmp).map_err(|e| format!("Buchtext: {e}"));
-    let _ = std::fs::remove_file(tmp);
-    let text = String::from_utf8_lossy(&bytes?).into_owned();
-    let mut book = library::sync_read_book(&w.dir).ok_or("Buch unlesbar")?;
+    let bytes = std::fs::read(tmp).map_err(|e| format!("Buchtext: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let mut book = strict_book(&w.dir)?;
     let is_primary = library::editions::primary_id(&book) == Some(eid);
     let Some(e) = book.editions.iter_mut().find(|e| e.id == eid) else {
         clear_pending(&w.dir, &w.what)?;
+        let _ = std::fs::remove_file(tmp);
         return Ok(None);
     };
     let page_id = e
@@ -2255,6 +2294,7 @@ fn finish_edition_text(
         library::sync_write_book(&w.dir, &book)?;
     }
     clear_pending(&w.dir, &w.what)?;
+    let _ = std::fs::remove_file(tmp);
     // Neue Fassungsseite direkt in den Buch-Ordner (lva#365 P2b-2).
     if let Some(root) = w.dir.parent() {
         library::seiten_einlagern(root, &book.id);
@@ -2265,11 +2305,10 @@ fn finish_edition_text(
 /// Abschluss eines Fassungs-Covers (Sperre hält der Aufrufer): erst jetzt
 /// entscheidet die gültige Hauptfassung über den Ablageort.
 fn finish_edition_cover(w: &Wanted, eid: &str, tmp: &Path) -> Result<Option<PathBuf>, String> {
-    let book = library::sync_read_book(&w.dir).ok_or("Buch unlesbar")?;
+    let book = strict_book(&w.dir)?;
     let ext = cover_ext(w.blob.kind.as_deref());
-    let target = place_edition_cover(&w.dir, &book, eid, tmp, ext).inspect_err(|_| {
-        let _ = std::fs::remove_file(tmp);
-    })?;
+    // Scheitert das Ablegen, bleibt der Download für einen späteren Versuch.
+    let target = place_edition_cover(&w.dir, &book, eid, tmp, ext)?;
     clear_pending(&w.dir, &w.what)?;
     Ok(target)
 }
@@ -2452,6 +2491,75 @@ mod tests {
         (root, host, w)
     }
 
+    #[cfg(unix)]
+    fn write_minimal_book(dir: &Path) {
+        let book = library::LibraryBook {
+            id: "book_1".into(),
+            title: "Synthetisch".into(),
+            ..Default::default()
+        };
+        library::sync_write_book(dir, &book).unwrap();
+    }
+
+    /// Codex #1279: Ein unlesbarer Bucheintrag macht die Inventur unvollständig;
+    /// dann wird kein Buch als gelöscht gemeldet, der Lauf bricht ab.
+    #[cfg(unix)]
+    #[test]
+    fn inventur_bricht_bei_unlesbarem_bucheintrag_ab() {
+        let root = cover_tmp();
+        std::fs::create_dir_all(root.join("book_1")).unwrap();
+        std::fs::write(root.join("notiz.txt"), b"kein Buch").unwrap();
+        assert_eq!(book_dirs(&root).unwrap().len(), 1);
+        unreadable(&root.join("book_2"));
+        assert!(book_dirs(&root).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Codex #1279: Auch der Textweg liest das Buch streng, bevor er den
+    /// Download entfernt.
+    #[cfg(unix)]
+    #[test]
+    fn textdownload_bleibt_bei_unlesbarem_buch() {
+        let root = cover_tmp();
+        let dir = root.join("book_1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut host = MemPages(BTreeMap::new(), root.clone());
+        for what in [WantedKind::Text, WantedKind::EditionText("ed_x".into())] {
+            let w = Wanted {
+                book_id: "book_1".into(),
+                dir: dir.clone(),
+                blob: BlobRef::default(),
+                what,
+            };
+            std::fs::write(download_target(&w), b"Text").unwrap();
+            let _ = std::fs::remove_file(dir.join("buch.json"));
+            unreadable(&dir.join("buch.json"));
+            assert!(finish_download_on(&mut host, &w).is_err());
+            assert!(download_target(&w).is_file(), "{:?}", w.what);
+        }
+        assert!(host.0.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Sichern in den Papierkorb ersetzt dort nie eine frühere Sicherung.
+    #[test]
+    fn papierkorb_ersetzt_keine_fruehere_sicherung() {
+        let root = cover_tmp();
+        let old = root.join("alt.mp3");
+        std::fs::write(&old, b"neu gesichert").unwrap();
+        std::fs::create_dir_all(root.join(TRASH)).unwrap();
+        std::fs::write(root.join(TRASH).join("book_1-teil.mp3"), b"frueher").unwrap();
+        let aside = set_aside(&root, "book_1-teil.mp3", &old).unwrap();
+        assert_ne!(aside, root.join(TRASH).join("book_1-teil.mp3"));
+        assert_eq!(
+            std::fs::read(root.join(TRASH).join("book_1-teil.mp3")).unwrap(),
+            b"frueher"
+        );
+        assert_eq!(std::fs::read(&aside).unwrap(), b"neu gesichert");
+        assert!(!old.exists(), "Original erst nach der Sicherung weg");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// lva#1277: Ein Zugriffsfehler auf buch.json heißt nicht „Buch weg“.
     #[cfg(unix)]
     #[test]
@@ -2470,7 +2578,7 @@ mod tests {
     #[test]
     fn download_ersetzt_nichts_bei_unklarem_ziel() {
         let (root, mut host, w) = audio_wanted("ziel");
-        std::fs::write(w.dir.join("buch.json"), b"{}").unwrap();
+        write_minimal_book(&w.dir);
         let target = w.dir.join("audio").join("teil_001.mp3");
         unreadable(&target);
         assert!(finish_download_on(&mut host, &w).is_err());
@@ -2488,7 +2596,7 @@ mod tests {
     #[test]
     fn download_sichert_vorhandene_aufnahme() {
         let (root, mut host, w) = audio_wanted("sichern");
-        std::fs::write(w.dir.join("buch.json"), b"{}").unwrap();
+        write_minimal_book(&w.dir);
         let target = w.dir.join("audio").join("teil_001.mp3");
         std::fs::write(&target, b"alt").unwrap();
         finish_download_on(&mut host, &w).unwrap();

@@ -2055,7 +2055,7 @@ static IMPORT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 /// Kopie in eine neu anzulegende Datei; eine vorhandene wird nie überschrieben.
 /// Bei einem Fehler wird nur die eigene, gerade angelegte Datei entfernt.
-fn copy_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_exclusive(source: &Path, target: &Path) -> std::io::Result<()> {
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
