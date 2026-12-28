@@ -1,5 +1,6 @@
 import {
   commands,
+  type AudioSnapshot,
   type AudioTrack,
   type LibraryBook,
   type MetadataCandidate,
@@ -322,8 +323,12 @@ export async function transcribeTracks(
   /** Nur Teile ab diesem Index (angehängte Teile an ein Transkript). */
   from?: number,
 ): Promise<LibraryBook | null> {
-  const book = await freshBook(bookId);
-  if (!book?.audio) return book;
+  // Buch und Basis unter derselben Sperre (lva#1274 B3): eingetragen wird nur,
+  // wenn der Ton danach noch genau so ist.
+  const snap = await audioSnapshot(bookId);
+  if (!snap) return freshBook(bookId);
+  const book = snap.book;
+  if (!book.audio) return book;
   // Ein fremder Text (EPUB …) bleibt; ein Transkript wächst nur um neue Teile.
   if ((book.audio.transcript_page_id || book.text?.origin === "transcript") && from === undefined)
     return book;
@@ -342,14 +347,48 @@ export async function transcribeTracks(
     jobs.set(i, r);
   }
   if (!jobs.size) return book;
-  const latest = (await freshBook(bookId)) ?? book;
-  const withJobs = applyJobs(latest, jobs);
-  const saved = await commands.librarySave(withJobs);
-  if (saved.status === "ok") return saved.data;
-  // Ohne Verweis am Buch fände niemand die Aufträge wieder.
-  for (const id of startedIds(jobs.values())) await commands.meetingsDelete(id);
-  onWarning?.(saved.error);
-  return latest;
+  const next = tracks.map((t, i) => {
+    const j = jobs.get(i);
+    return j ? { ...t, transcript_job: j.job, transcript_jobs: j.parts } : t;
+  });
+  return recordJobs(bookId, snap, next, startedIds(jobs.values()), [], onWarning);
+}
+
+/** Buch und Basis, unter derselben Sperre gelesen; `null`, wenn das nicht geht. */
+async function audioSnapshot(bookId: string): Promise<AudioSnapshot | null> {
+  const r = await commands.libraryAudioBasis(bookId);
+  return r.status === "ok" ? r.data : null;
+}
+
+/** Meldung zu einem Fehler beim Eintragen der Aufträge. */
+const recordError = (error: string) =>
+  error === "audio_changed" ? i18n.t("library.job.audioChanged") : error;
+
+/**
+ * Aufträge unter der Sperre eintragen (lva#1274 B3/B4): nur wenn die Basis noch
+ * gilt und der Teil seit dem Lesen unverändert ist. Scheitert das Eintragen,
+ * verschwinden die neuen Aufträge wieder; danach weichen nur Aufträge, auf die
+ * das Buch nicht mehr zeigt (neue, die nicht übernommen wurden, und ersetzte).
+ */
+async function recordJobs(
+  bookId: string,
+  snap: AudioSnapshot,
+  next: AudioTrack[],
+  created: string[],
+  replaced: string[],
+  onWarning?: (message: string) => void,
+): Promise<LibraryBook | null> {
+  const expected = tracksOf(snap.book.audio);
+  const saved = await commands.libraryTranscriptionUpdateTracks(bookId, snap.basis, expected, next);
+  if (saved.status !== "ok") {
+    // Ohne Verweis am Buch fände niemand die Aufträge wieder.
+    for (const id of created) await commands.meetingsDelete(id);
+    onWarning?.(recordError(saved.error));
+    return freshBook(bookId);
+  }
+  const live = new Set(pendingJobs(saved.data));
+  for (const id of [...created, ...replaced]) if (!live.has(id)) await commands.meetingsDelete(id);
+  return saved.data;
 }
 
 /** Aufträge (Teilindex → gestartete Aufträge) in die Teile eintragen. */
@@ -383,17 +422,6 @@ export function applyJobs(
       tracks: tracks.map((t, i) => (jobs.has(i) ? withJob(t, jobs.get(i)!) : t)),
     },
   };
-}
-
-/** Das Buch mit neuen Aufträgen an den Teilen (Altbestand mit einer Datei bleibt es, wenn möglich). */
-function withTracks(book: LibraryBook, tracks: AudioTrack[]): LibraryBook {
-  if (!book.audio) return book;
-  if (book.audio.tracks?.length) return { ...book, audio: { ...book.audio, tracks } };
-  const [only] = tracks;
-  if (!only) return book;
-  if (isSectioned(only))
-    return { ...book, audio: { ...book.audio, transcript_job: null, tracks: [only] } };
-  return { ...book, audio: { ...book.audio, transcript_job: only.transcript_job ?? null } };
 }
 
 /**
@@ -431,8 +459,10 @@ async function resumeLocked(
   bookId: string,
   onWarning?: (message: string) => void,
 ): Promise<LibraryBook | null> {
-  const book = await freshBook(bookId);
-  if (!book?.audio) return book;
+  const snap = await audioSnapshot(bookId);
+  if (!snap) return freshBook(bookId);
+  const book = snap.book;
+  if (!book.audio) return book;
   // Jeder Auftrag einzeln: nur fehlgeschlagen, abgebrochen oder wirklich nicht
   // gefunden zählt. Was wartet oder läuft, und was sich nicht lesen lässt, bleibt.
   const ids = pendingJobs(book);
@@ -531,17 +561,8 @@ async function resumeLocked(
   }
   if (failed) onWarning?.(failed);
   if (!created.length) return book;
-  const latest = (await freshBook(bookId)) ?? book;
-  const saved = await commands.librarySave(withTracks(latest, next));
-  if (saved.status !== "ok") {
-    // Ohne Verweis am Buch fände niemand die neuen Aufträge wieder.
-    for (const id of created) await commands.meetingsDelete(id);
-    onWarning?.(saved.error);
-    return latest;
-  }
-  // Erst jetzt, wo das Buch auf die neuen Aufträge zeigt, die alten weg.
-  for (const id of replaced) await commands.meetingsDelete(id);
-  return saved.data;
+  // Erst wenn das Buch auf die neuen Aufträge zeigt, weichen die alten.
+  return recordJobs(bookId, snap, next, created, replaced, onWarning);
 }
 
 /**

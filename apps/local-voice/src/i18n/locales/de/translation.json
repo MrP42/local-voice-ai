@@ -10244,6 +10244,8 @@
       "missingParts": "Teile ohne Transkriptions-Auftrag: das Hörbuch lässt sich nicht vollständig transkribieren.",
       "emptyTranscript": "Das Transkript ist leer.",
       "pageNotWritten": "Die Seite des Buchs ließ sich nicht schreiben.",
+      "audioChanged": "Der Ton hat sich während der Transkription geändert. Das Ergebnis bleibt erhalten, wird aber nicht übernommen; bitte neu transkribieren.",
+      "withoutBasis": "Diese Transkription stammt aus einer Version ohne Tonprüfung. Das Ergebnis bleibt erhalten, wird aber nicht übernommen; bitte neu transkribieren.",
       "adoptionUnclear": "Übernahme unklar. Bitte prüfe den Text, bevor du erneut versuchst, das Transkript anzuhängen.",
       "unknownDuration": "Die Dauer eines früheren Teils ist unbekannt; der Text lässt sich nicht anfügen."
     },

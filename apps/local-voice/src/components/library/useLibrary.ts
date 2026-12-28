@@ -33,6 +33,15 @@ const MAX_FAILURES = 3;
 /** Zwischenzeitlich geändertes Buch: die Übernahme wird still verworfen. */
 class Superseded extends Error {}
 
+/** Übernahme verweigert (lva#1274 B3): sofort aufgeben, nicht wiederholen. */
+class NoAdoption extends Error {}
+
+/** Antworten des Kerns, bei denen ein Transkript nicht übernommen wird. */
+const NO_ADOPTION: Record<string, string> = {
+  audio_changed: "library.job.audioChanged",
+  transcript_without_basis: "library.job.withoutBasis",
+};
+
 async function freshBook(id: string): Promise<LibraryBook | null> {
   const result = await commands.libraryList();
   if (result.status !== "ok") return null;
@@ -418,6 +427,13 @@ export function useLibrary() {
         })));
         if (saved.status === "error" && saved.error === "stale_audiobook_completion")
           throw new Superseded();
+        // Ton geändert oder Auftrag ohne Basis (lva#1274 B3): das Ergebnis bleibt
+        // liegen, nichts wird übernommen; neu transkribieren bietet die Karte an.
+        const refused = saved.status === "error" ? NO_ADOPTION[saved.error] : undefined;
+        if (refused) {
+          done = true;
+          throw new NoAdoption(i18n.t(refused));
+        }
         if (saved.status !== "ok") throw new Error(saved.error);
         created = null;
         restore = null;
@@ -452,6 +468,9 @@ export function useLibrary() {
           }
         }
         if (e instanceof Superseded) {
+          await reload();
+        } else if (e instanceof NoAdoption) {
+          giveUp(bookId, e.message);
           await reload();
         } else {
           const n = (failures.current.get(bookId) ?? 0) + 1;
@@ -589,22 +608,10 @@ export function useLibrary() {
     async (bookId: string) => {
       const cancelled = await commands.libraryTranscriptionCancel(bookId, false);
       if (cancelled.status !== "ok") throw new Error(cancelled.error);
-      await save(bookId, (fresh) =>
-        fresh.audio
-          ? {
-              ...fresh,
-              audio: {
-                ...fresh.audio,
-                transcript_job: null,
-                tracks: (fresh.audio.tracks ?? []).map((t) => ({
-                  ...t,
-                  transcript_job: null,
-                  transcript_jobs: [],
-                })),
-              },
-            }
-          : fresh,
-      );
+      // Unter der Sperre im Kern (lva#1274 B3): das Speichern ändert den Ton nie.
+      const cleared = await commands.libraryTranscriptionClearJobs(bookId);
+      if (cleared.status !== "ok") throw new Error(cleared.error);
+      await reload();
       failures.current.delete(bookId);
       setGaveUp((prev) => {
         if (!prev.has(bookId)) return prev;

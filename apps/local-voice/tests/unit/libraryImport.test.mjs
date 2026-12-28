@@ -56,6 +56,11 @@ function library(code = source, initial = null) {
         started.push(path);
         return { status: "ok", data: `synthetic-job-${started.length}` };
       },
+      libraryAudioBasis: async () => ({ status: "ok", data: { book, basis: { edition_id: "e", parts: [] } } }),
+      libraryTranscriptionUpdateTracks: async (_id, _basis, _expected, next) => {
+        book = { ...book, audio: { ...book.audio, transcript_job: null, tracks: next } };
+        return { status: "ok", data: book };
+      },
       meetingsDelete: async (id) => deleted.push(id),
     },
   };
@@ -173,4 +178,31 @@ test("Startknopf nur bei Audio ohne Transkript und ohne vorhandenen Auftrag", ()
   // Gegenprobe: ein fehlender Auftrags-Guard bietet einen zweiten Start an.
   const old = runInNewContext(`(book, job) => { ${declarations.replace(" && !transcribing", "")} return canTranscribe; }`, { pendingJobs: () => ["synthetic-existing"] });
   assert.equal(old(book), true);
+});
+
+// lva#1274 B3: eingetragen wird nur mit gültiger Basis; sonst weichen die neuen Aufträge.
+test("Ton geändert: neue Aufträge weichen, nichts wird eingetragen, mit Gegenprobe", async () => {
+  const initial = {
+    id: "synthetic-book",
+    title: "Synthetic",
+    text: null,
+    audio: { tracks: [{ file: "teil_001.mp3", duration_ms: 1000, transcript_job: null }] },
+    audio_paths: ["synthetic/teil_001.mp3"],
+  };
+  const run = async (code) => {
+    const current = library(code, initial);
+    current.api.commands.libraryTranscriptionUpdateTracks = async () => ({ status: "error", error: "audio_changed" });
+    current.api.pathsOf = (b) => b.audio_paths;
+    current.api.i18n = { t: (key) => key };
+    const warnings = [];
+    await current.api.transcribeTracks("synthetic-book", (m) => warnings.push(m));
+    return { ...current, warnings };
+  };
+  const actual = await run(source);
+  assert.ok(actual.started.length > 0);
+  assert.deepEqual(actual.deleted.sort(), actual.started.map((_, i) => `synthetic-job-${i + 1}`).sort());
+  assert.equal(actual.book().audio.tracks[0].transcript_job, null);
+  assert.ok(actual.warnings.length === 1);
+  const counter = await run(source.replace("for (const id of created) await commands.meetingsDelete(id);", ""));
+  assert.deepEqual(counter.deleted, [], "ohne Aufräumen blieben verwaiste Aufträge");
 });

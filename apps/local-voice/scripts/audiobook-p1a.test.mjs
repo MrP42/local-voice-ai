@@ -22,7 +22,12 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
   const warnings = [];
   const context = {
     freshBook: async () => book,
-    pendingJobs: () => [part.job],
+    pendingJobs: (b) =>
+      b === book
+        ? [part.job]
+        : b.audio.tracks.flatMap((t) => (t.transcript_jobs?.length ? t.transcript_jobs.map((p) => p.job) : t.transcript_job ? [t.transcript_job] : [])),
+    audioSnapshot: async () => ({ book, basis: { edition_id: "e", parts: [] } }),
+    recordError: (e) => e,
     statusOfJob: async () => status,
     RESTART_STATUSES: new Set(["failed", "cancelled", "missing"]),
     tracksOf: () => [track],
@@ -31,7 +36,6 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
     isSectioned: () => sectioned,
     durationOfTrack: async () => 1000,
     startedIds: () => ["replacement-job"],
-    withTracks: (book, tracks) => ({ ...book, audio: { tracks } }),
     startTrackJobs: async () => {
       calls.push("replacement");
       return replacementSuccess ? { job: "replacement-job", parts: [] } : { error: "synthetic replacement refused" };
@@ -46,19 +50,20 @@ async function retry(source, status, sectioned = false, resumeError = false, rep
         calls.push("replacement");
         return replacementSuccess ? { status: "ok", data: "replacement-job" } : { status: "error", error: "synthetic replacement refused" };
       },
-      librarySave: async (next) => {
-        calls.push(["save", next.audio.tracks[0]]);
-        return { status: "ok", data: next };
+      libraryTranscriptionUpdateTracks: async (_id, _basis, _expected, next) => {
+        calls.push(["save", next[0]]);
+        return { status: "ok", data: { ...book, audio: { tracks: next } } };
       },
       meetingsDelete: async (id) => calls.push(["delete", id]),
     },
   };
-  runInNewContext(stripTypeScriptTypes(source), context);
+  runInNewContext(stripTypeScriptTypes(source + "\n" + recordSource), context);
   const result = await context.resumeLocked(book.id, (message) => warnings.push(message));
   return { calls, result, book, warnings };
 }
 
 const resumeSource = functionSource(imports, "async function resumeLocked");
+const recordSource = functionSource(imports, "async function recordJobs");
 const withoutResume = resumeSource.replace(
   /  \/\/ Bestehende Hoerbuchimporte[\s\S]*?  const tracks = tracksOf/,
   "  const tracks = tracksOf",
@@ -164,6 +169,8 @@ async function finishDuringDiscard(source, { document = false, append = false, e
   const context = {
     Map, Set, Error,
     Superseded: class extends Error {},
+    NoAdoption: class extends Error {},
+    NO_ADOPTION: {},
     gaveUpRef: { current: new Set() },
     freshBook: async () => book,
     tracksOf: (audio) => audio.tracks,
