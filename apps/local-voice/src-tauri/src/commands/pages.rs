@@ -145,10 +145,8 @@ pub(crate) fn lock_lesend() -> Result<PagesGuard, String> {
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("could not replace {}: {e}", path.display())
-    })
+    // Nach einem Fehler bleibt die Zwischendatei liegen (lva#1284).
+    std::fs::rename(&tmp, path).map_err(|e| format!("could not replace {}: {e}", path.display()))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, specta::Type)]

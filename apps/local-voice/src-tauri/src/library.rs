@@ -695,9 +695,7 @@ fn commit_staged(
                 failed.push(format!("{}: {e}", orig.display()));
             }
         }
-        if replace {
-            let _ = std::fs::remove_dir(&alt);
-        }
+        // Nach einem Fehler bleibt der eigene `.alt-`-Ordner liegen (lva#1284).
         if failed.is_empty() {
             err
         } else {
@@ -2325,10 +2323,11 @@ fn import_clear_previous(audio_dir: &Path, previous: &[String], book: &LibraryBo
         .map(|t| t.file)
         .collect();
     for name in previous {
-        if referenced.contains(name) || !plain_name(name) {
+        let path = audio_dir.join(name);
+        // Nur Audio; `hoerbuch.pdf` und Unbekanntes bleiben (lva#1284).
+        if referenced.contains(name) || !plain_name(name) || audio_ext(&path).is_err() {
             continue;
         }
-        let path = audio_dir.join(name);
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
             let _ = std::fs::remove_file(path);
         }
@@ -2376,18 +2375,24 @@ pub fn library_merge_audio(
     merge_audio_in(&root, &target_id, &source_ids, replace)
 }
 
-/// Verschiebt eine Datei; über Laufwerksgrenzen kopieren und löschen. Klappt
-/// das Löschen nach dem Kopieren nicht, verschwindet die Kopie wieder.
+/// Verschiebt eine Datei; über Laufwerksgrenzen kopieren (nur neu anlegen) und
+/// löschen. Klappt das Löschen nach dem Kopieren nicht, bleiben beide liegen.
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     if std::fs::rename(from, to).is_ok() {
         return Ok(());
     }
-    std::fs::copy(from, to).map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))?;
-    if let Err(e) = std::fs::remove_file(from) {
-        let _ = std::fs::remove_file(to);
-        return Err(format!("Verschieben fehlgeschlagen: {e}"));
-    }
-    Ok(())
+    // Nur neu anlegen, nie ein vorhandenes Ziel überschreiben; nach einem Fehler
+    // bleibt die Kopie liegen (lva#1284).
+    let copy = || -> std::io::Result<()> {
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)?;
+        std::io::copy(&mut std::fs::File::open(from)?, &mut out)?;
+        Ok(())
+    };
+    copy().map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))?;
+    std::fs::remove_file(from).map_err(|e| format!("Verschieben fehlgeschlagen: {e}"))
 }
 
 fn merge_audio_in(
@@ -2461,8 +2466,7 @@ fn merge_audio_in(
                 log::warn!("Zurückrollen von {} fehlgeschlagen: {e}", from.display());
             }
         }
-        // Eigener, exklusiv angelegter Ordner; nach dem Zurückrollen leer.
-        let _ = std::fs::remove_dir(&stage);
+        // Der eigene `.neu-`-Ordner bleibt nach einem Fehler liegen (lva#1284).
     };
     let mut added: Vec<AudioTrack> = Vec::new();
     for (dir, book) in &sources {
@@ -2612,11 +2616,6 @@ pub(crate) fn sync_read_book(dir: &Path) -> Option<LibraryBook> {
 
 pub(crate) fn sync_write_book(dir: &Path, book: &LibraryBook) -> Result<(), String> {
     validate_book(book)?;
-    // Genau eine Prüfung direkt vor jedem Schreiben des Abgleichs (lva#1284): liegt
-    // eine buch.json da, die sich nicht lesen lässt, wird abgebrochen.
-    if read_book(dir).is_none() && !matches!(dir.join("buch.json").try_exists(), Ok(false)) {
-        return Err("Buchdaten gerade nicht lesbar; nichts überschrieben".into());
-    }
     write_book(dir, book)
 }
 
@@ -2897,19 +2896,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Abgleich: eine vorhandene, unlesbare buch.json wird nie überschrieben.
+    /// Nach erfolgreichem Einzelimport weichen nur `hoerbuch.*`, die im alten Eintrag
+    /// standen; `hoerbuch.pdf`, unregistrierte und noch verwiesene bleiben.
     #[test]
-    fn sync_write_refuses_to_overwrite_unreadable_book_data() {
-        let dir = import_dir("abgleich-kaputt");
-        std::fs::write(dir.join("buch.json"), b"{kaputt").unwrap();
-        let book = LibraryBook { id: "book_5".into(), title: "Neu".into(), ..Default::default() };
-        assert!(sync_write_book(&dir, &book).is_err());
-        assert_eq!(std::fs::read(dir.join("buch.json")).unwrap(), b"{kaputt");
-        // Ohne buch.json und mit lesbarer schreibt der Abgleich wie bisher.
-        std::fs::remove_file(dir.join("buch.json")).unwrap();
-        sync_write_book(&dir, &book).unwrap();
-        sync_write_book(&dir, &book).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+    fn single_import_clears_only_previously_registered_audio() {
+        let base = import_dir("einzel-alt");
+        let dir = base.join("book_8");
+        let audio = dir.join("audio");
+        std::fs::create_dir_all(&audio).unwrap();
+        std::fs::write(audio.join("hoerbuch.mp3"), b"synthetisch").unwrap();
+        for name in ["hoerbuch.m4b", "hoerbuch.pdf", "hoerbuch.wav", "teil_001.mp3"] {
+            std::fs::write(audio.join(name), b"x").unwrap();
+        }
+        write_book(
+            &dir,
+            &LibraryBook {
+                id: "book_8".into(),
+                title: "Buch".into(),
+                audio: Some(AudioVersion { file: "hoerbuch.m4b".into(), ..Default::default() }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let src = dir.join("quelle.mp3");
+        std::fs::write(&src, b"neu").unwrap();
+        let book = import_single_core(&base, "book_8", &src, "mp3").unwrap();
+        // hoerbuch.mp3 liegt schon (unregistriert): die neue Datei kommt daneben.
+        assert_eq!(book.audio.unwrap().file, "hoerbuch_2.mp3");
+        assert!(!audio.join("hoerbuch.m4b").exists(), "registriert: weg");
+        for kept in ["hoerbuch.pdf", "hoerbuch.wav", "teil_001.mp3"] {
+            assert!(audio.join(kept).is_file(), "{kept} bleibt");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
