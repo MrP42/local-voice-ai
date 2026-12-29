@@ -45,6 +45,7 @@ pub mod texte;
 pub mod tor;
 pub mod tor_herkunft;
 pub mod tor_ziel;
+pub mod versandschutz;
 pub mod zustand;
 
 #[cfg(test)]
