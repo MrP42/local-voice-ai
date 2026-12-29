@@ -14,7 +14,7 @@ import { isVideoPath } from "@/lib/meetingSlides";
 import { queueSlideDetection } from "./slides/useSlidesBackground";
 import { PartOrderList } from "./parts/PartOrderList";
 
-const isSubtitlePath = (path: string) => {
+export const isSubtitlePath = (path: string) => {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return ext === "vtt" || ext === "srt";
 };

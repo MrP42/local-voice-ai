@@ -21,6 +21,8 @@ export interface IconActionProps extends Omit<
   /** Kleine Zahl an der Ecke (z. B. Fehlerzähler am Menü). */
   badge?: React.ReactNode;
   badgeTestId?: string;
+  /** `alert` (Fehler, rot) oder `info` (neutraler Zähler in der Akzentfarbe). */
+  badgeTone?: "alert" | "info";
   /** Tooltip zurückhalten, solange ein Menü am Knopf offen ist. */
   suppressTooltip?: boolean;
   /** `sm` = 28 x 28 px für schmale Spaltenköpfe (Projekte), sonst 36 x 36 px. */
@@ -48,6 +50,7 @@ export const IconAction = forwardRef<HTMLButtonElement, IconActionProps>(
       wrapperTestId,
       badge,
       badgeTestId,
+      badgeTone = "alert",
       suppressTooltip = false,
       size = "md",
       ghost = false,
@@ -94,7 +97,7 @@ export const IconAction = forwardRef<HTMLButtonElement, IconActionProps>(
           {badge !== undefined && badge !== null && (
             <span
               data-testid={badgeTestId}
-              className="absolute -end-1.5 -top-1.5 min-w-4 rounded-full bg-red-500 px-1 text-center text-[10px] font-semibold leading-4 text-white"
+              className={`absolute -end-1.5 -top-1.5 min-w-4 rounded-full px-1 text-center text-[10px] font-semibold leading-4 ${badgeTone === "info" ? "bg-logo-primary text-on-accent" : "bg-red-500 text-white"}`}
             >
               {badge}
             </span>

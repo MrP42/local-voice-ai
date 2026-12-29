@@ -25,6 +25,7 @@ import {
   Check,
   CheckSquare,
   FilePlus,
+  Import,
   ListChecks,
   Menu,
   MessageSquare,
@@ -140,6 +141,8 @@ interface MeetingListProps {
    * danach gewaehlt wird, damit der neue Eintrag zu sehen ist.
    */
   onNewMeeting?: (folderId: string | null, view: string) => void;
+  /** lva#1344: „Aufnahmen importieren“; `neue` = noch nicht geladene Aufnahmen. */
+  importCenter?: { neue: number; onOpen: () => void };
   /**
    * G3 (#70, U9): Aufnahmen eines Projekts gemeinsam protokollieren. Die Liste
    * kennt die Auswahl; der Lauf selbst gehoert dem Aufrufer.
@@ -189,6 +192,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   personFilter = null,
   onPersonFilterChange,
   onNewMeeting,
+  importCenter,
   onStartProjectMinutes,
   onOpenProjectMinutes,
   onOpenSuiteProject,
@@ -927,6 +931,27 @@ export const MeetingList: React.FC<MeetingListProps> = ({
           description={t("meetings.projects.newMeetingHint")}
           testId="projects-new-meeting"
           onClick={() => onNewMeeting(folderId, selection)}
+        />
+      )}
+      {importCenter && (
+        <IconAction
+          size="sm"
+          icon={Import}
+          label={
+            importCenter.neue > 0
+              ? t("meetings.importCenter.buttonNew", {
+                  count: importCenter.neue,
+                })
+              : t("meetings.importCenter.button")
+          }
+          description={t("meetings.importCenter.buttonHint")}
+          testId="projects-import"
+          badge={
+            importCenter.neue > 99 ? "99+" : importCenter.neue || undefined
+          }
+          badgeTone="info"
+          badgeTestId="projects-import-count"
+          onClick={importCenter.onOpen}
         />
       )}
       {onAsk && (

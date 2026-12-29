@@ -59,6 +59,8 @@ import { ChatPanel } from "./chat/ChatPanel";
 import { EMPTY_SCOPE } from "./chat/ScopeChips";
 import type { PersonRef } from "./people/PersonPopover";
 import { useImportDrop, useMeetingImport } from "./useMeetingImport";
+import { ImportCenterDialog } from "./sources/ImportCenterDialog";
+import { useImportCenter } from "./sources/useImportCenter";
 import { useSlidesBackground } from "./slides/useSlidesBackground";
 import { useSelectedProject } from "./projects/selectedProject";
 import { findMeeting } from "./findMeeting";
@@ -318,21 +320,27 @@ export const MeetingsSettings: React.FC = () => {
   // Link ihn statt eine neue Besprechung anzulegen.
   const emptyTarget =
     selected !== null && isEmptyEntry(selected) ? selected : null;
-  const importer = useMeetingImport(
-    useCallback(
-      (meeting: Meeting) => {
-        // Ein Ziel bleibt gewaehlt (und zeigt jetzt den Import), auch waehrend einer
-        // Aufnahme: es ist ja die Besprechung, die der Nutzer ansieht.
-        const isTarget = selectedRef.current?.id === meeting.id;
-        if (recordingActiveRef.current && !isTarget) return;
-        select(meeting);
-        setCenterTab("transcript");
-      },
-      [select, setCenterTab],
-    ),
-    emptyTarget,
+  const showImported = useCallback(
+    (meeting: Meeting) => {
+      // Ein Ziel bleibt gewaehlt (und zeigt jetzt den Import), auch waehrend einer
+      // Aufnahme: es ist ja die Besprechung, die der Nutzer ansieht.
+      const isTarget = selectedRef.current?.id === meeting.id;
+      if (recordingActiveRef.current && !isTarget) return;
+      select(meeting);
+      setCenterTab("transcript");
+    },
+    [select, setCenterTab],
   );
-  const dropOver = useImportDrop(importer.ask);
+  const importer = useMeetingImport(showImported, emptyTarget);
+  // lva#1344: „Importieren“ oben in der Leiste (Dateien und Aufnahmeordner).
+  const importCenter = useImportCenter({
+    onOpenMeeting: showImported,
+    onOther: (paths) => void importer.ask(paths),
+  });
+  const dropOver = useImportDrop((paths) => {
+    if (importCenter.offen) importCenter.hinzufuegen(paths);
+    else void importer.ask(paths);
+  });
 
   /**
    * G1 (#70): legt einen leeren Eintrag an (Notizblock ohne Audio und Quelle),
@@ -932,6 +940,10 @@ export const MeetingsSettings: React.FC = () => {
             personFilter={personFilter}
             onPersonFilterChange={setPersonFilter}
             onNewMeeting={(folderId, view) => void createEmpty(folderId, view)}
+            importCenter={{
+              neue: importCenter.neue,
+              onOpen: importCenter.oeffnen,
+            }}
             onStartProjectMinutes={(request) =>
               void startProjectMinutes(request)
             }
@@ -1010,6 +1022,7 @@ export const MeetingsSettings: React.FC = () => {
         }
       />
       {importer.dialog}
+      <ImportCenterDialog center={importCenter} folders={projects.folders} />
       <DragGhost drag={drag.drag} />
       <YoutubeLinkHost onCreated={select} target={emptyTarget} />
       {command.open && (
