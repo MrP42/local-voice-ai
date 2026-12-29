@@ -628,8 +628,8 @@ pub async fn voice_call_chat(
             .map_err(|_| diagnose::Code::SchutzGesperrt.fehler())?;
         tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
         if let Some(lauf) = &stimme {
-            lauf.ausliefern(&antwort, projekt::StimmText::Satz(Some(0)));
-            lauf.ausliefern(&antwort, projekt::StimmText::Zeile);
+            lauf.text_freigeben(&antwort, projekt::StimmText::Satz(Some(0)));
+            lauf.text_freigeben(&antwort, projekt::StimmText::Zeile);
         }
         direkte_antwort(&app, &request_id, &antwort, "sentence");
         return Ok(antwort);
@@ -742,7 +742,7 @@ pub async fn voice_call_chat(
         Arc::new(move |text: String| {
             let mut i = index.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(lauf) = &stimme {
-                lauf.ausliefern(&text, projekt::StimmText::Satz(Some(*i)));
+                lauf.text_freigeben(&text, projekt::StimmText::Satz(Some(*i)));
             }
             let _ = app.emit(
                 EVENT,
@@ -847,7 +847,7 @@ pub async fn voice_call_chat(
                 return Err(diagnose::Code::SchutzGesperrt.fehler());
             }
             if let Some(lauf) = &stimme {
-                lauf.ausliefern(&freigegeben, projekt::StimmText::Zeile);
+                lauf.text_freigeben(&freigegeben, projekt::StimmText::Zeile);
             }
             tor::ausgabe_merken(conversation_id.as_deref(), &freigegeben);
             let _ = app.emit(
@@ -1836,10 +1836,12 @@ mod tests {
             rumpf.contains("teile: Option<Vec<AusspracheTeil>>"),
             "`teile` ist optional: alte Aufrufe ohne `teile` laufen weiter"
         );
+        // Zeilenumbrüche von rustfmt sind ohne Belang.
+        let rumpf: String = rumpf.split_whitespace().collect();
         let schritte = [
-            "schutz_fuer(&text, teile.as_deref())?",
+            "schutz_fuer(&text,teile.as_deref())?",
             "synth_anmelden(",
-            "tts.synthesize_wav(&text, &schutz, Some(&cancel), Some(&pruefung))",
+            "tts.synthesize_wav(&text,&schutz,Some(&cancel),Some(&pruefung))",
             "synth_abmelden(",
             "cancel.load(",
             "B64.encode(",

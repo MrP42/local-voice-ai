@@ -94,7 +94,7 @@ pub(super) struct StimmLauf {
 }
 
 impl StimmLauf {
-    pub(super) fn ausliefern(&self, text: &str, art: StimmText) {
+    pub(super) fn text_freigeben(&self, text: &str, art: StimmText) {
         let Some(frei) = &self.frei else { return };
         let mut frei = frei.lock().unwrap_or_else(|e| e.into_inner());
         let liste = match art {

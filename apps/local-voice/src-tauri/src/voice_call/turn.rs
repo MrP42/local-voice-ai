@@ -216,8 +216,8 @@ pub async fn voice_call_turn(
             .map_err(|_| Code::SchutzGesperrt.fehler())?;
         tor::ausgabe_merken(conversation_id.as_deref(), &antwort);
         if let Some(lauf) = &stimme {
-            lauf.ausliefern(&antwort, StimmText::Satz(None));
-            lauf.ausliefern(&antwort, StimmText::Zeile);
+            lauf.text_freigeben(&antwort, StimmText::Satz(None));
+            lauf.text_freigeben(&antwort, StimmText::Zeile);
         }
         super::direkte_antwort(&app, &request_id, &antwort, "delta");
         return Ok(antwort);
@@ -270,7 +270,7 @@ pub async fn voice_call_turn(
             };
             if let Some(lauf) = &stimme {
                 for satz in &strom.prosa_stuecke()[vorher..] {
-                    lauf.ausliefern(satz, StimmText::Satz(None));
+                    lauf.text_freigeben(satz, StimmText::Satz(None));
                 }
             }
             let _ = app.emit(
@@ -342,9 +342,9 @@ pub async fn voice_call_turn(
                 if let Some(lauf) = &stimme {
                     let strom = tor_strom.lock().unwrap_or_else(|e| e.into_inner());
                     for satz in strom.prosa_stuecke() {
-                        lauf.ausliefern(satz, StimmText::Satz(None));
+                        lauf.text_freigeben(satz, StimmText::Satz(None));
                     }
-                    lauf.ausliefern(&prosa, StimmText::Zeile);
+                    lauf.text_freigeben(&prosa, StimmText::Zeile);
                 }
             }
             if !hinaus.is_empty() {

@@ -1983,8 +1983,8 @@ fn netzstimme_abbruch_verdraengung_und_spaetere_bindung() {
         let p = |satz| stimmpruefung(&store, &s.tor, Some(&g), Some(id), text, satz);
         let anmelden = || {
             let lauf = freie_stimme_aus_speicher(&store, id, Some(&g)).unwrap();
-            lauf.ausliefern(text, StimmText::Satz(Some(0)));
-            lauf.ausliefern(text, StimmText::Zeile);
+            lauf.text_freigeben(text, StimmText::Satz(Some(0)));
+            lauf.text_freigeben(text, StimmText::Zeile);
         };
         anmelden();
         beide_stimmen(text, &p(true), &p(false), true).await;
@@ -2277,8 +2277,8 @@ fn netzstimme_gleicher_satz_im_projekt_und_im_freien_lauf() {
         netzhaeppchen(text, &projekt, false).await;
         let id = "pt-kurz-frei";
         let lauf = freie_stimme_aus_speicher(&store, id, Some(&frei)).unwrap();
-        lauf.ausliefern(text, StimmText::Satz(Some(0)));
-        lauf.ausliefern(text, StimmText::Zeile);
+        lauf.text_freigeben(text, StimmText::Satz(Some(0)));
+        lauf.text_freigeben(text, StimmText::Zeile);
         let p = |satz| stimmpruefung(&store, &s.tor, Some(&frei), Some(id), text, satz);
         beide_stimmen(text, &p(true), &p(false), true).await;
         let fremd = |satz| stimmpruefung(&store, &s.tor, Some(&g), Some(id), text, satz);
@@ -2320,10 +2320,10 @@ fn netzstimme_freier_lauf_und_alte_zeile_nur_mit_nachweis() {
             let lauf = freie_stimme_aus_speicher(&store, id, gespraech).unwrap();
             let p = |satz| stimmpruefung(&store, &s.tor, gespraech, Some(id), text, satz);
             beide_stimmen(text, &p(true), &p(false), false).await;
-            lauf.ausliefern(text, StimmText::Satz(Some(0)));
+            lauf.text_freigeben(text, StimmText::Satz(Some(0)));
             assert!(!p(false).netz_erlaubt().await);
             let teil = "Wenn die erste Frage geklärt ist,";
-            lauf.ausliefern(teil, StimmText::Satz(None));
+            lauf.text_freigeben(teil, StimmText::Satz(None));
             let pruefe = |wortlaut: &str| {
                 StimmPruefung::zuordnen(
                     Some(store.clone()),
@@ -2341,7 +2341,7 @@ fn netzstimme_freier_lauf_und_alte_zeile_nur_mit_nachweis() {
                 false,
             )
             .await;
-            lauf.ausliefern(text, StimmText::Zeile);
+            lauf.text_freigeben(text, StimmText::Zeile);
             beide_stimmen(text, &p(true), &p(false), true).await;
             let fremd = |satz| stimmpruefung(&store, &s.tor, gespraech, Some(id), FREMD, satz);
             beide_stimmen(FREMD, &fremd(true), &fremd(false), false).await;

@@ -524,6 +524,13 @@ impl R {
         assert_eq!(self.abrufe.load(Ordering::SeqCst), 0);
     }
 
+    /// Nach einem Halt: `lauf` holt den Abrufer genau einmal, bevor es anhält; das Fortsetzen darf ihn
+    /// kein zweites Mal holen.
+    fn kein_web_nach_dem_halt(&self) {
+        assert_eq!(self.suche.anzahl(), 0);
+        assert_eq!(self.abrufe.load(Ordering::SeqCst), 1);
+    }
+
     async fn start(&self) -> LaufAntwort {
         self.dienst
             .starten_mit_kontext(FRAGE, "m", Datenklasse::Internal, Some(self.p.clone()))
@@ -1097,7 +1104,7 @@ async fn personal_oder_art9_nach_dem_halt_sperrt_auch_die_freigabe() {
             .await;
         assert_eq!(ohne.code.as_deref(), Some(CODE_KLASSE));
         assert!(r.dienst.freigaben().is_empty());
-        r.kein_web();
+        r.kein_web_nach_dem_halt();
         assert_eq!(r.gespeichert().await, 0);
     }
 }
@@ -1337,7 +1344,7 @@ async fn zielwechsel_auf_eine_cloud_nach_dem_halt_bei_persoenlichen_inhalten() {
     r.e.ziele.setzen(ziel(false));
     let a = r.senden(&id, &["a1"]).await.unwrap();
     assert_eq!(a.code.as_deref(), Some(CODE_KLASSE), "{a:?}");
-    r.kein_web();
+    r.kein_web_nach_dem_halt();
     assert_eq!(r.weg.zaehl(), 1);
     assert_eq!(r.e.tor.offene_laeufe(), 0);
 }
