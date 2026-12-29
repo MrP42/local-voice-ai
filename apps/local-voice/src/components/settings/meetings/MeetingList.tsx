@@ -667,7 +667,7 @@ export const MeetingList: React.FC<MeetingListProps> = ({
             ? "cursor-not-allowed opacity-50"
             : "cursor-pointer"
         } ${nested ? "ms-5" : ""} ${
-          dragging && drag.drag?.meeting.id === meeting.id
+          dragging && drag.drag?.item.id === meeting.id
             ? "border-logo-primary/60 opacity-50"
             : isSelected
               ? "border-transparent bg-logo-primary/15"

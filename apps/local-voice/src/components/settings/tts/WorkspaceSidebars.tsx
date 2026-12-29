@@ -165,6 +165,12 @@ export const PagesSidebar: React.FC<{
   onBack?: () => void;
   /** Eine Seite wurde bewusst geöffnet (Zeile, Weiterlesen, Hörbuch, KI-Dokument). */
   onOpened?: () => void;
+  /** Ziehen einer Seite auf ein Projekt beginnen (lva#1242). */
+  onRowPointerDown?: (event: React.PointerEvent, page: PageInfo) => void;
+  /** Nach einem Ziehen: den folgenden Klick schlucken (`true`). */
+  consumeRowClick?: () => boolean;
+  /** Die gerade gezogene Seite. */
+  draggingId?: string;
 }> = ({
   pages,
   activeId,
@@ -185,6 +191,9 @@ export const PagesSidebar: React.FC<{
   mobileLevel = "reader",
   onBack,
   onOpened,
+  onRowPointerDown,
+  consumeRowClick,
+  draggingId,
 }) => {
   const { t, i18n } = useTranslation();
   const shown = visibleIds
@@ -293,12 +302,17 @@ export const PagesSidebar: React.FC<{
         <div
           key={page.id}
           data-page-row={page.id}
-          className={`tts-pages__list group relative flex items-center gap-1 rounded-md px-2 py-1.5 cursor-pointer transition-colors has-[[data-page-open]:focus-visible]:ring-2 has-[[data-page-open]:focus-visible]:ring-inset has-[[data-page-open]:focus-visible]:ring-logo-primary/60 ${
+          className={`tts-pages__list group relative flex items-center gap-1 rounded-md px-2 py-1.5 cursor-pointer select-none transition-colors${
+            draggingId === page.id ? " opacity-50" : ""
+          } has-[[data-page-open]:focus-visible]:ring-2 has-[[data-page-open]:focus-visible]:ring-inset has-[[data-page-open]:focus-visible]:ring-logo-primary/60 ${
             page.id === activeId
               ? "bg-logo-primary/15 text-text"
               : "text-text/70 hover:bg-mid-gray/15 hover:text-text"
           }`}
+          data-dragging={draggingId === page.id ? "true" : undefined}
+          onPointerDown={(e) => onRowPointerDown?.(e, page)}
           onClick={() => {
+            if (consumeRowClick?.()) return;
             onSelect(page.id);
             onOpened?.();
           }}

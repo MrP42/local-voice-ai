@@ -37,6 +37,8 @@ import {
   TtsHelpDock,
 } from "./WorkspaceSidebars";
 import { ReaderFolders } from "./ReaderFolders";
+import { usePointerDrag } from "../meetings/projects/useMeetingDrag";
+import { DragGhost } from "../meetings/projects/DragGhost";
 import { useReaderFolders } from "./useReaderFolders";
 import {
   BookFolderGroups,
@@ -1371,6 +1373,23 @@ export const TtsSettings = () => {
       t,
     ],
   );
+  // Seiten per Ziehen auf ein Projekt legen (lva#1242), wie Besprechungen in
+  // „Gespräche“. Eine Seite kann in mehreren Projekten stehen: Ziehen legt sie
+  // dazu und nimmt sie nirgends heraus.
+  const pageDrag = usePointerDrag<PageInfo>((page, target) => {
+    const projectId = projectIdOf(target);
+    if (!projectId) return;
+    if (readerFolders.projectPages.get(projectId)?.has(page.id)) return;
+    void (async () => {
+      try {
+        auspacken(await commands.projektSeiteZuordnen(projectId, page.id));
+        meldeProjekte("projekte");
+        await readerFolders.reloadProjects();
+      } catch (e) {
+        toast.error(fehlerText(e, t));
+      }
+    })();
+  });
   // Schmal (≤ 620 px): drei Ebenen Ordner → Liste → Reader (lva#365 P1b). Wer
   // Vorlesen wieder öffnet, landet im Reader, wo er aufgehört hat.
   const narrow = useSyncExternalStore(
@@ -5345,6 +5364,8 @@ export const TtsSettings = () => {
                 onQuery={readerFolders.setQuery}
                 list={list}
                 listOpen={readerFolders.listOpen}
+                dragging={pageDrag.drag !== null}
+                dropKey={pageDrag.drag?.target ?? null}
                 pages={pages}
                 recentIds={readerFolders.recentIds}
                 activeId={activePage}
@@ -5355,8 +5376,12 @@ export const TtsSettings = () => {
               />
             )}
             pageMenuExtra={pageProjectMenu}
+            onRowPointerDown={pageDrag.start}
+            consumeRowClick={pageDrag.consumeClick}
+            draggingId={pageDrag.drag?.item.id}
           />
         )}
+        <DragGhost drag={pageDrag.drag} alwaysAdd />
         {pagesCollapsed !== "1" && !inLibrary && (
           <ResizeHandle
             testId="resize-pages"
