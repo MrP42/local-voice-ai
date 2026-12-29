@@ -91,7 +91,7 @@ pub(crate) fn is_volume_unsupported(err: &io::Error) -> bool {
 }
 
 /// Symbolischer Link oder (unter Windows) irgendein Reparse-Punkt.
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }

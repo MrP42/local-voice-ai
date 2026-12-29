@@ -9009,6 +9009,22 @@ async libraryMergeAudio(targetId: string, sourceIds: string[], replace: boolean)
     else return { status: "error", error: e  as any };
 }
 },
+async libraryMergePreview(req: MergeRequest) : Promise<Result<MergePreview, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_merge_preview", { req }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async libraryMergeCopy(req: MergeRequest, token: string) : Promise<Result<LibraryBook, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("library_merge_copy", { req, token }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * Gesamter gespeicherter Fortschritt (Schlüssel → JSON-Text).
  */
@@ -14696,6 +14712,11 @@ participant_ids: string[] | null;
  * Projekte (Ordner-IDs).
  */
 folder_ids: string[] | null }
+export type MergeLeftOut = { book: string; art: string; name: string }
+export type MergePart = { id: string; title: string; tracks: number; bytes: number }
+export type MergePreview = { order: MergePart[]; text: string | null; left_out: MergeLeftOut[]; token: string }
+export type MergeRequest = { sources: MergeSource[]; text_from: string | null; title: string }
+export type MergeSource = { id: string; folder: string | null }
 /**
  * Ereignis eines Protokoll-Laufs. `code` von `Failed` ist einer der Codes aus
  * `minutes::ALL_CODES`; die Oberflaeche uebersetzt ihn. Ein abgewiesener zweiter

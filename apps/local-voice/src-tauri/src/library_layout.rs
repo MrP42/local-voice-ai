@@ -166,7 +166,7 @@ fn vorhanden(pfad: &Path) -> bool {
 /// Ist der Name frei? Nur „nicht gefunden“ ist frei; jeder andere Fehler bricht ab
 /// (lva#1250), sonst suchten die Schleifen nach einem freien Namen bei einem
 /// dauerhaften Fehler (gesperrter Ordner) endlos weiter.
-fn frei(pfad: &Path) -> Result<bool, String> {
+pub(crate) fn frei(pfad: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(pfad) {
         Ok(_) => Ok(false),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
@@ -212,7 +212,7 @@ pub fn schreibe_atomar(pfad: &Path, bytes: &[u8]) -> Result<(), String> {
 /// Cloud-Laufwerke); das wird ohne Inhalt geloggt, und wer sich darauf stützen würde,
 /// behält seine Rückfallkopien (der Papierkorb des Zurückspielens wird nie geleert).
 /// Jeder andere Fehler, auch ein verweigerter Zugriff, ist ein Fehler.
-fn ordner_sync(dir: &Path) -> Result<bool, String> {
+pub(crate) fn ordner_sync(dir: &Path) -> Result<bool, String> {
     #[cfg(test)]
     if OHNE_SYNC.with(|o| o.get()) {
         return Ok(false);
@@ -1434,6 +1434,11 @@ fn laufwerk_meldung(grund: &str) -> String {
 /// Kennung eines gewöhnlichen Ordners; eine Verknüpfung oder ein Nicht-Ordner ist ein Fehler.
 /// Unter Windows wird das Laufwerk zuerst geprüft, damit auch ein Lesefehler auf einem
 /// Netzlaufwerk den verständlichen Hinweis bekommt.
+pub(crate) fn ordner_token(pfad: &Path) -> Result<String, String> {
+    let Kennung(volume, id) = ordner_kennung(pfad)?;
+    Ok(format!("{volume:016x}-{id:032x}"))
+}
+
 fn ordner_kennung(pfad: &Path) -> Result<Kennung, String> {
     #[cfg(windows)]
     if let Some(grund) = netzlaufwerk(pfad) {

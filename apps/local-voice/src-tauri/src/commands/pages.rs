@@ -419,7 +419,10 @@ pub(crate) fn load_index(app: &AppHandle) -> Result<PagesIndex, String> {
     // Ein zerstörter Index (Absturz beim Schreiben) darf die Seiten nicht
     // verstecken: dann wird er aus den vorhandenen Ordnern neu aufgebaut.
     match serde_json::from_str(&raw) {
-        Ok(index) => Ok(index),
+        Ok(mut index) => {
+            crate::library::merge_copy::hide_pending(&data_root(app)?, &mut index);
+            Ok(index)
+        }
         Err(e) => {
             log::warn!("pages index unreadable ({e}) — rebuilding from folders");
             // Auch Seiten im Buch-Ordner (lva#365) gehören dazu, mit ihrem Buch.
