@@ -557,11 +557,18 @@ fn journal(e: &Env, id: &str) -> std::path::PathBuf {
 
 async fn neu_oeffnen(e: &Env) -> ProjektDienst {
     let quellen = Arc::new(ProdQuellen::neu(e.store.clone(), || Ok(Vec::new())));
-    let rstore = RechercheStore::open(e.dir.path().join("recherche.db")).await.unwrap();
-    ProjektDienst::open(e.dir.path().join("projekte.db"), quellen, rstore, lokaler_principal())
+    let rstore = RechercheStore::open(e.dir.path().join("recherche.db"))
         .await
-        .unwrap()
-        .with_ablage(e.dir.path())
+        .unwrap();
+    ProjektDienst::open(
+        e.dir.path().join("projekte.db"),
+        quellen,
+        rstore,
+        lokaler_principal(),
+    )
+    .await
+    .unwrap()
+    .with_ablage(e.dir.path())
 }
 
 async fn abbruch(e: &mut Env, id: &str, stelle: &'static str) {
@@ -590,7 +597,11 @@ async fn wiederanlauf_an_jeder_schreibgrenze() {
         let d = neu_oeffnen(&e).await;
         let danach = d.projekt(&id).await.unwrap();
         assert_eq!(danach.title, "Neu");
-        let erwartet = if projekt == "Alt" { p.revision + 1 } else { p.revision };
+        let erwartet = if projekt == "Alt" {
+            p.revision + 1
+        } else {
+            p.revision
+        };
         assert_eq!(danach.revision, erwartet);
         assert_eq!(verweise(&e), [("Neu".into(), Some(id.clone()))]);
         assert!(!journal(&e, &id).exists());
@@ -617,7 +628,11 @@ async fn beschaedigtes_journal_bleibt_ohne_schreibzugriff_sichtbar() {
         abbruch(&mut e, &id, "journal").await;
         let pfad = journal(&e, &id);
         let roh = std::fs::read_to_string(&pfad).unwrap();
-        let kaputt = if zerstoert { "{".to_owned() } else { roh.replace("Neu", "Falsch") };
+        let kaputt = if zerstoert {
+            "{".to_owned()
+        } else {
+            roh.replace("Neu", "Falsch")
+        };
         std::fs::write(&pfad, &kaputt).unwrap();
         let d = neu_oeffnen(&e).await;
         assert_eq!(d.projekt(&id).await.unwrap().title, "Alt");
@@ -626,7 +641,10 @@ async fn beschaedigtes_journal_bleibt_ohne_schreibzugriff_sichtbar() {
         assert!(k.beschaedigt);
         assert_eq!(k.projekt_id, id);
         assert!(k.alt.is_none() && k.neu.is_none());
-        assert!(d.umbenennung_klaeren(&id, "Alt", "Alt", "Neu").await.is_err());
+        assert!(d
+            .umbenennung_klaeren(&id, "Alt", "Alt", "Neu")
+            .await
+            .is_err());
         assert_eq!(std::fs::read_to_string(pfad).unwrap(), kaputt);
     }
 }
@@ -638,7 +656,10 @@ async fn dritter_name_auf_jeder_seite_nur_mit_ausdruecklicher_wahl() {
         abbruch(&mut e, &id, "ordner").await;
         let (p, o, ziel) = if projekt {
             let rev = e.projekte.projekt(&id).await.unwrap().revision.to_string();
-            e.projekte.einstellungen(&id, "Dritter", "", false, &rev).await.unwrap();
+            e.projekte
+                .einstellungen(&id, "Dritter", "", false, &rev)
+                .await
+                .unwrap();
             ("Dritter", "Neu", "Alt")
         } else {
             e.store.folder_save(Some(&oid), "Dritter", None).unwrap();
@@ -654,7 +675,10 @@ async fn dritter_name_auf_jeder_seite_nur_mit_ausdruecklicher_wahl() {
         assert_eq!(k.alt.as_deref(), Some("Alt"));
         assert_eq!(k.neu.as_deref(), Some("Neu"));
         assert!(d.umbenennung_klaeren(&id, p, o, "Fremd").await.is_err());
-        assert!(d.umbenennung_klaeren(&id, p, "Veraltet", ziel).await.is_err());
+        assert!(d
+            .umbenennung_klaeren(&id, p, "Veraltet", ziel)
+            .await
+            .is_err());
         d.umbenennung_klaeren(&id, p, o, ziel).await.unwrap();
         assert_eq!(d.projekt(&id).await.unwrap().title, ziel);
         assert_eq!(verweise(&e)[0].0, ziel);
@@ -667,7 +691,8 @@ fn projektfehler(e: &Env) {
     conn.execute_batch(
         "CREATE TRIGGER fehler BEFORE UPDATE OF title ON projekte
          BEGIN SELECT RAISE(ABORT, 'Testfehler'); END;",
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 #[tokio::test]
@@ -678,7 +703,9 @@ async fn projektfehler_nach_ordner_commit_nimmt_nur_namen_zurueck() {
     e.projekte.umbenennungsschritt = Some(Box::new(move |schritt| {
         if schritt == "ordner" {
             assert_eq!(store.folders_list().unwrap()[0].name, "Neu");
-            store.folder_save(Some(&oid), "Neu", Some("#334455")).unwrap();
+            store
+                .folder_save(Some(&oid), "Neu", Some("#334455"))
+                .unwrap();
         }
         Ok(())
     }));
@@ -701,7 +728,9 @@ async fn gespraeche_wechsel_vor_ruecknahme_bleibt_konflikt() {
                 if verweis {
                     store.ordner_projekt_setzen(&oid, None).unwrap();
                 } else {
-                    store.folder_save(Some(&oid), "Dritter", Some("#334455")).unwrap();
+                    store
+                        .folder_save(Some(&oid), "Dritter", Some("#334455"))
+                        .unwrap();
                 }
             }
             Ok(())
@@ -718,7 +747,10 @@ async fn gespraeche_wechsel_vor_ruecknahme_bleibt_konflikt() {
             assert_eq!(verweise(&e), [("Neu".into(), None)]);
         } else {
             assert_eq!(verweise(&e), [("Dritter".into(), Some(id))]);
-            assert_eq!(e.store.folders_list().unwrap()[0].color.as_deref(), Some("#334455"));
+            assert_eq!(
+                e.store.folders_list().unwrap()[0].color.as_deref(),
+                Some("#334455")
+            );
         }
     }
 }
@@ -733,7 +765,9 @@ async fn gespraeche_wechsel_vor_ordnerschreiben_verhindert_aenderung() {
                 if verweis {
                     store.ordner_projekt_setzen(&oid, None).unwrap();
                 } else {
-                    store.folder_save(Some(&oid), "Dritter", Some("#334455")).unwrap();
+                    store
+                        .folder_save(Some(&oid), "Dritter", Some("#334455"))
+                        .unwrap();
                 }
             }
             Ok(())
@@ -759,7 +793,9 @@ async fn farbwechsel_vor_ordnerschreiben_bleibt_erhalten() {
     let store = e.store.clone();
     e.projekte.umbenennungsschritt = Some(Box::new(move |schritt| {
         if schritt == "journal" {
-            store.folder_save(Some(&oid), "Alt", Some("#334455")).unwrap();
+            store
+                .folder_save(Some(&oid), "Alt", Some("#334455"))
+                .unwrap();
         }
         Ok(())
     }));
@@ -773,10 +809,14 @@ async fn farbwechsel_vor_ordnerschreiben_bleibt_erhalten() {
 async fn archiviertes_projekt_schreibt_keinen_ordner() {
     let (e, id, _) = namenspaar().await;
     e.projekte.archivieren_fuer_test(&id).await.unwrap();
-    e.store.get_connection().unwrap().execute_batch(
-        "CREATE TRIGGER fehler BEFORE UPDATE ON meeting_folders
+    e.store
+        .get_connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fehler BEFORE UPDATE ON meeting_folders
          BEGIN SELECT RAISE(ABORT, 'Kein Ordnerschreiben erlaubt'); END;",
-    ).unwrap();
+        )
+        .unwrap();
     let err = e.projekte.umbenennen(&id, "Neu").await.unwrap_err();
     assert_eq!(err.code, "projekte.archived");
     assert_eq!(verweise(&e)[0].0, "Alt");

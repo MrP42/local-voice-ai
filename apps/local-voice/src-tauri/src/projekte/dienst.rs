@@ -263,7 +263,10 @@ struct Umbenennung {
 }
 
 fn umbenennungskonflikt() -> Fehler {
-    Fehler::neu("projekte.conflict", "Umbenennung offen. Bitte den Namenskonflikt klären.")
+    Fehler::neu(
+        "projekte.conflict",
+        "Umbenennung offen. Bitte den Namenskonflikt klären.",
+    )
 }
 
 fn name_pruefen(name: &str) -> Res<()> {
@@ -279,7 +282,10 @@ fn name_pruefen(name: &str) -> Res<()> {
 
 impl Umbenennung {
     fn lesen(pfad: &Path, id: &str) -> Res<Self> {
-        if !fs::symlink_metadata(pfad).map_err(Fehler::speicher)?.is_file() {
+        if !fs::symlink_metadata(pfad)
+            .map_err(Fehler::speicher)?
+            .is_file()
+        {
             return Err(umbenennungskonflikt());
         }
         let roh = fs::read_to_string(pfad).map_err(Fehler::speicher)?;
@@ -293,7 +299,9 @@ impl Umbenennung {
             || !id_gueltig(&v.ordner_id)
             || v.alt.is_empty()
             || name_pruefen(&v.neu).is_err()
-            || v.wahl.as_ref().is_some_and(|w| w.ziel != v.alt && w.ziel != v.neu)
+            || v.wahl
+                .as_ref()
+                .is_some_and(|w| w.ziel != v.alt && w.ziel != v.neu)
         {
             return Err(umbenennungskonflikt());
         }
@@ -316,14 +324,18 @@ impl Umbenennung {
     }
 
     fn ziel(&self) -> &str {
-        self.wahl.as_ref().map_or(self.neu.as_str(), |w| w.ziel.as_str())
+        self.wahl
+            .as_ref()
+            .map_or(self.neu.as_str(), |w| w.ziel.as_str())
     }
 
     fn passt(&self, projekt: &str, ordner: &str) -> bool {
-        let (p, o) = self.wahl.as_ref().map_or(
-            (self.alt.as_str(), self.alt.as_str()),
-            |w| (w.projekt.as_str(), w.ordner.as_str()),
-        );
+        let (p, o) = self
+            .wahl
+            .as_ref()
+            .map_or((self.alt.as_str(), self.alt.as_str()), |w| {
+                (w.projekt.as_str(), w.ordner.as_str())
+            });
         (projekt == p || projekt == self.ziel()) && (ordner == o || ordner == self.ziel())
     }
 }
@@ -692,12 +704,21 @@ impl ProjektDienst {
         if alt.archived {
             return Err(ProjektFehler::Archiviert.into());
         }
-        if !suite_id_gueltig(id) || self.journal_pfad(id).try_exists().map_err(Fehler::speicher)? {
+        if !suite_id_gueltig(id)
+            || self
+                .journal_pfad(id)
+                .try_exists()
+                .map_err(Fehler::speicher)?
+        {
             return Err(umbenennungskonflikt());
         }
         let ordner = self.quellen.ordner().map_err(quelle)?;
         // Bei mehreren Verweisen: der Ordner mit dem bisherigen Namen, sonst der erste.
-        let verwiesen = || ordner.iter().filter(|o| o.projekt_id.as_deref() == Some(id));
+        let verwiesen = || {
+            ordner
+                .iter()
+                .filter(|o| o.projekt_id.as_deref() == Some(id))
+        };
         let eigener = verwiesen()
             .find(|o| gemeinsam::name_schluessel(&o.name) == gemeinsam::name_schluessel(&alt.title))
             .or_else(|| verwiesen().next());
@@ -747,9 +768,12 @@ impl ProjektDienst {
         let neu = gemeinsam::name_schluessel(name);
         let ordner = self.quellen.ordner().map_err(quelle)?;
         let projekte = self.verz.projekte_auflisten(&self.principal, false).await?;
-        if ordner.iter().any(|o| {
-            Some(o.id.as_str()) != ordner_id && gemeinsam::name_schluessel(&o.name) == neu
-        }) || projekte.iter().any(|p| p.id != id && gemeinsam::name_schluessel(&p.title) == neu)
+        if ordner
+            .iter()
+            .any(|o| Some(o.id.as_str()) != ordner_id && gemeinsam::name_schluessel(&o.name) == neu)
+            || projekte
+                .iter()
+                .any(|p| p.id != id && gemeinsam::name_schluessel(&p.title) == neu)
         {
             return Err(Fehler::neu("folder_name_taken", "Den Namen gibt es schon."));
         }
@@ -807,7 +831,11 @@ impl ProjektDienst {
                 .quellen
                 .ordner_umbenennen(&ordner.id, &alt.id, &ordner.name, &ziel)
             {
-                if erstversuch && self.verknuepfter_ordner(&v).is_ok_and(|o| o.name == ordner.name) {
+                if erstversuch
+                    && self
+                        .verknuepfter_ordner(&v)
+                        .is_ok_and(|o| o.name == ordner.name)
+                {
                     fs::remove_file(&pfad).map_err(Fehler::speicher)?;
                     return Err(quelle(e));
                 }
@@ -831,9 +859,11 @@ impl ProjektDienst {
                     let unveraendert = self.projekt(&alt.id).await.is_ok_and(|p| {
                         p.title == alt.title && p.revision == alt.revision && !p.archived
                     });
-                    if erstversuch && unveraendert
+                    if erstversuch
+                        && unveraendert
                         && (!ordner_geaendert
-                            || self.quellen
+                            || self
+                                .quellen
                                 .ordner_umbenennen(&ordner.id, &alt.id, &ziel, &ordner.name)
                                 .is_ok())
                     {
@@ -870,8 +900,12 @@ impl ProjektDienst {
             if v.konflikt {
                 continue;
             }
-            let Ok(p) = self.projekt(&id).await else { continue };
-            let Ok(o) = self.verknuepfter_ordner(&v) else { continue };
+            let Ok(p) = self.projekt(&id).await else {
+                continue;
+            };
+            let Ok(o) = self.verknuepfter_ordner(&v) else {
+                continue;
+            };
             if let Err(e) = self.umbenennung_ausfuehren(v, p, &o, false).await {
                 self.protokoll("umbenennen", &id, "fehler", e.code);
             }
@@ -890,7 +924,11 @@ impl ProjektDienst {
         for id in ids {
             let v = Umbenennung::lesen(&self.journal_pfad(&id), &id).ok();
             let ordner_name = v.as_ref().and_then(|v| {
-                ordner.as_ref()?.iter().find(|o| o.id == v.ordner_id).map(|o| o.name.clone())
+                ordner
+                    .as_ref()?
+                    .iter()
+                    .find(|o| o.id == v.ordner_id)
+                    .map(|o| o.name.clone())
             });
             konflikte.push(UmbenennungsKonflikt {
                 projekt_name: self.projekt(&id).await.ok().map(|p| p.title),
