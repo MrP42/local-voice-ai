@@ -52,6 +52,19 @@ const rowOf = (page: Page, id: string) =>
 const chipOf = (page: Page, id: string) =>
   rowOf(page, id).getByTestId("queue-chip");
 
+/** Seit #1024 (Bedienspalte entfällt) steht der Platz der gewählten Datei in
+ *  der Fortschrittszeile (lva#1025), Vorziehen/Entfernen in deren Liste. */
+const line = (page: Page) => page.getByTestId("progress-line");
+const placeOf = (page: Page) => line(page).getByTestId("progress-line-place");
+const queueItem = async (page: Page, id: string) => {
+  const toggle = line(page).getByTestId("progress-line-queue");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true")
+    await toggle.click();
+  return line(page).locator(
+    `[data-testid="progress-line-queue-item"][data-meeting-id="${id}"]`,
+  );
+};
+
 const snapshot = (page: Page) =>
   page.evaluate(() => (window as any).__queueSnapshot());
 
@@ -156,16 +169,12 @@ test("waehrend A transkribiert: zwei weitere Dateien in einem Zug -> wartend mit
   await expect(page.getByTestId("status-chip")).toHaveText(
     "Wartet · Platz 1 von 2",
   );
-  const panel = page.getByTestId("queue-panel");
-  await expect(panel).toBeVisible();
-  await expect(panel.getByTestId("queue-place")).toHaveText(
-    "Wartet · Platz 1 von 2",
-  );
-  await expect(panel.getByTestId("queue-reason")).toContainText(
-    "Eine andere Transkription läuft",
-  );
+  await expect(placeOf(page)).toContainText("Wartet · Platz 1 von 2");
+  await expect(placeOf(page)).toContainText("Eine andere Transkription läuft");
   // Platz 1: nach vorn ziehen ist nichts mehr zu tun.
-  await expect(panel.getByTestId("queue-to-front")).toBeDisabled();
+  await expect(
+    (await queueItem(page, "m-imp2")).getByTestId("progress-line-queue-front"),
+  ).toBeDisabled();
   await shoot(page, "nach-u7-warteschlange");
 
   // Weiter importieren geht jederzeit: Symbol frei, der Dialog laesst sich bestaetigen.
@@ -266,21 +275,17 @@ test("Bedienspalte einer wartenden Datei: nach vorn ziehen und entfernen mit Sym
 }) => {
   await startWithThree(page);
   await rowOf(page, "m-imp3").click();
-  const panel = page.getByTestId("queue-panel");
-  await expect(panel.getByTestId("queue-place")).toHaveText(
-    "Wartet · Platz 2 von 2",
-  );
-  await panel.getByTestId("queue-to-front").click();
-  await expect(panel.getByTestId("queue-place")).toHaveText(
-    "Wartet · Platz 1 von 2",
-  );
+  await expect(placeOf(page)).toContainText("Wartet · Platz 2 von 2");
+  const item = await queueItem(page, "m-imp3");
+  await item.getByTestId("progress-line-queue-front").click();
+  await expect(placeOf(page)).toContainText("Wartet · Platz 1 von 2");
   await expect(page.getByTestId("status-chip")).toHaveText(
     "Wartet · Platz 1 von 2",
   );
-  await expect(panel.getByTestId("queue-to-front")).toBeDisabled();
+  await expect(item.getByTestId("progress-line-queue-front")).toBeDisabled();
 
-  await panel.getByTestId("queue-remove").click();
-  await expect(page.getByTestId("queue-panel")).toHaveCount(0);
+  await item.getByTestId("progress-line-queue-remove").click();
+  await expect(placeOf(page)).toHaveCount(0);
   await expect(page.getByTestId("status-chip")).toHaveAttribute(
     "data-state",
     "cancelled",
@@ -305,7 +310,10 @@ test('herausgenommene Datei: "Wieder einreihen" stellt sie hinten an und sie lae
   await expect
     .poll(async () => (await snapshot(page)).waiting)
     .toEqual(["m-imp3", "m-imp2"]);
-  await expect(chipOf(page, "m-imp2")).toHaveText("Wartet · Platz 2 von 2");
+  // m-imp2 ist geöffnet: ihr Platz steht im Kopf.
+  await expect(page.getByTestId("status-chip")).toHaveText(
+    "Wartet · Platz 2 von 2",
+  );
   await finishImport(page, "m-imp1");
   await expect
     .poll(async () => (await snapshot(page)).running)
@@ -318,7 +326,7 @@ test("Stopp einer laufenden Datei: nur sie endet als abgebrochen, die naechste b
   await startWithThree(page);
   await rowOf(page, "m-imp1").click();
   await emitMeeting(page, { ...PROGRESS, meeting_id: "m-imp1" });
-  await page.getByTestId("job-stop").click();
+  await line(page).getByTestId("progress-line-stop").click();
   await page.getByTestId("job-stop-confirm").click();
   await expect(rowOf(page, "m-imp1")).toContainText("Abgebrochen");
   await expect
@@ -349,10 +357,10 @@ test("Aufnahme hat Vorrang: laufende Importe stehen angehalten, wartende beginne
     "Angehalten – eine Aufnahme läuft",
   );
   await rowOf(page, "m-imp2").click();
-  await expect(page.getByTestId("queue-reason")).toContainText(
+  await expect(placeOf(page)).toContainText(
     "Eine Aufnahme läuft und hat Vorrang",
   );
-  await expect(page.getByTestId("queue-panel")).toHaveAttribute(
+  await expect(chipOf(page, "m-imp2")).toHaveAttribute(
     "data-reason",
     "recording",
   );
@@ -364,7 +372,7 @@ test("Aufnahme hat Vorrang: laufende Importe stehen angehalten, wartende beginne
   await expect
     .poll(async () => (await snapshot(page)).running)
     .toEqual(["m-imp2"]);
-  await expect(page.getByTestId("queue-panel")).toHaveCount(0);
+  await expect(placeOf(page)).toHaveCount(0);
 });
 
 test("ohne Arbeitsspeicher fuer einen weiteren Lauf: die naechste Datei wartet mit dem Hinweis, bis Speicher frei ist", async ({
@@ -384,9 +392,7 @@ test("ohne Arbeitsspeicher fuer einen weiteren Lauf: die naechste Datei wartet m
       blocked: "memory",
     });
   await rowOf(page, "m-imp2").click();
-  await expect(page.getByTestId("queue-reason")).toContainText(
-    "Wartet auf Arbeitsspeicher",
-  );
+  await expect(placeOf(page)).toContainText("Wartet auf Arbeitsspeicher");
   await expect(chipOf(page, "m-imp2")).toHaveAttribute("data-reason", "memory");
   await shoot(page, "nach-u7-wartet-auf-speicher");
   // Es ist frei: die zweite Datei beginnt gleichzeitig (Limit 2).
@@ -425,29 +431,23 @@ test("zurueckgestellte Datei: \"wartet auf Speicher\" mit Versuchszaehler statt 
   await startWithThree(page);
   await setQueueDeferred(page, "m-imp2", 2);
   await rowOf(page, "m-imp2").click();
-  const panel = page.getByTestId("queue-panel");
-  await expect(panel).toHaveAttribute("data-deferred", "2");
-  await expect(page.getByTestId("queue-reason")).toContainText(
-    "Wartet auf Speicher",
-  );
-  await expect(page.getByTestId("queue-reason")).toContainText("Versuch 2/5");
+  await expect(placeOf(page)).toContainText("Wartet auf Speicher");
+  await expect(placeOf(page)).toContainText("Versuch 2/5");
   await expect(chipOf(page, "m-imp2")).toHaveAttribute("data-deferred", "2");
   await expect(rowOf(page, "m-imp2")).not.toContainText("Vorbereitung");
   await setQueueDeferred(page, "m-imp2", 3, "slot");
-  await expect(page.getByTestId("queue-reason")).toContainText(
-    "Wartet auf freien Platz",
-  );
+  await expect(placeOf(page)).toContainText("Wartet auf freien Platz");
   await setQueueDeferred(page, "m-imp2", 5);
-  await expect(page.getByTestId("queue-reason")).toContainText(
-    "gemeinsamen Platz",
-  );
-  await expect(page.getByTestId("queue-reason")).not.toContainText("{{");
+  await expect(placeOf(page)).toContainText("gemeinsamen Platz");
+  await expect(placeOf(page)).not.toContainText("{{");
   // Abbrechen entfernt den Eintrag aus der Warteschlange.
-  await page.getByTestId("queue-remove").click();
+  await (await queueItem(page, "m-imp2"))
+    .getByTestId("progress-line-queue-remove")
+    .click();
   await expect
     .poll(async () => (await snapshot(page)).waiting)
     .not.toContain("m-imp2");
-  await expect(page.getByTestId("queue-panel")).toHaveCount(0);
+  await expect(placeOf(page)).toHaveCount(0);
 });
 
 test("Hydrierung: nach dem Wechsel der Seite und zurueck zeigen die wartenden Dateien weiter ihren Platz", async ({
@@ -469,10 +469,11 @@ test("schmales Fenster (480): Platz und Bedienspalte der wartenden Datei ohne Se
 }) => {
   await openRecordings(page, 480, 800);
   await holdImport(page);
-  // Im schmalen Fenster sitzt das Symbol in der Aufnahmezeile.
+  // Im schmalen Fenster sitzt das Symbol in der Aufnahmezeile; sie heißt nur
+  // ohne geöffnete Besprechung `rec-strip` (RecWorkspace).
   for (const name of ["A", "B"]) {
     await pick(page, `C:/Audio/Datei ${name}.m4a`);
-    await page.getByTestId("rec-strip").getByTestId("import-open").click();
+    await page.getByTestId("import-open").click();
     await confirmStartDialog(page);
     await expect(page.getByTestId("import-dialog")).toHaveCount(0);
   }
@@ -480,10 +481,7 @@ test("schmales Fenster (480): Platz und Bedienspalte der wartenden Datei ohne Se
     .poll(async () => await snapshot(page))
     .toMatchObject({ running: ["m-imp1"], waiting: ["m-imp2"] });
   // Die zuletzt importierte (wartende) Datei ist gewaehlt.
-  await expect(page.getByTestId("queue-panel")).toBeVisible();
-  await expect(page.getByTestId("queue-place")).toHaveText(
-    "Wartet · Platz 1 von 1",
-  );
+  await expect(placeOf(page)).toContainText("Wartet · Platz 1 von 1");
   await expect(page.getByTestId("status-chip")).toHaveAttribute(
     "data-state",
     "queued",
