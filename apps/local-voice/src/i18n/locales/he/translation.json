@@ -1,6 +1,7 @@
 {
   "voiceCall": {
     "fehler": {
+      "beenden_offen": "לא ניתן היה לשמור את השיחה במלואה. Local Voice נשאר פתוח.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

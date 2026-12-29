@@ -1,6 +1,7 @@
 {
   "voiceCall": {
     "fehler": {
+      "beenden_offen": "Görüşme tamamen kaydedilemedi. Local Voice açık kalıyor.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

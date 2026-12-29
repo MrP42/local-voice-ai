@@ -9201,6 +9201,7 @@
   },
   "voiceCall": {
     "fehler": {
+      "beenden_offen": "Das Gespräch ließ sich nicht vollständig speichern. Local Voice bleibt offen.",
       "titel": "Keine Antwort",
       "cli_missing": "Das Abo-Programm (Claude Code oder Codex) ist auf diesem Rechner nicht installiert.",
       "cli_login": "Das Abo-Programm ist nicht angemeldet. Melde dich einmal im Browser an.",

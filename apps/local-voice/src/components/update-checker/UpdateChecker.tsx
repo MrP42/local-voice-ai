@@ -14,6 +14,7 @@ import { commands, type LocalUpdate } from "../../bindings";
 import { useFirmenrichtlinie } from "../../hooks/useFirmenrichtlinie";
 import { RELEASE_SEITE } from "../../lib/firmenrichtlinie";
 import { useUpdatePolling } from "./useUpdatePolling";
+import { sichernVorEnde } from "../../lib/quitGuard";
 import { beginUpdateInstallation } from "./updateInstallation";
 import { compareVersions, promptDue } from "./updatePolicy";
 
@@ -278,10 +279,10 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
   };
 
   /** Sichtbare Meldung statt nur Konsole; "Erneut versuchen" startet den Vorgang neu. */
-  const meldeInstallationFehler = (erneut: () => void) => {
+  const meldeInstallationFehler = (erneut: () => void, grund?: string) => {
     toast.error(t("footer.installFailed.title"), {
       id: "lv-update-install-failed",
-      description: t("footer.installFailed.description"),
+      description: grund ?? t("footer.installFailed.description"),
       action: { label: t("footer.installFailed.retry"), onClick: erneut },
     });
   };
@@ -325,6 +326,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
     contentLengthRef.current = 0;
 
     let ownsGate = false;
+    let offen: string | null = null;
     let candidate: Awaited<ReturnType<typeof check>> = null;
     try {
       const portable = await commands.isPortable();
@@ -380,6 +382,10 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       ownsGate = true;
       setInstallPhase("installieren");
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
+      // Unter Windows beendet das Installieren die App sofort (lva#1367).
+      offen = await sichernVorEnde();
+      if (offen) throw new Error("update_ungesichert");
+      if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       const committed = await commands.updateInstallCommit(update.version);
       if (committed.status === "error") throw new Error(committed.error.code);
       await update.install();
@@ -388,7 +394,10 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (ownsGate) await commands.updateInstallAbort();
       console.error("Failed to install update");
       if (!installAbort.current.signal.aborted)
-        meldeInstallationFehler(() => void installUpdateRef.current(confirmedVersion));
+        meldeInstallationFehler(
+          () => void installUpdateRef.current(confirmedVersion),
+          offen ?? undefined,
+        );
     } finally {
       await candidate?.close().catch(() => console.error("update_resource_failed"));
       installingRef.current = false;

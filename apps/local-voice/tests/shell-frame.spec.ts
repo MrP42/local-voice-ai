@@ -717,6 +717,31 @@ test("Update: Downloadfehler zeigt Toast, Erneut versuchen startet genau eine In
   expect(calls2.filter((c) => c === "plugin:updater|install")).toHaveLength(1);
 });
 
+// lva#1367: Das Installieren beendet die App. Vorher sichert derselbe Weg wie beim Beenden.
+test("Update: ist das Gespräch nicht gesichert, wird nicht installiert, der Grund steht da, danach geht es", async ({ page }) => {
+  await setup(page, "light");
+  await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0" }); });
+  await page.goto("/");
+  await expect(page.getByTestId("update-install")).toBeVisible();
+  const gesichert = (wert: boolean) =>
+    page.evaluate(async (wert) => {
+      const pfad = "/src/stores/voiceCallStore.ts";
+      const { useVoiceCallStore } = await import(/* @vite-ignore */ pfad);
+      useVoiceCallStore.setState({ vorBeenden: async () => wert });
+    }, wert);
+  await gesichert(false);
+  await page.getByTestId("update-install").click();
+  const toast = page.locator("[data-sonner-toast]");
+  await expect(toast).toContainText("Das Gespräch ließ sich nicht vollständig speichern");
+  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "update_install_abort")).toBe(true);
+  const calls1 = (await callsOf(page)).map(([c]) => c);
+  expect(calls1).not.toContain("update_install_commit");
+  expect(calls1).not.toContain("plugin:updater|install");
+  await gesichert(true);
+  await toast.getByRole("button", { name: "Erneut versuchen" }).click();
+  await expect.poll(async () => (await callsOf(page)).some(([c]) => c === "plugin:process|restart")).toBe(true);
+});
+
 test("Update H3: geaenderte Version verlangt neue Bestaetigung", async ({ page }) => {
   await setup(page, "light");
   await page.addInitScript(() => { Object.assign(window, { __LV_ONLINE: true, __LV_ONLINE_VERSION: "0.31.0" }); });

@@ -9201,6 +9201,7 @@
   },
   "voiceCall": {
     "fehler": {
+      "beenden_offen": "The conversation could not be saved completely. Local Voice stays open.",
       "titel": "No answer",
       "cli_missing": "The subscription program (Claude Code or Codex) isn't installed on this computer.",
       "cli_login": "The subscription program isn't signed in. Sign in once in your browser.",

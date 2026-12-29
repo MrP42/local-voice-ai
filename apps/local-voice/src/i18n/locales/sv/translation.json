@@ -1,6 +1,7 @@
 {
   "voiceCall": {
     "fehler": {
+      "beenden_offen": "Samtalet kunde inte sparas helt. Local Voice förblir öppet.",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

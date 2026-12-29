@@ -1,6 +1,7 @@
 {
   "voiceCall": {
     "fehler": {
+      "beenden_offen": "對話未能完整儲存。Local Voice 會保持開啟。",
       "titel": "No answer",
       "cli_missing": "CLI is missing.",
       "cli_login": "CLI is not signed in.",

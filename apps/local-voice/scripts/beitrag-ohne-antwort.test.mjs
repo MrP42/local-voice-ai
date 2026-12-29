@@ -20,6 +20,10 @@ const tauri = (globalThis.__tauri = {
 const { useVoiceCallStore: store } =
   await import("../src/stores/voiceCallStore.ts");
 const { useAssistentStore } = await import("../src/stores/assistentStore.ts");
+const { installQuitGuard, sichernVorEnde } =
+  await import("../src/lib/quitGuard.ts");
+const { nachlaufend } =
+  await import("../src/components/settings/meetings/notes/leaveGuard.ts");
 const { FRAME_SAMPLES } = await import("./test-stubs/audio.ts");
 const { TUNING } = await import("../src/components/voice-call/engine.ts");
 const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
@@ -887,6 +891,29 @@ for (const [wie, ende] of [
     await oeffnen();
   });
 
+/** Fängt die Fristen des App-Endes ab (Gespräch 7 s, KI-Notizen 8 s): `ablauf(ms)` lässt eine sofort ablaufen. */
+function beendenFristen() {
+  const uhr = globalThis.setTimeout;
+  const fristen = new Map();
+  globalThis.setTimeout = (fn, ms, ...rest) =>
+    ms === 7000 || ms === 8000
+      ? (fristen.set(ms, fn), 0)
+      : uhr(fn, ms, ...rest);
+  return {
+    ablauf: async (ms) => {
+      fristen.get(ms)();
+      await settle();
+    },
+    zurueck: () => (globalThis.setTimeout = uhr),
+  };
+}
+/** Startet das Sichern vor dem Ende; `ergebnis` bleibt `undefined`, solange es wartet. */
+function beenden(sichern = () => S().vorBeenden()) {
+  const lauf = { ergebnis: undefined };
+  void sichern().then((r) => (lauf.ergebnis = r));
+  return lauf;
+}
+
 test("App-Ende mit offenem Auftrag, die Datenbank ist wieder erreichbar: nichts geht verloren", async () => {
   const g = await gespraech();
   const db = gestoert("conversation_append_entry");
@@ -898,8 +925,9 @@ test("App-Ende mit offenem Auftrag, die Datenbank ist wieder erreichbar: nichts 
   await S().sendText("Zwei");
   await settle();
   assert.deepEqual(g.gespeichert(altes), []);
+  assert.equal(await S().vorBeenden(), false, "noch gestört: nicht gesichert");
   db.heil();
-  await S().vorBeenden();
+  assert.equal(await S().vorBeenden(), true);
   assert.deepEqual(g.gespeichert(altes), ["Eins"]);
   assert.deepEqual(g.gespeichert(neues), ["Zwei"]);
 });
@@ -910,33 +938,16 @@ test("App-Ende während der Erkennung: der Beitrag wird abgewartet und gespeiche
   await S().startCall();
   g.ton(1000, 0, 0.01);
   const liefern = await g.erkenntSpaeter();
-  let fertig = false;
-  const ende = S()
-    .vorBeenden()
-    .then(() => (fertig = true));
+  const ende = beenden();
   await settle();
-  assert.equal(fertig, false);
+  assert.equal(ende.ergebnis, undefined);
   await liefern("Noch erkannt");
-  await ende;
+  assert.equal(ende.ergebnis, true);
   assert.deepEqual(g.gespeichert(), ["Noch erkannt"]);
   assert.equal(S().state, "idle");
 });
 
-/** Fängt die Fristen des App-Endes ab: `ablauf(ms)` lässt eine sofort ablaufen. */
-function beendenFristen() {
-  const uhr = globalThis.setTimeout;
-  const fristen = new Map();
-  globalThis.setTimeout = (fn, ms, ...rest) =>
-    ms === 3500 || ms === 5000
-      ? (fristen.set(ms, fn), 0)
-      : uhr(fn, ms, ...rest);
-  return {
-    ablauf: (ms) => fristen.get(ms)(),
-    zurueck: () => (globalThis.setTimeout = uhr),
-  };
-}
-
-test("App-Ende, die Erkennung antwortet nie: Offenes wird sofort gespeichert, nach der Frist geht es weiter", async () => {
+test("App-Ende, die Erkennung antwortet nicht: Offenes ist gespeichert, die App bleibt offen und der Anruf läuft weiter", async () => {
   const g = await gespraech();
   g.denkt();
   await S().startCall();
@@ -946,24 +957,24 @@ test("App-Ende, die Erkennung antwortet nie: Offenes wird sofort gespeichert, na
   db.heil();
   const liefern = await g.erkenntSpaeter();
   const uhr = beendenFristen();
-  let fertig = false;
   try {
-    const ende = S()
-      .vorBeenden()
-      .then(() => (fertig = true));
+    const ende = beenden();
     await settle();
     assert.deepEqual(g.gespeichert(), ["Eins"]);
-    assert.equal(fertig, false);
-    uhr.ablauf(3500);
-    await ende;
-    assert.equal(S().state, "idle");
+    assert.equal(ende.ergebnis, undefined);
+    await uhr.ablauf(7000);
+    assert.equal(ende.ergebnis, false);
   } finally {
     uhr.zurueck();
-    await liefern("Zu spät");
   }
+  // Vor der Antwort weitergesprochen: die Erkennung umfasst die ganze Äußerung.
+  await liefern("Eins Zwei");
+  assert.notEqual(S().state, "idle");
+  assert.deepEqual(g.gespeichert(), ["Eins Zwei"]);
+  await S().stopCall();
 });
 
-test("App-Ende, die Datenbank antwortet nie: die Frist beendet das Warten", async () => {
+test("App-Ende, die Datenbank antwortet nie: nach der Frist gilt es als nicht gesichert", async () => {
   await gespraech();
   let loesen;
   tauri.handlers.conversation_append_entry = () =>
@@ -971,20 +982,98 @@ test("App-Ende, die Datenbank antwortet nie: die Frist beendet das Warten", asyn
   void S().sendText("Eins");
   await settle();
   const uhr = beendenFristen();
-  let fertig = false;
   try {
-    const ende = S()
-      .vorBeenden()
-      .then(() => (fertig = true));
+    const ende = beenden();
     await settle();
-    assert.equal(fertig, false);
-    uhr.ablauf(5000);
-    await ende;
+    assert.equal(ende.ergebnis, undefined);
+    await uhr.ablauf(7000);
+    assert.equal(ende.ergebnis, false);
   } finally {
     uhr.zurueck();
     loesen({ id: "e" });
     await settle();
   }
+});
+
+// Beide Teilnehmer am gemeinsamen Weg. Für die KI-Notizen steht hier eine nachlaufende Sicherung.
+const N = "meetings.enhanced.quitBlocked";
+const G = "voiceCall.fehler.beenden_offen";
+for (const [notizen, gespraechStand, hinweis] of [
+  ["gut", "gut", null],
+  ["scheitert", "gut", N],
+  ["gut", "scheitert", G],
+  ["scheitert", "scheitert", `${N} ${G}`],
+  ["hängt", "gut", N],
+  ["gut", "hängt", G],
+  ["hängt", "hängt", `${N} ${G}`],
+])
+  test(`App-Ende, beide haben Offenes: KI-Notizen ${notizen}, Gespräch ${gespraechStand}`, async () => {
+    const g = await gespraech();
+    const db = gestoert("conversation_append_entry");
+    void S().sendText("Eins");
+    await settle();
+    db.heil();
+    const anhaengen = tauri.handlers.conversation_append_entry;
+    let gLoesen;
+    if (gespraechStand === "scheitert")
+      tauri.handlers.conversation_append_entry = ablehnen("db");
+    if (gespraechStand === "hängt")
+      tauri.handlers.conversation_append_entry = (args) =>
+        new Promise((r) => (gLoesen = () => r(anhaengen(args))));
+    let nLoesen;
+    const notiz = new Promise((r) => (nLoesen = r));
+    nachlaufend(notiz);
+    const uhr = beendenFristen();
+    try {
+      const ende = beenden(sichernVorEnde);
+      await settle();
+      assert.equal(ende.ergebnis, undefined, "wartet auf beide");
+      if (gespraechStand === "gut") assert.deepEqual(g.gespeichert(), ["Eins"]);
+      if (notizen !== "hängt") nLoesen(notizen === "gut");
+      await settle();
+      if (gespraechStand === "hängt") await uhr.ablauf(7000);
+      if (notizen === "hängt") {
+        assert.equal(ende.ergebnis, undefined);
+        await uhr.ablauf(8000);
+      }
+      assert.equal(ende.ergebnis, hinweis);
+    } finally {
+      uhr.zurueck();
+      nLoesen(true);
+      gLoesen?.();
+      tauri.handlers.conversation_append_entry = anhaengen;
+      await settle();
+    }
+    // Danach geht es: das nächste Beenden sichert, was offen blieb.
+    assert.equal(await sichernVorEnde(), null);
+    assert.deepEqual(g.gespeichert(), ["Eins"]);
+  });
+
+test("Der Kern fragt: genau eine Antwort, mit der Nummer der Frage und erst nach beiden Teilnehmern", async () => {
+  await gespraech();
+  const vorher = [...tauri.listeners];
+  installQuitGuard();
+  const fragen = tauri.listeners.at(-1);
+  tauri.listeners = vorher;
+  const antworten = () =>
+    tauri.calls
+      .filter((c) => c.cmd === "emit:app-quit-ready")
+      .map((c) => c.args);
+  let nLoesen;
+  nachlaufend(new Promise((r) => (nLoesen = r)));
+  void fragen({ payload: 4 });
+  await settle();
+  assert.deepEqual(antworten(), []);
+  nLoesen(true);
+  await settle();
+  assert.deepEqual(antworten(), [{ nummer: 4, gesichert: true }]);
+  tauri.handlers.conversation_append_entry = ablehnen("db");
+  await S().sendText("Eins");
+  await settle();
+  void fragen({ payload: 5 });
+  await settle();
+  assert.deepEqual(antworten().at(-1), { nummer: 5, gesichert: false });
+  assert.equal(antworten().length, 2);
 });
 
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {

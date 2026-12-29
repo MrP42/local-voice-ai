@@ -484,8 +484,11 @@ interface VoiceCallStore {
   denkModell: (modell: string) => void;
   /** Seite verlassen: Anruf beenden, Verlauf bleibt. */
   leave: () => Promise<void>;
-  /** Vor dem Ende der App: Erkanntes und Offenes noch speichern; kehrt spätestens nach `BEENDEN_FRIST_MS` zurück. */
-  vorBeenden: () => Promise<void>;
+  /**
+   * Vor dem Ende der App (`quitGuard.ts`): laufende Erkennung abwarten, auflegen, Offenes speichern. `true` heißt, es
+   * ist alles gespeichert; spätestens nach `BEENDEN_FRIST_MS` gilt es als gescheitert.
+   */
+  vorBeenden: () => Promise<boolean>;
   /**
    * Tastenkürzel bzw. Telefon in der Fußleiste: läuft ein Anruf im Hauptgespräch, endet er;
    * sonst wechselt es ins Hauptgespräch (ein anderer Anruf endet vorher) und startet dort.
@@ -565,19 +568,8 @@ const MAX_VERSUCHE = 3;
 let neuversuch: ReturnType<typeof setTimeout> | undefined;
 /** So lange darf das Laden eines Gesprächs dauern: es steht in der Speicherkette und hielte sonst jedes Speichern auf. */
 const LADEFRIST_MS = 15_000;
-/** So lange wartet das Ende der App auf eine laufende Erkennung und insgesamt (`beenden.rs` wartet etwas länger). */
-const BEENDEN_ERKENNUNG_MS = 3500;
-const BEENDEN_FRIST_MS = 5000;
-
-/** Wartet auf `p`, höchstens `ms`; ein Fehler gilt als fertig. */
-const hoechstens = async (p: Promise<unknown>, ms: number): Promise<void> => {
-  let frist: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([
-    p.catch(() => undefined),
-    new Promise((r) => (frist = setTimeout(r, ms))),
-  ]);
-  clearTimeout(frist);
-};
+/** So lange wartet das Ende der App auf das Gespräch: kürzer als die Frist der KI-Notizen (8 s) und des Kerns (10 s). */
+const BEENDEN_FRIST_MS = 7000;
 
 let letzteZeit = 0;
 /** Zeit einer neuen Zeile, nie zweimal dieselbe: die Datenbank ordnet danach, auch nach einem späten Nachholen. */
@@ -1565,19 +1557,34 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       set({ active: false, settingsOpen: false });
     },
 
-    vorBeenden: () =>
-      hoechstens(
-        (async () => {
-          // Was schon dasteht, zuerst: es soll nicht auf eine lange Erkennung warten.
-          flushLines();
-          if (engine)
-            await hoechstens(engine.erkennungAbwarten(), BEENDEN_ERKENNUNG_MS);
-          await endCall();
-          flushLines();
-          await persistChain;
-        })(),
-        BEENDEN_FRIST_MS,
-      ),
+    vorBeenden: async () => {
+      // Was schon dasteht, zuerst: es soll nicht auf eine lange Erkennung warten.
+      flushLines();
+      let abgelaufen = false;
+      const alles = async (): Promise<boolean> => {
+        await engine?.erkennungAbwarten();
+        // Die App bleibt offen: dann läuft auch der Anruf weiter.
+        if (abgelaufen) return false;
+        await endCall();
+        flushLines();
+        if (ausstand.size > 0) await persistChain;
+        return ausstand.size === 0;
+      };
+      let frist: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          alles(),
+          new Promise<boolean>((r) => {
+            frist = setTimeout(() => {
+              abgelaufen = true;
+              r(false);
+            }, BEENDEN_FRIST_MS);
+          }),
+        ]);
+      } finally {
+        clearTimeout(frist);
+      }
+    },
 
     toggleMainCall: async () => {
       // Ein Druck während eines laufenden Umschaltens: läuft gerade der Start, bricht er
