@@ -152,6 +152,13 @@ mod zusicherungen;
 
 // Privat und ohne Reexport: nur `llm_versand` selbst erreicht den Rohtransport.
 mod transport;
+
+#[cfg(test)]
+pub(crate) fn claude_fehler_fuer_diagnosetest(fehler: &str) -> String {
+    transport::cli_chat::klassifiziere(crate::managers::llm::cli::Cli::Claude, fehler)
+        .alte_textform()
+}
+
 mod versand;
 
 pub use anfrage::{Anfrage, Antwort, ChatInhalt, Inhalt, JsonAntwort};

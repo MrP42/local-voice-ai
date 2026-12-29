@@ -2389,6 +2389,29 @@ pub fn book_talk_preview_switch_on(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+/// Nur die Verbindung aus dem laufenden Store lesen, ohne Migration,
+/// Entschluesselung der API-Schluessel oder Aufloesung von Modellen.
+pub(crate) fn aktive_cli_verbindung(
+    app: &AppHandle,
+    id: &str,
+) -> Option<crate::managers::llm::cli::Cli> {
+    let store = app
+        .store(crate::portable::store_path(SETTINGS_STORE_PATH))
+        .ok()?;
+    let wert = store.get("settings")?;
+    let verbindung = wert["llm_connections"]
+        .as_array()?
+        .iter()
+        .find(|c| c["id"].as_str() == Some(id))?;
+    if verbindung
+        .get("enabled")
+        .is_some_and(|v| v.as_bool() != Some(true))
+    {
+        return None;
+    }
+    crate::managers::llm::cli::Cli::from_kind(verbindung["kind"].as_str()?)
+}
+
 pub fn get_settings(app: &AppHandle) -> AppSettings {
     crate::llm_keys::ensure_dir(app);
     let mut settings = laden(

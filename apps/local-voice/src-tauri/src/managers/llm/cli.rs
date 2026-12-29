@@ -78,7 +78,7 @@ pub struct CliModel {
     pub id: String,
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
-    /// Bietet den Fast-Modus an (Codex-Katalog: `additional_speed_tiers`).
+    /// Bietet den Fast-Modus an (Codex-Katalog: `service_tiers` oder `additional_speed_tiers`).
     pub fast: bool,
 }
 
@@ -154,7 +154,11 @@ pub(crate) fn codex_catalog(home: &Path) -> Vec<CliModel> {
                 .filter(|e| valid_effort(e))
                 .map(str::to_string)
                 .collect();
-            let fast = m
+            let fast = m["service_tiers"].as_array().is_some_and(|tiers| {
+                tiers
+                    .iter()
+                    .any(|t| matches!(t["id"].as_str(), Some("priority" | "fast")))
+            }) || m
                 .get("additional_speed_tiers")
                 .and_then(|x| x.as_array())
                 .is_some_and(|tiers| tiers.iter().any(|t| t.as_str() == Some("fast")));
@@ -1253,9 +1257,32 @@ pub fn missing_relay_flags(cli: Cli, help: &str) -> Vec<&'static str> {
         .collect()
 }
 
+fn claude_abo_limit(text: &str) -> bool {
+    text.split(['.', '!', '?', '\r', '\n', ';']).any(|satz| {
+        let mut woerter = satz
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|wort| !wort.is_empty());
+        while let Some(wort) = woerter.next() {
+            if wort == "hit" && woerter.next() == Some("your") {
+                for teil in woerter.by_ref() {
+                    match teil {
+                        "limit" => return true,
+                        "context" | "token" | "tokens" | "max_output_tokens" => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        false
+    })
+}
+
 /// Fehler der CLI in Codes, die die Oberflaeche erklaeren kann.
 pub(crate) fn classify_error(msg: &str) -> String {
     let lower = msg.to_ascii_lowercase();
+    if claude_abo_limit(&lower) {
+        return "cli_limit_reached: Die Nutzungsgrenze der CLI ist erreicht".to_string();
+    }
     if lower.contains("login")
         || lower.contains("not logged in")
         || lower.contains("authenticat")
@@ -1483,7 +1510,7 @@ pub(crate) fn run_cancellable(
 /// `-pgid`, nach kurzer Frist `SIGKILL`. Das Kind muss mit `process_group(0)`
 /// gestartet sein (dann ist seine PID die Gruppen-ID).
 #[cfg(unix)]
-fn kill_group(child: &mut std::process::Child) {
+pub(super) fn kill_group(child: &mut std::process::Child) {
     let Ok(pgid) = i32::try_from(child.id()) else {
         return;
     };
@@ -2396,6 +2423,69 @@ pub(crate) mod tests {
         assert_eq!(split_spec("gpt-6-luna~fast"), ("gpt-6-luna", None));
         assert_eq!(split_fast("gpt-6-luna@low~fast"), ("gpt-6-luna@low", true));
         assert_eq!(split_fast("gpt-6-luna@low"), ("gpt-6-luna@low", false));
+    }
+
+    #[test]
+    fn claude_abo_grenzen_mit_beiden_apostrophen() {
+        for grenze in [
+            "session limit · resets 3:45pm",
+            "weekly limit · resets Mon 12:00am",
+            "Opus limit",
+            "Sonnet limit",
+            "monthly spend limit",
+            "individual spend limit",
+            "individual usage limit",
+            "org's monthly spend limit",
+        ] {
+            for apostroph in ["'", "’"] {
+                let meldung = format!("You've hit your {grenze}").replace("'", apostroph);
+                let fehler = classify_error(&meldung);
+                assert!(fehler.starts_with("cli_limit_reached:"), "{meldung}");
+                assert!(!fehler.contains(&meldung));
+            }
+        }
+    }
+
+    #[test]
+    fn andere_grenzen_sind_keine_abo_grenzen() {
+        for meldung in [
+            "Server is temporarily limiting requests",
+            "You've hit your context window limit",
+            "You've hit your context limit",
+            "You've hit your max_output_tokens limit",
+            "max_output_tokens",
+            "You've hit your token limit",
+            "You've hit your target. The limit is higher.",
+            "You've hit your target! Limit changed.",
+            "You've hit your target\nlimit",
+            "You've hit your daily limitation",
+        ] {
+            assert!(
+                classify_error(meldung).starts_with("cli_failed:"),
+                "{meldung}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_fast_aus_beiden_katalogformen() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            r#"{"models":[
+                {"slug":"a","visibility":"list","service_tiers":[{"id":"priority"}]},
+                {"slug":"b","visibility":"list","service_tiers":[{"id":"fast"}]},
+                {"slug":"c","visibility":"list","additional_speed_tiers":["fast"]},
+                {"slug":"d","visibility":"list","service_tiers":[{"id":"other","name":"fast"}],
+                 "additional_speed_tiers":["fast"]},
+                {"slug":"e","visibility":"list","service_tiers":[{"id":"other","name":"fast"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let modelle = codex_catalog(dir.path());
+        assert_eq!(modelle.len(), 5);
+        assert!(modelle[..4].iter().all(|m| m.fast));
+        assert!(!modelle[4].fast);
     }
 
     #[test]

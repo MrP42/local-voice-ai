@@ -8,9 +8,10 @@
 
 use tauri::AppHandle;
 
+use crate::managers::llm::abo::{self, AboNutzung};
 use crate::managers::llm::cli::{self, Cli};
-use crate::managers::llm::cli_netz;
 use crate::managers::llm::cli_install::{self, InstallFehler, InstallFortschritt};
+use crate::managers::llm::cli_netz;
 use crate::managers::llm::updates::{self, ModelUpdate};
 use crate::settings::{self, AppSettings, LlmConnection, LlmModelConfig, PostProcessProvider};
 
@@ -386,6 +387,19 @@ pub fn llm_answer_model_updates(
     }
     settings::write_settings(&app, s);
     Ok(applied)
+}
+
+/// Liefert die gemeldeten Nutzungsfenster einer aktiven CLI-Verbindung.
+#[tauri::command]
+#[specta::specta]
+pub async fn llm_abo_nutzung(
+    app: AppHandle,
+    connection_id: String,
+    frisch: bool,
+) -> Result<AboNutzung, String> {
+    let cli = settings::aktive_cli_verbindung(&app, &connection_id)
+        .ok_or_else(|| "Keine aktive CLI-Verbindung".to_string())?;
+    Ok(abo::nutzung(connection_id, cli, frisch).await)
 }
 
 /// Erlaubt oder verbietet, dass die App die Codex-CLI selbst aktualisiert.

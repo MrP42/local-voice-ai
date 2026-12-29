@@ -223,6 +223,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn claude_limit_vom_json_bis_zum_gespraechsfehler() {
+        let json = r#"{"is_error":true,"result":"You’ve hit your weekly limit · resets Mon 12:00am GEHEIM"}"#;
+        let roh = crate::managers::llm::cli::parse_claude(json).unwrap_err();
+        let versand = crate::llm_versand::claude_fehler_fuer_diagnosetest(&roh);
+        assert!(versand.starts_with("cli_limit_reached:"));
+        assert!(!versand.contains("GEHEIM"));
+        assert_eq!(code(&versand).fehler(), "voiceCall.fehler.cli_limit");
+    }
+
+    #[test]
     fn abbildung_und_logzeile_enthalten_keinen_rohtext() {
         for (roh, erwartet) in [
             ("cli_missing: GEHEIM", Code::CliMissing),
