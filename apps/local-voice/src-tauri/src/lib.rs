@@ -69,7 +69,7 @@ mod text_aufbereiten; // lva#658: Struktur und Format von Text
 pub fn lva_extrakt_main(args: &[String]) -> i32 {
     ablage::extrakt::haupt(args)
 }
-mod protokolldatei; // lva#1350: Grenzen für handy.log
+mod protokolldatei; // handy.log: was darin steht, wie lange es bleibt
 mod projekte; // ADR-0026 PR-7: Suite-Projekte und Recherche
 pub mod provision;
 pub mod richtlinie; // lva#882: unveraenderliches Firmenprofil
@@ -120,7 +120,7 @@ pub use transcription_coordinator::TranscriptionCoordinator;
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
-use tauri_plugin_log::{Builder as LogBuilder, RotationStrategy, Target, TargetKind};
+use tauri_plugin_log::{Builder as LogBuilder, Target, TargetKind};
 
 use crate::settings::get_settings;
 
@@ -3160,13 +3160,11 @@ pub fn run(cli_args: CliArgs) {
         .on_page_load(deep_link::page_started)
         .device_event_filter(tauri::DeviceEventFilter::Always)
         .plugin(tauri_plugin_dialog::init())
-        // Muss vor dem Log-Plugin laufen: danach ist die Datei offen.
-        .plugin(protokolldatei::altbestand_plugin(!headless_mode))
+        // Vor dem Log-Plugin: nennt der Protokolldatei ihren Ordner.
+        .plugin(protokolldatei::ordner_plugin())
         .plugin(
             LogBuilder::new()
                 .level(log::LevelFilter::Trace) // Set to most verbose level globally
-                .max_file_size(protokolldatei::MAX_BYTES)
-                .rotation_strategy(RotationStrategy::KeepSome(protokolldatei::ARCHIVE))
                 .clear_targets()
                 .targets([
                     // Console output respects RUST_LOG environment variable. In
@@ -3180,19 +3178,12 @@ pub fn run(cli_args: CliArgs) {
                     })
                     .filter({
                         let console_filter = console_filter.clone();
-                        move |metadata| console_filter.enabled(metadata)
+                        move |metadata| {
+                            console_filter.enabled(metadata) && !protokolldatei::tippt(metadata)
+                        }
                     }),
                     // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
-                    Target::new(if let Some(data_dir) = portable::data_dir() {
-                        TargetKind::Folder {
-                            path: data_dir.join("logs"),
-                            file_name: Some("handy".into()),
-                        }
-                    } else {
-                        TargetKind::LogDir {
-                            file_name: Some("handy".into()),
-                        }
-                    })
+                    Target::new(TargetKind::Dispatch(protokolldatei::ausgabe()))
                     .filter(|metadata| {
                         let file_level = FILE_LOG_LEVEL.load(Ordering::Relaxed);
                         protokolldatei::erlaubt(metadata, level_filter_from_u8(file_level))

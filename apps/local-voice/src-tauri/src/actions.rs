@@ -1018,16 +1018,8 @@ impl ShortcutAction for TranscribeAction {
 
                     match transcription_result {
                         Ok(transcription) => {
-                            // The transcript is the user's spoken content; a
-                            // production build logs only its length. Content
-                            // appears in debug builds alone.
-                            #[cfg(debug_assertions)]
-                            debug!(
-                                "Transcription completed in {:?}: '{}'",
-                                transcription_time.elapsed(),
-                                transcription
-                            );
-                            #[cfg(not(debug_assertions))]
+                            // The transcript is the user's spoken content: only its
+                            // length is logged, in debug builds as well (lva#1356).
                             debug!(
                                 "Transcription completed in {:?} ({} chars)",
                                 transcription_time.elapsed(),

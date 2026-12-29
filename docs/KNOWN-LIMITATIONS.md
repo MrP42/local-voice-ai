@@ -150,7 +150,7 @@ Bis 2026-08-17 schrieb STREAMDIAG bei `debug_mode: true` vollständige Transkrip
 im Klartext nach `handy.log` — im vorgefundenen Log standen 264 solcher Zeilen mit
 Diktatinhalten des Nutzers.
 
-Seither gilt: **Klartext nur in Debug-Builds.** Im Release-Build loggen STREAMDIAG,
+Seither gilt: **kein Klartext**, seit lva#1356 auch nicht in Debug-Builds. Es loggen STREAMDIAG,
 der Segmenter, der Abschlusslog der Transkription, das Transkriptionsergebnis und
 die Refinement-Ablehnung ausschließlich Längen und Gate-Namen, unabhängig von
 `debug_mode`.

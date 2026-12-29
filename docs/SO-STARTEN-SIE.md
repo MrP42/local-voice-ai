@@ -103,7 +103,7 @@ Protokoll (enthält **keine** Diktatinhalte):
 %LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\handy.log
 ```
 
-Ältere Einträge liegen daneben als `handy_<Datum>.log`, zusammen höchstens rund 10 MB.
+Ältere Einträge liegen daneben als `handy.log.1` bis `handy.log.4`, zusammen höchstens rund 10 MB.
 
 Die Sicherung Ihrer vorherigen Einstellungen liegt unter
 `%APPDATA%\de.wolffappliedai.localvoiceai\settings_store.json.vor-stabilisierung-2026-08-17.bak`.
