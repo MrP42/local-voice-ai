@@ -2,8 +2,11 @@
 // PowerShell (Repo-Wurzel; nur lesend, Gegenprobe bleibt auch nach einem Commit rot):
 // $n = git show 9b291d29:apps/local-voice/src/components/settings/meetings/notes/useNotesAutosave.ts
 // $r = git show 9b291d29:apps/local-voice/src/components/settings/meetings/RecorderCard.tsx
+// $env:LVA_AUSGANGSSTAND = "stdin"
 // @{notes=$n -join "`n"; recorder=$r -join "`n"} | ConvertTo-Json -Compress |
 //   node --test --test-isolation=none apps/local-voice/scripts/notes-autosave.test.mjs
+// Ohne LVA_AUSGANGSSTAND=stdin liest der Test keine Standardeingabe (lva#1265: unter `node --test`
+// wartete er sonst endlos oder brach mit EAGAIN ab); die Gegenproben zum Ausgangsstand entfallen dann.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -16,14 +19,16 @@ const hookPath =
   "apps/local-voice/src/components/settings/meetings/notes/useNotesAutosave.ts";
 const recorderPath =
   "apps/local-voice/src/components/settings/meetings/RecorderCard.tsx";
+// Windows-Checkouts tragen \r\n; die Gegenproben suchen Quelltext mit \n.
 const read = (path) =>
-  readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+  readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 // Gegenproben ohne Kindprozess: PowerShell reicht `git show HEAD:...` als JSON auf stdin durch.
-const input = process.stdin.isTTY
-  ? ""
-  : readFileSync(0, "utf8")
-      .replace(/^\uFEFF/, "")
-      .trim();
+const input =
+  process.env.LVA_AUSGANGSSTAND !== "stdin" || process.stdin.isTTY
+    ? ""
+    : readFileSync(0, "utf8")
+        .replace(/^\uFEFF/, "")
+        .trim();
 const originals = input ? JSON.parse(input) : null;
 const baseline = (path) => originals[path === hookPath ? "notes" : "recorder"];
 const compile = (source, imports = {}) => {

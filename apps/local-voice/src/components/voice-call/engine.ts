@@ -746,11 +746,6 @@ export class VoiceCallEngine {
     this.cb = cb;
     this.cfg = cfg;
     this.taker = new TurnTaker({ ...(cfg.turn ?? DEFAULT_TURN_CONFIG) });
-    try {
-      this.taker.config.debug ||= localStorage.getItem("lva.debug.turn") === "1";
-    } catch {
-      // Diagnose bleibt auch bei gesperrtem Browserspeicher optional.
-    }
     this.session = new OrchestrationSession({
       subscribe: async (id, handler) => {
         await this.ensureListener();

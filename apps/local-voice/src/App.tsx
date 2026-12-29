@@ -52,6 +52,7 @@ import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
 import { initializeShortcutsWithNotice } from "@/lib/initializeShortcuts";
 import { installMainCallBridge } from "./components/voice-call/mainCall";
+import { installQuitGuard } from "@/lib/quitGuard";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 import { pasteNoticeKeys } from "@/lib/utils/pasteNotice";
 import {
@@ -324,6 +325,9 @@ function App() {
 
   // Hauptgespräch per Tastenkürzel: läuft im Hauptfenster, auch wenn es verborgen ist.
   useEffect(() => installMainCallBridge(), []);
+
+  // Beenden erst, wenn offene Entwürfe gesichert sind (lva#1360).
+  useEffect(() => installQuitGuard(), []);
 
   // "Vorbereiten" im Hinweisfenster (M5-P5e): das Hauptfenster kommt nach vorn
   // (Backend), hier wechselt es zu den Aufnahmen. Den Brief oeffnet dort die

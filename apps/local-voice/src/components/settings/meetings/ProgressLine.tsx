@@ -331,7 +331,7 @@ export const ProgressLine: React.FC<ProgressLineProps> = ({
       {progress ? (
         <RunningPart progress={progress} heldForRecording={heldForRecording} />
       ) : place ? (
-        <span data-testid="progress-line-place" className="min-w-0 truncate">
+        <span data-testid="progress-line-place" className="min-w-0 break-words">
           <span className="font-medium text-text/90">{placeText(place)}</span>
           <span className="text-text/60">
             {" · "}

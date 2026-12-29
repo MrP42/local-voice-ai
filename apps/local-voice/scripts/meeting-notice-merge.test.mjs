@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const app = new URL("../", import.meta.url);
-const read = (path) => readFileSync(new URL(path, app), "utf8");
+// Windows-Checkouts tragen \r\n; die Gegenproben suchen Quelltext mit \n.
+const read = (path) => readFileSync(new URL(path, app), "utf8").replace(/\r\n/g, "\n");
 const section = (source, start, end) => {
   const at = source.indexOf(start);
   assert.ok(at >= 0, `Abschnitt fehlt: ${start}`);
@@ -36,7 +37,7 @@ contract("Hinweis ist auch im TS-Fallback ausgeschaltet", "src/lib/meetingNotice
   assert.match(source, /\.\.\.DEFAULT_MEETING_NOTICE, \.\.\.\(raw \?\? \{\}\)/);
 }, "  enabled: false,", "  enabled: true,");
 
-const capsuleNote = "Gespräche: Die laufende Aufnahme erscheint als kompakte Kapsel mit Uhr, Pegel, Pause und Beenden; Warnungen zum Mikrofon stehen direkt darüber.";
+const capsuleNote = "Gespräche: Die laufende Aufnahme erscheint als kompakte Kapsel mit Uhr, Pegel, Pause und Beenden; Warnungen zum Mikrofon stehen direkt darüber";
 contract("Hotfix nennt die Aufnahmekapsel", "../../docs/releases/0.31.18.md", (source) => {
   assert.ok(source.includes(capsuleNote));
 }, capsuleNote);

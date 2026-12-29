@@ -36,6 +36,7 @@ import {
   entryIds,
   exportFileName,
   hasEmptyEntry,
+  rebaseNotes,
   isAiText,
   isStale,
   lacksEvidence,
@@ -53,6 +54,7 @@ import { InstructionBar } from "./InstructionBar";
 import { ReadAloudButton } from "../ReadAloudButton";
 import { SourceChips } from "./SourceChips";
 import { TaskChecklist } from "./TaskChecklist";
+import { nachlaufend, useLeaveGuard, type LeaveGuard } from "./leaveGuard";
 
 interface EnhancedNotesViewProps {
   meeting: Meeting;
@@ -172,6 +174,10 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [addingIn, setAddingIn] = useState<string | null>(null);
   const [addText, setAddText] = useState("");
+  const addingInRef = useRef<string | null>(null);
+  addingInRef.current = addingIn;
+  const addTextRef = useRef("");
+  addTextRef.current = addText;
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{
     step: number;
@@ -196,7 +202,17 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   const stampRef = useRef(0);
   const serverIdsRef = useRef<string[]>([]);
   const dirtyRef = useRef(false);
+  /** Gespeicherter Stand, von dem die Eingaben ausgehen. */
+  const baseRef = useRef<EnhancedNotes | null>(null);
+  /** Beim letzten Sichern galt schon eine andere Fassung (`stale_document`). */
+  const conflictRef = useRef(false);
+  /** Gewünschte Fassung, `null` = die neueste. Gezeigt (`selectedId`) wird sie
+   *  erst, wenn ihr Text geladen ist: Auswahl, Text und `docIdRef` wechseln
+   *  gemeinsam in `applyDoc`. */
   const selectedIdRef = useRef<string | null>(null);
+  /** Nur das jüngste Laden und die jüngste Wahl einer Fassung gelten. */
+  const ladeRef = useRef(0);
+  const wahlRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inflightRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
@@ -229,7 +245,9 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     const parsed = doc ? parseEnhanced(doc.body) : null;
     notesRef.current = parsed;
     docIdRef.current = doc?.id ?? null;
+    setSelectedId(doc?.id ?? null);
     stampRef.current = doc?.updated_at ?? 0;
+    baseRef.current = parsed;
     serverIdsRef.current = parsed ? entryIds(parsed) : [];
     dirtyRef.current = false;
     if (timerRef.current) {
@@ -249,26 +267,48 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   /**
    * Dokumente neu lesen. Ungespeicherte Eingaben in der angezeigten Version
    * bleiben stehen (`force` erzwingt den Serverstand, z. B. nach `stale_document`).
+   * Kommt eine neue Fassung, werden sie vorher in der alten gesichert; scheitert
+   * das, bleibt die alte Fassung mit dem Entwurf offen (lva#1360).
+   * `false` nur bei einem Ladefehler; ein überholtes Laden überlässt dem
+   * jüngeren das Feld.
    */
+  const flushRef = useRef<() => Promise<void>>(async () => {});
+  const neuesUebernehmenRef = useRef<() => void>(() => {});
   const loadDocs = useCallback(
-    async (force = false) => {
+    async (force = false, imSpeichern = false): Promise<boolean> => {
+      const lauf = ++ladeRef.current;
       const result = await commands.meetingsGetDocuments(meetingId);
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || lauf !== ladeRef.current) return true;
       setLoaded(true);
       if (result.status !== "ok") {
         setLoadError(result.error);
-        return;
+        return false;
       }
       setLoadError(null);
       const list = result.data
         .filter((d) => d.kind === ENHANCED_KIND)
         .sort((a, b) => b.version - a.version);
-      setDocs(list);
       const doc =
         list.find((d) => d.id === selectedIdRef.current) ?? list[0] ?? null;
-      const keepLocal =
-        dirtyRef.current && !force && doc?.id === docIdRef.current;
-      if (!keepLocal) applyDoc(doc);
+      const andere = doc?.id !== docIdRef.current;
+      if (andere && !force) neuesUebernehmenRef.current();
+      if (!dirtyRef.current || force) {
+        setDocs(list);
+        applyDoc(doc);
+        return true;
+      }
+      if (andere) {
+        // Aus dem Speichern heraus nicht auf sich selbst warten.
+        if (!imSpeichern) {
+          await flushRef.current();
+          if (!mountedRef.current || lauf !== ladeRef.current) return true;
+          // Neu lesen: die Liste kennt den eben gesicherten Text noch nicht.
+          if (!dirtyRef.current) return loadDocs();
+        }
+        selectedIdRef.current = docIdRef.current;
+      }
+      setDocs(list);
+      return true;
     },
     [meetingId, applyDoc],
   );
@@ -322,7 +362,6 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
         setProgress(null);
         setError(null);
         selectedIdRef.current = null;
-        setSelectedId(null);
         void loadDocs();
         void loadItems();
       } else if (payload.code === "stopped") {
@@ -357,14 +396,21 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     if (!docId || !snapshot || !dirtyRef.current) return;
     if (hasEmptyEntry(snapshot)) return; // erst beim Verlassen des Feldes bereinigt
     safe(() => setStatus("saving"));
-    const result = await commands.meetingNotesUpdateEnhanced(
-      docId,
-      snapshot,
-      stampRef.current,
-    );
+    let result: Awaited<ReturnType<typeof commands.meetingNotesUpdateEnhanced>>;
+    try {
+      result = await commands.meetingNotesUpdateEnhanced(
+        docId,
+        snapshot,
+        stampRef.current,
+      );
+    } catch (e) {
+      // Geworfene Ausnahme des Aufrufs: ein Speicherfehler wie jeder andere.
+      result = { status: "error", error: String(e) };
+    }
     if (docIdRef.current !== docId) return; // Version wurde gewechselt
     if (result.status === "ok") {
       stampRef.current = result.data;
+      baseRef.current = snapshot;
       const structural =
         entryIds(snapshot).join("|") !== serverIdsRef.current.join("|");
       if (notesRef.current === snapshot) {
@@ -376,22 +422,50 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       // Die Aufgaben entstehen beim Speichern neu (neue IDs), neue Eintraege
       // bekommen ihre endgueltige ID vom Backend: beides frisch lesen.
       void loadItems();
-      if (structural && notesRef.current === snapshot) await loadDocs(true);
+      if (structural && notesRef.current === snapshot)
+        await loadDocs(false, true);
       else serverIdsRef.current = entryIds(snapshot);
       return;
     }
     if (enhanceErrorCode(result.error) === "stale_document") {
-      // Zweites Fenster oder neuer Lauf war schneller: Serverstand laden, Hinweis zeigen.
-      safe(() => setReloaded(true));
-      await loadDocs(true);
-      void loadItems();
-      return;
+      // Zweites Fenster oder neuer Lauf war schneller: die Eingaben auf den
+      // Serverstand übertragen statt verwerfen (lva#1360), Hinweis zeigen.
+      conflictRef.current = true;
+      const list = await commands.meetingsGetDocuments(meetingId);
+      const local = notesRef.current;
+      if (docIdRef.current !== docId || !local) return;
+      const doc =
+        list.status === "ok" ? list.data.find((d) => d.id === docId) : null;
+      const stored = doc ? parseEnhanced(doc.body) : null;
+      if (doc && stored && baseRef.current) {
+        const { notes, renamed, dirty } = rebaseNotes(
+          baseRef.current,
+          local,
+          stored,
+          false,
+          () => `new-${++newEntryCounter.current}`,
+        );
+        baseRef.current = stored;
+        stampRef.current = doc.updated_at;
+        serverIdsRef.current = entryIds(stored);
+        notesRef.current = notes;
+        dirtyRef.current = dirty;
+        safe(() => {
+          setReloaded(true);
+          setNotes(notes);
+          setEditingId((id) => (id === null ? id : (renamed.get(id) ?? id)));
+          setStatus(dirty ? "dirty" : "saved");
+        });
+        void loadItems();
+        return;
+      }
+      // Ohne Serverstand bleibt der Entwurf stehen.
     }
     safe(() => {
       setStatus("error");
       setError(result.error);
     });
-  }, [loadDocs, loadItems, safe]);
+  }, [meetingId, loadDocs, loadItems, safe]);
 
   const flush = useCallback(async (): Promise<void> => {
     if (timerRef.current) {
@@ -399,16 +473,42 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       timerRef.current = null;
     }
     for (let round = 0; round < 3; round++) {
-      if (inflightRef.current) await inflightRef.current;
+      // Nach jedem Warten neu prüfen: ein anderer Wartender kann inzwischen
+      // selbst speichern. Es läuft nie mehr als ein Vorgang zugleich.
+      while (inflightRef.current) await inflightRef.current;
       if (!dirtyRef.current) return;
       const before = notesRef.current;
-      const run = saveOnce();
+      const run: Promise<void> = saveOnce().finally(() => {
+        if (inflightRef.current === run) inflightRef.current = null;
+      });
       inflightRef.current = run;
       await run;
-      if (inflightRef.current === run) inflightRef.current = null;
       if (notesRef.current === before) return;
     }
   }, [saveOnce]);
+
+  flushRef.current = flush;
+
+  /** Sichert vor einem Wechsel der Fassung; `false`: nichts wechseln. */
+  const gesichert = async (): Promise<boolean> => {
+    neuesUebernehmenRef.current();
+    await flush();
+    return !dirtyRef.current;
+  };
+
+  // Fenster verlassen (auch über das Symbol im Infobereich), verbergen oder
+  // schließen: nicht erst auf die Entprellung warten (lva#1360).
+  useEffect(() => {
+    const sichern = () => void flush();
+    window.addEventListener("blur", sichern);
+    window.addEventListener("pagehide", sichern);
+    document.addEventListener("visibilitychange", sichern);
+    return () => {
+      window.removeEventListener("blur", sichern);
+      window.removeEventListener("pagehide", sichern);
+      document.removeEventListener("visibilitychange", sichern);
+    };
+  }, [flush]);
 
   const schedule = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -418,10 +518,31 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     }, AUTOSAVE_DEBOUNCE_MS);
   }, [flush]);
 
+  // Vor dem Wechsel zu einer anderen Besprechung sichern; scheitert das, bleibt
+  // diese offen (Codex zu lva#1365). Ein Versionskonflikt hält den Wechsel
+  // einmal auf, sonst sähe niemand den Hinweis dazu.
+  const leaveGuard = useMemo<LeaveGuard>(
+    () => ({
+      offen: () =>
+        dirtyRef.current ||
+        inflightRef.current !== null ||
+        addTextRef.current.trim() !== "",
+      sichern: async () => {
+        neuesUebernehmenRef.current();
+        conflictRef.current = false;
+        await flush();
+        return !dirtyRef.current && !conflictRef.current;
+      },
+    }),
+    [flush],
+  );
+  useLeaveGuard(leaveGuard);
+
   // Ausblenden (anderer Tab, Ansicht, Besprechung): Ungespeichertes wegschreiben.
   useEffect(
     () => () => {
-      void flush();
+      neuesUebernehmenRef.current();
+      nachlaufend(flush().then(() => !dirtyRef.current));
     },
     [flush],
   );
@@ -451,7 +572,8 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   };
 
   const finishAdd = (sectionId: string) => {
-    const text = addText.trim();
+    const text = addTextRef.current.trim();
+    addTextRef.current = "";
     setAddingIn(null);
     setAddText("");
     const current = notesRef.current;
@@ -463,10 +585,17 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     void flush();
   };
 
+  // Ein angefangener neuer Eintrag geht auch ohne Verlassen des Feldes nicht
+  // verloren (Wechsel der Besprechung oder Fassung, Beenden).
+  neuesUebernehmenRef.current = () => {
+    if (addingInRef.current !== null && addTextRef.current.trim() !== "")
+      finishAdd(addingInRef.current);
+  };
+
   // ---- Erzeugen, Anweisung, Export -----------------------------------------
 
   const generate = async () => {
-    await flush();
+    if (!(await gesichert())) return;
     setBusy(true);
     setError(null);
     setStoppedNote(false);
@@ -489,14 +618,12 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       return;
     }
     selectedIdRef.current = null;
-    safe(() => setSelectedId(null));
-    await loadDocs(true);
+    await loadDocs();
     void loadItems();
   };
 
   const applyInstruction = async (instruction: string): Promise<boolean> => {
-    if (!selected) return false;
-    await flush();
+    if (!selected || !(await gesichert())) return false;
     setBusy(true);
     setError(null);
     setReloaded(false);
@@ -510,8 +637,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       return false;
     }
     selectedIdRef.current = null;
-    safe(() => setSelectedId(null));
-    await loadDocs(true);
+    await loadDocs();
     void loadItems();
     return true;
   };
@@ -560,10 +686,14 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   };
 
   const selectVersion = async (id: string) => {
-    await flush();
+    const wahl = ++wahlRef.current;
+    if (!(await gesichert()) || wahl !== wahlRef.current) return;
+    const vorher = selectedIdRef.current;
     selectedIdRef.current = id;
-    setSelectedId(id);
-    applyDoc(docs.find((d) => d.id === id) ?? null);
+    // Frisch lesen: `docs` kennt später gesicherte Texte nicht. Scheitert das,
+    // bleibt die gezeigte Fassung gewählt.
+    if (!(await loadDocs()) && wahl === wahlRef.current)
+      selectedIdRef.current = vorher;
   };
 
   // ---- Darstellung ---------------------------------------------------------
