@@ -64,7 +64,9 @@ pub(super) fn code(roh: &str) -> Code {
         "projekt.ablage" | "projekt.stand_veraltet" => Code::SchutzGesperrt,
         "nur_lokal" | "projekt.ziel_lokal" | "projekt.ziel_compliance" => Code::NurLokal,
         "einstufung" | "projekt.klasse_ziel" | "projekt.anfrage" => Code::Einstufung,
-        "anbieter_fehlt" | "projekt.kein_modell" | "projekt.ziel_fenster" => Code::AnbieterFehlt,
+        "anbieter_fehlt" | "projekt.kein_modell" | "projekt.ziel_fenster" |
+        "projekt.modell_fehlt" | "projekt.modell_unlesbar" |
+        "projekt.cloud_bestaetigen" => Code::AnbieterFehlt,
         "netz" => Code::Netz,
         _ if text.starts_with("Zeitlimit überschritten") => Code::Zeitueberschreitung,
         _ if text.starts_with("HTTP request failed:") => Code::Netz,
@@ -206,7 +208,8 @@ pub(super) async fn beobachten(
                 "projekt.anfrage" | "projekt.ki_gesperrt" | "projekt.ungueltig" |
                 "projekt.fremdkontext" | "projekt.register" | "projekt.verspaetet" |
                 "projekt.kein_modell" | "projekt.ziel_lokal" | "projekt.ziel_compliance" |
-                "projekt.ziel_fenster"
+                "projekt.ziel_fenster" | "projekt.modell_fehlt" | "projekt.modell_unlesbar" |
+                "projekt.cloud_bestaetigen"
             ) { return Err(format!("{projekt}:")); }
             if code == Code::Abgebrochen { Ok(String::new()) } else { Err(code.fehler()) }
         }
@@ -261,6 +264,23 @@ mod tests {
         let neu = zeilen();
         assert_eq!(neu.len(), vorher + 1);
         assert!(!neu.last().unwrap().contains("GEHEIM-TEST"));
+    }
+
+    /// Die Oberfläche braucht den Code der Modellwahl eines Raums, um den passenden Hinweis zu zeigen
+    /// (lva#1242 X3).
+    #[tokio::test]
+    async fn codes_der_raumwahl_kommen_bei_der_oberflaeche_an() {
+        for code in [
+            "projekt.modell_fehlt",
+            "projekt.modell_unlesbar",
+            "projekt.cloud_bestaetigen",
+        ] {
+            let r = beobachten(&format!("diagnose-synthetisch-{code}"), async move {
+                Err(format!("{code}: GEHEIM-TEST"))
+            })
+            .await;
+            assert_eq!(r, Err(format!("{code}:")));
+        }
     }
 
     #[tokio::test]

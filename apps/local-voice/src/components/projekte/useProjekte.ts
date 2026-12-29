@@ -77,17 +77,21 @@ export interface Modellfenster {
   modell: string | null;
 }
 
-/** Fenster des Sprechermodells (Sprachgespräch bzw. Standardmodell), sonst 128 000. */
-export function useModellfenster(): Modellfenster {
+/**
+ * Fenster des Sprechermodells (Sprachgespräch bzw. Standardmodell), sonst 128 000. `raumModell`: das am
+ * Raum wirksame Modell (lva#1242 X3).
+ */
+export function useModellfenster(raumModell?: string | null): Modellfenster {
   const { getSetting } = useSettings();
   const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
   const models = (getSetting("llm_models") ?? []) as LlmModelConfig[];
-  const aktiv = speakerModelId({
+  const global = speakerModelId({
     function_models: getSetting("function_models"),
     llm_active_model_id: getSetting("llm_active_model_id"),
     llm_models: models,
     llm_connections: connections,
   });
+  const aktiv = raumModell === undefined ? global : raumModell;
   return useMemo(() => {
     const m = models.find((x) => x.id === aktiv);
     if (!m) return { tokens: STANDARD_FENSTER, modell: null };

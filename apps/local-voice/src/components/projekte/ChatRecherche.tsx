@@ -9,6 +9,7 @@ import { useErwartung, type HaltEnde } from "@/lib/projekteBus";
 import { Button } from "../ui/Button";
 import { RechercheKarte } from "./RechercheKarte";
 import { useRechercheStart } from "./useRechercheStart";
+import { AufrufZielHinweis } from "./AufrufZiel";
 
 /**
  * Werkzeug "recherche" der Chat-Spalte (Modus Schnell, ADR-0026 PR-7). Der Chat der Besprechung
@@ -141,6 +142,10 @@ export function useChatRecherche(
           >
             {t("projekte.chat.mitKontextHinweis")}
           </p>
+          <AufrufZielHinweis
+            art={mitKontext ? "rechercheMitKontext" : "recherche"}
+            className="ps-8 text-text/70"
+          />
         </div>
       )}
       {wahl && (

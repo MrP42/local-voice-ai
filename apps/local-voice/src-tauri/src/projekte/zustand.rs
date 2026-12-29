@@ -9,6 +9,7 @@ use super::audit::RegisterAudit;
 use super::dienst::ProjektDienst;
 use super::dokument::Entwurfsablage;
 use super::quellen::{Inhalt, ProdQuellen, SeiteKurz};
+use super::raum_modell::Wahl;
 use super::recherche::{ModellQuelle, RechercheDienst, RechercheStore, RueckrufModell, SearxngWeb};
 use super::tor::{Abbruch, DateiAblage, ProjektTor, Ziel, ZielQuelle};
 use super::tor_ziel;
@@ -262,8 +263,28 @@ struct AppZiel {
 impl ZielQuelle for AppZiel {
     async fn ziel(&self, funktion: &str, modell: Option<&str>) -> Result<Ziel, Abbruch> {
         let einstellungen = crate::settings::get_settings(&self.app);
+        Self::ziel_aus(&einstellungen, funktion, modell).await
+    }
+
+    async fn ziel_raum(&self, funktion: &str, wahl: &Wahl) -> Result<Option<Ziel>, Abbruch> {
+        let einstellungen = crate::settings::get_settings(&self.app);
+        let Some(raum) = tor_ziel::raum_einstellungen(&einstellungen, funktion, wahl) else {
+            return Ok(None);
+        };
+        Self::ziel_aus(&raum, funktion, Some(&wahl.modell))
+            .await
+            .map(Some)
+    }
+}
+
+impl AppZiel {
+    async fn ziel_aus(
+        einstellungen: &crate::settings::AppSettings,
+        funktion: &str,
+        modell: Option<&str>,
+    ) -> Result<Ziel, Abbruch> {
         let heute = crate::managers::compliance::today();
-        let ziel = tor_ziel::aus_einstellungen(&einstellungen, funktion, modell, &heute, None)?;
+        let ziel = tor_ziel::aus_einstellungen(einstellungen, funktion, modell, &heute, None)?;
         if !ziel.anbieter.lokal {
             return Ok(ziel);
         }
@@ -275,7 +296,7 @@ impl ZielQuelle for AppZiel {
             .map_err(|_| unklar.clone())?;
         let kontext = crate::managers::llm::context_for_model(&ziel.modell).await;
         let mut ziel =
-            tor_ziel::aus_einstellungen(&einstellungen, funktion, modell, &heute, Some(kontext))?;
+            tor_ziel::aus_einstellungen(einstellungen, funktion, modell, &heute, Some(kontext))?;
         ziel.pinned_local = Some(adresse);
         Ok(ziel)
     }

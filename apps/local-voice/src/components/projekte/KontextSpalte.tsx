@@ -11,6 +11,7 @@ import { nichtImKontext, zahl } from "@/lib/projekteKontext";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import type { Modellfenster } from "./useProjekte";
 import { QuellenraumBox } from "./QuellenraumBox";
+import { AufrufZielHinweis } from "./AufrufZiel";
 
 const anteil = (u: KontextUebersicht | null, f: Modellfenster): number =>
   u && f.tokens > 0
@@ -194,6 +195,7 @@ const DokumentErstellen: React.FC<{
           <p className="pb-note" style={{ margin: 0 }}>
             {t("projektBereich.ki.dokumentRegel")}
           </p>
+          <AufrufZielHinweis art="dokument" className="pb-note" />
           <div className="pb-dok__acts">
             <button
               type="submit"

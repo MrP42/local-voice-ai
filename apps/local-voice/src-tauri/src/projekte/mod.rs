@@ -41,6 +41,7 @@ pub mod herkunft;
 pub mod kontext;
 pub mod quellen;
 pub mod quellenraum;
+pub mod raum_modell;
 pub mod recherche;
 pub mod texte;
 pub mod tor;

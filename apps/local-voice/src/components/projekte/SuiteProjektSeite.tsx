@@ -45,6 +45,7 @@ import { ToggleSwitch } from "../ui/ToggleSwitch";
 import { ReadAloudButton } from "../settings/meetings/ReadAloudButton";
 import { useOrdnerLabels, useRechercheLabels } from "./labels";
 import { useRechercheStart } from "./useRechercheStart";
+import { AufrufZielHinweis } from "./AufrufZiel";
 import { useVorlesenGesperrt } from "./vorlesen";
 
 export interface OrdnerRef {
@@ -529,6 +530,7 @@ export const SuiteProjektSeite: React.FC<Props> = ({
                 {meldung}
               </p>
             )}
+            <AufrufZielHinweis art="recherche" />
             <div ref={ergebnisRef} aria-live="polite">
               <RechercheAnsicht
                 projectTitle={suite.title}

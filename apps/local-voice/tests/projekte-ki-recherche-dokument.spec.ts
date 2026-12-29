@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { installLiveMock } from "./recLiveMock";
 import {
+  installAufrufZielMock,
   installProjekteKontextMock,
   installProjekteMock,
 } from "./projekteMock";
@@ -46,7 +47,12 @@ const FRAGE = "Wie werden Netzentgelte für die Lastgangmessung berechnet?";
 
 // ---------------------------------------------------------------- Chat-Spalte: Recherche mit Projektkontext
 
-const chatSetup = async (page: Page, breite: number, hoehe: number) => {
+const chatSetup = async (
+  page: Page,
+  breite: number,
+  hoehe: number,
+  vorher?: (page: Page) => Promise<void>,
+) => {
   page.on("pageerror", (error) => {
     throw error;
   });
@@ -56,6 +62,7 @@ const chatSetup = async (page: Page, breite: number, hoehe: number) => {
     await page.addInitScript(() => {
       (window as any).__settings.theme = "dark";
     });
+  if (vorher) await vorher(page);
   await openRecordings(page, breite, hoehe);
   // m2 liegt in zwei Ordnern mit je einem Suite-Projekt: die Person wählt das Projekt.
   await pickMeeting(page, "m2");
@@ -156,13 +163,72 @@ test("Chat-Spalte: Der Rückbau des Backends gilt auch, wenn die Oberfläche ihn
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
 });
 
+// ---------------------------------------------------------------- Ziel vor dem Aufruf (lva#1242, c)
+
+// Wortlaut aus lva#1242.
+const RAUMMODELL =
+  "Das Raummodell gilt nur für den Chat. Recherche und Dokumente verwenden ihre eigenen Modelleinstellungen und können Cloud-Dienste nutzen.";
+
+for (const [breite, hoehe] of [
+  [1440, 900],
+  [390, 844],
+] as const) {
+  test(`Chat-Spalte: vor der Recherche steht das Ziel der gewählten Art (${breite} px)`, async ({
+    page,
+  }) => {
+    const panel = await chatSetup(page, breite, hoehe, installAufrufZielMock);
+    const hinweis = panel.getByTestId("aufruf-ziel");
+    await expect(hinweis).toContainText(RAUMMODELL);
+    await expect(hinweis).toContainText(
+      "Ziel dieses Aufrufs: GPT-6.1-Terra (OpenAI, Cloud).",
+    );
+    await panel.getByTestId("chat-recherche-kontext").check();
+    await expect(hinweis).toContainText(
+      "Ziel dieses Aufrufs: Gemma 4 E2B (lokal).",
+    );
+    await aufnehmen(page, "ziel-chat");
+    // Auch die Freigabe nennt, welches Modell danach schreibt.
+    await panel.locator("textarea").fill(FRAGE);
+    await panel.getByTestId("chat-recherche").click();
+    await panel.getByRole("button", { name: "Geschäftlich" }).click();
+    await expect(page.getByRole("alertdialog")).toContainText(
+      "Ziel dieses Aufrufs: Gemma 4 E2B (lokal).",
+    );
+  });
+
+  test(`KI-Dokument: das Formular nennt vor dem Aufruf sein Ziel (${breite} px)`, async ({
+    page,
+  }) => {
+    await dokSetup(page, {
+      width: breite,
+      height: hoehe,
+      vorher: installAufrufZielMock,
+    });
+    await (await dokKnopf(page)).click();
+    const hinweis = page
+      .getByTestId("projekt-dokument-formular")
+      .filter({ visible: true })
+      .getByTestId("aufruf-ziel");
+    await expect(hinweis).toContainText(RAUMMODELL);
+    await expect(hinweis).toContainText(
+      "Ziel dieses Aufrufs: Gemma 4 E2B (lokal).",
+    );
+    await hinweis.scrollIntoViewIfNeeded();
+    await aufnehmen(page, "ziel-dokument");
+  });
+}
+
 // ---------------------------------------------------------------- Spalte „KI im Projekt“: KI-Dokument
 
 const dokSetup = async (
   page: Page,
-  opts: { width?: number; height?: number } = {},
+  opts: {
+    width?: number;
+    height?: number;
+    vorher?: (page: Page) => Promise<void>;
+  } = {},
 ) => {
-  const { width = 1440, height = 900 } = opts;
+  const { width = 1440, height = 900, vorher } = opts;
   page.on("pageerror", (error) => {
     throw error;
   });
@@ -172,6 +238,7 @@ const dokSetup = async (
     await page.addInitScript(() => {
       (window as any).__settings.theme = "dark";
     });
+  if (vorher) await vorher(page);
   await page.setViewportSize({ width, height });
   await page.goto("/");
   // lva#826: Projekte sind Räume im Chat (Start).

@@ -3,7 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { installLiveMock } from "./recLiveMock";
-import { installProjekteMock } from "./projekteMock";
+import { installAufrufZielMock, installProjekteMock } from "./projekteMock";
 import { calls, openRecordings, pickMeeting } from "./recLayoutMock";
 
 // ADR-0026 PR-7: Suite-Projekt eines Besprechungsordners mit Projektordner (nur dieses Projekt),
@@ -94,6 +94,26 @@ const frageStellen = async (page: Page, frage: string) => {
     .getByRole("button", { name: "Recherchieren" })
     .click();
 };
+
+test("Projektseite und Sprachdialog nennen vor der Recherche ihr Ziel", async ({
+  page,
+}) => {
+  await setup(page, 1440, 900, installAufrufZielMock);
+  await oeffneSuite(page, "f3");
+  await expect(
+    page.getByTestId("suite-recherche").getByTestId("aufruf-ziel"),
+  ).toContainText("Ziel dieses Aufrufs: GPT-6.1-Terra (OpenAI, Cloud).");
+
+  await page
+    .getByRole("navigation", { name: "Hauptnavigation" })
+    .getByRole("button", { name: "Start", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Hinzufügen" }).click();
+  await page.getByRole("menuitem", { name: /Recherche/ }).click();
+  await expect(
+    page.getByRole("dialog").getByTestId("aufruf-ziel"),
+  ).toContainText("Ziel dieses Aufrufs: GPT-6.1-Terra (OpenAI, Cloud).");
+});
 
 const bus = (page: Page, art: string, detail?: string) =>
   page.evaluate(

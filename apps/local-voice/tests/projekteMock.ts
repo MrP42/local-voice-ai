@@ -575,8 +575,82 @@ export const installProjekteKontextMock = async (page: Page) => {
       // Zahl synthetischer Aufnahmen in meetings_list (0: Standard der Live-Attrappe).
       aufnahmen: 0,
       seq: 0,
+      // lva#1242 X3: Modellwahl je Raum. `raumModell[projekt]` ist das Gespeicherte; `modellKlasse`
+      // die wirksame Schutzklasse der Räume (Standard hier INTERNAL: Cloud bleibt zulässig).
+      raumModell: {} as Record<string, any>,
+      modellKlasse: "INTERNAL",
+      modellUnlesbar: false,
+      modellSchreibFehler: null as null | string,
     };
     const K = w.__kontext;
+
+    // Wie `projekt_modell` im Kern: nur lokale Modelle ab PERSONAL, nichts wird ersetzt.
+    const raumModell = (pid: string) => {
+      const S = w.__settings;
+      const conns = S.llm_connections ?? [];
+      const an = (S.llm_models ?? []).filter(
+        (m: any) =>
+          m.enabled !== false &&
+          conns.some(
+            (c: any) => c.id === m.connection_id && c.enabled !== false,
+          ),
+      );
+      const klasse = K.modellKlasse;
+      const lokal = (m: any) =>
+        conns.find((c: any) => c.id === m.connection_id)?.kind === "local";
+      const grund = (m: any) =>
+        !lokal(m) && !["PUBLIC", "INTERNAL"].includes(klasse)
+          ? "projekt.klasse_ziel"
+          : null;
+      const standard =
+        S.function_models?.voice_speaker?.model_id ??
+        S.llm_active_model_id ??
+        null;
+      const wahl = K.raumModell[pid] ?? null;
+      const da = wahl && an.some((m: any) => m.id === wahl.modell);
+      const zustand = K.modellUnlesbar
+        ? "unlesbar"
+        : !wahl
+          ? "standard"
+          : da
+            ? "raum"
+            : "fehlt";
+      const wirksam =
+        zustand === "raum"
+          ? wahl.modell
+          : zustand === "standard"
+            ? standard
+            : null;
+      const m = an.find((x: any) => x.id === wirksam);
+      const g =
+        zustand === "unlesbar"
+          ? "projekt.modell_unlesbar"
+          : zustand === "fehlt"
+            ? "projekt.modell_fehlt"
+            : m
+              ? grund(m)
+              : "projekt.kein_modell";
+      return {
+        zustand,
+        gewaehlt: wahl?.modell ?? null,
+        effort: wahl?.effort ?? null,
+        name: wahl?.remote ?? null,
+        label: wahl?.label ?? null,
+        wirksam,
+        standard,
+        klasse,
+        zulaessig: !g,
+        grund: g,
+        // Codex 1336: eine Erlaubnis gilt flüchtig für das Gespräch (hier vereinfacht je Raum).
+        bestaetigen:
+          zustand === "standard" && !g && !lokal(m) && !K.erlaubt?.[pid],
+        modelle: an.map((x: any) => ({
+          id: x.id,
+          grund: grund(x),
+          lokal: lokal(x),
+        })),
+      };
+    };
 
     const wahlVon = (pid: string, e: any) => {
       K.wahl[pid] ??= {};
@@ -677,6 +751,33 @@ export const installProjekteKontextMock = async (page: Page) => {
           break;
         case "projekte_liste":
           return K.projekte.map(projektSicht);
+        case "projekt_modell":
+          return raumModell(args.id);
+        case "projekt_modell_erlauben": {
+          w.__calls?.push({ cmd, args });
+          if (K.erlaubenFehler) throw K.erlaubenFehler;
+          K.erlaubt ??= {};
+          K.erlaubt[args.id] = args.gespraech ?? "start";
+          return raumModell(args.id);
+        }
+        case "projekt_modell_setzen": {
+          w.__calls?.push({ cmd, args });
+          if (K.modellSchreibFehler) throw K.modellSchreibFehler;
+          if (args.modell === null) delete K.raumModell[args.id];
+          else {
+            const m = w.__settings.llm_models.find(
+              (x: any) => x.id === args.modell,
+            );
+            K.raumModell[args.id] = {
+              modell: args.modell,
+              effort: args.effort,
+              remote: m.remote_id,
+              label: m.label,
+            };
+          }
+          K.modellUnlesbar = false;
+          return raumModell(args.id);
+        }
         // lva#1242 X2: wie der Kern – Stand prüfen, zu lange Titel ablehnen, leere Anweisungen
         // entfernen, Web-Freigabe im selben Schreibvorgang.
         case "projekt_einstellungen": {
@@ -1052,5 +1153,48 @@ export const installGespraechMock = async (page: Page) => {
       }
       return inner(cmd, args);
     };
+  });
+};
+
+/**
+ * lva#1242, Entscheid c: Modelle und `projekt_ziele`. Dokument und Recherche mit Projektkontext gehen
+ * an das lokale Modell ihrer Funktion, die Recherche ohne Kontext an den Cloud-Standard. Nach den
+ * anderen Attrappen aufrufen.
+ */
+export const installAufrufZielMock = async (page: Page) => {
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.__settings.llm_connections = [
+      { id: "c1", kind: "openai", enabled: true, label: "OpenAI" },
+      { id: "c3", kind: "local", enabled: true, label: "Lokal" },
+    ];
+    w.__settings.llm_models = [
+      {
+        id: "m-terra",
+        connection_id: "c1",
+        remote_id: "gpt-6.1-terra",
+        label: "GPT-6.1-Terra",
+        enabled: true,
+        context_limit: 128000,
+      },
+      {
+        id: "m-gemma",
+        connection_id: "c3",
+        remote_id: "gemma-4-e2b",
+        label: "Gemma 4 E2B",
+        enabled: true,
+      },
+    ];
+    w.__settings.llm_active_model_id = "m-terra";
+    const inner = w.__TAURI_INTERNALS__.invoke;
+    const lokal = { modell: "m-gemma", lokal: true };
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: unknown) =>
+      cmd === "projekt_ziele"
+        ? {
+            recherche: { modell: "m-terra", lokal: false },
+            rechercheMitKontext: lokal,
+            dokument: lokal,
+          }
+        : inner(cmd, args);
   });
 };

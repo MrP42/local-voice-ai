@@ -6,11 +6,13 @@ use super::dienst::{proj_aus, ProjektDienst, SuiteProjekt};
 use super::kontext::{self, Form, Kontext, KontextForm, KontextText, KontextUebersicht};
 use super::lokaler_principal;
 use super::quellen::{Inhalt, ProdQuellen, SeiteKurz};
+use super::raum_modell::{Gespeichert, Wahl};
 use super::recherche::RechercheStore;
 use super::tor::{
     Abbruch, AblageQuelle, Bindung, Budgetbeleg, DateiAblage, Freigabe, KontextQuelle, Nachricht,
     ProjektTor, PromptTeile, Rolle, Versandauftrag, Weg, Ziel, ZielQuelle, AUSGABE_VORGABE,
-    CODE_ABLAGE, CODE_KLASSE, ENTZOGEN_ANTWORT_PROJEKT, FENSTER_LOKAL_VORGABE,
+    CODE_ABLAGE, CODE_KLASSE, CODE_MODELL_UNLESBAR, ENTZOGEN_ANTWORT_PROJEKT,
+    FENSTER_LOKAL_VORGABE,
 };
 use super::tor_herkunft::{self, Neu, Register};
 use super::tor_ziel::{self, CODE_COMPLIANCE, CODE_FENSTER, CODE_KEIN_MODELL, CODE_ZIEL_LOKAL};
@@ -21,7 +23,8 @@ use crate::ablage::{neue_id, PRAEFIX_DATEI, PRAEFIX_FASSUNG};
 use crate::managers::compliance::{self, ComplianceProfile};
 use crate::managers::meetings::search::index::tests::tmp_store;
 use crate::settings::{
-    get_default_settings, AppSettings, LlmConnection, LlmModelConfig, PostProcessProvider,
+    get_default_settings, AppSettings, FunctionModel, LlmConnection, LlmModelConfig,
+    PostProcessProvider,
 };
 use async_trait::async_trait;
 use std::collections::{BTreeMap, HashMap};
@@ -71,6 +74,8 @@ pub(crate) struct FakeZiel {
     fehler: Mutex<Option<Abbruch>>,
     haengt: AtomicBool,
     hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// Modelle, die ein Raum wählen kann (lva#1242 X3); alle anderen gibt es nicht.
+    raum: Mutex<BTreeMap<String, Ziel>>,
 }
 
 impl FakeZiel {
@@ -95,6 +100,10 @@ impl FakeZiel {
         *self.hook.lock().unwrap() = h;
     }
 
+    pub(crate) fn raum_bekannt(&self, modell: &str, z: Ziel) {
+        self.raum.lock().unwrap().insert(modell.into(), z);
+    }
+
     /// Wie oft das Ziel bestimmt wurde (ein lokales Modell würde dabei gestartet).
     pub(crate) fn aufrufe(&self) -> u32 {
         self.aufrufe.load(Ordering::SeqCst)
@@ -115,6 +124,13 @@ impl ZielQuelle for FakeZiel {
             return Err(e);
         }
         Ok(self.ziel.lock().unwrap().clone().expect("Ziel gesetzt"))
+    }
+
+    async fn ziel_raum(&self, funktion: &str, wahl: &Wahl) -> Result<Option<Ziel>, Abbruch> {
+        if wahl.modell == BESTAETIGT {
+            return self.ziel(funktion, None).await.map(Some);
+        }
+        Ok(self.raum.lock().unwrap().get(&wahl.modell).cloned())
     }
 }
 
@@ -180,6 +196,9 @@ pub(crate) struct FakeKontext {
     projekt: Mutex<SuiteProjekt>,
     kontext: Mutex<Kontext>,
     aufrufe: AtomicU32,
+    raum: Mutex<Option<Gespeichert>>,
+    /// Die Tests gehen sonst davon aus, dass die Person das Cloud-Modell schon bestätigt hat.
+    unbestaetigt: AtomicBool,
 }
 
 impl FakeKontext {
@@ -201,6 +220,18 @@ impl KontextQuelle for FakeKontext {
 
     async fn projekt(&self, _projekt: &str) -> Res<SuiteProjekt> {
         Ok(self.projekt.lock().unwrap().clone())
+    }
+
+    fn raum_modell(&self, _projekt: &str) -> Gespeichert {
+        self.raum
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(Gespeichert::Keine)
+    }
+
+    fn cloud_bestaetigt(&self, projekt: &str) -> bool {
+        !self.unbestaetigt.load(Ordering::SeqCst) || self.raum_modell(projekt) != Gespeichert::Keine
     }
 }
 
@@ -301,7 +332,7 @@ pub(crate) fn szene() -> Szene {
     szene_mit(suite_projekt("INTERNAL"), ziel(false), None)
 }
 
-fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -> Szene {
+pub(crate) fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -> Szene {
     let dir = tempfile::tempdir().unwrap();
     let kontext = Arc::new(FakeKontext {
         frei: AtomicBool::new(true),
@@ -312,6 +343,8 @@ fn szene_mit(projekt: SuiteProjekt, z: Ziel, register_ordner: Option<PathBuf>) -
             "st1",
         )),
         aufrufe: AtomicU32::new(0),
+        raum: Mutex::new(None),
+        unbestaetigt: AtomicBool::new(false),
     });
     let ziele = FakeZiel::neu(z);
     let ablage = Arc::new(FakeAblage {
@@ -415,6 +448,17 @@ pub(crate) fn freigeschaltet() -> bool {
     super::dienst::ki_freigegeben()
 }
 
+/// Modellkennung einer Bestätigung: In [`FakeZiel`] steht sie für das jeweils eingestellte Ziel.
+const BESTAETIGT: &str = "m-bestaetigt";
+
+/// Die Person bestätigt das Cloud-Modell für den Raum, wie in der App: Sie wählt es für den Raum.
+pub(crate) async fn bestaetigen(e: &Env, p: &str) {
+    e.dienst
+        .raum_modell_setzen(p, Some(&raum_wahl_von(BESTAETIGT)))
+        .await
+        .unwrap();
+}
+
 /// Kontextquelle der Funktionstests: der Dienst, aber ohne die Sperre.
 struct TestQuelle(Arc<ProjektDienst>);
 
@@ -426,6 +470,16 @@ impl KontextQuelle for TestQuelle {
 
     async fn kontext(&self, projekt: &str) -> Res<Kontext> {
         self.0.kontext_fuer_test(projekt).await
+    }
+
+    fn raum_modell(&self, projekt: &str) -> Gespeichert {
+        self.0.raum_modell(projekt)
+    }
+
+    /// Die Funktionstests gehen davon aus, dass die Person das Cloud-Modell bestätigt hat; die
+    /// Bestätigung selbst prüfen eigene Tests am echten Dienst ([`env_echt`]).
+    fn cloud_bestaetigt(&self, _projekt: &str) -> bool {
+        true
     }
 
     async fn projekt(&self, projekt: &str) -> Res<SuiteProjekt> {
@@ -1172,6 +1226,7 @@ async fn gesetzte_sperre_gibt_nichts_frei_und_startet_kein_modell() {
 async fn echter_dienst_als_quelle_folgt_der_konstante() {
     let e = env_echt().await;
     let p = projekt(&e, Klasse::Internal).await;
+    bestaetigen(&e, &p).await;
     seite(&e, "s1", GEHEIM);
     e.dienst.seite_zuordnen(&p, "s1").await.unwrap();
     let r = e
@@ -3296,4 +3351,477 @@ async fn nach_verlust_der_bestaetigung_sperren_http_und_cli_den_versand() {
     })
     .await;
     e.tor.verwerfen(f.schein);
+}
+
+// ---------------------------------------------------------------- Modellwahl je Raum (lva#1242 X3)
+
+fn raum_wahl_von(modell: &str) -> Wahl {
+    Wahl {
+        modell: modell.into(),
+        effort: None,
+        remote_id: "r".into(),
+        label: "L".into(),
+    }
+}
+
+fn raum_setzen(s: &Szene, g: Gespeichert) {
+    *s.kontext.raum.lock().unwrap() = Some(g);
+}
+
+#[tokio::test]
+async fn raumklasse_sperrt_die_cloud_auch_ohne_jeden_kontext() {
+    let s = szene_mit(suite_projekt("PERSONAL"), ziel(false), None);
+    s.kontext.setzen(&[], &[], "st1");
+    let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+    assert_eq!(r.err(), Some(Abbruch::Klasse { code: CODE_KLASSE }));
+    assert_eq!(s.tor.offene_laeufe(), 0);
+    s.ziele.setzen(ziel(true));
+    assert!(s
+        .tor
+        .vor_versand(auftrag("r2", "g1", vec![], "F"))
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn gespeicherte_raumwahl_geht_vor_dem_standard() {
+    let s = szene();
+    s.ziele.raum_bekannt("m-lokal", ziel(true));
+    raum_setzen(&s, Gespeichert::Wahl(raum_wahl_von("m-lokal")));
+    let f = s
+        .tor
+        .vor_versand(auftrag("r1", "g1", vec![], "F"))
+        .await
+        .unwrap();
+    assert!(f.ziel.anbieter.lokal);
+    assert_eq!(s.ziele.aufrufe(), 0, "der Standard wurde nicht bestimmt");
+}
+
+#[tokio::test]
+async fn fehlendes_raummodell_sperrt_statt_zum_standard_zu_wechseln() {
+    // Entscheid b zu #1242: nie selbst wechseln, auch nicht zu einem zulässigen Standard.
+    for standard in [ziel(false), ziel(true)] {
+        let s = szene_mit(suite_projekt("INTERNAL"), standard, None);
+        raum_setzen(&s, Gespeichert::Wahl(raum_wahl_von("weg")));
+        let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+        assert_eq!(
+            r.err().map(String::from).as_deref(),
+            Some(
+                "projekt.modell_fehlt: Das gewählte Modell ist nicht verfügbar oder für diesen \
+                 Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet."
+            )
+        );
+        assert_eq!(s.ziele.aufrufe(), 0, "kein Ersatzziel");
+        assert_eq!(s.tor.offene_laeufe(), 0);
+    }
+}
+
+#[tokio::test]
+async fn unzulaessige_raumwahl_wird_nie_still_ersetzt() {
+    // Der Standard wäre lokal und zulässig; die Wahl des Raums ist Cloud: Es wird abgelehnt.
+    let s = szene_mit(suite_projekt("PERSONAL"), ziel(true), None);
+    s.ziele.raum_bekannt("m-cloud", ziel(false));
+    raum_setzen(&s, Gespeichert::Wahl(raum_wahl_von("m-cloud")));
+    let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+    assert_eq!(r.err(), Some(Abbruch::Klasse { code: CODE_KLASSE }));
+    assert_eq!(s.ziele.aufrufe(), 0);
+    assert_eq!(s.tor.offene_laeufe(), 0);
+}
+
+#[tokio::test]
+async fn nicht_lesbare_raumwahl_sendet_nichts() {
+    let s = szene();
+    raum_setzen(&s, Gespeichert::Unlesbar);
+    let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+    assert_eq!(
+        r.err(),
+        Some(Abbruch::ZielUnklar {
+            code: CODE_MODELL_UNLESBAR
+        })
+    );
+    assert_eq!(s.ziele.aufrufe(), 0);
+    assert_eq!(s.tor.offene_laeufe(), 0);
+}
+
+#[tokio::test]
+async fn raumwahl_gilt_nur_fuer_das_gespraech() {
+    let s = szene();
+    raum_setzen(&s, Gespeichert::Unlesbar);
+    let mut a = auftrag("r1", "g1", vec![], "F");
+    a.funktion = "projekt_recherche";
+    assert!(s.tor.vor_versand(a).await.is_ok());
+}
+
+#[tokio::test]
+async fn raumwahl_bleibt_am_projekt_und_geht_mit_ihm() {
+    let e = env().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    let anderes = projekt(&e, Klasse::Internal).await;
+    assert_eq!(e.dienst.raum_modell(&p), Gespeichert::Keine);
+    let w = raum_wahl_von("m-lokal");
+    e.dienst.raum_modell_setzen(&p, Some(&w)).await.unwrap();
+    assert_eq!(e.dienst.raum_modell(&p), Gespeichert::Wahl(w.clone()));
+    assert_eq!(e.dienst.raum_modell(&anderes), Gespeichert::Keine);
+    // Echter Dienst und echtes Tor: die gespeicherte Wahl bestimmt das Ziel.
+    e.ziele.raum_bekannt("m-lokal", ziel(true));
+    let f = e
+        .tor
+        .vor_versand(real_auftrag("r1", &p, "g1", vec![], "F"))
+        .await
+        .unwrap();
+    assert!(f.ziel.anbieter.lokal);
+    e.tor.verwerfen(f.schein);
+    // Löschen nimmt die Wahl mit dem Projektordner in den Papierkorb; danach lässt sich nichts
+    // mehr speichern, der Ordner entsteht nicht neu.
+    e.dienst.loeschen(&p).await.unwrap();
+    assert!(!e.ordner.join(&p).exists());
+    assert!(e.dienst.raum_modell_setzen(&p, Some(&w)).await.is_err());
+    assert!(!e.ordner.join(&p).exists());
+}
+
+fn raum_einstellungen_fixture() -> AppSettings {
+    let mut s = einstellungen_mit_fenster("openai", 32_768);
+    // Ohne Regelwerk ist allein die Schutzklasse der Grund einer Ablehnung.
+    s.compliance_profile = ComplianceProfile::None;
+    s.llm_connections.push(LlmConnection {
+        id: "l".into(),
+        kind: "local".into(),
+        label: "Lokal".into(),
+        base_url: crate::managers::llm::LOCAL_PLACEHOLDER_URL.into(),
+        enabled: true,
+        monthly_budget_usd: None,
+        budget_enforced: false,
+        training_opt_out: false,
+    });
+    let mut lokal = s.llm_models[s.llm_models.len() - 1].clone();
+    (lokal.id, lokal.connection_id) = ("l:m".into(), "l".into());
+    (lokal.remote_id, lokal.label) = ("gemma".into(), "Gemma".into());
+    let mut aus = s.llm_models[s.llm_models.len() - 1].clone();
+    (aus.id, aus.enabled) = ("v:aus".into(), false);
+    s.llm_models.extend([lokal, aus]);
+    s
+}
+
+#[test]
+fn raum_einstellungen_nur_fuer_nutzbare_modelle() {
+    let s = raum_einstellungen_fixture();
+    let r = tor_ziel::raum_einstellungen(&s, "voice_speaker", &raum_wahl_von("l:m")).unwrap();
+    assert_eq!(
+        r.for_function("voice_speaker")
+            .llm_active_model_id
+            .as_deref(),
+        Some("l:m")
+    );
+    // Die app-weite Auswahl bleibt unberührt.
+    assert_eq!(s.llm_active_model_id.as_deref(), Some("v:m"));
+    assert!(s.function_models.is_empty());
+    for weg in ["v:aus", "gibt-es-nicht", ""] {
+        assert!(
+            tor_ziel::raum_einstellungen(&s, "voice_speaker", &raum_wahl_von(weg)).is_none(),
+            "{weg:?}"
+        );
+    }
+}
+
+#[test]
+fn raum_stand_nach_den_regeln_des_tors() {
+    use tor_ziel::RaumModellZustand as Z;
+    let s = raum_einstellungen_fixture();
+    let heute = compliance::today();
+    let sicht = |g: &Gespeichert, k: Klasse| tor_ziel::raum_sicht(&s, g, k, &heute);
+
+    let a = sicht(&Gespeichert::Keine, Klasse::Internal);
+    assert_eq!((a.zustand, a.zulaessig), (Z::Standard, true));
+    assert_eq!(a.wirksam.as_deref(), Some("v:m"));
+    assert_eq!(a.modelle.len(), 2, "abgeschaltete Modelle stehen nicht da");
+    // Cloud-Standard ohne eigene Wahl: erst nach Bestätigung.
+    assert!(a.bestaetigen);
+    let mut lokal_std = s.clone();
+    lokal_std.llm_active_model_id = Some("l:m".into());
+    lokal_std.sync_legacy_from_llm();
+    assert!(
+        !tor_ziel::raum_sicht(&lokal_std, &Gespeichert::Keine, Klasse::Internal, &heute)
+            .bestaetigen
+    );
+
+    // PERSONAL: der Cloud-Standard ist nicht zulässig, nichts wird ersetzt.
+    let b = sicht(&Gespeichert::Keine, Klasse::Personal);
+    assert_eq!(
+        (b.zulaessig, b.grund.as_deref()),
+        (false, Some(CODE_KLASSE))
+    );
+    assert_eq!(b.wirksam.as_deref(), Some("v:m"));
+    let lokal = b.modelle.iter().find(|m| m.id == "l:m").unwrap();
+    let cloud = b.modelle.iter().find(|m| m.id == "v:m").unwrap();
+    assert_eq!(lokal.grund, None);
+    assert_eq!(cloud.grund.as_deref(), Some(CODE_KLASSE));
+
+    let c = sicht(&Gespeichert::Wahl(raum_wahl_von("l:m")), Klasse::Personal);
+    assert_eq!((c.zustand, c.zulaessig), (Z::Raum, true));
+    assert_eq!(c.wirksam.as_deref(), Some("l:m"));
+    // Was der Raum nicht darf, lässt sich nicht bestätigen; eine gewählte Cloud ist bestätigt.
+    assert!(!b.bestaetigen && !c.bestaetigen);
+    assert!(!sicht(&Gespeichert::Wahl(raum_wahl_von("v:m")), Klasse::Internal).bestaetigen);
+
+    // Die Wahl gibt es nicht mehr: gesperrt, der Standard tritt nicht an ihre Stelle.
+    let d = sicht(&Gespeichert::Wahl(raum_wahl_von("v:aus")), Klasse::Internal);
+    assert_eq!((d.zustand, d.zulaessig), (Z::Fehlt, false));
+    assert_eq!(d.grund.as_deref(), Some("projekt.modell_fehlt"));
+    assert_eq!(d.gewaehlt.as_deref(), Some("v:aus"));
+    assert_eq!(d.wirksam, None);
+    // Vorgeschlagen werden lokale Modelle: Die Sicht nennt, welche das sind.
+    assert_eq!(
+        d.modelle
+            .iter()
+            .map(|m| (m.id.as_str(), m.lokal))
+            .collect::<Vec<_>>(),
+        [("v:m", false), ("l:m", true)]
+    );
+    assert_eq!(
+        (d.name.as_deref(), d.label.as_deref()),
+        (Some("r"), Some("L"))
+    );
+
+    let e = sicht(&Gespeichert::Unlesbar, Klasse::Internal);
+    assert_eq!((e.zustand, e.zulaessig), (Z::Unlesbar, false));
+    assert_eq!(e.wirksam, None);
+
+    // Sperrt schon das Regelwerk die Cloud, nennt die Sicht dieses als Grund.
+    let mut eu = s.clone();
+    eu.compliance_profile = ComplianceProfile::LocalOnly;
+    let f = tor_ziel::raum_sicht(&eu, &Gespeichert::Keine, Klasse::Internal, &heute);
+    assert_eq!(
+        (f.zulaessig, f.grund.as_deref()),
+        (false, Some("projekt.ziel_compliance"))
+    );
+    let lokal = f.modelle.iter().find(|m| m.id == "l:m").unwrap();
+    assert_eq!(lokal.grund, None);
+}
+
+#[test]
+fn neue_raumwahl_wird_geprueft() {
+    let s = raum_einstellungen_fixture();
+    let heute = compliance::today();
+    let w = tor_ziel::raum_wahl(&s, "l:m", Some("  ".into()), Klasse::Personal, &heute).unwrap();
+    assert_eq!(
+        w,
+        Wahl {
+            modell: "l:m".into(),
+            effort: None,
+            remote_id: "gemma".into(),
+            label: "Gemma".into(),
+        }
+    );
+    let cloud = tor_ziel::raum_wahl(&s, "v:m", None, Klasse::Personal, &heute).unwrap_err();
+    assert!(cloud.starts_with("projekt.klasse_ziel: "), "{cloud}");
+    let aus = tor_ziel::raum_wahl(&s, "v:aus", None, Klasse::Internal, &heute).unwrap_err();
+    assert!(aus.starts_with("projekt.kein_modell: "), "{aus}");
+    let effort =
+        tor_ziel::raum_wahl(&s, "l:m", Some("x".into()), Klasse::Internal, &heute).unwrap_err();
+    assert!(effort.starts_with("projekte.invalid: "), "{effort}");
+}
+
+// ---------------------------------------------------------------- Cloud erst nach Bestätigung
+
+/// Eine Szene, in der noch niemand das Cloud-Modell bestätigt hat.
+fn unbestaetigt(klasse: &str, z: Ziel) -> Szene {
+    let s = szene_mit(suite_projekt(klasse), z, None);
+    s.kontext.unbestaetigt.store(true, Ordering::SeqCst);
+    s
+}
+
+#[tokio::test]
+async fn ohne_raumwahl_geht_das_gespraech_nicht_ungefragt_an_die_cloud() {
+    let s = unbestaetigt("INTERNAL", ziel(false));
+    let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+    assert_eq!(
+        r.err().map(String::from).as_deref(),
+        Some(
+            "projekt.cloud_bestaetigen: Dieser Raum sendet an ein Cloud-Modell. Bitte das \
+             Cloud-Modell bestätigen oder ein lokales Modell wählen. Es wurde nichts gesendet."
+        )
+    );
+    assert_eq!(s.tor.offene_laeufe(), 0);
+
+    // Lokal braucht keine Bestätigung.
+    s.ziele.setzen(ziel(true));
+    let f = s
+        .tor
+        .vor_versand(auftrag("r2", "g1", vec![], "F"))
+        .await
+        .unwrap();
+    s.tor.verwerfen(f.schein);
+
+    // Die Bestätigung ist die Wahl des Modells für diesen Raum.
+    s.ziele.raum_bekannt("m-cloud", ziel(false));
+    raum_setzen(&s, Gespeichert::Wahl(raum_wahl_von("m-cloud")));
+    let f = s
+        .tor
+        .vor_versand(auftrag("r3", "g1", vec![], "F"))
+        .await
+        .unwrap();
+    assert!(!f.ziel.anbieter.lokal);
+}
+
+#[tokio::test]
+async fn die_raumklasse_geht_der_bestaetigung_vor() {
+    // Ein Cloud-Modell lässt sich für diesen Raum nicht bestätigen: gemeldet wird die Klasse.
+    let s = unbestaetigt("PERSONAL", ziel(false));
+    let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+    assert_eq!(r.err(), Some(Abbruch::Klasse { code: CODE_KLASSE }));
+}
+
+#[tokio::test]
+async fn die_bestaetigung_gilt_nur_fuer_das_gespraech() {
+    // Recherche und Dokument haben eigene Modelleinstellungen; dort zeigt die Oberfläche das Ziel.
+    let s = unbestaetigt("INTERNAL", ziel(false));
+    let mut a = auftrag("r1", "g1", vec![], "F");
+    a.funktion = "projekt_dokument";
+    assert!(s.tor.vor_versand(a).await.is_ok());
+}
+
+#[tokio::test]
+async fn ein_echter_raum_verlangt_die_wahl_vor_dem_cloud_versand() {
+    let e = env_echt().await;
+    let p = projekt(&e, Klasse::Internal).await;
+    e.ziele.setzen(ziel(false));
+    let r = e
+        .tor
+        .vor_versand(real_auftrag("r1", &p, "g1", vec![], "F"))
+        .await;
+    assert_eq!(
+        r.err().map(|a| a.code().to_string()).as_deref(),
+        Some("projekt.cloud_bestaetigen")
+    );
+    e.dienst
+        .raum_modell_setzen(&p, Some(&raum_wahl_von("m-cloud")))
+        .await
+        .unwrap();
+    e.ziele.raum_bekannt("m-cloud", ziel(false));
+    assert!(e
+        .tor
+        .vor_versand(real_auftrag("r2", &p, "g1", vec![], "F"))
+        .await
+        .is_ok());
+}
+
+#[test]
+fn aufrufziele_nennen_je_weg_das_tatsaechliche_modell() {
+    use tor_ziel::AufrufZiel;
+    let ziel = |modell: &str, lokal: bool| AufrufZiel {
+        modell: Some(modell.into()),
+        lokal,
+    };
+    let mut s = raum_einstellungen_fixture();
+    let z = tor_ziel::aufruf_ziele(&s);
+    assert_eq!(z.recherche, ziel("v:m", false));
+    assert_eq!(z.recherche_mit_kontext, ziel("v:m", false));
+    assert_eq!(z.dokument, ziel("v:m", false));
+
+    for funktion in ["projekt_recherche", "projekt_dokument"] {
+        s.function_models.insert(
+            funktion.into(),
+            FunctionModel {
+                model_id: "l:m".into(),
+                effort: None,
+            },
+        );
+    }
+    let z = tor_ziel::aufruf_ziele(&s);
+    // Ohne Projektkontext fragt die Recherche das Standardmodell der App (`AppModelle`).
+    assert_eq!(z.recherche, ziel("v:m", false));
+    assert_eq!(z.recherche_mit_kontext, ziel("l:m", true));
+    assert_eq!(z.dokument, ziel("l:m", true));
+}
+
+// ---------------------------------------------------------------- Raumklasse ohne Kontext (lva#1324)
+
+/// (Datenklasse, Art.-9-Kennzeichen, Cloud erlaubt, Mindestklasse eines Entwurfs)
+pub(crate) const RAUM_FAELLE: [(&str, bool, bool, AblageKlasse); 7] = [
+    ("PUBLIC", false, true, AblageKlasse::Public),
+    ("INTERNAL", false, true, AblageKlasse::Internal),
+    ("PERSONAL", false, false, AblageKlasse::Personal),
+    ("SPECIAL", false, false, AblageKlasse::Personal),
+    ("RESTRICTED", false, false, AblageKlasse::Personal),
+    ("PUBLIC", true, false, AblageKlasse::Personal),
+    ("INTERNAL", true, false, AblageKlasse::Personal),
+];
+
+/// Ein Raum dieser Klasse ohne Quellen, Ablage-Verweise und Anweisungen.
+pub(crate) fn leerer_raum(klasse: &str, art9: bool, z: Ziel) -> Szene {
+    let mut p = suite_projekt(klasse);
+    p.special_category = art9;
+    let s = szene_mit(p, z, None);
+    s.kontext.setzen(&[], &[], "st1");
+    s
+}
+
+#[tokio::test]
+async fn leerer_raum_je_klasse_cloud_gesperrt_lokal_frei() {
+    for (klasse, art9, cloud, _) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(false));
+        let r = s.tor.vor_versand(auftrag("r1", "g1", vec![], "F")).await;
+        assert_eq!(
+            r.as_ref().err(),
+            (!cloud).then_some(&Abbruch::Klasse { code: CODE_KLASSE }),
+            "Cloud: {klasse}, Art. 9: {art9}"
+        );
+        drop(r);
+        assert_eq!(s.tor.offene_laeufe(), 0);
+        s.ziele.setzen(ziel(true));
+        assert!(
+            s.tor
+                .vor_versand(auftrag("r2", "g1", vec![], "F"))
+                .await
+                .is_ok(),
+            "lokal: {klasse}, Art. 9: {art9}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn antwort_aus_leerem_raum_traegt_die_raumklasse() {
+    for (klasse, art9, _, mindest) in RAUM_FAELLE {
+        let s = leerer_raum(klasse, art9, ziel(true));
+        let f = s
+            .tor
+            .vor_versand(auftrag("r1", "g1", vec![], "F"))
+            .await
+            .unwrap();
+        s.tor
+            .abschliessen(f.schein, "Antwort aus dem Raum.")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.tor.mindestklasse(&bindung("g1")).await.unwrap(),
+            mindest,
+            "{klasse}, Art. 9: {art9}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn antwort_aus_leerem_personal_raum_geht_nach_herabstufung_nicht_an_die_cloud() {
+    const ANTWORT: &str = "Erika Mustermann wohnt im Musterweg 1.";
+    let s = leerer_raum("PERSONAL", false, ziel(true));
+    let f = s
+        .tor
+        .vor_versand(auftrag("r1", "g1", vec![], "F"))
+        .await
+        .unwrap();
+    s.tor.abschliessen(f.schein, ANTWORT).await.unwrap();
+    *s.kontext.projekt.lock().unwrap() = suite_projekt("INTERNAL");
+    s.ziele.setzen(ziel(false));
+    let f = s
+        .tor
+        .vor_versand(auftrag(
+            "r2",
+            "g1",
+            vec![nutzer("F"), antwort(ANTWORT)],
+            "weiter",
+        ))
+        .await
+        .unwrap();
+    assert!(!alle_texte(&f).contains(ANTWORT), "{}", alle_texte(&f));
+    assert!(alle_texte(&f).contains(ENTZOGEN_ANTWORT_PROJEKT));
 }

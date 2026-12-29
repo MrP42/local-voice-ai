@@ -8,7 +8,8 @@ import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { ProjektePage } from "../projekte/ProjektePage";
 import { anzahlVon, useProjekteStand } from "../projekte/useProjekte";
 import "../projekte/projektbereich.css";
-import { RaumEinstellungen } from "./RaumEinstellungen";
+import { useRaumEinstellungen } from "@/lib/raumEinstellungen";
+import { RaumModellHinweis } from "./RaumModellHinweis";
 
 /**
  * Projektraum im Chat (lva#826, Muster „Räume“): Startansicht eines Projekts an der Stelle des
@@ -24,8 +25,8 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [fehler, setFehler] = useState<string | null>(null);
-  const [einstellen, setEinstellen] = useState(false);
   const projekt = stand.projekte.find((p) => p.id === projektId);
+  const einstellungen = useRaumEinstellungen((s) => s.oeffnen);
   const eigene = useMemo(
     () => gespraeche.filter((g) => g.project_id === projektId),
     [gespraeche, projektId],
@@ -126,7 +127,7 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
               aria-label={t("projektRaum.einstellungen.oeffnen")}
               title={t("projektRaum.einstellungen.oeffnen")}
               data-testid="projekt-raum-einstellungen"
-              onClick={() => setEinstellen(true)}
+              onClick={() => einstellungen(projektId)}
             >
               <Settings width={18} height={18} aria-hidden="true" />
             </button>
@@ -142,13 +143,6 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
             <X width={18} height={18} aria-hidden="true" />
           </button>
         </header>
-        {projekt && (
-          <RaumEinstellungen
-            projekt={projekt}
-            open={einstellen}
-            onOpenChange={setEinstellen}
-          />
-        )}
 
         <form
           className="pr-frage"
@@ -189,6 +183,7 @@ export const ProjektRaum: React.FC<{ projektId: string }> = ({ projektId }) => {
           </button>
         </form>
         <p className="pb-note pr-hinweis">{t("projektRaum.hinweis")}</p>
+        {projekt && <RaumModellHinweis projektId={projektId} />}
         {fehler && (
           <div className="pb-banner pb-banner--warn" role="alert">
             <span className="pb-banner__tx">{fehler}</span>

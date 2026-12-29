@@ -13,17 +13,22 @@ export interface ActiveLlm {
   local: boolean;
 }
 
-/** Der Sprecher des Gesprächs: Modell der Funktion „Sprachgespräch“, sonst das Standardmodell. */
-export function useActiveLlm(): ActiveLlm {
+/**
+ * Der Sprecher des Gesprächs: Modell der Funktion „Sprachgespräch“, sonst das Standardmodell.
+ * `raumModell`: im Projekt das am Raum wirksame Modell (lva#1242 X3); `null`: dort darf gerade an
+ * keines gesendet werden.
+ */
+export function useActiveLlm(raumModell?: string | null): ActiveLlm {
   const { getSetting } = useSettings();
   const connections = (getSetting("llm_connections") ?? []) as LlmConnection[];
   const models = (getSetting("llm_models") ?? []) as LlmModelConfig[];
-  const activeId = speakerModelId({
+  const global = speakerModelId({
     function_models: getSetting("function_models"),
     llm_active_model_id: getSetting("llm_active_model_id"),
     llm_models: models,
     llm_connections: connections,
   });
+  const activeId = raumModell === undefined ? global : raumModell;
   return useMemo(() => {
     const model = models.find((m) => m.id === activeId);
     const connection = model

@@ -15,6 +15,7 @@ import {
   useSttModelName,
   type CallCost,
 } from "./useVoiceInfo";
+import { useKontextProjekt, useRaumModell } from "@/lib/raumModell";
 import { useVoiceChoice } from "../settings/tts/useVoiceChoice";
 import { useServerPhase } from "../settings/meetings/ReadAloudBar";
 
@@ -68,7 +69,8 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
   const ready = useVoiceCallStore((s) => s.ready);
   const metrics = useVoiceCallStore((s) => s.metrics);
   const usage = useVoiceCallStore((s) => s.usage);
-  const llm = useActiveLlm();
+  const raumId = useKontextProjekt();
+  const llm = useActiveLlm(useRaumModell(raumId)?.sicht?.wirksam);
   const stt = useSttModelName();
   const cost = useCallCost(usage, llm);
   const costText = useCostTexts(cost);
@@ -84,7 +86,8 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
   const sec = (ms: number) =>
     `${(ms / 1000).toLocaleString(i18n.language, { maximumFractionDigits: 1 })} s`;
   const total = usage.promptTokens + usage.completionTokens;
-  const model = ready?.llm || llm.label;
+  // Im Projekt antwortet das Modell des Raums, nicht das beim Start gemeldete.
+  const model = (raumId ? null : ready?.llm) || llm.label;
 
   return (
     <div className="flex items-center gap-2.5 max-sm:gap-1 h-9 max-sm:h-[44px] px-2 sm:px-4 border-b border-mid-gray/20 text-xs text-text/85 whitespace-nowrap overflow-hidden">
@@ -157,10 +160,15 @@ export const InfoLine: React.FC<InfoLineProps> = ({ leading, trailing }) => {
           {t(`voiceCall.state.${state}`)}
         </span>
       </span>
+      {/* Schmal nennt die Modellwahl links schon das Modell; doppelt würde sie es auf einen
+          Buchstaben drücken (lva#1242). */}
       {model && (
         <>
-          <span className="w-px h-3.5 bg-mid-gray/30 shrink-0" />
-          <span className="truncate min-w-16" title={t("voiceCall.info.model")}>
+          <span className="w-px h-3.5 bg-mid-gray/30 shrink-0 max-sm:hidden" />
+          <span
+            className="truncate min-w-16 max-sm:hidden"
+            title={t("voiceCall.info.model")}
+          >
             {model}
             {ready?.llm_local && !usage.anyCloud
               ? ` · ${t("voiceCall.local")}`

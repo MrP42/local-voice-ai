@@ -9308,6 +9308,9 @@
         "ziel_compliance": "The selected model is not permitted by the organisation's rules. Nothing was sent. Choose another model.",
         "ziel_fenster": "The size of this model's context window is not known. Nothing was sent. Enter the model's context limit under Settings > AI models & providers.",
         "ziel_lokal": "The local model is not ready right now. Nothing was sent. Wait a moment and ask again, or choose another model.",
+        "modell_unlesbar": "The model choice of this room cannot be read. Nothing was sent. Choose a model for the room above.",
+        "modell_fehlt": "The selected model is unavailable or not permitted for this room. Please choose a local model. Nothing was sent.",
+        "cloud_bestaetigen": "This room sends to a cloud model. Nothing was sent. Confirm the cloud model above or choose a local model.",
         "modell": "The model did not answer. No answer was kept. Ask the question again or choose another model.",
         "verspaetet": "The answer came too late: the selection in the project changed while it was being written. Nothing was kept.",
         "zeitueberschreitung": "The model took too long (more than five minutes). The answer was discarded and nothing was spoken. Ask the question again, choose a smaller project context or use a faster model.",
@@ -10826,6 +10829,12 @@
     }
   },
   "projekte": {
+    "ziel": {
+      "lokal": "Target of this call: {{name}} (local).",
+      "cloud": "Target of this call: {{name}} ({{anbieter}}, cloud).",
+      "ohne": "No model is set up for this call.",
+      "raummodell": "The room model applies to chat only. Research and documents use their own model settings and may use cloud services."
+    },
     "menu": {
       "suiteProjekt": "Suite project …"
     },
@@ -11058,6 +11067,9 @@
       "projekt.ziel_lokal": "The local model is not ready right now. Nothing was sent. Wait a moment and try again, or choose another model.",
       "projekt.ziel_fenster": "The size of this model’s context window is not known. Enter the model’s context limit in the settings. Nothing was sent.",
       "projekt.ziel_compliance": "The selected model is not permitted by the organisation’s rules. Nothing was sent. Choose another model.",
+      "projekt.modell_unlesbar": "The model choice of this room cannot be read. Nothing was sent. Choose a model for the room above.",
+      "projekt.modell_fehlt": "The selected model is unavailable or not permitted for this room. Please choose a local model. Nothing was sent.",
+      "projekt.cloud_bestaetigen": "This room sends to a cloud model. Nothing was sent. Confirm the cloud model above or choose a local model.",
       "projekt.ungueltig": "The project is not available right now. Nothing was sent. Open the project and check that it still exists.",
       "projekt.anfrage": "The request was incomplete. Nothing was sent. Please try again.",
       "projekt.stand_veraltet": "The selection in the project changed since it was displayed. Nothing was sent. Look at the current selection and start again.",
@@ -11912,6 +11924,38 @@
     }
   },
   "projektRaum": {
+    "modell": {
+      "aria": "Model for this room: {{model}} {{effort}}",
+      "gruppe": "Model for this room",
+      "waehlen": "Choose a model",
+      "standard": "App default ({{name}})",
+      "standardOhne": "App default",
+      "nichtZulaessig": "not permitted",
+      "verwenden": "Use {{name}}",
+      "standardUebernehmen": "Use the default",
+      "einrichten": "Set up models",
+      "keinZulaessiges": "No permitted model is set up.",
+      "fehlerTitel": "Model choice currently unavailable",
+      "titel": {
+        "wahl": "Choose model and reasoning effort for this room",
+        "unzulaessig": "Model not permitted for this room",
+        "fehlt": "Model no longer available",
+        "unlesbar": "Model choice of this room cannot be read",
+        "bestaetigen": "Confirm cloud model"
+      },
+      "grund": {
+        "klasse": "{{modell}} is not a local model. Content of this room (protection class {{klasse}}) only goes to a local model. Nothing is sent until then.",
+        "regel": "{{modell}} is not permitted by your organisation's rules. Nothing is sent until then.",
+        "fenster": "The context window size of {{modell}} is unknown. Nothing is sent until then.",
+        "sonst": "{{modell}} is not available. Nothing is sent until then."
+      },
+      "gesperrt": "The selected model is unavailable or not permitted for this room. Please choose a local model. Nothing was sent.",
+      "gewaehltWar": "The chosen model was “{{name}}”.",
+      "cloudText": "Without its own choice this room sends to {{name}} ({{anbieter}}, cloud). Nothing is sent until you allow it for this conversation or set it as the room’s model.",
+      "nurGespraech": "Allow for this conversation",
+      "festlegen": "Set as the room’s model…",
+      "unlesbar": "The stored model choice cannot be read. Nothing is sent until you choose again. The old file is kept."
+    },
     "titel": "Projects",
     "neu": "New project",
     "neuText": "A project groups conversations, books, texts, recordings and files around one topic. Inside a project the AI answers only from the sources you switch on.",
@@ -11940,6 +11984,10 @@
       "platzhalter": "For example: answer briefly, in plain language, and cite the source for every statement.",
       "zeichen": "{{anzahl}} of {{max}} characters",
       "klasse": "Protection class: {{klasse}}",
+      "modell": "Model of the room",
+      "modellHinweis": "Applies to all conversations in this project until you change it here. To allow a cloud model for a single conversation only, do so in the conversation itself.",
+      "modellFestlegen": "Set as the room’s model",
+      "modellErledigt": "Set.",
       "speichern": "Save",
       "abbrechen": "Cancel",
       "unbestaetigt": "These instructions are not active yet. They apply once you save them here.",

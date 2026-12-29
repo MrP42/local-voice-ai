@@ -9308,6 +9308,9 @@
         "ziel_compliance": "Das gewählte Modell ist nach den Regeln der Organisation nicht zulässig. Es wurde nichts gesendet. Ein anderes Modell wählen.",
         "ziel_fenster": "Für dieses Modell ist die Größe des Kontextfensters nicht bekannt. Es wurde nichts gesendet. Unter Einstellungen > KI-Modelle & Anbieter das Kontextlimit des Modells eintragen.",
         "ziel_lokal": "Das lokale Modell ist gerade nicht bereit. Es wurde nichts gesendet. Einen Moment warten und noch einmal fragen oder ein anderes Modell wählen.",
+        "modell_unlesbar": "Die Modellwahl dieses Raums ist nicht lesbar. Es wurde nichts gesendet. Oben ein Modell für den Raum wählen.",
+        "modell_fehlt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
+        "cloud_bestaetigen": "Dieser Raum sendet an ein Cloud-Modell. Es wurde nichts gesendet. Oben das Cloud-Modell bestätigen oder ein lokales Modell wählen.",
         "modell": "Das Modell hat nicht geantwortet. Es wurde keine Antwort übernommen. Die Frage noch einmal stellen oder ein anderes Modell wählen.",
         "verspaetet": "Die Antwort kam zu spät: Die Auswahl im Projekt hat sich geändert, während sie entstand. Es wurde nichts übernommen.",
         "zeitueberschreitung": "Das Modell hat zu lange gebraucht (mehr als fünf Minuten). Die Antwort wurde verworfen und nichts gesprochen. Die Frage noch einmal stellen, einen kleineren Projektkontext wählen oder ein schnelleres Modell nutzen.",
@@ -10826,6 +10829,12 @@
     }
   },
   "projekte": {
+    "ziel": {
+      "lokal": "Ziel dieses Aufrufs: {{name}} (lokal).",
+      "cloud": "Ziel dieses Aufrufs: {{name}} ({{anbieter}}, Cloud).",
+      "ohne": "Für diesen Aufruf ist kein Modell eingerichtet.",
+      "raummodell": "Das Raummodell gilt nur für den Chat. Recherche und Dokumente verwenden ihre eigenen Modelleinstellungen und können Cloud-Dienste nutzen."
+    },
     "menu": {
       "suiteProjekt": "Suite-Projekt …"
     },
@@ -11058,6 +11067,9 @@
       "projekt.ziel_lokal": "Das lokale Modell ist gerade nicht bereit. Es wurde nichts gesendet. Einen Moment warten und noch einmal versuchen oder ein anderes Modell wählen.",
       "projekt.ziel_fenster": "Für dieses Modell ist die Größe des Kontextfensters nicht bekannt. Das Kontextlimit des Modells in den Einstellungen eintragen. Es wurde nichts gesendet.",
       "projekt.ziel_compliance": "Das gewählte Modell ist nach den Regeln der Organisation nicht zulässig. Es wurde nichts gesendet. Ein anderes Modell wählen.",
+      "projekt.modell_unlesbar": "Die Modellwahl dieses Raums ist nicht lesbar. Es wurde nichts gesendet. Oben ein Modell für den Raum wählen.",
+      "projekt.modell_fehlt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
+      "projekt.cloud_bestaetigen": "Dieser Raum sendet an ein Cloud-Modell. Es wurde nichts gesendet. Oben das Cloud-Modell bestätigen oder ein lokales Modell wählen.",
       "projekt.ungueltig": "Das Projekt ist gerade nicht verfügbar. Es wurde nichts gesendet. Das Projekt öffnen und prüfen, ob es noch vorhanden ist.",
       "projekt.anfrage": "Die Anfrage war unvollständig. Es wurde nichts gesendet. Bitte noch einmal versuchen.",
       "projekt.stand_veraltet": "Die Auswahl im Projekt hat sich seit der Anzeige geändert. Es wurde nichts gesendet. Die aktuelle Auswahl ansehen und noch einmal starten.",
@@ -11912,6 +11924,38 @@
     }
   },
   "projektRaum": {
+    "modell": {
+      "aria": "Modell für diesen Raum: {{model}} {{effort}}",
+      "gruppe": "Modell für diesen Raum",
+      "waehlen": "Modell wählen",
+      "standard": "Standard der App ({{name}})",
+      "standardOhne": "Standard der App",
+      "nichtZulaessig": "nicht zulässig",
+      "verwenden": "{{name}} verwenden",
+      "standardUebernehmen": "Standard übernehmen",
+      "einrichten": "Modelle einrichten",
+      "keinZulaessiges": "Es ist kein zulässiges Modell eingerichtet.",
+      "fehlerTitel": "Modellwahl gerade nicht verfügbar",
+      "titel": {
+        "wahl": "Modell und Denktiefe für diesen Raum wählen",
+        "unzulaessig": "Modell für diesen Raum nicht zulässig",
+        "fehlt": "Modell nicht mehr vorhanden",
+        "unlesbar": "Modellwahl dieses Raums nicht lesbar",
+        "bestaetigen": "Cloud-Modell bestätigen"
+      },
+      "grund": {
+        "klasse": "{{modell}} ist kein lokales Modell. Inhalte dieses Raums (Schutzklasse {{klasse}}) gehen nur an ein lokales Modell. Bis dahin wird nichts gesendet.",
+        "regel": "{{modell}} ist nach den Regeln der Organisation nicht zulässig. Bis dahin wird nichts gesendet.",
+        "fenster": "Für {{modell}} ist die Größe des Kontextfensters nicht bekannt. Bis dahin wird nichts gesendet.",
+        "sonst": "{{modell}} steht nicht zur Verfügung. Bis dahin wird nichts gesendet."
+      },
+      "gesperrt": "Das gewählte Modell ist nicht verfügbar oder für diesen Raum nicht zulässig. Bitte wählen Sie ein lokales Modell. Es wurde nichts gesendet.",
+      "gewaehltWar": "Gewählt war „{{name}}“.",
+      "cloudText": "Ohne eigene Wahl sendet dieser Raum an {{name}} ({{anbieter}}, Cloud). Bis du es für dieses Gespräch erlaubst oder als Modell des Raums festlegst, wird nichts gesendet.",
+      "nurGespraech": "Für dieses Gespräch erlauben",
+      "festlegen": "Als Modell des Raums festlegen…",
+      "unlesbar": "Die gespeicherte Modellwahl kann nicht gelesen werden. Es wird nichts gesendet, bis du neu wählst. Die alte Datei bleibt erhalten."
+    },
     "titel": "Projekte",
     "neu": "Neues Projekt",
     "neuText": "Ein Projekt bündelt Gespräche, Bücher, Texte, Aufnahmen und Dateien zu einem Thema. Im Projekt antwortet die KI nur aus den Quellen, die du einschaltest.",
@@ -11940,6 +11984,10 @@
       "platzhalter": "Zum Beispiel: Antworte knapp, in einfacher Sprache, und nenne zu jeder Aussage die Quelle.",
       "zeichen": "{{anzahl}} von {{max}} Zeichen",
       "klasse": "Schutzklasse: {{klasse}}",
+      "modell": "Modell des Raums",
+      "modellHinweis": "Gilt für alle Gespräche in diesem Projekt, bis du es hier änderst. Nur für ein einzelnes Gespräch erlaubst du ein Cloud-Modell im Gespräch selbst.",
+      "modellFestlegen": "Als Modell des Raums festlegen",
+      "modellErledigt": "Festgelegt.",
       "speichern": "Speichern",
       "abbrechen": "Abbrechen",
       "unbestaetigt": "Diese Anweisungen wirken noch nicht. Sie gelten erst, wenn du sie hier speicherst.",

@@ -10,6 +10,7 @@ import { ModelBadges, reasonsText } from "./ModelBadges";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { describeModels, speakerModelId } from "../voice-call/orchestration";
+import { useKontextProjekt, useRaumModell } from "@/lib/raumModell";
 import { gespraechsSperren } from "../voice-call/souveraenitaet";
 
 const COLOR: Record<ShieldLevel, string> = {
@@ -36,8 +37,13 @@ export const ComplianceShield: React.FC = () => {
   const settings = useSettingsStore((s) => s.settings);
   const orch = useVoiceCallStore((s) => s.config.orchestration);
   const models = settings ? describeModels(settings, byModel) : [];
+  // Im Projekt antwortet das Modell des Raums (lva#1242 X3).
+  const raumModell = useRaumModell(useKontextProjekt())?.sicht?.wirksam;
   const sperren = gespraechsSperren(
-    models.find((m) => m.id === (settings ? speakerModelId(settings) : null)),
+    models.find(
+      (m) =>
+        m.id === (raumModell ?? (settings ? speakerModelId(settings) : null)),
+    ),
     models.find((m) => m.id === orch.denkerModelId),
     orch.souveraenitaet,
   );
