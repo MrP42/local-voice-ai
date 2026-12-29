@@ -331,6 +331,20 @@ test.beforeEach(async ({ page }) => {
               case "meetings_segment_epoch":
                 return 1;
               case "meetings_get_documents":
+                return args.meetingId === "m1" ? (w.__documents ?? []) : [];
+              case "meeting_notes_update_enhanced": {
+                if (w.__updateHold)
+                  await new Promise((r) => (w.__releaseUpdate = r));
+                if (w.__failUpdate) throw "io_error";
+                const doc = w.__documents.find(
+                  (d: any) => d.id === args.documentId,
+                );
+                if (args.expectedUpdatedAt !== doc.updated_at)
+                  throw "stale_document";
+                doc.body = JSON.stringify(args.notes);
+                doc.updated_at += 1;
+                return doc.updated_at;
+              }
               case "action_items_list":
               case "meeting_speakers_list":
               case "meeting_speaker_notices":
@@ -518,6 +532,60 @@ const openRecordings = async (page: Page) => {
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.goto("/");
   await page.getByRole("button", { name: "Gespräche", exact: true }).click();
+};
+
+const kiNotiz = () => {
+  const flags = { needs_review: false, edited: false, unsourced: false };
+  const notes = {
+    format: "enhanced@1",
+    template_id: "builtin:vertrieb",
+    template_title: "Kundengespräch / Vertrieb",
+    segment_epoch: 1,
+    sections: [
+      {
+        id: "kernpunkte",
+        title: "Kernpunkte",
+        kind: "text",
+        entries: [
+          {
+            id: "E1",
+            origin: "ai",
+            text: "Preis zu hoch",
+            note_id: null,
+            source_segment_ids: [],
+            assignee: null,
+            due: null,
+            flags,
+          },
+        ],
+      },
+    ],
+    stats: {
+      user_notes_total: 0,
+      user_notes_by_model: 0,
+      user_notes_by_fallback: 0,
+      ai_entries: 1,
+      ai_entries_sourced: 0,
+      dropped_source_ids: 0,
+      chunks_total: 1,
+      chunks_failed: [],
+      single_pass: true,
+    },
+  };
+  const w = window as any;
+  w.__documents = [
+    {
+      id: "d1",
+      meeting_id: "m1",
+      kind: "enhanced_notes",
+      body_format: "enhanced@1",
+      body: JSON.stringify(notes),
+      version: 1,
+      created_at: 1790000700,
+      template_id: "builtin:vertrieb",
+      updated_at: 100,
+    },
+  ];
 };
 
 const openDetail = async (page: Page) => {
@@ -734,10 +802,11 @@ test.describe("Personen", () => {
     await openDetail(page);
     await page.evaluate(() => {
       const w = window as any;
-      w.__getHold = true;
       const invoke = w.__TAURI_INTERNALS__.invoke;
       w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-        if (cmd !== "meetings_get" || !w.__getHold) return invoke(cmd, args);
+        // Nur die Abfrage zu A wartet; B lädt beim Öffnen selbst.
+        if (cmd !== "meetings_get" || args.meetingId !== "m1")
+          return invoke(cmd, args);
         await new Promise((r) => (w.__releaseGet = r));
         const antwort = await invoke(cmd, args);
         // Zwei Makrotasks nach der Antwort ist sie im Fenster verarbeitet.
@@ -762,7 +831,6 @@ test.describe("Personen", () => {
     await page.keyboard.type("Entwurf in B");
     await page.evaluate(() => {
       const w = window as any;
-      w.__getHold = false;
       w.__releaseGet();
     });
     await expect
@@ -817,6 +885,119 @@ test.describe("Personen", () => {
     await freigeben(0);
     await expect.poll(fertig).toBe(2);
     await expect(status).toHaveAttribute("data-state", "processing");
+  });
+
+  const tippeInKiNotiz = async (page: Page) => {
+    await openDetail(page);
+    await page.getByRole("tab", { name: "Protokoll", exact: true }).click();
+    await page.getByRole("tab", { name: "KI-Notizen", exact: true }).click();
+    const entry = page.locator(
+      '[data-testid=enhanced-entry][data-entry-id="E1"]',
+    );
+    await entry.getByTestId("entry-text").click();
+    await expect(entry.getByTestId("entry-editor")).toBeFocused();
+    await page.keyboard.type(" (geprüft)");
+    return entry;
+  };
+  const gespeicherterText = (page: Page) =>
+    page.evaluate(
+      () =>
+        JSON.parse((window as any).__documents[0].body).sections[0].entries[0]
+          .text,
+    );
+  const treffer = (page: Page, titel: string) =>
+    page
+      .getByTestId("person-meetings-list")
+      .getByTestId("project-meeting-row")
+      .filter({ has: page.getByText(titel, { exact: true }) });
+  /** Trefferliste mit einer zweiten Besprechung derselben Person. */
+  const filtereNachBernd = async (page: Page) => {
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__participants.m2 = w.__participants.m1;
+    });
+    await openPeople(page);
+    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+    await expect(treffer(page, "Teamrunde")).toBeVisible();
+  };
+  const titel = (page: Page) => page.getByTestId("meeting-title");
+
+  test("Öffnen während eines Listenabrufs zeigt den aktuellen Status", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    await filtereNachBernd(page);
+    // Ab jetzt hängt jeder Listenabruf: die Zeile behält ihren alten Stand.
+    await page.evaluate(() => {
+      const w = window as any;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__listenHaengen = 0;
+      w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) => {
+        if (cmd !== "meetings_list" && cmd !== "meetings_search")
+          return invoke(cmd, args);
+        w.__listenHaengen += 1;
+        return new Promise(() => {});
+      };
+      const m = w.__meetings.find((m: any) => m.id === "m2");
+      w.__meetings[w.__meetings.indexOf(m)] = { ...m, status: "processing" };
+      w.__emit("meeting-event", {
+        kind: "state",
+        meeting_id: "m2",
+        status: "processing",
+      });
+    });
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__listenHaengen))
+      .toBeGreaterThan(0);
+    await treffer(page, "Teamrunde").click();
+    await expect(titel(page)).toContainText("Teamrunde");
+    await expect(page.getByTestId("status-chip")).toHaveAttribute(
+      "data-state",
+      "processing",
+    );
+  });
+
+  test("Klick auf einen anderen Treffer: scheitert das Speichern, bleibt die Besprechung samt Entwurf offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    const entry = await tippeInKiNotiz(page);
+    await filtereNachBernd(page);
+    await treffer(page, "Teamrunde").click();
+    await expect(
+      page.getByText("Die KI-Notizen ließen sich nicht sichern", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(titel(page)).toContainText("Kundentermin Meyer");
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+    // Wieder erreichbar: derselbe Klick sichert und wechselt.
+    await page.evaluate(() => ((window as any).__failUpdate = false));
+    await treffer(page, "Teamrunde").click();
+    await expect(titel(page)).toContainText("Teamrunde");
+    expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  test("Klick auf einen anderen Treffer wartet auf das laufende Speichern", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__updateHold = true));
+    await tippeInKiNotiz(page);
+    await filtereNachBernd(page);
+    await treffer(page, "Teamrunde").click();
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
+      .toBe(true);
+    await expect(titel(page)).toContainText("Kundentermin Meyer");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__updateHold = false;
+      w.__releaseUpdate();
+    });
+    await expect(titel(page)).toContainText("Teamrunde");
+    expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
   });
 
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({

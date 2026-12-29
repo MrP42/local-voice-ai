@@ -885,6 +885,18 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
     setNoSpeech(false);
     let cancelled = false;
     let stateSeq = 0;
+    // Genau diesen Datensatz (die Liste endet bei 200). Eine Antwort nach dem
+    // Wechsel der Besprechung oder nach einer neueren gilt nicht mehr.
+    const ladeDatensatz = async () => {
+      const seq = ++stateSeq;
+      try {
+        const r = await commands.meetingsGet(meetingId);
+        if (cancelled || seq !== stateSeq) return;
+        if (r.status === "ok" && r.data) onMeetingChangeRef.current(r.data);
+      } catch {
+        // Der gezeigte Stand bleibt; der nächste Wechsel lädt erneut.
+      }
+    };
     let unlisten: (() => void) | null = null;
     const listening = events.meetingEvent.listen((e) => {
       const payload = e.payload;
@@ -918,13 +930,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           payload.status === "processing" ||
           payload.status === "queued"
         ) {
-          // Genau diesen Datensatz (die Liste endet bei 200). Eine Antwort nach
-          // dem Wechsel der Besprechung oder nach einer neueren gilt nicht mehr.
-          const seq = ++stateSeq;
-          void commands.meetingsGet(meetingId).then((r) => {
-            if (cancelled || seq !== stateSeq) return;
-            if (r.status === "ok" && r.data) onMeetingChangeRef.current(r.data);
-          });
+          void ladeDatensatz();
         }
       }
     });
@@ -934,6 +940,9 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
         else {
           unlisten = un;
           void loadSegmentsRef.current();
+          // Die Zeile, aus der geöffnet wurde, kann älter sein als der letzte
+          // Statuswechsel (Listenabruf noch unterwegs, Codex zu lva#1365).
+          void ladeDatensatz();
         }
       },
       // Ohne Hoerer wenigstens den gespeicherten Stand zeigen.

@@ -12,6 +12,7 @@ import {
 import { toast } from "sonner";
 import { IconButton } from "../../ui/IconButton";
 import { PageShell } from "../../ui/PageShell";
+import { hatOffeneEntwuerfe, saveBeforeLeave } from "./notes/leaveGuard";
 import { PrepSlotContext } from "./people/prepSlot";
 import { usePersistentState } from "../../../hooks/usePersistentState";
 import { useRecordingActive } from "../../../hooks/useRecordingActive";
@@ -167,6 +168,39 @@ export const MeetingsSettings: React.FC = () => {
       }
     },
     [setSelectedId],
+  );
+  // Wechsel aus der Liste: ungesicherte KI-Notizen erst speichern. Scheitert das,
+  // bleibt die Besprechung mit dem Entwurf offen (Codex zu lva#1365). Es gilt nur
+  // der jüngste Klick, und nur, solange nichts anderes geöffnet wurde.
+  const wechselRef = useRef<object | null>(null);
+  const verlassen = useCallback(
+    async (weiter: () => void) => {
+      const wechsel = {};
+      wechselRef.current = wechsel;
+      const von = selectedRef.current?.id;
+      if (von === undefined || !hatOffeneEntwuerfe()) {
+        weiter();
+        return;
+      }
+      const gesichert = await saveBeforeLeave();
+      if (wechselRef.current !== wechsel || selectedRef.current?.id !== von)
+        return;
+      if (gesichert) {
+        weiter();
+        return;
+      }
+      toast.error(t("meetings.enhanced.leaveBlocked"), {
+        id: "ki-notizen-ungesichert",
+        duration: 30_000,
+        action: {
+          label: t("meetings.enhanced.leaveAnyway"),
+          onClick: () => {
+            if (selectedRef.current?.id === von) weiter();
+          },
+        },
+      });
+    },
+    [t],
   );
   // Chat ueber viele Besprechungen: steht im Reiter "Fragen" der rechten
   // Spalte und bleibt stehen, wenn ein Beleg die Besprechung daneben oeffnet.
@@ -440,10 +474,12 @@ export const MeetingsSettings: React.FC = () => {
         toast.error(t("meetings.chat.citation.deleted"));
         return;
       }
-      select(meeting);
-      setJump(request);
+      await verlassen(() => {
+        select(meeting);
+        setJump(request);
+      });
     },
-    [selected, t, select],
+    [selected, t, select, verlassen],
   );
 
   // C5 (#68): Sprung aus dem Laufprotokoll der Automationen zu einem Segment, das ein
@@ -568,20 +604,24 @@ export const MeetingsSettings: React.FC = () => {
 
   const openPmDoc = useCallback(
     (id: string) => {
-      select(null);
-      setOpenPm({ kind: "doc", id });
-      layout.drawer.setOpen(false);
+      void verlassen(() => {
+        select(null);
+        setOpenPm({ kind: "doc", id });
+        layout.drawer.setOpen(false);
+      });
     },
-    [select, layout.drawer],
+    [select, verlassen, layout.drawer],
   );
 
   const openPmRun = useCallback(
     (folderId: string) => {
-      select(null);
-      setOpenPm({ kind: "run", folderId });
-      layout.drawer.setOpen(false);
+      void verlassen(() => {
+        select(null);
+        setOpenPm({ kind: "run", folderId });
+        layout.drawer.setOpen(false);
+      });
     },
-    [select, layout.drawer],
+    [select, verlassen, layout.drawer],
   );
 
   /** Ein Beleg: die Aufnahme oeffnen und zur Stelle springen (Sprungmechanik der Einzelansicht). */
@@ -608,12 +648,14 @@ export const MeetingsSettings: React.FC = () => {
 
   const openSuiteProject = useCallback(
     (folderId: string) => {
-      select(null);
-      setOpenPm(null);
-      setOpenSuite(folderId);
-      layout.drawer.setOpen(false);
+      void verlassen(() => {
+        select(null);
+        setOpenPm(null);
+        setOpenSuite(folderId);
+        layout.drawer.setOpen(false);
+      });
     },
-    [select, layout.drawer],
+    [select, verlassen, layout.drawer],
   );
 
   const suiteSchmal = openSuite !== null && layout.mode === "narrow";
@@ -791,17 +833,21 @@ export const MeetingsSettings: React.FC = () => {
     },
   ];
   const openFromCommand = ({ meeting, source, query }: MeetingTarget) => {
-    select(meeting);
-    layout.drawer.setOpen(false);
-    if (source === "transcript") {
-      // Reiter Transkript, Suche im Transkript mit dem Suchwort (springt zum ersten
-      // Treffer, spielt nicht ab).
-      setCenterTab("transcript");
-      setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
-    } else if (source === "user_notes" || source === "ai_notes") {
-      setRightTab(source === "ai_notes" ? "ai" : "notes");
-      setCenterTab(source === "ai_notes" ? "minutes" : "notes");
-    }
+    const oeffnen = () => {
+      select(meeting);
+      layout.drawer.setOpen(false);
+      if (source === "transcript") {
+        // Reiter Transkript, Suche im Transkript mit dem Suchwort (springt zum ersten
+        // Treffer, spielt nicht ab).
+        setCenterTab("transcript");
+        setFindRequest({ meetingId: meeting.id, query, nonce: Date.now() });
+      } else if (source === "user_notes" || source === "ai_notes") {
+        setRightTab(source === "ai_notes" ? "ai" : "notes");
+        setCenterTab(source === "ai_notes" ? "minutes" : "notes");
+      }
+    };
+    if (meeting.id === selected?.id) oeffnen();
+    else void verlassen(oeffnen);
   };
   const goToProject = (id: string) => {
     projects.select(id);
@@ -809,13 +855,14 @@ export const MeetingsSettings: React.FC = () => {
   };
   /** Übersicht zeigen. `leisteOffen`: die Projektleiste (schmal ein Fach) bleibt
    *  offen, weil dort weitergearbeitet wird, etwa beim Auswählen (lva#1259). */
-  const showOverview = (optionen?: { leisteOffen?: boolean }) => {
-    select(null);
-    setOpenPm(null);
-    setOpenSuite(null);
-    setRightTab(notesTabRef.current);
-    if (!optionen?.leisteOffen) layout.drawer.setOpen(false);
-  };
+  const showOverview = (optionen?: { leisteOffen?: boolean }) =>
+    void verlassen(() => {
+      select(null);
+      setOpenPm(null);
+      setOpenSuite(null);
+      setRightTab(notesTabRef.current);
+      if (!optionen?.leisteOffen) layout.drawer.setOpen(false);
+    });
 
   const hint = (text: string) => (
     <p className="p-3 text-sm text-text/60">{text}</p>
@@ -904,8 +951,12 @@ export const MeetingsSettings: React.FC = () => {
             drag={drag}
             actionsEl={projectsActionsEl}
             onSelect={(meeting) => {
-              select(meeting);
-              layout.drawer.setOpen(false);
+              const oeffnen = () => {
+                select(meeting);
+                layout.drawer.setOpen(false);
+              };
+              if (meeting.id === selected?.id) oeffnen();
+              else void verlassen(oeffnen);
             }}
             selected={selected}
             onDeleted={(id) => {
@@ -1023,7 +1074,12 @@ export const MeetingsSettings: React.FC = () => {
           onPrepSlot={setPrepSlot}
           chatOpen={chatOpen}
           onChatToggle={toggleChat}
-          onMeetingChange={setSelected}
+          onMeetingChange={(fresh) =>
+            // Verspätete Antworten öffnen keine schon verlassene Besprechung.
+            setSelected((current) =>
+              current?.id === fresh.id ? fresh : current,
+            )
+          }
           onDeleted={() => select(null)}
           jumpRequest={jump}
           findRequest={findRequest}

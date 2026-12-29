@@ -688,18 +688,33 @@ test("Keine Anfrageschleife: libraryList-Aufrufe bleiben über Renders konstant"
 }) => {
   await openReadAloud(page);
   const folders = page.getByTestId("reader-folders");
-  await pickBook(folders, "b1");
   const count = () =>
     page.evaluate(
       () => (window as unknown as { __lvLibCalls?: number }).__lvLibCalls ?? 0,
     );
-  await page.waitForTimeout(500);
-  const nachOeffnen = await count();
-  // Der Fortschritts-Abgleich (progressBridge) lädt die Bibliothek verzögert
-  // genau einmal nach. Mehr darf in dieser festen Zeit nicht dazukommen.
+  // Ruhe nach dem Öffnen: zwei Sekunden ohne weiteren Abruf (länger als die
+  // Verzögerung des Fortschritts-Abgleichs). Eine Schleife käme nie zur Ruhe.
+  const ruhe = async () => {
+    let stand = -1;
+    await expect
+      .poll(
+        async () => {
+          const vorher = stand;
+          stand = await count();
+          return stand === vorher;
+        },
+        { intervals: [2000], timeout: 20_000 },
+      )
+      .toBe(true);
+    return stand;
+  };
+  const vorWahl = await ruhe();
+  // Gezählt wird ab der Buchwahl: ein Abruf für die Wahl selbst, dazu höchstens
+  // der eine verzögerte Abgleich (progressBridge). Mehr darf nicht dazukommen.
+  await pickBook(folders, "b1");
   await page.waitForTimeout(4000);
   const before = await count();
-  expect(before - nachOeffnen).toBeLessThanOrEqual(1);
+  expect(before - vorWahl).toBeLessThanOrEqual(2);
   // Viele Renders ohne neue Seitenmenge: Reiter und Ordner wechseln. (Ein
   // Seitenwechsel lädt anderswo im Vorlesen die Bibliothek ohnehin neu und
   // würde hier mitgezählt.)
