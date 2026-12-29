@@ -29,20 +29,28 @@ pub async fn transcript_variants(
     store: State<'_, Arc<MeetingStore>>,
     meeting_id: String,
 ) -> Result<Vec<TranscriptVariant>, String> {
+    settle_and_list(&store, &meeting_id)
+}
+
+/// Der Rumpf von [`transcript_variants`] ohne Tauri-Typen.
+fn settle_and_list(
+    store: &MeetingStore,
+    meeting_id: &str,
+) -> Result<Vec<TranscriptVariant>, String> {
     // lva#523: offenen Neu-Lauf nur unter einer eigenen Reservierung abschliessen
     // (laeuft ein Auftrag, gehoert die Arbeitskopie ihm). Still: kein `JobEnded` an
     // die Ansicht, die diese Liste gerade laedt.
     let silent: job::EmitFn = Arc::new(|_| {});
-    if let Ok(_guard) = job::global().try_start(&meeting_id, silent) {
+    if let Ok(_guard) = job::global().try_start(meeting_id, silent) {
         let idle = store
-            .get_meeting(&meeting_id)
+            .get_meeting(meeting_id)
             .ok()
             .flatten()
             .is_some_and(|m| !matches!(m.status.as_str(), "recording" | "processing" | "queued"));
         if idle {
             let settled = crate::managers::meetings::rerun_state::settle(
-                &store,
-                &meeting_id,
+                store,
+                meeting_id,
                 false,
                 crate::managers::meetings::rerun_state::Ends::QUIET,
             );
@@ -52,7 +60,7 @@ pub async fn transcript_variants(
         }
     }
     let mut conn = store.get_connection().map_err(|e| e.to_string())?;
-    variants::list(&mut conn, &meeting_id).map_err(variant_error)
+    variants::list(&mut conn, meeting_id).map_err(variant_error)
 }
 
 /// „Fassung waehlen“: macht die Fassung zum aktiven Transkript.
@@ -403,5 +411,47 @@ mod tests {
         );
         let mut conn = store.get_connection().unwrap();
         assert_eq!(variants::list(&mut conn, &meeting).unwrap().len(), 1);
+    }
+
+    /// lva#1343: Das Laden der Fassungen reserviert die Besprechung kurz. Fragt die Oberflaeche
+    /// genau dann die laufenden Auftraege ab, darf dort keiner stehen: sein Ende wuerde nie
+    /// gemeldet, und die Ansicht zeigte „Vorbereitung“ mit laufender Uhr. Eine offene
+    /// Schreibtransaktion haelt das Laden fest, solange der Test hinsieht.
+    #[test]
+    fn loading_the_variants_blocks_other_jobs_but_never_shows_up_as_one() {
+        let (store, meeting, _) = english_meeting();
+        let mut writer = store.get_connection().unwrap();
+        let hold = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let loading = {
+            let (store, meeting) = (Arc::clone(&store), meeting.clone());
+            std::thread::spawn(move || settle_and_list(&store, &meeting))
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        while !job::global().is_running(&meeting) {
+            assert!(
+                !loading.is_finished() && std::time::Instant::now() < deadline,
+                "das Laden hat die Besprechung nie reserviert"
+            );
+            std::thread::yield_now();
+        }
+        let shown = tauri::async_runtime::block_on(
+            crate::commands::meeting_jobs::meetings_progress_list(),
+        )
+        .unwrap();
+        let second = job::global().try_start(&meeting, collector().0).err();
+        let still_reserved = job::global().is_running(&meeting);
+        drop(hold);
+        let variants = loading.join().unwrap().unwrap();
+
+        assert!(still_reserved, "die Abfrage fiel nicht in die Reservierung");
+        assert_eq!(second, Some(job::JobError::Busy), "die Sperre gilt weiter");
+        assert_eq!(variants.len(), 1);
+        assert!(!job::global().is_running(&meeting));
+        assert!(
+            shown.iter().all(|p| p.meeting_id != meeting),
+            "Reservierung erscheint als laufender Auftrag: {shown:?}"
+        );
     }
 }
