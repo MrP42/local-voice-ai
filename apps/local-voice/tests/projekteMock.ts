@@ -641,7 +641,9 @@ export const installProjekteKontextMock = async (page: Page) => {
         klasse,
         zulaessig: !g,
         grund: g,
-        bestaetigen: zustand === "standard" && !g && !lokal(m),
+        // Codex 1336: eine Erlaubnis gilt flüchtig für das Gespräch (hier vereinfacht je Raum).
+        bestaetigen:
+          zustand === "standard" && !g && !lokal(m) && !K.erlaubt?.[pid],
         modelle: an.map((x: any) => ({
           id: x.id,
           grund: grund(x),
@@ -751,6 +753,13 @@ export const installProjekteKontextMock = async (page: Page) => {
           return K.projekte.map(projektSicht);
         case "projekt_modell":
           return raumModell(args.id);
+        case "projekt_modell_erlauben": {
+          w.__calls?.push({ cmd, args });
+          if (K.erlaubenFehler) throw K.erlaubenFehler;
+          K.erlaubt ??= {};
+          K.erlaubt[args.id] = args.gespraech ?? "start";
+          return raumModell(args.id);
+        }
         case "projekt_modell_setzen": {
           w.__calls?.push({ cmd, args });
           if (K.modellSchreibFehler) throw K.modellSchreibFehler;

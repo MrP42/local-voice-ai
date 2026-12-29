@@ -183,6 +183,7 @@ const Hinweis: React.FC<{ hinweis: ProjektHinweis; projektId: string }> = ({
 export const ProjektLeiste: React.FC = () => {
   const { t } = useTranslation();
   const projektId = useVoiceCallStore((s) => s.projectId);
+  const gespraechId = useVoiceCallStore((s) => s.conversationId);
   const hinweis = useVoiceCallStore((s) => s.projektHinweis);
   const name = useProjektName(projektId);
   if (!projektId) return hinweis ? <Hinweis hinweis={hinweis} projektId="" /> : null;
@@ -207,7 +208,11 @@ export const ProjektLeiste: React.FC = () => {
           {t("voiceCall.projekt.chipText")}
         </span>
       </div>
-      <RaumModellHinweis projektId={projektId} randlos />
+      <RaumModellHinweis
+        projektId={projektId}
+        randlos
+        gespraech={gespraechId}
+      />
       {hinweis && <Hinweis hinweis={hinweis} projektId={projektId} />}
     </div>
   );

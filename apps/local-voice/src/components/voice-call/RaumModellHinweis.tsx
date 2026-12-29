@@ -17,6 +17,7 @@ import { modelLabel } from "@/lib/modelNames";
 import { openSettingsTab } from "@/lib/openSettingsTab";
 import { fehlerText, klassenName } from "@/lib/projekte";
 import { useRaumModell, useRaumModellStore } from "@/lib/raumModell";
+import { useRaumEinstellungen } from "@/lib/raumEinstellungen";
 
 /** So viele zulässige Modelle stehen direkt im Hinweis; alle weiteren in der Modellwahl oben. */
 const MAX_VORSCHLAEGE = 3;
@@ -25,18 +26,26 @@ const MAX_VORSCHLAEGE = 3;
  * Sichtbarer Hinweis zur Modellwahl eines Raums (lva#1242 X3): das Modell ist für die Schutzklasse des
  * Raums nicht zulässig, nicht mehr vorhanden oder die gespeicherte Wahl nicht lesbar. Nichts wird still
  * ersetzt: vorgeschlagen werden lokale Modelle, gewählt wird nur auf Knopfdruck. Ohne eigene Wahl
- * steht hier auch die Bestätigung, bevor der Raum an ein Cloud-Modell sendet.
+ * steht hier auch die Bestätigung, bevor der Raum an ein Cloud-Modell sendet. Sie gilt nur für dieses
+ * Gespräch (Codex 1336); eine dauerhafte Wahl geht ausdrücklich über die Projekt-Einstellungen.
  */
 export const RaumModellHinweis: React.FC<{
   projektId: string;
   /** Randlos über die ganze Breite (Gespräch) statt als Karte (Raum). */
   randlos?: boolean;
-}> = ({ projektId, randlos = false }) => {
+  /**
+   * Das laufende Gespräch, für das „Für dieses Gespräch erlauben“ gilt; `null` in der Startansicht des
+   * Raums: dann gilt es für das Gespräch, das die nächste Frage dort beginnt.
+   */
+  gespraech?: string | null;
+}> = ({ projektId, randlos = false, gespraech = null }) => {
   const shape = randlos ? "square" : "rounded";
   const { t } = useTranslation();
   const { getSetting } = useSettings();
   const stand = useRaumModell(projektId);
   const setzen = useRaumModellStore((s) => s.setzen);
+  const erlauben = useRaumModellStore((s) => s.erlauben);
+  const einstellungen = useRaumEinstellungen((s) => s.oeffnen);
   const [busy, setBusy] = useState(false);
   const modelle = (getSetting("llm_models") ?? []) as LlmModelConfig[];
   const verbindungen = (getSetting("llm_connections") ?? []) as LlmConnection[];
@@ -55,6 +64,14 @@ export const RaumModellHinweis: React.FC<{
     setBusy(true);
     try {
       await setzen(projektId, modell, null);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const nurHier = async (modell: string) => {
+    setBusy(true);
+    try {
+      await erlauben(projektId, gespraech, modell);
     } finally {
       setBusy(false);
     }
@@ -139,16 +156,24 @@ export const RaumModellHinweis: React.FC<{
             {text}
           </MessageBarBody>
           <MessageBarActions>
+            {lage === "bestaetigen" && sicht.wirksam && (
+              <Button
+                size="small"
+                disabled={busy}
+                data-testid="raum-modell-erlauben"
+                onClick={() => void nurHier(sicht.wirksam!)}
+              >
+                {t("projektRaum.modell.nurGespraech")}
+              </Button>
+            )}
             {lage === "bestaetigen" && (
               <Button
                 size="small"
                 disabled={busy}
-                data-testid="raum-modell-bestaetigen"
-                onClick={() => void waehlen(sicht.wirksam)}
+                data-testid="raum-modell-festlegen"
+                onClick={() => einstellungen(projektId, "modell")}
               >
-                {t("projektRaum.modell.cloudBestaetigen", {
-                  name: wirksamName,
-                })}
+                {t("projektRaum.modell.festlegen")}
               </Button>
             )}
             {vorschlaege.map((m) => (

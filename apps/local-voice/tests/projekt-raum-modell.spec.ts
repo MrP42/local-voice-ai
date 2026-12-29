@@ -194,17 +194,25 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     await raumOeffnen(page, "Finanzwissen");
     await expect(hinweis(page)).toHaveAttribute("data-lage", "bestaetigen");
     await expect(hinweis(page)).toContainText(
-      "GPT-6.1-Terra (OpenAI, Cloud). Bis zur Bestätigung wird nichts gesendet.",
+      "GPT-6.1-Terra (OpenAI, Cloud). Bis du es für dieses Gespräch erlaubst oder als Modell des Raums festlegst, wird nichts gesendet.",
     );
     await expect(page.getByTestId("raum-modell-waehlen")).toHaveText([
       "Gemma 4 E2B verwenden",
     ]);
     expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([]);
-    await page.getByTestId("raum-modell-bestaetigen").click();
+    // Codex 1336: Erlauben gilt nur für dieses Gespräch und speichert keine Raumwahl.
+    await expect(page.getByTestId("raum-modell-erlauben")).toHaveText(
+      "Für dieses Gespräch erlauben",
+    );
+    await expect(page.getByTestId("raum-modell-festlegen")).toHaveText(
+      "Als Modell des Raums festlegen…",
+    );
+    await page.getByTestId("raum-modell-erlauben").click();
     await expect(hinweis(page)).toHaveCount(0);
-    expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([
-      { id: "p-fin", modell: "m-terra", effort: null },
+    expect(await aufrufe(page, "projekt_modell_erlauben")).toEqual([
+      { id: "p-fin", gespraech: null, zweck: "chat", modell: "m-terra" },
     ]);
+    expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([]);
 
     // Ein lokaler Standard braucht keine Bestätigung.
     await page.evaluate(() => {
@@ -214,6 +222,96 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
     await raumOeffnen(page, "KI-Strategie LRA");
     await expect(picker(page)).toContainText("Gemma 4 E2B");
     await expect(hinweis(page)).toHaveCount(0);
+  });
+
+  test("Im Gespräch gilt Erlauben für dieses Gespräch; scheitert es, wird nichts gespeichert (Codex 1336)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await raumOeffnen(page, "Finanzwissen");
+    // Ein lokales Modell beginnt das Gespräch, danach gilt wieder der Cloud-Standard.
+    await page.getByTestId("raum-modell-waehlen").click();
+    await page.getByTestId("projekt-raum-eingabe").fill("Frage");
+    await page.getByTestId("projekt-raum-eingabe").press("Enter");
+    await expect(page.getByTestId("projekt-chip")).toBeVisible();
+    await page.evaluate(() => {
+      const k = (window as any).__kontext;
+      delete k.raumModell["p-fin"];
+      k.erlaubenFehler = new Error(
+        "projekt.ungueltig: Das Projekt ist nicht verfügbar.",
+      );
+      window.dispatchEvent(
+        new CustomEvent("lva:projekte", { detail: { art: "projekte" } }),
+      );
+    });
+    const leiste = page.getByTestId("projekt-leiste");
+    await expect(leiste.getByTestId("raum-modell-hinweis")).toHaveAttribute(
+      "data-lage",
+      "bestaetigen",
+    );
+    await leiste.getByTestId("raum-modell-erlauben").click();
+    await expect(leiste.getByTestId("raum-modell-fehler")).toBeVisible();
+    await expect(leiste.getByTestId("raum-modell-hinweis")).toBeVisible();
+    await page.evaluate(() => {
+      delete (window as any).__kontext.erlaubenFehler;
+    });
+    await leiste.getByTestId("raum-modell-erlauben").click();
+    await expect(leiste.getByTestId("raum-modell-hinweis")).toHaveCount(0);
+    const erlaubt = await aufrufe(page, "projekt_modell_erlauben");
+    expect(erlaubt).toHaveLength(2);
+    expect(erlaubt[1].gespraech).toMatch(/^conv_/);
+    expect(erlaubt[1]).toMatchObject({
+      id: "p-fin",
+      zweck: "chat",
+      modell: "m-terra",
+    });
+    // Die Raumwahl schrieb nur das lokale Modell vom Anfang, sonst nichts.
+    expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([
+      { id: "p-fin", modell: "m-gemma", effort: null },
+    ]);
+  });
+
+  test("Als Modell des Raums festlegen: nur in den Projekt-Einstellungen, mit eigenem Knopf (Codex 1336)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await raumOeffnen(page, "Finanzwissen");
+    await page.getByTestId("raum-modell-festlegen").click();
+    const dialog = page.getByTestId("raum-einstellungen");
+    const gruppe = dialog.getByTestId("raum-einstellungen-modell");
+    await expect(gruppe).toBeVisible();
+    await expect(gruppe.locator("[tabindex='-1']")).toBeFocused();
+    const option = (id: string) =>
+      gruppe.locator(
+        `[data-testid="raum-einstellungen-modell-option"][data-modell="${id}"]`,
+      );
+    await expect(option("").getByRole("radio")).toBeChecked();
+    await expect(
+      dialog.getByTestId("raum-einstellungen-modell-festlegen"),
+    ).toBeDisabled();
+    await option("m-terra").click();
+    expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([]);
+    await dialog.getByTestId("raum-einstellungen-modell-festlegen").click();
+    await expect(
+      dialog.getByTestId("raum-einstellungen-modell-erledigt"),
+    ).toHaveText("Festgelegt.");
+    expect(await aufrufe(page, "projekt_modell_setzen")).toEqual([
+      { id: "p-fin", modell: "m-terra", effort: null },
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(hinweis(page)).toHaveCount(0);
+    // Höhere Schutzklasse: Cloud-Modelle stehen gesperrt mit Grund da.
+    await klasse(page, "PERSONAL");
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent("lva:projekte", { detail: { art: "projekte" } }),
+      ),
+    );
+    await page.getByTestId("projekt-raum-einstellungen").click();
+    await expect(option("m-sonnet").getByRole("radio")).toBeDisabled();
+    await expect(option("m-sonnet")).toContainText("nicht zulässig");
+    await expect(option("m-gemma").getByRole("radio")).toBeEnabled();
   });
 
   test("390 px: der Modellname in der Kopfzeile bleibt lesbar", async ({
@@ -232,7 +330,7 @@ test.describe("Modell je Raum (lva#1242 X3)", () => {
   test("Nicht zulässig steht auch im Projektgespräch", async ({ page }) => {
     await setup(page);
     await raumOeffnen(page, "Finanzwissen");
-    await page.getByTestId("raum-modell-bestaetigen").click();
+    await page.getByTestId("raum-modell-erlauben").click();
     await page.getByTestId("projekt-raum-eingabe").fill("Frage");
     await page.getByTestId("projekt-raum-eingabe").press("Enter");
     await expect(page.getByTestId("projekt-chip")).toBeVisible();

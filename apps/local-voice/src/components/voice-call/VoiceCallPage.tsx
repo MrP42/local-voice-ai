@@ -46,6 +46,7 @@ import { PermissionChip } from "./PermissionChip";
 import { ProjektLeiste } from "./ProjektLeiste";
 import { ProjektRaeume } from "./ProjektRaeume";
 import { ProjektRaum } from "./ProjektRaum";
+import { RaumEinstellungenHost } from "./RaumEinstellungen";
 import { useProjektRaum } from "@/lib/projektRaum";
 import { SettingsPanel } from "./SettingsPanel";
 import { Transcript } from "./Transcript";
@@ -728,6 +729,7 @@ export const VoiceCallPage: React.FC = () => {
           )}
         </div>
         {settingsOpen && <SettingsPanel />}
+        <RaumEinstellungenHost />
       </div>
       <SprachRecherche
         open={rechercheOffen}

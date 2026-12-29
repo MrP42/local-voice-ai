@@ -1,6 +1,7 @@
 // Modellwahl je Raum (lva#1242 X3): der Stand kommt vom Kern (`projekt_modell`), der auch das Versandtor
 // speist. Die Oberflaeche entscheidet nichts selbst, sie zeigt ihn und schreibt die Wahl der Person.
 import { useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { commands, type RaumModellSicht } from "@/bindings";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -24,6 +25,16 @@ interface RaumModellState {
     projektId: string,
     modell: string | null,
     effort: string | null,
+  ) => Promise<boolean>;
+  /**
+   * Cloud-Ziel nur für dieses Gespräch erlauben (Codex 1336): flüchtig im Kern, gebunden an Gespräch,
+   * Raum, Zweck, aufgelöstes Ziel und Raumklasse; speichert keine Raumwahl. `gespraech: null` gilt für
+   * das Gespräch, das die Startansicht des Raums mit der nächsten Frage beginnt.
+   */
+  erlauben: (
+    projektId: string,
+    gespraech: string | null,
+    modell: string,
   ) => Promise<boolean>;
 }
 
@@ -63,6 +74,30 @@ export const useRaumModellStore = create<RaumModellState>((set) => {
           schreibe(id, { sicht: sicht ?? null, fehler: null });
       } catch (e) {
         if (folge[id] === n) schreibe(id, { sicht: null, fehler: roh(e) });
+      }
+    },
+    erlauben: async (id, gespraech, modell) => {
+      const n = naechste(id);
+      try {
+        // Befehl des Kerns aus der Fixrunde 1336 (Codex); bis zum Neuerzeugen der Bindings direkt.
+        const sicht = await invoke<RaumModellSicht | null>(
+          "projekt_modell_erlauben",
+          { id, gespraech, zweck: "chat", modell },
+        );
+        if (folge[id] === n)
+          schreibe(id, { sicht: sicht ?? null, fehler: null });
+        veralteteHinweiseSchliessen();
+        return true;
+      } catch (e) {
+        // Nichts erlaubt: der bisherige Stand bleibt sichtbar, dazu die Meldung.
+        if (folge[id] === n)
+          set((s) => ({
+            staende: {
+              ...s.staende,
+              [id]: { sicht: s.staende[id]?.sicht ?? null, fehler: roh(e) },
+            },
+          }));
+        return false;
       }
     },
     setzen: async (id, modell, effort) => {
