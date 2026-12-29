@@ -484,6 +484,8 @@ interface VoiceCallStore {
   denkModell: (modell: string) => void;
   /** Seite verlassen: Anruf beenden, Verlauf bleibt. */
   leave: () => Promise<void>;
+  /** Vor dem Ende der App: Erkanntes und Offenes noch speichern; kehrt spätestens nach `BEENDEN_FRIST_MS` zurück. */
+  vorBeenden: () => Promise<void>;
   /**
    * Tastenkürzel bzw. Telefon in der Fußleiste: läuft ein Anruf im Hauptgespräch, endet er;
    * sonst wechselt es ins Hauptgespräch (ein anderer Anruf endet vorher) und startet dort.
@@ -563,6 +565,19 @@ const MAX_VERSUCHE = 3;
 let neuversuch: ReturnType<typeof setTimeout> | undefined;
 /** So lange darf das Laden eines Gesprächs dauern: es steht in der Speicherkette und hielte sonst jedes Speichern auf. */
 const LADEFRIST_MS = 15_000;
+/** So lange wartet das Ende der App auf eine laufende Erkennung und insgesamt (`beenden.rs` wartet etwas länger). */
+const BEENDEN_ERKENNUNG_MS = 3500;
+const BEENDEN_FRIST_MS = 5000;
+
+/** Wartet auf `p`, höchstens `ms`; ein Fehler gilt als fertig. */
+const hoechstens = async (p: Promise<unknown>, ms: number): Promise<void> => {
+  let frist: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    p.catch(() => undefined),
+    new Promise((r) => (frist = setTimeout(r, ms))),
+  ]);
+  clearTimeout(frist);
+};
 
 let letzteZeit = 0;
 /** Zeit einer neuen Zeile, nie zweimal dieselbe: die Datenbank ordnet danach, auch nach einem späten Nachholen. */
@@ -1549,6 +1564,20 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       if (visit !== left) return;
       set({ active: false, settingsOpen: false });
     },
+
+    vorBeenden: () =>
+      hoechstens(
+        (async () => {
+          // Was schon dasteht, zuerst: es soll nicht auf eine lange Erkennung warten.
+          flushLines();
+          if (engine)
+            await hoechstens(engine.erkennungAbwarten(), BEENDEN_ERKENNUNG_MS);
+          await endCall();
+          flushLines();
+          await persistChain;
+        })(),
+        BEENDEN_FRIST_MS,
+      ),
 
     toggleMainCall: async () => {
       // Ein Druck während eines laufenden Umschaltens: läuft gerade der Start, bricht er

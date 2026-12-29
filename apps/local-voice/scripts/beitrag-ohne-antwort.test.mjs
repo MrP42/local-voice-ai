@@ -887,6 +887,106 @@ for (const [wie, ende] of [
     await oeffnen();
   });
 
+test("App-Ende mit offenem Auftrag, die Datenbank ist wieder erreichbar: nichts geht verloren", async () => {
+  const g = await gespraech();
+  const db = gestoert("conversation_append_entry");
+  await S().sendText("Eins");
+  await settle();
+  const altes = g.id;
+  await S().openConversation(`anderes${++lauf}`);
+  const neues = S().conversationId;
+  await S().sendText("Zwei");
+  await settle();
+  assert.deepEqual(g.gespeichert(altes), []);
+  db.heil();
+  await S().vorBeenden();
+  assert.deepEqual(g.gespeichert(altes), ["Eins"]);
+  assert.deepEqual(g.gespeichert(neues), ["Zwei"]);
+});
+
+test("App-Ende während der Erkennung: der Beitrag wird abgewartet und gespeichert, danach ist aufgelegt", async () => {
+  const g = await gespraech();
+  g.denkt();
+  await S().startCall();
+  g.ton(1000, 0, 0.01);
+  const liefern = await g.erkenntSpaeter();
+  let fertig = false;
+  const ende = S()
+    .vorBeenden()
+    .then(() => (fertig = true));
+  await settle();
+  assert.equal(fertig, false);
+  await liefern("Noch erkannt");
+  await ende;
+  assert.deepEqual(g.gespeichert(), ["Noch erkannt"]);
+  assert.equal(S().state, "idle");
+});
+
+/** Fängt die Fristen des App-Endes ab: `ablauf(ms)` lässt eine sofort ablaufen. */
+function beendenFristen() {
+  const uhr = globalThis.setTimeout;
+  const fristen = new Map();
+  globalThis.setTimeout = (fn, ms, ...rest) =>
+    ms === 3500 || ms === 5000
+      ? (fristen.set(ms, fn), 0)
+      : uhr(fn, ms, ...rest);
+  return {
+    ablauf: (ms) => fristen.get(ms)(),
+    zurueck: () => (globalThis.setTimeout = uhr),
+  };
+}
+
+test("App-Ende, die Erkennung antwortet nie: Offenes wird sofort gespeichert, nach der Frist geht es weiter", async () => {
+  const g = await gespraech();
+  g.denkt();
+  await S().startCall();
+  g.ton(1000, 0, 0.01);
+  const db = gestoert("conversation_append_entry");
+  await g.sprich("Eins");
+  db.heil();
+  const liefern = await g.erkenntSpaeter();
+  const uhr = beendenFristen();
+  let fertig = false;
+  try {
+    const ende = S()
+      .vorBeenden()
+      .then(() => (fertig = true));
+    await settle();
+    assert.deepEqual(g.gespeichert(), ["Eins"]);
+    assert.equal(fertig, false);
+    uhr.ablauf(3500);
+    await ende;
+    assert.equal(S().state, "idle");
+  } finally {
+    uhr.zurueck();
+    await liefern("Zu spät");
+  }
+});
+
+test("App-Ende, die Datenbank antwortet nie: die Frist beendet das Warten", async () => {
+  await gespraech();
+  let loesen;
+  tauri.handlers.conversation_append_entry = () =>
+    new Promise((r) => (loesen = r));
+  void S().sendText("Eins");
+  await settle();
+  const uhr = beendenFristen();
+  let fertig = false;
+  try {
+    const ende = S()
+      .vorBeenden()
+      .then(() => (fertig = true));
+    await settle();
+    assert.equal(fertig, false);
+    uhr.ablauf(5000);
+    await ende;
+  } finally {
+    uhr.zurueck();
+    loesen({ id: "e" });
+    await settle();
+  }
+});
+
 test("Speichern scheitert: der Beitrag bleibt offen und wird beim nächsten nachgeholt", async () => {
   const g = await gespraech();
   const anhaengen = tauri.handlers.conversation_append_entry;

@@ -660,6 +660,8 @@ export class VoiceCallEngine {
   /** Nummer des jüngsten `start()`. */
   private startGen = 0;
   private updateCallId: string | null = null;
+  /** Laufende Spracherkennungen. */
+  private erkennungen = new Set<Promise<string>>();
   private sentenceHandlers = new Map<string, (e: VoiceCallEvent) => void>();
   private muted = false;
   /** Laufende Text-Anfrage (Textmodus ohne Anruf). */
@@ -1088,6 +1090,24 @@ export class VoiceCallEngine {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
+  }
+
+  private erkenne(samples: Float32Array): Promise<string> {
+    const lauf = invoke<string>("voice_call_transcribe", {
+      pcm16B64: floatToPcm16Base64(samples),
+    });
+    this.erkennungen.add(lauf);
+    const fertig = () => void this.erkennungen.delete(lauf);
+    lauf.then(fertig, fertig);
+    return lauf;
+  }
+
+  /** Wartet, bis jede laufende Erkennung zu Ende und ihr Beitrag gemeldet ist (vor dem Ende der App, lva#1367). */
+  async erkennungAbwarten(): Promise<void> {
+    if (this.erkennungen.size === 0) return;
+    await Promise.allSettled([...this.erkennungen]);
+    // Zwischen Text und `onUser` liegen nur Microtasks.
+    await new Promise((r) => setTimeout(r));
   }
 
   /** Neues Gespräch: der Verlauf, den die KI kennt, beginnt von vorn. */
@@ -1658,9 +1678,7 @@ export class VoiceCallEngine {
     this.holdBusy = true;
     const t0 = performance.now();
     type Erg = { text: string } | { fehler: unknown };
-    const ergebnis: Promise<Erg> = invoke<string>("voice_call_transcribe", {
-      pcm16B64: floatToPcm16Base64(samples),
-    }).then(
+    const ergebnis: Promise<Erg> = this.erkenne(samples).then(
       (r): Erg => ({ text: typeof r === "string" ? r.trim() : "" }),
       (fehler): Erg => ({ fehler }),
     );
@@ -1975,11 +1993,7 @@ export class VoiceCallEngine {
 
     try {
       const t0 = performance.now();
-      const erkannt = (
-        await invoke<string>("voice_call_transcribe", {
-          pcm16B64: floatToPcm16Base64(samples),
-        })
-      ).trim();
+      const erkannt = (await this.erkenne(samples)).trim();
       let text = prefix ? fuegeZusammen(prefix, erkannt) : erkannt;
       const sttMs = performance.now() - t0;
       if (dead()) return;
@@ -2046,11 +2060,7 @@ export class VoiceCallEngine {
     const t0 = performance.now();
     let erkannt: string;
     try {
-      erkannt = (
-        await invoke<string>("voice_call_transcribe", {
-          pcm16B64: floatToPcm16Base64(samples),
-        })
-      ).trim();
+      erkannt = (await this.erkenne(samples)).trim();
     } catch (e) {
       if (ueberholt()) return;
       this.cb.onError(String(e));

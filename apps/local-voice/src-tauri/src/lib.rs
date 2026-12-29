@@ -19,6 +19,7 @@ pub mod book_talk_eval {
 }
 mod ablage; // lva#407 D1, lva#408 D2: Dokumentenablage (Epic #395)
 pub mod aufbereitung; // lva#659: Fassungsmodell der Textaufbereitung
+mod beenden; // lva#1367: Ende der App wartet kurz auf offene Beiträge
 mod books;
 mod buch_dateien; // lva#365 P3: Notizen, Anhänge, Transkript im Buch-Ordner (Kern)
 mod catalog;
@@ -2257,6 +2258,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             update_gate::update_install_abort,
             update_gate::update_call_begin,
             update_gate::update_call_end,
+            beenden::beenden_bereit,
             update_gate::update_verlauf,
             update_gate::update_spaeter,
             shortcut::change_append_trailing_space_setting,
@@ -3926,6 +3928,9 @@ pub fn run(cli_args: CliArgs) {
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 show_main_window(app);
+            }
+            tauri::RunEvent::ExitRequested { code, api, .. } => {
+                beenden::angefragt(app, *code, api);
             }
             // Teardown transcribe.cpp before exit
             tauri::RunEvent::Exit => {

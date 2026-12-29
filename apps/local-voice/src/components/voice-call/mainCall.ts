@@ -14,6 +14,9 @@ export const HOTKEY_EVENT = "voice-call-hotkey";
 /** Ereignis des Overlays: Knopf „Beenden“ am Gesprächsstatus. */
 export const END_EVENT = "voice-call-end";
 
+/** Ereignis des Backends (`beenden.rs`): die App soll enden und wartet kurz auf `beenden_bereit`. */
+export const BEENDEN_EVENT = "app-beenden";
+
 export type CallOverlayState =
   "call-listening" | "call-hearing" | "call-thinking" | "call-speaking";
 
@@ -88,12 +91,19 @@ export function installMainCallBridge(): () => void {
     const s = store.getState();
     if (s.mainCall && s.state !== "idle") void s.stopCall();
   });
+  const unlistenBeenden = listen(BEENDEN_EVENT, () => {
+    void store
+      .getState()
+      .vorBeenden()
+      .finally(() => void commands.beendenBereit().catch(() => {}));
+  });
 
   return () => {
     unsubscribeStore();
     unsubscribeLevel();
     void unlistenHotkey.then((fn) => fn());
     void unlistenEnd.then((fn) => fn());
+    void unlistenBeenden.then((fn) => fn());
     if (shown) void commands.voiceCallOverlay(null).catch(() => {});
   };
 }
