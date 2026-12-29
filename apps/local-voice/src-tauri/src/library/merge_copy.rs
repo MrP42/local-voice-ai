@@ -323,7 +323,11 @@ fn check_jobs(audio: &AudioVersion, tracks: &[AudioTrack]) -> Result<(), String>
     Ok(())
 }
 
-fn check_queue(store: &MeetingStore, tracks: &[(PathBuf, AudioTrack)]) -> Result<(), String> {
+fn check_queue(
+    store: &MeetingStore,
+    tracks: &[(PathBuf, AudioTrack)],
+    text_only_dir: Option<&Path>,
+) -> Result<(), String> {
     // Ein Auftrag kann schon eingereiht sein, bevor die Oberfläche seine ID speichert.
     let mut ids = BTreeSet::new();
     for row in store.queue_rows().map_err(|_| SOURCE)? {
@@ -350,6 +354,15 @@ fn check_queue(store: &MeetingStore, tracks: &[(PathBuf, AudioTrack)]) -> Result
             continue;
         };
         let path = Path::new(&path);
+        // Auch vor dem Eintrag im Buch kann ein Auftrag schon auf dessen Ordner zeigen.
+        if text_only_dir.is_some_and(|dir| {
+            path.ancestors().any(|p| {
+                p.to_string_lossy()
+                    .eq_ignore_ascii_case(&dir.to_string_lossy())
+            })
+        }) {
+            return Err(SOURCE.into());
+        }
         if tracks.iter().any(|(source, _)| {
             source
                 .to_string_lossy()
@@ -395,6 +408,7 @@ fn plan(data: &Path, req: &MergeRequest, store: Option<&MeetingStore>) -> Result
     let mut left_out = Vec::new();
     let mut observed = vec![json!(req)];
     let mut texts = Vec::new();
+    let mut text_only_dir = None;
     let map = layout::Fundortkarte::aufbauen(data);
     let mut offset = 0.0;
     for source in &req.sources {
@@ -410,66 +424,72 @@ fn plan(data: &Path, req: &MergeRequest, store: Option<&MeetingStore>) -> Result
             return Err(SOURCE.into());
         }
         validate_book(&book).map_err(|_| SOURCE)?;
-        if book.audio.is_none() {
-            return Err(SOURCE.into());
-        }
         editions::normalize(&mut book);
         inventory(&dir, &book, &progress, &mut left_out)?;
         let pending = crate::sync::books::pending_audio_names(&dir).map_err(|_| SOURCE)?;
         observed.push(json!([folder, digest(&raw)]));
-        let audio = book.audio.as_ref().ok_or(SOURCE)?;
-        let parts = tracks_of(audio);
-        let count = u32::try_from(parts.len()).map_err(|_| SOURCE)?;
-        check_jobs(audio, &parts)?;
-        if parts.is_empty() || parts[0].file != audio.file {
+        let start = offset;
+        if let Some(audio) = &book.audio {
+            let parts = tracks_of(audio);
+            let count = u32::try_from(parts.len()).map_err(|_| SOURCE)?;
+            check_jobs(audio, &parts)?;
+            if parts.is_empty() || parts[0].file != audio.file {
+                return Err(SOURCE.into());
+            }
+            let mut bytes = 0u64;
+            let mut duration = 0.0;
+            directory(&dir.join("audio"))?;
+            for mut track in parts {
+                if pending
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&track.file))
+                {
+                    return Err(SOURCE.into());
+                }
+                let path = dir.join("audio").join(&track.file);
+                if track.file.ends_with([' ', '.'])
+                    || track.file.contains(['\0', '*', '?', '"', '<', '>', '|'])
+                {
+                    return Err(SOURCE.into());
+                }
+                let ext = audio_ext(&path).map_err(|_| SOURCE)?;
+                let len = safe::plain_len(&path)
+                    .map_err(|_| SOURCE)?
+                    .filter(|n| *n > 0)
+                    .ok_or(SOURCE)?;
+                let stamp = layout::datei_abdruck(&path).map_err(|_| SOURCE)?;
+                let modified = fs::symlink_metadata(&path)
+                    .and_then(|m| m.modified())
+                    .map_err(|_| SOURCE)?;
+                observed.push(json!([
+                    &track.file,
+                    len,
+                    format!("{stamp:?}"),
+                    format!("{modified:?}")
+                ]));
+                bytes = bytes.checked_add(len).ok_or(SOURCE)?;
+                duration += track.duration_ms.unwrap_or_default();
+                if audio.tracks.is_empty() {
+                    track.title = book.title.clone();
+                }
+                let number = u32::try_from(tracks.len() + 1).map_err(|_| SOURCE)?;
+                track.file = part_name(number, &ext);
+                tracks.push((path, track));
+            }
+            order.push(MergePart {
+                id: book.id.clone(),
+                title: book.title.clone(),
+                tracks: count,
+                bytes,
+            });
+            offset += duration
+                .max(audio.duration_ms.unwrap_or_default())
+                .max(audio.sync.last().map_or(0.0, |p| p.ms));
+        } else if req.text_from.as_deref() == Some(book.id.as_str()) && book.text.is_some() {
+            text_only_dir = Some(dir.clone());
+        } else {
             return Err(SOURCE.into());
         }
-        let mut bytes = 0u64;
-        let mut duration = 0.0;
-        directory(&dir.join("audio"))?;
-        for mut track in parts {
-            if pending
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(&track.file))
-            {
-                return Err(SOURCE.into());
-            }
-            let path = dir.join("audio").join(&track.file);
-            if track.file.ends_with([' ', '.'])
-                || track.file.contains(['\0', '*', '?', '"', '<', '>', '|'])
-            {
-                return Err(SOURCE.into());
-            }
-            let ext = audio_ext(&path).map_err(|_| SOURCE)?;
-            let len = safe::plain_len(&path)
-                .map_err(|_| SOURCE)?
-                .filter(|n| *n > 0)
-                .ok_or(SOURCE)?;
-            let stamp = layout::datei_abdruck(&path).map_err(|_| SOURCE)?;
-            let modified = fs::symlink_metadata(&path)
-                .and_then(|m| m.modified())
-                .map_err(|_| SOURCE)?;
-            observed.push(json!([
-                &track.file,
-                len,
-                format!("{stamp:?}"),
-                format!("{modified:?}")
-            ]));
-            bytes = bytes.checked_add(len).ok_or(SOURCE)?;
-            duration += track.duration_ms.unwrap_or_default();
-            if audio.tracks.is_empty() {
-                track.title = book.title.clone();
-            }
-            let number = u32::try_from(tracks.len() + 1).map_err(|_| SOURCE)?;
-            track.file = part_name(number, &ext);
-            tracks.push((path, track));
-        }
-        order.push(MergePart {
-            id: book.id.clone(),
-            title: book.title.clone(),
-            tracks: count,
-            bytes,
-        });
         if let Some(text) = &book.text {
             let item = index
                 .pages
@@ -516,8 +536,8 @@ fn plan(data: &Path, req: &MergeRequest, store: Option<&MeetingStore>) -> Result
             if selected {
                 texts.push((
                     text.clone(),
-                    audio.sync.clone(),
-                    offset,
+                    book.audio.as_ref().map(|audio| audio.sync.clone()),
+                    start,
                     book.title.clone(),
                     page,
                 ));
@@ -530,15 +550,12 @@ fn plan(data: &Path, req: &MergeRequest, store: Option<&MeetingStore>) -> Result
                 );
             }
         }
-        offset += duration
-            .max(audio.duration_ms.unwrap_or_default())
-            .max(audio.sync.last().map_or(0.0, |p| p.ms));
     }
-    if req.text_from.is_some() && texts.len() != 1 {
+    if order.len() < 2 || (req.text_from.is_some() && texts.len() != 1) {
         return Err(SOURCE.into());
     }
     if let Some(store) = store {
-        check_queue(store, &tracks)?;
+        check_queue(store, &tracks, text_only_dir.as_deref())?;
     }
     let text_id = texts.first().map(|t| t.0.page_id.clone());
     let mut sync = Vec::new();
@@ -563,7 +580,7 @@ fn plan(data: &Path, req: &MergeRequest, store: Option<&MeetingStore>) -> Result
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(SOURCE)?;
-            if text.origin == "transcript" {
+            if let Some(points) = points.filter(|_| text.origin == "transcript") {
                 if !joined.is_empty() {
                     joined.push_str("\n\n");
                 }
@@ -1275,6 +1292,236 @@ mod tests {
         }
         req.text_from = None;
         assert_eq!(preview(data, &req).text.as_deref(), Some("page_2"));
+    }
+
+    fn mit_textbuch() -> (TempDir, MergeRequest) {
+        let (temp, mut req) = fixture();
+        let data = temp.path();
+        let dir = data.join("library/book_3");
+        let book = LibraryBook {
+            id: "book_3".into(),
+            title: "Buchtext".into(),
+            text: Some(TextVersion {
+                page_id: "page_3".into(),
+                origin: "document".into(),
+                source_name: Some("Buch.pdf".into()),
+            }),
+            ..Default::default()
+        };
+        write_book(&dir, &book).unwrap();
+        change(data, "book_3", |book| {
+            book.editions.push(Edition {
+                id: "ed_en".into(),
+                title: "Englisch".into(),
+                ..Default::default()
+            });
+        });
+        let page = dir.join("fassungen/page_3");
+        fs::create_dir_all(&page).unwrap();
+        fs::write(
+            page.join("state.json"),
+            json!({"text":"Kapitel 1\nKapitel 2"}).to_string(),
+        )
+        .unwrap();
+        let mut pages = index(data).unwrap().value;
+        pages["pages"].as_array_mut().unwrap().push(json!({
+            "id": "page_3", "title": "Buchtext", "buch": "book_3"
+        }));
+        fs::write(data.join("projects/index.json"), pages.to_string()).unwrap();
+        for name in [
+            "fassungen/page_3/Buch.pdf",
+            "cover.png",
+            "notizen/a.md",
+            "anhaenge/b.png",
+        ] {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, name).unwrap();
+        }
+        fs::write(
+            data.join("library/fortschritt.json"),
+            json!({
+                "progress.text:page_3:original": "{}", "tts.bookmarks.page_3:original": "[]"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        req.sources.push(MergeSource {
+            id: book.id.clone(),
+            folder: Some(layout::ordner_token(&dir).unwrap()),
+        });
+        req.text_from = Some(book.id);
+        (temp, req)
+    }
+
+    fn quellbytes(data: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        let mut paths = vec![
+            data.join("library/book_1"),
+            data.join("library/book_2"),
+            data.join("library/book_3"),
+            data.join("library/fortschritt.json"),
+            data.join("projects/page_1"),
+            data.join("projects/page_2"),
+        ];
+        while let Some(path) = paths.pop() {
+            if path.is_dir() {
+                paths.extend(
+                    fs::read_dir(path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+            } else {
+                files.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+        files
+    }
+
+    #[test]
+    fn textbuch_ohne_hoerbuch_plus_zwei_teile() {
+        for position in [0, 2] {
+            let (temp, mut req) = mit_textbuch();
+            let data = temp.path();
+            req.sources.swap(0, 1);
+            let text = req.sources.pop().unwrap();
+            req.sources.insert(position, text);
+            let before = quellbytes(data);
+            let p = preview(data, &req);
+            assert_eq!(p.text.as_deref(), Some("page_3"));
+            assert_eq!(
+                p.order
+                    .iter()
+                    .map(|part| part.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["book_2", "book_1"]
+            );
+            for (book, art, name) in [
+                ("book_3", "pdf", "Buch.pdf"),
+                ("book_3", "cover", "cover.png"),
+                ("book_3", "edition", "Englisch"),
+                ("book_3", "note", "notizen/a.md"),
+                ("book_3", "attachment", "anhaenge/b.png"),
+                ("book_3", "progress", "progress.text:page_3:original"),
+                ("book_3", "bookmark", "tts.bookmarks.page_3:original"),
+                ("book_1", "document", "page_1"),
+                ("book_2", "document", "page_2"),
+            ] {
+                assert!(
+                    p.left_out
+                        .iter()
+                        .any(|e| e.book == book && e.art == art && e.name == name),
+                    "{book} {art} {name}"
+                );
+            }
+            let book = copy(
+                &crate::sync::SyncEngine::default(),
+                data,
+                &req,
+                &p.token,
+                None,
+                &Disk,
+                SYNC_PAUSE,
+            )
+            .unwrap();
+            let dir = data.join("library").join(&book.id);
+            let audio = book.audio.unwrap();
+            assert_eq!(audio.tracks.len(), 2);
+            assert!(audio.sync.is_empty() && audio.transcript_page_id.is_none());
+            for (track, expected) in audio.tracks.iter().zip(["Teil 2", "Teil 1"]) {
+                assert_eq!(
+                    fs::read(dir.join("audio").join(&track.file)).unwrap(),
+                    expected.as_bytes()
+                );
+            }
+            let page = book.text.unwrap().page_id;
+            assert_ne!(page, "page_3");
+            let state = dir.join("fassungen").join(page).join("state.json");
+            let state: Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+            assert_eq!(state["text"], "Kapitel 1\nKapitel 2");
+            assert_eq!(quellbytes(data), before);
+        }
+    }
+
+    #[test]
+    fn textbuch_nur_mit_buchkennung_und_zwei_hoerbuechern() {
+        let (temp, mut req) = mit_textbuch();
+        let data = temp.path();
+        for from in [None, Some("page_3"), Some("book_1")] {
+            req.text_from = from.map(String::from);
+            assert_eq!(plan(data, &req, None).err().unwrap(), SOURCE);
+        }
+        req.text_from = Some("book_3".into());
+        let mut short = req.clone();
+        short.sources.remove(0);
+        assert_eq!(plan(data, &short, None).err().unwrap(), SOURCE);
+        let mut wrong = req.clone();
+        wrong.sources[2].folder = Some("fremd".into());
+        assert_eq!(plan(data, &wrong, None).err().unwrap(), SOURCE);
+        change(data, "book_1", |book| book.audio = None);
+        assert_eq!(plan(data, &req, None).err().unwrap(), SOURCE);
+    }
+
+    #[test]
+    fn textwahl_per_seitenkennung_muss_eindeutig_sein() {
+        let (temp, mut req) = fixture();
+        let data = temp.path();
+        req.text_from = Some("page_1".into());
+        assert_eq!(preview(data, &req).text.as_deref(), Some("page_1"));
+        change(data, "book_2", |book| {
+            book.text.as_mut().unwrap().page_id = "page_1".into();
+        });
+        assert_eq!(plan(data, &req, None).err().unwrap(), SOURCE);
+    }
+
+    #[test]
+    fn textbuch_geaendert_nach_vorschau() {
+        let (temp, req) = mit_textbuch();
+        let data = temp.path();
+        let token = preview(data, &req).token;
+        fs::write(
+            data.join("library/book_3/fassungen/page_3/state.json"),
+            json!({"text":"Kapitel 1\nKapitel 3"}).to_string(),
+        )
+        .unwrap();
+        let before = quellbytes(data);
+        assert_eq!(
+            copy(
+                &crate::sync::SyncEngine::default(),
+                data,
+                &req,
+                &token,
+                None,
+                &Disk,
+                SYNC_PAUSE
+            )
+            .unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(quellbytes(data), before);
+        assert_eq!(
+            crate::sync::books::book_dirs(&data.join("library"))
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[test]
+    fn textbuch_offener_auftrag_oder_fehlender_text() {
+        let (temp, req) = mit_textbuch();
+        let data = temp.path();
+        let dir = data.join("library/book_3");
+        let store = MeetingStore::open_at(&data.join("test.sqlite")).unwrap();
+        let audio = dir.join("audio/neu.mp3");
+        fs::create_dir_all(audio.parent().unwrap()).unwrap();
+        fs::write(&audio, b"neu").unwrap();
+        store
+            .queue_enqueue_part("Teil", audio.to_str().unwrap(), None, Some((0, Some(10))))
+            .unwrap();
+        assert_eq!(plan(data, &req, Some(&store)).err().unwrap(), SOURCE);
+        fs::write(dir.join("fassungen/page_3/state.json"), b"{}").unwrap();
+        assert_eq!(plan(data, &req, None).err().unwrap(), SOURCE);
     }
 
     #[test]
