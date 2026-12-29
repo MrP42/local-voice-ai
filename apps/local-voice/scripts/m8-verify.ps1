@@ -222,7 +222,7 @@ $privacyWords = if ($manifest) { $manifest.privacy_words } else { @('Quartalsber
 $vttCues = if ($manifest) { $manifest.vtt_cues_ms } else { $null }
 
 $LogDir  = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs'
-$LogFile = Join-Path $LogDir 'handy.log'
+$LogFile = Join-Path $LogDir 'local-voice.log'
 $SettingsFile = Join-Path $env:APPDATA 'de.wolffappliedai.localvoiceai\settings_store.json'
 
 Write-Host "app:      $AppExe"
@@ -346,11 +346,9 @@ Invoke-Scenario 'log-privacy' {
                   Data = $d }
     }
 
-    # handy.log rotates at 2 MB into handy.log.1 to .4, so probing only the current file
-    # would be blind to a leak that has already rotated away. The sweep takes
-    # every handy*.log* in the log directory - the rotated copies are just as
-    # readable, and just as much a data leak.
-    $logFiles = @(Get-ChildItem -Path $LogDir -Filter 'handy*.log*' -File -ErrorAction SilentlyContinue |
+    # The sweep takes every *.log* in the log directory, including handy.log of
+    # earlier versions - it is just as readable, and just as much a data leak.
+    $logFiles = @(Get-ChildItem -Path $LogDir -Filter '*.log*' -File -ErrorAction SilentlyContinue |
                   Sort-Object Name)
     if ($logFiles.Count -eq 0) { throw "no log files found in: $LogDir" }
 

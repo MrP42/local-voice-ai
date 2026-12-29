@@ -243,7 +243,7 @@ Write-Host "App PID $($app.Id); harness starting" -ForegroundColor Cyan
 # Measured against the log, because that is the only channel that proves the
 # app itself saw the key.
 function Assert-HotkeyReaches-App {
-    $log = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs\handy.log'
+    $log = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs\local-voice.log'
     if (-not (Test-Path $log)) {
         Write-Host "preflight: no log file yet, skipping hotkey check" -ForegroundColor DarkGray
         return
@@ -449,7 +449,7 @@ if ($Scenario -in @('all','log-privacy')) {
     # `info!("Transcription result: {}", ...)` entirely, and 47 verbatim
     # dictations sat in the log of the endurance run. Only measurement catches
     # a log statement nobody thought to look for.
-    $log = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs\handy.log'
+    $log = Join-Path $env:LOCALAPPDATA 'de.wolffappliedai.localvoiceai\logs\local-voice.log'
     $np = Start-Notepad
     $run = Invoke-Dictation -Fixture "$FixtureDir\de_short_01.wav" -Target $np
     $spoken = ($run.Text) ?? ''

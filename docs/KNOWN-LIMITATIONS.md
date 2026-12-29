@@ -175,9 +175,9 @@ Kernfunktion ist:
 Beides ist die vom Nutzer gewollte Verlaufsfunktion und unterliegt der
 Aufbewahrungseinstellung, nicht dem Logging.
 
-**Die alte Logdatei wurde nicht automatisch gelöscht.** Wer die Altlast entfernen
-will, löscht sie von Hand:
-`%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\handy.log`
+**Die alte Logdatei `handy.log` entfernt die App beim Start** (lva#1356), neue Einträge stehen in
+`%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\local-voice.log`. Von Hand umbenannte Kopien
+und Ordner früherer Produktnamen bleiben liegen, `scripts/check-old-log.ps1` findet sie.
 
 ## Besprechungen (Stand 2026-09-29)
 

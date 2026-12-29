@@ -343,6 +343,9 @@ fn type_text_via_dotool(text: &str) -> Result<(), String> {
 
     let mut child = Command::new("dotool")
         .stdin(Stdio::piped())
+        // Sonst stünde seine Ausgabe, womöglich mit dem Text, unmittelbar auf der Konsole.
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to spawn dotool: {}", e))?;
 

@@ -100,10 +100,10 @@ Umschalten der Modelle im Hauptfenster unter „Modelle".
 Protokoll (enthält **keine** Diktatinhalte):
 
 ```
-%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\handy.log
+%LOCALAPPDATA%\de.wolffappliedai.localvoiceai\logs\local-voice.log
 ```
 
-Ältere Einträge liegen daneben als `handy.log.1` bis `handy.log.4`, zusammen höchstens rund 10 MB.
+Bei 5 MB beginnt die Datei neu. Das Protokoll früherer Versionen (`handy.log`) entfernt die App beim Start.
 
 Die Sicherung Ihrer vorherigen Einstellungen liegt unter
 `%APPDATA%\de.wolffappliedai.localvoiceai\settings_store.json.vor-stabilisierung-2026-08-17.bak`.
