@@ -10,7 +10,6 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { MarkdownContent } from "../whats-new/MarkdownContent";
 import { useSettings } from "../../hooks/useSettings";
-import { useVoiceCallStore } from "../../stores/voiceCallStore";
 import { commands, type LocalUpdate } from "../../bindings";
 import { useFirmenrichtlinie } from "../../hooks/useFirmenrichtlinie";
 import { RELEASE_SEITE } from "../../lib/firmenrichtlinie";
@@ -383,8 +382,6 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({
       if (installAbort.current.signal.aborted) throw new Error("update_abgebrochen");
       const committed = await commands.updateInstallCommit(update.version);
       if (committed.status === "error") throw new Error(committed.error.code);
-      // Unter Windows beendet das Installieren die App sofort (lva#1367).
-      await useVoiceCallStore.getState().vorBeenden();
       await update.install();
       await relaunch();
     } catch {

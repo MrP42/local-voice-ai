@@ -2470,12 +2470,6 @@ async updateCallEnd(id: string) : Promise<Result<null, string>> {
 }
 },
 /**
- * Die Oberfläche ist fertig. Ohne laufendes Beenden ohne Wirkung.
- */
-async beendenBereit() : Promise<void> {
-    await TAURI_INVOKE("beenden_bereit");
-},
-/**
  * Eigene Schluessel im Einstellungsspeicher; kein Rueckschreiben alter AppSettings.
  */
 async updateVerlauf() : Promise<Result<UpdateVerlauf, string>> {
