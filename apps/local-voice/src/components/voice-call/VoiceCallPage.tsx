@@ -159,6 +159,7 @@ export const VoiceCallPage: React.FC = () => {
   const quellenKnopf = useRef<HTMLButtonElement>(null);
   const [quellenOffen, setQuellenOffen] = useState(false);
   const quellenSchublade = useMedia(SOURCES_DRAWER_QUERY);
+  const quellenAusstehend = useVoiceCallStore((s) => s.quellenAusstehend);
   const quellenSichtbar =
     quellenOffen && projektId !== null && !raumId && !settingsOpen;
   useEffect(() => {
@@ -593,6 +594,11 @@ export const VoiceCallPage: React.FC = () => {
       onToggleMute={() => store.getState().setMuted(!muted)}
       sending={textBusy}
       disabled={switching}
+      sendeSperre={
+        quellenSichtbar && quellenAusstehend
+          ? t("projektRaum.panel.standLaedt")
+          : null
+      }
       onStop={() => store.getState().stopText()}
       labels={{
         message: t("voiceCall.composer.message"),
@@ -781,6 +787,7 @@ export const VoiceCallPage: React.FC = () => {
           <QuellenPanel
             id={quellenId}
             projektId={projektId}
+            gespraechId={conversationId}
             schublade={quellenSchublade}
             onClose={quellenSchliessen}
           />

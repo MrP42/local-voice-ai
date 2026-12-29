@@ -85,6 +85,8 @@ export interface ComposerProps {
   onStop?: () => void;
   /** Eingabe gesperrt (ein anderes Gespräch wird gerade geladen). */
   disabled?: boolean;
+  /** Gesetzt: Schreiben geht, Senden nicht; der Text sagt warum (lva#1242 X6). */
+  sendeSperre?: string | null;
 }
 
 export const Composer: React.FC<ComposerProps> = ({
@@ -104,6 +106,7 @@ export const Composer: React.FC<ComposerProps> = ({
   sending = false,
   onStop,
   disabled = false,
+  sendeSperre = null,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -112,7 +115,8 @@ export const Composer: React.FC<ComposerProps> = ({
   const canSend =
     (value.trim().length > 0 || attachments.length > 0) &&
     !sending &&
-    !disabled;
+    !disabled &&
+    !sendeSperre;
 
   useLayoutEffect(() => {
     const el = areaRef.current;
@@ -186,6 +190,15 @@ export const Composer: React.FC<ComposerProps> = ({
           }}
           className="block w-full resize-none border-0 bg-transparent px-2 py-1.5 text-sm text-text outline-none placeholder:text-text-muted min-h-9"
         />
+        {sendeSperre && (
+          <p
+            role="status"
+            data-testid="composer-sendesperre"
+            className="m-0 px-2 pb-1 text-xs text-text-muted"
+          >
+            {sendeSperre}
+          </p>
+        )}
         <div
           className="flex items-center gap-1"
           role="toolbar"

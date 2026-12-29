@@ -474,6 +474,12 @@ interface VoiceCallStore {
    */
   projektStandGesehen: (projectId: string, stand: string) => void;
   /**
+   * Das Quellen-Panel lädt den Stand des offenen Gesprächs neu (lva#1242 X6): bis dahin zeigt es
+   * vielleicht nicht, was mitgehen würde, und der Versand wartet.
+   */
+  quellenAusstehend: boolean;
+  setQuellenAusstehend: (ausstehend: boolean) => void;
+  /**
    * Gespräch ohne Projekt in ein Projekt verschieben (lva#1242 X6). Der Kern legt es unter neuer Kennung
    * im Projekt an; war es offen, bleibt es offen. Scheitert das, wirft die Funktion den Grund.
    */
@@ -1118,6 +1124,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
     projectId: null,
     projektStand: null,
     projektHinweis: null,
+    quellenAusstehend: false,
     conversations: [],
     showArchived: false,
     switching: false,
@@ -1174,7 +1181,7 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
 
     sendText: async (text, display, attachments) => {
       const clean = text.trim();
-      if (!clean || get().switching) return;
+      if (!clean || get().switching || get().quellenAusstehend) return;
       const bereit = useAssistentStore.getState().bereit();
       if (bereit) {
         await bereit;
@@ -1318,9 +1325,13 @@ export const useVoiceCallStore = create<VoiceCallStore>()((set, get) => {
       set({ projektStand: stand, projektHinweis: null }),
     dismissProjektHinweis: () => set({ projektHinweis: null }),
 
+    setQuellenAusstehend: (ausstehend) => set({ quellenAusstehend: ausstehend }),
+
     projektStandGesehen: (projectId, stand) => {
       const s = get();
-      if (s.projectId !== projectId || s.projektStand === stand) return;
+      if (s.projectId !== projectId) return;
+      if (s.quellenAusstehend) set({ quellenAusstehend: false });
+      if (s.projektStand === stand) return;
       set({
         projektStand: stand,
         ...(s.projektHinweis?.code === "projekt.stand_veraltet"

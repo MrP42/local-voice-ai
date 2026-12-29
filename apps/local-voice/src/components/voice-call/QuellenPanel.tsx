@@ -14,9 +14,11 @@ import "../projekte/projektbereich.css";
 export const QuellenPanel: React.FC<{
   id: string;
   projektId: string;
+  /** Das offene Gespräch: je Gespräch lädt das Panel den Stand neu (Codex 1338). */
+  gespraechId: string | null;
   schublade: boolean;
   onClose: () => void;
-}> = ({ id, projektId, schublade, onClose }) => {
+}> = ({ id, projektId, gespraechId, schublade, onClose }) => {
   const { t } = useTranslation();
   const titelId = useId();
   const stand = useProjekteStand();
@@ -24,9 +26,18 @@ export const QuellenPanel: React.FC<{
   const zu = useRef<HTMLButtonElement>(null);
   const projekt = stand.projekte.find((p) => p.id === projektId);
 
+  const ausstehend = useVoiceCallStore((s) => s.setQuellenAusstehend);
+
   useEffect(() => {
     zu.current?.focus();
   }, []);
+
+  // Wechselt das Gespräch (auch im selben Raum), gilt der angezeigte Stand nicht mehr: bis die Liste
+  // neu geladen ist, wartet der Versand. Schließen hebt die Sperre auf (dann zeigt nichts einen Stand).
+  useEffect(() => {
+    ausstehend(true);
+    return () => ausstehend(false);
+  }, [ausstehend, projektId, gespraechId]);
 
   return (
     <>
@@ -72,7 +83,11 @@ export const QuellenPanel: React.FC<{
           </button>
         </header>
         <div className="pr-panel__inhalt">
-          <ProjektePage key={projektId} raum={projektId} onStand={gesehen} />
+          <ProjektePage
+            key={`${projektId}:${gespraechId ?? ""}`}
+            raum={projektId}
+            onStand={gesehen}
+          />
         </div>
       </aside>
     </>

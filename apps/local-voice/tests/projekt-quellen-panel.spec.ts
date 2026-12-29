@@ -16,10 +16,21 @@ const setup = async (
   width = 1440,
   height = 900,
   ohneProjekte = false,
+  zweites = false,
 ) => {
-  await page.addInitScript(() => {
+  await page.addInitScript((zweites) => {
     const jetzt = new Date().toISOString();
     (window as any).__seedConvs = [
+      ...(zweites
+        ? [
+            {
+              id: "conv_projekt_b",
+              title: "Rücklagen prüfen",
+              updated_at: jetzt,
+              scope: { project_id: "p-fin" },
+            },
+          ]
+        : []),
       {
         id: "conv_projekt",
         title: "Haushalt 2027 grob planen",
@@ -33,7 +44,7 @@ const setup = async (
         scope: null,
       },
     ];
-  });
+  }, zweites);
   await installLiveMock(page);
   await installProjekteKontextMock(page);
   await installGespraechMock(page);
@@ -139,6 +150,71 @@ test.describe("Quellen-Panel im Projektgespräch", () => {
     const [gesendet] = await aufrufe(page, "voice_call_chat");
     expect(stand).toMatch(/^s\d+$/);
     expect(gesendet.expectedStand).toBe(stand);
+  });
+
+  test("Wechsel im selben Raum: Panel lädt neu, Senden wartet bis dahin (Codex 1338)", async ({
+    page,
+  }) => {
+    await setup(page, 1440, 900, false, true);
+    await projektgespraech(page);
+    const gespraech = (titel: string) =>
+      page.getByTestId("projekt-raum-gespraech").filter({ hasText: titel });
+    await gespraech("Haushalt 2027").click();
+    await expect(gespraech("Haushalt 2027")).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    await knopf(page).click();
+    await expect(panel(page).getByTestId("projekt-eintrag")).toHaveCount(9);
+    const vorher = (await aufrufe(page, "projekt_kontext_uebersicht")).length;
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__uebersichtHalt = new Promise((r) => (w.__weiter = r));
+    });
+    const anderes = page
+      .getByTestId("projekt-raum-gespraech")
+      .filter({ hasText: "Rücklagen prüfen" });
+    await anderes.click();
+    await expect(page.getByTestId("projekt-chip")).toBeVisible();
+    // Das Panel fragt den Stand für dieses Gespräch neu ab.
+    await expect
+      .poll(
+        async () => (await aufrufe(page, "projekt_kontext_uebersicht")).length,
+      )
+      .toBeGreaterThan(vorher);
+    const eingabe = page.getByTestId("chat-input");
+    await eingabe.fill("Wie hoch ist die Rücklage?");
+    await eingabe.press("Enter");
+    await expect(page.getByTestId("composer-sendesperre")).toContainText(
+      "Quellen werden für dieses Gespräch geladen",
+    );
+    await page.waitForTimeout(300);
+    expect(await aufrufe(page, "voice_call_chat")).toEqual([]);
+    // Der Entwurf bleibt stehen.
+    await expect(eingabe).toHaveValue("Wie hoch ist die Rücklage?");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__uebersichtHalt = null;
+      w.__weiter();
+    });
+    await expect(page.getByTestId("composer-sendesperre")).toHaveCount(0);
+    await eingabe.press("Enter");
+    await expect.poll(() => aufrufe(page, "voice_call_chat")).toHaveLength(1);
+    const stand = await page.evaluate(() => (window as any).__stand);
+    const [gesendet] = await aufrufe(page, "voice_call_chat");
+    expect(gesendet.expectedStand).toBe(stand);
+    // Geschlossenes Panel zeigt keinen Stand und sperrt nichts.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__uebersichtHalt = new Promise(() => {});
+    });
+    await page
+      .getByTestId("projekt-raum-gespraech")
+      .filter({ hasText: "Haushalt 2027" })
+      .click();
+    await expect(page.getByTestId("composer-sendesperre")).toBeVisible();
+    await page.getByTestId("projekt-quellen-zu").click();
+    await expect(page.getByTestId("composer-sendesperre")).toHaveCount(0);
   });
 
   test("Hinzufügen-Dialog im Panel: Esc schließt nur den Dialog", async ({
@@ -279,6 +355,110 @@ test.describe("Gespräche in ein Projekt", () => {
     await expect(zeile).not.toHaveAttribute("aria-current", "true");
     await zeile.click();
     await expect(zeile).toHaveAttribute("aria-current", "true");
+  });
+
+  test("Ziehen fängt den Zeiger ein; Fangverlust bricht ab (Codex 1338)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await chatSeitenleiste(page);
+    await ziehen(page, "Wetter am Wochenende", "Finanzwissen");
+    await expect(page.getByTestId("gespraech-ziehen")).toBeVisible();
+    const zeile = verlaufZeile(page, "Wetter am Wochenende");
+    expect(await zeile.evaluate((el) => el.hasPointerCapture(1))).toBe(true);
+    // Die WebView verliert den Zeiger, ohne dass ein Loslassen kommt.
+    await zeile.evaluate((el) =>
+      el.dispatchEvent(
+        new PointerEvent("lostpointercapture", { pointerId: 1 }),
+      ),
+    );
+    await expect(page.getByTestId("gespraech-ziehen")).toHaveCount(0);
+    await page.mouse.up();
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await aufrufe(page, "conversation_move_to_project")).toEqual([]);
+    // Ein echtes Loslassen gibt den Zeiger frei und legt ab.
+    await ziehen(page, "Wetter am Wochenende", "Finanzwissen");
+    await page.mouse.up();
+    await expect(dialog(page)).toBeVisible();
+    expect(await zeile.evaluate((el) => el.hasPointerCapture(1))).toBe(false);
+  });
+
+  test("Bestätigen ist sofort gesperrt: zweimal klicken verschiebt einmal (Codex 1338)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await chatSeitenleiste(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__moveHalt = new Promise((r) => (w.__moveWeiter = r));
+    });
+    await page
+      .getByRole("button", {
+        name: "Optionen für „Wetter am Wochenende“",
+      })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "In Projekt verschieben…" })
+      .click();
+    await dialog(page).getByTestId("verschieben-projekt").first().click();
+    // Zwei Klicks in derselben Aufgabe, vor jedem Neuzeichnen.
+    await page.getByTestId("verschieben-bestaetigen").evaluate((b) => {
+      (b as HTMLButtonElement).click();
+      (b as HTMLButtonElement).click();
+    });
+    await expect(page.getByTestId("verschieben-bestaetigen")).toBeDisabled();
+    // Während es läuft, schließt Esc den Dialog nicht.
+    await dialog(page).press("Escape");
+    await expect(dialog(page)).toBeVisible();
+    await page.evaluate(() => (window as any).__moveWeiter());
+    await expect(dialog(page)).toHaveCount(0);
+    expect(await aufrufe(page, "conversation_move_to_project")).toEqual([
+      { id: "conv_frei", projectId: "p-fin" },
+    ]);
+  });
+
+  test("Fehler des Verschiebens: Codes übersetzt, sonst ein eigener Satz mit Grund (Codex 1338)", async ({
+    page,
+  }) => {
+    await setup(page);
+    await chatSeitenleiste(page);
+    const versuchen = async (fehler: string) => {
+      await page.evaluate((f) => {
+        (window as any).__moveFehler = f;
+      }, fehler);
+      await page
+        .getByRole("button", {
+          name: "Optionen für „Wetter am Wochenende“",
+        })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "In Projekt verschieben…" })
+        .click();
+      await dialog(page).getByTestId("verschieben-projekt").first().click();
+      await page.getByTestId("verschieben-bestaetigen").click();
+      const meldung = dialog(page).getByRole("alert");
+      await expect(meldung).toBeVisible();
+      const text = await meldung.innerText();
+      await dialog(page).press("Escape");
+      await expect(dialog(page)).toHaveCount(0);
+      return text;
+    };
+    expect(
+      await versuchen(
+        "gespraech.nicht_gespeichert: Die letzte Frage ist nicht gespeichert.",
+      ),
+    ).toBe(
+      "Die letzte Frage ist noch nicht gespeichert. Das Gespräch bleibt, wo es war; bitte gleich noch einmal versuchen.",
+    );
+    expect(
+      await versuchen("projekt.ungueltig: Das Projekt ist nicht verfügbar."),
+    ).toBe(
+      "Das Projekt ist nicht mehr verfügbar. Das Gespräch bleibt, wo es war.",
+    );
+    expect(await versuchen("Datenbank gesperrt")).toBe(
+      "Das Gespräch wurde nicht verschoben. Grund: Datenbank gesperrt",
+    );
+    await expect(verlaufZeile(page, "Wetter am Wochenende")).toBeVisible();
   });
 
   test("Tastatur: Kontextmenü „In Projekt verschieben…“; das offene Gespräch bleibt offen", async ({

@@ -47,6 +47,8 @@ export function useGespraechZiehen(
       if (start.button !== 0 || start.pointerType === "touch") return;
       beenden.current?.();
       const { pointerId, clientX, clientY } = start;
+      // Eingefangen kommt das Loslassen auch außerhalb des Fensters an (Codex 1338).
+      const griff = start.currentTarget as HTMLElement;
       let zeiger = { x: clientX, y: clientY };
       let zieht = false;
       let abgebrochen = false;
@@ -85,6 +87,12 @@ export function useGespraechZiehen(
           if (Math.hypot(e.clientX - clientX, e.clientY - clientY) < SCHWELLE)
             return;
           zieht = true;
+          try {
+            griff.setPointerCapture(pointerId);
+          } catch {
+            // Zeiger schon weg: das folgende pointercancel/blur beendet.
+          }
+          griff.addEventListener("lostpointercapture", verloren);
           document.body.style.userSelect = "none";
           bild = window.requestAnimationFrame(rollen);
         }
@@ -97,6 +105,13 @@ export function useGespraechZiehen(
         if (zieht) klickSchlucken();
         ende();
         if (ziel) ablegen.current(item.id, ziel);
+      };
+      // Fang verloren ohne Loslassen (Fenster verliert den Zeiger, Element verschwindet): abbrechen,
+      // nichts ablegen. Nach einem echten Loslassen ist der Hörer schon entfernt.
+      const verloren = (e: PointerEvent) => {
+        if (e.pointerId !== pointerId) return;
+        if (zieht && !abgebrochen) klickSchlucken();
+        ende();
       };
       const taste = (e: KeyboardEvent) => {
         if (e.key !== "Escape" || !zieht || abgebrochen) return;
@@ -112,6 +127,14 @@ export function useGespraechZiehen(
         window.removeEventListener("pointercancel", ende);
         window.removeEventListener("blur", ende);
         window.removeEventListener("keydown", taste, true);
+        griff.removeEventListener("lostpointercapture", verloren);
+        if (griff.hasPointerCapture?.(pointerId)) {
+          try {
+            griff.releasePointerCapture(pointerId);
+          } catch {
+            // schon freigegeben
+          }
+        }
         beenden.current = null;
         bildAus();
       };

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FolderOpen } from "lucide-react";
 import { toast } from "sonner";
@@ -7,6 +7,22 @@ import { useVoiceCallStore } from "@/stores/voiceCallStore";
 import { useProjekteStand } from "../projekte/useProjekte";
 import { Dialog } from "../ui/Dialog";
 import "../projekte/projektbereich.css";
+
+type T = (key: string, options?: Record<string, unknown>) => string;
+
+/**
+ * Fehler des Verschiebens: Codes (`bereich.grund: Text`) mit eigenem Text für diesen Schritt, sonst der
+ * allgemeine Projekttext; ungekennzeichnete Kerntexte nur als Rückfall hinter einem eigenen Satz.
+ */
+export function verschiebeFehler(x: unknown, t: T): string {
+  const roh = x instanceof Error ? x.message : String(x);
+  const code = /^([a-z_]+\.[a-z_]+): /.exec(roh)?.[1];
+  if (code)
+    return t(`projektRaum.verschieben.fehlercode.${code}`, {
+      defaultValue: fehlerText(x, t),
+    });
+  return t("projektRaum.verschieben.fehlgeschlagen", { grund: roh });
+}
 
 /**
  * „In Projekt verschieben…“ (lva#1242 X6): Bestätigung für das Kontextmenü (Tastatur) und das Ziehen. Die
@@ -25,11 +41,14 @@ export const InProjektDialog: React.FC<{
   );
   const [wahl, setWahl] = useState(vorwahl);
   const [busy, setBusy] = useState(false);
+  // Synchron gesperrt: ein Doppelklick vor dem nächsten Zeichnen verschiebt nicht zweimal (Codex 1338).
+  const laeuft = useRef(false);
   const [fehler, setFehler] = useState<string | null>(null);
   const ziel = projekte.find((p) => p.id === wahl);
 
   const verschieben = async () => {
-    if (!ziel || busy) return;
+    if (!ziel || laeuft.current) return;
+    laeuft.current = true;
     setBusy(true);
     setFehler(null);
     try {
@@ -39,7 +58,8 @@ export const InProjektDialog: React.FC<{
       );
       onClose();
     } catch (x) {
-      setFehler(fehlerText(x, t));
+      setFehler(verschiebeFehler(x, t));
+      laeuft.current = false;
       setBusy(false);
     }
   };
@@ -48,7 +68,7 @@ export const InProjektDialog: React.FC<{
     <Dialog
       contentFades={false}
       open
-      onOpenChange={(o) => !o && !busy && onClose()}
+      onOpenChange={(o) => !o && !laeuft.current && onClose()}
       title={t("projektRaum.verschieben.titel", { title: gespraech.title })}
       closeLabel={t("projektBereich.abbrechen")}
       footer={

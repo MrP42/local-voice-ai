@@ -1022,6 +1022,7 @@ export const installGespraechMock = async (page: Page) => {
         // lva#1242 X6: wie der Kern – nur Gespräche ohne Projekt, Beiträge wandern mit, neue Kennung.
         case "conversation_move_to_project": {
           merke(cmd, args);
+          if (w.__moveHalt) await w.__moveHalt;
           if (w.__moveFehler) throw w.__moveFehler;
           const c = find(args.id);
           if (c.scope?.project_id)

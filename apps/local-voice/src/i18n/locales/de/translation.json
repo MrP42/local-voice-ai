@@ -11913,18 +11913,27 @@
   },
   "projektRaum": {
     "panel": {
-      "schliessen": "Quellen ausblenden"
+      "schliessen": "Quellen ausblenden",
+      "standLaedt": "Quellen werden für dieses Gespräch geladen. Senden geht gleich wieder."
     },
     "verschieben": {
       "menue": "In Projekt verschieben…",
       "titel": "„{{title}}“ in ein Projekt verschieben?",
       "projekt": "Projekt",
-      "folgen": "Für das Gespräch gelten danach die Regeln des Projekts. Alle Beiträge bleiben sichtbar, frühere Antworten werden aber nicht mehr an das Modell weitergegeben. Zurückverschieben lässt sich das Gespräch nicht.",
+      "folgen": "Für das Gespräch gelten danach die Regeln des Projekts. Alle Beiträge bleiben sichtbar. Frühere Antworten gehen nicht mehr an das Modell, frühere Fragen nur noch an ein lokales Modell. Zurückverschieben lässt sich das Gespräch nicht.",
       "hauptgespraech": "Das ist das Hauptgespräch. Die Fußleiste beginnt beim nächsten Mal ein neues.",
       "keine": "Es gibt noch kein Projekt. Leg zuerst eins über „Neues Projekt“ an.",
       "bestaetigen": "Verschieben",
       "erfolg": "Gespräch nach „{{projekt}}“ verschoben.",
-      "ablegen": "Auf ein Projekt ziehen"
+      "ablegen": "Auf ein Projekt ziehen",
+      "fehlgeschlagen": "Das Gespräch wurde nicht verschoben. Grund: {{grund}}",
+      "fehlercode": {
+        "projekt.ungueltig": "Das Projekt ist nicht mehr verfügbar. Das Gespräch bleibt, wo es war.",
+        "projekt.klasse_unbekannt": "Die Datenklasse des Projekts ist unbekannt. Das Gespräch bleibt, wo es war.",
+        "gespraech.schon_im_projekt": "Das Gespräch gehört schon zu einem Projekt.",
+        "gespraech.klasse_unbekannt": "Die Datenklasse des Gesprächs ist unbekannt. Das Gespräch bleibt, wo es war.",
+        "gespraech.nicht_gespeichert": "Die letzte Frage ist noch nicht gespeichert. Das Gespräch bleibt, wo es war; bitte gleich noch einmal versuchen."
+      }
     },
     "titel": "Projekte",
     "neu": "Neues Projekt",
