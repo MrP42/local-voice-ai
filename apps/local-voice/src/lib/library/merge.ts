@@ -237,10 +237,17 @@ export const partCount = (book: LibraryBook) => tracksOf(book.audio).length;
  * die Transkripte der Teile.
  */
 export function mergeRequest(group: SplitGroup, plan: MergePlan): MergeRequest {
-  const sources = plan.existing ? group.books : [plan.target, ...plan.sources];
+  const text = plan.existing && isDocument(plan.target) ? plan.target : null;
+  // Das Textbuch steht genau einmal vorn, auch ohne eigenes Hörbuch; danach
+  // die Hörbuchteile in Hörreihenfolge.
+  const sources = text
+    ? [text, ...group.books.filter((b) => b.id !== text.id)]
+    : plan.existing
+      ? group.books
+      : [plan.target, ...plan.sources];
   return {
     sources: sources.map((b) => ({ id: b.id, folder: null })),
-    text_from: plan.existing && isDocument(plan.target) ? plan.target.id : null,
+    text_from: text?.id ?? null,
     title: plan.title,
   };
 }
