@@ -3811,7 +3811,15 @@ test("Text und Hörbuch eines Titels: das neue Hörbuch bekommt eine Kopie des B
   await expect
     .poll(async () => (await calls(page, "library_merge_copy")).map((a) => a.req))
     .toEqual([
-      { sources: [{ id: "book_a", folder: null }], text_from: "book_1", title: "Effi Briest" },
+      {
+        // Textbuch genau einmal vorn, dann die Hörbuchteile (Kernvertrag lva#1297).
+        sources: [
+          { id: "book_1", folder: null },
+          { id: "book_a", folder: null },
+        ],
+        text_from: "book_1",
+        title: "Effi Briest",
+      },
     ]);
   for (const cmd of MERGE_NEVER) expect(await calls(page, cmd), cmd).toEqual([]);
 });
