@@ -229,6 +229,10 @@ test.beforeEach(async ({ page }) => {
               return w.__position;
             case "meetings_list":
               return w.__meetings;
+            case "meetings_get":
+              return (
+                w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+              );
             case "meetings_search": {
               const f = args.filter;
               const list = w.__meetings.filter(

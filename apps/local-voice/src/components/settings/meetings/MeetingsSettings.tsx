@@ -1028,9 +1028,11 @@ export const MeetingsSettings: React.FC = () => {
           jumpRequest={jump}
           findRequest={findRequest}
           onPersonFilter={(person) => {
-            // Wie die Projektwahl: die gefilterte Liste steht in der Übersicht.
+            // Die Besprechung bleibt offen (samt ungesicherter Eingaben); die
+            // gefilterte Liste steht in der Leiste daneben, schmal im Fach.
             setPersonFilter(person);
-            showOverview();
+            if (layout.mode === "wide") layout.sessions.setCollapsed(false);
+            else layout.drawer.setOpen(true);
           }}
           onPersonAsk={(person) =>
             openGlobal({ ...EMPTY_SCOPE, person_id: person.id })

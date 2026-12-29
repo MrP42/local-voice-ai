@@ -884,6 +884,7 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
   useEffect(() => {
     setNoSpeech(false);
     let cancelled = false;
+    let stateSeq = 0;
     let unlisten: (() => void) | null = null;
     const listening = events.meetingEvent.listen((e) => {
       const payload = e.payload;
@@ -917,11 +918,12 @@ export const MeetingDetail: React.FC<MeetingDetailProps> = ({
           payload.status === "processing" ||
           payload.status === "queued"
         ) {
-          void commands.meetingsList(0, 200).then((r) => {
-            // Nach dem Wechsel der Besprechung öffnet die Antwort keine alte.
-            if (cancelled || r.status !== "ok") return;
-            const fresh = r.data.find((m) => m.id === meetingId);
-            if (fresh) onMeetingChangeRef.current(fresh);
+          // Genau diesen Datensatz (die Liste endet bei 200). Eine Antwort nach
+          // dem Wechsel der Besprechung oder nach einer neueren gilt nicht mehr.
+          const seq = ++stateSeq;
+          void commands.meetingsGet(meetingId).then((r) => {
+            if (cancelled || seq !== stateSeq) return;
+            if (r.status === "ok" && r.data) onMeetingChangeRef.current(r.data);
           });
         }
       }

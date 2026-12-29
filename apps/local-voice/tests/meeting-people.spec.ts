@@ -292,6 +292,10 @@ test.beforeEach(async ({ page }) => {
               }
               case "meetings_list":
                 return w.__meetings;
+              case "meetings_get":
+                return (
+                  w.__meetings.find((m: any) => m.id === args.meetingId) ?? null
+                );
               case "meetings_search": {
                 const f = args.filter;
                 const list = w.__meetings.filter(
@@ -662,28 +666,44 @@ test.describe("Personen", () => {
     await expect(list.getByText("Teamrunde", { exact: true })).toBeVisible();
   });
 
-  test("„Besprechungen mit …“ sichert ungesicherte Notizen", async ({
-    page,
-  }) => {
-    await openDetail(page);
-    await page.getByRole("tab", { name: "Meine Notizen", exact: true }).click();
-    await page.getByTestId("note-starter").click();
-    await page.keyboard.type("Angebot bis Freitag", { delay: 10 });
-    expect(await calls(page, "meeting_notes_save")).toHaveLength(0);
-    await openPeople(page);
-    await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
-    await expect(page.getByTestId("person-filter-chip")).toBeVisible();
-    await expect
-      .poll(async () => {
-        const saves = await calls(page, "meeting_notes_save");
-        const last = saves[saves.length - 1]?.args as any;
-        return last?.blocks?.[0]?.text ?? null;
-      })
-      .toBe("Angebot bis Freitag");
-    expect(
-      ((await calls(page, "meeting_notes_save")).at(-1)!.args as any).meetingId,
-    ).toBe("m1");
-  });
+  for (const breite of [1400, 800, 480])
+    test(`„Besprechungen mit …“ lässt Besprechung und Eingaben stehen (${breite} px)`, async ({
+      page,
+    }) => {
+      await openDetail(page);
+      await page
+        .getByRole("tab", { name: "Meine Notizen", exact: true })
+        .click();
+      await page.setViewportSize({ width: breite, height: 900 });
+      await page.getByTestId("note-starter").click();
+      await page.keyboard.type("Angebot bis Freitag");
+      // Marke am Bereich der Besprechung: wird er neu aufgebaut, ist sie weg.
+      await page
+        .getByTestId("participants-chip")
+        .evaluate((el) => el.setAttribute("data-marke", "1"));
+      await openPeople(page);
+      await chip(page, "Bernd Alt").getByTestId("person-meetings").click();
+      // Chip und Treffer sind zu sehen, ohne dass die Besprechung schließt.
+      const list = page.getByTestId("rec-sessions");
+      await expect(list.getByTestId("person-filter-chip")).toBeVisible();
+      await expect(
+        list.getByText("Kundentermin Meyer", { exact: true }),
+      ).toBeVisible();
+      await expect(list.getByText("Teamrunde", { exact: true })).toHaveCount(0);
+      await expect(page.locator('[data-marke="1"]')).toHaveCount(1);
+      await expect(
+        page.getByRole("textbox", { name: "Notiz", exact: true }),
+      ).toHaveValue("Angebot bis Freitag");
+      await expect
+        .poll(async () => {
+          const last = (await calls(page, "meeting_notes_save")).at(-1);
+          return [
+            (last?.args as any)?.meetingId,
+            (last?.args as any)?.blocks?.[0]?.text,
+          ];
+        })
+        .toEqual(["m1", "Angebot bis Freitag"]);
+    });
 
   test("„Besprechungen mit …“ lässt eine laufende Aufnahme weiterlaufen", async ({
     page,
@@ -717,9 +737,12 @@ test.describe("Personen", () => {
       w.__getHold = true;
       const invoke = w.__TAURI_INTERNALS__.invoke;
       w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
-        if (cmd === "meetings_list" && w.__getHold)
-          await new Promise((r) => (w.__releaseGet = r));
-        return invoke(cmd, args);
+        if (cmd !== "meetings_get" || !w.__getHold) return invoke(cmd, args);
+        await new Promise((r) => (w.__releaseGet = r));
+        const antwort = await invoke(cmd, args);
+        // Zwei Makrotasks nach der Antwort ist sie im Fenster verarbeitet.
+        setTimeout(() => setTimeout(() => (w.__getDone = antwort?.id), 0), 0);
+        return antwort;
       };
       w.__emit("meeting-event", {
         kind: "state",
@@ -742,11 +765,58 @@ test.describe("Personen", () => {
       w.__getHold = false;
       w.__releaseGet();
     });
-    await page.waitForTimeout(500);
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__getDone))
+      .toBe("m1");
     await expect(page.getByTestId("participants-chip")).toHaveText(
       "Teilnehmende hinzufügen",
     );
     await expect(page.getByText("Entwurf in B")).toBeVisible();
+  });
+
+  test("Statuswechsel laden genau diese Besprechung, und nur die jüngste Antwort gilt", async ({
+    page,
+  }) => {
+    await openDetail(page);
+    // Wie bei mehr als 200 Besprechungen: die Liste enthält m1 nicht. Jede
+    // Antwort auf meetings_get wartet, bis der Test sie freigibt.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__offen = [];
+      w.__fertig = 0;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+        if (cmd === "meetings_list")
+          return w.__meetings.filter((m: any) => m.id !== "m1");
+        if (cmd !== "meetings_get") return invoke(cmd, args);
+        const stand = { ...(await invoke(cmd, args)) };
+        await new Promise<void>((r) => w.__offen.push(r));
+        setTimeout(() => setTimeout(() => (w.__fertig += 1), 0), 0);
+        return stand;
+      };
+    });
+    const wechsel = (status: string) =>
+      page.evaluate((status) => {
+        const w = window as any;
+        w.__meetings.find((m: any) => m.id === "m1").status = status;
+        w.__emit("meeting-event", { kind: "state", meeting_id: "m1", status });
+      }, status);
+    const offen = () => page.evaluate(() => (window as any).__offen.length);
+    const freigeben = (i: number) =>
+      page.evaluate((i) => (window as any).__offen[i](), i);
+    const fertig = () => page.evaluate(() => (window as any).__fertig);
+
+    await wechsel("queued");
+    await expect.poll(offen).toBe(1);
+    await wechsel("processing");
+    await expect.poll(offen).toBe(2);
+    await freigeben(1);
+    const status = page.getByTestId("status-chip");
+    await expect(status).toHaveAttribute("data-state", "processing");
+    // Die ältere Antwort (queued) kommt zuletzt und ändert nichts mehr.
+    await freigeben(0);
+    await expect.poll(fertig).toBe(2);
+    await expect(status).toHaveAttribute("data-state", "processing");
   });
 
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({
