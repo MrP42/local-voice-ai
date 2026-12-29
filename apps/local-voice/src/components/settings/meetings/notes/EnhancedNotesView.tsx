@@ -252,9 +252,12 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   /**
    * Dokumente neu lesen. Ungespeicherte Eingaben in der angezeigten Version
    * bleiben stehen (`force` erzwingt den Serverstand, z. B. nach `stale_document`).
+   * Kommt eine neue Fassung, werden sie vorher in der alten gesichert; scheitert
+   * das, bleibt die alte Fassung mit dem Entwurf offen (lva#1360).
    */
+  const flushRef = useRef<() => Promise<void>>(async () => {});
   const loadDocs = useCallback(
-    async (force = false) => {
+    async (force = false, imSpeichern = false): Promise<void> => {
       const result = await commands.meetingsGetDocuments(meetingId);
       if (!mountedRef.current) return;
       setLoaded(true);
@@ -269,9 +272,20 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       setDocs(list);
       const doc =
         list.find((d) => d.id === selectedIdRef.current) ?? list[0] ?? null;
-      const keepLocal =
-        dirtyRef.current && !force && doc?.id === docIdRef.current;
-      if (!keepLocal) applyDoc(doc);
+      if (!dirtyRef.current || force) {
+        applyDoc(doc);
+        return;
+      }
+      if (doc?.id === docIdRef.current) return;
+      // Aus dem Speichern heraus nicht auf sich selbst warten.
+      if (!imSpeichern) {
+        await flushRef.current();
+        if (!mountedRef.current) return;
+        // Neu lesen: die Liste kennt den eben gesicherten Text noch nicht.
+        if (!dirtyRef.current) return loadDocs();
+      }
+      selectedIdRef.current = docIdRef.current;
+      setSelectedId(docIdRef.current);
     },
     [meetingId, applyDoc],
   );
@@ -385,7 +399,8 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       // Die Aufgaben entstehen beim Speichern neu (neue IDs), neue Eintraege
       // bekommen ihre endgueltige ID vom Backend: beides frisch lesen.
       void loadItems();
-      if (structural && notesRef.current === snapshot) await loadDocs(true);
+      if (structural && notesRef.current === snapshot)
+        await loadDocs(false, true);
       else serverIdsRef.current = entryIds(snapshot);
       return;
     }
@@ -422,6 +437,28 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
       if (notesRef.current === before) return;
     }
   }, [saveOnce]);
+
+  flushRef.current = flush;
+
+  /** Sichert vor einem Wechsel der Fassung; `false`: nichts wechseln. */
+  const gesichert = async (): Promise<boolean> => {
+    await flush();
+    return !dirtyRef.current;
+  };
+
+  // Fenster verlassen (auch über das Symbol im Infobereich), verbergen oder
+  // schließen: nicht erst auf die Entprellung warten (lva#1360).
+  useEffect(() => {
+    const sichern = () => void flush();
+    window.addEventListener("blur", sichern);
+    window.addEventListener("pagehide", sichern);
+    document.addEventListener("visibilitychange", sichern);
+    return () => {
+      window.removeEventListener("blur", sichern);
+      window.removeEventListener("pagehide", sichern);
+      document.removeEventListener("visibilitychange", sichern);
+    };
+  }, [flush]);
 
   const schedule = useCallback(() => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -495,7 +532,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   // ---- Erzeugen, Anweisung, Export -----------------------------------------
 
   const generate = async () => {
-    await flush();
+    if (!(await gesichert())) return;
     setBusy(true);
     setError(null);
     setStoppedNote(false);
@@ -519,13 +556,12 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     }
     selectedIdRef.current = null;
     safe(() => setSelectedId(null));
-    await loadDocs(true);
+    await loadDocs();
     void loadItems();
   };
 
   const applyInstruction = async (instruction: string): Promise<boolean> => {
-    if (!selected) return false;
-    await flush();
+    if (!selected || !(await gesichert())) return false;
     setBusy(true);
     setError(null);
     setReloaded(false);
@@ -540,7 +576,7 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
     }
     selectedIdRef.current = null;
     safe(() => setSelectedId(null));
-    await loadDocs(true);
+    await loadDocs();
     void loadItems();
     return true;
   };
@@ -589,10 +625,11 @@ export const EnhancedNotesView: React.FC<EnhancedNotesViewProps> = ({
   };
 
   const selectVersion = async (id: string) => {
-    await flush();
+    if (!(await gesichert())) return;
     selectedIdRef.current = id;
     setSelectedId(id);
-    applyDoc(docs.find((d) => d.id === id) ?? null);
+    // Frisch lesen: `docs` kennt später gesicherte Texte nicht.
+    await loadDocs();
   };
 
   // ---- Darstellung ---------------------------------------------------------

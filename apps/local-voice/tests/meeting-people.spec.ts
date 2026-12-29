@@ -341,9 +341,16 @@ test.beforeEach(async ({ page }) => {
                 );
                 if (args.expectedUpdatedAt !== doc.updated_at)
                   throw "stale_document";
-                doc.body = JSON.stringify(args.notes);
-                doc.updated_at += 1;
-                return doc.updated_at;
+                w.__documents = w.__documents.map((d: any) =>
+                  d === doc
+                    ? {
+                        ...d,
+                        body: JSON.stringify(args.notes),
+                        updated_at: d.updated_at + 1,
+                      }
+                    : d,
+                );
+                return doc.updated_at + 1;
               }
               case "action_items_list":
               case "meeting_speakers_list":
@@ -998,6 +1005,88 @@ test.describe("Personen", () => {
     });
     await expect(titel(page)).toContainText("Teamrunde");
     expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  // lva#1360: eine neue Fassung legt sich als erste in die Liste.
+  const neueFassung = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as any;
+      w.__documents.push({ ...w.__documents[0], id: "d2", version: 2 });
+      w.__emit("meeting-notes-event", {
+        kind: "done",
+        meeting_id: "m1",
+        document_id: "d2",
+      });
+    });
+  const fassung = (page: Page) => page.getByTestId("version-picker");
+
+  test("Neue Fassung während des Tippens: der Entwurf steht gesichert in der alten", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    const entry = await tippeInKiNotiz(page);
+    await neueFassung(page);
+    await expect(fassung(page)).toContainText("2");
+    await expect(entry.getByTestId("entry-text")).toHaveText("Preis zu hoch");
+    expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  test("Neue Fassung, Speichern scheitert: die alte bleibt mit dem Entwurf offen", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    const entry = await tippeInKiNotiz(page);
+    await neueFassung(page);
+    await expect(fassung(page)).toBeVisible();
+    await expect(page.getByTestId("enhanced-status")).toHaveAttribute(
+      "data-status",
+      "error",
+    );
+    await expect(entry).toContainText("Preis zu hoch (geprüft)");
+  });
+
+  test("Beenden wartet auf das Speichern und meldet einen offenen Entwurf", async ({
+    page,
+  }) => {
+    await page.addInitScript(kiNotiz);
+    await page.addInitScript(() => ((window as any).__failUpdate = true));
+    await tippeInKiNotiz(page);
+    const antworten = async () =>
+      (await calls(page, "plugin:event|emit"))
+        .map((c) => c.args as any)
+        .filter((a) => a.event === "app-quit-ready")
+        .map((a) => a.payload);
+    const beenden = () =>
+      page.evaluate(() => (window as any).__emit("app-quit-requested", null));
+    await beenden();
+    await expect.poll(antworten).toEqual([false]);
+    await expect(
+      page.getByText("Local Voice bleibt offen", { exact: false }),
+    ).toBeVisible();
+    // Der Kern antwortet erst auf Zuruf: so lange gibt es keine Freigabe.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__failUpdate = false;
+      w.__updateHold = true;
+      w.__releaseUpdate = undefined;
+    });
+    await beenden();
+    await expect
+      .poll(() => page.evaluate(() => !!(window as any).__releaseUpdate))
+      .toBe(true);
+    expect(await antworten()).toEqual([false]);
+    await page.evaluate(() => (window as any).__releaseUpdate());
+    await expect.poll(antworten).toEqual([false, true]);
+    expect(await gespeicherterText(page)).toBe("Preis zu hoch (geprüft)");
+  });
+
+  test("Verlassen des Fensters sichert sofort", async ({ page }) => {
+    await page.addInitScript(kiNotiz);
+    await tippeInKiNotiz(page);
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    // Vor Ablauf der Entprellung: der Aufruf ist schon unterwegs.
+    expect(await calls(page, "meeting_notes_update_enhanced")).toHaveLength(1);
   });
 
   test("„Fragen“ öffnet den Chat über diese Person (person_id im Scope)", async ({

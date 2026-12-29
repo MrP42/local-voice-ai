@@ -6169,6 +6169,8 @@
       "reloaded": "The AI notes were changed in the meantime (another window or a new run) and have been reloaded.",
       "leaveBlocked": "The AI notes could not be saved. The meeting stays open, please check your change.",
       "leaveAnyway": "Leave without saving",
+      "quitBlocked": "The AI notes could not be saved. Local Voice stays open, please check your change.",
+      "quitAnyway": "Quit without saving",
       "staleSources": "Sources outdated – regenerate. The transcript was rebuilt after these notes were created; the source references no longer match.",
       "audioGone": "The audio is no longer available. Clicking a source only jumps to the transcript.",
       "oldVersion": "Older version, view only. Pick the latest version to make changes.",
