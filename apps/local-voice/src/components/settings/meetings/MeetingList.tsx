@@ -265,7 +265,15 @@ export const MeetingList: React.FC<MeetingListProps> = ({
   const { folders, counts, selection } = projects;
   const [listOpen, setListOpen] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
+  // Offene Umbenennung mit Nummer: ein spätes Ende schließt nur die eigene
+  // Eingabe, nicht eine inzwischen geöffnete andere (Codex 1337).
+  const [renaming, setRenaming] = useState<{ id: string; nr: number } | null>(
+    null,
+  );
+  const renameNr = useRef(0);
+  const renamingId = renaming?.id ?? null;
+  const setRenamingId = (id: string | null) =>
+    setRenaming(id ? { id, nr: ++renameNr.current } : null);
   const [projectMenu, setProjectMenu] = useState<{
     x: number;
     y: number;
@@ -1205,8 +1213,10 @@ export const MeetingList: React.FC<MeetingListProps> = ({
                     setRenamingId(folder.id);
                   }}
                   onCommit={async (name) => {
+                    const nr = renaming?.nr;
                     const failed = await projects.rename(folder.id, name);
-                    if (!failed) setRenamingId(null);
+                    if (!failed)
+                      setRenaming((cur) => (cur?.nr === nr ? null : cur));
                     return failed;
                   }}
                   onCancel={() => setRenamingId(null)}

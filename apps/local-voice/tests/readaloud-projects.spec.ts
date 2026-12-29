@@ -146,6 +146,13 @@ const installVorlesenProjekte = async (page: Page) => {
           await warte("liste");
           return stand;
         }
+        case "meeting_folders_save": {
+          log();
+          await warte("ordner");
+          const f = s.ordner.find((x) => x.id === args.id)!;
+          f.name = args.name;
+          return { ...f };
+        }
         case "meeting_folders_reorder":
           log();
           await warte("reorder");
@@ -168,6 +175,7 @@ const installVorlesenProjekte = async (page: Page) => {
         }
         case "pages_rename":
           log();
+          await warte("seite");
           s.seiten.find((p) => p.id === args.id)!.title = args.title;
           return null;
         case "projekt_seite_zuordnen":
@@ -343,6 +351,102 @@ test("Umbenennen: Enter und Blur speichern einmal, Fokus kehrt zurück (Codex 13
   await row(page, "projekt:p-b").press("F2");
   await input.press("Escape");
   await expect(row(page, "projekt:p-b")).toBeFocused();
+});
+
+test("Umbenennen: ein spätes Ende schließt keine neu geöffnete Eingabe, auch nicht in „Gespräche“ (Codex 1337)", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => {
+    (window as any).__vp.verzoegerung = { umbenennen: [1200] };
+  });
+  const input = page.getByTestId("project-edit-row").getByRole("textbox");
+  // Vorlesen: Alpha speichert langsam; inzwischen Beta und dann wieder Alpha öffnen.
+  await row(page, "projekt:p-a").press("F2");
+  await input.fill("Alpha Eins");
+  await input.press("Enter");
+  await row(page, "projekt:p-b").press("F2");
+  await expect(input).toHaveValue("Beta Kunde");
+  await page.keyboard.press("Escape");
+  await row(page, "projekt:p-a").press("F2");
+  await expect(input).toBeVisible();
+  // Das Ende der ersten Eingabe schließt die neue nicht.
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__vp.projekte[0].title))
+    .toBe("Alpha Eins");
+  await page.waitForTimeout(300);
+  await expect(input).toBeVisible();
+  await input.fill("Alpha Zwei");
+  await input.press("Enter");
+  await expect(row(page, "projekt:p-a")).toContainText("Alpha Zwei");
+  expect(await callsOf(page, "projekt_umbenennen")).toEqual([
+    { id: "p-a", titel: "Alpha Eins" },
+    { id: "p-a", titel: "Alpha Zwei" },
+  ]);
+
+  // Gespräche: Alpha speichert langsam, Beta ist inzwischen offen und bleibt es.
+  await page.evaluate(() => {
+    (window as any).__vp.verzoegerung = { ordner: [1200] };
+  });
+  await page.getByRole("button", { name: "Gespräche", exact: true }).click();
+  const gRow = (id: string) =>
+    page.locator(`[data-testid="project-row"][data-project-id="${id}"]`);
+  const gInput = page.getByTestId("project-edit-row").getByRole("textbox");
+  await gRow("fa").press("F2");
+  await gInput.fill("Alpha Drei");
+  await gInput.press("Enter");
+  await gRow("fb").press("F2");
+  await expect(gInput).toHaveValue("Beta Kunde");
+  await expect
+    .poll(() => callsOf(page, "meeting_folders_save"))
+    .toHaveLength(1);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as any).__vp.ordner.find((f: any) => f.id === "fa").name,
+      ),
+    )
+    .toBe("Alpha Drei");
+  await page.waitForTimeout(300);
+  await expect(gInput).toHaveValue("Beta Kunde");
+});
+
+test("Seiten umbenennen: Enter und Blur speichern einmal, unverändert und Escape gar nicht (Codex 1337)", async ({
+  page,
+}) => {
+  await open(page);
+  await row(page, "projekt:p-a").click();
+  const opener = (id: string) =>
+    page.locator(`[data-page-row="${id}"] [data-page-open]`);
+  const input = page.locator('[data-page-row="s1"] input');
+  await page.evaluate(() => {
+    (window as any).__vp.verzoegerung = { seite: 400 };
+  });
+  await opener("s1").focus();
+  await page.keyboard.press("F2");
+  await input.fill("KI-Kompetenz");
+  await input.press("Enter");
+  // Während das Speichern läuft, verlässt der Fokus das Feld (blur).
+  await page.keyboard.press("Tab");
+  await expect(opener("s1")).toContainText("KI-Kompetenz");
+  await page.waitForTimeout(600);
+  expect(await callsOf(page, "pages_rename")).toEqual([
+    { id: "s1", title: "KI-Kompetenz" },
+  ]);
+
+  // Unverändert bestätigt oder mit Escape verworfen: kein weiteres Speichern.
+  await opener("s1").focus();
+  await page.keyboard.press("F2");
+  await input.press("Enter");
+  await expect(input).toHaveCount(0);
+  await opener("s1").focus();
+  await page.keyboard.press("F2");
+  await input.fill("Verworfen");
+  await input.press("Escape");
+  await expect(input).toHaveCount(0);
+  await page.waitForTimeout(600);
+  expect(await callsOf(page, "pages_rename")).toHaveLength(1);
+  await expect(opener("s1")).toContainText("KI-Kompetenz");
 });
 
 test("Offene Umbenennung: Wahl zwischen beiden Namen, beschädigter Vermerk ohne Wahl (Codex 1337)", async ({

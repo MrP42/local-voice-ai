@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -218,9 +218,19 @@ export const PagesSidebar: React.FC<{
     }
   };
 
+  // Jede Eingabe ist ein eigener Vorgang (Codex 1337): Enter und das folgende
+  // blur speichern einmal, Escape speichert nicht, und ein spätes Ende schließt
+  // keine inzwischen neu geöffnete Eingabe.
+  const renameNr = useRef(0);
+  const renameEnde = useRef(0);
   const startRename = (page: PageInfo) => {
+    renameNr.current += 1;
     setEditingId(page.id);
     setEditTitle(page.title);
+  };
+  const cancelRename = () => {
+    renameEnde.current = renameNr.current;
+    setEditingId(null);
   };
 
   // Nach Enter oder Escape zurück an die Zeile (sonst steht der Fokus im Nichts).
@@ -232,11 +242,16 @@ export const PagesSidebar: React.FC<{
     }, 0);
 
   const commitRename = async () => {
-    if (editingId && editTitle.trim()) {
-      await commands.pagesRename(editingId, editTitle.trim());
+    const nr = renameNr.current;
+    if (renameEnde.current === nr) return;
+    renameEnde.current = nr;
+    const title = editTitle.trim();
+    const before = pages.find((p) => p.id === editingId)?.title;
+    if (editingId && title && title !== before) {
+      await commands.pagesRename(editingId, title);
       onChanged();
     }
-    setEditingId(null);
+    if (renameNr.current === nr) setEditingId(null);
   };
 
   // Verschoben wird innerhalb der sichtbaren Liste: die Seite tauscht den Platz
@@ -371,7 +386,7 @@ export const PagesSidebar: React.FC<{
                   void commitRename().then(() => focusRow(page.id));
                 }
                 if (e.key === "Escape") {
-                  setEditingId(null);
+                  cancelRename();
                   focusRow(page.id);
                 }
               }}
