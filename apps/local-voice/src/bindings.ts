@@ -16767,7 +16767,7 @@ widerruf_offen?: boolean;
 /**
  * Ein Übergang ist angehalten (z. B. Sicherung nicht lesbar, lva#400 U11).
  */
-uebergang_fehler?: string | null;
+uebergang_fehler?: string | null; 
 /**
  * Unklare Löschungen als Schlüssel Sammlung/Kennung.
  */
