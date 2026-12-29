@@ -195,6 +195,15 @@ test.beforeEach(async ({ page }) => {
             key_mismatch: false,
             pages: 0,
           };
+          // Unklare Löschungen (PR 1312): Entscheidung nimmt den Schlüssel aus der Liste.
+          if (cmd === "sync_loeschen_senden" || cmd === "sync_behalten") {
+            w.__calls.push([cmd, args]);
+            const st = (window as any).__syncState;
+            st.zur_entscheidung = st.zur_entscheidung.filter(
+              (k: string) => k !== args?.schluessel,
+            );
+            return null;
+          }
           if (cmd === "sync_status")
             return (window as any).__syncState ?? syncState;
           if (cmd === "sync_default_device_name") return "Test-PC";
@@ -515,4 +524,70 @@ test("Mein Profil: Bild entfernen zeigt bei Fehler eine Meldung", async ({
   ).toBeVisible();
   const call = (await calls(page)).find(([c]) => c === "konto_bild_entfernen");
   expect(call?.[1]).toMatchObject({ id: "p1" });
+});
+
+test("Unklare Löschungen: Liste zeigt, was gelöscht wird und was bleibt; Senden erst nach Rückfrage", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    (window as any).__syncState = {
+      connected: true,
+      user_email: "p@wai.test",
+      device_name: "Test-PC",
+      hub_url: "https://hub.example.org",
+      running: false,
+      last_success_ms: Date.now(),
+      last_error: null,
+      pending: 0,
+      dead_letters: 0,
+      key_mismatch: false,
+      pages: 2,
+      zur_entscheidung: ["page/page_7", "book/book_2"],
+    };
+  });
+  await page.goto("/");
+  await geheZu(page, "Einstellungen");
+  await page.getByRole("tab", { name: "Konto & Geräte" }).click();
+  const liste = page.getByTestId("sync-entscheidungen");
+  await expect(liste).toContainText(
+    "2 Löschungen warten auf deine Entscheidung",
+  );
+  await expect(liste).toContainText(
+    "Bis du entscheidest, bleibt alles, wie es ist.",
+  );
+  const zeilen = liste.getByTestId("sync-entscheidung");
+  await expect(zeilen).toHaveCount(2);
+  await expect(zeilen.nth(0)).toContainText("Text · page_7");
+  await expect(zeilen.nth(1)).toContainText("Eintrag der Bibliothek · book_2");
+  await expect(zeilen.nth(0)).toContainText(
+    "Hier gelöscht · im Konto noch vorhanden",
+  );
+
+  // Löschen senden fragt erst nach und nennt, was verschwindet.
+  await zeilen.nth(0).getByTestId("sync-entscheidung-loeschen").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Auch im Konto löschen?");
+  await expect(dialog).toContainText(
+    "Text „page_7“ wird im Konto und auf allen verbundenen Geräten gelöscht",
+  );
+  await expect(dialog).toContainText("Andere Einträge bleiben unverändert.");
+  await dialog.getByRole("button", { name: "Abbrechen" }).first().click();
+  const entscheide = async () =>
+    (await calls(page)).filter(([c]) => c.startsWith("sync_"));
+  expect(await entscheide()).toEqual([]);
+
+  await zeilen.nth(0).getByTestId("sync-entscheidung-loeschen").click();
+  await page.getByTestId("sync-entscheidung-loeschen-bestaetigen").click();
+  await expect
+    .poll(entscheide)
+    .toEqual([["sync_loeschen_senden", { schluessel: "page/page_7" }]]);
+  await expect(zeilen).toHaveCount(1);
+
+  // Behalten löscht nichts und fragt nicht nach.
+  await zeilen.nth(0).getByTestId("sync-entscheidung-behalten").click();
+  await expect.poll(entscheide).toEqual([
+    ["sync_loeschen_senden", { schluessel: "page/page_7" }],
+    ["sync_behalten", { schluessel: "book/book_2" }],
+  ]);
+  await expect(liste).toHaveCount(0);
 });

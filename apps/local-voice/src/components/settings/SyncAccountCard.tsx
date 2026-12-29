@@ -18,6 +18,7 @@ import { relativeTime } from "./tts/WorkspaceSidebars";
 import { AnmeldungDatenDialog } from "./AnmeldungDatenDialog";
 import { AbmeldenDialog } from "./AbmeldenDialog";
 import { SicherungenListe } from "./SicherungenListe";
+import { LoeschEntscheidungen } from "./LoeschEntscheidungen";
 
 /**
  * Konto & Geräte: Anmelden am Hub, Stand des Abgleichs, Abmelden. Sitzt im
@@ -349,6 +350,13 @@ export const SyncAccountCard: React.FC = () => {
         </>
       )}
       {hinweise}
+      {status?.connected && (
+        <LoeschEntscheidungen
+          schluessel={status.zur_entscheidung ?? []}
+          gesperrt={busy || status.running}
+          onEntschieden={() => void refresh()}
+        />
+      )}
       <SicherungenListe
         stand={`${sicherungStand}:${status?.connected}:${status?.last_success_ms}`}
       />
